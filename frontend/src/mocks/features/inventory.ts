@@ -49,7 +49,7 @@ type MockItem = {
 }
 type MockOffer = Omit<S['Offer'], 'supplier_name' | 'item_name' | 'latest_price'>
 /** `price_per_unit` is worked out from the offer's pack when answered. */
-type MockPrice = Omit<S['OfferPricePoint'], 'price_per_unit'>
+type MockPrice = Omit<S['OfferPricePoint'], 'price_per_unit' | 'price_per_unit_rounded' | 'price_per_kg_rounded'>
 type MockLot = {
   id: string
   item_id: string
@@ -470,6 +470,12 @@ const cmpText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
 const newestFirst = (a: MockPrice, b: MockPrice) => cmpText(b.on_date, a.on_date) || cmpText(b.created_at, a.created_at) || cmpText(b.id, a.id)
 
 /** `a / b` to 4 places, half to even, as Go's `costing.Round4` rounds a price per unit or per kg. */
+/** Whether `round4(a, b)` drops digits, as Go's `costing.PerUnitRounded` tells (#9800). */
+function rounded4(a: string, b: string): boolean {
+  const scale = Math.max(a.split('.')[1]?.length ?? 0, b.split('.')[1]?.length ?? 0)
+  return (toScaled(a, scale) * 10000n) % toScaled(b, scale) !== 0n
+}
+
 function round4(a: string, b: string): string {
   const scale = Math.max(a.split('.')[1]?.length ?? 0, b.split('.')[1]?.length ?? 0)
   const num = toScaled(a, scale) * 10000n
@@ -494,7 +500,14 @@ function answerPrice(point: MockPrice): S['OfferPricePoint'] {
   // A filament offer's price per kg of its type's label weight (`OfferPricePoint.price_per_kg`).
   const label = offer?.type_id ? typeInfo(offer.type_id)?.label_weight_g : undefined
   const perKg = label ? dec(round4(mulDecimal(point.price, 1000), mulDecimal(pack, label))) : null
-  return { ...point, invoice_id: point.invoice_id ?? null, price_per_unit: dec(round4(point.price, pack)), price_per_kg: perKg }
+  return {
+    ...point,
+    invoice_id: point.invoice_id ?? null,
+    price_per_unit: dec(round4(point.price, pack)),
+    price_per_unit_rounded: rounded4(point.price, pack),
+    price_per_kg: perKg,
+    price_per_kg_rounded: label ? rounded4(mulDecimal(point.price, 1000), mulDecimal(pack, label)) : false,
+  }
 }
 
 function answerOffer(offer: MockOffer): S['Offer'] {

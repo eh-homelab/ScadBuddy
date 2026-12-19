@@ -87,19 +87,22 @@ type SupplierStats struct {
 // PricePoint is a price of one pack: inventory/models.py OfferPricePoint, plus what
 // purchasing_models.py PricePoint adds (its invoice, its price per kg). PricePerUnit is the
 // price of one pack_uom (price / pack_size); PricePerKg is set for a filament offer only
-// (price / pack_size / the type's label kilograms). Both have four places at most.
+// (price / pack_size / the type's label kilograms). Both have four places at most, and each
+// Rounded flag says that its quotient had more places, or repeats (#9800).
 type PricePoint struct {
-	ID            string    `json:"id"`
-	OfferID       string    `json:"offer_id"`
-	Price         string    `json:"price"`
-	Currency      string    `json:"currency"`
-	OnDate        string    `json:"on_date"`
-	Source        string    `json:"source"`
-	InvoiceLineID *string   `json:"invoice_line_id"`
-	InvoiceID     *string   `json:"invoice_id"`
-	CreatedAt     time.Time `json:"created_at"`
-	PricePerUnit  string    `json:"price_per_unit"`
-	PricePerKg    *string   `json:"price_per_kg"`
+	ID                  string    `json:"id"`
+	OfferID             string    `json:"offer_id"`
+	Price               string    `json:"price"`
+	Currency            string    `json:"currency"`
+	OnDate              string    `json:"on_date"`
+	Source              string    `json:"source"`
+	InvoiceLineID       *string   `json:"invoice_line_id"`
+	InvoiceID           *string   `json:"invoice_id"`
+	CreatedAt           time.Time `json:"created_at"`
+	PricePerUnit        string    `json:"price_per_unit"`
+	PricePerKg          *string   `json:"price_per_kg"`
+	PricePerUnitRounded bool      `json:"price_per_unit_rounded"`
+	PricePerKgRounded   bool      `json:"price_per_kg_rounded"`
 }
 
 // ItemPricePoint is a price point of one of an item's offers, with its supplier and SKU:
