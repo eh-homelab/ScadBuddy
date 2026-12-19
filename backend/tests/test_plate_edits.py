@@ -11,6 +11,7 @@ from typing import Any, cast
 import pytest
 from temporalio.exceptions import ApplicationError
 
+from scadbuddy.library import plate_edits
 from scadbuddy.library.outputs import OutputStore
 from scadbuddy.library.plate_edits import (
     INVALID_INPUT,
@@ -39,6 +40,9 @@ from tests.support.row_outputs import output_store
 from tests.support.store import store_pool
 
 pytestmark = pytest.mark.requires_postgres
+
+#: A profile tree that does not exist: the rules take `plate_profiles.CLEARANCES`.
+NO_PROFILES = Path("/nonexistent/slicer-profiles")
 
 
 @pytest.fixture
@@ -97,7 +101,7 @@ async def _save(
     body = EditInput.model_validate(
         {"output_id": uuid.uuid4().hex, "source": source, "ops": list(ops), **more}
     )
-    return await save_edit(body, outputs, _no_native, _exists, _revised)
+    return await save_edit(body, outputs, _no_native, _exists, _revised, NO_PROFILES)
 
 
 async def test_an_edit_is_a_new_output_and_the_source_does_not_change(
@@ -153,9 +157,9 @@ async def test_a_save_sent_again_answers_the_output_it_wrote(
         }
     )
 
-    first = await save_edit(body, outputs, _no_native, _exists, _revised)
+    first = await save_edit(body, outputs, _no_native, _exists, _revised, NO_PROFILES)
     written = await _model(outputs, first.output_id)
-    again = await save_edit(body, outputs, _no_native, _exists, _revised)
+    again = await save_edit(body, outputs, _no_native, _exists, _revised, NO_PROFILES)
 
     assert again == first
     assert await _model(outputs, first.output_id) == written
@@ -215,13 +219,28 @@ def test_objects_too_close_by_object_are_a_rule_warning() -> None:
         update={"process_overrides": {"print_sequence": "by object"}}
     )
 
-    warnings = rule_warnings(doc, read.meshes, "H2C")
+    warnings = rule_warnings(doc, read.meshes, "H2C", profiles=NO_PROFILES)
 
     assert [(w.kind, w.plate, w.rule) for w in warnings] == [
         ("rule", doc.plates[0].id, "hull_clearance")
     ]
     assert sorted(warnings[0].objects) == ["o1", "o2"]
-    assert rule_warnings(doc, read.meshes, None) == []
+    assert rule_warnings(doc, read.meshes, None, profiles=NO_PROFILES) == []
+
+
+def test_the_rules_read_the_profile_tree_they_are_given(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    read = read_document(declared_objects())
+    roots: list[Path] = []
+
+    def found(printer_model: str | None, *, root: Path) -> None:
+        roots.append(root)
+
+    monkeypatch.setattr(plate_edits, "clearances_for", found)
+
+    assert rule_warnings(read.document, read.meshes, "H2C", profiles=tmp_path) == []
+    assert roots == [tmp_path]
 
 
 async def test_an_order_item_gets_a_revision_only_when_named(
@@ -302,7 +321,9 @@ async def test_a_lifecycle_refusal_keeps_its_slug() -> None:
 
 
 def _activities(outputs: OutputStore) -> list[Callable[..., Any]]:
-    made = plate_edit_activities(lambda: outputs, _no_native, _exists, lambda: _revised)
+    made = plate_edit_activities(
+        lambda: outputs, _no_native, _exists, lambda: _revised, NO_PROFILES
+    )
     return cast(list[Callable[..., Any]], made)
 
 

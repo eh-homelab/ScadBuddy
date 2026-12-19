@@ -2658,6 +2658,7 @@ def _library_activities(
             lambda: state.components.get(PRINT_LIBRARY).serving_native(),
             lambda slug: state.catalogue.exists(slug),
             lambda: order_revision(state.components.get(ORDERS), state.components.get(PAYMENTS)),
+            settings.slicer_profiles_dir,
         ),
         # A confirmed invoice's new Bambu spool types' presets from their filament ids
         # (#8774), which the confirm starts in the workflow FilaPresets.

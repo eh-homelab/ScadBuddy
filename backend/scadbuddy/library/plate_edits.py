@@ -31,6 +31,7 @@ import tempfile
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any, Final, Literal
 
@@ -203,11 +204,16 @@ def unknown_settings(ops: list[PlateOp]) -> list[EditWarning]:
 
 
 def rule_warnings(
-    doc: PlateDocument, meshes: Mapping[str, bytes], printer_model: str | None
+    doc: PlateDocument,
+    meshes: Mapping[str, bytes],
+    printer_model: str | None,
+    *,
+    profiles: Path,
 ) -> list[EditWarning]:
-    """Bambu Studio's rules for each plate of ``doc`` on ``printer_model``'s plate; none
-    when the printer is not named or its clearances are not known."""
-    clearances = clearances_for(printer_model) if printer_model else None
+    """Bambu Studio's rules for each plate of ``doc`` on ``printer_model``'s plate, with
+    its clearances read from the profile tree ``profiles`` (`Settings.slicer_profiles_dir`);
+    none when the printer is not named or its clearances are not known."""
+    clearances = clearances_for(printer_model, root=profiles) if printer_model else None
     if clearances is None:
         return []
     sequence: PrintSequence = (
@@ -322,6 +328,7 @@ async def _edited(
     printer_model: str | None,
     outputs: OutputStore,
     native: Callable[[], Awaitable[NativeLibrary | None]],
+    profiles: Path,
 ) -> _Edited:
     # Refuses a source it cannot find or read, before anything else is read.
     made = await make_document(source, outputs, native)
@@ -342,7 +349,9 @@ async def _edited(
     every = {**meshes, **applied.meshes}
     warnings = [
         *unknown_settings(ops),
-        *await asyncio.to_thread(rule_warnings, applied.document, every, printer_model),
+        *await asyncio.to_thread(
+            partial(rule_warnings, profiles=profiles), applied.document, every, printer_model
+        ),
     ]
     return _Edited(applied.document, every, warnings)
 
@@ -351,9 +360,10 @@ async def check_edit(
     body: CheckInput,
     outputs: OutputStore,
     native: Callable[[], Awaitable[NativeLibrary | None]],
+    profiles: Path,
 ) -> CheckOutput:
     """The warnings ``body``'s operations would save with; nothing is written."""
-    edited = await _edited(body.source, body.ops, body.printer_model, outputs, native)
+    edited = await _edited(body.source, body.ops, body.printer_model, outputs, native, profiles)
     return CheckOutput(warnings=edited.warnings)
 
 
@@ -363,6 +373,7 @@ async def save_edit(
     native: Callable[[], Awaitable[NativeLibrary | None]],
     model_exists: Callable[[str], bool],
     revise: Revise,
+    profiles: Path,
 ) -> EditOutput:
     """Apply ``body``'s operations to its source's plate document and save the result
     as the output ``body.output_id`` (the module docstring)."""
@@ -374,7 +385,7 @@ async def save_edit(
             )
         if not await asyncio.to_thread(model_exists, body.slug):
             raise _refused(MODEL_NOT_FOUND, f"no model named {body.slug!r}")
-    edited = await _edited(source, body.ops, body.printer_model, outputs, native)
+    edited = await _edited(source, body.ops, body.printer_model, outputs, native, profiles)
     if source.output_id is not None:
         meta = await asyncio.to_thread(outputs.get, source.output_id)
         slug, source_version = meta.slug, meta.model_version or ""
@@ -449,19 +460,21 @@ def plate_edit_activities(
     native: Callable[[], Awaitable[NativeLibrary | None]],
     model_exists: Callable[[str], bool],
     revise: Callable[[], Revise],
+    profiles: Path,
 ) -> list[Callable[..., object]]:
     """``plate_edit_save`` and ``plate_edit_check`` for the ``library`` worker
     (`main._library_activities`), which core's area plate-documents starts through its
     workflow LibraryRun. Each takes one JSON object and checks it in its body, so a bad
-    input is a non-retryable :data:`INVALID_INPUT`, never a decode failure."""
+    input is a non-retryable :data:`INVALID_INPUT`, never a decode failure. ``profiles`` is
+    the slicer profile tree the rules' clearances are read from."""
 
     @activity.defn(name=PLATE_EDIT_ACTIVITY)
     async def plate_edit_save(raw: Any) -> EditOutput:
         body = _parsed(EditInput, raw)
-        return await save_edit(body, outputs(), native, model_exists, revise())
+        return await save_edit(body, outputs(), native, model_exists, revise(), profiles)
 
     @activity.defn(name=PLATE_CHECK_ACTIVITY)
     async def plate_edit_check(raw: Any) -> CheckOutput:
-        return await check_edit(_parsed(CheckInput, raw), outputs(), native)
+        return await check_edit(_parsed(CheckInput, raw), outputs(), native, profiles)
 
     return [plate_edit_save, plate_edit_check]
