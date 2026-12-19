@@ -54,6 +54,8 @@ BED_EXCLUDE_SOURCE: Final[str] = f"{_SOURCE}/Print.cpp#L870"
 WRAPPING_SOURCE: Final[str] = f"{_SOURCE}/Print.cpp#L1174"
 #: ``bed_exclude_area`` in a by-layer print.
 LAYERED_BED_EXCLUDE_SOURCE: Final[str] = f"{_SOURCE}/Print.cpp#L1169"
+#: By object with more than one object, ``enable_wrapping_detection`` is refused.
+WRAPPING_DETECTION_SOURCE: Final[str] = f"{_SOURCE}/Print.cpp#L1429-L1437"
 
 #: ``MAX_OUTER_NOZZLE_RADIUS`` (``Print.hpp#L45``), mm: the nozzle cone, the part of the
 #: toolhead that passes an object shorter than ``nozzle_height``.
@@ -79,6 +81,7 @@ Rule = Literal[
     "too_tall_printable",
     "bed_exclude",
     "wrapping_exclude",
+    "wrapping_detection_by_object",
 ]
 
 
@@ -239,8 +242,10 @@ def check_plate(
     By object: the grown hulls (:func:`hull_warnings`), the exclusion areas and the
     heights (:func:`height_warnings`). The slicer checks ``wrapping_exclude_area`` only
     by layer, but the rules warn of it in a by-object print too, as a precaution (spec
-    §11, assumption 11). By layer: the exclusion areas only, the wrapping area while
-    ``wrapping_detection`` (the process's ``enable_wrapping_detection``) is on."""
+    §11, assumption 11). The slicer refuses ``wrapping_detection`` (the process's
+    ``enable_wrapping_detection``) by object when the plate has more than one object
+    (``WRAPPING_DETECTION_SOURCE``); that warning names no object. By layer: the
+    exclusion areas only, the wrapping area while ``wrapping_detection`` is on."""
     by_object = sequence == "by object"
     hulls = [_hull(item) for item in objects]
     warnings = _exclusion_warnings(
@@ -251,6 +256,16 @@ def check_plate(
         wrapping=by_object or wrapping_detection,
     )
     if by_object:
+        if wrapping_detection and len(objects) > 1:
+            warnings.append(
+                RuleWarning(
+                    "wrapping_detection_by_object",
+                    (),
+                    "Clumping detection (enable_wrapping_detection) is not supported when "
+                    "the print sequence is by object. Turn it off, or print by layer.",
+                    WRAPPING_DETECTION_SOURCE,
+                )
+            )
         distance = obj_distance(objects, clearances, skirt_mm, by_object=True)
         warnings += hull_warnings(objects, hulls, distance)
         warnings += height_warnings(objects, hulls, clearances)
