@@ -11,14 +11,17 @@ setting key an operation sets that Bambu Studio does not define (`slicing/option
 `OPTION_TYPES`), which is saved all the same (spec §7.3).
 
 With ``order_item_id`` the item gets a new revision that names the new output
-(`orders/lifecycle.py` `add_revision`, as `POST /orders/{id}/items/{item}/revisions` makes
-it); without one no order changes.
+(`orders/lifecycle.py` `add_revision` with ``from_output``), only when the edit starts from
+the output the item names (spec 2026-11-14 §4.5): the revision keeps the item's design and
+colours, which describe that output, and only the plate changes. Any other source is
+:data:`ORDER_REFUSED` with the slug :data:`NOT_ITEM_OUTPUT`, checked before anything is
+saved and again under the order's lock; without ``order_item_id`` no order changes.
 
 A save sent again with the same output id answers that output and writes nothing, and adds
-no revision to an item that already names it. Every failure is a non-retryable
-`ApplicationError` whose ``type`` is one of `make_document`'s, :data:`SLUG_REQUIRED`,
-:data:`MODEL_NOT_FOUND`, :data:`OP_REFUSED`, :data:`ITEM_NOT_FOUND`, :data:`ORDER_REFUSED`
-or :data:`INVALID_INPUT`.
+no revision to an item that already names it (checked under the order's lock). Every
+failure is a non-retryable `ApplicationError` whose ``type`` is one of `make_document`'s,
+:data:`SLUG_REQUIRED`, :data:`MODEL_NOT_FOUND`, :data:`OP_REFUSED`, :data:`ITEM_NOT_FOUND`,
+:data:`ORDER_REFUSED` or :data:`INVALID_INPUT`.
 
 :data:`PLATE_CHECK_ACTIVITY` runs the same steps up to the warnings and writes nothing.
 """
@@ -33,7 +36,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import Any, Final, Literal
+from typing import Any, Final, Literal, Protocol
 
 import numpy as np
 import trimesh
@@ -75,6 +78,9 @@ ITEM_NOT_FOUND: Final = "order_item_not_found"
 #: The order refused the revision; the detail is the refusal's slug
 #: (`LifecycleError.slug`).
 ORDER_REFUSED: Final = "order_refused"
+#: :data:`ORDER_REFUSED`'s slug for an edit whose source is not the output the item names
+#: (`orders/lifecycle.py` `add_revision` ``from_output``).
+NOT_ITEM_OUTPUT: Final = "item_output_moved"
 #: The input is not an edit; the detail lists each fault's ``loc`` and ``msg``.
 INVALID_INPUT: Final = "invalid_input"
 
@@ -142,8 +148,16 @@ class CheckOutput(BaseModel):
     warnings: list[EditWarning]
 
 
-#: Gives the order item a revision that names the output, unless it names it already.
-Revise = Callable[[str, str, str], Awaitable[None]]
+class Revisions(Protocol):
+    """An order item's revisions, for an edit saved with ``order_item_id``."""
+
+    async def check(self, item_id: str, source: str | None, output_id: str) -> None:
+        """Refuse, before the edit saves anything, an item that does not exist or whose
+        output is not ``source`` (unless it names ``output_id`` already)."""
+
+    async def add(self, item_id: str, source: str, output_id: str, actor: str) -> None:
+        """Give the item a revision that names ``output_id``, unless it names it already;
+        both checked again under the order's lock."""
 
 
 def _refused(type_: str, message: str, *details: Any) -> ApplicationError:
@@ -386,7 +400,7 @@ async def save_edit(
     outputs: OutputStore,
     native: Callable[[], Awaitable[NativeLibrary | None]],
     model_exists: Callable[[str], bool],
-    revise: Revise,
+    revisions: Revisions,
     profiles: Path,
 ) -> EditOutput:
     """Apply ``body``'s operations to its source's plate document and save the result
@@ -399,6 +413,8 @@ async def save_edit(
             )
         if not await asyncio.to_thread(model_exists, body.slug):
             raise _refused(MODEL_NOT_FOUND, f"no model named {body.slug!r}")
+    if body.order_item_id is not None:
+        await revisions.check(body.order_item_id, source.output_id, body.output_id)
     edited = await _edited(source, body.ops, body.printer_model, outputs, native, profiles)
     if source.output_id is not None:
         meta = await asyncio.to_thread(outputs.get, source.output_id)
@@ -409,7 +425,8 @@ async def save_edit(
     if body.output_id not in await asyncio.to_thread(outputs.existing, [body.output_id]):
         await _save(body, outputs, edited.document, edited.meshes, slug, source_version)
     if body.order_item_id is not None:
-        await revise(body.order_item_id, body.output_id, body.actor)
+        assert source.output_id is not None  # revisions.check refuses a library file
+        await revisions.add(body.order_item_id, source.output_id, body.output_id, body.actor)
     return EditOutput(output_id=body.output_id, warnings=edited.warnings)
 
 
@@ -445,35 +462,62 @@ async def _save(
         )
 
 
-def order_revision(orders: OrdersComponent, payments: PaymentsComponent) -> Revise:
-    """The :data:`Revise` of the API's orders: `add_revision` run as the route runs it,
-    under `Payments.run_linking`."""
+def _actor(principal: str) -> Actor:
+    """Who saved the edit, as the order's audit records it: a service credential's
+    caller (`libraryrun.Actor`'s ``service:<caller>``) is the agent, anyone else a person
+    in the browser."""
+    kind: Literal["agent", "browser"] = "agent" if principal.startswith("service:") else "browser"
+    return Actor(kind=kind, principal=principal)
 
-    async def revise(item_id: str, output_id: str, actor: str) -> None:
-        item = await asyncio.to_thread(orders.store.item, item_id)
+
+@dataclass(frozen=True)
+class OrderRevisions:
+    """The :class:`Revisions` of the API's orders: `add_revision` run as the route runs
+    it, under `Payments.run_linking`."""
+
+    orders: OrdersComponent
+    payments: PaymentsComponent
+
+    async def check(self, item_id: str, source: str | None, output_id: str) -> None:
+        item = await asyncio.to_thread(self.orders.store.item, item_id)
         if item is None:
             raise _refused(ITEM_NOT_FOUND, f"no order item {item_id}")
-        if item.output_id == output_id:
-            return
-        by = Actor(kind="browser", principal=actor)
+        if source is None:
+            raise _refused(
+                ORDER_REFUSED,
+                f"a library file's edit gives order item {item_id} no revision: edit the"
+                " output the item prints",
+                NOT_ITEM_OUTPUT,
+            )
+        if item.output_id not in (output_id, source):
+            raise _refused(
+                ORDER_REFUSED,
+                f"order item {item_id} prints output {item.output_id}, not {source}: edit"
+                " the output the item prints",
+                NOT_ITEM_OUTPUT,
+            )
+
+    async def add(self, item_id: str, source: str, output_id: str, actor: str) -> None:
+        item = await asyncio.to_thread(self.orders.store.item, item_id)
+        if item is None:
+            raise _refused(ITEM_NOT_FOUND, f"no order item {item_id}")
+        by = _actor(actor)
         try:
-            await payments.service.run_linking(
+            await self.payments.service.run_linking(
                 item.order_id,
-                lambda: orders.lifecycle.add_revision(
-                    item.order_id, item_id, by, output_id=output_id
+                lambda: self.orders.lifecycle.add_revision(
+                    item.order_id, item_id, by, output_id=output_id, from_output=source
                 ),
             )
         except LifecycleError as error:
             raise _refused(ORDER_REFUSED, str(error), error.slug) from None
-
-    return revise
 
 
 def plate_edit_activities(
     outputs: Callable[[], OutputStore],
     native: Callable[[], Awaitable[NativeLibrary | None]],
     model_exists: Callable[[str], bool],
-    revise: Callable[[], Revise],
+    revisions: Callable[[], Revisions],
     profiles: Callable[[], Path],
 ) -> list[Callable[..., object]]:
     """``plate_edit_save`` and ``plate_edit_check`` for the ``library`` worker
@@ -485,7 +529,7 @@ def plate_edit_activities(
     @activity.defn(name=PLATE_EDIT_ACTIVITY)
     async def plate_edit_save(raw: Any) -> EditOutput:
         body = _parsed(EditInput, raw)
-        return await save_edit(body, outputs(), native, model_exists, revise(), profiles())
+        return await save_edit(body, outputs(), native, model_exists, revisions(), profiles())
 
     @activity.defn(name=PLATE_CHECK_ACTIVITY)
     async def plate_edit_check(raw: Any) -> CheckOutput:

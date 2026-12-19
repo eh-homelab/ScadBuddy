@@ -17,14 +17,14 @@ from scadbuddy.library.plate_edits import (
     INVALID_INPUT,
     ITEM_NOT_FOUND,
     MODEL_NOT_FOUND,
+    NOT_ITEM_OUTPUT,
     OP_REFUSED,
     ORDER_REFUSED,
     SLUG_REQUIRED,
     EditInput,
     EditOutput,
-    Revise,
+    OrderRevisions,
     _result,
-    order_revision,
     plate_edit_activities,
     rule_warnings,
     save_edit,
@@ -59,12 +59,21 @@ def _exists(slug: str) -> bool:
     return slug == "coaster"
 
 
-#: Each revision `_revised` was asked for: (item, output, actor).
-REVISED: list[tuple[str, str, str]] = []
+#: Each revision `_REVISED` was asked for: (item, source, output, actor).
+REVISED: list[tuple[str, str, str, str]] = []
 
 
-async def _revised(item_id: str, output_id: str, actor: str) -> None:
-    REVISED.append((item_id, output_id, actor))
+class _Revised:
+    """Revisions that check nothing and note each one asked for in :data:`REVISED`."""
+
+    async def check(self, item_id: str, source: str | None, output_id: str) -> None:
+        return None
+
+    async def add(self, item_id: str, source: str, output_id: str, actor: str) -> None:
+        REVISED.append((item_id, source, output_id, actor))
+
+
+_revised = _Revised()
 
 
 @pytest.fixture(autouse=True)
@@ -271,19 +280,45 @@ async def test_an_order_item_gets_a_revision_only_when_named(
     named = await _save(
         outputs, {"output_id": source}, op, order_item_id="item-1", actor="person@example"
     )
-    assert [("item-1", named.output_id, "person@example")] == REVISED
+    assert [("item-1", source, named.output_id, "person@example")] == REVISED
     assert named.output_id != plain.output_id
+
+
+class _Refusing(_Revised):
+    async def check(self, item_id: str, source: str | None, output_id: str) -> None:
+        raise ApplicationError("moved", NOT_ITEM_OUTPUT, type=ORDER_REFUSED, non_retryable=True)
+
+
+async def test_an_edit_the_item_refuses_saves_nothing(outputs: OutputStore, tmp_path: Path) -> None:
+    source = await _source(outputs, tmp_path)
+    body = EditInput.model_validate(
+        {
+            "output_id": uuid.uuid4().hex,
+            "source": {"output_id": source},
+            "ops": [{"op": "drop_to_bed", "ids": ["o1"]}],
+            "order_item_id": "item-1",
+        }
+    )
+
+    with pytest.raises(ApplicationError) as raised:
+        await save_edit(body, outputs, _no_native, _exists, _Refusing(), NO_PROFILES)
+
+    assert raised.value.type == ORDER_REFUSED
+    assert outputs.existing([body.output_id]) == set()
+    assert REVISED == []
 
 
 class _Lifecycle:
     def __init__(self, refusal: LifecycleError | None = None) -> None:
-        self.calls: list[tuple[str, str, Actor, str]] = []
+        self.calls: list[tuple[str, str, Actor, str, str]] = []
         self.refusal = refusal
 
-    def add_revision(self, order_id: str, item_id: str, by: Actor, *, output_id: str) -> None:
+    def add_revision(
+        self, order_id: str, item_id: str, by: Actor, *, output_id: str, from_output: str
+    ) -> None:
         if self.refusal is not None:
             raise self.refusal
-        self.calls.append((order_id, item_id, by, output_id))
+        self.calls.append((order_id, item_id, by, output_id, from_output))
 
 
 class _Linking:
@@ -295,8 +330,10 @@ class _Linking:
         return call()
 
 
-def _revise_with(items: dict[str, str | None], lifecycle: _Lifecycle, linking: _Linking) -> Revise:
-    """`order_revision` over items by id (each with the output it names) on order ``ord-1``."""
+def _revisions_with(
+    items: dict[str, str | None], lifecycle: _Lifecycle, linking: _Linking
+) -> OrderRevisions:
+    """`OrderRevisions` over items by id (each with the output it names) on order ``ord-1``."""
     store = SimpleNamespace(
         item=lambda item_id: (
             SimpleNamespace(order_id="ord-1", output_id=items[item_id])
@@ -306,31 +343,48 @@ def _revise_with(items: dict[str, str | None], lifecycle: _Lifecycle, linking: _
     )
     orders = SimpleNamespace(store=store, lifecycle=lifecycle)
     payments = SimpleNamespace(service=linking)
-    return order_revision(cast(OrdersComponent, orders), cast(PaymentsComponent, payments))
+    return OrderRevisions(cast(OrdersComponent, orders), cast(PaymentsComponent, payments))
 
 
-async def test_the_revision_names_the_output_once_and_is_linked() -> None:
+async def test_the_revision_is_linked_and_checked_against_the_source() -> None:
     lifecycle, linking = _Lifecycle(), _Linking()
-    revise = _revise_with({"item-1": None, "item-2": "out-2"}, lifecycle, linking)
+    revisions = _revisions_with({"item-1": "src-1"}, lifecycle, linking)
 
-    await revise("item-1", "out-1", "person@example")
-    await revise("item-2", "out-2", "person@example")
+    await revisions.add("item-1", "src-1", "out-1", "person@example")
+    await revisions.add("item-1", "src-1", "out-2", "service:agent")
 
     assert lifecycle.calls == [
-        ("ord-1", "item-1", Actor(kind="browser", principal="person@example"), "out-1")
+        ("ord-1", "item-1", Actor(kind="browser", principal="person@example"), "out-1", "src-1"),
+        ("ord-1", "item-1", Actor(kind="agent", principal="service:agent"), "out-2", "src-1"),
     ]
-    assert linking.orders == ["ord-1"]
+    assert linking.orders == ["ord-1", "ord-1"]
     with pytest.raises(ApplicationError) as raised:
-        await revise("item-9", "out-1", "person@example")
+        await revisions.add("item-9", "src-1", "out-1", "person@example")
     assert raised.value.type == ITEM_NOT_FOUND and raised.value.non_retryable
+
+
+async def test_the_check_takes_only_an_edit_of_the_items_output() -> None:
+    revisions = _revisions_with({"item-1": "src-1"}, _Lifecycle(), _Linking())
+
+    await revisions.check("item-1", "src-1", "out-1")
+    # Sent again after the revision named the new output.
+    await revisions.check("item-1", "src-1", "src-1")
+    for source in ("src-other", None):
+        with pytest.raises(ApplicationError) as raised:
+            await revisions.check("item-1", source, "out-1")
+        assert raised.value.type == ORDER_REFUSED and raised.value.non_retryable
+        assert raised.value.details == (NOT_ITEM_OUTPUT,)
+    with pytest.raises(ApplicationError) as missing:
+        await revisions.check("item-9", "src-1", "out-1")
+    assert missing.value.type == ITEM_NOT_FOUND
 
 
 async def test_a_lifecycle_refusal_keeps_its_slug() -> None:
     refusal = LifecycleError("item_custom", "a custom item has no design")
-    revise = _revise_with({"item-1": None}, _Lifecycle(refusal), _Linking())
+    revisions = _revisions_with({"item-1": None}, _Lifecycle(refusal), _Linking())
 
     with pytest.raises(ApplicationError) as raised:
-        await revise("item-1", "out-1", "person@example")
+        await revisions.add("item-1", "out-1", "out-2", "person@example")
 
     assert raised.value.type == ORDER_REFUSED and raised.value.non_retryable
     assert raised.value.details == ("item_custom",)
