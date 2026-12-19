@@ -28,6 +28,7 @@ from scadbuddy.library.plate_documents import (
     keep_document,
     make_document,
 )
+from scadbuddy.print_library.native import _read_upload
 from scadbuddy.render.plate_document import (
     DocGroup,
     PlateDocument,
@@ -158,6 +159,16 @@ def test_an_empty_plate_is_left_out_and_the_document_writes_back() -> None:
     assert [plate.id for plate in doc.plates] == ["pl1", "pl3"]
     assert [plate.objects for plate in doc.plates] == [["o1", "o2"], ["o3"]]
     assert read_document(_written(doc, read.meshes)).document == doc
+
+
+@pytest.mark.parametrize("payload", [arrange_output, bambu_project], ids=["arrange", "bambu"])
+def test_the_library_lists_a_files_plates_in_the_documents_order(payload: Any) -> None:
+    """The library drawer opens the document's plate at the place the library lists it
+    (`frontend/src/components/library/LibraryFileDetails.tsx`, #10793)."""
+    data = payload()
+    listed, _ = _read_upload(io.BytesIO(data))
+    doc = read_document(data).document
+    assert [f"pl{plate.index}" for plate in listed] == [plate.id for plate in doc.plates]
 
 
 def test_a_bambu_project_keeps_its_modifier_and_both_instances() -> None:
