@@ -349,7 +349,9 @@ def read_document(threemf: bytes | BinaryIO, budget: ReadBudget | None = None) -
 
 def _plates(read: ReadVolumes, object_ids: list[str]) -> list[DocPlate]:
     """The file's plates in ``plater_id`` order, each object on the plate that holds its
-    instance, in build order; an object no plate holds goes on the first."""
+    instance, in build order; an object no plate holds goes on the first. A plate that
+    holds no object is left out, as `write_3mf` writes none (the others keep the ids they
+    take with it counted)."""
     taken: set[str] = set()
     found = sorted(read.plates, key=lambda plate: plate.index)
     if not found:
@@ -367,7 +369,7 @@ def _plates(read: ReadVolumes, object_ids: list[str]) -> list[DocPlate]:
         pair = (instance.object_id, instance.instance)
         index = next((n for n, plate in enumerate(found) if pair in plate.holds), 0)
         plates[index].objects.append(object_id)
-    return plates
+    return [plate for plate in plates if plate.objects] or plates[:1]
 
 
 def _own_keys() -> frozenset[str]:

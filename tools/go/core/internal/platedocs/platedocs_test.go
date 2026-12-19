@@ -215,6 +215,11 @@ func TestTheRoutesProblems(t *testing.T) {
 		{name: "no answer", path: "/api/v1/outputs/out-1/plate-document",
 			answer: func(libraryrun.Write) (json.RawMessage, error) { return nil, context.DeadlineExceeded }, status: 503, code: documentPending},
 		{name: "not S3", path: "/api/v1/outputs/out-1/plate-document", readErr: blobstore.ErrNotConfigured, status: 503, code: storeNotConfigured},
+		{name: "no store for the activity", path: "/api/v1/outputs/out-1/plate-document", answer: failure(storeNotConfigured), status: 503, code: storeNotConfigured},
+		{name: "the model changed meanwhile", path: "/api/v1/outputs/out-1/plate-document",
+			answer: func(libraryrun.Write) (json.RawMessage, error) {
+				return json.RawMessage(`{"key":"` + DocumentKeyPrefix + strings.Repeat("b", 64) + `"}`), nil
+			}, status: 503, code: documentPending},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			blobs := &fakeBlobs{rows: map[string][]byte{}, err: c.readErr}
