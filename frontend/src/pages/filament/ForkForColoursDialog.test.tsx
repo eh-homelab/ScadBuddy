@@ -193,7 +193,7 @@ describe('ForkForColoursDialog', () => {
     expect((await getType(T.JADE)).presets.map(({ type_id: _, ...row }) => row)).toEqual([jade, OTHER[T.JADE]])
 
     const done = within(dialog).getByRole('button', { name: 'Done' })
-    expect(done).toHaveFocus()
+    await waitFor(() => expect(done).toHaveFocus())
     await user.click(done)
     expect(onDone).toHaveBeenCalledTimes(1)
     expect(onDone.mock.calls[0]![0]).toHaveLength(2)
@@ -238,7 +238,7 @@ describe('ForkForColoursDialog', () => {
     expect(within(rowOf(dialog, 'Hot Pink')).getByRole('textbox')).toBeDisabled()
 
     const retry = within(dialog).getByRole('button', { name: 'Try again' })
-    expect(retry).toHaveFocus()
+    await waitFor(() => expect(retry).toHaveFocus())
     await user.click(retry)
     await waitFor(() => expect(within(rowOf(dialog, 'Hot Pink')).getByText('Bound')).toBeInTheDocument())
     expect(forks).toHaveLength(2)
@@ -280,7 +280,7 @@ describe('ForkForColoursDialog', () => {
     expect(await within(rowOf(dialog, 'Hot Pink')).findByRole('alert')).toHaveTextContent('The change is not valid: the name is not allowed. Close this, then fork this colour again.')
     expect(within(dialog).queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument()
     const close = within(dialog.querySelector<HTMLElement>('[data-slot="dialog-footer"]')!).getByRole('button', { name: 'Close' })
-    expect(close).toHaveFocus()
+    await waitFor(() => expect(close).toHaveFocus())
     await user.click(close)
     expect(onClose).toHaveBeenCalledWith({ forks: [expect.objectContaining({ name: `Bambu PLA Matte Jade White @H2C 0.4` })], unbound: ['Hot Pink'] })
   })
