@@ -227,8 +227,8 @@ describe('task widgets (#8062)', () => {
 
   it('opens the library picker for a library_file entity and answers with the file id', async () => {
     const { user, onSubmit } = draw({ file: { 'x-sb-widget': 'entity', kind: 'library_file', type: 'string', title: 'Model' } })
-    await user.type(screen.getByRole('searchbox'), 'a')
-    const hit = await screen.findAllByRole('button', { name: /\.(3mf|stl)/i })
+    await user.type(screen.getByRole('combobox', { name: /Model/ }), 'a')
+    const hit = await screen.findAllByRole('option', { name: /\.(3mf|stl)/i })
     await user.click(hit[0]!)
     await user.click(press())
     expect(onSubmit).toHaveBeenCalledWith({ file: expect.stringMatching(/^\d+$/) as unknown })

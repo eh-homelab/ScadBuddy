@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { HttpResponse, http } from 'msw'
 import { api } from '../api/client'
 import type { ModelSummary, Output } from '../api/types'
+import { setLibrarySearchServed } from '../mocks/features/librarySearch'
 import { mockModels, resetMockState } from '../mocks/handlers'
 import { server } from '../mocks/server'
 import { renderPage } from '../test/utils'
@@ -36,6 +37,8 @@ describe('MeshSourceDialog', () => {
   })
 
   it('opens a library file found by name, named after it', async () => {
+    // The name-only search, where core does not serve the ranked one.
+    setLibrarySearchServed(false)
     server.use(
       http.get('/api/v1/print/library/search', () =>
         HttpResponse.json({
@@ -54,11 +57,11 @@ describe('MeshSourceDialog', () => {
     const create = vi.spyOn(api, 'createMeshModel').mockResolvedValue(made('bracket'))
     const { dialog, user, onOpened } = render()
     await user.click(within(dialog).getByRole('radio', { name: 'Library' }))
-    await user.type(within(dialog).getByLabelText('Find a file by name'), 'bracket')
-    const found = await within(dialog).findByRole('group', { name: 'Library files found' })
+    await user.type(within(dialog).getByLabelText('Library file'), 'bracket')
+    const found = await within(dialog).findByRole('group', { name: 'Best matches' })
     // A sliced file and a picture have no mesh to open.
-    expect(within(found).getAllByRole('button').map((b) => b.textContent)).toEqual(['bracket.3mf'])
-    await user.click(within(found).getByRole('button', { name: 'bracket.3mf' }))
+    expect(within(found).getAllByRole('option').map((o) => o.getAttribute('aria-label'))).toEqual(['bracket.3mf'])
+    await user.click(within(found).getByRole('option', { name: 'bracket.3mf' }))
     expect(within(dialog).getByLabelText('Name')).toHaveValue('bracket')
     await user.click(within(dialog).getByRole('button', { name: 'Open as a model' }))
     await waitFor(() => expect(onOpened).toHaveBeenCalledWith(expect.objectContaining({ slug: 'bracket' })))

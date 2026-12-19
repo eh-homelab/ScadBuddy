@@ -700,12 +700,11 @@ describe('ListingEditor: a library file as the source (#6710 §9)', () => {
     const seen: ListingDraft[] = []
     const { user } = renderPage(<FileHarness seen={seen} start={switchSource(emptyDraft(), 'library_file')} isNew file={undefined} />)
     await user.type(screen.getByLabelText('Library file'), 'keychain')
-    const files = await screen.findByRole('list', { name: 'Library files' })
-    const hits = within(files).getAllByRole('button')
-    expect(hits.some((hit) => hit.textContent?.includes('keychain-reagan.gcode.3mf'))).toBe(false)
-    const hit = hits.find((button) => button.textContent?.startsWith('keychain-reagan.3mf'))
+    const files = await screen.findByRole('group', { name: 'Best matches' })
+    expect(within(files).queryByRole('option', { name: 'keychain-reagan.gcode.3mf' })).not.toBeInTheDocument()
+    const hit = within(files).getByRole('option', { name: 'keychain-reagan.3mf' })
     expect(hit).toHaveTextContent('3MF')
-    await user.click(hit!)
+    await user.click(hit)
     expect(last(seen).library_file).toEqual({ id: 140, library: 'native', filename: 'keychain-reagan.3mf', repin: false, pinned: null })
   })
 

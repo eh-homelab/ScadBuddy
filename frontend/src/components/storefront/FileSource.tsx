@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { PlusIcon, UploadIcon } from 'lucide-react'
 import { api } from '../../api/client'
 import type { Filament } from '../../api/types'
-import { LibraryFilePicker } from '../orders/LibraryFilePicker'
+import { LibraryFilePicker } from '../library/LibraryFilePicker'
 import { failure, mediaKindOf, mediaProblem } from '../../lib/mediaFiles'
 import { Button } from '@/components/ui/button'
 import { PictureList, type LivePictures, type PictureItem } from './ListingPictures'
@@ -53,13 +53,11 @@ export function FileChoice({
   const [searching, setSearching] = useState(false)
   const search = (
     <LibraryFilePicker
-      open
-      picked={null}
       disabled={!library}
       types={LISTED_TYPES}
-      onPick={(hit) => {
+      onChoose={(hit) => {
         setSearching(false)
-        if (!hit || !library || (picked && picked.id === hit.id && picked.library === library)) return
+        if (!library || (picked && picked.id === hit.id && picked.library === library)) return
         onChange({ ...draft, library_file: { id: hit.id, library, filename: hit.filename, repin: false, pinned: null } })
       }}
     />

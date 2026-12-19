@@ -290,7 +290,21 @@ same way, `vite.config.ts`).
   name-only search. A hit's `matches` are half-open spans in code points of the field they name
   (`Array.from(text).slice(start, end)`). The mock `src/mocks/features/librarySearch.ts` ranks the
   mocked library as core does, with a port of pg_trgm's `similarity` and `word_similarity`
-  (`setLibrarySearchServed`, `setLibrarySearchNative`). The picker UI is #7337.
+  (`setLibrarySearchServed`, `setLibrarySearchNative`).
+- The library file picker (#7337): `components/library/LibraryFilePicker.tsx` chooses a library file
+  for Import print, Open a mesh as a model, Add order item, a storefront listing's file, a flow's
+  `library_file` field and Associate; the caller owns the dialog. A combobox on the shadcn `Command` (cmdk:
+  the arrows move, Enter chooses; `/` focuses it) over "Suggested" (the caller's `suggested`), "Recent" (the files chosen
+  in any picker, `localStorage` `RECENT_KEY`, which `vitest.setup.ts` clears) and "Best matches" (the
+  ranked search, paged by its cursor; on `served: false` Python's name-only search, with the matches
+  found on the client). `components/library/libraryPick.ts` holds the rules: `LibraryPick` (a row
+  from any source), `parseQuery` (`type:3mf`, `type:stl`, `type:sliced`, `printed`, `-printed`; the
+  chips edit the same terms), `tellingFolders` and `foldPath` (the folder that tells same-name rows
+  apart is bold, the rest of the middle folds into "…"). Props: `keep`, `types`, `suggested`,
+  `scope` (a folder, with a chip that takes it off), `onChoose`, and `onBrowse` for the browse
+  dialog (#7338). While `chosen` is set it checks the file again on each window focus (`check`,
+  by default `GET /print/library/{id}`, where a 404 is gone) and shows it removed or replaced;
+  Import print passes its own check (`checkImportTarget`) and holds the `gone` state.
 - The settings catalogue (#6281): `api/settingsCatalogue.ts` reads Go core's `GET /print/settings-catalogue`
   (area `settings-catalogue`, types by hand) once per page, and `lib/useSettingsCatalogue.ts` hands it to
   `components/print/SlicerSettingsEditor.tsx` once a list is opened (labels, sections, wiki links, the Develop

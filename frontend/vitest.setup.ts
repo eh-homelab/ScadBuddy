@@ -13,6 +13,7 @@ import { resetDevicesMissingForTests } from './src/lib/devicesMissing'
 import { resetStartableFlowsForTests } from './src/lib/flowsForSubject'
 import { resetSettingsCatalogueForTests } from './src/api/settingsCatalogue'
 import { clearToasts } from './src/lib/toast'
+import { forgetRecentForTests } from './src/components/library/libraryPick'
 import { FakeIntersectionObserver, resetIntersections } from './src/test/intersection'
 import { resending } from './src/test/resend'
 import { sharedInFlight } from './src/test/inFlight'
@@ -110,6 +111,8 @@ afterEach(async () => {
   resetIntersections()
   // #2372 — the assistant panel remembers per tab; every test starts in a fresh one.
   window.sessionStorage.clear()
+  // #7337 — the library file picker's Recent lives in localStorage.
+  forgetRecentForTests()
   // A Radix select or dialog still open when its test ends can leave the body
   // `pointer-events: none`, and the next test could click nothing (#3671).
   document.body.style.pointerEvents = ''
