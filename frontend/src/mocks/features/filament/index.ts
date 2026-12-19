@@ -205,15 +205,21 @@ export function reset() {
 type InsertBasis = S['InsertType']['empty_weight_basis']
 type NoOfferReason = NonNullable<S['InsertWeightCheck']['reason']>
 
-/** #7280 R-7280-2 — each accepted new-spool reading, by spool (`filament_insert_weight_readings`). */
-const insertReadings = new Map<string, { insert_type_id: string; reading_g: number; label_weight_g: number; derived_g: number }>()
+type ReadingKind = S['InsertWeightOffer']['kind']
+/** #7280 R-7280-2, #7300 — each accepted reading, one per spool and kind (`filament_insert_weight_readings`). */
+const insertReadings = new Map<string, { spool_id: string; kind: ReadingKind; insert_type_id: string; reading_g: number; label_weight_g: number | null; derived_g: number }>()
+/** The basis each kind of reading gives an insert's weight (`insert_weights.BASIS`). */
+const READING_BASIS: Record<ReadingKind, InsertBasis> = { new_spool: 'derived', empty_spool: 'weighed_empty' }
+const readingKey = (spoolId: string, kind: ReadingKind) => `${spoolId}|${kind}`
+const meanOf = (values: number[]) => Math.floor(values.reduce((sum, one) => sum + one, 0) / values.length + 0.5)
 
 /** `insert_weights.is_placeholder` (R-7280-3). */
 const isPlaceholder = (basis: InsertBasis, note: string | null) => basis === 'placeholder' || (note ?? '').trimStart().toLowerCase().startsWith('placeholder weight')
 
 /** An insert row as the catalog reads it: `placeholder` and `derived_count` are worked out. */
 function insertView(row: S['InsertType']): S['InsertType'] {
-  const derived = [...insertReadings.values()].filter((one) => one.insert_type_id === row.id).length
+  const kind: ReadingKind = row.empty_weight_basis === 'weighed_empty' ? 'empty_spool' : 'new_spool'
+  const derived = [...insertReadings.values()].filter((one) => one.insert_type_id === row.id && one.kind === kind).length
   return { ...row, placeholder: isPlaceholder(row.empty_weight_basis, row.note), derived_count: derived }
 }
 
@@ -222,20 +228,29 @@ function insertBasis(body: Record<string, unknown>): InsertBasis {
   return body.empty_weight_basis === 'placeholder' ? 'placeholder' : 'person'
 }
 
-/** `insert_weights.forget_spool_on` (#7450-1): a derived weight is the mean of the rows left; with none left it stays. */
+/** `insert_weights.forget_spool_on` (#7450-1, #7300): a derived or weighed-empty weight is the mean of its kind's rows left; with none left it stays. */
 function forgetInsertReading(spoolId: string) {
-  const gone = insertReadings.get(spoolId)
-  if (!gone) return
-  insertReadings.delete(spoolId)
-  const inserts = state.catalogs['insert-types']
-  const at = inserts.findIndex((one) => one.id === gone.insert_type_id)
-  const left = [...insertReadings.values()].filter((one) => one.insert_type_id === gone.insert_type_id).map((one) => one.derived_g)
-  if (at < 0 || inserts[at]!.empty_weight_basis !== 'derived' || left.length === 0) return
-  inserts[at] = { ...inserts[at]!, empty_weight_g: Math.floor(left.reduce((sum, one) => sum + one, 0) / left.length + 0.5), updated_at: now() }
+  for (const kind of ['new_spool', 'empty_spool'] as const) {
+    const gone = insertReadings.get(readingKey(spoolId, kind))
+    if (!gone) continue
+    insertReadings.delete(readingKey(spoolId, kind))
+    const inserts = state.catalogs['insert-types']
+    const at = inserts.findIndex((one) => one.id === gone.insert_type_id)
+    const left = [...insertReadings.values()].filter((one) => one.insert_type_id === gone.insert_type_id && one.kind === kind).map((one) => one.derived_g)
+    if (at < 0 || inserts[at]!.empty_weight_basis !== READING_BASIS[kind] || left.length === 0) continue
+    inserts[at] = { ...inserts[at]!, empty_weight_g: meanOf(left), updated_at: now() }
+  }
 }
 
-/** `insert_weights.check_on` (#7280 R-7280-1, D1, D2) over the mock's spools and ledger. */
-function insertWeightCheck(row: SpoolRow, reading: number): S['InsertWeightCheck'] {
+/** The insert's readings of `kind` from spools other than `spoolId`. */
+const otherReadings = (insertId: string, spoolId: string, kind: ReadingKind) =>
+  [...insertReadings.values()].filter((one) => one.spool_id !== spoolId && one.insert_type_id === insertId && one.kind === kind).map((one) => one.derived_g)
+
+/** `insert_weights.EMPTY_SPOOL_MAX_G`: the most an empty spool with its insert may weigh. */
+const EMPTY_SPOOL_MAX_G = 1000
+
+/** `insert_weights.check_on` (#7280 R-7280-1, D1, D2; `empty`, #7300) over the mock's spools and ledger. */
+function insertWeightCheck(row: SpoolRow, reading: number, empty = false): S['InsertWeightCheck'] {
   const effective = view(row).effective ?? {}
   const inserts = state.catalogs['insert-types']
   const insert = inserts.find((one) => one.id === effective.insert_type_id)
@@ -253,6 +268,30 @@ function insertWeightCheck(row: SpoolRow, reading: number): S['InsertWeightCheck
   })
   if (row.archived_at) return answer('archived')
   if (!insert) return answer('no_insert')
+  if (empty) {
+    // `insert_weights._empty_check`: the reading is the weight; no label weight or unused ledger needed.
+    if (insert.archived_at) return answer('no_insert')
+    if (reading > EMPTY_SPOOL_MAX_G || (label != null && reading > label)) return answer('derived_too_heavy')
+    const all = [...otherReadings(insert.id, row.id, 'empty_spool'), reading]
+    const mean = meanOf(all)
+    if (mean < 1) return answer('mean_below_1g')
+    const placeholder = isPlaceholder(insert.empty_weight_basis, insert.note)
+    return answer(null, {
+      kind: 'empty_spool',
+      insert_type_id: insert.id,
+      insert_name: insert.name,
+      spool_id: row.id,
+      reading_g: reading,
+      label_weight_g: label,
+      derived_g: reading,
+      current_empty_weight_g: insert.empty_weight_g,
+      current_basis: insert.empty_weight_basis,
+      placeholder,
+      new_empty_weight_g: mean,
+      sample_count: all.length,
+      checked_by_default: placeholder || insert.empty_weight_basis === 'derived' || insert.empty_weight_basis === 'weighed_empty',
+    })
+  }
   if (label == null) return answer('no_label_weight')
   const used = state.events
     .filter((event) => event.spool_id === row.id)
@@ -281,12 +320,12 @@ function insertWeightCheck(row: SpoolRow, reading: number): S['InsertWeightCheck
   const derived = reading - label
   if (derived <= 0) return answer('not_above_label')
   if (derived > label) return answer('derived_too_heavy')
-  const others = [...insertReadings.entries()].filter(([spool, one]) => spool !== row.id && one.insert_type_id === insert.id).map(([, one]) => one.derived_g)
-  const all = [...others, derived]
-  const mean = Math.floor(all.reduce((sum, one) => sum + one, 0) / all.length + 0.5)
+  const all = [...otherReadings(insert.id, row.id, 'new_spool'), derived]
+  const mean = meanOf(all)
   if (mean < 1) return answer('mean_below_1g')
   const placeholder = isPlaceholder(insert.empty_weight_basis, insert.note)
   return answer(null, {
+    kind: 'new_spool',
     insert_type_id: insert.id,
     insert_name: insert.name,
     spool_id: row.id,
@@ -3339,28 +3378,29 @@ export const handlers = [
   http.get(`${BASE}/spools/:id/insert-weight-offer`, ({ params, request }) => {
     const row = findSpool(String(params.id))
     if (!row) return problem(404, `no spool ${String(params.id)}`)
-    const reading = readingParam(new URL(request.url).searchParams.get('reading_g'))
+    const query = new URL(request.url).searchParams
+    const reading = readingParam(query.get('reading_g'))
     if (reading == null) return problem(422, 'reading_g: Input should be greater than 0')
-    return HttpResponse.json(insertWeightCheck(row, reading))
+    return HttpResponse.json(insertWeightCheck(row, reading, query.get('empty') === 'true'))
   }),
   http.post(`${BASE}/spools/:id/insert-weight`, async ({ params, request }) => {
     const row = findSpool(String(params.id))
     if (!row) return problem(404, `no spool ${String(params.id)}`)
     const raw = await request.json()
-    const extra = extraKeys(raw, ['reading_g', 'new_empty_weight_g'])
+    const extra = extraKeys(raw, ['reading_g', 'new_empty_weight_g', 'empty'])
     if (extra) return extra
     const reading = readingParam((raw as { reading_g?: unknown }).reading_g)
     if (reading == null) return problem(422, 'body.reading_g: Input should be greater than 0')
-    const { offer, reason } = insertWeightCheck(row, reading)
+    const { offer, reason } = insertWeightCheck(row, reading, (raw as { empty?: unknown }).empty === true)
     if (!offer) return problem(409, `no insert weight offer for spool ${row.id}: ${reason}`, { code: 'no_insert_weight_offer', reason })
     const expected = (raw as { new_empty_weight_g?: number | null }).new_empty_weight_g
     if (expected != null && expected !== offer.new_empty_weight_g) {
       return problem(409, `the insert weight of spool ${row.id} is now ${offer.new_empty_weight_g} g; check again`, { code: 'insert_weight_changed', new_empty_weight_g: offer.new_empty_weight_g })
     }
-    insertReadings.set(row.id, { insert_type_id: offer.insert_type_id, reading_g: reading, label_weight_g: offer.label_weight_g, derived_g: offer.derived_g })
+    insertReadings.set(readingKey(row.id, offer.kind), { spool_id: row.id, kind: offer.kind, insert_type_id: offer.insert_type_id, reading_g: reading, label_weight_g: offer.label_weight_g, derived_g: offer.derived_g })
     const inserts = state.catalogs['insert-types']
     const at = inserts.findIndex((one) => one.id === offer.insert_type_id)
-    inserts[at] = { ...inserts[at]!, empty_weight_g: offer.new_empty_weight_g, empty_weight_basis: 'derived', updated_at: now() }
+    inserts[at] = { ...inserts[at]!, empty_weight_g: offer.new_empty_weight_g, empty_weight_basis: READING_BASIS[offer.kind], updated_at: now() }
     const insert = insertView(inserts[at]!)
     return HttpResponse.json({ insert_type: insert, empty_weight_g: insert.empty_weight_g, sample_count: insert.derived_count, filament_g: reading - insert.empty_weight_g } satisfies S['InsertWeightAccepted'])
   }),

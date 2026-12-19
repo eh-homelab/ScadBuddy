@@ -299,6 +299,9 @@ class Subtype(_Aliased):
 #: and every row from before the column), ``person``, ``placeholder``, ``derived`` (the mean
 #: of new spools' weighings, `filament/insert_weights.py`) or ``weighed_empty``.
 InsertWeightBasis = Literal["catalog", "person", "placeholder", "derived", "weighed_empty"]
+#: What an insert weight reading weighs (#7300): a new, unused spool (#7280) or a spool
+#: whose filament is used up.
+InsertReadingKind = Literal["new_spool", "empty_spool"]
 #: The bases a person's catalog write may send (D6); no other is taken from a body.
 PersonWeightBasis = Literal["person", "placeholder"]
 
@@ -334,7 +337,8 @@ class InsertType(_Checked):
     empty_weight_basis: InsertWeightBasis = "catalog"
     #: The basis is ``placeholder`` or the note begins "Placeholder weight" (R-7280-3).
     placeholder: bool = False
-    #: How many new spools' readings the derived weight is the mean of (R-7280-2).
+    #: How many readings the weight is the mean of (R-7280-2): empty spools' for a
+    #: ``weighed_empty`` weight, else new spools' (#7300).
     derived_count: int = 0
 
 
@@ -371,24 +375,30 @@ class BelowLabelResolution(BaseModel):
 
 
 class InsertWeightOffer(BaseModel):
-    """What accepting a new spool's weighing would make its insert's empty weight."""
+    """What accepting a new or an empty spool's weighing would make its insert's empty
+    weight."""
 
+    #: ``new_spool`` (#7280) or ``empty_spool`` (#7300).
+    kind: InsertReadingKind = "new_spool"
     insert_type_id: UUID
     insert_name: str
     spool_id: UUID
     reading_g: float
-    #: The spool's own label weight, else its type's (D1).
-    label_weight_g: int
-    #: ``reading_g - label_weight_g``, not rounded.
+    #: The spool's own label weight, else its type's (D1); ``None`` only for an empty
+    #: spool with neither.
+    label_weight_g: int | None
+    #: A new spool's ``reading_g - label_weight_g``, an empty spool's ``reading_g``; not
+    #: rounded.
     derived_g: float
     current_empty_weight_g: int
     current_basis: InsertWeightBasis
     placeholder: bool
-    #: The mean of the insert's readings with this one, rounded half up (D4).
+    #: The mean of the insert's readings of this kind with this one, rounded half up (D4).
     new_empty_weight_g: int
     #: The readings that mean uses, this one included.
     sample_count: int
-    #: Only for a placeholder or an earlier derived weight (R-7280-4).
+    #: Only for a placeholder or an earlier weight of the same kind (R-7280-4); an empty
+    #: spool's also over a derived weight (#7300).
     checked_by_default: bool
 
 
@@ -411,9 +421,12 @@ class InsertWeightCheck(BaseModel):
 
 
 class InsertWeightAccept(_In):
-    """A new spool's weighing: the filament, the empty spool and its insert."""
+    """A new spool's weighing (the filament, the empty spool and its insert), or with
+    ``empty`` an empty spool's (#7300)."""
 
     reading_g: Annotated[float, Field(gt=0, le=100_000)]
+    #: The spool's filament is used up: the reading is its empty weight (#7300).
+    empty: bool = False
     #: The offer's ``new_empty_weight_g``: when the mean under the locks is another, the
     #: accept is refused (409 ``insert_weight_changed``) and nothing is written (#7450-2).
     new_empty_weight_g: Annotated[int, Field(gt=0)] | None = None

@@ -2089,14 +2089,22 @@ _INSERT_WEIGHT_RULE = (
     "empty weight offers `tared` alone, so the default is `tared`). "
     "The other reasons: `archived` (the spool), `no_insert` (no insert, or an archived "
     "one), `no_label_weight`, `used`, `not_full`, `not_above_label`, `derived_too_heavy`, "
-    "`mean_below_1g`."
+    "`mean_below_1g`.\n\n"
+    "With `empty` the spool's filament is used up and the reading is its empty spool and "
+    "insert (#7300): none of the new-spool conditions apply, and no label weight is needed. "
+    "The offer's `kind` is `empty_spool`, its `derived_g` the reading, and its "
+    "`new_empty_weight_g` the mean of the insert's empty spools' readings with this one, "
+    "basis `weighed_empty`. The reasons: `archived`, `no_insert`, `derived_too_heavy` (the "
+    "reading is above the label weight) and `mean_below_1g`. An empty spool's offer is "
+    "checked by default over a placeholder, `derived` or `weighed_empty` weight; a new "
+    "spool's is not over a `weighed_empty` one."
 )
 
 
 @router.get(
     "/spools/{spool_id}/insert-weight-offer",
     response_model=m.InsertWeightCheck,
-    summary="Check a new spool's weighing for its insert's empty weight",
+    summary="Check a new or an empty spool's weighing for its insert's empty weight",
     description=(
         "Reads only. `reading_g` is the scale's reading of the whole spool: filament, empty "
         "spool and insert. `filament_g` is the reading less the insert's empty weight now "
@@ -2106,7 +2114,8 @@ _INSERT_WEIGHT_RULE = (
         "`below_label` answer is the choice the weighing's `resolution` names.\n\n"
         "The offer's `new_empty_weight_g` is the mean of the insert's readings with this one, "
         "rounded half up. `checked_by_default` is true only for a placeholder weight or an "
-        "earlier derived one; nothing changes the insert until "
+        "earlier weight of the same kind (an empty spool's also over a derived one); nothing "
+        "changes the insert until "
         "`POST /filament/spools/{spool_id}/insert-weight` accepts it.\n\n"
         "The weighing itself is still `POST /filament/spools/{spool_id}/events`, unchanged. "
         "404 for no such spool; 422 when `reading_g` is missing, not above 0, or above 100000."
@@ -2116,8 +2125,9 @@ async def insert_weight_offer(
     filament: FilamentDep,
     spool_id: UUID,
     reading_g: Annotated[float, Query(gt=0, le=100_000)],
+    empty: bool = False,
 ) -> m.InsertWeightCheck:
-    check = await asyncio.to_thread(filament.insert_weights.check, spool_id, reading_g)
+    check = await asyncio.to_thread(filament.insert_weights.check, spool_id, reading_g, empty=empty)
     if check is None:
         raise _no_spool(spool_id)
     return check
@@ -2126,11 +2136,12 @@ async def insert_weight_offer(
 @router.post(
     "/spools/{spool_id}/insert-weight",
     response_model=m.InsertWeightAccepted,
-    summary="Accept a new spool's weighing as its insert's empty weight",
+    summary="Accept a new or an empty spool's weighing as its insert's empty weight",
     description=(
-        "Keeps the reading as this spool's one row for its insert (a second accept "
-        "replaces it) and sets the insert's `empty_weight_g` to the mean of its rows, "
-        "basis `derived`. It books no ledger event and calls no Bambuddy; the insert "
+        "Keeps the reading as this spool's one row of its kind for its insert (a second "
+        "accept replaces it) and sets the insert's `empty_weight_g` to the mean of its rows "
+        "of that kind: basis `derived` for a new spool, `weighed_empty` with `empty` "
+        "(#7300). It books no ledger event and calls no Bambuddy; the insert "
         "reaches Bambuddy only by the usual sync (#7280).\n\n"
         f"{_INSERT_WEIGHT_RULE} Every condition is checked again under the spool's and the "
         "insert's row locks.\n\n"
@@ -2151,6 +2162,7 @@ async def accept_insert_weight(
             filament.insert_weights.accept,
             spool_id,
             body.reading_g,
+            empty=body.empty,
             expected_g=body.new_empty_weight_g,
         )
     except InsertWeightChangedError as exc:

@@ -21,6 +21,7 @@ import {
   getTag,
   getType,
   importSpools,
+  acceptInsertWeight,
   insertWeightOffer,
   listCatalog,
   listEvents,
@@ -771,6 +772,23 @@ describe('the spools CSV import (Task 15)', () => {
   it('needs a key to write', async () => {
     const body = JSON.stringify({ rows: [{ material: 'PLA' }], dry_run: false })
     expect(await refusal(request('/filament/spools/import', { method: 'POST', body }))).toMatchObject({ status: 428 })
+  })
+})
+
+describe("an empty spool's reading as its insert's weight (#7300)", () => {
+  it('offers the reading itself, refuses one above the label, and a used spool may give it', async () => {
+    const check = await insertWeightOffer(spoolId(9), 182, true)
+    expect(check.offer).toMatchObject({ kind: 'empty_spool', derived_g: 182, new_empty_weight_g: 182 })
+    expect((await insertWeightOffer(spoolId(9), 1200, true)).reason).toBe('derived_too_heavy')
+    expect((await insertWeightOffer(spoolId(9), 182)).offer).toBeNull()
+  })
+
+  it('an accept sets the weight as weighed empty, and a new spool reading does not change it', async () => {
+    await acceptInsertWeight(spoolId(9), 182, 182, true)
+    const insert = (await listCatalog('insert-types')).find((one) => one.id === IT.CARDBOARD)
+    expect(insert).toMatchObject({ empty_weight_g: 182, empty_weight_basis: 'weighed_empty', derived_count: 1 })
+    const newSpool = await insertWeightOffer(spoolId(9), 1200)
+    expect(newSpool.offer).toMatchObject({ kind: 'new_spool', checked_by_default: false })
   })
 })
 

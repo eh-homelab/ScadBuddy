@@ -1,4 +1,4 @@
-"""An insert's empty weight from a new spool's weighing (#7280)."""
+"""An insert's empty weight from a new spool's weighing (#7280) or an empty one's (#7300)."""
 
 from __future__ import annotations
 
@@ -128,10 +128,19 @@ def test_the_weight_is_the_mean_rounded_half_up() -> None:
 
 
 def test_only_a_placeholder_or_a_derived_weight_is_checked_by_default() -> None:
-    assert checked_by_default("derived", False) is True
-    assert checked_by_default("catalog", True) is True
-    assert checked_by_default("person", False) is False
-    assert checked_by_default("weighed_empty", False) is False
+    assert checked_by_default("derived", False, "new_spool") is True
+    assert checked_by_default("catalog", True, "new_spool") is True
+    assert checked_by_default("person", False, "new_spool") is False
+    assert checked_by_default("weighed_empty", False, "new_spool") is False
+
+
+def test_an_empty_spool_is_checked_over_a_derived_or_weighed_weight() -> None:
+    """#7300: an empty spool's weighing is the better number than a new one's."""
+    assert checked_by_default("derived", False, "empty_spool") is True
+    assert checked_by_default("weighed_empty", False, "empty_spool") is True
+    assert checked_by_default("catalog", True, "empty_spool") is True
+    assert checked_by_default("catalog", False, "empty_spool") is False
+    assert checked_by_default("person", False, "empty_spool") is False
 
 
 # -- the store -----------------------------------------------------------------------
@@ -463,3 +472,112 @@ def test_an_accept_naming_another_weight_is_refused(pg_pool: PgPool) -> None:
     assert _insert_row(pg_pool, insert).derived_count == 1
     done = store.accept(second, 1160, expected_g=155)
     assert done is not None and done.empty_weight_g == 155
+
+
+# -- an empty spool's weighing (#7300) -------------------------------------------------
+
+
+@pg
+def test_an_empty_spool_offers_its_reading_as_the_weight(pg_pool: PgPool) -> None:
+    insert = _insert(pg_pool)
+    spool = _spool(pg_pool, insert, grams_left=0)
+    check = _store(pg_pool).check(spool, 182, empty=True)
+    assert check is not None and check.reason is None
+    offer = check.offer
+    assert offer is not None
+    assert (offer.kind, offer.derived_g, offer.new_empty_weight_g) == ("empty_spool", 182, 182)
+    assert (offer.sample_count, offer.label_weight_g) == (1, 1000)
+    assert offer.checked_by_default is False  # over a catalog weight
+
+
+@pg
+def test_an_empty_spool_needs_no_label_and_no_unused_ledger(pg_pool: PgPool) -> None:
+    insert = _insert(pg_pool)
+    spool = _spool(pg_pool, insert, label_weight_g=None, grams_left=None)
+    FilamentSpoolStore(pg_pool).add_event(
+        spool, m.SpoolEventAdd(kind="weighed", grams=3), actor="ann"
+    )
+    check = _store(pg_pool).check(spool, 175.4, empty=True)
+    assert check is not None and check.offer is not None
+    assert check.offer.label_weight_g is None
+    assert check.offer.new_empty_weight_g == 175
+    # With no label weight, a full spool marked empty still sets no insert weight.
+    heavy = _store(pg_pool).check(spool, 1200, empty=True)
+    assert heavy is not None and (heavy.offer, heavy.reason) == (None, "derived_too_heavy")
+
+
+@pg
+def test_an_empty_reading_above_the_label_is_too_heavy(pg_pool: PgPool) -> None:
+    store = _store(pg_pool)
+    insert = _insert(pg_pool)
+    check = store.check(_spool(pg_pool, insert), 1150, empty=True)
+    assert check is not None and (check.offer, check.reason) == (None, "derived_too_heavy")
+    with pg_pool.connection() as conn:
+        conn.execute(
+            "UPDATE filament_insert_types SET archived_at = now() WHERE id = %s", (insert,)
+        )
+    check = store.check(_spool(pg_pool, insert), 180, empty=True)
+    assert check is not None and check.reason == "no_insert"
+
+
+@pg
+def test_accepting_empty_spools_averages_them_as_weighed_empty(pg_pool: PgPool) -> None:
+    store = _store(pg_pool)
+    insert = _insert(pg_pool)
+    new = _spool(pg_pool, insert)
+    assert store.accept(new, 1150) is not None
+    first, second = _spool(pg_pool, insert), _spool(pg_pool, insert)
+    check = store.check(first, 180, empty=True)
+    assert check is not None and check.offer is not None
+    # Over a derived weight, and the new spool's reading is not in the mean.
+    assert (check.offer.checked_by_default, check.offer.new_empty_weight_g) == (True, 180)
+    done = store.accept(first, 180, empty=True)
+    assert done is not None
+    assert (done.empty_weight_g, done.insert_type.empty_weight_basis) == (180, "weighed_empty")
+    done = store.accept(second, 183, empty=True, expected_g=182)
+    assert done is not None and (done.empty_weight_g, done.sample_count) == (182, 2)
+    row = _insert_row(pg_pool, insert)
+    assert (row.empty_weight_g, row.empty_weight_basis, row.derived_count) == (
+        182,
+        "weighed_empty",
+        2,
+    )
+    # A new spool's weighing does not replace a weighed-empty weight by default.
+    later = store.check(_spool(pg_pool, insert), 1150)
+    assert later is not None and later.offer is not None
+    assert later.offer.checked_by_default is False
+
+
+@pg
+def test_one_spool_keeps_a_new_and_an_empty_reading(pg_pool: PgPool) -> None:
+    store = _store(pg_pool)
+    insert = _insert(pg_pool)
+    spool = _spool(pg_pool, insert)
+    assert store.accept(spool, 1150) is not None
+    assert store.accept(spool, 181, empty=True) is not None
+    again = store.accept(spool, 179, empty=True)
+    assert again is not None and (again.empty_weight_g, again.sample_count) == (179, 1)
+    with pg_pool.connection() as conn:
+        kinds = conn.execute(
+            "SELECT kind FROM filament_insert_weight_readings WHERE spool_id = %s ORDER BY kind",
+            (spool,),
+        ).fetchall()
+    assert [r["kind"] for r in kinds] == ["empty_spool", "new_spool"]
+
+
+@pg
+def test_deleting_a_spool_recomputes_a_weighed_empty_weight(pg_pool: PgPool) -> None:
+    store, spools = _store(pg_pool), FilamentSpoolStore(pg_pool)
+    insert = _insert(pg_pool)
+    first, second = _spool(pg_pool, insert), _spool(pg_pool, insert)
+    assert store.accept(first, 1150) is not None
+    assert store.accept(first, 180, empty=True) is not None
+    assert store.accept(second, 190, empty=True) is not None
+    assert _insert_row(pg_pool, insert).empty_weight_g == 185
+    assert spools.delete(first) is True
+    row = _insert_row(pg_pool, insert)
+    assert (row.empty_weight_g, row.empty_weight_basis, row.derived_count) == (
+        190,
+        "weighed_empty",
+        1,
+    )
