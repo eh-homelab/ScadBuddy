@@ -52,7 +52,12 @@ from scadbuddy.slicing.process_values import applied_to_copy
 from scadbuddy.slicing.profiles import ProfileError, ProfileImageError
 from scadbuddy.slicing.start import start_native_slice
 from scadbuddy.slicing.store import HOLDER, NativeSlice, SliceSubjectError
-from scadbuddy.slicing.transfer import TransferRecordError, Transfers, TransferUnavailableError
+from scadbuddy.slicing.transfer import (
+    PendingPut,
+    TransferRecordError,
+    Transfers,
+    TransferUnavailableError,
+)
 from scadbuddy.store.content import BlobScope, ContentStore
 from scadbuddy.workflows.print_activities import raised_as
 from scadbuddy.workflows.print_models import (
@@ -322,6 +327,7 @@ class SliceActivities:
     @activity.defn(name=RECORD_ACTIVITY)
     async def slice_record(self, input: SliceRecordInput) -> SliceWorkflowResult:
         if input.cancelled:
+            await self._discard(input.put)
             failure = input.failure or "The slice was cancelled."
             await self._finish(
                 input.slice_id,
@@ -360,12 +366,18 @@ class SliceActivities:
             return await self._completed(
                 input.slice_id, input.reused_blob_key, input.reused_warnings, timed=False
             )
+        await self._discard(input.put)
         return await self._failed(
             input.slice_id,
             input.failure or "The slice failed.",
             refused=input.refused,
             failure_status=input.failure_status,
         )
+
+    async def _discard(self, put: PendingPut | None) -> None:
+        """A cancelled or failed slice's staged output deleted (#10764)."""
+        if put is not None and put.staged:
+            await self.slicing.transfers().discard_put(put)
 
     async def _finish(
         self,
