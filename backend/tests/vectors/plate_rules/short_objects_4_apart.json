@@ -1,0 +1,89 @@
+{
+  "about": "The same objects 4 mm apart: clear.",
+  "input": {
+    "printer": "Bambu Lab H2C",
+    "clearances": {
+      "max_radius": 96.0,
+      "radius": 49.0,
+      "height_to_rod": 47.4,
+      "height_to_lid": 201.0,
+      "dist_to_rod": 50.0,
+      "nozzle_height": 4.0,
+      "printable_height": 325.0,
+      "bed_exclude": [],
+      "wrapping_exclude": [
+        [
+          [
+            145.0,
+            310.0
+          ],
+          [
+            251.0,
+            310.0
+          ],
+          [
+            251.0,
+            326.0
+          ],
+          [
+            145.0,
+            326.0
+          ]
+        ]
+      ]
+    },
+    "sequence": "by object",
+    "skirt_mm": 0.0,
+    "wrapping_detection": false,
+    "objects": [
+      {
+        "id": "a",
+        "hull": [
+          [
+            50,
+            100
+          ],
+          [
+            70,
+            100
+          ],
+          [
+            70,
+            120
+          ],
+          [
+            50,
+            120
+          ]
+        ],
+        "height": 3
+      },
+      {
+        "id": "b",
+        "hull": [
+          [
+            74,
+            100
+          ],
+          [
+            94,
+            100
+          ],
+          [
+            94,
+            120
+          ],
+          [
+            74,
+            120
+          ]
+        ],
+        "height": 3
+      }
+    ]
+  },
+  "expected": {
+    "obj_distance": 1.9,
+    "warnings": []
+  }
+}

@@ -70,8 +70,8 @@ def clearance_for(model: str | None) -> Clearance | None:
     canonical = plate_for(model).model
     if canonical is None or canonical not in CLEARANCES:
         return None
-    radius, rod, lid = CLEARANCES[canonical]
-    return Clearance(canonical, radius, rod, lid)
+    found = CLEARANCES[canonical]
+    return Clearance(canonical, found.radius, found.height_to_rod, found.height_to_lid)
 
 
 @dataclass(frozen=True)

@@ -210,7 +210,10 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   document, #6275: `read_document` and `write_3mf`, which writes through `bambu3mf.py`'s
   pieces; `library/plate_documents.py` keeps it in the blob store, and Go core's area
   `plate-documents` serves it), `glb.py`, `thumbnail.py` (numpy
-  rasteriser for plate cover images), `plate.py`/`plate_profiles.py`, `jobs.py`
+  rasteriser for plate cover images), `plate.py`/`plate_profiles.py`, `plate_rules.py`
+  (Bambu Studio's by-object rules as warnings, each with its source line at the pinned
+  tag, and `clearances_for`, a printer's clearances from the image's profile tree, else
+  `plate_profiles.CLEARANCES`, #6274; its cases are also `tests/vectors/plate_rules/`), `jobs.py`
   (the render stages the worker's activities run; `render_job` runs them in one
   process, which the pipeline tests use), `job_models.py` (`Job`, `render_key`,
   `QueueFullError`), `submit.py` (`RenderService`, what the routes type against as
