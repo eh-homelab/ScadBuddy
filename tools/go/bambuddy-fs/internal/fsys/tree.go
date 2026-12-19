@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -99,6 +100,9 @@ type tree struct {
 
 	// released, if set, is called when a write handle's release has finished (tests).
 	released func()
+	// lookingUp, if set, is called by find between reading a queued write's record and
+	// making its node (tests).
+	lookingUp atomic.Pointer[func()]
 }
 
 // listing is one folder's entries by the names they show as.
@@ -558,12 +562,21 @@ func (d *dir) find(ctx context.Context, l view, name string, out *fuse.EntryOut)
 	}
 	if e := l.queued[name]; e != nil {
 		if rec, ok := d.tree.unsent.record(e); ok {
-			n := &file{tree: d.tree, file: api.File{Name: rec.Name, FolderID: rec.FolderID, Size: rec.Size, Created: rec.Created}, queued: e}
-			child := d.NewInode(ctx, n, fs.StableAttr{Mode: syscall.S_IFREG, Ino: queueIno(e.seq)})
-			if n, ok := child.Operations().(*file); ok {
-				n.bind(e)
-				n.attr(&out.Attr)
+			if hook := d.tree.lookingUp.Load(); hook != nil {
+				(*hook)()
 			}
+			n := &file{tree: d.tree, file: api.File{Name: rec.Name, FolderID: rec.FolderID, Size: rec.Size, Created: rec.Created}, queued: e}
+			if !d.tree.unsent.attach(e, n) {
+				// The write left the queue since its record was read: sent, it is a stored
+				// file in a current view, and a node bound to it would open its moved local
+				// copy (#10754); removed, the current view does not show it.
+				if l, errno := d.tree.view(ctx, d.id, current); errno == 0 {
+					return d.find(ctx, l, name, out)
+				}
+				return nil
+			}
+			child := d.NewInode(ctx, n, fs.StableAttr{Mode: syscall.S_IFREG, Ino: queueIno(e.seq)})
+			n.attr(&out.Attr)
 			return child
 		}
 	}

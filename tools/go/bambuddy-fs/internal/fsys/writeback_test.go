@@ -10,6 +10,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // Without --write-back, close waits for the upload and returns its error.
@@ -252,5 +253,51 @@ func TestWriteBackReadsAcrossTheUploadsFinish(t *testing.T) {
 			t.Fatal(msg)
 		default:
 		}
+	}
+}
+
+// A lookup that reads a queued write's record just before the retrier finishes its
+// upload finds the stored file, never a node of the entry whose local copy has moved
+// to the cache (#10754).
+func TestALookupAcrossTheUploadsFinishFindsTheStoredFile(t *testing.T) {
+	lib := newFakeLibrary()
+	lib.folder(4, "Top", 0)
+	state := t.TempDir()
+	mnt, root, released := retryingRoot(t, lib, Options{StateDir: state, WriteBack: true})
+	logs(t)
+	block := make(chan struct{})
+	lib.locked(func() { lib.uploading = func(int) { <-block } })
+	path := filepath.Join(mnt, "Top", "a.3mf")
+	if err := os.WriteFile(path, []byte("abc"), 0o644); err != nil {
+		close(block)
+		t.Fatalf("close: %v", err)
+	}
+	waitRelease(t, released)
+	top, ok := root.GetChild("Top").Operations().(*dir)
+	if !ok {
+		close(block)
+		t.Fatal("no Top")
+	}
+	// The kernel forgets the queued file's node, so the next lookup makes one in find.
+	top.RmChild("a.3mf")
+	if errno := top.NotifyEntry("a.3mf"); errno != 0 {
+		close(block)
+		t.Fatalf("entry invalidation: %v", errno)
+	}
+	var once sync.Once
+	hook := func() {
+		once.Do(func() {
+			close(block)
+			for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+				if left, err := ListUnsent(state); err == nil && len(left) == 0 {
+					return
+				}
+			}
+		})
+	}
+	root.tree.lookingUp.Store(&hook)
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != "abc" {
+		t.Fatalf("read: %q %v", data, err)
 	}
 }

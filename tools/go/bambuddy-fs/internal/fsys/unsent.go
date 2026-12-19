@@ -663,6 +663,19 @@ func (q *queue) rebase(id int, to api.File) {
 	}
 }
 
+// attach records n as the mount's node for e if e is still queued. The check and the
+// record are one step, so the node finish hands to sent is never one made for an
+// entry that already left the queue (#10754).
+func (q *queue) attach(e *entry, n *file) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if e.gone {
+		return false
+	}
+	e.node = n
+	return true
+}
+
 // bind records the mount's node for an entry.
 func (q *queue) bind(e *entry, n *file) {
 	q.mu.Lock()
