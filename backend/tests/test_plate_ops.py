@@ -11,6 +11,7 @@ import trimesh
 from pydantic import TypeAdapter, ValidationError
 
 from scadbuddy.render import plate_ops
+from scadbuddy.render.bambu3mf import plate_origin
 from scadbuddy.render.plate import DEFAULT_PLATE, PlateGeometry, Rect
 from scadbuddy.render.plate_document import (
     MESH_MEDIA_TYPE,
@@ -55,8 +56,17 @@ def _at(x: float, y: float, z: float = 0.0) -> list[float]:
     return [1, 0, 0, 0, 1, 0, 0, 0, 1, x, y, z]
 
 
+def _origin(index: int, count: int) -> np.ndarray:
+    """Plate ``index`` of ``count``'s origin in the project, on the default plate."""
+    return np.array([*plate_origin(index, count, DEFAULT_PLATE), 0.0])
+
+
+PL2 = _origin(2, 2)
+
+
 def _doc() -> tuple[PlateDocument, dict[str, bytes]]:
-    """Two plates: o1 (two parts) and o2 (in group g1) on pl1, o3 on pl2."""
+    """Two plates: o1 (two parts) and o2 (in group g1) on pl1, o3 on pl2, at (120, 120)
+    on pl2."""
     meshes: dict[str, bytes] = {}
     cube = _pointer(_box(), meshes)
     peg = _pointer(_box((4, 4, 20)), meshes)
@@ -69,7 +79,9 @@ def _doc() -> tuple[PlateDocument, dict[str, bytes]]:
     objects = {
         "o1": DocObject(id="o1", name="Body", transform=_at(100, 100), parts=["o1.p1", "o1.p2"]),
         "o2": DocObject(id="o2", name="Lid", transform=_at(140, 100), parts=["o2.p1"], group="g1"),
-        "o3": DocObject(id="o3", name="Peg", transform=_at(120, 120), parts=["o3.p1"]),
+        "o3": DocObject(
+            id="o3", name="Peg", transform=_at(PL2[0] + 120, PL2[1] + 120), parts=["o3.p1"]
+        ),
     }
     doc = PlateDocument(
         plates=[
@@ -531,3 +543,89 @@ def test_an_edited_document_writes_and_reads_back() -> None:
     assert read.plates[0].objects == applied.document.plates[0].objects
     assert read.objects["o4"].settings == {"wall_loops": "3"}
     assert read.objects["o3"].transform == pytest.approx(applied.document.objects["o3"].transform)
+
+
+def _on_plate(applied: Applied, meshes: dict[str, bytes], object_id: str) -> np.ndarray:
+    """The object's box in its plate's own coordinates."""
+    plates = applied.document.plates
+    index = next(i for i, p in enumerate(plates, start=1) if object_id in p.objects)
+    return np.asarray(_bounds(applied, meshes, object_id) - _origin(index, len(plates)))
+
+
+def test_arrange_packs_a_later_plate_on_its_own_bed() -> None:
+    doc, meshes = _doc()
+    applied = _apply(doc, meshes, {"op": "arrange", "plate": "pl2"})
+    low, high = _on_plate(applied, meshes, "o3")
+    area = DEFAULT_PLATE.usable
+    assert low[0] >= area.min_x - 1e-6 and low[1] >= area.min_y - 1e-6
+    assert high[0] <= area.max_x + 1e-6 and high[1] <= area.max_y + 1e-6
+    # Still clear of plate 1's bed, where o1 and o2 are.
+    assert _bounds(applied, meshes, "o3")[0][0] > DEFAULT_PLATE.size[0]
+
+
+def test_to_plate_keeps_the_spot_on_the_plate_it_moves_to() -> None:
+    doc, meshes = _doc()
+    applied = _apply(doc, meshes, {"op": "to_plate", "ids": ["o3"], "plate": "pl1"})
+    assert _on_plate(applied, meshes, "o3")[0][:2] == pytest.approx([120, 120])
+    applied = _apply(doc, meshes, {"op": "to_plate", "ids": ["o2"], "plate": "pl3"})
+    assert _on_plate(applied, meshes, "o2")[0][:2] == pytest.approx([140, 100])
+    assert _on_plate(applied, meshes, "o3")[0][:2] == pytest.approx([120, 120])
+
+
+def test_a_plate_whose_origin_moves_takes_its_objects() -> None:
+    doc, meshes = _doc()
+    # Three plates, then pl2 emptied and dropped: pl3 becomes the second plate.
+    applied = _apply(
+        doc,
+        meshes,
+        {"op": "to_plate", "ids": ["o2"], "plate": "pl3"},
+        {"op": "delete", "ids": ["o3"]},
+    )
+    assert [p.id for p in applied.document.plates] == ["pl1", "pl3"]
+    assert _on_plate(applied, meshes, "o2")[0][:2] == pytest.approx([140, 100])
+    assert _on_plate(applied, meshes, "o1")[0][:2] == pytest.approx([100, 100])
+
+
+def test_copies_on_a_later_plate_are_judged_on_its_bed() -> None:
+    doc, meshes = _doc()
+    applied = _apply(doc, meshes, {"op": "duplicate", "id": "o3", "count": 2})
+    assert applied.off_plate == []
+    applied = _apply(doc, meshes, {"op": "duplicate", "id": "o3", "count": 20})
+    copies = [o for o in applied.document.objects if o not in doc.objects]
+    past = [o for o in copies if _on_plate(applied, meshes, o)[1][0] > DEFAULT_PLATE.size[0]]
+    assert past
+    assert applied.off_plate == past
+
+
+def test_rotate_about_a_point_on_a_later_plate() -> None:
+    doc, meshes = _doc()
+    applied = _apply(
+        doc,
+        meshes,
+        {"op": "rotate", "ids": ["o3"], "axis": "z", "degrees": 180, "about": [120, 120, 0]},
+    )
+    low, high = _on_plate(applied, meshes, "o3")
+    assert low == pytest.approx([116, 116, 0])
+    assert high == pytest.approx([120, 120, 20])
+
+
+def test_a_written_two_plate_document_reads_back_on_its_plates() -> None:
+    doc, meshes = _doc()
+    applied = _apply(
+        doc,
+        meshes,
+        {"op": "duplicate", "id": "o3", "count": 1},
+        {"op": "arrange", "plate": "pl2"},
+    )
+    out = io.BytesIO()
+    write_3mf(applied.document, out, meshes={**meshes, **applied.meshes})
+    read = read_document(out.getvalue()).document
+    assert [p.objects for p in read.plates] == [p.objects for p in applied.document.plates]
+    back = Applied(read)
+    area = DEFAULT_PLATE.usable
+    for object_id in read.plates[1].objects:
+        low, high = _on_plate(back, meshes, object_id)
+        assert low[0] >= area.min_x - 1e-6 and low[1] >= area.min_y - 1e-6
+        assert high[0] <= area.max_x + 1e-6 and high[1] <= area.max_y + 1e-6
+    for object_id in read.plates[0].objects:
+        assert _bounds(back, meshes, object_id)[1][0] <= DEFAULT_PLATE.size[0]
