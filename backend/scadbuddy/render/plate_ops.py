@@ -707,12 +707,18 @@ class _Editor:
         objects = [self._object(object_id) for object_id in op.ids]
         first = objects[0]
         plate = self._plate_of(first.id)
-        at = plate.objects.index(first.id)
+        merging = set(op.ids)
+        # The merged object takes first's place in its plate's print order, among the
+        # objects that stay.
+        at = sum(1 for o in plate.objects[: plate.objects.index(first.id)] if o not in merging)
+        placed = self._placements()
         base = _matrix(first.transform)
         inverse = np.linalg.inv(base)
         moved: list[DocPart] = []
         for obj in objects:
-            relative = inverse @ _matrix(obj.transform)
+            # An object from another plate keeps its spot on its plate, on first's plate.
+            onto = _translation(placed[first.id] - placed[obj.id])
+            relative = inverse @ onto @ _matrix(obj.transform)
             for part_id in obj.parts:
                 part = self.doc.parts[part_id]
                 moved.append(
@@ -726,7 +732,7 @@ class _Editor:
         new_id = self._next_object_id()
         self._copy_object(first.model_copy(update={"group": None}), new_id, moved)
         self._made_from[new_id] = first.id
-        plate.objects.insert(min(at, len(plate.objects)), new_id)
+        plate.objects.insert(at, new_id)
         self._prune()
 
     def _set_filament(self, op: SetFilament) -> None:
