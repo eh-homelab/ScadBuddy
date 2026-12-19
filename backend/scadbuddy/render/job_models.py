@@ -28,8 +28,10 @@ StepState = Literal["pending", "running", "done", "failed", "cancelled"]
 #: piece key (`tests/test_workflow_models.py` fails when this has no entry there). 1: a
 #: template plate is written as its objects (#6245, #9663). 2: solids of one colour that
 #: touch along an edge get their own vertices (`render/solids.py` `apart_where_touching`,
-#: #10176).
-PLATE_WRITER = 2
+#: #10176). 3: a colour whose own solid render fails is written as the whole model less
+#: the other colours' solids, not the open split mesh (`render/solids.py`
+#: `whole_less_others`, #10745).
+PLATE_WRITER = 3
 
 
 class StepInfo(BaseModel):

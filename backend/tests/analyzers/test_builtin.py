@@ -337,6 +337,11 @@ def test_a_split_part_skipped_by_the_floating_check_gets_the_note() -> None:
     assert (found.key, found.severity) == ("SB1005:not-checked", "info")
     assert "split mesh" in found.message
     assert found.evidence[0].value == "open_part"
+    # #10745: it says which part, and what gives a closed one.
+    [part] = geometry.parts
+    assert f"part {part.part} ({part.colour})" in found.message
+    assert "render the model again" in found.message
+    assert found.location is not None and found.location.part == part.part
 
 
 def test_a_split_part_beside_a_checked_open_part_still_gets_the_note() -> None:

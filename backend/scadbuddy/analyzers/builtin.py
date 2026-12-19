@@ -428,10 +428,16 @@ _NOT_CHECKED = {
     "extent": "its size is not a number, or is past what the check reads",
     "work": "its mesh needs more work than the check allows",
     "open_part": (
-        "a part fell back to the preview's split mesh, whose seams are open, and the "
-        "check reads only closed parts"
+        "{parts} fell back to the preview's split mesh, whose seams are open, and the "
+        "check reads only closed parts. The slicer leaves out an open outline it cannot "
+        "close within 2 mm, and what stands on it there floats; render the model again "
+        "for a closed part"
     ),
 }
+
+
+def _split_parts(geometry: GeometryAnalysis) -> list[PartGeometry]:
+    return [part for part in geometry.parts if not part.edges_checked and part.triangles]
 
 
 def _skipped_why(geometry: GeometryAnalysis) -> str | None:
@@ -440,9 +446,13 @@ def _skipped_why(geometry: GeometryAnalysis) -> str | None:
     skipped = geometry.floating_skipped
     if skipped is None:
         return None
-    if skipped == "open_part" and all(part.edges_checked for part in geometry.parts):
+    if skipped != "open_part":
+        return _NOT_CHECKED[skipped]
+    split = _split_parts(geometry)
+    if not split:
         return None
-    return _NOT_CHECKED[skipped]
+    named = ", ".join(f"part {part.part} ({part.colour})" for part in split)
+    return _NOT_CHECKED[skipped].format(parts=named)
 
 
 def _floating(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDiagnostic]:
@@ -453,6 +463,7 @@ def _floating(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDiag
     why = _skipped_why(geometry)
     if why is not None:
         # Not checked is not clean: say so, as a note.
+        split = _split_parts(geometry) if geometry.floating_skipped == "open_part" else []
         return [
             analyzer.diagnose(
                 key="not-checked",
@@ -462,7 +473,13 @@ def _floating(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDiag
                     f"{why}. Where the slicer warns "
                     "of floating regions, its warning is the one to go by."
                 ),
-                location=DiagnosticLocation(kind="mesh"),
+                location=(
+                    DiagnosticLocation(
+                        kind="mesh", part=split[0].part, colour=split[0].colour, bbox=split[0].bbox
+                    )
+                    if len(split) == 1
+                    else DiagnosticLocation(kind="mesh")
+                ),
                 evidence=[
                     Evidence(
                         label="check skipped", value=geometry.floating_skipped, origin="geometry"
