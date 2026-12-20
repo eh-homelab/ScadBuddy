@@ -1203,13 +1203,16 @@ restore too), `…SupplierLinkBambuddy` (the Bambuddy pull's `link_bb_on`), `…
 `…OfferUpdate` (with `archived`, an archive or a restore in the same write, R-K3-16), `…OfferArchive`, `…OfferRestore`, `…PriceAdd` and `…PriceDelete`. Their reads
 are `GET /suppliers`, `/suppliers/stats`, `/suppliers/{id}`, `/suppliers/{id}/offers`,
 `/suppliers/{id}/price-sheet`, `/items/{id}/offers`, `/items/{id}/prices`, `/offers/{id}` and
-`/offers/{id}/prices`. The invoice writes are `…InvoiceCreate`, `…InvoiceUpdate`,
+`/offers/{id}/prices`. Both offer lists take `after` (an offer's id; 409 `cursor_stale` when no
+offer has it) and `limit` (1 to 500, every offer when absent), by SKU, and answer `total`
+(#11027). The invoice writes are `…InvoiceCreate`, `…InvoiceUpdate`,
 `…InvoiceLinesReplace`, `…InvoiceDelete`, `…InvoiceSetFile` (the blob key the API stored,
 R-K3-9), `…InvoiceConfirm` (every line's stock, offer and price point in one transaction,
 `store/confirm.go`) and `…InvoiceAmend` (a confirmed invoice's new lines and full header,
 `store/amend.go`: the confirmed lines keep their allocated cost unless `respread` is set; the
 answer lists each line's allocation before and after, and with `respread` each lot, unit and
-spool whose cost changed), and their reads `GET /invoices` (`?supplier_id=&status=`),
+spool whose cost changed), and their reads `GET /invoices` (`?supplier_id=&status=`, and `after` and `limit` as the offer
+lists take them, in its own order),
 `/invoices/review` (the confirmed invoices that miss lines, spec §6.7), `/invoices/{id}` and
 `/invoices/{id}/candidates`, and `POST /invoices/{id}/candidates` (a read with a body: the
 candidates of lines an amend will add, at the positions the amend gives them, #9277). An

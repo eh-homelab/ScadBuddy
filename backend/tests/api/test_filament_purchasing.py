@@ -965,6 +965,16 @@ def test_the_generic_reads_answer_gos_json(client: TestClient, go: Go) -> None:
     assert go.temporal.starts == []
 
 
+def test_the_inventory_invoice_list_passes_a_page_to_go(client: TestClient, go: Go) -> None:
+    """#11027: `after` and `limit` go to Go as sent, and Go's `total` comes back."""
+    go.reads["/invoices"] = (200, answer("InvoiceList"))
+    listed = client.get(f"{INVENTORY}/invoices", params={"after": MISSING, "limit": 1})
+    assert listed.json()["total"] == answer("InvoiceList")["total"] is not None
+    assert dict(go.seen[0].url.params) == {"after": MISSING, "limit": "1"}
+    for limit in (0, 501):
+        assert client.get(f"{INVENTORY}/invoices", params={"limit": limit}).status_code == 422
+
+
 def test_the_generic_writes_send_the_one_line_model(client: TestClient, go: Go) -> None:
     go.temporal.answers += [
         done(201, answer("SupplierCreate")),

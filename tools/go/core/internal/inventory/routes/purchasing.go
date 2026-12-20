@@ -37,6 +37,7 @@ type (
 	}
 	offerList struct {
 		Offers []wire.Offer `json:"offers"`
+		Total  int          `json:"total"`
 	}
 	priceList struct {
 		Prices []wire.PricePoint `json:"prices"`
@@ -88,12 +89,17 @@ func (s *reads) supplierOffers(r *http.Request, p crud.Params) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	page, err := queryPage(r)
+	if err != nil {
+		return nil, err
+	}
 	var out []wire.Offer
+	var total int
 	err = s.within(r, func(tx pgx.Tx) error {
-		out, err = store.SupplierOffers(r.Context(), tx, id, archived)
+		out, total, err = store.SupplierOffers(r.Context(), tx, id, archived, page)
 		return err
 	})
-	return offerList{out}, err
+	return offerList{out, total}, err
 }
 
 func (s *reads) priceSheet(r *http.Request, p crud.Params) (any, error) {
@@ -118,12 +124,17 @@ func (s *reads) itemOffers(r *http.Request, p crud.Params) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	page, err := queryPage(r)
+	if err != nil {
+		return nil, err
+	}
 	var out []wire.Offer
+	var total int
 	err = s.within(r, func(tx pgx.Tx) error {
-		out, err = store.ItemOffers(r.Context(), tx, id, archived)
+		out, total, err = store.ItemOffers(r.Context(), tx, id, archived, page)
 		return err
 	})
-	return offerList{out}, err
+	return offerList{out, total}, err
 }
 
 func (s *reads) itemPrices(r *http.Request, p crud.Params) (any, error) {

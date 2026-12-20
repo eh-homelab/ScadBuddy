@@ -477,3 +477,25 @@ func TestAPricePerKgRoundsHalfToEven(t *testing.T) {
 		t.Fatalf("%v", pp)
 	}
 }
+
+func TestTheOfferListsPageBySku(t *testing.T) {
+	f := newFixture(t)
+	sid := supplier(f, "McMaster")
+	a, b := item(f, "hardware", "M3 bolt"), item(f, "hardware", "M3 nut")
+	// One SKU covers both items, so the item's name orders them.
+	kitNut, kitBolt := offer(f, sid, b, "KIT-1"), offer(f, sid, a, "kit-1")
+	first := offer(f, sid, a, "A-1")
+	want := strings.Join([]string{id(first), id(kitBolt), id(kitNut)}, ",")
+	got, totals := pages(f, "/suppliers/"+sid+"/offers", "offers")
+	same(t, []any{strings.Join(got, ",")}, want)
+	same(t, totals, float64(3), float64(3), float64(3), float64(3))
+	got, _ = pages(f, "/items/"+a+"/offers", "offers")
+	same(t, []any{strings.Join(got, ",")}, id(first)+","+id(kitBolt))
+	if all := f.read("/suppliers/"+sid+"/offers", 200); all["total"] != float64(3) || len(listOf(all, "offers")) != 3 {
+		t.Fatalf("%v", all)
+	}
+	if got := f.read("/items/"+a+"/offers?after="+noID, 409); got["code"] != "cursor_stale" {
+		t.Fatalf("%v", got)
+	}
+	f.read("/suppliers/"+sid+"/offers?limit=0", 422)
+}

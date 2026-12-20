@@ -22,6 +22,7 @@ import {
   wrote,
 } from './inventory.js'
 import { INVENTORY_UI_PATH_NOTE } from './inventoryLinks.js'
+import { backendPage, PAGED, pageInput } from './pagination.js'
 import { defineTool, json, ToolError, type Tool } from './registry.js'
 
 // Purchasing for every item (#9006, K3 plan Task 15; spec 2026-11-21-inventory-and-purchasing-design.md
@@ -207,9 +208,16 @@ const generic: Tool[] = [
       'Supplier offers of items of any kind, filament included, by SKU, each with its pack (`pack_size` units of ' +
       "`pack_uom`), its purchase `url` and its newest pack price (`latest_price`, in major units of its `currency`). Give " +
       "`item_id` for an item's offers or `supplier_id` for a supplier's (one SKU may cover several items, a bundle); with " +
-      "`archived`, archived offers too. Give `offer_id` for that offer's pack prices instead, newest first." +
+      "`archived`, archived offers too; these list by SKU and page. Give `offer_id` for that offer's pack prices instead, " +
+      `newest first, all at once (no \`limit\` or \`cursor\`).${PAGED}` +
       INVENTORY_UI_PATH_NOTE,
-    input: z.object({ item_id: itemId.optional(), supplier_id: supplierId.optional(), offer_id: offerId.optional(), archived: z.boolean().default(false) }),
+    input: z.object({
+      item_id: itemId.optional(),
+      supplier_id: supplierId.optional(),
+      offer_id: offerId.optional(),
+      archived: z.boolean().default(false),
+      ...pageInput,
+    }),
     risk: 'read',
     source: SOURCE,
     routes: [
@@ -217,22 +225,25 @@ const generic: Tool[] = [
       'GET /api/v1/inventory/suppliers/{supplier_id}/offers',
       'GET /api/v1/inventory/offers/{offer_id}/prices',
     ],
-    handler: async ({ item_id, supplier_id, offer_id, archived }, { backend }) => {
+    handler: async (args, { backend }) => {
+      const { item_id, supplier_id, offer_id, archived } = args
       const by = oneOf({ item_id, supplier_id, offer_id })
       if (by === 'offer_id') {
+        if (args.limit !== undefined || args.cursor !== undefined) throw new ToolError('`limit` and `cursor` page the offers, not an offer\'s prices')
         return answer(await ok(backend.GET('/api/v1/inventory/offers/{offer_id}/prices', { params: { path: { offer_id: offer_id! } } }), `list the prices of offer ${offer_id}`))
       }
-      if (by === 'supplier_id') {
-        return answer(
-          await ok(
-            backend.GET('/api/v1/inventory/suppliers/{supplier_id}/offers', { params: { path: { supplier_id: supplier_id! }, query: { archived } } }),
-            `list the offers of supplier ${supplier_id}`,
-          ),
-        )
-      }
-      return answer(
-        await ok(backend.GET('/api/v1/inventory/items/{item_id}/offers', { params: { path: { item_id: item_id! }, query: { archived } } }), `list the offers of item ${item_id}`),
-      )
+      const listed = await backendPage(args, (offer: { id: string }) => offer.id, 'offer_list', async ({ limit, after }) => {
+        const query = { archived, limit, ...(after === undefined ? {} : { after }) }
+        const body =
+          by === 'supplier_id'
+            ? await ok(
+                backend.GET('/api/v1/inventory/suppliers/{supplier_id}/offers', { params: { path: { supplier_id: supplier_id! }, query } }),
+                `list the offers of supplier ${supplier_id}`,
+              )
+            : await ok(backend.GET('/api/v1/inventory/items/{item_id}/offers', { params: { path: { item_id: item_id! }, query } }), `list the offers of item ${item_id}`)
+        return { items: body.offers, total: body.total ?? null }
+      })
+      return answer({ offers: listed.items, next_cursor: listed.next_cursor, total: listed.total })
     },
   }),
 
@@ -373,13 +384,22 @@ const generic: Tool[] = [
     description:
       'Invoices of every kind of good, newest `invoice_date` first. Filter by `supplier_id` and `status` (`draft` or ' +
       '`confirmed`). Each has `difference` (its total less its lines and shipping), `reconciles`, `line_count`, ' +
-      '`spool_count` and a `file` pointer. Money is a decimal string.',
-    input: z.object({ supplier_id: supplierId.optional(), status: z.enum(['draft', 'confirmed']).optional() }),
+      `\`spool_count\` and a \`file\` pointer. Money is a decimal string.${PAGED}`,
+    input: z.object({ supplier_id: supplierId.optional(), status: z.enum(['draft', 'confirmed']).optional(), ...pageInput }),
     risk: 'read',
     source: SOURCE,
     routes: ['GET /api/v1/inventory/invoices'],
-    handler: async ({ supplier_id, status }, { backend }) =>
-      json(await ok(backend.GET('/api/v1/inventory/invoices', { params: { query: { supplier_id, status } } }), 'list the invoices')),
+    handler: async (args, { backend }) => {
+      const { supplier_id, status } = args
+      const listed = await backendPage(args, (invoice: { id: string }) => invoice.id, 'invoice_list', async ({ limit, after }) => {
+        const body = await ok(
+          backend.GET('/api/v1/inventory/invoices', { params: { query: { supplier_id, status, limit, ...(after === undefined ? {} : { after }) } } }),
+          'list the invoices',
+        )
+        return { items: body.invoices, total: body.total ?? null }
+      })
+      return json({ invoices: listed.items, next_cursor: listed.next_cursor, total: listed.total })
+    },
   }),
 
   defineTool({

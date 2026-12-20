@@ -94,6 +94,23 @@ func pathUUID(p crud.Params, name string) (string, error) {
 		Msg: "Input should be a valid UUID, invalid character: expected an optional prefix of `urn:uuid:` followed by [0-9a-fA-F-]"})
 }
 
+// pageMax is the most rows a paged list read answers at once (#11027).
+const pageMax = 500
+
+// queryPage is a list read's after (a row's id) and limit (1 to pageMax; 0, every row, when
+// the request names none).
+func queryPage(r *http.Request) (store.Page, error) {
+	after, err := queryUUID(r, "after")
+	if err != nil {
+		return store.Page{}, err
+	}
+	limit, given, err := crud.QueryInt(r, "limit", 1, pageMax)
+	if err != nil || !given {
+		return store.Page{After: after}, err
+	}
+	return store.Page{After: after, Limit: int(limit)}, nil
+}
+
 func queryUUID(r *http.Request, name string) (string, error) {
 	values := r.URL.Query()[name]
 	if len(values) == 0 {
