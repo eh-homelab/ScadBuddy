@@ -942,22 +942,41 @@ async def _queued_closes(shut: Sized, count: int) -> None:
     raise AssertionError(f"{len(shut)} of {count} queued closes ran")
 
 
+class _ArmedTimeouts:
+    """`lan`'s ``asyncio``, which keeps each timeout `lan` arms, so a test can make the
+    running one expire at the point it chooses, however long the steps before took (#11104)."""
+
+    def __init__(self) -> None:
+        self.armed: list[asyncio.Timeout] = []
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(asyncio, name)
+
+    def timeout(self, delay: float | None) -> asyncio.Timeout:
+        armed = asyncio.timeout(delay)
+        self.armed.append(armed)
+        return armed
+
+
 async def test_a_cut_connect_is_shut(linked: _Linked, monkeypatch: pytest.MonkeyPatch) -> None:
     """The broker takes the connection, and the client waits for its CONNACK past
     `MQTT_TIMEOUT`: the connect is cut inside ``__aenter__`` with nothing entered, and its
-    socket is closed at once, not left open until the broker's keepalive."""
+    socket is closed at once, not left open until the broker's keepalive. The timeout
+    expires at the CONNACK wait itself, so a slow connect before it cannot cut first."""
     shut = _spy_force_close(monkeypatch)
     held: list[Any] = []
+    timeouts = _ArmedTimeouts()
 
     class HeldAtConnack(aiomqtt.Client):
         async def _wait_for(self, fut: Any, timeout: float | None) -> Any:
             if fut is self._connected:
                 held.append(self._client.socket())
+                timeouts.armed[-1].reschedule(asyncio.get_running_loop().time())
                 await asyncio.Event().wait()
             return await super()._wait_for(fut, timeout)
 
     monkeypatch.setattr(aiomqtt, "Client", HeldAtConnack)
-    monkeypatch.setattr(lan_module, "MQTT_TIMEOUT", 1.0)
+    monkeypatch.setattr(lan_module, "asyncio", timeouts)
     with pytest.raises(TimeoutError):
         await _ask(linked, ams_get_rfid(0, 0, "71"))
     await _queued_closes(shut, 1)
