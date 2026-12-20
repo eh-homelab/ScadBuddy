@@ -107,6 +107,53 @@ describe('BrowseLibraryDialog (#7338)', () => {
     expect(await within(dialog).findByRole('button', { name: 'part-60.3mf' })).toBeInTheDocument()
   })
 
+  it('does not call a hit in a subfolder of the searched folder elsewhere (#10969)', async () => {
+    const { user, dialog } = draw()
+    await user.click(await within(dialog).findByRole('treeitem', { name: 'Spec' }))
+    await user.type(within(dialog).getByRole('textbox', { name: 'Search files' }), 'drawer')
+    const hit = await within(dialog).findByRole('button', { name: 'drawer-label.3mf' })
+    expect(hit).not.toHaveTextContent('Not in Spec')
+    expect(hit.closest('li')).not.toHaveClass('opacity-60')
+  })
+
+  it("keeps a folder's pages read so far when a type chip is pressed (#10969)", async () => {
+    const reads = vi.spyOn(api, 'listLibraryPage')
+    const { user, dialog } = draw()
+    await user.click(await within(dialog).findByRole('treeitem', { name: 'Bulk' }))
+    expect(names(await files(dialog))).toHaveLength(60)
+    await user.click(within(dialog).getByRole('button', { name: 'Show more' }))
+    expect(await within(dialog).findByRole('button', { name: 'part-60.3mf' })).toBeInTheDocument()
+    const before = reads.mock.calls.length
+
+    await user.click(within(within(dialog).getByRole('group', { name: 'Type' })).getByRole('button', { name: '3MF' }))
+    expect(within(dialog).getByRole('button', { name: 'part-60.3mf' })).toBeInTheDocument()
+    expect(reads.mock.calls.length).toBe(before)
+  })
+
+  it("says more files match when Python's name-only search answered fewer than it matched (#10969)", async () => {
+    setLibrarySearchServed(false)
+    const real = api.searchLibrary
+    vi.spyOn(api, 'searchLibrary').mockImplementation(async (query, signal) => ({ ...(await real(query, signal)), total: 999 }))
+    const { user, dialog } = draw()
+    await user.click(await within(dialog).findByRole('treeitem', { name: 'Raegan' }))
+    await user.type(within(dialog).getByRole('textbox', { name: 'Search files' }), 'keychain')
+    expect(await within(dialog).findByTestId('browse-truncated')).toHaveTextContent('More files match; narrow the search.')
+  })
+
+  it('stops offering Show more when the next page of a folder comes back empty (#10969)', async () => {
+    const real = api.listLibraryPage
+    vi.spyOn(api, 'listLibraryPage').mockImplementation(async (query, page) => {
+      const listing = await real(query, page)
+      return page.after === undefined ? listing : { ...listing, files: [] }
+    })
+    const { user, dialog } = draw()
+    await user.click(await within(dialog).findByRole('treeitem', { name: 'Bulk' }))
+    expect(names(await files(dialog))).toHaveLength(60)
+    await user.click(within(dialog).getByRole('button', { name: 'Show more' }))
+    await vi.waitFor(() => expect(within(dialog).queryByRole('button', { name: 'Show more' })).toBeNull())
+    expect(names(await files(dialog))).toHaveLength(60)
+  })
+
   it('says when the folders could not be read, and reads them again', async () => {
     let fail = true
     const real = api.listLibraryPage
