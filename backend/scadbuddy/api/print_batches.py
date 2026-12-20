@@ -188,6 +188,8 @@ async def get_pending_batches(batches: PrintBatchesDep) -> list[PrintBatch]:
 async def get_batch(
     batch_id: BatchIdPath, batches: PrintBatchesDep, runs: PrintRunsDep
 ) -> PrintBatch:
+    # An unknown id is a 404 before Temporal is asked (#10943).
+    await _batch(batches, batch_id)
     # The workflow's state before the batch: a workflow that has closed has committed its
     # last write, so the batch read after it shows what Queue all did. The batch read
     # first could be from before that write, answered as ended (#10929).
