@@ -492,6 +492,142 @@ func TestUpdateOAuthAccountRaceLost(t *testing.T) {
 	}
 }
 
+const movesFixture = `{"numStartups":7,"approvedAccountMoves":{"login:x:y>login:z:w":true},"knownAccounts":{"a1":{"organizations":{"o1":"One"}},"a2":{"organizations":{"o1":"One","o2":"Two"}},"b2":{"organizations":{"o1":"One"}}},"z":"last"}`
+
+var wantMoves = []string{
+	"login:x:y>login:z:w",
+	"login:a1:o1>login:b2:o1",
+	"login:a2:o1>login:b2:o1",
+	"login:a2:o2>login:b2:o1",
+}
+
+// approvedMoves reads approvedAccountMoves from the file.
+func approvedMoves(t *testing.T, p string) map[string]any {
+	t.Helper()
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var f struct {
+		Moves map[string]any `json:"approvedAccountMoves"`
+	}
+	if err := json.Unmarshal(b, &f); err != nil {
+		t.Fatal(err)
+	}
+	return f.Moves
+}
+
+func checkMoves(t *testing.T, p string, want []string) {
+	t.Helper()
+	got := approvedMoves(t, p)
+	if len(got) != len(want) {
+		t.Fatalf("approvedAccountMoves = %v, want keys %v", got, want)
+	}
+	for _, k := range want {
+		if got[k] != true {
+			t.Fatalf("approvedAccountMoves = %v, want %q true", got, k)
+		}
+	}
+}
+
+func TestApproveAccountMovesAddsEveryOtherPair(t *testing.T) {
+	p := homeFile(t, movesFixture)
+	added, err := ApproveAccountMoves(p, "b2", "o1")
+	if err != nil || added != 3 {
+		t.Fatalf("added=%d err=%v, want 3", added, err)
+	}
+	checkMoves(t, p, wantMoves)
+	b, _ := os.ReadFile(p)
+	if !bytes.Contains(b, []byte(`"numStartups":7`)) || !bytes.Contains(b, []byte(`"z":"last"`)) {
+		t.Fatalf("file = %s", b)
+	}
+	st, _ := os.Stat(p)
+	if st.Mode().Perm() != 0o644 {
+		t.Fatalf("mode = %v, want the old 0644", st.Mode().Perm())
+	}
+}
+
+func TestApproveAccountMovesWritesNothingWhenApproved(t *testing.T) {
+	p := homeFile(t, movesFixture)
+	if _, err := ApproveAccountMoves(p, "b2", "o1"); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(p, old, old); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(p)
+	added, err := ApproveAccountMoves(p, "b2", "o1")
+	if err != nil || added != 0 {
+		t.Fatalf("added=%d err=%v, want 0", added, err)
+	}
+	after, _ := os.ReadFile(p)
+	st, _ := os.Stat(p)
+	if !bytes.Equal(before, after) || !st.ModTime().Equal(old) {
+		t.Fatalf("the file changed: %s", after)
+	}
+}
+
+func TestApproveAccountMovesNoKnownAccounts(t *testing.T) {
+	p := homeFile(t, homeFixture)
+	added, err := ApproveAccountMoves(p, "b2", "o1")
+	if err != nil || added != 0 {
+		t.Fatalf("added=%d err=%v, want 0", added, err)
+	}
+	if b, _ := os.ReadFile(p); string(b) != homeFixture {
+		t.Fatalf("file = %s", b)
+	}
+}
+
+func TestApproveAccountMovesSkipsMalformedAccounts(t *testing.T) {
+	p := homeFile(t, `{"knownAccounts":{"a1":"x","a3":{},"a4":{"organizations":{"o1":"One"}}}}`)
+	added, err := ApproveAccountMoves(p, "b2", "o1")
+	if err != nil || added != 1 {
+		t.Fatalf("added=%d err=%v, want 1", added, err)
+	}
+	checkMoves(t, p, []string{"login:a4:o1>login:b2:o1"})
+}
+
+func TestApproveAccountMovesRetriesAfterARace(t *testing.T) {
+	p := homeFile(t, movesFixture)
+	calls := 0
+	afterOAuthWrite = func(path string) {
+		calls++
+		if calls == 1 {
+			if err := os.WriteFile(path, []byte(movesFixture), 0o644); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	t.Cleanup(func() { afterOAuthWrite = nil })
+	if _, err := ApproveAccountMoves(p, "b2", "o1"); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 {
+		t.Fatalf("writes = %d, want 2", calls)
+	}
+	checkMoves(t, p, wantMoves)
+}
+
+func TestApproveAccountMovesRaceLost(t *testing.T) {
+	p := homeFile(t, movesFixture)
+	calls := 0
+	afterOAuthWrite = func(path string) {
+		calls++
+		if err := os.WriteFile(path, []byte(movesFixture), 0o644); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { afterOAuthWrite = nil })
+	_, err := ApproveAccountMoves(p, "b2", "o1")
+	if !errors.Is(err, ErrRaceLost) {
+		t.Fatalf("err = %v", err)
+	}
+	if calls != 4 {
+		t.Fatalf("writes = %d, want 1 and 3 retries", calls)
+	}
+}
+
 func TestLoginChanged(t *testing.T) {
 	fastLocks(t)
 	dir := configDir(t, credsFixture)

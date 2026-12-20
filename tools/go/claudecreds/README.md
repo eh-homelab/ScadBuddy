@@ -111,6 +111,12 @@ Claude Code's own locks (#7989). The facts are design §3 and Claude Code 2.1.33
   with the old mode and, where the process may set them, the old user and group, and
   renames it, reads the file again, and tries again at most 3 times. Then it returns
   `ErrRaceLost`.
+- `ApproveAccountMoves(path, account, org)` adds Claude Code's "don't ask again" answer
+  to its account dialog (#10960) to `~/.claude.json`: the `approvedAccountMoves` key
+  `login:<from account>:<from org>>login:<account>:<org>`, value `true`, from every
+  account and organization in the file's `knownAccounts` to the given one. Without it, a
+  session of another account sends nothing and waits at that dialog. It writes as
+  `UpdateOAuthAccount` does, and writes nothing when every key is already there.
 - No error or log names a token or the file's contents; errors name the path and the
   step.
 

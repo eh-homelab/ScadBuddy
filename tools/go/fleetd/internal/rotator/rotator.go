@@ -1454,6 +1454,18 @@ func (r *Rotator) oauthAccount(d *dir, l *Lease) {
 	if err := claudecreds.UpdateOAuthAccount(d.homeJSON, acct); err != nil {
 		slog.Warn("fleetd: updating oauthAccount failed; sessions still switch on .credentials.json", "config_dir", d.path, "err", err)
 	}
+	// Without an approval, a live session of another account sends nothing and waits at
+	// Claude Code's account dialog (#10960). The approval's key needs the organization.
+	org, _ := acct["organizationUuid"].(string)
+	if org == "" {
+		return
+	}
+	added, err := claudecreds.ApproveAccountMoves(d.homeJSON, acct["accountUuid"].(string), org)
+	if err != nil {
+		slog.Warn("fleetd: approving Claude Code's account moves failed; a session of another account may wait at its account dialog", "config_dir", d.path, "err", err)
+	} else if added > 0 {
+		slog.Info("fleetd: approved Claude Code's account moves to the new login", "config_dir", d.path, "added", added)
+	}
 }
 
 // record queues POST /rotations. Once it is recorded, the check of told (the sessions that

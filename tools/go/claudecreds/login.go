@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"sync"
 	"time"
 )
@@ -61,8 +62,8 @@ var (
 	ErrLocksNotHeld = errors.New("claudecreds: the login locks are not held")
 	// ErrNoLogin means .credentials.json has no claudeAiOauth.
 	ErrNoLogin = errors.New("claudecreds: no claudeAiOauth in the file")
-	// ErrRaceLost means another writer replaced oauthAccount after each try.
-	ErrRaceLost = errors.New("claudecreds: another writer kept replacing oauthAccount")
+	// ErrRaceLost means another writer undid the change to ~/.claude.json after each try.
+	ErrRaceLost = errors.New("claudecreds: another writer kept undoing the change to .claude.json")
 )
 
 type lockSpec struct {
@@ -562,6 +563,100 @@ func UpdateOAuthAccount(homeJSONPath string, account map[string]any) error {
 		}
 	}
 	return fmt.Errorf("%w: %s", ErrRaceLost, homeJSONPath)
+}
+
+// ApproveAccountMoves adds Claude Code's "don't ask again" answers to its account
+// dialog to ~/.claude.json (homeJSONPath). Without one, a session of another account
+// sends nothing and waits at that dialog. It adds the approvedAccountMoves key
+// "login:<account>:<org>>login:<toAccount>:<toOrg>", value true, for every account and
+// organization in knownAccounts except the pair (toAccount, toOrg). It skips a
+// knownAccounts entry it cannot read. It writes as UpdateOAuthAccount does, keeps every
+// other key and approval, and retries at most 3 times while a key is missing; then it
+// returns ErrRaceLost. It writes nothing when every key is already true, and nothing
+// when toAccount or toOrg is empty. It returns how many keys its last write added.
+func ApproveAccountMoves(homeJSONPath, toAccount, toOrg string) (int, error) {
+	if toAccount == "" || toOrg == "" {
+		return 0, nil
+	}
+	const retries = 3
+	added := 0
+	for try := 0; ; try++ {
+		st, err := os.Stat(homeJSONPath)
+		if err != nil {
+			return 0, fmt.Errorf("claudecreds: %s: stat: %w", homeJSONPath, err)
+		}
+		ms, err := readObject(homeJSONPath)
+		if err != nil {
+			if try == 0 || try > retries {
+				return 0, err
+			}
+			continue // another writer's file, maybe half written; try again
+		}
+		moves, missing := missingMoves(ms, toAccount, toOrg)
+		if len(missing) == 0 {
+			return added, nil
+		}
+		if try > retries {
+			return 0, fmt.Errorf("%w: %s", ErrRaceLost, homeJSONPath)
+		}
+		for _, k := range missing {
+			moves = setMember(moves, k, json.RawMessage("true"))
+		}
+		ms = setMember(ms, "approvedAccountMoves", encodeObject(moves))
+		if err := writeAtomic(homeJSONPath, encodeObject(ms), st.Mode().Perm(), st); err != nil {
+			return 0, err
+		}
+		added = len(missing)
+		if afterOAuthWrite != nil {
+			afterOAuthWrite(homeJSONPath)
+		}
+	}
+}
+
+// missingMoves returns the file's approvedAccountMoves members and, in sorted order,
+// the keys from each knownAccounts account and organization to (toAccount, toOrg) that
+// are not true there.
+func missingMoves(ms []member, toAccount, toOrg string) ([]member, []string) {
+	var moves []member
+	if raw, ok := getMember(ms, "approvedAccountMoves"); ok {
+		moves, _ = parseObject(raw) // not an object: Claude Code cannot read it either
+	}
+	var known map[string]json.RawMessage
+	if raw, ok := getMember(ms, "knownAccounts"); ok {
+		_ = json.Unmarshal(raw, &known)
+	}
+	accounts := make([]string, 0, len(known))
+	for a := range known {
+		accounts = append(accounts, a)
+	}
+	sort.Strings(accounts)
+	to := "login:" + toAccount + ":" + toOrg
+	var missing []string
+	for _, a := range accounts {
+		var entry struct {
+			Organizations map[string]json.RawMessage `json:"organizations"`
+		}
+		if json.Unmarshal(known[a], &entry) != nil {
+			continue
+		}
+		orgs := make([]string, 0, len(entry.Organizations))
+		for o := range entry.Organizations {
+			orgs = append(orgs, o)
+		}
+		sort.Strings(orgs)
+		for _, o := range orgs {
+			from := "login:" + a + ":" + o
+			if from == to {
+				continue
+			}
+			k := from + ">" + to
+			var approved bool
+			if raw, ok := getMember(moves, k); !ok || json.Unmarshal(raw, &approved) != nil || !approved {
+				missing = append(missing, k)
+			}
+		}
+	}
+	return moves, missing
 }
 
 func readObject(path string) ([]member, error) {
