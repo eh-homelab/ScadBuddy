@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -942,7 +945,7 @@ func TestARecordedChunkPastCoresStateIsTheLastChunk(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer h.Close()
-	if !u.rewritten(h, 16, got) {
+	if !u.rewritten(h, 16, stateOf(got)) {
 		t.Fatal("a rewrite of the recorded chunk was not seen")
 	}
 }
@@ -1024,4 +1027,81 @@ func TestAPasteStaysUnderTheSessionCoreHoldsItUnder(t *testing.T) {
 	if _, ok := u.done[key(session, p.Path)]; !ok || core.begins != 1 {
 		t.Fatalf("begins %d, done %v", core.begins, u.done)
 	}
+}
+
+// What the uploader keeps of core's state of a file is the fields it reads and the digests
+// as bytes, in one value: no second copy of the session id, path or kind its key holds
+// (#9659: the map held 28 MB on a machine with a long history).
+func TestTheUploadersStatesKeepLittlePerFile(t *testing.T) {
+	core := newCore()
+	const n = 5000
+	digest := strings.Repeat("ab", 32)
+	for i := range n {
+		s := core.state(fmt.Sprintf("subagents/agent-%06d.jsonl", i), "transcript")
+		s.UploadedBytes, s.Generation = 4096, 1
+		s.LastChunk = &registry.Chunk{Offset: 2048, Size: 2048, SHA256: digest}
+	}
+	// The smallest of several measures: another goroutine of the test binary may allocate
+	// while one runs, which only adds to it.
+	retained := func(keep func() any) uint64 {
+		least := uint64(math.MaxUint64)
+		for range 5 {
+			var before, after runtime.MemStats
+			runtime.GC()
+			runtime.ReadMemStats(&before)
+			kept := keep()
+			runtime.GC()
+			runtime.ReadMemStats(&after)
+			runtime.KeepAlive(kept)
+			if after.HeapAlloc > before.HeapAlloc {
+				least = min(least, (after.HeapAlloc-before.HeapAlloc)/n)
+			} else {
+				least = 0
+			}
+		}
+		return least
+	}
+	// The baseline is core's states as the registry client decodes them, by the same key.
+	whole := retained(func() any {
+		list, _, err := jsonCore{core}.Files(context.Background(), "m", 0, n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := make(map[string]registry.FileState)
+		for _, s := range list {
+			m[key(s.SessionID, s.Path)] = s
+		}
+		return m
+	})
+	kept := retained(func() any {
+		u := New(jsonCore{core}, "m", Options{})
+		if err := u.load(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if len(u.states) != n {
+			t.Fatalf("%d states", len(u.states))
+		}
+		return u
+	})
+	// A difference, not a ratio: the race detector adds the same bytes per file to both.
+	if kept+150 > whole {
+		t.Fatalf("the uploader keeps %d bytes per file; core's decoded states take %d", kept, whole)
+	}
+}
+
+// jsonCore answers Files as the registry client does, decoded from JSON, so each state's
+// strings are its own.
+type jsonCore struct{ *fakeCore }
+
+func (c jsonCore) Files(ctx context.Context, m string, after int64, limit int) ([]registry.FileState, bool, error) {
+	list, more, err := c.fakeCore.Files(ctx, m, after, limit)
+	if err != nil {
+		return nil, false, err
+	}
+	b, err := json.Marshal(list)
+	if err != nil {
+		return nil, false, err
+	}
+	var out []registry.FileState
+	return out, more, json.Unmarshal(b, &out)
 }

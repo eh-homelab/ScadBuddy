@@ -17,7 +17,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -84,6 +83,9 @@ type head struct {
 	version     string
 	branch      string
 	continuedIn string
+	// tail is where the next read of the end starts: just past the last line end read, so a
+	// growing transcript's end is read once.
+	tail int64
 }
 
 // history is the sessions of each paste in a config dir's history.jsonl, read as it grows.
@@ -111,8 +113,10 @@ type Scanner struct {
 	now      func() time.Time
 	lastFull time.Time
 	places   map[string]place
-	ended    map[string]Row
-	endedFs  map[string][]File
+	// The last full scan's sessions, as Scan returns them: endedRows by session id,
+	// endedFiles by session id and path. A scan copies them; nothing changes them.
+	endedRows  []Row
+	endedFiles []File
 }
 
 // NewScanner is a Scanner of o.
@@ -124,7 +128,7 @@ func NewScanner(o Options) *Scanner {
 		o.FullEvery = DefaultFullEvery
 	}
 	return &Scanner{o: o, heads: map[string]head{}, hist: map[string]*history{}, skipped: map[string]bool{},
-		now: time.Now, places: map[string]place{}, ended: map[string]Row{}, endedFs: map[string][]File{}}
+		now: time.Now, places: map[string]place{}}
 }
 
 // DefaultTmpRoot is Claude Code's per-user temporary dir, /tmp/claude-<uid>: each session's
@@ -156,7 +160,8 @@ func (s *Scanner) Scan(ctx context.Context) Result {
 		s.full()
 		s.lastFull = now
 	}
-	rows := map[string]Row{}
+	liveIDs := make(map[string]bool, len(live))
+	var liveRows []Row
 	var files []File
 	// A live session's scratchpad may be new since the full scan: the tmp root is read once a
 	// scan for the live sessions that have no tmp dir.
@@ -171,7 +176,7 @@ func (s *Scanner) Scan(ctx context.Context) Result {
 		tmps = s.tmpDirs(func(id string) bool { return noTmp[id] })
 	}
 	for _, r := range live {
-		if _, dup := rows[r.SessionID]; dup {
+		if liveIDs[r.SessionID] {
 			continue
 		}
 		r.Live = true
@@ -189,14 +194,9 @@ func (s *Scanner) Scan(ctx context.Context) Result {
 				}
 			}
 		}
-		rows[r.SessionID] = r
+		liveIDs[r.SessionID] = true
+		liveRows = append(liveRows, r)
 		files = append(files, s.files(r.SessionID, true, p)...)
-	}
-	for id, r := range s.ended {
-		if _, isLive := rows[id]; !isLive {
-			rows[id] = r
-			files = append(files, s.endedFs[id]...)
-		}
 	}
 	for _, dir := range s.o.ConfigDirs {
 		// A paste several sessions used is listed once, under the first of them that has a row,
@@ -204,14 +204,14 @@ func (s *Scanner) Scan(ctx context.Context) Result {
 		for hash, ids := range s.pastes(dir) {
 			var with []string
 			for _, id := range ids {
-				if _, ok := rows[id]; ok {
+				if _, ok := s.places[id]; ok || liveIDs[id] {
 					with = append(with, id)
 				}
 			}
 			if len(with) == 0 {
 				continue
 			}
-			id, r := with[0], rows[with[0]]
+			id := with[0]
 			path := filepath.Join(dir, "paste-cache", hash+".txt")
 			st, err := os.Lstat(path)
 			if err != nil || !st.Mode().IsRegular() {
@@ -221,28 +221,42 @@ func (s *Scanner) Scan(ctx context.Context) Result {
 				s.skip(path, "it is larger than the upload limit")
 				continue
 			}
-			files = append(files, File{SessionID: id, Path: "paste-cache/" + hash + ".txt", Abs: path, Live: r.Live,
+			files = append(files, File{SessionID: id, Path: "paste-cache/" + hash + ".txt", Abs: path, Live: liveIDs[id],
 				MediaType: "text/plain", Size: st.Size(), ModTime: st.ModTime(), Ino: uint64(inode(st)), Sessions: with})
 		}
 	}
-	out := Result{Files: files}
-	for _, r := range rows {
-		out.Rows = append(out.Rows, r)
+	// The live rows come sorted by session id from Scan, and the ended ones from full; the
+	// files are the few live ones merged into the ended ones, each slice made at its size.
+	out := Result{Rows: make([]Row, 0, len(liveRows)+len(s.endedRows)),
+		Files: make([]File, 0, len(files)+len(s.endedFiles))}
+	out.Rows = append(out.Rows, liveRows...)
+	for _, r := range s.endedRows {
+		if !liveIDs[r.SessionID] {
+			out.Rows = append(out.Rows, r)
+		}
 	}
-	sort.Slice(out.Rows, func(i, j int) bool {
-		if out.Rows[i].Live != out.Rows[j].Live {
-			return out.Rows[i].Live
+	slices.SortStableFunc(files, byFile)
+	i := 0
+	for _, f := range s.endedFiles {
+		if liveIDs[f.SessionID] {
+			continue
 		}
-		return out.Rows[i].SessionID < out.Rows[j].SessionID
-	})
-	sort.SliceStable(out.Files, func(i, j int) bool {
-		a, b := out.Files[i], out.Files[j]
-		if a.SessionID != b.SessionID {
-			return a.SessionID < b.SessionID
+		for i < len(files) && byFile(files[i], f) <= 0 {
+			out.Files = append(out.Files, files[i])
+			i++
 		}
-		return a.Path < b.Path
-	})
+		out.Files = append(out.Files, f)
+	}
+	out.Files = append(out.Files, files[i:]...)
 	return out
+}
+
+// byFile orders files by session id, then path.
+func byFile(a, b File) int {
+	if c := strings.Compare(a.SessionID, b.SessionID); c != 0 {
+		return c
+	}
+	return strings.Compare(a.Path, b.Path)
 }
 
 // isDir is whether path is a dir and not a symlink.
@@ -354,11 +368,17 @@ func (s *Scanner) full() {
 			places[id] = p
 		}
 	}
-	files := map[string][]File{}
-	for id, p := range places {
-		files[id] = s.files(id, false, p)
+	rows := make([]Row, 0, len(ended))
+	for _, r := range ended {
+		rows = append(rows, r)
 	}
-	s.places, s.ended, s.endedFs = places, ended, files
+	slices.SortFunc(rows, func(a, b Row) int { return strings.Compare(a.SessionID, b.SessionID) })
+	var files []File
+	for _, r := range rows {
+		files = append(files, s.files(r.SessionID, false, places[r.SessionID])...)
+	}
+	slices.SortStableFunc(files, byFile)
+	s.places, s.endedRows, s.endedFiles = places, rows, slices.Clip(files)
 }
 
 // files is a session's transcript, its subagents' transcripts, its uploads, and its
@@ -481,9 +501,15 @@ func (s *Scanner) head(path string, st os.FileInfo) head {
 	}
 	if size > 0 {
 		start := max(size-tailMax, 0)
+		if h.tail <= size {
+			start = max(start, h.tail)
+		}
 		if b, err := readAt(f, start, size-start); err == nil {
 			if c := continuedIn(b); c != "" {
 				h.continuedIn = c
+			}
+			if i := bytes.LastIndexByte(b, '\n'); i >= 0 {
+				h.tail = start + int64(i) + 1
 			}
 		}
 	}

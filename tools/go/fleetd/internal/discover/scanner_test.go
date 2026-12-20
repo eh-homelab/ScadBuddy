@@ -2,12 +2,15 @@ package discover
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 )
 
 // Between full scans the live sessions' files are read again and the ended sessions are
@@ -108,5 +111,73 @@ func TestASkippedFileThatIsGoneIsForgotten(t *testing.T) {
 	s.Scan(context.Background())
 	if s.skipped[big] {
 		t.Fatal("a gone file is still in skipped")
+	}
+}
+
+// A scan between full scans copies the ended sessions' rows and files once, into slices of
+// their final size, and builds no map of them (#9659: on a machine with a long history the
+// rebuild allocated about 4 MB/s).
+func TestAScanBetweenFullScansCopiesTheEndedSessionsOnce(t *testing.T) {
+	cfg := t.TempDir()
+	project := filepath.Join(cfg, "projects", "-work")
+	const sessions = 2000
+	for i := range sessions {
+		id := fmt.Sprintf("%08x-0000-4000-8000-000000000000", i)
+		write(t, filepath.Join(project, id+".jsonl"), `{"cwd":"/work/old"}`+"\n")
+	}
+	s := NewScanner(Options{ConfigDirs: []string{cfg}, ProcRoot: t.TempDir(), GitTimeout: time.Second,
+		TmpRoot: filepath.Join(cfg, "no-tmp"), FullEvery: time.Hour})
+	at := time.Unix(1_800_000_000, 0)
+	s.now = func() time.Time { return at }
+	if got := s.Scan(context.Background()); len(got.Rows) != sessions || len(got.Files) != sessions {
+		t.Fatalf("full scan: %d rows, %d files", len(got.Rows), len(got.Files))
+	}
+	at = at.Add(10 * time.Second)
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	got := s.Scan(context.Background())
+	runtime.ReadMemStats(&after)
+	if len(got.Rows) != sessions || len(got.Files) != sessions {
+		t.Fatalf("between: %d rows, %d files", len(got.Rows), len(got.Files))
+	}
+	copies := uint64(sessions) * uint64(unsafe.Sizeof(Row{})+unsafe.Sizeof(File{}))
+	if used := after.TotalAlloc - before.TotalAlloc; used > copies+copies/4+64<<10 {
+		t.Fatalf("a scan between full scans allocated %d bytes for %d bytes of rows and files", used, copies)
+	}
+}
+
+// A growing transcript's end is read from the last line end read before, not a whole tail
+// window each time (#9659), and a continued-in entry in the new lines is still found.
+func TestAGrowingTranscriptsEndIsReadOnce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), sessionLive+".jsonl")
+	write(t, path, `{"cwd":"/work"}`+"\n"+strings.Repeat(`{"type":"user","message":"`+strings.Repeat("x", 1000)+`"}`+"\n", 200))
+	s := NewScanner(Options{})
+	st, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.head(path, st)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(`{"type":"continued-in","continuedInSessionId":"` + sessionNext + `"}` + "\n"); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	if st, err = os.Lstat(path); err != nil {
+		t.Fatal(err)
+	}
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	h := s.head(path, st)
+	runtime.ReadMemStats(&after)
+	if h.continuedIn != sessionNext {
+		t.Fatalf("continued in %q", h.continuedIn)
+	}
+	if used := after.TotalAlloc - before.TotalAlloc; used > 16<<10 {
+		t.Fatalf("reading one new line allocated %d bytes", used)
 	}
 }
