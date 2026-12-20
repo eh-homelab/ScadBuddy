@@ -160,7 +160,7 @@ export function TrayQuestion({ tray, spools, held, onAssigned, onDecline, ...tar
     try {
       if (spool.archived_at != null) {
         // #8840 review: only the native link moves the spool into the tray, so only it restores
-        // with no place. Bambuddy's path records the tray in Bambuddy and leaves ScadBuddy's
+        // with no place. Bambuddy's path (assignTraySpool) writes nothing to Bambuddy and leaves ScadBuddy's
         // place as it was, so its restore puts the spool back in its old place.
         const failed = await restoreSpool(spool.id, { forTray: target.native != null })
         if (run !== runs.current) return

@@ -49,8 +49,8 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
         "bambuddy_api_key": SettingDoc(
             "API key",
             "Needs Read Status, Manage Library and Manage Queue; Manage Projects for"
-            " projects, Manage Archives for print photos and Manage Inventory to record a"
-            " tray's spool.",
+            " projects, Manage Archives for print photos and Manage Inventory for the"
+            " filament sync's writes.",
         ),
         "bambuddy_render_api_key": SettingDoc(
             "Render worker API key",
