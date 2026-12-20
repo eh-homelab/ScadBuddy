@@ -10,7 +10,6 @@ import { ok } from './call.js'
 import { command } from './command.js'
 import { catalogRowRef, PROPERTY_RULES, propertyChanges, propertySet, savedProperties, setPropertiesAfter } from './entities.js'
 import { linkingTools, type LinkKind } from './filamentLinks.js'
-import { aliasOf } from './purchasing.js'
 import {
   catalogNames,
   kindPropertyTexts,
@@ -3415,9 +3414,4 @@ const linked: Tool[] = linkingTools(tools, {
   filament_preset_rebase: 'preset',
 })
 
-/** The filament forms of the purchasing reads are aliases for one release (#9006 K3, R-K3-8; #9011 removes them). */
-export const filamentTools: Tool[] = [
-  ...linked,
-  aliasOf('purchasing_metrics', 'filament_purchasing_metrics'),
-  aliasOf('cost_per_unit', 'filament_cost_per_kg'),
-]
+export const filamentTools: Tool[] = linked

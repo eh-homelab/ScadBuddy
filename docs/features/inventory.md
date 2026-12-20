@@ -209,7 +209,7 @@ invoice lines and line links (`tools/go/core/internal/inventory/store`). Each wr
 Standalone Activity `inventory.<Name>` on the queue `inventory`; each read is a core CRUD
 route. `api/inventory_purchasing.py` serves `/api/v1/inventory/suppliers`, `/invoices`,
 `/invoice-lines`, `/prices` and an item's price history. `api/filament_purchasing.py` keeps
-the `/api/v1/filament/*` contract for one release (R-K3-8; #9011 removes it).
+the `/api/v1/filament/*` contract (R-K3-8).
 
 **One line model** (ruling 6 of #7068). Every line has the same fields: `kind` (`stock`,
 `expense` or `asset`), an `item_id` of any kind or a `proposed_item`, an `offer_id`,
@@ -625,12 +625,7 @@ costs, so a person approves each call. The built-in invoice import flow's grant
 (`backend/scadbuddy/api/flows.py` `BUILTIN_GRANT_TOOLS`) admits `invoice_confirm` and
 `invoice_receive_owed`. The `purchasing` skill (`plugins/scadbuddy/skills/purchasing/SKILL.md`)
 and the invoice import's first message (`agent/src/filament/invoiceImportPrompt.ts`) use these
-tools for lines of any kind. The old names (`inventory_offer_*`, the `filament_*` purchasing
-tools, `filament_purchasing_metrics` and `filament_cost_per_kg`) are aliases for one release:
-the same tool, with a description that starts "Alias of `<name>` for one release" (R-K3-8;
-#9011 removes them). Settings' tool access treats an alias and its tool as one tool: a switch
-or a tier set on any of its names applies to every name, and where several names hold one,
-the strictest applies (`agent/src/access/resolver.ts` `withAliases`).
+tools for lines of any kind.
 
 `invoice_proposal` is `read`: it asks Go's proposal route what a draft's PDF says and writes nothing
 ([Import with the flow](#import-with-the-flow)). `invoice_import_claim` is `write`: it runs

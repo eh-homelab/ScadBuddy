@@ -33,10 +33,6 @@ import { defineTool, json, ToolError, type Tool } from './registry.js'
 // retried call writes once. A write that runs past 15 s answers 202 (`wrote`), and the tool never
 // sends it again. Reads are `read`; writes are `write`; confirm and amend make stock and costs, so
 // they are `outward`. Nothing here reaches Bambuddy except through the filament sync (D16).
-//
-// The old names (the `filament_*` purchasing tools, `filament_purchasing_metrics`,
-// `filament_cost_per_kg` and `inventory_offer_*`) are aliases for one release (R-K3-8): the same
-// tool under the old name (`aliasOf`). #9011 removes them with the compatibility views.
 
 const SOURCE = "ScadBuddy's purchasing records"
 
@@ -59,8 +55,7 @@ const LINE_FIELDS =
   'the line takes instead of new stock (invoice_candidates lists them). Money is a decimal string.'
 
 // A line's fields are the API's `InvoiceLineInput` (backend/scadbuddy/inventory/purchasing_models.py).
-// The API checks their values and refuses any other field. The shape names them so that `aliasOf`
-// can refuse an old field in a line by name.
+// The API checks their values and refuses any other field.
 const line = z.looseObject(
   Object.fromEntries(
     [
@@ -947,80 +942,4 @@ export const purchasingTools: Tool[] = [
     LINKS,
   ),
   ...generic.filter((t) => !(t.name in LINKS)),
-]
-
-const byName = new Map(purchasingTools.map((t) => [t.name, t]))
-
-/** The fields of `value` that `shape` does not name, each as its path after `prefix`. */
-function unknownFields(shape: z.ZodRawShape, value: unknown, prefix: string): string[] {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) return []
-  return Object.entries(value).flatMap(([key, field]) =>
-    Object.hasOwn(shape, key) ? nestedUnknown(shape[key] as z.ZodType, field, `${prefix}${key}`) : [`${prefix}${key}`],
-  )
-}
-
-/**
- * The fields of `value` that `schema` does not name: an object's fields against its shape, and
- * each element of an array of objects against the element's shape. A record has no shape, so
- * nothing in it is named.
- */
-function nestedUnknown(schema: z.ZodType, value: unknown, path: string): string[] {
-  let inner: z.ZodType = schema
-  // Each wrapper that keeps its inner schema's shape is looked through.
-  while (
-    inner instanceof z.ZodOptional ||
-    inner instanceof z.ZodNullable ||
-    inner instanceof z.ZodDefault ||
-    inner instanceof z.ZodPrefault ||
-    inner instanceof z.ZodCatch ||
-    inner instanceof z.ZodReadonly
-  ) {
-    inner = inner.unwrap() as z.ZodType
-  }
-  if (inner instanceof z.ZodObject) return unknownFields(inner.shape, value, `${path}.`)
-  if (inner instanceof z.ZodArray && Array.isArray(value)) {
-    const element = inner.element as z.ZodType
-    return value.flatMap((item) => nestedUnknown(element, item, `${path}[]`))
-  }
-  return []
-}
-
-/**
- * The purchasing tool `target` under its old `name` for one release (R-K3-8): the same input,
- * handler, tier and routes; the description says which tool it stands for, and `aliasOf` names
- * it, so Settings' access overrides treat the two as one tool (access/resolver.ts `withAliases`).
- * #9011 removes it. It reads `byName` when its caller's module loads, so `filament*.ts` call it at
- * load and this module must never import from them: that cycle would leave `byName` unset here.
- */
-export function aliasOf(target: string, name: string): Tool {
-  const tool = byName.get(target)
-  if (!tool) throw new Error(`no purchasing tool ${target}`)
-  const label = `Old name: ${name.replaceAll('_', ' ')}`
-  // An old field the new tool does not take (`type_id`, `update_spool_ids`, ...) is refused by
-  // name, never dropped: a saved call that used it would else run with less than it asked for.
-  // A field nested in an object or in an array's elements is named by its path (`lines[].type_id`).
-  const checked = (args: unknown): unknown => {
-    const unknown = [...new Set(unknownFields(tool.shape, args, ''))]
-    if (unknown.length > 0) throw new ToolError(`${name} is now \`${target}\`, which does not take ${unknown.map((key) => `\`${key}\``).join(', ')}: see its input`)
-    return args
-  }
-  return {
-    ...tool,
-    name,
-    label,
-    annotations: { ...tool.annotations, title: label },
-    aliasOf: target,
-    description: `Alias of \`${target}\` for one release; call \`${target}\`. ${tool.description}`,
-    summarize: (args) => tool.summarize(checked(args)),
-    prepareApproval: async (args, ctx, needs) => tool.prepareApproval(checked(args), ctx, needs),
-    parse: (args) => tool.parse(checked(args)),
-    execute: async (args, ctx) => tool.execute(checked(args), ctx),
-  }
-}
-
-/** The `inventory_offer_*` names, aliases of the offer tools. */
-export const inventoryOfferAliases: Tool[] = [
-  aliasOf('offer_list', 'inventory_offer_list'),
-  aliasOf('offer_upsert', 'inventory_offer_upsert'),
-  aliasOf('price_add', 'inventory_offer_price_add'),
 ]

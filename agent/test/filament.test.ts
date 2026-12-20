@@ -2029,9 +2029,7 @@ describe('filament history and metrics tools', () => {
     ['filament_spool_history'],
     ['filament_forecast'],
     ['filament_metrics'],
-    ['filament_purchasing_metrics'],
     ['filament_material_number_stats'],
-    ['filament_cost_per_kg'],
   ])('%s is read tier', (name) => {
     expect(tool(name).risk).toBe('read')
     expect(tool(name).gated).toBe(false)
@@ -2078,7 +2076,7 @@ describe('filament history and metrics tools', () => {
     expect(seen).toEqual(['?dimension=brand', '?bucket=week&since=2026-01-01&until=2026-02-01'])
   })
 
-  it('sends the purchasing range to the inventory route (#9006 K3: an alias of purchasing_metrics)', async () => {
+  it('sends the purchasing range to the inventory route (#9006 K3)', async () => {
     const seen: string[] = []
     server.use(
       http.get(`${BACKEND}/api/v1/inventory/metrics/purchasing`, ({ request }) => {
@@ -2086,7 +2084,7 @@ describe('filament history and metrics tools', () => {
         return HttpResponse.json({ ok: true })
       }),
     )
-    await runTool(tool('filament_purchasing_metrics'), { since: '2026-01-01' }, ctx())
+    await runTool(tool('purchasing_metrics'), { since: '2026-01-01' }, ctx())
     expect(seen).toEqual(['?since=2026-01-01'])
   })
 
@@ -2111,7 +2109,7 @@ describe('filament history and metrics tools', () => {
 
   it.each([['2026-13-45'], ['2026-02-30']])('refuses the impossible date %s', (day) => {
     expect(() => tool('filament_metrics').parse({ since: day })).toThrow()
-    expect(() => tool('filament_purchasing_metrics').parse({ until: day })).toThrow()
+    expect(() => tool('purchasing_metrics').parse({ until: day })).toThrow()
   })
 
   it('accepts a leap day', () => {

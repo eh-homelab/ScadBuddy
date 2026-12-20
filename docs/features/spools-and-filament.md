@@ -182,7 +182,7 @@ number" section reads `GET /filament/metrics/material-numbers`
 Bambuddy calls `material_number`; archived types of the same code count under it. Each row
 gives the types, the spools in stock, their grams and value at cost (Go's, as above), and the grams the
 range's prints used, counted as the Consumption chart counts them. The agent reads them
-with `cost_per_unit` (`filament_cost_per_kg` is its alias for one release, #9011) and
+with `cost_per_unit` and
 `filament_material_number_stats`.
 
 Filament presets are ScadBuddy's own (#7176, plan

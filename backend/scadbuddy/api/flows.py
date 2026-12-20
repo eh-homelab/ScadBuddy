@@ -1592,13 +1592,10 @@ async def agent_tool_names(flows: Flows) -> set[str]:
 #: build registers those versions with (#8774). A person still approves such a call by hand
 #: in any other flow; only the grant is refused: a run's at a start, an approval or an
 #: inherit from its parent run, and a trigger's standing grant (#9866). It lists
-#: `invoice_confirm` and the old name the agent keeps for it
-#: (`agent/src/tools/filamentPurchasing.ts` `ALIASES`), and `invoice_receive_owed`
-#: (#8778); a new name for one of them is added here too. A rule names its tool exactly
-#: (`flows/grants.py` `admits`).
+#: `invoice_confirm` and `invoice_receive_owed` (#8778); a new name for one of them is added
+#: here too. A rule names its tool exactly (`flows/grants.py` `admits`).
 BUILTIN_GRANT_TOOLS: dict[str, dict[str, Any]] = {
     "invoice_confirm": INVOICE_IMPORT_FLOW.author,
-    "filament_invoice_confirm": INVOICE_IMPORT_FLOW.author,
     "invoice_receive_owed": INVOICE_IMPORT_FLOW.author,
 }
 

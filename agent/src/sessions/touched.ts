@@ -346,14 +346,12 @@ export const EXTRACTORS: Readonly<Record<string, Extractor>> = {
   order_item_source_retry_import: () => [],
   // Parts (#5543): the order's audit line records them.
   order_item_parts_set: () => [],
-  // The inventory (#7067): kinds, items, offers, lots and units are records of their own, on
+  // The inventory (#7067): kinds, items, lots and units are records of their own, on
   // the Inventory pages; every stock change is a move in the item's own stock line, and a
   // re-cost writes an event to each order it changes.
   inventory_kind_upsert: () => [],
   inventory_item_upsert: () => [],
   inventory_item_archive: () => [],
-  inventory_offer_upsert: () => [],
-  inventory_offer_price_add: () => [],
   inventory_lot_receive: () => [],
   inventory_lot_update: () => [],
   inventory_lot_recost: () => [],
@@ -863,21 +861,10 @@ export const TOUCHES_NOTHING: ReadonlySet<string> = new Set([
   // #8244: a device call is no recorded resource kind.
   'device_call',
   'device_call_confirm',
-  // Purchasing (#6266: suppliers, products, price points, invoices, the shopping list) is
-  // no recorded resource kind either; an invoice's spools are in each spool's ledger.
-  'filament_supplier_upsert',
-  'filament_product_upsert',
-  'filament_price_add',
-  'filament_price_delete',
-  'filament_invoice_upsert',
-  'filament_invoice_delete',
-  'filament_invoice_confirm',
-  'filament_shopping_add',
-  'filament_shopping_update',
-  'filament_shopping_remove',
-  // #9006 K3: the purchasing tools for every item, and the aliases above, are no recorded
-  // resource kind either; what a confirm or an amend makes is in each lot's, unit's and spool's
-  // own record, and a line link's consumer rows in the printer's or order's.
+  // #9006 K3: the purchasing tools for every item (suppliers, offers, price points, invoices,
+  // the shopping list) are no recorded resource kind either; what a confirm or an amend makes
+  // is in each lot's, unit's and spool's own record, and a line link's consumer rows in the
+  // printer's or order's.
   'supplier_upsert',
   'offer_upsert',
   'price_add',

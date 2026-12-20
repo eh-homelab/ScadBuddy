@@ -166,7 +166,7 @@ export const NOT_A_TOOL: readonly { operation: Operation; reason: string }[] = [
   ).map((operation) => ({
     operation,
     reason:
-      "The filament contract of a purchasing route, kept for one release (#9006, K3, R-K3-8; #9011 removes it). It reaches the same Go write or read as its /api/v1/inventory route, which the purchasing tools call (tools/purchasing.ts); the filament tool names are aliases of those tools.",
+      "The filament contract of a purchasing route (#9006, K3, R-K3-8). It reaches the same Go write or read as its /api/v1/inventory route, which the purchasing tools call (tools/purchasing.ts).",
   })),
   ...(
     [
@@ -890,7 +890,7 @@ export const AGENT_ROUTES: readonly { route: string; tool?: string; reason?: str
     route: 'POST /api/v1/ai/filament/invoice-import',
     reason:
       "The invoice page's Import button (#6267): it starts the import session, with the invoice's file attached to its first " +
-      'message. An assistant that is already in a session reads and edits invoices with the filament_invoice_* tools.',
+      'message. An assistant that is already in a session reads and edits invoices with the invoice_* tools.',
   },
   // Web Push (#815 §3, routes/push.ts).
   ...['GET /api/v1/ai/push/key', 'PUT /api/v1/ai/push/subscription', 'DELETE /api/v1/ai/push/subscription'].map((route) => ({

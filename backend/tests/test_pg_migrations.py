@@ -951,7 +951,7 @@ def test_the_bb_sync_migration_adds_the_sync_columns_and_tables(pg_conninfo: str
             "pushed_hash",
         } <= (_table_columns(conn, "filament_bb_links"))
         for table, bb_id in (
-            ("filament_suppliers", "bb_supplier_id"),
+            ("suppliers", "bb_supplier_id"),
             ("filament_locations", "bb_location_id"),
         ):
             assert {bb_id, "bb_pushed", "bb_seen", "bb_seen_at"} <= _table_columns(conn, table)
@@ -1520,7 +1520,7 @@ def test_suppliers_are_matched_by_name_or_made(pg_conninfo: str) -> None:
         # An archived "Amazon" does not match, so a new one is made; " Acme " and
         # " Bambu Lab " match after `btrim` on both sides.
         assert conn.execute(
-            "SELECT name, archived_at IS NOT NULL FROM filament_suppliers"
+            "SELECT name, archived_at IS NOT NULL FROM suppliers"
             " ORDER BY upper(btrim(name)), archived_at NULLS FIRST"
         ).fetchall() == [
             (" Acme ", False),
@@ -1530,12 +1530,12 @@ def test_suppliers_are_matched_by_name_or_made(pg_conninfo: str) -> None:
         ]
         assert conn.execute(
             "SELECT o.item_id::text, s.id = %s FROM supplier_offers o"
-            " JOIN filament_suppliers s ON s.id = o.supplier_id"
+            " JOIN suppliers s ON s.id = o.supplier_id"
             " WHERE o.item_id = ANY(%s::uuid[]) ORDER BY o.item_id",
             (bambu[0], [_P1, p4]),
         ).fetchall() == sorted([(_P1, True), (p4, True)])
         assert conn.execute(
-            "SELECT s.name FROM supplier_offers o JOIN filament_suppliers s"
+            "SELECT s.name FROM supplier_offers o JOIN suppliers s"
             " ON s.id = o.supplier_id WHERE o.item_id = %s",
             (p5,),
         ).fetchall() == [(" Acme ",)]
@@ -1545,7 +1545,7 @@ def test_suppliers_are_matched_by_name_or_made(pg_conninfo: str) -> None:
         ).fetchone() == (0,)
         offers = conn.execute(
             "SELECT o.item_id::text, s.name, o.sku, o.url, o.pack_size, p.price, p.currency"
-            " FROM supplier_offers o JOIN filament_suppliers s ON s.id = o.supplier_id"
+            " FROM supplier_offers o JOIN suppliers s ON s.id = o.supplier_id"
             " JOIN offer_price_points p ON p.offer_id = o.id"
             " WHERE o.item_id = ANY(%s::uuid[]) ORDER BY s.name",
             ([_P1, _P2],),
@@ -2529,3 +2529,26 @@ def test_a_busy_table_leaves_the_adopt_check_to_the_next_start(
             "SELECT convalidated FROM pg_constraint WHERE conname = 'invoice_lines_adopt_ids'"
         ).fetchone()
         assert valid == (False,)
+
+
+@pytest.mark.requires_postgres
+def test_the_k3_compatibility_views_are_gone(pg_conninfo: str) -> None:
+    """#9011: the purchasing tables' old names, K3's views for one release, are dropped."""
+    with psycopg.connect(pg_conninfo) as conn:
+        migrate(conn)
+        assert (
+            conn.execute(
+                "SELECT relname FROM pg_class WHERE relname = ANY(%s)",
+                (
+                    [
+                        "filament_suppliers",
+                        "filament_invoices",
+                        "filament_shopping_items",
+                        "filament_invoice_lines",
+                        "filament_supplier_products",
+                        "filament_price_points",
+                    ],
+                ),
+            ).fetchall()
+            == []
+        )

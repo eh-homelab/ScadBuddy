@@ -1,20 +1,15 @@
 import { http, HttpResponse } from 'msw'
 import { setupServer } from 'msw/node'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
-import { AccessResolver } from '../src/access/resolver.js'
 import { tiersUpTo } from '../src/auth/principal.js'
 import { invoiceImportPrompt } from '../src/filament/invoiceImportPrompt.js'
-import { BuiltInTools, builtInPolicy, builtInToolSets } from '../src/plugins/builtInTools.js'
-import { flowToolTiers } from '../src/temporal/flowTools.js'
 import { ALL_TOOLS } from '../src/tools/index.js'
 import { SessionError } from '../src/sessions/manager.js'
-import { effectiveTool, ToolError, type Tool, type ToolContext } from '../src/tools/registry.js'
+import { ToolError, type Tool, type ToolContext } from '../src/tools/registry.js'
 import { BACKEND, firstText, services } from './helpers/mcp.js'
-import { memoryAccess, rowsFromOverrides } from './support/memoryAccess.js'
 
 // The purchasing tools for every item (#9006, K3 plan Task 15): each on its
-// `/api/v1/inventory/*` route (backend/scadbuddy/api/inventory_purchasing.py, api/inventory.py),
-// and the filament and `inventory_offer_*` names as aliases for one release (R-K3-8, #9011).
+// `/api/v1/inventory/*` route (backend/scadbuddy/api/inventory_purchasing.py, api/inventory.py).
 
 const server = setupServer()
 beforeAll(() => server.listen({ onUnhandledFrame: 'error' }))
@@ -61,8 +56,6 @@ function record(): string[] {
 
 /** Runs a tool past its gate: confirm and amend are `outward`, and runTool would park them. */
 const run = (t: Tool, input: Record<string, unknown>, c: ToolContext) => t.execute(input, c)
-
-const ALIAS = /^Alias of `([a-z_]+)` for one release/
 
 /** Each generic tool, and an input that reaches each of its routes. */
 const CALLS: Record<string, Record<string, unknown>[]> = {
@@ -156,54 +149,6 @@ describe('purchasing tools', () => {
     expect(seen.length).toBeGreaterThan(0)
   })
 
-  it('every alias calls its tool\'s route', async () => {
-    const aliases = ALL_TOOLS.filter((t) => ALIAS.test(t.description))
-    expect(aliases.map((t) => t.name).sort()).toEqual(
-      [
-        'filament_supplier_list',
-        'filament_supplier_upsert',
-        'filament_supplier_stats',
-        'filament_product_list',
-        'filament_product_upsert',
-        'filament_price_list',
-        'filament_price_add',
-        'filament_price_delete',
-        'filament_price_sheet',
-        'filament_invoice_list',
-        'filament_invoice_get',
-        'filament_invoice_candidates',
-        'filament_invoice_upsert',
-        'filament_invoice_confirm',
-        'filament_invoice_delete',
-        'filament_shopping_list',
-        'filament_shopping_add',
-        'filament_shopping_update',
-        'filament_shopping_remove',
-        'filament_purchasing_metrics',
-        'filament_cost_per_kg',
-        'inventory_offer_list',
-        'inventory_offer_upsert',
-        'inventory_offer_price_add',
-      ].sort(),
-    )
-    for (const alias of aliases) {
-      const target = tool(ALIAS.exec(alias.description)![1]!)
-      expect(alias.routes, alias.name).toEqual(target.routes)
-      expect(alias.risk, alias.name).toBe(target.risk)
-      expect(alias.gated, alias.name).toBe(target.gated)
-      for (const input of CALLS[target.name]!) {
-        const viaAlias = record()
-        await run(alias, input, ctx('session-1:alias'))
-        server.resetHandlers()
-        const viaTool = record()
-        await run(target, input, ctx('session-1:alias'))
-        server.resetHandlers()
-        expect(viaAlias, alias.name).toEqual(viaTool)
-        expect(viaAlias.length, alias.name).toBeGreaterThan(0)
-      }
-    }
-  })
-
   it('invoice_confirm sends one key', async () => {
     const keys: (string | null)[] = []
     server.use(
@@ -248,70 +193,11 @@ describe('purchasing tools', () => {
     expect(sent).toEqual([`POST /api/v1/inventory/offers/${OFFER}/prices`, `PATCH /api/v1/inventory/offers/${OFFER}`])
   })
 
-  it('an old name refuses an old field by name, and a parked old call fails the same way', async () => {
-    const seen = record()
-    await expect(tool('filament_supplier_list').execute({ include_archived: true }, ctx())).rejects.toThrow('`include_archived`')
-    await expect(tool('filament_invoice_upsert').prepareApproval({ invoice_id: INVOICE, fields: {}, update_spool_ids: [] }, ctx())).rejects.toThrow(
-      'filament_invoice_upsert is now `invoice_upsert`, which does not take `update_spool_ids`',
-    )
-    expect(seen).toHaveLength(0)
-  })
-
-  it('an old name names an old line field once, however many lines send it, and takes a line of the new shape', async () => {
-    const seen = record()
-    const old = { description: 'PLA', quantity: 1, unit_price: '20.00', type_id: ITEM }
-    await expect(tool('filament_invoice_upsert').execute({ invoice_id: INVOICE, lines: [old, old] }, ctx())).rejects.toThrow(
-      'filament_invoice_upsert is now `invoice_upsert`, which does not take `lines[].type_id`: see its input',
-    )
-    expect(seen).toHaveLength(0)
-    const line = { description: 'PLA', quantity: 1, unit_price: '20.00', kind: 'stock', item_id: ITEM, adopt_ids: [] }
-    expect(tool('filament_invoice_upsert').parse({ invoice_id: INVOICE, lines: [line] }).lines).toEqual([line])
-  })
-
-  // Each old field a saved call may still send, and its refusal, for #9011's removal notes.
-  it.each([
-    ['filament_price_list', 'price_list', { type_id: ITEM }, 'type_id'],
-    ['filament_shopping_add', 'shopping_add', { type_id: ITEM }, 'type_id'],
-    ['filament_invoice_upsert', 'invoice_upsert', { invoice_id: INVOICE, fields: {}, update_spool_ids: [] }, 'update_spool_ids'],
-    ['filament_cost_per_kg', 'cost_per_unit', { price: '20', net_weight_g: 1000 }, 'net_weight_g'],
-    [
-      'filament_invoice_upsert',
-      'invoice_upsert',
-      { invoice_id: INVOICE, lines: [{ description: 'PLA', quantity: 1, unit_price: '20.00', type_id: ITEM }] },
-      'lines[].type_id',
-    ],
-    [
-      'filament_invoice_upsert',
-      'invoice_upsert',
-      { invoice_id: INVOICE, lines: [{ description: 'PLA', quantity: 1, unit_price: '20.00', supplier_product_id: OFFER }] },
-      'lines[].supplier_product_id',
-    ],
-    [
-      'filament_invoice_upsert',
-      'invoice_upsert',
-      { invoice_id: INVOICE, lines: [{ description: 'PLA', quantity: 1, unit_price: '20.00', proposed_type: {} }] },
-      'lines[].proposed_type',
-    ],
-    [
-      'filament_invoice_upsert',
-      'invoice_upsert',
-      { invoice_id: INVOICE, lines: [{ description: 'PLA', quantity: 1, unit_price: '20.00', update_spool_ids: [] }] },
-      'lines[].update_spool_ids',
-    ],
-    ['inventory_offer_upsert', 'offer_upsert', { fields: { type_id: ITEM } }, 'fields.type_id'],
-  ] as const)('%s refuses the old field of %s by name', async (alias, target, args, field) => {
-    const seen = record()
-    await expect(tool(alias).execute(args, ctx())).rejects.toThrow(`${alias} is now \`${target}\`, which does not take \`${field}\`: see its input`)
-    expect(seen).toHaveLength(0)
-  })
-
   it('answers invoice_candidates with each adoptable spool\'s page', async () => {
     const SPOOL = 'ab7a0000-0000-4000-8000-00000000900a'
     server.use(http.get(`${INV}/invoices/${INVOICE}/candidates`, () => HttpResponse.json({ lines: [{ position: 1, items: [], adopt: [{ spool_id: SPOOL, lot_id: null, unit_id: null, item_id: ITEM, costed: true, archived: false, invoice_line_id: null }] }] })))
-    for (const name of ['invoice_candidates', 'filament_invoice_candidates']) {
-      const answer = firstText(await tool(name).execute({ invoice_id: INVOICE }, ctx())) as { lines: { adopt: Record<string, unknown>[] }[] }
-      expect(answer.lines[0]!.adopt[0], name).toMatchObject({ spool_id: SPOOL, spool_ui_path: `/filament/spools/${SPOOL}` })
-    }
+    const answer = firstText(await tool('invoice_candidates').execute({ invoice_id: INVOICE }, ctx())) as { lines: { adopt: Record<string, unknown>[] }[] }
+    expect(answer.lines[0]!.adopt[0]).toMatchObject({ spool_id: SPOOL, spool_ui_path: `/filament/spools/${SPOOL}` })
   })
 
   it('reads the candidates of an amend\'s new lines with a POST of the lines (#9277)', async () => {
@@ -335,7 +221,7 @@ describe('purchasing tools', () => {
 
   it('the prompt names no filament-only tool', () => {
     const prompt = invoiceImportPrompt(INVOICE)
-    for (const alias of ALL_TOOLS.filter((t) => ALIAS.test(t.description))) expect(prompt, alias.name).not.toContain(alias.name)
+    expect(prompt).not.toMatch(/filament_(invoice|supplier|product|price|shopping)_/)
     for (const name of ['invoice_get', 'invoice_upsert', 'invoice_candidates', 'offer_list', 'invoice_confirm']) expect(prompt).toContain(name)
     expect(prompt).toMatch(/any kind/i)
     expect(prompt).toMatch(/not filament is made only at the person's yes/i)
@@ -532,73 +418,6 @@ describe('purchasing tool behaviour', () => {
     )
     await run(tool('cost_per_unit'), { price: '19.99', tax: '1.40', pack_size: '1000', uom: 'g' }, ctx())
     expect([query.get('price'), query.get('tax'), query.get('pack_size'), query.get('uom')]).toEqual(['19.99', '1.40', '1000', 'g'])
-  })
-})
-
-// An alias and its tool are one tool to Settings' access overrides (#9006 K3, R-K3-8): an
-// override on either name reaches the other, and where both hold one the stricter applies. So an
-// alias never weakens a switch or a tier that a person set (#2171).
-describe('purchasing aliases and tool access', () => {
-  const S = 'builtin:scadbuddy'
-  const resolver = (tiers: Record<string, string>, off: string[]) => new AccessResolver(memoryAccess(rowsFromOverrides(S, tiers, off)).access)
-  const own = builtInToolSets().find((set) => set.name === 'scadbuddy')!
-
-  it('names its tool in `aliasOf`', () => {
-    expect(tool('filament_invoice_confirm').aliasOf).toBe('invoice_confirm')
-    expect(tool('inventory_offer_list').aliasOf).toBe('offer_list')
-    expect(tool('invoice_confirm').aliasOf).toBeUndefined()
-  })
-
-  it('disabling the target disables its alias', async () => {
-    const r = resolver({}, ['invoice_confirm'])
-    const overrides = r.registryOverrides()
-    expect(await overrides.of('filament_invoice_confirm')).toEqual({ disabled: true })
-    expect(await overrides.disabled()).toEqual(new Set(['invoice_confirm', 'filament_invoice_confirm']))
-    expect(await (await overrides.snapshot!()).of('filament_invoice_confirm')).toEqual({ disabled: true })
-    expect(await effectiveTool(tool('filament_invoice_confirm'), { toolOverrides: overrides })).toMatchObject({ disabled: true })
-    const flows = await flowToolTiers([tool('filament_invoice_confirm')], { toolOverrides: overrides })
-    expect(flows).toEqual([{ name: 'filament_invoice_confirm', tier: 'outward', disabled: true }])
-    const policy = builtInPolicy([{ set: own, overrides: (await r.registry()) }])
-    expect(policy.disallowed).toContain('mcp__scadbuddy__filament_invoice_confirm')
-  })
-
-  it('an override on the old filament name applies to the new tool', async () => {
-    const overrides = resolver({ filament_product_list: 'outward' }, ['filament_shopping_remove']).registryOverrides()
-    expect(await overrides.of('offer_list')).toEqual({ tier: 'outward', disabled: false })
-    // One tool, three names: offer_list's other alias takes it too.
-    expect(await overrides.of('inventory_offer_list')).toEqual({ tier: 'outward', disabled: false })
-    expect(await overrides.of('shopping_remove')).toEqual({ disabled: true })
-    expect(await effectiveTool(tool('offer_list'), { toolOverrides: overrides })).toEqual({ risk: 'outward', gated: true, disabled: false })
-  })
-
-  it('an alias takes the stricter tier', async () => {
-    const r = resolver({ invoice_get: 'write', filament_invoice_get: 'outward', price_add: 'outward', inventory_offer_price_add: 'read' }, [])
-    const overrides = r.registryOverrides()
-    for (const name of ['invoice_get', 'filament_invoice_get']) expect(await overrides.of(name)).toEqual({ tier: 'outward', disabled: false })
-    for (const name of ['price_add', 'filament_price_add', 'inventory_offer_price_add']) expect(await overrides.of(name)).toEqual({ tier: 'outward', disabled: false })
-    const policy = await new BuiltInTools(memoryAccess(rowsFromOverrides(S, { invoice_get: 'write', filament_invoice_get: 'outward' }, [])).access).policy()
-    expect(policy.tierOf('mcp__scadbuddy__invoice_get', 'read')).toBe('outward')
-  })
-
-  it('takes a lowered tier on one name when the other holds none', async () => {
-    expect(await resolver({ invoice_confirm: 'write' }, []).registryOverrides().of('filament_invoice_confirm')).toEqual({ tier: 'write', disabled: false })
-    // A tier lowered on the old name before K3 lowers the new tool too: the group is one tool.
-    const old = resolver({ filament_invoice_confirm: 'write' }, []).registryOverrides()
-    for (const name of ['invoice_confirm', 'filament_invoice_confirm']) expect(await old.of(name)).toEqual({ tier: 'write', disabled: false })
-  })
-
-  // R-K3-19: a row that sets a name back to its default counts, so the stricter row wins.
-  it('a tier set back to the default on the new name raises the old name\'s lower one', async () => {
-    const tiers = { filament_invoice_confirm: 'write', invoice_confirm: 'outward' }
-    const r = resolver(tiers, [])
-    for (const name of ['invoice_confirm', 'filament_invoice_confirm']) expect(await r.registryOverrides().of(name)).toEqual({ disabled: false })
-    expect((await r.registry()).tool_tiers).not.toHaveProperty('filament_invoice_confirm')
-    const tools = new BuiltInTools(memoryAccess(rowsFromOverrides(S, tiers, [])).access)
-    // Settings shows each name at the tier the gate applies, never the alias's own lower row.
-    const shown = (await tools.list()).find((set) => set.name === 'scadbuddy')!
-    expect(shown.tool_tiers).not.toHaveProperty('filament_invoice_confirm')
-    const lowered = (await new BuiltInTools(memoryAccess(rowsFromOverrides(S, { filament_invoice_confirm: 'write' }, [])).access).list()).find((set) => set.name === 'scadbuddy')!
-    expect(lowered.tool_tiers).toMatchObject({ invoice_confirm: 'write', filament_invoice_confirm: 'write' })
   })
 })
 

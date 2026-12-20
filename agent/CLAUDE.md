@@ -737,10 +737,8 @@ opens every one and seals it again byte for byte).
     (#6949, K1 5/7): `inventory_lot_receive` receives the stock, and `inventory_item_list` with `kind=hardware` or `kind=ams_part` lists every part. Tests:
     `test/inventory.test.ts`, `test/inventoryLinks.test.ts`.
     The purchasing tools for every item (#9006 K3) are `tools/purchasing.ts` (suppliers, offers,
-    prices, invoices, line links, the shopping list, the purchasing reads); the old
-    `filament_*` and `inventory_offer_*` names are aliases for one release (`aliasOf`, #9011),
-    and Settings' tool access treats an alias and its tool as one tool (`access/resolver.ts`
-    `withAliases`). The list is in `docs/features/inventory.md`, "The agent tools". Tests:
+    prices, invoices, line links, the shopping list, the purchasing reads). The list is in
+    `docs/features/inventory.md`, "The agent tools". Tests:
     `test/purchasing.test.ts`.
   - The storefront (#6131, design 2026-11-13 §6): `tools/storefront.ts`
     `storefront_listing_draft` (`write`: a listing from an output or a model, unpublished,
