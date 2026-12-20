@@ -113,6 +113,7 @@ from scadbuddy.core.settings import (
     env_var,
 )
 from scadbuddy.core.settings_cache import SETTINGS_CACHE_TTL, SettingsCache
+from scadbuddy.core.urls import https_origin
 from scadbuddy.filament.label_output import LabelOutput
 from scadbuddy.filament.label_printing import LabelJobOptions, server_url
 from scadbuddy.filament.label_templates import LabelTemplateChoice
@@ -646,6 +647,10 @@ class StoredSettings(BambuddyIds):
     #: #8574: whether a paired phone may read and answer the flow questions its owner may
     #: answer. On by default. Stored only: core reads the row (`devices/tasks.go`).
     device_task_answers: bool = True
+    #: #8709: the https origin a paired phone tries when the address it paired on does not
+    #: answer, such as the SSO host away from home. ``None`` is none. Stored only: core reads
+    #: the row at each claim (`devices/pair.go` `awayOrigin`).
+    device_away_url: str | None = None
     #: The LAN-only printers (registry ids, #4699 phase 4) whose prints the watcher leaves
     #: alone: a printer with no Bambuddy link has no Bambuddy id to name.
     print_auto_import_skip_lan_printers: list[str] | None = None
@@ -1079,6 +1084,9 @@ class SettingsPatch(BaseModel):
     #: #8574: whether a paired phone may answer its owner's flow questions; ``null`` puts
     #: back the default (on). A person's to change (`api/settings.py`).
     device_task_answers: bool | None = None
+    #: #8709: the origin a paired phone tries away from home; ``null`` clears it. A person's
+    #: to change (`api/settings.py`).
+    device_away_url: str | None = Field(default=None, max_length=253)
     print_auto_import_skip_lan_printers: (
         list[Annotated[str, StringConstraints(min_length=1, max_length=64)]] | None
     ) = Field(default=None, max_length=200)
@@ -1305,6 +1313,16 @@ class SettingsPatch(BaseModel):
     @classmethod
     def _server_url(cls, url: str | None) -> str | None:
         return None if url is None else server_url(url)
+
+    @field_validator("device_away_url")
+    @classmethod
+    def _away_url(cls, url: str | None) -> str | None:
+        if url is None:
+            return None
+        origin = https_origin(url.rstrip("/"), "device_away_url")
+        if "@" in origin:
+            raise ValueError("device_away_url must name no user")
+        return origin
 
     @field_validator("front_door_jwks_url")
     @classmethod

@@ -181,7 +181,8 @@ That stays until a release key signs every build (the #8376 follow-up).
   question, and `OpensInApp`: whether an http(s) link opens in the web view) is
   `DeepLink.Links.cs`, which uses no MAUI type.
 - `DeviceProtocol.cs`: the pure part of the device link: the claim body, the stored pairing,
-  the realtime socket's frames, a call's events (`tag_found`, `tag_progress`, `tag_lost`) and
+  the realtime socket's frames, the away origin a pairing dials when its own gives no HTTP
+  answer (#8709: `AwayOriginOf`, `NextOrigin`, `OriginFor`), a call's events (`tag_found`, `tag_progress`, `tag_lost`) and
   result, the tag dump, and the `nfc.write` record check. It uses no MAUI or Android type.
   Core's side is `tools/go/core/internal/devices` and `internal/realtime` (`device.go`).
 - `Platforms/Android/DeviceLink.cs`: the phone as a paired device. The token is in

@@ -306,6 +306,8 @@ class SettingsView(BaseModel):
     flow_answerers: list[str] = Field(default_factory=list)
     #: #8574: whether a paired phone may answer its owner's flow questions.
     device_task_answers: bool = True
+    #: #8709: the origin a paired phone tries away from home.
+    device_away_url: str | None = None
     #: The LAN-only printers it leaves alone, by registry id (#4699 phase 4).
     print_auto_import_skip_lan_printers: list[str] = Field(default_factory=list)
     #: #6868: whether an empty spool adds its type to the shopping list.
@@ -642,6 +644,7 @@ def _view(snapshot: SettingsSnapshot, state: AppState) -> SettingsView:
         print_auto_import_skip_printers=stored.print_auto_import_skip_printers or [],
         flow_answerers=stored.flow_answerers or [],
         device_task_answers=stored.device_task_answers,
+        device_away_url=stored.device_away_url,
         print_auto_import_skip_lan_printers=stored.print_auto_import_skip_lan_printers or [],
         filament_shopping_auto_add_empty=stored.filament_shopping_auto_add_empty,
         filament_auto_archive_empty=stored.filament_auto_archive_empty,
@@ -896,9 +899,9 @@ def _print_watch_by_a_person(patch: SettingsPatch) -> None:
         )
 
 
-#: Who may answer a flow's question (#7471). A person's to change, so that no agent widens
-#: its own access.
-FLOW_ACCESS = frozenset({"flow_answerers", "device_task_answers"})
+#: Who may answer a flow's question (#7471), and where a paired phone sends its token away
+#: from home (#8709). A person's to change, so that no agent widens its own access.
+FLOW_ACCESS = frozenset({"flow_answerers", "device_task_answers", "device_away_url"})
 
 
 #: Pomerium's signed identity (#9444). Only a person signed in with a ScadBuddy session
@@ -941,7 +944,8 @@ def _flow_access_by_a_person(patch: SettingsPatch) -> None:
     if touched and not by_a_person():
         raise ApiError(
             status.HTTP_403_FORBIDDEN,
-            "Only a person changes who answers a flow's question: " + ", ".join(sorted(touched)),
+            "Only a person changes who answers a flow's question or where a phone connects: "
+            + ", ".join(sorted(touched)),
             type_=PERSON_ONLY,
         )
 

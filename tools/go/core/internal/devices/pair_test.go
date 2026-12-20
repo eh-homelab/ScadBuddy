@@ -196,3 +196,27 @@ func TestListOnlyOwn(t *testing.T) {
 	expect(t, len(list(me)), 0)
 	expectStatus(t, h.do("POST", "/api/v1/devices/heartbeat", mine.token, ""), 401)
 }
+
+// A claim names the away origin (#8709): the stored device_away_url, when it is an https origin
+// other than the claim's own.
+func TestClaimNamesTheAwayOrigin(t *testing.T) {
+	h := newHarness(t, auth.Off)
+	claim := func() answer {
+		made := h.do("POST", "/api/v1/devices/pairings", "", "")
+		expectStatus(t, made, 200)
+		got := h.claim(made.body["code_url"].(string), allMethods)
+		expectStatus(t, got, 200)
+		return got
+	}
+	if _, ok := claim().body["away_origin"]; ok {
+		t.Fatal("away_origin with no setting")
+	}
+	h.sql(`INSERT INTO settings (name, value) VALUES ($1, '"https://ScadBuddy.Example.com/"')`, AwayURLSetting)
+	expect(t, claim().body["away_origin"], any("https://scadbuddy.example.com"))
+	for _, stored := range []string{`null`, `"http://scadbuddy.example.com"`, `"https://scadbuddy.example.com/app"`, `7`} {
+		h.sql(`UPDATE settings SET value = $2::jsonb WHERE name = $1`, AwayURLSetting, stored)
+		if got, ok := claim().body["away_origin"]; ok {
+			t.Fatalf("stored %s: away_origin %v", stored, got)
+		}
+	}
+}

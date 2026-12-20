@@ -303,9 +303,15 @@ public sealed class DeviceLink
 		finally { lock (gate) if (catchUpNow == again) catchUpNow = null; }
 	}
 
+	// The origin the socket last opened on (#8709): the requests use it
+	// (DeviceProtocol.OriginFor), so a phone away from home sends them to the away origin.
+	static volatile string? reached;
+
 	async Task Dial(Pairing p, CatchUpGate catchUp, CancellationToken stop)
 	{
 		var wait = TimeSpan.Zero;
+		// Each round starts at the paired origin, so the home network is tried first.
+		var origin = p.Origin;
 		while (!stop.IsCancellationRequested)
 		{
 			using var ws = new ClientWebSocket();
@@ -314,8 +320,9 @@ public sealed class DeviceLink
 			DateTime? opened = null;
 			try
 			{
-				await ws.ConnectAsync(DeviceProtocol.SocketOf(p.Origin), stop);
+				await ws.ConnectAsync(DeviceProtocol.SocketOf(origin), stop);
 				opened = DateTime.UtcNow;
+				reached = origin;
 				await SendText(ws, DeviceProtocol.Subscribe(p.DeviceId), stop);
 				// The tasks on their own frame: core refuses them alone while this phone may not
 				// answer tasks. Then the list is read, so a task opened while the socket was down
@@ -338,6 +345,12 @@ public sealed class DeviceLink
 			catch (Exception error)
 			{
 				Android.Util.Log.Info(TaskInbox.LogTag, $"socket ended error={error.GetType().Name}");
+				// No HTTP answer at the paired origin: the away origin is dialled at once.
+				if (opened is null && DeviceProtocol.NextOrigin(p, origin, ws.HttpStatusCode != 0) is { } next)
+				{
+					origin = next;
+					continue;
+				}
 			}
 			finally
 			{
@@ -345,6 +358,7 @@ public sealed class DeviceLink
 					try { await ws.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "", CancellationToken.None); } catch (Exception) { }
 			}
 			if (stop.IsCancellationRequested) return;
+			origin = p.Origin;
 			// A socket that failed partway (a frame too large) counts its open time too.
 			wait = DeviceProtocol.RedialWait(wait, opened is { } at ? DateTime.UtcNow - at : TimeSpan.Zero);
 			try { await Task.Delay(wait, stop); } catch (OperationCanceledException) { return; }
@@ -564,7 +578,7 @@ public sealed class DeviceLink
 
 	internal static HttpRequestMessage Request(Pairing p, HttpMethod method, string path)
 	{
-		var request = new HttpRequestMessage(method, new Uri(new Uri(p.Origin), path));
+		var request = new HttpRequestMessage(method, new Uri(new Uri(DeviceProtocol.OriginFor(p, reached)), path));
 		request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", p.Token);
 		request.Options.Set(Traced.Route, DeviceProtocol.RouteOf(path));
 		return request;

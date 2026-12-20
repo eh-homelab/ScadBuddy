@@ -4,8 +4,10 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -75,6 +77,41 @@ type Claimed struct {
 	// Renewable says whether core keeps the claim's public_key, so the device may renew its
 	// token (renew.go): false when the claim sent none, or before RenewalMigration.
 	Renewable bool `json:"renewable"`
+	// AwayOrigin is the origin the device tries when the claim's own origin does not answer
+	// (#8709): the stored setting AwayURLSetting. Left out when it is not set, or when it is
+	// the claim's own origin.
+	AwayOrigin string `json:"away_origin,omitempty"`
+}
+
+// AwayURLSetting is the stored setting that names the origin a paired device reaches away
+// from home (backend/scadbuddy/library/settings_store.py device_away_url).
+const AwayURLSetting = "device_away_url"
+
+// awayOrigin is the stored away origin when it is not the claim's own, else "". A value that
+// is not an https origin is left out: Python's validator writes only those.
+func (s *Store) awayOrigin(r *http.Request) (string, error) {
+	var value []byte
+	err := s.Pool.QueryRow(r.Context(), `SELECT value FROM settings WHERE name = $1`, AwayURLSetting).Scan(&value)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	var away *string
+	if json.Unmarshal(value, &away) != nil || away == nil {
+		return "", nil
+	}
+	u, err := url.Parse(*away)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || (u.Path != "" && u.Path != "/") ||
+		u.RawQuery != "" || u.Fragment != "" {
+		return "", nil
+	}
+	o := "https://" + strings.ToLower(u.Host)
+	if strings.EqualFold(o, origin(r)) {
+		return "", nil
+	}
+	return o, nil
 }
 
 // claim spends a pairing code: the app's POST to the code's URL. The code is the credential:
@@ -163,6 +200,11 @@ func (s *Store) claim(r *http.Request) (any, error) {
 		return nil, err
 	}
 	out.Renewable = key != nil
+	if out.AwayOrigin, err = s.awayOrigin(r); err != nil {
+		// The device is made; without the away origin it still works at home.
+		logFailed(r.Context(), "could not read the away origin for a claim", err)
+		out.AwayOrigin = ""
+	}
 	return out, nil
 }
 

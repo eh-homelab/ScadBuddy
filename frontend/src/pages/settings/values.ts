@@ -54,7 +54,8 @@ const ID_FIELDS: readonly FieldName[] = ['library_folder_id', 'last_project_id']
 /** The fields each section saves. The runtime ones come from `RUNTIME_FIELDS`. */
 export const HAND_LAID: Partial<Record<SectionId, readonly FieldName[]>> = {
   connection: ['bambuddy_url', 'bambuddy_web_urls', 'bambuddy_api_key', 'bambuddy_render_api_key'],
-  'server-address': ['public_url'],
+  // #8709 — and the address a paired phone tries away from home (stored only, a person's).
+  'server-address': ['public_url', 'device_away_url'],
   // #10216 — and the background mesh check of each saved output (stored only).
   printing: [
     'default_printer',

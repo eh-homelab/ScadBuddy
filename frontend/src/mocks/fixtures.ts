@@ -1353,6 +1353,7 @@ export const settings: Settings = {
   filament_auto_add_unknown_rfid: true,
   // #8574: a paired phone answers its owner's flow questions; stored only, on by default.
   device_task_answers: true,
+  device_away_url: null,
   // #6905 — how long the sync's pass history is kept; stored only, null is 30 days.
   filament_sync_pass_ttl_days: null,
   // #7157 — the label template; stored only, the 50 x 25 mm roll label by default.
