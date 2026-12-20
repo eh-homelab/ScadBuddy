@@ -92,6 +92,10 @@ import type {
   PrintBatch,
   ModelFacets,
   ModelSummary,
+  MakerWorldImported,
+  MakerWorldImportRequest,
+  MakerWorldResolved,
+  MakerWorldStatus,
   ReadmeImage,
   ModelVersion,
   Output,
@@ -1661,6 +1665,17 @@ export const api = {
   /** #153 — fetched on the server, then created through the same path as a paste. */
   importModel: (body: UrlImport) =>
     command<ModelSummary>('/models/import', { method: 'POST', body: JSON.stringify(body) }),
+
+  /** #8585 — whether Bambuddy can download from MakerWorld; 409 when no Bambuddy is configured. */
+  makerworldStatus: () => request<MakerWorldStatus>('/makerworld/status'),
+
+  /** #8585 — a MakerWorld link's design and print profiles, read by Bambuddy. Downloads nothing. */
+  makerworldResolve: (url: string) =>
+    request<MakerWorldResolved>('/makerworld/resolve', { method: 'POST', body: JSON.stringify({ url }) }),
+
+  /** #8585 — import one profile's 3MF into the library, followed as an operation until it ends. */
+  makerworldImport: (body: MakerWorldImportRequest, key?: string) =>
+    command<MakerWorldImported>('/makerworld/import', { method: 'POST', body: JSON.stringify(body) }, '/operations', key),
 
   getSource: (slug: string) => requestText(`/models/${seg(slug)}/source`),
 

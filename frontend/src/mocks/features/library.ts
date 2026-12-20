@@ -212,6 +212,14 @@ function searchFiles(query: string, all: boolean, types: readonly string[] = [])
 /** #4703 — the files uploaded through `POST /print/library/files`, newest last; they join the listings. */
 const uploads: LibraryEntry[] = []
 
+/** #8585 — adds a file as an upload does (`reset` removes it), for the MakerWorld import's mock. */
+export function addMockLibraryFile(filename: string, folderId: number | null): LibraryEntry {
+  const added = entry(9000 + uploads.length, filename, '3mf', folderId, { created_at: new Date().toISOString() })
+  uploads.push(added)
+  libraryFiles.push(added)
+  return added
+}
+
 /**
  * #9876 — what the choices read adds to each slot: its colour as a word (`colour_word`) and
  * the preset the file names. Slot 1's is the mock's ScadBuddy preset 3, slot 2's a name no ScadBuddy preset has.
