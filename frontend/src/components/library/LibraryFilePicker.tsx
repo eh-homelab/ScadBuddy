@@ -1,12 +1,10 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
-import { BoxIcon, FileIcon, LayersIcon, TriangleIcon } from 'lucide-react'
 import { ApiError, api } from '../../api/client'
 import { searchLibraryRanked, type LibrarySearchType } from '../../api/librarySearch'
 import type { LibraryFileSuggestion } from '../../api/types'
-import { formatBytes, timeAgo } from '../../lib/format'
 import { useDebounced } from '../../lib/useDebounced'
 import {
-  foldPath,
+  asPick,
   fromNameHit,
   fromRanked,
   forgetRecent,
@@ -21,13 +19,14 @@ import {
   withoutPrinted,
   type ChosenFile,
   type LibraryPick,
-  type PickMatch,
   type PickRow,
 } from './libraryPick'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Command, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command'
 import { cn } from '@/lib/utils'
+import { BrowseLibraryDialog } from './BrowseLibraryDialog'
+import { RowText, Thumb } from './LibraryFileRow'
 
 /** How long the search waits after the last key before it asks. */
 const SEARCH_DEBOUNCE_MS = 250
@@ -80,10 +79,6 @@ async function recentStillThere(file: LibraryPick): Promise<boolean> {
   }
 }
 
-function asPick(file: LibraryFileSuggestion | LibraryPick): LibraryPick {
-  return 'file_type' in file ? file : fromSuggestion(file)
-}
-
 /** A search's answer, keyed to the request it answers. */
 interface Found {
   key: string
@@ -101,7 +96,7 @@ interface Found {
  * paged by its cursor; where core does not serve it, Python's name-only search). The words
  * the server matched are marked in the name, the folders, the model and its tags. `type:3mf`,
  * `type:stl`, `type:sliced`, `printed` and `-printed` typed in the field, or the chips, filter.
- * The caller owns the dialog. While a file is chosen the picker checks it again each time the
+ * The caller owns the dialog; "Browse all files" opens `BrowseLibraryDialog` over it (#7338). While a file is chosen the picker checks it again each time the
  * window gets focus back (`check`), and shows a file that was deleted or replaced.
  */
 export function LibraryFilePicker({
@@ -119,7 +114,6 @@ export function LibraryFilePicker({
   onCheck,
   recheck = true,
   gone,
-  onBrowse,
 }: {
   label?: string
   /** The file the caller holds as chosen: marked in the list, and checked again on focus. */
@@ -146,13 +140,12 @@ export function LibraryFilePicker({
   recheck?: boolean
   /** The gone file to show, when the caller holds it; else the picker holds what its checks found. */
   gone?: GoneFile | null
-  /** #7338 — the browse dialog; given, the picker offers "Browse all files". */
-  onBrowse?: () => void
 }) {
   const listId = `library-picker-${useId()}`
   const fieldRef = useRef<HTMLInputElement>(null)
   const [text, setText] = useState('')
   const [expanded, setExpanded] = useState(false)
+  const [browsing, setBrowsing] = useState(false)
   const [scoped, setScoped] = useState(true)
   const [recent, setRecent] = useState<LibraryPick[]>(readRecent)
   // The name of a Recent file found gone when chosen.
@@ -474,11 +467,9 @@ export function LibraryFilePicker({
               In {scope.name}
             </Chip>
           )}
-          {onBrowse && (
-            <Button type="button" variant="link" size="sm" className="h-auto px-1" disabled={disabled} onClick={onBrowse}>
-              Browse all files
-            </Button>
-          )}
+          <Button type="button" variant="link" size="sm" className="h-auto px-1" disabled={disabled} onClick={() => setBrowsing(true)}>
+            Browse all files
+          </Button>
         </div>
         {open && options.length > 0 && (
           <CommandList label="Library files" aria-busy={checkingRecent} className="rounded-md border">
@@ -561,6 +552,16 @@ export function LibraryFilePicker({
           )}
         </>
       )}
+      {browsing && (
+        <BrowseLibraryDialog
+          open
+          onOpenChange={setBrowsing}
+          keep={keep}
+          types={types}
+          suggested={suggested}
+          onChoose={(file, fromRecent) => void choose({ file, matches: [] }, fromRecent)}
+        />
+      )}
     </div>
   )
 }
@@ -578,106 +579,5 @@ function Chip({ pressed, disabled, onClick, children }: { pressed: boolean; disa
     >
       {children}
     </Button>
-  )
-}
-
-function TypeGlyph({ type }: { type: string }) {
-  const Icon = type === 'gcode.3mf' ? LayersIcon : type === '3mf' ? BoxIcon : type === 'stl' ? TriangleIcon : FileIcon
-  return <Icon aria-hidden className="size-5 text-muted-foreground" />
-}
-
-/** The file's picture where the library has one, else a glyph of its type. */
-function Thumb({ file }: { file: LibraryPick }) {
-  const [broken, setBroken] = useState(false)
-  return (
-    <span className="grid size-10 shrink-0 place-items-center overflow-hidden rounded bg-muted">
-      {file.has_thumbnail && !broken ? (
-        <img src={api.libraryThumbnailUrl(file.id)} alt="" loading="lazy" className="size-full object-cover" onError={() => setBroken(true)} />
-      ) : (
-        <TypeGlyph type={file.file_type} />
-      )}
-    </span>
-  )
-}
-
-/** The text with each span marked; spans are half-open, in code points. */
-function Marked({ text, spans }: { text: string; spans: readonly { start: number; end: number }[] }) {
-  if (spans.length === 0) return <>{text}</>
-  const chars = Array.from(text)
-  const marked = new Array<boolean>(chars.length).fill(false)
-  for (const span of spans) for (let i = Math.max(0, span.start); i < Math.min(chars.length, span.end); i++) marked[i] = true
-  const parts: { text: string; mark: boolean }[] = []
-  chars.forEach((ch, i) => {
-    const last = parts.at(-1)
-    if (last && last.mark === marked[i]) last.text += ch
-    else parts.push({ text: ch, mark: marked[i] ?? false })
-  })
-  return (
-    <>
-      {parts.map((part, i) =>
-        part.mark ? (
-          <mark key={i} className="rounded-[2px] bg-primary/15 text-foreground">
-            {part.text}
-          </mark>
-        ) : (
-          <span key={i}>{part.text}</span>
-        ),
-      )}
-    </>
-  )
-}
-
-const TYPE_NAMES: Record<string, string> = { '3mf': '3MF', stl: 'STL', 'gcode.3mf': 'Sliced 3MF' }
-
-function RowText({ file, matches, telling }: { file: LibraryPick; matches: readonly PickMatch[]; telling: number }) {
-  const of = (field: PickMatch['field'], index = 0) => matches.filter((m) => m.field === field && m.index === index)
-  const path = file.folder_path
-  const matchedFolders = matches.filter((m) => m.field === 'path').map((m) => m.index)
-  const matchedTags = (file.model?.tags ?? []).map((tag, index) => ({ tag, index })).filter(({ index }) => of('tags', index).length > 0)
-  const facts = [
-    TYPE_NAMES[file.file_type] ?? file.file_type.toUpperCase(),
-    file.size !== null ? formatBytes(file.size) : null,
-    file.created_at ? timeAgo(file.created_at) : null,
-    file.print_count > 0 ? `printed ${file.print_count} ${file.print_count === 1 ? 'time' : 'times'}` : null,
-  ].filter((fact): fact is string => fact !== null)
-  return (
-    <>
-      <span className="block truncate text-sm font-medium" title={file.filename}>
-        <Marked text={file.filename} spans={of('name')} />
-      </span>
-      {path !== null && (
-        <span className="block truncate text-xs text-muted-foreground" title={path.length > 0 ? path.join(' / ') : 'Top level'}>
-          {path.length === 0
-            ? 'Top level'
-            : foldPath(path.length, [telling, ...matchedFolders].filter((i) => i >= 0)).map((part, i) => (
-                <span key={i}>
-                  {i > 0 && ' / '}
-                  {part.kind === 'gap' ? (
-                    '…'
-                  ) : (
-                    <span className={cn(part.index === telling && 'font-semibold text-foreground')}>
-                      <Marked text={path[part.index] ?? ''} spans={of('path', part.index)} />
-                    </span>
-                  )}
-                </span>
-              ))}
-        </span>
-      )}
-      <span className="flex flex-wrap gap-x-3 text-xs text-muted-foreground">
-        {facts.map((fact) => (
-          <span key={fact}>{fact}</span>
-        ))}
-        {file.model && (
-          <span className="min-w-0 truncate">
-            Model <Marked text={file.model.name ?? file.model.slug} spans={of('model')} />
-          </span>
-        )}
-        {matchedTags.map(({ tag, index }) => (
-          <span key={index} className="rounded border px-1">
-            <Marked text={tag} spans={of('tags', index)} />
-          </span>
-        ))}
-      </span>
-    </>
   )
 }

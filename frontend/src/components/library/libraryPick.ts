@@ -1,5 +1,5 @@
 import type { LibrarySearchHit as RankedHit, LibrarySearchMatch, LibrarySearchType } from '../../api/librarySearch'
-import type { LibraryFileSuggestion, LibrarySearchHit as NameHit } from '../../api/types'
+import type { LibraryEntry, LibraryFileSuggestion, LibrarySearchHit as NameHit } from '../../api/types'
 
 /**
  * #7337 — one library file as `LibraryFilePicker` lists it, whichever search found it: Go
@@ -80,6 +80,24 @@ export function fromNameHit(hit: NameHit): LibraryPick {
   }
 }
 
+/** #7338 — a row of a folder's listing, with the folder names from the top (empty for the top level). */
+export function fromEntry(entry: LibraryEntry, folderPath: string[]): LibraryPick {
+  return {
+    id: entry.id,
+    filename: entry.filename,
+    folder_id: entry.folder_id ?? null,
+    folder_path: folderPath,
+    file_type: entry.file_type.toLowerCase(),
+    sliced: entry.sliced,
+    per_print: entry.per_print,
+    has_thumbnail: entry.has_thumbnail,
+    size: entry.file_size ?? null,
+    created_at: entry.created_at ?? null,
+    print_count: entry.print_count,
+    model: null,
+  }
+}
+
 export function fromSuggestion(file: LibraryFileSuggestion | ChosenFile): LibraryPick {
   const type = typeOfName(file.filename)
   return {
@@ -96,6 +114,10 @@ export function fromSuggestion(file: LibraryFileSuggestion | ChosenFile): Librar
     print_count: 0,
     model: null,
   }
+}
+
+export function asPick(file: LibraryFileSuggestion | LibraryPick): LibraryPick {
+  return 'file_type' in file ? file : fromSuggestion(file)
 }
 
 /** The route's type names, and the file type each stands for. */
