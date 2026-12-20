@@ -468,11 +468,17 @@ on shutdown.
     that the listing leaves out; `scadbuddy_render_settle_failed_total` and
     `scadbuddy_render_settle_errors_total` count what it failed and the passes that
     could not finish.
-    `SCADBUDDY_DATABASE_POOL_SIZE` (10): the most connections of the API's main pool
+    `SCADBUDDY_DATABASE_POOL_SIZE` (20): the most connections of the API's main pool
     (`scadbuddy-api`, which the settings, the jobs and the presets share; before #5226
     the settings and the jobs each had a pool of this size, so twice it); the print
     worker has no pool (#5298). Watch `scadbuddy_db_pool_requests_waiting{pool="scadbuddy-api"}` for a pool
-    too small. The schema is created and migrated at startup.
+    too small. The default fits `scadbuddy-db`'s `max_connections`: measured on
+    2026-12-19 it was 200, for 3 replicas of the `scadbuddy` Deployment, each with this
+    pool, the fixed pools below and Go core's own pool (`tools/go/core/main.go` `poolMax`).
+    On prod the pool reached its old default of 10 connections in the 30 days to
+    2026-12-20, and a request waited for one (Prometheus, `max_over_time` of
+    `scadbuddy_db_pool_connections` and `scadbuddy_db_pool_requests_waiting`, #888).
+    The schema is created and migrated at startup.
     An API process's pools hold at most that plus 18 connections: the event bus's 2,
     the features' shared `scadbuddy-rows` 6, `scadbuddy-auth` 2, `scadbuddy-rack-usage`
     2, the `LISTEN` connection (#5226), `scadbuddy-preview-follows`, the one
