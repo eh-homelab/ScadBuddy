@@ -5,6 +5,7 @@ mirror's Bambuddy id."""
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Collection
 from typing import Any, cast
 
@@ -17,6 +18,7 @@ from scadbuddy.bambuddy.models import PresetRef
 from scadbuddy.bambuddy.resolver import resolve
 from scadbuddy.filament.bb_sync_nudge import instance_for
 from scadbuddy.filament.models import EffectivePreset
+from scadbuddy.filament.sb_presets import UNREAD_INSTANCE
 from scadbuddy.library.settings_store import SettingsStore
 from scadbuddy.slicing.catalogue import catalogue_for
 from scadbuddy.slicing.component import configured_instance
@@ -361,11 +363,13 @@ class _Settings:
         return {"bambuddy_url": self.url}
 
 
-def test_a_failed_bambuddy_url_read_leaves_the_catalogue_unfiltered() -> None:
-    """#8215: the own-presets catalogue reads the configured Bambuddy at each list. A
-    failed read is no instance, as with no Bambuddy, not a failed catalogue."""
+def test_a_failed_bambuddy_url_read_keeps_the_catalogue_but_no_recorded_id() -> None:
+    """#8215, #11080: the own-presets catalogue reads the configured Bambuddy at each list.
+    A failed read is not a failed catalogue, and not no Bambuddy either: it is an
+    instance no recorded one matches."""
     store = cast(SettingsStore, _Settings(fails=psycopg.OperationalError("down")))
-    assert configured_instance(store) is None
+    assert configured_instance(store) == UNREAD_INSTANCE
+    assert re.fullmatch("[0-9a-f]{12}", UNREAD_INSTANCE) is None
     assert configured_instance(cast(SettingsStore, _Settings())) is None
     url = "http://bambuddy.test:8000"
     assert configured_instance(cast(SettingsStore, _Settings(url))) == instance_for(url)

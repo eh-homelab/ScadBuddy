@@ -25,6 +25,7 @@ from scadbuddy.filament.models import TypePreset
 from scadbuddy.filament.preset_forks import ForkPin
 from scadbuddy.filament.sb_presets import (
     NAME_TRIES,
+    UNREAD_INSTANCE,
     Conn,
     FilamentPresetStore,
     NamedDocuments,
@@ -539,6 +540,13 @@ async def test_own_rows_give_a_bambuddy_id_only_of_the_configured_bambuddy(
     unconfigured = FilamentPresetStore(pg_pool, lambda: blobs, lambda: None)
     assert {r.bb_preset_id for r in await unconfigured.rows()} == {7}
     assert {r.bb_preset_id for r in await FilamentPresetStore(pg_pool, lambda: blobs).rows()} == {7}
+    # #11080: an unread Bambuddy URL gives no recorded instance's id, only the bare one.
+    unread = FilamentPresetStore(pg_pool, lambda: blobs, lambda: UNREAD_INSTANCE)
+    assert {r.name: r.bb_preset_id for r in await unread.rows()} == {
+        "Old": None,
+        "New": None,
+        "Bare": 7,
+    }
 
 
 async def test_a_reset_strips_the_old_bambuddys_ids_from_fetch_runs(

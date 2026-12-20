@@ -587,6 +587,11 @@ def record_instance_on(conn: Conn, instance: str | None) -> None:
         )
 
 
+#: The instance a store's ``instance`` gives when the configured Bambuddy could not be
+#: read. It is not an `instance_for` id (12 hex), so no recorded instance matches it.
+UNREAD_INSTANCE = "unread"
+
+
 class FilamentPresetStore:
     """``filament_presets`` and their documents. ``blobs`` is asked at each read, as the
     app's blob store is set after its components are built. Reads in a thread. Every read
@@ -633,7 +638,8 @@ class FilamentPresetStore:
         Bambuddy's instance id, read at each call), a row gives ``bb_preset_id`` only when
         the preset is of that Bambuddy or of an unrecorded one (`by_bb_id_on`'s rule): an
         id of another Bambuddy names another preset there (#7223). With no Bambuddy
-        configured, every row gives its id."""
+        configured, every row gives its id; with `UNREAD_INSTANCE`, only a row of an
+        unrecorded one does (#11080)."""
         instance = await asyncio.to_thread(self._instance) if self._instance else None
         return [
             OwnRow(
