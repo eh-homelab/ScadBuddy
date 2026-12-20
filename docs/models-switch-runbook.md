@@ -6,14 +6,19 @@ design is the
 is `python -m scadbuddy.library.models_switch`
 ([`backend/scadbuddy/library/models_switch.py`](../backend/scadbuddy/library/models_switch.py)).
 
-**Nothing on this page was run on prod.** Each command block says so. The tests run the
-command on a small repository with real git, git-lfs and Postgres
-([`backend/tests/test_models_switch.py`](../backend/tests/test_models_switch.py)). The facts
-about the cluster are read from eh-homelab/clusters on 2026-11-25, and not checked live.
+**The switch ran on prod on 2026-11-25**, 22:44 to 22:45 UTC, with
+`models_switch run --dump /data/models-switch-1` on image `sha-b90e746`; its checks and what
+was not done are in [#7314's record of it](https://github.com/eh-homelab/ScadBuddy/issues/7314#issuecomment-7176879336). The owner then said yes to the
+delete, and `/data/models-old` and `/data/models-switch-1` were deleted on 2026-11-26
+([#7314](https://github.com/eh-homelab/ScadBuddy/issues/7314#issuecomment-7192041006)). The page keeps the steps as they were run, for a switch of
+another repository. The tests run the command on a small repository with real git, git-lfs
+and Postgres ([`backend/tests/test_models_switch.py`](../backend/tests/test_models_switch.py)).
+The facts about the cluster were read from eh-homelab/clusters on 2026-11-25.
 
 ## The rules
 
-- **Nothing deletes `models-old`.** It stays until the owner says yes to its delete.
+- **Nothing deletes `models-old`.** It stays until the owner says yes to its delete (on prod:
+  deleted on 2026-11-26, after that yes).
 - **No API starts while `data/models` is missing or empty.** Its start sweep would delete
   each template's outputs and presets
   ([#7649](https://github.com/eh-homelab/ScadBuddy/issues/7649)). Argo CD must not be able
@@ -64,9 +69,9 @@ The way to do it: a PR to eh-homelab/clusters that removes `syncPolicy.automated
 Check that it is off, and check again after five minutes:
 
 ```bash
-# NOT RUN. Expected: no output.
+# Expected: no output.
 kubectl -n argocd get application scadbuddy -o jsonpath='{.spec.syncPolicy.automated}'
-# NOT RUN. Expected: no sync is in progress (Succeeded).
+# Expected: no sync is in progress (Succeeded).
 kubectl -n argocd get application scadbuddy -o jsonpath='{.status.operationState.phase}'
 ```
 
@@ -74,7 +79,7 @@ In an emergency, with no PR: take `automated` from `clusters-prod` first and fro
 second, and put both back after. That stops every app that `clusters-prod` owns from healing.
 
 ```bash
-# NOT RUN. The emergency way only.
+# The emergency way only.
 kubectl -n argocd patch application clusters-prod --type=json \
   -p '[{"op":"remove","path":"/spec/syncPolicy/automated"}]'
 kubectl -n argocd patch application scadbuddy --type=json \
@@ -97,7 +102,7 @@ Then read what the database says. A `psql` in the Postgres pod is another role, 
 make the switch refuse:
 
 ```bash
-# NOT RUN. Expected: 0 in each row.
+# Expected: 0 in each row.
 kubectl -n bambuddy exec scadbuddy-db-1 -c postgres -- psql -U postgres -d scadbuddy -tAc "
   SELECT 'render_jobs', count(*) FROM render_jobs WHERE state IN ('pending', 'running')
   UNION ALL SELECT 'operations', count(*) FROM operations WHERE status = 'running'
@@ -116,13 +121,12 @@ order item with a saved output, and one published listing with its prices.
 ## 3. All API replicas at 0
 
 ```bash
-# NOT RUN.
 kubectl -n bambuddy scale deployment scadbuddy --replicas=0
-# NOT RUN. Expected after the 60 s of grace: "No resources found".
+# Expected after the 60 s of grace: "No resources found".
 kubectl -n bambuddy get pods -l app.kubernetes.io/name=scadbuddy
-# NOT RUN. Expected: 0 in both.
+# Expected: 0 in both.
 kubectl -n bambuddy get deployment scadbuddy -o jsonpath='{.spec.replicas} {.status.replicas}'
-# NOT RUN. Expected: no row. A pgAdmin that is open logs in as the same role: close it.
+# Expected: no row. A pgAdmin that is open logs in as the same role: close it.
 kubectl -n bambuddy exec scadbuddy-db-1 -c postgres -- psql -U postgres -d scadbuddy -c "
   SELECT pid, usename, application_name, client_addr FROM pg_stat_activity
   WHERE datname = 'scadbuddy' AND backend_type = 'client backend' AND usename <> 'postgres'"
@@ -146,11 +150,10 @@ eh-homelab/clusters.
 - It has no deadline: a pod that ends in the middle leaves `data/models` away.
 
 ```bash
-# NOT RUN. The image of the Deployment, for the manifest below.
+# The image of the Deployment, for the manifest below.
 IMAGE=$(kubectl -n bambuddy get deployment scadbuddy \
   -o jsonpath='{.spec.template.spec.containers[?(@.name=="scadbuddy")].image}')
 echo "$IMAGE"
-# NOT RUN.
 kubectl -n bambuddy apply -f - <<EOF
 apiVersion: v1
 kind: Pod
@@ -206,7 +209,6 @@ spec:
       persistentVolumeClaim:
         claimName: nas-share
 EOF
-# NOT RUN.
 kubectl -n bambuddy wait --for=condition=Ready pod/scadbuddy-models-switch --timeout=10m
 ```
 
@@ -215,10 +217,10 @@ kubectl -n bambuddy wait --for=condition=Ready pod/scadbuddy-models-switch --tim
 Run each command in the pod, and keep all of its output:
 
 ```bash
-# NOT RUN. The last build, now that nothing changes the old one, and its check.
+# The last build, now that nothing changes the old one, and its check.
 kubectl -n bambuddy exec scadbuddy-models-switch -- python -m scadbuddy.library.models_next build
 kubectl -n bambuddy exec scadbuddy-models-switch -- python -m scadbuddy.library.models_next check
-# NOT RUN. It only reads.
+# It only reads.
 kubectl -n bambuddy exec scadbuddy-models-switch -- python -m scadbuddy.library.models_switch preflight
 ```
 
@@ -228,7 +230,7 @@ Its exit code is 0. A `refused:` line is a reason to stop: settle it, and run it
 each note. Then:
 
 ```bash
-# NOT RUN. The dump goes beside the repositories, in a directory that is not there yet.
+# The dump goes beside the repositories, in a directory that is not there yet.
 kubectl -n bambuddy exec scadbuddy-models-switch -- \
   python -m scadbuddy.library.models_switch run --dump /data/models-switch-1
 ```
@@ -252,7 +254,7 @@ same time is refused by a lock.
 ## 6. One replica, and the checks
 
 ```bash
-# NOT RUN. The new repository is in place before this, and not after it.
+# The new repository is in place before this, and not after it.
 kubectl -n bambuddy exec scadbuddy-models-switch -- ls /data/models | head
 kubectl -n bambuddy scale deployment scadbuddy --replicas=1
 kubectl -n bambuddy rollout status deployment scadbuddy --timeout=10m
@@ -280,7 +282,6 @@ which a rollback loses something.
 ## 7. All replicas, and Argo CD on
 
 ```bash
-# NOT RUN.
 kubectl -n bambuddy scale deployment scadbuddy --replicas=3
 kubectl -n bambuddy rollout status deployment scadbuddy --timeout=15m
 kubectl -n bambuddy delete pod scadbuddy-models-switch
@@ -290,13 +291,13 @@ Revert the PR of step 1, merge it, and wait for `clusters-prod` to sync. The app
 `Synced` and `Healthy`, with `automated` there again:
 
 ```bash
-# NOT RUN. Expected: {"prune":true,"selfHeal":true}, then Synced Healthy.
+# Expected: {"prune":true,"selfHeal":true}, then Synced Healthy.
 kubectl -n argocd get application scadbuddy -o jsonpath='{.spec.syncPolicy.automated}{"\n"}'
 kubectl -n argocd get application scadbuddy \
   -o jsonpath='{.status.sync.status} {.status.health.status}{"\n"}'
 ```
 
-Keep `/data/models-old` and `/data/models-switch-1`.
+Keep `/data/models-old` and `/data/models-switch-1` until the owner says yes to their delete.
 
 ## Rollback
 
@@ -314,7 +315,6 @@ The automated sync is off (step 1), and all replicas are at 0 (step 3). Then, in
 step 4:
 
 ```bash
-# NOT RUN.
 kubectl -n bambuddy scale deployment scadbuddy --replicas=0
 kubectl -n bambuddy get pods -l app.kubernetes.io/name=scadbuddy
 kubectl -n bambuddy exec scadbuddy-models-switch -- \

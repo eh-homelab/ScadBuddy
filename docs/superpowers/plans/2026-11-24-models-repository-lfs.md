@@ -14,7 +14,10 @@ test first.
 3. **Builder and check command.** Tests: every version, a delete, pinned revisions, a pin of a deleted template, a
    built-in, a duplicate's upstream, videos, a second run, the old repository untouched.
 4. **Dry run on prod.** Build `models-next`, check, push to a trial branch, clone, compare.
-   Report. Nothing serves it.
+   Report. Nothing serves it. Done 2026-11-25: [a first run](https://github.com/eh-homelab/ScadBuddy/issues/7314#issuecomment-7161170055), then
+   [one with every version](https://github.com/eh-homelab/ScadBuddy/issues/7314#issuecomment-7165800081).
 5. **Switch command and runbook.** Tests: each row and file of the spec's list, one
    transaction, a second run, a published listing's hold, roll back. Run it in a window the owner agrees to.
-6. **Delete `models-old`.** Only on the owner's yes.
+   Done 2026-11-25, 22:44 to 22:45 UTC ([record](https://github.com/eh-homelab/ScadBuddy/issues/7314#issuecomment-7176879336)).
+6. **Delete `models-old`.** Only on the owner's yes. Done 2026-11-26, with the dump
+   ([record](https://github.com/eh-homelab/ScadBuddy/issues/7314#issuecomment-7192041006)).

@@ -920,6 +920,22 @@ keeps its own rules.
 `ScanField.tsx` (a task's spool field) already opens "Pick by hand" when a scan names no spool
 (#8787). The Printers page's slot dialog sets a slot from a spool with `IdentifySpool` (#8948).
 
+### The spool page's Advanced toggle (#7596)
+
+The spool page's section index has an Advanced toggle, off at first and remembered per viewer
+in the browser (`frontend/src/lib/advanced.ts` `useAdvanced`, key `SPOOL_ADVANCED_KEY`). With
+it off, the page hides the controls a spool rarely needs: the diameter, the drying temperature
+and hours, the low-stock percent, the weight lock, "added full", the presets and K values, the
+weigh form and "Reset the used counter". Some stay on screen with it off
+(`frontend/src/pages/filament/SpoolPage.tsx` `shown`):
+
+- a field with an unsaved edit;
+- a saved diameter other than 1.75 mm;
+- the presets and K values while a spool's first type is chosen;
+- the weigh form while a reading is typed in.
+
+A spool that was never weighed says "To weigh this spool, turn on Advanced."
+
 ### Weighing breakdown (#7682)
 
 A weighing sent with the scale's reading (`POST /filament/spools/{id}/events`, `kind`

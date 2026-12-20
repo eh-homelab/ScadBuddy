@@ -118,8 +118,10 @@ sequenceDiagram
 - Venmo's pay page is off (`backend/scadbuddy/payments/venmo.py:48`;
   [#4960](https://github.com/eh-homelab/ScadBuddy/issues/4960)).
 - A pipeline template is listed only when it declares its inputs (`model.json`
-  `pipeline.inputs`). The shop sets them through the API only, the customer never sets
-  them (`backend/scadbuddy/orders/storefront/pipeline_inputs.py`). A render of several
+  `pipeline.inputs`). The shop sets them in the listing editor's Design block
+  (`frontend/src/components/storefront/DesignBlock.tsx` and `DesignDialog.tsx`, #5701), or the
+  assistant drafts them (`storefront_listing_draft`, `agent/src/tools/storefrontDraft.ts`); the
+  customer never sets them (`backend/scadbuddy/orders/storefront/pipeline_inputs.py`). A render of several
   outputs has one price over all of them. The order page prints each output on its own, and
   the shop records the item's attempt by hand: the item's own print refuses a kit
   (`item_kit`, `backend/scadbuddy/orders/printing.py`). When the order holds fewer outputs
