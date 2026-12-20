@@ -12,9 +12,12 @@ export const group: GroupId = 'system'
 export const page = 'server-address'
 export const title = 'Server address'
 export const order = 10
-export const fieldIds = { public_url: 'public-url' } as const
+export const fieldIds = { public_url: 'public-url', device_away_url: 'device-away-url' } as const
 
-/** `public_url`: the address that links leaving the browser use, Bambuddy's among them. */
+/**
+ * `public_url`: the address that links leaving the browser use, Bambuddy's among them.
+ * `device_away_url` (#8709): the address a paired phone tries away from home.
+ */
 export function Component() {
   const form = useBackendSettings(id, (s) => fieldsOf(id, s))
   const { value, setField, errors } = form
@@ -41,6 +44,16 @@ export function Component() {
           value={value('public_url')}
           onChange={(event) => setField('public_url', event.target.value)}
           placeholder="https://scadbuddy.internal.example"
+          className="sb-num"
+        />
+      </FieldRow>
+      <FieldRow id="device-away-url" {...docOf(form.settings, 'device_away_url')} error={errors.device_away_url}>
+        <Input
+          id="device-away-url"
+          type="url"
+          value={value('device_away_url')}
+          onChange={(event) => setField('device_away_url', event.target.value)}
+          placeholder="https://scadbuddy.example.com"
           className="sb-num"
         />
       </FieldRow>

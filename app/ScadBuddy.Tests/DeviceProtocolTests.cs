@@ -936,4 +936,80 @@ public class DeviceProtocolTests
 		Assert.False(DeviceProtocol.RenewOnOpen(Keyed, false, null, now));
 		Assert.False(DeviceProtocol.RenewOnOpen(Keyed with { KeyAlias = null }, true, now.AddHours(-2), now));
 	}
+
+	// #8709: the away origin a claim gives, kept with the pairing, and the dial's order.
+
+	[Theory]
+	[InlineData(",\"away_origin\":\"https://Away.Example\"", "https://away.example")]
+	[InlineData(",\"away_origin\":\"https://away.example:8443\"", "https://away.example:8443")]
+	[InlineData("", null)]
+	[InlineData(",\"away_origin\":null", null)]
+	[InlineData(",\"away_origin\":7", null)]
+	[InlineData(",\"away_origin\":\"https://sb.example\"", null)]
+	[InlineData(",\"away_origin\":\"http://away.example\"", null)]
+	[InlineData(",\"away_origin\":\"https://away.example/app\"", null)]
+	[InlineData(",\"away_origin\":\"https://user@away.example\"", null)]
+	public void AClaimKeepsAnAwayOriginOnlyWhenItIsAnotherHttpsOrigin(string away, string? kept)
+	{
+		var p = DeviceProtocol.PairingOf($$"""{"device_id":"{{Device}}","token":"{{Token}}","hard_cap_at":"2026-12-27T12:00:00Z"{{away}}}""", Claim);
+		Assert.NotNull(p);
+		Assert.Equal(kept, p.AwayOrigin);
+		Assert.Equal(p, DeviceProtocol.FromStored(DeviceProtocol.Stored(p)));
+	}
+
+	[Fact]
+	public void AStoredPairingWithNoAwayOriginHasNone()
+	{
+		var stored = DeviceProtocol.Stored(Keyed);
+		Assert.DoesNotContain("away_origin", stored);
+		Assert.Null(DeviceProtocol.FromStored(stored)!.AwayOrigin);
+		Assert.Null(DeviceProtocol.FromStored(stored[..^1] + ""","away_origin":"http://away.example"}""")!.AwayOrigin);
+	}
+
+	[Fact]
+	public void ADialMovesToTheAwayOriginOnlyWhenTheHomeOneGaveNoAnswer()
+	{
+		var away = Keyed with { AwayOrigin = "https://away.example" };
+		Assert.Equal("https://away.example", DeviceProtocol.NextOrigin(away, away.Origin, answered: false));
+		// An answer came from core there: a 5xx or a refusal is not a network that is away.
+		Assert.Null(DeviceProtocol.NextOrigin(away, away.Origin, answered: true));
+		// The away origin is the round's last; the next round starts at home again.
+		Assert.Null(DeviceProtocol.NextOrigin(away, "https://away.example", answered: false));
+		Assert.Null(DeviceProtocol.NextOrigin(Keyed, Keyed.Origin, answered: false));
+	}
+
+	[Fact]
+	public void RequestsGoWhereTheSocketOpened()
+	{
+		var away = Keyed with { AwayOrigin = "https://away.example" };
+		Assert.Equal("https://away.example", DeviceProtocol.OriginFor(away, "https://away.example"));
+		Assert.Equal(away.Origin, DeviceProtocol.OriginFor(away, away.Origin));
+		Assert.Equal(away.Origin, DeviceProtocol.OriginFor(away, null));
+		// An origin another pairing reached is not this one's.
+		Assert.Equal(Keyed.Origin, DeviceProtocol.OriginFor(Keyed, "https://away.example"));
+	}
+
+	[Fact]
+	public void ARequestBeforeAnySocketOpenedTriesTheAwayOriginAfterHome()
+	{
+		var away = Keyed with { AwayOrigin = "https://away.example" };
+		// A fresh process (a renewal before the link opens): home first, then away.
+		const string heartbeat = "/api/v1/devices/heartbeat";
+		Assert.Equal([away.Origin, "https://away.example"], DeviceProtocol.RequestOrigins(away, null, heartbeat));
+		Assert.Equal([away.Origin, "https://away.example"], DeviceProtocol.RequestOrigins(away, away.Origin, heartbeat));
+		Assert.Equal([away.Origin, "https://away.example"], DeviceProtocol.RequestOrigins(away, null, DeviceProtocol.RenewalChallengePath));
+		// Once away answered, requests go there alone until a dial opens at home again.
+		Assert.Equal(["https://away.example"], DeviceProtocol.RequestOrigins(away, "https://away.example", heartbeat));
+		Assert.Equal([Keyed.Origin], DeviceProtocol.RequestOrigins(Keyed, null, heartbeat));
+	}
+
+	[Fact]
+	public void TheRenewalIsSentAtOneOriginOnly()
+	{
+		// A renewal with no answer may have reached core, which spent its challenge: sent again at
+		// the away origin it is refused, and the refusal ends the pairing (review of #11054).
+		var away = Keyed with { AwayOrigin = "https://away.example" };
+		Assert.Equal([away.Origin], DeviceProtocol.RequestOrigins(away, null, DeviceProtocol.RenewalPath));
+		Assert.Equal(["https://away.example"], DeviceProtocol.RequestOrigins(away, "https://away.example", DeviceProtocol.RenewalPath));
+	}
 }

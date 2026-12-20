@@ -24,4 +24,18 @@ describe('Server address', () => {
     await user.click(within(region('Server address')).getByRole('button', { name: 'Save Server address' }))
     await waitFor(() => expect(mockSettings().public_url).toBe('https://scadbuddy.example.lan'))
   })
+
+  it('saves and clears the address for phones away from home (#8709)', async () => {
+    const { user } = renderSettingsSection(<ServerAddress />, { route: '/settings/system/server-address' })
+    const field = await screen.findByLabelText(/Address for phones away from home/)
+    expect(field).toHaveValue('')
+    await enter(user, field, 'https://scadbuddy.example.com')
+    const save = within(region('Server address')).getByRole('button', { name: 'Save Server address' })
+    await user.click(save)
+    await waitFor(() => expect(mockSettings().device_away_url).toBe('https://scadbuddy.example.com'))
+    await user.clear(field)
+    await waitFor(() => expect(save).toBeEnabled())
+    await user.click(save)
+    await waitFor(() => expect(mockSettings().device_away_url).toBeNull())
+  })
 })

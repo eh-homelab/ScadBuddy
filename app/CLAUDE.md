@@ -51,6 +51,15 @@ Then open a flow task the phone's owner may answer (a confirm, an enum, a scan b
 code, a photo, an entity), answer each from the phone, and read the run: each answer is there
 with `answered_by` "… via device …".
 
+The away origin's fallback past `DeviceProtocol`'s rules (#8709) is Android-only:
+`DeviceLink.Dial` takes `ws.HttpStatusCode` 0 as "no HTTP answer", and `SendFirstAnswered`
+sends a heartbeat or a renewal's challenge at the away origin after the paired one gave none.
+The renewal itself goes to the origin its challenge reached and is never sent twice
+(`DeviceProtocol.Resendable`). With
+`device_away_url` set and the phone paired on the LAN host, turn Wi-Fi off, stop the app
+(`adb -P 5039 shell am force-stop com.ehhomelab.scadbuddy`) and open it: the Devices page
+shows the phone online, and a question posted then reaches it.
+
 The cancel of a question that left the inbox (#8788) is Android-only. With the app behind, answer
 one posted task on the web and "Stop and forget" the run of another: `dumpsys notification`
 lists neither within a few seconds. Then swipe the app away with a question posted, answer it
@@ -181,7 +190,8 @@ That stays until a release key signs every build (the #8376 follow-up).
   question, and `OpensInApp`: whether an http(s) link opens in the web view) is
   `DeepLink.Links.cs`, which uses no MAUI type.
 - `DeviceProtocol.cs`: the pure part of the device link: the claim body, the stored pairing,
-  the realtime socket's frames, a call's events (`tag_found`, `tag_progress`, `tag_lost`) and
+  the realtime socket's frames, the away origin a pairing dials when its own gives no HTTP
+  answer (#8709: `AwayOriginOf`, `NextOrigin`, `OriginFor`, `RequestOrigins`, `Resendable`), a call's events (`tag_found`, `tag_progress`, `tag_lost`) and
   result, the tag dump, and the `nfc.write` record check. It uses no MAUI or Android type.
   Core's side is `tools/go/core/internal/devices` and `internal/realtime` (`device.go`).
 - `Platforms/Android/DeviceLink.cs`: the phone as a paired device. The token is in

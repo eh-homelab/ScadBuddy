@@ -34,6 +34,7 @@ import functools
 import hashlib
 import json
 import logging
+import re
 import time
 import types
 import uuid
@@ -113,6 +114,7 @@ from scadbuddy.core.settings import (
     env_var,
 )
 from scadbuddy.core.settings_cache import SETTINGS_CACHE_TTL, SettingsCache
+from scadbuddy.core.urls import https_origin
 from scadbuddy.filament.label_output import LabelOutput
 from scadbuddy.filament.label_printing import LabelJobOptions, server_url
 from scadbuddy.filament.label_templates import LabelTemplateChoice
@@ -145,6 +147,8 @@ WebhookReaders = Literal["people", "people_and_agents"]
 #: ``activity_ttl_seconds``): ten years. Each prune computes ``now() - retention`` in
 #: Postgres, which raises "timestamp out of range" for a value a few thousand years long.
 RETENTION_MAX_SECONDS = 3650 * 86400.0
+#: The host of `device_away_url` (#8709): a DNS name and an optional port.
+AWAY_HOST = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::[0-9]{1,5})?")
 
 #: Where the print watcher takes a 3MF from by default (#4699): Bambuddy's own copies.
 #: Never the printer's storage, which a person turns on.
@@ -646,6 +650,10 @@ class StoredSettings(BambuddyIds):
     #: #8574: whether a paired phone may read and answer the flow questions its owner may
     #: answer. On by default. Stored only: core reads the row (`devices/tasks.go`).
     device_task_answers: bool = True
+    #: #8709: the https origin a paired phone tries when the address it paired on does not
+    #: answer, such as the SSO host away from home. ``None`` is none. Stored only: core reads
+    #: the row at each claim (`devices/pair.go` `awayOrigin`).
+    device_away_url: str | None = None
     #: The LAN-only printers (registry ids, #4699 phase 4) whose prints the watcher leaves
     #: alone: a printer with no Bambuddy link has no Bambuddy id to name.
     print_auto_import_skip_lan_printers: list[str] | None = None
@@ -1079,6 +1087,9 @@ class SettingsPatch(BaseModel):
     #: #8574: whether a paired phone may answer its owner's flow questions; ``null`` puts
     #: back the default (on). A person's to change (`api/settings.py`).
     device_task_answers: bool | None = None
+    #: #8709: the origin a paired phone tries away from home; ``null`` clears it. A person's
+    #: to change (`api/settings.py`).
+    device_away_url: str | None = Field(default=None, max_length=253)
     print_auto_import_skip_lan_printers: (
         list[Annotated[str, StringConstraints(min_length=1, max_length=64)]] | None
     ) = Field(default=None, max_length=200)
@@ -1305,6 +1316,19 @@ class SettingsPatch(BaseModel):
     @classmethod
     def _server_url(cls, url: str | None) -> str | None:
         return None if url is None else server_url(url)
+
+    @field_validator("device_away_url")
+    @classmethod
+    def _away_url(cls, url: str | None) -> str | None:
+        if url is None:
+            return None
+        origin = https_origin(url.rstrip("/"), "device_away_url")
+        # A host name and a port only: no user, and nothing that Go's `url.Parse` refuses,
+        # which core would leave out of every claim (`devices/pair.go` `awayOrigin`).
+        if not AWAY_HOST.fullmatch(urlsplit(origin).netloc):
+            raise ValueError("device_away_url must name a host name and at most a port")
+        # Lower case, as core gives it to a phone (`devices/pair.go` `awayOrigin`).
+        return origin.lower()
 
     @field_validator("front_door_jwks_url")
     @classmethod

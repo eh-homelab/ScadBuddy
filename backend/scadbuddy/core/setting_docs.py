@@ -169,6 +169,13 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             " notifications and its own screens. Each phone can also be turned off on the"
             " Devices page.",
         ),
+        "device_away_url": SettingDoc(
+            "Address for phones away from home",
+            "The address a paired phone tries when the address it was paired on does not"
+            " answer, such as https://scadbuddy.example.com. Use the host you reach from"
+            " outside your network. Phones paired before a change keep the address they were"
+            " given. Only a person can change this.",
+        ),
         # -- Projects & files ----------------------------------------------------------
         "library_folder_id": SettingDoc(
             "Inbox folder, for sends without a project",

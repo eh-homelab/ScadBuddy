@@ -100,3 +100,44 @@ def test_an_agent_does_not_turn_device_task_answers_on(client: TestClient) -> No
     assert refused.status_code == 403
     assert refused.json()["type"].endswith("person_only")
     assert client.get(SETTINGS).json()["device_task_answers"] is False
+
+
+def test_a_person_sets_and_clears_the_away_address(client: TestClient) -> None:
+    """#8709: the origin a paired phone tries away from home. Core reads the stored row at
+    each claim (`devices/pair.go` `awayOrigin`); a trailing slash is dropped and the host is
+    lower case, as core gives it."""
+    assert client.get(SETTINGS).json()["device_away_url"] is None
+    put = client.put(SETTINGS, json={"device_away_url": "https://ScadBuddy.Example.com/"})
+    assert put.status_code == 200
+    assert put.json()["device_away_url"] == "https://scadbuddy.example.com"
+    cleared = client.put(SETTINGS, json={"device_away_url": None})
+    assert cleared.status_code == 200 and cleared.json()["device_away_url"] is None
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "http://scadbuddy.example.com",
+        "https://scadbuddy.example.com/app",
+        "https://scadbuddy.example.com?x=1",
+        "https://user@scadbuddy.example.com",
+        "scadbuddy.example.com",
+        # Go's `url.Parse` refuses these, so core would leave the origin out of every claim.
+        "https://scadbuddy example.com",
+        "https://scadbuddy.example.com:port",
+        "https://scadbuddy%2eexample.com",
+    ],
+)
+def test_an_away_address_that_is_no_https_origin_is_refused(client: TestClient, value: str) -> None:
+    refused = client.put(SETTINGS, json={"device_away_url": value})
+    assert refused.status_code == 422
+    assert client.get(SETTINGS).json()["device_away_url"] is None
+
+
+def test_an_agent_does_not_set_the_away_address(client: TestClient) -> None:
+    refused = client.put(
+        SETTINGS, json={"device_away_url": "https://elsewhere.example.com"}, headers=AGENT
+    )
+    assert refused.status_code == 403
+    assert refused.json()["type"].endswith("person_only")
+    assert client.get(SETTINGS).json()["device_away_url"] is None

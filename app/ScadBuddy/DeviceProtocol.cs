@@ -60,7 +60,8 @@ public static partial class DeviceProtocol
 	/// <summary>
 	/// The pairing a claim's answer gives, or null when the answer is not one. It keeps
 	/// <paramref name="keyAlias"/> only when core answered <c>renewable: true</c>: core kept the
-	/// key, so the token may be renewed with it.
+	/// key, so the token may be renewed with it. It keeps core's <c>away_origin</c> (#8709)
+	/// only when it is an https origin other than the claim's own.
 	/// </summary>
 	public static Pairing? PairingOf(string answer, Uri claim, string? keyAlias = null)
 	{
@@ -72,7 +73,9 @@ public static partial class DeviceProtocol
 			var cap = o?["hard_cap_at"]?.GetValue<string>();
 			if (id is null || !Uuid.IsMatch(id) || token is null || !Token.IsMatch(token) || !TryTime(cap, out var hardCap)) return null;
 			var renewable = o?["renewable"] is JsonValue v && v.TryGetValue<bool>(out var r) && r;
-			return new Pairing(DeepLink.OriginOf(claim), id, token, hardCap, renewable ? keyAlias : null);
+			var origin = DeepLink.OriginOf(claim);
+			var away = AwayOriginOf(o?["away_origin"] is JsonValue a && a.TryGetValue<string>(out var text) ? text : null, origin);
+			return new Pairing(origin, id, token, hardCap, renewable ? keyAlias : null, away);
 		}
 		catch (Exception error) when (error is JsonException or InvalidOperationException)
 		{
@@ -91,8 +94,57 @@ public static partial class DeviceProtocol
 			["hard_cap_at"] = p.HardCapAt.ToString("O", CultureInfo.InvariantCulture),
 		};
 		if (p.KeyAlias is not null) o["key_alias"] = p.KeyAlias;
+		if (p.AwayOrigin is not null) o["away_origin"] = p.AwayOrigin;
 		return o.ToJsonString();
 	}
+
+	/// <summary>
+	/// <paramref name="text"/> as an origin when it is an https origin with no path, query or
+	/// user, other than <paramref name="origin"/>; else null.
+	/// </summary>
+	public static string? AwayOriginOf(string? text, string origin)
+	{
+		if (text is null || !Uri.TryCreate(text, UriKind.Absolute, out var u) || u.Scheme != "https") return null;
+		if (u.AbsolutePath != "/" || u.Query != "" || u.Fragment != "" || u.UserInfo != "") return null;
+		var away = DeepLink.OriginOf(u);
+		return string.Equals(away, origin, StringComparison.OrdinalIgnoreCase) ? null : away;
+	}
+
+	/// <summary>
+	/// The origin a pairing's requests use (#8709): <paramref name="reached"/>, the origin the
+	/// socket last opened on, when it is one of the pairing's own; else the paired origin.
+	/// </summary>
+	public static string OriginFor(Pairing p, string? reached) =>
+		reached is not null && (reached == p.Origin || reached == p.AwayOrigin) ? reached : p.Origin;
+
+	/// <summary>
+	/// The origin to dial next in the same round after <paramref name="tried"/> failed, or null
+	/// when the round ends. Only a dial that got no HTTP answer moves on (<paramref name="answered"/>
+	/// false): an answer, a 401 or a 5xx included, came from core at that origin. A round starts at
+	/// the paired origin, so the home network is tried first.
+	/// </summary>
+	public static string? NextOrigin(Pairing p, string tried, bool answered) =>
+		!answered && tried == p.Origin && p.AwayOrigin is not null ? p.AwayOrigin : null;
+
+	/// <summary>
+	/// The origins a request to <paramref name="path"/> tries in turn (#8709): <see cref="OriginFor"/>,
+	/// then the one <see cref="NextOrigin"/> gives after it when it got no HTTP answer. So a request
+	/// made before any socket opened (a renewal's challenge, a heartbeat) still reaches core away
+	/// from home. A request that is not <see cref="Resendable"/> tries <see cref="OriginFor"/> alone.
+	/// </summary>
+	public static IReadOnlyList<string> RequestOrigins(Pairing p, string? reached, string path)
+	{
+		var first = OriginFor(p, reached);
+		return Resendable(path) && NextOrigin(p, first, answered: false) is { } next ? [first, next] : [first];
+	}
+
+	/// <summary>
+	/// Whether a request to <paramref name="path"/> may be sent again at the next origin when the
+	/// first gave no answer. A request with no answer may still have reached core. The renewal spends
+	/// its challenge and stops the old token, so a second send is refused and the refusal ends the
+	/// pairing. It goes to the origin its challenge reached, which <see cref="OriginFor"/> gives.
+	/// </summary>
+	public static bool Resendable(string path) => path != RenewalPath;
 
 	static readonly Regex KeyAliasPattern = new(@"^scadbuddy\.device\.[0-9a-f]{32}$", RegexOptions.CultureInvariant);
 
@@ -244,7 +296,8 @@ public static partial class DeviceProtocol
 			if (id is null || !Uuid.IsMatch(id) || token is null || !Token.IsMatch(token) || !TryTime(o?["hard_cap_at"]?.GetValue<string>(), out var cap)) return null;
 			// A pairing stored before #10853 has no key: it cannot renew.
 			var alias = o?["key_alias"]?.GetValue<string>();
-			return new Pairing(origin, id, token, cap, alias is not null && KeyAliasPattern.IsMatch(alias) ? alias : null);
+			var away = AwayOriginOf(o?["away_origin"] is JsonValue a && a.TryGetValue<string>(out var stored) ? stored : null, origin);
+			return new Pairing(origin, id, token, cap, alias is not null && KeyAliasPattern.IsMatch(alias) ? alias : null, away);
 		}
 		catch (Exception error) when (error is JsonException or InvalidOperationException)
 		{
@@ -1022,8 +1075,9 @@ public sealed record StreamAsk(string ReadId, string Id, string Question, IReadO
 /// <summary>
 /// A pairing: the origin it belongs to, the device's id, its token and its hard cap, and the
 /// alias of its Keystore renewal key when core keeps the key's public half (#10853), else null.
+/// <c>AwayOrigin</c> is the origin tried when <c>Origin</c> gives no answer (#8709), else null.
 /// </summary>
-public sealed record Pairing(string Origin, string DeviceId, string Token, DateTimeOffset HardCapAt, string? KeyAlias = null);
+public sealed record Pairing(string Origin, string DeviceId, string Token, DateTimeOffset HardCapAt, string? KeyAlias = null, string? AwayOrigin = null);
 
 /// <summary>What a realtime socket frame means to the device.</summary>
 public abstract record Frame
