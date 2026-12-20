@@ -101,9 +101,10 @@ done
 `Generate` refuses a form it cannot read (a new directive, key expression, condition or
 field value) rather than drop a field; extend `source.go` for it, then regenerate.
 
-The second `go test` also fails until `source_test.go` `printOptionCounts` has the new
-version: count the literals of `s_Preset_print_options` in the new `Preset.cpp` by hand, less
-the `HAS_PRESSURE_EQUALIZER` block and the commented-out ones, and add that count (#10934).
+Both `go test` runs fail until `source_test.go` `printOptionCounts` has the new version (the
+first still writes `settings-catalogue.json`): count the literals of `s_Preset_print_options` in
+the new `Preset.cpp` by hand, less the `HAS_PRESSURE_EQUALIZER` block and the commented-out ones,
+add that count, and run the second `go test` again (#10934).
 
 ## fleetd releases (#8588)
 
