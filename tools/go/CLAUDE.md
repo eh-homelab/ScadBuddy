@@ -101,10 +101,12 @@ done
 `Generate` refuses a form it cannot read (a new directive, key expression, condition or
 field value) rather than drop a field; extend `source.go` for it, then regenerate.
 
-Both `go test` runs fail until `source_test.go` `printOptionCounts` has the new version (the
-first still writes `settings-catalogue.json`): count the literals of `s_Preset_print_options` in
-the new `Preset.cpp` by hand, less the `HAS_PRESSURE_EQUALIZER` block and the commented-out ones,
-add that count, and run the second `go test` again (#10934).
+After a pin bump the first `go test` fails even though it writes `settings-catalogue.json`: its
+test binary embeds the JSON from before the rewrite, so `TestCatalogueIsOfThePinnedVersion` sees
+the old version, and the `&&` stops the second run. Before you run the second `go test` on its
+own, add the new version to `source_test.go` `printOptionCounts`. Count the literals of
+`s_Preset_print_options` in the new `Preset.cpp` by hand, less the `HAS_PRESSURE_EQUALIZER`
+block and the commented-out ones (#10934).
 
 ## fleetd releases (#8588)
 
