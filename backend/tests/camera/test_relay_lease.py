@@ -375,6 +375,26 @@ async def test_a_refusal_while_riding_an_outage_stops_the_leader() -> None:
     await a.aclose()
 
 
+async def test_a_plain_500_while_riding_an_outage_stops_the_leader() -> None:
+    # A route that answers 500 part-way through the grace answers again, and may grant the
+    # lease to another relay: the ride ends at once.
+    api = LeaseApi([source(P1)])
+    mtx = FakeMtx()
+    a = standby_relay(api, mtx)
+    now = [100.0]
+    lease = Leadership(api.client(), a, "relay-a", "10.0.0.1", clock=lambda: now[0])
+    await lease.step()
+    await ride_an_outage(api, lease, now)
+    assert a.leading()
+    api.lease_errors = 1
+    now[0] = 117.0
+    with pytest.raises(CrudUnavailableError):
+        await lease.step()
+    assert not a.leading()
+    assert mtx.paths == {}
+    await a.aclose()
+
+
 def test_only_a_route_that_answers_nothing_is_an_outage() -> None:
     assert is_outage(CrudUnavailableError("down", "database_unavailable"))
     assert is_outage(CrudUnavailableError("gone", "unreached"))
