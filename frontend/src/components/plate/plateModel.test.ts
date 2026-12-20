@@ -2,7 +2,7 @@ import * as THREE from 'three'
 import { describe, expect, it } from 'vitest'
 import { PLATE_DOCUMENT } from '../../mocks/features/plateDocuments'
 import { previewOpacity } from '../../lib/rgba'
-import { matrixOf, objectsInBox, partLook, partMatrix, plateObjects, slotColour, withFilaments } from './plateModel'
+import { afterOps, matrixOf, objectsInBox, partLook, partMatrix, plateObjects, slotColour, withFilaments } from './plateModel'
 
 describe('plateModel (#6277)', () => {
   it("reads a 3MF transform's columns, then its translation", () => {
@@ -64,5 +64,27 @@ describe('plateModel (#6277)', () => {
     const modifier = partLook(PLATE_DOCUMENT, { ...part, volume_type: 'modifier' })
     expect(modifier.opacity).toBeLessThan(1)
     expect(modifier.translucent).toBe(true)
+  })
+})
+
+// #10996 — the objects pending ops make on save, which keep Delete on for the last shown object.
+describe('afterOps made (#10996)', () => {
+  const made = (...ops: { op: string; [key: string]: unknown }[]) => afterOps(PLATE_DOCUMENT, ops).made
+
+  it('counts one object for a merge of objects still there', () => {
+    expect(made({ op: 'merge', ids: ['o1', 'o2'] })).toBe(1)
+    expect(made({ op: 'delete', ids: ['o1', 'o2'] }, { op: 'merge', ids: ['o1', 'o2'] })).toBe(0)
+  })
+
+  it('counts one object per part for a split to objects', () => {
+    expect(made({ op: 'split_to_objects', id: 'o1' })).toBe(2)
+    expect(made({ op: 'delete', ids: ['o1'] }, { op: 'split_to_objects', id: 'o1' })).toBe(0)
+  })
+
+  it("counts a duplicate's copies only for an object still there and a count that is a number", () => {
+    expect(made({ op: 'duplicate', id: 'o2', count: 3 })).toBe(3)
+    expect(made({ op: 'delete', ids: ['o2'] }, { op: 'duplicate', id: 'o2', count: 3 })).toBe(0)
+    expect(made({ op: 'duplicate', id: 'o2', count: '3' })).toBe(0)
+    expect(made({ op: 'duplicate', id: 'o2', count: 2 }, { op: 'delete', ids: ['o2'] })).toBe(2)
   })
 })

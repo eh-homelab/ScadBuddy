@@ -269,6 +269,20 @@ describe('PlateEditor unsaved edits (#10954)', () => {
     expect(tool('Delete')).toBeEnabled()
   })
 
+  it('lets the last shown object go when a pending duplicate adds copies on save (#10996)', async () => {
+    await renderEditor({ ...EDIT, duplicate: true })
+    fireEvent.click(screen.getByTestId('plate-object-o1'))
+    fireEvent.click(tool('Duplicate…'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Duplicate' }))
+    fireEvent.click(screen.getByTestId('plate-object-o1'))
+    fireEvent.click(screen.getByTestId('plate-object-o2'), { shiftKey: true })
+    fireEvent.click(tool('Delete'))
+    fireEvent.click(screen.getByRole('button', { name: 'Plate 2' }))
+    fireEvent.click(screen.getByTestId('plate-object-o3'))
+    // The save makes the copy of o1 before it deletes anything, so the document keeps one.
+    expect(tool('Delete')).toBeEnabled()
+  })
+
   it('names no part a pending split to parts may replace', async () => {
     await renderEditor(EDIT)
     fireEvent.click(screen.getByTestId('plate-object-o1'))
