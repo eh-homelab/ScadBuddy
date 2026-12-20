@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useId, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { ChevronRightIcon } from 'lucide-react'
 import { Link } from 'react-router'
 import { ApiError } from '../../api/client'
 import { listRecordings, type PrintRecording } from '../../api/printRecordings'
 import { useSubscription } from '../../lib/realtime'
-import { endText, recordingPath, recordingTitle, runText, startText } from '../recordings/recordingText'
+import { endText, recordingPath, recordingTitle, runText, startText } from './recordingText'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
@@ -12,19 +12,20 @@ import { cn } from '@/lib/utils'
 export const RECORDINGS_PAGE = 10
 
 /**
- * #7329 — a recorded printer's prints, newest first, each with its video on its own page. The
- * list reads again when a recording ends or its video is made (`print.recording.ended`,
- * `print.video.produced`, both on `printer:<id>`).
+ * #7329 — the printers' recorded prints, newest first, each with its video on its own page:
+ * one printer's when `printerId` is given, else every printer's, each row naming its printer
+ * (#10975). The list reads again when a recording starts or ends or its video is made
+ * (`print.recording.*`, `print.video.produced`, on `printer:<id>`, or on `print-recordings`
+ * for every printer).
  */
-export function PrinterRecordings({ printerId }: { printerId: string }) {
-  const headingId = useId()
+export function RecordingList({ printerId }: { printerId?: string }) {
   const [items, setItems] = useState<PrintRecording[] | null>(null)
   const [next, setNext] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [more, setMore] = useState(false)
   const [generation, setGeneration] = useState(0)
 
-  useSubscription(`printer:${printerId}`, (signal) => {
+  useSubscription(printerId ? `printer:${printerId}` : 'print-recordings', (signal) => {
     if (signal === 'resync' || signal.kind.startsWith('print.recording') || signal.kind === 'print.video.produced') {
       setGeneration((count) => count + 1)
     }
@@ -60,23 +61,22 @@ export function PrinterRecordings({ printerId }: { printerId: string }) {
   }, [printerId, next])
 
   return (
-    <section aria-labelledby={headingId} className="mt-4 border-t pt-3" data-testid="printer-recordings">
-      <h3 id={headingId} className="mb-1.5 text-xs font-medium">
-        Print recordings
-      </h3>
+    <div data-testid="recording-list">
       {error ? (
-        <p className="text-xs text-muted-foreground">{error}</p>
+        <p className="text-[13px] text-muted-foreground">{error}</p>
       ) : items === null ? (
-        <p className="text-xs text-muted-foreground">Reading the recordings</p>
+        <p className="text-[13px] text-muted-foreground">Reading the recordings</p>
       ) : items.length === 0 ? (
-        <p className="text-xs text-muted-foreground">No print has been recorded on this printer yet.</p>
+        <p className="text-[13px] text-muted-foreground">
+          {printerId ? 'No print has been recorded on this printer yet.' : 'No print has been recorded yet.'}
+        </p>
       ) : (
-        <ul className="-mx-1.5">
+        <ul className="-mx-2 divide-y divide-foreground/5">
           {items.map((rec) => (
             <li key={rec.id}>
               <Link
                 to={recordingPath(rec.id)}
-                className="group flex items-center gap-3 rounded-md px-1.5 py-1.5 text-[12.5px] hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring"
+                className="group flex items-center gap-3 rounded-md px-2 py-2.5 text-[13px] hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring"
               >
                 <span
                   aria-hidden="true"
@@ -87,7 +87,8 @@ export function PrinterRecordings({ printerId }: { printerId: string }) {
                 />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate font-medium">{recordingTitle(rec)}</span>
-                  <span className="sb-num flex flex-wrap gap-x-2.5 text-[11.5px] text-muted-foreground">
+                  <span className="sb-num flex flex-wrap gap-x-2.5 text-[12px] text-muted-foreground">
+                    {!printerId && <span className="font-sans text-foreground/80">{rec.printer_name}</span>}
                     <span>{startText(rec)}</span>
                     <span>{runText(rec)}</span>
                     <span>{endText(rec)}</span>
@@ -100,10 +101,10 @@ export function PrinterRecordings({ printerId }: { printerId: string }) {
         </ul>
       )}
       {next && !error && (
-        <Button variant="ghost" size="sm" className="mt-1" disabled={more} onClick={showMore}>
+        <Button variant="ghost" size="sm" className="mt-2" disabled={more} onClick={showMore}>
           Show more
         </Button>
       )}
-    </section>
+    </div>
   )
 }

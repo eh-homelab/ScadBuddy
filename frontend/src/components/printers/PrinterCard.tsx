@@ -1,4 +1,4 @@
-import { PencilIcon } from 'lucide-react'
+import { PencilIcon, VideoIcon, VideoOffIcon } from 'lucide-react'
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { api, ApiError } from '../../api/client'
@@ -6,8 +6,9 @@ import type { AmsUnitView, AmsView, NozzleView, SlotView } from '../../api/types
 import { filamentLinks } from '../../lib/filamentLinks'
 import { ACTIVITY, lastSeen, PATH_LABEL, type NowCard } from '../prints/nowCards'
 import { printerCardId } from './printerCardPath'
+import { readCameraShown, storeCameraShown } from './cameraShown'
+import { canShowCamera, PrinterCamera } from './PrinterCamera'
 import { PrinterLiveState } from './PrinterLiveState'
-import { PrinterRecordings } from './PrinterRecordings'
 import { DryingBadge, DryingNote, PrinterSensors, UnitClimate } from './PrinterSensors'
 import { SIDE, isDrying } from './units'
 import { SlotSwatch } from './SlotSwatch'
@@ -45,16 +46,25 @@ function nozzleText(nozzle: NozzleView, twoNozzles: boolean): string {
  * heading has a rename button: the label names the unit and its place in ScadBuddy.
  *
  * #9252 — each unit's heading also shows its humidity and temperature, and a drying unit is
- * outlined with a badge and a note under its heading, since it refuses slot settings (#9245). The
- * printer's other readings fold under the units (`PrinterSensors`).
+ * outlined with a badge and a note under its heading, since it refuses slot settings (#9245). With
+ * Advanced, the printer's other readings fold under the units (`PrinterSensors`).
+ *
+ * #10975 — the card leads with the printer's state and job. The camera is a Show camera button in
+ * the header, a remembered choice (`cameraShown`), off at first; the printer's recordings are on
+ * the recordings page, linked from the camera. The units sit two to a row on a wide card, or
+ * beside the camera while it is shown. The page's Advanced switch (#313) adds the camera's feed
+ * states, each slot's preset name and the printer's sensors fold.
  */
 export function PrinterCard({
   card,
   onSlot,
   onSettled,
   onView,
+  advanced = false,
 }: {
   card: NowCard
+  /** #313 — the page's Advanced switch: the feed states, preset names and the sensors fold. */
+  advanced?: boolean
   onSlot: (target: SlotTarget) => void
   /** Called once, when the first read of the slots leaves `loading`. */
   onSettled?: (printerId: string) => void
@@ -78,6 +88,14 @@ export function PrinterCard({
     if (view) onView?.(printer.id, view)
   }, [view, onView, printer.id])
   const twoNozzles = (view?.nozzles.length ?? 0) > 1
+  const [cameraChosen, setCameraChosen] = useState(readCameraShown)
+  const camera = canShowCamera(card)
+  const cameraShown = camera && cameraChosen
+  const cameraId = useId()
+  const toggleCamera = () => {
+    storeCameraShown(!cameraChosen)
+    setCameraChosen(!cameraChosen)
+  }
   return (
     <section
       id={id}
@@ -109,17 +127,35 @@ export function PrinterCard({
             </p>
           )}
         </div>
-        <Badge variant="outline" className={cn('shrink-0 font-normal', activity.tone)}>
-          {activity.label}
-        </Badge>
+        <div className="flex shrink-0 items-center gap-2">
+          {camera && (
+            <Button variant="outline" size="sm" aria-expanded={cameraChosen} aria-controls={cameraId} onClick={toggleCamera}>
+              {cameraChosen ? <VideoOffIcon aria-hidden="true" /> : <VideoIcon aria-hidden="true" />}
+              {cameraChosen ? 'Hide camera' : 'Show camera'}
+            </Button>
+          )}
+          <Badge variant="outline" className={cn('font-normal', activity.tone)}>
+            {activity.label}
+          </Badge>
+        </div>
       </header>
       {card.stale && <p className="mt-1 text-[11.5px] text-muted-foreground">{lastSeen(card)}</p>}
-      <PrinterLiveState card={card} />
+      {/* With the camera shown, a wide card puts the slots beside it, not under it. */}
+      <div className={cn(cameraShown && 'xl:grid xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] xl:items-start xl:gap-x-6')}>
+        <div className="min-w-0">
+          <PrinterLiveState card={card} />
+          {camera && (
+            <div id={cameraId} hidden={!cameraChosen} className="mt-3">
+              {cameraChosen && <PrinterCamera printer={printer} advanced={advanced} />}
+            </div>
+          )}
+        </div>
+        <div className="min-w-0">
 
       {read.state === 'loading' && (
         <div className="mt-4 grid grid-cols-2 gap-2 min-[420px]:grid-cols-4">
           {[0, 1, 2, 3].map((n) => (
-            <Skeleton key={n} className="h-24 rounded-lg" />
+            <Skeleton key={n} className="h-16 rounded-lg" />
           ))}
           <span className="sr-only">Reading the slots</span>
         </div>
@@ -138,7 +174,12 @@ export function PrinterCard({
         </p>
       )}
       {view && (
-        <div className="mt-3 space-y-3">
+        <div
+          className={cn(
+            'mt-4 grid gap-x-6 gap-y-3 border-t pt-3',
+            cameraShown ? 'xl:mt-3 xl:border-t-0 xl:pt-0' : 'xl:grid-cols-2',
+          )}
+        >
           {view.units.map((unit) => {
             const name = unit.label ?? unit.unit
             const unitId = `${id}-unit-${unit.ams_id}`
@@ -176,6 +217,7 @@ export function PrinterCard({
                       <SlotSwatch
                         slot={slot}
                         nozzleLabel={twoNozzles && slot.extruder != null ? (SIDE[slot.extruder] ?? null) : null}
+                        advanced={advanced}
                         onOpen={() =>
                           onSlot({ printerId: printer.id, printerName: printer.name, view, unit, slot, ams: { refresh, wrote } })
                         }
@@ -188,9 +230,9 @@ export function PrinterCard({
           })}
         </div>
       )}
-      {view && <PrinterSensors view={view} />}
-      {/* #7329 — a recorded printer's prints and their video. */}
-      {printer.camera_live && <PrinterRecordings printerId={printer.id} />}
+      {view && advanced && <PrinterSensors view={view} />}
+        </div>
+      </div>
     </section>
   )
 }

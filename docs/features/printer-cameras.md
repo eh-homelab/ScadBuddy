@@ -501,12 +501,17 @@ Its video is the camera footage of its time range; no bytes are copied.
   hold the bucket's keys and serve the queue, so no other image gets them.
 - **Settings** (Settings › Printing): `camera_print_lead_seconds` (30) and
   `camera_print_tail_seconds` (60), from 0 to 3600, live. Core reads them at each request.
-- **The UI.** The printer's camera (`components/printers/PrinterCamera.tsx` `CameraLive`)
-  has the rewind under it (`CameraRewind.tsx`): the footage of the last hour, 6 hours or day
-  as a track with the prints on it, a pick or "Back 1 min / 5 min / 30 min" plays the
-  footage from there in `components/prints/RecordedPlayer.tsx` (hls.js, the frame's wall
-  time in its corner), and "Back to live" returns to the live view. The printer's card lists
-  its recordings (`PrinterRecordings.tsx`); each opens its page, `/recordings/<id>`
+- **The UI.** The printer's card shows its camera behind a Show camera button, a remembered
+  choice (`components/printers/cameraShown.ts`, #10975). The camera
+  (`components/printers/PrinterCamera.tsx` `CameraLive`) has one line of tools under it: the
+  feed states and Reconnect (with the Printers page's Advanced switch; without it, only while
+  a feed is not receiving), Rewind and Recordings. Rewind opens the track (`CameraRewind.tsx`):
+  the footage of the last hour, 6 hours or day with the prints on it; a pick or "Back 1 min /
+  5 min / 30 min" plays the footage from there in `components/prints/RecordedPlayer.tsx`
+  (hls.js, the frame's wall time in its corner), and "Back to live", or closing the track,
+  returns to the live view. Recordings opens `/recordings?printer=<id>`
+  (`pages/RecordingsPage.tsx`, `components/recordings/RecordingList.tsx`: every printer's
+  recordings, or one printer's), which History links too; each opens its page, `/recordings/<id>`
   (`pages/RecordingPage.tsx`: the video, its facts and links, "Keep this video" (the
   produce), "Download video" (the MP4: the window opens at the click, and the page asks
   again while the answer is 202) and Delete). A print's History page shows "Camera video" when a recording is

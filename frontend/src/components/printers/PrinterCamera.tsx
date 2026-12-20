@@ -1,12 +1,14 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { Link } from 'react-router'
 import { api, ApiError } from '../../api/client'
 import type { CameraFeed, PrinterCamera as PrinterCameraFeeds, PrinterNow } from '../../api/types'
 import { formatFullTime } from '../../lib/format'
 import { useSubscription } from '../../lib/realtime'
-import { RefreshCwIcon, VideoIcon } from 'lucide-react'
+import { FilmIcon, HistoryIcon, RefreshCwIcon, VideoIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { rewindUrl } from '../../api/printRecordings'
+import { recordingsPath } from '../recordings/recordingText'
 import { LivePlayer } from '../prints/LivePlayer'
 import { RecordedPlayer } from '../prints/RecordedPlayer'
 import { CameraRewind } from './CameraRewind'
@@ -23,40 +25,26 @@ export function canShowCamera(card: NowCard): boolean {
 }
 
 /**
- * The printer's camera: the live view ({@link LivePlayer}) when it has `camera_live`, else
- * Bambuddy's MJPEG through ScadBuddy. Keyed per printer, so another printer's camera
- * starts live rather than in the last one's snapshot mode.
- * `aside` is optional and shows beside the image. A live printer also gets a column with
- * its feed states and Reconnect, below `aside`, whether or not `aside` is given. For the
- * stream alone, use {@link CameraStream}.
+ * The printer's camera: the live view ({@link LivePlayer}) with its tools when it has
+ * `camera_live`, else Bambuddy's MJPEG through ScadBuddy. Keyed per printer, so another
+ * printer's camera starts live rather than in the last one's snapshot mode. For the stream
+ * alone, use {@link CameraStream}. `advanced` (#313, #10975) shows each feed's state and
+ * Reconnect at all times; without it they show only while a feed is not receiving.
  */
-export function PrinterCamera({ printer, aside }: { printer: PrinterNow; aside?: ReactNode }) {
-  if (printer.camera_live) return <CameraLive key={printer.id} printer={printer} aside={aside} />
+export function PrinterCamera({ printer, advanced = true }: { printer: PrinterNow; advanced?: boolean }) {
+  if (printer.camera_live) return <CameraLive key={printer.id} printer={printer} advanced={advanced} />
   if (printer.printer_id === null) return null
-  const image = <CameraImage key={printer.id} printer={printer} bambuddyId={printer.printer_id} />
-  if (aside === undefined) return image
-  return <CameraLayout stream={image} aside={aside} />
+  return <CameraImage key={printer.id} printer={printer} bambuddyId={printer.printer_id} />
 }
 
 /**
- * The image or player alone, with no feeds panel and nothing beside it. The live view
- * does not restart here: Reconnect lives with {@link CameraFeeds}.
+ * The image or player alone, with no tools. The live view does not restart here: Reconnect
+ * lives with {@link CameraFeeds}.
  */
 export function CameraStream({ printer }: { printer: PrinterNow }) {
   if (printer.camera_live) return <LivePlayer key={printer.id} printerId={printer.id} />
   if (printer.printer_id === null) return null
   return <CameraImage key={printer.id} printer={printer} bambuddyId={printer.printer_id} />
-}
-
-function CameraLayout({ stream, aside }: { stream: ReactNode; aside: ReactNode }) {
-  return (
-    <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_16rem]" data-testid="printer-camera">
-      <div className="min-w-0">{stream}</div>
-      <div className="flex min-w-0 flex-col text-[12.5px]" data-testid="printer-camera-status">
-        {aside}
-      </div>
-    </div>
-  )
 }
 
 /** Bambuddy's MJPEG through ScadBuddy, open only while this is mounted: unmounting drops
@@ -121,44 +109,60 @@ function CameraImage({ printer, bambuddyId }: { printer: PrinterNow; bambuddyId:
 }
 
 /**
- * #7330 — the live view, with the camera's feed states below what the caller shows beside it.
- * #7329 — under it, the rewind: a pick plays the recorded footage from there in place of the
- * live view, until "Back to live".
+ * #7330 — the live view, and one line of tools under it: the feed states and Reconnect
+ * ({@link CameraFeeds}), Rewind and the printer's recordings (#10975).
+ * #7329 — Rewind opens the track ({@link CameraRewind}): a pick plays the recorded footage from
+ * there in place of the live view, until "Back to live". Closing the track goes back to live.
  */
-function CameraLive({ printer, aside }: { printer: PrinterNow; aside?: ReactNode }) {
+function CameraLive({ printer, advanced }: { printer: PrinterNow; advanced: boolean }) {
   // A reconnect restarts the relay's pull, so the player starts over too, once the pull is back.
   const [attempt, setAttempt] = useState(0)
   const [rewound, setRewound] = useState<{ at: Date; src: string; open: boolean } | null>(null)
+  const [rewindOpen, setRewindOpen] = useState(false)
   const restart = useCallback(() => setAttempt((count) => count + 1), [])
+  const trackId = useId()
   return (
-    <CameraLayout
-      stream={
-        <>
-          {rewound ? (
-            <RecordedPlayer
-              key={rewound.src}
-              src={rewound.src}
-              live={rewound.open}
-              label={`Recorded camera of ${printer.name}`}
-            />
-          ) : (
-            <LivePlayer key={attempt} printerId={printer.id} />
-          )}
+    <div className="min-w-0" data-testid="printer-camera">
+      {rewound ? (
+        <RecordedPlayer key={rewound.src} src={rewound.src} live={rewound.open} label={`Recorded camera of ${printer.name}`} />
+      ) : (
+        <LivePlayer key={attempt} printerId={printer.id} />
+      )}
+      <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[12.5px]" data-testid="printer-camera-status">
+        <CameraFeeds printerId={printer.id} onReconnect={restart} advanced={advanced} />
+        <div className="ml-auto flex items-center gap-1">
+          <Button
+            variant={rewindOpen ? 'secondary' : 'ghost'}
+            size="sm"
+            aria-expanded={rewindOpen}
+            aria-controls={trackId}
+            onClick={() => {
+              if (rewindOpen) setRewound(null)
+              setRewindOpen(!rewindOpen)
+            }}
+          >
+            <HistoryIcon aria-hidden="true" />
+            Rewind
+          </Button>
+          <Button variant="ghost" size="sm" asChild>
+            <Link to={recordingsPath(printer.id)}>
+              <FilmIcon aria-hidden="true" />
+              Recordings
+            </Link>
+          </Button>
+        </div>
+      </div>
+      <div id={trackId} hidden={!rewindOpen}>
+        {rewindOpen && (
           <CameraRewind
             printerId={printer.id}
             at={rewound?.at ?? null}
             onRewind={(from) => setRewound({ at: from, ...rewindUrl(printer.id, from) })}
             onLive={() => setRewound(null)}
           />
-        </>
-      }
-      aside={
-        <>
-          {aside}
-          <CameraFeeds printerId={printer.id} onReconnect={restart} />
-        </>
-      }
-    />
+        )}
+      </div>
+    </div>
   )
 }
 
@@ -182,12 +186,21 @@ const RECONNECT_WAIT_MS = 20_000
 
 /**
  * #7330 — each part's feed state (`GET /printers/{id}/camera`), read again on the
- * printer's camera events, and Reconnect, which asks the relay to restart its pull.
+ * printer's camera events, and Reconnect, which asks the relay to restart its pull. Without
+ * `advanced`, nothing shows while every feed receives.
  * `onReconnect` runs when the relay next reports `pulling` after the reconnect (a report
  * newer than the one read when it was sent), or after `RECONNECT_WAIT_MS`. A player that
  * started at once would attach to the old pull while the relay tears it down.
  */
-function CameraFeeds({ printerId, onReconnect }: { printerId: string; onReconnect: () => void }) {
+function CameraFeeds({
+  printerId,
+  onReconnect,
+  advanced,
+}: {
+  printerId: string
+  onReconnect: () => void
+  advanced: boolean
+}) {
   const [camera, setCamera] = useState<PrinterCameraFeeds | null>(null)
   const [readError, setReadError] = useState<string | null>(null)
   const [sending, setSending] = useState(false)
@@ -265,11 +278,11 @@ function CameraFeeds({ printerId, onReconnect }: { printerId: string; onReconnec
       .finally(() => setSending(false))
   }
 
+  // Without Advanced, the feeds show only while one is not receiving, or a reconnect is under way.
+  const troubled = camera !== null && camera.feeds.some((feed) => feed.state !== 'pulling')
+  if (!advanced && !troubled && !readError && reconnect === null && !sending) return null
   return (
-    <section aria-labelledby={`camera-feeds-${printerId}`} className="mt-3 flex flex-col border-t pt-3">
-      <h3 id={`camera-feeds-${printerId}`} className="mb-1.5 text-xs font-medium">
-        Camera
-      </h3>
+    <section aria-label="Camera" className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
       {readError ? (
         <p className="text-xs text-muted-foreground">{readError}</p>
       ) : camera === null ? (
@@ -277,37 +290,34 @@ function CameraFeeds({ printerId, onReconnect }: { printerId: string; onReconnec
       ) : camera.feeds.length === 0 ? (
         <p className="text-xs text-muted-foreground">No feed has reported yet.</p>
       ) : (
-        <ul aria-label="Camera feeds" className="space-y-1.5">
+        <ul aria-label="Camera feeds" className="flex flex-wrap items-center gap-x-3 gap-y-1">
           {camera.feeds.map((feed) => (
             <li
               key={feed.part}
-              className="flex items-start gap-2"
+              className="flex min-w-0 items-center gap-1.5"
               data-testid={`camera-feed-${feed.part}`}
               title={`Since ${formatFullTime(Date.parse(feed.updated_at))}`}
             >
-              <span aria-hidden="true" className={cn('mt-[5px] size-2 shrink-0 rounded-full', FEED_STATE[feed.state].dot)} />
+              <span aria-hidden="true" className={cn('size-2 shrink-0 rounded-full', FEED_STATE[feed.state].dot)} />
               <span className="min-w-0">
-                {FEED_PART[feed.part]}{' '}
-                <span className="text-muted-foreground">{FEED_STATE[feed.state].label}</span>
-                {feed.detail && (
-                  <span className="block text-[11.5px] break-words text-muted-foreground">{feed.detail}</span>
-                )}
+                {FEED_PART[feed.part]} <span className="text-muted-foreground">{FEED_STATE[feed.state].label}</span>
+                {feed.detail && <span className="text-[11.5px] break-words text-muted-foreground"> {feed.detail}</span>}
               </span>
             </li>
           ))}
         </ul>
       )}
-      <Button variant="outline" size="sm" className="mt-2 self-start" disabled={sending} onClick={send}>
+      <Button variant="ghost" size="sm" disabled={sending} onClick={send}>
         <RefreshCwIcon aria-hidden="true" />
         Reconnect
       </Button>
       {reconnect && 'sent' in reconnect && (
-        <p className="mt-1 text-xs text-muted-foreground" role="status">
+        <p className="text-xs text-muted-foreground" role="status">
           Reconnecting the camera.
         </p>
       )}
       {reconnect && 'refused' in reconnect && (
-        <p className="mt-1 text-xs text-warn" role="alert">
+        <p className="text-xs text-warn" role="alert">
           {reconnect.refused}
         </p>
       )}

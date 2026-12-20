@@ -16,7 +16,7 @@ import { printerCardPath } from '../components/printers/printerCardPath'
 import { HISTORY_PATH } from '../components/prints/prints'
 import { RecordedPlayer } from '../components/prints/RecordedPlayer'
 import { RecordingTimelapse } from '../components/recordings/RecordingTimelapse'
-import { endText, recordingTitle, runText } from '../components/recordings/recordingText'
+import { endText, recordingsPath, recordingTitle, runText } from '../components/recordings/recordingText'
 import { Spinner } from '../components/ui/spinner'
 import { downloadUrl } from '../lib/embed'
 import { useSubscription } from '../lib/realtime'
@@ -153,7 +153,9 @@ function RecordingView() {
           {recording.printer_name}
         </Link>
         <ChevronRightIcon aria-hidden="true" className="size-3" />
-        <span>Print recordings</span>
+        <Link to={recordingsPath(recording.printer_id)} className="hover:text-foreground hover:underline">
+          Recordings
+        </Link>
       </nav>
       <header className="mb-3 flex flex-wrap items-start gap-x-4 gap-y-2">
         <div className="min-w-0">

@@ -32,20 +32,13 @@ function dryJob(unit: AmsUnitView): string | null {
 }
 
 /**
- * #9252 — an AMS unit's humidity and temperature, beside its heading. The report's own `humidity`
- * is a level code whose scale is not verified, so it shows as a code.
+ * #9252 — an AMS unit's humidity and temperature, beside its heading. The report's humidity level
+ * code and drying codes are in the sensors fold (`PrinterSensors`), since their scale is not verified.
  */
 export function UnitClimate({ unit }: { unit: AmsUnitView }) {
   const parts: ReactNode[] = []
   if (unit.humidity != null) parts.push(<span key="rh">{unit.humidity}% humidity</span>)
   if (unit.temp != null) parts.push(<span key="temp">{unit.temp} °C</span>)
-  if (unit.humidity_level != null) {
-    parts.push(
-      <span key="level">
-        level code <Code>{unit.humidity_level}</Code>
-      </span>,
-    )
-  }
   if (!parts.length) return null
   return <span className="flex flex-wrap items-center gap-x-2 text-[11.5px] text-muted-foreground">{parts}</span>
 }
@@ -61,29 +54,17 @@ export function DryingBadge({ unit }: { unit: AmsUnitView }) {
 }
 
 /**
- * #9252 — what a drying unit's report says, under its heading: the job, that a drying unit refuses
- * slot settings (#9245), and the `dry_sf_reason` codes, whose meaning is not verified. A unit that
- * is not drying shows its codes only when the report gives some.
+ * #9252 — what a drying unit's report says, under its heading: the job, and that a drying unit
+ * refuses slot settings (#9245). Its `dry_sf_reason` codes are in the sensors fold.
  */
 export function DryingNote({ unit }: { unit: AmsUnitView }) {
-  const drying = isDrying(unit)
+  if (!isDrying(unit)) return null
   const job = dryJob(unit)
-  const reasons = unit.dry_sf_reason
-  if (!drying && !reasons.length) return null
   return (
-    <div className="mb-1 space-y-0.5 px-1.5 text-[11.5px] text-muted-foreground">
-      {drying && (
-        <p>
-          {job ? `Drying ${job}. ` : ''}A drying unit refuses slot settings: set a slot when drying ends, or stop the
-          drying first.
-        </p>
-      )}
-      {reasons.length > 0 && (
-        <p>
-          Drying codes (<Code>dry_sf_reason</Code>): <Code>{codes(reasons)}</Code>
-        </p>
-      )}
-    </div>
+    <p className="mb-1 px-1.5 text-[11.5px] text-muted-foreground">
+      {job ? `Drying ${job}. ` : ''}A drying unit refuses slot settings: set a slot when drying ends, or stop the drying
+      first.
+    </p>
   )
 }
 
@@ -123,6 +104,28 @@ function NozzleRows({ nozzle, twoNozzles }: { nozzle: NozzleView; twoNozzles: bo
   )
 }
 
+/** A unit's report codes: its humidity level and `dry_sf_reason`; nothing when it gives neither. */
+function UnitCodes({ unit }: { unit: AmsUnitView }) {
+  const reasons = unit.dry_sf_reason
+  if (unit.humidity_level == null && !reasons.length) return null
+  return (
+    <Row term={unit.label ?? unit.unit}>
+      <span className="flex flex-wrap gap-x-3 gap-y-0.5">
+        {unit.humidity_level != null && (
+          <span>
+            humidity level code <Code>{unit.humidity_level}</Code>
+          </span>
+        )}
+        {reasons.length > 0 && (
+          <span>
+            <Code>dry_sf_reason</Code> <Code>{codes(reasons)}</Code>
+          </span>
+        )}
+      </span>
+    </Row>
+  )
+}
+
 /** `Right 38 °C, Left 34 °C, bed 36 °C`: the closed panel's summary. */
 function summary(view: AmsView, twoNozzles: boolean): string {
   const parts = view.nozzles
@@ -136,8 +139,9 @@ function summary(view: AmsView, twoNozzles: boolean): string {
 /**
  * #9252 — the printer's report beyond its slots, folded under the units: each nozzle (its
  * temperature and target, the slot it is loaded from, the last and the next one, its state code),
- * the bed and chamber, the Filament Track Switch, the AMS-wide trays, fans and lights. A value whose
- * meaning is not verified shows as a code under its report name.
+ * the bed and chamber, each AMS unit's humidity level and drying codes, the Filament Track Switch, the
+ * AMS-wide trays, fans and lights. A value whose meaning is not verified shows as a code under its
+ * report name.
  */
 export function PrinterSensors({ view }: { view: AmsView }) {
   const twoNozzles = view.nozzles.length > 1
@@ -157,6 +161,9 @@ export function PrinterSensors({ view }: { view: AmsView }) {
           ))}
           {bed && <Row term="Bed">{bed}</Row>}
           {chamber && <Row term="Chamber">{chamber}</Row>}
+          {view.units.map((unit) => (
+            <UnitCodes key={unit.ams_id} unit={unit} />
+          ))}
           {switch_ && (
             <Row term="Track switch">
               <span className="flex flex-wrap gap-x-3 gap-y-0.5">

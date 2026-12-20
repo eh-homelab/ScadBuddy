@@ -25,7 +25,8 @@ function remaining(slot: SlotView): string | null {
 
 /**
  * #8948 — one AMS or external slot: its colour as a chip, the linked spool (#9611: its code and
- * name, else "No spool linked"), the material, the preset name and the filament left.
+ * name, else "No spool linked"), the material and the filament left. The preset name is in the
+ * button's tooltip and the slot dialog, and on the swatch only with `advanced` (#313, #10975).
  * `nozzleLabel` names the side the slot feeds on a printer with two nozzles. A slot whose preset
  * does not match its spool carries a warning mark and a short line, and a slot whose spool is not
  * what the printer reports in it (`spool_disagrees`) a line of its own. A click calls `onOpen`.
@@ -34,10 +35,12 @@ export function SlotSwatch({
   slot,
   nozzleLabel,
   onOpen,
+  advanced = false,
 }: {
   slot: SlotView
   nozzleLabel: string | null
   onOpen: () => void
+  advanced?: boolean
 }) {
   const colour = slot.filled ? cssColour(slot.colour) : null
   const left = slot.filled ? remaining(slot) : null
@@ -49,16 +52,18 @@ export function SlotSwatch({
           name: spoolDescription({ names: slot.spool_names, colourName: slot.spool_colour_name }),
         }
       : null
+  const material = slot.material ?? 'Unknown material'
   return (
     <button
       type="button"
       onClick={onOpen}
-      className="flex w-full min-w-0 flex-col gap-1.5 rounded-lg p-1.5 text-left outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50"
+      title={slot.preset_name ?? undefined}
+      className="flex w-full min-w-0 flex-col gap-1 rounded-lg p-1 text-left outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50"
     >
       <span className="sr-only">{slot.label}</span>
       <span
         className={cn(
-          'relative block h-14 rounded-md',
+          'relative block h-8 rounded-md',
           slot.filled ? 'ring-1 ring-foreground/15 ring-inset' : 'border border-dashed border-foreground/25',
           slot.filled && !colour && 'bg-muted',
         )}
@@ -67,7 +72,7 @@ export function SlotSwatch({
         <span
           aria-hidden="true"
           className={cn(
-            'sb-num absolute top-1 left-1.5 text-[11px] font-medium',
+            'sb-num absolute top-0.5 left-1.5 text-[11px] font-medium',
             colour ? (isLight(colour) ? 'text-black/60' : 'text-white/80') : 'text-muted-foreground',
           )}
         >
@@ -81,7 +86,7 @@ export function SlotSwatch({
         {slot.loaded && (
           <span
             className={cn(
-              'absolute bottom-1 left-1.5 text-[10.5px] font-medium',
+              'absolute right-1.5 bottom-0.5 text-[10.5px] font-medium',
               colour && isLight(colour) ? 'text-black/70' : 'text-white/90',
               !colour && 'text-foreground',
             )}
@@ -93,27 +98,24 @@ export function SlotSwatch({
       {slot.filled ? (
         <span className="grid min-w-0 gap-0.5 leading-tight">
           {spool ? (
-            <>
-              <span className="truncate text-[12.5px] font-medium" title={spool.name ? `${spool.code} ${spool.name}` : spool.code} data-testid="slot-spool">
-                <span className="sb-num">{spool.code}</span>
-                {spool.name && ` ${spool.name}`}
-              </span>
-              <span className="truncate text-[11.5px] text-muted-foreground">{slot.material ?? 'Unknown material'}</span>
-            </>
+            <span className="truncate text-[12px] font-medium" title={spool.name ? `${spool.code} ${spool.name}` : spool.code} data-testid="slot-spool">
+              <span className="sb-num">{spool.code}</span>
+              {spool.name && ` ${spool.name}`}
+            </span>
           ) : (
-            <>
-              <span className="truncate text-[12.5px] font-medium">{slot.material ?? 'Unknown material'}</span>
-              <span className="text-[11.5px] text-muted-foreground" data-testid="slot-spool">
-                No spool linked
-              </span>
-            </>
+            <span className="truncate text-[12px] text-muted-foreground" data-testid="slot-spool">
+              No spool linked
+            </span>
           )}
-          {slot.preset_name && (
-            <span className="line-clamp-2 text-[11.5px] text-muted-foreground" title={slot.preset_name}>
+          <span className="flex min-w-0 items-baseline gap-1.5 text-[11.5px] text-muted-foreground">
+            <span className="truncate">{material}</span>
+            {left && <span className="sb-num shrink-0 text-foreground">{left}</span>}
+          </span>
+          {advanced && slot.preset_name && (
+            <span className="truncate text-[11.5px] text-muted-foreground" data-testid="slot-preset">
               {slot.preset_name}
             </span>
           )}
-          {left && <span className="sb-num text-[11.5px]">{left}</span>}
           {/* The mark's accessible name says this already. */}
           {slot.preset_mismatch && (
             <span aria-hidden="true" className="text-[11.5px] text-warn">
@@ -127,7 +129,7 @@ export function SlotSwatch({
         </span>
       ) : (
         <span className="grid min-w-0 gap-0.5 leading-tight">
-          <span className="text-[12.5px] text-muted-foreground">Empty</span>
+          <span className="text-[12px] text-muted-foreground">Empty</span>
           {nozzleLabel && <span className="text-[11.5px] text-muted-foreground">{nozzleLabel}</span>}
         </span>
       )}

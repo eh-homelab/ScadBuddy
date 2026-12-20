@@ -6,6 +6,11 @@ export function recordingPath(id: string): string {
   return `/recordings/${encodeURIComponent(id)}`
 }
 
+/** The recordings page (#10975), showing one printer's when `printerId` is given. */
+export function recordingsPath(printerId?: string): string {
+  return printerId ? `/recordings?printer=${encodeURIComponent(printerId)}` : '/recordings'
+}
+
 const END_STATE: Record<string, string> = {
   FINISH: 'Finished',
   FAILED: 'Failed',
