@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Branch coverage for bambu-studio-bump.sh. No network: the release listing and
+# Branch coverage for bambu-studio-bump.sh and bambu-studio-superseded.sh. No network: the release listing and
 # the asset are local files.
 #
 # Runs in ci.yml's `lint` job.
@@ -142,11 +142,11 @@ listing "$(release v02.08.02.61 true false)"
 refused "no stable release" "no stable vNN.NN.NN.NN release"
 rm -f "$work/asset.bin"
 listing_new ""
-refused "no digest, no download" "curl:"
+refused "no digest, no download" "curl:.*asset\.bin"
 listing "$(release v02.09.02.62 false false "$(asset "$new_asset" 787358056 "sha256:$new_sha")")"
 refused "pin not in the listing" "the pinned release, is not in the listing"
 rm -f "$work/releases.json"
-refused "no listing" "curl:"
+refused "no listing" "curl:.*releases\.json"
 cmp -s "$work/before" "$work/repo/Dockerfile" || fail "a failure changed the Dockerfile"
 
 # 6. A Dockerfile without the pin is refused, not rewritten.
@@ -158,8 +158,28 @@ setup
 sed -i '/^ARG BAMBU_STUDIO_ASSET_ID=/d' "$work/repo/Dockerfile"
 refused "no asset id ARG" "no 'ARG BAMBU_STUDIO_ASSET_ID="
 
+# 7. bambu-studio-superseded.sh: the open bump PRs older than a version, and with
+#    --landed the one of that version too; other branches and bad names are left.
+superseded="$here/bambu-studio-superseded.sh"
+prs="$(printf '%s\n' \
+  "11 chore/bambu-studio-02.08.02.61" \
+  "12 chore/bambu-studio-02.09.02.62" \
+  "13 chore/bambu-studio-02.10.00.10" \
+  "14 chore/bambu-studio-02.09.10.01" \
+  "15 chore/bambu-studio-2.08.02.61" \
+  "16 chore/other-02.08.02.61")"
+got="$("$superseded" 02.09.10.01 <<<"$prs" | tr '\n' ' ')"
+[ "$got" = "11 12 " ] || fail "superseded: older than a new release, got: $got"
+got="$("$superseded" --landed 02.09.10.01 <<<"$prs" | tr '\n' ' ')"
+[ "$got" = "11 12 14 " ] || fail "superseded: through the landed pin, got: $got"
+got="$("$superseded" 02.08.02.61 <<<"$prs" | tr '\n' ' ')"
+[ -z "$got" ] || fail "superseded: nothing older, got: $got"
+if "$superseded" latest <<<"$prs" >/dev/null 2>&1; then
+  fail "superseded: a version that is not NN.NN.NN.NN was taken"
+fi
+
 if [ "$failures" -gt 0 ]; then
   echo "$failures failure(s)" >&2
   exit 1
 fi
-echo "bambu-studio-bump.sh: all cases pass"
+echo "bambu-studio-bump.sh, bambu-studio-superseded.sh: all cases pass"
