@@ -91,13 +91,14 @@ def object_key(prefix: str, kind: BlobKind, sha256: str) -> str:
 #: its preview beside it. Nothing here is content-addressed, so `sweep_unrecorded` (which
 #: takes `_OBJECT` keys only) never touches it; `storefront_uploads` rows own it. Core's
 #: blob uploads (#7958, `tools/go/core/internal/blobstore` `StagingKey`) and the native
-#: slicer's output (#4231, `slicing/transfer.py` `Transfers.mint_output_put`) PUT to a
+#: slicer's output (#4231, `slicing/transfer.py` `Transfers.mint_output_put`, a POST) write a
 #: `staging/<32 hex>` key no row names, which their commit or record deletes; one left
 #: behind goes with `orders/storefront/staged_files.py` `sweep_staged` past its `ORPHAN_AGE`.
 _STAGED = re.compile(r"(staging/[0-9a-f]{32})(?:\.png|\.[0-9a-f]{16}\.frozen)?")
 
 
-#: The canned ACL every staging object is written with, signed into its presigned PUT.
+#: The canned ACL every staging object is written with, signed into its presigned PUT or
+#: POST.
 STAGED_ACL: Final = "private"
 #: The headers a presigned staging PUT carries beside ``Content-Type``.
 STAGED_PUT_HEADERS: Final = {"x-amz-acl": STAGED_ACL}
@@ -591,9 +592,9 @@ class S3ContentBackend:
         (``X-Amz-SignedHeaders=content-length;content-type;host;x-amz-acl``), so the store
         refuses a body of any other length or type, and a PUT that asks for any other ACL
         (``public-read``) fails the signature: the browser sends `STAGED_PUT_HEADERS`. With
-        ``size`` None the length is not signed, for a writer that knows it only once its
-        file is made (the native slicer's output, #4231): its reader checks the size it
-        finds. The query carries the signature: never log it."""
+        ``size`` None the length is not signed: its reader checks the size it finds. A
+        writer that knows its length only once its file is made takes `presign_post`. The
+        query carries the signature: never log it."""
         params: dict[str, str | int] = {
             "Bucket": self.settings.bucket,
             "Key": self._staged(key),
@@ -606,6 +607,32 @@ class S3ContentBackend:
             return await client.generate_presigned_url(
                 "put_object", Params=params, ExpiresIn=int(expires.total_seconds())
             )
+
+    async def presign_post(
+        self, key: str, *, max_size: int, media_type: str, expires: timedelta
+    ) -> tuple[str, dict[str, str]]:
+        """The URL and form fields of a presigned POST to the staging object ``key``, good
+        until ``expires`` from now. Its policy holds the key, ``media_type``, the canned ACL
+        ``private`` and a ``content-length-range`` of 1 to ``max_size``, so the store itself
+        refuses a larger body (DigitalOcean Spaces answers ``400 EntityTooLarge``, measured
+        2026-12-20 on #10768). For a writer that knows its length only once its file is
+        made (the native slicer's output, #4231), which `presign_put` can bound only after
+        the fact. The fields carry the signature: never log them."""
+        fields = {"Content-Type": media_type, "acl": STAGED_ACL}
+        conditions: list[dict[str, str] | list[str | int]] = [
+            {"Content-Type": media_type},
+            {"acl": STAGED_ACL},
+            ["content-length-range", 1, max_size],
+        ]
+        async with self._lease(signing=True) as client:
+            post = await client.generate_presigned_post(
+                self.settings.bucket,
+                self._staged(key),
+                Fields=fields,
+                Conditions=conditions,
+                ExpiresIn=int(expires.total_seconds()),
+            )
+        return post["url"], {name: str(value) for name, value in post["fields"].items()}
 
     async def presign_staged_get(
         self,
