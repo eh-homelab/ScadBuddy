@@ -63,8 +63,11 @@ before it. :func:`flatten` already looks in the whole tree (read 2026-11-27, #83
   H2D``'s ``nozzle_temperature_range_low`` has two values for one filament) and pads
   none, measured by flattening every preset of the image's tree on 2026-10-18, and the
   same 14 in v02.09.02.62 (measured 2026-11-27, #8325); a short one would be padded
-  with a built-in default, so it is refused. The rest of ``normalize`` is SLA's, or
-  repairs ``nil`` values no BBL preset has.
+  with a built-in default, so it is refused. v02.09.02.65 changes no file under
+  ``resources/profiles``, no line of ``Preset.cpp``, and in ``PresetBundle.cpp`` only
+  ``sync_ams_list`` and ``full_fff_config``, so the loading and the counts above hold for it
+  (GitHub's compare of the two tags, read 2026-12-19, #10583). The rest of ``normalize`` is
+  SLA's, or repairs ``nil`` values no BBL preset has.
 
 Values are kept as Bambu Studio's JSON stores them, a string or a list of strings; any
 other value is refused as a preset the native slicer cannot read.

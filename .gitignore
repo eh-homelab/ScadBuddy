@@ -222,6 +222,8 @@ __marimo__/
 # each client.
 backend/openapi.json
 backend/storefront-openapi.json
+# scripts/generate_plate_profiles.py's download of a Bambu Studio tag's profiles.
+.bambustudio-profiles/
 frontend/src/api/schema.d.ts
 frontend/src/api/settingDocs.json
 frontend/src/api/eventKinds.json
