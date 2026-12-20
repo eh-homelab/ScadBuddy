@@ -930,14 +930,19 @@ class SliceVariant(BaseModel):
 
 def setup_key(variant: SliceVariant) -> str:
     """The sha256 of how ``variant`` is sliced, whatever its colours (#7523): the subject's
-    kind and the whole slice request (the printer, the choices and the remembered print
-    sequence, overrides and settings per part). The filaments, the price book and the rates
-    are not in it. A new field of the request moves it, so an old row then matches no other
-    listing's setup. An empty ``filament_profiles`` (#9091) is left out: a slice that names
-    no profile keys as the same slice did before the request had that field."""
+    kind and the slice request (the printer, the choices, and the remembered print
+    sequence, overrides and settings per part), with no nozzle side chosen. The sides are
+    planned from the slots' materials and colours and the loaded trays (#8100); with them
+    in it, a listing's last price (`SlicePrices.listing_last`) would miss once the trays
+    change. The price key (:func:`price_key`) holds them. The filaments, the price book and
+    the rates are not in it. A new field of the request moves it, so an old row then
+    matches no other listing's setup. An empty ``filament_profiles`` (#9091) is left out: a
+    slice that names no profile keys as the same slice did before the request had that
+    field."""
     sliced = variant.slice.model_dump(mode="json")
     if not sliced.get("filament_profiles"):
         sliced.pop("filament_profiles", None)
+    sliced["choices"]["sides"] = {}
     body = {"subject": key_subject(variant.library_file), "slice": sliced}
     text = json.dumps(body, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(text.encode()).hexdigest()

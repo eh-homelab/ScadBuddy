@@ -812,7 +812,7 @@ row is a file listing's, never a template's render of the same bytes (#7523). Th
 own rows come first, of any colours and setup: the newest of the chosen material, else the
 newest. With none, the newest of another published listing, since they share a price
 (§7.4), only for the chosen material and the same setup: the row's `setup_key` (the sha256
-of the subject's kind and the slice request, migration
+of the subject's kind and the slice request with no nozzle side chosen, #11053; migration
 `20261124T2302Z_storefront_slice_price_setup.sql`; a row from before has none and matches no
 other listing) is the colours' own. The slice runs behind it as before, and a read again
 answers the colours' own price. A listing with no such row answers `pending`. Over the

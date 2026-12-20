@@ -19,8 +19,10 @@ from psycopg.types.json import Jsonb
 from pydantic import ValidationError
 
 from scadbuddy.bambuddy.choices import PrinterOpening
+from scadbuddy.bambuddy.extruders import RIGHT
 from scadbuddy.bambuddy.filaments import FilamentPlan
 from scadbuddy.bambuddy.models import NozzleChoice, PrinterStatus
+from scadbuddy.bambuddy.nozzle_plan import resting_side
 from scadbuddy.bambuddy.output_reader import TemplateSettings
 from scadbuddy.bambuddy.part_settings import PartSettings
 from scadbuddy.bambuddy.preview import PreviewStarted
@@ -1025,7 +1027,12 @@ async def hold(content: ContentStore) -> None:
     )
 
 
-def _file_plan(shop: Shop, settings: StoredSettings, file: PricedFile | None = None) -> Any:
+def _file_plan(
+    shop: Shop,
+    settings: StoredSettings,
+    file: PricedFile | None = None,
+    printer: PrinterOpening = OPENING,
+) -> Any:
     pla = shop.rows.filament(shop.pla)
     petg = shop.rows.filament(shop.petg)
     assert pla is not None and petg is not None
@@ -1036,7 +1043,7 @@ def _file_plan(shop: Shop, settings: StoredSettings, file: PricedFile | None = N
         currency="USD",
         policy=POLICY,
         machine_rate=None,
-        printer=OPENING,
+        printer=printer,
         type_presets=TYPE_PRESETS,
     )
 
@@ -1303,6 +1310,70 @@ def test_another_listings_last_price_needs_the_material_and_the_setup(
     # The listing's own row comes first, of whatever material.
     own = last_row(pool, "0", "mine", ["petg", "petg"], setup="s-1", minutes=60)
     assert last(prices) == own
+
+
+def _loaded(status: PrinterStatus, ams_id: int, tray_id: int, colour: str) -> PrinterStatus:
+    """``status`` with a PLA spool of ``colour`` (``RRGGBBAA``) in AMS ``ams_id``'s tray
+    ``tray_id``."""
+    body = status.model_dump(mode="json")
+    [unit] = [unit for unit in body["ams"] if unit["id"] == ams_id]
+    [tray] = [tray for tray in unit["tray"] if tray["id"] == tray_id]
+    tray.update({"tray_type": "PLA", "tray_color": colour})
+    return PrinterStatus.model_validate(body)
+
+
+def _sides_plans(shop: Shop) -> tuple[Any, Any, Any]:
+    """A file listing's red PLA and green PETG planned on three states of one H2C: none
+    of them loaded, the red PLA loaded on inlet B (the right), and none loaded with only
+    a tray that neither matches changed."""
+    bare = h2c()
+    assert resting_side(bare, "PLA", "#FF0000") is None
+    assert resting_side(bare, "PETG", "#00FF00") is None
+    red_right = _loaded(bare, 0, 3, "FF0000FF")  # AMS 0 rests on inlet B
+    assert resting_side(red_right, "PLA", "#FF0000") == RIGHT
+    unmatched = _loaded(bare, 1, 3, "123456FF")
+    assert resting_side(unmatched, "PLA", "#FF0000") is None
+
+    def plan(status: PrinterStatus) -> Any:
+        return _file_plan(shop, StoredSettings(), printer=PrinterOpening(status=status))
+
+    return plan(bare), plan(red_right), plan(unmatched)
+
+
+def test_the_price_key_moves_with_the_planned_sides_and_the_setup_key_does_not(
+    shop: Shop,
+) -> None:
+    """#11053: the sides planned from the loaded trays (#8100) are in the price key, so a
+    tray of a slot's filament moving to the other side slices again; a tray that no
+    filament matches moves nothing. The setup key, which a listing's last price is read
+    by, leaves the sides out."""
+    bare, red_right, unmatched = _sides_plans(shop)
+
+    # PLA and PETG take a side each: the left first, else the side the PLA rests on.
+    assert bare.variant.slice.choices.sides == {1: "L", 3: "R"}
+    assert red_right.variant.slice.choices.sides == {1: "R", 3: "L"}
+    assert unmatched.variant.slice.choices.sides == {1: "L", 3: "R"}
+    assert red_right.key != bare.key
+    assert unmatched.key == bare.key
+    keys = {setup_key(plan.variant) for plan in (bare, red_right, unmatched)}
+    assert keys == {setup_key(bare.variant)}
+
+
+def test_another_listings_last_price_holds_when_only_the_planned_sides_change(
+    shop: Shop, prices: SlicePrices, pool: PgPool
+) -> None:
+    """#11053: another listing of the file sliced with the red PLA on the right; the
+    trays then changed, so this listing's slice plans it on the left. That price is still
+    the last one shown while the new slice runs."""
+    bare, red_right, _ = _sides_plans(shop)
+    last_listings(pool, "mine", "other")
+    theirs = last_row(pool, "a", "other", [shop.pla, shop.petg], setup=setup_key(red_right.variant))
+
+    row = prices.listing_last(
+        "mine", HELD_SHA, filaments={shop.pla, shop.petg}, setup_key=setup_key(bare.variant)
+    )
+
+    assert row is not None and row.price_key == theirs
 
 
 def test_a_row_of_no_listing_is_no_listings_last_price(prices: SlicePrices, pool: PgPool) -> None:

@@ -306,6 +306,30 @@ def test_the_public_params_keep_the_templates_order(listing: Listing) -> None:
     assert list(json.loads(shown.model_dump_json())["params"]) == list(shown.params)
 
 
+def test_a_stored_param_the_schema_lacks_goes_after_the_schemas_in_its_stored_order(
+    listing: Listing,
+) -> None:
+    """#11048: the schema's params come first in its order (#8141); a stored name the
+    schema lacks goes after them, in the order the row stores them, wherever it sits."""
+    bounds = listing.model_dump(by_alias=True)["params"]
+    extra = {"kind": "text", "max_length": 4}
+    stored = {
+        "zeta": extra,
+        "label": bounds["label"],
+        "count": bounds["count"],
+        "alpha": extra,
+        "width": bounds["width"],
+        "shape": bounds["shape"],
+        "colour": bounds["colour"],
+    }
+    mixed = Listing.model_validate({**listing.model_dump(by_alias=True), "params": stored})
+
+    shown = _public(mixed, FILAMENTS)
+
+    assert list(shown.params) == ["width", "colour", "shape", "label", "count", "zeta", "alpha"]
+    assert shown.params["zeta"].group == ""
+
+
 def test_a_public_param_has_no_help(listing: Listing) -> None:
     """The schema has no help text (`Parameter` has none), so the view shows none."""
     assert "help" not in _public(listing, FILAMENTS).params["width"].model_dump()
