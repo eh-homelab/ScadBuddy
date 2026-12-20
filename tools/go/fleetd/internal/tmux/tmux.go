@@ -207,7 +207,11 @@ func Quote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + 
 
 // NewSession starts a detached tmux session name in dir on the default tmux server, with env
 // (KEY=VALUE) set in it, and types command into its shell. The shell stays when command ends.
-func NewSession(ctx context.Context, r Runner, name, dir string, env []string, command string) error {
+// A prompt that is not empty goes into a buffer of its own through stdin, and the typed line
+// is command plus ` -- "$(tmux show-buffer …)"` that reads and deletes that buffer, so the
+// prompt is one argument after `--` and is never typed: the shell's history keeps no copy,
+// and its line editor sees no tab or other key of it (#10884).
+func NewSession(ctx context.Context, r Runner, name, dir string, env []string, command, prompt string) error {
 	if !namePattern.MatchString(name) {
 		return fmt.Errorf("tmux session name %q", name)
 	}
@@ -223,7 +227,19 @@ func NewSession(ctx context.Context, r Runner, name, dir string, env []string, c
 	if _, err := r.Run(ctx, nil, args...); err != nil {
 		return err
 	}
-	return paste(ctx, r, nil, "="+name+":", command)
+	if prompt == "" {
+		return paste(ctx, r, nil, "="+name+":", command)
+	}
+	buf := bufferName()
+	if _, err := r.Run(ctx, []byte(prompt), "load-buffer", "-b", buf, "-"); err != nil {
+		return err
+	}
+	line := command + ` -- "$(tmux show-buffer -b ` + buf + ` && tmux delete-buffer -b ` + buf + `)"`
+	if err := paste(ctx, r, nil, "="+name+":", line); err != nil {
+		_, _ = r.Run(ctx, nil, "delete-buffer", "-b", buf)
+		return err
+	}
+	return nil
 }
 
 // FindClaude is the claude binary, as the conductor finds it: on PATH, then the native

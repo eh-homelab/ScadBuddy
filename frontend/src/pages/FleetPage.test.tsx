@@ -2,6 +2,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import type { FleetRotation, FleetSession } from '../api/fleet'
+import { sendFleetText, spawnFleetSession } from '../api/fleetTmux'
 import { BUILDER, FLEET_ROTATIONS, FLEET_SESSIONS, LAPTOP, failNextContinue, reset as resetFleet, setFleetAbsent, setFleetRotations, setFleetSessions, setRotationsAbsent } from '../mocks/features/fleet'
 import { ranFleetRescan, refuseFleetRescans } from '../mocks/features/fleetRescans'
 import { addKnownDir, ranTmuxCommand, refuseTmux, setFleetTmux, tmuxCommands } from '../mocks/features/fleetTmux'
@@ -881,6 +882,17 @@ it('starts a session with a prompt, and holds one with a control character (#108
   await user.click(within(dialog).getByRole('button', { name: 'Start session' }))
   await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
   expect(tmuxCommands()[0]).toMatchObject({ kind: 'spawn', text_length: 13 })
+})
+
+it('the mock refuses a prompt and a text that core refuses (#10884)', async () => {
+  setFleetTmux({ spawn: true, send: true })
+  const dir = '/home/elan/repos/eh-homelab/clusters'
+  for (const prompt of ['ls\u001b[2J', 'x'.repeat(8001), '  ']) {
+    await expect(spawnFleetSession(LAPTOP.id, dir, prompt)).rejects.toThrow()
+    await expect(sendFleetText(FLEET_SESSIONS[0]!.session_id, LAPTOP.id, prompt)).rejects.toThrow()
+  }
+  expect(tmuxCommands()).toEqual([])
+  await expect(spawnFleetSession(LAPTOP.id, dir, 'a\ttab and\na new line')).resolves.toMatchObject({ text_length: 20 })
 })
 
 it('hides worktree folders until "Show worktrees" is on (#10866)', async () => {
