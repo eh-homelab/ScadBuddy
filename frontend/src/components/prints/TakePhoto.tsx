@@ -69,7 +69,8 @@ export function TakePhoto({ onPick }: { onPick: (files: File[]) => void }) {
     }
   }
 
-  if (phones.hidden || phones.usable.length === 0) {
+  // An open call keeps the dialog, though its phone leaves the list while the photo pauses the app.
+  if ((phones.hidden || phones.usable.length === 0) && call === null) {
     return <FilePick label="Take a photo" icon={<CameraIcon aria-hidden="true" />} accept="image/*" capture onPick={onPick} />
   }
 
