@@ -21,6 +21,7 @@ from scadbuddy.orders.revisions import RevisionAnswerInput
 from scadbuddy.orders.store import OrderStore
 from scadbuddy.store.refs import BlobRefs
 from tests.conftest import PgPool
+from tests.orders.test_library_items import library_item
 from tests.orders.test_lifecycle import BY, NOW, Shop, _priced, _slice_quote, resolved
 
 pytestmark = pytest.mark.requires_postgres
@@ -672,3 +673,27 @@ def test_the_check_of_a_revision_from_an_output_refuses_as_the_revision_does(
     )
     shop.lifecycle.cancel_order(cancelled.id, BY)
     assert refusal(of_cancelled) == "order_cancelled"
+
+    # The kinds of item with no design to revise (#10879).
+    kinds = shop.order()
+    custom = shop.lifecycle.add_custom_item(
+        kinds.id, BY, title="Design work", quantity=1, unit_price_minor=100
+    )
+    assert refusal(custom) == "item_custom"
+    assert refusal(library_item(shop, kinds)) == "item_library_file"
+    with shop.rows.transaction() as conn:
+        request = shop.rows.insert_item(
+            conn,
+            kinds.id,
+            kind="request",
+            reference=None,
+            colours=[],
+            output_id=None,
+            quantity=1,
+            title="A bracket",
+        )
+    # A request with no design prints no output (the check `order_items_reference`),
+    # so both refuse it as an item whose output moved, before `item_has_no_design`.
+    assert refusal(request) == "item_output_moved"
+    for item in (custom, request):
+        assert shop.rows.revisions(item.id) == []
