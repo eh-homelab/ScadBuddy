@@ -203,8 +203,10 @@ function putSettings(body: Record<string, unknown>) {
   for (const name of reset) {
     if (!envSeeded.has(name)) return refused('reset', `${name}: not an env-seeded setting, so nothing to reset`)
   }
-  for (const [name, value] of Object.entries(body)) {
+  for (const [name, sent] of Object.entries(body)) {
     if (name === 'reset') continue
+    // #10982 — the API's validator answers a blank HMS search template as no template.
+    const value = name === 'hms_search_url_template' && typeof sent === 'string' && !sent.trim() ? null : sent
     if (name === 'orders_deposit_policy' || name === 'storefront_shipping_options') {
       const rows = (value ?? []) as Record<string, unknown>[]
       if (rows.length > 20) return refused(name, 'List should have at most 20 items')
@@ -414,9 +416,9 @@ function putSettings(body: Record<string, unknown>) {
         return refused(name, `Value error, ${envName(name)} must contain {trace_id}, where the trace id goes`)
       }
     }
-    // #10939 — `core/settings.py` `_hms_search_url_template_is_http_with_a_code`: blank is
-    // no template; an http(s) URL with a host and no whitespace; a place for the code.
-    if (name === 'hms_search_url_template' && typeof value === 'string' && value.trim()) {
+    // #10939 — `core/settings.py` `_hms_search_url_template_is_http_with_a_code`: an http(s)
+    // URL with a host and no whitespace; a place for the code.
+    if (name === 'hms_search_url_template' && typeof value === 'string') {
       if (!/^https?:\/\/[^/?#]/i.test(value) || /\s/.test(value)) {
         return refused(name, `Value error, ${envName(name)} must be an http(s) URL, not '${value}'`)
       }
