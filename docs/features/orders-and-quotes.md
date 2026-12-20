@@ -30,6 +30,11 @@ worker and follows it from the event bus. The sequence is in
 | Print item | `POST /orders/{id}/items/{item}/print` (`api/orders.py:2882`) | `print_item` (`backend/scadbuddy/orders/printing.py:696`) |
 | Fulfil, ship | `api/orders.py:3225`, `:3286` | `fulfil_items` (`lifecycle.py:5013`), `add_shipment` (`:5830`) |
 
+A shipment's tracking number links to the carrier's tracking page when ScadBuddy knows the
+carrier, by its name or by the number's form (#9411, `backend/scadbuddy/orders/tracking.py`
+`CARRIERS`). The API answers the page as the shipment's `tracking_url`, and the order page,
+the customer's order page and the "shipped" mail show it.
+
 Pricing (`backend/scadbuddy/orders/pricing.py:104-172`): one filament line per slot
 (grams × cost per kg), machine time at the printer's rate, setup per plate, labour per
 item, markup, optional rounding, × quantity. The machine rate formula is in

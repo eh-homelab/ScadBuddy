@@ -883,6 +883,15 @@ def test_the_template_renders_customer_text_as_plain_text() -> None:
     assert "&lt;" not in rendered.body and "<html" not in rendered.body.lower()
 
 
+def test_a_shipped_mail_links_a_ups_number_to_its_tracking_page() -> None:
+    ups = render(
+        "shipped", {"order": "SB-1", "carrier": "UPS", "tracking": "1Z999AA10123456784"}, PUBLIC
+    )
+    assert "Track it: https://www.ups.com/track?tracknum=1Z999AA10123456784" in ups.body
+    other = render("shipped", {"order": "SB-1", "carrier": "Post", "tracking": "T1"}, PUBLIC)
+    assert "Tracking: T1" in other.body and "Track it" not in other.body
+
+
 def test_a_subject_never_carries_a_line_break() -> None:
     rendered = render("shipped", {"order": "SB-1\r\nBcc: x@example.com"}, PUBLIC)
     assert "\r" not in rendered.subject and "\n" not in rendered.subject

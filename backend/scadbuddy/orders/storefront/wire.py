@@ -1037,6 +1037,8 @@ class CustomerShipment(BaseModel):
     service: str | None
     tracking: str | None
     shipped_at: datetime | None
+    #: The carrier's tracking page, None for an unknown carrier (#9411).
+    tracking_url: str | None = None
 
 
 class CustomerOrderView(BaseModel):

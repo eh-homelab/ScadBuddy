@@ -117,6 +117,7 @@ def test_the_happy_path_through_the_api(client: TestClient) -> None:
     )
     assert shipment.status_code == 201, shipment.text
     assert shipment.json()["address"]["recipient"] == "Ada Lovelace"
+    assert shipment.json()["tracking_url"] is None
     assert client.get(f"/api/v1/orders/{order['id']}").json()["order"]["status"] == "shipped"
     # A PATCH carrying only the tracking number keeps the carrier and the lines, so
     # the order stays shipped.
@@ -126,6 +127,13 @@ def test_the_happy_path_through_the_api(client: TestClient) -> None:
     )
     assert updated.status_code == 200, updated.text
     assert updated.json()["tracking"] == "T2" and updated.json()["carrier"] == "Post"
+    ups = client.patch(
+        f"/api/v1/orders/{order['id']}/shipments/{shipment.json()['id']}",
+        json={"tracking": "1Z999AA10123456784"},
+    )
+    assert ups.json()["tracking_url"] == "https://www.ups.com/track?tracknum=1Z999AA10123456784"
+    detail = client.get(f"/api/v1/orders/{order['id']}").json()
+    assert detail["shipments"][0]["tracking_url"] == ups.json()["tracking_url"]
     assert updated.json()["items"] == [{"order_item_id": item["id"], "quantity": 2}]
     assert client.get(f"/api/v1/orders/{order['id']}").json()["order"]["status"] == "shipped"
     twice = client.post(

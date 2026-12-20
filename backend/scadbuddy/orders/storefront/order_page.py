@@ -641,7 +641,11 @@ async def _build(state: AppState, rows: _Rows) -> CustomerOrderView:
         payment_instructions=rows.instructions,
         shipments=[
             CustomerShipment(
-                carrier=s.carrier, service=s.service, tracking=s.tracking, shipped_at=s.shipped_at
+                carrier=s.carrier,
+                service=s.service,
+                tracking=s.tracking,
+                shipped_at=s.shipped_at,
+                tracking_url=s.tracking_url,
             )
             for s in rows.shipments
         ],

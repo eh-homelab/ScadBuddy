@@ -8,6 +8,16 @@ import { Label } from '@/components/ui/label'
 import { ShipUnpaidDialog } from './DepositControls'
 import { refusalSlug, refusalText } from './refusal'
 
+/** A tracking number, linked to the carrier's tracking page when the API knows it (#9411). */
+function TrackingNumber({ tracking, url }: { tracking: string; url: string | null }) {
+  if (!url) return <>{tracking}</>
+  return (
+    <a href={url} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer" title="Open the carrier's tracking page" className="underline underline-offset-2 hover:text-foreground">
+      {tracking}
+    </a>
+  )
+}
+
 /** What each fulfilled item still has to ship, after the shipments so far. */
 function remaining(items: OrderItemDetail[], shipments: Shipment[]): { item: OrderItemDetail; left: number }[] {
   const shipped: Record<string, number> = {}
@@ -64,7 +74,9 @@ export function ShipmentForm({
         <ul className="flex flex-col gap-1 text-[13px]" aria-label="Shipments recorded">
           {shipments.map((s) => (
             <li key={s.id}>
-              {[s.carrier, s.service, s.tracking].filter(Boolean).join(' · ') || 'Shipment'}
+              {[s.carrier, s.service].filter(Boolean).join(' · ') || (s.tracking ? '' : 'Shipment')}
+              {s.tracking && (s.carrier || s.service ? ' · ' : '')}
+              {s.tracking && <TrackingNumber tracking={s.tracking} url={s.tracking_url} />}
               {s.cost_minor !== null && s.cost_minor !== undefined ? ` · ${formatMoney(s.cost_minor, currency, exponent)}` : ''}:{' '}
               {s.items.map((line) => `${line.quantity} × ${titles[line.order_item_id] ?? line.order_item_id}`).join(', ') || 'nothing listed'}
             </li>

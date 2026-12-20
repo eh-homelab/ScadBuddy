@@ -31,6 +31,7 @@ from pydantic import (
 from scadbuddy.core.settings import decimal_string
 from scadbuddy.library.libraries import ModelLibrary
 from scadbuddy.orders.currency import minor_exponent
+from scadbuddy.orders.tracking import tracking_url
 
 #: Integer minor units in the order's currency (§3.6).
 Money = int
@@ -870,6 +871,13 @@ class Shipment(BaseModel):
     notes: str
     created_at: datetime
     items: list[ShipmentItem]
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def tracking_url(self) -> str | None:
+        """The carrier's tracking page for ``tracking``, None for an unknown carrier
+        (`orders/tracking.py`, #9411)."""
+        return tracking_url(self.carrier, self.tracking)
 
 
 # -- time and cost entries (job cost spec 2026-11-05 §4.3, §4.4, #5326) ----------------
