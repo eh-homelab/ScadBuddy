@@ -65,12 +65,16 @@ export function spoolDescription({ names, colourName }: SpoolDescribed): string 
   return name ? `${name} — ${colourName}` : colourName
 }
 
-/** A spool as the print dialog names it: `spoolDescription`, or "Spool #N" when that is empty. */
+/**
+ * A spool as the print dialog names it: `spoolDescription`, or "Spool #N" when that is empty.
+ * An empty effective colour name falls back to the spool's own, as the AMS slot view does
+ * (`backend/scadbuddy/api/printer_slots.py` `get_printer_ams`).
+ */
 export function spoolName(row: Pick<FilamentInventorySpool, 'spool'>): string {
   const { spool } = row
   const described = spoolDescription({
     names: spool.names,
-    colourName: spool.effective?.colour_name ?? spool.colour_name,
+    colourName: spool.effective?.colour_name || spool.colour_name,
   })
   return described ?? `Spool #${spool.number}`
 }
