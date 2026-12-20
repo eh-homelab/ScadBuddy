@@ -122,6 +122,10 @@ def test_a_person_sets_and_clears_the_away_address(client: TestClient) -> None:
         "https://scadbuddy.example.com?x=1",
         "https://user@scadbuddy.example.com",
         "scadbuddy.example.com",
+        # Go's `url.Parse` refuses these, so core would leave the origin out of every claim.
+        "https://scadbuddy example.com",
+        "https://scadbuddy.example.com:port",
+        "https://scadbuddy%2eexample.com",
     ],
 )
 def test_an_away_address_that_is_no_https_origin_is_refused(client: TestClient, value: str) -> None:

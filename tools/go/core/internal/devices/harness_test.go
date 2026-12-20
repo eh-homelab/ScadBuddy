@@ -121,6 +121,8 @@ type pod struct {
 	h   *harness
 	url string
 	hub *bus.Hub
+	// host, when set, is each request's Host header: the origin core sees (origin).
+	host string
 }
 
 func newHarness(t *testing.T, mode auth.Mode) *harness {
@@ -269,6 +271,9 @@ func (p *pod) do(method, path, who, body string) answer {
 	req, err := http.NewRequest(method, p.url+path, reader)
 	if err != nil {
 		p.h.t.Fatal(err)
+	}
+	if p.host != "" {
+		req.Host = p.host
 	}
 	req.Header.Set(auth.RequestHeader, "1")
 	if body != "" {

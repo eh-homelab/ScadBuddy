@@ -219,4 +219,12 @@ func TestClaimNamesTheAwayOrigin(t *testing.T) {
 			t.Fatalf("stored %s: away_origin %v", stored, got)
 		}
 	}
+	// A claim made at the away origin itself names no other.
+	h.sql(`UPDATE settings SET value = '"https://scadbuddy.example.com"' WHERE name = $1`, AwayURLSetting)
+	h.pods[0].host = "ScadBuddy.Example.com"
+	if got, ok := claim().body["away_origin"]; ok {
+		t.Fatalf("a claim at the away origin: away_origin %v", got)
+	}
+	h.pods[0].host = ""
+	expect(t, claim().body["away_origin"], any("https://scadbuddy.example.com"))
 }

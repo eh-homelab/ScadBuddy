@@ -34,6 +34,7 @@ import functools
 import hashlib
 import json
 import logging
+import re
 import time
 import types
 import uuid
@@ -146,6 +147,8 @@ WebhookReaders = Literal["people", "people_and_agents"]
 #: ``activity_ttl_seconds``): ten years. Each prune computes ``now() - retention`` in
 #: Postgres, which raises "timestamp out of range" for a value a few thousand years long.
 RETENTION_MAX_SECONDS = 3650 * 86400.0
+#: The host of `device_away_url` (#8709): a DNS name and an optional port.
+AWAY_HOST = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::[0-9]{1,5})?")
 
 #: Where the print watcher takes a 3MF from by default (#4699): Bambuddy's own copies.
 #: Never the printer's storage, which a person turns on.
@@ -1320,8 +1323,10 @@ class SettingsPatch(BaseModel):
         if url is None:
             return None
         origin = https_origin(url.rstrip("/"), "device_away_url")
-        if "@" in origin:
-            raise ValueError("device_away_url must name no user")
+        # A host name and a port only: no user, and nothing that Go's `url.Parse` refuses,
+        # which core would leave out of every claim (`devices/pair.go` `awayOrigin`).
+        if not AWAY_HOST.fullmatch(urlsplit(origin).netloc):
+            raise ValueError("device_away_url must name a host name and at most a port")
         # Lower case, as core gives it to a phone (`devices/pair.go` `awayOrigin`).
         return origin.lower()
 

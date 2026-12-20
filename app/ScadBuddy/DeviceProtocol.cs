@@ -127,15 +127,24 @@ public static partial class DeviceProtocol
 		!answered && tried == p.Origin && p.AwayOrigin is not null ? p.AwayOrigin : null;
 
 	/// <summary>
-	/// The origins a request tries in turn (#8709): <see cref="OriginFor"/>, then the one
-	/// <see cref="NextOrigin"/> gives after it when it got no HTTP answer. So a request made before
-	/// any socket opened (a renewal, a heartbeat) still reaches core away from home.
+	/// The origins a request to <paramref name="path"/> tries in turn (#8709): <see cref="OriginFor"/>,
+	/// then the one <see cref="NextOrigin"/> gives after it when it got no HTTP answer. So a request
+	/// made before any socket opened (a renewal's challenge, a heartbeat) still reaches core away
+	/// from home. A request that is not <see cref="Resendable"/> tries <see cref="OriginFor"/> alone.
 	/// </summary>
-	public static IReadOnlyList<string> RequestOrigins(Pairing p, string? reached)
+	public static IReadOnlyList<string> RequestOrigins(Pairing p, string? reached, string path)
 	{
 		var first = OriginFor(p, reached);
-		return NextOrigin(p, first, answered: false) is { } next ? [first, next] : [first];
+		return Resendable(path) && NextOrigin(p, first, answered: false) is { } next ? [first, next] : [first];
 	}
+
+	/// <summary>
+	/// Whether a request to <paramref name="path"/> may be sent again at the next origin when the
+	/// first gave no answer. A request with no answer may still have reached core. The renewal spends
+	/// its challenge and stops the old token, so a second send is refused and the refusal ends the
+	/// pairing. It goes to the origin its challenge reached, which <see cref="OriginFor"/> gives.
+	/// </summary>
+	public static bool Resendable(string path) => path != RenewalPath;
 
 	static readonly Regex KeyAliasPattern = new(@"^scadbuddy\.device\.[0-9a-f]{32}$", RegexOptions.CultureInvariant);
 

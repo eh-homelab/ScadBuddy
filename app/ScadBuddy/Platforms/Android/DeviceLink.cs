@@ -304,7 +304,8 @@ public sealed class DeviceLink
 
 	// The origin the socket last opened on, or a request last got an answer at (#8709): the
 	// requests use it (DeviceProtocol.OriginFor), so a phone away from home sends them to the
-	// away origin.
+	// away origin. It moves only on an open or an answer: once the away origin answered, a phone
+	// back home sends its requests there until its socket opens at home again.
 	static volatile string? reached;
 
 	// How long a dial or a request waits at the paired origin when the away origin follows it:
@@ -604,7 +605,7 @@ public sealed class DeviceLink
 	static async Task<HttpResponseMessage> SendFirstAnswered(
 		Pairing p, HttpMethod method, string path, Func<HttpContent?> content, CancellationToken stop)
 	{
-		var origins = DeviceProtocol.RequestOrigins(p, reached);
+		var origins = DeviceProtocol.RequestOrigins(p, reached, path);
 		for (var i = 0; ; i++)
 		{
 			var last = i == origins.Count - 1;

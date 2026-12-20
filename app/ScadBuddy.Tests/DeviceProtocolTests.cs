@@ -994,10 +994,22 @@ public class DeviceProtocolTests
 	{
 		var away = Keyed with { AwayOrigin = "https://away.example" };
 		// A fresh process (a renewal before the link opens): home first, then away.
-		Assert.Equal([away.Origin, "https://away.example"], DeviceProtocol.RequestOrigins(away, null));
-		Assert.Equal([away.Origin, "https://away.example"], DeviceProtocol.RequestOrigins(away, away.Origin));
+		const string heartbeat = "/api/v1/devices/heartbeat";
+		Assert.Equal([away.Origin, "https://away.example"], DeviceProtocol.RequestOrigins(away, null, heartbeat));
+		Assert.Equal([away.Origin, "https://away.example"], DeviceProtocol.RequestOrigins(away, away.Origin, heartbeat));
+		Assert.Equal([away.Origin, "https://away.example"], DeviceProtocol.RequestOrigins(away, null, DeviceProtocol.RenewalChallengePath));
 		// Once away answered, requests go there alone until a dial opens at home again.
-		Assert.Equal(["https://away.example"], DeviceProtocol.RequestOrigins(away, "https://away.example"));
-		Assert.Equal([Keyed.Origin], DeviceProtocol.RequestOrigins(Keyed, null));
+		Assert.Equal(["https://away.example"], DeviceProtocol.RequestOrigins(away, "https://away.example", heartbeat));
+		Assert.Equal([Keyed.Origin], DeviceProtocol.RequestOrigins(Keyed, null, heartbeat));
+	}
+
+	[Fact]
+	public void TheRenewalIsSentAtOneOriginOnly()
+	{
+		// A renewal with no answer may have reached core, which spent its challenge: sent again at
+		// the away origin it is refused, and the refusal ends the pairing (review of #11054).
+		var away = Keyed with { AwayOrigin = "https://away.example" };
+		Assert.Equal([away.Origin], DeviceProtocol.RequestOrigins(away, null, DeviceProtocol.RenewalPath));
+		Assert.Equal(["https://away.example"], DeviceProtocol.RequestOrigins(away, "https://away.example", DeviceProtocol.RenewalPath));
 	}
 }
