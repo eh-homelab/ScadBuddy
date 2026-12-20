@@ -23,6 +23,13 @@ mode `off | observe | enforce` decides whether a route without a valid caller is
 [backend auth spec](../superpowers/specs/2026-11-01-backend-auth-design.md) and the
 [service credentials spec](../superpowers/specs/2026-11-05-service-credentials-without-db-design.md).
 
+Settings › Access & security › Service credentials
+(`frontend/src/components/auth/ServiceCredentials.tsx`, #5499) lists each service caller with its
+credentials: how each caller proved itself (`proof`), and the pod and machine it was issued to.
+"Revoke this pod's credentials" revokes every live credential of one pod
+(`DELETE /auth/service-credentials/pods/{pod_uid}`), and "Suspend" and "Resume" stop and restart
+one caller (`PUT` and `DELETE /auth/service-callers/{caller}/suspension`); each asks first.
+
 Some settings are stored only: no environment variable seeds them, and no row means the
 default. A feature that must read one inside its own transaction reads its `settings` row with
 SQL, such as `filament_shopping_auto_add_empty` (`backend/scadbuddy/filament/shopping.py`) and
@@ -70,6 +77,5 @@ in one of those lists.
 - Enforcing auth on the deployment: [#5199](https://github.com/eh-homelab/ScadBuddy/issues/5199)
   and [#5297](https://github.com/eh-homelab/ScadBuddy/issues/5297); the epic is
   [#4975](https://github.com/eh-homelab/ScadBuddy/issues/4975).
-- Service credentials do not yet show proof and pod
-  ([#5499](https://github.com/eh-homelab/ScadBuddy/issues/5499)); the KEK only in the CRUD
-  service is [#5342](https://github.com/eh-homelab/ScadBuddy/issues/5342).
+- The KEK only in the CRUD service is
+  [#5342](https://github.com/eh-homelab/ScadBuddy/issues/5342).

@@ -206,6 +206,8 @@ import type {
   LoginConfigUpdate,
   LoginDiscoveryReport,
   LegacyCaller,
+  ServiceCaller,
+  ServiceCallerView,
   ServiceCredentialView,
   AccessTokenCreate,
   AccessTokenCreated,
@@ -1884,6 +1886,13 @@ export const api = {
     }),
   revokeServiceCredential: (id: string) =>
     request<ServiceCredentialView[]>(`/auth/service-credentials/${seg(id)}`, { method: 'DELETE' }),
+  revokePodServiceCredentials: (podUid: string) =>
+    request<ServiceCredentialView[]>(`/auth/service-credentials/pods/${seg(podUid)}`, { method: 'DELETE' }),
+  listServiceCallers: () => request<ServiceCallerView[]>('/auth/service-callers'),
+  suspendServiceCaller: (caller: ServiceCaller) =>
+    request<ServiceCallerView[]>(`/auth/service-callers/${seg(caller)}/suspension`, { method: 'PUT' }),
+  resumeServiceCaller: (caller: ServiceCaller) =>
+    request<ServiceCallerView[]>(`/auth/service-callers/${seg(caller)}/suspension`, { method: 'DELETE' }),
   listAccessTokens: () => request<AccessTokenView[]>('/auth/access-tokens'),
   createAccessToken: (body: AccessTokenCreate) =>
     request<AccessTokenCreated>('/auth/access-tokens', { method: 'POST', body: JSON.stringify(body) }),

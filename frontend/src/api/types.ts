@@ -37,6 +37,8 @@ export type LoginConfigView = Schemas['LoginConfigView']
 export type LoginConfigUpdate = Schemas['LoginConfigUpdate']
 export type ServiceCredentialView = Schemas['ServiceCredentialView']
 export type ServiceCaller = ServiceCredentialView['caller']
+export type CredentialProof = ServiceCredentialView['proof']
+export type ServiceCallerView = Schemas['ServiceCallerView']
 /** The callers that read a sealed credential, the only ones "Rotate now" takes. */
 export type LegacyCaller = Schemas['RotateRequest']['caller']
 export type AccessTokenView = Schemas['AccessTokenView']
