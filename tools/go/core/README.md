@@ -416,7 +416,10 @@ it hears a fresh one. Python's `EventCursor` keeps its cursor across a reconnect
 the stricter one. Core has nothing like Python's `settle`: on 2026-12-03 (#9683, `grep -rn
 "Subscribe(bus.Options"`) the hub's subscribers were the `changes` and `ws` streams alone, so
 no CRUD route read in-process state that follows events. A route that comes to read such
-state must not carry the cursor while that state lags. `internal/bus` `TestTheCursorIsTheIDPythonHeard` checks that the cursor is
+state must not carry the cursor while that state lags. The same holds for the socket's
+`subscribed` `last` (`bus.Hub.Live`), which Python withholds while it settles (`live_since`):
+core reads its settings at each request (`internal/auth` `FrontDoor`) and applies none from an
+event. `internal/bus` `TestTheCursorIsTheIDPythonHeard` checks that the cursor is
 the id Python's change frame carries for each logged event in the shared vectors.
 
 Python's frames and core's are the same bytes: `backend/tests/fixtures/event-stream-vectors.json`
@@ -427,6 +430,12 @@ socket frame, the typed kinds' fields, and the topic rules. The backend's
 `internal/realtime` check core against it. A replay writes a typed event as pydantic's
 `model_dump_json` does (`internal/bus/kinds.go` holds each kind's fields) and an opaque one as
 `json.dumps` does, both from the log's `jsonb`.
+
+The streams keep Python's fixed filter for each caller and take an event's topics from its
+kind, as Python does, so their bytes stay Python's while Python's copies serve (#7868). Filters
+a caller asks for, on kind or on topics carried in the envelope (#7768), wait for that (#8207).
+A failed read of the event log during a replay ends a change stream, as in Python: the client
+reconnects with its `Last-Event-ID` and keeps its place.
 
 The same area serves the session registry (`internal/fleet/registry.go`, #7985). Caller
 `fleet` reads `GET /sessions` (`?limit=`, as the inbox: the most recently seen session

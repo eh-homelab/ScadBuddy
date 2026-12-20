@@ -230,7 +230,12 @@ func serve(ctx context.Context, w http.ResponseWriter, hub *bus.Hub, sub *bus.Su
 	resync := false
 	if reconnect {
 		var frames []string
-		frames, at, resync = replay(ctx, hub, *lastID, sub)
+		var err error
+		frames, at, resync, err = replay(ctx, hub, *lastID, sub)
+		if err != nil {
+			ended(ctx, err)
+			return
+		}
 		for _, f := range frames {
 			if !write("change", f) {
 				return
@@ -255,7 +260,11 @@ func serve(ctx context.Context, w http.ResponseWriter, hub *bus.Hub, sub *bus.Su
 		case it.End:
 			return
 		case it.Gap:
-			frames, gapAt, resync := replay(ctx, hub, at.last, sub)
+			frames, gapAt, resync, err := replay(ctx, hub, at.last, sub)
+			if err != nil {
+				ended(ctx, err)
+				return
+			}
 			for _, f := range frames {
 				if !write("change", f) {
 					return
@@ -286,16 +295,25 @@ func serve(ctx context.Context, w http.ResponseWriter, hub *bus.Hub, sub *bus.Su
 
 func placeable(id string) bool { return id == Start || eventID.MatchString(id) }
 
+// ended logs why a stream ends on a failed read of the event log. The client reconnects with
+// its Last-Event-ID, so its place is kept.
+func ended(ctx context.Context, err error) {
+	if ctx.Err() == nil {
+		slog.WarnContext(ctx, "could not read the event log; ending the change stream", "error", err.Error())
+	}
+}
+
 // replay is the frames of the log after lastID, the place after them, and whether the client
 // must resync instead: its place unknown, pruned past, or too far behind (hub.py _replay).
-// A filtered stream's place moves past every event it scans, kept or not.
-func replay(ctx context.Context, hub *bus.Hub, lastID string, sub *bus.Sub) ([]string, place, bool) {
-	resync := func() ([]string, place, bool) {
+// A filtered stream's place moves past every event it scans, kept or not. A failed read of
+// the log is an error, and the stream ends, as hub.py's does when a read raises.
+func replay(ctx context.Context, hub *bus.Hub, lastID string, sub *bus.Sub) ([]string, place, bool, error) {
+	resync := func() ([]string, place, bool, error) {
 		newest, err := hub.Newest(ctx)
-		if err != nil && ctx.Err() == nil {
-			slog.WarnContext(ctx, "could not read the event log's newest id", "error", err.Error())
+		if err != nil {
+			return nil, place{}, false, err
 		}
-		return nil, place{last: or(newest, Start), replayed: map[string]bool{}}, true
+		return nil, place{last: or(newest, Start), replayed: map[string]bool{}}, true, nil
 	}
 	if !placeable(lastID) {
 		return resync()
@@ -303,7 +321,10 @@ func replay(ctx context.Context, hub *bus.Hub, lastID string, sub *bus.Sub) ([]s
 	var after int64
 	if lastID != Start {
 		seq, ok, err := hub.Position(ctx, lastID)
-		if err != nil || !ok {
+		if err != nil {
+			return nil, place{}, false, err
+		}
+		if !ok {
 			return resync()
 		}
 		after = seq
@@ -313,13 +334,13 @@ func replay(ctx context.Context, hub *bus.Hub, lastID string, sub *bus.Sub) ([]s
 	for {
 		page, gap, err := hub.Replay(ctx, after, bus.ReplayMax)
 		if err != nil {
-			return resync()
+			return nil, place{}, false, err
 		}
 		if gap || len(at.replayed)+len(page) > ReplayMax {
 			return resync()
 		}
 		if len(page) == 0 {
-			return frames, at, false
+			return frames, at, false, nil
 		}
 		for _, row := range page {
 			e, err := bus.Decode(row.Text)
