@@ -235,6 +235,29 @@ describe('a print’s own photos and videos (#309, #311)', () => {
     sent.mockRestore()
   })
 
+  it('sends as many at once as the setting says (#9391)', async () => {
+    server.use(
+      http.get('/api/v1/settings', ({ request }) =>
+        request.url.endsWith('/settings') ? HttpResponse.json({ media_upload_max_bytes: 1024 * MB, media_uploads_at_once: 2 }) : undefined,
+      ),
+    )
+    const pending: Array<{ name: string; done: () => void }> = []
+    const sent = vi.spyOn(api, 'addPrintAttachment').mockImplementation(
+      (_archive, file) => new Promise((resolve) => pending.push({ name: file.name, done: () => resolve(undefined as never) })),
+    )
+    const { user } = render()
+    const section = await attachments()
+    const named = (name: string) => new File([new Uint8Array([0xff, 0xd8, 0xff])], name, { type: 'image/jpeg' })
+    await user.upload(within(section).getByLabelText('Choose files'), ['1', '2', '3'].map((n) => named(`${n}.jpg`)))
+
+    await waitFor(() => expect(pending.map((p) => p.name)).toEqual(['1.jpg', '2.jpg']))
+    pending[0]!.done()
+    await waitFor(() => expect(pending.map((p) => p.name)).toEqual(['1.jpg', '2.jpg', '3.jpg']))
+    for (const p of [...pending]) p.done()
+    await waitFor(() => expect(within(section).queryByRole('list', { name: 'Uploading' })).toBeNull())
+    sent.mockRestore()
+  })
+
   it('hands a failed upload’s slot to the next waiting one, and says it failed (#9544)', async () => {
     const pending: Array<{ name: string; done: () => void; fail: () => void }> = []
     const sent = vi.spyOn(api, 'addPrintAttachment').mockImplementation(

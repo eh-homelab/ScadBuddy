@@ -42,12 +42,19 @@ public sealed class DeviceLink
 	// Android started again knows its token went idle (DeviceProtocol.RenewOnOpen).
 	const string LastBeatKey = "scadbuddy.device.last_beat";
 	// The token got a 401 (or 4401) whose renewal did not finish (no answer, a rate limit, a
-	// server error): the next Open renews first, and one is tried again after RenewRetry.
+	// server error): the next Open renews first, no earlier than renewNotBefore, and one retry
+	// is scheduled (retryPending) for then. A 401 meanwhile waits for that retry.
 	bool renewOwed;
-	static readonly TimeSpan RenewRetry = TimeSpan.FromMinutes(1);
-	// The renewal that runs, and the pairing it renews: every 401 of that pairing waits for it.
-	Task<DeviceProtocol.RenewStep>? renewing;
+	// Whether a refused token (a 401 or a 4401) waits for the owed renewal. One Open started for
+	// an idle token has none, so its refusal opens the link as the token is (RenewOrEnd).
+	bool renewOwedRefused;
+	DateTimeOffset renewNotBefore;
+	bool retryPending;
+	// The renewal that runs, the pairing it renews, and whether a refused token (a 401 or a
+	// 4401) waits for it. Every 401 of that pairing waits for the same renewal.
+	Task<(DeviceProtocol.RenewStep Step, TimeSpan Wait)>? renewing;
 	Pairing? renewingFor;
+	bool renewingRefused;
 	// Whether the app is in front: core sends an NFC call only then (the heartbeat says so).
 	bool front;
 	// Whether TaskService holds the socket: with it, the socket and the heartbeat go on with the
@@ -120,7 +127,13 @@ public sealed class DeviceLink
 		try
 		{
 			await SecureStorage.Default.SetAsync(StoreKey, DeviceProtocol.Stored(paired));
-			lock (gate) { pairing = paired; loaded = true; renewOwed = false; }
+			lock (gate) { pairing = paired; loaded = true; renewOwed = false; renewOwedRefused = false; }
+		}
+		catch (Exception)
+		{
+			// Not stored: no pairing names the new key.
+			DeviceKey.Delete(paired.KeyAlias);
+			throw;
 		}
 		finally { storing.Release(); }
 		Beat();
@@ -184,19 +197,30 @@ public sealed class DeviceLink
 			Forget(p, "This phone's pairing reached its end date. Pair it again from ScadBuddy's Devices page.");
 			return;
 		}
-		bool owed;
+		bool owed, owedRefused;
+		DateTimeOffset notBefore;
 		lock (gate)
 		{
 			if (!front && !held || link is not null || pairing != p) return;
 			owed = renewOwed;
+			owedRefused = renewOwedRefused;
+			notBefore = renewNotBefore;
 		}
 		// A token that went idle while Android had stopped the app is renewed before the link
 		// opens. The renewal opens the link with the new token, or ends or keeps the pairing.
 		if (DeviceProtocol.RenewOnOpen(p, owed, LastBeat(), DateTimeOffset.UtcNow))
 		{
-			await RenewOrEnd(p);
+			// An owed renewal that core asked to wait for (a 429's Retry-After) waits for its retry.
+			if (owed && DateTimeOffset.UtcNow < notBefore) return;
+			await RenewOrEnd(p, refused: owed && owedRefused);
 			return;
 		}
+		OpenLink(p);
+	}
+
+	/// <summary>Opens the heartbeat and the socket with <paramref name="p"/>'s token, as it is.</summary>
+	void OpenLink(Pairing p)
+	{
 		CancellationTokenSource cts;
 		lock (gate)
 		{
@@ -515,6 +539,7 @@ public sealed class DeviceLink
 	{
 		try
 		{
+			p = Fresh(p);
 			using var request = Request(p, HttpMethod.Post, $"/api/v1/devices/calls/{call.Call}/result");
 			request.Content = new StringContent(result.ToJsonString(), Encoding.UTF8, "application/json");
 			using var answer = await Http.SendAsync(request);
@@ -556,60 +581,119 @@ public sealed class DeviceLink
 	/// </summary>
 	internal void Ended(Pairing p, string? why)
 	{
-		if (p.KeyAlias is not null) _ = RenewOrEnd(p);
-		else Forget(p, why);
+		if (p.KeyAlias is null)
+		{
+			Forget(p, why);
+			return;
+		}
+		// A renewal that could not finish has its retry scheduled: a late 401 of a request that
+		// was already out waits for it.
+		lock (gate)
+		{
+			if (pairing == p && renewOwed)
+			{
+				renewOwedRefused = true;
+				return;
+			}
+		}
+		_ = RenewOrEnd(p, refused: true);
+	}
+
+	/// <summary>The pairing now when it is <paramref name="p"/> renewed, else <paramref name="p"/> (DeviceProtocol.Fresh).</summary>
+	internal Pairing Fresh(Pairing p)
+	{
+		lock (gate) return DeviceProtocol.Fresh(p, pairing);
 	}
 
 	/// <summary>
 	/// Renews <paramref name="p"/>'s token, one renewal at a time: every 401 of the pairing waits
 	/// for the same one. Renewed, the link opens again with the new token. Refused, the pairing
-	/// ends. Not finished (no answer, a rate limit, a server error), the pairing stays, the next
-	/// <see cref="Open"/> renews first, and one is tried again after <see cref="RenewRetry"/>.
+	/// ends when a refused token (<paramref name="refused"/>, a 401 or a 4401) waits for the
+	/// renewal; a renewal <see cref="Open"/> started for an idle token opens the link with the
+	/// token as it is, and its first 401 renews again. Not finished (no answer, a rate limit, a
+	/// server error), the pairing stays, and one retry is scheduled after the step's wait
+	/// (DeviceProtocol.RenewWait); the next <see cref="Open"/> renews first.
 	/// </summary>
-	async Task RenewOrEnd(Pairing p)
+	async Task RenewOrEnd(Pairing p, bool refused)
 	{
-		Task<DeviceProtocol.RenewStep> run;
+		Task<(DeviceProtocol.RenewStep Step, TimeSpan Wait)> run;
 		lock (gate)
 		{
 			if (pairing != p) return;
 			if (renewing is null || renewingFor != p)
 			{
 				renewingFor = p;
+				renewingRefused = false;
 				renewing = Task.Run(() => Renew(p));
 			}
+			renewingRefused |= refused;
 			run = renewing;
 		}
-		DeviceProtocol.RenewStep step;
-		try { step = await run; }
+		(DeviceProtocol.RenewStep Step, TimeSpan Wait) outcome;
+		try { outcome = await run; }
 		catch (Exception error)
 		{
 			Android.Util.Log.Warn(TaskInbox.LogTag, $"device.renew outcome=failed error={error.GetType().Name}");
-			step = DeviceProtocol.RenewStep.Later;
+			outcome = (DeviceProtocol.RenewStep.Later, DeviceProtocol.RenewRetry);
 		}
-		bool first;
+		bool first, wasRefused;
 		lock (gate)
 		{
 			first = renewing == run;
-			if (first) { renewing = null; renewingFor = null; }
+			wasRefused = renewingRefused;
+			if (first) { renewing = null; renewingFor = null; renewingRefused = false; }
 		}
 		if (!first) return;
-		switch (step)
+		switch (outcome.Step)
 		{
 			case DeviceProtocol.RenewStep.Use:
 				return;
 			case DeviceProtocol.RenewStep.Refused:
-				Forget(p, null);
-				return;
-			default:
+				// The owed state ends with this answer: a 401 that Ended held back while the
+				// renewal ran ends the pairing, and the next 401 after OpenLink renews afresh.
+				bool owedRefused;
 				lock (gate)
 				{
 					if (pairing != p) return;
+					owedRefused = renewOwedRefused;
+					renewOwed = false;
+					renewOwedRefused = false;
+				}
+				if (DeviceProtocol.RefusalEnds(wasRefused, owedRefused)) Forget(p, null);
+				else OpenLink(p);
+				return;
+			default:
+				bool schedule;
+				lock (gate)
+				{
+					if (pairing != p) return;
+					renewOwedRefused = DeviceProtocol.OwedRefused(renewOwed, renewOwedRefused, wasRefused);
 					renewOwed = true;
+					renewNotBefore = DateTimeOffset.UtcNow + outcome.Wait;
+					schedule = !retryPending;
+					retryPending = true;
 				}
 				Close();
-				_ = Task.Delay(RenewRetry).ContinueWith(_ => Open(), TaskScheduler.Default);
+				if (schedule) _ = RetryRenewal(outcome.Wait);
 				return;
 		}
+	}
+
+	/// <summary>The one scheduled retry of a renewal that could not finish.</summary>
+	async Task RetryRenewal(TimeSpan wait)
+	{
+		while (true)
+		{
+			await Task.Delay(wait);
+			lock (gate)
+			{
+				// A later 429 may have moved the time on.
+				var left = renewNotBefore - DateTimeOffset.UtcNow;
+				if (left <= TimeSpan.Zero) { retryPending = false; break; }
+				wait = left;
+			}
+		}
+		await Open();
 	}
 
 	/// <summary>
@@ -617,58 +701,60 @@ public sealed class DeviceLink
 	/// sent back for a new token, which it stores (<see cref="Keep"/>). A spent or expired
 	/// challenge is asked for again once (DeviceProtocol.RenewStepOf).
 	/// </summary>
-	async Task<DeviceProtocol.RenewStep> Renew(Pairing p)
+	async Task<(DeviceProtocol.RenewStep Step, TimeSpan Wait)> Renew(Pairing p)
 	{
 		using var span = Telemetry.Source.StartActivity("device.renew");
-		var step = await RenewSteps(p);
-		span?.SetTag("device.renew_step", step.ToString());
-		Android.Util.Log.Info(TaskInbox.LogTag, $"device.renew step={step}");
-		return step;
+		var outcome = await RenewSteps(p);
+		span?.SetTag("device.renew_step", outcome.Step.ToString());
+		Android.Util.Log.Info(TaskInbox.LogTag, $"device.renew step={outcome.Step}");
+		return outcome;
 	}
 
-	async Task<DeviceProtocol.RenewStep> RenewSteps(Pairing p)
+	async Task<(DeviceProtocol.RenewStep Step, TimeSpan Wait)> RenewSteps(Pairing p)
 	{
-		if (p.KeyAlias is not { } alias || p.HardCapAt <= DateTimeOffset.UtcNow) return DeviceProtocol.RenewStep.Refused;
+		var retry = DeviceProtocol.RenewRetry;
+		if (p.KeyAlias is not { } alias || p.HardCapAt <= DateTimeOffset.UtcNow) return (DeviceProtocol.RenewStep.Refused, retry);
 		for (var retried = false; ; retried = true)
 		{
-			var (status, text) = await Post(p, DeviceProtocol.RenewalChallengePath, null);
+			var (status, text, retryAfter) = await Post(p, DeviceProtocol.RenewalChallengePath, null);
 			var challenge = text is null ? null : DeviceProtocol.ChallengeOf(text);
 			var step = DeviceProtocol.RenewStepOf(status, challenge is not null, retried);
 			if (step == DeviceProtocol.RenewStep.Retry) continue;
-			if (step != DeviceProtocol.RenewStep.Use) return step;
+			if (step != DeviceProtocol.RenewStep.Use) return (step, DeviceProtocol.RenewWait(status, retryAfter));
 			byte[]? signature;
 			try { signature = DeviceKey.Sign(alias, DeviceProtocol.RenewalMessage(p.DeviceId, challenge!)); }
 			catch (Exception error)
 			{
+				// A Keystore that failed this once may sign at the next try.
 				Android.Util.Log.Warn(TaskInbox.LogTag, $"device.renew sign=failed error={error.GetType().Name}");
-				signature = null;
+				return (DeviceProtocol.RenewStep.Later, retry);
 			}
-			// The Keystore lost the key (a cleared credential store): this pairing cannot renew.
-			if (signature is null) return DeviceProtocol.RenewStep.Refused;
-			(status, text) = await Post(p, DeviceProtocol.RenewalPath, DeviceProtocol.RenewalBody(challenge!, signature));
+			// The Keystore has no key under the alias (a cleared credential store): this pairing cannot renew.
+			if (signature is null) return (DeviceProtocol.RenewStep.Refused, retry);
+			(status, text, retryAfter) = await Post(p, DeviceProtocol.RenewalPath, DeviceProtocol.RenewalBody(challenge!, signature));
 			var renewed = text is null ? null : DeviceProtocol.RenewedOf(text, p);
 			step = DeviceProtocol.RenewStepOf(status, renewed is not null, retried);
 			if (step == DeviceProtocol.RenewStep.Retry) continue;
-			if (step != DeviceProtocol.RenewStep.Use) return step;
+			if (step != DeviceProtocol.RenewStep.Use) return (step, DeviceProtocol.RenewWait(status, retryAfter));
 			// A pairing that changed meanwhile (a new pairing, a forget) keeps what it has.
-			if (!await Keep(p, renewed!)) return DeviceProtocol.RenewStep.Refused;
+			if (!await Keep(p, renewed!)) return (DeviceProtocol.RenewStep.Refused, retry);
 			Close();
 			_ = Open();
-			return DeviceProtocol.RenewStep.Use;
+			return (DeviceProtocol.RenewStep.Use, retry);
 		}
 	}
 
-	/// <summary>A renewal request's status and body, or (null, null) when no answer came.</summary>
-	static async Task<(int? Status, string? Body)> Post(Pairing p, string path, string? body)
+	/// <summary>A renewal request's status, body and Retry-After, or nulls when no answer came.</summary>
+	static async Task<(int? Status, string? Body, TimeSpan? RetryAfter)> Post(Pairing p, string path, string? body)
 	{
 		try
 		{
 			using var request = Request(p, HttpMethod.Post, path);
 			if (body is not null) request.Content = new StringContent(body, Encoding.UTF8, "application/json");
 			using var answer = await Http.SendAsync(request);
-			return ((int)answer.StatusCode, await answer.Content.ReadAsStringAsync());
+			return ((int)answer.StatusCode, await answer.Content.ReadAsStringAsync(), answer.Headers.RetryAfter?.Delta);
 		}
-		catch (Exception) { return (null, null); }
+		catch (Exception) { return (null, null, null); }
 	}
 
 	/// <summary>
@@ -689,7 +775,7 @@ public sealed class DeviceLink
 				if (kept)
 				{
 					pairing = renewed;
-					renewOwed = false;
+					renewOwed = false; renewOwedRefused = false;
 				}
 			}
 			if (kept)
@@ -721,7 +807,7 @@ public sealed class DeviceLink
 		{
 			if (pairing != p) return;
 			pairing = null;
-			renewOwed = false;
+			renewOwed = false; renewOwedRefused = false;
 		}
 		Close();
 		SecureStorage.Default.Remove(StoreKey);
@@ -794,12 +880,13 @@ public sealed class DeviceCall
 			{
 				try
 				{
-					using var request = DeviceLink.Request(pairing, HttpMethod.Post, $"/api/v1/devices/calls/{Request.Call}/events");
+					var p = link.Fresh(pairing);
+					using var request = DeviceLink.Request(p, HttpMethod.Post, $"/api/v1/devices/calls/{Request.Call}/events");
 					request.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
 					using var answer = await DeviceLink.Client.SendAsync(request);
 					// 409: core ended the call (its deadline, or a revoke): stop the method.
 					if (answer.StatusCode == HttpStatusCode.Conflict) End();
-					if (answer.StatusCode == HttpStatusCode.Unauthorized) { End(); link.Ended(pairing, null); }
+					if (answer.StatusCode == HttpStatusCode.Unauthorized) { End(); link.Ended(p, null); }
 				}
 				catch (Exception)
 				{
@@ -838,7 +925,8 @@ public sealed class DeviceCall
 	/// <summary>Uploads what the call read as one blob of <paramref name="kind"/>, and answers its key.</summary>
 	public async Task<string> Upload(string kind, byte[] body, string mediaType)
 	{
-		using var request = DeviceLink.Request(pairing, HttpMethod.Post, $"/api/v1/devices/uploads?call={Request.Call}&kind={kind}");
+		var p = link.Fresh(pairing);
+		using var request = DeviceLink.Request(p, HttpMethod.Post, $"/api/v1/devices/uploads?call={Request.Call}&kind={kind}");
 		request.Content = new ByteArrayContent(body);
 		request.Content.Headers.ContentType = new MediaTypeHeaderValue(mediaType);
 		// A photo on a slow link takes longer than the shared client's 30 s, and core takes the
@@ -849,7 +937,7 @@ public sealed class DeviceCall
 		using var answer = await Uploads.SendAsync(request, until.Token);
 		// 409: core ended the call: it stops, as on a post.
 		if (answer.StatusCode == HttpStatusCode.Conflict) End();
-		if (answer.StatusCode == HttpStatusCode.Unauthorized) link.Ended(pairing, null);
+		if (answer.StatusCode == HttpStatusCode.Unauthorized) link.Ended(p, null);
 		if (!answer.IsSuccessStatusCode) throw new UploadFailed((int)answer.StatusCode);
 		var key = (JsonNode.Parse(await answer.Content.ReadAsStringAsync()) as JsonObject)?["key"]?.GetValue<string>();
 		return key ?? throw new UploadFailed((int)answer.StatusCode);
@@ -862,11 +950,12 @@ public sealed class DeviceCall
 	/// </summary>
 	public async Task<(int Status, string Body)> Post(string path, JsonObject body)
 	{
-		using var request = DeviceLink.Request(pairing, HttpMethod.Post, path);
+		var p = link.Fresh(pairing);
+		using var request = DeviceLink.Request(p, HttpMethod.Post, path);
 		request.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
 		using var answer = await DeviceLink.Client.SendAsync(request, ended.Token);
 		if (answer.StatusCode == HttpStatusCode.Conflict) End();
-		if (answer.StatusCode == HttpStatusCode.Unauthorized) { End(); link.Ended(pairing, null); }
+		if (answer.StatusCode == HttpStatusCode.Unauthorized) { End(); link.Ended(p, null); }
 		return ((int)answer.StatusCode, await answer.Content.ReadAsStringAsync());
 	}
 }

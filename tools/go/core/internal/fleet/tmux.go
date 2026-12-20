@@ -4,7 +4,7 @@ package fleet
 // spawn (Claude Code in a new detached tmux session) and send (text typed into a live session's
 // tmux pane). A counter carries no text, so the commands are rows of fleet_machine_commands; the
 // rescan read tells fleetd how many wait (rescan.go), and fleetd lists, claims and reports them
-// over its own fleet-rotator routes. A send's text leaves core only in the claim's answer, which
+// over its own fleet-rotator routes. A send's text, or a spawn's prompt, leaves core only in the claim's answer, which
 // clears it. Send is remote code execution on the machine by design: it is off by default, only
 // for the machine's owner unless a setting says any person, and its audit keeps the text's
 // length and SHA-256, never the text. A capture (#9904) reads a session's pane for a read-only view:
@@ -154,7 +154,7 @@ func TmuxPublic(pool *pgxpool.Pool) []auth.Public {
 			Route: auth.Route{Class: "person", Template: path, PersonAlso: true}}
 	}
 	return []auth.Public{
-		person("POST", "/api/v1/fleet/machines/{machine_id}/tmux-sessions", s.spawn, smallBodyMax*4+pathMax),
+		person("POST", "/api/v1/fleet/machines/{machine_id}/tmux-sessions", s.spawn, sendBodyMax+pathMax),
 		person("POST", "/api/v1/fleet/sessions/{session_id}/tmux-send", s.send, sendBodyMax),
 		person("POST", "/api/v1/fleet/sessions/{session_id}/tmux-capture", s.capture, smallBodyMax),
 		person("GET", "/api/v1/fleet/tmux", s.read, 0),
@@ -310,8 +310,10 @@ func dirsOf(all map[string][]string, machine string) []string {
 }
 
 // spawn asks machine's fleetd to start Claude Code in a new detached tmux session in {dir}, one
-// of the machine's known directories (422 unknown-dir otherwise). Core names the tmux session.
-// It answers the command.
+// of the machine's known directories (422 unknown-dir otherwise), with {prompt}, when the body
+// has one, as Claude Code's first prompt. The prompt takes a send's rules (SendTextProblem) and is
+// kept as a send's text: the claim answers it once and clears it, and the audit keeps its length
+// and SHA-256, never the text. Core names the tmux session. It answers the command.
 func (s *tmuxCommands) spawn(r *http.Request) (any, error) {
 	principal, err := person(r.Context())
 	if err != nil {
@@ -321,13 +323,27 @@ func (s *tmuxCommands) spawn(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, unknownMachine()
 	}
-	b, err := crud.ReadBody(r, "dir")
+	b, err := crud.ReadBody(r, "dir", "prompt")
 	if err != nil {
 		return nil, err
 	}
 	dir := b.Match("dir", 1, pathMax, absolutePattern)
+	prompt := b.OptText("prompt", 1, sendTextMax, nil)
 	if err := b.Err(); err != nil {
 		return nil, err
+	}
+	var length *int
+	var digest *string
+	var asked string
+	if prompt != nil {
+		if problem := SendTextProblem(*prompt); problem != "" {
+			return nil, httpx.Invalid(httpx.Issue{Loc: []string{"body", "prompt"}, Msg: "Value error, " + problem})
+		}
+		sum := sha256.Sum256([]byte(*prompt))
+		hexSum := hex.EncodeToString(sum[:])
+		n := len([]rune(*prompt))
+		digest, length = &hexSum, &n
+		asked = fmt.Sprintf(" with a prompt of %d characters (sha256 %s)", n, hexSum)
 	}
 	ctx := r.Context()
 	var out command
@@ -349,12 +365,14 @@ func (s *tmuxCommands) spawn(r *http.Request) (any, error) {
 		}
 		name := "fleet-" + randomHex(4)
 		out, err = enqueue(ctx, tx, id, `INSERT INTO fleet_machine_commands (id, machine_id, kind, dir, tmux_session,
-			requested_by) VALUES (gen_random_uuid(), $1, 'spawn', $2, $3, $4)`, id, dir, name, principal)
+			text, text_length, text_sha256, requested_by)
+			VALUES (gen_random_uuid(), $1, 'spawn', $2, $3, $4, $5, $6, $7)`,
+			id, dir, name, prompt, length, digest, principal)
 		if err != nil {
 			return err
 		}
 		return audit(ctx, tx, principal, "fleet.tmux-spawn",
-			fmt.Sprintf("tmux session %s in %s on machine %s asked", name, dir, id[:12]))
+			fmt.Sprintf("tmux session %s in %s on machine %s%s asked", name, dir, id[:12], asked))
 	})
 	if err != nil {
 		return nil, err
@@ -689,7 +707,7 @@ func (s *tmuxCommands) pending(r *http.Request, p crud.Params) (any, error) {
 	return map[string]any{"commands": list}, nil
 }
 
-// claimed is a claim's answer: the command, and a send's text, which core clears as it answers.
+// claimed is a claim's answer: the command, and a send's text or a spawn's prompt, which core clears as it answers.
 type claimed struct {
 	command
 	Text *string `json:"text"`

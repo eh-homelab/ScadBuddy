@@ -156,7 +156,7 @@ func TestNewSessionStartsDetachedAndTypesTheCommand(t *testing.T) {
 		return nil, nil
 	}}
 	err := NewSession(context.Background(), f, "fleet-ab12cd34", "/home/elan/repos/x", []string{"CLAUDE_CONFIG_DIR=/home/elan/.claude-b"},
-		Quote("/home/elan/.local/bin/claude"))
+		Quote("/home/elan/.local/bin/claude"), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,11 +167,51 @@ func TestNewSessionStartsDetachedAndTypesTheCommand(t *testing.T) {
 		t.Fatalf("paste: %v %q", f.calls[3], f.stdin[2])
 	}
 	taken := &fake{}
-	if err := NewSession(context.Background(), taken, "fleet-x", "/tmp", nil, "claude"); !errors.Is(err, ErrNameTaken) {
+	if err := NewSession(context.Background(), taken, "fleet-x", "/tmp", nil, "claude", ""); !errors.Is(err, ErrNameTaken) {
 		t.Fatalf("a name taken: %v", err)
 	}
-	if err := NewSession(context.Background(), &fake{}, "a:b", "/tmp", nil, "claude"); err == nil {
+	if err := NewSession(context.Background(), &fake{}, "a:b", "/tmp", nil, "claude", ""); err == nil {
 		t.Fatal("a name with a colon was taken")
+	}
+}
+
+func TestNewSessionReadsThePromptFromABufferAndNeverTypesIt(t *testing.T) {
+	f := &fake{answer: func(args []string) ([]byte, error) {
+		if args[0] == "has-session" {
+			return nil, errors.New("can't find session")
+		}
+		return nil, nil
+	}}
+	prompt := "fix\tthe 'test'\n$(id)"
+	if err := NewSession(context.Background(), f, "fleet-x", "/tmp", nil, "'claude'", prompt); err != nil {
+		t.Fatal(err)
+	}
+	buf := f.calls[2][2]
+	if got := strings.Join(f.calls[2], " "); got != "load-buffer -b "+buf+" -" || f.stdin[2] != prompt {
+		t.Fatalf("load-buffer: %v %q", f.calls[2], f.stdin[2])
+	}
+	want := `'claude' -- "$(tmux show-buffer -b ` + buf + ` && tmux delete-buffer -b ` + buf + `)"`
+	if f.stdin[3] != want {
+		t.Fatalf("typed %q, want %q", f.stdin[3], want)
+	}
+	if strings.Contains(f.stdin[3], "fix") {
+		t.Fatal("the typed line holds the prompt")
+	}
+}
+
+func TestNewSessionDeletesThePromptsBufferWhenThePasteFails(t *testing.T) {
+	f := &fake{answer: func(args []string) ([]byte, error) {
+		if args[0] == "has-session" || args[0] == "paste-buffer" {
+			return nil, errors.New("no")
+		}
+		return nil, nil
+	}}
+	if err := NewSession(context.Background(), f, "fleet-x", "/tmp", nil, "'claude'", "run the tests"); err == nil {
+		t.Fatal("a failed paste passed")
+	}
+	buf := f.calls[2][2]
+	if got := strings.Join(f.calls[len(f.calls)-1], " "); got != "delete-buffer -b "+buf {
+		t.Fatalf("last call %q, want the prompt's buffer deleted", got)
 	}
 }
 

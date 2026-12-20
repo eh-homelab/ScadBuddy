@@ -802,6 +802,7 @@ async def test_an_hls_walk_through_the_proxy_to_a_real_edge(
             "MTX_HLSADDRESS",
             "MTX_WEBRTCADDRESS",
             "MTX_WEBRTCLOCALUDPADDRESS",
+            "MTX_RTSPADDRESS",
         ),
         {
             "MTX_AUTHINTERNALUSERS_0_USER": EDGE_USER,

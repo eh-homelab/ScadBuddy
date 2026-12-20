@@ -1151,6 +1151,7 @@ class SettingsPatch(BaseModel):
     asset_sweep_interval: float | None = None
     duplicate_staging_max_age: float | None = None
     media_upload_max_bytes: int | None = None
+    media_uploads_at_once: int | None = Field(default=None, ge=1, le=16)
     read_max_objects: int | None = None
     read_max_visits: int | None = None
     read_max_triangles: int | None = None

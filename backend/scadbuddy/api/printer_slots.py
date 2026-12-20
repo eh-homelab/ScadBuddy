@@ -230,7 +230,9 @@ def _sent(ams_id: int, tray_id: int, action: sc.Action) -> sc.SlotCommandSent:
         " `extruder` (0 the right, 1 the left) and `nozzle_diameter`; `rfid` (the report gives"
         " the tray a tag key, and its spool has no override binding); `remain` (the AMS's"
         " percent left for a tagged tray); the linked ScadBuddy spool (`spool_id`,"
-        " `spool_number`, `spool_grams_left`); `spool_preset_id` (the tray id of that spool's"
+        " `spool_number`, `spool_grams_left`, its catalog names `spool_names` and colour name"
+        " `spool_colour_name`); `spool_disagrees` (that spool's material or colour is not what"
+        " the tray reports); `spool_preset_id` (the tray id of that spool's"
         " preset for the printer's model and the slot's nozzle, empty with no slicer profiles"
         " or when the catalogue cannot be read); `preset_mismatch` (that preset is not the"
         " slot's `preset_id`); and `saved_preset_stale` (the saved preset names another filament"
@@ -254,13 +256,13 @@ async def get_printer_ams(
         asyncio.to_thread(filament.inventory.holders, owner, seen),
     )
     presets, overridden = await asyncio.to_thread(
-        _presets_of, filament, [s.id for s in linked.values()]
+        _presets_of, filament, [held.spool.id for held in linked.values()]
     )
     nozzles = {(a, t.id): sc.nozzle_of(status, a, t.id) for a, t in every_tray(status)}
     catalogue = None
     if any(
-        sc.spool_preset_for(presets[spool.id], model, nozzles.get(slot)) is not None
-        for slot, spool in linked.items()
+        sc.spool_preset_for(presets[held.spool.id], model, nozzles.get(slot)) is not None
+        for slot, held in linked.items()
     ):
         try:
             catalogue = await _catalogue(slicing)
@@ -277,7 +279,8 @@ async def get_printer_ams(
     for ams_id, tray in every_tray(status):
         global_id = sc.global_tray(ams_id, tray.id)
         nozzle = nozzles[ams_id, tray.id]
-        spool = linked.get((ams_id, tray.id))
+        holder = linked.get((ams_id, tray.id))
+        spool = None if holder is None else holder.spool
         seen_tray = tags.get((ams_id, tray.id))
         # An override tag's slot takes the spool's own preset (`rfid_slots.reconcile_slots`),
         # not the tag's, so it is not counted as tagged.
@@ -315,6 +318,11 @@ async def get_printer_ams(
                 spool_id=None if spool is None else spool.id,
                 spool_number=None if spool is None else spool.number,
                 spool_grams_left=None if spool is None else spool.grams_left,
+                spool_names=None if spool is None else spool.names,
+                spool_colour_name=None
+                if spool is None
+                else spool.effective.colour_name or spool.colour_name,
+                spool_disagrees=holder is not None and holder.agrees is False,
                 spool_preset_id=spool_preset,
                 preset_mismatch=sc.slot_mismatch(slot_preset, spool_preset, rfid=tagged),
             )

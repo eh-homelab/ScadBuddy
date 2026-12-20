@@ -46,10 +46,12 @@ func (s *Store) Authenticate(ctx context.Context, authorization string) (Device,
 	now := s.now()
 	var d Device
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-		err := tx.QueryRow(ctx, `UPDATE device_tokens t SET expires_at = least($2::timestamptz + $3::interval, t.hard_cap_at)
-			FROM devices d WHERE t.token_hash = $1 AND d.id = t.device_id AND t.revoked_at IS NULL
+		// The device's row first, then the token's, as renew.go `renewable` locks them, so a
+		// request and a renewal of the same device never deadlock.
+		err := tx.QueryRow(ctx, `UPDATE devices d SET last_seen_at = $2
+			FROM device_tokens t WHERE t.token_hash = $1 AND d.id = t.device_id AND t.revoked_at IS NULL
 			AND d.revoked_at IS NULL AND t.expires_at > $2 AND t.hard_cap_at > $2
-			RETURNING d.id::text, d.owner, d.name, d.capabilities, d.tasks_enabled, d.places`, hash(token), now, s.Idle).
+			RETURNING d.id::text, d.owner, d.name, d.capabilities, d.tasks_enabled, d.places`, hash(token), now).
 			Scan(&d.ID, &d.Owner, &d.Name, &d.Capabilities, &d.TasksEnabled, &d.Places)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrUnauthorized
@@ -57,8 +59,17 @@ func (s *Store) Authenticate(ctx context.Context, authorization string) (Device,
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `UPDATE devices SET last_seen_at = $2 WHERE id = $1`, d.ID, now)
-		return err
+		// A renewal that committed while this statement waited for the device's lock may have
+		// stopped the token: the update then finds no live row.
+		tag, err := tx.Exec(ctx, `UPDATE device_tokens SET expires_at = least($2::timestamptz + $3::interval, hard_cap_at)
+			WHERE token_hash = $1 AND revoked_at IS NULL AND expires_at > $2 AND hard_cap_at > $2`, hash(token), now, s.Idle)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return ErrUnauthorized
+		}
+		return nil
 	})
 	return d, err
 }

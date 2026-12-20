@@ -19,7 +19,7 @@ export interface TmuxCommand {
   session_id: string | null
   dir: string | null
   tmux_session: string | null
-  /** A send's length in characters; never its text. */
+  /** A send's or a spawn's prompt's length in characters; never its text. */
   text_length: number | null
   requested_at: string
   state: TmuxCommandState | string
@@ -55,9 +55,15 @@ export function readFleetTmux(signal?: AbortSignal): Promise<FleetTmux> {
   return request('/fleet/tmux', { signal })
 }
 
-/** Asks the machine's fleetd to start Claude Code in a new tmux session in `dir`, a known directory. */
-export function spawnFleetSession(machineId: string, dir: string): Promise<TmuxCommand> {
-  return request(`/fleet/machines/${encodeURIComponent(machineId)}/tmux-sessions`, { method: 'POST', body: JSON.stringify({ dir }) })
+/**
+ * Asks the machine's fleetd to start Claude Code in a new tmux session in `dir`, a known directory,
+ * with `prompt`, when given, as its first prompt (#10866; a send's rules, `sendTextProblem`).
+ */
+export function spawnFleetSession(machineId: string, dir: string, prompt?: string): Promise<TmuxCommand> {
+  return request(`/fleet/machines/${encodeURIComponent(machineId)}/tmux-sessions`, {
+    method: 'POST',
+    body: JSON.stringify(prompt === undefined ? { dir } : { dir, prompt }),
+  })
 }
 
 /** Asks the machine's fleetd to type `text` into the session's tmux pane and press Enter. */

@@ -13,13 +13,18 @@ import { BUILDER, FLEET_ROTATIONS, FLEET_SESSIONS, LAPTOP } from './fleet'
  * person signed in themselves (an anonymous caller, a token, a delegated session).
  * `tmux-capture` (#9904) is gated as the send and answers `setPaneCapture`'s answer, by default
  * `PANE_TEXT` captured now; `paneCaptures()` counts the reads, refused ones too.
+ * `addKnownDir(machineId, dir)` adds a known folder to a machine, such as a worktree (#10866). A
+ * spawn takes an optional `prompt` with the send's rules and answers its length in `text_length`.
  */
 
 const PANE_SESSION = FLEET_SESSIONS[0]!.session_id
 const machineIds = new Set([LAPTOP.id, BUILDER.id])
 
+let extraDirs: { machineId: string; dir: string }[] = []
+
 const dirsOf = (machineId: string) => {
   const dirs: string[] = []
+  for (const extra of extraDirs) if (extra.machineId === machineId && !dirs.includes(extra.dir)) dirs.push(extra.dir)
   for (const session of FLEET_SESSIONS) {
     for (const host of session.hosts) {
       if (host.machine.id !== machineId) continue
@@ -54,6 +59,12 @@ export function reset() {
   capture = { state: 'done', pane: PANE_TEXT, reason: null }
   captures = 0
   captureViews = new Set()
+  extraDirs = []
+}
+
+/** Adds a known folder to the machine's list, ahead of the sessions' folders. */
+export function addKnownDir(machineId: string, dir: string) {
+  extraDirs = [{ machineId, dir }, ...extraDirs]
 }
 
 /** What the next capture reads answer. */
@@ -133,6 +144,22 @@ function queued(over: Partial<TmuxCommand> & Pick<TmuxCommand, 'machine_id' | 'k
 
 const notPerson = () => problem(403, 'Only a person signed in themselves may do this.', 'not_a_person')
 
+
+/**
+ * Core's checks on a send's text and a spawn's prompt (`tools/go/core/internal/fleet/tmux.go`
+ * `SendTextProblem` and `sendTextMax`), written here apart from the client's `sendTextProblem`,
+ * so a test sees what core refuses.
+ */
+function textProblem(text: string): string | undefined {
+  if (text.trim() === '') return 'the text is empty'
+  if ([...text].length > 8000) return 'the text is longer than 8000 characters'
+  for (const char of text) {
+    if (char === '\n' || char === '\t') continue
+    const code = char.codePointAt(0) ?? 0
+    if (code < 0x20 || code === 0x7f || (code >= 0x80 && code <= 0x9f)) return 'the text holds a control character: only newlines and tabs are allowed'
+  }
+  return undefined
+}
 export const handlers = [
   http.get('/api/v1/fleet/tmux', () => {
     if (anonymous) return notPerson()
@@ -161,17 +188,31 @@ export const handlers = [
     const machineId = String(params.machineId)
     const no = refused(machineId, 'fleet_tmux_spawn', spawn)
     if (no) return no
-    const { dir } = (await request.json()) as { dir?: unknown }
+    const { dir, prompt } = (await request.json()) as { dir?: unknown; prompt?: unknown }
     if (typeof dir !== 'string' || !dirsOf(machineId).includes(dir))
       return problem(422, "that directory is not one of the machine's known directories (GET /api/v1/fleet/tmux)", 'unknown-dir')
-    return HttpResponse.json(queued({ machine_id: machineId, kind: 'spawn', dir, tmux_session: `fleet-${(seq + 1).toString(16).padStart(8, '0')}` }))
+    if (prompt !== undefined) {
+      const why = typeof prompt === 'string' ? textProblem(prompt) : 'the prompt is not a text'
+      if (why) return problem(422, why, 'invalid')
+    }
+    return HttpResponse.json(
+      queued({
+        machine_id: machineId,
+        kind: 'spawn',
+        dir,
+        tmux_session: `fleet-${(seq + 1).toString(16).padStart(8, '0')}`,
+        text_length: typeof prompt === 'string' ? [...prompt].length : null,
+      }),
+    )
   }),
 
   http.post('/api/v1/fleet/sessions/:sessionId/tmux-send', async ({ params, request }) => {
     if (anonymous) return notPerson()
     const sessionId = String(params.sessionId)
     const { machine_id: machineId, text } = (await request.json()) as { machine_id?: unknown; text?: unknown }
-    if (typeof machineId !== 'string' || typeof text !== 'string' || text.trim() === '') return problem(422, 'the body needs machine_id and a text', 'invalid')
+    if (typeof machineId !== 'string' || typeof text !== 'string') return problem(422, 'the body needs machine_id and a text', 'invalid')
+    const why = textProblem(text)
+    if (why) return problem(422, why, 'invalid')
     const no = refused(machineId, 'fleet_tmux_send', send)
     if (no) return no
     const session = FLEET_SESSIONS.find((known) => known.session_id === sessionId)

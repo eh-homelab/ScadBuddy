@@ -2,9 +2,10 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import type { FleetRotation, FleetSession } from '../api/fleet'
+import { sendFleetText, spawnFleetSession } from '../api/fleetTmux'
 import { BUILDER, FLEET_ROTATIONS, FLEET_SESSIONS, LAPTOP, failNextContinue, reset as resetFleet, setFleetAbsent, setFleetRotations, setFleetSessions, setRotationsAbsent } from '../mocks/features/fleet'
 import { ranFleetRescan, refuseFleetRescans } from '../mocks/features/fleetRescans'
-import { ranTmuxCommand, refuseTmux, setFleetTmux, tmuxCommands } from '../mocks/features/fleetTmux'
+import { addKnownDir, ranTmuxCommand, refuseTmux, setFleetTmux, tmuxCommands } from '../mocks/features/fleetTmux'
 import { server } from '../mocks/server'
 import { renderPage } from '../test/utils'
 import { FLEET_POLL_MS, FleetPage, ROTATIONS_PAGE, SESSIONS_PAGE } from './FleetPage'
@@ -849,18 +850,69 @@ it('starts a session in a known folder and says when fleetd started it (#9413)',
   await sessionList()
   await user.click(await screen.findByRole('button', { name: `New session on ${LAPTOP.hostname}` }))
   const dialog = await screen.findByRole('dialog')
-  // Only the machine's known folders; no free path.
-  expect(within(dialog).queryByRole('textbox')).not.toBeInTheDocument()
-  await user.click(within(dialog).getByRole('radio', { name: '/home/elan/repos/eh-homelab/clusters' }))
+  // Only the machine's known folders, as a tree; no free path. The only text box is the prompt.
+  expect(within(dialog).getAllByRole('textbox').map((box) => box.id)).toEqual([within(dialog).getByRole('textbox', { name: 'Prompt' }).id])
+  const tree = within(dialog).getByRole('tree', { name: 'Folder' })
+  expect(within(tree).getByRole('treeitem', { name: '/home/elan/repos/eh-homelab' })).toHaveAttribute('aria-expanded', 'true')
+  await user.click(within(tree).getByRole('treeitem', { name: 'clusters' }))
+  expect(within(tree).getByRole('treeitem', { name: 'clusters' })).toHaveAttribute('aria-selected', 'true')
   await user.click(within(dialog).getByRole('button', { name: 'Start session' }))
   await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
   const [command] = tmuxCommands()
-  expect(command).toMatchObject({ kind: 'spawn', machine_id: LAPTOP.id, dir: '/home/elan/repos/eh-homelab/clusters' })
+  expect(command).toMatchObject({ kind: 'spawn', machine_id: LAPTOP.id, dir: '/home/elan/repos/eh-homelab/clusters', text_length: null })
   expect(await screen.findByText(`Session ${command!.tmux_session}: waiting for fleetd`)).toBeInTheDocument()
 
   ranTmuxCommand(command!.id, 'done')
   await user.click(screen.getByRole('button', { name: 'Refresh' }))
   expect(await screen.findByText(`Session ${command!.tmux_session} started`)).toBeInTheDocument()
+})
+
+it('starts a session with a prompt, and holds one with a control character (#10866)', async () => {
+  setFleetTmux({ spawn: true })
+  const { user } = renderPage(<FleetPage />)
+  await user.click(await screen.findByRole('button', { name: `New session on ${LAPTOP.hostname}` }))
+  const dialog = await screen.findByRole('dialog')
+  const prompt = within(dialog).getByRole('textbox', { name: 'Prompt' })
+  await user.click(prompt)
+  await user.paste('ls\u001b[2J')
+  expect(within(dialog).getByText(/control character/)).toBeInTheDocument()
+  expect(within(dialog).getByRole('button', { name: 'Start session' })).toBeDisabled()
+  await user.clear(prompt)
+  await user.type(prompt, 'run the tests')
+  await user.click(within(dialog).getByRole('button', { name: 'Start session' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  expect(tmuxCommands()[0]).toMatchObject({ kind: 'spawn', text_length: 13 })
+})
+
+it('the mock refuses a prompt and a text that core refuses (#10884)', async () => {
+  setFleetTmux({ spawn: true, send: true })
+  const dir = '/home/elan/repos/eh-homelab/clusters'
+  for (const prompt of ['ls\u001b[2J', 'x'.repeat(8001), '  ']) {
+    await expect(spawnFleetSession(LAPTOP.id, dir, prompt)).rejects.toThrow()
+    await expect(sendFleetText(FLEET_SESSIONS[0]!.session_id, LAPTOP.id, prompt)).rejects.toThrow()
+  }
+  expect(tmuxCommands()).toEqual([])
+  await expect(spawnFleetSession(LAPTOP.id, dir, 'a\ttab and\na new line')).resolves.toMatchObject({ text_length: 20 })
+})
+
+it('hides worktree folders until "Show worktrees" is on (#10866)', async () => {
+  const worktree = '/home/elan/repos/eh-homelab/ScadBuddy/.claude/worktrees/agent-a1b2c3d4'
+  addKnownDir(LAPTOP.id, worktree)
+  setFleetTmux({ spawn: true })
+  const { user } = renderPage(<FleetPage />)
+  await user.click(await screen.findByRole('button', { name: `New session on ${LAPTOP.hostname}` }))
+  const dialog = await screen.findByRole('dialog')
+  const tree = within(dialog).getByRole('tree', { name: 'Folder' })
+  // The worktree is the newest folder, but the first folder picked is not a worktree.
+  expect(within(tree).queryByRole('treeitem', { name: /agent-a1b2c3d4/ })).not.toBeInTheDocument()
+  expect(within(tree).getByRole('treeitem', { selected: true })).toHaveAccessibleName('clusters')
+
+  await user.click(within(dialog).getByRole('switch', { name: 'Show worktrees (1)' }))
+  const row = within(tree).getByRole('treeitem', { name: '.claude/worktrees/agent-a1b2c3d4' })
+  await user.click(row)
+  await user.click(within(dialog).getByRole('button', { name: 'Start session' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  expect(tmuxCommands()[0]).toMatchObject({ kind: 'spawn', dir: worktree })
 })
 
 it('types into a session in a tmux pane, and shows only its length (#9413)', async () => {

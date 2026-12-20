@@ -1234,7 +1234,14 @@ function weighOn(at: number, body: { kind: 'weighed'; source?: S['SpoolEventAdd'
  * `archived` event keeps the closing (#7684): `reason` and the final weighing's filament
  * when one was booked, else the ledger's grams left with no scale side.
  */
-function setArchived(at: number, archived: boolean, reason: ArchiveReason | null = null, finalFilament: number | null = null, cause: 'archive' | 'replaced' | null = null) {
+function setArchived(
+  at: number,
+  archived: boolean,
+  reason: ArchiveReason | null = null,
+  finalFilament: number | null = null,
+  cause: 'archive' | 'replaced' | null = null,
+  auto: AutoArchive | null = null,
+) {
   const row = state.spools[at]!
   if ((row.archived_at !== null) === archived) return
   if (archived) {
@@ -1251,7 +1258,7 @@ function setArchived(at: number, archived: boolean, reason: ArchiveReason | null
     addEvent(row.id, 'restored')
     return
   }
-  const events = state.events.filter((event) => event.spool_id === row.id)
+  const events = auto?.before ?? state.events.filter((event) => event.spool_id === row.id)
   const closing = closingOf(events, row, reason, finalFilament, finalFilament == null ? row.grams_left : null)
   // #7167 (`spools.py` `archive_on`): the grams left after the final weighing are one `non_print_waste` event
   // before the `archived` one, for a person's archive (`cause` `archive`) and a box's replace (`replaced`);
@@ -1262,7 +1269,31 @@ function setArchived(at: number, archived: boolean, reason: ArchiveReason | null
     addEvent(row.id, 'non_print_waste', { grams_before: waste, grams_after: 0, data: { waste_g: waste, cause } })
     state.spools[at] = { ...state.spools[at]!, grams_left: 0 }
   }
-  addEvent(row.id, 'archived', { data: { ...closing, non_print_waste_g: waste } })
+  const by = auto ? { actor: AUTO_ARCHIVE_ACTOR } : {}
+  const marks = auto ? { auto: true, trigger: { kind: 'weighed', event_id: auto.weighed.id } } : {}
+  addEvent(row.id, 'archived', { ...by, data: { ...closing, non_print_waste_g: waste, ...marks } })
+}
+
+/** `spools.py` `AUTO_ARCHIVE_ACTOR`: who a weighing's archive is booked by (#9437). */
+const AUTO_ARCHIVE_ACTOR = 'system:auto-archive'
+
+/** A weighing's archive (#9437): the weighing that closed the spool, and the ledger before it. */
+interface AutoArchive {
+  weighed: S['SpoolEvent']
+  before: S['SpoolEvent'][]
+}
+
+/**
+ * `spools.py` `_archive_if_empty` (#9437, #10850): a scale reading that leaves at most
+ * `filament_weighing_finished_left_g` grams archives the spool as `finished`, while the setting
+ * `filament_auto_archive_empty` is on (only `false` is off), closing on the ledger before it.
+ */
+function archiveIfEmpty(at: number, weighed: S['SpoolEvent'], before: S['SpoolEvent'][]) {
+  const left = weighed.grams_after
+  const settings = mockSettings()
+  if (left == null || left > (settings.filament_weighing_finished_left_g ?? 5)) return
+  if (settings.filament_auto_archive_empty === false || state.spools[at]!.archived_at !== null) return
+  setArchived(at, true, 'finished', left, 'archive', { weighed, before })
 }
 
 const tenth = (value: number | null) => (value == null ? null : Math.round(value * 10) / 10)
@@ -3364,8 +3395,11 @@ export const handlers = [
     // #7149 R-7149-4: no grams; the grams left stay.
     if (body.kind === 'consumed_reset') return HttpResponse.json(addEvent(row.id, 'consumed_reset', { at: when, source: 'person' }), { status: 201 })
     if (body.kind === 'weighed') {
+      const before = state.events.filter((event) => event.spool_id === row.id)
       const weighed = weighOn(at, { ...body, kind: 'weighed' }, when)
-      return weighed instanceof Response ? weighed : HttpResponse.json(weighed, { status: 201 })
+      if (weighed instanceof Response) return weighed
+      if (body.reading_g != null) archiveIfEmpty(at, weighed, before)
+      return HttpResponse.json(weighed, { status: 201 })
     }
     // A field left out takes the spool's drying default; `null` records none (#6720).
     const defaults = dryingDefaults(row)

@@ -508,6 +508,7 @@ async def test_edge_serves_hls_on_demand_from_the_relay(
                 "MTX_HLSADDRESS",
                 "MTX_WEBRTCADDRESS",
                 "MTX_WEBRTCLOCALUDPADDRESS",
+                "MTX_RTSPADDRESS",
             ),
             {
                 "MTX_AUTHINTERNALUSERS_0_USER": EDGE_USER,

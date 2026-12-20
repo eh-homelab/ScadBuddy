@@ -168,10 +168,21 @@ function viewWith(
                     saved_preset_stale: savedPresetStale(saved, sent.preset_id),
                     ...(sent.spool_id != null && sent.spool_id !== slot.spool_id
                       ? // Another spool: the next read says which spool the slot holds and whether its preset matches.
-                        { spool_id: null, spool_number: null, spool_grams_left: null, spool_preset_id: null, preset_mismatch: false }
+                        {
+                          spool_id: null,
+                          spool_number: null,
+                          spool_grams_left: null,
+                          spool_preset_id: null,
+                          preset_mismatch: false,
+                          spool_names: null,
+                          spool_colour_name: null,
+                          spool_disagrees: false,
+                        }
                       : {
                           spool_preset_id: remembered ?? slot.spool_preset_id,
                           preset_mismatch: mismatch(slot.rfid, remembered ?? slot.spool_preset_id, sent.preset_id),
+                          // Unknown until the next read, and unknown is never a disagreement.
+                          spool_disagrees: false,
                         }),
                   },
             ),

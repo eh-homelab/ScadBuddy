@@ -203,6 +203,27 @@ func TestASpawnStartsClaudeInADetachedSessionInTheHome(t *testing.T) {
 	}
 }
 
+func TestASpawnWithAPromptLoadsItIntoABufferAndTypesNoneOfIt(t *testing.T) {
+	w := newWorld(t, false)
+	dir := filepath.Join(w.home, "repos", "x")
+	w.spawn("c1", dir)
+	prompt := "fix #12's test\n\tthen open a PR"
+	w.core.texts["c1"] = prompt
+	w.r.Run(context.Background(), 1)
+	if got := w.core.reports["c1"]; got.Result != "done" {
+		t.Fatalf("report %+v", got)
+	}
+	if w.tmux.calls[2][0] != "load-buffer" || w.tmux.stdin[2] != prompt {
+		t.Fatalf("load-buffer %v %q", w.tmux.calls[2], w.tmux.stdin[2])
+	}
+	buf := w.tmux.calls[2][2]
+	claude := filepath.Join(w.home, ".local", "bin", "claude")
+	want := "'" + claude + "' -- \"$(tmux show-buffer -b " + buf + " && tmux delete-buffer -b " + buf + ")\""
+	if w.tmux.stdin[3] != want {
+		t.Fatalf("typed %q, want %q", w.tmux.stdin[3], want)
+	}
+}
+
 func TestASpawnOutsideTheHomeFails(t *testing.T) {
 	w := newWorld(t, false)
 	outside := t.TempDir()

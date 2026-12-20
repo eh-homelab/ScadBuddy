@@ -101,6 +101,25 @@ export function useUploadLimit(): () => Promise<number> {
   }, [])
 }
 
+/** The uploads a print page sends at once when the setting cannot be read. */
+export const UPLOADS_AT_ONCE = 4
+
+/**
+ * #9391 — the setting `media_uploads_at_once`, read once per mount, as `useUploadLimit`
+ * reads the size limit. A failed read sends `UPLOADS_AT_ONCE`.
+ */
+export function useUploadsAtOnce(): () => Promise<number> {
+  const atOnce = useRef<Promise<number> | null>(null)
+  return useCallback(() => {
+    atOnce.current ??= api
+      .getSettings()
+      // An API from before the setting answers none.
+      .then(({ media_uploads_at_once: n }) => (typeof n === 'number' && n >= 1 ? n : UPLOADS_AT_ONCE))
+      .catch(() => UPLOADS_AT_ONCE)
+    return atOnce.current
+  }, [])
+}
+
 /** What to tell a person about a failed call. */
 export function failure(caught: unknown): string {
   if (caught instanceof ApiError) return caught.detail

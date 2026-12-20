@@ -49,15 +49,32 @@ export function spoolValue(spool: Coloured): string | null {
   return `${colour.hex}${(spool.rgba ?? '').trim().slice(-2).toUpperCase()}`
 }
 
+/** What `spoolDescription` names a spool by: its catalog names and its colour name. */
+export interface SpoolDescribed {
+  names?: { brand?: string | null; material?: string | null; subtype?: string | null } | null
+  colourName?: string | null
+}
+
 /**
- * "Bambu Lab PLA Basic — Hot Pink", as the print dialog names a spool: its effective
- * brand, material, subtype and colour name, or "Spool #N" when it has none.
+ * "Bambu Lab PLA Basic — Hot Pink": a spool's effective brand, material, subtype and
+ * colour name; `null` when it has none of them.
+ */
+export function spoolDescription({ names, colourName }: SpoolDescribed): string | null {
+  const name = [names?.brand, names?.material, names?.subtype].filter(Boolean).join(' ')
+  if (!colourName) return name || null
+  return name ? `${name} — ${colourName}` : colourName
+}
+
+/**
+ * A spool as the print dialog names it: `spoolDescription`, or "Spool #N" when that is empty.
+ * An empty effective colour name falls back to the spool's own, as the AMS slot view does
+ * (`backend/scadbuddy/api/printer_slots.py` `get_printer_ams`).
  */
 export function spoolName(row: Pick<FilamentInventorySpool, 'spool'>): string {
   const { spool } = row
-  const names = spool.names ?? {}
-  const name = [names.brand, names.material, names.subtype].filter(Boolean).join(' ')
-  const colour = spool.effective?.colour_name ?? spool.colour_name
-  if (!colour) return name || `Spool #${spool.number}`
-  return name ? `${name} — ${colour}` : colour
+  const described = spoolDescription({
+    names: spool.names,
+    colourName: spool.effective?.colour_name || spool.colour_name,
+  })
+  return described ?? `Spool #${spool.number}`
 }

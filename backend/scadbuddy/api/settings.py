@@ -334,6 +334,8 @@ class SettingsView(BaseModel):
     #: The largest media upload (#274), in bytes, which the UI checks a file against
     #: before sending it.
     media_upload_max_bytes: int
+    #: How many of a print's photos and videos the print page sends at once (#9391).
+    media_uploads_at_once: int
     #: What one read of a library 3MF may spend (#2087), each at most its ceiling.
     read_max_objects: int
     read_max_visits: int

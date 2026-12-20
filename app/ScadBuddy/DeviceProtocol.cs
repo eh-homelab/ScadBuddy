@@ -190,6 +190,46 @@ public static partial class DeviceProtocol
 	public static bool RenewOnOpen(Pairing p, bool owed, DateTimeOffset? lastBeat, DateTimeOffset now) =>
 		p.KeyAlias is not null && (owed || lastBeat is { } at && now - at >= RenewAfterIdle);
 
+	/// <summary>The wait before a renewal that could not finish is tried again, unless core named a longer one.</summary>
+	public static readonly TimeSpan RenewRetry = TimeSpan.FromMinutes(1);
+
+	/// <summary>The longest wait a 429's Retry-After sets: core's rate limit counts one hour.</summary>
+	public static readonly TimeSpan RenewWaitMax = TimeSpan.FromHours(1);
+
+	/// <summary>
+	/// The wait before a renewal that could not finish (<see cref="RenewStep.Later"/>) is tried
+	/// again: a 429's Retry-After, held between <see cref="RenewRetry"/> and <see cref="RenewWaitMax"/>,
+	/// else <see cref="RenewRetry"/>.
+	/// </summary>
+	public static TimeSpan RenewWait(int? status, TimeSpan? retryAfter) =>
+		status == 429 && retryAfter is { } wait
+			? wait < RenewRetry ? RenewRetry : wait > RenewWaitMax ? RenewWaitMax : wait
+			: RenewRetry;
+
+	/// <summary>
+	/// Whether a refused token (a 401 or a 4401) waits for an owed renewal once a renewal that
+	/// could not finish leaves it owed: <paramref name="wasRefused"/> says one waited for this
+	/// renewal; an owed renewal's earlier refusal (<paramref name="owed"/>,
+	/// <paramref name="owedRefused"/>) still counts.
+	/// </summary>
+	public static bool OwedRefused(bool owed, bool owedRefused, bool wasRefused) => wasRefused || owed && owedRefused;
+
+	/// <summary>
+	/// Whether core's refusal of a renewal ends the pairing: only when a refused token waited for
+	/// the renewal (<paramref name="wasRefused"/>) or for the owed renewal it retried
+	/// (<paramref name="owedRefused"/>). Else the renewal was for an idle token whose own 401
+	/// has not come, and the link opens with it as it is.
+	/// </summary>
+	public static bool RefusalEnds(bool wasRefused, bool owedRefused) => wasRefused || owedRefused;
+
+	/// <summary>
+	/// The pairing a request of <paramref name="held"/> (a running call's, kept from its start)
+	/// uses: <paramref name="now"/> when it is the same device on the same origin (a renewal gave
+	/// it a new token), else <paramref name="held"/>.
+	/// </summary>
+	public static Pairing Fresh(Pairing held, Pairing? now) =>
+		now is not null && now.Origin == held.Origin && now.DeviceId == held.DeviceId ? now : held;
+
 	/// <summary>A stored pairing, or null when the text is not one.</summary>
 	public static Pairing? FromStored(string? text)
 	{

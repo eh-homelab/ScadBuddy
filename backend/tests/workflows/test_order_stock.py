@@ -59,8 +59,11 @@ pytestmark = [
 
 HISTORIES = Path(__file__).parents[1] / "fixtures" / "order_stock_histories"
 RECORD = os.environ.get("SCADBUDDY_RECORD_HISTORIES") == "1"
-#: How long a start waits here before it answers `WorkflowAccepted`.
+#: How long a start waits here before it answers `WorkflowAccepted`, while the test holds
+#: one of Go's activities (`FakeGo.gates`).
 WAIT = 2.0
+#: How long a start waits for an answer that must come: a run's refusal or its end (#10871).
+ANSWER_WAIT = 60.0
 SERIAL = "01P00A000016949"
 
 
@@ -97,6 +100,24 @@ class FakeGo:
         return [make(n) for n in ("Take", "GiveBack", "Recost", "Repoint")]
 
 
+class _Starter(TemporalStarter):
+    """A start waits `WAIT` while a gate holds one of Go's activities (the test wants the
+    202), else `ANSWER_WAIT`, so a slow runner never turns an answer into a 202 (#10871)."""
+
+    def __init__(self, *args: Any, go: FakeGo, **kwargs: Any) -> None:
+        self._go = go
+        super().__init__(*args, **kwargs)
+
+    @property
+    def wait_cap(self) -> float:
+        held = any(not gate.is_set() for gate in self._go.gates.values())
+        return WAIT if held else ANSWER_WAIT
+
+    @wait_cap.setter
+    def wait_cap(self, value: float | None) -> None:
+        """The base class sets it; the gates decide it here."""
+
+
 @dataclass
 class World:
     client: Client
@@ -116,11 +137,11 @@ async def world(pg_pool: PgPool) -> AsyncIterator[World]:
         inventory = f"inventory-{uuid.uuid4().hex[:8]}"
         shop = Shop(rows, BlobRefs(pool))
         printers = PrinterStore(pool, None)
-        starter = TemporalStarter(client, library, inventory, wait_cap=WAIT)
+        fake = FakeGo(shop.go)
+        starter = _Starter(client, library, inventory, go=fake)
         starter.bind(asyncio.get_running_loop())
         shop.lifecycle.starter = starter
         printers.merges = starter
-        fake = FakeGo(shop.go)
         world = World(client, shop, printers, fake, starter, library)
         steps = OrderStockSteps(lambda: shop.lifecycle, lambda: shop.go)
         python = order_stock_activities(lambda: steps, lambda: client)

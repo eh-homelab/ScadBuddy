@@ -586,7 +586,7 @@ core's rescan read (`GET …/machines/{machine_id}/rescan`, every `--interval`) 
 many commands wait. Only when that count is above zero does fleetd list them
 (`GET …/machines/{machine_id}/commands`, with no text), and for each it:
 
-1. Claims it (`POST …/commands/{id}/claim`). The claim answers a send's text once; core then
+1. Claims it (`POST …/commands/{id}/claim`). The claim answers a send's text or a spawn's prompt once; core then
    clears it. A command that another run claimed, or that waited too long, is skipped.
 2. Runs it. A send finds the session's live row on this machine, checks with `tmux list-panes`
    that the pane holds the session's process or one of its parents, and types the text
@@ -595,7 +595,15 @@ many commands wait. Only when that count is above zero does fleetd list them
    (`PATH`, then `~/.local/bin/claude`, then `~/.claude/local/claude`), and runs
    `tmux new-session -d -s <name> -c <dir>` with `CLAUDE_CONFIG_DIR` set when the first
    `--config-dir` is not `~/.claude`, then pastes the `claude` command line into the new
-   pane's shell and presses Enter. A capture (#9904, the session page's read-only Terminal view)
+   pane's shell and presses Enter. A spawn with a prompt loads it into a tmux buffer of its own
+   from stdin and pastes `claude -- "$(tmux show-buffer -b <buffer> && tmux delete-buffer -b <buffer>)"`
+   (`internal/tmux` `NewSession`), so Claude Code starts with the prompt as its first message,
+   and neither the pasted line, the shell's history nor its line editor gets any of the prompt.
+   The line needs a shell that expands `"$(…)"`: measured with bash and `zsh -f` under tmux 3.4
+   (2026-12-19); fish before 3.4 does not expand it ([fish 3.4.0 release notes](https://fishshell.com/docs/current/relnotes.html)). The shell drops the prompt's trailing new lines.
+   The prompt is still an argument of the `claude` process: another user of the machine can read
+   it with `ps`. A fleetd older than #10869 ignores a spawn's prompt and starts Claude Code with
+   none. A capture (#9904, the session page's read-only Terminal view)
    finds the pane as a send does and reads it with `tmux capture-pane -p -e -t <pane>`; it
    types nothing.
 3. Reports `done` or `failed` with a reason code (`POST …/commands/{id}/result`): `not-in-tmux`,
@@ -603,7 +611,7 @@ many commands wait. Only when that count is above zero does fleetd list them
    `no-claude` or `tmux-off`. A capture's `done` carries the pane's text; a text over
    `CaptureTextMax` (`internal/tmuxcmd`, the bound core takes) keeps only its last whole lines. A report that fails is
    sent again at the next poll, except a capture's, which is dropped so the pane's text is not
-   kept; a command is never run twice. fleetd never logs a send's text or a capture's.
+   kept; a command is never run twice. fleetd never logs a send's text, a spawn's prompt or a capture's text.
 
 The rescan watch reads the count, so fleetd runs no command when the rotator's state does not
 read (it logs "the rotator is off", and then that tmux commands are off for that reason). `--no-rotate` does not stop them; `--no-tmux` does.

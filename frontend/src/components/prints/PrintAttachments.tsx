@@ -3,7 +3,7 @@ import { Link } from 'react-router'
 import { api, ApiError } from '../../api/client'
 import type { PrintAttachment, PrintDetail } from '../../api/types'
 import { formatBytes, formatDuration } from '../../lib/format'
-import { MEDIA_ACCEPT, failure, mediaProblem, useUploadLimit } from '../../lib/mediaFiles'
+import { MEDIA_ACCEPT, failure, mediaProblem, useUploadLimit, useUploadsAtOnce } from '../../lib/mediaFiles'
 import { modelPath } from '../../lib/deeplink'
 import { CameraIcon, ImagePlusIcon, Trash2Icon } from 'lucide-react'
 import { Hint } from '../Hint'
@@ -30,8 +30,6 @@ type Refusal = { id: number; text: string }
 
 /** The server's caption limit (`MAX_CAPTION_CHARS`, `library/media.py`). */
 const MAX_CAPTION_CHARS = 1000
-/** Uploads sent at once, across every drop and pick; the rest wait in order. */
-const MAX_UPLOADS = 4
 /** The run picker's value for "no run". */
 const NO_RUN = 'none'
 
@@ -92,6 +90,8 @@ export function PrintAttachments({ print, onChanged }: { print: PrintDetail; onC
   // Where uploads go: the run picked, while the print still lists it, else the newest.
   const target = byRun ? (runs.find((run) => run.id === chosen)?.id ?? newest?.id) : undefined
   const limit = useUploadLimit()
+  // Uploads sent at once, across every drop and pick; the rest wait in order (#9391).
+  const atOnce = useUploadsAtOnce()
   const [uploads, setUploads] = useState<Upload[]>([])
   const nextUpload = useRef(0)
   /** Uploads not yet finished, from every drop and pick. */
@@ -104,7 +104,7 @@ export function PrintAttachments({ print, onChanged }: { print: PrintDetail; onC
 
   async function add(files: File[]) {
     if (files.length === 0) return
-    const most = await limit()
+    const [most, together] = await Promise.all([limit(), atOnce()])
     const refusal = (text: string): Refusal => ({ id: (nextError.current += 1), text })
     const problems: Refusal[] = []
     const fine: File[] = []
@@ -117,19 +117,25 @@ export function PrintAttachments({ print, onChanged }: { print: PrintDetail; onC
     const earlier = running.current > 0
     setErrors((now) => (earlier ? [...now, ...problems] : problems))
     running.current += fine.length
-    // Each is listed at once; at most MAX_UPLOADS send together, the rest in order.
+    // Each is listed at once; at most `together` send at once, the rest in order.
     const queued = fine.map((file) => {
       // Its own id: a phone's camera names every capture alike (image.jpg).
       const id = (nextUpload.current += 1)
       return { id, file }
     })
     setUploads((now) => [...now, ...queued.map(({ id, file }) => ({ id, name: file.name, fraction: 0 }))])
-    await Promise.all(queued.map(({ id, file }) => send(id, file, refusal, target)))
+    await Promise.all(queued.map(({ id, file }) => send(id, file, refusal, target, together)))
   }
 
-  async function send(id: number, file: File, refusal: (text: string) => Refusal, runId: number | undefined) {
+  async function send(
+    id: number,
+    file: File,
+    refusal: (text: string) => Refusal,
+    runId: number | undefined,
+    together: number,
+  ) {
     const slot = slots.current
-    if (slot.sending >= MAX_UPLOADS) await new Promise<void>((start) => slot.waiting.push(start))
+    if (slot.sending >= together) await new Promise<void>((start) => slot.waiting.push(start))
     else slot.sending += 1
     try {
       await api.addPrintAttachment(

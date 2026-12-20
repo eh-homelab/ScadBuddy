@@ -1,13 +1,15 @@
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useMemo, useState } from 'react'
 import { KeyboardIcon, RadioTowerIcon, SquareTerminalIcon } from 'lucide-react'
 import { USER_ONLY } from '../../agent/dom'
 import { sendFleetText, spawnFleetSession, type RemoteControlResult, type TmuxCommand } from '../../api/fleetTmux'
 import { formatFullTime, timeAgo } from '../../lib/format'
 import { Spinner } from '../ui/spinner'
+import { DirTree } from './DirTree'
+import { dirTree, isWorktree } from './dirTree'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Label } from '@/components/ui/label'
-import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
+import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { cn } from '@/lib/utils'
 
@@ -76,8 +78,10 @@ const failure = (cause: unknown) => (cause instanceof Error ? cause.message : St
 
 /**
  * "New session" under a machine: asks its fleetd to start Claude Code in a detached tmux session
- * in one of the machine's known directories. There is no free path: core takes only a directory a
- * session of the machine reported, and fleetd only one under its home.
+ * in one of the machine's known directories, with an optional first prompt (#10866). There is no
+ * free path: core takes only a directory a session of the machine reported, and fleetd only one
+ * under its home. The folders show as a tree (`DirTree`), worktrees (`isWorktree`) only once
+ * "Show worktrees" is on.
  */
 export function NewSessionControl({
   hostname,
@@ -94,21 +98,32 @@ export function NewSessionControl({
 }) {
   const [open, setOpen] = useState(false)
   const [dir, setDir] = useState('')
+  const [prompt, setPrompt] = useState('')
+  const [worktrees, setWorktrees] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
   const id = useId()
+  const hidden = dirs.filter(isWorktree).length
+  const shown = useMemo(() => (worktrees ? dirs : dirs.filter((path) => !isWorktree(path))), [dirs, worktrees])
+  const tree = useMemo(() => dirTree(shown), [shown])
+  const problem = sendTextProblem(prompt)
+
+  const openDialog = () => {
+    setWorktrees(false)
+    setDir(dirs.find((path) => !isWorktree(path)) ?? dirs[0] ?? '')
+    setPrompt('')
+    setError(undefined)
+    setOpen(true)
+  }
 
   useEffect(() => {
-    if (open) {
-      setDir(dirs[0] ?? '')
-      setError(undefined)
-    }
-  }, [open, dirs])
+    if (!shown.includes(dir)) setDir(shown[0] ?? '')
+  }, [shown, dir])
 
   const start = () => {
     setBusy(true)
     setError(undefined)
-    spawnFleetSession(machineId, dir)
+    spawnFleetSession(machineId, dir, prompt.trim() === '' ? undefined : prompt)
       .then((command) => {
         onCommand(command)
         setOpen(false)
@@ -124,7 +139,7 @@ export function NewSessionControl({
         variant="ghost"
         size="xs"
         aria-label={`New session on ${hostname}`}
-        onClick={() => setOpen(true)}
+        onClick={openDialog}
         className="text-muted-foreground hover:text-foreground"
         {...USER_ONLY}
       >
@@ -137,8 +152,8 @@ export function NewSessionControl({
           <DialogHeader>
             <DialogTitle>New session on {hostname}</DialogTitle>
             <DialogDescription>
-              fleetd starts Claude Code in a new tmux session in the folder you pick. It stays open, and you can type into it from this page or attach to it on
-              the machine.
+              fleetd starts Claude Code in a new tmux session in the folder you pick, with your prompt as its first message. It stays open, and you can type
+              into it from this page or attach to it on the machine.
             </DialogDescription>
           </DialogHeader>
           <form
@@ -148,21 +163,47 @@ export function NewSessionControl({
               start()
             }}
           >
-            <fieldset className="flex flex-col gap-2">
-              <legend className="mb-2 text-sm font-medium">Folder</legend>
-              <RadioGroup value={dir} onValueChange={setDir} className="max-h-72 gap-0 overflow-y-auto rounded-md border border-line">
-                {dirs.map((path, index) => (
-                  <Label
-                    key={path}
-                    htmlFor={`${id}-dir-${index}`}
-                    className="flex cursor-pointer items-center gap-3 border-b border-line px-3 py-2 font-normal last:border-b-0 has-[[data-state=checked]]:bg-surface-2"
-                  >
-                    <RadioGroupItem id={`${id}-dir-${index}`} value={path} />
-                    <span className="font-mono text-[0.8125rem] break-all">{path}</span>
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-3">
+                <span id={`${id}-folder`} className="text-sm font-medium">
+                  Folder
+                </span>
+                {hidden > 0 && (
+                  <Label htmlFor={`${id}-worktrees`} className="gap-2 text-xs font-normal text-muted-foreground">
+                    Show worktrees ({hidden})
+                    <Switch id={`${id}-worktrees`} size="sm" checked={worktrees} onCheckedChange={setWorktrees} />
                   </Label>
-                ))}
-              </RadioGroup>
-            </fieldset>
+                )}
+              </div>
+              {tree.length > 0 ? (
+                <DirTree nodes={tree} value={dir} onChange={setDir} label="Folder" />
+              ) : (
+                <p className="rounded-md border border-dashed border-line px-3 py-4 text-sm text-muted-foreground">
+                  This machine has reported no folder yet.
+                </p>
+              )}
+              {dir && (
+                <p className="font-mono text-xs break-all text-muted-foreground" aria-live="polite">
+                  {dir}
+                </p>
+              )}
+            </div>
+            <div className="mt-4 flex flex-col gap-2">
+              <Label htmlFor={`${id}-prompt`}>Prompt</Label>
+              <Textarea
+                id={`${id}-prompt`}
+                value={prompt}
+                onChange={(event) => setPrompt(event.target.value)}
+                rows={4}
+                placeholder="Optional. Leave it empty to start Claude Code with no prompt."
+                className="font-mono text-[0.8125rem]"
+                aria-invalid={problem !== undefined}
+                aria-describedby={`${id}-prompt-hint`}
+              />
+              <p id={`${id}-prompt-hint`} className={cn('text-xs', problem ? 'text-warn' : 'text-muted-foreground')}>
+                {problem ?? `${sendTextLength(prompt)} of ${SEND_TEXT_MAX} characters.`}
+              </p>
+            </div>
           </form>
           {error && (
             <p role="alert" className="text-sm text-warn">
@@ -173,7 +214,7 @@ export function NewSessionControl({
             <Button type="button" variant="ghost" disabled={busy} onClick={() => setOpen(false)}>
               Cancel
             </Button>
-            <Button type="submit" form={`${id}-form`} disabled={busy || !dir} aria-busy={busy}>
+            <Button type="submit" form={`${id}-form`} disabled={busy || !dir || problem !== undefined} aria-busy={busy}>
               {busy && <Spinner />}
               Start session
             </Button>

@@ -15,13 +15,14 @@ With ``order_item_id`` the item gets a new revision that names the new output
 the output the item names (spec 2026-11-14 §4.5): the revision keeps the item's design and
 colours, which describe that output, and only the plate changes. Any other source is
 :data:`ORDER_REFUSED` with the slug :data:`NOT_ITEM_OUTPUT`, checked before anything is
-saved and again under the order's lock; without ``order_item_id`` no order changes.
+saved and again under the order's lock; so is every other refusal of the revision
+(`OrdersLifecycle.check_revision`). Without ``order_item_id`` no order changes.
 
 A save sent again with the same output id answers that output and writes nothing, and adds
 no revision to an item that already names it (checked under the order's lock). Every
 failure is a non-retryable `ApplicationError` whose ``type`` is one of `make_document`'s,
 :data:`SLUG_REQUIRED`, :data:`MODEL_NOT_FOUND`, :data:`OP_REFUSED`, :data:`ITEM_NOT_FOUND`,
-:data:`ORDER_REFUSED` or :data:`INVALID_INPUT`.
+:data:`ORDER_REFUSED`, :data:`DOCUMENT_PENDING` or :data:`INVALID_INPUT`.
 
 :data:`PLATE_CHECK_ACTIVITY` runs the same steps up to the warnings and writes nothing.
 """
@@ -46,7 +47,7 @@ from temporalio.exceptions import ApplicationError
 
 from scadbuddy.core.paths import RESULT_BLOBS
 from scadbuddy.library.outputs import OutputStore
-from scadbuddy.library.plate_documents import FILE_NOT_FOUND, MakeInput, make_document
+from scadbuddy.library.plate_documents import MakeInput, make_document
 from scadbuddy.orders.component import OrdersComponent
 from scadbuddy.orders.lifecycle import LifecycleError
 from scadbuddy.orders.models import Actor
@@ -83,6 +84,9 @@ ORDER_REFUSED: Final = "order_refused"
 NOT_ITEM_OUTPUT: Final = "item_output_moved"
 #: The input is not an edit; the detail lists each fault's ``loc`` and ``msg``.
 INVALID_INPUT: Final = "invalid_input"
+#: The source's plate document, or a mesh it names, was gone when the edit read it, after
+#: `make_document` found or made it: an edit sent again makes it again.
+DOCUMENT_PENDING: Final = "document_pending"
 
 #: The job id an edit's output records: it was written by no render job.
 JOB_PREFIX: Final = "plate-edit-"
@@ -152,8 +156,9 @@ class Revisions(Protocol):
     """An order item's revisions, for an edit saved with ``order_item_id``."""
 
     async def check(self, item_id: str, source: str | None, output_id: str) -> None:
-        """Refuse, before the edit saves anything, an item that does not exist or whose
-        output is not ``source`` (unless it names ``output_id`` already)."""
+        """Refuse, before the edit saves anything, an item that does not exist, whose
+        output is not ``source`` (unless it names ``output_id`` already), or that its order
+        would not give a revision (`OrdersLifecycle.check_revision`)."""
 
     async def add(self, item_id: str, source: str, output_id: str, actor: str) -> None:
         """Give the item a revision that names ``output_id``, unless it names it already;
@@ -184,13 +189,15 @@ async def _read_document(content: ContentStore, key: str) -> tuple[PlateDocument
     """The kept document ``key`` and the bytes of every mesh it names."""
     stat = await content.stat(key)
     if stat is None:
-        raise _refused(FILE_NOT_FOUND, "the source's plate document is gone")
+        raise _refused(DOCUMENT_PENDING, "the source's plate document is gone; send the edit again")
     doc = PlateDocument.model_validate_json(await content.read(stat.ref))
     meshes: dict[str, bytes] = {}
     for name in {part.mesh.name for part in doc.parts.values()}:
         found = await content.stat(name)
         if found is None:
-            raise _refused(FILE_NOT_FOUND, f"the source's mesh {name} is gone")
+            raise _refused(
+                DOCUMENT_PENDING, f"the source's mesh {name} is gone; send the edit again"
+            )
         meshes[name] = await content.read(found.ref)
     return doc, meshes
 
@@ -496,6 +503,18 @@ class OrderRevisions:
                 " the output the item prints",
                 NOT_ITEM_OUTPUT,
             )
+        try:
+            await asyncio.to_thread(
+                partial(
+                    self.orders.lifecycle.check_revision,
+                    item.order_id,
+                    item_id,
+                    output_id=output_id,
+                    from_output=source,
+                )
+            )
+        except LifecycleError as error:
+            raise _refused(ORDER_REFUSED, str(error), error.slug) from None
 
     async def add(self, item_id: str, source: str, output_id: str, actor: str) -> None:
         item = await asyncio.to_thread(self.orders.store.item, item_id)

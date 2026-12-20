@@ -2,7 +2,7 @@
 // 2026-12-01-fleet-tmux-sessions-design §3 and §5): spawn, Claude Code in a new detached tmux
 // session, send, text typed into a live session's tmux pane, and capture (#9904), a live session's
 // pane read for a person's read-only view. core's rescan read says how many
-// wait; Run lists them, claims each once (a send's text comes only in the claim's answer), runs it
+// wait; Run lists them, claims each once (a send's text or a spawn's prompt comes only in the claim's answer), runs it
 // and reports the result. A report that fails is sent again at the next poll, except a capture's,
 // which is dropped so the pane's text is not kept; a command is never run twice.
 package tmuxcmd
@@ -25,7 +25,8 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/tmux"
 )
 
-// Command is one of core's commands for this machine. Text is set only in a claim's answer.
+// Command is one of core's commands for this machine. Text, a send's text or a spawn's prompt, is
+// set only in a claim's answer.
 type Command struct {
 	ID          string  `json:"id"`
 	Kind        string  `json:"kind"`
@@ -159,7 +160,7 @@ func (r *Runner) Run(ctx context.Context, waiting int64) {
 
 func failed(reason string) Result { return Result{Result: "failed", Reason: reason} }
 
-// run runs one claimed command. It never logs a send's text or a capture's.
+// run runs one claimed command. It never logs a send's text, a spawn's prompt or a capture's text.
 func (r *Runner) run(ctx context.Context, c Command) Result {
 	if r.o.Off {
 		return failed("tmux-off")
@@ -281,7 +282,8 @@ func inHome(home, dir string) string {
 	return real
 }
 
-// spawn starts Claude Code in a new detached tmux session in the command's directory.
+// spawn starts Claude Code in a new detached tmux session in the command's directory, with the
+// command's text, when it has one, as Claude Code's first prompt (tmux.NewSession's prompt).
 func (r *Runner) spawn(ctx context.Context, c Command) Result {
 	if c.Dir == nil || c.TmuxSession == nil {
 		return failed("no-dir")
@@ -298,7 +300,11 @@ func (r *Runner) spawn(ctx context.Context, c Command) Result {
 	if r.o.ConfigDir != "" && filepath.Clean(r.o.ConfigDir) != filepath.Join(r.o.Home, ".claude") {
 		env = append(env, "CLAUDE_CONFIG_DIR="+r.o.ConfigDir)
 	}
-	if err := tmux.NewSession(ctx, r.o.Tmux, *c.TmuxSession, dir, env, tmux.Quote(claude)); err != nil {
+	prompt := ""
+	if c.Text != nil {
+		prompt = *c.Text
+	}
+	if err := tmux.NewSession(ctx, r.o.Tmux, *c.TmuxSession, dir, env, tmux.Quote(claude), prompt); err != nil {
 		return failed(reasonOfTmux(err))
 	}
 	return Result{Result: "done", TmuxSession: *c.TmuxSession}

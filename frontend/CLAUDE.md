@@ -423,7 +423,8 @@ same way, `vite.config.ts`).
   [fleet-session-page.md](../docs/features/fleet-session-page.md).
   tmux (#9413): `api/fleetTmux.ts` reads core's `GET /api/v1/fleet/tmux`
   with the other reads, and `components/fleet/TmuxControls.tsx` adds "New session" under a machine
-  (a known folder only, no free path) while `spawn` is on, "Type" on a live session in a tmux pane
+  (a known folder only, no free path, picked in `DirTree.tsx`, the tree of `dirTree.ts`, which hides
+  worktrees until "Show worktrees" is on; an optional first prompt, #10866) while `spawn` is on, "Type" on a live session in a tmux pane
   while `send` is on (both `USER_ONLY`), each command's state, and the rotation's Remote Control
   chips; `components/fleet/useFleetTmux.ts` reads the commands again every `TMUX_POLL_MS` while
   one waits for fleetd. The session page's Context tab uses the same hook and controls, plus

@@ -22,7 +22,11 @@
 # - backend/pyproject.toml and backend/uv.lock (the image's dependencies);
 # - deploy/camera/mediamtx-<part>.yml (the part's MediaMTX configuration);
 # - the Dockerfile's stages the image is built from: `uv`, `mediamtx`,
-#   `camera-deps`, `camera` and `camera-<part>`.
+#   `camera-deps`, `camera` and `camera-<part>`;
+# - for the edge, its MJPEG server (#10736): the stage `camera-mjpeg-build`,
+#   `go.work`, `vendor/modules.txt` (the vendored modules' versions), and the
+#   Go modules it builds from (`GO_TREES` below): each `.go` file but the
+#   tests, and each go.mod and go.sum.
 #
 # Not an input: the Debian packages the `camera` and `camera-deps` stages
 # install with apt (curl, tini, ca-certificates, git) are not pinned. So while a
@@ -137,17 +141,33 @@ while queue:
 loaded = {module_file(n) for n in seen} | {module_file(n) for n in lazy_only}
 modules = {p.relative_to(root).as_posix() for p in loaded if p is not None}
 
-files = sorted(modules | {
+# The Go modules each part's image builds a binary from, with what they import from
+# this repo.
+GO_TREES = {"edge": ["tools/go/camera-mjpeg", "tools/go/telemetry"]}
+GO_STAGES = {"edge": {"camera-mjpeg-build"}}
+go_files: set[str] = set()
+for tree in GO_TREES.get(part, []):
+    for path in (root / tree).rglob("*"):
+        name = path.name
+        if path.is_file() and (
+            (name.endswith(".go") and not name.endswith("_test.go"))
+            or name in ("go.mod", "go.sum")
+        ) and "testdata" not in path.relative_to(root).parts:
+            go_files.add(path.relative_to(root).as_posix())
+if part in GO_TREES:
+    go_files |= {"go.work", "vendor/modules.txt"}
+
+files = sorted(modules | go_files | {
     "backend/pyproject.toml",
     "backend/uv.lock",
     f"deploy/camera/mediamtx-{part}.yml",
 })
 
-stages = {"uv", "mediamtx", "camera-deps", "camera", f"camera-{part}"}
+stages = {"uv", "mediamtx", "camera-deps", "camera", f"camera-{part}"} | GO_STAGES.get(part, set())
 blocks: dict[str, list[str]] = {}
 current = None
 for line in (root / "Dockerfile").read_text().splitlines():
-    match = re.match(r"^FROM\s+\S+\s+AS\s+(\S+)\s*$", line, re.IGNORECASE)
+    match = re.match(r"^FROM\s+(?:--\S+\s+)*\S+\s+AS\s+(\S+)\s*$", line, re.IGNORECASE)
     if match:
         current = match.group(1).lower()
         if current in stages:

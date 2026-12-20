@@ -70,6 +70,9 @@ var editProblems = map[string]int{
 	opRefused:          http.StatusUnprocessableEntity,
 	itemNotFound:       http.StatusNotFound,
 	orderRefused:       http.StatusConflict,
+	// The source's document or a mesh was gone after the edit made it: sent again, it is
+	// made again.
+	documentPending: http.StatusServiceUnavailable,
 }
 
 // editPublic are the edits' routes, of class api: the callers POST /outputs/arrange takes.

@@ -19,7 +19,7 @@ runs `go work sync`, which would move a lagging client's `go.mod` past its own
 bambuddy-fs's mount tests need `/dev/fuse` and `fusermount3` (they skip without the
 device). core's tests need `SCADBUDDY_TEST_DATABASE_URL` (they skip without it;
 CI sets `SCADBUDDY_TEST_POSTGRES_REQUIRED`). The Go toolchain is pinned in these places, moved together: `go.work`'s
-`toolchain`, the golang tag in `tools/go/bambuddy-fs/Dockerfile`, `tools/go/core/Dockerfile`, `tools/go/fleet/Dockerfile` and `tools/go/fleetd/Dockerfile`, and `GOTOOLCHAIN` in
+`toolchain`, the golang tag in `tools/go/bambuddy-fs/Dockerfile`, `tools/go/core/Dockerfile`, `tools/go/fleet/Dockerfile`, `tools/go/fleetd/Dockerfile` and the root `Dockerfile`'s `camera-mjpeg-build` stage, and `GOTOOLCHAIN` in
 `go-module-ci.yml` and `fleetd-release.yml`, in `ci.yml`'s two freshness steps and in its `go-client` job.
 
 
@@ -134,6 +134,11 @@ within `--update-interval`.
   package's manifest, skills, commands, agents, hooks and MCP servers (`ReadPackage`;
   README there). Its tests, `agent/test/pluginPackageParity.test.ts` and the backend's
   hash test read `test-fixtures/plugin-package/`.
+  `camera-mjpeg/` is the live camera's MJPEG server (#10736): one ffmpeg per printer over the
+  camera edge's RTSP on localhost, shared by that printer's viewers, built into the root
+  `Dockerfile`'s `camera-edge` image (stage `camera-mjpeg-build`), not an image of its own;
+  core's `internal/cameralive` is its browser route (`docs/features/printer-cameras.md`,
+  "MJPEG"). Its real-ffmpeg test skips without `ffmpeg` on `PATH`.
   `telemetry/` is the OpenTelemetry setup every module uses (#7667): traces, metrics and
   logs over OTLP from the `OTEL_*` variables (off, at no cost, with no endpoint), the
   server and client HTTP wrappers, the slog bridge, the runtime and process metrics, and

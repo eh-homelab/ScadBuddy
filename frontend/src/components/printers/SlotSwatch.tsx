@@ -1,5 +1,7 @@
 import { TriangleAlertIcon } from 'lucide-react'
 import type { SlotView } from '../../api/types'
+import { spoolDescription } from '../../lib/filamentColour'
+import { spoolCode } from '../../lib/homeReturns'
 import { cn } from '@/lib/utils'
 
 /** The slot's colour as CSS, without the report's alpha byte; `null` when the report has none. */
@@ -22,10 +24,11 @@ function remaining(slot: SlotView): string | null {
 }
 
 /**
- * #8948 — one AMS or external slot: its colour as a chip, the material, the preset name and the
- * filament left. `nozzleLabel` names the side the slot feeds on a printer with two nozzles. A
- * slot whose preset does not match its spool carries a warning mark and a short line. A click
- * calls `onOpen`.
+ * #8948 — one AMS or external slot: its colour as a chip, the linked spool (#9611: its code and
+ * name, else "No spool linked"), the material, the preset name and the filament left.
+ * `nozzleLabel` names the side the slot feeds on a printer with two nozzles. A slot whose preset
+ * does not match its spool carries a warning mark and a short line, and a slot whose spool is not
+ * what the printer reports in it (`spool_disagrees`) a line of its own. A click calls `onOpen`.
  */
 export function SlotSwatch({
   slot,
@@ -39,6 +42,13 @@ export function SlotSwatch({
   const colour = slot.filled ? cssColour(slot.colour) : null
   const left = slot.filled ? remaining(slot) : null
   const number = slot.tray_id + 1
+  const spool =
+    slot.spool_id && slot.spool_number != null
+      ? {
+          code: spoolCode({ number: slot.spool_number }),
+          name: spoolDescription({ names: slot.spool_names, colourName: slot.spool_colour_name }),
+        }
+      : null
   return (
     <button
       type="button"
@@ -82,7 +92,22 @@ export function SlotSwatch({
       </span>
       {slot.filled ? (
         <span className="grid min-w-0 gap-0.5 leading-tight">
-          <span className="truncate text-[12.5px] font-medium">{slot.material ?? 'Unknown material'}</span>
+          {spool ? (
+            <>
+              <span className="truncate text-[12.5px] font-medium" title={spool.name ? `${spool.code} ${spool.name}` : spool.code} data-testid="slot-spool">
+                <span className="sb-num">{spool.code}</span>
+                {spool.name && ` ${spool.name}`}
+              </span>
+              <span className="truncate text-[11.5px] text-muted-foreground">{slot.material ?? 'Unknown material'}</span>
+            </>
+          ) : (
+            <>
+              <span className="truncate text-[12.5px] font-medium">{slot.material ?? 'Unknown material'}</span>
+              <span className="text-[11.5px] text-muted-foreground" data-testid="slot-spool">
+                No spool linked
+              </span>
+            </>
+          )}
           {slot.preset_name && (
             <span className="line-clamp-2 text-[11.5px] text-muted-foreground" title={slot.preset_name}>
               {slot.preset_name}
@@ -94,6 +119,9 @@ export function SlotSwatch({
             <span aria-hidden="true" className="text-[11.5px] text-warn">
               Preset does not match
             </span>
+          )}
+          {slot.spool_disagrees && (
+            <span className="text-[11.5px] text-warn">Spool does not match the slot</span>
           )}
           {nozzleLabel && <span className="text-[11.5px] text-muted-foreground">{nozzleLabel}</span>}
         </span>

@@ -139,6 +139,15 @@ def tray_agreement(
 
 
 @dataclass(frozen=True)
+class SlotHolder:
+    """The SB spool a tray holds (`FilamentInventory.holders`), and `tray_agreement` of it
+    with what the tray reports: ``False`` when they disagree, ``None`` when unknown."""
+
+    spool: m.Spool
+    agrees: bool | None
+
+
+@dataclass(frozen=True)
 class TrayMove:
     """One tray `FilamentInventory.reconcile_trays` set right: the spool it moved to no
     place (``None`` when D9 found none placed there), and the spool it put in the tray."""
@@ -402,16 +411,23 @@ class FilamentInventory:
         )
         return moved
 
-    def holders(self, printer_id: UUID, seen: Sequence[SeenTray]) -> dict[tuple[int, int], m.Spool]:
+    def holders(
+        self, printer_id: UUID, seen: Sequence[SeenTray]
+    ) -> dict[tuple[int, int], SlotHolder]:
         """The SB spool each tray of ``seen`` (``printer_id``'s reported trays) holds, by
-        ``(ams_id, tray_id)``; a tray that holds none is left out. `trays` without the shelf:
-        it reads no other printer and only the spools found (the slots view, #8948)."""
+        ``(ams_id, tray_id)``, with whether it agrees with what the tray reports
+        (`tray_agreement`, #9611); a tray that holds none is left out. `trays` without the
+        shelf: it reads no other printer and only the spools found (the slots view, #8948)."""
         with self._pool.connection() as conn:
             found = {(t.ams_id, t.tray_id): self.holder_on(conn, printer_id, t)[0] for t in seen}
             ids = {spool_id for spool_id in found.values() if spool_id is not None}
             spools = FilamentSpoolStore.read_many(conn, ids) if ids else {}
+            materials = material_names(conn) if spools else {}
+        trays = {(t.ams_id, t.tray_id): t for t in seen}
         return {
-            slot: spools[spool_id]
+            slot: SlotHolder(
+                spools[spool_id], tray_agreement(spools[spool_id], trays[slot], materials)
+            )
             for slot, spool_id in found.items()
             if spool_id is not None and spool_id in spools
         }

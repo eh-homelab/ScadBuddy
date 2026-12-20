@@ -4,6 +4,9 @@ import type { PrinterNow } from '../../api/types'
 import { resetBambuddyLinks, setBambuddyLinks } from '../../lib/bambuddyLinks'
 import type * as Embed from '../../lib/embed'
 import { PRINTERS_NOW } from '../../mocks/features/printersNow'
+import { prints } from '../../mocks/fixtures'
+import { setPrintsListServedByCore } from '../../mocks/handlers'
+import { printLabel } from '../prints/prints'
 import { renderPage } from '../../test/utils'
 import type { NowCard } from '../prints/nowCards'
 import { PrinterLiveState } from './PrinterLiveState'
@@ -26,6 +29,28 @@ const show = (printer: PrinterNow, stale: string | null = null) =>
   renderPage(<PrinterLiveState card={card(printer, stale)} />)
 
 describe('PrinterLiveState', () => {
+  it("names an idle printer's last job, and nothing where core does not list prints (#9611)", async () => {
+    const idle = { ...IDLE, id: '00000000-0000-4000-8000-000000000001', printer_id: 1 }
+    const newest = prints.find((print) => print.printer_id === 1)!
+    const served = show(idle)
+    const last = await screen.findByTestId(`printer-last-job-${idle.id}`)
+    expect(within(last).getByText(printLabel(newest))).toBeInTheDocument()
+    served.unmount()
+    // A printing card shows its job, not the last one.
+    const working = show({ ...OURS, id: idle.id })
+    await screen.findByText('Queued from ScadBuddy')
+    expect(screen.queryByTestId(`printer-last-job-${idle.id}`)).toBeNull()
+    working.unmount()
+    setPrintsListServedByCore(false)
+    try {
+      show(idle)
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(screen.queryByTestId(`printer-last-job-${idle.id}`)).toBeNull()
+    } finally {
+      setPrintsListServedByCore(true)
+    }
+  })
+
   it('marks the jobs ScadBuddy queued or started, and no other (#3741)', () => {
     const ours = show(OURS)
     expect(screen.getByText('Queued from ScadBuddy')).toBeInTheDocument()
