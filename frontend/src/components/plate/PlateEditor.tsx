@@ -120,12 +120,13 @@ function Editor({
   const plate = chosen.first === firstPlate ? chosen.plate : firstPlate
   const pending = usePendingOps()
   // What the unsaved edits removed is neither shown nor acted on again (#10954).
-  const { doc, resplit } = useMemo(() => afterOps(coloured, pending.ops), [coloured, pending.ops])
+  const { doc, resplit, made } = useMemo(() => afterOps(coloured, pending.ops), [coloured, pending.ops])
   const objects = useMemo(() => plateObjects(doc, plate), [doc, plate])
   const { actions, dialog } = usePlateActions({
     doc,
     objects,
     resplit,
+    made,
     selection,
     slots: read.filaments.length,
     capabilities,

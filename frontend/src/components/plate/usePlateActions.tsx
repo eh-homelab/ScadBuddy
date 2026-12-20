@@ -53,6 +53,7 @@ export function usePlateActions({
   doc,
   objects,
   resplit = NONE,
+  made = 0,
   selection,
   slots,
   capabilities,
@@ -65,6 +66,8 @@ export function usePlateActions({
   objects: ShownObject[]
   /** Parts an unsaved `split_to_parts` may replace: no action may name them before a save. */
   resplit?: ReadonlySet<string>
+  /** How many objects the unsaved edits add on save (`plateModel.ts` `afterOps`). */
+  made?: number
   selection: Selection
   capabilities: Capabilities
   push: (op: PlateOp) => void
@@ -77,7 +80,7 @@ export function usePlateActions({
   const part = onePart(objects, selection)
   // The selection less what an earlier edit took away, which the save would refuse to find.
   const live = [...selected].filter((id) => id in doc.objects || id in doc.parts)
-  const deletion = deleteBlock(doc, live, resplit)
+  const deletion = deleteBlock(doc, live, resplit, made)
   const actions: PlateAction[] = []
 
   if (capabilities.delete)
@@ -160,12 +163,19 @@ const RESPLIT = 'Save first: Split to parts may replace this part'
 
 /**
  * Why Delete is off for the `live` ids, or null when it is on. The save route refuses a delete
- * that leaves the document no object (`plate_ops.py` `_delete`), and the parts an unsaved split
- * may replace.
+ * that leaves the document no object (`plate_ops.py` `_delete`), which the `made` objects an
+ * unsaved merge, split or duplicate adds first rule out, and the parts an unsaved split may
+ * replace.
  */
-function deleteBlock(doc: PlateDocument, live: readonly string[], resplit: ReadonlySet<string>): string | null {
+function deleteBlock(
+  doc: PlateDocument,
+  live: readonly string[],
+  resplit: ReadonlySet<string>,
+  made: number,
+): string | null {
   if (live.length === 0) return 'Select objects or parts first'
   if (live.some((id) => resplit.has(id))) return RESPLIT
+  if (made > 0) return null
   const gone = new Set(live)
   // An object goes with its last part (`_delete`).
   const left = Object.values(doc.objects).some(

@@ -258,6 +258,17 @@ describe('PlateEditor unsaved edits (#10954)', () => {
     expect(tool('Delete')).toHaveAttribute('title', 'A plate keeps at least one object')
   })
 
+  it('lets the last shown object go when a pending merge adds one on save', async () => {
+    await renderEditor(EDIT)
+    fireEvent.click(screen.getByTestId('plate-object-o1'))
+    fireEvent.click(screen.getByTestId('plate-object-o2'), { shiftKey: true })
+    fireEvent.click(tool('Merge'))
+    fireEvent.click(screen.getByRole('button', { name: 'Plate 2' }))
+    fireEvent.click(screen.getByTestId('plate-object-o3'))
+    // The save merges o1 and o2 into a new object first, so the document keeps one.
+    expect(tool('Delete')).toBeEnabled()
+  })
+
   it('names no part a pending split to parts may replace', async () => {
     await renderEditor(EDIT)
     fireEvent.click(screen.getByTestId('plate-object-o1'))
