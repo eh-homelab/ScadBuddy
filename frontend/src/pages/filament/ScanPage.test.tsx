@@ -1085,7 +1085,8 @@ describe("a tag read's photo and place (#8271)", () => {
       vi.useRealTimers()
       await waitFor(() => expect(tagReads(log)).toHaveLength(2))
       await waitFor(() => expect(within(screen.getByRole('list', { name: "This session's reads" })).getAllByRole('listitem')).toHaveLength(2))
-      expect(tagReads(log).map((one) => one.uid)).toEqual(['04:a1:b2:c3:d4:e5:f6', '04:11:22:33:44:55:66'])
+      // Both waits end in one timer advance, so the two sends race: compare without order.
+      expect(tagReads(log).map((one) => one.uid).sort()).toEqual(['04:11:22:33:44:55:66', '04:a1:b2:c3:d4:e5:f6'])
       expect(screen.queryByRole('status', { name: 'Reading the tag' })).toBeNull()
     } finally {
       log.off()
