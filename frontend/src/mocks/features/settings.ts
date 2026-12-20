@@ -555,7 +555,7 @@ export const handlers = [
             ['Manage Queue', true, 'Queueing prints.'],
             ['Manage Projects', false, 'Sending to a Bambuddy project.'],
             ['Manage Archives', false, 'Attaching photos and timelapses to a print.'],
-            ['Manage Inventory', false, 'Recording which spool is in a tray, when you confirm it.'],
+            ['Manage Inventory', false, "The filament sync's writes to Bambuddy's inventory: spools, tags and K values."],
           ] as const
         ).map(([scope, required, what]) => ({
           scope,

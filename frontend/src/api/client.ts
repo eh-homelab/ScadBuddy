@@ -2516,7 +2516,7 @@ export const api = {
 
   /**
    * #2164, #6262 — record which SB spool (by number) is in a tray Bambuddy had no spool
-   * for; ScadBuddy also writes Bambuddy's assignment for a linked spool. Sent only
+   * for; ScadBuddy also configures the slot over its LAN link (#7641). Sent only
    * on the person's own "yes".
    */
   assignTraySpool: (printerId: number, amsId: number, trayId: number, spoolId: number) =>

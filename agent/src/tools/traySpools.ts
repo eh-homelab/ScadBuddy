@@ -8,7 +8,7 @@ import { defineTool, idempotencyKey, json, type Tool } from './registry.js'
 // the tray's place (backend/scadbuddy/filament/inventory.py) and holds the tray until its
 // material or colour changes. Write tier: nothing leaves ScadBuddy (not Bambuddy).
 // Routes: backend/scadbuddy/api/tray_spools.py. Not the Bambuddy path's question
-// (`POST /print/printers/{id}/trays/.../spool`), which writes Bambuddy's assignment.
+// (`POST /print/printers/{id}/trays/.../spool`), which also configures the slot over the LAN.
 
 const printerId = z.string().uuid().describe("A registry printer's id (the `id` get_printers_now lists)")
 const amsId = z

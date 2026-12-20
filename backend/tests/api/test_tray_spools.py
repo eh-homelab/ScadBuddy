@@ -1,6 +1,6 @@
 """#3818 tier A Task 6c, #6262 Task 4: a person says which SB spool is in an untagged
-tray, on the native path: the spool's tray place (`filament/inventory.py`), never
-Bambuddy's assignment."""
+tray, on the native path: the spool's tray place (`filament/inventory.py`), with no
+Bambuddy write and no printer command."""
 
 from __future__ import annotations
 

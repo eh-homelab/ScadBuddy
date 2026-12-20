@@ -26,8 +26,8 @@ function candidateName(spool: SpoolOption): string {
 
 /**
  * The printer the answer is recorded for: a Bambuddy printer, where "yes" posts the SB
- * spool's number (#6262 Task 7) and ScadBuddy writes Bambuddy's assignment for a spool
- * linked to Bambuddy's, or (#3818, plan 2026-10-18 D1) a native run's registry printer, which has no Bambuddy
+ * spool's number (#6262 Task 7) and ScadBuddy places it, then configures the slot over its
+ * own LAN link (#7641), or (#3818, plan 2026-10-18 D1) a native run's registry printer, which has no Bambuddy
  * id. There its candidates are the spools no tray holds, and "yes" places the SB spool
  * (`{spool_id}`, `linkOf`) through ScadBuddy's own
  * `PUT /printers/{printer}/trays/{ams}/{tray}/spool`, never Bambuddy's assignment.
@@ -52,8 +52,8 @@ type Props = Target & {
 
 /**
  * #2164 — a filled tray Bambuddy has no spool for (untagged filament): which spool is
- * it? "Yes" records the SB spool at the tray, then, for a spool linked to Bambuddy's,
- * in Bambuddy (`POST /inventory/assignments`, the Manage Inventory scope); "No / not
+ * it? "Yes" records the SB spool at the tray, then, on a printer linked over the LAN,
+ * configures the slot with the spool's values (#7641); "No / not
  * sure" records nothing, offers the tray itself as a choice and is not
  * asked again until the tray changes.
  *
@@ -160,7 +160,7 @@ export function TrayQuestion({ tray, spools, held, onAssigned, onDecline, ...tar
     try {
       if (spool.archived_at != null) {
         // #8840 review: only the native link moves the spool into the tray, so only it restores
-        // with no place. Bambuddy's path records the tray in Bambuddy and leaves ScadBuddy's
+        // with no place. Bambuddy's path (assignTraySpool) writes nothing to Bambuddy and leaves ScadBuddy's
         // place as it was, so its restore puts the spool back in its old place.
         const failed = await restoreSpool(spool.id, { forTray: target.native != null })
         if (run !== runs.current) return

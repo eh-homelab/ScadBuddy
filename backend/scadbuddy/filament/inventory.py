@@ -839,6 +839,71 @@ class FilamentInventory:
         assert linked is not None
         return linked
 
+    def event_mark(self, spool_id: UUID) -> int:
+        """The ``seq`` of ``spool_id``'s newest ledger event, 0 with none: the mark
+        `relink_held` reads the spool's later moves from."""
+        with self._pool.connection() as conn:
+            row = conn.execute(
+                "SELECT coalesce(max(seq), 0) AS seq FROM filament_spool_events"
+                " WHERE spool_id = %s",
+                (spool_id,),
+            ).fetchone()
+        assert row is not None
+        return int(row["seq"])
+
+    def relink_held(
+        self,
+        printer_id: UUID,
+        ams_id: int,
+        tray_id: int,
+        spool_id: UUID,
+        seen: SeenTray,
+        shown: SeenTray,
+        *,
+        mark: int,
+        moved_by: Collection[str],
+        actor: str,
+    ) -> bool:
+        """`link` ``spool_id`` to the tray again with what ``shown`` shows, only while the
+        tray is still the one a link with ``seen`` made (#7641, the configured tray): the
+        spool is unarchived and keeps ``seen``'s fingerprint (or ``shown``'s, or none: the
+        capture's unload clears it), no other
+        unarchived spool is placed at the tray, and each ``moved`` event of the spool after
+        the ledger event ``mark`` (`event_mark`) is by an actor in ``moved_by``. Those are
+        the report capture's actors, which unload the spool once the tray shows the sent
+        values and the fingerprint no longer matches. A person's link of another spool or
+        unlink of the tray moves the spool as that person, so the spool stays where they
+        put it.
+
+        The checks and the link are one transaction under the tray's advisory lock
+        (`_tray_lock`), which `link` and `unlink` take too, so either of them comes before
+        the checks or after the link. False, with nothing written, when a check fails."""
+        place = self.tray_place(printer_id, ams_id, tray_id, shown, typed=False)
+        prints = [
+            tray_fingerprint(tray.material, tray.rgba or tray.colour) for tray in (seen, shown)
+        ]
+        with self._pool.connection() as conn, conn.transaction():
+            _tray_lock(conn, printer_id, ams_id, tray_id)
+            spool = conn.execute(
+                "SELECT 1 FROM filament_spools WHERE id = %s AND archived_at IS NULL"
+                " AND (tray_fingerprint IS NULL OR tray_fingerprint = ANY(%s))",
+                (spool_id, prints),
+            ).fetchone()
+            other = conn.execute(
+                "SELECT 1 FROM filament_spools WHERE location_id = %s AND id <> %s"
+                " AND archived_at IS NULL LIMIT 1",
+                (place, spool_id),
+            ).fetchone()
+            moved = conn.execute(
+                "SELECT 1 FROM filament_spool_events WHERE spool_id = %s AND seq > %s"
+                " AND kind = 'moved' AND (actor IS NULL OR NOT actor = ANY(%s)) LIMIT 1",
+                (spool_id, mark, list(moved_by)),
+            ).fetchone()
+            if spool is None or other is not None or moved is not None:
+                return False
+            self.link_on(conn, place, printer_id, ams_id, tray_id, spool_id, shown, actor=actor)
+        return True
+
     def tray_place(
         self,
         printer_id: UUID,

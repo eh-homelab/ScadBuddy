@@ -196,7 +196,7 @@ from scadbuddy.print_library.component import PrintLibrary, PrintLibraryDep
 from scadbuddy.print_library.native import NativeLibrary
 from scadbuddy.printer_export.files import ExportFiles, PrinterExport, export_files
 from scadbuddy.printer_export.kind import PRINTER_EXPORT_KIND, printer_export_subject
-from scadbuddy.printers.component import Printers, PrintersDep
+from scadbuddy.printers.component import LanCommandsDep, Printers, PrintersDep
 from scadbuddy.printers.hms_text import hms_texts
 from scadbuddy.printers.lan_models import LanStopped
 from scadbuddy.printers.progress import (
@@ -209,6 +209,7 @@ from scadbuddy.printers.progress import (
     with_live_place,
 )
 from scadbuddy.printers.store import PrinterStore
+from scadbuddy.printers.tray_configure import TrayConfigure, configure_tray, native_catalogue
 from scadbuddy.rack.component import RackUsageDep
 from scadbuddy.rack.rank import Usage, rack_color, rack_positions
 from scadbuddy.rack.usage import RackUsage, RackUsageStore
@@ -724,6 +725,9 @@ class TrayAssigned(BaseModel):
     printer_id: int
     ams_id: int
     tray_id: int
+    #: What was sent to the slot over ScadBuddy's LAN link (#7641); ``None`` only in an
+    #: answer an older build's operation gave.
+    configure: TrayConfigure | None = None
 
 
 def _tray_link_refused(error: Exception) -> ApiError:
@@ -743,35 +747,40 @@ def _tray_link_refused(error: Exception) -> ApiError:
         "The Bambuddy path's answer to the print dialog's question about a filled tray"
         " Bambuddy has no spool for (#2164): `spool_id` is the SB spool's number, a row of"
         " the filament step's `spools` (#6262). ScadBuddy records the spool at the tray"
-        " first, with what Bambuddy's status shows in it (`FilamentInventory.link`); for a"
-        " spool linked to a Bambuddy spool it then writes Bambuddy's assignment"
-        " (`POST /inventory/assignments`, the key's Manage Inventory scope). 404 for an"
-        " unknown spool; 409 when the registry has no row for the Bambuddy printer yet,"
-        " Bambuddy's status does not show the tray filled, or the tray's tag is on another"
-        " spool. Never sent without the person's confirmation."
+        " first, with what Bambuddy's status shows in it (`FilamentInventory.link`). On a"
+        " printer linked over the LAN it then configures the slot from the spool (its"
+        " preset, material, colour, temperatures and K value) over ScadBuddy's own link, as"
+        " `POST /printers/{id}/trays/{ams}/{tray}/configure` does with a `spool_id` (#7641);"
+        " `configure` says what was sent, or why nothing was (`skipped` with a `code`:"
+        " `not_lan_linked`, `printer_busy` and the configure route's other refusals,"
+        " `temporal_unavailable`, `configure_failed`). The"
+        " link stands either way. Nothing is written to Bambuddy. 404 for an unknown spool;"
+        " 409 when the registry has no row for the Bambuddy printer yet, Bambuddy's status"
+        " does not show the tray filled, or the tray's tag is on another spool. An"
+        " `Idempotency-Key` sent again joins the configure it started. Never sent without"
+        " the person's confirmation."
     ),
-    responses=OPERATION_RESPONSES,
 )
 async def post_tray_spool(
     printer_id: int,
     ams_id: Annotated[int, Path(ge=0, le=255)],
     tray_id: Annotated[int, Path(ge=0, le=15)],
     body: TraySpool,
-    response: Response,
-    ops: OperationsDep,
     store: SettingsStoreDep,
     printers: PrintersDep,
+    commands: LanCommandsDep,
     filament: FilamentDep,
+    slicing: SlicingDep,
     caller: CallerDep,
     idempotency_key: IdempotencyKey = None,
-) -> TrayAssigned | JSONResponse:
-    """#2164, #6262 Task 7: the SB tray place first, then Bambuddy's assignment for a
-    linked spool. A resend places nothing twice (a spool already at the tray's place
-    moves nowhere) and its operation answers as the first did."""
+) -> TrayAssigned:
+    """#2164, #6262 Task 7, #7641: the SB tray place first, then the slot configured
+    over the LAN. A resend places nothing twice (a spool already at the tray's place
+    moves nowhere)."""
     found = await asyncio.to_thread(filament.inventory.by_number, body.spool_id)
     if found is None:
         raise ApiError(status.HTTP_404_NOT_FOUND, f"no spool #{body.spool_id}")
-    spool_id, bb_spool_id = found
+    spool_id, _ = found
     row = await asyncio.to_thread(printers.store.by_bambuddy_id, printer_id)
     if row is None:
         raise ApiError(
@@ -801,31 +810,26 @@ async def post_tray_spool(
         )
     except (LookupError, ValueError) as error:
         raise _tray_link_refused(error) from None
-    assigned = TrayAssigned(
-        spool_id=body.spool_id, printer_id=printer_id, ams_id=ams_id, tray_id=tray_id
+    configured = await configure_tray(
+        filament,
+        commands,
+        printers.reports,
+        native_catalogue(slicing.profiles),
+        row=row,
+        ams_id=ams_id,
+        tray_id=tray_id,
+        spool_id=spool_id,
+        seen=seen,
+        key=idempotency_key,
+        actor=who,
     )
-    if bb_spool_id is None:
-        return assigned
-    result = await run_operation(
-        ops,
-        response,
-        kind=ops.kinds["assign_tray_spool"],
-        subject=f"printer-{printer_id}",
-        request={
-            "printer_id": printer_id,
-            "ams_id": ams_id,
-            "tray_id": tray_id,
-            "spool_id": bb_spool_id,
-            # What the operation's result names (review M2), so a 202's follower reads
-            # the SB spool too.
-            "sb_number": body.spool_id,
-        },
-        idempotency_key=idempotency_key,
+    return TrayAssigned(
+        spool_id=body.spool_id,
+        printer_id=printer_id,
+        ams_id=ams_id,
+        tray_id=tray_id,
+        configure=configured,
     )
-    answer = operation_answer(result, TrayAssigned)
-    # The answer names the SB spool asked for. The operation's result does too
-    # (``sb_number``), except one started before that field, which names Bambuddy's.
-    return assigned if isinstance(answer, TrayAssigned) else answer
 
 
 @router.get(

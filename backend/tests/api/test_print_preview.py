@@ -2,8 +2,8 @@
 
 A background slice goes through the run's own path and is never queued; a run of the
 same choices queues that slice rather than slicing again. The tray's spool, an SB spool
-by its number, is recorded at the tray on the person's own "yes", then, for a spool
-linked to Bambuddy's, through Bambuddy's ``POST /inventory/assignments`` (#6262 Task 7).
+by its number, is recorded at the tray on the person's own "yes" (#6262 Task 7), then, on
+a printer linked over the LAN, its slot configured over that link (#7641).
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ import time
 import tracemalloc
 import zipfile
 from collections.abc import AsyncIterator, Iterator
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, cast
 from uuid import UUID
@@ -42,17 +42,25 @@ from scadbuddy.filament.component import FILAMENT, Filament
 from scadbuddy.filament.models import Material, SpoolCreate
 from scadbuddy.operations.component import OPERATIONS
 from scadbuddy.preview_follow.component import PREVIEW_FOLLOWS
+from scadbuddy.printers import tray_configure
+from scadbuddy.printers.lan import LanPrinter
+from scadbuddy.printers.models import LanLink
+from scadbuddy.spools.models import SeenTray
+from scadbuddy.workflows import lan_command as lan_command_module
 from tests.api.conftest import follow_operation
 from tests.api.test_customers import create as create_customer
 from tests.api.test_orders import create_order
 from tests.api.test_orders_lifecycle import add_item
 from tests.api.test_print_filaments import prepared, queue_route
 from tests.api.test_print_run_choices import body, run_print, run_routes, two_plate_output
+from tests.api.test_printer_slots import SERIAL, idle, pla, printers_of
 from tests.api.test_recent_outputs import saved
 from tests.api.test_send import BASE, configure, upload_route
 from tests.api.test_settings_runtime import _state
 from tests.api.test_versions import SLUG, upload
 from tests.bambuddy.conftest import recording
+from tests.printers.conftest import KEK
+from tests.support.lan_script import Scripted, script_printer
 from tests.support.operations import press
 from tests.support.printers import linked_printer
 from tests.support.row_outputs import mark_storefront
@@ -685,53 +693,36 @@ def _trays_of(client: TestClient, number: int) -> set[tuple[int, int]]:
 
 
 @respx.mock
-def test_yes_records_the_sb_spool_in_the_tray_then_bambuddys(client: TestClient) -> None:
-    """#6262 Task 7: the answer names the SB spool's number. ScadBuddy places it at the
-    tray, then writes Bambuddy's assignment of its linked Bambuddy spool (16)."""
-    number = _tray_answer_setup(client, bb_link=16)
-    assigned = respx.post(f"{API}/inventory/assignments").mock(
-        return_value=httpx.Response(
-            200,
-            json={
-                **recording("inventory-assignments.json")[0],
-                "spool_id": 16,
-                "ams_id": 2,
-                "tray_id": 3,
-            },
-        )
-    )
-
-    response = client.post(TRAY, json={"spool_id": number}, headers=press())
-
-    assert response.status_code == 200, response.text
-    assert response.json() == {"spool_id": number, "printer_id": 1, "ams_id": 2, "tray_id": 3}
-    assert json.loads(assigned.calls.last.request.content) == {
-        "spool_id": 16,
-        "printer_id": 1,
-        "ams_id": 2,
-        "tray_id": 3,
-    }
-    assert (2, 3) in _trays_of(client, number)
-    # A 202's follower reads the recorded operation (GET /operations/{id}): it names the
-    # SB spool too, never Bambuddy's (review M2).
-    with _state(client).components.get(OPERATIONS).store._pool.connection() as conn:
-        [row] = conn.execute(
-            "SELECT result FROM operations WHERE kind = 'assign_tray_spool'"
-        ).fetchall()
-    assert row["result"]["spool_id"] == number
-
-
-@respx.mock
-def test_yes_for_an_unlinked_sb_spool_writes_nothing_to_bambuddy(client: TestClient) -> None:
-    number = _tray_answer_setup(client, bb_link=None)
+@pytest.mark.parametrize("bb_link", [16, None])
+def test_yes_records_the_sb_spool_in_the_tray_and_writes_nothing_to_bambuddy(
+    client: TestClient, bb_link: int | None
+) -> None:
+    """#6262 Task 7, #7641: the answer names the SB spool's number, and ScadBuddy places
+    it at the tray. Bambuddy's assignment configures the tray, so it is never written, even
+    for a spool linked to a Bambuddy spool (16). Printer 1 is not linked over the LAN, so
+    the slot is not configured either."""
+    number = _tray_answer_setup(client, bb_link=bb_link)
     assigned = respx.post(f"{API}/inventory/assignments")
 
     response = client.post(TRAY, json={"spool_id": number}, headers=press())
 
     assert response.status_code == 200, response.text
-    assert response.json() == {"spool_id": number, "printer_id": 1, "ams_id": 2, "tray_id": 3}
+    answer = response.json()
+    assert {k: answer[k] for k in ("spool_id", "printer_id", "ams_id", "tray_id")} == {
+        "spool_id": number,
+        "printer_id": 1,
+        "ams_id": 2,
+        "tray_id": 3,
+    }
+    assert (answer["configure"]["outcome"], answer["configure"]["code"]) == (
+        "skipped",
+        "not_lan_linked",
+    )
     assert not assigned.called
     assert (2, 3) in _trays_of(client, number)
+    with _state(client).components.get(OPERATIONS).store._pool.connection() as conn:
+        rows = conn.execute("SELECT 1 FROM operations WHERE kind = 'assign_tray_spool'").fetchall()
+    assert rows == []
 
 
 @respx.mock
@@ -748,17 +739,279 @@ def test_yes_for_an_unknown_spool_or_an_empty_tray_is_refused(client: TestClient
     assert _trays_of(client, number) == set()
 
 
-@respx.mock
-def test_a_key_without_manage_inventory_is_named(client: TestClient) -> None:
-    number = _tray_answer_setup(client, bb_link=16)
-    respx.post(f"{API}/inventory/assignments").mock(
-        return_value=httpx.Response(403, json={"detail": "Missing permission"})
+#: AMS 0's tray 2: filled in Bambuddy's recorded rack status and in the recorded H2C's LAN
+#: report, where AMS 0 feeds the left extruder's 0.4 nozzle.
+LAN_TRAY = "/api/v1/print/printers/1/trays/0/2/spool"
+
+
+def _lan_answer_setup(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, report: dict[str, Any]
+) -> tuple[str, UUID, int, Scripted]:
+    """Bambuddy's printer 1 as a registry H2C linked over the LAN too, whose stored report
+    is ``report``; a PLA spool of its own colour and temperatures, linked to no Bambuddy
+    spool; the scripted printer. The printer's id, the spool's id and number."""
+    configure(client)
+    respx.get(f"{API}/printers/1/status").mock(
+        return_value=httpx.Response(200, json=recording("printer-status-rack.json"))
     )
+    printers = printers_of(client)
+    printers.store.kek = KEK
+    row = printers.store.create_linked(
+        serial=SERIAL, name="H2C", model="H2C", bambuddy_printer_id=1
+    )
+    printers.store.link_lan(
+        row.id, LanLink(host="10.0.0.9", access_code="12345678"), cert_sha256="ab" * 32
+    )
+    printers.reports.put(row.id, report, datetime.now(UTC))
+    store = _filament(client)
+    spool = store.spools.create(
+        SpoolCreate(
+            material_id=pla(store), rgba="#112233FF", nozzle_temp_min=190, nozzle_temp_max=220
+        ),
+        actor="ann",
+    )
+    return row.id, spool.id, spool.number, script_printer(monkeypatch)
 
-    response = client.post(TRAY, json={"spool_id": number}, headers=press())
 
-    assert response.status_code >= 400
-    assert "Manage Inventory" in response.text
+@respx.mock
+def test_yes_on_a_lan_printer_configures_the_slot_over_the_lan(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#7641: the spool's values go to the slot over ScadBuddy's own link, once per key,
+    and the link follows what was sent, so the report that shows it still holds the
+    spool."""
+    pid, spool, number, scripted = _lan_answer_setup(client, monkeypatch, idle())
+    assigned = respx.post(f"{API}/inventory/assignments")
+    key = press()
+
+    response = client.post(LAN_TRAY, json={"spool_id": number}, headers=key)
+    again = client.post(LAN_TRAY, json={"spool_id": number}, headers=key)
+
+    assert response.status_code == 200, response.text
+    assert again.status_code == 200, again.text
+    assert response.json()["configure"] == {
+        "outcome": "sent",
+        "code": None,
+        "detail": None,
+        "workflow_id": None,
+        "printer_id": None,
+    }
+    assert again.json()["configure"]["outcome"] == "sent"
+    [setting] = scripted.sent("ams_filament_setting")
+    assert (setting["tray_type"], setting["tray_color"]) == ("PLA", "112233FF")
+    assert (setting["nozzle_temp_min"], setting["nozzle_temp_max"]) == (190, 220)
+    assert scripted.sent("extrusion_cali_sel")[0]["nozzle_diameter"] == "0.4"
+    assert not assigned.called
+    shown = SeenTray(ams_id=0, tray_id=2, material="PLA", colour="#112233", rgba="#112233FF")
+    view = _filament(client).inventory.trays(UUID(pid), [shown])
+    assert [tray.spool.id for tray in view.trays if tray.spool is not None] == [spool]
+
+
+CONFIGURED = SeenTray(ams_id=0, tray_id=2, material="PLA", colour="#112233", rgba="#112233FF")
+"""Tray 0/2 as the report shows it once the printer applied the spool's configure."""
+
+
+def _holds_configured(client: TestClient, pid: str, spool: UUID) -> bool:
+    view = _filament(client).inventory.trays(UUID(pid), [CONFIGURED])
+    return [tray.spool.id for tray in view.trays if tray.spool is not None] == [spool]
+
+
+def _follows_done() -> None:
+    """Waits for the in-process follows of open configures (`tray_configure._follow`)."""
+    deadline = time.monotonic() + 30
+    while tray_configure._following:
+        assert time.monotonic() < deadline, "a configure's follow did not end"
+        time.sleep(0.05)
+
+
+@respx.mock
+def test_a_resend_while_the_printer_prints_answers_the_first_configure(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same key sent again once the printer is busy joins the first run: it answers
+    that run's outcome, sends nothing again and keeps the link."""
+    pid, spool, number, scripted = _lan_answer_setup(client, monkeypatch, idle())
+    key = press()
+    first = client.post(LAN_TRAY, json={"spool_id": number}, headers=key)
+    printers_of(client).reports.put(pid, idle(gcode_state="RUNNING"), datetime.now(UTC))
+
+    again = client.post(LAN_TRAY, json={"spool_id": number}, headers=key)
+
+    assert first.status_code == 200, first.text
+    assert again.status_code == 200, again.text
+    assert again.json()["configure"] == first.json()["configure"]
+    assert again.json()["configure"]["outcome"] == "sent"
+    assert len(scripted.sent("ams_filament_setting")) == 1
+    assert _holds_configured(client, pid, spool)
+
+
+@respx.mock
+def test_an_unacknowledged_configure_still_moves_the_link(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Sent and refused by no command, it reaches the slot as a rule: the link follows what
+    was sent, or the spool would drop from the tray once the report shows it."""
+    pid, spool, number, scripted = _lan_answer_setup(client, monkeypatch, idle())
+    scripted.silent("ams_filament_setting")
+
+    response = client.post(LAN_TRAY, json={"spool_id": number}, headers=press())
+
+    assert response.status_code == 200, response.text
+    assert response.json()["configure"]["outcome"] == "unconfirmed"
+    assert _holds_configured(client, pid, spool)
+
+
+@respx.mock
+def test_a_configure_still_open_moves_the_link_when_it_ends(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pid, spool, number, _ = _lan_answer_setup(client, monkeypatch, idle())
+    monkeypatch.setattr(lan_command_module, "LAN_ROUTE_WAIT_S", 0)
+
+    response = client.post(LAN_TRAY, json={"spool_id": number}, headers=press())
+
+    assert response.status_code == 200, response.text
+    configured = response.json()["configure"]
+    assert configured["outcome"] == "pending"
+    assert configured["workflow_id"]
+    _follows_done()
+    assert _holds_configured(client, pid, spool)
+
+
+@respx.mock
+def test_a_configure_still_open_moves_the_link_the_watch_unloaded(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """While the configure runs, the printer's report shows the sent values: the watch
+    unloads the spool, as its fingerprint no longer matches. The run's end links it to the
+    tray again, as the watch is not a person."""
+    pid, spool, number, _ = _lan_answer_setup(client, monkeypatch, idle())
+    monkeypatch.setattr(lan_command_module, "LAN_ROUTE_WAIT_S", 0)
+    hold = threading.Event()
+    request = LanPrinter.request
+
+    async def held(self: LanPrinter, command: dict[str, Any], **kwargs: Any) -> Any:
+        await asyncio.to_thread(hold.wait, 30)
+        return await request(self, command, **kwargs)
+
+    monkeypatch.setattr(LanPrinter, "request", held)
+
+    response = client.post(LAN_TRAY, json={"spool_id": number}, headers=press())
+    assert response.status_code == 200, response.text
+    assert response.json()["configure"]["outcome"] == "pending"
+    shown = idle()
+    tray = shown["ams"]["ams"][0]["tray"][2]
+    tray["tray_color"], tray["cols"] = "112233FF", ["112233FF"]
+    printers_of(client).reports.put(pid, shown, datetime.now(UTC))
+    unloaded = _filament(client).spools.get(spool)
+    assert unloaded is not None and unloaded.location_id is None
+    hold.set()
+    _follows_done()
+
+    assert _holds_configured(client, pid, spool)
+
+
+@respx.mock
+@pytest.mark.parametrize("change", ["linked_another", "took_it_out"])
+def test_a_configure_still_open_leaves_a_tray_the_person_changed_meanwhile(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    """While the configure runs, the person links another spool to the tray or takes the
+    spool out: the run's end keeps their choice and puts the first spool back nowhere."""
+    pid, spool, number, scripted = _lan_answer_setup(client, monkeypatch, idle())
+    monkeypatch.setattr(lan_command_module, "LAN_ROUTE_WAIT_S", 0)
+    hold = threading.Event()
+    request = LanPrinter.request
+
+    async def held(self: LanPrinter, command: dict[str, Any], **kwargs: Any) -> Any:
+        await asyncio.to_thread(hold.wait, 30)
+        return await request(self, command, **kwargs)
+
+    monkeypatch.setattr(LanPrinter, "request", held)
+    store = _filament(client)
+    other = store.spools.create(SpoolCreate(material_id=pla(store), rgba="#445566FF"), actor="ann")
+    other_seen = SeenTray(ams_id=0, tray_id=2, material="PLA", colour="#445566", rgba="#445566FF")
+
+    response = client.post(LAN_TRAY, json={"spool_id": number}, headers=press())
+    assert response.status_code == 200, response.text
+    configured = response.json()["configure"]
+    assert (configured["outcome"], configured["printer_id"]) == ("pending", pid)
+    if change == "linked_another":
+        store.inventory.link(UUID(pid), 0, 2, other.id, other_seen, actor="ann")
+    else:
+        assert store.inventory.unlink(UUID(pid), 0, 2, actor="ann") == 1
+    hold.set()
+    _follows_done()
+
+    assert scripted.sent("ams_filament_setting")
+    assert not _holds_configured(client, pid, spool)
+    first = store.spools.get(spool)
+    assert first is not None and first.location_id is None
+    if change == "linked_another":
+        view = store.inventory.trays(UUID(pid), [other_seen])
+        assert [tray.spool.id for tray in view.trays if tray.spool is not None] == [other.id]
+
+
+@respx.mock
+def test_a_configure_still_open_and_then_refused_leaves_the_link(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The printer refused the configure: its report keeps the tray's old values, and so
+    does the link."""
+    pid, spool, number, scripted = _lan_answer_setup(client, monkeypatch, idle())
+    scripted.refuse("ams_filament_setting", "no")
+    monkeypatch.setattr(lan_command_module, "LAN_ROUTE_WAIT_S", 0)
+
+    response = client.post(LAN_TRAY, json={"spool_id": number}, headers=press())
+
+    assert response.status_code == 200, response.text
+    assert response.json()["configure"]["outcome"] == "pending"
+    _follows_done()
+    assert not _holds_configured(client, pid, spool)
+    assert scripted.sent("ams_filament_setting")
+
+
+@respx.mock
+@pytest.mark.parametrize("open_at_answer", [False, True], ids=["ended", "pending"])
+def test_a_configure_refused_after_its_setting_still_moves_the_link(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, open_at_answer: bool
+) -> None:
+    """The printer confirmed ``ams_filament_setting``, then refused the K selection: the
+    slot shows the sent material and colour, so the link follows them, whether the run
+    ended before the answer or after it."""
+    pid, spool, number, scripted = _lan_answer_setup(client, monkeypatch, idle())
+    scripted.refuse("extrusion_cali_sel", "no")
+    if open_at_answer:
+        monkeypatch.setattr(lan_command_module, "LAN_ROUTE_WAIT_S", 0)
+
+    response = client.post(LAN_TRAY, json={"spool_id": number}, headers=press())
+
+    assert response.status_code == 200, response.text
+    configured = response.json()["configure"]
+    if open_at_answer:
+        assert configured["outcome"] == "pending"
+        _follows_done()
+    else:
+        assert (configured["outcome"], configured["code"]) == ("skipped", "printer_refused")
+        assert "confirmed ams_filament_setting" in configured["detail"]
+    assert scripted.sent("extrusion_cali_sel")
+    assert _holds_configured(client, pid, spool)
+
+
+@respx.mock
+def test_yes_on_a_busy_lan_printer_links_and_sends_nothing(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A printer that prints refuses a slot write (`ams_slots.guard`): the link stands and
+    the answer says why the slot was not configured."""
+    _, _, number, scripted = _lan_answer_setup(client, monkeypatch, idle(gcode_state="RUNNING"))
+
+    response = client.post(LAN_TRAY, json={"spool_id": number}, headers=press())
+
+    assert response.status_code == 200, response.text
+    configured = response.json()["configure"]
+    assert (configured["outcome"], configured["code"]) == ("skipped", "printer_busy")
+    assert scripted.published == []
 
 
 def test_a_plate_clicked_in_the_dialog_is_previewed_on_its_own(

@@ -293,6 +293,7 @@ async def test_a_later_failure_names_the_commands_the_printer_confirmed(client: 
     assert outcome.detail.startswith("H2C refused extrusion_cali_sel: busy.")
     assert "confirmed ams_filament_setting" in outcome.detail
     assert "unacknowledged: ams_filament_setting" in outcome.detail
+    assert outcome.extensions["earlier_commands"] == ["ams_filament_setting"] * 2
 
 
 @pytest.mark.requires_temporal

@@ -3,9 +3,10 @@
 The native path's manual link: a person says which SB spool is in an untagged tray, and
 ScadBuddy places the spool at the tray (its location is the tray's place) with the
 tray's fingerprint (`FilamentInventory.link`), so a changed tray drops it. It replaces,
-on the native path, the print dialog's question that writes Bambuddy's assignment
-(``POST /print/printers/{id}/trays/.../spool``, `api/printing.py`): nothing here reaches
-Bambuddy or any other provider. The tray is read from the printer's latest LAN report,
+on the native path, the print dialog's question
+(``POST /print/printers/{id}/trays/.../spool``, `api/printing.py`), which also configures
+the slot over the LAN: nothing here reaches Bambuddy, any other provider or the printer.
+The tray is read from the printer's latest LAN report,
 so a printer that has never reported, or a tray it does not show filled, is a 409.
 """
 
