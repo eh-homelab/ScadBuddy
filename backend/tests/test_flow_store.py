@@ -874,10 +874,12 @@ async def test_a_reset_clears_who_resolved_an_entry_it_puts_back_to_waiting(
     (waiting,) = run.waiting_on
     assert (waiting.call_id, waiting.resolved_at, waiting.resolved_by) == ("x", None, None)
 
-    async def to_wr3() -> str:
-        return "wr3"
+    async def to_wr1() -> str:
+        # The stale id: an entry still resolved by it would read as answered by the new
+        # execution (`_reset_run` `own`), and stay answered.
+        return "wr1"
 
-    again = await store.reset_run("r1", replaced="wr2", point=15, request_id="q2", reset=to_wr3)
+    again = await store.reset_run("r1", replaced="wr2", point=15, request_id="q2", reset=to_wr1)
     assert again is not None and again.status == "waiting"
     assert [(w.call_id, w.resolved_by) for w in again.waiting_on] == [("x", None)]
 
