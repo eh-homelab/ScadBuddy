@@ -11,21 +11,27 @@ its material, colour, temperatures and K value. Bambuddy is not called: its
 and no filament write reaches a printer through Bambuddy (the owner's rule of 2026-11-23).
 
 The link is recorded before this runs, so a configure that cannot go out leaves the link
-and says why (`TrayConfigure`). Once the printer acknowledged the configure, the spool's
-tray fingerprint becomes what was sent (`FilamentInventory.link` again), since the report
-then shows the sent material and colour and a link kept at the old values would drop."""
+and says why (`TrayConfigure`). Once the configure went out and no command of it was
+refused, the spool's tray fingerprint becomes what was sent (`FilamentInventory.link`
+again), since the report then shows the sent material and colour and a link kept at the old
+values would drop. That holds for a run the printer acknowledged, for one sent but not
+acknowledged (``unconfirmed``), and for one still open when the answer returns
+(``pending``): that run is followed in the process (`_follow`) and the link moves when it
+ends unrefused. A refused or failed run leaves the fingerprint as it was."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal
 from uuid import UUID
 
 from fastapi import status as http
 from pydantic import BaseModel
+from temporalio.service import RPCError
 
 from scadbuddy.bambuddy.catalogue import Catalogue
 from scadbuddy.core.problems import ApiError
@@ -44,6 +50,10 @@ from scadbuddy.spools.models import SeenTray
 from scadbuddy.workflows.lan_command import NOT_LAN_LINKED
 
 logger = logging.getLogger(__name__)
+
+#: The follows of runs still open when their answer returned (`_follow`), kept so the event
+#: loop does not drop them before they end.
+_following: set[asyncio.Task[None]] = set()
 
 CatalogueFactory = Callable[[], Awaitable[Catalogue | None]]
 """Builds the native catalogue the spool's preset is read on; called only when the spool
@@ -65,10 +75,11 @@ class TrayConfigure(BaseModel):
 
     #: ``sent``: the printer acknowledged it. ``unconfirmed``: sent, not acknowledged in
     #: time. ``pending``: the run is still open (follow ``workflow_id`` at
-    #: ``GET /printers/{id}/commands/{command_id}``). ``skipped``: nothing was sent;
-    #: ``code`` and ``detail`` say why (``not_lan_linked``, ``printer_offline``,
-    #: ``printer_busy``, ``ams_busy``, ``unit_drying``, ``no_nozzle``, ``no_preset``,
-    #: ``unsupported_unit`` and the configure route's other refusals).
+    #: ``GET /printers/{id}/commands/{command_id}``). ``skipped``: nothing was sent, or the
+    #: run was refused or failed; ``code`` and ``detail`` say why (``not_lan_linked``,
+    #: ``printer_offline``, ``printer_busy``, ``ams_busy``, ``unit_drying``, ``no_nozzle``,
+    #: ``no_preset``, ``unsupported_unit``, ``printer_refused``, ``temporal_unavailable``,
+    #: ``configure_failed`` and the configure route's other refusals).
     outcome: Literal["sent", "unconfirmed", "pending", "skipped"]
     code: str | None = None
     detail: str | None = None
@@ -107,8 +118,9 @@ async def configure_tray(
     cannot address. ``key`` (the answer's ``Idempotency-Key``) names the run on the
     configure route's kind, so an answer sent again joins it, or reads its outcome, and the
     printer gets the commands once. A refused or unanswered run (``printer_refused``,
-    ``printer_no_answer``, ``printer_unreachable``) is ``skipped`` with its code too: the
-    link stands either way."""
+    ``printer_no_answer``, ``printer_unreachable``) is ``skipped`` with its code too, and so
+    is a run Temporal did not take (``temporal_unavailable``) or any other failure
+    (``configure_failed``): the link stands either way."""
     if not is_lan_linked(row):
         return TrayConfigure(
             outcome="skipped",
@@ -168,31 +180,109 @@ async def configure_tray(
             extra={"printer_id": row.id, "ams_id": ams_id, "tray_id": tray_id},
         )
         return _skipped(error)
-    if isinstance(answer, LanCommandPending):
-        return TrayConfigure(outcome="pending", workflow_id=answer.workflow_id)
-    if not all(reply.confirmed for reply in answer.replies):
-        return TrayConfigure(outcome="unconfirmed")
-    configured = sc.SlotConfigured.model_validate(started.answer)
-    shown = seen.model_copy(
-        update={
-            "material": configured.material,
-            "rgba": configured.colour,
-            "colour": configured.colour[:7],
-        }
-    )
-    try:
-        await asyncio.to_thread(
-            filament.inventory.link, UUID(row.id), ams_id, tray_id, spool_id, shown, actor=actor
-        )
-    except (LookupError, ValueError):
-        # The spool or the tray changed since the answer (archived, or its tag now on
-        # another spool): the configure went out, and the link keeps what it was.
+    except RPCError as error:
         logger.warning(
-            "the configured tray kept its link's earlier values",
+            "Temporal did not run the tray answer's configure",
             extra={"printer_id": row.id, "ams_id": ams_id, "tray_id": tray_id},
             exc_info=True,
         )
+        return TrayConfigure(
+            outcome="skipped",
+            code="temporal_unavailable",
+            detail=f"Temporal did not run the configure of {row.name}'s slot: {error.message}",
+        )
+    except Exception:
+        logger.exception(
+            "the tray answer's configure failed",
+            extra={"printer_id": row.id, "ams_id": ams_id, "tray_id": tray_id},
+        )
+        return TrayConfigure(
+            outcome="skipped",
+            code="configure_failed",
+            detail=f"ScadBuddy could not configure {row.name}'s slot. The spool is linked.",
+        )
+    relink = _Relink(filament, row.id, ams_id, tray_id, spool_id, seen, started, actor)
+    if isinstance(answer, LanCommandPending):
+        _follow(commands, answer.workflow_id, relink)
+        return TrayConfigure(outcome="pending", workflow_id=answer.workflow_id)
+    await relink()
+    if not all(reply.confirmed for reply in answer.replies):
+        return TrayConfigure(outcome="unconfirmed")
     return TrayConfigure(outcome="sent")
+
+
+@dataclass(frozen=True)
+class _Relink:
+    """The link moved to the values ``started`` sent (`SlotConfigured`), which the report
+    shows once the printer applied them."""
+
+    filament: Filament
+    printer_id: str
+    ams_id: int
+    tray_id: int
+    spool_id: UUID
+    seen: SeenTray
+    started: LanCommandRun
+    actor: str
+
+    def where(self) -> dict[str, object]:
+        return {"printer_id": self.printer_id, "ams_id": self.ams_id, "tray_id": self.tray_id}
+
+    async def __call__(self) -> None:
+        configured = sc.SlotConfigured.model_validate(self.started.answer)
+        shown = self.seen.model_copy(
+            update={
+                "material": configured.material,
+                "rgba": configured.colour,
+                "colour": configured.colour[:7],
+            }
+        )
+        try:
+            await asyncio.to_thread(
+                self.filament.inventory.link,
+                UUID(self.printer_id),
+                self.ams_id,
+                self.tray_id,
+                self.spool_id,
+                shown,
+                actor=self.actor,
+            )
+        except (LookupError, ValueError):
+            # The spool or the tray changed since the answer (archived, or its tag now on
+            # another spool): the configure went out, and the link keeps what it was.
+            logger.warning(
+                "the configured tray kept its link's earlier values",
+                extra=self.where(),
+                exc_info=True,
+            )
+
+
+def _follow(commands: LanCommands, command_id: str, relink: _Relink) -> None:
+    """Wait in the process for the open run ``command_id`` to end, then move the link
+    unless a command of it was refused or the run failed (`LanCommands.run_end`). A process
+    that stops first leaves the link at what the person's answer showed."""
+
+    async def follow() -> None:
+        try:
+            answer = await commands.run_end(command_id, relink.started)
+        except ApiError:
+            logger.info("the tray answer's configure did not apply", extra=relink.where())
+            return
+        except Exception:
+            logger.warning(
+                "could not follow the tray answer's configure",
+                extra=relink.where(),
+                exc_info=True,
+            )
+            return
+        if isinstance(answer, LanCommandPending):
+            logger.warning("the tray answer's configure did not end in time", extra=relink.where())
+            return
+        await relink()
+
+    task = asyncio.create_task(follow())
+    _following.add(task)
+    task.add_done_callback(_following.discard)
 
 
 def _presets(

@@ -220,6 +220,16 @@ async def read_lan_commands(
     return await _answer(client, handle, run), run
 
 
+async def await_lan_commands(
+    client: Client, command_id: str, run: LanCommandRun, *, wait: float
+) -> LanCommandAnswer:
+    """The answer of the run ``command_id``, started with ``run``, waited for at most
+    ``wait`` seconds (`_answer`): for a caller that follows a run a route answered
+    `LanCommandPending`."""
+    handle = client.get_workflow_handle(command_id, result_type=LanCommandOutcome)
+    return await _answer(client, handle, run, wait)
+
+
 async def lan_command_exists(
     client: Client, printer_id: str, kind: LanCommandKind, key: str | None
 ) -> bool:

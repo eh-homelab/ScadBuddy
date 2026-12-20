@@ -34,6 +34,7 @@ from scadbuddy.workflows.lan_command import (
     NOT_LAN_LINKED,
     LanCommandAnswer,
     LanCommandKind,
+    await_lan_commands,
     execute_lan_commands,
     lan_command_exists,
     lan_command_keyed,
@@ -189,6 +190,13 @@ class LanCommands:
         return await execute_lan_commands(
             self.client_getter(), self.task_queue, printer_id, run, kind=kind, key=None, wait=wait
         )
+
+    async def run_end(self, command_id: str, run: LanCommandRun) -> LanCommandAnswer:
+        """The answer of the open run ``command_id``, started with ``run``, waited for past
+        its own bound as `run_to_end` waits. `LanCommandPending` only when the result did not
+        come back within `RUN_END_MARGIN_S` of that bound."""
+        wait = run_timeout(run).total_seconds() + RUN_END_MARGIN_S
+        return await await_lan_commands(self.client_getter(), command_id, run, wait=wait)
 
 
 #: How much longer than its own bound a caller with no route waits for a run: the run's

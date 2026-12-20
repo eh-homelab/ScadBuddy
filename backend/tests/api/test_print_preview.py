@@ -42,8 +42,10 @@ from scadbuddy.filament.component import FILAMENT, Filament
 from scadbuddy.filament.models import Material, SpoolCreate
 from scadbuddy.operations.component import OPERATIONS
 from scadbuddy.preview_follow.component import PREVIEW_FOLLOWS
+from scadbuddy.printers import tray_configure
 from scadbuddy.printers.models import LanLink
 from scadbuddy.spools.models import SeenTray
+from scadbuddy.workflows import lan_command as lan_command_module
 from tests.api.conftest import follow_operation
 from tests.api.test_customers import create as create_customer
 from tests.api.test_orders import create_order
@@ -801,6 +803,96 @@ def test_yes_on_a_lan_printer_configures_the_slot_over_the_lan(
     shown = SeenTray(ams_id=0, tray_id=2, material="PLA", colour="#112233", rgba="#112233FF")
     view = _filament(client).inventory.trays(UUID(pid), [shown])
     assert [tray.spool.id for tray in view.trays if tray.spool is not None] == [spool]
+
+
+CONFIGURED = SeenTray(ams_id=0, tray_id=2, material="PLA", colour="#112233", rgba="#112233FF")
+"""Tray 0/2 as the report shows it once the printer applied the spool's configure."""
+
+
+def _holds_configured(client: TestClient, pid: str, spool: UUID) -> bool:
+    view = _filament(client).inventory.trays(UUID(pid), [CONFIGURED])
+    return [tray.spool.id for tray in view.trays if tray.spool is not None] == [spool]
+
+
+def _follows_done() -> None:
+    """Waits for the in-process follows of open configures (`tray_configure._follow`)."""
+    deadline = time.monotonic() + 30
+    while tray_configure._following:
+        assert time.monotonic() < deadline, "a configure's follow did not end"
+        time.sleep(0.05)
+
+
+@respx.mock
+def test_a_resend_while_the_printer_prints_answers_the_first_configure(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same key sent again once the printer is busy joins the first run: it answers
+    that run's outcome, sends nothing again and keeps the link."""
+    pid, spool, number, scripted = _lan_answer_setup(client, monkeypatch, idle())
+    key = press()
+    first = client.post(LAN_TRAY, json={"spool_id": number}, headers=key)
+    printers_of(client).reports.put(pid, idle(gcode_state="RUNNING"), datetime.now(UTC))
+
+    again = client.post(LAN_TRAY, json={"spool_id": number}, headers=key)
+
+    assert first.status_code == 200, first.text
+    assert again.status_code == 200, again.text
+    assert again.json()["configure"] == first.json()["configure"]
+    assert again.json()["configure"]["outcome"] == "sent"
+    assert len(scripted.sent("ams_filament_setting")) == 1
+    assert _holds_configured(client, pid, spool)
+
+
+@respx.mock
+def test_an_unacknowledged_configure_still_moves_the_link(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Sent and refused by no command, it reaches the slot as a rule: the link follows what
+    was sent, or the spool would drop from the tray once the report shows it."""
+    pid, spool, number, scripted = _lan_answer_setup(client, monkeypatch, idle())
+    scripted.silent("ams_filament_setting")
+
+    response = client.post(LAN_TRAY, json={"spool_id": number}, headers=press())
+
+    assert response.status_code == 200, response.text
+    assert response.json()["configure"]["outcome"] == "unconfirmed"
+    assert _holds_configured(client, pid, spool)
+
+
+@respx.mock
+def test_a_configure_still_open_moves_the_link_when_it_ends(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pid, spool, number, _ = _lan_answer_setup(client, monkeypatch, idle())
+    monkeypatch.setattr(lan_command_module, "LAN_ROUTE_WAIT_S", 0)
+
+    response = client.post(LAN_TRAY, json={"spool_id": number}, headers=press())
+
+    assert response.status_code == 200, response.text
+    configured = response.json()["configure"]
+    assert configured["outcome"] == "pending"
+    assert configured["workflow_id"]
+    _follows_done()
+    assert _holds_configured(client, pid, spool)
+
+
+@respx.mock
+def test_a_configure_still_open_and_then_refused_leaves_the_link(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The printer refused the configure: its report keeps the tray's old values, and so
+    does the link."""
+    pid, spool, number, scripted = _lan_answer_setup(client, monkeypatch, idle())
+    scripted.refuse("ams_filament_setting", "no")
+    monkeypatch.setattr(lan_command_module, "LAN_ROUTE_WAIT_S", 0)
+
+    response = client.post(LAN_TRAY, json={"spool_id": number}, headers=press())
+
+    assert response.status_code == 200, response.text
+    assert response.json()["configure"]["outcome"] == "pending"
+    _follows_done()
+    assert not _holds_configured(client, pid, spool)
+    assert scripted.sent("ams_filament_setting")
 
 
 @respx.mock
