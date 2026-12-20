@@ -695,7 +695,7 @@ wait and `dismiss_mesh_check` closes one (`agent/test/meshChecks.test.ts`).
 - Bambu Cloud user presets are not offered on a native run
   ([#5113](https://github.com/eh-homelab/ScadBuddy/issues/5113)).
 - Off S3, the native slicer's output goes through the API's internal blob route; on S3
-  it is a presigned PUT of a staging object ([#4231](https://github.com/eh-homelab/ScadBuddy/issues/4231)).
+  it is a presigned POST of a staging object, bounded at `MAX_SLICED_BYTES` by its policy ([#4231](https://github.com/eh-homelab/ScadBuddy/issues/4231), [#10768](https://github.com/eh-homelab/ScadBuddy/issues/10768)).
 - Analyzers beyond the built-ins are [#284](https://github.com/eh-homelab/ScadBuddy/issues/284).
 - Accepted analyzer fixes go with a single print, with each file of a batch's Queue all
   ([#9479](https://github.com/eh-homelab/ScadBuddy/issues/9479)), and with a quote and an
