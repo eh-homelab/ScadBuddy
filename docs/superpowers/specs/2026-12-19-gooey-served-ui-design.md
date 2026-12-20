@@ -192,7 +192,8 @@ additive within v1, `buf breaking` in CI, generated clients committed. Gooey's r
 
 - **Open and sessions.** A client opens a surface by id with its hello; it never sends markup
   or values. The host resolves the stored surface and authorizes every call. Each open gets
-  its own unguessable `session_id`, and later reads and acts name that session.
+  its own unguessable `session_id`, and later reads and acts name that session. ScadBuddy's
+  own routes keep no such session (§5.7).
 
 - **Hello** (client): `{client, role_set_version, capabilities[]}`.
 - **Surface**: `{surface_id, kind, version, revision}` where `kind` is `page`, `sheet` or
@@ -284,6 +285,11 @@ an optional `progress`, and up to three `button`s. Each client maps it to its pl
   `GET /api/v1/surfaces/{id}?since=<revision>`, which answers with a diff, or a snapshot when
   the gap is too old. Acts go to `POST /api/v1/surfaces/{id}/acts` and answer with the diff.
   The phone uses its device token; the web uses the person's session.
+- **No serve sessions:** these routes keep no per-open session (§5.4). Each call names the
+  surface by the id in its path, and core authorizes it by the caller's device token or
+  session against the surface's person. A client sends an act's `session_id` empty, and core
+  ignores it. (My call: one less secret to mint, store and expire, and any process serves any
+  call.)
 - **Fallback:** a client whose role-set version is too old gets, for a page, a notification
   that opens the web page, the same rule as the native task fallback.
 - **Phone host:** the app hosts `Gooey.Maui` for `page`, `sheet` and `notification` surfaces
