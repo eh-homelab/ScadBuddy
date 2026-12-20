@@ -478,7 +478,12 @@ changed.
    (`claudecreds.UpdateOAuthAccount`): `accountUuid`, `organizationUuid` and
    `emailAddress`. For `~/.claude` that file is `~/.claude.json`; for another dir it is
    `<dir>/.claude.json`, as Claude Code 2.1.332 reads it (`join(CLAUDE_CONFIG_DIR || home,
-   ".claude.json")`, read 2026-11-28 with `strings` on its binary).
+   ".claude.json")`, read 2026-11-28 with `strings` on its binary). Then approve Claude
+   Code's account moves to the new login (`claudecreds.ApproveAccountMoves`, #10960):
+   without them, a live session of another account sends nothing and waits at Claude
+   Code's account dialog. fleetd approves the move from every account and organization in
+   the file's `knownAccounts`, in any organization. A login with no organization uuid gets
+   no approval.
 7. Record the rotation: `POST /rotations`. Then tell the sessions that stopped on the limit
    to continue (below). Core refuses a `rotated_at` too far after its own clock with 422
    `rotated-at-in-future` (core's README). fleetd does not send that rotation again: it logs
@@ -634,7 +639,8 @@ the dir's path. No file holds a token or a login.
 
 In each config dir where fleetd holds a lease (never with `--no-rotate`):
 `.credentials.json`'s `claudeAiOauth` (the other keys keep their bytes), Claude Code's
-three lock directories while it writes, and `oauthAccount` in `.claude.json`.
+three lock directories while it writes, and `oauthAccount` and `approvedAccountMoves` in
+`.claude.json`.
 
 When uploads are on, `uploads-done.json` (0600) in `--state-dir`: each file that was all in
 core, by session and path, with its size, mtime and inode then, and core's generation,

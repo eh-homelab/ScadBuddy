@@ -411,7 +411,7 @@ func newEnv(t *testing.T, leased bool) *env {
 	e := &env{t: t, core: newFake(t), clock: &clock{t: clockStart}, cfg: filepath.Join(root, "claude"),
 		state: filepath.Join(root, "state"), logs: &syncBuffer{}}
 	writeFile(t, filepath.Join(e.cfg, ".credentials.json"), `{"claudeAiOauth":`+oldLogin+`,"mcpOAuth":{"x":1}}`, 0o600)
-	writeFile(t, filepath.Join(e.cfg, ".claude.json"), `{"numStartups":3,"oauthAccount":{"accountUuid":"acct-a"}}`, 0o600)
+	writeFile(t, filepath.Join(e.cfg, ".claude.json"), `{"numStartups":3,"oauthAccount":{"accountUuid":"acct-a"},"knownAccounts":{"acct-a":{"organizations":{"org-old":"Old"}}}}`, 0o600)
 	e.transcript = filepath.Join(e.cfg, "projects", "-home-user-repo", sessionID+".jsonl")
 	writeFile(t, e.transcript, line(t, "testdata/assistant.jsonl", "00000000-0000-4000-8000-000000000099", clockStart.Add(-time.Hour)), 0o600)
 	if leased {
@@ -615,6 +615,9 @@ func TestRateLimitRotatesInSpecOrder(t *testing.T) {
 	_ = json.Unmarshal(cj, &home)
 	if fmt.Sprint(home["oauthAccount"]) != "map[accountUuid:acct-b emailAddress:new@example.com organizationUuid:org-new]" || home["numStartups"] != float64(3) {
 		t.Errorf(".claude.json %s", cj)
+	}
+	if moves, _ := home["approvedAccountMoves"].(map[string]any); len(moves) != 1 || moves["login:acct-a:org-old>login:acct-b:org-new"] != true {
+		t.Errorf(".claude.json approvedAccountMoves: %s", cj)
 	}
 	st := e.state0()
 	if st.Lease == nil || st.Lease.CredentialID != "new" || st.Lease.LeaseEpoch != 7 || st.Next != nil {
@@ -1320,6 +1323,26 @@ func TestAHeldAuthFailureIsSentWhenTheLeaseIsLost(t *testing.T) {
 // never arrived) is disabled or cooling down. A withheld answer takes nothing new (#8751), so
 // that holding is fleetd's to end: it releases it, changes nothing else, and asks again a
 // minute later, when core picks a usable row.
+// A login with no organization, in its row or in itself, approves no account move:
+// Claude Code's key needs the organization.
+func TestRotationNoOrgApprovesNothing(t *testing.T) {
+	e := newEnv(t, true)
+	e.core.leases = []string{"third"}
+	r := e.rotator()
+	e.start(r)
+	e.appendLine(usageLimitLine, limitUUID, clockStart.Add(-time.Minute))
+	r.Step(context.Background(), e.rows())
+	cj, _ := os.ReadFile(filepath.Join(e.cfg, ".claude.json"))
+	var home map[string]any
+	_ = json.Unmarshal(cj, &home)
+	if fmt.Sprint(home["oauthAccount"]) != "map[accountUuid:acct-c emailAddress:third@example.com]" {
+		t.Fatalf("the rotation did not reach step 6: %s", cj)
+	}
+	if _, ok := home["approvedAccountMoves"]; ok {
+		t.Errorf(".claude.json has approvedAccountMoves: %s", cj)
+	}
+}
+
 func TestRotationToAWithheldRowReleasesIt(t *testing.T) {
 	e := newEnv(t, true)
 	e.core.leases = []string{"new", "third"}
