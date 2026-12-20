@@ -88,6 +88,7 @@ const NULLABLE = new Set([
   'google_fonts_api_key',
   'temporal_ui_url',
   'trace_url_template',
+  'hms_search_url_template',
   'filament_default_cost_per_kg',
   'filament_drying_temp_c',
   'filament_drying_hours',
@@ -411,6 +412,14 @@ function putSettings(body: Record<string, unknown>) {
       }
       if (!value.includes('{trace_id}')) {
         return refused(name, `Value error, ${envName(name)} must contain {trace_id}, where the trace id goes`)
+      }
+    }
+    if (name === 'hms_search_url_template' && typeof value === 'string') {
+      if (!/^https?:\/\//.test(value)) {
+        return refused(name, `Value error, ${envName(name)} must be an http(s) URL, not '${value}'`)
+      }
+      if (!value.includes('{code}') && !value.includes('{short}')) {
+        return refused(name, `Value error, ${envName(name)} must contain {code} or {short}, where the HMS code goes`)
       }
     }
     if (typeof value === 'number') {

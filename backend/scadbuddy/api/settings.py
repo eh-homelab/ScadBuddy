@@ -396,6 +396,8 @@ class SettingsView(BaseModel):
     temporal_ui_url: str | None = None
     #: A link to one trace, with {trace_id} where the id goes (the Activity page).
     trace_url_template: str | None = None
+    #: A web search for one HMS code, with {code} or {short} where the code goes (#9457).
+    hms_search_url_template: str | None = None
 
     #: Where each env-seeded field's value comes from.
     sources: dict[str, SettingSource] = Field(default_factory=dict)

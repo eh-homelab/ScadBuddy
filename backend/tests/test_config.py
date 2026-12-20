@@ -413,6 +413,24 @@ def test_a_trace_url_template_is_empty_by_default_and_needs_http_and_a_trace_id(
             Settings()
 
 
+def test_an_hms_search_url_template_defaults_to_a_search_and_needs_http_and_a_code(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#9457: a link beside each HMS code; {code} or {short} is where the code goes."""
+    assert Settings().hms_search_url_template == (
+        "https://www.bing.com/search?q={code}+bambu+lab+hms"
+    )
+    for kept in ("https://wiki.lan/hms/{short}", "https://s.lan/?q={code}"):
+        monkeypatch.setenv("SCADBUDDY_HMS_SEARCH_URL_TEMPLATE", kept)
+        assert Settings().hms_search_url_template == kept
+    monkeypatch.setenv("SCADBUDDY_HMS_SEARCH_URL_TEMPLATE", "")
+    assert Settings().hms_search_url_template is None
+    for value in ("javascript:{code}", "https://s.lan/?q=hms", "https://s.lan/?q={code} hms"):
+        monkeypatch.setenv("SCADBUDDY_HMS_SEARCH_URL_TEMPLATE", value)
+        with pytest.raises(ValueError, match="SCADBUDDY_HMS_SEARCH_URL_TEMPLATE"):
+            Settings()
+
+
 def test_a_job_ttl_of_0_keeps_renders_forever_but_never_sweeps_at_once(tmp_path: Path) -> None:
     """#6236: 0 turns the render prune off. A sweep's grace never drops to 0, which would
     race a write that has not recorded its reference yet."""

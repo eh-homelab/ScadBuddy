@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { HttpResponse, http } from 'msw'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { PrinterNow } from '../../api/types'
@@ -6,7 +6,7 @@ import { resetBambuddyLinks, setBambuddyLinks } from '../../lib/bambuddyLinks'
 import type * as Embed from '../../lib/embed'
 import { PRINTERS_NOW } from '../../mocks/features/printersNow'
 import { prints } from '../../mocks/fixtures'
-import { setPrintRunPrinter, setPrintsListServedByCore } from '../../mocks/handlers'
+import { mockSettings, setMockSettings, setPrintRunPrinter, setPrintsListServedByCore } from '../../mocks/handlers'
 import { server } from '../../mocks/server'
 import { printLabel } from '../prints/prints'
 import { renderPage } from '../../test/utils'
@@ -247,6 +247,26 @@ describe('PrinterLiveState', () => {
     expect(list).toHaveTextContent('The heatbed temperature is abnormal.')
     expect(list).toHaveTextContent('HMS 0300_0100_0001_0007')
     expect(list).toHaveTextContent('No description from Bambuddy HMS 0C008042')
+  })
+
+  it('links each HMS code to the setting\'s web search (#9457)', async () => {
+    setMockSettings({ ...mockSettings(), hms_search_url_template: 'https://wiki.lan/hms/{short}?full={code}' })
+    show({ ...PAUSED, hms: [{ code: '050002000003000A', description: null, severity: 3 }] })
+
+    const link = await screen.findByRole('link', { name: 'Search the web for HMS 050002000003000A' })
+    expect(link).toHaveAttribute('href', 'https://wiki.lan/hms/0x3000a?full=0500_0200_0003_000A')
+    expect(link).toHaveAttribute('target', '_blank')
+  })
+
+  it('links no HMS code when the search setting is empty (#9457)', async () => {
+    const read = vi.fn()
+    setMockSettings({ ...mockSettings(), hms_search_url_template: null })
+    server.use(http.get('/api/v1/settings', () => (read(), undefined)))
+    show({ ...PAUSED, hms: [{ code: '050002000003000A', description: null, severity: 3 }] })
+
+    await waitFor(() => expect(read).toHaveBeenCalled())
+    await waitFor(() => expect(screen.getByTestId('printer-hms-1')).toHaveTextContent('HMS 050002000003000A'))
+    expect(within(screen.getByTestId('printer-hms-1')).queryByRole('link')).toBeNull()
   })
 
   it('shows the camera inline, with no dialog', () => {

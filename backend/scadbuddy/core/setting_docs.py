@@ -619,6 +619,12 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             "A link to one trace, with {trace_id} where the trace id goes, for example a"
             " Grafana Explore URL on the Tempo data source. Empty shows no link.",
         ),
+        "hms_search_url_template": SettingDoc(
+            "HMS code search",
+            "A web search for one printer HMS code, linked beside each code. Put {code} where"
+            " the full code goes (0500_0200_0003_000A) or {short} for the short one (0x3000a)."
+            " Empty shows no link.",
+        ),
         # -- Filament (#6262) -----------------------------------------------------------
         "filament_sync": SettingDoc(
             "Spools",
