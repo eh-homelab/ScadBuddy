@@ -481,7 +481,8 @@ func (Stock) PlaceUnit(ctx context.Context, tx pgx.Tx, unitID string, location *
 // stock. Only the move keeps an entity and a note, so a change that writes no move (between
 // two statuses out of stock, or to the same status) refuses them, 422 bad_input (#7465).
 // Sets in_service_at on first service and retired_at on retire or scrap.
-// unit_installed for a unit fitted in another (#7278).
+// unit_installed for a unit fitted in another (#7278), and not_saleable for a sale of a unit
+// whose item (or, unset, its kind) is not for sale (#8222).
 func (Stock) SetUnitStatus(ctx context.Context, tx pgx.Tx, unitID string, in wire.UnitStatusInput, by json.RawMessage) (wire.Unit, error) {
 	if !slices.Contains(unitStatuses, in.Status) {
 		return wire.Unit{}, badInput("a status is one of %s, not %q", strings.Join(unitStatuses, ", "), in.Status)
