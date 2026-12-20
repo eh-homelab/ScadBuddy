@@ -22,6 +22,15 @@ click its part, Alt selects a part, Shift adds or removes, and Shift with a drag
 objects (a plain drag turns the view). An object or part with its own settings carries a marker.
 The host page turns capabilities on (`components/plate/capabilities.ts`); the library file
 details turn on selection only, and show the old preview where core does not serve the area.
+The object actions (#6279, `ObjectActions.tsx`, `usePlateActions.tsx`) are the toolbar's buttons
+and each row's context menu: Delete (objects or parts), Duplicate… (a count, 1 to the save
+route's `MAX_COPIES`), Split to objects and Split to parts (one object), Merge (two or more
+objects, in print order) and Filament (one part's slot, from the document's slots in the plate's
+spool colours). Only the actions the host grants show; an action the selection does not fit is
+off. A row has the menu only when the host's `select` lets the selection hold that row, and
+right-clicking a row outside the selection selects it first. Each action pushes one
+operation of the save route (`backend/scadbuddy/render/plate_ops.py` `PlateOp`) onto the
+unsaved edits, which Undo takes back.
 
 ## Code
 
@@ -33,7 +42,7 @@ details turn on selection only, and show the old preview where core does not ser
 - Packing: `backend/scadbuddy/workflows/arrange.py:223`, `packing.py:16` (`GAP_MM`).
 - Plates: `backend/scadbuddy/api/plates.py:25`, `backend/scadbuddy/render/plate_profiles.py`.
 - Plate viewer: `frontend/src/components/plate/` (`PlateEditor`, `PlateViewport`, `ObjectList`,
-  `useSelection`, `usePendingOps`), `frontend/src/api/plateDocument.ts`; routes
+  `ObjectActions`, `usePlateActions`, `useSelection`, `usePendingOps`), `frontend/src/api/plateDocument.ts`; routes
   `GET /api/v1/{outputs/{id},library/files/{id}}/plate-document` and
   `GET /api/v1/plate-meshes/{name}` (`tools/go/core/internal/platedocs`).
 

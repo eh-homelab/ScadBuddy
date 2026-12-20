@@ -74,6 +74,16 @@ describe('PlateEditor (#6277)', () => {
     expect(screen.getByRole('button', { name: 'Redo' })).toBeDisabled()
   })
 
+  it('an object action is an edit that undo takes back (#6279)', async () => {
+    await renderEditor({ select: 'both', delete: true })
+    fireEvent.click(screen.getByTestId('plate-object-o1'))
+    fireEvent.click(within(screen.getByRole('group', { name: 'Object actions' })).getByRole('button', { name: 'Delete' }))
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeEnabled()
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Redo' })).toBeEnabled()
+  })
+
   it('click selects object, second click selects part', async () => {
     await renderEditor(VIEW_AND_SELECT)
     fireEvent.click(screen.getByTestId('mesh-o1.p2'))
