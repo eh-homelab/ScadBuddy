@@ -6,7 +6,18 @@ export const TOAST_MS = 6_000
  */
 export type ToastAction = { label: string; onClick?: () => void; href?: string; destructive?: boolean; userOnly?: boolean }
 
-export type Toast = { id: number; title: string; href?: string; detail?: string; actions?: readonly ToastAction[]; ms: number }
+export type Toast = {
+  id: number
+  title: string
+  href?: string
+  detail?: string
+  actions?: readonly ToastAction[]
+  ms: number
+  /** A toast shown again under the same key while this one is on screen adds to it (#3189). */
+  key?: string
+  /** How many toasts this one stands for; shown as "×N" past one. */
+  count: number
+}
 
 let toasts: readonly Toast[] = []
 
@@ -48,7 +59,9 @@ export function dismissToast(id: number): void {
 
 /**
  * Shows a toast bottom-right for `ms` ({@link TOAST_MS} by default); a `<Toasts />` host must be
- * mounted. Returns its id, for {@link dismissToast}.
+ * mounted. Returns its id, for {@link dismissToast}. With a `key` that a shown toast has, that
+ * toast takes the new one's text, adds its `count` (1 by default) and starts its time again,
+ * unless it is held (#3189). A `title` function is given the total count.
  */
 export function toast({
   title,
@@ -56,15 +69,30 @@ export function toast({
   detail,
   actions,
   ms = TOAST_MS,
+  key,
+  count = 1,
 }: {
-  title: string
+  title: string | ((count: number) => string)
   href?: string
   detail?: string
   actions?: readonly ToastAction[]
   ms?: number
+  key?: string
+  count?: number
 }): number {
+  const shown = key === undefined ? undefined : toasts.find((one) => one.key === key)
+  const total = (shown?.count ?? 0) + count
+  const text = typeof title === 'function' ? title(total) : title
+  if (shown) {
+    publish(toasts.map((one) => (one === shown ? { ...one, title: text, href, detail, actions, ms, count: total } : one)))
+    if (!holds.get(shown.id)?.size) {
+      clearTimeout(timers.get(shown.id))
+      timers.set(shown.id, setTimeout(() => dismissToast(shown.id), ms))
+    }
+    return shown.id
+  }
   const id = nextId++
-  publish([...toasts, { id, title, href, detail, actions, ms }])
+  publish([...toasts, { id, title: text, href, detail, actions, ms, key, count: total }])
   timers.set(id, setTimeout(() => dismissToast(id), ms))
   return id
 }
