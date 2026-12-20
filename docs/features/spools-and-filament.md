@@ -924,13 +924,14 @@ keeps its own rules.
 
 The spool page's section index has an Advanced toggle, off at first and remembered per viewer
 in the browser (`frontend/src/lib/advanced.ts` `useAdvanced`, key `SPOOL_ADVANCED_KEY`). With
-it off, the page hides the controls a spool rarely needs: the diameter, the drying temperature
+it off, the page hides the controls a spool rarely needs: the diameter, the density, the drying temperature
 and hours, the low-stock percent, the weight lock, "added full", the presets and K values, the
 weigh form and "Reset the used counter". Some stay on screen with it off
 (`frontend/src/pages/filament/SpoolPage.tsx` `shown`):
 
 - a field with an unsaved edit;
 - a saved diameter other than 1.75 mm;
+- the weight lock while the spool is locked;
 - the presets and K values while a spool's first type is chosen;
 - the weigh form while a reading is typed in.
 

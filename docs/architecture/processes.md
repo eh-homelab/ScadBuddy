@@ -363,8 +363,10 @@ writer (`tools/go/fleet/ghsecrets`, #8012), which no route calls yet. Apart from
 signature check, the server has no auth of its own. The internet reaches only `/github/webhook`,
 through the SSO host's public Exact route (eh-homelab/clusters#4432), which that signature check
 guards. Every other path is open to the LAN and the cluster only: anything on the LAN may call it,
-directly or through ScadBuddy's `/mcp` (the owner's decision of 2026-11-26). A NetworkPolicy is to
-admit ScadBuddy's pods, the LAN's Gateway and, for `/github/webhook`, the SSO host's Pomerium proxy. Neither the server nor that policy is deployed yet.
+directly or through ScadBuddy's `/mcp` (the owner's decision of 2026-11-26). A NetworkPolicy
+(eh-homelab/clusters `applications/scadbuddy/networkpolicy-fleet.yaml`) admits ScadBuddy's pods, the LAN's
+Gateway and, for `/github/webhook`, the SSO host's Pomerium proxy. eh-homelab/clusters deploys the server and
+that policy (`tools/go/fleet/README.md` "Deploying").
 
 ### Unknown spools in core (#7143)
 
