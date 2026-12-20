@@ -1319,10 +1319,6 @@ func TestAHeldAuthFailureIsSentWhenTheLeaseIsLost(t *testing.T) {
 	}
 }
 
-// At rotation core answers withheld: a successor the dir already held (an earlier answer that
-// never arrived) is disabled or cooling down. A withheld answer takes nothing new (#8751), so
-// that holding is fleetd's to end: it releases it, changes nothing else, and asks again a
-// minute later, when core picks a usable row.
 // A login with no organization, in its row or in itself, approves no account move:
 // Claude Code's key needs the organization.
 func TestRotationNoOrgApprovesNothing(t *testing.T) {
@@ -1343,6 +1339,10 @@ func TestRotationNoOrgApprovesNothing(t *testing.T) {
 	}
 }
 
+// At rotation core answers withheld: a successor the dir already held (an earlier answer that
+// never arrived) is disabled or cooling down. A withheld answer takes nothing new (#8751), so
+// that holding is fleetd's to end: it releases it, changes nothing else, and asks again a
+// minute later, when core picks a usable row.
 func TestRotationToAWithheldRowReleasesIt(t *testing.T) {
 	e := newEnv(t, true)
 	e.core.leases = []string{"new", "third"}

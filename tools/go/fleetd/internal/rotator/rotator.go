@@ -1437,12 +1437,11 @@ func sameLogin(acct, org string, login loginAccount) bool {
 func (r *Rotator) oauthAccount(d *dir, l *Lease) {
 	var a loginAccount
 	_ = json.Unmarshal(l.Login, &a)
-	acct := map[string]any{}
-	if id := accountOf(l); id != "" {
-		acct["accountUuid"] = id
-	} else {
+	id := accountOf(l)
+	if id == "" {
 		return
 	}
+	acct := map[string]any{"accountUuid": id}
 	if l.OrganizationUUID != nil {
 		acct["organizationUuid"] = *l.OrganizationUUID
 	} else if a.OrganizationUUID != "" {
@@ -1460,7 +1459,7 @@ func (r *Rotator) oauthAccount(d *dir, l *Lease) {
 	if org == "" {
 		return
 	}
-	added, err := claudecreds.ApproveAccountMoves(d.homeJSON, acct["accountUuid"].(string), org)
+	added, err := claudecreds.ApproveAccountMoves(d.homeJSON, id, org)
 	if err != nil {
 		slog.Warn("fleetd: approving Claude Code's account moves failed; a session of another account may wait at its account dialog", "config_dir", d.path, "err", err)
 	} else if added > 0 {

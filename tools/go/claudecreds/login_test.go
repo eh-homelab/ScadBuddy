@@ -588,6 +588,16 @@ func TestApproveAccountMovesSkipsMalformedAccounts(t *testing.T) {
 	checkMoves(t, p, []string{"login:a4:o1>login:b2:o1"})
 }
 
+// An approvedAccountMoves that is not an object is replaced: Claude Code cannot read it.
+func TestApproveAccountMovesReplacesANonObject(t *testing.T) {
+	p := homeFile(t, `{"approvedAccountMoves":"x","knownAccounts":{"a1":{"organizations":{"o1":"One"}}}}`)
+	added, err := ApproveAccountMoves(p, "b2", "o1")
+	if err != nil || added != 1 {
+		t.Fatalf("added=%d err=%v, want 1", added, err)
+	}
+	checkMoves(t, p, []string{"login:a1:o1>login:b2:o1"})
+}
+
 func TestApproveAccountMovesRetriesAfterARace(t *testing.T) {
 	p := homeFile(t, movesFixture)
 	calls := 0
