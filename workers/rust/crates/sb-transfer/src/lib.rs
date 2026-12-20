@@ -1,7 +1,8 @@
 //! GET a `TransferUrl` to a file and PUT (or, with form fields, POST) a file to one,
 //! reporting each body's sha256 (spec 2026-10-16 §5). Nothing is checked against a digest: a `TransferUrl` carries none.
-//! The worker holds no store credentials: whatever a URL needs (a presigned query, or the
-//! internal route's `X-ScadBuddy-Transfer`) is in its `headers`, so this crate knows neither.
+//! The worker holds no store credentials: whatever a URL needs (a presigned query, the internal
+//! route's `X-ScadBuddy-Transfer` in its `headers`, or a presigned POST's policy and signature in
+//! its `form_fields`) is in the `TransferUrl`, so this crate knows none of them.
 
 mod sha;
 

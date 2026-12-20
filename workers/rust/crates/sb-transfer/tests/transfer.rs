@@ -82,7 +82,8 @@ async fn serve() -> (String, Shared) {
                 .post(sink)
                 .layer(axum::extract::DefaultBodyLimit::disable()),
         )
-        .route("/too-large", post(|| async { StatusCode::BAD_REQUEST }))
+        .route("/too-large", post(read_then(StatusCode::BAD_REQUEST)))
+        .route("/expired", post(read_then(StatusCode::FORBIDDEN)))
         .with_state(state.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -217,6 +218,14 @@ async fn put_streams_the_file_and_reports_its_digest() {
     assert_eq!(seen.header.as_deref(), Some("tok"));
 }
 
+/// A store reads the whole form before it answers a POST, since the policy is in it. A
+/// handler that answers first races the client's upload, which may then end in a reset.
+fn read_then(
+    code: StatusCode,
+) -> impl Fn(axum::body::Bytes) -> std::future::Ready<StatusCode> + Clone {
+    move |_form| std::future::ready(code)
+}
+
 fn form_url(base: &str, path: &str) -> TransferUrl {
     let mut u = url(base, path, &[]);
     u.form_fields = [
@@ -293,6 +302,19 @@ async fn a_post_the_store_refuses_carries_its_code() {
             .put(&form_url(&base, "/too-large"), &dir.path().join("src"))
             .await,
         Err(TransferError::Status(400))
+    ));
+}
+
+#[tokio::test]
+async fn a_post_the_store_forbids_is_refused() {
+    let (base, _state) = serve().await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("src"), b"x").unwrap();
+    assert!(matches!(
+        Transfer::new()
+            .put(&form_url(&base, "/expired"), &dir.path().join("src"))
+            .await,
+        Err(TransferError::Refused(403))
     ));
 }
 
