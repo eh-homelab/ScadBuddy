@@ -34,6 +34,14 @@ def _put(name: str) -> TransferUrl:
     )
 
 
+def _post(name: str) -> TransferUrl:
+    return TransferUrl(
+        url="http://garage/scadbuddy",
+        form_fields={"key": f"prod/slice/{name}", "policy": "cG9saWN5", "x-amz-signature": "sig"},
+        expires_at=AT,
+    )
+
+
 def test_slice_is_a_swept_kind() -> None:
     assert "slice" in SWEPT_KINDS
 
@@ -55,7 +63,7 @@ def test_vectors_round_trip() -> None:
                 machine_preset=_get("m"),
                 process_preset=_get("p"),
                 filament_presets=[_get("f1")],
-                sliced_3mf=_put("out"),
+                sliced_3mf=_post("out"),
                 slicedata=_put("data"),
                 arrange="auto",
                 allow_newer_file=False,
@@ -137,6 +145,7 @@ def test_expires_at_is_normalised_to_utc() -> None:
 SECRET_URL = TransferUrl(
     url="https://garage.example:3900/bucket/slice/x?X-Amz-Signature=presigned-sig",
     headers={"X-ScadBuddy-Transfer": "bearer-token"},
+    form_fields={"x-amz-signature": "post-sig"},
     expires_at=AT,
 )
 
@@ -145,9 +154,11 @@ def test_a_transfer_url_never_prints_its_secrets() -> None:
     for text in (repr(SECRET_URL), str(SECRET_URL), f"{SECRET_URL}", repr([SECRET_URL])):
         assert "presigned-sig" not in text
         assert "bearer-token" not in text
+        assert "post-sig" not in text
         assert "/bucket" not in text
         assert "https://garage.example" in text
         assert "X-ScadBuddy-Transfer" in text
+        assert "x-amz-signature" in text
     assert "presigned-sig" in SECRET_URL.url  # the value itself is untouched
 
 
@@ -179,3 +190,4 @@ def test_a_validation_error_never_carries_a_token() -> None:
         message = str(caught.value)
         assert "bearer-token" not in message
         assert "presigned-sig" not in message
+        assert "post-sig" not in message

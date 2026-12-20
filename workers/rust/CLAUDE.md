@@ -32,8 +32,8 @@ change to a `Cargo.toml` or `Cargo.lock` builds the dependencies again.
 
 ## Layout
 - `workers/rust/` — Rust Temporal workers and tools (spec 2026-10-16 §7):
-  `crates/sb-slicer` the `slice_plate` activity, `crates/sb-transfer` GET/PUT of
-  `TransferUrl`s (each body's sha256 reported, never checked: a `TransferUrl` carries
+  `crates/sb-slicer` the `slice_plate` activity, `crates/sb-transfer` GET and PUT (or
+  presigned POST) of `TransferUrl`s (each body's sha256 reported, never checked: a `TransferUrl` carries
   none), `crates/sb-temporal` the worker bootstrap (slicer only),
   `bins/scadbuddy-slicer` the `slicer` queue's worker; `vectors/` pins payloads against
   the pydantic models (`UPDATE_SLICE_VECTORS=1` in `backend/tests/slicing/test_models.py`).

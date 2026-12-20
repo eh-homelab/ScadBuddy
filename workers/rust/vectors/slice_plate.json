@@ -8,6 +8,7 @@
       "filament_presets": [
         {
           "expires_at": "2026-10-16T12:00:00Z",
+          "form_fields": {},
           "headers": {
             "X-ScadBuddy-Transfer": "tok"
           },
@@ -15,6 +16,7 @@
         },
         {
           "expires_at": "2026-10-16T12:00:00Z",
+          "form_fields": {},
           "headers": {
             "X-ScadBuddy-Transfer": "tok"
           },
@@ -23,6 +25,7 @@
       ],
       "input_3mf": {
         "expires_at": "2026-10-16T12:00:00Z",
+        "form_fields": {},
         "headers": {
           "X-ScadBuddy-Transfer": "tok"
         },
@@ -30,6 +33,7 @@
       },
       "machine_preset": {
         "expires_at": "2026-10-16T12:00:00Z",
+        "form_fields": {},
         "headers": {
           "X-ScadBuddy-Transfer": "tok"
         },
@@ -38,6 +42,7 @@
       "plate": 1,
       "process_preset": {
         "expires_at": "2026-10-16T12:00:00Z",
+        "form_fields": {},
         "headers": {
           "X-ScadBuddy-Transfer": "tok"
         },
@@ -45,6 +50,7 @@
       },
       "sliced_3mf": {
         "expires_at": "2026-10-16T12:00:00Z",
+        "form_fields": {},
         "headers": {},
         "url": "http://garage/scadbuddy/prod/slice/out?X-Amz-Signature=sig"
       },
@@ -60,6 +66,7 @@
       "filament_presets": [
         {
           "expires_at": "2026-10-16T12:00:00Z",
+          "form_fields": {},
           "headers": {
             "X-ScadBuddy-Transfer": "tok"
           },
@@ -68,6 +75,7 @@
       ],
       "input_3mf": {
         "expires_at": "2026-10-16T12:00:00Z",
+        "form_fields": {},
         "headers": {
           "X-ScadBuddy-Transfer": "tok"
         },
@@ -75,6 +83,7 @@
       },
       "machine_preset": {
         "expires_at": "2026-10-16T12:00:00Z",
+        "form_fields": {},
         "headers": {
           "X-ScadBuddy-Transfer": "tok"
         },
@@ -83,6 +92,7 @@
       "plate": 0,
       "process_preset": {
         "expires_at": "2026-10-16T12:00:00Z",
+        "form_fields": {},
         "headers": {
           "X-ScadBuddy-Transfer": "tok"
         },
@@ -90,11 +100,17 @@
       },
       "sliced_3mf": {
         "expires_at": "2026-10-16T12:00:00Z",
+        "form_fields": {
+          "key": "prod/slice/out",
+          "policy": "cG9saWN5",
+          "x-amz-signature": "sig"
+        },
         "headers": {},
-        "url": "http://garage/scadbuddy/prod/slice/out?X-Amz-Signature=sig"
+        "url": "http://garage/scadbuddy"
       },
       "slicedata": {
         "expires_at": "2026-10-16T12:00:00Z",
+        "form_fields": {},
         "headers": {},
         "url": "http://garage/scadbuddy/prod/slice/data?X-Amz-Signature=sig"
       }
