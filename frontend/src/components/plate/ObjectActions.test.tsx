@@ -63,6 +63,23 @@ describe('ObjectActions (#6279)', () => {
     expect(screen.getByTestId('plate-object-o1')).toHaveAttribute('aria-pressed', 'false')
   })
 
+  it('a row the selection cannot pick has no context menu', async () => {
+    setup({ ...ALL, select: 'objects' })
+    fireEvent.contextMenu(screen.getByTestId('plate-part-o1.p2'))
+    expect(screen.queryByRole('menu')).toBeNull()
+    fireEvent.contextMenu(screen.getByTestId('plate-object-o2'))
+    expect(await screen.findByRole('menu', { name: 'Lid' })).toBeInTheDocument()
+  })
+
+  it('with parts only, a multi-part object row has no menu and a one-part object row has', async () => {
+    setup({ ...ALL, select: 'parts' })
+    fireEvent.contextMenu(screen.getByTestId('plate-object-o1'))
+    expect(screen.queryByRole('menu')).toBeNull()
+    fireEvent.contextMenu(screen.getByTestId('plate-object-o2'))
+    expect(await screen.findByRole('menu', { name: 'Lid' })).toBeInTheDocument()
+    expect(screen.getByTestId('plate-object-o2')).toHaveAttribute('aria-pressed', 'false')
+  })
+
   it('delete from a part row’s context menu emits delete with that part', async () => {
     const { push, user } = setup()
     fireEvent.contextMenu(screen.getByTestId('plate-part-o1.p2'))

@@ -27,7 +27,8 @@ and each row's context menu: Delete (objects or parts), Duplicate… (a count, 1
 route's `MAX_COPIES`), Split to objects and Split to parts (one object), Merge (two or more
 objects, in print order) and Filament (one part's slot, from the document's slots in the plate's
 spool colours). Only the actions the host grants show; an action the selection does not fit is
-off. Right-clicking a row outside the selection selects it first. Each action pushes one
+off. A row has the menu only when the host's `select` lets the selection hold that row, and
+right-clicking a row outside the selection selects it first. Each action pushes one
 operation of the save route (`backend/scadbuddy/render/plate_ops.py` `PlateOp`) onto the
 unsaved edits, which Undo takes back.
 

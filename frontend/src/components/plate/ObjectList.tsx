@@ -28,7 +28,8 @@ function SettingsMarker({ id, name }: { id: string; name: string }) {
  * #6277 — the plate's objects in print order, each with its parts when it has more than one
  * (spec §4.2). A row click selects as the viewport does: one selection for both. An object or
  * part with settings of its own carries a marker; a one-part object's row carries its part's.
- * Each row's context menu holds the host's granted `actions` (#6279).
+ * Each row's context menu holds the host's granted `actions` (#6279), on a row the selection can
+ * pick only, so the menu acts on the row it names.
  */
 export function ObjectList({
   doc,
@@ -41,18 +42,21 @@ export function ObjectList({
   selection: Selection
   actions?: PlateAction[]
 }) {
-  const { selected, mode } = selection
+  const { selected, mode, select } = selection
+  const partActions = select === 'parts' || select === 'both' ? actions : []
   if (objects.length === 0) return <p className="p-3 text-sm text-muted-foreground">This plate holds no objects.</p>
   return (
     <ol className="space-y-1 text-[13px]" aria-label="Objects in print order" data-testid="plate-object-list">
       {objects.map(({ object, parts }, at) => {
         const group = object.group ? doc.groups[object.group] : undefined
         const objectOn = mode === 'object' && selected.has(object.id)
+        const objectActions =
+          select === 'objects' || select === 'both' || (select === 'parts' && parts.length === 1) ? actions : []
         return (
           <li key={object.id}>
             <ActionsContextMenu
               label={object.name}
-              actions={actions}
+              actions={objectActions}
               onOpen={() =>
                 objectOn || selection.click(object.id, { partId: parts.length === 1 ? parts[0]!.id : undefined })
               }
@@ -88,7 +92,7 @@ export function ObjectList({
                     <li key={part.id}>
                       <ActionsContextMenu
                         label={part.name}
-                        actions={actions}
+                        actions={partActions}
                         onOpen={() => partOn || selection.clickPart(part.id)}
                       >
                       <button

@@ -16,6 +16,8 @@ export interface PickOptions {
 export interface Selection {
   selected: ReadonlySet<string>
   mode: SelectionMode
+  /** What the host lets the selection hold (`Capabilities.select`). */
+  select: Capabilities['select']
   /** A click on an object, with the part under the pointer when there is one. */
   click: (objectId: string, pick?: PickOptions) => void
   /** A click on a part in the object list. */
@@ -102,7 +104,7 @@ export function useSelection(capabilities: Pick<Capabilities, 'select' | 'multiS
   const clear = useCallback(() => setState(EMPTY), [])
 
   return useMemo(
-    () => ({ selected: state.selected, mode: state.mode, click, clickPart, box, clear }),
-    [state, click, clickPart, box, clear],
+    () => ({ selected: state.selected, mode: state.mode, select: allowed, click, clickPart, box, clear }),
+    [state, allowed, click, clickPart, box, clear],
   )
 }
