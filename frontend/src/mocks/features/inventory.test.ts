@@ -181,6 +181,25 @@ describe('inventory mock', () => {
     expect((await inventoryApi.patchKind('widget', { uom: 'each' })).uom).toBe('each')
   })
 
+  it("refuses to sell a unit whose item is not for sale with 409 `not_saleable`, as Go's SetUnitStatus does (#8222)", async () => {
+    const notSaleable = { status: 409, type: `${INVENTORY_PROBLEM}not_saleable` }
+    // The item's own flag is unset, so its kind's (a nozzle is not for sale) decides.
+    expect(await refusal(inventoryApi.setUnitStatus(INVENTORY.NOZZLE_UNIT, { status: 'sold' }))).toEqual(notSaleable)
+    await inventoryApi.patchItem(INVENTORY.NOZZLE, { saleable: true })
+    expect((await inventoryApi.setUnitStatus(INVENTORY.NOZZLE_UNIT, { status: 'sold' })).status).toBe('sold')
+    // A unit already sold is not refused again.
+    await inventoryApi.patchItem(INVENTORY.NOZZLE, { saleable: false })
+    expect((await inventoryApi.setUnitStatus(INVENTORY.NOZZLE_UNIT, { status: 'sold' })).status).toBe('sold')
+
+    // The item's flag, when set, wins over a kind that is for sale.
+    await inventoryApi.createKind({ id: 'spare', name: 'Spare', parent_id: 'part', saleable: true })
+    const item = await inventoryApi.createItem({ kind_id: 'spare', name: 'Spare plate', saleable: false })
+    const [unit] = await inventoryApi.receiveUnits(item.id, { count: 1 })
+    expect(await refusal(inventoryApi.setUnitStatus(unit!.id, { status: 'sold' }))).toEqual(notSaleable)
+    await inventoryApi.patchItem(item.id, { saleable: null })
+    expect((await inventoryApi.setUnitStatus(unit!.id, { status: 'sold' })).status).toBe('sold')
+  })
+
   it('normalizes a seeded offer pack too', () => {
     expect(seedOffer({ item_id: INVENTORY.HOOK, supplier_id: SUPPLIER.AMAZON, sku: 'X', pack_size: '10.50' }).pack_size).toBe('10.5')
   })
