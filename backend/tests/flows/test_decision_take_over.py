@@ -346,6 +346,31 @@ async def test_a_sessions_denial_whose_operation_still_runs_is_not_taken_over(
     assert api.sent == []
 
 
+@pytest.mark.parametrize(
+    "other",
+    [
+        {"action": "pass_up"},
+        {"action": "narrow", "input": {**PLAN, "copies": 3}},
+    ],
+    ids=["pass_up", "narrow"],
+)
+async def test_another_running_escalate_of_the_session_does_not_hold_back_a_take_over(
+    outward: Outward, api: FakeApi, other: dict[str, Any]
+) -> None:
+    """#10940: only a running denial of the same session may still send the denial on
+    record, so a pass up or a narrow that still runs leaves the person's decision free."""
+    Escalations(outward, api)
+    run, call_id = await at_parent(outward)
+    await session_denied(outward, run, call_id)
+    body = {k: v for k, v in SESSION_DENY.items() if k != "reason"} | other
+    await started(outward, FLOW_ESCALATE, "second", asking(run, call_id, body))
+    result = await operate(outward, kinds(outward)[FLOW_DECIDE], asking(run, call_id, APPROVE))
+    mine = row_of(run, call_id, APPROVE)
+    assert result["outcome"] == mine.outcome
+    await ended_as(outward, api, run, call_id, True)
+    assert await on_record(outward, run, call_id) == as_record(mine)
+
+
 async def test_a_sessions_denial_that_landed_late_is_put_back(
     outward: Outward, api: FakeApi, monkeypatch: pytest.MonkeyPatch
 ) -> None:
