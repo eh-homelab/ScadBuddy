@@ -575,6 +575,7 @@ func TestStockRefusals(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.refused("inventory.UnitStatus", 409, "unit_installed", p("unit_id", second), map[string]any{"status": "sold"})
+	f.refused("inventory.UnitStatus", 409, "not_saleable", p("unit_id", first), map[string]any{"status": "sold"})
 }
 
 func TestGiveBackAndRecostAnswerAsPhase2(t *testing.T) {

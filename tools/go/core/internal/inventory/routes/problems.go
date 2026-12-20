@@ -47,7 +47,7 @@ var Codes = map[string]int{
 	"invoice_not_found": 404, "invoice_file_not_found": 404, "invoice_line_not_found": 404, "shopping_item_not_found": 404,
 	// 409
 	"kind_exists": 409, "kind_in_use": 409, "kind_archived": 409, "item_exists": 409,
-	"lot_empty": 409, "unit_installed": 409, "serial_exists": 409,
+	"lot_empty": 409, "unit_installed": 409, "not_saleable": 409, "serial_exists": 409,
 	"step_not_applicable": 409, "step_incomplete": 409, "handler_not_built": 409,
 	"wrong_counting": 409, "recost_orders_moved": 409,
 	"supplier_exists": 409, "supplier_archived": 409, "offer_exists": 409, "price_from_invoice": 409,

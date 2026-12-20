@@ -102,6 +102,16 @@ func newItem(t *testing.T, pool *pgxpool.Pool, kind, name string) string {
 	})).ok(t)
 }
 
+// saleableItem is an item for sale whatever its kind says (#8222).
+func saleableItem(t *testing.T, pool *pgxpool.Pool, kind, name string) string {
+	t.Helper()
+	items := &store.Items{Cat: handlers.Builtin()}
+	return out(run(t, pool, func(ctx context.Context, tx pgx.Tx) (string, error) {
+		it, err := items.Create(ctx, tx, wire.ItemInput{KindID: kind, Name: name, Saleable: ptr(true)}, store.Actor(by))
+		return it.ID, err
+	})).ok(t)
+}
+
 func bolt(t *testing.T, pool *pgxpool.Pool) string { return newItem(t, pool, "hardware", "M3 bolt") }
 
 func receiveLot(f *Flow, t *testing.T, item string, in wire.ReceiveLot) (wire.Lot, *store.Refused) {
@@ -601,7 +611,7 @@ func TestACountTakesFifoDownAndAddsToTheNewestLotUp(t *testing.T) {
 
 func TestUnitStatusWritesItsMove(t *testing.T) {
 	f, pool := setup(t)
-	nozzle := newItem(t, pool, "nozzle", "0.4 hardened")
+	nozzle := saleableItem(t, pool, "nozzle", "0.4 hardened")
 	units := out(receiveUnits(f, t, nozzle, wire.ReceiveUnits{Count: 2, CostMinor: ptr(wire.Decimal("3000")), Serials: []string{"A1", " "}})).ok(t)
 	one, two := units[0], units[1]
 	eq(t, []any{*one.Serial, two.Serial, one.Status, one.CostMinor}, []any{"A1", (*string)(nil), "in_stock", "3000"})
@@ -723,6 +733,35 @@ func TestAnInstalledUnitIsRefused(t *testing.T) {
 
 	_, refused := retire(f, t, units[1].ID, wire.UnitStatusInput{Status: "retired"})
 	wantRefused(t, refused, 409, "unit_installed")
+}
+
+// TestASaleOfAnItemNotForSaleIsRefused: a unit becomes sold only when its item, or else its
+// kind, is for sale (#8222).
+func TestASaleOfAnItemNotForSaleIsRefused(t *testing.T) {
+	f, pool := setup(t)
+	kindOnly := newItem(t, pool, "nozzle", "0.4")
+	unit := out(receiveUnits(f, t, kindOnly, wire.ReceiveUnits{Count: 1})).ok(t)[0]
+	_, refused := retire(f, t, unit.ID, wire.UnitStatusInput{Status: "sold"})
+	wantRefused(t, refused, 409, "not_saleable")
+	eq(t, len(moves(t, pool, store.MoveFilter{UnitID: unit.ID})), 1)
+	used := out(retire(f, t, unit.ID, wire.UnitStatusInput{Status: "in_service"})).ok(t)
+	eq(t, used.Status, "in_service")
+	_, refused = retire(f, t, unit.ID, wire.UnitStatusInput{Status: "sold"})
+	wantRefused(t, refused, 409, "not_saleable")
+
+	if _, err := pool.Exec(bg, `UPDATE item_kinds SET saleable = true WHERE id = 'nozzle'`); err != nil {
+		t.Fatal(err)
+	}
+	ownNo := out(run(t, pool, func(ctx context.Context, tx pgx.Tx) (string, error) {
+		it, err := (&store.Items{Cat: handlers.Builtin()}).Create(ctx, tx,
+			wire.ItemInput{KindID: "nozzle", Name: "0.6", Saleable: ptr(false)}, store.Actor(by))
+		return it.ID, err
+	})).ok(t)
+	held := out(receiveUnits(f, t, ownNo, wire.ReceiveUnits{Count: 1})).ok(t)[0]
+	_, refused = retire(f, t, held.ID, wire.UnitStatusInput{Status: "sold"})
+	wantRefused(t, refused, 409, "not_saleable")
+	sold := out(retire(f, t, unit.ID, wire.UnitStatusInput{Status: "sold"})).ok(t)
+	eq(t, sold.Status, "sold")
 }
 
 // TestLotCallsOnAUnitItemAreRefused: a lot call on an item counted in units, or the
@@ -1229,7 +1268,7 @@ func TestAnEntityRefWithANulIsABadRef(t *testing.T) {
 func TestBadInputIsRefusedNotA500(t *testing.T) {
 	f, pool := setup(t)
 	b := bolt(t, pool)
-	nozzle := newItem(t, pool, "nozzle", "0.4")
+	nozzle := saleableItem(t, pool, "nozzle", "0.4")
 	first, _ := twoLots(f, t, b)
 	unit := out(receiveUnits(f, t, nozzle, wire.ReceiveUnits{Count: 1})).ok(t)[0]
 

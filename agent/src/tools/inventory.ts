@@ -567,7 +567,8 @@ export const inventoryTools = [
       'back writes a `return` of +1; a change between two statuses out of stock moves no stock. `entity`, in the ' +
       '`kind:ref` form (`printer:<id>`), names what it went into or to. `entity` and `note` go on the move, so a ' +
       'change that writes none refuses them (422 `bad_input`). A unit fitted in another is 409 ' +
-      '`unit_installed`. Writes ScadBuddy only.' +
+      "`unit_installed`. `sold` of a unit whose item is not for sale (the item's `effective_saleable`) is 409 " +
+      '`not_saleable`. Writes ScadBuddy only.' +
       INVENTORY_UI_PATH_NOTE,
     input: z.object({
       unit_id: unitId,

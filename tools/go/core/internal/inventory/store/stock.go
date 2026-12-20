@@ -95,6 +95,11 @@ func unitInstalled(id string) error {
 	return &Refused{Status: 409, Code: "unit_installed", Detail: "the unit is fitted in another unit: " + id}
 }
 
+// notSaleable refuses a sale of a unit whose item, or its kind, is not for sale (#8222).
+func notSaleable(itemID string) error {
+	return &Refused{Status: 409, Code: "not_saleable", Detail: "the item is not for sale: " + itemID}
+}
+
 func wrongCounting(id string) error { return problem.WrongCounting(id) }
 
 // badInput is an input the public model refuses (a pydantic validation error in Python).
