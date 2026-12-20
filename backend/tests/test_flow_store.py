@@ -861,6 +861,27 @@ async def test_a_retried_reset_keeps_an_answer_the_new_execution_took(store: Flo
     assert held is not None and (held.state, held.answer) == ("answered", {"ok": True})
 
 
+async def test_a_reset_clears_who_resolved_an_entry_it_puts_back_to_waiting(
+    store: FlowStore,
+) -> None:
+    """#10945: an entry answered after the point waits again with no ``resolved_at`` and
+    no ``resolved_by``, so a later Reset does not keep it as answered."""
+    await started(store)
+    await park(store, "x", 10)
+    await answer(store, "x", 20)
+    run = await store.reset_run("r1", replaced="wr1", point=15, request_id="q", reset=to_wr2)
+    assert run is not None and run.status == "waiting"
+    (waiting,) = run.waiting_on
+    assert (waiting.call_id, waiting.resolved_at, waiting.resolved_by) == ("x", None, None)
+
+    async def to_wr3() -> str:
+        return "wr3"
+
+    again = await store.reset_run("r1", replaced="wr2", point=15, request_id="q2", reset=to_wr3)
+    assert again is not None and again.status == "waiting"
+    assert [(w.call_id, w.resolved_by) for w in again.waiting_on] == [("x", None)]
+
+
 async def test_a_reset_matches_the_runs_tasks_before_its_own_event(
     store: FlowStore, events: Events
 ) -> None:
