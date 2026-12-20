@@ -2,11 +2,12 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { ChevronDownIcon } from 'lucide-react'
 import { ApiError, api } from '../../api/client'
 import type { Spool } from '../../api/filament'
-import type { SpoolOption, TraySpoolLink, UnknownTray } from '../../api/types'
+import type { SpoolOption, TrayAssigned, TraySpoolLink, UnknownTray } from '../../api/types'
 import { bambuddyBase, useLoadBambuddyLinks } from '../../lib/bambuddyLinks'
 import { openExternal } from '../../lib/embed'
 import { spoolCode } from '../../lib/homeReturns'
 import { restoreSpool } from '../../lib/spoolRestore'
+import { toast } from '../../lib/toast'
 import { useLatest } from '../../lib/useLatest'
 import { howFull, linkKey, linkOf } from '../../lib/trays'
 import { Button } from '@/components/ui/button'
@@ -19,6 +20,26 @@ import { NeedsTypeBadge } from '../filament/NeedsTypeBadge'
 import { SpoolNumberLink } from '../filament/SpoolNumberLink'
 import { RgbaSwatch } from '../filament/RgbaSwatch'
 import { Swatch } from './Swatch'
+
+/**
+ * #11021 — what the answer's slot configure over the LAN came to (`TrayAssigned.configure`,
+ * `printers/tray_configure.py`). A skip or an unacknowledged send goes in a toast, because
+ * the question closes once the spool is recorded. A sent or running one says nothing.
+ */
+function sayConfigure(answer: TrayAssigned): void {
+  const configure = answer.configure
+  if (configure?.outcome === 'skipped') {
+    toast({
+      title: 'The spool is recorded, but its tray was not set up.',
+      detail: configure.detail ?? 'ScadBuddy did not send the spool\'s settings to the printer.',
+    })
+  } else if (configure?.outcome === 'unconfirmed') {
+    toast({
+      title: 'The spool is recorded. The printer did not confirm its tray settings.',
+      detail: 'Check the tray on the printer.',
+    })
+  }
+}
 
 function candidateName(spool: SpoolOption): string {
   return [spool.brand, spool.color_name].filter(Boolean).join(' ') || `${spool.material} spool`
@@ -139,7 +160,8 @@ export function TrayQuestion({ tray, spools, held, onAssigned, onDecline, ...tar
         onAssigned(link)
       } else {
         if (!spool) return
-        await api.assignTraySpool(target.printerId, tray.ams_id, tray.tray_id, spool.spool_id)
+        const answer = await api.assignTraySpool(target.printerId, tray.ams_id, tray.tray_id, spool.spool_id)
+        sayConfigure(answer)
         if (run !== runs.current) return
         onAssigned()
       }
@@ -160,8 +182,8 @@ export function TrayQuestion({ tray, spools, held, onAssigned, onDecline, ...tar
     try {
       if (spool.archived_at != null) {
         // #8840 review: only the native link moves the spool into the tray, so only it restores
-        // with no place. Bambuddy's path (assignTraySpool) writes nothing to Bambuddy and leaves ScadBuddy's
-        // place as it was, so its restore puts the spool back in its old place.
+        // with no place. Bambuddy's path (assignTraySpool) restores the spool to its old place first; its
+        // answer then places it at the tray (FilamentInventory.link) and writes nothing to Bambuddy.
         const failed = await restoreSpool(spool.id, { forTray: target.native != null })
         if (run !== runs.current) return
         if (failed !== null) return setError(failed)
@@ -182,7 +204,8 @@ export function TrayQuestion({ tray, spools, held, onAssigned, onDecline, ...tar
           if (run !== runs.current) return
           onAssigned(link)
         } else {
-          await api.assignTraySpool(target.printerId, tray.ams_id, tray.tray_id, spool.number)
+          const answer = await api.assignTraySpool(target.printerId, tray.ams_id, tray.tray_id, spool.number)
+          sayConfigure(answer)
           if (run !== runs.current) return
           onAssigned()
         }
