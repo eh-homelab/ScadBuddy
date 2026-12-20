@@ -121,6 +121,25 @@ describe('purchasing tools', () => {
     await expect(run(tool('offer_list'), { offer_id: OFFER, limit: 5 }, ctx('session-1:call-1'))).rejects.toThrow('not an offer')
   })
 
+  it("pages an item's offers by the last id read and keeps the total (#11041)", async () => {
+    const asked: string[] = []
+    const rows = (from: number, n: number) => Array.from({ length: n }, (_, i) => ({ id: `00000000-0000-4000-8000-00000000000${from + i}` }))
+    server.use(
+      http.get(`${INV}/items/${ITEM}/offers`, ({ request }) => {
+        asked.push(new URL(request.url).search)
+        const after = new URL(request.url).searchParams.get('after')
+        return HttpResponse.json({ offers: after === null ? rows(1, 3) : rows(3, 1), total: 3 })
+      }),
+    )
+    type Page = { offers: { id: string }[]; next_cursor: string | null; total: number }
+    const first = firstText(await run(tool('offer_list'), { item_id: ITEM, limit: 2 }, ctx('session-1:call-1'))) as Page
+    expect([first.offers.map((o) => o.id), first.total]).toEqual([rows(1, 2).map((r) => r.id), 3])
+    expect(first.next_cursor).not.toBeNull()
+    const second = firstText(await run(tool('offer_list'), { item_id: ITEM, limit: 2, cursor: first.next_cursor }, ctx('session-1:call-1'))) as Page
+    expect([second.offers.map((o) => o.id), second.next_cursor, second.total]).toEqual([rows(3, 1).map((r) => r.id), null, 3])
+    expect(asked).toEqual(['?archived=false&limit=3', `?archived=false&limit=3&after=${rows(1, 2)[1]!.id}`])
+  })
+
   it('has every tool the plan names, each on the /api/v1/inventory routes only', () => {
     for (const name of Object.keys(CALLS)) {
       const t = tool(name)

@@ -166,8 +166,11 @@ An item (`items`) has a kind, a name, a maker, a `compatible_with` list, a low-s
 a service life, a `saleable` override (null takes the kind's), a note and an archive time.
 The name is unique per kind among unarchived items (index `items_kind_name`). A person's
 edit is recorded in `edited_fields`, so an import skips it. The list takes `limit` (1 to
-5000, default 1000; R-P2-17) and filters by kind (a kind and its descendants), search text
-and low stock.
+5000, default 1000; R-P2-17) and filters by kind (a kind and its descendants), search text,
+low stock, compatible printer (`compatible`), `has_offer` and `cost_unknown`. It pages by
+`after`, the last item id read (keyset by lower(name), then id; an id it cannot find is 409
+`cursor_stale`), and answers `total`, how many items the filters select with `after` aside,
+read in the page's snapshot (#11028, #11035).
 
 An item's attributes are entity properties, files and links (`entities/`): the item, lot and
 unit are entity kinds (`entities/registry.py`). `part` is not (R-P2-18).

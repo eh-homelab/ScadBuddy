@@ -1409,6 +1409,13 @@ func TestUnitUpdateSetsAndClearsThePrinterTheUnitIs(t *testing.T) {
 	_, bad := patch(wire.UnitPatch{PrinterID: wire.Some("H2C")})
 	wantRefused(t, bad, 422, "bad_input")
 	eq(t, len(moves(t, pool, store.MoveFilter{UnitID: unit.ID})), 1)
+
+	// An unknown unit is unit_not_found, before its unknown printer is read (#11043).
+	_, gone := run(t, pool, func(ctx context.Context, tx pgx.Tx) (wire.Unit, error) {
+		return f.UnitUpdate(ctx, tx, "1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
+			wire.UnitPatch{PrinterID: wire.Some("0b7f6a4e-5d3c-4b2a-9e1f-123456789abc")}, store.Actor(by))
+	})
+	wantRefused(t, gone, 404, "unit_not_found")
 }
 
 func TestRecostRefusesAnUnlockedOrder(t *testing.T) {
