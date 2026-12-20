@@ -88,6 +88,9 @@ class HmsNote(BaseModel):
     description_source: Literal["bambuddy", "bambu_studio"] | None = None
     #: Bambu Studio's table for the printer's type lists the code, with or without text.
     listed: bool = False
+    #: Bambu Studio has a table for the printer's type, so ``listed`` false means the
+    #: table does not list the code; with no table, nothing says whether the code is known.
+    table: bool = False
     severity: int | None = None
     #: The severity in words (`printers/hms_text.py` `SEVERITIES`), when it has one.
     severity_label: str | None = None
@@ -408,13 +411,20 @@ def _hms(errors: list[HmsError]) -> list[HmsNote]:
 
 
 def _with_texts(note: HmsNote, serial: str, texts: HmsTexts) -> HmsNote:
+    if not texts.has_table(serial):
+        return note
     entry = texts.lookup(serial, note.code)
     if entry is None:
-        return note
+        return note.model_copy(update={"table": True})
     if note.description or entry.text is None:
-        return note.model_copy(update={"listed": True})
+        return note.model_copy(update={"listed": True, "table": True})
     return note.model_copy(
-        update={"listed": True, "description": entry.text, "description_source": "bambu_studio"}
+        update={
+            "listed": True,
+            "table": True,
+            "description": entry.text,
+            "description_source": "bambu_studio",
+        }
     )
 
 

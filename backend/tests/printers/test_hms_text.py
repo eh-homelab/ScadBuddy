@@ -84,13 +84,36 @@ def test_the_strip_takes_bambu_studios_text_only_where_bambuddy_gave_none() -> N
     now = with_hms_texts(PrintersNow(printers=[card, other]), {"p1": H2C}, HmsTexts(TABLES))
 
     shown = [
-        (note.description, note.description_source, note.listed) for note in now.printers[0].hms
+        (note.description, note.description_source, note.listed, note.table)
+        for note in now.printers[0].hms
     ]
     assert shown == [
-        (HEATBED, "bambu_studio", True),
-        ("Spaghetti detected", "bambuddy", True),
-        (None, None, True),
-        (None, None, False),
+        (HEATBED, "bambu_studio", True, True),
+        ("Spaghetti detected", "bambuddy", True, True),
+        (None, None, True, True),
+        (None, None, False, True),
     ]
     # A card whose row has no serial keeps its notes as they were.
     assert now.printers[1].hms == card.hms
+
+
+def test_a_printer_type_with_no_table_says_no_table_was_read(tmp_path: Path) -> None:
+    """#10952: a type Bambu ships no table for, a serial with no type and a profile tree
+    with no `hms/` all leave ``table`` false, so the page does not call the code unknown."""
+    texts = HmsTexts(TABLES)
+    assert texts.has_table(H2C)
+    assert not texts.has_table("22E00A0")
+    assert not texts.has_table("bambuddy-2")
+    assert not HmsTexts(tmp_path).has_table(H2C)
+    card = PrinterNow(
+        id="p1",
+        path="native",
+        printer_id=None,
+        name="P2S",
+        activity="paused",
+        hms=[HmsNote(code="0300010000010007")],
+    )
+    for serial, root in (("22E00A0", TABLES), ("bambuddy-2", TABLES), (H2C, tmp_path)):
+        now = with_hms_texts(PrintersNow(printers=[card]), {"p1": serial}, HmsTexts(root))
+        note = now.printers[0].hms[0]
+        assert (note.listed, note.table, note.description) == (False, False, None)
