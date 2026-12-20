@@ -10,7 +10,7 @@ type HmsError = NonNullable<PrinterNow['hms']>[number]
  * #9457 — what an HMS error says: Bambuddy's text, else Bambu Studio's (the API fills it),
  * else whether Bambu's table for the printer lists the code at all.
  */
-export function hmsText(error: HmsError): string {
+function hmsText(error: HmsError): string {
   if (error.description) return error.description
   return error.listed ? 'Bambu gives no text for this code' : 'Unknown code'
 }
