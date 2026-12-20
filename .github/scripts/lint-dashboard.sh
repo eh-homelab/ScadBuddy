@@ -31,6 +31,9 @@
 #     gauge or a bare counter is an error, not an empty panel
 #   - every `temporal_*` series is one of the Temporal SDK's that this lint lists
 #     with its labels (#3788, #9385): the SDK declares them in its Rust core
+#   - every `http_server_*` series is one of scadbuddy-core's OpenTelemetry HTTP server
+#     series that this lint lists with its labels (#8208): Go's otelhttp declares them,
+#     out of this lint's reach
 #   - every label a PromQL target's `by (...)`/`without (...)` or `{{label}}` legend
 #     names is one a series in that query declares in its constructor's label list
 #     (`le` comes with a `_bucket`), or one the scrape adds (namespace, pod,
@@ -240,6 +243,14 @@ exposed+=$'\n'$(
   sdk_histogram temporal_workflow_task_schedule_to_start_latency_seconds namespace service_name task_queue
   sdk_histogram temporal_activity_schedule_to_start_latency_seconds namespace service_name task_queue activity_type
 )
+# scadbuddy-core's HTTP server series (#8208), which core pushes over OTLP
+# (tools/go/telemetry): otelhttp's `http.server.request.duration`, with the attributes
+# core sends, as Prometheus stores them (read on prod 2026-12-20: `count by (__name__)
+# ({job="scadbuddy-core"})` and the labels of its series). Their pod's namespace is on
+# `target_info` (`k8s_namespace_name`), joined by job and instance, as for the SDK's.
+exposed+=$'\n'$(
+  sdk_histogram http_server_request_duration_seconds http_request_method http_response_status_code http_route error_type url_scheme
+)
 series_labels() { # series -> its declared labels on one line; fails when undeclared
   awk -v s="$1" '$1 == s { $1 = ""; print; found = 1 } END { exit !found }' <<< "$exposed"
 }
@@ -366,9 +377,9 @@ lint_dashboard() { # repo-relative path of one dashboard
   while read -r series; do
     [ -n "$series" ] || continue
     series_labels "$series" > /dev/null \
-      || problem "$rel" "$series is not a metric backend/scadbuddy/core/metrics.py or backend/scadbuddy/camera/ declares, nor a Temporal SDK series this lint lists"
+      || problem "$rel" "$series is not a metric backend/scadbuddy/core/metrics.py or backend/scadbuddy/camera/ declares, nor a Temporal SDK or scadbuddy-core series this lint lists"
   done < <(jq -r "$panels"' [panels | .targets[]? | .expr // empty] + [.templating.list[]? | .query | objects | .query // empty] | .[]' "$dash" \
-    | grep -oE '(scadbuddy|temporal)_[a-z0-9_]+' | sort -u)
+    | grep -oE '(scadbuddy|temporal|http_server)_[a-z0-9_]+' | sort -u)
 
   # The labels a target's by()/without() grouping and {{label}} legend name must
   # be ones a series in its query declares (`le` comes with a _bucket), or ones
@@ -379,7 +390,7 @@ lint_dashboard() { # repo-relative path of one dashboard
     while read -r series; do
       [ -n "$series" ] || continue
       allowed+="$(series_labels "$series" || true) "
-    done < <(grep -oE '(scadbuddy|temporal)_[a-z0-9_]+' <<< "$expr" | sort -u)
+    done < <(grep -oE '(scadbuddy|temporal|http_server)_[a-z0-9_]+' <<< "$expr" | sort -u)
     while read -r group; do
       [ -n "$group" ] || continue
       read -ra group_labels <<< "$(sed -E 's/^[a-z]+\s*\(//; s/\)$//; s/,/ /g' <<< "$group")"
