@@ -1439,6 +1439,10 @@ FRONT_DOOR_AUDIENCE: Setting[str | None] = Setting("front_door_audience")
 FRONT_DOOR_JWKS_URL: Setting[str | None] = Setting("front_door_jwks_url")
 FRONT_DOOR_PEOPLE: Setting[list[str] | None] = Setting("front_door_people")
 PERSON_ROUTES_ALSO_ALLOW: Setting[list[PersonAlso] | None] = Setting("person_routes_also_allow")
+STORE_BACKEND: Setting[StoreBackend] = Setting("store_backend")
+STORE_S3_ENDPOINT: Setting[str | None] = Setting("store_s3_endpoint")
+STORE_S3_BUCKET: Setting[str | None] = Setting("store_s3_bucket")
+STORE_S3_PREFIX: Setting[str] = Setting("store_s3_prefix")
 
 
 @dataclass(frozen=True)

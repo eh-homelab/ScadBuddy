@@ -1,6 +1,6 @@
 /**
  * #9030 — whether core answered 404 on the devices routes: known once per page load, so a new scan button starts without the phone's ways.
- * #9041 — the same for the photo route (`POST /scan/images`), so a new scan button starts without "Attach a photo".
+ * #9041 — the same for the photo routes (`api/scan.ts` `storeScanImage`), so a new scan button starts without "Attach a photo".
  */
 let missing = false
 let photos = false

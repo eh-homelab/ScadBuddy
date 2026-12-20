@@ -15,7 +15,14 @@ from fastapi import FastAPI, WebSocket
 from starlette.routing import Host
 from starlette.testclient import TestClient
 
-from scadbuddy.api.static import IMMUTABLE, PAGE_CSP, REVALIDATE, SPAStaticFiles, page_csp
+from scadbuddy.api.static import (
+    IMMUTABLE,
+    PAGE_CSP,
+    REVALIDATE,
+    SPAStaticFiles,
+    page_csp,
+    store_upload_source,
+)
 from scadbuddy.core.problems import install_problem_handlers
 
 
@@ -279,3 +286,80 @@ def test_the_page_lets_the_player_reach_the_footage_folder_only(tmp_path: Path) 
         assert "https://atl1.digitaloceanspaces.com" not in sources
     assert _directive(csp, "script-src") == _directive(PAGE_CSP, "script-src")
     assert _directive(csp, "img-src") == _directive(PAGE_CSP, "img-src")
+
+
+STORE = "https://atl1.digitaloceanspaces.com/eh-scadbuddy-store/scadbuddy/staging/"
+
+
+def test_the_store_upload_source_is_the_staging_folder_only() -> None:
+    """#8162: a scan photo's presigned PUT goes to `<endpoint>/<bucket>/<prefix>/staging/`
+    (core's `objectURL` and `StagingKey`), and the source keeps that path."""
+    endpoint = "https://atl1.digitaloceanspaces.com"
+    assert store_upload_source("s3", endpoint, "eh-scadbuddy-store", "scadbuddy") == STORE
+    assert store_upload_source("s3", endpoint + "/", "eh-scadbuddy-store", "/scadbuddy/") == STORE
+    assert (
+        store_upload_source("s3", "http://minio:9000/s3", "b-1", "p/q")
+        == "http://minio:9000/s3/b-1/p/q/staging/"
+    )
+    for backend, url, bucket, prefix in [
+        ("local", endpoint, "eh-scadbuddy-store", "scadbuddy"),
+        ("bambuddy", endpoint, "eh-scadbuddy-store", "scadbuddy"),
+        ("s3", None, "eh-scadbuddy-store", "scadbuddy"),
+        ("s3", endpoint, None, "scadbuddy"),
+        ("s3", endpoint, "eh-scadbuddy-store", ""),
+        ("s3", "ftp://atl1.digitaloceanspaces.com", "eh-scadbuddy-store", "scadbuddy"),
+        ("s3", "https://user@atl1.digitaloceanspaces.com", "eh-scadbuddy-store", "scadbuddy"),
+        ("s3", endpoint + "?x=1", "eh-scadbuddy-store", "scadbuddy"),
+        ("s3", endpoint, "eh-scadbuddy-store; script-src *", "scadbuddy"),
+        ("s3", endpoint, "eh-scadbuddy-store", "scadbuddy; script-src *"),
+        ("s3", endpoint + "/a b", "eh-scadbuddy-store", "scadbuddy"),
+    ]:
+        assert store_upload_source(backend, url, bucket, prefix) is None, (url, bucket, prefix)
+
+
+def _page(tmp_path: Path, **csp: object) -> TestClient:
+    dist = tmp_path / "dist"
+    dist.mkdir(exist_ok=True)
+    (dist / "index.html").write_text("<!doctype html><title>ScadBuddy</title>", encoding="utf-8")
+    app = FastAPI()
+    install_problem_handlers(app)
+    app.mount("/", SPAStaticFiles(dist, **csp), name="frontend")  # type: ignore[arg-type]
+    return TestClient(app)
+
+
+def test_the_page_lets_a_scan_photo_reach_the_store_staging_folder_only(tmp_path: Path) -> None:
+    """#8162: `connect-src` names the store's staging folder beside the footage's, and no
+    other directive changes."""
+    csp = (
+        _page(tmp_path, csp=page_csp(FOOTAGE, STORE))
+        .get("/scan")
+        .headers["content-security-policy"]
+    )
+    assert _directive(csp, "connect-src")[:4] == ["connect-src", "'self'", FOOTAGE, STORE]
+    assert "https://atl1.digitaloceanspaces.com" not in _directive(csp, "connect-src")
+    assert _directive(csp, "media-src")[:3] == ["media-src", "'self'", FOOTAGE]
+    assert STORE not in _directive(csp, "media-src")
+    only_store = page_csp(None, STORE)
+    assert _directive(only_store, "connect-src")[:3] == ["connect-src", "'self'", STORE]
+    assert _directive(only_store, "media-src") == _directive(PAGE_CSP, "media-src")
+
+
+def test_the_page_policy_follows_the_store_settings_at_each_response(tmp_path: Path) -> None:
+    """A policy read at each response follows a live setting; one that fails to read sends
+    the fallback."""
+    outcomes: list[str | Exception] = [
+        PAGE_CSP,
+        page_csp(None, STORE),
+        RuntimeError("settings unreadable"),
+    ]
+
+    def policy() -> str:
+        outcome = outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    client = _page(tmp_path, csp=policy, fallback_csp=page_csp(FOOTAGE))
+    assert client.get("/").headers["content-security-policy"] == PAGE_CSP
+    assert STORE in client.get("/").headers["content-security-policy"]
+    assert client.get("/").headers["content-security-policy"] == page_csp(FOOTAGE)

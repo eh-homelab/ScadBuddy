@@ -181,7 +181,7 @@ const SPOOL_3_TAG = '04:a1:b2:c3:d4:e5:f6'
 // #9041 — the photo of a label, where the device reads nothing itself.
 const NOT_FOUND = () => HttpResponse.json({ title: 'Not Found', status: 404, detail: 'not found' }, { status: 404 })
 const noDevices = () => server.use(http.get('/api/v1/devices', NOT_FOUND))
-const noPhotos = () => server.use(http.post('/api/v1/scan/images', NOT_FOUND))
+const noPhotos = () => server.use(http.post('/api/v1/scan/uploads', NOT_FOUND))
 /** jsdom draws nothing: a canvas that "draws" and makes a small JPEG, and a photo it can open. */
 function stubCanvas() {
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage: () => undefined } as unknown as CanvasRenderingContext2D)

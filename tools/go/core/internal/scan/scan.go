@@ -1,15 +1,20 @@
 // Package scan is area scan (#8155): a code scanned from a photo, decoded in core. The page
-// sends the photo's bytes (POST /api/v1/scan/images), core keeps them as a scan_image blob,
-// and POST /api/v1/scan/codes decodes every QR code, Data Matrix, EAN, UPC and Code 128 in
+// puts the photo in the blob store itself (#8162): POST /api/v1/scan/uploads answers a
+// presigned PUT of a scan_image blob, the page PUTs the bytes to the store, and
+// POST /api/v1/scan/uploads/{upload_id}/commit indexes them and checks that they are a photo.
+// POST /api/v1/scan/codes decodes every QR code, Data Matrix, EAN, UPC and Code 128 in
 // it and resolves each text: a spool label's payload names its spool, a place label's
 // address or a typed code what GET /api/v1/codes/{code} names, and any other text the one
 // thing whose property value equals it (#8470, codes.Resolve). Each scan is a code_scans
 // row that holds its photo in blob_refs (holder code_scan) until the scan is deleted, so the
 // photo is shown again and a failed decode can be decoded again.
 //
-// The page cannot PUT the photo to the bucket itself: the bucket's CORS rule and the app's
-// CSP admit only the storefront. So core takes the bytes and stores them with
-// blobstore.Put, the commit's own steps without a staging object.
+// The upload is the blob API's (blobstore.BeginUpload, CommitUpload), for the person who
+// asks: only that caller commits it. A caller that holds the bytes, as the agent's label
+// draft does, may still send them in POST /api/v1/scan/images, which stores them with
+// blobstore.Put. The page's CSP admits the store's staging folder
+// (backend/scadbuddy/api/static.py `store_upload_source`) and the bucket's CORS rule admits
+// the page's origins (eh-homelab/clusters infra/do-spaces/scadbuddy-store).
 //
 // Record is the same scan for a Go caller that holds the bytes already (#8157's result
 // route): no person-auth upload step.
@@ -23,6 +28,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
@@ -58,6 +64,10 @@ const (
 	// listMax is the most scans a list answers.
 	listMax = 100
 	bodyMax = 4 << 10
+	// headMax is how much of a committed photo is read to check its type: image.DecodeConfig
+	// reads a JPEG's segments up to its frame header, past any EXIF or ICC segment the
+	// page's re-encode keeps.
+	headMax = 1 << 20
 	// reuseWindow is how long a scan of a photo answers its actor's next scan of that
 	// photo from the same source, when that scan asks for it (Input.Reuse).
 	reuseWindow = 5 * time.Minute
@@ -100,8 +110,10 @@ func (s *Scans) Public() []auth.Public {
 		}
 	}
 	return []auth.Public{
-		// The bytes come through core until the page can PUT a presigned upload (#8162).
+		// The agent's label draft sends the bytes it holds (agent/src/tools/filament.ts).
 		route("POST", "/api/v1/scan/images", s.upload, blobstore.Kinds[Kind], false),
+		route("POST", "/api/v1/scan/uploads", s.begin, bodyMax, false),
+		route("POST", "/api/v1/scan/uploads/{upload_id}/commit", s.commit, 0, false),
 		route("POST", "/api/v1/scan/codes", s.codes, bodyMax, false),
 		route("GET", "/api/v1/scan/scans", s.list, 0, false),
 		route("GET", "/api/v1/scan/scans/{id}", s.get, 0, false),
@@ -118,7 +130,7 @@ type Image struct {
 	MediaType string `json:"media_type"`
 }
 
-// Stored is the answer to an upload.
+// Stored is the answer to an upload's commit.
 type Stored struct {
 	Image
 	SHA256 string `json:"sha256"`
@@ -487,6 +499,81 @@ func (s *Scans) upload(r *http.Request) (any, error) {
 		return nil, refused(http.StatusUnprocessableEntity, "image_not_supported", "the body is empty: send the photo's bytes")
 	}
 	return s.Store(r.Context(), body)
+}
+
+// uploadKinds are the kinds a scan's upload takes, with the blob store's limit.
+var uploadKinds = map[string]int64{Kind: blobstore.Kinds[Kind]}
+
+var sha256Pattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// mediaTypeNames are the photo types an upload may declare: the ones sniff reads.
+var mediaTypeNames = map[string]bool{"image/jpeg": true, "image/png": true, "image/webp": true}
+
+// uploader is the blob store's caller name of the request's person (or service, or no one):
+// only the same caller commits the upload.
+func uploader(ctx context.Context) string {
+	if actor := actorOf(ctx); actor != nil {
+		return "scan:" + *actor
+	}
+	return "scan:"
+}
+
+// begin answers a presigned PUT of the photo: {size, sha256, media_type}, the type JPEG, PNG
+// or WebP. The store signs all three in, so the PUT carries exactly those bytes.
+func (s *Scans) begin(r *http.Request) (any, error) {
+	body, err := crud.ReadBody(r, "size", "sha256", "media_type")
+	if err != nil {
+		return nil, err
+	}
+	size := body.Int("size", 0)
+	sum := body.Match("sha256", 64, 64, sha256Pattern)
+	mediaType := body.Text("media_type", 1, 129)
+	if err := body.Err(); err != nil {
+		return nil, err
+	}
+	switch {
+	case strings.HasPrefix(mediaType, "image/hei") || mediaType == "image/avif":
+		return nil, refused(http.StatusUnsupportedMediaType, "image_not_supported", errHEIC.Error())
+	case !mediaTypeNames[mediaType]:
+		return nil, refused(http.StatusUnsupportedMediaType, "image_not_supported", "send a JPEG, PNG or WebP photo")
+	case size == 0:
+		return nil, refused(http.StatusUnprocessableEntity, "image_not_supported", "the photo is empty")
+	}
+	return s.Blobs.BeginUpload(r.Context(), uploader(r.Context()), uploadKinds, Kind, size, sum, mediaType)
+}
+
+// commit indexes the upload, then reads the photo's head: bytes that are no JPEG, PNG or
+// WebP are a 415 (reason image_not_supported), and the blob, which nothing holds, goes in the
+// store's sweep. The media type answered is the one the bytes are.
+func (s *Scans) commit(r *http.Request) (any, error) {
+	ctx := r.Context()
+	done, err := s.Blobs.CommitUpload(ctx, uploader(ctx), uploadKinds, r.PathValue("upload_id"))
+	if err != nil {
+		return nil, err
+	}
+	head, err := s.head(ctx, done.Key)
+	if err != nil {
+		return nil, err
+	}
+	p, err := sniff(head)
+	if err != nil {
+		return nil, refused(http.StatusUnsupportedMediaType, "image_not_supported", err.Error())
+	}
+	return Stored{Image: Image{Key: done.Key, MediaType: p.MediaType}, SHA256: done.SHA256, Size: done.Size}, nil
+}
+
+// head is at most headMax of the photo key's first bytes.
+func (s *Scans) head(ctx context.Context, key string) ([]byte, error) {
+	stream, _, err := s.Blobs.OpenKey(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	defer stream.Close()
+	head, err := io.ReadAll(io.LimitReader(stream, headMax))
+	if err != nil {
+		return nil, refused(http.StatusServiceUnavailable, "store_unavailable", "the photo could not be read")
+	}
+	return head, nil
 }
 
 // input reads a body's source, fallback when it names none, and its location.

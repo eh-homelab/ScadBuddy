@@ -40,9 +40,9 @@ const codeOf = (scan: CodeScan) => {
  * read wins. A read's answer is dropped once the box left the page, or once `generation` (the
  * box's own count of keystrokes) changed after the read began: what the person typed wins.
  *
- * #9041 — "Attach a photo" goes last, on every device: the photo is kept (`POST /scan/images`)
+ * #9041 — "Attach a photo" goes last, on every device: the photo is kept (`storeScanImage`)
  * and decoded on the server (`POST /scan/codes`), as `CodeWay`'s photo is, and its code takes
- * the path of a read, under the same newest-read rules. A 404 on the photo route takes it out
+ * the path of a read, under the same newest-read rules. A 404 with no reason on the photo routes takes it out
  * (`noPhotoRoute`). The button hides only when the device reads nothing itself, core pairs no phones and reads no
  * photos; then a line says why, also on a box that starts so.
  */
@@ -166,14 +166,12 @@ export function SpoolScanButton({
   async function readPhoto(file: File, close: () => void) {
     const mine = newRead()
     let scan: CodeScan
-    let stored = false
     try {
       const { key } = await storeScanImage(await jpegOf(file))
-      stored = true
       scan = await decodeScan({ key, source: 'file', location: null })
     } catch (cause) {
       // The core area is off: no photo route on this server.
-      if (noPhotoRoute(cause, stored)) {
+      if (noPhotoRoute(cause)) {
         markPhotosMissing()
         if (!mounted.current) return
         setPhotos(false)
@@ -189,7 +187,7 @@ export function SpoolScanButton({
     onRead(code)
   }
 
-  /** "Attach a photo", last in the scanner. A 404 on the photo route takes it out. */
+  /** "Attach a photo", last in the scanner. A 404 with no reason on the photo routes takes it out. */
   const photoWay = (close: () => void) => <PhotoWay onPhoto={(file) => readPhoto(file, close)} />
 
   return (

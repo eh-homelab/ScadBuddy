@@ -7,9 +7,9 @@ export const reasonOf = (cause: unknown, fallback: string) => (cause instanceof 
 export const withDetail = (lead: string, detail: string) => `${lead}: ${detail}${/[.!?…]$/.test(detail.trimEnd()) ? '' : '.'}`
 
 /**
- * Whether a photo's failure says that this server has no photo route: a 404 on the store, or a
- * 404 with no reason or code on the decode. A decode's 404 with a reason (`image_not_found`) is
- * one photo that went missing, and the route is there. `stored` is whether the store answered.
+ * Whether a photo's failure says that this server has no photo route: a 404 with no reason or
+ * code, on the upload, its commit or the decode. A 404 with a reason (`upload_not_found`,
+ * `image_not_found`) is one upload or photo that went missing, and the route is there.
  */
-export const noPhotoRoute = (cause: unknown, stored: boolean) =>
-  cause instanceof ApiError && cause.status === 404 && (!stored || (cause.problem.reason === undefined && cause.problem.code === undefined))
+export const noPhotoRoute = (cause: unknown) =>
+  cause instanceof ApiError && cause.status === 404 && cause.problem.reason === undefined && cause.problem.code === undefined

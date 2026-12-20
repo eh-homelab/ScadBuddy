@@ -17,19 +17,36 @@ interface Photo {
   type: string
 }
 
-const state: { photos: Map<string, Photo>; scans: CodeScan[]; queued: { format: string; text: string }[][] } = {
+/** An upload core signed (`POST /scan/uploads`): what the PUT must carry, and the bytes it did. */
+interface Upload {
+  size: number
+  sha256: string
+  type: string
+  put: ArrayBuffer | null
+}
+
+const state: { photos: Map<string, Photo>; uploads: Map<string, Upload>; scans: CodeScan[]; queued: { format: string; text: string }[][] } = {
   photos: new Map(),
+  uploads: new Map(),
   scans: [],
   queued: [],
 }
 
 export function reset(): void {
   state.photos = new Map()
+  state.uploads = new Map()
   state.scans = []
   state.queued = []
 }
 
-/** Whether a photo with this key was stored (`POST /scan/images`), as core's `store_blobs` lookup of a `scan_image` key answers (#8271). */
+/**
+ * #8162 — the mock store's staging folder, where the page PUTs a photo with core's presigned URL.
+ * In production the bucket is another origin, which the page's CSP names in `connect-src`; here
+ * it is the page's own, as `vite preview` sends `page-csp.txt`, which names no bucket.
+ */
+export const SCAN_BUCKET = '/mock-bucket/scan-staging'
+
+/** Whether a photo with this key was stored (a committed upload), as core's `store_blobs` lookup of a `scan_image` key answers (#8271). */
 export const hasScanImage = (key: string): boolean => state.photos.has(key)
 
 /** The codes the next scan reads, one list per scan, in order. */
@@ -61,17 +78,51 @@ async function sha256(bytes: ArrayBuffer): Promise<string> {
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('')
 }
 
+const SCAN_MAX_BYTES = 12 << 20
+
+const hexBytes = (hex: string) => Array.from({ length: hex.length / 2 }, (_, i) => parseInt(hex.slice(i * 2, i * 2 + 2), 16))
+
 export const handlers = [
-  http.post('/api/v1/scan/images', async ({ request }) => {
+  // core's begin (`internal/scan` `begin`): the type is declared, and the store signs the size and SHA-256 in.
+  http.post('/api/v1/scan/uploads', async ({ request }) => {
+    const body = (await request.json()) as { size?: number; sha256?: string; media_type?: string }
+    const type = body.media_type ?? ''
+    if (/^image\/(hei|avif)/.test(type)) return problem(415, 'image_not_supported', 'a HEIC, HEIF or AVIF photo is not read here: send a JPEG, PNG or WebP')
+    if (!/^image\/(jpeg|png|webp)$/.test(type)) return problem(415, 'image_not_supported', 'send a JPEG, PNG or WebP photo')
+    if (!body.size) return problem(422, 'image_not_supported', 'the photo is empty')
+    if (body.size > SCAN_MAX_BYTES) return problem(413, 'upload_too_large', 'the photo is larger than 12 MiB')
+    if (!/^[0-9a-f]{64}$/.test(body.sha256 ?? '')) return problem(422, 'invalid_input', 'sha256 is 64 lower-case hex digits')
+    const id = newId()
+    state.uploads.set(id, { size: body.size, sha256: body.sha256!, type, put: null })
+    return HttpResponse.json({
+      upload_id: id,
+      url: `${SCAN_BUCKET}/${id}?X-Amz-Signature=mock`,
+      headers: { 'Content-Type': type, 'x-amz-acl': 'private', 'x-amz-checksum-sha256': btoa(String.fromCharCode(...hexBytes(body.sha256!))) },
+      expires_at: new Date(Date.now() + 15 * 60_000).toISOString(),
+    })
+  }),
+
+  // The store: a PUT whose bytes, type or checksum are not what core signed is refused, as S3 refuses it.
+  http.put(`${SCAN_BUCKET}/:id`, async ({ request, params }) => {
+    const upload = state.uploads.get(String(params.id))
+    if (!upload) return new HttpResponse(null, { status: 403 })
     const bytes = await request.arrayBuffer()
-    const type = request.headers.get('Content-Type') ?? ''
-    if (bytes.byteLength === 0 || !/^image\/(jpeg|png|webp)$/.test(type)) {
-      return problem(415, 'image_not_supported', 'the body is not a JPEG, PNG or WebP image')
+    if (bytes.byteLength !== upload.size || request.headers.get('Content-Type') !== upload.type || (await sha256(bytes)) !== upload.sha256) {
+      return new HttpResponse(null, { status: 400 })
     }
-    const sum = await sha256(bytes)
-    const key = `scan_image-${sum}`
-    state.photos.set(key, { bytes, type })
-    return HttpResponse.json({ key, media_type: type, sha256: sum, size: bytes.byteLength })
+    upload.put = bytes
+    return new HttpResponse(null, { status: 200 })
+  }),
+
+  // core's commit. Core reads the photo's type from its bytes; the mock reads no image, so it keeps the declared type.
+  http.post('/api/v1/scan/uploads/:id/commit', ({ params }) => {
+    const upload = state.uploads.get(String(params.id))
+    if (!upload) return problem(404, 'upload_not_found', 'no such upload')
+    if (!upload.put) return problem(409, 'upload_not_received', 'nothing was uploaded for this upload')
+    const type = upload.type
+    const key = `scan_image-${upload.sha256}`
+    state.photos.set(key, { bytes: upload.put, type })
+    return HttpResponse.json({ key, media_type: type, sha256: upload.sha256, size: upload.size })
   }),
 
   http.post('/api/v1/scan/codes', async ({ request }) => {

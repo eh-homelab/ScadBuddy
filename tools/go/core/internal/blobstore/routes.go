@@ -75,7 +75,8 @@ const uploadMax = 256 << 20
 
 // UploadKinds are the kinds a service may upload through area blobs' presigned URL (POST /uploads),
 // each with the most bytes one blob of it holds. A presigned upload reads no bytes at
-// begin, so a scan's photo, whose type Put reads from its bytes, is not one. A render's
+// begin, so a scan's photo, whose type is read from its bytes, goes through area scan's own
+// routes, whose commit reads them (internal/scan). A render's
 // piece and output (#8584) are the render worker's, which stores them through this area
 // rather than with the store's keys. A mesh repair's repaired file (#10217) is the render
 // worker's too: its pod reaches the API on the CRUD port only.
