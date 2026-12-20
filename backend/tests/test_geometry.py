@@ -1395,3 +1395,31 @@ def test_a_turned_build_item_has_no_placed_offset() -> None:
         for name, data in files.items():
             archive.writestr(name, data)
     assert analyze_3mf(io.BytesIO(out.getvalue())).placed_offset is None
+
+
+def test_build_items_that_move_alike_give_their_move() -> None:
+    from tests.support.plate_document_fixtures import declared_objects
+
+    # Both of the plate's build items move their object by 114, 123, 0 (#10994).
+    assert analyze_3mf(io.BytesIO(declared_objects())).placed_offset == (114.0, 123.0, 0.0)
+
+
+def test_build_items_that_move_apart_have_no_placed_offset() -> None:
+    from tests.support.plate_document_fixtures import declared_objects
+
+    with zipfile.ZipFile(io.BytesIO(declared_objects())) as archive:
+        files = {name: archive.read(name) for name in archive.namelist()}
+    root = files["3D/3dmodel.model"].decode()
+    # The second item moves 50 mm further in x than the first, so no one move places the
+    # plate (#10994).
+    apart = root.replace(
+        '<item objectid="5" transform="1 0 0 0 1 0 0 0 1 114 123 0"',
+        '<item objectid="5" transform="1 0 0 0 1 0 0 0 1 164 123 0"',
+    )
+    assert apart != root
+    files["3D/3dmodel.model"] = apart.encode()
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        for name, data in files.items():
+            archive.writestr(name, data)
+    assert analyze_3mf(io.BytesIO(out.getvalue())).placed_offset is None
