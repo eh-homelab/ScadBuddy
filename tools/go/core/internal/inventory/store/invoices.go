@@ -142,6 +142,17 @@ func dateOf(field, s string) error {
 	return nil
 }
 
+// receivedDateOf is dateOf for a line's or an owed receive's received_at, refused here
+// when the receive would refuse it (receivedNotFuture on the day's midnight UTC, as
+// Confirmer.receive books it), so the 422 names the field where it is entered (#11018).
+func receivedDateOf(s string) error {
+	if err := dateOf("received_at", s); err != nil {
+		return err
+	}
+	at, _ := time.Parse(time.DateOnly, s)
+	return receivedNotFuture(&at)
+}
+
 func currencyOf(s string) error {
 	if !currencyText.MatchString(s) {
 		return badInput("currency is three capital letters: %q", s)

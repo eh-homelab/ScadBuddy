@@ -66,7 +66,7 @@ func (c Confirmer) ReceiveOwed(ctx context.Context, tx pgx.Tx, invoiceID, lineID
 		return wire.InvoiceLine{}, badInput("units is above 0 with at most six places: %s", in.Units)
 	}
 	if in.ReceivedAt != nil {
-		if err := dateOf("received_at", *in.ReceivedAt); err != nil {
+		if err := receivedDateOf(*in.ReceivedAt); err != nil {
 			return wire.InvoiceLine{}, err
 		}
 	}

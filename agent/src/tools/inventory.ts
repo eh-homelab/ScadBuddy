@@ -393,7 +393,8 @@ export const inventoryTools = [
       '`unit_cost_minor` or `total_cost_minor` (for the whole `qty`), not both, in minor units of `currency` (the shop\'s ' +
       'when absent). With no cost, or a cost in another currency, the lot opens at 0 with `cost_unknown` (a foreign cost ' +
       "is kept as `foreign_unit_cost_minor`); set its cost later with inventory_lot_update. An `each` item takes whole " +
-      'quantities only (422 `bad_quantity`). Only for an item counted in lots (409 `wrong_counting`; ' +
+      'quantities only (422 `bad_quantity`). `received_at` (ISO 8601 with a time zone) is when it came, now when absent; ' +
+      'more than a day ahead is 422 `bad_input`. Only for an item counted in lots (409 `wrong_counting`; ' +
       '`step_not_applicable` for an item whose class has no receive, such as a service). Writes ScadBuddy only.' +
       INVENTORY_UI_PATH_NOTE,
     input: z.object({

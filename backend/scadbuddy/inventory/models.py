@@ -565,7 +565,8 @@ class ReceiveLot(BaseModel):
     or `total_cost_minor` (for the whole quantity), in `currency` (the shop's
     `orders_currency` when absent); with neither, or in another currency, the lot opens
     with its cost unknown (R-7067-11, D11). A cost in another currency is kept as
-    `foreign_unit_cost_minor` (R-P2-11)."""
+    `foreign_unit_cost_minor` (R-P2-11). `received_at` is when it came, the receive's own
+    time when absent; more than a day ahead is 422 `bad_input` (#11018)."""
 
     model_config = ConfigDict(extra="forbid")
 
