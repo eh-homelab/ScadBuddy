@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { HttpResponse, http } from 'msw'
 import { Route, Routes } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -14,6 +14,7 @@ import { ITEM_APPROVED, ORDER_ACCEPTED } from '../../mocks/features/orders/state
 import { renderPage } from '../../test/utils'
 import { choose } from '../../test/select'
 import { ItemPage } from './ItemPage'
+import { dayStart, dayText } from './format'
 
 function render(id: string, hash = '') {
   return renderPage(
@@ -350,6 +351,31 @@ describe('ItemPage (#7067)', () => {
     await user.click(within(form).getByRole('button', { name: 'Receive units' }))
     await waitFor(() => expect(within(form).getByRole('alert')).toHaveTextContent('Another unit of this item has that serial.'))
     expect(bodyOf('receiveUnits')).toEqual([{ count: 2, serials: ['HS-0009', 'HS-0001'] }])
+  })
+
+  it('receives units on the day they came (#7915)', async () => {
+    const { user } = render(INVENTORY.NOZZLE)
+    await screen.findByRole('table', { name: 'Units' })
+    await user.click(screen.getByRole('button', { name: 'Receive' }))
+    const form = screen.getByRole('form', { name: 'Receive units' })
+    fireEvent.change(within(form).getByLabelText('Arrived on'), { target: { value: '2026-09-28' } })
+    await user.click(within(form).getByRole('button', { name: 'Receive units' }))
+    const at = dayStart('2026-09-28')!
+    await waitFor(() => expect(bodyOf('receiveUnits')).toEqual([{ count: 1, received_at: at }]))
+    const made = inventoryMock.units.find((u) => u.received_at === at)!
+    expect(inventoryMock.moves.find((m) => m.unit_id === made.id && m.kind === 'receive')?.at).toBe(at)
+  })
+
+  it("moves a lot's received date and its receive move (#7915)", async () => {
+    const { user } = render(INVENTORY.HOOK)
+    const row = await screen.findByTestId(`lot-row-${INVENTORY.HOOK_LOT}`)
+    await user.click(within(row).getByRole('button', { name: 'Edit date' }))
+    fireEvent.change(within(row).getByLabelText('Received on'), { target: { value: '2026-10-01' } })
+    await user.click(within(row).getByRole('button', { name: 'Save date' }))
+    const at = dayStart('2026-10-01')!
+    await waitFor(() => expect(within(screen.getByTestId(`lot-row-${INVENTORY.HOOK_LOT}`)).getByText(dayText(at))).toBeInTheDocument())
+    expect(bodyOf('patchLot')).toEqual([{ received_at: at }])
+    expect(inventoryMock.moves.find((m) => m.lot_id === INVENTORY.HOOK_LOT && m.kind === 'receive')?.at).toBe(at)
   })
 
   it('adds an offer, and links the suppliers page from the form', async () => {

@@ -15,7 +15,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { inventoryApi, type SettableStatus, type Unit } from './api'
-import { dayText, lifeText, minorShown, SETTABLE_STATUSES, STATUS_LABELS } from './format'
+import { dayStart, dayText, dayValue, lifeText, minorShown, SETTABLE_STATUSES, STATUS_LABELS } from './format'
 import { PlaceSelect, PlacesError } from './PlaceSelect'
 import { placeName, usePlaces, type Place } from './places'
 import { StillWorking } from './StillWorking'
@@ -137,12 +137,16 @@ export function UnitPage() {
   )
 }
 
-/** R-P2-38 — a unit's name, serial and place after it was received (`PATCH /inventory/units/{id}`). */
+/**
+ * R-P2-38 — a unit's name, serial and place after it was received, and its received date
+ * (#7915), sent only when the day changed (`PATCH /inventory/units/{id}`).
+ */
 function DetailsForm({ unit, places, onChanged }: { unit: Unit; places: Place[]; onChanged: (unit: Unit) => void }) {
   const id = useId()
   const [name, setName] = useState(unit.name)
   const [serial, setSerial] = useState(unit.serial ?? '')
   const [place, setPlace] = useState<string | null>(unit.location_id)
+  const [day, setDay] = useState(dayValue(unit.received_at))
   const { busy, running, press } = usePress()
   const [error, setError] = useState<string | null>(null)
   const [saved, setSaved] = useState(false)
@@ -151,8 +155,10 @@ function DetailsForm({ unit, places, onChanged }: { unit: Unit; places: Place[];
     event.preventDefault()
     setError(null)
     setSaved(false)
+    const received = day === dayValue(unit.received_at) ? null : dayStart(day)
+    if (day !== dayValue(unit.received_at) && received === null) return setError('Pick the day the unit came.')
     try {
-      const body = { name: name.trim(), serial: serial.trim() || null, location_id: place }
+      const body = { name: name.trim(), serial: serial.trim() || null, location_id: place, ...(received ? { received_at: received } : {}) }
       onChanged(await press((o) => inventoryApi.patchUnit(unit.id, body, o), body))
       setSaved(true)
     } catch (cause) {
@@ -175,6 +181,10 @@ function DetailsForm({ unit, places, onChanged }: { unit: Unit; places: Place[];
           <Label htmlFor={`${id}-place`}>Place</Label>
           <PlaceSelect id={`${id}-place`} label="Place" places={places} value={place} onChange={setPlace} />
         </div>
+        <div className="flex flex-col gap-1">
+          <Label htmlFor={`${id}-received`}>Received on</Label>
+          <Input id={`${id}-received`} type="date" className="w-40" max={dayValue(new Date())} value={day} onChange={(e) => setDay(e.target.value)} />
+        </div>
         <Button type="submit" size="sm" disabled={busy}>
           Save unit
         </Button>
@@ -184,7 +194,7 @@ function DetailsForm({ unit, places, onChanged }: { unit: Unit; places: Place[];
           </span>
         )}
       </div>
-      <p className="text-muted-foreground">A serial is unique within the item. No stock moves.</p>
+      <p className="text-muted-foreground">A serial is unique within the item. A new received date moves the unit's receive with it; no other stock moves.</p>
       {running && <StillWorking id={running.id} href={activityHref(running.id)} />}
       {error && (
         <p role="alert" className="text-warn">

@@ -240,13 +240,19 @@ func (f *Flow) Repoint(ctx context.Context, tx pgx.Tx, kind, gone, kept string, 
 }
 
 // LotUpdate is phase 2 update_lot in one transaction (C30): the note (store.UpdateLot, which
-// locks the lot as update_lot does), the cost (SetLotCost), and the place (the move step).
+// locks the lot as update_lot does), the cost (SetLotCost), the received date
+// (SetReceivedAt), and the place (the move step).
 func (f *Flow) LotUpdate(ctx context.Context, tx pgx.Tx, lotID string, p wire.LotPatch, by store.Actor) (wire.Lot, error) {
 	if err := store.UpdateLot(ctx, tx, lotID, p.Note); err != nil {
 		return wire.Lot{}, err
 	}
 	if p.UnitCostMinor != nil {
 		if _, err := store.SetLotCost(ctx, tx, lotID, *p.UnitCostMinor); err != nil {
+			return wire.Lot{}, err
+		}
+	}
+	if p.ReceivedAt != nil {
+		if err := store.SetReceivedAt(ctx, tx, store.Target{Lot: lotID}, *p.ReceivedAt); err != nil {
 			return wire.Lot{}, err
 		}
 	}
@@ -260,10 +266,15 @@ func (f *Flow) LotUpdate(ctx context.Context, tx pgx.Tx, lotID string, p wire.Lo
 }
 
 // UnitUpdate is phase 2 update_unit in one transaction (C30): the name and the serial
-// (store.UpdateUnit), and the place (the move step).
+// (store.UpdateUnit), the received date (SetReceivedAt), and the place (the move step).
 func (f *Flow) UnitUpdate(ctx context.Context, tx pgx.Tx, unitID string, p wire.UnitPatch, by store.Actor) (wire.Unit, error) {
 	if err := store.UpdateUnit(ctx, tx, unitID, p.Name, p.Serial); err != nil {
 		return wire.Unit{}, err
+	}
+	if p.ReceivedAt != nil {
+		if err := store.SetReceivedAt(ctx, tx, store.Target{Unit: unitID}, *p.ReceivedAt); err != nil {
+			return wire.Unit{}, err
+		}
 	}
 	if p.LocationID.Set {
 		if err := f.Move(ctx, tx, store.Target{Unit: unitID}, handlers.MoveIn{LocationID: p.LocationID.Value, By: by}); err != nil {

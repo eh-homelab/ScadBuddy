@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { Route, Routes } from 'react-router'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { resetMockState } from '../../mocks/handlers'
@@ -9,6 +9,7 @@ import { choose } from '../../test/select'
 import { confirmInvoice, createInvoice } from '../../api/purchasing'
 import { SUPPLIER } from '../../mocks/features/purchasingSeed'
 import { UnitPage } from './UnitPage'
+import { dayStart, dayText } from './format'
 
 function render(id: string) {
   return renderPage(
@@ -83,5 +84,21 @@ describe('UnitPage (#7067)', () => {
     expect(await screen.findByRole('heading', { level: 1, name: 'Hardened steel nozzle 0.4 HS-0009' })).toBeInTheDocument()
     expect(inventoryMock.bodies.filter((b) => b.route === 'patchUnit').map((b) => b.body)).toEqual([{ name: 'Left nozzle', serial: 'HS-0009', location_id: L.SHELF_A }])
     expect(screen.getByRole('link', { name: 'Workshop / Shelf A' })).toHaveAttribute('href', `/filament/locations/${L.SHELF_A}`)
+  })
+
+  it('moves its received date, and sends none when the day is unchanged (#7915)', async () => {
+    const { user } = render(INVENTORY.NOZZLE_UNIT)
+    await screen.findByRole('heading', { level: 1 })
+    const form = screen.getByRole('form', { name: 'Unit details' })
+    await user.click(within(form).getByRole('button', { name: 'Save unit' }))
+    await waitFor(() => expect(inventoryMock.bodies.filter((b) => b.route === 'patchUnit')).toHaveLength(1))
+    expect(inventoryMock.bodies.find((b) => b.route === 'patchUnit')?.body).not.toHaveProperty('received_at')
+    fireEvent.change(within(form).getByLabelText('Received on'), { target: { value: '2026-09-28' } })
+    await user.click(within(form).getByRole('button', { name: 'Save unit' }))
+    const at = dayStart('2026-09-28')!
+    await waitFor(() => expect(inventoryMock.bodies.filter((b) => b.route === 'patchUnit')).toHaveLength(2))
+    expect(inventoryMock.bodies.filter((b) => b.route === 'patchUnit')[1]?.body).toMatchObject({ received_at: at })
+    expect(await screen.findByText(dayText(at))).toBeInTheDocument()
+    expect(inventoryMock.moves.find((m) => m.unit_id === INVENTORY.NOZZLE_UNIT && m.kind === 'receive')?.at).toBe(at)
   })
 })

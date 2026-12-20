@@ -586,7 +586,8 @@ class ReceiveLot(BaseModel):
 
 class ReceiveUnits(BaseModel):
     """`count` units at `cost_minor` each, in the shop currency (unknown when absent).
-    `serials`, when given, has one entry per unit; a blank one is stored as null."""
+    `serials`, when given, has one entry per unit; a blank one is stored as null.
+    `received_at` is when they came, the receive's own time when absent (#7915)."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -595,6 +596,7 @@ class ReceiveUnits(BaseModel):
     serials: list[Annotated[Text, Field(max_length=200)]] | None = None
     location_id: UUID | None = None
     name: Text = Field(default="", max_length=200)
+    received_at: AwareDatetime | None = None
 
     @model_validator(mode="after")
     def _serials(self) -> ReceiveUnits:
@@ -659,24 +661,30 @@ class CountInput(BaseModel):
 
 class LotPatch(BaseModel):
     """The fields to change; an absent field keeps its value. `unit_cost_minor` makes the
-    lot's cost known now and moves no past move (D14); `location_id` null clears it."""
+    lot's cost known now and moves no past move (D14); `location_id` null clears it.
+    `received_at` moves the lot's received date and its `receive` move with it; a date
+    after another of the lot's moves is 422 `bad_input` (#7915)."""
 
     model_config = ConfigDict(extra="forbid")
 
     unit_cost_minor: Decimal | None = Field(default=None, ge=0, max_digits=20, decimal_places=6)
     location_id: UUID | None = None
     note: Text | None = Field(default=None, max_length=4000)
+    received_at: AwareDatetime | None = None
 
 
 class UnitPatch(BaseModel):
     """The fields to change; an absent field keeps its value. `serial` null or blank
-    clears it, as `location_id` null does."""
+    clears it, as `location_id` null does. `received_at` moves the unit's received date
+    and its `receive` move with it; a date after another of the unit's moves is 422
+    `bad_input` (#7915)."""
 
     model_config = ConfigDict(extra="forbid")
 
     name: Text | None = Field(default=None, max_length=200)
     serial: Text | None = Field(default=None, max_length=200)
     location_id: UUID | None = None
+    received_at: AwareDatetime | None = None
 
 
 class UnitStatusInput(BaseModel):

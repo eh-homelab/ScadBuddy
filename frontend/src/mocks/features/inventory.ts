@@ -694,6 +694,18 @@ function freeSerial(itemId: string, serial: string | null, own: string | null = 
   }
 }
 
+/**
+ * #7915 — a lot's or unit's received date and its `receive` move moved to `at`, as Go's
+ * `store.SetReceivedAt` does: a date after another of its moves is 422 `bad_input`.
+ */
+function setReceivedAt(target: MockLot | MockUnit, holder: 'lot_id' | 'unit_id', at: string): void {
+  const moves = inventoryMock.moves.filter((m) => m[holder] === target.id)
+  const first = moves.filter((m) => m.kind !== 'receive').map((m) => m.at).sort()[0]
+  if (first && new Date(at) > new Date(first)) throw new Refused(422, 'bad_input', `received_at is after this stock's first move since its receive (${first})`)
+  target.received_at = at
+  for (const m of moves) if (m.kind === 'receive') m.at = at
+}
+
 function move(fields: Partial<MockMove> & Pick<MockMove, 'item_id' | 'kind' | 'qty' | 'unit_cost' | 'cost_unknown'>): MockMove {
   const m: MockMove = { id: id(), at: now(), lot_id: null, unit_id: null, needs_review: false, reverses_move_id: null, reason: '', order_id: null, order_item_id: null, entity_id: null, ...fields }
   inventoryMock.moves.push(m)
@@ -703,7 +715,7 @@ function move(fields: Partial<MockMove> & Pick<MockMove, 'item_id' | 'kind' | 'q
 function openLot(itemId: string, qty: string, unitCost: string, unknown: boolean, origin: MockLot['origin'], fields: Partial<MockLot> = {}): MockLot {
   const lot: MockLot = { id: id(), item_id: itemId, location_id: null, received_qty: qty, unit_cost: unitCost, cost_unknown: unknown, cost_currency: null, foreign_unit_cost: null, origin, invoice_line_id: null, note: '', received_at: now(), ...fields }
   inventoryMock.lots.push(lot)
-  if (cmpDecimals(qty, '0') !== 0) move({ item_id: itemId, lot_id: lot.id, kind: 'receive', qty, unit_cost: lot.unit_cost, cost_unknown: lot.cost_unknown, reason: lot.note })
+  if (cmpDecimals(qty, '0') !== 0) move({ item_id: itemId, lot_id: lot.id, kind: 'receive', qty, unit_cost: lot.unit_cost, cost_unknown: lot.cost_unknown, reason: lot.note, at: lot.received_at })
   return lot
 }
 
@@ -732,7 +744,7 @@ function newUnit(itemId: string, cost: string, unknown: boolean, fields: Partial
     ...fields,
   }
   inventoryMock.units.push(unit)
-  move({ item_id: itemId, unit_id: unit.id, kind: 'receive', qty: '1', unit_cost: cost, cost_unknown: unknown })
+  move({ item_id: itemId, unit_id: unit.id, kind: 'receive', qty: '1', unit_cost: cost, cost_unknown: unknown, at: unit.received_at })
   return unit
 }
 
@@ -1310,6 +1322,7 @@ export const handlers = [
       if (input.unit_cost_minor != null) Object.assign(lot, { unit_cost: dec(input.unit_cost_minor), cost_unknown: false })
       if (input.note != null) lot.note = input.note
       if ('location_id' in input) lot.location_id = place(input.location_id)
+      if (input.received_at) setReceivedAt(lot, 'lot_id', input.received_at)
       return answerLot(lot)
     })
   }),
@@ -1349,7 +1362,7 @@ export const handlers = [
         const named = serials.filter((x): x is string => !!x)
         if (new Set(named).size < named.length) throw new Refused(409, 'serial_exists', 'another unit of the item has that serial')
         for (const serial of named) freeSerial(item.id, serial)
-        const made = serials.map((serial) => newUnit(item.id, cost ?? '0', cost === null, { serial, name: input.name ?? '', location_id: locationId }))
+        const made = serials.map((serial) => newUnit(item.id, cost ?? '0', cost === null, { serial, name: input.name ?? '', location_id: locationId, ...(input.received_at ? { received_at: input.received_at } : {}) }))
         return { units: made.map(answerUnit) }
       },
       201,
@@ -1367,6 +1380,7 @@ export const handlers = [
         unit.serial = serial
       }
       if ('location_id' in input) unit.location_id = place(input.location_id)
+      if (input.received_at) setReceivedAt(unit, 'unit_id', input.received_at)
       return answerUnit(unit)
     })
   }),

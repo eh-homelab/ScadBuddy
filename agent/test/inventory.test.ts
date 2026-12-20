@@ -501,6 +501,7 @@ describe('inventory tools', () => {
     )
     await runTool(tool('inventory_lot_receive'), { item_id: ITEM, qty: 100, total_cost_minor: 499, location_id: PLACE }, ctx())
     await runTool(tool('inventory_lot_update'), { lot_id: LOT, unit_cost_minor: '4.99', location_id: null }, ctx())
+    await runTool(tool('inventory_lot_update'), { lot_id: LOT, received_at: '2026-09-28T00:00:00-04:00' }, ctx())
     expect(firstText(await runTool(tool('inventory_lot_recost'), { lot_id: LOT }, ctx()))).toMatchObject({ item_ui_path: `/inventory/items/${ITEM}` })
     await runTool(tool('inventory_move_use'), { item_id: ITEM, qty: '2', lot_id: LOT, entity: 'printer:7', reason: 'fan' }, ctx())
     await runTool(tool('inventory_move_count'), { item_id: ITEM, on_hand: 40, note: 'shelf' }, ctx())
@@ -508,6 +509,7 @@ describe('inventory tools', () => {
     expect(calls).toEqual([
       `receive {"qty":100,"total_cost_minor":499,"location_id":"${PLACE}"}`,
       'patch {"unit_cost_minor":"4.99","location_id":null}',
+      'patch {"received_at":"2026-09-28T00:00:00-04:00"}',
       'recost',
       `use {"qty":"2","lot_id":"${LOT}","entity":"printer:7","reason":"fan"}`,
       'count {"on_hand":40,"note":"shelf"}',
@@ -567,13 +569,15 @@ describe('inventory tools', () => {
       http.patch(`${INV}/units/${UNIT}`, async ({ request }) => (await body('patch', request), HttpResponse.json({ id: UNIT, item_id: ITEM }))),
       http.post(`${INV}/units/${UNIT}/status`, async ({ request }) => (await body('status', request), HttpResponse.json({ id: UNIT, item_id: ITEM }))),
     )
-    const made = firstText(await runTool(tool('inventory_unit_receive'), { item_id: ITEM, count: 1, cost_minor: 2500, serials: ['S1'] }, ctx()))
+    const made = firstText(await runTool(tool('inventory_unit_receive'), { item_id: ITEM, count: 1, cost_minor: 2500, serials: ['S1'], received_at: '2026-09-28T12:00:00Z' }, ctx()))
     expect(made).toMatchObject({ units: [{ ui_path: `/inventory/units/${UNIT}` }] })
     await runTool(tool('inventory_unit_update'), { unit_id: UNIT, serial: null }, ctx())
+    await runTool(tool('inventory_unit_update'), { unit_id: UNIT, received_at: '2026-09-20T12:00:00Z' }, ctx())
     await runTool(tool('inventory_unit_status'), { unit_id: UNIT, status: 'in_service', entity: 'printer:7' }, ctx())
     expect(calls).toEqual([
-      'receive {"count":1,"cost_minor":2500,"serials":["S1"]}',
+      'receive {"count":1,"cost_minor":2500,"serials":["S1"],"received_at":"2026-09-28T12:00:00Z"}',
       'patch {"serial":null}',
+      'patch {"received_at":"2026-09-20T12:00:00Z"}',
       'status {"status":"in_service","entity":"printer:7"}',
     ])
     await expect(tool('inventory_unit_update').execute({ unit_id: UNIT }, ctx())).rejects.toThrow('nothing to change')

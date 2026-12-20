@@ -463,6 +463,13 @@ kinds are `receive`, `use`, `return`, `adjust`, `produce`, `transfer`, `sell`, `
 `scrap`; phase 2 writes the first four and the unit ones. A move holds a lot or a unit, never
 both (`stock_moves_one_holder`).
 
+A lot's or unit's `received_at` is the day it came (#7915). A lot receive and a unit receive
+take it (`received_at`, the receive's own time when absent; the forms' "Arrived on"), and
+`PATCH …/lots/{id}` and `PATCH …/units/{id}` move it later, with its `receive` move, so the
+move list and FIFO read the real date (Go `store.SetReceivedAt`). A date after another of the
+lot's or unit's moves is 422 `bad_input`. The item page's lot table ("Edit date") and the unit
+page's details form edit it as a day, sent as the start of that day where the person is.
+
 - **FIFO.** `StockStore.take` takes from the lots in receive order (`stock_lots_fifo`;
   `inventory/stock.py:108` `_fifo`). A move that names a lot takes that lot first. If the lot
   holds less, the rest spills FIFO into the other lots. A named lot with nothing on hand is

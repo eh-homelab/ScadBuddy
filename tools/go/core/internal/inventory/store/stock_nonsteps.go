@@ -7,6 +7,7 @@ import (
 	"math/big"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -68,6 +69,31 @@ func UpdateLot(ctx context.Context, tx pgx.Tx, lotID string, note *string) error
 		return err
 	}
 	_, err = tx.Exec(ctx, `UPDATE stock_lots SET note = $1 WHERE id = $2::uuid`, *note, l.ID)
+	return err
+}
+
+// SetReceivedAt moves the received_at of a lot or a unit (t.Lot or t.Unit, which the caller
+// has locked) to at, and its receive move with it (#7915), so the move list and FIFO read
+// the real date. A date after another of its moves is refused, bad_input: the moves would
+// read out of order.
+func SetReceivedAt(ctx context.Context, tx pgx.Tx, t Target, at time.Time) error {
+	table, column, id := "stock_lots", "lot_id", t.Lot
+	if t.Unit != "" {
+		table, column, id = "stock_units", "unit_id", t.Unit
+	}
+	var first *time.Time
+	if err := tx.QueryRow(ctx, `SELECT min(at) FROM stock_moves WHERE `+column+` = $1::uuid
+		AND kind <> 'receive'`, id).Scan(&first); err != nil {
+		return err
+	}
+	if first != nil && at.After(*first) {
+		return badInput("received_at is after this stock's first move since its receive (%s)",
+			first.UTC().Format(time.RFC3339))
+	}
+	if _, err := tx.Exec(ctx, `UPDATE `+table+` SET received_at = $1 WHERE id = $2::uuid`, at, id); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `UPDATE stock_moves SET at = $1 WHERE `+column+` = $2::uuid AND kind = 'receive'`, at, id)
 	return err
 }
 
