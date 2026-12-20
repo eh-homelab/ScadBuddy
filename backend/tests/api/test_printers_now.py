@@ -649,15 +649,44 @@ def test_each_hms_code_has_bambu_studios_text_module_and_severity(
     (card,) = client.get(NOW).json()["printers"]
 
     shown = [
-        (n["code"], n["description_source"], n["listed"], n["module"], n["severity_label"])
+        (
+            n["code"],
+            n["description_source"],
+            n["listed"],
+            n["table"],
+            n["module"],
+            n["severity_label"],
+        )
         for n in card["hms"]
     ]
     assert shown == [
-        ("0300010000010007", "bambu_studio", True, "Motion controller", "fatal"),
-        ("0500060000020005", None, True, "Mainboard", "serious"),
-        ("0700220000020025", None, False, "AMS", "serious"),
+        ("0300010000010007", "bambu_studio", True, True, "Motion controller", "fatal"),
+        ("0500060000020005", None, True, True, "Mainboard", "serious"),
+        ("0700220000020025", None, False, True, "AMS", "serious"),
     ]
     assert card["hms"][0]["description"].startswith("The heatbed temperature is abnormal")
+
+
+def test_an_hms_code_of_a_printer_with_no_bambu_table_is_neither_listed_nor_tabled(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#10977: a printer whose type has no table of Bambu Studio's answers `table` false,
+    so the card does not call its code unknown."""
+    state: AppState = getattr(client.app.state, STATE_ATTR)  # type: ignore[attr-defined]
+    monkeypatch.setattr(state.settings, "slicer_profiles_dir", HMS_TABLES)
+    pid = _lan_printer(client, serial="22E00A000000001")
+    hms = [{"attr": 0x03000100, "code": 0x00010007}]
+    _registry(client).reports.put(pid, {"gcode_state": "PAUSE", "hms": hms}, datetime.now(UTC))
+
+    (card,) = client.get(NOW).json()["printers"]
+
+    (code,) = card["hms"]
+    assert (code["code"], code["listed"], code["table"], code["description_source"]) == (
+        "0300010000010007",
+        False,
+        False,
+        None,
+    )
 
 
 def test_a_lan_linked_virtual_printer_is_not_on_the_strip(client: TestClient) -> None:
