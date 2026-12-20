@@ -115,7 +115,7 @@ func checkLine(ctx context.Context, tx pgx.Tx, supplierID string, l wire.Invoice
 		r.kind = *l.Kind
 	}
 	if l.ReceivedAt != nil {
-		if err := dateOf("received_at", *l.ReceivedAt); err != nil {
+		if err := receivedDateOf(*l.ReceivedAt); err != nil {
 			return r, err
 		}
 		r.receivedAt = l.ReceivedAt

@@ -278,7 +278,7 @@ class ReceiveOwedInput(BaseModel):
     """A receive of a line's owed units (#8778): ``units`` came, at most what the line
     owes. Each ``adopt_ids`` entry is a lot, a unit or a spool that no invoice line has,
     which takes the line's unit cost instead of new stock. ``received_at`` is the day they
-    came, today when absent."""
+    came, today when absent; more than a day ahead is 422 `bad_input` (#11018)."""
 
     model_config = ConfigDict(extra="forbid")
 

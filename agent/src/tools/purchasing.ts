@@ -528,7 +528,7 @@ const generic: Tool[] = [
       "Receive `units` of a confirmed invoice line's `owed_units` (the part of a back-order that has come, #8778). Each unit " +
       "takes the line's `unit_cost`, which spreads its cost over the units received and owed. `adopt_ids` names lots, units " +
       'or spools that no invoice line has and that take that cost instead of new stock (invoice_candidates lists them); the rest ' +
-      'is received on `received_at` (a date), today when absent. The line then owes `units` less and has received `units` more. ' +
+      'is received on `received_at` (a date), today when absent; more than a day ahead is 422 `bad_input`. The line then owes `units` less and has received `units` more. ' +
       "Answers the line, whose `made` holds what this receive made or adopted. 409 `more_than_owed` (with the line's " +
       '`owed_units`) for more than it owes; 409 `invoice_not_confirmed` for a draft invoice; 404 `invoice_line_not_found`; 503 `owed_units_unavailable` while the API has not ' +
       'applied the owed-units migration. A receive that answers `still_running` may still land: read its operation with ' +

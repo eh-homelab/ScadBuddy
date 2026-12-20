@@ -578,4 +578,9 @@ func TestAReceivedDateTooFarAheadIsRefused(t *testing.T) {
 
 	unit := receiveSpool(f, "PLA-YLW", time.Date(2026, 11, 3, 0, 0, 0, 0, time.UTC))
 	wantBadInput(t, editReceivedAt(f, unit.ID, ahead))
+
+	// #11018: a lot's receive is refused alike (checkReceiveLot).
+	bolt := item(f, "hardware", "M3 bolt")
+	f.refused("inventory.ReceiveLot", 422, "bad_input", p("item_id", bolt),
+		map[string]any{"qty": "1", "received_at": ahead.UTC().Format(time.RFC3339)})
 }

@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
+	"time"
 
 	"go.temporal.io/sdk/testsuite"
 
@@ -133,6 +135,29 @@ func TestAReceiveOfMoreThanOwedIsRefused(t *testing.T) {
 		map[string]any{"units": "1"})
 	f.refused("inventory.InvoiceReceiveOwed", 422, "bad_input", p("invoice_id", id(invoice), "line_id", id(l)),
 		map[string]any{"units": "0"})
+}
+
+// #11018: a received_at past store.ReceivedAhead is refused where it is entered, on the
+// line's save and on an owed receive, not later by the confirm.
+func TestAReceivedDayTooFarAheadIsRefusedWhereItIsEntered(t *testing.T) {
+	f := newFixture(t)
+	ahead := time.Now().UTC().Add(store.ReceivedAhead + 48*time.Hour).Format(time.DateOnly)
+	tool := item(f, "tool", "Hex key")
+	body := invoiceBody(supplier(f, "Hexes Ltd"), "lines", []any{map[string]any{"description": "Hex key", "quantity": 1,
+		"unit_price": "100", "item_id": tool, "received_at": ahead}})
+	got := f.refused("inventory.InvoiceCreate", 422, "bad_input", nil, body)
+	if !strings.Contains(fmt.Sprint(got), "received_at") {
+		t.Fatalf("%v", got)
+	}
+
+	invoice, l := owedTools(f)
+	got = f.refused("inventory.InvoiceReceiveOwed", 422, "bad_input", p("invoice_id", id(invoice), "line_id", id(l)),
+		map[string]any{"units": "1", "received_at": ahead})
+	if !strings.Contains(fmt.Sprint(got), "received_at") {
+		t.Fatalf("%v", got)
+	}
+	tomorrow := time.Now().UTC().Add(24 * time.Hour).Format(time.DateOnly)
+	receiveOwed(f, id(invoice), id(l), 200, map[string]any{"units": "1", "received_at": tomorrow})
 }
 
 // An uncosted spool in adopt_ids takes the line's unit cost and the line, and is not
