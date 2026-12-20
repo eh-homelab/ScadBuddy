@@ -19,15 +19,17 @@ from scadbuddy.camera.relay import (
     LEAD_MARGIN,
     LEASE,
     LEASE_TICK,
+    OUTAGE_GRACE,
     RENEW_RETRY,
     STANDBY_PATH,
     UNSTATED_LEASE,
     Leadership,
     Relay,
     _keep_lease,
+    is_outage,
     leader_source,
 )
-from scadbuddy.crud.client import CrudClient, CrudUnavailableError
+from scadbuddy.crud.client import CrudClient, CrudRefusedError, CrudUnavailableError
 from tests.camera.support import FakeMtx, Token
 from tests.camera.test_relay import CRUD, FakeApi, source
 
@@ -44,6 +46,8 @@ class LeaseApi(FakeApi):
         self.lease_calls: list[str] = []
         #: The next lease calls that answer 503.
         self.lease_failures = 0
+        #: The next lease calls that the route refuses with a 422.
+        self.lease_refusals = 0
         #: While set, a lease call waits for it.
         self.lease_gate: asyncio.Event | None = None
         self.printer_reads = 0
@@ -63,6 +67,9 @@ class LeaseApi(FakeApi):
             if self.lease_failures > 0:
                 self.lease_failures -= 1
                 return httpx.Response(503, headers=CRUD, json={"detail": "down"})
+            if self.lease_refusals > 0:
+                self.lease_refusals -= 1
+                return httpx.Response(422, headers=CRUD, json={"detail": "refused"})
             me = (body["holder"], body["address"])
             held = False
             if body["action"] == "release":
@@ -100,6 +107,16 @@ def standby_relay(api: LeaseApi, mtx: FakeMtx) -> Relay:
         leading=False,
         leader_source=lambda address: leader_source(address, "reader", SecretStr("pw")),
     )
+
+
+async def ride_an_outage(api: LeaseApi, lease: Leadership, now: list[float]) -> None:
+    """Held at 100 by a lease of UNSTATED_LEASE (a 15 s lead): the route answers 503 to a
+    renew before the lead's deadline (114) and to one past it (116)."""
+    api.lease_failures = 2
+    for at in (114.0, 116.0):
+        now[0] = at
+        with pytest.raises(CrudUnavailableError):
+            await lease.step()
 
 
 def series(name: str, **labels: str) -> float | None:
@@ -203,7 +220,11 @@ async def test_the_new_leader_drops_its_standby_path_before_it_pulls() -> None:
     await b.aclose()
 
 
-async def test_a_leader_that_cannot_reach_the_api_stops_at_its_deadline() -> None:
+async def test_a_leader_rides_an_api_outage_until_its_grace_ends(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # #10877: while the lease route answers nothing, no other relay can take the lease, so
+    # the leader keeps pulling past its lead's deadline, for up to OUTAGE_GRACE.
     # The fake states no expires_in: the answer gives UNSTATED_LEASE, a 15 s lead.
     api = LeaseApi([source(P1)])
     mtx = FakeMtx()
@@ -212,14 +233,26 @@ async def test_a_leader_that_cannot_reach_the_api_stops_at_its_deadline() -> Non
     lease = Leadership(api.client(), a, "relay-a", "10.0.0.1", clock=lambda: now[0])
     await lease.step()
     assert a.leading()
-    api.lease_failures = 100
+    api.lease_failures = 1000
     now[0] = 114.0
     with pytest.raises(CrudUnavailableError):
         await lease.step()
     # 14 s after the last held answer was sent: it still leads.
     assert a.leading() and P1 in mtx.paths
-    # At 15 s the call gets no time at all: it is cut, and the relay stops pulling.
+    # At its lead's deadline the route still answers 503: it rides the outage.
     now[0] = 115.0
+    with caplog.at_level("WARNING", logger="scadbuddy.camera.relay"):
+        with pytest.raises(CrudUnavailableError):
+            await lease.step()
+        now[0] = 115.0 + OUTAGE_GRACE - 1.0
+        with pytest.raises(CrudUnavailableError):
+            await lease.step()
+    assert a.leading() and P1 in mtx.paths
+    assert caplog.text.count("keeps pulling for up to") == 1
+    assert lease.next_wait(LEASE_TICK) == RENEW_RETRY
+    # At the grace's end the call gets no time at all, and the relay stops pulling.
+    now[0] = 115.0 + OUTAGE_GRACE
+    assert lease.next_wait(LEASE_TICK) == 0.0
     with pytest.raises(TimeoutError):
         await lease.step()
     assert not a.leading()
@@ -228,16 +261,110 @@ async def test_a_leader_that_cannot_reach_the_api_stops_at_its_deadline() -> Non
     await a.aclose()
 
 
+async def test_a_leader_that_rides_an_outage_leads_on_once_the_route_holds_it_again() -> None:
+    api = LeaseApi([source(P1)])
+    mtx = FakeMtx()
+    a = standby_relay(api, mtx)
+    now = [100.0]
+    lease = Leadership(api.client(), a, "relay-a", "10.0.0.1", clock=lambda: now[0])
+    await lease.step()
+    await ride_an_outage(api, lease, now)
+    assert a.leading()
+    now[0] = 140.0
+    await lease.step()
+    assert a.leading() and P1 in mtx.paths
+    # A new lead from this answer's send, and back to the tick.
+    assert lease.next_wait(100.0) == pytest.approx(UNSTATED_LEASE - LEAD_MARGIN)
+    await a.aclose()
+
+
+async def test_a_leader_that_rides_an_outage_stops_when_another_relay_holds_the_lease() -> None:
+    # The route answers again, and another relay took the expired lease first: the leader
+    # stops at once and reads the new leader, so two relays pull for one call at most.
+    api = LeaseApi([source(P1)])
+    mtx = FakeMtx()
+    a = standby_relay(api, mtx)
+    now = [100.0]
+    lease = Leadership(api.client(), a, "relay-a", "10.0.0.1", clock=lambda: now[0])
+    await lease.step()
+    await ride_an_outage(api, lease, now)
+    assert a.leading()
+    api.holder = ("relay-b", "10.0.0.2")
+    now[0] = 117.0
+    await lease.step()
+    assert not a.leading()
+    assert set(mtx.paths) == {STANDBY_PATH}
+    await a.aclose()
+
+
+async def test_a_refusal_rides_no_outage() -> None:
+    # A route that answers, even with a refusal, can grant the lease to another relay: the
+    # leader stops at its lead's deadline, as before #10877.
+    api = LeaseApi([source(P1)])
+    mtx = FakeMtx()
+    a = standby_relay(api, mtx)
+    now = [100.0]
+    lease = Leadership(api.client(), a, "relay-a", "10.0.0.1", clock=lambda: now[0])
+    await lease.step()
+    api.lease_refusals = 1
+    now[0] = 114.0
+    with pytest.raises(CrudRefusedError):
+        await lease.step()
+    assert a.leading() and P1 in mtx.paths
+    assert lease.next_wait(LEASE_TICK) == RENEW_RETRY
+    now[0] = 115.0
+    assert lease.next_wait(LEASE_TICK) == 0.0
+    with pytest.raises(TimeoutError):
+        await lease.step()
+    assert not a.leading()
+    assert mtx.paths == {}
+    await a.aclose()
+
+
+async def test_a_refusal_while_riding_an_outage_stops_the_leader() -> None:
+    api = LeaseApi([source(P1)])
+    mtx = FakeMtx()
+    a = standby_relay(api, mtx)
+    now = [100.0]
+    lease = Leadership(api.client(), a, "relay-a", "10.0.0.1", clock=lambda: now[0])
+    await lease.step()
+    await ride_an_outage(api, lease, now)
+    assert a.leading()
+    api.lease_refusals = 1
+    now[0] = 117.0
+    with pytest.raises(CrudRefusedError):
+        await lease.step()
+    assert not a.leading()
+    assert mtx.paths == {}
+    await a.aclose()
+
+
+def test_only_a_route_that_answers_nothing_is_an_outage() -> None:
+    assert is_outage(CrudUnavailableError("503", "unavailable"))
+    assert is_outage(CrudUnavailableError("down", "database_unavailable"))
+    assert is_outage(CrudUnavailableError("gone", "unreached"))
+    assert is_outage(CrudUnavailableError("lost", "transport"))
+    assert is_outage(CrudUnavailableError("missing", "route_missing"))
+    assert is_outage(TimeoutError())
+    assert is_outage(httpx.ConnectError("refused"))
+    # The route answered: a stale credential, a refusal, an answer the relay cannot read.
+    assert not is_outage(CrudUnavailableError("401", "reexchange"))
+    assert not is_outage(CrudRefusedError(422, {}))
+    assert not is_outage(ValueError("not JSON"))
+
+
 async def test_a_leader_leads_until_the_end_its_held_answer_gives() -> None:
-    # #10482: core's answer says how long the lease has left. The leader stops LEAD_MARGIN
-    # before that end, counted from the call's send: a lease of 60 s keeps it pulling through
-    # 55 s of an API that does not answer.
+    # #10482: core's answer says how long the lease has left. The lead's deadline is
+    # LEAD_MARGIN before that end, counted from the call's send: a lease of 60 s keeps it
+    # pulling through 55 s of an API that does not answer, with no OUTAGE_GRACE after it.
     api = LeaseApi([source(P1)])
     api.expires_in = 60.0
     mtx = FakeMtx()
     a = standby_relay(api, mtx)
     now = [100.0]
-    lease = Leadership(api.client(), a, "relay-a", "10.0.0.1", clock=lambda: now[0])
+    lease = Leadership(
+        api.client(), a, "relay-a", "10.0.0.1", outage_grace=0.0, clock=lambda: now[0]
+    )
     await lease.step()
     api.lease_failures = 100
     now[0] = 100.0 + 60.0 - LEAD_MARGIN - 1.0
@@ -270,13 +397,25 @@ async def test_each_held_answer_sets_the_lead_deadline_from_its_own_send() -> No
     await a.aclose()
 
 
-async def test_a_lease_call_that_hangs_is_cut_at_its_deadline() -> None:
+async def test_a_lease_call_that_hangs_is_cut_at_its_deadline_and_then_at_its_grace() -> None:
+    # A call that hangs past the lead's deadline is an outage: the leader rides it, and the
+    # next call is cut at the grace's end.
     api = LeaseApi([source(P1)])
     mtx = FakeMtx()
     a = standby_relay(api, mtx)
-    lease = Leadership(api.client(), a, "relay-a", "10.0.0.1", lead_margin=UNSTATED_LEASE - 0.3)
+    lease = Leadership(
+        api.client(),
+        a,
+        "relay-a",
+        "10.0.0.1",
+        lead_margin=UNSTATED_LEASE - 0.3,
+        outage_grace=0.3,
+    )
     await lease.step()
     api.lease_gate = asyncio.Event()
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(lease.step(), 2.0)
+    assert a.leading() and P1 in mtx.paths
     with pytest.raises(TimeoutError):
         await asyncio.wait_for(lease.step(), 2.0)
     assert not a.leading()

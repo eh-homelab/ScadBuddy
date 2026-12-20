@@ -22,7 +22,9 @@ is a standby: it puts one regex path (`STANDBY_PATH`) whose source is the leader
 gets the leader's stream, and no second session reaches a printer. A leader past its lead's
 deadline (`LEAD_MARGIN` before the lease's end that its last held answer gives, counted from
 that call's send), or that the API says lost the lease, deletes its printer paths first and
-becomes a standby. On SIGTERM it deletes them, then releases the
+becomes a standby. While the lease route does not answer at all (`is_outage`), the leader keeps
+pulling for up to `OUTAGE_GRACE` past that deadline: no other relay can take the lease without
+the same route (#10877). On SIGTERM it deletes them, then releases the
 lease, so a standby takes over within `LEASE_TICK`.
 
 An access code never reaches a log or the disk. The relay parses the API's sources itself and
@@ -66,7 +68,12 @@ from scadbuddy.camera.process import (
     serve_local,
 )
 from scadbuddy.camera.settings import RelaySettings
-from scadbuddy.crud.client import CrudClient, CrudRefusedError, wait_for_areas
+from scadbuddy.crud.client import (
+    CrudClient,
+    CrudRefusedError,
+    CrudUnavailableError,
+    wait_for_areas,
+)
 from scadbuddy.printers.address import UnsafeAddressError, lan_address
 
 logger = logging.getLogger(__name__)
@@ -131,6 +138,15 @@ UNSTATED_LEASE: Final = 20.0
 LEASE_CALL_SECONDS: Final = 10.0
 #: How soon a leader whose renew failed asks again, instead of `LEASE_TICK` (#9142).
 RENEW_RETRY: Final = 1.0
+#: How long past its lead's deadline a leader keeps pulling while the lease route does not
+#: answer at all (`is_outage`; #10877). Only core's lease route grants the lease, so while it
+#: answers no relay, no other relay can take the lease either. So a leader rides an API outage
+#: of `OUTAGE_GRACE` plus what its last held answer left, less `LEAD_MARGIN`. When the route
+#: answers another relay but not this one, two relays pull for at most `OUTAGE_GRACE` less
+#: `LEAD_MARGIN`, since the other can take the lease only after its end. On prod on
+#: 2026-12-19 (``kubectl logs``) the API answered the leader's lease calls again 49 s after its
+#: lead's deadline, which had stopped every pull.
+OUTAGE_GRACE: Final = 60.0
 #: A standby's one path: every printer id (a lower-case uuid, as the API names them), read
 #: from the leader on demand. MediaMTX puts the group into the source as ``$G1`` (measured
 #: 2026-11-28 UTC on v1.21.4: a path added this way through the control API serves the
@@ -645,13 +661,26 @@ def _address(answer: LeaseAnswer) -> str | None:
         return None
 
 
+def is_outage(error: BaseException) -> bool:
+    """Whether a lease call's failure says that the lease route answered nothing: no
+    connection, a lost answer, a missing route, a 5xx, or a call cut at its time. A refusal
+    (a 4xx, a stale credential) or an answer the relay cannot read is no outage: the route
+    answers, so it can answer another relay too."""
+    if isinstance(error, CrudUnavailableError):
+        return error.failure != "reexchange"
+    return isinstance(error, (TimeoutError, httpx.TransportError))
+
+
 class Leadership:
     """The relay lease (`LEASE`). `step` asks for it once: held, the relay leads
     (`Relay.lead`); held by another, it follows that relay's address (`Relay.follow`). A
-    leader whose call fails keeps leading only until the deadline of its last held answer
+    leader whose call fails keeps leading until the deadline of its last held answer
     (`LEAD_MARGIN` before the lease's end that answer gives): its call and its `Relay.lead`
     are both cut there, so it stops before the lease can pass, even while a reconcile holds
-    the relay's lock. A standby whose call fails keeps the leader it has, and deletes any
+    the relay's lock. Past that deadline, a leader whose calls fail as an outage
+    (`is_outage`) keeps leading until `OUTAGE_GRACE` after it, and each call is cut there.
+    Any answer ends that: held, the lead goes on; held by another, it follows at once; a
+    refusal stops it. A standby whose call fails keeps the leader it has, and deletes any
     printer path again."""
 
     def __init__(
@@ -664,6 +693,7 @@ class Leadership:
         lead_margin: float = LEAD_MARGIN,
         call_seconds: float = LEASE_CALL_SECONDS,
         renew_retry: float = RENEW_RETRY,
+        outage_grace: float = OUTAGE_GRACE,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._crud = crud
@@ -673,12 +703,31 @@ class Leadership:
         self._lead_margin = lead_margin
         self._call_seconds = call_seconds
         self._renew_retry = renew_retry
+        self._outage_grace = outage_grace
         self._clock = clock
         #: When the lead of the last held answer ends, on `clock`: its send, plus the lease
         #: it gives, less `LEAD_MARGIN`. ``None``: no held answer since the lead last ended.
         self._lead_until: float | None = None
-        #: Whether the last call failed.
+        #: Whether the last call failed, and whether that failure was an outage.
         self._failed = False
+        self._outage = False
+        #: Whether the leader is past its lead's deadline and rides an outage (logged once).
+        self._riding = False
+
+    def _deadline(self, now: float) -> float | None:
+        """When a leader must stop if no call answers: its lead's deadline, or, once past it
+        while its last call failed as an outage, `OUTAGE_GRACE` later. ``None``: no lead."""
+        if self._lead_until is None:
+            return None
+        if now >= self._lead_until and self._failed and self._outage:
+            return self._lead_until + self._outage_grace
+        return self._lead_until
+
+    async def _stop(self) -> None:
+        """End the lead: delete every printer path and become a standby with no leader."""
+        self._lead_until = None
+        self._riding = False
+        await self._relay.follow(None)
 
     def _body(self, action: Literal["acquire", "release"]) -> dict[str, str]:
         return {"holder": self._holder, "address": self._address, "action": action}
@@ -687,26 +736,44 @@ class Leadership:
         sent = self._clock()
         budget = self._call_seconds
         if self._relay.leading():
-            left = 0.0 if self._lead_until is None else self._lead_until - sent
-            budget = min(budget, max(left, 0.0))
+            # Before the lead's deadline the call is cut there, and a cut call is an outage.
+            # Past it, only an outage keeps the lead, and the call is cut at its grace's end.
+            deadline = self._deadline(sent)
+            if deadline is None or sent >= deadline:
+                self._failed, self._outage = True, False
+                await self._stop()
+                raise TimeoutError("the lead's deadline has passed")
+            budget = min(budget, deadline - sent)
         try:
             async with asyncio.timeout(budget):
                 response = await self._crud.request(
                     "POST", LEASE, json=self._body("acquire"), budget=0.0
                 )
             answer = LeaseAnswer.model_validate(response.json())
-        except Exception:
+        except Exception as error:
             self._failed = True
-            if self._relay.leading() and (
-                self._lead_until is None or self._clock() >= self._lead_until
-            ):
-                self._lead_until = None
-                await self._relay.follow(None)
-            elif not self._relay.leading():
+            self._outage = is_outage(error)
+            if self._relay.leading():
+                now = self._clock()
+                deadline = self._deadline(now)
+                if deadline is None or now >= deadline:
+                    await self._stop()
+                elif self._lead_until is not None and now >= self._lead_until:
+                    if not self._riding:
+                        logger.warning(
+                            "camera relay: the lease route does not answer past the lead's"
+                            " deadline; this relay keeps pulling for up to %.0f s more, as no"
+                            " other relay can take the lease while the route is down",
+                            deadline - now,
+                        )
+                    self._riding = True
+            else:
                 # A put that passed its lead check may have landed after `follow`'s delete.
                 await self._relay.stop_pulls()
             raise
         self._failed = False
+        self._outage = False
+        self._riding = False
         if answer.held:
             lease = UNSTATED_LEASE if answer.expires_in is None else answer.expires_in
             self._lead_until = sent + lease - self._lead_margin
@@ -728,19 +795,23 @@ class Leadership:
 
     def next_wait(self, tick: float) -> float:
         """How long `_keep_lease` waits before the next `step`: ``tick``, but a leader no
-        later than its lead's deadline, so the deadline is kept on a timer and not only at
-        the next tick, and a leader whose call failed after `RENEW_RETRY`."""
+        later than its deadline (its lead's, or its grace's end while it rides an outage), so
+        the deadline is kept on a timer and not only at the next tick, and a leader whose
+        call failed after `RENEW_RETRY`."""
         if not self._relay.leading():
             return tick
-        if self._lead_until is None:
+        now = self._clock()
+        deadline = self._deadline(now)
+        if deadline is None:
             return 0.0
         wait = min(tick, self._renew_retry) if self._failed else tick
-        return min(wait, max(self._lead_until - self._clock(), 0.0))
+        return min(wait, max(deadline - now, 0.0))
 
     async def release(self) -> None:
         """At shutdown: stop pulling first, then give the lease up, so a standby takes it at
         its next `step` and no printer sees two sessions."""
         self._lead_until = None
+        self._riding = False
         # Only once the pulls are gone. When the delete fails, the lease runs out on its own
         # (``camerarelay.LeaseSeconds`` after the last renewal) instead. A MediaMTX
         # that refuses the connection has exited (the kubelet stops both containers at

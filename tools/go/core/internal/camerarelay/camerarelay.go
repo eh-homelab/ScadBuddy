@@ -48,7 +48,9 @@ const (
 	// LeaseSeconds is how long a lease holds without a new acquire. A leader asks every
 	// relay.py LEASE_TICK and stops pulling LEAD_MARGIN before the end that its last held
 	// answer gives, so it keeps pulling through an API that answers nothing for most of a
-	// lease (#10482). A leader that dies keeps the lease this long.
+	// lease (#10482). While this route answers nothing at all, it pulls for relay.py
+	// OUTAGE_GRACE more, as no other relay can take the lease without it (#10877). A leader
+	// that dies keeps the lease this long.
 	LeaseSeconds = 60
 	// RenewBelow is the lease left under which the holder's acquire writes a full lease again.
 	// Above it, the holder's acquire is a read: one commit every LeaseSeconds - RenewBelow
