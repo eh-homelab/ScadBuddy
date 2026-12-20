@@ -58,6 +58,23 @@ function setup(enabled = true) {
 }
 
 describe('useAttentionNotifications', () => {
+  it("closes the push worker's notification of a request that left the list (#9926)", async () => {
+    const closed: string[] = []
+    const getNotifications = vi.fn(async ({ tag }: { tag: string }) => [{ close: () => closed.push(tag) }])
+    const getRegistration = vi.fn(async () => ({ getNotifications }))
+    vi.stubGlobal('PushManager', class {})
+    Object.defineProperty(navigator, 'serviceWorker', { value: { getRegistration }, configurable: true })
+    try {
+      const { rerender } = setup()
+      rerender({ notices: [tab, blocked], on: true })
+      rerender({ notices: [blocked], on: true })
+      await vi.waitFor(() => expect(closed).toEqual(['question:q1']))
+      expect(getRegistration).toHaveBeenCalledWith('/push-sw/')
+    } finally {
+      Reflect.deleteProperty(navigator, 'serviceWorker')
+    }
+  })
+
   it('notifies an attention request that opens while the page is hidden, and a click opens its session', () => {
     const { rerender, onOpen } = setup()
     rerender({ notices: [], on: true })

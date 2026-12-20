@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react'
+import { closePushedNotices } from './webPush'
 import type { AttentionNotice } from './attention'
 
 /**
@@ -95,7 +96,8 @@ const bodyOf = (message: string) => (message.length > NOTICE_BODY_MAX ? `${messa
 
 /**
  * Raises a notification for each notice first seen while the page is hidden, and closes it
- * once its request is no longer listed or the page is shown again. `notices` is null while
+ * once its request is no longer listed or the page is shown again. A request that leaves the
+ * list also closes the push worker's notification under its tag (`webPush.ts` `closePushedNotices`). `notices` is null while
  * unknown (no read has answered), which changes nothing. The first answer is taken as
  * already seen, so a reload does not announce what was waiting before it.
  */
@@ -128,6 +130,8 @@ export function useAttentionNotifications(
     const before = seen.current
     seen.current = ids
     if (before === null) return
+    const gone = [...before].filter((id) => !ids.has(id))
+    if (gone.length > 0) void closePushedNotices(gone)
     if (document.visibilityState !== 'hidden' || attentionNotificationsState() !== 'granted') return
     for (const notice of notices) {
       if (before.has(notice.id)) continue

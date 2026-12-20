@@ -16,6 +16,24 @@ export const PUSH_SUBSCRIPTION_PATH = '/api/v1/ai/push/subscription'
 export const PUSH_WORKER_URL = '/push-sw.js'
 export const PUSH_WORKER_SCOPE = '/push-sw/'
 
+/**
+ * Closes the push worker's notifications tagged with these notice ids (#9926): a request that
+ * left the page's list was answered or ended, so its push no longer asks anything. Never
+ * throws; with no worker registered it does nothing.
+ */
+export async function closePushedNotices(ids: Iterable<string>): Promise<void> {
+  if (!webPushSupported()) return
+  try {
+    const registration = await navigator.serviceWorker.getRegistration(PUSH_WORKER_SCOPE)
+    if (!registration) return
+    for (const tag of ids) {
+      for (const notification of await registration.getNotifications({ tag })) notification.close()
+    }
+  } catch {
+    // A notification left open is closed by the worker's next push.
+  }
+}
+
 /** Whether this browser can take pushes at all. */
 export function webPushSupported(): boolean {
   return typeof navigator !== 'undefined' && 'serviceWorker' in navigator && typeof PushManager !== 'undefined'
