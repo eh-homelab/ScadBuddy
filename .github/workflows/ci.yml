@@ -334,6 +334,9 @@ jobs:
       - name: Test the review-summary lookup
         run: .github/scripts/review-summary-for-sha.test.sh
 
+      - name: Test the merge gate's CI Summary read
+        run: .github/scripts/ci-summary-state.test.sh
+
       - name: Test the issue-intake failure check
         run: .github/scripts/intake-verify.test.sh
 

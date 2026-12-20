@@ -1160,6 +1160,9 @@ jobs:
       # actions: write so the gate can dispatch review-remediate.yml, which
       # applies the review's Docs and comments and mechanical Blocking fixes.
       actions: write
+      # checks: read so a passing sticky comment can say when `CI Summary` is not
+      # green for the commit (#8390).
+      checks: read
     steps:
       # Root cause of the original 403 ("Resource not accessible by integration"):
       # org policy caps the default GITHUB_TOKEN's issue-comment write, regardless of
@@ -1242,6 +1245,8 @@ jobs:
           # GITHUB_TOKEN does start the run (dispatch is the one event that
           # token may trigger), and the job grants it actions: write.
           DISPATCH_TOKEN: ${{ github.token }}
+          # Reads the commit's check runs for the sticky comment (`checks: read`).
+          CHECKS_TOKEN: ${{ github.token }}
           APP_TOKEN: ${{ steps.app-token.outputs.token }}
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.inputs.pr_number }}
@@ -1280,16 +1285,46 @@ jobs:
             exit 1
           }
 
+          # The gate reads review findings only, and `CI Summary` is a required check
+          # of its own. So that "passing" is not read as "ready to merge" while CI is
+          # red (#8390), prints a line naming `CI Summary`'s state for $HEAD_SHA when
+          # it is not `success`, and nothing when it is. The state comes from the
+          # default branch's `ci-summary-state.sh`; a failed read says so.
+          ci_note() {
+            local script=.gate/.github/scripts/ci-summary-state.sh runs state
+            [ -x "$script" ] || return 0
+            runs="$(mktemp)"
+            if ! GH_TOKEN="$CHECKS_TOKEN" gh api "repos/$REPO/commits/$HEAD_SHA/check-runs?check_name=CI%20Summary&filter=all&per_page=100" > "$runs" 2>/dev/null \
+              || ! state="$("$script" "$runs")"; then
+              echo "The state of \`CI Summary\` for \`$HEAD_SHA\` could not be read; check it on the Checks tab before merging."
+              return 0
+            fi
+            case "$state" in
+              success) ;;
+              pending) echo "\`CI Summary\` has not finished for \`$HEAD_SHA\`. This PR merges only once it passes." ;;
+              missing) echo "\`CI Summary\` has not started for \`$HEAD_SHA\`. This PR merges only once it passes." ;;
+              *) echo "\`CI Summary\` is red for \`$HEAD_SHA\` (\`$state\`). This PR cannot merge until it passes." ;;
+            esac
+          }
+
           # On a pass/skip path, flip an EXISTING sticky comment to a passing state. Never
           # creates one where none existed (no noise on PRs that never failed), then exit 0.
+          # The heading names CI when `ci_note` has something to say.
           pass() {
-            local id body
+            local id body note heading="### ✅ Merge gate passing"
             id="$(sticky_id)"
             if [ -n "$id" ]; then
-              body="$STICKY_MARKER
-          ### ✅ Merge gate passing
+              note="$(ci_note)"
+              if [ -n "$note" ]; then
+                heading="### ⚠️ Review findings clear; CI Summary is not green"
+                note="
 
-          $1"
+          **CI:** $note"
+              fi
+              body="$STICKY_MARKER
+          $heading
+
+          $1$note"
               gh api -X PATCH "repos/$REPO/issues/comments/$id" -f body="$body" >/dev/null \
                 || echo "::warning::Failed to update sticky merge-gate comment."
             fi

@@ -364,7 +364,9 @@ The Go and Rust commands and toolchain notes: `tools/go/CLAUDE.md`, `workers/rus
   lives in eh-homelab/clusters, so renaming either job breaks the gate silently).
   A script that reads the gate: `claude-review` is a commit status (`gh pr view --json
   statusCheckRollup` gives it `.state`, not `.conclusion`), and the gate's outstanding
-  findings are in the PR comment marked `<!-- merge-gate-sticky -->`.
+  findings are in the PR comment marked `<!-- merge-gate-sticky -->`. The gate reads
+  review findings only; when `CI Summary` is not green for the commit, the comment's heading and a
+  **CI:** line say so (`.github/scripts/ci-summary-state.sh`, #8390).
 - `claude-review` is a merge gate: the review runs after CI and sorts its findings into
   `## Blocking`, `## Docs and comments` and `## Non-blocking` (#8757). A classifier
   passes only when every Blocking finding in the review for *this* commit is fixed or
