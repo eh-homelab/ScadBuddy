@@ -236,6 +236,14 @@ def _record_failure(current: Span, error: Exception) -> None:
     current.set_status(Status(StatusCode.ERROR))
 
 
+def annotate(attributes: Mapping[str, AttributeValue]) -> None:
+    """Adds spec §6's ``scadbuddy.*`` attributes to the current span: in an activity,
+    the interceptor's ``RunActivity:*``. A key needs no prefix."""
+    current = trace.get_current_span()
+    for name, value in attributes.items():
+        current.set_attribute(f"scadbuddy.{name}", value)
+
+
 @contextmanager
 def span(
     name: str,

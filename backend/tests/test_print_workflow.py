@@ -10,8 +10,10 @@ import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
+from unittest import mock
 
 import pytest
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from temporalio import activity
 from temporalio.api.enums.v1 import EventType
 from temporalio.client import Client, WorkflowExecutionStatus, WorkflowFailureError
@@ -44,8 +46,11 @@ from scadbuddy.bambuddy.print_run import (
 from scadbuddy.bambuddy.resolver import NozzleChoice, PrintChoices
 from scadbuddy.bambuddy.runs import UNEXPECTED_DETAIL, PrintRun, PrintRunError
 from scadbuddy.bambuddy.subject import PrintSubject
+from scadbuddy.core.tracing import span
 from scadbuddy.library.outputs import PlateSend
 from scadbuddy.library.settings_store import StoredSettings
+from scadbuddy.printers.print_activities import LanActivities, LanDeps
+from scadbuddy.printers.store import PrinterStore
 from scadbuddy.workflows import print_activities, printing
 from scadbuddy.workflows.commands import start_command
 from scadbuddy.workflows.follow import FollowPrint, follow_id, follow_queue
@@ -56,12 +61,15 @@ from scadbuddy.workflows.print_models import (
     SLICE_GONE,
     SLICE_LOST,
     AcceptAnswer,
+    Accepted,
     Checked,
     CheckInput,
     EnqueueInput,
     FailInput,
     FinishInput,
     InsertInput,
+    LanPrintInput,
+    LanUploaded,
     PlanInput,
     PrintRunInput,
     RecordInput,
@@ -1377,3 +1385,78 @@ async def test_a_slice_with_object_conflicts_records_one_warning_naming_the_plat
     [warning] = run.error.extensions["warnings"]
     assert (warning["kind"], warning["plate_id"]) == ("object-conflict", 3)
     assert fake.slice_starts == 1
+
+
+async def test_an_enqueue_names_its_printer_and_plate_on_its_span(
+    spans: InMemorySpanExporter,
+) -> None:
+    """Spec 2026-10-01 §6 (#1062): before it asks Bambuddy anything."""
+    real = real_activities(_Settings(url=None))
+    planned = PlannedRun(
+        library_file_id=41,
+        printer_id=3,
+        nozzle_size="0.4",
+        copies=1,
+        options=PrintOptions(),
+        plates=[PlatePlan(plate_id=2, plan=PLAN)],
+        printer="p-3",
+    )
+    with span("enqueue"), pytest.raises(ApplicationError):
+        await ActivityEnvironment().run(
+            real.enqueue, EnqueueInput(planned=planned, plate=planned.plates[0], sliced=52)
+        )
+    [enqueue] = [s for s in spans.get_finished_spans() if s.name == "enqueue"]
+    attributes = enqueue.attributes or {}
+    assert attributes["scadbuddy.printer_id"] == "p-3"
+    assert attributes["scadbuddy.plate_id"] == 2
+
+
+async def test_a_plan_names_its_source_and_scadbuddys_printer_on_its_span(
+    spans: InMemorySpanExporter,
+) -> None:
+    """Spec 2026-10-01 §6 (#1062): ``printer_id`` is ScadBuddy's printer, never
+    Bambuddy's (``PlannedRun.printer_id``)."""
+    real = real_activities(_Settings(url=None))
+    planned = PlannedRun(
+        library_file_id=41,
+        printer_id=3,
+        nozzle_size="0.4",
+        copies=1,
+        options=PrintOptions(),
+        plates=[PlatePlan(plate_id=2, plan=PLAN)],
+        printer="p-3",
+    )
+    arg = PlanInput(input=run_input(output_id="out-1"), accepted=Accepted.model_construct())
+    with (
+        span("plan"),
+        mock.patch.object(PrintActivities, "_plan", mock.AsyncMock(return_value=planned)),
+    ):
+        await ActivityEnvironment().run(real.plan, arg)
+    [plan] = [s for s in spans.get_finished_spans() if s.name == "plan"]
+    attributes = plan.attributes or {}
+    assert attributes["scadbuddy.print_source"] == "output"
+    assert attributes["scadbuddy.output_id"] == "out-1"
+    assert attributes["scadbuddy.all_plates"] is REQUEST.all_plates
+    assert attributes["scadbuddy.printer_id"] == "p-3"
+
+
+async def test_a_lan_start_names_its_printer_and_plate_on_its_span(
+    spans: InMemorySpanExporter,
+) -> None:
+    """Spec 2026-10-01 §6 (#1062): before it reads the printer's row."""
+    gone = mock.Mock(spec=PrinterStore)
+    gone.get.return_value = None
+    lan = LanActivities(LanDeps(printers=gone, settings_store=cast(Any, None)))
+    arg = LanPrintInput(
+        printer="p-3",
+        uploaded=LanUploaded(remote_name="p.3mf", md5="0" * 32, bytes=1),
+        plate_id=2,
+        subtask_name="p",
+        plan=FilamentPlan(slots=[]),
+    )
+    with span("lan"), pytest.raises(ApplicationError):
+        await ActivityEnvironment().run(lan.lan_print, arg)
+    [start] = [s for s in spans.get_finished_spans() if s.name == "lan"]
+    attributes = start.attributes or {}
+    assert attributes["scadbuddy.printer_id"] == "p-3"
+    assert attributes["scadbuddy.plate_id"] == 2

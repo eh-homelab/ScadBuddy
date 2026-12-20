@@ -35,7 +35,7 @@ from scadbuddy.core.paths import (
     model_path,
     result_name,
 )
-from scadbuddy.core.tracing import failure_class, span
+from scadbuddy.core.tracing import annotate, failure_class, span
 from scadbuddy.library.assets import UsesAssets, file_assets
 from scadbuddy.library.fonts import (
     GLYPH_CHECK_TIMEOUT,
@@ -1531,6 +1531,16 @@ async def finish_piece_stage(
     root when ``work`` is a piece's directory (`result_name`, #7318); the data volume's
     ``blobs/`` by default."""
     layout = await asyncio.to_thread(PlateLayout.load, work / LAYOUT_NAME)
+    annotate(
+        {
+            "triangle_count": sum(
+                len(part.mesh.faces)
+                for plate in layout.plates
+                for part in plate.parts
+                if not part.negative
+            )
+        }
+    )
     if schema is None:
         schema = await cached_schema(prepared.scad, prepared.schema_cache, config=config)
     # Exit 0 with the picture missing is otherwise invisible: the preview simply

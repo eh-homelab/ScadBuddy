@@ -74,6 +74,7 @@ from scadbuddy.bambuddy.trays import (
 )
 from scadbuddy.core.heartbeat import heartbeating
 from scadbuddy.core.problems import ApiError
+from scadbuddy.core.tracing import annotate
 from scadbuddy.crud.client import CrudUnavailableError
 from scadbuddy.filament.models import HeldTrays
 from scadbuddy.filament.print_uses import PrintUses, SlotUse, slot_uses
@@ -783,6 +784,7 @@ class LanActivities:
         ``LAN_REFUSED`` with the printer's reason; no word from it at all is
         ``LAN_UNSURE``, which the workflow answers by uploading and starting again, and
         the report read first finds a start it did take."""
+        annotate({"printer_id": input.printer, "plate_id": input.plate_id})
         row, lan = await self._printer(input.printer)
         try:
             first = await lan.probe(timeout=LAN_PROBE_TIMEOUT)
