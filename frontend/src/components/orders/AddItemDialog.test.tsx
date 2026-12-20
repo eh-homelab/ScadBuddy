@@ -172,7 +172,10 @@ describe('AddItemDialog (#4251)', () => {
     await user.click(await within(dialog).findByRole('option', { name: 'drawer-label.3mf' }))
     await user.type(within(dialog).getByLabelText('Title (optional)'), 'Label')
     await user.click(within(dialog).getByRole('button', { name: 'Add item' }))
-    expect(within(dialog).getByRole('alert', { name: 'Confirm the change' })).toBeInTheDocument()
+    const warning = within(dialog).getByRole('alert', { name: 'Confirm the change' })
+    // Outside the scrolling body, so it is on screen whenever the button it qualifies is (#7429).
+    expect(within(dialog).getByTestId('add-item-body')).not.toContainElement(warning)
+    expect(within(dialog).getByTestId('add-item-alerts')).toContainElement(warning)
     expect(add).not.toHaveBeenCalled()
     await user.click(within(dialog).getByRole('button', { name: 'Change the accepted order' }))
     await waitFor(() => expect(onClose).toHaveBeenCalled())

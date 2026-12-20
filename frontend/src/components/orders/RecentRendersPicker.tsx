@@ -206,7 +206,7 @@ export function RecentRendersPicker({
       ) : rows.length === 0 ? (
         <p className="text-[13px] text-muted-foreground">No renders match.</p>
       ) : (
-        <ul aria-label="Recent renders" className="flex max-h-72 flex-col overflow-y-auto rounded-md border">
+        <ul aria-label="Recent renders" className="flex flex-col rounded-md border">
           {rows.map((output) => {
             const name = output.name || 'Untitled output'
             const pick = picks.get(output.id)

@@ -39,6 +39,7 @@ export function PastPrintsPicker({
   onPick,
   disabled,
   unlinkedOnly = false,
+  scrolls = true,
 }: {
   open: boolean
   picked: ArchiveOutcome | null
@@ -46,6 +47,8 @@ export function PastPrintsPicker({
   disabled?: boolean
   /** #4698 — lists only the archives no print link names (`scadbuddy_print` not true). */
   unlinkedOnly?: boolean
+  /** False leaves the list at its full height, for a host whose body scrolls already. */
+  scrolls?: boolean
 }) {
   const [fromDay, setFromDay] = useState('')
   const [toDay, setToDay] = useState('')
@@ -156,7 +159,7 @@ export function PastPrintsPicker({
       ) : rows.length === 0 ? (
         <p className="text-[13px] text-muted-foreground">No past print matches{page.length > 0 ? ' in the prints listed' : ''}.</p>
       ) : (
-        <ul aria-label="Past prints" className="flex max-h-72 flex-col overflow-y-auto rounded-md border">
+        <ul aria-label="Past prints" className={`flex flex-col rounded-md border ${scrolls ? 'max-h-72 overflow-y-auto' : ''}`}>
           {rows.map((archive) => {
             const name = archive.print_name || `Archive ${archive.id}`
             const on = picked?.id === archive.id
