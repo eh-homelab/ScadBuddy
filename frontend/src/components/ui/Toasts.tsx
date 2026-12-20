@@ -32,9 +32,13 @@ export function Toasts() {
                 onClick={() => dismissToast(one.id)}
               >
                 {one.title}
+                {one.count > 1 && <Count n={one.count} />}
               </Link>
             ) : (
-              <span className="truncate font-medium">{one.title}</span>
+              <span className="truncate font-medium">
+                {one.title}
+                {one.count > 1 && <Count n={one.count} />}
+              </span>
             )}
             {one.detail && <span className="line-clamp-3 text-xs break-words text-muted-foreground">{one.detail}</span>}
             {one.actions && one.actions.length > 0 && (
@@ -73,4 +77,8 @@ export function Toasts() {
       ))}
     </div>
   )
+}
+
+function Count({ n }: { n: number }) {
+  return <span className="ml-1.5 text-muted-foreground tabular-nums">×{n}</span>
 }

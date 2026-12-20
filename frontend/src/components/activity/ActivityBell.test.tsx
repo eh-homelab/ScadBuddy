@@ -16,7 +16,7 @@ import { changeFlowTrigger } from '../../mocks/features/flowTriggers'
 import { Toasts } from '../ui/Toasts'
 import { ActivityBell } from './ActivityBell'
 
-function finished(principal: string): Activity {
+function finished(principal: string, over: Partial<Activity> = {}): Activity {
   const now = new Date(Date.now() + 1000).toISOString()
   return {
     id: 'render:x',
@@ -32,6 +32,7 @@ function finished(principal: string): Activity {
     created_at: now,
     updated_at: now,
     finished_at: now,
+    ...over,
   }
 }
 
@@ -163,6 +164,84 @@ describe('ActivityBell', () => {
       await waitFor(() => expect(list).toHaveBeenCalled())
       unmount()
       expect(await withoutWindow(() => page.resolve({ items: [finished('browser')], next: null } as never))).toEqual([])
+    })
+  })
+
+  describe('keeps the toasts few (#3189)', () => {
+    async function bell() {
+      const live = fakeRealtime()
+      renderPage(
+        <>
+          <ActivityBell />
+          <Toasts />
+        </>,
+      )
+      await waitFor(() => expect(live.following()).toContain('activity'))
+      return async (rows: Activity[]) => {
+        seedActivity(rows)
+        await live.signal('activity', 'activity.changed', { activity_id: rows[0]!.id, principal: 'browser' })
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(800)
+        })
+      }
+    }
+    const toasts = () => within(screen.getByTestId('toasts'))
+
+    it('merges rows of one title and status into one toast with a count', async () => {
+      const finish = await bell()
+      await finish([finished('browser', { id: 'r:1' }), finished('browser', { id: 'r:2' })])
+      expect(toasts().getAllByRole('link')).toHaveLength(1)
+      expect(toasts().getByRole('link', { name: /Render box: succeeded/ })).toHaveTextContent('×2')
+      await finish([finished('browser', { id: 'r:1' }), finished('browser', { id: 'r:2' }), finished('browser', { id: 'r:3' })])
+      expect(toasts().getAllByRole('link')).toHaveLength(1)
+      expect(toasts().getByRole('link', { name: /Render box: succeeded/ })).toHaveTextContent('×3')
+      expect(screen.getByTestId('activity-bell-count')).toHaveTextContent('3')
+    })
+
+    it('shows at most three, failures first, and puts the rest in one toast that opens Activity', async () => {
+      const finish = await bell()
+      await finish([
+        ...['A', 'B', 'C', 'D'].map((name) => finished('browser', { id: `r:${name}`, title: `Render ${name}` })),
+        finished('browser', { id: 'r:f', title: 'Print box', status: 'failed' }),
+      ])
+      const links = toasts().getAllByRole('link')
+      expect(links).toHaveLength(4)
+      expect(links[0]).toHaveTextContent('Print box: failed')
+      const more = toasts().getByRole('link', { name: /More finished/ })
+      expect(more).toHaveTextContent(/^More finished\s*×2$/)
+      expect(more).toHaveAttribute('href', '/activity')
+    })
+
+    it('lets a later failure take the place of a succeeded toast', async () => {
+      const finish = await bell()
+      const done = ['A', 'B', 'C'].map((name) => finished('browser', { id: `r:${name}`, title: `Render ${name}` }))
+      await finish(done)
+      expect(toasts().getAllByRole('link')).toHaveLength(3)
+      await finish([...done, finished('browser', { id: 'r:f', title: 'Print box', status: 'failed' })])
+      expect(toasts().getByRole('link', { name: /Print box: failed/ })).toBeInTheDocument()
+      expect(toasts().getAllByRole('link', { name: /: succeeded/ })).toHaveLength(2)
+      expect(toasts().getByRole('link', { name: /More finished/ })).toHaveTextContent(/^More finished$/)
+    })
+
+    it('keeps one toast per principal for rows of one title', async () => {
+      setMockSettings({ ...mockSettings(), activity_follow: ['browser', 'token:t1'] })
+      const finish = await bell()
+      await finish([finished('browser', { id: 'r:1' }), finished('token:t1', { id: 'r:2' })])
+      const links = toasts().getAllByRole('link', { name: /Render box: succeeded/ })
+      expect(links.map((link) => link.getAttribute('href')).sort()).toEqual([
+        '/activity?principal=browser&status=succeeded',
+        '/activity?principal=token%3At1&status=succeeded',
+      ])
+    })
+
+    it('counts, but does not toast, what an agent did', async () => {
+      const finish = await bell()
+      await finish([
+        finished('browser', { id: 'r:tool', via_tool: 'render_model' }),
+        finished('browser', { id: 'r:session', title: 'Arrange', session: 'abc' }),
+      ])
+      expect(screen.getByTestId('toasts')).toBeEmptyDOMElement()
+      expect(screen.getByTestId('activity-bell-count')).toHaveTextContent('2')
     })
   })
 

@@ -8,7 +8,7 @@ import { NEEDS_YOU_PATH, NeedsYouContext, needsYouLabel } from '../../lib/needsY
 import { cn } from '@/lib/utils'
 import { NeedsYouList } from './NeedsYou'
 import { getRealtime, readAgain, recordRead, useSubscription, type ReadRecord } from '../../lib/realtime'
-import { toast } from '../../lib/toast'
+import { dismissToast, getToasts, toast } from '../../lib/toast'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
@@ -52,11 +52,61 @@ function writeSeen(at: number): void {
 
 const finishedAt = (row: Activity): number => Date.parse(row.finished_at ?? '')
 
+/** At most this many activity toasts are on screen; the rest add to one "more" toast (#3189). */
+export const ACTIVITY_TOASTS_MAX = 3
+const TOAST_KEY = 'activity:'
+const MORE_KEY = 'activity:more'
+const SUCCEEDED_KEY = `${TOAST_KEY}succeeded:`
+
+/**
+ * Work the person started in this browser, not an agent's: a row an agent tool or an agent
+ * session made is counted and listed, never toasted (#3189).
+ */
+const foreground = (row: Activity): boolean => row.via_tool === null && row.session === null
+
+/**
+ * One toast per principal, title and status of the rows `fresh` adds, failures first; a toast
+ * already on screen for the same group takes the new rows' count. Past
+ * {@link ACTIVITY_TOASTS_MAX} on screen, a failure takes the place of the oldest succeeded
+ * toast, and the rest go into one toast that opens Activity.
+ */
+function toastFinished(fresh: readonly Activity[]): void {
+  const groups = new Map<string, Activity[]>()
+  for (const row of fresh) {
+    if (!foreground(row)) continue
+    const key = `${TOAST_KEY}${row.status}:${row.principal ?? ''}:${row.title}`
+    groups.set(key, [...(groups.get(key) ?? []), row])
+  }
+  const order = [...groups.entries()].sort(([, a], [, b]) => Number(a[0]!.status === 'succeeded') - Number(b[0]!.status === 'succeeded'))
+  let more = 0
+  for (const [key, rows] of order) {
+    const shown = getToasts().filter((one) => one.key?.startsWith(TOAST_KEY) && one.key !== MORE_KEY)
+    if (!shown.some((one) => one.key === key) && shown.length >= ACTIVITY_TOASTS_MAX) {
+      const succeeded = rows[0]!.status === 'succeeded' ? undefined : shown.find((one) => one.key!.startsWith(SUCCEEDED_KEY))
+      if (!succeeded) {
+        more += rows.length
+        continue
+      }
+      more += succeeded.count
+      dismissToast(succeeded.id)
+    }
+    const { title, status, principal } = rows[0]!
+    toast({
+      key,
+      count: rows.length,
+      title: `${title}: ${status}`,
+      href: `/activity?principal=${encodeURIComponent(principal ?? '')}&status=${status}`,
+    })
+  }
+  if (more > 0) toast({ key: MORE_KEY, count: more, title: 'More finished', href: '/activity' })
+}
+
 /**
  * The header's bell: how many activity rows of the followed principals (the
- * `activity_follow` setting) finished since it was last opened, with a toast for each
- * as it finishes. #6399: first, every request that waits on the person (`lib/needsYou.ts`,
- * the shell's `NeedsYouContext`), each with its answer, until it is answered.
+ * `activity_follow` setting) finished since it was last opened, with toasts as they finish for
+ * the rows no agent made (`toastFinished`). #6399: first, every request that waits on the
+ * person (`lib/needsYou.ts`, the shell's `NeedsYouContext`), each with its answer, until it is
+ * answered.
  */
 export function ActivityBell() {
   const [follow, setFollow] = useState<string[] | null>(null)
@@ -124,16 +174,14 @@ export function ActivityBell() {
       .flat()
       .filter((row) => finishedAt(row) > seen.current)
       .sort((a, b) => finishedAt(b) - finishedAt(a))
+    const announce: Activity[] = []
     for (const row of fresh) {
       if (toasted.current.has(row.id)) continue
       toasted.current.add(row.id)
       // Rows that finished before this page loaded are counted, not announced.
-      if (finishedAt(row) < mounted) continue
-      toast({
-        title: `${row.title}: ${row.status}`,
-        href: `/activity?principal=${encodeURIComponent(row.principal ?? '')}&status=${row.status}`,
-      })
+      if (finishedAt(row) >= mounted) announce.push(row)
     }
+    toastFinished(announce)
     setRows(fresh)
     return true
   }, [followKey, mounted])

@@ -96,5 +96,4 @@ the Filament tabs' box with its Scan button is `components/filament/ScanQueryBox
 
 ## Limits and known issues
 
-- Toasts for others' background actions are not yet grouped or capped
-  ([#3189](https://github.com/eh-homelab/ScadBuddy/issues/3189)).
+- A flow run's own calls carry the starter's principal with no tool and no session, so the bell still toasts them, merged and capped ([#11073](https://github.com/eh-homelab/ScadBuddy/issues/11073)).
