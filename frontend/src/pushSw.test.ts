@@ -6,9 +6,13 @@ import source from '../public/push-sw.js?raw'
 
 type Listener = (event: unknown) => void
 
-function boot(fetchResult: () => Promise<{ ok: boolean; status?: number }>) {
+type FetchResult = { ok: boolean; status?: number; json?: () => Promise<unknown> }
+type Shown = { title: string; options: Record<string, unknown>; tag: string | undefined; close: () => void; closed: boolean }
+
+function boot(fetchResult: (url: string) => Promise<FetchResult>) {
   const listeners = new Map<string, Listener>()
-  const shown: { title: string; options: Record<string, unknown> }[] = []
+  const shown: Shown[] = []
+  const delays: number[] = []
   const opened: string[] = []
   const posted: unknown[] = []
   const fetches: { url: string; init: RequestInit }[] = []
@@ -28,22 +32,32 @@ function boot(fetchResult: () => Promise<{ ok: boolean; status?: number }>) {
     },
     registration: {
       showNotification: (title: string, options: Record<string, unknown>) => {
-        shown.push({ title, options })
+        const tag = options['tag'] as string | undefined
+        // A notification with a tag replaces the one shown under it.
+        for (const n of shown) if (tag !== undefined && n.tag === tag) n.closed = true
+        const n: Shown = { title, options, tag, closed: false, close: () => (n.closed = true) }
+        shown.push(n)
         return Promise.resolve()
       },
+      getNotifications: (filter?: { tag?: string }) =>
+        Promise.resolve(shown.filter((n) => !n.closed && (filter?.tag === undefined || n.tag === filter.tag))),
     },
   }
   const fetcher = (url: string, init: RequestInit) => {
     fetches.push({ url, init })
-    return fetchResult()
+    return fetchResult(url)
   }
-  new Function('self', 'fetch', 'crypto', 'URL', source)(self, fetcher, { randomUUID: () => 'uuid-1' }, URL)
+  const timer = (fn: () => void, ms: number) => {
+    delays.push(ms)
+    fn()
+  }
+  new Function('self', 'fetch', 'crypto', 'URL', 'setTimeout', source)(self, fetcher, { randomUUID: () => 'uuid-1' }, URL, timer)
   const run = async (name: string, event: Record<string, unknown>) => {
     let work: Promise<unknown> = Promise.resolve()
     listeners.get(name)!({ ...event, waitUntil: (p: Promise<unknown>) => (work = p) })
     await work
   }
-  return { run, shown, opened, posted, fetches, tab, setWindows: (w: unknown[]) => (windows = w) }
+  return { run, shown, delays, opened, posted, fetches, tab, setWindows: (w: unknown[]) => (windows = w) }
 }
 
 const push = (data: unknown) => ({ data: { json: () => data } })
@@ -122,5 +136,43 @@ describe('the push service worker and a flow task', () => {
     const plain = boot(() => Promise.resolve({ ok: true }))
     await plain.run('push', push(task))
     expect(plain.shown[0]!.options).not.toHaveProperty('image')
+  })
+
+  it('a push closes the shown task notifications whose task is no longer open (#9926)', async () => {
+    const states: Record<string, () => Promise<FetchResult>> = {
+      '/api/v1/tasks/done': () => Promise.resolve({ ok: true, json: () => Promise.resolve({ state: 'answered' }) }),
+      '/api/v1/tasks/gone': () => Promise.resolve({ ok: false, status: 404 }),
+      '/api/v1/tasks/open': () => Promise.resolve({ ok: true, json: () => Promise.resolve({ state: 'open' }) }),
+      '/api/v1/tasks/unread': () => Promise.reject(new TypeError('offline')),
+    }
+    const sw = boot((url) => (states[url] ?? (() => Promise.resolve({ ok: true })))())
+    for (const id of ['done', 'gone', 'open', 'unread']) await sw.run('push', push({ ...task, request_id: `task:${id}`, task_id: id }))
+    await sw.run('push', push({ request_id: 'approval:a1', session_id: 's1', reason: 'approval' }))
+    const left = sw.shown.filter((n) => !n.closed).map((n) => n.tag)
+    expect(left).toEqual(['task:open', 'task:unread', 'approval:a1'])
+    expect(sw.fetches.every((f) => f.init.credentials === 'include' && f.init.redirect === 'error')).toBe(true)
+  })
+
+  it('a push with a tab in view still closes an ended task', async () => {
+    const sw = boot(() => Promise.resolve({ ok: true, json: () => Promise.resolve({ state: 'cancelled' }) }))
+    await sw.run('push', push(task))
+    sw.setWindows([{ ...sw.tab, visibilityState: 'visible' }])
+    await sw.run('push', push({ ...task, request_id: 'task:k2', task_id: 'k2' }))
+    expect(sw.shown.map((n) => n.closed)).toEqual([true])
+  })
+
+  it('says Answered after a confirm the API took, then closes it (#9926)', async () => {
+    const sw = boot(() => Promise.resolve({ ok: true, status: 202 }))
+    await sw.run('push', push(task))
+    await sw.run('notificationclick', { notification: { close: vi.fn(), data: sw.shown[0]!.options['data'] }, action: 'confirm' })
+    const answered = sw.shown[1]!
+    expect(answered.title).toBe('Answered')
+    expect(answered.options).toMatchObject({ body: 'Plate is clear', tag: 'task:k1' })
+    expect(sw.delays).toEqual([4000])
+    expect(answered.closed).toBe(true)
+    const refused = boot(() => Promise.resolve({ ok: false, status: 409 }))
+    await refused.run('push', push(task))
+    await refused.run('notificationclick', { notification: { close: vi.fn(), data: refused.shown[0]!.options['data'] }, action: 'confirm' })
+    expect(refused.shown.map((n) => n.title)).toEqual(['A flow asks you'])
   })
 })

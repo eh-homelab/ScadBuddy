@@ -13,7 +13,12 @@
  * or an answer that is refused or still fails, opens the task's run page. A task with a camera
  * block (#9925) carries its still as still_printer_id and still_name, a blob that ScadBuddy's own
  * recorders made: the notification shows it as its image, read from the API by its URL.
- * Titles mirror src/agent/attentionNotifications.ts `noticeTitle`. */
+ * Titles mirror src/agent/attentionNotifications.ts `noticeTitle`.
+ * A flow task's notification leaves once the task is not open (#9926): each push first reads
+ * every other shown task's state (`GET /api/v1/tasks/{id}`) and closes the ones answered,
+ * cancelled, expired or ended elsewhere (a read that fails leaves the notification as it is),
+ * and an open tab closes it when the task leaves its "Needs you" (`src/agent/webPush.ts`
+ * `closePushedNotices`). A confirm the API took shows "Answered" for ANSWERED_SHOW_MS. */
 
 const TITLES = {
   tab_disconnected: 'The assistant lost its ScadBuddy tab',
@@ -34,6 +39,9 @@ const BODIES = {
 const NEEDS_YOU = { grant: true, pairing: true }
 const NEEDS_YOU_PATH = '/activity#needs-you'
 const CONFIRM_ACTION = 'confirm'
+const TASK_TAG = 'task:'
+/** How long the "Answered" notice of a confirm stays before the worker closes it. */
+const ANSWERED_SHOW_MS = 4000
 /** The task's camera still as a notification image's URL, or null (core's GET …/camera/stills/{name}). */
 function stillOf(data) {
   if (data.reason !== 'task' || typeof data.still_printer_id !== 'string' || typeof data.still_name !== 'string') return null
@@ -49,6 +57,46 @@ function hrefOf(data) {
   return NEEDS_YOU[data.reason] === true ? NEEDS_YOU_PATH : null
 }
 
+/**
+ * Whether the task is still open: false once the API says another state or no such task (404),
+ * null when it could not be read (a network error, a sign-in redirect, another status).
+ */
+async function taskOpen(taskId) {
+  try {
+    const response = await fetch(`/api/v1/tasks/${encodeURIComponent(taskId)}`, {
+      credentials: 'include',
+      redirect: 'error',
+      headers: { accept: 'application/json', 'x-scadbuddy-request': '1' },
+    })
+    if (response.status === 404) return false
+    if (!response.ok) return null
+    const body = await response.json()
+    return typeof body?.state === 'string' ? body.state === 'open' : null
+  } catch {
+    return null
+  }
+}
+
+/** Closes each shown task notification but `keep` whose task is no longer open. */
+async function closeEndedTasks(keep) {
+  const shown = await self.registration.getNotifications()
+  await Promise.all(
+    shown
+      .filter((n) => typeof n.tag === 'string' && n.tag.startsWith(TASK_TAG) && n.tag !== keep)
+      .map(async (n) => {
+        if ((await taskOpen(n.tag.slice(TASK_TAG.length))) === false) n.close()
+      }),
+  )
+}
+
+/** Says a confirm was taken, under the task's tag, then closes the notice after ANSWERED_SHOW_MS. */
+async function showAnswered(taskId, label) {
+  const tag = `${TASK_TAG}${taskId}`
+  await self.registration.showNotification('Answered', { body: label || 'Your answer was sent.', icon: '/logo-512.png', tag })
+  await new Promise((resolve) => setTimeout(resolve, ANSWERED_SHOW_MS))
+  for (const n of await self.registration.getNotifications({ tag })) n.close()
+}
+
 self.addEventListener('install', () => self.skipWaiting())
 self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()))
 
@@ -61,10 +109,11 @@ self.addEventListener('push', (event) => {
   }
   event.waitUntil(
     (async () => {
+      const id = typeof data.request_id === 'string' ? data.request_id : undefined
+      await closeEndedTasks(id)
       const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
       // A tab in view shows it in the badge and the panel, and raises its own while hidden.
       if (windows.some((w) => w.visibilityState === 'visible')) return
-      const id = typeof data.request_id === 'string' ? data.request_id : undefined
       const confirm = data.reason === 'task' && typeof data.task_id === 'string' && typeof data.confirm_field === 'string' && typeof data.confirm_label === 'string'
       const still = stillOf(data)
       await self.registration.showNotification(TITLES[data.reason] || 'The assistant needs you', {
@@ -77,7 +126,7 @@ self.addEventListener('push', (event) => {
         data: {
           sessionId: typeof data.session_id === 'string' ? data.session_id : null,
           href: hrefOf(data),
-          ...(confirm ? { taskId: data.task_id, confirmField: data.confirm_field } : {}),
+          ...(confirm ? { taskId: data.task_id, confirmField: data.confirm_field, confirmLabel: data.confirm_label } : {}),
         },
       })
     })(),
@@ -119,7 +168,10 @@ self.addEventListener('notificationclick', (event) => {
   event.waitUntil(
     (async () => {
       // A refused or lost answer opens the task, so the person can answer it by hand.
-      if (event.action === CONFIRM_ACTION && info.taskId && info.confirmField && (await answerTask(info.taskId, info.confirmField))) return
+      if (event.action === CONFIRM_ACTION && info.taskId && info.confirmField && (await answerTask(info.taskId, info.confirmField))) {
+        await showAnswered(info.taskId, info.confirmLabel)
+        return
+      }
       const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
       const tab = windows.find((w) => new URL(w.url).origin === self.location.origin)
       if (href) {

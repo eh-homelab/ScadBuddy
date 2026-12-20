@@ -142,7 +142,14 @@ one boolean property with `x-sb-widget: confirm`, the push has that field's titl
 button, which answers the task from the service worker (`frontend/public/push-sw.js`) as the
 signed-in person. An answer lost to a network error or a 5xx is sent once more under the same
 `Idempotency-Key`; if it is refused, redirected or fails again, the task's run page opens, as it
-does for any other click. A task with a `camera` block (#9925) carries the still of its first
+does for any other click. An answer the API took shows a short "Answered" notification with the
+button's title, which the worker closes after a few seconds (#9926). A task's notification also
+leaves once the task is no longer open: each push first reads every other shown task
+(`GET /api/v1/tasks/{id}`) and closes the ones answered, cancelled, expired or ended (a read that
+fails leaves the notification), and an open ScadBuddy tab closes it when the task leaves "Needs
+you" (`frontend/src/agent/webPush.ts` `closePushedNotices`). The agent sends no push of its own
+when a task ends, so with every tab closed a task answered elsewhere keeps its notification until
+the next push. A task with a `camera` block (#9925) carries the still of its first
 camera's printer, a blob that ScadBuddy's own recorders made, by its name only; the
 notification shows it as its image ([Printer cameras](printer-cameras.md#camera-stills)).
 While that printer is recorded and has no still from the task's time, the route leaves the task out
