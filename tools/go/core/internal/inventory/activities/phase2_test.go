@@ -122,6 +122,44 @@ func TestTheItemListFiltersLowAndCompatibleAndTakesALimit(t *testing.T) {
 	}
 }
 
+// #10911: the list pages by `after` (the last item's id) and counts what the filters select in
+// `total`; `has_offer` and `cost_unknown` keep the items with or without an offer or a cost.
+func TestTheItemListPagesAfterAnItemAndFiltersOffersAndUnknownCosts(t *testing.T) {
+	f := newFixture(t)
+	f.call("inventory.KindCreate", 201, nil, map[string]any{"id": "fastener", "name": "F", "parent_id": "consumable", "counting": "lot"})
+	a, b, c := item(f, "fastener", "a"), item(f, "fastener", "B"), item(f, "fastener", "c")
+	offer(f, supplier(f, "Acme"), b, "B-1")
+	f.call("inventory.ReceiveLot", 201, p("item_id", c), map[string]any{"qty": "1"})
+	f.call("inventory.ReceiveLot", 201, p("item_id", a), map[string]any{"qty": "1", "unit_cost_minor": "5"})
+	page := func(query string) ([]string, any) {
+		body := f.read("/items?kind=fastener"+query, 200)
+		var out []string
+		for _, it := range body["items"].([]any) {
+			out = append(out, id(it.(map[string]any)))
+		}
+		return out, body["total"]
+	}
+	same := func(query string, wantTotal float64, want ...string) {
+		t.Helper()
+		got, total := page(query)
+		if fmt.Sprint(got) != fmt.Sprint(want) || total != wantTotal {
+			t.Fatalf("%s: %v (total %v), want %v (total %v)", query, got, total, want, wantTotal)
+		}
+	}
+	same("&limit=2", 3, a, b)
+	same("&limit=2&after="+b, 3, c)
+	same("&after="+c, 3)
+	same("&has_offer=true", 1, b)
+	same("&has_offer=false", 2, a, c)
+	same("&cost_unknown=true", 1, c)
+	same("&cost_unknown=false&after="+a, 2, b)
+	if got := f.read("/items?after="+noID, 409); got["code"] != "cursor_stale" {
+		t.Fatalf("%v", got)
+	}
+	f.read("/items?after=nope", 422)
+	f.read("/items?has_offer=maybe", 422)
+}
+
 func TestAnItemsFiguresAreNormalized(t *testing.T) {
 	f := newFixture(t)
 	// A life is a durable's step in K1 (R-K1-6): phase 2 took life_hours on any item; the

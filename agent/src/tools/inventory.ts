@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { ok } from './call.js'
 import { PROPERTY_RULES, propertyChanges, propertySet, setPropertiesAfter } from './entities.js'
 import { INVENTORY_UI_PATH_NOTE, type InventoryKind, withInventoryPaths } from './inventoryLinks.js'
+import { backendPage, PAGED, pageInput } from './pagination.js'
 import { defineTool, idempotencyKey, json, ToolError } from './registry.js'
 
 // The inventory (#7067, spec 2026-11-21-inventory-and-purchasing-design.md §6.4–6.6): item
@@ -205,8 +206,9 @@ export const inventoryTools = [
       "that is not counted), `stock_value_minor`, `cost_unknown` when some stock has no known cost, `low` at or below " +
       'its `low_stock`, and `offer_count`. `kind` takes the kind and its descendants (`part` lists every part) unless ' +
       '`descendants` is false; `q` matches the name, the manufacturer or any property value, in any case; `low` keeps ' +
-      'the low ones; `compatible` those that fit a printer model code; `archived` adds archived items. Up to `limit` ' +
-      `(200 when absent, at most 5000). ${STOCK_RULES}` +
+      'the low ones; `compatible` those that fit a printer model code; `archived` adds archived items; `has_offer` false ' +
+      'keeps the items with no supplier offer (true, those with one); `cost_unknown` true keeps the items whose stock has ' +
+      `an unknown cost (false, those with none). By name.${PAGED} ${STOCK_RULES}` +
       INVENTORY_UI_PATH_NOTE,
     input: z.object({
       kind: kindId.optional(),
@@ -215,12 +217,24 @@ export const inventoryTools = [
       low: z.boolean().optional(),
       archived: z.boolean().optional(),
       compatible: z.string().min(1).max(100).refine(noNul, 'no U+0000').optional(),
-      limit: z.number().int().min(1).max(5000).default(200),
+      has_offer: z.boolean().optional(),
+      cost_unknown: z.boolean().optional(),
+      ...pageInput,
     }),
     risk: 'read',
     source: SOURCE,
     routes: ['GET /api/v1/inventory/items'],
-    handler: async (query, { backend }) => answer(await ok(backend.GET('/api/v1/inventory/items', { params: { query } }), 'list the inventory items')),
+    handler: async (args, { backend }) => {
+      const { limit: _limit, cursor: _cursor, ...filters } = args
+      const listed = await backendPage(args, (item: { id: string }) => item.id, 'inventory_item_list', async ({ limit, after }) => {
+        const body = await ok(
+          backend.GET('/api/v1/inventory/items', { params: { query: { ...filters, limit, ...(after === undefined ? {} : { after }) } } }),
+          'list the inventory items',
+        )
+        return { items: body.items, total: body.total ?? null }
+      })
+      return answer(listed)
+    },
   }),
   defineTool({
     name: 'inventory_item_get',

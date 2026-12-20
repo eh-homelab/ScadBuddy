@@ -62,7 +62,11 @@ func getItem(t *testing.T, pool *pgxpool.Pool, s *Items, id string) wire.Item {
 
 func listItems(t *testing.T, pool *pgxpool.Pool, s *Items, f ItemFilter) []wire.Item {
 	t.Helper()
-	return must(s.List(context.Background(), pool, f))
+	items, _, err := s.List(context.Background(), pool, f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return items
 }
 
 func itemIDs(items []wire.Item) []string {
@@ -115,7 +119,7 @@ func TestAnItemReadCarriesItsCode(t *testing.T) {
 	}
 	renamed := must(updateItem(t, pool, s, first.ID, wire.InventoryItemPatch{Name: ptr("M3 nyloc")}))
 	reads := []wire.Item{first, second, renamed, getItem(t, pool, s, first.ID)}
-	reads = append(reads, must(s.List(context.Background(), pool, ItemFilter{}))...)
+	reads = append(reads, listItems(t, pool, s, ItemFilter{})...)
 	for _, it := range reads {
 		if it.Code != "I-"+strconv.FormatInt(it.Number, 10) {
 			t.Fatalf("%s reads number %d code %q", it.Name, it.Number, it.Code)
@@ -990,7 +994,7 @@ func TestAStepChangeIsAConfigEvent(t *testing.T) {
 func TestALimitOutOfRangeIsRefused(t *testing.T) {
 	pool, s := testdb.New(t), itemStore()
 	for _, n := range []int{-1, 5001} {
-		_, err := s.List(context.Background(), pool, ItemFilter{Limit: n})
+		_, _, err := s.List(context.Background(), pool, ItemFilter{Limit: n})
 		refusal(t, err, 422, "bad_limit")
 	}
 }

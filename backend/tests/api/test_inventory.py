@@ -228,6 +228,29 @@ def test_item_reads_go_to_go(client: TestClient, go: Go) -> None:
     }
 
 
+def test_the_item_list_takes_a_cursor_and_the_audit_filters(client: TestClient, go: Go) -> None:
+    after = answer("Item")["id"]
+    go.reads["/items"] = (200, answer("ItemList"))
+
+    listed = client.get(
+        f"{API}/items",
+        params={"has_offer": "false", "cost_unknown": "true", "after": after, "limit": 2},
+    )
+
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["total"] == answer("ItemList")["total"]
+    assert dict(go.seen[0].url.params) == {
+        "descendants": "true",
+        "low": "false",
+        "archived": "false",
+        "has_offer": "false",
+        "cost_unknown": "true",
+        "after": after,
+        "limit": "2",
+    }
+    assert client.get(f"{API}/items", params={"after": "nope"}).status_code == 422
+
+
 def test_an_item_create_starts_item_create(client: TestClient, go: Go) -> None:
     go.temporal.answers.append(done(201, answer("ItemCreate")))
     body = {"kind_id": "hardware", "name": "M3 bolt", "low_stock": "4.5"}

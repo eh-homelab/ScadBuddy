@@ -309,8 +309,44 @@ describe('inventory tools', () => {
       }),
     )
     const answer = firstText(await runTool(tool('inventory_item_list'), { kind: 'hardware', q: 'nut', low: true }, ctx()))
-    expect(search).toBe('?kind=hardware&q=nut&low=true&limit=200')
-    expect(answer).toMatchObject({ items: [{ id: ITEM, ui_path: `/inventory/items/${ITEM}`, kind_ui_path: '/inventory?kind=hardware' }] })
+    expect(search).toBe('?kind=hardware&q=nut&low=true&limit=26')
+    expect(answer).toMatchObject({
+      items: [{ id: ITEM, ui_path: `/inventory/items/${ITEM}`, kind_ui_path: '/inventory?kind=hardware' }],
+      next_cursor: null,
+    })
+  })
+
+  it('pages the items through the backend, and sends the audit filters (#10911)', async () => {
+    const seen: URLSearchParams[] = []
+    const ids = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222', '33333333-3333-4333-8333-333333333333']
+    server.use(
+      http.get(`${INV}/items`, ({ request }) => {
+        const query = new URL(request.url).searchParams
+        seen.push(query)
+        const after = query.get('after')
+        const rest = after === null ? ids : ids.slice(ids.indexOf(after) + 1)
+        if (after !== null && !ids.includes(after)) return HttpResponse.json({ code: 'cursor_stale' }, { status: 409 })
+        return HttpResponse.json({ items: rest.slice(0, Number(query.get('limit'))).map((id) => item({ id })), total: ids.length })
+      }),
+    )
+    const first = firstText(await runTool(tool('inventory_item_list'), { has_offer: false, cost_unknown: true, limit: 2 }, ctx())) as {
+      items: { id: string }[]
+      next_cursor: string | null
+      total: number | null
+    }
+    expect(seen[0]!.get('has_offer')).toBe('false')
+    expect(seen[0]!.get('cost_unknown')).toBe('true')
+    expect(first.items.map((i) => i.id)).toEqual(ids.slice(0, 2))
+    expect(first.total).toBe(3)
+    expect(first.next_cursor).not.toBeNull()
+    const second = firstText(
+      await runTool(tool('inventory_item_list'), { has_offer: false, cost_unknown: true, limit: 2, cursor: first.next_cursor! }, ctx()),
+    ) as { items: { id: string }[]; next_cursor: string | null }
+    expect(seen[1]!.get('after')).toBe(ids[1])
+    expect(second.items.map((i) => i.id)).toEqual([ids[2]])
+    expect(second.next_cursor).toBeNull()
+    const other = await runTool(tool('inventory_item_list'), { has_offer: true, limit: 2, cursor: first.next_cursor! }, ctx())
+    expect(other.isError).toBe(true)
   })
 
   it('reads the kinds, or one kind with its merged schema', async () => {

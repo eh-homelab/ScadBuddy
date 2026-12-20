@@ -200,6 +200,19 @@ func (s *reads) kindSchema(r *http.Request, p crud.Params) (any, error) {
 
 type itemList struct {
 	Items []wire.Item `json:"items"`
+	Total int         `json:"total"`
+}
+
+// queryTriState is an optional bool: nil when the query does not name it.
+func queryTriState(r *http.Request, name string) (*bool, error) {
+	if _, given := r.URL.Query()[name]; !given {
+		return nil, nil
+	}
+	v, err := crud.QueryBool(r, name)
+	if err != nil {
+		return nil, err
+	}
+	return &v, nil
 }
 
 func (s *reads) itemList(r *http.Request, _ crud.Params) (any, error) {
@@ -227,6 +240,15 @@ func (s *reads) itemList(r *http.Request, _ crud.Params) (any, error) {
 	if f.Compatible, err = queryText(r, "compatible", compatibleMax, noNUL); err != nil {
 		return nil, err
 	}
+	if f.HasOffer, err = queryTriState(r, "has_offer"); err != nil {
+		return nil, err
+	}
+	if f.CostUnknown, err = queryTriState(r, "cost_unknown"); err != nil {
+		return nil, err
+	}
+	if f.After, err = queryUUID(r, "after"); err != nil {
+		return nil, err
+	}
 	limit, given, err := crud.QueryInt(r, "limit", 1, itemsMax)
 	if err != nil {
 		return nil, err
@@ -235,11 +257,11 @@ func (s *reads) itemList(r *http.Request, _ crud.Params) (any, error) {
 	if given {
 		f.Limit = int(limit)
 	}
-	items, err := s.items.List(r.Context(), s.pool, f)
+	items, total, err := s.items.List(r.Context(), s.pool, f)
 	if items == nil {
 		items = []wire.Item{}
 	}
-	return itemList{items}, err
+	return itemList{items, total}, err
 }
 
 func (s *reads) item(r *http.Request, p crud.Params) (any, error) {
