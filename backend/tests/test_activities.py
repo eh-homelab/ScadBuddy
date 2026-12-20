@@ -848,22 +848,26 @@ async def test_a_settled_job_is_a_span_in_error_exactly_when_it_failed(
     settles the row does; a write that finds it settled already adds nothing."""
     acts, projection, _ = projecting
     failed, done = _submitted(projection, 1), _submitted(projection, 2)
-    for job in (failed, done):
+    cancelled = _submitted(projection, 3)
+    for job in (failed, done, cancelled):
         await acts.project(Projection(job_id=job.id, slug="demo", state="running"))
     await acts.project(
         Projection(job_id=failed.id, slug="demo", state="failed", failure=Failure(error="x"))
     )
     await acts.project(Projection(job_id=done.id, slug="demo", state="done", result=_result()))
     await acts.project(Projection(job_id=failed.id, slug="demo", state="done", result=_result()))
+    await acts.project(Projection(job_id=cancelled.id, slug="demo", state="cancelled"))
 
     settled = {
         (s.attributes or {})["scadbuddy.job_id"]: s
         for s in spans.get_finished_spans()
         if s.name == "render.settled"
     }
-    assert set(settled) == {failed.id, done.id}
+    assert set(settled) == {failed.id, done.id, cancelled.id}
     assert settled[failed.id].status.status_code is StatusCode.ERROR
     assert settled[done.id].status.status_code is StatusCode.UNSET
+    # A person's withdrawal is no fault of the render's.
+    assert settled[cancelled.id].status.status_code is StatusCode.UNSET
     for job, width in ((failed, 1), (done, 2)):
         attributes = settled[job.id].attributes or {}
         assert attributes["scadbuddy.job_state"] == projection.read(job.id).state

@@ -521,7 +521,8 @@ span of each piece activity (`workflows/activities.py`, the interceptor's
 `render.settled`, and `output_id` on `output.write`. A print's: the source kind
 (`print_source`), `all_plates`, its output's `output_id` and the `printer_id`
 on `print_plan`'s span, and `printer_id` and `plate_id` on `print_enqueue`'s and
-`lan_print`'s.
+`lan_print`'s. `printer_id` is ScadBuddy's own printer id (`PlannedRun.printer`),
+never Bambuddy's, and a plan with no ScadBuddy printer sets none.
 
 **Never recorded.** This list is this design's own. It follows the same
 approach as `ai_audit` (`agent/src/audit/log.ts`), which records a fixed set

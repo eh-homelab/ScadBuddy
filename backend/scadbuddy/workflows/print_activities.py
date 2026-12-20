@@ -475,7 +475,8 @@ class PrintActivities:
         )
         async with holding_a_file():
             planned = await self._plan(input)
-        annotate({"printer_id": planned.printer_id})
+        if planned.printer:
+            annotate({"printer_id": planned.printer})
         return planned
 
     async def _plan(self, input: PlanInput) -> PlannedRun:
@@ -645,7 +646,10 @@ class PrintActivities:
         deleted library file with 400 "Library file not found" (``print_queue.py`` at
         maziggy/bambuddy@943f3587), or 404 where the caller may not read it; the read
         back, not that text, is what decides."""
-        annotate({"printer_id": input.planned.printer_id, "plate_id": input.plate_id})
+        annotate(
+            {"plate_id": input.plate_id}
+            | ({"printer_id": input.planned.printer} if input.planned.printer else {})
+        )
         try:
             async with client_for(await self._settings()) as client:
                 try:
