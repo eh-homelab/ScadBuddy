@@ -152,6 +152,7 @@ export function MakerWorldImportDialog({ open, onClose, folder, onImported }: Pr
     if (step.kind !== 'pick') return
     setStep({ kind: 'link' })
     setPicked(null)
+    setError(null)
   }
 
   async function importPicked() {

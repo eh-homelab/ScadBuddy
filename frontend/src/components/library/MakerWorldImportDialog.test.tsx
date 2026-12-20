@@ -178,6 +178,23 @@ describe('Import from MakerWorld (#8585)', () => {
     expect(within(dialog).getByRole('button', { name: 'Look up' })).toBeEnabled()
   })
 
+  it("takes a failed import's error away with the design when the link is edited (#10972)", async () => {
+    server.use(
+      http.post('/api/v1/makerworld/import', () =>
+        HttpResponse.json({ title: 'Conflict', status: 409, detail: 'MakerWorld refused the download.' }, { status: 409 }),
+      ),
+    )
+    const { user, dialog } = await openDialog()
+    const field = within(dialog).getByLabelText('MakerWorld link')
+    await user.type(field, LINK)
+    await user.click(within(dialog).getByRole('button', { name: 'Look up' }))
+    await user.click(await within(dialog).findByRole('button', { name: 'Import' }))
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('MakerWorld refused the download.')
+
+    await user.type(field, 'x')
+    expect(within(dialog).queryByRole('alert')).toBeNull()
+  })
+
   it('drops a lookup that answers after the dialog was closed and opened again (#10956)', async () => {
     let release = () => {}
     const held = new Promise<void>((resolve) => {
