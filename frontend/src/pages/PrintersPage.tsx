@@ -107,6 +107,9 @@ export function PrintersPage() {
     hotendDrawn.current = true
     scrollToHotend()
   }, [scrollToHotend])
+  const hotendGone = useCallback(() => {
+    hotendDrawn.current = false
+  }, [])
   /** The slot a swatch opened, and each card's newest view, which the open dialog follows. */
   const [opened, setOpened] = useState<SlotTarget | null>(null)
   const [views, setViews] = useState<Record<string, AmsView>>({})
@@ -205,7 +208,13 @@ export function PrintersPage() {
           </div>
         )}
         {(advanced || toHotend) && (
-          <HotendUsageSection printers={rackPrinters} onDrawn={hotendShown} open={toHotend} navigation={key} />
+          <HotendUsageSection
+            printers={rackPrinters}
+            onDrawn={hotendShown}
+            onGone={hotendGone}
+            open={toHotend}
+            navigation={key}
+          />
         )}
       </div>
       <SlotDialog target={slot} onClose={closeSlot} onWrote={wroteSlot} />
@@ -221,11 +230,14 @@ export function PrintersPage() {
 function HotendUsageSection({
   printers,
   onDrawn,
+  onGone,
   open,
   navigation,
 }: {
   printers: RackPrinter[] | null
   onDrawn: () => void
+  /** Called when the section leaves the page, so a later one waits for its own draw. */
+  onGone: () => void
   open: boolean
   /** The navigation's key: a second link to `#hotend-usage` opens the fold again. */
   navigation: string
@@ -240,6 +252,7 @@ function HotendUsageSection({
   useEffect(() => {
     if (drawn) onDrawn()
   }, [drawn, onDrawn])
+  useEffect(() => onGone, [onGone])
   return (
     <section id={HOTEND_USAGE} aria-labelledby="hotend-usage-title" className="mt-8 scroll-mt-4" hidden={!drawn}>
       <Collapsible open={unfolded} onOpenChange={setUnfolded}>

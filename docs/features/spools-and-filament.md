@@ -557,9 +557,10 @@ The card also shows what the report says of the filament path and the printer's 
 `printer_sensors` and `ams_units`). Each AMS unit's heading has its humidity (percent, the
 report's `humidity_raw`) and temperature. A drying unit is outlined, with a badge of the minutes
 left and a note of its drying job (filament, temperature, hours), since it refuses slot settings.
-Under the units, "Sensors" folds each nozzle (its temperature and target, the slot it is loaded
-from, the last and the next one), the bed and the chamber, the Filament Track Switch, the
-AMS-wide `tray_now` and `tray_tar`, the fans and the lights
+With the Printers page's Advanced switch on (#10975), "Sensors" folds under the units each
+nozzle (its temperature and target, the slot it is loaded from, the last and the next one), the
+bed and the chamber, each unit's humidity level code and `dry_sf_reason` codes, the Filament
+Track Switch, the AMS-wide `tray_now` and `tray_tar`, the fans and the lights
 (`frontend/src/components/printers/PrinterSensors.tsx`). A packed temperature is
 `target << 16 | current` (`status.py` `split_temp`, measured on a recorded printing H2C report).
 A report that changes only the bed or chamber heater, the fans, the lights, the air duct, the

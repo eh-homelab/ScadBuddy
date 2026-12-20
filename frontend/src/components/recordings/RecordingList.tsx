@@ -14,9 +14,9 @@ export const RECORDINGS_PAGE = 10
 /**
  * #7329 — the printers' recorded prints, newest first, each with its video on its own page:
  * one printer's when `printerId` is given, else every printer's, each row naming its printer
- * (#10975). The list reads again when a recording starts or ends or its video is made
- * (`print.recording.*`, `print.video.produced`, on `printer:<id>`, or on `print-recordings`
- * for every printer).
+ * (#10975). The list reads again when a recording ends or its video or timelapse is made
+ * (`print.recording.ended`, `print.video.produced`, `print.timelapse.produced`, on
+ * `printer:<id>`, or on `print-recordings` for every printer).
  */
 export function RecordingList({ printerId }: { printerId?: string }) {
   const [items, setItems] = useState<PrintRecording[] | null>(null)
