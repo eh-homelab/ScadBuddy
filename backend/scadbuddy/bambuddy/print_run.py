@@ -113,7 +113,13 @@ from scadbuddy.bambuddy.models import (
     RackAlgorithm,
     SlotChoice,
 )
-from scadbuddy.bambuddy.nozzle_plan import NozzlePlan, PlanInput, plan_for, plan_inputs
+from scadbuddy.bambuddy.nozzle_plan import (
+    NozzlePlan,
+    PlanInput,
+    plan_for,
+    plan_inputs,
+    stock_plan,
+)
 from scadbuddy.bambuddy.options import PrintOptions
 from scadbuddy.bambuddy.part_settings import (
     PartSettings,
@@ -4953,14 +4959,20 @@ async def plan_run(
     )
     if not native_run and presets is None and reads is not None:
         presets = InventoryPresets(reads, inventory)
-    nozzle_plan = await plan_for(
-        client,
-        printer_status,
-        printer_id,
-        request.filament_plan,
-        choices.nozzles,
-        choices.sides,
-        inventory=inventory,
+    # A storefront price's slots have no spool: its choices name the sides the back
+    # office would keep for spools of its filaments (#8100).
+    nozzle_plan = (
+        stock_plan(printer_status, choices.nozzles, choices.sides)
+        if slot_presets is not None and not request.filament_plan.slots
+        else await plan_for(
+            client,
+            printer_status,
+            printer_id,
+            request.filament_plan,
+            choices.nozzles,
+            choices.sides,
+            inventory=inventory,
+        )
     )
     # Never refused (#1899): a support setting that cannot be shaped is left out.
     supports, support_warnings = await support_overrides(

@@ -22,6 +22,7 @@ from scadbuddy.bambuddy.nozzle_plan import (
     plan_nozzles,
     resting_side,
     spool_name,
+    stock_plan,
     stock_sides,
 )
 from scadbuddy.bambuddy.resolver import PrintChoices
@@ -279,13 +280,21 @@ def test_a_storefront_slice_names_the_sides_the_back_office_keeps() -> None:
     assert stock_sides(None, HF, [MAGENTA, black]) == {}
 
 
-async def test_a_plan_with_no_spool_plans_the_sides_chosen() -> None:
-    """#8100: a storefront price's plan names no spool; the sides its choices name are
+def test_a_storefront_plan_with_no_spool_plans_the_sides_chosen() -> None:
+    """#8100: a storefront price's slots have no spool; the sides its choices name are
     planned by hand, so a one-plate slice keeps them."""
-    plan = await plan_for(None, h2c(), 1, FilamentPlan(ids="sb"), HF, {1: "L", 2: "R"})
+    plan = stock_plan(h2c(), HF, {1: "L", 2: "R"})
 
     assert plan is not None
     assert [(s.slot_id, s.side, s.by_hand) for s in plan.slots] == [(1, "L", True), (2, "R", True)]
     stated = plan.stated_map(2, one_plate=True)
     assert stated is not None and stated.pinned
+    assert stock_plan(h2c(), HF, {}) is None
+    assert stock_plan(None, HF, {1: "L"}) is None
+
+
+async def test_a_print_with_no_plan_slots_leaves_the_sides_to_the_slicer() -> None:
+    """#11053: a back-office print whose filament plan has no slots plans nothing, even
+    with sides remembered, so no map is pinned and the slicer groups the filaments."""
+    assert await plan_for(None, h2c(), 1, FilamentPlan(ids="sb"), HF, {2: "R"}) is None
     assert await plan_for(None, h2c(), 1, FilamentPlan(ids="sb"), HF) is None

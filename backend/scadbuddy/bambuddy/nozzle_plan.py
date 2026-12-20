@@ -327,11 +327,26 @@ def stock_sides(
     or a plan that :attr:`NozzlePlan.keeps_sides`. Where the back office lets the
     slicer group the filaments, or where nothing is planned, the answer is empty, so the
     slice also lets the slicer group them. A slice states each side as chosen by hand
-    (``PrintChoices.sides``), which :func:`plan_for` plans with no spool."""
+    (``PrintChoices.sides``), which :func:`stock_plan` plans with no spool."""
     plan = plan_nozzles(status, nozzles, filaments, by_hand)
     if plan is None or not (plan.keeps_sides or len(plan.sides) == 1):
         return {}
     return {slot.slot_id: slot.side for slot in plan.slots}
+
+
+def stock_plan(
+    status: PrinterStatus | None,
+    nozzles: Sequence[NozzleChoice],
+    sides: Mapping[int, Side],
+) -> NozzlePlan | None:
+    """The plan of a storefront price's slice, whose slots have no spool (#8100): each
+    slot that ``sides`` names (``PrintChoices.sides``, from :func:`stock_sides`) on its
+    side, as chosen by hand, so a one-plate slice keeps them. ``None`` when ``sides`` names
+    none, or when :func:`plan_nozzles` plans nothing; the slicer then groups the filaments."""
+    if not sides:
+        return None
+    spoolless = [PlanInput(slot_id=slot_id) for slot_id in sorted(sides)]
+    return plan_nozzles(status, nozzles, spoolless, sides)
 
 
 _BAMBU_BRANDS = frozenset({"bambu", "bambu lab", "bambulab"})
@@ -402,15 +417,11 @@ async def plan_for(
 ) -> NozzlePlan | None:
     """:func:`plan_nozzles` for a print request, over the SB spools its caller read
     (`filaments.read_inventory`, #6262 Task 7); nothing is planned when there is nothing
-    to plan. A plan with slots and no inventory is a caller's mistake: a 500. A plan
-    with no slots plans the slots that ``by_hand`` names, each on its side: a storefront
-    price's slots, which have no spool (:func:`stock_sides`, #8100)."""
-    if _offered_sides(status, nozzles) is None or not (plan.slots or by_hand):
+    to plan. A plan with no slots is not planned, whatever sides ``by_hand`` names: the
+    slicer groups its filaments. A plan with slots and no inventory is a caller's mistake:
+    a 500. A storefront price's slots have no spool; :func:`stock_plan` plans them."""
+    if _offered_sides(status, nozzles) is None or not plan.slots:
         return None
-    if not plan.slots:
-        hand = by_hand or {}
-        spoolless = [PlanInput(slot_id=slot_id) for slot_id in sorted(hand)]
-        return plan_nozzles(status, nozzles, spoolless, hand)
     if inventory is None:
         raise ApiError(
             http.HTTP_500_INTERNAL_SERVER_ERROR,
