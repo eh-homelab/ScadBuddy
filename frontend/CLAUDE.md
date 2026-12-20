@@ -302,8 +302,13 @@ same way, `vite.config.ts`).
   from any source), `parseQuery` (`type:3mf`, `type:stl`, `type:sliced`, `printed`, `-printed`; the
   chips edit the same terms), `tellingFolders` and `foldPath` (the folder that tells same-name rows
   apart is bold, the rest of the middle folds into "…"). Props: `keep`, `types`, `suggested`,
-  `scope` (a folder, with a chip that takes it off), `onChoose`, and `onBrowse` for the browse
-  dialog (#7338). While `chosen` is set it checks the file again on each window focus (`check`,
+  `scope` (a folder, with a chip that takes it off) and `onChoose`. "Browse all files" opens
+  `BrowseLibraryDialog.tsx` (#7338): Recent, Suggested and Printed before, the Bambuddy projects and
+  `LibraryTree` on the left; on the right one folder's files as cards or a list (the choice in
+  `localStorage` `BROWSE_VIEW_KEY`), read `FOLDER_PAGE` at a time, or a search in the folder and its
+  subfolders or everywhere, where a hit outside the folder is dimmed and says so; a type filter and
+  sort; the footer names the picked file with its path. Choose goes through the picker's own choose,
+  so `keep`, `types` and Recent apply. The rows are `LibraryFileRow.tsx` (`Thumb`, `RowText`). While `chosen` is set it checks the file again on each window focus (`check`,
   by default `GET /print/library/{id}`, where a 404 is gone) and shows it removed or replaced;
   Import print passes its own check (`checkImportTarget`) and holds the `gone` state.
 - The settings catalogue (#6281): `api/settingsCatalogue.ts` reads Go core's `GET /print/settings-catalogue`

@@ -404,10 +404,15 @@ describe('LibraryFilePicker (#7337)', () => {
     expect(onChoose).toHaveBeenCalledWith(expect.objectContaining({ id: 8, filename: 'clip.3mf' }))
   })
 
-  it('offers the browse dialog when the caller has one', async () => {
-    const onBrowse = vi.fn()
-    const { user } = draw({ onBrowse })
+  it('chooses a file from the browse dialog and remembers it (#7338)', async () => {
+    const { user, onChoose } = draw()
     await user.click(screen.getByRole('button', { name: 'Browse all files' }))
-    expect(onBrowse).toHaveBeenCalled()
+    const dialog = await screen.findByRole('dialog', { name: 'Browse library files' })
+    await user.click(within(dialog).getByRole('treeitem', { name: 'Raegan' }))
+    await user.click(await within(dialog).findByRole('button', { name: 'keychain-reagan-2.3mf' }))
+    await user.click(within(dialog).getByRole('button', { name: 'Choose' }))
+    expect(onChoose).toHaveBeenCalledWith(expect.objectContaining({ id: 141, filename: 'keychain-reagan-2.3mf', folder_path: ['Raegan'] }))
+    expect(screen.queryByRole('dialog', { name: 'Browse library files' })).not.toBeInTheDocument()
+    expect(readRecent()[0]?.id).toBe(141)
   })
 })
