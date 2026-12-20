@@ -119,12 +119,16 @@ export function TakePhoto({ onPick }: { onPick: (files: File[]) => void }) {
               <DialogTitle>Take a photo with {call.device.name}</DialogTitle>
               <DialogDescription>The photo is added here once the phone sends it.</DialogDescription>
             </DialogHeader>
-            <DeviceCall
-              key={call.attempt}
-              deviceId={call.device.id}
-              method="camera.capture"
-              onEnd={(end) => void ended(call.attempt, end)}
-            />
+            {/* Hidden, not unmounted, while the photo is read: its "Finished." line would sit over
+                the spinner below, and a remount would start a new call. */}
+            <div hidden={step.kind === 'reading'}>
+              <DeviceCall
+                key={call.attempt}
+                deviceId={call.device.id}
+                method="camera.capture"
+                onEnd={(end) => void ended(call.attempt, end)}
+              />
+            </div>
             {step.kind === 'reading' && (
               <p className="flex items-center gap-2 text-muted-foreground">
                 <Spinner /> Getting the photo from the phone…
