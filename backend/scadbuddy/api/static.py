@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import logging
 import os
 import re
+from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, NoReturn
+from urllib.parse import urlsplit
 
 import anyio
 from starlette.exceptions import HTTPException
@@ -14,6 +17,8 @@ from starlette.types import Scope
 
 if TYPE_CHECKING:
     from scadbuddy.store.frontend_assets import SharedAssets
+
+logger = logging.getLogger(__name__)
 
 INDEX_NAME = "index.html"
 #: The public storefront page's entry (#5282). The bundle holds it, but only the storefront
@@ -85,14 +90,52 @@ PAGE_CSP = (
 )
 
 
-def page_csp(camera_footage_url: str | None) -> str:
+#: An endpoint's path, an S3 bucket's name and a store prefix that a CSP source may carry as
+#: they are: no character a policy reads as a separator, and none a URL encodes.
+_SOURCE_PATH = re.compile(r"(/[A-Za-z0-9._~-]+)*")
+_BUCKET = re.compile(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")
+_PREFIX = re.compile(r"[A-Za-z0-9._~-]+(/[A-Za-z0-9._~-]+)*")
+
+
+def store_upload_source(
+    backend: str, endpoint: str | None, bucket: str | None, prefix: str
+) -> str | None:
+    """The store's staging folder, where a scan photo's presigned PUT goes (#8162), as a CSP
+    source: ``<endpoint>/<bucket>/<prefix>/staging/``, the bucket in the path, as core
+    presigns it (`tools/go/core/internal/blobstore/sigv4.go` `objectURL`, `index.go`
+    `StagingKey`). The source keeps its path, as the footage's does. None when the store is
+    not S3 or a part would not be read as it is."""
+    if backend != "s3" or not endpoint or not bucket:
+        return None
+    parts = urlsplit(endpoint.rstrip("/"))
+    prefix = prefix.strip("/")
+    if (
+        parts.scheme not in ("http", "https")
+        or not parts.hostname
+        or parts.username is not None
+        or parts.query
+        or parts.fragment
+        or not re.fullmatch(r"[A-Za-z0-9.:\[\]-]+", parts.netloc)
+        or not _SOURCE_PATH.fullmatch(parts.path)
+        or not _BUCKET.fullmatch(bucket)
+        or not _PREFIX.fullmatch(prefix)
+    ):
+        return None
+    return f"{parts.scheme}://{parts.netloc}{parts.path}/{bucket}/{prefix}/staging/"
+
+
+def page_csp(camera_footage_url: str | None, store_upload: str | None = None) -> str:
     """`PAGE_CSP`, and with ``camera_footage_url`` (#10609, checked by
     `core/urls.py` `https_prefix`) that folder in ``connect-src``, for hls.js, which
     fetches each segment, and in ``media-src``, for a browser that plays HLS itself. The
-    source keeps its path: any account can write to its own bucket on the same host."""
-    if not camera_footage_url:
+    source keeps its path: any account can write to its own bucket on the same host.
+    With ``store_upload`` (`store_upload_source`), that folder in ``connect-src`` too."""
+    connect = " ".join(source for source in (camera_footage_url, store_upload) if source)
+    if not connect:
         return PAGE_CSP
-    csp = PAGE_CSP.replace("connect-src 'self'", f"connect-src 'self' {camera_footage_url}", 1)
+    csp = PAGE_CSP.replace("connect-src 'self'", f"connect-src 'self' {connect}", 1)
+    if not camera_footage_url:
+        return csp
     return csp.replace("media-src 'self'", f"media-src 'self' {camera_footage_url}", 1)
 
 
@@ -165,12 +208,29 @@ class SPAStaticFiles(StaticFiles):
     """
 
     def __init__(
-        self, directory: Path, *, shared: SharedAssets | None = None, csp: str = PAGE_CSP
+        self,
+        directory: Path,
+        *,
+        shared: SharedAssets | None = None,
+        csp: str | Callable[[], str] = PAGE_CSP,
+        fallback_csp: str = PAGE_CSP,
     ) -> None:
+        """A ``csp`` function is asked at each response, in a worker thread, so a policy
+        that names a live setting follows it; when it raises, ``fallback_csp`` is sent."""
         super().__init__(directory=directory, html=True)
         self.index = directory / INDEX_NAME
         self.shared = shared
         self.csp = csp
+        self.fallback_csp = fallback_csp
+
+    async def _policy(self) -> str:
+        if isinstance(self.csp, str):
+            return self.csp
+        try:
+            return await anyio.to_thread.run_sync(self.csp)
+        except Exception:
+            logger.warning("the page's security policy could not be read", exc_info=True)
+            return self.fallback_csp
 
     async def _shared_asset(self, path: str, scope: Scope) -> Response | None:
         """Another build's ``assets/`` file, or None; a revalidation of it is a 304."""
@@ -210,5 +270,5 @@ class SPAStaticFiles(StaticFiles):
                 return await self._shared_asset(path, scope) or _missing_asset()
             if fallback:
                 response = FileResponse(self.index)
-        response.headers["Content-Security-Policy"] = self.csp
+        response.headers["Content-Security-Policy"] = await self._policy()
         return response

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { bulkArchiveSpools } from '../../api/filament'
 import { seedEntityProperties } from '../../mocks/features/entities'
 import { spoolId, T } from '../../mocks/features/filament/seed'
-import { queueScanCodes } from '../../mocks/features/scan'
+import { SCAN_BUCKET, queueScanCodes } from '../../mocks/features/scan'
 import { PHONE, setDevices, setStepMs } from '../../mocks/features/devices'
 import { resetRealtime } from '../../lib/realtime'
 import { mockSettings, resetMockState } from '../../mocks/handlers'
@@ -221,14 +221,14 @@ describe('IdentifySpool (#7167)', () => {
       await user.upload(screen.getByLabelText('Photo of the label'), new File([new Uint8Array([0xff, 0xd8])], 'label.jpg', { type: 'image/jpeg' }))
       await waitFor(() => expect(identified(onIdentified)).toHaveLength(1))
       expect(identified(onIdentified)[0]).toMatchObject({ id: spoolId(5) })
-      expect(log.sent.indexOf('POST /api/v1/scan/images')).toBeLessThan(log.sent.indexOf('POST /api/v1/scan/codes'))
+      expect(log.sent.indexOf('POST /api/v1/scan/uploads')).toBeLessThan(log.sent.indexOf('POST /api/v1/scan/codes'))
     } finally {
       log.off()
     }
   })
 
   it('hides the photo button when the scan routes answer 404', async () => {
-    server.use(http.post('/api/v1/scan/images', () => HttpResponse.json({ title: 'Not Found', status: 404, detail: 'not found' }, { status: 404 })))
+    server.use(http.post('/api/v1/scan/uploads', () => HttpResponse.json({ title: 'Not Found', status: 404, detail: 'not found' }, { status: 404 })))
     const { user, onIdentified } = show()
     await user.click(screen.getByRole('radio', { name: SCAN }))
     await user.upload(screen.getByLabelText('Photo of the label'), new File([new Uint8Array([0xff])], 'label.jpg', { type: 'image/jpeg' }))
@@ -236,6 +236,29 @@ describe('IdentifySpool (#7167)', () => {
     expect(screen.queryByRole('button', { name: 'Attach a photo' })).toBeNull()
     expect(screen.getByLabelText('Spool code')).toBeInTheDocument()
     expect(identified(onIdentified)).toHaveLength(0)
+  })
+
+  it('keeps the photo button when an upload goes missing, and says so (#8162)', async () => {
+    server.use(
+      http.post('/api/v1/scan/uploads/:id/commit', () =>
+        HttpResponse.json({ title: 'Not Found', status: 404, detail: 'no such upload', reason: 'upload_not_found' }, { status: 404 }),
+      ),
+    )
+    const { user, onIdentified } = show()
+    await user.click(screen.getByRole('radio', { name: SCAN }))
+    await user.upload(screen.getByLabelText('Photo of the label'), new File([new Uint8Array([0xff])], 'label.jpg', { type: 'image/jpeg' }))
+    expect(await screen.findByText('The photo did not go through: no such upload.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Attach a photo' })).toBeInTheDocument()
+    expect(identified(onIdentified)).toHaveLength(0)
+  })
+
+  it('says the store refused the photo when its PUT fails (#8162)', async () => {
+    server.use(http.put(`${SCAN_BUCKET}/:id`, () => new HttpResponse(null, { status: 403 })))
+    const { user } = show()
+    await user.click(screen.getByRole('radio', { name: SCAN }))
+    await user.upload(screen.getByLabelText('Photo of the label'), new File([new Uint8Array([0xff])], 'label.jpg', { type: 'image/jpeg' }))
+    expect(await screen.findByText('The photo did not go through: The store refused the photo (HTTP 403). Try again.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Attach a photo' })).toBeInTheDocument()
   })
 
   it('keeps the photo button when the decode answers 404 image_not_found: the photo route is there', async () => {
@@ -360,7 +383,8 @@ describe('IdentifySpool (#7167)', () => {
   it('sends a photo drawn again as a JPEG, whatever its type (review M1)', async () => {
     const types: (string | null)[] = []
     const listen = ({ request }: { request: Request }) => {
-      if (new URL(request.url).pathname === '/api/v1/scan/images') types.push(request.headers.get('Content-Type'))
+      // The store's PUT carries the type core signed: the JPEG drawn again.
+      if (new URL(request.url).pathname.startsWith(SCAN_BUCKET)) types.push(request.headers.get('Content-Type'))
     }
     server.events.on('request:start', listen)
     try {

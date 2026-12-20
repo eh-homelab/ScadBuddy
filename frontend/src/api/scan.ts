@@ -1,4 +1,4 @@
-import { API_BASE, request } from './client'
+import { API_BASE, ApiError, request } from './client'
 import type { Resolved } from './filament'
 
 /**
@@ -48,13 +48,41 @@ export interface CodeScan {
 
 const BASE = '/scan'
 
-/** Keeps the photo's bytes as a `scan_image` blob. The body is the JPEG itself. */
-export const storeScanImage = (photo: Blob) =>
-  request<ScanImage & { sha256: string; size: number }>(`${BASE}/images`, {
+/** A presigned PUT of a photo to the blob store (#8162), as `POST /scan/uploads` answers it. */
+interface ScanUpload {
+  upload_id: string
+  url: string
+  headers: Record<string, string>
+  expires_at: string
+}
+
+/** A stored photo: its pointer, as the commit read its type from its bytes. */
+export type StoredScanImage = ScanImage & { sha256: string; size: number }
+
+const hex = (digest: ArrayBuffer) => Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('')
+
+/**
+ * Keeps the photo as a `scan_image` blob (#8162): asks core for a presigned PUT of its size,
+ * type and SHA-256, PUTs the bytes to the store with exactly the headers core signed, then
+ * commits the upload, which reads the photo's type from its bytes. The page's request to the
+ * API carries no bytes. A PUT the store refuses is an `ApiError` with its status and no reason.
+ */
+export async function storeScanImage(photo: Blob): Promise<StoredScanImage> {
+  const bytes = await photo.arrayBuffer()
+  const upload = await request<ScanUpload>(`${BASE}/uploads`, {
     method: 'POST',
-    body: photo,
-    headers: { 'Content-Type': photo.type || 'image/jpeg' },
+    body: JSON.stringify({ size: bytes.byteLength, sha256: hex(await crypto.subtle.digest('SHA-256', bytes)), media_type: photo.type || 'image/jpeg' }),
   })
+  let put: Response
+  try {
+    // No credentials: the store is another origin, and the URL's signature is the grant.
+    put = await fetch(upload.url, { method: 'PUT', headers: upload.headers, body: bytes, credentials: 'omit' })
+  } catch {
+    throw new ApiError(0, 'The photo did not reach the store. Check your connection and try again.')
+  }
+  if (!put.ok) throw new ApiError({ title: 'Upload refused', status: put.status, detail: `The store refused the photo (HTTP ${put.status}). Try again.`, reason: 'store_refused' })
+  return request<StoredScanImage>(`${BASE}/uploads/${encodeURIComponent(upload.upload_id)}/commit`, { method: 'POST' })
+}
 
 /** Decodes every code in a stored photo, resolves each, and records the scan. */
 export const decodeScan = (body: { key: string; source: ScanSource; location: ScanLocation | null }) =>

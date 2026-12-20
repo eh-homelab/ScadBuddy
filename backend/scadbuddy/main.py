@@ -85,7 +85,7 @@ from scadbuddy.api.print_batch_activities import print_batch_activities
 from scadbuddy.api.printing import end_gone_sequences
 from scadbuddy.api.realtime import EventCursor
 from scadbuddy.api.runtime import apply_runtime, follow_changes
-from scadbuddy.api.static import SPAStaticFiles, page_csp
+from scadbuddy.api.static import SPAStaticFiles, page_csp, store_upload_source
 from scadbuddy.attachments.component import PRINT_ATTACHMENTS
 from scadbuddy.auth.authorship_rule import AuthorshipRule
 from scadbuddy.auth.check import auth_check
@@ -166,6 +166,10 @@ from scadbuddy.library.settings_store import (
     NATIVE_LIBRARY_NOT_READY,
     PUBLIC_URL,
     RECOVER_BAMBUDDY_LIBRARY_SQL,
+    STORE_BACKEND,
+    STORE_S3_BUCKET,
+    STORE_S3_ENDPOINT,
+    STORE_S3_PREFIX,
     StoreNotReadyError,
     front_door_settings,
     load_render_store_settings,
@@ -3406,7 +3410,16 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
             SPAStaticFiles(
                 frontend,
                 shared=state.frontend_assets,
-                csp=page_csp(app_settings.camera_footage_url),
+                csp=lambda: page_csp(
+                    app_settings.camera_footage_url,
+                    store_upload_source(
+                        state.settings_store.get(STORE_BACKEND),
+                        state.settings_store.get(STORE_S3_ENDPOINT),
+                        state.settings_store.get(STORE_S3_BUCKET),
+                        state.settings_store.get(STORE_S3_PREFIX),
+                    ),
+                ),
+                fallback_csp=page_csp(app_settings.camera_footage_url),
             ),
             name="frontend",
         )

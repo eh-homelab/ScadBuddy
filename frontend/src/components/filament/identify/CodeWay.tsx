@@ -174,14 +174,12 @@ export function CodeWay<T extends object>({
     const mine = begin()
     /** #8372: the search for a code the photo read that names no thing. */
     let search: string | null = null
-    let stored = false
     try {
       const image = await storeScanImage(await jpegOf(file))
-      stored = true
       search = await scanAnswer(await decodeScan({ key: image.key, source: 'file', location: null }), mine)
     } catch (cause) {
       // The core area is off: no photo route on this server.
-      if (noPhotoRoute(cause, stored)) {
+      if (noPhotoRoute(cause)) {
         setPhotosOff(true)
         answer('This server reads no photos. Type the code from the label.', mine)
       } else answer(cause instanceof ApiError ? withDetail('The photo did not go through', cause.detail) : reasonOf(cause, 'The photo did not go through. Try again.'), mine)

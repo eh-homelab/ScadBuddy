@@ -5,7 +5,7 @@ import { useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { seedEntityProperties } from '../../../mocks/features/entities'
 import { L, spoolId } from '../../../mocks/features/filament/seed'
-import { queueScanCodes } from '../../../mocks/features/scan'
+import { SCAN_BUCKET, queueScanCodes } from '../../../mocks/features/scan'
 import { server } from '../../../mocks/server'
 import { filamentLinks } from '../../../lib/filamentLinks'
 import { scanSearchPath } from '../../../lib/scanSearch'
@@ -45,16 +45,21 @@ const open = () =>
   )
 
 /** Each scan request's path and JSON body. */
+/** The requests that store one photo (#8162): begin, the store's PUT, commit. */
+const UPLOAD = ['POST /api/v1/scan/uploads', `PUT ${SCAN_BUCKET}/:id`, 'POST /api/v1/scan/uploads/:id/commit']
+
 function sent() {
   const requests: { line: string; body: unknown }[] = []
   const listener = ({ request }: { request: Request }) => {
     const url = new URL(request.url)
-    if (!url.pathname.startsWith('/api/v1/scan/')) return
+    if (!url.pathname.startsWith('/api/v1/scan/') && !url.pathname.startsWith(SCAN_BUCKET)) return
     const type = request.headers.get('Content-Type') ?? ''
+    // An upload's id differs per run: the line names it `:id`.
+    const path = url.pathname.replace(/^(\/api\/v1\/scan\/uploads|\/mock-bucket\/scan-staging)\/[^/]+/, '$1/:id')
     void request
       .clone()
       .text()
-      .then((text) => requests.push({ line: `${request.method} ${url.pathname}`, body: type.includes('json') && text ? JSON.parse(text) : type }))
+      .then((text) => requests.push({ line: `${request.method} ${path}`, body: type.includes('json') && text ? JSON.parse(text) : type }))
   }
   server.events.on('request:start', listener)
   return { requests, off: () => server.events.removeListener('request:start', listener) }
@@ -106,10 +111,12 @@ describe('ScanCode (#8155, a code scanned from a photo)', () => {
     expect(within(card).getByRole('link', { name: 'Open' })).toHaveAttribute('href', filamentLinks.spool(spoolId(1)))
     expect(screen.getByText(/Taken at 43\.65000, -79\.38000 \(within 9 m\)/)).toBeInTheDocument()
     expect(within(screen.getByRole('list', { name: 'Codes scanned' })).getByText('Spool S-1')).toBeInTheDocument()
-    // The photo is the JPEG's own bytes, then a JSON call that names its key: no image inside JSON.
-    await waitFor(() => expect(log.requests.map((one) => one.line)).toEqual(['POST /api/v1/scan/images', 'POST /api/v1/scan/codes']))
-    expect(log.requests[0]!.body).toBe('image/jpeg')
-    expect(log.requests[1]!.body).toMatchObject({ source: 'shutter', key: expect.stringMatching(/^scan_image-[0-9a-f]{64}$/), location: { lat: 43.65, lon: -79.38, accuracy_m: 9 } })
+    // #8162: the API gets the photo's size, type and SHA-256, the store gets its bytes, then a JSON
+    // call names its key: no image inside JSON, and no image through the API.
+    await waitFor(() => expect(log.requests.map((one) => one.line)).toEqual(UPLOAD.concat('POST /api/v1/scan/codes')))
+    expect(log.requests[0]!.body).toEqual({ size: 4, sha256: expect.stringMatching(/^[0-9a-f]{64}$/), media_type: 'image/jpeg' })
+    expect(log.requests[1]!.body).toBe('image/jpeg')
+    expect(log.requests[3]!.body).toMatchObject({ source: 'shutter', key: expect.stringMatching(/^scan_image-[0-9a-f]{64}$/), location: { lat: 43.65, lon: -79.38, accuracy_m: 9 } })
     log.off()
 
     await user.click(screen.getByRole('button', { name: 'Stop camera' }))
@@ -138,8 +145,8 @@ describe('ScanCode (#8155, a code scanned from a photo)', () => {
     expect(within(codes).getByRole('link', { name: 'Open' })).toHaveAttribute('href', filamentLinks.location(L.AMS_A1))
     expect(screen.getByText('EAN-13 and 2 more')).toBeInTheDocument()
     // The photo was drawn again as a JPEG, so a HEIC the browser opens is sent as one.
-    await waitFor(() => expect(log.requests[0]).toEqual({ line: 'POST /api/v1/scan/images', body: 'image/jpeg' }))
-    await waitFor(() => expect(log.requests[1]?.body).toMatchObject({ source: 'file', location: null }))
+    await waitFor(() => expect(log.requests[1]).toEqual({ line: UPLOAD[1], body: 'image/jpeg' }))
+    await waitFor(() => expect(log.requests[3]?.body).toMatchObject({ source: 'file', location: null }))
     log.off()
   })
 

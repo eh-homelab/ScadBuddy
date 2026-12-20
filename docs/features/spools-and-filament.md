@@ -1545,10 +1545,11 @@ matches `[a-z][a-z0-9_]{0,63}`. Limits: 200 keys per entity, 2000 characters per
   scan field (`frontend/src/components/flows/widgets/ScanField.tsx`) looks up such a tag the same
   way and takes the code of the spool or place it names; a tag on no spool is refused there, and in a field that takes spools it opens the spool picker with the tag's UID in its search.
   "Attach a photo" comes last, on every device (#9041). Its file input has no `capture`, so a
-  desktop can attach a file. The photo is kept (`POST /api/v1/scan/images`) and decoded on the
-  server (`POST /api/v1/scan/codes`), as the identify panel's photo is. The photo's first code
-  that names a thing goes to the box as a read does. A photo with no code says so. A 404 on
-  the photo route takes "Attach a photo" out ("This server reads no photos."). The button
+  desktop can attach a file. The photo is kept (`frontend/src/api/scan.ts` `storeScanImage`:
+  a presigned PUT to the blob store, #8162) and decoded on the server (`POST /api/v1/scan/codes`),
+  as the identify panel's photo is. The photo's first code
+  that names a thing goes to the box as a read does. A photo with no code says so. A 404 with no reason on
+  the photo routes takes "Attach a photo" out ("This server reads no photos."). The button
   hides only when the device has no camera reader and no Web NFC, core serves no devices
   routes, and core serves no photo route. Then a line under the box says why. Each 404 is
   remembered for the page load (`frontend/src/lib/devicesMissing.ts`), so a new box starts

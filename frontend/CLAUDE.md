@@ -769,7 +769,7 @@ same way, `vite.config.ts`).
   other unresolved code says nothing has it and links "make the spool by hand" (#9825).
   `ScanCameraProvider` wraps the page; `useScanCamera()` (`scanCamera.ts`) gives any read the
   camera: `capture(source)` takes a still of the preview as a JPEG (canvas `toBlob`), stores it
-  (`POST /scan/images`, the bytes as the body) and decodes it on the server (`POST /scan/codes`
+  (`api/scan.ts` `storeScanImage`: `POST /scan/uploads`, a presigned PUT of the bytes to the blob store, then `POST /scan/uploads/{id}/commit`, #8162; the mock store is `mocks/features/scan.ts` `SCAN_BUCKET`) and decodes it on the server (`POST /scan/codes`
   with the key, the source and a GPS fix that waits at most 3 s), and answers `{key, mediaType,
   scan}`; a caller that already asked for a fix passes it (`capture(source, place)`). While the
   camera is on, a tag read sends its photo and one fix with it, and with the camera off neither

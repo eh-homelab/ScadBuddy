@@ -1475,12 +1475,17 @@ dial is tried again, so no request reaches Python twice.
 ### Code scans (#8155)
 
 Area `scan` (`internal/scan`) is a public area (below, "Public routes"), class `api`: a person
-scans a code from a photo, and core decodes it. The page cannot PUT to the bucket (the bucket's
-CORS rule and the app's CSP admit only the storefront), so core takes the photo's bytes:
+scans a code from a photo, and core decodes it. The page puts the photo in the blob store itself
+with a presigned PUT (#8162): the page's CSP admits the store's staging folder
+(`backend/scadbuddy/api/static.py` `store_upload_source`) and the bucket's CORS rule admits the
+page's origins (eh-homelab/clusters `infra/do-spaces/scadbuddy-store`). A caller that holds the
+bytes, as the agent's label draft does, sends them to core instead:
 
 | Route | Body | Answer |
 |---|---|---|
 | `POST /api/v1/scan/images` | the photo's bytes (JPEG, PNG or WebP; at most 12 MiB) | `{key, media_type, sha256, size}`: a `scan_image` blob, its type read from its bytes, never from a header. 415 `image_not_supported` for any other bytes; a HEIC, HEIF or AVIF photo is refused with its own words (no decoder in pure Go reads one: the page draws a chosen photo on a canvas and sends a JPEG) |
+| `POST /api/v1/scan/uploads` | `{size, sha256, media_type}`: `media_type` `image/jpeg`, `image/png` or `image/webp`, `size` at most 12 MiB, `sha256` lower-case hex | the blob API's upload (area `blobs`, below): `{upload_id, url, headers, expires_at}`, a presigned PUT of the photo's staging object with its size, type and SHA-256 signed in. Only the caller that asked commits it. 415 `image_not_supported` for another type (a HEIC, HEIF or AVIF one with its own words), 422 for an empty photo, 413 `upload_too_large`, 503 `not_configured` unless `store_backend` is `s3` |
+| `POST /api/v1/scan/uploads/{upload_id}/commit` | | `{key, media_type, sha256, size}`, as `POST /api/v1/scan/images` answers: the blob is checked and indexed as area `blobs` commits it, then the first MiB of its bytes is read for its type. 415 `image_not_supported` for bytes that are no JPEG, PNG or WebP (the blob, which nothing holds, goes in the sweep); 404 `upload_not_found` for another caller's upload; 410 `upload_expired` |
 | `POST /api/v1/scan/codes` | `{key, source?, location?}`, or `{read_id, source?, location?}` (#8244: a paired device's photo read in place of `key`, a null `read_id` as none; its `source` defaults to `app`): `source` `shutter` (the default), `nfc`, `file` or `app`; `location` `{lat, lon, accuracy_m?, at?}`, lat -90 to 90, lon -180 to 180, accuracy 0 to 1,000,000 m | a scan (below), recorded. 404 `image_not_found` for a key that is no `scan_image` blob; 404 `read_not_found` for a read of a device the caller does not own, as for one that is not there; 422 `read_not_a_photo` for a tag read. Each post is a new scan, of a `read_id` as of a `key` |
 | `GET /api/v1/scan/scans?limit=&before=` | | `{scans}`, newest first, at most 100 (50 by default); `before` is a scan id. A person sees only their own scans (a scan holds its photo and GPS fix); a service sees all; any other caller (anonymous, as under auth `off` or `observe`) sees only the scans made with no actor. The same holds for every route below: another person's scan is a 404 |
 | `GET /api/v1/scan/scans/{id}` | | a scan, or 404 `scan_not_found` |

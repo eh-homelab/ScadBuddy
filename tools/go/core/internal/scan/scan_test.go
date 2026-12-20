@@ -3,7 +3,9 @@ package scan
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"hash/crc32"
@@ -16,6 +18,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -362,13 +365,48 @@ func (h *harness) json(method, path string, body any) (int, map[string]any) {
 	return status, v
 }
 
+// begin asks for an upload of body declared as mediaType.
+func (h *harness) begin(body []byte, mediaType string) (int, map[string]any) {
+	h.t.Helper()
+	sum := sha256.Sum256(body)
+	return h.json("POST", "/api/v1/scan/uploads",
+		map[string]any{"size": len(body), "sha256": hex.EncodeToString(sum[:]), "media_type": mediaType})
+}
+
+// put sends body to the upload's presigned URL with the headers it names, as the page does.
+func (h *harness) put(upload map[string]any, body []byte) {
+	h.t.Helper()
+	req, _ := http.NewRequest("PUT", upload["url"].(string), bytes.NewReader(body))
+	for name, value := range upload["headers"].(map[string]any) {
+		req.Header.Set(name, value.(string))
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	if res.StatusCode != 200 {
+		h.t.Fatalf("put: %d", res.StatusCode)
+	}
+}
+
+// commit commits the upload.
+func (h *harness) commit(upload map[string]any) (int, map[string]any) {
+	h.t.Helper()
+	return h.json("POST", "/api/v1/scan/uploads/"+url.PathEscape(upload["upload_id"].(string))+"/commit", nil)
+}
+
+// upload stores body as the page does: begin, PUT, commit.
 func (h *harness) upload(body []byte) map[string]any {
 	h.t.Helper()
-	status, out, _ := h.send("POST", "/api/v1/scan/images", "image/jpeg", body)
-	var v map[string]any
-	_ = json.Unmarshal(out, &v)
+	status, upload := h.begin(body, "image/jpeg")
 	if status != 200 {
-		h.t.Fatalf("upload: %d %s", status, out)
+		h.t.Fatalf("begin: %d %v", status, upload)
+	}
+	h.put(upload, body)
+	status, v := h.commit(upload)
+	if status != 200 {
+		h.t.Fatalf("commit: %d %v", status, v)
 	}
 	return v
 }
@@ -624,15 +662,50 @@ func TestRecordIsAScanFromBytesForAGoCaller(t *testing.T) {
 
 func TestRefusedUploadsAndScans(t *testing.T) {
 	h := newHarness(t)
+	// A type the page may not declare, an empty photo, and one past the kind's limit.
+	for name, ask := range map[string]struct {
+		body      []byte
+		mediaType string
+		status    int
+	}{
+		"HEIC":      {heic, "image/heic", http.StatusUnsupportedMediaType},
+		"text":      {[]byte("not a photo"), "text/plain", http.StatusUnsupportedMediaType},
+		"empty":     {nil, "image/jpeg", http.StatusUnprocessableEntity},
+		"too large": {make([]byte, blobstore.Kinds[Kind]+1), "image/jpeg", http.StatusRequestEntityTooLarge},
+	} {
+		if status, out := h.begin(ask.body, ask.mediaType); status != ask.status {
+			t.Errorf("%s: %d %v", name, status, out)
+		}
+	}
+	// The bytes sent to core.
 	for name, body := range map[string][]byte{"HEIC": heic, "text": []byte("not a photo"), "empty": nil} {
 		status, out, _ := h.send("POST", "/api/v1/scan/images", "image/heic", body)
 		if status == 200 || !bytes.Contains(out, []byte("image_not_supported")) {
-			t.Errorf("%s: %d %s", name, status, out)
+			t.Errorf("%s sent: %d %s", name, status, out)
 		}
 	}
-	big := make([]byte, blobstore.Kinds[Kind]+1)
-	if status, _, _ := h.send("POST", "/api/v1/scan/images", "image/jpeg", big); status != http.StatusRequestEntityTooLarge {
-		t.Errorf("too large: %d", status)
+	if status, _, _ := h.send("POST", "/api/v1/scan/images", "image/jpeg", make([]byte, blobstore.Kinds[Kind]+1)); status != http.StatusRequestEntityTooLarge {
+		t.Errorf("too large sent: %d", status)
+	}
+	// Bytes that are no photo, declared as one: committed, then refused, and held by nothing.
+	for name, body := range map[string][]byte{"HEIC": heic, "text": []byte("not a photo")} {
+		_, upload := h.begin(body, "image/jpeg")
+		h.put(upload, body)
+		if status, out := h.commit(upload); status != http.StatusUnsupportedMediaType || out["reason"] != "image_not_supported" {
+			t.Errorf("%s: %d %v", name, status, out)
+		}
+	}
+	// Another person's upload is not theirs to commit.
+	photo := encodePNG(t, qr(t, "S-2", 200))
+	_, upload := h.begin(photo, "image/png")
+	h.put(upload, photo)
+	h.who = auth.Caller{Kind: auth.KindPerson, Principal: "user:test#bob", SessionKind: "login"}
+	if status, out := h.commit(upload); status != http.StatusNotFound || out["reason"] != "upload_not_found" {
+		t.Errorf("another's commit: %d %v", status, out)
+	}
+	h.who = auth.Caller{Kind: auth.KindPerson, Principal: "user:test#ada", SessionKind: "login"}
+	if status, out := h.commit(upload); status != 200 || out["media_type"] != "image/png" {
+		t.Errorf("own commit: %d %v", status, out)
 	}
 	// A key that is no scan photo, or none at all.
 	if _, err := h.pool.Exec(context.Background(), `INSERT INTO store_blobs (key, sha256, kind, backend, backend_id, size)

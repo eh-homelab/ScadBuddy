@@ -927,7 +927,7 @@ describe("a tag read's photo and place (#8271)", () => {
 
   it('sends the read with its place but no photo when the photo is refused', async () => {
     giveFix('fix')
-    server.use(http.post('/api/v1/scan/images', () => HttpResponse.json({ type: 'about:blank', title: 'Error', status: 500, detail: 'the store is down' }, { status: 500 })))
+    server.use(http.post('/api/v1/scan/uploads', () => HttpResponse.json({ type: 'about:blank', title: 'Error', status: 500, detail: 'the store is down' }, { status: 500 })))
     const log = sent()
     try {
       await scanning(true)
@@ -1094,7 +1094,7 @@ describe("a tag read's photo and place (#8271)", () => {
 
   it(`waits at most READ_PHOTO_WAIT_MS (${READ_PHOTO_WAIT_MS} ms) for a photo, then sends the read without one`, async () => {
     giveFix('fix')
-    server.use(http.post('/api/v1/scan/images', () => new Promise<Response>(() => undefined)))
+    server.use(http.post('/api/v1/scan/uploads', () => new Promise<Response>(() => undefined)))
     const log = sent()
     try {
       await scanning(true)
