@@ -36,7 +36,7 @@ from scadbuddy.printers import ams_slots as sc
 from scadbuddy.printers.lan_command_models import LanCommandPending, LanCommandRun
 from scadbuddy.printers.lan_commands import UnsupportedUnitError
 from scadbuddy.printers.models import PrinterRow
-from scadbuddy.printers.native import LanCommandSender, is_lan_linked, live_status
+from scadbuddy.printers.native import LanCommands, is_lan_linked, live_status
 from scadbuddy.printers.reports import PrinterReportStore
 from scadbuddy.slicing.catalogue import catalogue_for
 from scadbuddy.slicing.profiles import Profiles
@@ -86,7 +86,7 @@ def _skipped(error: ApiError) -> TrayConfigure:
 
 async def configure_tray(
     filament: Filament,
-    commands: LanCommandSender,
+    commands: LanCommands,
     reports: PrinterReportStore,
     catalogue: CatalogueFactory,
     *,
@@ -117,43 +117,51 @@ async def configure_tray(
             " the tray. Link it in Settings > Printers.",
         )
     try:
-        spool = await asyncio.to_thread(filament.spools.get, spool_id)
-        if spool is None:
-            raise ApiError(http.HTTP_404_NOT_FOUND, f"no spool {spool_id}")
-        presets, k_values = await asyncio.to_thread(_presets, filament, spool_id)
-        native = await catalogue() if presets else None
-        status = await live_status(reports, row, now=datetime.now(UTC))
-        tray = sc.guard(status, "configure", ams_id, tray_id)
-        params, sent = sc.configure_values(
-            sc.SlotConfigureBody(),
-            status,
-            tray,
-            ams_id,
-            tray_id,
-            printer=UUID(row.id),
-            printer_model=sc.preset_model(row),
-            spool=spool,
-            presets=presets,
-            k_values=k_values,
-            catalogue=native,
-        )
-        try:
-            run = LanCommandRun(
-                commands=sc.configure_commands(
-                    params,
-                    ams_id,
-                    tray_id,
-                    external_count=len(status.vt_tray),
-                    printer_id=row.id,
-                    rack=sc.rack_unit(status, ams_id),
-                ),
-                answer=sent.model_dump(mode="json"),
+        started = None if key is None else await commands.keyed(row.id, "slot-configure", key)
+        if started is not None:
+            # The key's first answer started this run: join it or read its outcome, with no
+            # state check and nothing derived again (as `api/printer_slots.py` `_resent`).
+            answer = await commands.run(row.id, started, kind="slot-configure", key=key)
+        else:
+            spool = await asyncio.to_thread(filament.spools.get, spool_id)
+            if spool is None:
+                raise ApiError(http.HTTP_404_NOT_FOUND, f"no spool {spool_id}")
+            presets, k_values = await asyncio.to_thread(_presets, filament, spool_id)
+            native = await catalogue() if presets else None
+            status = await live_status(reports, row, now=datetime.now(UTC))
+            tray = sc.guard(status, "configure", ams_id, tray_id)
+            params, sent = sc.configure_values(
+                sc.SlotConfigureBody(),
+                status,
+                tray,
+                ams_id,
+                tray_id,
+                printer=UUID(row.id),
+                printer_model=sc.preset_model(row),
+                spool=spool,
+                presets=presets,
+                k_values=k_values,
+                catalogue=native,
             )
-        except UnsupportedUnitError as error:
-            raise ApiError(
-                http.HTTP_422_UNPROCESSABLE_CONTENT, str(error), code="unsupported_unit"
-            ) from None
-        answer = await commands.run(row.id, run, kind="slot-configure", key=key)
+            try:
+                run = LanCommandRun(
+                    commands=sc.configure_commands(
+                        params,
+                        ams_id,
+                        tray_id,
+                        external_count=len(status.vt_tray),
+                        printer_id=row.id,
+                        rack=sc.rack_unit(status, ams_id),
+                    ),
+                    answer=sent.model_dump(mode="json"),
+                )
+            except UnsupportedUnitError as error:
+                raise ApiError(
+                    http.HTTP_422_UNPROCESSABLE_CONTENT, str(error), code="unsupported_unit"
+                ) from None
+            answer, started = await commands.run_started(
+                row.id, run, kind="slot-configure", key=key
+            )
     except ApiError as error:
         logger.info(
             "the tray answer did not configure the slot",
@@ -164,11 +172,12 @@ async def configure_tray(
         return TrayConfigure(outcome="pending", workflow_id=answer.workflow_id)
     if not all(reply.confirmed for reply in answer.replies):
         return TrayConfigure(outcome="unconfirmed")
+    configured = sc.SlotConfigured.model_validate(started.answer)
     shown = seen.model_copy(
         update={
-            "material": params.tray_type,
-            "rgba": f"#{params.tray_color}",
-            "colour": f"#{params.tray_color[:6]}",
+            "material": configured.material,
+            "rgba": configured.colour,
+            "colour": configured.colour[:7],
         }
     )
     try:
