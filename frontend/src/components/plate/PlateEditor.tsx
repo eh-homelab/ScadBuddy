@@ -5,9 +5,11 @@ import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
 import { edits, type Capabilities } from './capabilities'
+import { ObjectActions } from './ObjectActions'
 import { ObjectList } from './ObjectList'
 import { plateObjects, withFilaments } from './plateModel'
 import { usePendingOps } from './usePendingOps'
+import { usePlateActions } from './usePlateActions'
 import { useSelection } from './useSelection'
 
 const PlateViewport = lazy(async () => ({ default: (await import('./PlateViewport')).PlateViewport }))
@@ -118,6 +120,14 @@ function Editor({
   const plate = chosen.first === firstPlate ? chosen.plate : firstPlate
   const pending = usePendingOps()
   const objects = useMemo(() => plateObjects(doc, plate), [doc, plate])
+  const { actions, dialog } = usePlateActions({
+    doc,
+    objects,
+    selection,
+    slots: read.filaments.length,
+    capabilities,
+    push: pending.push,
+  })
   const showPlate = (at: number) => {
     setChosen({ first: firstPlate, plate: at })
     selection.clear()
@@ -141,7 +151,9 @@ function Editor({
               </Button>
             ))}
           {edits(capabilities) && (
-            <span className="ml-auto flex gap-1">
+            <span className="ml-auto flex items-center gap-1">
+              <ObjectActions actions={actions} />
+              {actions.length > 0 && <span aria-hidden className="mx-0.5 h-4 w-px bg-border" />}
               <Button type="button" size="icon-xs" variant="ghost" aria-label="Undo" disabled={!pending.canUndo} onClick={pending.undo}>
                 <Undo2Icon />
               </Button>
@@ -168,9 +180,10 @@ function Editor({
           </Suspense>
         </div>
         <div className="max-h-64 overflow-y-auto @xl:max-h-none">
-          <ObjectList doc={doc} objects={objects} selection={selection} />
+          <ObjectList doc={doc} objects={objects} selection={selection} actions={actions} />
         </div>
       </div>
+      {dialog}
     </div>
   )
 }

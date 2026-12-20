@@ -314,7 +314,9 @@ same way, `vite.config.ts`).
 - The plate viewer (#6277, spec `2026-11-14-web-bambu-studio-design.md` §4): `components/plate/PlateEditor.tsx`
   reads a source's plate document (`api/plateDocument.ts`, Go core's area `plate-documents`, types by hand) and
   draws `PlateViewport` (each part's mesh blob from `GET /plate-meshes/{name}`, three's `ThreeMFLoader`) beside
-  `ObjectList`, with one selection (`useSelection`) and the unsaved edits (`usePendingOps`). The host passes
+  `ObjectList`, with one selection (`useSelection`) and the unsaved edits (`usePendingOps`); the object actions
+  (#6279: `usePlateActions.tsx` decides them from the capabilities and the selection, `ObjectActions.tsx` draws
+  them in the toolbar and each row's context menu) push their ops there. The host passes
   `capabilities` (`capabilities.ts`, spec §4.1) and a `fallback`, shown on a 404 with no reason or a failed read;
   after one 404 with no reason the page asks no more for `UNSERVED_RECHECK_MS` and shows each host's fallback at once (`plateDocumentsUnserved`).
   The hosts are library file details, a print's model view (`components/prints/PrintFiles.tsx`) and the print

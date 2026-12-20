@@ -2,7 +2,9 @@ import type { MouseEvent } from 'react'
 import { Settings2Icon } from 'lucide-react'
 import type { PlateDocument } from '../../api/plateDocument'
 import { cn } from '@/lib/utils'
+import { ActionsContextMenu } from './ObjectActions'
 import { hasSettings, slotColour, volumeLabel, type ShownObject } from './plateModel'
+import type { PlateAction } from './usePlateActions'
 import type { PickOptions, Selection } from './useSelection'
 
 function pickOf(event: MouseEvent): PickOptions {
@@ -26,15 +28,18 @@ function SettingsMarker({ id, name }: { id: string; name: string }) {
  * #6277 — the plate's objects in print order, each with its parts when it has more than one
  * (spec §4.2). A row click selects as the viewport does: one selection for both. An object or
  * part with settings of its own carries a marker; a one-part object's row carries its part's.
+ * Each row's context menu holds the host's granted `actions` (#6279).
  */
 export function ObjectList({
   doc,
   objects,
   selection,
+  actions = [],
 }: {
   doc: PlateDocument
   objects: ShownObject[]
   selection: Selection
+  actions?: PlateAction[]
 }) {
   const { selected, mode } = selection
   if (objects.length === 0) return <p className="p-3 text-sm text-muted-foreground">This plate holds no objects.</p>
@@ -45,6 +50,13 @@ export function ObjectList({
         const objectOn = mode === 'object' && selected.has(object.id)
         return (
           <li key={object.id}>
+            <ActionsContextMenu
+              label={object.name}
+              actions={actions}
+              onOpen={() =>
+                objectOn || selection.click(object.id, { partId: parts.length === 1 ? parts[0]!.id : undefined })
+              }
+            >
             <button
               type="button"
               data-testid={`plate-object-${object.id}`}
@@ -66,6 +78,7 @@ export function ObjectList({
                 <SettingsMarker id={object.id} name={object.name} />
               )}
             </button>
+            </ActionsContextMenu>
             {parts.length > 1 && (
               <ul className="ml-7 border-l pl-2">
                 {parts.map((part) => {
@@ -73,6 +86,11 @@ export function ObjectList({
                   const kind = volumeLabel(part)
                   return (
                     <li key={part.id}>
+                      <ActionsContextMenu
+                        label={part.name}
+                        actions={actions}
+                        onOpen={() => partOn || selection.clickPart(part.id)}
+                      >
                       <button
                         type="button"
                         data-testid={`plate-part-${part.id}`}
@@ -92,6 +110,7 @@ export function ObjectList({
                         {kind && <span className="shrink-0 text-xs text-muted-foreground">{kind}</span>}
                         {hasSettings(part) && <SettingsMarker id={part.id} name={part.name} />}
                       </button>
+                      </ActionsContextMenu>
                     </li>
                   )
                 })}
