@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { Suspense, lazy, useEffect, useState, type ReactNode } from 'react'
 import { api, ApiError } from '../../api/client'
 import type {
   AnalysisRequest,
@@ -23,6 +23,7 @@ import {
   widerThanTemplate,
 } from '../../lib/analyzers'
 import { NEW_TAB } from '../../lib/embed'
+import { findingBoxes, placeOnPreview, placePreviewUrl } from '../../lib/meshPlace'
 import { safeHttpUrl } from '../../lib/safeUrl'
 import { useAnalysis, type Analysis } from '../../lib/useAnalysis'
 import { ChevronRightIcon } from 'lucide-react'
@@ -74,6 +75,9 @@ export const MESH_REPAIR_UNREAD_TEXT =
   'The repaired file is too large for the checks to read. The print repairs the file before the slice.'
 
 /** A text-sized link button, for the actions inside a sentence. */
+/** #10230 — the place viewer draws with three.js: its chunk loads when a place is first shown. */
+const PlaceViewDialog = lazy(async () => ({ default: (await import('./PlaceViewDialog')).PlaceViewDialog }))
+
 const INLINE = 'h-auto p-0 text-[12px] text-inherit underline underline-offset-2 hover:text-foreground'
 
 function SourceList({ sources }: { sources: AnalyzerSource[] }) {
@@ -119,9 +123,20 @@ interface ItemProps {
   target: AnalysisTarget | undefined
   request: AnalysisRequest | null
   onChanged: () => void
+  /** #10230 — opens the finding's places on the model from the one given; unset where none can be shown. */
+  onShow?: (start: number) => void
 }
 
-function DiagnosticItem({ diagnostic, scopes, decisions, target, request, onChanged }: ItemProps) {
+/** One place's "Show on the model", as compact as the list it sits in. */
+function ShowPlace({ label, onShow }: { label: string; onShow: () => void }) {
+  return (
+    <Button type="button" variant="link" aria-label={label} onClick={onShow} className={cn(INLINE, 'ml-2')}>
+      Show on the model
+    </Button>
+  )
+}
+
+function DiagnosticItem({ diagnostic, scopes, decisions, target, request, onChanged, onShow }: ItemProps) {
   const [suppressing, setSuppressing] = useState(false)
   const [previewing, setPreviewing] = useState<string | null>(null)
   const applied = diagnostic.decision
@@ -149,6 +164,7 @@ function DiagnosticItem({ diagnostic, scopes, decisions, target, request, onChan
       {diagnostic.location && (
         <p className="mt-0.5 text-[12px] text-subtle">
           Where: {describeLocation(diagnostic.location)}
+          {onShow && places.length === 0 && <ShowPlace label="Show this finding on the model" onShow={() => onShow(0)} />}
         </p>
       )}
       {places.length > 1 && (
@@ -156,14 +172,25 @@ function DiagnosticItem({ diagnostic, scopes, decisions, target, request, onChan
         <div data-testid={`places-${diagnostic.key}`} className="text-[12px] text-subtle">
           <ol className="mt-0.5 list-decimal space-y-0.5 pl-5 sb-num">
             {places.slice(0, PLACES_SHOWN).map((place, index) => (
-              <li key={index}>{describePlace(place)}</li>
+              <li key={index}>
+                {describePlace(place)}
+                {onShow && <ShowPlace label={`Show place ${index + 1} on the model`} onShow={() => onShow(index)} />}
+              </li>
             ))}
           </ol>
           {places.length > PLACES_SHOWN && (
             <Disclosure summary={`${places.length - PLACES_SHOWN} more places`}>
               <ol start={PLACES_SHOWN + 1} className="mt-0.5 list-decimal space-y-0.5 pl-5 sb-num">
                 {places.slice(PLACES_SHOWN).map((place, index) => (
-                  <li key={index}>{describePlace(place)}</li>
+                  <li key={index}>
+                    {describePlace(place)}
+                    {onShow && (
+                      <ShowPlace
+                        label={`Show place ${PLACES_SHOWN + index + 1} on the model`}
+                        onShow={() => onShow(PLACES_SHOWN + index)}
+                      />
+                    )}
+                  </li>
                 ))}
               </ol>
             </Disclosure>
@@ -385,6 +412,11 @@ export function AnalyzerPanel({
   /** Decisions are stored in Postgres; without it the run says why (`decisions_reason`). */
   const decidable = report?.decisions_available ?? false
   const accepted = report?.accepted_changes?.length ?? 0
+  // #10230: the places are shown on the plate the geometry checks measured.
+  const frame = report?.mesh_frame ?? null
+  const placeUrl = frame ? placePreviewUrl(target, frame) : null
+  const [viewing, setViewing] = useState<{ key: string; start: number } | null>(null)
+  const viewed = viewing ? shown.find((row) => row.key === viewing.key) : undefined
 
   return (
     <Card
@@ -473,6 +505,11 @@ export function AnalyzerPanel({
                 target={target}
                 request={request}
                 onChanged={reload}
+                onShow={
+                  placeUrl !== null && findingBoxes(diagnostic.location).length > 0
+                    ? (start) => setViewing({ key: diagnostic.key, start })
+                    : undefined
+                }
               />
             ))}
           </ul>
@@ -528,6 +565,21 @@ export function AnalyzerPanel({
 
       {report && !report.decisions_available && report.decisions_reason && (
         <p className="mt-1.5 text-[12px] text-faint">{report.decisions_reason}</p>
+      )}
+      {viewed && viewing && frame && placeUrl !== null && (
+        <Suspense fallback={null}>
+          <PlaceViewDialog
+            onClose={() => setViewing(null)}
+            url={placeUrl}
+            title={viewed.title}
+            plate={frame.plate}
+            places={findingBoxes(viewed.location).map((row) => ({
+              box: placeOnPreview(row.bbox, frame.offset),
+              text: row.text,
+            }))}
+            start={viewing.start}
+          />
+        </Suspense>
       )}
       </CardContent>
     </Card>

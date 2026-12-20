@@ -470,6 +470,8 @@ same way, `vite.config.ts`).
   (`components/print/useMeshCheckDialog.tsx`, `NeedsYou.showMeshCheck`):
   `MeshCheckDialog.tsx` feeds the stored report to `AnalyzerPanel` (`analysis`), and offers the
   output's print dialog, the model's remembered "Repair the mesh" and the notice's dismissal.
+  A finding's places open on the plate's model from the panel (#10230,
+  `components/print/PlaceViewDialog.tsx`, `lib/meshPlace.ts`; the report's `mesh_frame`).
   Mocks: `mocks/features/renderChecks.ts` `seedMeshCheck`, or `"1"` under `sessionStorage`
   `MESH_CHECK_SEED_KEY`; e2e `e2e/mesh-check.spec.ts`.
 - Dry boxes and the home return (#7167): a dry box is a dry-storage place of capacity 1 (the

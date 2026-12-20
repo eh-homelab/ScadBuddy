@@ -135,6 +135,17 @@ class MeshPlace(BaseModel):
     area_mm2: float
 
 
+class MeshFrame(BaseModel):
+    """Where the mesh findings' places are on the plate's preview mesh (#10230)."""
+
+    #: The plate the geometry checks measured: ``GET /outputs/{id}/preview.glb?plate=``
+    #: (or a library file's ``?plate=``) draws it.
+    plate: int
+    #: Added to a place's coordinates, it gives the place where the file puts the plate,
+    #: in mm, Z up; that preview mesh is the same frame turned Y up.
+    offset: tuple[float, float, float]
+
+
 class DiagnosticLocation(BaseModel):
     """Where the problem is, as precisely as the input allows."""
 

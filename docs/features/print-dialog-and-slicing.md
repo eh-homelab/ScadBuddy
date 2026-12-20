@@ -290,6 +290,35 @@ lists. A native slice lists its own plate only (read in Bambu Studio's source, c
 `virtual_dispatch.py`), but a sliced library file can list more, so the hand-over sends
 the file with its plate's entry alone (`only_plate`).
 
+### Where a finding is on the model
+
+A mesh finding's box and places (`DiagnosticLocation.bbox`, `MeshPlace`) are in the
+analysis's frame: mm, Z up, with each part's component transforms applied but not the
+build item's move (`render/geometry.py` `analyze_3mf`, `_placed`). The plate's preview
+mesh (`GET /outputs/{id}/preview.glb?plate=N`, and a library file's `?plate=N`) is placed
+where the file puts the plate, build item move included, and turned Y up
+(`render/glb.py` `Z_UP_TO_Y_UP`: x, y, z go to x, z, −y). Measured on 2026-12-19 with
+`analyze_3mf` and `bambuddy/library_view.py` `plate_glb` over
+`test-fixtures/plate-document/arrange-output.3mf`: plate 1's analysis box is
+(0, 0, 0)–(50, 20, 5), its build items move it by (103, 118, 0), and its GLB's bounds are
+(103, 0, −138)–(153, 5, −118); plate 2 moves by (420.2, 123, 0), and the single plate of
+`declared-objects.3mf` by (114, 123, 0). A library file's plate is read where the file
+places it (`read_plate_parts`), so its analysis and its GLB share one frame.
+
+So the analysis reports the move (#10230): `GeometryAnalysis.placed_offset`, the
+translation the plate's build items share (`_placed_offset`; None when an item turns or
+scales, or the items move apart; `(0, 0, 0)` for a library plate), and the report
+carries it with the plate as `AnalysisReport.mesh_frame`. `tests/test_geometry.py`
+`test_the_placed_offset_takes_the_analysis_to_the_plate_preview` holds the two frames
+together. The panel's "Show on the model", beside each place and beside a mesh finding's
+"Where" line, opens `components/print/PlaceViewDialog.tsx`: the plate's preview mesh in
+`PlateScene` with each place an amber box (`lib/meshPlace.ts` `placeOnPreview`), drawn
+through the model, the shown one filled and pinned by a line up past the model's top,
+and Previous and Next. It shows only for a target with a file of its own (an output or
+a library file, `placePreviewUrl`) and a report with a frame. The dialog is a lazy chunk.
+Tests: `components/print/AnalyzerPanel.test.tsx`, `lib/meshPlace.test.ts`, e2e
+`e2e/mesh-check.spec.ts` (phone width, and Bambuddy's sandboxed frame).
+
 ### The check answers before the slow parts
 
 The print check (`POST /print/outputs/{id}/check`, `POST /print/library/{id}/check`)

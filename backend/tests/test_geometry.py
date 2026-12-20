@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import io
 import json
 import math
+import re
 import shutil
 import subprocess
 import sys
@@ -1334,3 +1336,62 @@ def test_a_part_of_whole_pieces_has_no_loose_pieces() -> None:
     assert analyze_geometry([_part(mesh)]).loose_pieces == []
     # One island is never loose, however small it is.
     assert analyze_geometry([_part(_cube(size=0.1))]).loose_pieces == []
+
+
+def _glb_bounds(payload: bytes, plate: int) -> np.ndarray:
+    from scadbuddy.bambuddy.library_view import plate_glb
+
+    scene = trimesh.load(io.BytesIO(plate_glb(payload, plate)), file_type="glb")
+    return np.asarray(scene.bounds)
+
+
+@pytest.mark.parametrize(
+    ("build", "plates"), [("arrange_output", (1, 2)), ("declared_objects", (1,))]
+)
+def test_the_placed_offset_takes_the_analysis_to_the_plate_preview(
+    build: str, plates: tuple[int, ...]
+) -> None:
+    # #10230: the analysis's box moved by `placed_offset`, then turned Y up, is the box of
+    # the plate's preview GLB (`GET /outputs/{id}/preview.glb?plate=`).
+    from tests.support import plate_document_fixtures
+
+    payload = getattr(plate_document_fixtures, build)()
+    for plate in plates:
+        analysis = analyze_3mf(io.BytesIO(payload), plate=plate)
+        assert analysis.placed_offset is not None
+        low = np.add(analysis.bbox.min, analysis.placed_offset)
+        high = np.add(analysis.bbox.max, analysis.placed_offset)
+        glb = _glb_bounds(payload, plate)
+        np.testing.assert_allclose(glb[0], [low[0], low[2], -high[1]], atol=1e-3)
+        np.testing.assert_allclose(glb[1], [high[0], high[2], -low[1]], atol=1e-3)
+
+
+def test_a_library_plate_is_measured_where_the_file_places_it() -> None:
+    from scadbuddy.bambuddy.library_view import plate_analysis
+    from scadbuddy.render.objects3mf import read_plate_parts
+    from tests.support.plate_document_fixtures import arrange_output
+
+    payload = arrange_output()
+    analysis = plate_analysis(read_plate_parts(payload, 2), 2)
+    assert analysis.placed_offset == (0.0, 0.0, 0.0)
+    glb = _glb_bounds(payload, 2)
+    low, high = analysis.bbox.min, analysis.bbox.max
+    np.testing.assert_allclose(glb[0], [low[0], low[2], -high[1]], atol=1e-3)
+
+
+def test_a_turned_build_item_has_no_placed_offset() -> None:
+    from tests.support.plate_document_fixtures import declared_objects
+
+    payload = declared_objects()
+    source = io.BytesIO(payload)
+    with zipfile.ZipFile(source) as archive:
+        files = {name: archive.read(name) for name in archive.namelist()}
+    root = files["3D/3dmodel.model"].decode()
+    turned = re.sub(r'(<item [^>]*transform=")1 0 0 0 1 0 ', r"\g<1>0 1 0 -1 0 0 ", root)
+    assert turned != root
+    files["3D/3dmodel.model"] = turned.encode()
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        for name, data in files.items():
+            archive.writestr(name, data)
+    assert analyze_3mf(io.BytesIO(out.getvalue())).placed_offset is None

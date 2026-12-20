@@ -382,7 +382,9 @@ def plate_analysis(read: PlateRead, plate: int) -> GeometryAnalysis:
     analysis = analyze_geometry(
         read.parts, extruders=[part.material_index for part in read.parts], placed_z=0.0
     )
-    return analysis.model_copy(update={"plate": plate, "plates": read.plates})
+    return analysis.model_copy(
+        update={"plate": plate, "plates": read.plates, "placed_offset": (0.0, 0.0, 0.0)}
+    )
 
 
 async def library_preview(
