@@ -149,7 +149,14 @@ jobs:
             args=("$VERSION")
             why="Superseded by $url."
           else
-            pin="$(sed -n 's/^ARG BAMBU_STUDIO_VERSION=//p' Dockerfile)"
+            # main's pin, not the checked-out ref's: a dispatch on a bump branch finds
+            # nothing newer than its own pin, which main does not hold yet (#11055).
+            git fetch --quiet --depth=1 origin main
+            pin="$(git show FETCH_HEAD:Dockerfile | sed -n 's/^ARG BAMBU_STUDIO_VERSION=//p')"
+            if [ -z "$pin" ]; then
+              echo "::error::no ARG BAMBU_STUDIO_VERSION in main's Dockerfile"
+              exit 1
+            fi
             args=(--landed "$pin")
             why="Superseded: main pins Bambu Studio $pin."
           fi
