@@ -116,6 +116,24 @@ describe('BrowseLibraryDialog (#7338)', () => {
     expect(hit.closest('li')).not.toHaveClass('opacity-60')
   })
 
+  it('calls no hit elsewhere while the folder tree does not hold the open folder (#11000)', async () => {
+    const real = api.listLibraryPage
+    let treeless = false
+    vi.spyOn(api, 'listLibraryPage').mockImplementation(async (query, page) => {
+      const listing = await real(query, page)
+      return treeless ? { ...listing, folders: [] } : listing
+    })
+    const { user, dialog } = draw()
+    const spec = await within(dialog).findByRole('treeitem', { name: 'Spec' })
+    treeless = true
+    await user.click(spec)
+    await vi.waitFor(() => expect(within(dialog).queryByRole('treeitem', { name: 'Spec' })).toBeNull())
+    await user.type(within(dialog).getByRole('textbox', { name: 'Search files' }), 'drawer')
+    const hit = await within(dialog).findByRole('button', { name: 'drawer-label.3mf' })
+    expect(hit).not.toHaveTextContent('Not in')
+    expect(hit.closest('li')).not.toHaveClass('opacity-60')
+  })
+
   it("keeps a folder's pages read so far when a type chip is pressed (#10969)", async () => {
     const reads = vi.spyOn(api, 'listLibraryPage')
     const { user, dialog } = draw()

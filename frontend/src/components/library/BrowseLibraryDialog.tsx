@@ -285,8 +285,13 @@ export function BrowseLibraryDialog({
   }, [folders])
 
   const folderName = folderId === null ? 'Top level' : (folders.find((folder) => folder.id === folderId)?.name ?? 'this folder')
-  // A search in a folder covers its subfolders; at the top level every file is in it.
-  const subtree = useMemo(() => (folderId === null ? null : within(folders, folderId)), [folders, folderId])
+  // A search in a folder covers its subfolders; at the top level every file is in it. While the
+  // tree read holds no open folder (not answered yet, or answered without it), its subfolders are
+  // unknown, so no hit is called elsewhere.
+  const subtree = useMemo(
+    () => (folderId === null || !folders.some((folder) => folder.id === folderId) ? null : within(folders, folderId)),
+    [folders, folderId],
+  )
   const elsewhere = (file: LibraryPick) =>
     place.kind === 'folder' && searching && subtree !== null && (file.folder_id === null || !subtree.has(file.folder_id))
 
