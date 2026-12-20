@@ -450,15 +450,16 @@ func TestABackDatedReceiveBooksTheSpoolsCreatedEventOnThatDay(t *testing.T) {
 	}
 }
 
-// #9900: a received_at later than the insert books the created event at the insert's
-// time, never in the future (store/spools.go, the created event's least(..., clock_timestamp())).
+// #9900: a received_at later than the insert, within store.ReceivedAhead, books the created
+// event at the insert's time, never in the future (store/spools.go, the created event's
+// least(..., clock_timestamp())).
 func TestAFutureReceiveBooksTheSpoolsCreatedEventNoLaterThanNow(t *testing.T) {
 	f := newFixture(t)
 	typeID := spoolType(f, "PLA-BLK", "Black", 1000)
 	invoice := draft(f, invoiceBody(supplier(f, "Shop"), "subtotal", "20", "shipping", "0", "tax", "0", "total", "20",
 		"lines", []any{map[string]any{"description": "PLA black", "quantity": 1, "unit_price": "20", "item_id": typeID}}))
 	l := linesOf(invoice)[0]
-	future := time.Now().UTC().Add(48 * time.Hour)
+	future := time.Now().UTC().Add(store.ReceivedAhead / 2)
 	cost := wire.Decimal("2000")
 	var unit wire.Unit
 	within(f, func(ctx context.Context, tx pgx.Tx) error {
@@ -478,4 +479,103 @@ func TestAFutureReceiveBooksTheSpoolsCreatedEventNoLaterThanNow(t *testing.T) {
 	if at.After(now) || at.Equal(future) {
 		t.Fatalf("created event at %v, want no later than %v (received_at %v)", at, now, future)
 	}
+}
+
+// receiveSpool receives one unit of a new spool type on day through the flow: the unit.
+func receiveSpool(f *fixture, code string, day time.Time) wire.Unit {
+	f.t.Helper()
+	typeID := spoolType(f, code, code, 1000)
+	cost := wire.Decimal("2000")
+	var unit wire.Unit
+	within(f, func(ctx context.Context, tx pgx.Tx) error {
+		out, err := flow.New(f.pool).Receive(ctx, tx, typeID, handlers.ReceiveIn{By: json.RawMessage(browser), Shop: "USD",
+			Units: &wire.ReceiveUnits{Count: 1, CostMinor: &cost, ReceivedAt: &day}})
+		if err == nil {
+			unit = out.Units[0]
+		}
+		return err
+	})
+	return unit
+}
+
+// editReceivedAt sets the unit's received_at through the flow: its error.
+func editReceivedAt(f *fixture, unitID string, at time.Time) error {
+	f.t.Helper()
+	return store.Tx(context.Background(), f.pool, store.Actor(browser), func(tx pgx.Tx) error {
+		_, err := flow.New(f.pool).UnitUpdate(context.Background(), tx, unitID, wire.UnitPatch{ReceivedAt: &at},
+			store.Actor(browser))
+		return err
+	})
+}
+
+func createdAt(f *fixture, unitID string) time.Time {
+	f.t.Helper()
+	var at time.Time
+	if err := f.pool.QueryRow(context.Background(), `SELECT e.at FROM filament_spool_events e
+		JOIN filament_spools s ON s.id = e.spool_id WHERE s.unit_id = $1::uuid AND e.kind = 'created'`, unitID).Scan(&at); err != nil {
+		f.t.Fatal(err)
+	}
+	return at
+}
+
+func wantBadInput(t *testing.T, err error) {
+	t.Helper()
+	var refused *store.Refused
+	if !errors.As(err, &refused) || refused.Code != "bad_input" {
+		t.Fatalf("got %v, want bad_input", err)
+	}
+}
+
+// #10948: an edited received date moves the spool's created event with the unit's receive
+// move, never past now, and is refused once it would fall after another of the spool's events.
+func TestAnEditedReceivedDateMovesTheSpoolsCreatedEvent(t *testing.T) {
+	f := newFixture(t)
+	day := time.Date(2026, 11, 3, 0, 0, 0, 0, time.UTC)
+	unit := receiveSpool(f, "PLA-GRN", day)
+
+	earlier := day.AddDate(0, 0, -5)
+	if err := editReceivedAt(f, unit.ID, earlier); err != nil {
+		t.Fatal(err)
+	}
+	if at := createdAt(f, unit.ID); !at.Equal(earlier) {
+		t.Fatalf("created event at %v, want %v", at, earlier)
+	}
+
+	ahead := time.Now().Add(store.ReceivedAhead / 2)
+	if err := editReceivedAt(f, unit.ID, ahead); err != nil {
+		t.Fatal(err)
+	}
+	if at := createdAt(f, unit.ID); at.After(time.Now()) {
+		t.Fatalf("an edit to %v put the created event in the future, at %v", ahead, at)
+	}
+	if err := editReceivedAt(f, unit.ID, earlier); err != nil {
+		t.Fatal(err)
+	}
+
+	weighed := day.AddDate(0, 0, 1)
+	if _, err := f.pool.Exec(context.Background(), `INSERT INTO filament_spool_events (spool_id, at, kind, data)
+		SELECT id, $2, 'edited', '{}'::jsonb FROM filament_spools WHERE unit_id = $1::uuid`, unit.ID, weighed); err != nil {
+		t.Fatal(err)
+	}
+	wantBadInput(t, editReceivedAt(f, unit.ID, weighed.AddDate(0, 0, 1)))
+	if at := createdAt(f, unit.ID); !at.Equal(earlier) {
+		t.Fatalf("the refused edit moved the created event to %v", at)
+	}
+}
+
+// #10948: a received_at more than store.ReceivedAhead after now is refused at receive and
+// at edit.
+func TestAReceivedDateTooFarAheadIsRefused(t *testing.T) {
+	f := newFixture(t)
+	typeID := spoolType(f, "PLA-RED", "Red", 1000)
+	ahead := time.Now().Add(store.ReceivedAhead + time.Hour)
+	err := store.Tx(context.Background(), f.pool, store.Actor(browser), func(tx pgx.Tx) error {
+		_, err := flow.New(f.pool).Receive(context.Background(), tx, typeID, handlers.ReceiveIn{
+			By: json.RawMessage(browser), Shop: "USD", Units: &wire.ReceiveUnits{Count: 1, ReceivedAt: &ahead}})
+		return err
+	})
+	wantBadInput(t, err)
+
+	unit := receiveSpool(f, "PLA-YLW", time.Date(2026, 11, 3, 0, 0, 0, 0, time.UTC))
+	wantBadInput(t, editReceivedAt(f, unit.ID, ahead))
 }

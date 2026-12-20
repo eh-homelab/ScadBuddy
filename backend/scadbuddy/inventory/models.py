@@ -587,7 +587,8 @@ class ReceiveLot(BaseModel):
 class ReceiveUnits(BaseModel):
     """`count` units at `cost_minor` each, in the shop currency (unknown when absent).
     `serials`, when given, has one entry per unit; a blank one is stored as null.
-    `received_at` is when they came, the receive's own time when absent (#7915)."""
+    `received_at` is when they came, the receive's own time when absent (#7915); more than
+    a day ahead is 422 `bad_input` (#10948)."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -663,7 +664,8 @@ class LotPatch(BaseModel):
     """The fields to change; an absent field keeps its value. `unit_cost_minor` makes the
     lot's cost known now and moves no past move (D14); `location_id` null clears it.
     `received_at` moves the lot's received date and its `receive` move with it; a date
-    after another of the lot's moves is 422 `bad_input` (#7915)."""
+    after another of the lot's moves, or more than a day ahead, is 422 `bad_input` (#7915,
+    #10948)."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -675,9 +677,10 @@ class LotPatch(BaseModel):
 
 class UnitPatch(BaseModel):
     """The fields to change; an absent field keeps its value. `serial` null or blank
-    clears it, as `location_id` null does. `received_at` moves the unit's received date
-    and its `receive` move with it; a date after another of the unit's moves is 422
-    `bad_input` (#7915)."""
+    clears it, as `location_id` null does. `received_at` moves the unit's received date,
+    its `receive` move and its spool's `created` event with it; a date after another of the
+    unit's moves or its spool's events, or more than a day ahead, is 422 `bad_input`
+    (#7915, #10948)."""
 
     model_config = ConfigDict(extra="forbid")
 
