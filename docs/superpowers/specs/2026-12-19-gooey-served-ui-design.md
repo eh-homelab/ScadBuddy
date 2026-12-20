@@ -295,7 +295,12 @@ an optional `progress`, and up to three `button`s. Each client maps it to its pl
   `capabilities[]`) in a request header, and core seals that call's markup to it (§5.3
   "Sealed sessions"), so nothing about the client is stored between calls. A hello can only
   narrow what the markup may ask of the client: it grants no host authority. (My call: one
-  less secret to mint, store and expire, and any process serves any call.)
+  less secret to mint, store and expire, and any process serves any call.) An act's
+  `capability_result` counts only under a hello that lists the capability it answers: when
+  the act's own hello does not, core refuses the act as an invalid argument (§5.3 "Act") and
+  leaves the request on the node, so a capability a later hello dropped never lands in an
+  `into` target. (My call: the result is the client's word, so it needs the same grant the
+  request did.)
 - **Fallback:** a client whose role-set version is too old gets, for a page, a notification
   that opens the web page, the same rule as the native task fallback.
 - **Phone host:** the app hosts `Gooey.Maui` for `page`, `sheet` and `notification` surfaces
