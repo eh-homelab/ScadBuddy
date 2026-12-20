@@ -466,8 +466,10 @@ both (`stock_moves_one_holder`).
 A lot's or unit's `received_at` is the day it came (#7915). A lot receive and a unit receive
 take it (`received_at`, the receive's own time when absent; the forms' "Arrived on"), and
 `PATCH …/lots/{id}` and `PATCH …/units/{id}` move it later, with its `receive` move, so the
-move list and FIFO read the real date (Go `store.SetReceivedAt`). A date after another of the
-lot's or unit's moves is 422 `bad_input`. The item page's lot table ("Edit date") and the unit
+move list and FIFO read the real date (Go `store.SetReceivedAt`); a unit's spool's `created`
+event moves with it (`moveSpoolCreated`, #10948). A date after another of the lot's or unit's
+moves, or of the spool's events, is 422 `bad_input`, and so is a `received_at` more than
+`store.ReceivedAhead` (a day) after now, at receive and at edit. The item page's lot table ("Edit date") and the unit
 page's details form edit it as a day, sent as the start of that day where the person is.
 
 - **FIFO.** `StockStore.take` takes from the lots in receive order (`stock_lots_fifo`;

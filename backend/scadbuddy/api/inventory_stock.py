@@ -427,7 +427,10 @@ async def get_unit(unit_id: UUID, inventory: InventoryDep) -> Unit:
     summary="Edit a unit",
     description=(
         "Only what is sent changes: its name, its serial (null or blank clears it; unique "
-        "within the item) and its location (null clears it). No stock moves."
+        "within the item), its location (null clears it) and its received date "
+        "(`received_at`, which moves the unit's `receive` move and its spool's `created` "
+        "event with it; a date after another of the unit's moves or its spool's events, or "
+        "more than a day ahead, is 422 `bad_input`). No new stock moves."
     ),
     responses=write_codes(
         (404, "`unit_not_found` or `location_not_found`"),

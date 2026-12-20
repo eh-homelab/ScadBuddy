@@ -419,7 +419,7 @@ export const inventoryTools = [
     description:
       "Change a lot's cost, place, note or received date; only what is given changes, and `location_id` null clears the place. " +
       '`received_at` (ISO 8601 with a time zone) moves the lot\'s `receive` move with it; a date after another of the ' +
-      "lot's moves is 422 `bad_input`. " +
+      "lot's moves, or more than a day ahead, is 422 `bad_input`. " +
       "`unit_cost_minor` (minor units of the shop currency) makes the lot's cost known from now on. No past move " +
       "changes: each move's cost is a snapshot (spec D14) until inventory_lot_recost re-costs the lot's past uses. " +
       'Writes ScadBuddy only.' +
@@ -464,7 +464,8 @@ export const inventoryTools = [
     description:
       '`count` units (1 to 100) in stock, each with a `receive` move, at `cost_minor` each in minor units of the shop ' +
       'currency (unknown when absent). `serials`, when given, has one entry per unit; a serial is unique within the ' +
-      'item (409 `serial_exists`). `received_at` (ISO 8601 with a time zone) is when they came, now when absent. ' +
+      'item (409 `serial_exists`). `received_at` (ISO 8601 with a time zone) is when they came, now when absent; ' +
+      'more than a day ahead is 422 `bad_input`. ' +
       'Only for an item counted in units (409 `wrong_counting`). Writes ScadBuddy only.' +
       INVENTORY_UI_PATH_NOTE,
     input: z.object({
@@ -517,7 +518,8 @@ export const inventoryTools = [
     description:
       "Change a unit's name, serial, place or received date; only what is given changes, and `serial` or `location_id` " +
       'null clears it. A serial is unique within the item (409 `serial_exists`). `received_at` (ISO 8601 with a time ' +
-      "zone) moves the unit's `receive` move with it; a date after another of the unit's moves is 422 `bad_input`. " +
+      "zone) moves the unit's `receive` move and its spool's `created` event with it; a date after another of the " +
+      "unit's moves or its spool's events, or more than a day ahead, is 422 `bad_input`. " +
       'No new stock moves; its status changes with ' +
       'inventory_unit_status. Writes ScadBuddy only.' +
       INVENTORY_UI_PATH_NOTE,

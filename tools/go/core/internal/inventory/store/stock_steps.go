@@ -34,7 +34,23 @@ func checkReceiveLot(in wire.ReceiveLot) error {
 	if err := checkUUID("location_id", in.LocationID); err != nil {
 		return err
 	}
+	if err := receivedNotFuture(in.ReceivedAt); err != nil {
+		return err
+	}
 	return checkText("note", in.Note, 4000)
+}
+
+// ReceivedAhead is how far past now a received_at may be: a date-only received_at (an
+// invoice line's day) is midnight UTC, which east of UTC is up to a day ahead of now.
+const ReceivedAhead = 24 * time.Hour
+
+// receivedNotFuture refuses a received_at more than ReceivedAhead after now, bad_input:
+// the stock's later moves, booked at now, would sort before its receive move (#10948).
+func receivedNotFuture(at *time.Time) error {
+	if at != nil && at.After(time.Now().Add(ReceivedAhead)) {
+		return badInput("received_at is in the future: %s", at.UTC().Format(time.RFC3339))
+	}
+	return nil
 }
 
 // ReceiveLot is phase 2 receive_in: a new lot (origin manual) and its receive move. A cost
@@ -132,6 +148,9 @@ func checkReceiveUnits(in wire.ReceiveUnits) error {
 		}
 	}
 	if err := checkUUID("location_id", in.LocationID); err != nil {
+		return err
+	}
+	if err := receivedNotFuture(in.ReceivedAt); err != nil {
 		return err
 	}
 	return checkText("name", in.Name, 200)

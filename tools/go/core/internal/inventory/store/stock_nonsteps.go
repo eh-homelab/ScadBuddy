@@ -74,9 +74,13 @@ func UpdateLot(ctx context.Context, tx pgx.Tx, lotID string, note *string) error
 
 // SetReceivedAt moves the received_at of a lot or a unit (t.Lot or t.Unit, which the caller
 // has locked) to at, and its receive move with it (#7915), so the move list and FIFO read
-// the real date. A date after another of its moves is refused, bad_input: the moves would
-// read out of order.
+// the real date; a unit's spool's `created` event moves too (moveSpoolCreated). A date
+// after another of its moves, or more than ReceivedAhead after now, is refused, bad_input:
+// the moves would read out of order.
 func SetReceivedAt(ctx context.Context, tx pgx.Tx, t Target, at time.Time) error {
+	if err := receivedNotFuture(&at); err != nil {
+		return err
+	}
 	table, column, id := "stock_lots", "lot_id", t.Lot
 	if t.Unit != "" {
 		table, column, id = "stock_units", "unit_id", t.Unit
@@ -93,8 +97,44 @@ func SetReceivedAt(ctx context.Context, tx pgx.Tx, t Target, at time.Time) error
 	if _, err := tx.Exec(ctx, `UPDATE `+table+` SET received_at = $1 WHERE id = $2::uuid`, at, id); err != nil {
 		return err
 	}
-	_, err := tx.Exec(ctx, `UPDATE stock_moves SET at = $1 WHERE `+column+` = $2::uuid AND kind = 'receive'`, at, id)
-	return err
+	if _, err := tx.Exec(ctx, `UPDATE stock_moves SET at = $1 WHERE `+column+` = $2::uuid AND kind = 'receive'`, at, id); err != nil {
+		return err
+	}
+	if t.Unit == "" {
+		return nil
+	}
+	return moveSpoolCreated(ctx, tx, t.Unit, at)
+}
+
+// moveSpoolCreated dates the `created` event of the unit's spool at at, as CreateSpool booked
+// it at the unit's received_at, so the spool's history starts on the edited day (#10948). A
+// date after another of the spool's events is refused, bad_input: the ledger would read out
+// of order.
+func moveSpoolCreated(ctx context.Context, tx pgx.Tx, unitID string, at time.Time) error {
+	rows, err := tx.Query(ctx, `SELECT id::text FROM filament_spools WHERE unit_id = $1::uuid ORDER BY id FOR UPDATE`, unitID)
+	if err != nil {
+		return err
+	}
+	spools, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	for _, spoolID := range spools {
+		var next *time.Time
+		if err := tx.QueryRow(ctx, `SELECT min(at) FROM filament_spool_events
+			WHERE spool_id = $1::uuid AND kind <> 'created'`, spoolID).Scan(&next); err != nil {
+			return err
+		}
+		if next != nil && !at.Before(*next) {
+			return badInput("received_at is not before this unit's spool's first event since its creation (%s)",
+				next.UTC().Format(time.RFC3339))
+		}
+		if _, err := tx.Exec(ctx, `UPDATE filament_spool_events SET at = $1
+			WHERE spool_id = $2::uuid AND kind = 'created'`, at, spoolID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // UpdateUnit is phase 2 update_unit's name and serial (C30): the unit locked as

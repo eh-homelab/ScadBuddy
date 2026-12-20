@@ -1587,3 +1587,32 @@ func TestAReceivedDateIsSetAtReceiveAndEditedWithItsMove(t *testing.T) {
 		}
 	}
 }
+
+// #10948: a lot whose only move is its receive takes an earlier date; a unit used since its
+// receive takes no date after that use.
+func TestAReceivedDateEditOfALotAndOfAUsedUnit(t *testing.T) {
+	f, pool := setup(t)
+	item := bolt(t, pool)
+	_, second := twoLots(f, t, item)
+	earlier := day(1).AddDate(0, 0, -3)
+	lot := out(run(t, pool, func(ctx context.Context, tx pgx.Tx) (wire.Lot, error) {
+		return f.LotUpdate(ctx, tx, second, wire.LotPatch{ReceivedAt: &earlier}, store.Actor(by))
+	})).ok(t)
+	eq(t, lot.ReceivedAt.Equal(earlier), true)
+	eq(t, moves(t, pool, store.MoveFilter{LotID: second})[0].At.Equal(earlier), true)
+
+	nozzle := newItem(t, pool, "nozzle", "0.2")
+	arrived := time.Date(2026, 9, 28, 12, 0, 0, 0, time.UTC)
+	unit := out(receiveUnits(f, t, nozzle, wire.ReceiveUnits{Count: 1, ReceivedAt: &arrived})).ok(t)[0]
+	out(retire(f, t, unit.ID, wire.UnitStatusInput{Status: "in_service"})).ok(t)
+	late := time.Now().Add(time.Hour)
+	_, refused := run(t, pool, func(ctx context.Context, tx pgx.Tx) (wire.Unit, error) {
+		return f.UnitUpdate(ctx, tx, unit.ID, wire.UnitPatch{ReceivedAt: &late}, store.Actor(by))
+	})
+	wantRefused(t, refused, 422, "bad_input")
+	for _, m := range moves(t, pool, store.MoveFilter{UnitID: unit.ID}) {
+		if m.Kind == "receive" && !m.At.Equal(arrived) {
+			t.Fatalf("the refused edit moved the receive: %+v", m)
+		}
+	}
+}
