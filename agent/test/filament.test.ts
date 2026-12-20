@@ -2486,6 +2486,11 @@ describe('filament_spool_upsert quantity and copy_of', () => {
     // #8215: the whole row, as an edit with fields answers it, archived rows included.
     expect(firstText(only)).toEqual({ id: ROW, name: 'Acme', archived: true, properties: [], ui_path: '/filament/catalog?kind=brands' })
     expect(calls).toEqual(['PATCH props {"set":{"site":null}}', 'GET rows ?include_archived=true'])
+    // #8215 review: a failed read after the write says the properties were saved.
+    server.use(http.get(LIST, () => HttpResponse.json({ detail: 'down' }, { status: 503 })))
+    const unread = await runTool(tool('filament_catalog_upsert'), { kind: 'brands', row_id: ROW, properties: { site: 'x' } }, ctx())
+    expect(unread.isError).toBe(true)
+    expect(JSON.stringify(unread.content)).toContain(`the properties of row ${ROW} were saved`)
     expect(tool('filament_catalog_upsert').summarize({ kind: 'brands', row_id: ROW, fields: {}, properties: { site: null } })).toBe(
       `Edit brands row ${ROW}; properties: remove site`,
     )

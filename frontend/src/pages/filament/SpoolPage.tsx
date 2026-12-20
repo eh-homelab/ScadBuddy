@@ -502,6 +502,8 @@ function SpoolForm() {
   const { defined, setDefined, definedBefore, setDefinedBefore, error: propertiesError } = useDefinedProperties(
     id === 'new' ? null : `spool:${id}`,
     (cause) => `The spool's properties could not be loaded: ${message(cause)}`,
+    // A new spool's form starts again for each copy source and respool continuation.
+    `${asked ?? ''}|${continues}|${continuedGrams ?? ''}`,
   )
   const [fieldErrors, setFieldErrors] = useState<FieldErrors | undefined>()
   // #7703: "Create type from this spool" asks first for the keys a type requires.

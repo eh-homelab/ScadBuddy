@@ -462,12 +462,13 @@ const tools: Tool[] = [
         // Properties only: the property patch, which leaves the row and its `updated_at` alone. The row is
         // read back from its catalog (no route reads one row), so the answer has the same shape as an edit's (#8215).
         const saved = await setPropertiesAfter(backend, catalogRowRef(kind, row_id), properties)
+        // The properties are written by now: a failed read says so, so the model does not write them again.
         const rows = await ok(
           backend.GET('/api/v1/filament/catalog/{kind}', { params: { path: { kind }, query: { include_archived: true } } }),
-          `read the ${kind} catalog`,
+          `read the ${kind} catalog (the properties of row ${row_id} were saved)`,
         )
         const found = rows.find((one) => one.id === row_id)
-        if (found === undefined) throw new ToolError(`${kind} row ${row_id} is not in its catalog`, 404)
+        if (found === undefined) throw new ToolError(`${kind} row ${row_id} is not in its catalog (its properties were saved)`, 404)
         return json({ ...found, properties: saved })
       } else {
         row = await ok(
