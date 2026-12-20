@@ -75,7 +75,16 @@ function sorted(rows: Row[], sort: Sort): Row[] {
 /** The folder and every folder under it. */
 function within(folders: LibraryFolderView[], id: number): Set<number> {
   const found = new Set([id])
-  for (const folder of folders) if (folder.parent_id != null && found.has(folder.parent_id)) found.add(folder.id)
+  let grew = true
+  while (grew) {
+    grew = false
+    for (const folder of folders) {
+      if (folder.parent_id != null && found.has(folder.parent_id) && !found.has(folder.id)) {
+        found.add(folder.id)
+        grew = true
+      }
+    }
+  }
   return found
 }
 
