@@ -31,9 +31,10 @@ test.describe('printers page', () => {
     await dialog.getByRole('button', { name: 'Set slot' }).click()
     // A configure the printer confirmed closes the dialog.
     await expect(dialog).toBeHidden()
-    // S-3's type has the preset Shop PLA: the swatch names it once the card reads the slot again.
+    // S-3's type has the preset Shop PLA: the swatch's title names it once the card reads the
+    // slot again (as text, the swatch shows the preset only with Advanced, #10975).
     // The open dialog hides the card from the role tree, so the swatch is read after it closes.
-    await expect(third).toContainText('Shop PLA')
+    await expect(third).toHaveAttribute('title', /Shop PLA/)
 
     await page.getByRole('navigation', { name: 'Printers' }).getByTestId(`printer-row-${H2C_ID}`).click()
     await expect(page).toHaveURL(new RegExp(`/printers/${H2C_ID}$`))
