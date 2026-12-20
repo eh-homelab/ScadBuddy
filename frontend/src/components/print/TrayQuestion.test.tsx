@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { api, ApiError } from '../../api/client'
 import { bulkArchiveSpools, getSpool } from '../../api/filament'
 import type { FilamentSpool, SpoolOption, UnknownTray } from '../../api/types'
+import { clearToasts, getToasts } from '../../lib/toast'
 import { howFull, linkKey, linkOf, useDeclinedTrays } from '../../lib/trays'
 import { spoolId } from '../../mocks/features/filament/seed'
 import { resetMockState } from '../../mocks/handlers'
@@ -52,6 +53,45 @@ describe('TrayQuestion (#2164)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Yes, this one' }))
     await waitFor(() => expect(onAssigned).toHaveBeenCalled())
     expect(assign).toHaveBeenCalledWith(1, 3, 3, 16)
+  })
+
+  it.each([
+    [
+      'skipped',
+      { outcome: 'skipped', code: 'not_lan_linked', detail: 'H2C is not linked over the LAN, so ScadBuddy did not configure the tray.' },
+      'The spool is recorded, but its tray was not set up.',
+      'H2C is not linked over the LAN, so ScadBuddy did not configure the tray.',
+    ],
+    [
+      'unconfirmed',
+      { outcome: 'unconfirmed' },
+      'The spool is recorded. The printer did not confirm its tray settings.',
+      'Check the tray on the printer.',
+    ],
+  ] as const)('says when the slot configure was %s (#11021)', async (_name, configure, title, detail) => {
+    vi.spyOn(api, 'assignTraySpool').mockResolvedValue({ spool_id: 16, printer_id: 1, ams_id: 3, tray_id: 3, configure })
+    const onAssigned = vi.fn()
+    clearToasts()
+    render(<TrayQuestion printerId={1} tray={tray} spools={[black, empty]} onAssigned={onAssigned} onDecline={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Yes, this one' }))
+    await waitFor(() => expect(onAssigned).toHaveBeenCalled())
+    expect(getToasts()).toMatchObject([{ title, detail }])
+  })
+
+  it('says nothing when the slot configure was sent (#11021)', async () => {
+    vi.spyOn(api, 'assignTraySpool').mockResolvedValue({
+      spool_id: 16,
+      printer_id: 1,
+      ams_id: 3,
+      tray_id: 3,
+      configure: { outcome: 'sent' },
+    })
+    const onAssigned = vi.fn()
+    clearToasts()
+    render(<TrayQuestion printerId={1} tray={tray} spools={[black, empty]} onAssigned={onAssigned} onDecline={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Yes, this one' }))
+    await waitFor(() => expect(onAssigned).toHaveBeenCalled())
+    expect(getToasts()).toEqual([])
   })
 
   it("posts the SB spool's number on Bambuddy's path, and names ScadBuddy when it fails (#6262)", async () => {
