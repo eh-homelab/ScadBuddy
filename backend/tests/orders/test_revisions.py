@@ -680,7 +680,8 @@ def test_the_check_of_a_revision_from_an_output_refuses_as_the_revision_does(
         kinds.id, BY, title="Design work", quantity=1, unit_price_minor=100
     )
     assert refusal(custom) == "item_custom"
-    assert refusal(library_item(shop, kinds)) == "item_library_file"
+    library = library_item(shop, kinds)
+    assert refusal(library) == "item_library_file"
     with shop.rows.transaction() as conn:
         request = shop.rows.insert_item(
             conn,
@@ -695,5 +696,5 @@ def test_the_check_of_a_revision_from_an_output_refuses_as_the_revision_does(
     # A request with no design prints no output (the check `order_items_reference`),
     # so both refuse it as an item whose output moved, before `item_has_no_design`.
     assert refusal(request) == "item_output_moved"
-    for item in (custom, request):
+    for item in (custom, library, request):
         assert shop.rows.revisions(item.id) == []
