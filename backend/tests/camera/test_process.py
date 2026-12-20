@@ -290,3 +290,4 @@ async def test_a_hook_command_gives_up_and_the_action_still_ends() -> None:
             await proc.wait()
         busy.set()
         server.close()
+        await server.wait_closed()
