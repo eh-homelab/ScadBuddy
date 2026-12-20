@@ -1,0 +1,340 @@
+{
+ "kinds": [
+  "brand",
+  "category",
+  "colour",
+  "customer",
+  "effect",
+  "insert_material",
+  "insert_type",
+  "invoice",
+  "invoice_line",
+  "item",
+  "item_kind",
+  "location",
+  "location_kind",
+  "lot",
+  "material",
+  "order",
+  "order_item",
+  "order_item_fulfilment",
+  "order_item_revision",
+  "print_recording",
+  "printer",
+  "spool",
+  "spool_type",
+  "subtype",
+  "supplier",
+  "task",
+  "unit"
+ ],
+ "entities": [
+  {
+   "id": "b2e7d6a1-66b5-4d9f-8e3c-4d1b7a2f8c02",
+   "kind": "spool",
+   "ref": "kept"
+  }
+ ],
+ "history": [
+  {
+   "entity_id": "a1d6c5f0-55a4-4c8e-9d2b-3c0a6f1e7b01",
+   "kind": "spool",
+   "ref": "s1",
+   "source": "manual",
+   "event_seq": 1,
+   "key": "colour",
+   "op": "set",
+   "old": null,
+   "new": "\"Gold\"",
+   "at": "2026-12-01T10:00:00+00:00",
+   "actor": "{\"kind\": \"browser\"}"
+  },
+  {
+   "entity_id": "a1d6c5f0-55a4-4c8e-9d2b-3c0a6f1e7b01",
+   "kind": "spool",
+   "ref": "s1",
+   "source": "manual",
+   "event_seq": 2,
+   "key": "colour",
+   "op": "set",
+   "old": "\"Gold\"",
+   "new": "\"Rot \\u00e9 \\ud83d\\ude00 <&> \\u0001 \\\"q\\\" /\"",
+   "at": "2026-12-01T10:00:00.5+00:00",
+   "actor": "{\"kind\": \"agent\", \"principal\": \"user:1\", \"session\": \"s-1\", \"run_id\": \"r-1\"}"
+  },
+  {
+   "entity_id": "a1d6c5f0-55a4-4c8e-9d2b-3c0a6f1e7b01",
+   "kind": "spool",
+   "ref": "s1",
+   "source": "manual",
+   "event_seq": 3,
+   "key": "weight",
+   "op": "set",
+   "old": null,
+   "new": "[1.0, 1e20, 1.23456789012345678901, 1E-7, -0, 0.1, 12345678901234567890123, 0.00001, 0.000001, 100.50, 2.5e-10, 12345678901234567.5, 1e-300]",
+   "at": "2026-12-01T12:00:00.123456+02:00",
+   "actor": "{\"kind\": \"browser\"}"
+  },
+  {
+   "entity_id": "a1d6c5f0-55a4-4c8e-9d2b-3c0a6f1e7b01",
+   "kind": "spool",
+   "ref": "s1",
+   "source": "manual",
+   "event_seq": 4,
+   "key": "notes",
+   "op": "set",
+   "old": null,
+   "new": "{\"b\": 1, \"a\": {\"zz\": true, \"y\": null}, \"aa\": []}",
+   "at": "2026-12-02T00:00:00+00:00",
+   "actor": "{\"session\": \"s-2\", \"kind\": \"provider\"}"
+  },
+  {
+   "entity_id": "a1d6c5f0-55a4-4c8e-9d2b-3c0a6f1e7b01",
+   "kind": "spool",
+   "ref": "s1",
+   "source": null,
+   "event_seq": 5,
+   "key": "colour",
+   "op": "remove",
+   "old": "\"Rot\"",
+   "new": null,
+   "at": "2026-12-03T00:00:00+00:00",
+   "actor": "{\"kind\": \"browser\"}"
+  },
+  {
+   "entity_id": "b2e7d6a1-66b5-4d9f-8e3c-4d1b7a2f8c02",
+   "kind": "spool",
+   "ref": "gone",
+   "source": "import",
+   "event_seq": 6,
+   "key": "colour",
+   "op": "set",
+   "old": null,
+   "new": "\"Blue\"",
+   "at": "2026-12-04T00:00:00+00:00",
+   "actor": "{\"kind\": \"browser\"}"
+  },
+  {
+   "entity_id": "b2e7d6a1-66b5-4d9f-8e3c-4d1b7a2f8c02",
+   "kind": "spool",
+   "ref": "kept",
+   "source": null,
+   "event_seq": 7,
+   "key": "colour",
+   "op": "set",
+   "old": "\"Blue\"",
+   "new": "\"Green\"",
+   "at": "2026-12-05T00:00:00+00:00",
+   "actor": "{\"kind\": \"browser\"}"
+  },
+  {
+   "entity_id": "c3f8e7b2-77c6-4ea0-9f4d-5e2c8b3a9d03",
+   "kind": "task",
+   "ref": "t-1",
+   "source": null,
+   "event_seq": 8,
+   "key": "station",
+   "op": "set",
+   "old": null,
+   "new": "\"bench\"",
+   "at": "2026-12-06T00:00:00+00:00",
+   "actor": "{\"kind\": \"browser\"}"
+  },
+  {
+   "entity_id": "d4a9f8c3-88d7-4fb1-8a5e-6f3d9c4b0e04",
+   "kind": "spool",
+   "ref": "a\nb",
+   "source": null,
+   "event_seq": 9,
+   "key": "colour",
+   "op": "set",
+   "old": null,
+   "new": "\"Line\"",
+   "at": "2026-12-07T00:00:00+00:00",
+   "actor": "{\"kind\": \"browser\"}"
+  }
+ ],
+ "schema_history": [
+  {
+   "event_seq": 1,
+   "owner": "kind:printer",
+   "old": null,
+   "new": "{\"type\": \"object\"}",
+   "at": "2026-12-01T00:00:00+00:00",
+   "actor": "{\"kind\": \"browser\"}"
+  },
+  {
+   "event_seq": 2,
+   "owner": "kind:printer",
+   "old": "{\"type\": \"object\"}",
+   "new": "{\"type\": \"object\", \"properties\": {\"bed\": {\"type\": \"number\", \"maximum\": 1.50}}}",
+   "at": "2026-12-02T00:00:00.000001+00:00",
+   "actor": "{\"kind\": \"agent\", \"principal\": \"user:1\", \"session\": \"s-1\", \"run_id\": \"r-1\"}"
+  },
+  {
+   "event_seq": 3,
+   "owner": "kind:spool",
+   "old": null,
+   "new": "{\"type\": \"object\"}",
+   "at": "2026-12-03T00:00:00+00:00",
+   "actor": "{\"kind\": \"browser\"}"
+  }
+ ],
+ "cases": [
+  {
+   "path": "/api/v1/entities/spool:s1/properties/history",
+   "status": 200,
+   "body": "{\"changes\":[{\"event_seq\":5,\"key\":\"colour\",\"op\":\"remove\",\"old\":\"Rot\",\"new\":null,\"source\":null,\"at\":\"2026-12-03T00:00:00Z\",\"actor\":{\"kind\":\"browser\",\"principal\":null,\"session\":null,\"run_id\":null}},{\"event_seq\":4,\"key\":\"notes\",\"op\":\"set\",\"old\":null,\"new\":{\"a\":{\"y\":null,\"zz\":true},\"b\":1,\"aa\":[]},\"source\":\"manual\",\"at\":\"2026-12-02T00:00:00Z\",\"actor\":{\"kind\":\"provider\",\"principal\":null,\"session\":\"s-2\",\"run_id\":null}},{\"event_seq\":3,\"key\":\"weight\",\"op\":\"set\",\"old\":null,\"new\":[1.0,100000000000000000000,1.2345678901234567,1e-7,0,0.1,12345678901234567890123,0.00001,1e-6,100.5,2.5e-10,1.2345678901234568e+16,1e-300],\"source\":\"manual\",\"at\":\"2026-12-01T10:00:00.123456Z\",\"actor\":{\"kind\":\"browser\",\"principal\":null,\"session\":null,\"run_id\":null}},{\"event_seq\":2,\"key\":\"colour\",\"op\":\"set\",\"old\":\"Gold\",\"new\":\"Rot é 😀 <&> \\u0001 \\\"q\\\" /\",\"source\":\"manual\",\"at\":\"2026-12-01T10:00:00.500000Z\",\"actor\":{\"kind\":\"agent\",\"principal\":\"user:1\",\"session\":\"s-1\",\"run_id\":\"r-1\"}},{\"event_seq\":1,\"key\":\"colour\",\"op\":\"set\",\"old\":null,\"new\":\"Gold\",\"source\":\"manual\",\"at\":\"2026-12-01T10:00:00Z\",\"actor\":{\"kind\":\"browser\",\"principal\":null,\"session\":null,\"run_id\":null}}]}"
+  },
+  {
+   "path": "/api/v1/entities/spool:s1/properties/history?key=colour",
+   "status": 200,
+   "body": "{\"changes\":[{\"event_seq\":5,\"key\":\"colour\",\"op\":\"remove\",\"old\":\"Rot\",\"new\":null,\"source\":null,\"at\":\"2026-12-03T00:00:00Z\",\"actor\":{\"kind\":\"browser\",\"principal\":null,\"session\":null,\"run_id\":null}},{\"event_seq\":2,\"key\":\"colour\",\"op\":\"set\",\"old\":\"Gold\",\"new\":\"Rot é 😀 <&> \\u0001 \\\"q\\\" /\",\"source\":\"manual\",\"at\":\"2026-12-01T10:00:00.500000Z\",\"actor\":{\"kind\":\"agent\",\"principal\":\"user:1\",\"session\":\"s-1\",\"run_id\":\"r-1\"}},{\"event_seq\":1,\"key\":\"colour\",\"op\":\"set\",\"old\":null,\"new\":\"Gold\",\"source\":\"manual\",\"at\":\"2026-12-01T10:00:00Z\",\"actor\":{\"kind\":\"browser\",\"principal\":null,\"session\":null,\"run_id\":null}}]}"
+  },
+  {
+   "path": "/api/v1/entities/spool:s1/properties/history?key=",
+   "status": 200,
+   "body": "{\"changes\":[]}"
+  },
+  {
+   "path": "/api/v1/entities/spool:s1/properties/history?key=nope&key=weight",
+   "status": 200,
+   "body": "{\"changes\":[{\"event_seq\":3,\"key\":\"weight\",\"op\":\"set\",\"old\":null,\"new\":[1.0,100000000000000000000,1.2345678901234567,1e-7,0,0.1,12345678901234567890123,0.00001,1e-6,100.5,2.5e-10,1.2345678901234568e+16,1e-300],\"source\":\"manual\",\"at\":\"2026-12-01T10:00:00.123456Z\",\"actor\":{\"kind\":\"browser\",\"principal\":null,\"session\":null,\"run_id\":null}}]}"
+  },
+  {
+   "path": "/api/v1/entities/spool:s1/properties/history?limit=2",
+   "status": 200,
+   "body": "{\"changes\":[{\"event_seq\":5,\"key\":\"colour\",\"op\":\"remove\",\"old\":\"Rot\",\"new\":null,\"source\":null,\"at\":\"2026-12-03T00:00:00Z\",\"actor\":{\"kind\":\"browser\",\"principal\":null,\"session\":null,\"run_id\":null}},{\"event_seq\":4,\"key\":\"notes\",\"op\":\"set\",\"old\":null,\"new\":{\"a\":{\"y\":null,\"zz\":true},\"b\":1,\"aa\":[]},\"source\":\"manual\",\"at\":\"2026-12-02T00:00:00Z\",\"actor\":{\"kind\":\"provider\",\"principal\":null,\"session\":\"s-2\",\"run_id\":null}}]}"
+  },
+  {
+   "path": "/api/v1/entities/spool:s1/properties/history?limit=1&limit=3",
+   "status": 200,
+   "body": "{\"changes\":[{\"event_seq\":5,\"key\":\"colour\",\"op\":\"remove\",\"old\":\"Rot\",\"new\":null,\"source\":null,\"at\":\"2026-12-03T00:00:00Z\",\"actor\":{\"kind\":\"browser\",\"principal\":null,\"session\":null,\"run_id\":null}},{\"event_seq\":4,\"key\":\"notes\",\"op\":\"set\",\"old\":null,\"new\":{\"a\":{\"y\":null,\"zz\":true},\"b\":1,\"aa\":[]},\"source\":\"manual\",\"at\":\"2026-12-02T00:00:00Z\",\"actor\":{\"kind\":\"provider\",\"principal\":null,\"session\":\"s-2\",\"run_id\":null}},{\"event_seq\":3,\"key\":\"weight\",\"op\":\"set\",\"old\":null,\"new\":[1.0,100000000000000000000,1.2345678901234567,1e-7,0,0.1,12345678901234567890123,0.00001,1e-6,100.5,2.5e-10,1.2345678901234568e+16,1e-300],\"source\":\"manual\",\"at\":\"2026-12-01T10:00:00.123456Z\",\"actor\":{\"kind\":\"browser\",\"principal\":null,\"session\":null,\"run_id\":null}}]}"
+  },
+  {
+   "path": "/api/v1/entities/spool:s1/properties/history?limit=0",
+   "status": 422,
+   "body": "{\"type\":\"about:blank\",\"title\":\"Unprocessable Content\",\"status\":422,\"detail\":\"the request did not match the expected shape\",\"instance\":\"/api/v1/entities/spool:s1/properties/history\",\"errors\":[{\"loc\":[\"query\",\"limit\"],\"msg\":\"Input should be greater than or equal to 1\"}]}"
+  },
+  {
+   "path": "/api/v1/entities/spool:s1/properties/history?limit=501",
+   "status": 422,
+   "body": "{\"type\":\"about:blank\",\"title\":\"Unprocessable Content\",\"status\":422,\"detail\":\"the request did not match the expected shape\",\"instance\":\"/api/v1/entities/spool:s1/properties/history\",\"errors\":[{\"loc\":[\"query\",\"limit\"],\"msg\":\"Input should be less than or equal to 500\"}]}"
+  },
+  {
+   "path": "/api/v1/entities/spool:s1/properties/history?limit=abc",
+   "status": 422,
+   "body": "{\"type\":\"about:blank\",\"title\":\"Unprocessable Content\",\"status\":422,\"detail\":\"the request did not match the expected shape\",\"instance\":\"/api/v1/entities/spool:s1/properties/history\",\"errors\":[{\"loc\":[\"query\",\"limit\"],\"msg\":\"Input should be a valid integer, unable to parse string as an integer\"}]}"
+  },
+  {
+   "path": "/api/v1/entities/nope/properties/history?limit=0",
+   "status": 422,
+   "body": "{\"type\":\"about:blank\",\"title\":\"Unprocessable Content\",\"status\":422,\"detail\":\"the request did not match the expected shape\",\"instance\":\"/api/v1/entities/nope/properties/history\",\"errors\":[{\"loc\":[\"query\",\"limit\"],\"msg\":\"Input should be greater than or equal to 1\"}]}"
+  },
+  {
+   "path": "/api/v1/entities/spool:kept/properties/history",
+   "status": 200,
+   "body": "{\"changes\":[{\"event_seq\":7,\"key\":\"colour\",\"op\":\"set\",\"old\":\"Blue\",\"new\":\"Green\",\"source\":null,\"at\":\"2026-12-05T00:00:00Z\",\"actor\":{\"kind\":\"browser\",\"principal\":null,\"session\":null,\"run_id\":null}},{\"event_seq\":6,\"key\":\"colour\",\"op\":\"set\",\"old\":null,\"new\":\"Blue\",\"source\":\"import\",\"at\":\"2026-12-04T00:00:00Z\",\"actor\":{\"kind\":\"browser\",\"principal\":null,\"session\":null,\"run_id\":null}}]}"
+  },
+  {
+   "path": "/api/v1/entities/spool:kept/properties/history?key=colour&limit=1",
+   "status": 200,
+   "body": "{\"changes\":[{\"event_seq\":7,\"key\":\"colour\",\"op\":\"set\",\"old\":\"Blue\",\"new\":\"Green\",\"source\":null,\"at\":\"2026-12-05T00:00:00Z\",\"actor\":{\"kind\":\"browser\",\"principal\":null,\"session\":null,\"run_id\":null}}]}"
+  },
+  {
+   "path": "/api/v1/entities/spool:gone/properties/history",
+   "status": 200,
+   "body": "{\"changes\":[{\"event_seq\":6,\"key\":\"colour\",\"op\":\"set\",\"old\":null,\"new\":\"Blue\",\"source\":\"import\",\"at\":\"2026-12-04T00:00:00Z\",\"actor\":{\"kind\":\"browser\",\"principal\":null,\"session\":null,\"run_id\":null}}]}"
+  },
+  {
+   "path": "/api/v1/entities/spool:none/properties/history",
+   "status": 200,
+   "body": "{\"changes\":[]}"
+  },
+  {
+   "path": "/api/v1/entities/task:t-1/properties/history",
+   "status": 200,
+   "body": "{\"changes\":[{\"event_seq\":8,\"key\":\"station\",\"op\":\"set\",\"old\":null,\"new\":\"bench\",\"source\":null,\"at\":\"2026-12-06T00:00:00Z\",\"actor\":{\"kind\":\"browser\",\"principal\":null,\"session\":null,\"run_id\":null}}]}"
+  },
+  {
+   "path": "/api/v1/entities/spool:a%0Ab/properties/history",
+   "status": 200,
+   "body": "{\"changes\":[{\"event_seq\":9,\"key\":\"colour\",\"op\":\"set\",\"old\":null,\"new\":\"Line\",\"source\":null,\"at\":\"2026-12-07T00:00:00Z\",\"actor\":{\"kind\":\"browser\",\"principal\":null,\"session\":null,\"run_id\":null}}]}"
+  },
+  {
+   "path": "/api/v1/entities/nope/properties/history",
+   "status": 422,
+   "body": "{\"type\":\"https://scadbuddy.dev/problems/entities/bad_entity_ref\",\"title\":\"Unprocessable Content\",\"status\":422,\"detail\":\"an entity is named `kind:ref`, such as `spool:<id>` or `print_archive:<archive id>`\",\"instance\":\"/api/v1/entities/nope/properties/history\",\"code\":\"bad_entity_ref\"}"
+  },
+  {
+   "path": "/api/v1/entities/spool:/properties/history",
+   "status": 422,
+   "body": "{\"type\":\"https://scadbuddy.dev/problems/entities/bad_entity_ref\",\"title\":\"Unprocessable Content\",\"status\":422,\"detail\":\"an entity is named `kind:ref`, such as `spool:<id>` or `print_archive:<archive id>`\",\"instance\":\"/api/v1/entities/spool:/properties/history\",\"code\":\"bad_entity_ref\"}"
+  },
+  {
+   "path": "/api/v1/entities/Spool:s1/properties/history",
+   "status": 422,
+   "body": "{\"type\":\"https://scadbuddy.dev/problems/entities/bad_entity_ref\",\"title\":\"Unprocessable Content\",\"status\":422,\"detail\":\"an entity is named `kind:ref`, such as `spool:<id>` or `print_archive:<archive id>`\",\"instance\":\"/api/v1/entities/Spool:s1/properties/history\",\"code\":\"bad_entity_ref\"}"
+  },
+  {
+   "path": "/api/v1/entities/spool:a%00b/properties/history",
+   "status": 422,
+   "body": "{\"type\":\"https://scadbuddy.dev/problems/entities/bad_entity_ref\",\"title\":\"Unprocessable Content\",\"status\":422,\"detail\":\"an entity is named `kind:ref`, such as `spool:<id>` or `print_archive:<archive id>`\",\"instance\":\"/api/v1/entities/spool:a\\u0000b/properties/history\",\"code\":\"bad_entity_ref\"}"
+  },
+  {
+   "path": "/api/v1/entities/nope_kind:1/properties/history",
+   "status": 422,
+   "body": "{\"type\":\"https://scadbuddy.dev/problems/entities/unknown_entity_kind\",\"title\":\"Unprocessable Content\",\"status\":422,\"detail\":\"no entity kind 'nope_kind' takes properties\",\"instance\":\"/api/v1/entities/nope_kind:1/properties/history\",\"code\":\"unknown_entity_kind\"}"
+  },
+  {
+   "path": "/api/v1/entity-kinds/printer/property-schema/history",
+   "status": 200,
+   "body": "{\"changes\":[{\"old\":{\"type\":\"object\"},\"new\":{\"type\":\"object\",\"properties\":{\"bed\":{\"type\":\"number\",\"maximum\":1.5}}},\"at\":\"2026-12-02T00:00:00.000001Z\",\"actor\":{\"kind\":\"agent\",\"principal\":\"user:1\",\"session\":\"s-1\",\"run_id\":\"r-1\"}},{\"old\":null,\"new\":{\"type\":\"object\"},\"at\":\"2026-12-01T00:00:00Z\",\"actor\":{\"kind\":\"browser\",\"principal\":null,\"session\":null,\"run_id\":null}}]}"
+  },
+  {
+   "path": "/api/v1/entity-kinds/printer/property-schema/history?limit=1",
+   "status": 200,
+   "body": "{\"changes\":[{\"old\":{\"type\":\"object\"},\"new\":{\"type\":\"object\",\"properties\":{\"bed\":{\"type\":\"number\",\"maximum\":1.5}}},\"at\":\"2026-12-02T00:00:00.000001Z\",\"actor\":{\"kind\":\"agent\",\"principal\":\"user:1\",\"session\":\"s-1\",\"run_id\":\"r-1\"}}]}"
+  },
+  {
+   "path": "/api/v1/entity-kinds/printer/property-schema/history?limit=0",
+   "status": 422,
+   "body": "{\"type\":\"about:blank\",\"title\":\"Unprocessable Content\",\"status\":422,\"detail\":\"the request did not match the expected shape\",\"instance\":\"/api/v1/entity-kinds/printer/property-schema/history\",\"errors\":[{\"loc\":[\"query\",\"limit\"],\"msg\":\"Input should be greater than or equal to 1\"}]}"
+  },
+  {
+   "path": "/api/v1/entity-kinds/spool/property-schema/history",
+   "status": 200,
+   "body": "{\"changes\":[{\"old\":null,\"new\":{\"type\":\"object\"},\"at\":\"2026-12-03T00:00:00Z\",\"actor\":{\"kind\":\"browser\",\"principal\":null,\"session\":null,\"run_id\":null}}]}"
+  },
+  {
+   "path": "/api/v1/entity-kinds/order/property-schema/history",
+   "status": 200,
+   "body": "{\"changes\":[]}"
+  },
+  {
+   "path": "/api/v1/entity-kinds/item/property-schema/history",
+   "status": 409,
+   "body": "{\"type\":\"https://scadbuddy.dev/problems/entities/schema_owned_by_item_kind\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"an item's properties follow its item kind's attribute_schema, so set the schema on the kind\",\"instance\":\"/api/v1/entity-kinds/item/property-schema/history\",\"code\":\"schema_owned_by_item_kind\"}"
+  },
+  {
+   "path": "/api/v1/entity-kinds/item/property-schema/history?limit=501",
+   "status": 422,
+   "body": "{\"type\":\"about:blank\",\"title\":\"Unprocessable Content\",\"status\":422,\"detail\":\"the request did not match the expected shape\",\"instance\":\"/api/v1/entity-kinds/item/property-schema/history\",\"errors\":[{\"loc\":[\"query\",\"limit\"],\"msg\":\"Input should be less than or equal to 500\"}]}"
+  },
+  {
+   "path": "/api/v1/entity-kinds/Nope/property-schema/history",
+   "status": 422,
+   "body": "{\"type\":\"https://scadbuddy.dev/problems/entities/unknown_entity_kind\",\"title\":\"Unprocessable Content\",\"status\":422,\"detail\":\"no entity kind 'Nope' takes properties\",\"instance\":\"/api/v1/entity-kinds/Nope/property-schema/history\",\"code\":\"unknown_entity_kind\"}"
+  },
+  {
+   "path": "/api/v1/entity-kinds/caf%C3%A9/property-schema/history",
+   "status": 422,
+   "body": "{\"type\":\"https://scadbuddy.dev/problems/entities/unknown_entity_kind\",\"title\":\"Unprocessable Content\",\"status\":422,\"detail\":\"no entity kind 'café' takes properties\",\"instance\":\"/api/v1/entity-kinds/café/property-schema/history\",\"code\":\"unknown_entity_kind\"}"
+  },
+  {
+   "path": "/api/v1/entity-kinds/it's/property-schema/history",
+   "status": 422,
+   "body": "{\"type\":\"https://scadbuddy.dev/problems/entities/unknown_entity_kind\",\"title\":\"Unprocessable Content\",\"status\":422,\"detail\":\"no entity kind \\\"it's\\\" takes properties\",\"instance\":\"/api/v1/entity-kinds/it's/property-schema/history\",\"code\":\"unknown_entity_kind\"}"
+  }
+ ]
+}

@@ -2317,7 +2317,12 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   under `/entities/{kind}:{ref}`, and `api/entity_properties.py`
   (`/entities/{ref}/properties`, `…/properties/history`, `/entity-kinds/{kind}/properties`,
   `…/property-schema`, `…/property-schema/history`); the file and thumbnail GETs are scriptless
-  (`auth/routes.py` `SCRIPTLESS_GETS`). The migration `20261122T0426Z_entities.sql` keeps
+  (`auth/routes.py` `SCRIPTLESS_GETS`). Go core's area `entity-property-history` serves the two
+  history GETs too (`tools/go/core/internal/entityhistory`, #8206), held to Python's bytes by
+  `tests/fixtures/entity-history-vectors.json`, which `tests/api/test_entity_history_vectors.py`
+  writes with `UPDATE_ENTITY_HISTORY_VECTORS=1` and `.github/scripts/select-go.sh` names; the
+  file also lists `entities/registry.py` `KINDS`, which Go's entity kinds must equal, so a new
+  kind needs the vectors rewritten and Go's `inventory/store` `entityKinds` changed. The migration `20261122T0426Z_entities.sql` keeps
   `order_attachments` as a view, with a trigger that fills `entity_id`, for the previous
   build's replicas during the roll; `20261123T0651Z_drop_order_attachments_view.sql` drops them (#6960).
 - `backend/scadbuddy/orders/` — orders phase 1 (#4249, epic #4248, spec

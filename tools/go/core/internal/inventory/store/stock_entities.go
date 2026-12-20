@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -36,7 +37,34 @@ var entityKinds = map[string]entityKind{
 	"effect": {table: "filament_effects", uuid: true}, "insert_material": {table: "filament_insert_materials", uuid: true},
 	"insert_type": {table: "filament_insert_types", uuid: true}, "colour": {table: "filament_colours", uuid: true},
 	"location_kind": {table: "filament_location_kinds", uuid: true}, "item_kind": {table: "item_kinds"},
-	"print_recording": {table: "print_recordings", uuid: true},
+	"print_recording": {table: "print_recordings", uuid: true}, "task": {table: "tasks"},
+}
+
+// IsEntityKind says whether kind is an entity kind of entities/registry.py KINDS.
+func IsEntityKind(kind string) bool {
+	_, ok := entityKinds[kind]
+	return ok
+}
+
+// EntityKindNames is every entity kind, sorted. backend/tests/fixtures/entity-history-vectors.json
+// holds it to entities/registry.py KINDS (internal/entityhistory).
+func EntityKindNames() []string {
+	names := make([]string, 0, len(entityKinds))
+	for name := range entityKinds {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
+}
+
+// ParseEntityRef is entities/problems.py parsed: the kind and ref of text, `kind:ref`, or
+// false for text with a NUL or of another shape (bad_entity_ref).
+func ParseEntityRef(text string) (kind, ref string, ok bool) {
+	found := entityRefText.FindStringSubmatch(text)
+	if strings.ContainsRune(text, 0) || found == nil {
+		return "", "", false
+	}
+	return found[1], found[2], true
 }
 
 // entityRefProblem is entities/problems.py PROBLEMS: an entity reference's codes keep the
@@ -44,6 +72,9 @@ var entityKinds = map[string]entityKind{
 const entityRefProblem = "https://scadbuddy.dev/problems/entities/"
 
 var entityRefText = regexp.MustCompile(`(?s)^([a-z_]{1,40}):(.+)$`)
+
+// BadEntityRefDetail is entities/problems.py bad_entity_ref's detail.
+const BadEntityRefDetail = "an entity is named `kind:ref`, such as `spool:<id>` or `print_archive:<archive id>`"
 
 var canonicalUUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
@@ -57,12 +88,10 @@ func entity(ctx context.Context, tx pgx.Tx, ref *string) (*string, error) {
 	if ref == nil {
 		return nil, nil
 	}
-	found := entityRefText.FindStringSubmatch(*ref)
-	if strings.ContainsRune(*ref, 0) || found == nil {
-		return nil, entityRefused(422, "bad_entity_ref",
-			"an entity is named `kind:ref`, such as `spool:<id>` or `print_archive:<archive id>`")
+	kind, owner, ok := ParseEntityRef(*ref)
+	if !ok {
+		return nil, entityRefused(422, "bad_entity_ref", BadEntityRefDetail)
 	}
-	kind, owner := found[1], found[2]
 	k, ok := entityKinds[kind]
 	if !ok {
 		return nil, entityRefused(422, "unknown_entity_kind", fmt.Sprintf("no entity kind %q", kind))
