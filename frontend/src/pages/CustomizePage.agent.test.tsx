@@ -11,7 +11,7 @@ import { projectViews } from '../mocks/fixtures'
 import { setMockRemembered } from '../mocks/handlers'
 import { server } from '../mocks/server'
 import { renderPage } from '../test/utils'
-import { CustomizePage } from './CustomizePage'
+import { CustomizePage, PARAMS_HIDDEN_KEY } from './CustomizePage'
 import { chooseProject, pickerValue } from '../test/projectPicker'
 
 // As in CustomizePage.test.tsx: jsdom has no WebGL.
@@ -163,6 +163,21 @@ describe('customizer tools', () => {
     expect(screen.getByText('2 changed from defaults')).toBeInTheDocument()
     await call('reset_param', {})
     expect(screen.getByText('Defaults')).toBeInTheDocument()
+  })
+
+  // #11076: the agent's edit unfolds the panel for this visit and leaves the stored fold.
+  it('unfolds a folded panel for its edit without clearing the saved fold', async () => {
+    window.localStorage.setItem(PARAMS_HIDDEN_KEY, '1')
+    try {
+      await open()
+      expect(screen.getByRole('button', { name: /^Show parameters/ })).toBeInTheDocument()
+      expect(await call('set_param', { name: 'keyring_hole', value: false })).toMatchObject({ ok: true })
+      expect(screen.getByRole('switch', { name: 'Keyring hole' })).toHaveAttribute('aria-checked', 'false')
+      expect(screen.getByRole('button', { name: 'Hide parameters' })).toBeInTheDocument()
+      expect(window.localStorage.getItem(PARAMS_HIDDEN_KEY)).toBe('1')
+    } finally {
+      window.localStorage.removeItem(PARAMS_HIDDEN_KEY)
+    }
   })
 
   it('opens the send dialog but can never confirm the send', async () => {
