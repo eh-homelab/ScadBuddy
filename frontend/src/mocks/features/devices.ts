@@ -47,6 +47,9 @@ export const OLD_PHONE: Device = {
   places: [],
 }
 
+/** The bytes of the photo a mock `camera.capture` read holds: a JPEG's first bytes, as core reads its type. */
+export const MOCK_PHOTO = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0xff, 0xd9])
+
 /** The UID of the mock tag `nfc.read` reads: the spec's Bambu spool. */
 export const MOCK_UID = '9CC69CE3'
 
@@ -185,6 +188,13 @@ export const handlers = [
     const call = calls.get(String(params.id))
     if (!call) return problem(404, 'No such call')
     return HttpResponse.json({ call: call.row, events: call.events, result: call.result })
+  }),
+
+  // #8996 — a read's bytes: the photo of a `camera.capture` call this mock ended `done`.
+  http.get(`${BASE}/reads/:id/blob`, ({ params }) => {
+    const call = [...calls.values()].find((one) => one.result?.read_id === params.id)
+    if (!call || call.row.method !== 'camera.capture') return problem(404, 'No such read', { error: 'read_not_found' })
+    return new HttpResponse(MOCK_PHOTO, { headers: { 'Content-Type': 'image/jpeg', 'X-Content-Type-Options': 'nosniff' } })
   }),
 
   // #9097 — core's `calls.go` `cancel`: an open call ends `cancelled` with `device.call_failed`;

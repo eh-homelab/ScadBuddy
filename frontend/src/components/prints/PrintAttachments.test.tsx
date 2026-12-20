@@ -3,6 +3,8 @@ import { HttpResponse, http } from 'msw'
 import { Route, Routes } from 'react-router'
 import { describe, expect, it, vi } from 'vitest'
 import { api } from '../../api/client'
+import { LIST_POLL_MS } from '../devices/useDevices'
+import { OLD_PHONE, PHONE, setDevices, setStepMs } from '../../mocks/features/devices'
 import { attachmentsOf } from '../../mocks/features/printAttachments'
 import { prints } from '../../mocks/fixtures'
 import { server } from '../../mocks/server'
@@ -441,5 +443,142 @@ describe('a print printed more than once: each run with its own photos (#9558)',
     expect(within(section).queryByRole('list', { name: 'Runs and their photos' })).toBeNull()
     expect(within(section).queryByRole('combobox', { name: 'Add to run' })).toBeNull()
     expect(within(section).queryByRole('combobox', { name: /^Run of/ })).toBeNull()
+  })
+})
+
+describe('Take a photo with a paired phone (#8996)', () => {
+  it('stays one click to this device’s camera with no phone that takes photos', async () => {
+    setDevices([OLD_PHONE, { ...PHONE, capabilities: ['nfc.read'] }])
+    render()
+    const section = await attachments()
+    const camera = within(section).getByLabelText('Take a photo')
+    expect(camera).toHaveAttribute('capture', 'environment')
+    expect(camera.closest('label')).not.toBeNull()
+    expect(within(section).queryByRole('button', { name: 'Take a photo' })).toBeNull()
+  })
+
+  it('offers this device’s camera and each phone that takes photos, and adds the phone’s photo', async () => {
+    setStepMs(10)
+    const sent = vi.spyOn(api, 'addPrintAttachment')
+    const { user } = render()
+    const section = await attachments()
+    await user.click(await within(section).findByRole('button', { name: 'Take a photo' }))
+    const menu = await screen.findByRole('menu')
+    expect(within(menu).getAllByRole('menuitem').map((item) => item.textContent)).toEqual(['This device’s camera', 'Pixel 8'])
+
+    await user.click(within(menu).getByRole('menuitem', { name: 'Pixel 8' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Take a photo with Pixel 8' })
+    expect(within(dialog).getByTestId('device-call')).toBeInTheDocument()
+
+    await waitFor(() => expect(sent).toHaveBeenCalledTimes(1))
+    const [archive, file] = sent.mock.calls[0]!
+    expect(archive).toBe(35)
+    expect(file.name).toMatch(/^phone-photo-[\d-]+\.jpg$/)
+    expect(file.type).toBe('image/jpeg')
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    sent.mockRestore()
+  })
+
+  it('adds a photo from this device’s camera picked from the menu', async () => {
+    const sent = vi.spyOn(api, 'addPrintAttachment')
+    const { user } = render()
+    const section = await attachments()
+    await user.click(await within(section).findByRole('button', { name: 'Take a photo' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'This device’s camera' }))
+    const shot = new File([new Uint8Array([0xff, 0xd8, 0xff])], 'shot.jpg', { type: 'image/jpeg' })
+    await user.upload(within(section).getByLabelText('Take a photo'), shot)
+    await waitFor(() => expect(sent).toHaveBeenCalledTimes(1))
+    const [archive, file] = sent.mock.calls[0]!
+    expect(archive).toBe(35)
+    expect(file).toBe(shot)
+    sent.mockRestore()
+  })
+
+  it('drops a phone’s photo still on its way when the dialog closes', async () => {
+    setStepMs(10)
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    let served = false
+    server.use(
+      http.get('/api/v1/devices/reads/:id/blob', async () => {
+        await gate
+        served = true
+        return new HttpResponse(new Uint8Array([0xff, 0xd8, 0xff]), { headers: { 'Content-Type': 'image/jpeg' } })
+      }),
+    )
+    const sent = vi.spyOn(api, 'addPrintAttachment')
+    const { user } = render()
+    const section = await attachments()
+    await user.click(await within(section).findByRole('button', { name: 'Take a photo' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Pixel 8' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Take a photo with Pixel 8' })
+    expect(await within(dialog).findByText('Getting the photo from the phone…')).toBeInTheDocument()
+    expect(within(dialog).queryByText('Finished.')).not.toBeVisible()
+
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    release()
+    await waitFor(() => expect(served).toBe(true))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(sent).not.toHaveBeenCalled()
+    sent.mockRestore()
+  })
+
+  it('keeps the dialog and the call when the phone stops being callable while it takes the photo', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    try {
+      setStepMs(1500)
+      const sent = vi.spyOn(api, 'addPrintAttachment')
+      const { user } = render()
+      const section = await attachments()
+      await user.click(await within(section).findByRole('button', { name: 'Take a photo' }))
+      await user.click(await screen.findByRole('menuitem', { name: 'Pixel 8' }))
+      await screen.findByRole('dialog', { name: 'Take a photo with Pixel 8' })
+
+      // The camera pauses the app, so core stops calling the phone callable.
+      setDevices([{ ...PHONE, callable: false }, OLD_PHONE])
+      vi.advanceTimersByTime(LIST_POLL_MS)
+      await waitFor(() => expect(within(section).queryByRole('button', { name: 'Take a photo' })).toBeNull())
+      expect(screen.getByRole('dialog', { name: 'Take a photo with Pixel 8' })).toBeInTheDocument()
+
+      await waitFor(() => expect(sent).toHaveBeenCalledTimes(1), { timeout: 5000 })
+      expect(sent.mock.calls[0]![0]).toBe(35)
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      sent.mockRestore()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('refuses a phone’s photo of a type the attachments do not take, by its own type', async () => {
+    setStepMs(10)
+    server.use(
+      http.get('/api/v1/devices/reads/:id/blob', () =>
+        new HttpResponse(new Uint8Array([0, 0, 0, 24]), { headers: { 'Content-Type': 'image/heic' } }),
+      ),
+    )
+    const sent = vi.spyOn(api, 'addPrintAttachment')
+    const { user } = render()
+    const section = await attachments()
+    await user.click(await within(section).findByRole('button', { name: 'Take a photo' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Pixel 8' }))
+    expect(await within(section).findByText(/phone-photo-[\d-]+\.heic is not a PNG, JPEG or WebP image/)).toBeInTheDocument()
+    expect(sent).not.toHaveBeenCalled()
+    sent.mockRestore()
+  })
+
+  it('says why the phone’s photo did not come, and tries again', async () => {
+    setStepMs(10)
+    server.use(http.get('/api/v1/devices/reads/:id/blob', () => HttpResponse.json({ detail: 'No such read' }, { status: 404 })))
+    const sent = vi.spyOn(api, 'addPrintAttachment')
+    const { user } = render()
+    const section = await attachments()
+    await user.click(await within(section).findByRole('button', { name: 'Take a photo' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Pixel 8' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Take a photo with Pixel 8' })
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('The phone took the photo, but ScadBuddy could not read it')
+    expect(within(dialog).getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+    expect(sent).not.toHaveBeenCalled()
+    sent.mockRestore()
   })
 })
