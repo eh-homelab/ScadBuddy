@@ -12,6 +12,7 @@ import { NARROW_QUERY, useMediaQuery } from '../lib/useMediaQuery'
 import type { AmsView } from '../api/types'
 import { Skeleton } from '@/components/ui/skeleton'
 import { ChevronRightIcon } from 'lucide-react'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { useAdvanced } from '../lib/advanced'
@@ -241,17 +242,21 @@ function HotendUsageSection({
   }, [drawn, onDrawn])
   return (
     <section id={HOTEND_USAGE} aria-labelledby="hotend-usage-title" className="mt-8 scroll-mt-4" hidden={!drawn}>
-      <details open={unfolded} onToggle={(event) => setUnfolded(event.currentTarget.open)} className="group/hotend">
-        <summary className="flex cursor-pointer list-none items-center gap-1.5 rounded-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50 [&::-webkit-details-marker]:hidden">
-          <ChevronRightIcon aria-hidden="true" className="size-4 text-muted-foreground transition-transform group-open/hotend:rotate-90" />
-          <h2 id="hotend-usage-title" className="text-base font-semibold tracking-tight">
+      <Collapsible open={unfolded} onOpenChange={setUnfolded}>
+        <h2 id="hotend-usage-title" className="text-base font-semibold tracking-tight">
+          <CollapsibleTrigger className="group/hotend flex cursor-pointer items-center gap-1.5 rounded-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
+            <ChevronRightIcon
+              aria-hidden="true"
+              className="size-4 text-muted-foreground transition-transform group-data-[state=open]/hotend:rotate-90"
+            />
             Hotend usage
-          </h2>
-        </summary>
-        <div className="mt-3">
+          </CollapsibleTrigger>
+        </h2>
+        {/* Mounted while folded, so the panel's reads and `onDrawn` do not wait for the fold. */}
+        <CollapsibleContent forceMount className="mt-3 data-[state=closed]:hidden">
           <HotendUsagePanel printers={printers} onDrawn={panelDrawn} />
-        </div>
-      </details>
+        </CollapsibleContent>
+      </Collapsible>
     </section>
   )
 }

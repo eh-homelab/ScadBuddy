@@ -786,8 +786,7 @@ it('shows the hotend usage only under Advanced or its own link, folded until ask
 
   await user.click(screen.getByRole('switch', { name: 'Advanced' }))
   await screen.findByRole('heading', { name: 'Hotend usage' })
-  const fold = document.querySelector('#hotend-usage details') as HTMLDetailsElement
-  expect(fold.open).toBe(false)
+  expect(screen.getByRole('button', { name: 'Hotend usage' })).toHaveAttribute('aria-expanded', 'false')
 })
 
 it("folds the printer's sensors under its units: both nozzles, the bed, the chamber, the track switch, fans and lights", async () => {
