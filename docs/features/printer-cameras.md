@@ -79,7 +79,11 @@ flowchart LR
   call's send plus its `expires_in`. Core counts `expires_in` from its transaction, which
   starts after the send, so the leader stops before another relay can take the lease. An
   answer that comes late still counts from its send; a failed renew is asked again after
-  `RENEW_RETRY`. The same deadline cuts its start as leader
+  `RENEW_RETRY`. While the lease route answers nothing at all (no connection, a lost answer,
+  a 5xx, or a call cut at its time: `relay.py` `is_outage`), the leader keeps pulling past
+  that deadline for up to `OUTAGE_GRACE` (#10877): only that route grants the lease, so no
+  other relay can take it meanwhile. Any answer ends that: held, it leads on; held by another
+  relay, it stops at once; a refusal stops it too. The same deadline cuts its start as leader
   (`Relay.lead`), so a reconcile that holds the relay's lock while it waits on the API cannot
   keep a pull past the lease. On SIGTERM it deletes them, then releases the lease; when the
   delete fails, it keeps the lease until the lease runs out.
@@ -826,8 +830,11 @@ footage. A flow task's `camera` block shows it, and the task's push shows it as 
   leader dropped every pull when two lease calls ran into its 5 s cut (#10482).
 - A leader keeps pulling while core's lease calls fail or answer late, until `LEAD_MARGIN`
   before the end of the lease of its last held answer (`camerarelay.LeaseSeconds` less
-  `LEAD_MARGIN` after a renew that wrote). An API that answers no lease call for longer than
-  that still moves the lease and drops every pull.
+  `LEAD_MARGIN` after a renew that wrote), and while the route answers nothing at all, for
+  `relay.py` `OUTAGE_GRACE` more (#10877). An API that answers no lease call for longer than
+  that still drops every pull. When the route answers another relay but not the leader, that
+  relay can take the lease once it ends, and two relays pull each printer for up to
+  `OUTAGE_GRACE` less `LEAD_MARGIN`.
 - Deployment lives in eh-homelab/clusters (`applications/scadbuddy-camera/`). Each edge
   pod has its own LoadBalancer Service for UDP 8189 on a LAN address (`camera-edge.yaml`),
   so WebRTC media reaches only browsers on the LAN (measured from the dev host, "Measured

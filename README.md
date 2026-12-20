@@ -2812,7 +2812,8 @@ holds the manifests. Phase 1 added two Deployments, the relay and the recorders.
   `scadbuddy_camera_relay_pulling`. Each other relay puts one regex path that reads the
   leader's pod (its IP from the lease) on 8554 on demand with the relay read user, so any
   relay the Service picks serves every printer. A leader past its lead's deadline
-  (`camera/relay.py` `LEAD_MARGIN` before the lease's end that its last held answer gives), or
+  (`camera/relay.py` `LEAD_MARGIN` before the lease's end that its last held answer gives, and
+  `OUTAGE_GRACE` more while the lease route answers nothing at all, #10877), or
   that lost the lease, deletes its pulls first, even while a reconcile holds
   the relay's lock; on SIGTERM it deletes them, then releases the lease (`camera/relay.py`
   `Leadership`). So the relays may roll
