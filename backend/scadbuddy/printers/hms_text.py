@@ -78,10 +78,16 @@ class HmsTexts:
         self._tables: dict[str, dict[str, str]] = {}
         self._lock = threading.Lock()
 
+    def has_table(self, serial: str) -> bool:
+        """Whether a readable table with entries exists for the serial's printer type, so
+        that `lookup` answering ``None`` means the table does not list the code."""
+        kind = _kind(serial)
+        return kind is not None and bool(self._table(kind))
+
     def lookup(self, serial: str, code: str) -> HmsEntry | None:
         """The code's entry in the table for the serial's printer type, or ``None``."""
-        kind = serial.strip().upper()[:3]
-        if not _TYPE.fullmatch(kind):
+        kind = _kind(serial)
+        if kind is None:
             return None
         table = self._table(kind)
         text = table.get(plain_code(code))
@@ -112,6 +118,11 @@ class HmsTexts:
                 if isinstance(code, str) and isinstance(intro, str):
                     table[plain_code(code)] = intro
         return table
+
+
+def _kind(serial: str) -> str | None:
+    kind = serial.strip().upper()[:3]
+    return kind if _TYPE.fullmatch(kind) else None
 
 
 def _entries(data: Any, section: str) -> list[dict[str, Any]]:

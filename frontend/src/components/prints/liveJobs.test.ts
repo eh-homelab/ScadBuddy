@@ -67,7 +67,7 @@ describe('liveJobs (#3745): one job per print, keyed by what ties its copies tog
     const [quiet] = liveJobs([card({ id: 'q', activity: 'paused', archive_id: 3, progress: 12.4 })], [])
     expect(liveLabel(quiet!)).toBe('Paused 12%')
     const [coded] = liveJobs(
-      [card({ id: 'c', activity: 'paused', archive_id: 4, hms: [{ code: '0700', description: null, listed: false, severity: 2 }] })],
+      [card({ id: 'c', activity: 'paused', archive_id: 4, hms: [{ code: '0700', description: null, listed: false, table: false, severity: 2 }] })],
       [],
     )
     expect(liveLabel(coded!)).toBe('Paused: HMS 0700')

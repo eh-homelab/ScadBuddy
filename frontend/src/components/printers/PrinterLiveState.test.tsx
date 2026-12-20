@@ -224,7 +224,7 @@ describe('PrinterLiveState', () => {
   })
 
   it('lists an HMS code reported twice twice (#2750 review)', () => {
-    const twice = { code: '0C008042', description: 'Spaghetti detected: check the print.', listed: true, severity: 2 }
+    const twice = { code: '0C008042', description: 'Spaghetti detected: check the print.', listed: true, table: true, severity: 2 }
     const errors = vi.spyOn(console, 'error')
     show({ ...PAUSED, hms: [twice, twice] })
 
@@ -243,12 +243,14 @@ describe('PrinterLiveState', () => {
           description: 'The heatbed temperature is abnormal.',
           description_source: 'bambu_studio',
           listed: true,
+          table: true,
           severity: 1,
           severity_label: 'fatal',
           module: 'Motion controller',
         },
-        { code: '0500060000020005', description: null, listed: true, severity: 2, severity_label: 'serious', module: 'Mainboard' },
-        { code: '0C008042', description: null, listed: false, severity: 2 },
+        { code: '0500060000020005', description: null, listed: true, table: true, severity: 2, severity_label: 'serious', module: 'Mainboard' },
+        { code: '0C008042', description: null, listed: false, table: true, severity: 2 },
+        { code: '0C008043', description: null, listed: false, table: false, severity: 2 },
       ],
     })
 
@@ -257,12 +259,14 @@ describe('PrinterLiveState', () => {
       'The heatbed temperature is abnormal. HMS 0300010000010007 (Motion controller, fatal)',
       'Bambu gives no text for this code HMS 0500060000020005 (Mainboard, serious)',
       'Unknown code HMS 0C008042',
+      // #10952: no table was read for the printer, so the code is not called unknown.
+      'No Bambu text for this printer HMS 0C008043',
     ])
   })
 
   it('links each HMS code to the setting\'s web search (#9457)', async () => {
     setMockSettings({ ...mockSettings(), hms_search_url_template: 'https://wiki.lan/hms/{short}?full={code}' })
-    show({ ...PAUSED, hms: [{ code: '050002000003000A', description: null, listed: true, severity: 3 }] })
+    show({ ...PAUSED, hms: [{ code: '050002000003000A', description: null, listed: true, table: true, severity: 3 }] })
 
     const link = await screen.findByRole('link', { name: 'Search the web for HMS 050002000003000A' })
     expect(link).toHaveAttribute('href', 'https://wiki.lan/hms/0x3000a?full=0500_0200_0003_000A')
@@ -273,7 +277,7 @@ describe('PrinterLiveState', () => {
     const read = vi.fn()
     setMockSettings({ ...mockSettings(), hms_search_url_template: null })
     server.use(http.get('/api/v1/settings', () => (read(), undefined)))
-    show({ ...PAUSED, hms: [{ code: '050002000003000A', description: null, listed: true, severity: 3 }] })
+    show({ ...PAUSED, hms: [{ code: '050002000003000A', description: null, listed: true, table: true, severity: 3 }] })
 
     await waitFor(() => expect(read).toHaveBeenCalled())
     await waitFor(() => expect(screen.getByTestId('printer-hms-1')).toHaveTextContent('HMS 050002000003000A'))
