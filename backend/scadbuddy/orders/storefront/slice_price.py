@@ -28,7 +28,10 @@ the chosen nozzle, as a spool of that type would be, in the visitor's colour
 (``slice_profile.py`` ``slot_presets``, ``bambuddy/resolver.py`` ``resolve``: a render's
 3MF has the colours already, a file's slot takes its filament's colour as
 ``slot_colours``). A type with no preset for that nozzle gives no price
-(`NO_TYPE_PRESET`).
+(`NO_TYPE_PRESET`). Each slot prints on the nozzle the back office plans for a spool of
+its material and colour, which rests where a loaded tray of them rests, and the slice
+keeps those sides where the back office's would (``bambuddy/nozzle_plan.py``
+``stock_sides``, #8100): the choices name them, so the key does too.
 
 One slice per variant (:func:`price_key`), keyed by what the slicer gets: the sha256 of
 the file the slice reads (the render's 3MF, of several outputs :func:`kit_digest`, or the
@@ -80,6 +83,7 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from scadbuddy.bambuddy.choices import PrinterOpening, opening_choices, printer_opening
+from scadbuddy.bambuddy.nozzle_plan import PlanInput, resting_side, stock_sides
 from scadbuddy.bambuddy.options import library_options_scope
 from scadbuddy.bambuddy.output_reader import TemplateSettings, read_template_settings
 from scadbuddy.bambuddy.resolver import PRINTER_MODEL, PrintChoices
@@ -1115,13 +1119,19 @@ def _kit(
 
     async def start() -> list[Any]:
         started: list[Any] = []
+        sides = variant.slice.choices.sides
         for one, slots in zip(rendered, maps, strict=True):
             presets: SlotPresets = {
                 own + 1: variant.slot_presets[slot + 1] for own, slot in slots.items()
             }
+            # The kit's sides (#8100) by the output's own slot ids, as its presets.
+            own_sides = {
+                own + 1: sides[slot + 1] for own, slot in slots.items() if slot + 1 in sides
+            }
+            choices = variant.slice.choices.model_copy(update={"sides": own_sides})
             plates = await slicer.start(
                 one.output_id,
-                variant.slice,
+                variant.slice.model_copy(update={"choices": choices}),
                 subject,
                 slot_presets=presets,
                 template_settings=variant.template_settings,
@@ -1249,7 +1259,18 @@ def plan_variant(
     if any(preset_for(rows, PRINTER_MODEL, size) is None for rows in presets.values()):
         logger.info("a storefront variant has no slice price: %s", NO_TYPE_PRESET)
         return None
-    request = slice_request(profile, choices, remembered)
+    # The sides the back office would keep for spools of these filaments (#8100).
+    planned = [
+        PlanInput(
+            slot_id=slot + 1,
+            material=f.material,
+            colour=f.colour,
+            rests=resting_side(printer.status, f.material, f.colour),
+        )
+        for slot, f in zip(slots, filaments, strict=True)
+    ]
+    sides = stock_sides(printer.status, choices.nozzles, planned, choices.sides) or choices.sides
+    request = slice_request(profile, choices.model_copy(update={"sides": sides}), remembered)
     colours = (
         {}
         if library_file is None

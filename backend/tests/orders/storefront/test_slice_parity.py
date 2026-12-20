@@ -29,7 +29,7 @@ from uuid import UUID
 import pytest
 import respx
 
-from scadbuddy.bambuddy.choices import choices_for, printer_opening
+from scadbuddy.bambuddy.choices import PrinterOpening, choices_for, printer_opening
 from scadbuddy.bambuddy.client import BambuddyClient, BambuddyConfig
 from scadbuddy.bambuddy.filaments import (
     FilamentOptions,
@@ -38,6 +38,7 @@ from scadbuddy.bambuddy.filaments import (
     SpoolOption,
 )
 from scadbuddy.bambuddy.models import SlotChoice
+from scadbuddy.bambuddy.nozzle_plan import PlanInput, plan_nozzles
 from scadbuddy.bambuddy.output_reader import TemplateSettings
 from scadbuddy.bambuddy.part_settings import PartSettings
 from scadbuddy.bambuddy.preview import PreviewStarted
@@ -179,6 +180,28 @@ def _printers() -> Any:
     return SimpleNamespace(store=SimpleNamespace(get=lambda _id: row), reports=None)
 
 
+def _with_planned_sides(
+    back_office: SliceQuoteRequest, opening: PrinterOpening, filaments: list[tuple[str, str]]
+) -> SliceQuoteRequest:
+    """The back-office request with the sides its run plans for its spools, slot by slot
+    (``nozzle_plan.plan_nozzles``): spools that no tray holds, so with no resting side.
+    The storefront states the sides a run keeps (#8100); the back office's run plans them
+    from its spools, so this is what to hold the storefront's against."""
+    plan = plan_nozzles(
+        opening.status,
+        back_office.choices.nozzles,
+        [
+            PlanInput(slot, material, colour)
+            for slot, (material, colour) in enumerate(filaments, start=1)
+        ],
+    )
+    assert plan is not None and plan.keeps_sides
+    sides = {slot.slot_id: slot.side for slot in plan.slots}
+    return back_office.model_copy(
+        update={"choices": back_office.choices.model_copy(update={"sides": sides})}
+    )
+
+
 def _bambuddy_routes() -> None:
     _filament_routes()
     respx.get(f"{API}/printers/").mock(return_value=_ok("printers.json"))
@@ -240,7 +263,11 @@ async def test_the_storefront_slices_and_prices_as_the_back_office_quote(
     storefront = planned.variant.slice
 
     # The choices are the dialog's: High Flow from the printer's status and the plate it
-    # picks. The rest of the request is the same but the spools.
+    # picks, and the sides the back office plans for its spools (#8100), which neither
+    # tray holds, so they are planned by material: PLA and PETG each on a side of its own.
+    # The rest of the request is the same but the spools.
+    back_office = _with_planned_sides(back_office, opening, [("PLA", RED), ("PETG", GREEN)])
+    assert back_office.choices.sides == {1: "L", 2: "R"}
     assert storefront.choices == back_office.choices
     assert [(n.size, n.flow) for n in storefront.choices.nozzles] == [("0.4", "high_flow")] * 2
     unspooled = {"filament_plan", "filaments"}
@@ -470,7 +497,11 @@ async def test_a_file_listing_slices_and_prices_as_the_back_office_quote_of_its_
     assert planned is not None
     storefront = planned.variant.slice
 
-    # The same request but the spools: the choices and the three seeded fields.
+    # The same request but the spools: the choices, with the sides the back office plans
+    # for its spools (#8100), and the three seeded fields.
+    back_office = _with_planned_sides(
+        back_office, opening, [("PLA", pla.colour), ("PETG", petg.colour)]
+    )
     assert storefront.choices == back_office.choices
     unspooled = {"filament_plan", "filaments"}
     assert storefront.model_dump(exclude=unspooled) == back_office.model_dump(exclude=unspooled)

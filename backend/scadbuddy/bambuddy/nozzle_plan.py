@@ -89,11 +89,18 @@ from scadbuddy.bambuddy.extruders import (
 from scadbuddy.bambuddy.filaments import (
     FilamentPlan,
     Inventory,
+    colour_distance,
+    colours_match,
     family,
     normalise_colour,
 )
 from scadbuddy.bambuddy.models import FlowType, NozzleChoice, PrinterStatus
-from scadbuddy.bambuddy.trays import tray_label, tray_material_colour, tray_of_spool_id
+from scadbuddy.bambuddy.trays import (
+    seen_trays,
+    tray_label,
+    tray_material_colour,
+    tray_of_spool_id,
+)
 from scadbuddy.core.problems import ApiError
 from scadbuddy.filament.models import Spool
 from scadbuddy.render.bambu3mf import FilamentMap
@@ -287,6 +294,46 @@ def plan_nozzles(
     )
 
 
+def resting_side(status: PrinterStatus | None, material: str, colour: str | None) -> int | None:
+    """The extruder that a loaded tray of ``material``'s family in ``colour`` feeds or rests
+    on (``extruders.extruder_of``): where the back office plans a spool of that material
+    and colour, which it picks from the loaded trays first. Of the trays whose colour
+    matches (`colours_match`), the closest. ``None`` when no loaded tray matches."""
+    if status is None:
+        return None
+    wanted = family(material)
+    found = [
+        tray
+        for tray in seen_trays(status)
+        if family(tray.material) == wanted
+        and colours_match(colour, tray.colour, spool_rgba=tray.rgba)
+    ]
+    if not found:
+        return None
+    nearest = min(found, key=lambda tray: colour_distance(colour, tray.colour) or 0.0)
+    return extruder_of(nearest.ams_id, nearest.tray_id, status)
+
+
+def stock_sides(
+    status: PrinterStatus | None,
+    nozzles: Sequence[NozzleChoice],
+    filaments: Sequence[PlanInput],
+    by_hand: Mapping[int, Side] | None = None,
+) -> dict[int, Side]:
+    """The sides that a slice of slots with no spool states, by slot id (a storefront
+    price, #8100). Each slot is planned as the back office plans a spool of its material
+    and colour (:func:`plan_nozzles`, ``rests`` from :func:`resting_side`). The answer
+    names the sides only where the back office's slice keeps its plan: one side used,
+    or a plan that :attr:`NozzlePlan.keeps_sides`. Where the back office lets the
+    slicer group the filaments, or where nothing is planned, the answer is empty, so the
+    slice also lets the slicer group them. A slice states each side as chosen by hand
+    (``PrintChoices.sides``), which :func:`plan_for` plans with no spool."""
+    plan = plan_nozzles(status, nozzles, filaments, by_hand)
+    if plan is None or not (plan.keeps_sides or len(plan.sides) == 1):
+        return {}
+    return {slot.slot_id: slot.side for slot in plan.slots}
+
+
 _BAMBU_BRANDS = frozenset({"bambu", "bambu lab", "bambulab"})
 
 
@@ -355,9 +402,15 @@ async def plan_for(
 ) -> NozzlePlan | None:
     """:func:`plan_nozzles` for a print request, over the SB spools its caller read
     (`filaments.read_inventory`, #6262 Task 7); nothing is planned when there is nothing
-    to plan. A plan with slots and no inventory is a caller's mistake: a 500."""
-    if _offered_sides(status, nozzles) is None or not plan.slots:
+    to plan. A plan with slots and no inventory is a caller's mistake: a 500. A plan
+    with no slots plans the slots that ``by_hand`` names, each on its side: a storefront
+    price's slots, which have no spool (:func:`stock_sides`, #8100)."""
+    if _offered_sides(status, nozzles) is None or not (plan.slots or by_hand):
         return None
+    if not plan.slots:
+        hand = by_hand or {}
+        spoolless = [PlanInput(slot_id=slot_id) for slot_id in sorted(hand)]
+        return plan_nozzles(status, nozzles, spoolless, hand)
     if inventory is None:
         raise ApiError(
             http.HTTP_500_INTERNAL_SERVER_ERROR,
