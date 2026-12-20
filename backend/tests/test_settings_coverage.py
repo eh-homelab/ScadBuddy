@@ -61,6 +61,8 @@ def test_every_env_seeded_field_is_shown_and_no_secret_is() -> None:
         ),
         ("job_ttl", -1, "SCADBUDDY_JOB_TTL must be 0 \\(keep forever\\) or more"),
         ("media_upload_max_bytes", 0, "SCADBUDDY_MEDIA_UPLOAD_MAX_BYTES"),
+        ("media_uploads_at_once", 0, "SCADBUDDY_MEDIA_UPLOADS_AT_ONCE.*greater than or equal to 1"),
+        ("media_uploads_at_once", 17, "SCADBUDDY_MEDIA_UPLOADS_AT_ONCE.*less than or equal to 16"),
         ("read_max_triangles", -1, "SCADBUDDY_READ_MAX_TRIANGLES"),
         ("read_max_objects", 0, "SCADBUDDY_READ_MAX_OBJECTS"),
         ("read_max_objects", 10**9, "SCADBUDDY_READ_MAX_OBJECTS"),
