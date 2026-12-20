@@ -1,6 +1,6 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import { HttpResponse, http } from 'msw'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { AnalysisRequest, AnalyzerDiagnostic, AnalyzerPlace } from '../../api/types'
 import {
   analysisReport,
@@ -44,6 +44,13 @@ function reportWith(diagnostics: AnalyzerDiagnostic[], extra: object = {}) {
 function renderPanel(props: { allPlates?: boolean; request?: AnalysisRequest } = {}) {
   return renderPage(<AnalyzerPanel target={{ output_id: output.id }} request={request} {...props} />)
 }
+
+// jsdom draws no WebGL: the scene shows which places it marks.
+vi.mock('./PlateScene', () => ({
+  PlateScene: ({ url, marks }: { url: string; marks?: { boxes: { centre: number[] }[]; active: number } }) => (
+    <div data-testid="plate-scene" data-url={url} data-active={JSON.stringify(marks?.boxes[marks.active]?.centre)} />
+  ),
+}))
 
 describe('AnalyzerPanel', () => {
   it('lists each finding with its severity, code, message, location and cited sources', async () => {
@@ -164,6 +171,77 @@ describe('AnalyzerPanel', () => {
     await user.click(within(places).getByText('2 more places'))
     expect(within(places).getAllByRole('listitem')).toHaveLength(7)
     expect(places).toHaveTextContent('x 8.0, y 4.0, 7.0 mm above the bed')
+  })
+
+  it("shows each place on the plate model, moved by the report's frame (#10230)", async () => {
+    const floating: AnalyzerDiagnostic = {
+      ...overhangDiagnostic,
+      id: 'SB1005',
+      key: 'SB1005',
+      location: {
+        kind: 'mesh',
+        bbox: { min: [0, 0, 1], max: [10, 4, 3], size: [10, 4, 2] },
+        edges_truncated: false,
+        places: [
+          { bbox: { min: [0, 0, 1], max: [2, 2, 1.2], size: [2, 2, 0.2] }, centre: [1, 1, 1], height_mm: 1, area_mm2: 4 },
+          { bbox: { min: [8, 2, 3], max: [10, 4, 3.2], size: [2, 2, 0.2] }, centre: [9, 3, 3], height_mm: 3, area_mm2: 4 },
+        ],
+      },
+    }
+    reportWith([floating], { mesh_frame: { plate: 2, offset: [100, 50, 0] } })
+    const { user } = renderPanel()
+    const places = await screen.findByTestId('places-SB1005')
+    await user.click(within(places).getByRole('button', { name: 'Show place 2 on the model' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Overhangs past the support threshold' })
+    const scene = await within(dialog).findByTestId('plate-scene')
+    expect(scene).toHaveAttribute('data-url', `/api/v1/outputs/${output.id}/preview.glb?plate=2`)
+    // x + 100, z, −(y + 50), as the plate's GLB places the part.
+    expect(scene).toHaveAttribute('data-active', JSON.stringify([109, 3.1, -53]))
+    expect(within(dialog).getByTestId('place-view-text')).toHaveTextContent('Place 2 of 2: x 9.0, y 3.0')
+    await user.click(within(dialog).getByRole('button', { name: 'Previous place' }))
+    expect(scene).toHaveAttribute('data-active', JSON.stringify([101, 1.1, -51]))
+    await user.click(within(dialog).getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+
+  it('offers no place on the model when the report has no frame for it (#10230)', async () => {
+    reportWith([overhangDiagnostic], { mesh_frame: null })
+    renderPanel()
+    expect(await screen.findByTestId('diagnostic-SB1003')).toBeVisible()
+    expect(screen.queryByRole('button', { name: /on the model/ })).toBeNull()
+  })
+
+  it("shows a mesh finding's one region on the model (#10230)", async () => {
+    reportWith([overhangDiagnostic])
+    const { user } = renderPanel()
+    const finding = await screen.findByTestId('diagnostic-SB1003')
+    await user.click(within(finding).getByRole('button', { name: 'Show this finding on the model' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByTestId('place-view-text')).toHaveTextContent('a 18.0 × 8.0 × 1.0 mm region')
+    expect(within(dialog).queryByRole('button', { name: 'Next place' })).toBeNull()
+  })
+
+  it("shows a finding's one place on the model from its Where line (#10230)", async () => {
+    const floating: AnalyzerDiagnostic = {
+      ...overhangDiagnostic,
+      id: 'SB1005',
+      key: 'SB1005',
+      location: {
+        kind: 'mesh',
+        bbox: { min: [8, 2, 3], max: [10, 4, 3.2], size: [2, 2, 0.2] },
+        edges_truncated: false,
+        places: [
+          { bbox: { min: [8, 2, 3], max: [10, 4, 3.2], size: [2, 2, 0.2] }, centre: [9, 3, 3], height_mm: 3, area_mm2: 4 },
+        ],
+      },
+    }
+    reportWith([floating])
+    const { user } = renderPanel()
+    const finding = await screen.findByTestId('diagnostic-SB1005')
+    await user.click(within(finding).getByRole('button', { name: 'Show this finding on the model' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByTestId('place-view-text')).toHaveTextContent('x 9.0, y 3.0')
+    expect(within(dialog).getByTestId('place-view-text')).not.toHaveTextContent('Place 1 of 1')
   })
 
   it('says nothing about the mesh for a print that does not repair it (#10191)', async () => {

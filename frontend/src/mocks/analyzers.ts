@@ -99,6 +99,37 @@ export const overhangDiagnostic: AnalyzerDiagnostic = {
   status: 'open',
 }
 
+/**
+ * `SB1005` with two places, as the mesh check reports a floating start (#10195); the
+ * mesh check's report holds it (`features/analyzers.ts` `meshReport`), so a place can be
+ * shown on the model (#10230).
+ */
+export const floatingStartsDiagnostic: AnalyzerDiagnostic = {
+  id: 'SB1005',
+  key: 'SB1005',
+  title: 'Parts of the model start in mid-air',
+  severity: 'warning',
+  category: 'geometry',
+  message: '2 places in the model start in mid-air, with nothing under them to print on.',
+  why: 'A layer that starts in mid-air has nothing to stick to, and the slicer prints it into the air.',
+  location: {
+    kind: 'mesh',
+    bbox: { min: [4, 2, 3], max: [16, 6, 5], size: [12, 4, 2] },
+    edges: [],
+    edges_truncated: false,
+    places: [
+      { bbox: { min: [4, 2, 3], max: [7, 5, 3.4], size: [3, 3, 0.4] }, centre: [5.5, 3.5, 3], height_mm: 3, area_mm2: 9 },
+      { bbox: { min: [12, 3, 4.6], max: [16, 6, 5], size: [4, 3, 0.4] }, centre: [14, 4.5, 4.6], height_mm: 4.6, area_mm2: 12 },
+    ],
+    places_total: 2,
+  },
+  evidence: [{ label: 'places that start in mid-air', value: 2, origin: 'geometry' }],
+  sources: [MESH_DEFECT_SEVERITY],
+  fixes: [],
+  slots: [],
+  status: 'open',
+}
+
 /** `SB1002` on the keychain's second part. */
 export const openEdgesDiagnostic: AnalyzerDiagnostic = {
   id: 'SB1002',
@@ -412,6 +443,8 @@ export function analysisReport(
     geometry_pending: false,
     plate_fit_pending: false,
     mesh_skipped: null,
+    // #10230: the mocks draw each plate's preview mesh in the model's own frame.
+    mesh_frame: { plate: request.plate_id ?? 1, offset: [0, 0, 0] },
     base: {
       printer_id: request.printer_id ?? 1,
       printer_model: 'H2C',

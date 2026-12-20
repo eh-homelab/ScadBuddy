@@ -270,7 +270,8 @@ from scadbuddy.render.split import ColourPart, normalise_colour
 #: the slicer's rule (#10239). 7: the floating starts come from each layer's exact
 #: outline, and a start of one part alone beside another is a seam (#10250).
 #: 8: seams are listed within a cap of their own, MAX_FLOATING_SEAMS (#10250).
-ANALYSIS_VERSION = 8
+#: 9: ``placed_offset``, where the file places the plate (#10230).
+ANALYSIS_VERSION = 9
 
 #: Overhang buckets, in degrees below horizontal.
 OVERHANG_ANGLES = (45, 60, 75)
@@ -567,6 +568,10 @@ class GeometryAnalysis(BaseModel):
     #: own; see the module docstring.
     plate: int = 1
     plates: int = 1
+    #: What takes this analysis's coordinates to where the file places the plate, the
+    #: frame of the plate's preview GLB (#10230): the move its build items share. None
+    #: when they turn, scale or move apart.
+    placed_offset: tuple[float, float, float] | None = None
     parts: list[PartGeometry]
     bbox: BoundingBox
     #: Z of the build plate in model coordinates: the lowest vertex.
@@ -664,9 +669,11 @@ def parts_from_3mf(path: Path | IO[bytes], plate: int = 1) -> list[ColourPart]:
     return _plate_parts(path, plate)[0]
 
 
-def _plate_parts(path: Path | IO[bytes], plate: int) -> tuple[list[ColourPart], int, float | None]:
-    """The plate's parts, how many plates the 3MF has, and the z its build item moves
-    the model by (`_placed_z`)."""
+def _plate_parts(
+    path: Path | IO[bytes], plate: int
+) -> tuple[list[ColourPart], int, float | None, tuple[float, float, float] | None]:
+    """The plate's parts, how many plates the 3MF has, the z its build item moves
+    the model by (`_placed_z`) and the move of its build items (`_placed_offset`)."""
     try:
         return _read_parts(path, plate)
     except (zipfile.BadZipFile, ET.ParseError, zlib.error, EOFError, ValueError) as error:
@@ -702,12 +709,11 @@ def _placed(
     return moved, faces[:, ::-1] if mirrors else faces
 
 
-def _placed_z(archive: zipfile.ZipFile, assembly_ids: Sequence[str]) -> float | None:
+def _placed_z(root: ET.Element, assembly_ids: Sequence[str]) -> float | None:
     """The z a plate's one build item moves its model by; None for a plate of several
     build items (each object has its own) or an item with no readable transform."""
     if len(assembly_ids) != 1:
         return None
-    root = parse_model(archive, ROOT_MODEL_NAME).root
     for item in root.iter(f"{{{CORE_NS}}}item"):
         if item.get("objectid") != assembly_ids[0]:
             continue
@@ -720,7 +726,42 @@ def _placed_z(archive: zipfile.ZipFile, assembly_ids: Sequence[str]) -> float | 
     return None
 
 
-def _read_parts(path: Path | IO[bytes], plate: int) -> tuple[list[ColourPart], int, float | None]:
+#: A 3MF transform's first nine values when it neither turns nor scales.
+_NO_TURN = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
+
+
+def _placed_offset(
+    root: ET.Element, assembly_ids: Sequence[str]
+) -> tuple[float, float, float] | None:
+    """The move of a plate's build items, when each one only moves its object and all of
+    them move it alike: what takes the analysis's coordinates to where the file places
+    the plate (#10230). None for a turned or scaled item, items that move apart, or an
+    item with no readable transform."""
+    wanted = set(assembly_ids)
+    if not wanted:
+        return None
+    found: tuple[float, float, float] | None = None
+    for item in root.iter(f"{{{CORE_NS}}}item"):
+        if item.get("objectid") not in wanted:
+            continue
+        try:
+            values = [float(value) for value in (item.get("transform") or IDENTITY).split()]
+        except ValueError:
+            return None
+        if len(values) != 12 or not all(math.isfinite(value) for value in values):
+            return None
+        if any(abs(a - b) > 1e-9 for a, b in zip(values[:9], _NO_TURN, strict=True)):
+            return None
+        move = (values[9], values[10], values[11])
+        if found is not None and any(abs(a - b) > 1e-6 for a, b in zip(found, move, strict=True)):
+            return None
+        found = move
+    return found
+
+
+def _read_parts(
+    path: Path | IO[bytes], plate: int
+) -> tuple[list[ColourPart], int, float | None, tuple[float, float, float] | None]:
     parts: list[ColourPart] = []
     with zipfile.ZipFile(path) as archive:
         names = set(archive.namelist())
@@ -783,8 +824,13 @@ def _read_parts(path: Path | IO[bytes], plate: int) -> tuple[list[ColourPart], i
                     mesh=trimesh.Trimesh(vertices=vertices, faces=faces, process=False),
                 )
             )
-        placed_z = _placed_z(archive, chosen.assembly_ids)
-    return parts, len(laid_out), placed_z
+        placed_z: float | None = None
+        offset: tuple[float, float, float] | None = None
+        if chosen.assembly_ids:
+            root = parse_model(archive, ROOT_MODEL_NAME).root
+            placed_z = _placed_z(root, chosen.assembly_ids)
+            offset = _placed_offset(root, chosen.assembly_ids)
+    return parts, len(laid_out), placed_z, offset
 
 
 def _welded(mesh: trimesh.Trimesh) -> tuple[FloatArray, IntArray]:
@@ -2050,11 +2096,11 @@ def analyze_3mf(
 ) -> GeometryAnalysis:
     """:func:`analyze_geometry` over one plate of a ScadBuddy 3MF, with the render's
     warnings saying which parts are split fallbacks."""
-    parts, plates, placed_z = _plate_parts(path, plate)
+    parts, plates, placed_z, offset = _plate_parts(path, plate)
     analysis = analyze_geometry(
         parts,
         split=split_colours(warnings, [part.colour for part in parts]),
         extruders=[part.material_index for part in parts],
         placed_z=placed_z,
     )
-    return analysis.model_copy(update={"plate": plate, "plates": plates})
+    return analysis.model_copy(update={"plate": plate, "plates": plates, "placed_offset": offset})

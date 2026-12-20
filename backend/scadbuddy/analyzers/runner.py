@@ -26,6 +26,7 @@ from scadbuddy.analyzers.model import (
     Decision,
     DiagnosticLocation,
     Evidence,
+    MeshFrame,
     ScopeRef,
     SettingChange,
     Severity,
@@ -112,6 +113,17 @@ class AnalysisReport(BaseModel):
     #: `mesh_repair.skipped`. ``unavailable`` is a repair that could not be run or that
     #: failed; a print with the repair on fails while it cannot run.
     mesh_skipped: FileSkip | None = None
+    #: Where the mesh findings' places are on the plate's preview mesh (#10230); None
+    #: when the geometry was not read or the plate's build items turn, scale or move
+    #: apart.
+    mesh_frame: MeshFrame | None = None
+
+
+def _mesh_frame(context: AnalysisContext) -> MeshFrame | None:
+    geometry = context.geometry
+    if geometry is None or geometry.placed_offset is None:
+        return None
+    return MeshFrame(plate=geometry.plate, offset=geometry.placed_offset)
 
 
 class AnalyzerInfo(BaseModel):
@@ -306,6 +318,7 @@ def build_report(
         base=context.base,
         mesh=context.mesh,
         geometry_pending=context.geometry_pending,
+        mesh_frame=_mesh_frame(context),
         plate_fit_pending=context.plate_fit_pending,
         mesh_skipped=context.mesh_skipped,
     )

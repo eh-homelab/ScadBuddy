@@ -6,6 +6,7 @@ import { designColorOf, designOpacityOf } from '../../lib/glbColor'
 import { applyPartOpacity, recolourParts } from '../../lib/partOpacity'
 import { cameraFraming } from '../../lib/previewFrame'
 import { PreviewLoader, stopRetries } from '../../lib/previewLoader'
+import type { SceneBox } from '../../lib/meshPlace'
 import { ErrorBoundary } from '../ErrorBoundary'
 import { Button } from '@/components/ui/button'
 import { WheelGate } from './WheelGate'
@@ -19,6 +20,12 @@ type Props = {
   /** The model's height in mm, once it has loaded: the Layers slider's range. */
   onHeight: (height: number) => void
   background: string
+  /**
+   * #10230 — boxes on the plate's preview mesh, in its own frame (`placeOnPreview`), drawn
+   * over the model so that a place inside or under it still shows; `active` is drawn
+   * strongest.
+   */
+  marks?: { boxes: SceneBox[]; active: number }
 }
 
 /**
@@ -26,7 +33,7 @@ type Props = {
  * the spool chosen for it, optionally cut at a height to show it building up. The mesh
  * is the model, not the slicer's toolpaths: no infill, supports or speeds.
  */
-export function PlateScene({ url, colors, cutAt, onHeight, background }: Props) {
+export function PlateScene({ url, colors, cutAt, onHeight, background, marks }: Props) {
   // A retry still waiting for this URL stops when the scene leaves it, and its failure is
   // dropped from the loader's cache, so a later visit loads afresh (#6968).
   useEffect(
@@ -53,7 +60,7 @@ export function PlateScene({ url, colors, cutAt, onHeight, background }: Props) 
           <directionalLight position={[180, 320, 140]} intensity={2.1} />
           <directionalLight position={[-220, 140, -180]} intensity={0.7} />
           <Suspense fallback={null}>
-            <PlateModel url={url} colors={colors} cutAt={cutAt} onHeight={onHeight} />
+            <PlateModel url={url} colors={colors} cutAt={cutAt} onHeight={onHeight} marks={marks} />
           </Suspense>
           <OrbitControls makeDefault enablePan minDistance={20} maxDistance={1200} />
         </Canvas>
@@ -111,7 +118,7 @@ export function PreviewFailure({ url, error, retry }: { url: string; error: Erro
   )
 }
 
-function PlateModel({ url, colors, cutAt, onHeight }: Omit<Props, 'background'>) {
+function PlateModel({ url, colors, cutAt, onHeight, marks }: Omit<Props, 'background'>) {
   const gltf = useLoader(PreviewLoader, url)
   const camera = useThree((state) => state.camera)
   const controls = useThree((state) => state.controls) as { target: THREE.Vector3; update: () => void } | null
@@ -119,7 +126,7 @@ function PlateModel({ url, colors, cutAt, onHeight }: Omit<Props, 'background'>)
   const aspect = useThree((state) => state.size.width / Math.max(1, state.size.height))
 
   // A copy, centred on the plate and standing on it, with materials of its own to recolour.
-  const { scene, size } = useMemo(() => {
+  const { scene, size, top } = useMemo(() => {
     const copy = gltf.scene.clone(true)
     const box = new THREE.Box3().setFromObject(copy)
     const center = box.getCenter(new THREE.Vector3())
@@ -145,7 +152,7 @@ function PlateModel({ url, colors, cutAt, onHeight }: Omit<Props, 'background'>)
     })
     // Y-up: x wide, y tall, z deep. The framing reads (wide, deep, tall).
     const extent = box.getSize(new THREE.Vector3())
-    return { scene: copy, size: [extent.x, extent.z, extent.y] as [number, number, number] }
+    return { scene: copy, size: [extent.x, extent.z, extent.y] as [number, number, number], top: box.max.y }
   }, [gltf])
 
   useEffect(() => onHeight(size[2]), [onHeight, size])
@@ -192,5 +199,70 @@ function PlateModel({ url, colors, cutAt, onHeight }: Omit<Props, 'background'>)
     invalidate()
   }, [size, aspect, camera, controls, invalidate])
 
-  return <primitive object={scene} />
+  return (
+    <>
+      <primitive object={scene} />
+      {marks && (
+        // The marks are in the mesh's own frame: they move with the copy.
+        <group position={scene.position}>
+          {marks.boxes.map((box, index) => (
+            <PlaceMark key={index} box={box} active={index === marks.active} top={top} />
+          ))}
+        </group>
+      )}
+    </>
+  )
+}
+
+/** The marks' colour: the viewer's outline amber, apart from any filament's. */
+const MARK_COLOUR = '#f2a93b'
+/** A place smaller than this, in mm, is drawn this size, so it can be seen. */
+const MARK_MIN = 2
+
+/**
+ * One place, in the mesh's frame (`top` is the mesh's highest point): its box's edges,
+ * drawn over the model (no depth test), and for the active one a translucent fill and a
+ * line up from it past the model's top, so a place under the model can be found from any
+ * side.
+ */
+function PlaceMark({ box, active, top }: { box: SceneBox; active: boolean; top: number }) {
+  const shape = useMemo(() => {
+    const [w, h, d] = box.size.map((side) => Math.max(side, MARK_MIN)) as [number, number, number]
+    return new THREE.BoxGeometry(w, h, d)
+  }, [box])
+  const pin = useMemo(() => {
+    const [x, y, z] = box.centre
+    return new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(x, y, z), new THREE.Vector3(x, top + 10, z)])
+  }, [box, top])
+  useEffect(
+    () => () => {
+      shape.dispose()
+      pin.dispose()
+    },
+    [shape, pin],
+  )
+  return (
+    <group name={active ? 'place-mark:active' : 'place-mark'}>
+      <lineSegments position={box.centre} renderOrder={2}>
+        <edgesGeometry args={[shape]} attach="geometry" />
+        <lineBasicMaterial
+          color={MARK_COLOUR}
+          transparent
+          opacity={active ? 1 : 0.4}
+          depthTest={false}
+          attach="material"
+        />
+      </lineSegments>
+      {active && (
+        <>
+          <mesh geometry={shape} position={box.centre} renderOrder={1}>
+            <meshBasicMaterial color={MARK_COLOUR} transparent opacity={0.25} depthTest={false} depthWrite={false} />
+          </mesh>
+          <lineSegments geometry={pin} renderOrder={2}>
+            <lineBasicMaterial color={MARK_COLOUR} transparent opacity={0.8} depthTest={false} />
+          </lineSegments>
+        </>
+      )}
+    </group>
+  )
 }

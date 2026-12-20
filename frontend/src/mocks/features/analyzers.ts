@@ -16,6 +16,7 @@ import {
   analysisScopes,
   fixDigest,
   fixFingerprint,
+  floatingStartsDiagnostic,
   openEdgesDiagnostic,
   overhangDiagnostic,
   scopesFor,
@@ -113,7 +114,7 @@ function record(decision: AnalyzerDecision): void {
  * `GET /render-checks/{output_id}` answers it (`features/renderChecks.ts`).
  */
 export function meshReport(output: Output): AnalysisReport {
-  const mesh = state.diagnostics.filter((row) => row.id === openEdgesDiagnostic.id)
+  const mesh = [floatingStartsDiagnostic, ...state.diagnostics.filter((row) => row.id === openEdgesDiagnostic.id)]
   return analysisReport(output, { plate_id: 1, all_plates: false }, mesh, state.decisions)
 }
 

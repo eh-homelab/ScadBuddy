@@ -119,3 +119,17 @@ async def test_a_request_without_the_repair_is_judged_as_found(
     async with AsyncExitStack() as stack:
         await judge_repaired(judged, None, cast(PrintSource, None), stack=stack)
     assert (judged.mesh, judged.mesh_skipped, judged.geometry) == ("as_found", None, AS_FOUND)
+
+
+def test_the_report_says_where_its_places_are_on_the_plate_preview() -> None:
+    # #10230: the plate and the move that takes the findings' places onto its preview mesh.
+    from scadbuddy.analyzers.runner import build_report
+    from tests.analyzers.conftest import context, cube, geometry_of
+
+    placed = geometry_of(cube()).model_copy(update={"placed_offset": (103.0, 118.0, 0.0)})
+    report = build_report(context(geometry=placed), [], detail="simple")
+    assert report.mesh_frame is not None
+    assert (report.mesh_frame.plate, report.mesh_frame.offset) == (1, (103.0, 118.0, 0.0))
+    unplaced = geometry_of(cube())
+    assert build_report(context(geometry=unplaced), [], detail="simple").mesh_frame is None
+    assert build_report(context(), [], detail="simple").mesh_frame is None
