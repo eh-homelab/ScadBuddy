@@ -27,7 +27,7 @@ import { versionIds } from '../../fixtures'
 import { printersState } from '../printers'
 import { mockLibraryFile } from '../library'
 import { byCreated } from '../../../components/orders/price'
-import { BAD_CURSOR, BROWSER, fieldProblem, minorExponent, newId, now, problem, PROBLEMS, Refused, revisionsOf, seedOrders, state, UNKNOWN_PARAMETER } from './state'
+import { BAD_CURSOR, BROWSER, fieldProblem, minorExponent, newId, now, problem, PROBLEMS, Refused, revisionsOf, seedOrders, state, trackingUrl, UNKNOWN_PARAMETER } from './state'
 import { pushRevision } from './revisions'
 import { orderRow } from './costs'
 import { productOf } from './report'
@@ -1882,6 +1882,7 @@ export const handlers = [
         carrier: body.carrier ?? null,
         service: body.service ?? null,
         tracking: body.tracking ?? null,
+        tracking_url: trackingUrl(body.carrier ?? null, body.tracking ?? null),
         shipped_at: body.shipped_at ?? null,
         address: body.address ?? order.shipping_address ?? null,
         cost_minor: body.cost_minor ?? null,
@@ -1922,6 +1923,7 @@ export const handlers = [
         if (body[key] !== undefined) Object.assign(shipment, { [key]: body[key] })
       }
       if (body.address) shipment.address = body.address
+      Object.assign(shipment, { tracking_url: trackingUrl(shipment.carrier, shipment.tracking) })
       event(order, 'shipment.updated', { shipment_id: shipment.id })
       rederive(order)
       return shipment

@@ -424,6 +424,31 @@ def test_the_view_shows_pay_links_and_paid_requests(api: TestClient, crud: CrudC
     ]
 
 
+def test_a_ups_shipment_shows_its_tracking_page(api: TestClient, crud: CrudCaller) -> None:
+    """#9411: a UPS number links to the UPS tracking page; another carrier's has none."""
+    made = make_order(api, crud)
+    store = _orders(api).store
+    with store.transaction() as conn:
+        for carrier, tracking in (("UPS", "1Z999AA10123456784"), ("Post", "T1")):
+            store.insert_shipment(
+                conn,
+                made.order.id,
+                carrier=carrier,
+                service=None,
+                tracking=tracking,
+                shipped_at=None,
+                address=None,
+                cost_minor=None,
+                notes="",
+                items=[],
+            )
+    shown = made.reader.view().json()["shipments"]
+    assert sorted((s["tracking"], s["tracking_url"]) for s in shown) == [
+        ("1Z999AA10123456784", "https://www.ups.com/track?tracknum=1Z999AA10123456784"),
+        ("T1", None),
+    ]
+
+
 def test_a_failed_request_shows_as_not_settled_with_no_link(
     api: TestClient, crud: CrudCaller
 ) -> None:

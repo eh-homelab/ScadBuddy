@@ -126,7 +126,7 @@ ORDER_VIEW_FIELDS: Final[dict[str, frozenset[str]]] = {
     "payments": frozenset(
         {"id", "kind", "amount_minor", "currency", "status", "pay_url", "manual"}
     ),
-    "shipments": frozenset({"carrier", "service", "tracking", "shipped_at"}),
+    "shipments": frozenset({"carrier", "service", "tracking", "shipped_at", "tracking_url"}),
     "charges": frozenset({"kind", "label", "amount_minor"}),
 }
 #: An order item source's id (``gen_random_uuid()::text``, #6133). Both sides answer any

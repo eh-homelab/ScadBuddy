@@ -496,6 +496,7 @@ describe('OrderItemsTable · row menu', () => {
       carrier: 'Post',
       service: null,
       tracking: null,
+      tracking_url: null,
       shipped_at: null,
       address: null,
       cost_minor: null,

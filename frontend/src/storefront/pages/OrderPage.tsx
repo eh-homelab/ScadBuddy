@@ -174,7 +174,18 @@ export function OrderPage() {
                 {order.shipments.map((shipment, index) => (
                   <li key={index}>
                     {[shipment.carrier, shipment.service].filter(Boolean).join(' ') || 'Sent'}
-                    {shipment.tracking && <span className="sf-notes">{`Tracking: ${shipment.tracking}`}</span>}
+                    {shipment.tracking && (
+                      <span className="sf-notes">
+                        Tracking:{' '}
+                        {shipment.tracking_url ? (
+                          <a className="sf-link" href={shipment.tracking_url} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">
+                            {shipment.tracking}
+                          </a>
+                        ) : (
+                          shipment.tracking
+                        )}
+                      </span>
+                    )}
                   </li>
                 ))}
               </ul>

@@ -119,6 +119,23 @@ describe('OrderPage', () => {
     expect(screen.getByRole('figure', { name: 'Design 1, picture 3' })).toBeInTheDocument()
   })
 
+  it("links a UPS tracking number to the carrier's page, and shows another as text (#9411)", async () => {
+    serve({
+      ...ORDER,
+      shipments: [
+        { carrier: 'UPS', service: null, tracking: '1Z999AA10123456784', shipped_at: null, tracking_url: 'https://www.ups.com/track?tracknum=1Z999AA10123456784' },
+        { carrier: 'Post', service: null, tracking: 'T1', shipped_at: null, tracking_url: null },
+      ],
+    })
+    renderPage(<OrderPage />, { route: `/o#${TOKEN}` })
+    const link = await screen.findByRole('link', { name: '1Z999AA10123456784' })
+    expect(link).toHaveAttribute('href', 'https://www.ups.com/track?tracknum=1Z999AA10123456784')
+    expect(link).toHaveAttribute('target', '_blank')
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+    expect(screen.getByText('Tracking: T1')).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'T1' })).toBeNull()
+  })
+
   it('renders what the shop typed as text', async () => {
     serve(ORDER)
     renderPage(<OrderPage />, { route: `/o#${TOKEN}` })

@@ -124,6 +124,14 @@ export type State = {
 let counter = 0
 export const newId = (prefix: string) => `${prefix}-${(++counter).toString(16).padStart(8, '0')}`
 export const now = () => new Date().toISOString()
+
+/** The API's `orders/tracking.py` `tracking_url` for the mocks: UPS by name or by its `1Z` form. */
+export function trackingUrl(carrier: string | null, tracking: string | null): string | null {
+  const number = (tracking ?? '').replace(/\s+/g, '').toUpperCase()
+  if (!number) return null
+  if ((carrier ?? '').trim().toLowerCase() === 'ups' || /^1Z[0-9A-Z]{16}$/.test(number)) return `https://www.ups.com/track?tracknum=${encodeURIComponent(number)}`
+  return null
+}
 export const BROWSER = { kind: 'browser' as const, principal: null, session: null }
 
 export const CUSTOMER_ADA = 'c1a00000-0000-4000-8000-000000000001'
@@ -512,6 +520,7 @@ function fixtures(): State {
         carrier: 'Post',
         service: null,
         tracking: 'T-1',
+        tracking_url: null,
         shipped_at: '2026-10-18T09:00:00Z',
         address: null,
         cost_minor: 500,

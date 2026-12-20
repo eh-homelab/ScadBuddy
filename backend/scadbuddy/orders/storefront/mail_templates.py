@@ -17,6 +17,7 @@ from typing import Any, Literal
 
 from scadbuddy.orders.currency import minor_exponent
 from scadbuddy.orders.storefront.accounts import CODE_TTL
+from scadbuddy.orders.tracking import tracking_url
 
 MailEvent = Literal[
     "sign_in_code", "order_link", "revision_ready", "price_ready", "payment_requested", "shipped"
@@ -120,4 +121,7 @@ def render(event: MailEvent, context: Mapping[str, Any], link: str | None) -> Re
         lines.append(f"Carrier: {carrier}")
     if tracking:
         lines.append(f"Tracking: {tracking}")
+        page = tracking_url(carrier, tracking)
+        if page:
+            lines.append(f"Track it: {page}")
     return Rendered(_line(f"Order {order} has shipped"), "\n".join(lines) + f"\n\n{follow}")
