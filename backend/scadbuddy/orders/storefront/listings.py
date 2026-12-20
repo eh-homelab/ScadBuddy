@@ -1602,8 +1602,8 @@ def _offered(
     choices come from the printable materials only (#6302 review): the same filaments
     and live materials a render takes (`printable_materials` of `effective_materials`),
     so a visitor never sees a colour that can only clash, and a listing no render can
-    make reads as unavailable. The materials stay the effective list. A file listing's are
-    `_offered_file`'s."""
+    make reads as unavailable. The materials stay the effective list. The parameters are in
+    the schema's order. A file listing's are `_offered_file`'s."""
     if (file := listing.file_snapshot) is not None:
         return _offered_file(listing, file, filaments, shop_materials)
     by_name = {p.name: p for p in listing.design[2].schema_.parameters}
@@ -1611,7 +1611,11 @@ def _offered(
     printable = printable_materials(listing, filaments, effective)
     offered = customer_filaments(listing, filaments, printable)
     colours = {f.colour.casefold() for f in offered}
-    params = {name: _public_param(name, b, by_name, colours) for name, b in listing.params.items()}
+    # The template's order (#8141): ``listing.params`` comes from a `jsonb` column, which
+    # keeps no key order. A name the schema lacks goes last, in the stored order.
+    place = {name: index for index, name in enumerate(by_name)}
+    ordered = sorted(listing.params.items(), key=lambda item: place.get(item[0], len(place)))
+    params = {name: _public_param(name, b, by_name, colours) for name, b in ordered}
     gone = any(isinstance(p, PublicChoice) and p.colour and not p.choices for p in params.values())
     available = (bool(printable) or not needs_material(listing)) and not gone
     return _Offered(materials=effective, filaments=offered, params=params, available=available)
