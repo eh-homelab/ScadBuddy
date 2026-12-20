@@ -119,7 +119,9 @@ Workflow/Dockerfile lint (the `lint` job): actionlint, hadolint with `.hadolint.
 kustomize v5.8.1, which the job downloads and checks by sha256 because ArgoCD's
 repo-server runs that version, measured 2026-11-18 after eh-homelab/clusters#3740), `lint-base64-images.sh` (#2479: no image is built as
 base64 in JSON or text outside its allowlisted Messages API boundaries; images move as
-blobs and `{name, mediaType}` pointers), and the `.github/scripts/*.test.sh` suites. Every
+blobs and `{name, mediaType}` pointers), `lint-action-pins.sh` (#8482: every `uses:` of
+another repository in `.github/workflows/` names a full 40-character commit SHA; by convention the tag goes in a trailing comment, which Dependabot
+updates), and the `.github/scripts/*.test.sh` suites. Every
 `docker run` in a `verify.sh` must carry
 `--label "scadbuddy-verify=${SCADBUDDY_VERIFY_LABEL:-local}"` (Python:
 `"--label", "scadbuddy-verify=" + os.environ.get("SCADBUDDY_VERIFY_LABEL", "local")`) on

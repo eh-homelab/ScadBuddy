@@ -215,13 +215,13 @@ jobs:
       #   gh secret set RUNNER_APP_PRIVATE_KEY -R eh-homelab/ScadBuddy < key.pem
       - name: Generate app token
         id: app-token
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
         with:
           client-id: ${{ secrets.RUNNER_APP_ID }}
           private-key: ${{ secrets.RUNNER_APP_PRIVATE_KEY }}
 
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 1
 
@@ -686,7 +686,7 @@ jobs:
           always() &&
           steps.intake.outputs.execution_file != '' &&
           (steps.verify.outputs.denials != '0' || steps.verify.outputs.is_error == 'true' || steps.triage-check.outputs.stuck == 'true')
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: issue-intake-execution-${{ github.event.issue.number }}-${{ github.run_id }}
           path: ${{ steps.intake.outputs.execution_file }}

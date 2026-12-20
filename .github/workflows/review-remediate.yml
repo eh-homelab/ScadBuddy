@@ -73,7 +73,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: Check out main
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: main
           persist-credentials: false
@@ -113,7 +113,7 @@ jobs:
       # tracks, and a PR cannot track `.git/config`.
       - name: Check out the PR head
         if: steps.check.outputs.go == 'true'
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ inputs.head_sha }}
           path: pr
@@ -150,7 +150,7 @@ jobs:
 
       - name: Save the review and the allowed list
         if: steps.files.outputs.go == 'true'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: review
           path: ${{ runner.temp }}/review
@@ -167,7 +167,7 @@ jobs:
       id-token: write
     steps:
       - name: Check out the PR head
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ inputs.head_sha }}
           persist-credentials: false
@@ -175,7 +175,7 @@ jobs:
       # In the workspace, so the agent can read it without reaching the
       # runner's temp folder. It is untracked, so nothing carries it to the push.
       - name: Get the review
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: review
           path: .remediate
@@ -236,7 +236,7 @@ jobs:
 
       # The agent has finished, so this copy of the list is one it never saw.
       - name: Get the allowed list again
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: review
           path: ${{ runner.temp }}/trusted
@@ -259,7 +259,7 @@ jobs:
           find "$out" -type f -printf '  %P\n'
 
       - name: Hand on the edited files
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: edited
           path: ${{ runner.temp }}/edited
@@ -278,13 +278,13 @@ jobs:
       BRANCH: ${{ needs.check.outputs.branch }}
     steps:
       - name: Check out the PR head
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ inputs.head_sha }}
           persist-credentials: false
 
       - name: Get the allowed list and the edited files
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: ${{ runner.temp }}/in
 
@@ -332,7 +332,7 @@ jobs:
       - name: Generate push token
         id: push-token
         if: steps.commit.outputs.sha != ''
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
         with:
           client-id: ${{ secrets.RUNNER_APP_ID }}
           private-key: ${{ secrets.RUNNER_APP_PRIVATE_KEY }}

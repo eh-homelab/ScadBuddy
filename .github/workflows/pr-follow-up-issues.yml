@@ -41,7 +41,7 @@ jobs:
       # On the merge path, the merged tree, so the agent can tell which
       # Docs and comments items a late fix already cleared.
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 1
           ref: ${{ github.event.action == 'closed' && github.event.pull_request.base.ref || '' }}
