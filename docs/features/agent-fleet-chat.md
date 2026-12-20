@@ -245,8 +245,8 @@ token that registered it, and each row names exactly one of the two) and `servic
 
 ## Limits and known issues
 
-- Not deployed: the server, its ServiceAccount, its NetworkPolicy and core's `fleet` area
-  (`tools/go/fleet/README.md` "Deploying").
+- eh-homelab/clusters deploys the server, its ServiceAccount, its NetworkPolicy and core's
+  `fleet` area (`tools/go/fleet/README.md` "Deploying").
 - Apart from the webhook's signature check, the server has no auth of its own. The internet
   reaches only `/github/webhook`, through the SSO host's public Exact route
   (eh-homelab/clusters#4432), which the signature check (`X-Hub-Signature-256`, an HMAC with the

@@ -317,10 +317,12 @@ body at six times that limit plus 1 MiB, room for every byte of a text at the li
 
 ## Deploying
 
-Nothing deploys it yet. The Kubernetes objects will be eh-homelab/clusters'
-`applications/scadbuddy/scadbuddy-fleet.yaml` and `networkpolicy-fleet.yaml` (#7903). Once
-that file exists, ScadBuddy's deploy (`deploy.reusable.yml`) moves the image pin with each
-build that published a fleet image, and keeps it otherwise. Before a deploy, they need:
+eh-homelab/clusters deploys it: `applications/scadbuddy/scadbuddy-fleet.yaml` and
+`networkpolicy-fleet.yaml` (#7903), with `fleet` in core's `SCADBUDDY_CORE_AREAS` in
+`scadbuddy.yaml` (measured 2026-12-20: three ready replicas in
+`kubectl -n bambuddy get deploy scadbuddy-fleet`). ScadBuddy's deploy
+(`deploy.reusable.yml`) moves the image pin with each build that published a fleet image,
+and keeps it otherwise. The deploy needs:
 
 - Core serves the fleet's routes only when `SCADBUDDY_CORE_AREAS` names `fleet`
   (`tools/go/core/README.md`). Without it the routes go to Python, which has none of them
