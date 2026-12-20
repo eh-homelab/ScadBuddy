@@ -252,9 +252,8 @@ public sealed class DeviceLink
 			var sent = Environment.TickCount64;
 			try
 			{
-				using var request = Request(p, HttpMethod.Post, "/api/v1/devices/heartbeat");
-				request.Content = new StringContent(DeviceProtocol.Heartbeat(inFront), Encoding.UTF8, "application/json");
-				using var answer = await Http.SendAsync(request, stop);
+				using var answer = await SendFirstAnswered(p, HttpMethod.Post, "/api/v1/devices/heartbeat",
+					() => new StringContent(DeviceProtocol.Heartbeat(inFront), Encoding.UTF8, "application/json"), stop);
 				if (answer.StatusCode == HttpStatusCode.Unauthorized)
 				{
 					Ended(p, null);
@@ -303,9 +302,15 @@ public sealed class DeviceLink
 		finally { lock (gate) if (catchUpNow == again) catchUpNow = null; }
 	}
 
-	// The origin the socket last opened on (#8709): the requests use it
-	// (DeviceProtocol.OriginFor), so a phone away from home sends them to the away origin.
+	// The origin the socket last opened on, or a request last got an answer at (#8709): the
+	// requests use it (DeviceProtocol.OriginFor), so a phone away from home sends them to the
+	// away origin.
 	static volatile string? reached;
+
+	// How long a dial or a request waits at the paired origin when the away origin follows it:
+	// away from home, a LAN address that does not answer can hold a connect for the system's
+	// TCP timeout.
+	static readonly TimeSpan HomeWait = TimeSpan.FromSeconds(10);
 
 	async Task Dial(Pairing p, CatchUpGate catchUp, CancellationToken stop)
 	{
@@ -320,7 +325,11 @@ public sealed class DeviceLink
 			DateTime? opened = null;
 			try
 			{
-				await ws.ConnectAsync(DeviceProtocol.SocketOf(origin), stop);
+				using (var connect = CancellationTokenSource.CreateLinkedTokenSource(stop))
+				{
+					if (DeviceProtocol.NextOrigin(p, origin, answered: false) is not null) connect.CancelAfter(HomeWait);
+					await ws.ConnectAsync(DeviceProtocol.SocketOf(origin), connect.Token);
+				}
 				opened = DateTime.UtcNow;
 				reached = origin;
 				await SendText(ws, DeviceProtocol.Subscribe(p.DeviceId), stop);
@@ -576,12 +585,44 @@ public sealed class DeviceLink
 		}
 	}
 
-	internal static HttpRequestMessage Request(Pairing p, HttpMethod method, string path)
+	internal static HttpRequestMessage Request(Pairing p, HttpMethod method, string path) =>
+		RequestAt(p, DeviceProtocol.OriginFor(p, reached), method, path);
+
+	static HttpRequestMessage RequestAt(Pairing p, string origin, HttpMethod method, string path)
 	{
-		var request = new HttpRequestMessage(method, new Uri(new Uri(DeviceProtocol.OriginFor(p, reached)), path));
+		var request = new HttpRequestMessage(method, new Uri(new Uri(origin), path));
 		request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", p.Token);
 		request.Options.Set(Traced.Route, DeviceProtocol.RouteOf(path));
 		return request;
+	}
+
+	/// <summary>
+	/// Sends a request at each origin of <see cref="DeviceProtocol.RequestOrigins"/> in turn until
+	/// one gives an HTTP answer, and moves <see cref="reached"/> there (#8709). The last origin's
+	/// failure is thrown.
+	/// </summary>
+	static async Task<HttpResponseMessage> SendFirstAnswered(
+		Pairing p, HttpMethod method, string path, Func<HttpContent?> content, CancellationToken stop)
+	{
+		var origins = DeviceProtocol.RequestOrigins(p, reached);
+		for (var i = 0; ; i++)
+		{
+			var last = i == origins.Count - 1;
+			using var request = RequestAt(p, origins[i], method, path);
+			request.Content = content();
+			using var wait = CancellationTokenSource.CreateLinkedTokenSource(stop);
+			if (!last) wait.CancelAfter(HomeWait);
+			try
+			{
+				var answer = await Http.SendAsync(request, HttpCompletionOption.ResponseContentRead, wait.Token);
+				reached = origins[i];
+				return answer;
+			}
+			catch (Exception) when (!last && !stop.IsCancellationRequested)
+			{
+				// No HTTP answer at the paired origin: the away origin is tried at once.
+			}
+		}
 	}
 
 	/// <summary>An HttpClient whose every request is a client span (<see cref="Traced"/>).</summary>
@@ -763,9 +804,8 @@ public sealed class DeviceLink
 	{
 		try
 		{
-			using var request = Request(p, HttpMethod.Post, path);
-			if (body is not null) request.Content = new StringContent(body, Encoding.UTF8, "application/json");
-			using var answer = await Http.SendAsync(request);
+			using var answer = await SendFirstAnswered(p, HttpMethod.Post, path,
+				() => body is null ? null : new StringContent(body, Encoding.UTF8, "application/json"), CancellationToken.None);
 			return ((int)answer.StatusCode, await answer.Content.ReadAsStringAsync(), answer.Headers.RetryAfter?.Delta);
 		}
 		catch (Exception) { return (null, null, null); }

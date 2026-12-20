@@ -126,6 +126,17 @@ public static partial class DeviceProtocol
 	public static string? NextOrigin(Pairing p, string tried, bool answered) =>
 		!answered && tried == p.Origin && p.AwayOrigin is not null ? p.AwayOrigin : null;
 
+	/// <summary>
+	/// The origins a request tries in turn (#8709): <see cref="OriginFor"/>, then the one
+	/// <see cref="NextOrigin"/> gives after it when it got no HTTP answer. So a request made before
+	/// any socket opened (a renewal, a heartbeat) still reaches core away from home.
+	/// </summary>
+	public static IReadOnlyList<string> RequestOrigins(Pairing p, string? reached)
+	{
+		var first = OriginFor(p, reached);
+		return NextOrigin(p, first, answered: false) is { } next ? [first, next] : [first];
+	}
+
 	static readonly Regex KeyAliasPattern = new(@"^scadbuddy\.device\.[0-9a-f]{32}$", RegexOptions.CultureInvariant);
 
 	/// <summary>A new alias for a pairing's Keystore key: one per pairing, so a claim that fails leaves the old pairing's key alone.</summary>

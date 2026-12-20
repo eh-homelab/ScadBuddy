@@ -104,9 +104,10 @@ def test_an_agent_does_not_turn_device_task_answers_on(client: TestClient) -> No
 
 def test_a_person_sets_and_clears_the_away_address(client: TestClient) -> None:
     """#8709: the origin a paired phone tries away from home. Core reads the stored row at
-    each claim (`devices/pair.go` `awayOrigin`); a trailing slash is dropped."""
+    each claim (`devices/pair.go` `awayOrigin`); a trailing slash is dropped and the host is
+    lower case, as core gives it."""
     assert client.get(SETTINGS).json()["device_away_url"] is None
-    put = client.put(SETTINGS, json={"device_away_url": "https://scadbuddy.example.com/"})
+    put = client.put(SETTINGS, json={"device_away_url": "https://ScadBuddy.Example.com/"})
     assert put.status_code == 200
     assert put.json()["device_away_url"] == "https://scadbuddy.example.com"
     cleared = client.put(SETTINGS, json={"device_away_url": None})

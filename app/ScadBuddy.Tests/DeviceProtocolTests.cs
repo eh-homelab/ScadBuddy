@@ -988,4 +988,16 @@ public class DeviceProtocolTests
 		// An origin another pairing reached is not this one's.
 		Assert.Equal(Keyed.Origin, DeviceProtocol.OriginFor(Keyed, "https://away.example"));
 	}
+
+	[Fact]
+	public void ARequestBeforeAnySocketOpenedTriesTheAwayOriginAfterHome()
+	{
+		var away = Keyed with { AwayOrigin = "https://away.example" };
+		// A fresh process (a renewal before the link opens): home first, then away.
+		Assert.Equal([away.Origin, "https://away.example"], DeviceProtocol.RequestOrigins(away, null));
+		Assert.Equal([away.Origin, "https://away.example"], DeviceProtocol.RequestOrigins(away, away.Origin));
+		// Once away answered, requests go there alone until a dial opens at home again.
+		Assert.Equal(["https://away.example"], DeviceProtocol.RequestOrigins(away, "https://away.example"));
+		Assert.Equal([Keyed.Origin], DeviceProtocol.RequestOrigins(Keyed, null));
+	}
 }

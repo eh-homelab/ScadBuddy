@@ -1322,7 +1322,8 @@ class SettingsPatch(BaseModel):
         origin = https_origin(url.rstrip("/"), "device_away_url")
         if "@" in origin:
             raise ValueError("device_away_url must name no user")
-        return origin
+        # Lower case, as core gives it to a phone (`devices/pair.go` `awayOrigin`).
+        return origin.lower()
 
     @field_validator("front_door_jwks_url")
     @classmethod
