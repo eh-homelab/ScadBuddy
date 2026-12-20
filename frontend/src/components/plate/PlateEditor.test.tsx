@@ -202,3 +202,82 @@ describe('PlateEditor (#6277)', () => {
     expect(await readPlateDocument(SOURCE)).toBeNull()
   })
 })
+
+describe('PlateEditor unsaved edits (#10954)', () => {
+  const EDIT: Capabilities = {
+    select: 'both',
+    multiSelect: true,
+    delete: true,
+    split: { toObjects: true, toParts: true },
+    merge: true,
+    filament: true,
+  }
+  const tool = (name: string) => within(screen.getByRole('group', { name: 'Object actions' })).getByRole('button', { name })
+
+  it('takes a deleted object off the plate until undo brings it back', async () => {
+    await renderEditor(EDIT)
+    fireEvent.click(screen.getByTestId('plate-object-o1'))
+    fireEvent.click(tool('Delete'))
+    expect(screen.queryByTestId('plate-object-o1')).toBeNull()
+    expect(screen.queryByTestId('mesh-o1.p1')).toBeNull()
+    expect(screen.getByTestId('plate-object-o2')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    expect(screen.getByTestId('plate-object-o1')).toBeInTheDocument()
+  })
+
+  it('acts on no object a merge took, though the selection still named it', async () => {
+    await renderEditor(EDIT)
+    fireEvent.click(screen.getByTestId('plate-object-o1'))
+    fireEvent.click(screen.getByTestId('plate-object-o2'), { shiftKey: true })
+    fireEvent.click(tool('Merge'))
+    expect(screen.queryByTestId('plate-object-o1')).toBeNull()
+    expect(screen.queryByTestId('plate-object-o2')).toBeNull()
+    expect(tool('Delete')).toBeDisabled()
+    expect(tool('Merge')).toBeDisabled()
+  })
+
+  it('takes an object with its last part', async () => {
+    await renderEditor(EDIT)
+    // Alt picks the lid's one part, which has no row of its own.
+    fireEvent.click(screen.getByTestId('mesh-o2.p1'), { altKey: true })
+    expect(lit('mesh-o2.p1')).toBe('true')
+    fireEvent.click(tool('Delete'))
+    expect(screen.queryByTestId('plate-object-o2')).toBeNull()
+  })
+
+  it('keeps Delete off for the last object of the document', async () => {
+    await renderEditor(EDIT)
+    fireEvent.click(screen.getByTestId('plate-object-o1'))
+    fireEvent.click(screen.getByTestId('plate-object-o2'), { shiftKey: true })
+    // The peg on plate 2 stays, so these two may go.
+    expect(tool('Delete')).toBeEnabled()
+    fireEvent.click(tool('Delete'))
+    fireEvent.click(screen.getByRole('button', { name: 'Plate 2' }))
+    fireEvent.click(screen.getByTestId('plate-object-o3'))
+    expect(tool('Delete')).toBeDisabled()
+    expect(tool('Delete')).toHaveAttribute('title', 'A plate keeps at least one object')
+  })
+
+  it('lets the last shown object go when a pending merge adds one on save', async () => {
+    await renderEditor(EDIT)
+    fireEvent.click(screen.getByTestId('plate-object-o1'))
+    fireEvent.click(screen.getByTestId('plate-object-o2'), { shiftKey: true })
+    fireEvent.click(tool('Merge'))
+    fireEvent.click(screen.getByRole('button', { name: 'Plate 2' }))
+    fireEvent.click(screen.getByTestId('plate-object-o3'))
+    // The save merges o1 and o2 into a new object first, so the document keeps one.
+    expect(tool('Delete')).toBeEnabled()
+  })
+
+  it('names no part a pending split to parts may replace', async () => {
+    await renderEditor(EDIT)
+    fireEvent.click(screen.getByTestId('plate-object-o1'))
+    fireEvent.click(tool('Split to parts'))
+    fireEvent.click(screen.getByTestId('plate-part-o1.p2'))
+    expect(tool('Delete')).toBeDisabled()
+    expect(tool('Filament')).toBeDisabled()
+    // The object itself is still there to act on.
+    fireEvent.click(screen.getByTestId('plate-object-o1'))
+    expect(tool('Delete')).toBeEnabled()
+  })
+})

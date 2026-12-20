@@ -52,15 +52,22 @@ function slotChoices(doc: PlateDocument, slots: number): SlotChoice[] {
 export function usePlateActions({
   doc,
   objects,
+  resplit = NONE,
+  made = 0,
   selection,
   slots,
   capabilities,
   push,
 }: {
+  /** The document as the unsaved edits leave it (`plateModel.ts` `afterOps`). */
   doc: PlateDocument
   /** How many filament slots the document read has; a host's `filaments` may colour more. */
   slots: number
   objects: ShownObject[]
+  /** Parts an unsaved `split_to_parts` may replace: no action may name them before a save. */
+  resplit?: ReadonlySet<string>
+  /** How many objects the unsaved edits add on save (`plateModel.ts` `afterOps`). */
+  made?: number
   selection: Selection
   capabilities: Capabilities
   push: (op: PlateOp) => void
@@ -71,6 +78,9 @@ export function usePlateActions({
   const chosen = mode === 'object' ? objects.filter(({ object }) => selected.has(object.id)) : []
   const one = chosen.length === 1 ? chosen[0]! : null
   const part = onePart(objects, selection)
+  // The selection less what an earlier edit took away, which the save would refuse to find.
+  const live = [...selected].filter((id) => id in doc.objects || id in doc.parts)
+  const deletion = deleteBlock(doc, live, resplit, made)
   const actions: PlateAction[] = []
 
   if (capabilities.delete)
@@ -79,10 +89,10 @@ export function usePlateActions({
       label: 'Delete',
       icon: Trash2Icon,
       destructive: true,
-      disabled: selected.size === 0,
-      reason: 'Select objects or parts first',
+      disabled: deletion !== null,
+      reason: deletion ?? undefined,
       run: () => {
-        push({ op: 'delete', ids: [...selected] })
+        push({ op: 'delete', ids: live })
         selection.clear()
       },
     })
@@ -127,8 +137,8 @@ export function usePlateActions({
       key: 'filament',
       label: 'Filament',
       icon: PaletteIcon,
-      disabled: part === null,
-      reason: 'Select one part',
+      disabled: part === null || resplit.has(part.id),
+      reason: part === null ? 'Select one part' : RESPLIT,
       slots: part ? slotChoices(doc, slots) : [],
       current: part?.slot,
       pick: (slot) => part && slot !== part.slot && push({ op: 'set_filament', part: part.id, slot }),
@@ -145,6 +155,33 @@ export function usePlateActions({
     />
   ) : null
   return { actions, dialog }
+}
+
+const NONE: ReadonlySet<string> = new Set()
+
+const RESPLIT = 'Save first: Split to parts may replace this part'
+
+/**
+ * Why Delete is off for the `live` ids, or null when it is on. The save route refuses a delete
+ * that leaves the document no object (`plate_ops.py` `_delete`), which the `made` objects an
+ * unsaved merge, split or duplicate adds first rule out, and the parts an unsaved split may
+ * replace.
+ */
+function deleteBlock(
+  doc: PlateDocument,
+  live: readonly string[],
+  resplit: ReadonlySet<string>,
+  made: number,
+): string | null {
+  if (live.length === 0) return 'Select objects or parts first'
+  if (live.some((id) => resplit.has(id))) return RESPLIT
+  if (made > 0) return null
+  const gone = new Set(live)
+  // An object goes with its last part (`_delete`).
+  const left = Object.values(doc.objects).some(
+    (object) => !gone.has(object.id) && (object.parts.length === 0 || object.parts.some((id) => !gone.has(id))),
+  )
+  return left ? null : 'A plate keeps at least one object'
 }
 
 /** The one part the filament action sets: a selected part, or the part of a selected one-part object. */

@@ -7,7 +7,7 @@ import { cn } from '@/lib/utils'
 import { edits, type Capabilities } from './capabilities'
 import { ObjectActions } from './ObjectActions'
 import { ObjectList } from './ObjectList'
-import { plateObjects, withFilaments } from './plateModel'
+import { afterOps, plateObjects, withFilaments } from './plateModel'
 import { usePendingOps } from './usePendingOps'
 import { usePlateActions } from './usePlateActions'
 import { useSelection } from './useSelection'
@@ -108,7 +108,7 @@ function Editor({
   viewportClassName: string
   filaments: readonly (string | null)[] | undefined
 }) {
-  const doc = useMemo(() => withFilaments(read, filaments), [read, filaments])
+  const coloured = useMemo(() => withFilaments(read, filaments), [read, filaments])
   // The plate the person chose, while the host still names the plate it named then.
   const [chosen, setChosen] = useState({ first: firstPlate, plate: firstPlate })
   const selection = useSelection(capabilities)
@@ -119,10 +119,14 @@ function Editor({
   }
   const plate = chosen.first === firstPlate ? chosen.plate : firstPlate
   const pending = usePendingOps()
+  // What the unsaved edits removed is neither shown nor acted on again (#10954).
+  const { doc, resplit, made } = useMemo(() => afterOps(coloured, pending.ops), [coloured, pending.ops])
   const objects = useMemo(() => plateObjects(doc, plate), [doc, plate])
   const { actions, dialog } = usePlateActions({
     doc,
     objects,
+    resplit,
+    made,
     selection,
     slots: read.filaments.length,
     capabilities,

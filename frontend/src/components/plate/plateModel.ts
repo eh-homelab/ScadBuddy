@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import type { DocObject, DocPart, Matrix34, PlateDocument } from '../../api/plateDocument'
 import { previewOpacity } from '../../lib/rgba'
+import type { PlateOp } from './usePendingOps'
 
 /**
  * A 3MF transform's 12 numbers as a three.js matrix. The numbers are the 3x3's columns, then
@@ -55,6 +56,67 @@ export function withFilaments(doc: PlateDocument, filaments: readonly (string | 
     ...doc,
     filaments: Array.from({ length: count }, (_, at) => filaments[at] ?? doc.filaments[at] ?? ''),
   }
+}
+
+/**
+ * The document as the unsaved ops leave it, so far as the browser can tell (#10954): a `delete`,
+ * a `merge` and a `split_to_objects` take their objects and parts out as the save route does
+ * (`backend/scadbuddy/render/plate_ops.py` `_delete`, `_merge`, `_split_to_objects`); an object
+ * whose last part a `delete` takes goes too. What those ops make (a merged object, the split
+ * pieces, a duplicate's copies) exists only once the save writes it, so it is not shown.
+ * `resplit` holds the parts of each object a `split_to_parts` names: the save may give them new
+ * ids, so no later op may name them. Plates stay, empty or not, so the plate chooser keeps its places.
+ */
+export function afterOps(
+  doc: PlateDocument,
+  ops: readonly PlateOp[],
+): { doc: PlateDocument; resplit: ReadonlySet<string>; made: number } {
+  if (ops.length === 0) return { doc, resplit: new Set(), made: 0 }
+  const objects: Record<string, DocObject> = { ...doc.objects }
+  const parts: Record<string, DocPart> = { ...doc.parts }
+  const resplit = new Set<string>()
+  // The objects the save adds (`plate_ops.py` `_merge`, `_split_to_objects`, `_duplicate`): not
+  // drawn before the save, but they keep the document from being left with no object.
+  let made = 0
+  const ownerOf = new Map<string, string>()
+  for (const object of Object.values(doc.objects)) for (const part of object.parts) ownerOf.set(part, object.id)
+  const removeObject = (id: string) => {
+    const object = objects[id]
+    if (!object) return
+    for (const part of object.parts) delete parts[part]
+    delete objects[id]
+  }
+  const ids = (value: unknown): string[] => (Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : [])
+  for (const op of ops) {
+    if (op.op === 'delete') {
+      for (const id of ids(op.ids)) {
+        if (objects[id]) removeObject(id)
+        else if (parts[id]) {
+          delete parts[id]
+          const ownerId = ownerOf.get(id)
+          const owner = ownerId === undefined ? undefined : objects[ownerId]
+          if (!owner) continue
+          const left = owner.parts.filter((part) => part !== id)
+          if (left.length === 0) removeObject(owner.id)
+          else objects[owner.id] = { ...owner, parts: left }
+        }
+      }
+    } else if (op.op === 'merge') {
+      const present = ids(op.ids).filter((id) => objects[id])
+      if (present.length > 0) made += 1
+      for (const id of present) removeObject(id)
+    } else if (op.op === 'split_to_objects' && typeof op.id === 'string') {
+      const object = objects[op.id]
+      if (object) made += object.parts.length
+      removeObject(op.id)
+    } else if (op.op === 'duplicate' && typeof op.id === 'string') {
+      if (objects[op.id] && typeof op.count === 'number') made += op.count
+    } else if (op.op === 'split_to_parts' && typeof op.id === 'string') {
+      for (const part of objects[op.id]?.parts ?? []) resplit.add(part)
+    }
+  }
+  const plates = doc.plates.map((plate) => ({ ...plate, objects: plate.objects.filter((id) => objects[id]) }))
+  return { doc: { ...doc, plates, objects, parts }, resplit, made }
 }
 
 /** Whether an object or a part has settings of its own (spec §4.2's marker). */
