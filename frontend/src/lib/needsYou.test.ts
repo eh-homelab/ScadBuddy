@@ -5,11 +5,11 @@ import { server } from '../mocks/server'
 import type { AwaitedTray, Spool } from '../api/filament'
 import type { TaskQuestion } from '../api/types'
 import type { UnknownSpoolTray } from '../api/unknownTrays'
+import { taskCameraPrinter } from './taskCamera'
 import {
   needsYouItems,
   needsYouNotices,
   sourceOf,
-  taskCameraPrinter,
   taskStillFollow,
   useNeedsYouToasts,
   useTaskStills,

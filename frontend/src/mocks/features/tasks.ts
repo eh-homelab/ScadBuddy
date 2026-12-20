@@ -1,7 +1,7 @@
 import { HttpResponse, http } from 'msw'
 import { resolveCodeText } from './filament'
 import { mockSignedStillUrl, mockStillOf } from './camera'
-import { taskCameraPrinter } from '../../lib/needsYou'
+import { taskCameraPrinter } from '../../lib/taskCamera'
 import type { AnswerProblem, Task, TaskQuestion } from '../../api/types'
 
 /**

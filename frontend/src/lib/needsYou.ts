@@ -14,6 +14,7 @@ import { meshCheckTitle } from './meshChecks'
 import { needsYouTopic, useFollowedRead } from './followedRead'
 import { dismissToast, toast } from './toast'
 import { unknownSpoolTitle } from './unknownSpools'
+import { taskCameraPrinter } from './taskCamera'
 
 /**
  * #6399 — every request that waits on the person, of every kind, in one list: what the bell's
@@ -379,17 +380,6 @@ export function useNotifyTasks(): { tasks: TaskQuestion[] | null; refresh: () =>
   useFollowedRead(refresh, TASK_TOPICS)
 
   return { tasks, refresh }
-}
-
-/** The printer a task's first camera block names (core's `waiting.go`), or null when it has none. */
-export function taskCameraPrinter(task: Pick<TaskQuestion, 'context'>): string | null {
-  for (const block of task.context) {
-    const camera = block['camera']
-    if (Object.keys(block).length !== 1 || typeof camera !== 'object' || camera === null) continue
-    const printer = (camera as Record<string, unknown>)['printer']
-    if (typeof printer === 'string' && printer !== '') return printer
-  }
-  return null
 }
 
 /**
