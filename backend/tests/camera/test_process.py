@@ -272,8 +272,8 @@ async def test_a_hook_command_gives_up_and_the_action_still_ends() -> None:
     server = await serve_local(lambda method, target: action, "127.0.0.1", 0)
     port = server.sockets[0].getsockname()[1]
     # MediaMTX expands $MTX_PATH and splits the command on spaces, with no shell.
-    argv = hook_command(f"http://127.0.0.1:{port}/hook/$MTX_PATH/not_ready")
-    argv = argv.replace("$MTX_PATH", "p1").split(" ")
+    command = hook_command(f"http://127.0.0.1:{port}/hook/$MTX_PATH/not_ready")
+    argv = command.replace("$MTX_PATH", "p1").split(" ")
     start = time.monotonic()
     proc = await asyncio.create_subprocess_exec(curl, *argv[1:])
     try:
