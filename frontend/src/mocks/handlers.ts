@@ -403,6 +403,7 @@ export function resetMockState(): void {
   state.seq = 0
   state.pendingPreviews.clear()
   printsListByCore = true
+  printRunPrinters.clear()
   for (const feature of features) feature.reset?.()
 }
 
@@ -411,6 +412,13 @@ export function resetMockState(): void {
  * `RECORDS_ONLY_HEADER`; Python (false) answers a read with it at `1` 404.
  */
 let printsListByCore = true
+
+/** #10876 — the registry printer a print's run names, by archive id (core's `c.printer`). */
+const printRunPrinters = new Map<number, string>()
+
+export function setPrintRunPrinter(archiveId: number, registryId: string): void {
+  printRunPrinters.set(archiveId, registryId)
+}
 
 export function setPrintsListServedByCore(value: boolean): void {
   printsListByCore = value
@@ -1263,11 +1271,17 @@ export function printMatches(print: PrintDetail, query: URLSearchParams): boolea
   if (status !== null && print.status !== status) return false
   const printer = query.get('printer_id')
   if (printer !== null && print.printer_id !== Number(printer)) return false
-  // Core's registry filter: the row's own runs, or the Bambuddy printer it links.
+  // Core's registry filter: the printer the print's run names, else the registry row
+  // that links the print's Bambuddy printer (`COALESCE(c.printer, pb.id)`).
   const registry = query.get('printer')
   if (registry !== null) {
-    const row = printersState().find((entry) => entry.id === registry)
-    if (row?.bambuddy_printer_id == null || print.printer_id !== row.bambuddy_printer_id) return false
+    const own = printRunPrinters.get(print.archive_id)
+    if (own !== undefined) {
+      if (own !== registry) return false
+    } else {
+      const row = printersState().find((entry) => entry.id === registry)
+      if (row?.bambuddy_printer_id == null || print.printer_id !== row.bambuddy_printer_id) return false
+    }
   }
   const archive = fixtures.printArchives[print.archive_id]
   // The backend's `_day`: when it started, else (for a deleted archive) first seen.
