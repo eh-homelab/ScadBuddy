@@ -1,15 +1,24 @@
+import { useEffect, useRef } from 'react'
 import { Link } from 'react-router'
 import { api } from '../../api/client'
 import { timeAgo } from '../../lib/format'
 import { useAsync } from '../../lib/useAsync'
 import { PrintStatus } from '../prints/PrintStatus'
 import { printLabel, printPath } from '../prints/prints'
+import { isUnfinished } from '../prints/status'
+
+/** #10876 — how long the card waits before it reads an unfinished last job again. */
+export const RECHECK_MS = 5_000
+/** #10876 — how many times it reads an unfinished last job again before it stops. */
+export const RECHECKS = 12
 
 /**
  * #9611 — a printer's newest print on its card while it works no job: its name, how it
  * ended and when. It reads core's print list (`GET /prints?printer=`, ScadBuddy's own
  * records only); where core does not serve that list the read is refused and the card
- * shows nothing here. It reads again when the card's activity changes.
+ * shows nothing here. It reads again when the card's activity changes, and while the print
+ * it shows is not finished (core may not have recorded the end yet), every `RECHECK_MS`, at
+ * most `RECHECKS` times.
  */
 export function LastJob({ printerId, activity }: { printerId: string; activity: string }) {
   const read = useAsync(
@@ -17,6 +26,20 @@ export function LastJob({ printerId, activity }: { printerId: string; activity: 
     [printerId, activity],
   )
   const last = read.data?.items[0]
+  const unfinished = last !== undefined && isUnfinished(last.status)
+  const rechecks = useRef(0)
+  useEffect(() => {
+    rechecks.current = 0
+  }, [printerId, activity])
+  const { data, refresh } = read
+  useEffect(() => {
+    if (!unfinished || rechecks.current >= RECHECKS) return
+    const timer = setTimeout(() => {
+      rechecks.current += 1
+      refresh()
+    }, RECHECK_MS)
+    return () => clearTimeout(timer)
+  }, [unfinished, data, refresh])
   if (!last) return null
   const label = printLabel(last)
   const when = last.completed_at ?? last.started_at

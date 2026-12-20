@@ -1,14 +1,15 @@
-import { fireEvent, screen, within } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { act, fireEvent, screen, within } from '@testing-library/react'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { PrinterNow } from '../../api/types'
 import { resetBambuddyLinks, setBambuddyLinks } from '../../lib/bambuddyLinks'
 import type * as Embed from '../../lib/embed'
 import { PRINTERS_NOW } from '../../mocks/features/printersNow'
 import { prints } from '../../mocks/fixtures'
-import { setPrintsListServedByCore } from '../../mocks/handlers'
+import { setPrintRunPrinter, setPrintsListServedByCore } from '../../mocks/handlers'
 import { printLabel } from '../prints/prints'
 import { renderPage } from '../../test/utils'
 import type { NowCard } from '../prints/nowCards'
+import { RECHECK_MS } from './LastJob'
 import { PrinterLiveState } from './PrinterLiveState'
 
 const frame = vi.hoisted(() => ({ embedded: false }))
@@ -29,6 +30,38 @@ const show = (printer: PrinterNow, stale: string | null = null) =>
   renderPage(<PrinterLiveState card={card(printer, stale)} />)
 
 describe('PrinterLiveState', () => {
+  it('reads an unfinished last job again until it ends (#10876)', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    onTestFinished(() => {
+      vi.useRealTimers()
+    })
+    const idle = { ...IDLE, id: '00000000-0000-4000-8000-000000000001', printer_id: 1 }
+    const newest = prints.find((print) => print.printer_id === 1)!
+    const kept = { status: newest.status, started_at: newest.started_at, completed_at: newest.completed_at }
+    onTestFinished(() => {
+      Object.assign(newest, kept)
+    })
+    // Core has not recorded the end yet.
+    Object.assign(newest, { status: 'printing', started_at: '2026-09-27T04:09:36Z', completed_at: null })
+    show(idle)
+    const last = await screen.findByTestId(`printer-last-job-${idle.id}`)
+    expect(within(last).getByText('Printing')).toBeInTheDocument()
+    expect(within(last).getByText(/^Started/)).toBeInTheDocument()
+    Object.assign(newest, { status: 'completed', completed_at: '2026-09-27T05:56:53Z' })
+    await act(() => vi.advanceTimersByTimeAsync(RECHECK_MS))
+    expect(await within(last).findByText(/^Ended/)).toBeInTheDocument()
+    expect(within(last).queryByText('Printing')).toBeNull()
+  })
+
+  it("names a LAN-only printer's last job by the printer its run names (#10876)", async () => {
+    const lanOnly = { ...IDLE, id: '00000000-0000-4000-8000-0000000000aa', printer_id: null }
+    const theirs = prints.find((print) => print.printer_id === 2) ?? prints.at(-1)!
+    setPrintRunPrinter(theirs.archive_id, lanOnly.id)
+    show(lanOnly)
+    const last = await screen.findByTestId(`printer-last-job-${lanOnly.id}`)
+    expect(within(last).getByText(printLabel(theirs))).toBeInTheDocument()
+  })
+
   it("names an idle printer's last job, and nothing where core does not list prints (#9611)", async () => {
     const idle = { ...IDLE, id: '00000000-0000-4000-8000-000000000001', printer_id: 1 }
     const newest = prints.find((print) => print.printer_id === 1)!
