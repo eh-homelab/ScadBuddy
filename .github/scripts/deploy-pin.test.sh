@@ -668,19 +668,32 @@ else
   grep -q "$CAMERA_EDGE_IMAGE:$cam_old" "$work/log" \
     || fail "camera edge, same inputs for another pin: wrong error: $(grep '::error' "$work/log")"
 fi
-# The two containers must run one image: one line alone, or two that differ, fail.
+# Every container must run one image: one line alone, or two that differ, fail.
 cam_edge_line="ghcr.io/eh-homelab/temporal-server:1.32.1"
 if run "$(deployment scadbuddy "$IMAGE:$old" "$agent")"; then
   fail "one camera-edge line: step passed, expected an error"
 else
-  grep -q 'expected exactly two camera-edge image lines (mediamtx and controller), found 1' "$work/log" \
+  grep -q 'expected at least two camera-edge image lines (mediamtx and controller), found 1' "$work/log" \
     || fail "one camera-edge line: wrong error: $(grep '::error' "$work/log")"
 fi
+# clusters#5749: the edge runs its image in a third container (the MJPEG server).
+# Every equal line moves, and the step checks that each one did.
+cam_edge_content=$(printf '%s\n' "# Pinned by digest, the build of the API's sha-1111111. Every container" \
+  "# uses this line's value; keep them the same." \
+  "$(deployment scadbuddy-camera-edge "$CAMERA_EDGE_IMAGE:$cam_old" "$CAMERA_EDGE_IMAGE:$cam_old" "$CAMERA_EDGE_IMAGE:$cam_old")")
+if run "$(deployment scadbuddy "$IMAGE:$old" "$agent")"; then
+  n=$(grep -cF "image: $CAMERA_EDGE_IMAGE:$VERSION@$CAMERA_EDGE_DIGEST" "$work/repo/$MANIFEST_CAMERA_EDGE" || true)
+  [ "$n" -eq 3 ] || fail "three camera-edge lines: $n pinned, expected 3"
+  grep -q '^camera_edge=pinned$' "$work/out" || fail "three camera-edge lines: output is not pinned"
+else
+  fail "three camera-edge lines: step failed: $(grep '::error' "$work/log")"
+fi
+cam_edge_content=
 cam_edge_line="$CAMERA_EDGE_IMAGE:sha-4444444@sha256:$(printf 'a0%.0s' {1..32})"
 if CAMERA_EDGE_DIGEST="" run "$(deployment scadbuddy "$IMAGE:$old" "$agent")"; then
   fail "two different camera-edge lines: step passed, expected an error"
 else
-  grep -q 'its two camera-edge image lines differ' "$work/log" \
+  grep -q 'its camera-edge image lines differ' "$work/log" \
     || fail "two different camera-edge lines: wrong error: $(grep '::error' "$work/log")"
 fi
 cam_edge_line=

@@ -86,9 +86,10 @@ sequenceDiagram
    comes from `build-go-image.yml`, only for a push that touches Go, so it is looked up
    once with no wait, and a build with no fleet image keeps the pin. The camera recorders
    and live edge (#7997) are pinned in `applications/scadbuddy-camera/camera-recorder.yaml`
-   and `camera-edge.yaml`, a directory of their own. Each file must have exactly two image
-   lines (MediaMTX and the controller run one image), equal to each other. Both lines move,
-   and so does the comment that names the API build ("the build of the API's sha-<7>"). The
+   and `camera-edge.yaml`, a directory of their own. Each file must have at least two image
+   lines (every container, MediaMTX and the controller among them, runs one image), all
+   equal. Each line moves, and so does the comment that names the API build ("the build of
+   the API's sha-<7>"); the step then checks that every line moved. The
    `camera` job is continue-on-error, so a build with no image for a part keeps that file's
    pins and warns. Each camera image carries the label `io.scadbuddy.camera.inputs`, a hash
    of what it runs (`.github/scripts/camera-inputs.sh`: the `scadbuddy` modules the three

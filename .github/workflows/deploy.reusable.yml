@@ -61,10 +61,10 @@ name: Deploy (reusable)
 #      pinned the same way, to
 #      `ghcr.io/eh-homelab/scadbuddy-camera-<part>:<version>@sha256:<its digest>`,
 #      in applications/scadbuddy-camera/camera-<part>.yaml, once that file
-#      exists. Each file runs its image in two containers (MediaMTX and the
-#      controller), so it must have exactly two image lines, equal to each
-#      other; both move, and so does the comment that names the API build they
-#      came from ("the build of the API's <version>"). Their `camera` job is
+#      exists. Each file runs its image in every container (MediaMTX, the
+#      controller, and the edge's MJPEG server), so it must have at least two
+#      image lines, all equal; each moves, and so does the comment that names
+#      the API build they came from ("the build of the API's <version>"). Their `camera` job is
 #      continue-on-error, so a build that published no image for a part keeps
 #      that file's pins and warns. A part whose new image has the same
 #      `io.scadbuddy.camera.inputs` label (camera-inputs.sh: a hash of what it
@@ -1077,9 +1077,9 @@ jobs:
 
           # The camera recorder's and live edge's lines (#7997), each in
           # its own Deployment's file under $CAMERA_DIR: optional until clusters
-          # has the file, then exactly two lines (MediaMTX and the controller run
-          # one image), equal to each other, and a build with no image keeps the
-          # pins and warns. A comment that names the API build the pins came
+          # has the file, then at least two lines (every container, MediaMTX and
+          # the controller among them, runs one image), all equal, and a build
+          # with no image keeps the pins and warns. A comment that names the API build the pins came
           # from ("the build of the API's sha-<7>") moves with them, so it stays
           # true. A file that does not name its image is skipped, as the resolve
           # step skips it. A part whose new image runs the same inputs as its
@@ -1100,11 +1100,12 @@ jobs:
             n=$(grep -cE "$cam_line" "$target" || true)
             [ "$n" -eq "$(grep -cE "$any_line" "$target")" ] \
               || { echo "::error file=$target::has an image line for ${cam_image} that is not exactly 'image: ${cam_image}:<tag>@<digest>'"; exit 1; }
-            [ "$n" -eq 2 ] \
-              || { echo "::error file=$target::expected exactly two camera-${part} image lines (mediamtx and controller), found $n"; exit 1; }
+            local lines=$n
+            [ "$lines" -ge 2 ] \
+              || { echo "::error file=$target::expected at least two camera-${part} image lines (mediamtx and controller), found $lines"; exit 1; }
             n=$(grep -E "$cam_line" "$target" | sed -E 's/^\s*image: //' | sort -u | wc -l)
             [ "$n" -eq 1 ] \
-              || { echo "::error file=$target::its two camera-${part} image lines differ; both containers must run one image"; exit 1; }
+              || { echo "::error file=$target::its camera-${part} image lines differ; every container must run one image"; exit 1; }
             if [ -n "$cam_same" ]; then
               echo "::notice file=$target::camera-${part} for ${VERSION} runs the same inputs as ${cam_same}; keeping the camera-${part} pins"
               camera=same
@@ -1122,8 +1123,8 @@ jobs:
               -e "s|^(\s*#.*the build of the API's )[A-Za-z0-9._-]*[A-Za-z0-9_-]|\1${VERSION}|" \
               "$target"
             n=$(grep -cE "^\s*image: ${cam_image//./\\.}:${VERSION//./\\.}@${cam_digest}\$" "$target" || true)
-            [ "$n" -eq 2 ] \
-              || { echo "::error file=$target::expected exactly two pinned camera-${part} image lines, found $n"; exit 1; }
+            [ "$n" -eq "$lines" ] \
+              || { echo "::error file=$target::expected ${lines} pinned camera-${part} image lines, found $n"; exit 1; }
             camera=pinned
           }
 
