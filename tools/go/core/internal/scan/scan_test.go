@@ -299,6 +299,7 @@ func (s *store) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 type harness struct {
 	who   auth.Caller
+	env   map[string]string
 	t     *testing.T
 	pool  *pgxpool.Pool
 	scans *Scans
@@ -326,7 +327,7 @@ func newHarness(t *testing.T) *harness {
 		HTTP:      server.Client(), Stream: server.Client(), Now: time.Now}
 	scans := New(pool, blobs)
 	mux := http.NewServeMux()
-	h := &harness{t: t, pool: pool, scans: scans, store: s3,
+	h := &harness{t: t, pool: pool, scans: scans, store: s3, env: env,
 		who: auth.Caller{Kind: auth.KindPerson, Principal: "user:test#ada", SessionKind: "login"}}
 	for _, p := range scans.Public() {
 		handler := p.Handler
@@ -707,6 +708,18 @@ func TestRefusedUploadsAndScans(t *testing.T) {
 	if status, out := h.commit(upload); status != 200 || out["media_type"] != "image/png" {
 		t.Errorf("own commit: %d %v", status, out)
 	}
+	// A service's upload is not an anonymous caller's to commit, nor the other way (#11045).
+	agent := auth.Caller{Kind: auth.KindService, Service: &auth.Service{Caller: "agent"}}
+	for _, pair := range [][2]auth.Caller{{agent, {Kind: auth.KindAnonymous}}, {{Kind: auth.KindAnonymous}, agent}} {
+		h.who = pair[0]
+		_, theirs := h.begin(photo, "image/png")
+		h.put(theirs, photo)
+		h.who = pair[1]
+		if status, out := h.commit(theirs); status != http.StatusNotFound || out["reason"] != "upload_not_found" {
+			t.Errorf("%s committed %s's upload: %d %v", pair[1].Kind, pair[0].Kind, status, out)
+		}
+	}
+	h.who = auth.Caller{Kind: auth.KindPerson, Principal: "user:test#ada", SessionKind: "login"}
 	// A key that is no scan photo, or none at all.
 	if _, err := h.pool.Exec(context.Background(), `INSERT INTO store_blobs (key, sha256, kind, backend, backend_id, size)
 		VALUES ('tag_dump-x', 'x', 'tag_dump', 's3', 't/tag_dump/x', 1)`); err != nil {
@@ -1114,5 +1127,14 @@ func TestAScannedLotOpensItsSpool(t *testing.T) {
 	}
 	if r, _ := found[0].(map[string]any)["resolved"].(map[string]any); r == nil || r["kind"] != "spool" || r["id"] != spoolID {
 		t.Errorf("resolved %v", found[0])
+	}
+}
+
+// An upload needs the S3 store: on another backend it is a 503 not_configured (#11045).
+func TestAnUploadOffS3IsNotConfigured(t *testing.T) {
+	h := newHarness(t)
+	h.env["SCADBUDDY_STORE_BACKEND"] = "local"
+	if status, out := h.begin(encodePNG(t, qr(t, "S-1", 200)), "image/png"); status != http.StatusServiceUnavailable || out["reason"] != "not_configured" {
+		t.Fatalf("%d %v", status, out)
 	}
 }

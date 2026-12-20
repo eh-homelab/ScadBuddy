@@ -129,10 +129,11 @@ deleted after a grace period.
 | `print-layout-<64 hex>` | a file laid out for a printer (#10278), kept by a print worker through core's shared CRUD area `blobs` under the worker's `layout_key`, for the other print workers; held by nothing, and swept once nothing read it for the grace | `tools/go/core/internal/blobstore` `LayoutKey` |
 | `frontend-assets-<build id>` | one build's `assets/` as a zip (#8684), its files and storefront closure in the row's meta; kept by `publish` (not in `SWEPT_KINDS`), which removes one untouched for `RETENTION` unless it is among the `KEEP_NEWEST` touched last | `scadbuddy/store/frontend_assets.py` `publish` |
 | `camera_still-<sha256>` | a printer's camera still (#9925), a JPEG the recorders make from ScadBuddy's own footage, which core reads and stores with `Blobs.Put`; held by its `camera_stills` row (`camera_still`, the row's id) until core prunes the row, then swept | `tools/go/core/internal/printrecordings` `still.go` |
-| `scan_image-<sha256>` | a code scan's photo (#8155), a JPEG, PNG or WebP that core takes from the page and stores with `Blobs.Put`; held by its `code_scans` row (`code_scan`, the scan's id) until the scan is deleted, then swept | `tools/go/core/internal/scan` |
+| `scan_image-<sha256>` | a code scan's photo (#8155), a JPEG, PNG or WebP that the page PUTs to the store through area scan's presigned upload and commit (`POST /api/v1/scan/uploads`, #8162), or that a caller holding the bytes (the agent's label draft) sends to core, which stores it with `Blobs.Put`; held by its `code_scans` row (`code_scan`, the scan's id) until the scan is deleted, then swept | `tools/go/core/internal/scan` |
 
 Processes without store credentials (the slicer) get short-lived transfer URLs instead:
-on `s3` a presigned GET, and for the sliced 3MF a presigned PUT of a staging object, which
+on `s3` a presigned GET, and for the sliced 3MF a presigned POST of a staging object, its policy's `content-length-range`
+bounding it at `MAX_SLICED_BYTES` (#10768), which
 the slice's record step copies to a frozen key, checks against the worker's SHA-256 and
 size, copies to its content key and indexes, all server side (#4231); otherwise the API's
 `/api/v1/internal/blobs/{key}` with an HMAC transfer token (`scadbuddy/slicing/transfer.py`

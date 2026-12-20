@@ -10,8 +10,8 @@ import (
 )
 
 // Put stores body as a blob of kind, for a Go handler in core that took the bytes itself
-// (#8155: a person's page cannot PUT to the bucket, whose CORS rule and the app's CSP
-// admit only the storefront). It is put with the row written as a commit writes it
+// (#8155; the page PUTs its own scan photo through area scan's presigned upload, #8162, and
+// a caller that holds the bytes, such as the agent's label draft, sends them to core). It is put with the row written as a commit writes it
 // (record): the kind's limit is checked first, then put spools the bytes, holds the
 // object's stage lock shared, reuses an object of the same bytes or stores them with the
 // store's caps checked (stage), and refuses a content object that is not body (409

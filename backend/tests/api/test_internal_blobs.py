@@ -93,6 +93,35 @@ def blob_client(settings: Settings, s3: S3Settings, kek_file: Path) -> Iterator[
         yield client
 
 
+def test_the_app_page_lets_a_scan_photo_reach_the_stores_staging_folder(
+    settings: Settings, s3: S3Settings, kek_file: Path, tmp_path: Path
+) -> None:
+    """#11045: the app hands `page_csp` the store's own settings, so `connect-src` names
+    `<endpoint>/<bucket>/<prefix>/staging/` (`api/static.py` `store_upload_source`)."""
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "index.html").write_text("<!doctype html><title>ScadBuddy</title>", encoding="utf-8")
+    app = create_app(
+        settings.model_copy(
+            update={
+                "store_backend": "s3",
+                "store_s3_endpoint": s3.endpoint,
+                "store_s3_bucket": s3.bucket,
+                "store_s3_prefix": s3.prefix,
+                "store_s3_access_key_id": s3.access_key_id,
+                "store_s3_secret_access_key": s3.secret_access_key,
+                "secret_key_file": kek_file,
+                "frontend_dir": dist,
+            }
+        )
+    )
+    with TestClient(app) as client:
+        csp = client.get("/").headers["content-security-policy"]
+    connect = next(d for d in csp.split(";") if d.strip().startswith("connect-src")).split()
+    assert f"{s3.endpoint}/{s3.bucket}/{s3.prefix}/staging/" in connect
+    assert s3.endpoint not in connect
+
+
 def _state(client: TestClient) -> Any:
     return getattr(client.app.state, STATE_ATTR)  # type: ignore[attr-defined]
 
@@ -658,14 +687,18 @@ def test_the_sliced_output_puts_straight_to_s3_and_its_record_stores_it(
 
 
 def test_the_sliced_outputs_post_bounds_its_length_in_its_policy(
-    blob_client: TestClient,
+    blob_client: TestClient, s3: S3Settings
 ) -> None:
     """#10768: the store refuses a body past the bound, not only the record step after it.
     moto 5.2 stores a POST past its ``content-length-range``, so this reads the signed
     policy; DigitalOcean Spaces answered ``400 EntityTooLarge`` to one (measured
     2026-12-20, #10768)."""
-    conditions = _policy(_staged_put(blob_client))["conditions"]
+    put = _staged_put(blob_client)
+    conditions = _policy(put)["conditions"]
     assert ["content-length-range", 1, MAX_SLICED_BYTES] in conditions
+    # S3 checks the signed key and bucket, not the form's fields (#11038).
+    assert {"key": put.pending_key} in conditions
+    assert {"bucket": s3.bucket} in conditions
     assert {"Content-Type": SLICED_MEDIA_TYPE} in conditions
     assert {"acl": STAGED_ACL} in conditions
     small = _staged_put(blob_client, max_size=3)
