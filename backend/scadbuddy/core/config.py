@@ -33,7 +33,7 @@ DEFAULT_RENDER_QUEUE_MAX = 0
 # `scadbuddy_render_latency_slo_seconds`) for alerts to compare against.
 DEFAULT_RENDER_QUEUE_DEPTH_SLO = 16
 DEFAULT_RENDER_LATENCY_SLO = 60.0
-DEFAULT_DATABASE_POOL_SIZE = 10
+DEFAULT_DATABASE_POOL_SIZE = 20
 # Temporal (spec 2026-09-27 §3.1): the address is required (#546); the namespace and
 # task queue have defaults.
 DEFAULT_TEMPORAL_NAMESPACE = "scadbuddy"
