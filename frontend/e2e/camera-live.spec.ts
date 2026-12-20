@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 
 /**
  * #7330 — a printer's live camera view on `/printers/<id>` against the msw mocks (`src/mocks/features/camera.ts`):
@@ -7,14 +7,27 @@ import { expect, test } from '@playwright/test'
  * the player moves on to MJPEG after its `HLS_WAIT_MS` wait (`LivePlayer.tsx`, #10736). The
  * mocked MJPEG route shows no frame either, so the player says "Camera unavailable" after its
  * `MJPEG_WAIT_MS` wait instead of spinning.
+ *
+ * The card shows its camera only once Show camera was chosen (#10975), so each test starts with
+ * that choice remembered (`cameraShown.ts`).
  */
 const SPARE_PATH = '/printers/00000000-0000-4000-8000-000000000003'
+
+/** Remembers the page's choices before it loads: the camera shown, and Advanced when asked. */
+async function remember(page: Page, advanced = false) {
+  await page.addInitScript((advanced) => {
+    window.localStorage.setItem('scadbuddy.printers.camera', 'shown')
+    if (advanced) window.localStorage.setItem('scadbuddy.printers.advanced', '1')
+  }, advanced)
+}
 
 test.describe('the live camera (#7330)', () => {
   test.skip(!!process.env.E2E_BASE_URL, 'msw-backed; the real stack has no camera')
 
   test('falls back to HLS, shows the feed states, and Reconnect posts once', async ({ page }) => {
     test.setTimeout(120_000)
+    // Advanced shows the feed states while every feed receives.
+    await remember(page, true)
     const offers: string[] = []
     const playlists: string[] = []
     const reconnects: string[] = []
@@ -81,6 +94,7 @@ test.describe('the live camera (#7330)', () => {
         if (path.includes('/hls/')) hls.push(path)
         if (path.endsWith('/mjpeg')) mjpeg.push(path)
       })
+      await remember(page)
       await page.goto(SPARE_PATH)
       const player = page.getByRole('region', { name: 'Spare' }).getByTestId('live-player')
       await expect(player).toHaveAttribute('data-state', 'mjpeg')
@@ -97,6 +111,7 @@ test.describe('the live camera (#7330)', () => {
     page.on('request', (request) => {
       if (new URL(request.url()).pathname.includes('/hls/')) playlists.push(request.url())
     })
+    await remember(page)
     await page.goto(SPARE_PATH)
     const dialog = page.getByRole('region', { name: 'Spare' })
     await expect(dialog.getByTestId('live-player')).toHaveAttribute('data-state', 'hls')
@@ -111,6 +126,7 @@ test.describe('the live camera (#7330)', () => {
   })
 
   test("turning a printer's recording off in Settings takes its live view off its page (#8231)", async ({ page }) => {
+    await remember(page)
     await page.goto('/settings/printers/printers#printers')
     const spare = page.getByRole('region', { name: 'Printers' }).getByRole('listitem', { name: 'Printer Spare' })
     const toggle = spare.getByRole('switch', { name: 'Record the camera of Spare' })
