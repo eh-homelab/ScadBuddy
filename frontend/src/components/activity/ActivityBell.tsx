@@ -8,7 +8,7 @@ import { NEEDS_YOU_PATH, NeedsYouContext, needsYouLabel } from '../../lib/needsY
 import { cn } from '@/lib/utils'
 import { NeedsYouList } from './NeedsYou'
 import { getRealtime, readAgain, recordRead, useSubscription, type ReadRecord } from '../../lib/realtime'
-import { dismissToast, getToasts, toast } from '../../lib/toast'
+import { dismissToast, getToasts, isToastHeld, toast } from '../../lib/toast'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
@@ -68,7 +68,8 @@ const foreground = (row: Activity): boolean => row.via_tool === null && row.sess
  * One toast per principal, title and status of the rows `fresh` adds, failures first; a toast
  * already on screen for the same group takes the new rows' count. Past
  * {@link ACTIVITY_TOASTS_MAX} on screen, a failure takes the place of the oldest succeeded
- * toast, and the rest go into one toast that opens Activity.
+ * toast that is not hovered or focused (the oldest held one when every one is held), and the
+ * rest go into one toast that opens Activity.
  */
 function toastFinished(fresh: readonly Activity[]): void {
   const groups = new Map<string, Activity[]>()
@@ -82,7 +83,8 @@ function toastFinished(fresh: readonly Activity[]): void {
   for (const [key, rows] of order) {
     const shown = getToasts().filter((one) => one.key?.startsWith(TOAST_KEY) && one.key !== MORE_KEY)
     if (!shown.some((one) => one.key === key) && shown.length >= ACTIVITY_TOASTS_MAX) {
-      const succeeded = rows[0]!.status === 'succeeded' ? undefined : shown.find((one) => one.key!.startsWith(SUCCEEDED_KEY))
+      const candidates = rows[0]!.status === 'succeeded' ? [] : shown.filter((one) => one.key!.startsWith(SUCCEEDED_KEY))
+      const succeeded = candidates.find((one) => !isToastHeld(one.id)) ?? candidates[0]
       if (!succeeded) {
         more += rows.length
         continue

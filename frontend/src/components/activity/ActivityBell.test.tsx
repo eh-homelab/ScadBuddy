@@ -7,7 +7,7 @@ import { fakeRealtime } from '../../lib/realtime.fake'
 import { getRealtime } from '../../lib/realtime'
 import { seedActivity, setActivityListCursor } from '../../mocks/features/activity'
 import { mockSettings, resetMockState, setMockSettings } from '../../mocks/handlers'
-import { clearToasts } from '../../lib/toast'
+import { clearToasts, getToasts, holdToast } from '../../lib/toast'
 import { renderPage } from '../../test/utils'
 import { NeedsYouHarness } from '../../test/needsYou'
 import { respondRequests, setPendingApprovals } from '../../mocks/features/pendingInput'
@@ -405,6 +405,70 @@ describe('ActivityBell', () => {
     await act(async () => link.blur())
     await advance(6100)
     expect(screen.getByTestId('toasts')).toBeEmptyDOMElement()
+  })
+
+  it('adds a merged row to a hovered toast and keeps it until the pointer leaves', async () => {
+    const live = fakeRealtime()
+    const { user } = mount()
+    await waitFor(() => expect(live.following()).toContain('activity'))
+    seedActivity([finished('browser', { id: 'r:1' })])
+    await live.signal('activity', 'activity.changed', { principal: 'browser' })
+    const shown = await screen.findByRole('link', { name: /Render box: succeeded/ })
+    await user.hover(shown)
+
+    seedActivity([finished('browser', { id: 'r:1' }), finished('browser', { id: 'r:2' })])
+    await live.signal('activity', 'activity.changed', { principal: 'browser' })
+    await advance(800)
+    expect(screen.getByRole('link', { name: /Render box: succeeded/ })).toHaveTextContent('×2')
+    await advance(7000)
+    expect(screen.getByRole('link', { name: /Render box: succeeded/ })).toHaveTextContent('×2')
+
+    await user.unhover(screen.getByRole('link', { name: /Render box: succeeded/ }))
+    await advance(5000)
+    expect(screen.getByRole('link', { name: /Render box: succeeded/ })).toBeInTheDocument()
+    await advance(1100)
+    expect(screen.getByTestId('toasts')).toBeEmptyDOMElement()
+  })
+
+  describe('when a failure takes the place of a succeeded toast', () => {
+    async function showDone() {
+      const done = ['A', 'B', 'C'].map((name) => finished('browser', { id: `r:${name}`, title: `Render ${name}` }))
+      const failure = finished('browser', { id: 'r:f', title: 'Print box', status: 'failed' })
+      const live = fakeRealtime()
+      const view = mount()
+      await waitFor(() => expect(live.following()).toContain('activity'))
+      seedActivity(done)
+      await live.signal('activity', 'activity.changed', { principal: 'browser' })
+      await waitFor(() => expect(within(screen.getByTestId('toasts')).getAllByRole('link')).toHaveLength(3))
+      const fail = async () => {
+        seedActivity([...done, failure])
+        await live.signal('activity', 'activity.changed', { principal: 'browser' })
+        await advance(800)
+        return within(screen.getByTestId('toasts'))
+      }
+      return { fail, user: view.user }
+    }
+
+    it('takes the oldest one that is not hovered or focused', async () => {
+      const { fail, user } = await showDone()
+      const [oldest, next, newest] = getToasts().map((one) => one.title)
+      await user.hover(screen.getByRole('link', { name: new RegExp(oldest!) }))
+      const toasts = await fail()
+      expect(toasts.getByRole('link', { name: /Print box: failed/ })).toBeInTheDocument()
+      expect(toasts.getByRole('link', { name: new RegExp(oldest!) })).toBeInTheDocument()
+      expect(toasts.queryByRole('link', { name: new RegExp(next!) })).not.toBeInTheDocument()
+      expect(toasts.getByRole('link', { name: new RegExp(newest!) })).toBeInTheDocument()
+    })
+
+    it('takes the oldest held one when every one is held', async () => {
+      const { fail } = await showDone()
+      const [oldest] = getToasts().map((one) => one.title)
+      for (const one of getToasts()) holdToast(one.id, 'focus')
+      const toasts = await fail()
+      expect(toasts.getByRole('link', { name: /Print box: failed/ })).toBeInTheDocument()
+      expect(toasts.queryByRole('link', { name: new RegExp(oldest!) })).not.toBeInTheDocument()
+      expect(toasts.getAllByRole('link', { name: /: succeeded/ })).toHaveLength(2)
+    })
   })
 
   it('follows a list saved in Settings without a reload', async () => {

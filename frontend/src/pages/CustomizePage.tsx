@@ -602,22 +602,28 @@ export function CustomizePage() {
   // gets the highlight once it is on screen.
   const [reveal, setReveal] = useState<{ name: string } | undefined>(undefined)
   // #1025 — the parameter panel folded away, remembered per browser. A parameter shown to
-  // the user (the agent's touch, "Show the field") unfolds it for this visit only, so the
-  // stored fold stays the person's own choice (#11076).
+  // the user (the agent's touch, "Show the field") unfolds it for this template's visit
+  // only, so the stored fold stays the person's own choice (#11076). Held as the slug it
+  // was shown on, and dropped when the page moves to another template, as the page stays
+  // mounted across templates (#11085): a return to the template is a new visit.
   const [storedHidden, setStoredHidden] = useStoredFlag(PARAMS_HIDDEN_KEY)
-  const [shownForVisit, setShownForVisit] = useState(false)
-  const paramsHidden = storedHidden && !shownForVisit
+  const [shownFor, setShownFor] = useState<string | null>(null)
+  if (shownFor !== null && shownFor !== slug) setShownFor(null)
+  const paramsHidden = storedHidden && shownFor !== slug
   const setParamsHidden = useCallback(
     (next: boolean) => {
-      setShownForVisit(false)
+      setShownFor(null)
       setStoredHidden(next)
     },
     [setStoredHidden],
   )
-  const revealParam = useCallback((name: string) => {
-    setShownForVisit(true)
-    setReveal({ name })
-  }, [])
+  const revealParam = useCallback(
+    (name: string) => {
+      setShownFor(slug)
+      setReveal({ name })
+    },
+    [slug],
+  )
   const showTouched = useCallback(
     (name: string) => {
       revealParam(name)

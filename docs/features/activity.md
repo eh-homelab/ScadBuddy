@@ -79,7 +79,7 @@ the Filament tabs' box with its Scan button is `components/filament/ScanQueryBox
 ## Code
 
 - Route: `backend/scadbuddy/api/activity.py:46`; core `backend/scadbuddy/activity/`.
-- UI: `frontend/src/pages/ActivityPage.tsx`, `frontend/src/components/activity/ActivityBell.tsx:61`,
+- UI: `frontend/src/pages/ActivityPage.tsx`, `frontend/src/components/activity/ActivityBell.tsx` `ActivityBell`,
   `ActivityDrawer.tsx` `ActivityDrawer`.
 - Attribution header: `backend/scadbuddy/core/authorship.py` (the `AgentAuthorship`
   middleware), `agent/src/tools/authorship.ts`.
