@@ -21,15 +21,19 @@ VALIDATION_EXIT = 192
 
 class TransferUrl(BaseModel):
     """A bearer credential: the path and query may carry a presigned signature, a header
-    value the internal route's token. Its repr and str, and a `ValidationError` of it,
-    show only the origin, the header names and ``expires_at``, as `sb-transfer`'s
-    `Debug` does. A model that holds one sets ``hide_input_in_errors`` too: pydantic
-    takes that from the model validated, not from the field's."""
+    value the internal route's token, a form field a presigned POST's policy and
+    signature. Its repr and str, and a `ValidationError` of it, show only the origin, the
+    header and form field names and ``expires_at``, as `sb-transfer`'s `Debug` does. A
+    model that holds one sets ``hide_input_in_errors`` too: pydantic takes that from the
+    model validated, not from the field's."""
 
     model_config = ConfigDict(hide_input_in_errors=True)
 
     url: str
     headers: dict[str, str] = Field(default_factory=dict)
+    #: A presigned POST's form fields: with any, the worker uploads a multipart POST of
+    #: them and then the file, in place of a PUT (#10768).
+    form_fields: dict[str, str] = Field(default_factory=dict)
     #: Aware, normalised to UTC, so it always dumps with "Z".
     expires_at: datetime
 
@@ -45,6 +49,7 @@ class TransferUrl(BaseModel):
         origin = f"{parts.scheme}://{parts.hostname}" if parts.scheme and parts.hostname else None
         yield "origin", origin or "<redacted>"
         yield "headers", dict.fromkeys(self.headers, "<redacted>")
+        yield "form_fields", dict.fromkeys(self.form_fields, "<redacted>")
         yield "expires_at", self.expires_at
 
 

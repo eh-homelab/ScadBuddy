@@ -5,7 +5,7 @@ use axum::{
     body::Bytes,
     extract::State,
     http::{HeaderMap, StatusCode},
-    routing::{get, put},
+    routing::{get, post, put},
 };
 use chrono::{Duration, Utc};
 use sb_transfer::{Transfer, TransferError, TransferUrl};
@@ -17,6 +17,8 @@ struct Seen {
     body: Vec<u8>,
     length: Option<String>,
     header: Option<String>,
+    method: String,
+    content_type: Option<String>,
 }
 
 type Shared = Arc<Mutex<Seen>>;
@@ -40,9 +42,18 @@ async fn locked(State(s): State<Shared>, h: HeaderMap) -> (StatusCode, &'static 
     }
 }
 
-async fn sink(State(s): State<Shared>, h: HeaderMap, body: Bytes) -> StatusCode {
+async fn sink(
+    State(s): State<Shared>,
+    method: axum::http::Method,
+    h: HeaderMap,
+    body: Bytes,
+) -> StatusCode {
     let mut seen = s.lock().unwrap();
     seen.requests += 1;
+    seen.method = method.to_string();
+    seen.content_type = h
+        .get("content-type")
+        .map(|v| v.to_str().unwrap().to_owned());
     seen.length = h
         .get("content-length")
         .map(|v| v.to_str().unwrap().to_owned());
@@ -67,8 +78,11 @@ async fn serve() -> (String, Shared) {
         .route("/locked", get(locked))
         .route(
             "/sink",
-            put(sink).layer(axum::extract::DefaultBodyLimit::disable()),
+            put(sink)
+                .post(sink)
+                .layer(axum::extract::DefaultBodyLimit::disable()),
         )
+        .route("/too-large", post(|| async { StatusCode::BAD_REQUEST }))
         .with_state(state.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -83,6 +97,7 @@ fn url(base: &str, path: &str, headers: &[(&str, &str)]) -> TransferUrl {
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect(),
+        form_fields: Default::default(),
         expires_at: Utc::now() + Duration::minutes(5),
     }
 }
@@ -202,6 +217,85 @@ async fn put_streams_the_file_and_reports_its_digest() {
     assert_eq!(seen.header.as_deref(), Some("tok"));
 }
 
+fn form_url(base: &str, path: &str) -> TransferUrl {
+    let mut u = url(base, path, &[]);
+    u.form_fields = [
+        ("key", "prefix/slice-staged/abc"),
+        ("policy", "cG9saWN5"),
+        ("x-amz-signature", "sig-value"),
+    ]
+    .iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    u
+}
+
+/// #10768: a URL with form fields is a presigned POST: the fields, then the file, last.
+#[tokio::test]
+async fn put_with_form_fields_posts_a_form_with_the_file_last() {
+    let (base, state) = serve().await;
+    let dir = tempfile::tempdir().unwrap();
+    let data: Vec<u8> = (0u32..2 * 1024 * 1024 + 7)
+        .map(|i| (i.wrapping_mul(2654435761) >> 11) as u8)
+        .collect();
+    let src = dir.path().join("src");
+    std::fs::write(&src, &data).unwrap();
+    let got = Transfer::new()
+        .put(&form_url(&base, "/sink"), &src)
+        .await
+        .unwrap();
+    assert_eq!(got.size, data.len() as u64);
+    assert_eq!(
+        got.sha256,
+        Sha256::digest(&data)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    );
+    let seen = state.lock().unwrap();
+    assert_eq!(seen.method, "POST");
+    let content_type = seen.content_type.as_deref().unwrap();
+    let boundary = content_type
+        .strip_prefix("multipart/form-data; boundary=")
+        .unwrap_or_else(|| panic!("not a form: {content_type}"));
+    assert_eq!(
+        seen.length.as_deref(),
+        Some(seen.body.len().to_string().as_str()),
+        "the store needs the form's length"
+    );
+    let text = String::from_utf8_lossy(&seen.body);
+    let at = |needle: &str| {
+        text.find(needle)
+            .unwrap_or_else(|| panic!("{needle} is not in the form"))
+    };
+    let file = at("name=\"file\"");
+    for field in ["key", "policy", "x-amz-signature"] {
+        assert!(
+            at(&format!("name=\"{field}\"")) < file,
+            "{field} after the file"
+        );
+    }
+    assert!(at("sig-value") < file);
+    let end = format!("\r\n--{boundary}--\r\n");
+    assert!(seen.body.ends_with(end.as_bytes()), "the file is not last");
+    let start = seen.body.len() - end.len() - data.len();
+    assert!(seen.body[start..seen.body.len() - end.len()] == data[..]);
+    assert!(seen.body[..start].ends_with(b"\r\n\r\n"));
+}
+
+#[tokio::test]
+async fn a_post_the_store_refuses_carries_its_code() {
+    let (base, _state) = serve().await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("src"), b"too much").unwrap();
+    assert!(matches!(
+        Transfer::new()
+            .put(&form_url(&base, "/too-large"), &dir.path().join("src"))
+            .await,
+        Err(TransferError::Status(400))
+    ));
+}
+
 #[tokio::test]
 async fn other_statuses_carry_their_code_and_redirects_are_not_followed() {
     let (base, _state) = serve().await;
@@ -257,6 +351,11 @@ fn debug_never_prints_the_signature_or_a_header_value() {
     assert!(shown.contains("X-ScadBuddy-Transfer"));
     for leaked in ["sekret", "X-Amz-Signature", "bucket/key", "tok-value"] {
         assert!(!shown.contains(leaked), "{leaked} leaked: {shown}");
+    }
+    let posted = format!("{:?}", form_url("https://store.example:9000", "/bucket"));
+    assert!(posted.contains("x-amz-signature"));
+    for leaked in ["sig-value", "cG9saWN5", "slice-staged"] {
+        assert!(!posted.contains(leaked), "{leaked} leaked: {posted}");
     }
 }
 

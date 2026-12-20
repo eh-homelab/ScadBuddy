@@ -1,5 +1,5 @@
-//! GET a `TransferUrl` to a file and PUT a file to one, reporting each body's sha256
-//! (spec 2026-10-16 §5). Nothing is checked against a digest: a `TransferUrl` carries none.
+//! GET a `TransferUrl` to a file and PUT (or, with form fields, POST) a file to one,
+//! reporting each body's sha256 (spec 2026-10-16 §5). Nothing is checked against a digest: a `TransferUrl` carries none.
 //! The worker holds no store credentials: whatever a URL needs (a presigned query, or the
 //! internal route's `X-ScadBuddy-Transfer`) is in its `headers`, so this crate knows neither.
 
@@ -13,6 +13,7 @@ use std::time::Duration;
 use chrono::{DateTime, SecondsFormat, Utc};
 use futures_util::StreamExt;
 use reqwest::header::{CONTENT_LENGTH, HeaderMap, HeaderName, HeaderValue};
+use reqwest::multipart::{Form, Part};
 use reqwest::{Body, StatusCode};
 use serde::{Deserialize, Serialize, Serializer};
 use tokio::io::AsyncWriteExt;
@@ -27,13 +28,17 @@ pub struct TransferUrl {
     pub url: String,
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
+    /// A presigned POST's form fields (its policy and signature among them). With any, an
+    /// upload is a multipart POST of these fields and then the file, in place of a PUT.
+    #[serde(default)]
+    pub form_fields: BTreeMap<String, String>,
     /// Dumped as pydantic dumps a UTC datetime: `2026-10-16T12:00:00Z`.
     #[serde(serialize_with = "utc_rfc3339")]
     pub expires_at: DateTime<Utc>,
 }
 
-/// Never prints the path, the query (a presigned signature) or a header value (the
-/// internal route's token).
+/// Never prints the path, the query (a presigned signature), a header value (the
+/// internal route's token) or a form field's value (a presigned POST's policy and signature).
 impl std::fmt::Debug for TransferUrl {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let origin = match reqwest::Url::parse(&self.url) {
@@ -45,9 +50,15 @@ impl std::fmt::Debug for TransferUrl {
             .keys()
             .map(|k| (k.as_str(), "<redacted>"))
             .collect();
+        let form_fields: BTreeMap<&str, &str> = self
+            .form_fields
+            .keys()
+            .map(|k| (k.as_str(), "<redacted>"))
+            .collect();
         f.debug_struct("TransferUrl")
             .field("origin", &origin)
             .field("headers", &headers)
+            .field("form_fields", &form_fields)
             .field("expires_at", &self.expires_at)
             .finish()
     }
@@ -150,9 +161,12 @@ impl Transfer {
         Ok(done)
     }
 
-    /// Streams `src` as the PUT body with its `Content-Length`, sending `url.headers`.
+    /// Streams `src` as the PUT body with its `Content-Length`, sending `url.headers`. With
+    /// `url.form_fields`, POSTs a multipart form instead: each field, then `src` as the part
+    /// `file`, last, as S3's POST Object takes it, with the whole form's `Content-Length`.
     pub async fn put(&self, url: &TransferUrl, src: &Path) -> Result<Transferred, TransferError> {
         check_live(url)?;
+        let headers = header_map(url)?;
         let file = tokio::fs::File::open(src).await?;
         let length = file.metadata().await?.len();
         let hasher = Arc::new(Mutex::new(Hasher::default()));
@@ -163,14 +177,25 @@ impl Transfer {
             }
             chunk
         });
-        let resp = self
-            .client
-            .put(&url.url)
-            .headers(header_map(url)?)
-            .header(CONTENT_LENGTH, length)
-            .body(Body::wrap_stream(stream))
-            .send()
-            .await?;
+        let body = Body::wrap_stream(stream);
+        let request = if url.form_fields.is_empty() {
+            self.client
+                .put(&url.url)
+                .headers(headers)
+                .header(CONTENT_LENGTH, length)
+                .body(body)
+        } else {
+            let form = url
+                .form_fields
+                .iter()
+                .fold(Form::new(), |form, (k, v)| form.text(k.clone(), v.clone()))
+                .part(
+                    "file",
+                    Part::stream_with_length(body, length).file_name("file"),
+                );
+            self.client.post(&url.url).headers(headers).multipart(form)
+        };
+        let resp = request.send().await?;
         check_status(resp.status())?;
         let hasher = std::mem::take(&mut *hasher.lock().expect("hasher lock"));
         let (sha256, size) = hasher.finish();

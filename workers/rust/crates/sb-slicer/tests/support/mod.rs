@@ -73,6 +73,7 @@ pub fn url(base: &str, path: &str) -> TransferUrl {
     TransferUrl {
         url: format!("{base}{path}"),
         headers: BTreeMap::new(),
+        form_fields: BTreeMap::new(),
         expires_at: Utc::now() + Duration::hours(1),
     }
 }
