@@ -44,6 +44,8 @@ interface Shown {
   after: number | null
   cursor: string | null
   total: number | null
+  /** Python's name-only search matched more files than it answered. */
+  truncated: boolean
 }
 
 function readView(): View {
@@ -134,7 +136,9 @@ export function BrowseLibraryDialog({
   const folderId = place.kind === 'folder' ? place.id : null
   const searching = words.length > 0 || place.kind === 'printed'
   const scopeId = place.kind === 'folder' && !everywhere ? place.id : null
-  const key = JSON.stringify([place, words, typeFilter, scopeId, attempt])
+  // A folder's listing is filtered by type here, so a type chip reads it again only in a search.
+  const listing = place.kind === 'folder' && words.length === 0
+  const key = JSON.stringify([place, words, listing ? [] : typeFilter, scopeId, attempt])
   const pathOf = (id: number | null) => ancestry(folders, id).map((folder) => folder.name)
   // The running "Show more" search, aborted when the shown list changes or the dialog goes.
   const moreRead = useRef<AbortController | null>(null)
@@ -144,7 +148,7 @@ export function BrowseLibraryDialog({
     const printed = place.kind === 'printed' ? true : undefined
     const page = await searchLibraryRanked({ q, types: typeFilter, printed, folderId: scopeId ?? undefined, limit: SEARCH_PAGE, cursor }, signal)
     if (page.served) {
-      return { key, rows: page.items.map((hit) => ({ file: fromRanked(hit), matches: hit.matches })), after: null, cursor: page.next_cursor, total: null }
+      return { key, rows: page.items.map((hit) => ({ file: fromRanked(hit), matches: hit.matches })), after: null, cursor: page.next_cursor, total: null, truncated: false }
     }
     // Python's name-only search: its `types` takes 3MF and STL only, so a sliced filter asks for every file and filters here.
     const plain = typeFilter.length > 0 && typeFilter.every((t) => t !== 'sliced')
@@ -154,7 +158,8 @@ export function BrowseLibraryDialog({
       .map(fromNameHit)
       .filter((file) => passes(file, typeFilter, printed) && (inScope === null || (file.folder_id !== null && inScope.has(file.folder_id))))
       .map((file) => ({ file, matches: localMatches(file, words) ?? [] }))
-    return { key, rows, after: null, cursor: null, total: null }
+    const truncated = (result.total ?? 0) > (result.files ?? []).length
+    return { key, rows, after: null, cursor: null, total: null, truncated }
   }
 
   // The tree comes with any folder's listing; read it once the dialog opens.
@@ -189,7 +194,7 @@ export function BrowseLibraryDialog({
           setFolders(tree)
           setTreeFailed(false)
           const files = listing.files ?? []
-          setShown({ key, rows: files.map((entry) => ({ file: fromEntry(entry, path), matches: [] })), after: files.at(-1)?.id ?? null, cursor: null, total: listing.total })
+          setShown({ key, rows: files.map((entry) => ({ file: fromEntry(entry, path), matches: [] })), after: files.at(-1)?.id ?? null, cursor: null, total: listing.total, truncated: false })
           setError(null)
         },
         (caught: unknown) => live && setError({ key, message: caught instanceof Error ? caught.message : String(caught) }),
@@ -231,7 +236,10 @@ export function BrowseLibraryDialog({
         const files = listing.files ?? []
         setShown((now) =>
           now && now.key === key
-            ? { ...now, rows: [...now.rows, ...files.map((entry) => ({ file: fromEntry(entry, path), matches: [] }))], after: files.at(-1)?.id ?? now.after, total: listing.total }
+            ? files.length === 0
+              ? // Files went since the first read: the folder holds no more than is shown.
+                { ...now, after: null, total: now.rows.length }
+              : { ...now, rows: [...now.rows, ...files.map((entry) => ({ file: fromEntry(entry, path), matches: [] }))], after: files.at(-1)?.id ?? null, total: listing.total }
             : now,
         )
       }
@@ -277,7 +285,10 @@ export function BrowseLibraryDialog({
   }, [folders])
 
   const folderName = folderId === null ? 'Top level' : (folders.find((folder) => folder.id === folderId)?.name ?? 'this folder')
-  const elsewhere = (file: LibraryPick) => place.kind === 'folder' && searching && file.folder_id !== folderId
+  // A search in a folder covers its subfolders; at the top level every file is in it.
+  const subtree = useMemo(() => (folderId === null ? null : within(folders, folderId)), [folders, folderId])
+  const elsewhere = (file: LibraryPick) =>
+    place.kind === 'folder' && searching && subtree !== null && (file.folder_id === null || !subtree.has(file.folder_id))
 
   function go(next: Place) {
     setPlace(next)
@@ -455,6 +466,11 @@ export function BrowseLibraryDialog({
                 <Button type="button" variant="outline" size="sm" className="mt-3" disabled={loadingMore} onClick={() => void showMore()}>
                   {loadingMore ? 'Reading more…' : 'Show more'}
                 </Button>
+              )}
+              {current?.truncated && failed === null && (
+                <p data-testid="browse-truncated" className="mt-3 text-[12px] text-muted-foreground">
+                  More files match; narrow the search.
+                </p>
               )}
             </div>
           </section>
