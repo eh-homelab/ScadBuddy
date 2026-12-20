@@ -7,10 +7,14 @@ import { fonts, keychainSchema } from '../mocks/fixtures'
 import { defaultValues, type ParamValues } from '../lib/params'
 import { ParameterPanel } from './ParameterPanel'
 
-function Harness({ schema = keychainSchema }: { schema?: CustomizerSchema }) {
+function Harness({ schema = keychainSchema, foldable = false }: { schema?: CustomizerSchema; foldable?: boolean }) {
   const [values, setValues] = useState<ParamValues>(() => defaultValues(schema))
+  const [collapsed, setCollapsed] = useState(false)
   return (
     <ParameterPanel
+      collapsed={collapsed}
+      onCollapsedChange={foldable ? setCollapsed : undefined}
+      presetName={foldable ? 'Gift' : undefined}
       schema={schema}
       slug="name-keychain"
       values={values}
@@ -151,6 +155,38 @@ describe('ParameterPanel', () => {
     await user.click(reset)
     expect(screen.getByRole('textbox', { name: 'Name on the tag' })).toHaveValue('Reagan')
     expect(screen.getByText('Defaults')).toBeInTheDocument()
+  })
+
+  // #1025 — the panel folds away for the preview and keeps everything it held.
+  describe('folding away (#1025)', () => {
+    it('folds to a summary and back, keeping the values and the group tab', async () => {
+      const user = userEvent.setup()
+      render(<Harness foldable />)
+      const name = screen.getByRole('textbox', { name: 'Name on the tag' })
+      await user.clear(name)
+      await user.type(name, 'Nova')
+      await user.click(screen.getByRole('tab', { name: 'Plate' }))
+
+      const hide = screen.getByRole('button', { name: 'Hide parameters' })
+      expect(hide).toHaveAttribute('aria-expanded', 'true')
+      await user.click(hide)
+      expect(screen.queryByRole('tablist')).not.toBeInTheDocument()
+      const show = screen.getByRole('button', { name: 'Show parameters (1 changed, preset Gift)' })
+      expect(show).toHaveAttribute('aria-expanded', 'false')
+      expect(show).toHaveFocus()
+      expect(screen.getByTestId('parameters-summary')).toHaveTextContent('1 changed, preset Gift')
+
+      await user.click(show)
+      expect(screen.getByRole('button', { name: 'Hide parameters' })).toHaveFocus()
+      expect(screen.getByRole('tab', { name: 'Plate' })).toHaveAttribute('aria-selected', 'true')
+      await user.click(screen.getByRole('tab', { name: 'Text' }))
+      expect(screen.getByRole('textbox', { name: 'Name on the tag' })).toHaveValue('Nova')
+    })
+
+    it('has no fold button where the caller gives no way to fold', () => {
+      render(<Harness />)
+      expect(screen.queryByRole('button', { name: 'Hide parameters' })).not.toBeInTheDocument()
+    })
   })
 
   it('numbers colour parameters in extruder order', async () => {

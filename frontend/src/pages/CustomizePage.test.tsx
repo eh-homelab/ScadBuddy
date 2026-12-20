@@ -33,7 +33,7 @@ import { renderPage } from '../test/utils'
 import { AssistantOpenerContext } from '../agent/chat/opener'
 import { setSessionResources } from '../mocks/features/assistantSessions'
 import { RENDER_DEBOUNCE_MS } from '../lib/useRenderJob'
-import { CustomizePage } from './CustomizePage'
+import { CustomizePage, PARAMS_HIDDEN_KEY } from './CustomizePage'
 import { chooseProject, pickerValue } from '../test/projectPicker'
 
 // WebGL does not exist in jsdom, so the canvas is replaced with a readable stand-in.
@@ -1098,6 +1098,46 @@ describe('CustomizePage', () => {
     expect(screen.queryByTestId('preview-blocked')).not.toBeInTheDocument()
     expect(screen.queryByTestId('generate-blocked')).not.toBeInTheDocument()
     expect(screen.queryByTestId('tab-flagged')).not.toBeInTheDocument()
+  }, 20000)
+
+  // #1025 — the panel folds away for the preview, and the fold is remembered.
+  it('folds the parameters away and remembers it (#1025)', async () => {
+    const { user, unmount } = render()
+    await firstRender()
+    const size = screen.getByRole('spinbutton', { name: 'Text size value' })
+    await user.clear(size)
+    await user.type(size, '20{Enter}')
+
+    await user.click(screen.getByRole('button', { name: 'Hide parameters' }))
+    expect(screen.queryByRole('tablist', { name: 'Parameter groups' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^Show parameters \(1 changed/ })).toBeInTheDocument()
+    expect(window.localStorage.getItem(PARAMS_HIDDEN_KEY)).toBe('1')
+    unmount()
+
+    render()
+    await firstRender()
+    expect(await screen.findByRole('button', { name: /^Show parameters/ })).toBeInTheDocument()
+    expect(screen.queryByRole('tablist', { name: 'Parameter groups' })).not.toBeInTheDocument()
+    unmount()
+    window.localStorage.removeItem(PARAMS_HIDDEN_KEY)
+  }, 20000)
+
+  // #1025 — a field the page leads to is shown, so the panel unfolds first.
+  it('unfolds the parameters for "Show the field" (#1025)', async () => {
+    window.localStorage.setItem(PARAMS_HIDDEN_KEY, '1')
+    const { user } = render()
+    await firstRender()
+    await user.click(screen.getByRole('button', { name: /^Show parameters/ }))
+    const size = screen.getByRole('spinbutton', { name: 'Text size value' })
+    await user.clear(size)
+    await user.type(size, '500{Enter}')
+    await screen.findByTestId('render-blocked')
+    await user.click(screen.getByRole('button', { name: 'Hide parameters' }))
+
+    await user.click(within(screen.getByTestId('render-blocked')).getByRole('button', { name: 'Show the field' }))
+    expect(screen.getByRole('spinbutton', { name: 'Text size value' })).toHaveValue(500)
+    expect(screen.getByRole('button', { name: 'Hide parameters' })).toBeInTheDocument()
+    expect(window.localStorage.getItem(PARAMS_HIDDEN_KEY)).toBe('0')
   }, 20000)
 
   // #2464 — a submit that failed (a 503 during a deploy) leaves the previous job on show;
