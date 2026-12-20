@@ -250,7 +250,6 @@ Operation = Literal[
     "slicer.local_presets.import",
     "slicer.preset_values",
     "slicer.presets",
-    "spools.assign",
     "spools.assignments",
     "spools.by_tag",
     "spools.clear_tag",

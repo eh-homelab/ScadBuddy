@@ -17,7 +17,9 @@ again), since the report then shows the sent material and colour and a link kept
 values would drop. That holds for a run the printer acknowledged, for one sent but not
 acknowledged (``unconfirmed``), and for one still open when the answer returns
 (``pending``): that run is followed in the process (`_follow`) and the link moves when it
-ends unrefused. A refused or failed run leaves the fingerprint as it was."""
+ends unrefused. A refused or failed run leaves the fingerprint as it was, unless its
+``ams_filament_setting`` went out before the command that failed (`_setting_went_out`):
+the slot then shows the sent material and colour, so the link moves too."""
 
 from __future__ import annotations
 
@@ -86,6 +88,17 @@ class TrayConfigure(BaseModel):
     workflow_id: str | None = None
 
 
+#: The command that writes the slot's material and colour, which a link's fingerprint holds.
+SETTING = "ams_filament_setting"
+
+
+def _setting_went_out(error: ApiError) -> bool:
+    """Whether a failed run sent `SETTING` before the command that failed: confirmed, or
+    sent and not acknowledged, which may have applied (`lan_command._with_earlier`)."""
+    earlier = error.extensions.get("earlier_commands")
+    return isinstance(earlier, list) and SETTING in earlier
+
+
 def _skipped(error: ApiError) -> TrayConfigure:
     code = error.extensions.get("code")
     return TrayConfigure(
@@ -115,12 +128,14 @@ async def configure_tray(
     (`ams_slots.guard`), so a printer that prints, has a busy AMS, dries the unit or sent
     no fresh report is ``skipped`` with that refusal's code; so is a spool whose values
     the configure cannot build (`configure_values`' refusals) and a unit the commands
-    cannot address. ``key`` (the answer's ``Idempotency-Key``) names the run on the
-    configure route's kind, so an answer sent again joins it, or reads its outcome, and the
-    printer gets the commands once. A refused or unanswered run (``printer_refused``,
+    cannot address. ``key`` (the answer's ``Idempotency-Key``) names the run on the kind
+    ``tray-configure``, so an answer sent again joins it, or reads its outcome, and the
+    printer gets the commands once; the same key on the slot configure route is another
+    run. A refused or unanswered run (``printer_refused``,
     ``printer_no_answer``, ``printer_unreachable``) is ``skipped`` with its code too, and so
     is a run Temporal did not take (``temporal_unavailable``) or any other failure
-    (``configure_failed``): the link stands either way."""
+    (``configure_failed``): the link stands either way, and moves to the sent values when
+    the run's ``ams_filament_setting`` went out before the failure (`_setting_went_out`)."""
     if not is_lan_linked(row):
         return TrayConfigure(
             outcome="skipped",
@@ -128,12 +143,14 @@ async def configure_tray(
             detail=f"{row.name} is not linked over the LAN, so ScadBuddy did not configure"
             " the tray. Link it in Settings > Printers.",
         )
+    run: LanCommandRun | None = None
+    started: LanCommandRun | None = None
     try:
-        started = None if key is None else await commands.keyed(row.id, "slot-configure", key)
+        started = None if key is None else await commands.keyed(row.id, "tray-configure", key)
         if started is not None:
             # The key's first answer started this run: join it or read its outcome, with no
             # state check and nothing derived again (as `api/printer_slots.py` `_resent`).
-            answer = await commands.run(row.id, started, kind="slot-configure", key=key)
+            answer = await commands.run(row.id, started, kind="tray-configure", key=key)
         else:
             spool = await asyncio.to_thread(filament.spools.get, spool_id)
             if spool is None:
@@ -172,13 +189,17 @@ async def configure_tray(
                     http.HTTP_422_UNPROCESSABLE_CONTENT, str(error), code="unsupported_unit"
                 ) from None
             answer, started = await commands.run_started(
-                row.id, run, kind="slot-configure", key=key
+                row.id, run, kind="tray-configure", key=key
             )
     except ApiError as error:
         logger.info(
             "the tray answer did not configure the slot",
             extra={"printer_id": row.id, "ams_id": ams_id, "tray_id": tray_id},
         )
+        # A run under the key carries the same spool's values as this one (P63).
+        sent_run = started or run
+        if sent_run is not None and _setting_went_out(error):
+            await _Relink(filament, row.id, ams_id, tray_id, spool_id, seen, sent_run, actor)()
         return _skipped(error)
     except RPCError as error:
         logger.warning(
@@ -259,14 +280,21 @@ class _Relink:
 
 def _follow(commands: LanCommands, command_id: str, relink: _Relink) -> None:
     """Wait in the process for the open run ``command_id`` to end, then move the link
-    unless a command of it was refused or the run failed (`LanCommands.run_end`). A process
-    that stops first leaves the link at what the person's answer showed."""
+    unless a command of it was refused or the run failed (`LanCommands.run_end`) before its
+    ``ams_filament_setting`` went out (`_setting_went_out`). A process that stops first
+    leaves the link at what the person's answer showed."""
 
     async def follow() -> None:
         try:
             answer = await commands.run_end(command_id, relink.started)
-        except ApiError:
-            logger.info("the tray answer's configure did not apply", extra=relink.where())
+        except ApiError as error:
+            if _setting_went_out(error):
+                logger.info(
+                    "the tray answer's configure set the slot, then failed", extra=relink.where()
+                )
+                await relink()
+            else:
+                logger.info("the tray answer's configure did not apply", extra=relink.where())
             return
         except Exception:
             logger.warning(

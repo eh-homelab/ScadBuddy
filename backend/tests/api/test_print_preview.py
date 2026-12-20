@@ -896,6 +896,33 @@ def test_a_configure_still_open_and_then_refused_leaves_the_link(
 
 
 @respx.mock
+@pytest.mark.parametrize("open_at_answer", [False, True], ids=["ended", "pending"])
+def test_a_configure_refused_after_its_setting_still_moves_the_link(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, open_at_answer: bool
+) -> None:
+    """The printer confirmed ``ams_filament_setting``, then refused the K selection: the
+    slot shows the sent material and colour, so the link follows them, whether the run
+    ended before the answer or after it."""
+    pid, spool, number, scripted = _lan_answer_setup(client, monkeypatch, idle())
+    scripted.refuse("extrusion_cali_sel", "no")
+    if open_at_answer:
+        monkeypatch.setattr(lan_command_module, "LAN_ROUTE_WAIT_S", 0)
+
+    response = client.post(LAN_TRAY, json={"spool_id": number}, headers=press())
+
+    assert response.status_code == 200, response.text
+    configured = response.json()["configure"]
+    if open_at_answer:
+        assert configured["outcome"] == "pending"
+        _follows_done()
+    else:
+        assert (configured["outcome"], configured["code"]) == ("skipped", "printer_refused")
+        assert "confirmed ams_filament_setting" in configured["detail"]
+    assert scripted.sent("extrusion_cali_sel")
+    assert _holds_configured(client, pid, spool)
+
+
+@respx.mock
 def test_yes_on_a_busy_lan_printer_links_and_sends_nothing(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -92,9 +92,11 @@ LanCommandKind = Literal[
     "slot-load",
     "slot-unload",
     "rfid-slot",
+    "tray-configure",
 ]
 """The route that runs a LAN command, the middle part of its workflow id (P63): each
-K-profile route, each AMS slot route and the RFID override reconcile has one. Each holds
+K-profile route, each AMS slot route, the RFID override reconcile and the print dialog's
+tray answer (`printers/tray_configure.py`) has one. Each holds
 only ``[A-Za-z0-9_+-]``, which the agent's ``COMMAND_ID`` takes."""
 
 KEY_HASH_CHARS = 32
@@ -305,7 +307,9 @@ async def _with_earlier(
     two or three writes, so a later one's failure leaves an earlier one applied, and the
     problem must not read as though nothing changed. Each earlier command the printer
     confirmed is named, and each write sent but not acknowledged (it may have applied,
-    P30). A read that timed out is not named: it failed the run itself (N3)."""
+    P30). A read that timed out is not named: it failed the run itself (N3). The problem's
+    extension ``earlier_commands`` lists the same names, confirmed first, for a caller that
+    acts on what may have applied (`printers/tray_configure.py`)."""
     names: dict[int, str] = {}
     writes: set[int] = set()
     confirmed: list[str] = []
@@ -345,7 +349,7 @@ async def _with_earlier(
         title=problem.title,
         type_=problem.type,
         headers=problem.headers,
-        **problem.extensions,
+        **{**problem.extensions, "earlier_commands": [*confirmed, *unacknowledged]},
     )
 
 
