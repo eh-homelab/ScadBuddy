@@ -247,6 +247,8 @@ describe('useTaskStills', () => {
     const { rerender } = renderHook(({ on }) => useTaskStills(tasks, on), { initialProps: { on: true } })
     await waitFor(() => expect(reads).toBeGreaterThan(0))
     rerender({ on: false })
+    // A read the hook sent just before off is counted when it reaches the handler: let it land.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)))
     const seen = reads
     await act(() => new Promise((resolve) => setTimeout(resolve, 100)))
     expect(reads).toBe(seen)
