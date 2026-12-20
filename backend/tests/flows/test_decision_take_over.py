@@ -31,7 +31,14 @@ from scadbuddy.workflows.flow_tools import FLOW_NARROWED_PATCH
 from scadbuddy.workflows.projects_worker import projects_worker
 from tests.flows.fake_api import PLAN, FakeApi, Outward, outward_activities
 from tests.flows.flows_support import HASH_KEY, Keys, script
-from tests.flows.test_flow_escalation import PRINT_FIVE, STARTER, Escalations, grant, waiting
+from tests.flows.test_flow_escalation import (
+    ACTOR,
+    PRINT_FIVE,
+    STARTER,
+    Escalations,
+    grant,
+    waiting,
+)
 from tests.flows.test_flow_operations import _no_answer, kinds, operate, started
 from tests.flows.test_flow_reset import point_after, reset
 from tests.flows.test_grant_gate import api_client_of
@@ -258,27 +265,122 @@ async def test_a_decision_that_landed_is_never_taken_over(
     await ended_as(outward, api, run, call_id, one["approved"])
 
 
-@pytest.mark.parametrize("responder", ["grant:g1", "session:s1"])
-async def test_a_row_that_is_not_a_persons_is_not_taken_over(
-    outward: Outward, api: FakeApi, responder: str
-) -> None:
+async def test_a_grants_row_is_not_taken_over(outward: Outward, api: FakeApi) -> None:
     """Recorded after the check found the call undecided."""
     run, call_id = await parked(outward)
     decide = kinds(outward)[FLOW_DECIDE]
     env = ActivityEnvironment(client=outward.client)
-    grants = responder.startswith("grant:")
     checked = await env.run(decide.check, asking(run, call_id, APPROVE))
-    held = row_of(run, call_id, APPROVE if grants else DENY, responder=responder)
+    held = row_of(run, call_id, APPROVE, responder="grant:g1")
     assert await outward.store.record_decision(held)
-    for sent in (APPROVE, DENY) if grants else (APPROVE,):
+    for sent in (APPROVE, DENY):
         with pytest.raises(ApiError) as err:
             await env.run(decide.run, asking(run, call_id, sent), checked)
-        assert err.value.status == 409
-        assert err.value.type == (STALE_ENTRY if grants else ALREADY_RESOLVED)
+        assert (err.value.status, err.value.type) == (409, STALE_ENTRY)
         assert await on_record(outward, run, call_id) == as_record(held)
     assert api.sent == []
     pending = await AgentClient(outward.client, run.workflow_id).get_pending_approvals()
     assert [p.tool_id for p in pending] == [call_id]
+
+
+# -- the starter session's denial (#7675) --------------------------------------------
+
+
+SESSION_DENY: dict[str, Any] = {
+    "action": "deny",
+    "session": STARTER["session"],
+    "principal": STARTER["principal"],
+    "reason": "no",
+}
+
+
+async def at_parent(outward: Outward) -> tuple[Run, str]:
+    """A started run whose print waits for its starter session, then asks a question."""
+    run_id = await outward.run(
+        guarded(PRINT, "await wait_for_human('Done?', 600)"), started_by=STARTER
+    )
+    run = await waiting(outward, run_id, "parent")
+    return run, await outward.approval(run_id)
+
+
+def session_row(run: Run, call_id: str) -> Decision:
+    return row_of(run, call_id, {"approved": False, "reason": "no"}, responder=ACTOR)
+
+
+async def session_denied(
+    outward: Outward, run: Run, call_id: str, *, ends: bool = True
+) -> Decision:
+    """The session's denial recorded and never sent; its operation over when it `ends`."""
+    row = session_row(run, call_id)
+    operations = await started(outward, FLOW_ESCALATE, "first", asking(run, call_id, SESSION_DENY))
+    assert await outward.store.record_decision(row, at_hop="parent")
+    if ends:
+        await operations.finish("first", result={})
+    return row
+
+
+@pytest.mark.parametrize("body", [APPROVE, DENY], ids=["approve", "deny"])
+async def test_a_persons_decision_takes_over_a_sessions_denial_that_never_landed(
+    outward: Outward, api: FakeApi, body: dict[str, Any]
+) -> None:
+    Escalations(outward, api)
+    run, call_id = await at_parent(outward)
+    await session_denied(outward, run, call_id)
+    result = await operate(outward, kinds(outward)[FLOW_DECIDE], asking(run, call_id, body))
+    mine = row_of(run, call_id, body)
+    assert result["outcome"] == mine.outcome
+    await ended_as(outward, api, run, call_id, body["approved"])
+    assert await on_record(outward, run, call_id) == as_record(mine)
+
+
+async def test_a_sessions_denial_whose_operation_still_runs_is_not_taken_over(
+    outward: Outward, api: FakeApi
+) -> None:
+    Escalations(outward, api)
+    run, call_id = await at_parent(outward)
+    first = await session_denied(outward, run, call_id, ends=False)
+    with pytest.raises(ApiError) as err:
+        await operate(outward, kinds(outward)[FLOW_DECIDE], asking(run, call_id, APPROVE))
+    assert (err.value.status, err.value.type) == (409, ALREADY_RESOLVED)
+    assert await on_record(outward, run, call_id) == as_record(first)
+    assert api.sent == []
+
+
+async def test_a_sessions_denial_that_landed_late_is_put_back(
+    outward: Outward, api: FakeApi, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    Escalations(outward, api)
+    run, call_id = await at_parent(outward)
+    first = await session_denied(outward, run, call_id)
+    await lands(outward, monkeypatch, first)
+    with pytest.raises(ApiError) as err:
+        await operate(outward, kinds(outward)[FLOW_DECIDE], asking(run, call_id, APPROVE))
+    assert err.value.status == 409
+    await ended_as(outward, api, run, call_id, approved=False)
+    assert await on_record(outward, run, call_id) == as_record(first)
+
+
+async def test_a_sessions_denial_sent_again_finds_the_persons_decision(
+    outward: Outward, api: FakeApi
+) -> None:
+    """The session's attempt, tried again after the person's took its row over."""
+    escalations = Escalations(outward, api)
+    run, call_id = await at_parent(outward)
+    await session_denied(outward, run, call_id)
+    await operate(outward, kinds(outward)[FLOW_DECIDE], asking(run, call_id, APPROVE))
+    checked = {
+        "request_id": request_id(run, call_id),
+        "workflow_id": run.workflow_id,
+        "workflow_run_id": run.workflow_run_id,
+        "hop": "parent",
+        "hops": [],
+    }
+    request = asking(run, call_id, SESSION_DENY)
+    with pytest.raises(ApiError) as err:
+        await escalations.env.run(escalations.kind.run, request, checked)
+    assert err.value.status == 409
+    await ended_as(outward, api, run, call_id, approved=True)
+    assert await on_record(outward, run, call_id) == as_record(row_of(run, call_id, APPROVE))
 
 
 async def test_of_two_decisions_that_take_over_one_wins(
