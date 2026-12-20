@@ -23,4 +23,9 @@ describe('settings mock: hms_search_url_template', () => {
     const saved = await save('https://wiki.lan/hms/{short}')
     expect(saved).toMatchObject({ hms_search_url_template: 'https://wiki.lan/hms/{short}' })
   })
+
+  it('stores a blank template as no template, as the API does (#10982)', async () => {
+    const saved = await save('  ')
+    expect(saved).toMatchObject({ hms_search_url_template: null, sources: { hms_search_url_template: 'cleared' } })
+  })
 })
