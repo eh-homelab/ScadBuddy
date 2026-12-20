@@ -2459,6 +2459,10 @@ describe('filament_spool_upsert quantity and copy_of', () => {
         calls.push(`POST ${JSON.stringify(await request.json())}`)
         return HttpResponse.json({ id: ROW, name: 'Acme' }, { status: 201 })
       }),
+      http.get(LIST, ({ request }) => {
+        calls.push(`GET rows ${new URL(request.url).search}`)
+        return HttpResponse.json([{ id: SOURCE_ID, name: 'Other' }, { id: ROW, name: 'Acme', archived: true }])
+      }),
       http.patch(ONE, async ({ request }) => {
         calls.push(`PATCH row ${JSON.stringify(await request.json())}`)
         return HttpResponse.json({ id: ROW, name: 'Acme' })
@@ -2479,8 +2483,9 @@ describe('filament_spool_upsert quantity and copy_of', () => {
     calls.length = 0
     const only = await runTool(tool('filament_catalog_upsert'), { kind: 'brands', row_id: ROW, properties: { site: null } }, ctx())
     expect(only.isError).toBeFalsy()
-    expect(firstText(only)).toMatchObject({ kind: 'brands', id: ROW, properties: [] })
-    expect(calls).toEqual(['PATCH props {"set":{"site":null}}'])
+    // #8215: the whole row, as an edit with fields answers it, archived rows included.
+    expect(firstText(only)).toEqual({ id: ROW, name: 'Acme', archived: true, properties: [], ui_path: '/filament/catalog?kind=brands' })
+    expect(calls).toEqual(['PATCH props {"set":{"site":null}}', 'GET rows ?include_archived=true'])
     expect(tool('filament_catalog_upsert').summarize({ kind: 'brands', row_id: ROW, fields: {}, properties: { site: null } })).toBe(
       `Edit brands row ${ROW}; properties: remove site`,
     )

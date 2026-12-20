@@ -446,6 +446,7 @@ const tools: Tool[] = [
     routes: [
       'POST /api/v1/filament/catalog/{kind}',
       'PATCH /api/v1/filament/catalog/{kind}/{row_id}',
+      'GET /api/v1/filament/catalog/{kind}',
       'GET /api/v1/entities/{ref}/properties',
       'PATCH /api/v1/entities/{ref}/properties',
     ],
@@ -458,8 +459,16 @@ const tools: Tool[] = [
         if (archived !== undefined) throw new ToolError('archived needs a row_id')
         row = await ok(backend.POST('/api/v1/filament/catalog/{kind}', { params: { path: { kind } }, body }), `add to the ${kind} catalog`)
       } else if (properties !== undefined && archived === undefined && Object.keys(fields).length === 0) {
-        // Properties only: the property patch, which leaves the row and its `updated_at` alone.
-        return json({ kind, id: row_id, properties: await setPropertiesAfter(backend, catalogRowRef(kind, row_id), properties) })
+        // Properties only: the property patch, which leaves the row and its `updated_at` alone. The row is
+        // read back from its catalog (no route reads one row), so the answer has the same shape as an edit's (#8215).
+        const saved = await setPropertiesAfter(backend, catalogRowRef(kind, row_id), properties)
+        const rows = await ok(
+          backend.GET('/api/v1/filament/catalog/{kind}', { params: { path: { kind }, query: { include_archived: true } } }),
+          `read the ${kind} catalog`,
+        )
+        const found = rows.find((one) => one.id === row_id)
+        if (found === undefined) throw new ToolError(`${kind} row ${row_id} is not in its catalog`, 404)
+        return json({ ...found, properties: saved })
       } else {
         row = await ok(
           backend.PATCH('/api/v1/filament/catalog/{kind}/{row_id}', {

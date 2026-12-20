@@ -76,6 +76,31 @@ describe('QueueItemPage (#3744)', () => {
     expect(openExternal).toHaveBeenCalledWith('http://bambuddy.local/queue')
   })
 
+  // #7458: the page of a plate-2 item draws plate 2's picture, not the archive's cover.
+  it("shows a later plate's own picture (#7458)", async () => {
+    serve({
+      id: 504,
+      printer_id: 1,
+      printer_name: '3DP-31B-598',
+      archive_id: 326,
+      archive_name: 'Menorah',
+      plate_id: 2,
+      status: 'pending',
+      position: 10,
+      manual_start: false,
+      filament_short: false,
+      picture: '/api/v1/farm/archives/326/plate-thumbnail/2',
+    })
+    render(504)
+
+    expect(await screen.findByRole('heading', { level: 1, name: 'Menorah' })).toBeInTheDocument()
+    expect(screen.getByRole('region', { name: "In Bambuddy's queue" })).toHaveTextContent('Plate2')
+    expect(screen.getByTestId('job-picture').querySelector('img')).toHaveAttribute(
+      'src',
+      '/api/v1/farm/archives/326/plate-thumbnail/2',
+    )
+  })
+
   it('shows the output, template, revision, parameters, render and trays of a job ScadBuddy queued', async () => {
     render(265)
 

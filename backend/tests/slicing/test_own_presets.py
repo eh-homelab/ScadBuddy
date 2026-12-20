@@ -6,16 +6,20 @@ from __future__ import annotations
 
 import json
 from collections.abc import Collection
-from typing import Any
+from typing import Any, cast
 
+import psycopg
 import pytest
 
 from scadbuddy.bambuddy.catalogue import Catalogue, PresetChoice
 from scadbuddy.bambuddy.dispatch import SlicePlan
 from scadbuddy.bambuddy.models import PresetRef
 from scadbuddy.bambuddy.resolver import resolve
+from scadbuddy.filament.bb_sync_nudge import instance_for
 from scadbuddy.filament.models import EffectivePreset
+from scadbuddy.library.settings_store import SettingsStore
 from scadbuddy.slicing.catalogue import catalogue_for
+from scadbuddy.slicing.component import configured_instance
 from scadbuddy.slicing.own_presets import OwnRow, PresetKind, facts, split_process_values
 from scadbuddy.slicing.presets import build_presets, native_preset_key, needs_bambuddy
 from scadbuddy.slicing.profiles import ProfileError, Profiles
@@ -342,3 +346,26 @@ def test_split_process_values_drops_reserved_keys() -> None:
 def test_split_process_values_refuses_a_map_value(values: Any) -> None:
     with pytest.raises(ProfileError, match="sb-12"):
         split_process_values({**SILK, "process_overrides": values}, where="sb-12")
+
+
+class _Settings:
+    """A settings store whose ``read`` answers ``url`` or raises ``fails``."""
+
+    def __init__(self, url: str | None = None, fails: Exception | None = None) -> None:
+        self.url, self.fails = url, fails
+
+    def read(self, names: Collection[str]) -> dict[str, Any]:
+        assert set(names) == {"bambuddy_url"}
+        if self.fails is not None:
+            raise self.fails
+        return {"bambuddy_url": self.url}
+
+
+def test_a_failed_bambuddy_url_read_leaves_the_catalogue_unfiltered() -> None:
+    """#8215: the own-presets catalogue reads the configured Bambuddy at each list. A
+    failed read is no instance, as with no Bambuddy, not a failed catalogue."""
+    store = cast(SettingsStore, _Settings(fails=psycopg.OperationalError("down")))
+    assert configured_instance(store) is None
+    assert configured_instance(cast(SettingsStore, _Settings())) is None
+    url = "http://bambuddy.test:8000"
+    assert configured_instance(cast(SettingsStore, _Settings(url))) == instance_for(url)

@@ -6,11 +6,13 @@ built on first use."""
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from functools import cached_property
 from typing import Annotated
 
+import psycopg
 from temporalio.client import Client
 
 from scadbuddy.api.components import component_dep
@@ -21,7 +23,7 @@ from scadbuddy.filament.bb_sync_nudge import instance_for
 from scadbuddy.filament.component import FILAMENT
 from scadbuddy.filament.preset_history import PresetHistory, backfill_at_start
 from scadbuddy.filament.sb_presets import FilamentPresetStore, adopt_at_start
-from scadbuddy.library.settings_store import settings_kek
+from scadbuddy.library.settings_store import SettingsStore, settings_kek
 from scadbuddy.render.analyser import Analyser, use_analyser
 from scadbuddy.render.file_facts import FactWorkers, use_fact_workers
 from scadbuddy.render.repair import Repairer, use_repairer
@@ -44,11 +46,27 @@ from scadbuddy.store.s3 import S3ContentBackend
 #: tower check does not wait behind a printer export.
 API_LAYOUTS = 2
 
+logger = logging.getLogger(__name__)
+
 #: Why `transfers` fails on the local store (Ruling: native slicing needs a ContentStore).
 NO_CONTENT_STORE = (
     "the native slicer keeps its slices in the blob store: set store_backend to s3 or"
     " bambuddy first"
 )
+
+
+def configured_instance(settings: SettingsStore) -> str | None:
+    """The configured Bambuddy's instance id (`instance_for`), or ``None`` with no
+    Bambuddy URL. A failed read of the setting is ``None`` too, logged: the catalogue
+    then gives every preset's Bambuddy id, as with no Bambuddy, and is not lost (#8215)."""
+    try:
+        url = settings.read({"bambuddy_url"})["bambuddy_url"]
+    except psycopg.Error as exc:
+        logger.warning(
+            "own presets: bambuddy_url unread, no instance filter: %s", type(exc).__name__
+        )
+        return None
+    return instance_for(url) if url else None
 
 
 class Slicing:
@@ -70,12 +88,9 @@ class Slicing:
         configured Bambuddy at each list, so a catalogue maps only that Bambuddy's preset
         ids (#7223)."""
         settings = self.core.settings_store
-
-        def instance() -> str | None:
-            url = settings.read({"bambuddy_url"})["bambuddy_url"]
-            return instance_for(url) if url else None
-
-        return FilamentPresetStore(settings.pool, lambda: self.core.store.blobs, instance)
+        return FilamentPresetStore(
+            settings.pool, lambda: self.core.store.blobs, lambda: configured_instance(settings)
+        )
 
     @cached_property
     def profiles(self) -> Profiles | None:
