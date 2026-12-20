@@ -355,7 +355,8 @@ switch "Station for flow tasks" on the place, and `GET /api/v1/filament/location
 lists them). A task's `place` names its station by the location's code, such as `L-7`. A
 place that parses as a location's code is stored in that form, so `l7` and `L-07` are `L-7`
 (`backend/scadbuddy/tasks/models.py` `folded_place`). A place that is no code is stored as
-it is, and no station shows it. `/station` lists the stations. `/station/<location id>`
+it is, and no station shows it. `/station` lists the stations; Workflows' Stations tab links
+it, and a station's place page says "Station" and links "Open the station". `/station/<location id>`
 shows the open tasks at that location's code, oldest first, over
 `GET /api/v1/tasks?place=<code>`, and it follows `tasks:<code>`, so a task that opens or is
 answered elsewhere appears or goes at once. A scan field at the top keeps the focus. A code

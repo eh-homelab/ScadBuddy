@@ -3,6 +3,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router'
 import { api } from '../api/client'
 import type { Customer } from '../api/types'
 import { CustomerForm } from '../components/orders/CustomerForm'
+import { OrdersTabs } from '../components/orders/OrdersTabs'
 import { refusalText } from '../components/orders/refusal'
 import { DataTable, type Column } from '../components/records/DataTable'
 import { fixed } from '../components/search/fields'
@@ -75,7 +76,10 @@ export function CustomersPage() {
     <div className="h-full overflow-y-auto" data-testid="customers-page">
       <div className="mx-auto flex max-w-page flex-col gap-4 px-4 py-6">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h1 className="text-xl font-semibold tracking-tight">Customers</h1>
+          <div className="flex flex-wrap items-center gap-3">
+            <h1 className="text-xl font-semibold tracking-tight">Customers</h1>
+            <OrdersTabs />
+          </div>
           <Button onClick={() => setAdding(true)}>New customer</Button>
         </div>
         <ListSearch

@@ -132,6 +132,19 @@ describe('the location page', () => {
     expect(await screen.findByText('Archived')).toBeInTheDocument()
   })
 
+  it('marks a station and links to it; a place that is not one has neither (#8521)', async () => {
+    const found = await getLocation(L.SHELF_A)
+    open(L.SHELF_A)
+    await screen.findByRole('heading', { level: 1, name: found.name })
+    expect(screen.queryByText('Station')).toBeNull()
+    expect(screen.queryByRole('link', { name: 'Open the station' })).toBeNull()
+    cleanup()
+    server.use(http.get('*/api/v1/filament/locations/:id', () => HttpResponse.json({ ...found, station: true })))
+    open(L.SHELF_A)
+    expect(await screen.findByText('Station')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Open the station' })).toHaveAttribute('href', `/station/${L.SHELF_A}`)
+  })
+
   it('shows a printer place: its units, the settings link and its labels link', async () => {
     open(L.H2C)
     expect(await screen.findByRole('heading', { level: 1, name: '3DP-31B-598' })).toBeInTheDocument()

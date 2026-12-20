@@ -12,8 +12,9 @@ const tabClass = ({ isActive }: { isActive: boolean }) =>
       : 'text-foreground/60 hover:text-foreground dark:text-muted-foreground dark:hover:text-foreground',
   )
 
-/** #5329 — the orders list and the profit report (`/orders/profit`), one tab each; Parts opens
- * the Inventory on the parts' kind (`PARTS_KIND`, #7067), where the parts and the model rules moved. */
+/** #5329 — the orders list and the profit report (`/orders/profit`), one tab each; Customers opens
+ * `/customers` (#8521); Parts opens the Inventory on the parts' kind (`PARTS_KIND`, #7067), where the
+ * parts and the model rules moved. */
 export function OrdersTabs() {
   return (
     <nav aria-label="Orders views" className={cn(tabsListVariants(), 'h-9')}>
@@ -22,6 +23,9 @@ export function OrdersTabs() {
       </NavLink>
       <NavLink to="/orders/profit" className={tabClass}>
         Profit
+      </NavLink>
+      <NavLink to="/customers" className={tabClass}>
+        Customers
       </NavLink>
       <NavLink to={inventoryPaths.kind(PARTS_KIND)} className={tabClass}>
         Parts
