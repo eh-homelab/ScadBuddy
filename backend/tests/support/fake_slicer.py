@@ -128,10 +128,15 @@ class FakeSlicer:
         if self.hold is not None:
             await self.hold.wait()
         sliced = self.sliced_by_plate.get(input.plate, self.sliced)
-        async with self._http(input.sliced_3mf) as http:
-            response = await http.put(
-                input.sliced_3mf.url, headers=input.sliced_3mf.headers, content=sliced
-            )
+        url = input.sliced_3mf
+        async with self._http(url) as http:
+            if url.form_fields:
+                # As `sb-transfer`: the policy's fields, then the file, last.
+                response = await http.post(
+                    url.url, headers=url.headers, data=url.form_fields, files={"file": sliced}
+                )
+            else:
+                response = await http.put(url.url, headers=url.headers, content=sliced)
         response.raise_for_status()
         if self.hold_after_put is not None:
             await self.hold_after_put.wait()

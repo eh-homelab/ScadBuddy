@@ -875,7 +875,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `native_preset_key`), `slice_info.py` (grams and G-code from the sliced 3MF),
   `transfer.py` and `transfer_token.py` (the slicer worker's transfer URLs: presigned S3
   GET or the internal blob routes, a token MACed under a KEK-derived key; on S3 the sliced
-  3MF's PUT is a presigned one of a staging object, `Transfers.mint_output_put`, which
+  3MF's upload is a presigned POST of a staging object, its policy's `content-length-range`
+  bounding it at `MAX_SLICED_BYTES` (#10768), `Transfers.mint_output_put`, which
   `finish_put` freezes, checks and copies to its content key server side, #4231; never log one;
   the print worker's LAN read URL is minted by the API too, `POST …/print/transfer-urls`,
   always the internal route's, `READ_TTL`, only for a key the content index holds live as

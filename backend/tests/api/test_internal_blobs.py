@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import json
 import os
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
@@ -55,7 +56,7 @@ from scadbuddy.store.content import ContentStore
 from scadbuddy.store.content_models import BlobKind, BlobMissingError, BlobScope, StoreFullError
 from scadbuddy.store.index import Pool
 from scadbuddy.store.refs import BlobRefs
-from scadbuddy.store.s3 import STAGED_PUT_HEADERS, Frozen, S3ContentBackend
+from scadbuddy.store.s3 import STAGED_ACL, Frozen, S3ContentBackend
 from tests.support.store import local_content
 
 pytestmark = pytest.mark.requires_postgres
@@ -594,9 +595,9 @@ def test_finish_put_refuses_a_key_no_longer_stored(blob_client: TestClient) -> N
 # object straight to S3, and the record step checks it and stores it.
 
 
-def _staged_put(client: TestClient) -> PendingPut:
+def _staged_put(client: TestClient, max_size: int = MAX_SLICED_BYTES) -> PendingPut:
     assert client.portal is not None
-    put: PendingPut = client.portal.call(_transfers(client).mint_output_put)
+    put: PendingPut = client.portal.call(_transfers(client).mint_output_put, max_size)
     return put
 
 
@@ -617,8 +618,20 @@ def _staging_left(client: TestClient) -> list[str]:
 
 
 def _put_staged(put: PendingPut, body: bytes) -> None:
-    response = httpx.put(put.url.url, headers=put.url.headers, content=body, follow_redirects=False)
-    assert response.status_code == 200, response.text
+    """The worker's upload: the POST's fields, then the file (`sb-transfer`)."""
+    response = httpx.post(
+        put.url.url,
+        headers=put.url.headers,
+        data=put.url.form_fields,
+        files={"file": ("file", body)},
+        follow_redirects=False,
+    )
+    assert response.status_code == 204, response.text
+
+
+def _policy(put: PendingPut) -> dict[str, Any]:
+    policy: dict[str, Any] = json.loads(base64.b64decode(put.url.form_fields["policy"]))
+    return policy
 
 
 def test_the_sliced_output_puts_straight_to_s3_and_its_record_stores_it(
@@ -627,7 +640,10 @@ def test_the_sliced_output_puts_straight_to_s3_and_its_record_stores_it(
     put = _staged_put(blob_client)
     assert put.staged
     assert not put.url.url.startswith(INTERNAL)
-    assert put.url.headers == {"Content-Type": SLICED_MEDIA_TYPE, **STAGED_PUT_HEADERS}
+    assert put.url.headers == {}
+    assert put.url.form_fields["Content-Type"] == SLICED_MEDIA_TYPE
+    assert put.url.form_fields["acl"] == STAGED_ACL
+    assert put.url.form_fields["key"] == put.pending_key
     _put_staged(put, b"sliced")
     key = _finish(blob_client, put, b"sliced")
     assert key == f"slice-{hashlib.sha256(b'sliced').hexdigest()}"
@@ -639,6 +655,21 @@ def test_the_sliced_output_puts_straight_to_s3_and_its_record_stores_it(
     assert stat.meta == SLICED_OUTPUT_META
     # The staging object and its frozen copy are both gone.
     assert _staging_left(blob_client) == []
+
+
+def test_the_sliced_outputs_post_bounds_its_length_in_its_policy(
+    blob_client: TestClient,
+) -> None:
+    """#10768: the store refuses a body past the bound, not only the record step after it.
+    moto 5.2 stores a POST past its ``content-length-range``, so this reads the signed
+    policy; DigitalOcean Spaces answered ``400 EntityTooLarge`` to one (measured
+    2026-12-20, #10768)."""
+    conditions = _policy(_staged_put(blob_client))["conditions"]
+    assert ["content-length-range", 1, MAX_SLICED_BYTES] in conditions
+    assert {"Content-Type": SLICED_MEDIA_TYPE} in conditions
+    assert {"acl": STAGED_ACL} in conditions
+    small = _staged_put(blob_client, max_size=3)
+    assert ["content-length-range", 1, 3] in _policy(small)["conditions"]
 
 
 def test_a_retried_record_of_a_staged_put_answers_its_key(blob_client: TestClient) -> None:
@@ -708,7 +739,7 @@ def test_a_store_whose_copy_answers_no_checksum_hashes_the_frozen_copy(
 def test_the_sliced_output_off_s3_puts_through_the_route(tmp_path: Path, pool: Pool) -> None:
     content = local_content(tmp_path / "blobs", pool)
     transfers = Transfers(content, TransferPuts(pool), internal_base_url=INTERNAL, secret=b"k" * 32)
-    put = asyncio.run(transfers.mint_output_put())
+    put = asyncio.run(transfers.mint_output_put(MAX_SLICED_BYTES))
     assert not put.staged
     assert put.pending_key.startswith(PENDING_PREFIX)
     assert put.url.url == f"{INTERNAL}{INTERNAL_BLOBS}/{put.pending_key}"

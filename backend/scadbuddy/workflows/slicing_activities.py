@@ -308,7 +308,7 @@ class SliceActivities:
     async def _minted(
         transfers: Transfers, input: SliceWorkflowInput, key: str, presets: list[str]
     ) -> SlicePrepared:
-        put = await transfers.mint_output_put()
+        put = await transfers.mint_output_put(MAX_SLICED_BYTES)
         machine, process, *filaments = [await transfers.mint_get(k) for k in presets]
         return SlicePrepared(
             plate_input=SlicePlateInput(

@@ -1,12 +1,13 @@
-"""The `TransferUrl`s the slicer worker downloads its input and uploads its output by
-(plan 2026-10-16-native-slicer-rust-worker Task 10, Ruling C3). The worker holds no
-store credentials: a GET is S3's presigned URL of the object on `store_backend` s3, and
-the internal blob route (`api/internal_blobs.py`) on any other backend. The sliced 3MF's
-PUT is S3's presigned URL of a staging object on `store_backend` s3 (`mint_output_put`,
-#4231), which the record step checks and stores (`finish_put`), so its bytes never pass
-through the API; every other PUT is the internal route's, to a pending key the API
-stores the body under. Both record what the key was stored as in `transfer_puts`. A
-URL's header or query carries a bearer credential: never log one.
+"""The `TransferUrl`s the slicer worker downloads its input and uploads its output by (plan
+2026-10-16-native-slicer-rust-worker Task 10, Ruling C3). The worker holds no store
+credentials: a GET is S3's presigned URL of the object on `store_backend` s3, and the
+internal blob route (`api/internal_blobs.py`) on any other backend. The sliced 3MF's upload
+is S3's presigned POST of a staging object on `store_backend` s3, its length bounded by the
+POST's policy (`mint_output_put`, #4231, #10768), which the record step checks and stores
+(`finish_put`), so its bytes never pass through the API; every other PUT is the internal
+route's, to a pending key the API stores the body under. Both record what the key was
+stored as in `transfer_puts`. A URL's header, query or form field carries a bearer
+credential: never log one.
 
 The print worker's LAN print reads a native slice's sliced 3MF by a GET URL the API mints
 for it (`POST /api/v1/internal/crud/print/transfer-urls`, #5298 Task 32): always the
@@ -40,7 +41,7 @@ from scadbuddy.store.content_models import (
     StoreFullError,
     content_index_key,
 )
-from scadbuddy.store.s3 import STAGED_PUT_HEADERS, S3ContentBackend, staging_key
+from scadbuddy.store.s3 import S3ContentBackend, staging_key
 
 logger = logging.getLogger(__name__)
 
@@ -72,7 +73,7 @@ PENDING_PREFIX = "pending-"
 #: A pending key the internal PUT route stores as a sealed workspace file of the agent's
 #: (`workspace-<sha256>`, kind ``workspace``, #4789), not as a slice.
 WORKSPACE_PENDING_PREFIX = f"{PENDING_PREFIX}workspace-"
-#: The type signed into the sliced 3MF's presigned PUT, which the worker sends.
+#: The type the sliced 3MF's presigned POST's policy holds, which its form fields send.
 SLICED_MEDIA_TYPE = "model/3mf"
 
 
@@ -91,7 +92,7 @@ class PendingPut(BaseModel):
 
     url: TransferUrl
     pending_key: str
-    #: ``pending_key`` is an S3 staging object the URL PUTs to directly
+    #: ``pending_key`` is an S3 staging object the URL POSTs to directly
     #: (`Transfers.mint_output_put`), not a key of the internal route.
     staged: bool = False
 
@@ -213,22 +214,22 @@ class Transfers:
         pending_key = f"{prefix}{uuid.uuid4().hex}"
         return PendingPut(url=self._internal("PUT", pending_key), pending_key=pending_key)
 
-    async def mint_output_put(self) -> PendingPut:
-        """The PUT of the slicer's output: on `store_backend` s3 a presigned PUT of a new
-        staging object, with no length signed (the worker knows it only once it has
-        sliced), good for `TRANSFER_TTL`; on any other backend `mint_put`'s."""
+    async def mint_output_put(self, max_size: int) -> PendingPut:
+        """The upload of the slicer's output: on `store_backend` s3 a presigned POST of a
+        new staging object (`S3ContentBackend.presign_post`), whose policy bounds the body
+        at ``max_size`` (the worker knows its length only once it has sliced), good for
+        `TRANSFER_TTL`; on any other backend `mint_put`'s."""
         backend = self.content.backend
         if not isinstance(backend, S3ContentBackend):
             return self.mint_put()
         key = staging_key(backend.settings.prefix, uuid.uuid4().hex)
         # As `mint_get`: read before the presign, floored, never later than the real expiry.
         expires_at = (self.now() + TRANSFER_TTL).replace(microsecond=0)
-        url = await backend.presign_put(
-            key, size=None, media_type=SLICED_MEDIA_TYPE, expires=TRANSFER_TTL
+        url, fields = await backend.presign_post(
+            key, max_size=max_size, media_type=SLICED_MEDIA_TYPE, expires=TRANSFER_TTL
         )
-        headers = {"Content-Type": SLICED_MEDIA_TYPE, **STAGED_PUT_HEADERS}
         return PendingPut(
-            url=TransferUrl(url=url, headers=headers, expires_at=expires_at),
+            url=TransferUrl(url=url, form_fields=fields, expires_at=expires_at),
             pending_key=key,
             staged=True,
         )
@@ -260,7 +261,7 @@ class Transfers:
         input's bytes marks that input; only a compromised slicer worker could send one,
         and it already holds those bytes (accepted).
 
-        A staged PUT (`mint_output_put`) is stored first, unless `transfer_puts` records
+        A staged upload (`mint_output_put`) is stored first, unless `transfer_puts` records
         it already (a retried record): `_adopt_staged`, which refuses an object past
         ``max_size``."""
         if put.staged and await asyncio.to_thread(self.puts.get, put.pending_key) is None:
