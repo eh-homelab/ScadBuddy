@@ -291,8 +291,11 @@ an optional `progress`, and up to three `button`s. Each client maps it to its pl
 - **No serve sessions:** these routes keep no per-open session (§5.4). Each call names the
   surface by the id in its path, and core authorizes it by the caller's device token or
   session against the surface's person. A client sends an act's `session_id` empty, and core
-  ignores it. (My call: one less secret to mint, store and expire, and any process serves any
-  call.)
+  ignores it. Each read and each act carries the client's hello (`client`, `role_set_version`,
+  `capabilities[]`) in a request header, and core seals that call's markup to it (§5.3
+  "Sealed sessions"), so nothing about the client is stored between calls. A hello can only
+  narrow what the markup may ask of the client: it grants no host authority. (My call: one
+  less secret to mint, store and expire, and any process serves any call.)
 - **Fallback:** a client whose role-set version is too old gets, for a page, a notification
   that opens the web page, the same rule as the native task fallback.
 - **Phone host:** the app hosts `Gooey.Maui` for `page`, `sheet` and `notification` surfaces
@@ -381,6 +384,7 @@ names keeps that path open.
 - Each client's style token mapping and its accessibility dump format for conformance.
 - The input debounce interval.
 - Table and column names for the surface store, inside root CLAUDE.md's migration rules.
+- The name and encoding of the hello's request header on the surface routes (§5.7).
 - How long a cached built app lives, and when the server answers with a snapshot instead of
   a diff.
 
@@ -393,6 +397,8 @@ Each is marked in the text above; listed here to check while reading.
 - This session builds the Gooey half in Gooey's repo (no session held WonderForgeLabs/gooey#44 on 2026-12-19).
 - The libraries ship as GitHub Release assets with checksums, not npm or NuGet.
 - The socket carries `surface.changed` ids only; content comes over HTTP.
+- ScadBuddy's surface routes keep no serve session; a client sends an act's `session_id`
+  empty and core ignores it, and each call carries the hello in a header (§5.7).
 - Phone notification buttons can open things and answer tasks only; approvals stay on the
   web.
 - Activities no person started reach each person whose rule matches and who may see them.
