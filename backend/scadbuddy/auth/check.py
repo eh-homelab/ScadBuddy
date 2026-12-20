@@ -14,7 +14,8 @@ class is 403 ``…/auth/forbidden``. A socket is closed with 1008 before it is a
 A paired phone's request (#8574, #9003) reaches the API from core with no credential, only
 the device's assertion. On the device routes (`DEVICE_ROUTES`) an assertion that verifies for
 the request's task is admitted here (#8626): the gate refuses nothing, and the route takes the
-answerer this check found (`DEVICE_SCOPE_KEY`), so the two can never disagree.
+answerer this check found (`DEVICE_SCOPE_KEY`) when its label and task match, so an
+assertion that expires between the two checks is not served as anonymous.
 """
 
 from __future__ import annotations

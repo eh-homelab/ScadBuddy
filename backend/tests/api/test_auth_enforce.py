@@ -37,7 +37,7 @@ from scadbuddy.auth.service_credentials import (
     TokenReader,
 )
 from scadbuddy.auth.start_check import LoginNotUsableError
-from scadbuddy.core.secrets import load_kek
+from scadbuddy.core.secrets import SecretKeyError, load_kek
 from scadbuddy.core.settings import AuthMode, Settings
 from scadbuddy.main import create_app
 from tests.api.test_customers import ADA
@@ -360,9 +360,12 @@ def _answer(client: TestClient, task: str, headers: dict[str, str]) -> httpx.Res
     return response
 
 
-def _photo(client: TestClient, ref: str, headers: dict[str, str]) -> httpx.Response:
+def _photo(
+    client: TestClient, ref: str, headers: dict[str, str], *, task: str | None = None
+) -> httpx.Response:
     response: httpx.Response = client.post(
         f"/api/v1/entities/{ref}/attachments",
+        params={} if task is None else {"task": task},
         files={"file": ("p.png", b"x", "image/png")},
         headers={"Idempotency-Key": "k1", **headers},
     )
@@ -380,6 +383,25 @@ def test_enforce_admits_a_paired_phones_answer_and_photo(enforced: TestClient) -
     assert _photo(enforced, f"task:{task}", {}).status_code == 401
     photo = _photo(enforced, f"task:{task}", _assertion(key, task, route=ROUTE_PHOTO))
     assert photo.status_code == 404, photo.text
+
+
+def test_enforce_admits_a_photo_of_another_ref_for_the_task_it_names(
+    enforced: TestClient,
+) -> None:
+    """#11070: a photo of a ref that is not a task's asserts for its ``task`` query."""
+    task = str(uuid.uuid4())
+    key = _device_key(enforced)
+    asserted = _assertion(key, task, route=ROUTE_PHOTO)
+    assert _photo(enforced, "spool:1", {}, task=task).status_code == 401
+    # Past the gate: the route itself refuses a task that attaches nothing to the spool.
+    admitted = _photo(enforced, "spool:1", asserted, task=task)
+    assert admitted.status_code == 403, admitted.text
+    assert admitted.json()["code"] == "task_does_not_attach_here"
+    refused = _photo(enforced, "spool:1", asserted, task=str(uuid.uuid4()))
+    assert refused.status_code == 401, refused.text
+    assert refused.json()["type"] == SIGNED_OUT
+    no_task = _photo(enforced, "spool:1", asserted)
+    assert no_task.status_code == 401, no_task.text
 
 
 @pytest.mark.parametrize("bad", ["another task", "another route", "expired", "wrong mac"])
@@ -431,3 +453,41 @@ def test_an_assertion_under_the_previous_kek_is_admitted(
         assert _device_key(client) != old_key
         answered = _answer(client, task, _assertion(old_key, task))
         assert answered.status_code == 404, answered.text
+
+
+def test_a_device_request_does_not_read_the_previous_kek_file(
+    settings: Settings, issuer: FakeIssuer, tmp_path: Path
+) -> None:
+    """#11070: the previous KEK is read at the start; a file spoiled after it fails no
+    device request."""
+    assert settings.secret_key_file is not None
+    previous = tmp_path / "previous-kek"
+    previous.write_text(settings.secret_key_file.read_text())
+    rotated = tmp_path / "rotated-kek"
+    rotated.write_text(base64.b64encode(os.urandom(32)).decode())
+    old_key = device_assertion_key(load_kek(previous))
+    _configure(settings, issuer)
+    app = _app(
+        settings,
+        "enforce",
+        issuer.transport(),
+        secret_key_file=rotated,
+        secret_key_previous_file=previous,
+    )
+    with TestClient(app, base_url=PUBLIC) as client:
+        previous.write_text("not a key")
+        task = str(uuid.uuid4())
+        answered = _answer(client, task, _assertion(old_key, task))
+        assert answered.status_code == 404, answered.text
+
+
+def test_a_malformed_previous_kek_fails_the_start(
+    settings: Settings, issuer: FakeIssuer, tmp_path: Path
+) -> None:
+    """#11070: a bad `SCADBUDDY_SECRET_KEY_PREVIOUS_FILE` stops the start, never a device
+    request after it."""
+    malformed = tmp_path / "previous-kek"
+    malformed.write_text("not a key")
+    _configure(settings, issuer)
+    with pytest.raises(SecretKeyError):
+        _start(_app(settings, "enforce", issuer.transport(), secret_key_previous_file=malformed))
