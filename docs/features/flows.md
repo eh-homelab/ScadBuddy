@@ -147,7 +147,9 @@ button's title, which the worker closes after a few seconds (#9926). A task's no
 leaves once the task is no longer open: each push first reads every other shown task
 (`GET /api/v1/tasks/{id}`) and closes the ones answered, cancelled, expired or ended (a read that
 fails leaves the notification), and an open ScadBuddy tab closes it when the task leaves "Needs
-you" (`frontend/src/agent/webPush.ts` `closePushedNotices`). The agent sends no push of its own
+you" (`frontend/src/agent/webPush.ts` `closePushedNotices`). A page inside Bambuddy's frame
+raises and closes no notification, so it does not close a pushed one. An open tab can close the
+"Answered" notification before its few seconds end, as the answer takes the task off its list. The agent sends no push of its own
 when a task ends, so with every tab closed a task answered elsewhere keeps its notification until
 the next push. A task with a `camera` block (#9925) carries the still of its first
 camera's printer, a blob that ScadBuddy's own recorders made, by its name only; the

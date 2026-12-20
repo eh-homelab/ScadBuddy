@@ -18,7 +18,9 @@
  * every other shown task's state (`GET /api/v1/tasks/{id}`) and closes the ones answered,
  * cancelled, expired or ended elsewhere (a read that fails leaves the notification as it is),
  * and an open tab closes it when the task leaves its "Needs you" (`src/agent/webPush.ts`
- * `closePushedNotices`). A confirm the API took shows "Answered" for ANSWERED_SHOW_MS. */
+ * `closePushedNotices`); a page inside Bambuddy's frame closes none. A confirm the API took shows
+ * "Answered" for ANSWERED_SHOW_MS, or less: the answer takes the task off an open tab's list, and
+ * that tab closes the notice under the same tag. */
 
 const TITLES = {
   tab_disconnected: 'The assistant lost its ScadBuddy tab',
@@ -89,7 +91,7 @@ async function closeEndedTasks(keep) {
   )
 }
 
-/** Says a confirm was taken, under the task's tag, then closes the notice after ANSWERED_SHOW_MS. */
+/** Says a confirm was taken, under the task's tag, then closes the notice after ANSWERED_SHOW_MS. An open tab may close it sooner. */
 async function showAnswered(taskId, label) {
   const tag = `${TASK_TAG}${taskId}`
   await self.registration.showNotification('Answered', { body: label || 'Your answer was sent.', icon: '/logo-512.png', tag })
