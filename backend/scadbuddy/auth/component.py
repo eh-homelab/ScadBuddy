@@ -39,6 +39,7 @@ from scadbuddy.auth.store import Pool, SessionStore
 from scadbuddy.core.components import Component, Components, Core, Key
 from scadbuddy.core.pg_pool import row_pool
 from scadbuddy.core.secrets import Envelope, Kek
+from scadbuddy.library.settings_store import settings_kek
 from scadbuddy.library.url_import import public_transport
 
 #: One short statement per request that carries a cookie.
@@ -73,6 +74,7 @@ class AuthComponent:
         self._tokens = PersonalTokenStore(self._pool)
         self._run_key: tuple[str, bytes] | None = None
         self._device_key: tuple[str, bytes] | None = None
+        self._device_keys: tuple[str, tuple[bytes, ...]] | None = None
         # #5494 (spec 2026-11-05 §6.2, §7.2): the proofs the service-token exchange
         # accepts, by proof. TokenReview only in a cluster with the namespace set; the
         # bootstrap secrets only with their directory set (a bad one stops the start).
@@ -166,6 +168,26 @@ class AuthComponent:
         if cached is None or cached[0] != kek.id:
             cached = (kek.id, device_assertion_key(kek))
             self._device_key = cached
+        return cached[1]
+
+    def device_assertion_keys(self) -> tuple[bytes, ...]:
+        """The keys a device's assertion is checked under: the current KEK's, then during a
+        rotation the previous KEK's (`SCADBUDDY_SECRET_KEY_PREVIOUS_FILE`), as the other
+        KEK-derived MACs are (#8626). Empty without a KEK; read once per current KEK."""
+        current = self.device_assertion_key()
+        if current is None:
+            return ()
+        kek = self.kek
+        if kek is None:
+            return (current,)
+        cached = self._device_keys
+        if cached is None or cached[0] != kek.id:
+            previous = settings_kek(self.core.settings.secret_key_previous_file)
+            keys: tuple[bytes, ...] = (current,)
+            if previous is not None and previous.id != kek.id:
+                keys = (current, device_assertion_key(previous))
+            cached = (kek.id, keys)
+            self._device_keys = cached
         return cached[1]
 
     def close(self) -> None:
