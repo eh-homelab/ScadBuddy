@@ -681,7 +681,8 @@ class UnitPatch(BaseModel):
     clears it, as `location_id` null does. `received_at` moves the unit's received date,
     its `receive` move and its spool's `created` event with it; a date after another of the
     unit's moves or its spool's events, or more than a day ahead, is 422 `bad_input`
-    (#7915, #10948)."""
+    (#7915, #10948). `printer_id` names the printer the unit is (null clears it); a unit
+    put in service in a printer keeps that printer on its use move, not here (#10937)."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -689,6 +690,7 @@ class UnitPatch(BaseModel):
     serial: Text | None = Field(default=None, max_length=200)
     location_id: UUID | None = None
     received_at: AwareDatetime | None = None
+    printer_id: UUID | None = None
 
 
 class UnitStatusInput(BaseModel):

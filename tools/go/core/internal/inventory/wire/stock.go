@@ -156,6 +156,7 @@ type UnitPatch struct {
 	Serial     Opt[string] `json:"serial,omitzero"`
 	LocationID Opt[string] `json:"location_id,omitzero"`
 	ReceivedAt *time.Time  `json:"received_at,omitempty"`
+	PrinterID  Opt[string] `json:"printer_id,omitzero"`
 }
 
 // UnitStatusInput is models.py UnitStatusInput.

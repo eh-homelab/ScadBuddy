@@ -1,7 +1,8 @@
 import { ChevronLeftIcon } from 'lucide-react'
 import { useId, useState, type FormEvent, type ReactNode } from 'react'
 import { Link, useParams } from 'react-router'
-import { ApiError } from '../../api/client'
+import { ApiError, api } from '../../api/client'
+import type { PrinterRow } from '../../api/types'
 import { AttachmentsPanel } from '../../components/entities/AttachmentsPanel'
 import { LinksPanel } from '../../components/entities/LinksPanel'
 import { PropertiesPanel } from '../../components/entities/PropertiesPanel'
@@ -37,6 +38,8 @@ export function UnitPage() {
   const places = usePlaces()
   const lineId = unit.data?.invoice_line_id
   const bought = useLineInvoices(lineId ? [lineId] : [])
+  const printerUnit = isPrinterUnit(unit.data ?? null, item.data?.kind_path ?? [])
+  const printers = useAsync(() => (printerUnit ? api.listPrinters() : Promise.resolve(null)), [printerUnit])
 
   if (!unit.data) {
     const missing = unit.error instanceof ApiError && unit.error.status === 404
@@ -103,6 +106,20 @@ export function UnitPage() {
             )}
           </dd>
         </div>
+        {printerUnit && (
+          <div>
+            <dt className="text-muted-foreground">Printer</dt>
+            <dd data-testid="unit-printer">
+              {shown.printer_id ? (
+                <Link to={`/printers/${shown.printer_id}`} className="underline underline-offset-4">
+                  {printerName(printers.data, shown.printer_id)}
+                </Link>
+              ) : (
+                'none'
+              )}
+            </dd>
+          </div>
+        )}
         <div>
           <dt className="text-muted-foreground">Service life</dt>
           <dd>{lifeText(shown.life_hours, shown.life_months)}</dd>
@@ -122,7 +139,17 @@ export function UnitPage() {
       </dl>
       <div className="flex flex-col gap-4">
         <PlacesError error={places.error} />
-        <DetailsForm key={shown.id} unit={shown} places={places.data ?? []} onChanged={(next) => unit.setData(next, { supersede: true })} />
+        {printerUnit && printers.error && (
+          <p role="alert" className="text-[13px] text-warn">
+            The printers could not be loaded: {printers.error.message}
+          </p>
+        )}
+        <DetailsForm
+          key={shown.id}
+          unit={shown}
+          places={places.data ?? []}
+          printers={printerUnit ? (printers.data ?? []) : null}
+          onChanged={(next) => unit.setData(next, { supersede: true })} />
         <StatusForm unit={shown} onChanged={(next) => unit.setData(next, { supersede: true })} />
       </div>
       <section aria-label="Files, links and properties" className="mt-8 flex flex-col gap-2">
@@ -138,15 +165,41 @@ export function UnitPage() {
 }
 
 /**
- * R-P2-38 — a unit's name, serial and place after it was received, and its received date
- * (#7915), sent only when the day changed (`PATCH /inventory/units/{id}`).
+ * #10937 — a unit that is a printer: one of a kind under `printer`, or one already linked to a
+ * registry printer. Only such a unit shows the Printer field.
  */
-function DetailsForm({ unit, places, onChanged }: { unit: Unit; places: Place[]; onChanged: (unit: Unit) => void }) {
+function isPrinterUnit(unit: Unit | null, kindPath: string[]): boolean {
+  return Boolean(unit?.printer_id) || kindPath.includes('printer')
+}
+
+function printerName(printers: PrinterRow[] | null | undefined, id: string): string {
+  return printers?.find((printer) => printer.id === id)?.name ?? 'A printer'
+}
+
+const NO_PRINTER = 'none'
+
+/**
+ * R-P2-38 — a unit's name, serial and place after it was received, and its received date
+ * (#7915), sent only when the day changed (`PATCH /inventory/units/{id}`). For a printer unit
+ * (`printers` not null), the registry printer it is (#10937), sent only when it changed.
+ */
+function DetailsForm({
+  unit,
+  places,
+  printers,
+  onChanged,
+}: {
+  unit: Unit
+  places: Place[]
+  printers: PrinterRow[] | null
+  onChanged: (unit: Unit) => void
+}) {
   const id = useId()
   const [name, setName] = useState(unit.name)
   const [serial, setSerial] = useState(unit.serial ?? '')
   const [place, setPlace] = useState<string | null>(unit.location_id)
   const [day, setDay] = useState(dayValue(unit.received_at))
+  const [printer, setPrinter] = useState<string | null>(unit.printer_id)
   const { busy, running, press } = usePress()
   const [error, setError] = useState<string | null>(null)
   const [saved, setSaved] = useState(false)
@@ -158,7 +211,13 @@ function DetailsForm({ unit, places, onChanged }: { unit: Unit; places: Place[];
     const received = day === dayValue(unit.received_at) ? null : dayStart(day)
     if (day !== dayValue(unit.received_at) && received === null) return setError('Pick the day the unit came.')
     try {
-      const body = { name: name.trim(), serial: serial.trim() || null, location_id: place, ...(received ? { received_at: received } : {}) }
+      const body = {
+        name: name.trim(),
+        serial: serial.trim() || null,
+        location_id: place,
+        ...(received ? { received_at: received } : {}),
+        ...(printers && printer !== unit.printer_id ? { printer_id: printer } : {}),
+      }
       onChanged(await press((o) => inventoryApi.patchUnit(unit.id, body, o), body))
       setSaved(true)
     } catch (cause) {
@@ -185,6 +244,25 @@ function DetailsForm({ unit, places, onChanged }: { unit: Unit; places: Place[];
           <Label htmlFor={`${id}-received`}>Received on</Label>
           <Input id={`${id}-received`} type="date" className="w-40" max={dayValue(new Date())} value={day} onChange={(e) => setDay(e.target.value)} />
         </div>
+        {printers && (
+          <div className="flex flex-col gap-1">
+            <Label htmlFor={`${id}-printer`}>Printer</Label>
+            <Select value={printer ?? NO_PRINTER} onValueChange={(next) => setPrinter(next === NO_PRINTER ? null : next)}>
+              <SelectTrigger id={`${id}-printer`} aria-label="Printer" className="w-48">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent position="popper">
+                <SelectItem value={NO_PRINTER}>None</SelectItem>
+                {printer && !printers.some((row) => row.id === printer) && <SelectItem value={printer}>{printerName(printers, printer)}</SelectItem>}
+                {printers.map((row) => (
+                  <SelectItem key={row.id} value={row.id}>
+                    {row.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        )}
         <Button type="submit" size="sm" disabled={busy}>
           Save unit
         </Button>
@@ -194,7 +272,10 @@ function DetailsForm({ unit, places, onChanged }: { unit: Unit; places: Place[];
           </span>
         )}
       </div>
-      <p className="text-muted-foreground">A serial is unique within the item. A new received date moves the unit's receive with it; no other stock moves.</p>
+      <p className="text-muted-foreground">
+        A serial is unique within the item. A new received date moves the unit's receive with it; no other stock moves.
+        {printers && ' Printer names the printer this unit is, not one it is fitted in.'}
+      </p>
       {running && <StillWorking id={running.id} href={activityHref(running.id)} />}
       {error && (
         <p role="alert" className="text-warn">

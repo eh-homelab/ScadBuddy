@@ -11,6 +11,8 @@ import { SUPPLIER } from '../../mocks/features/purchasingSeed'
 import { UnitPage } from './UnitPage'
 import { dayStart, dayText } from './format'
 
+const PRINTER = '00000000-0000-4000-8000-000000000001'
+
 function render(id: string) {
   return renderPage(
     <Routes>
@@ -100,5 +102,40 @@ describe('UnitPage (#7067)', () => {
     expect(inventoryMock.bodies.filter((b) => b.route === 'patchUnit')[1]?.body).toMatchObject({ received_at: at })
     expect(await screen.findByText(dayText(at))).toBeInTheDocument()
     expect(inventoryMock.moves.find((m) => m.unit_id === INVENTORY.NOZZLE_UNIT && m.kind === 'receive')?.at).toBe(at)
+  })
+
+  it('shows no Printer field on a unit that is not a printer (#10937)', async () => {
+    render(INVENTORY.NOZZLE_UNIT)
+    await screen.findByRole('heading', { level: 1 })
+    expect(within(screen.getByRole('form', { name: 'Unit details' })).queryByRole('combobox', { name: 'Printer' })).toBeNull()
+    expect(screen.queryByTestId('unit-printer')).toBeNull()
+  })
+
+  it('sets and clears the printer a unit is, and sends it only when it changed (#10937)', async () => {
+    inventoryMock.units.find((u) => u.id === INVENTORY.NOZZLE_UNIT)!.printer_id = PRINTER
+    const { user } = render(INVENTORY.NOZZLE_UNIT)
+    expect(await screen.findByRole('link', { name: '3DP-31B-598' })).toHaveAttribute('href', `/printers/${PRINTER}`)
+    const form = screen.getByRole('form', { name: 'Unit details' })
+    await user.click(within(form).getByRole('button', { name: 'Save unit' }))
+    await waitFor(() => expect(inventoryMock.bodies.filter((b) => b.route === 'patchUnit')).toHaveLength(1))
+    expect(inventoryMock.bodies.find((b) => b.route === 'patchUnit')?.body).not.toHaveProperty('printer_id')
+    await choose(user, within(form).getByRole('combobox', { name: 'Printer' }), 'None')
+    await user.click(within(form).getByRole('button', { name: 'Save unit' }))
+    await waitFor(() => expect(inventoryMock.bodies.filter((b) => b.route === 'patchUnit')).toHaveLength(2))
+    expect(inventoryMock.bodies.filter((b) => b.route === 'patchUnit')[1]?.body).toMatchObject({ printer_id: null })
+    // A nozzle is not a printer, so once cleared it shows no Printer field.
+    await waitFor(() => expect(screen.queryByTestId('unit-printer')).toBeNull())
+  })
+
+  it('links a unit of a printer kind to a registry printer (#10937)', async () => {
+    inventoryMock.items.find((i) => i.id === INVENTORY.NOZZLE)!.kind_id = 'printer'
+    const { user } = render(INVENTORY.NOZZLE_UNIT)
+    expect(await screen.findByTestId('unit-printer')).toHaveTextContent('none')
+    const form = screen.getByRole('form', { name: 'Unit details' })
+    await choose(user, within(form).getByRole('combobox', { name: 'Printer' }), '3DP-31B-598')
+    await user.click(within(form).getByRole('button', { name: 'Save unit' }))
+    await waitFor(() => expect(inventoryMock.bodies.filter((b) => b.route === 'patchUnit')).toHaveLength(1))
+    expect(inventoryMock.bodies.find((b) => b.route === 'patchUnit')?.body).toMatchObject({ printer_id: PRINTER })
+    expect(await screen.findByRole('link', { name: '3DP-31B-598' })).toHaveAttribute('href', `/printers/${PRINTER}`)
   })
 })

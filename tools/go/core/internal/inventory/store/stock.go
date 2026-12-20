@@ -75,6 +75,10 @@ func unitNotFound(id string) error {
 	return &Refused{Status: 404, Code: "unit_not_found", Detail: "no unit: " + id}
 }
 
+func printerNotFound(id string) error {
+	return &Refused{Status: 404, Code: "printer_not_found", Detail: "no printer: " + id}
+}
+
 func locationNotFound(id string) error {
 	return &Refused{Status: 404, Code: "location_not_found", Detail: "no location: " + id}
 }

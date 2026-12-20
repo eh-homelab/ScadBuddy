@@ -37,11 +37,12 @@ import (
 // bad_shopping_ref (422); cost per unit's cost_too_high (422, plan Task 13). A receive of
 // owed units (#8778 Ruling D7): more_than_owed (409, with owed_units), and
 // owed_units_unavailable (503) for a line that owes units before the API's migration. The
-// item list's cursor_stale (409, #10911): its after names no item.
+// item list's cursor_stale (409, #10911): its after names no item. A unit's printer_id
+// (#10937): printer_not_found (404).
 var Codes = map[string]int{
 	// 404
 	"kind_not_found": 404, "item_not_found": 404, "lot_not_found": 404, "unit_not_found": 404,
-	"location_not_found": 404, "entity_not_found": 404, "operation_not_found": 404,
+	"location_not_found": 404, "printer_not_found": 404, "entity_not_found": 404, "operation_not_found": 404,
 	"supplier_not_found": 404, "offer_not_found": 404, "price_not_found": 404,
 	"invoice_not_found": 404, "invoice_file_not_found": 404, "invoice_line_not_found": 404, "shopping_item_not_found": 404,
 	// 409

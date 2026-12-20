@@ -472,6 +472,13 @@ moves, or of the spool's events, is 422 `bad_input`, and so is a `received_at` m
 `store.ReceivedAhead` (a day) after now, at receive and at edit. The item page's lot table ("Edit date") and the unit
 page's details form edit it as a day, sent as the start of that day where the person is.
 
+A unit's `printer_id` names the registry printer the unit is (spec 2026-11-21 §6.4), for a
+printer kept as a unit. `PATCH …/units/{id}` takes it, and null clears it (Go
+`store.SetUnitPrinter`; an unknown printer is 404 `printer_not_found`). A unit put in service
+in a printer does not get it: that printer stays on the unit's `use` move's `entity`, so a
+nozzle never reads as the printer it is fitted in (#10937). The unit page shows the field only
+for a unit of a kind under `printer`, or one that already names a printer.
+
 - **FIFO.** `StockStore.take` takes from the lots in receive order (`stock_lots_fifo`;
   `inventory/stock.py:108` `_fifo`). A move that names a lot takes that lot first. If the lot
   holds less, the rest spills FIFO into the other lots. A named lot with nothing on hand is

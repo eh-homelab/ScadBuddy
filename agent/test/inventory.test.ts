@@ -18,6 +18,7 @@ afterAll(() => server.close())
 const INV = `${BACKEND}/api/v1/inventory`
 const ITEM = 'ab700000-0000-4000-8000-000000000001'
 const UNIT = 'ab710000-0000-4000-8000-000000000001'
+const PRINTER = 'ab720000-0000-4000-8000-000000000001'
 const LOT = 'ab720000-0000-4000-8000-000000000001'
 const OFFER = 'ab730000-0000-4000-8000-000000000001'
 const SUPPLIER = 'ab740000-0000-4000-8000-000000000001'
@@ -609,11 +610,15 @@ describe('inventory tools', () => {
     expect(made).toMatchObject({ units: [{ ui_path: `/inventory/units/${UNIT}` }] })
     await runTool(tool('inventory_unit_update'), { unit_id: UNIT, serial: null }, ctx())
     await runTool(tool('inventory_unit_update'), { unit_id: UNIT, received_at: '2026-09-20T12:00:00Z' }, ctx())
+    await runTool(tool('inventory_unit_update'), { unit_id: UNIT, printer_id: PRINTER }, ctx())
+    await runTool(tool('inventory_unit_update'), { unit_id: UNIT, printer_id: null }, ctx())
     await runTool(tool('inventory_unit_status'), { unit_id: UNIT, status: 'in_service', entity: 'printer:7' }, ctx())
     expect(calls).toEqual([
       'receive {"count":1,"cost_minor":2500,"serials":["S1"],"received_at":"2026-09-28T12:00:00Z"}',
       'patch {"serial":null}',
       'patch {"received_at":"2026-09-20T12:00:00Z"}',
+      `patch {"printer_id":"${PRINTER}"}`,
+      'patch {"printer_id":null}',
       'status {"status":"in_service","entity":"printer:7"}',
     ])
     await expect(tool('inventory_unit_update').execute({ unit_id: UNIT }, ctx())).rejects.toThrow('nothing to change')

@@ -167,6 +167,23 @@ func UpdateUnit(ctx context.Context, tx pgx.Tx, unitID string, name *string, ser
 	return nil
 }
 
+// SetUnitPrinter is update_unit's printer_id: the printer the unit is (nil clears it),
+// spec 2026-11-21 §6.4. A unit put in service in a printer keeps that printer on its use
+// move's entity, not here (#10937). unit_not_found or printer_not_found.
+func SetUnitPrinter(ctx context.Context, tx pgx.Tx, unitID string, printer *string) error {
+	if err := checkUUID("printer_id", printer); err != nil {
+		return err
+	}
+	if err := lockUnit(ctx, tx, unitID); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `UPDATE stock_units SET printer_id = $1::uuid WHERE id = $2::uuid`, printer, unitID)
+	if isCode(err, "23503") {
+		return printerNotFound(deref(printer))
+	}
+	return err
+}
+
 // LockItems is phase 2 lock_items: every item's locks a take of it takes, in the caller's
 // transaction, item by item in item id order: the item FOR SHARE, the lock that every lot
 // insert takes, then its lots FOR UPDATE in FIFO order. A caller that then takes several
