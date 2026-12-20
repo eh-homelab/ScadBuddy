@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { api } from '../../api/client'
 import { timeAgo } from '../../lib/format'
@@ -18,7 +18,7 @@ export const RECHECKS = 12
  * records only); where core does not serve that list the read is refused and the card
  * shows nothing here. It reads again when the card's activity changes, and while the print
  * it shows is not finished (core may not have recorded the end yet), every `RECHECK_MS`, at
- * most `RECHECKS` times.
+ * most `RECHECKS` times. A read that fails counts as one of them, and the next one follows.
  */
 export function LastJob({ printerId, activity }: { printerId: string; activity: string }) {
   const read = useAsync(
@@ -31,15 +31,17 @@ export function LastJob({ printerId, activity }: { printerId: string; activity: 
   useEffect(() => {
     rechecks.current = 0
   }, [printerId, activity])
+  // A failed read keeps `data` as it was; `failures` moves instead, so the next read is scheduled (#10927).
+  const [failures, setFailures] = useState(0)
   const { data, refresh } = read
   useEffect(() => {
     if (!unfinished || rechecks.current >= RECHECKS) return
     const timer = setTimeout(() => {
       rechecks.current += 1
-      refresh()
+      refresh(undefined, () => setFailures((count) => count + 1))
     }, RECHECK_MS)
     return () => clearTimeout(timer)
-  }, [unfinished, data, refresh])
+  }, [unfinished, data, refresh, failures])
   if (!last) return null
   const label = printLabel(last)
   const when = last.completed_at ?? last.started_at
