@@ -16,8 +16,8 @@ const SPARE_PATH = '/printers/00000000-0000-4000-8000-000000000003'
 /** Remembers the page's choices before it loads: the camera shown, and Advanced when asked. */
 async function remember(page: Page, advanced = false) {
   await page.addInitScript((advanced) => {
-    window.localStorage.setItem('scadbuddy.printers.camera', 'shown')
-    if (advanced) window.localStorage.setItem('scadbuddy.printers.advanced', '1')
+    localStorage.setItem('scadbuddy.printers.camera', 'shown')
+    if (advanced) localStorage.setItem('scadbuddy.printers.advanced', '1')
   }, advanced)
 }
 
