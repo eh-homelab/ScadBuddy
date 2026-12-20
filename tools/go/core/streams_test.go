@@ -227,6 +227,25 @@ func TestAGapReplaysAndSaysReconnected(t *testing.T) {
 	expect(t, stream.next(), bus.SSE("reconnected", bus.Object("resync", true), "0"))
 }
 
+// A failed read of the log ends the stream, as hub.py's does when a read raises: the client
+// reconnects with its Last-Event-ID and keeps its place, where a resync would lose it (#8207).
+func TestAFailedReadOfTheLogEndsTheStream(t *testing.T) {
+	s := newStreams(t, nil)
+	first := s.publish("model.updated", httpx.Field{Key: "slug", Value: "a"})
+	stream := s.open("agent", s.token, nil)
+	expect(t, stream.next(), ready(false, false, first))
+	s.sql(`ALTER TABLE events RENAME TO events_away`)
+	s.hub.Gap()
+	expect(t, stream.next(), "")
+
+	again := s.open("agent", s.token, map[string]string{"Last-Event-ID": first})
+	expect(t, again.next(), "")
+
+	s.sql(`ALTER TABLE events_away RENAME TO events`)
+	back := s.open("agent", s.token, map[string]string{"Last-Event-ID": first})
+	expect(t, back.next(), ready(false, true, first))
+}
+
 func TestAQuietStreamSendsAKeepalive(t *testing.T) {
 	before := changes.Keepalive
 	changes.Keepalive = 50 * time.Millisecond
