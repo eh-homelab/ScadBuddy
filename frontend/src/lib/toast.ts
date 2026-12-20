@@ -33,6 +33,9 @@ function publish(next: readonly Toast[]): void {
 
 const holds = new Map<number, Set<'hover' | 'focus'>>()
 
+/** Whether a toast is hovered or focused, so its timer waits ({@link holdToast}). */
+export const isToastHeld = (id: number): boolean => (holds.get(id)?.size ?? 0) > 0
+
 /** Holds a toast's timer while it is hovered or focused (WCAG 2.2.1); {@link releaseToast} restarts it once neither is. */
 export function holdToast(id: number, by: 'hover' | 'focus'): void {
   holds.set(id, (holds.get(id) ?? new Set()).add(by))
@@ -61,7 +64,7 @@ export function dismissToast(id: number): void {
  * Shows a toast bottom-right for `ms` ({@link TOAST_MS} by default); a `<Toasts />` host must be
  * mounted. Returns its id, for {@link dismissToast}. With a `key` that a shown toast has, that
  * toast takes the new one's text, adds its `count` (1 by default) and starts its time again,
- * unless it is held (#3189). A `title` function is given the total count.
+ * unless it is held (#3189).
  */
 export function toast({
   title,
@@ -72,7 +75,7 @@ export function toast({
   key,
   count = 1,
 }: {
-  title: string | ((count: number) => string)
+  title: string
   href?: string
   detail?: string
   actions?: readonly ToastAction[]
@@ -82,17 +85,16 @@ export function toast({
 }): number {
   const shown = key === undefined ? undefined : toasts.find((one) => one.key === key)
   const total = (shown?.count ?? 0) + count
-  const text = typeof title === 'function' ? title(total) : title
   if (shown) {
-    publish(toasts.map((one) => (one === shown ? { ...one, title: text, href, detail, actions, ms, count: total } : one)))
-    if (!holds.get(shown.id)?.size) {
+    publish(toasts.map((one) => (one === shown ? { ...one, title, href, detail, actions, ms, count: total } : one)))
+    if (!isToastHeld(shown.id)) {
       clearTimeout(timers.get(shown.id))
       timers.set(shown.id, setTimeout(() => dismissToast(shown.id), ms))
     }
     return shown.id
   }
   const id = nextId++
-  publish([...toasts, { id, title: text, href, detail, actions, ms, key, count: total }])
+  publish([...toasts, { id, title, href, detail, actions, ms, key, count: total }])
   timers.set(id, setTimeout(() => dismissToast(id), ms))
   return id
 }
