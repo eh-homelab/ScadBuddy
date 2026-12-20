@@ -37,9 +37,12 @@ from scadbuddy.auth.service_credentials import (
     TokenReader,
 )
 from scadbuddy.auth.start_check import LoginNotUsableError
-from scadbuddy.core.secrets import SecretKeyError, load_kek
+from scadbuddy.core.secrets import Kek, SecretKeyError, load_kek
 from scadbuddy.core.settings import AuthMode, Settings
+from scadbuddy.library.settings_store import settings_kek
 from scadbuddy.main import create_app
+from scadbuddy.payments import component as payments_component
+from scadbuddy.printers import component as printers_component
 from tests.api.test_customers import ADA
 from tests.auth.fake_oidc import CLIENT_ID, CLIENT_SECRET, ISSUER, FakeIssuer
 
@@ -476,18 +479,30 @@ def test_a_device_request_does_not_read_the_previous_kek_file(
     )
     with TestClient(app, base_url=PUBLIC) as client:
         previous.write_text("not a key")
+        # Other components read it at build through the cached `settings_kek`: cleared,
+        # a read at request time would see the spoiled file.
+        settings_kek.cache_clear()
         task = str(uuid.uuid4())
         answered = _answer(client, task, _assertion(old_key, task))
         assert answered.status_code == 404, answered.text
 
 
 def test_a_malformed_previous_kek_fails_the_start(
-    settings: Settings, issuer: FakeIssuer, tmp_path: Path
+    settings: Settings, issuer: FakeIssuer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#11070: a bad `SCADBUDDY_SECRET_KEY_PREVIOUS_FILE` stops the start, never a device
-    request after it."""
+    request after it, and the auth component's own read is what stops it."""
     malformed = tmp_path / "previous-kek"
     malformed.write_text("not a key")
     _configure(settings, issuer)
-    with pytest.raises(SecretKeyError):
+
+    def without_previous(path: Path | None) -> Kek | None:
+        return None if path == malformed else settings_kek(path)
+
+    # The printers and payments components read it at build too: without them, only
+    # `AuthComponent.read_previous_kek` is left to fail the start.
+    monkeypatch.setattr(printers_component, "settings_kek", without_previous)
+    monkeypatch.setattr(payments_component, "settings_kek", without_previous)
+    with pytest.raises(SecretKeyError) as failed:
         _start(_app(settings, "enforce", issuer.transport(), secret_key_previous_file=malformed))
+    assert any(entry.name == "read_previous_kek" for entry in failed.traceback)

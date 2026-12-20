@@ -22,7 +22,7 @@ from contextlib import (
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from scadbuddy.core.config import DEFAULT_READ_MAX_OBJECTS, Config
 from scadbuddy.core.fontconfig import env_for
@@ -35,7 +35,7 @@ from scadbuddy.core.paths import (
     model_path,
     result_name,
 )
-from scadbuddy.core.tracing import annotate, failure_class, span
+from scadbuddy.core.tracing import failure_class, span
 from scadbuddy.library.assets import UsesAssets, file_assets
 from scadbuddy.library.fonts import (
     GLYPH_CHECK_TIMEOUT,
@@ -1511,6 +1511,14 @@ async def _thread_to_end[T](fn: Callable[..., T], /, *args: Any, **kwargs: Any) 
         raise
 
 
+class FinishedPiece(NamedTuple):
+    """What :func:`finish_piece_stage` made: the result, and the faces of every
+    positive part on every plate, for the activity's span (spec 2026-10-01 §6)."""
+
+    result: JobResult
+    triangle_count: int
+
+
 async def finish_piece_stage(
     prepared: Prepared,
     params: Mapping[str, ParamValue],
@@ -1524,23 +1532,13 @@ async def finish_piece_stage(
     stage: Callable[[RenderStage], AbstractContextManager[None]] = no_stage,
     schema: CustomizerSchema | None = None,
     blobs_root: Path | None = None,
-) -> JobResult:
+) -> FinishedPiece:
     """The cover images and `MODEL_NAME`, from `LAYOUT_NAME` and `PREVIEW_NAME` in
     ``work``. ``schema`` is the one the render used, when the caller derived it
     under its lease; otherwise it is derived here. ``blobs_root`` is the blob store's
     root when ``work`` is a piece's directory (`result_name`, #7318); the data volume's
     ``blobs/`` by default."""
     layout = await asyncio.to_thread(PlateLayout.load, work / LAYOUT_NAME)
-    annotate(
-        {
-            "triangle_count": sum(
-                len(part.mesh.faces)
-                for plate in layout.plates
-                for part in plate.parts
-                if not part.negative
-            )
-        }
-    )
     if schema is None:
         schema = await cached_schema(prepared.scad, prepared.schema_cache, config=config)
     # Exit 0 with the picture missing is otherwise invisible: the preview simply
@@ -1581,7 +1579,7 @@ async def finish_piece_stage(
         )
 
     root = blobs_root or paths.blobs
-    return JobResult(
+    result = JobResult(
         model_3mf=result_name(model_3mf, blobs_root=root, data_root=paths.root),
         preview_glb=result_name(work / PREVIEW_NAME, blobs_root=root, data_root=paths.root),
         source_version=prepared.version,
@@ -1596,6 +1594,10 @@ async def finish_piece_stage(
         notes=list(output.notes),
         libraries=list(prepared.libraries),
     )
+    triangles = sum(
+        len(part.mesh.faces) for plate in layout.plates for part in plate.parts if not part.negative
+    )
+    return FinishedPiece(result, triangles)
 
 
 async def render_job(
@@ -1651,7 +1653,7 @@ async def render_job(
             await _render_solids(
                 prepared, schema, params, job.params, work, output, config=config, stage=stage
             )
-    result = await finish_piece_stage(
+    finished = await finish_piece_stage(
         prepared,
         job.params,
         work,
@@ -1663,7 +1665,7 @@ async def render_job(
         stage=stage,
         schema=schema,
     )
-    return result, output.log_tail
+    return finished.result, output.log_tail
 
 
 #: What Retry-After says: a render's typical time, before the queue is measured.
