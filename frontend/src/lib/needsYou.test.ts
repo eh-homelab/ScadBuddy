@@ -252,6 +252,34 @@ describe('useTaskStills', () => {
     expect(reads).toBe(seen)
   })
 
+  it('keeps one chain of reads when it turns off and on while a read is in flight', async () => {
+    taskStillFollow.intervalMs = 10
+    taskStillFollow.reads = 3
+    let reads = 0
+    let release = () => {}
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    server.use(
+      http.get('/api/v1/tasks/:id/camera-still', async () => {
+        reads += 1
+        if (reads === 1) await held
+        return HttpResponse.json({ status: 404, reason: 'no_still' }, { status: 404 })
+      }),
+    )
+    const tasks = [camera('t1')]
+    const { rerender } = renderHook(({ on }) => useTaskStills(tasks, on), { initialProps: { on: true } })
+    await waitFor(() => expect(reads).toBe(1))
+    rerender({ on: false })
+    rerender({ on: true })
+    // The new chain reads its three times while the first read is still held.
+    await waitFor(() => expect(reads).toBe(4))
+    release()
+    await act(() => new Promise((resolve) => setTimeout(resolve, 100)))
+    // The first read's answer starts no second chain.
+    expect(reads).toBe(4)
+  })
+
   it('reads nothing when off, for a task with no camera, or for an old task', async () => {
     let reads = 0
     server.use(

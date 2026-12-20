@@ -398,21 +398,23 @@ export const taskStillFollow = { intervalMs: 5000, reads: 12, youngMs: 2 * 60_00
  */
 export function useTaskStills(tasks: readonly TaskQuestion[] | null, enabled: boolean): ReadonlyMap<string, string> {
   const [stills, setStills] = useState<ReadonlyMap<string, string>>(() => new Map())
-  const followed = useRef(new Map<string, ReturnType<typeof setTimeout> | null>())
+  // Each task's chain of reads, by task: a read's answer goes on only while its chain is the
+  // task's entry, so a chain the effect dropped (off, then on again) schedules nothing.
+  const followed = useRef(new Map<string, { timer: ReturnType<typeof setTimeout> | null }>())
 
   useEffect(() => {
     const live = followed.current
     if (!enabled) {
       // Off stops each task's reads: no timer fires, and a read in flight schedules none.
-      for (const timer of live.values()) if (timer !== null) clearTimeout(timer)
+      for (const chain of live.values()) if (chain.timer !== null) clearTimeout(chain.timer)
       live.clear()
       return
     }
     if (tasks === null) return
     const listed = new Set(tasks.map((t) => t.id))
-    for (const [id, timer] of live) {
+    for (const [id, chain] of live) {
       if (listed.has(id)) continue
-      if (timer !== null) clearTimeout(timer)
+      if (chain.timer !== null) clearTimeout(chain.timer)
       live.delete(id)
     }
     setStills((now) => {
@@ -422,21 +424,22 @@ export function useTaskStills(tasks: readonly TaskQuestion[] | null, enabled: bo
     for (const task of tasks) {
       if (live.has(task.id) || taskCameraPrinter(task) === null) continue
       if (Date.now() - Date.parse(task.created_at) > taskStillFollow.youngMs) continue
-      live.set(task.id, null)
+      const chain: { timer: ReturnType<typeof setTimeout> | null } = { timer: null }
+      live.set(task.id, chain)
       const read = (left: number) => {
         // A failed read is read again, as a still not made yet is.
         void taskStill(task.id)
           .catch(() => null)
           .then((still) => {
-            if (!live.has(task.id)) return
+            if (live.get(task.id) !== chain) return
+            chain.timer = null
             if (still?.url) {
               const url = still.url
-              live.set(task.id, null)
               setStills((now) => new Map(now).set(task.id, url))
               return
             }
             if (still || left <= 1) return
-            live.set(task.id, setTimeout(() => read(left - 1), taskStillFollow.intervalMs))
+            chain.timer = setTimeout(() => read(left - 1), taskStillFollow.intervalMs)
           })
       }
       read(taskStillFollow.reads)
@@ -446,7 +449,7 @@ export function useTaskStills(tasks: readonly TaskQuestion[] | null, enabled: bo
   useEffect(() => {
     const live = followed.current
     return () => {
-      for (const timer of live.values()) if (timer !== null) clearTimeout(timer)
+      for (const chain of live.values()) if (chain.timer !== null) clearTimeout(chain.timer)
       live.clear()
     }
   }, [])
