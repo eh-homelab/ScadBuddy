@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -1040,15 +1041,25 @@ func TestTheUploadersStatesKeepLittlePerFile(t *testing.T) {
 		s.UploadedBytes, s.Generation = 4096, 1
 		s.LastChunk = &registry.Chunk{Offset: 2048, Size: 2048, SHA256: digest}
 	}
+	// The smallest of several measures: another goroutine of the test binary may allocate
+	// while one runs, which only adds to it.
 	retained := func(keep func() any) uint64 {
-		var before, after runtime.MemStats
-		runtime.GC()
-		runtime.ReadMemStats(&before)
-		kept := keep()
-		runtime.GC()
-		runtime.ReadMemStats(&after)
-		runtime.KeepAlive(kept)
-		return (after.HeapAlloc - before.HeapAlloc) / n
+		least := uint64(math.MaxUint64)
+		for range 5 {
+			var before, after runtime.MemStats
+			runtime.GC()
+			runtime.ReadMemStats(&before)
+			kept := keep()
+			runtime.GC()
+			runtime.ReadMemStats(&after)
+			runtime.KeepAlive(kept)
+			if after.HeapAlloc > before.HeapAlloc {
+				least = min(least, (after.HeapAlloc-before.HeapAlloc)/n)
+			} else {
+				least = 0
+			}
+		}
+		return least
 	}
 	// The baseline is core's states as the registry client decodes them, by the same key.
 	whole := retained(func() any {
@@ -1062,16 +1073,16 @@ func TestTheUploadersStatesKeepLittlePerFile(t *testing.T) {
 		}
 		return m
 	})
-	u := New(jsonCore{core}, "m", Options{})
 	kept := retained(func() any {
+		u := New(jsonCore{core}, "m", Options{})
 		if err := u.load(context.Background()); err != nil {
 			t.Fatal(err)
 		}
+		if len(u.states) != n {
+			t.Fatalf("%d states", len(u.states))
+		}
 		return u
 	})
-	if len(u.states) != n {
-		t.Fatalf("%d states", len(u.states))
-	}
 	// A difference, not a ratio: the race detector adds the same bytes per file to both.
 	if kept+150 > whole {
 		t.Fatalf("the uploader keeps %d bytes per file; core's decoded states take %d", kept, whole)
