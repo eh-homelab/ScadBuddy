@@ -11,7 +11,7 @@ Go's JSON as its model (`inventory/purchasing_models.py`), or 202 `OperationAcce
 the write takes longer than 15 s. Go's problems pass through with their codes. Every write
 takes an `Idempotency-Key`. The file upload stays in this process (the blob API, R-K3-9);
 Go records its key. The filament routes (`api/filament_purchasing.py`) are the same
-writes under the filament contract (R-K3-8).
+writes under the filament contract.
 
 No ``from __future__ import annotations``: FastAPI reads the dependency annotations at
 runtime (``api/components.py``).

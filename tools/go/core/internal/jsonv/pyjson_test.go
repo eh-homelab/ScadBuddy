@@ -49,6 +49,24 @@ func TestLoadsPydanticWritesAnOutOfRangeFloatAsNull(t *testing.T) {
 	}
 }
 
+// TestLoadsPydanticWritesAnUnderflowingFloatAsZero holds LoadsPydantic to FastAPI's answer
+// for a float too small for float64, measured 2026-12-20 as the test above: json.loads reads
+// it as a signed zero, and pydantic writes 0.0 or -0.0.
+func TestLoadsPydanticWritesAnUnderflowingFloatAsZero(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{"1e-400", "0.0"}, {"-1e-400", "-0.0"},
+		{"[1e-400,-1e-400,1.5]", "[0.0,-0.0,1.5]"},
+	} {
+		v, err := LoadsPydantic([]byte(c.in))
+		if err != nil {
+			t.Fatalf("%s: %v", c.in, err)
+		}
+		if got := Dumps(v); got != c.want {
+			t.Errorf("%s: got %s, want %s", c.in, got, c.want)
+		}
+	}
+}
+
 // TestUnstorableIsPythons holds Unstorable to json_values.py unstorable's first problem:
 // backend/tests/tasks/test_validate.py reads the same vectors (#9922).
 func TestUnstorableIsPythons(t *testing.T) {

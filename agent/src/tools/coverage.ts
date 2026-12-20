@@ -166,7 +166,7 @@ export const NOT_A_TOOL: readonly { operation: Operation; reason: string }[] = [
   ).map((operation) => ({
     operation,
     reason:
-      "The filament contract of a purchasing route (#9006, K3, R-K3-8). It reaches the same Go write or read as its /api/v1/inventory route, which the purchasing tools call (tools/purchasing.ts).",
+      "The filament contract of a purchasing route (#9006, K3). It reaches the same Go write or read as its /api/v1/inventory route, which the purchasing tools call (tools/purchasing.ts).",
   })),
   ...(
     [

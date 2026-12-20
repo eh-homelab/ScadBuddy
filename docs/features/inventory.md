@@ -210,7 +210,7 @@ invoice lines and line links (`tools/go/core/internal/inventory/store`). Each wr
 Standalone Activity `inventory.<Name>` on the queue `inventory`; each read is a core CRUD
 route. `api/inventory_purchasing.py` serves `/api/v1/inventory/suppliers`, `/invoices`,
 `/invoice-lines`, `/prices` and an item's price history. `api/filament_purchasing.py` keeps
-the `/api/v1/filament/*` contract (R-K3-8).
+the `/api/v1/filament/*` contract.
 
 **One line model** (ruling 6 of #7068). Every line has the same fields: `kind` (`stock`,
 `expense` or `asset`), an `item_id` of any kind or a `proposed_item`, an `offer_id`,

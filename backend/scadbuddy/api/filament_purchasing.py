@@ -4,7 +4,7 @@ shopping list.
 
 Since K3 (#9006, layer 5) scadbuddy-core owns the suppliers, offers, price points and
 invoices for every item (`api/inventory_purchasing.py` is the generic contract). These
-routes keep the filament contract (`filament/purchasing_models.py`) (R-K3-8): each
+routes keep the filament contract (`filament/purchasing_models.py`): each
 parses its request, reads Go's CRUD route or starts Go's activity on the queue `inventory`
 (`inventory/core_client.py`), and answers Go's JSON mapped to the filament models
 (`filament/purchasing_projection.py`), or 202 `OperationAccepted` when a write takes longer
