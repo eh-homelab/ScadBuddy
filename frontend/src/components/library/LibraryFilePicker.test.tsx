@@ -415,4 +415,22 @@ describe('LibraryFilePicker (#7337)', () => {
     expect(screen.queryByRole('dialog', { name: 'Browse library files' })).not.toBeInTheDocument()
     expect(readRecent()[0]?.id).toBe(141)
   })
+
+  it('reads a Recent file again when the browse dialog chooses it, and drops one that is gone (#7338)', async () => {
+    const first = draw()
+    await first.user.type(first.field, 'keychain')
+    await first.user.click(within(await section('Best matches')).getByRole('option', { name: 'keychain-reagan.3mf' }))
+    first.unmount()
+
+    vi.spyOn(api, 'getLibraryFile').mockRejectedValue(new ApiError(404, 'Not Found'))
+    const { user, onChoose } = draw()
+    await user.click(screen.getByRole('button', { name: 'Browse all files' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Browse library files' })
+    await user.click(within(dialog).getByRole('button', { name: 'Recent' }))
+    await user.click(await within(dialog).findByRole('button', { name: 'keychain-reagan.3mf' }))
+    await user.click(within(dialog).getByRole('button', { name: 'Choose' }))
+    expect(await screen.findByRole('status')).toHaveTextContent('keychain-reagan.3mf is no longer in this library, so it left Recent.')
+    expect(onChoose).not.toHaveBeenCalled()
+    expect(readRecent().some((file) => file.id === 140)).toBe(false)
+  })
 })

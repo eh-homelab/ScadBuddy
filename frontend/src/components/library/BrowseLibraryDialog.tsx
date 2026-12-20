@@ -96,7 +96,8 @@ export function BrowseLibraryDialog({
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
-  onChoose: (file: LibraryPick) => void
+  /** `fromRecent`: the file came from the Recent place, so the picker reads it again first. */
+  onChoose: (file: LibraryPick, fromRecent: boolean) => void
   /** Only the files this keeps are listed. */
   keep?: (file: LibraryPick) => boolean
   /** Only files of these types are listed; the type filter offers only these. */
@@ -116,6 +117,8 @@ export function BrowseLibraryDialog({
   const [error, setError] = useState<{ key: string; message: string } | null>(null)
   const [loadingMore, setLoadingMore] = useState(false)
   const [attempt, setAttempt] = useState(0)
+  const [treeFailed, setTreeFailed] = useState(false)
+  const [treeAttempt, setTreeAttempt] = useState(0)
 
   const typeFilter: LibrarySearchType[] = type ? [type] : [...(types ?? [])]
   const words = useDebounced(text, SEARCH_DEBOUNCE_MS).trim().split(/\s+/).filter(Boolean).slice(0, WORDS_MAX)
@@ -148,13 +151,17 @@ export function BrowseLibraryDialog({
     if (!open) return
     let live = true
     api.listLibraryPage({ folderId: null, all: true }, { limit: 1 }).then(
-      (listing) => live && setFolders(listing.folders ?? []),
-      () => undefined,
+      (listing) => {
+        if (!live) return
+        setFolders(listing.folders ?? [])
+        setTreeFailed(false)
+      },
+      () => live && setTreeFailed(true),
     )
     return () => {
       live = false
     }
-  }, [open])
+  }, [open, treeAttempt])
 
   useEffect(() => {
     if (!open) return
@@ -167,6 +174,7 @@ export function BrowseLibraryDialog({
           if (!live) return
           const path = pathOf(place.id)
           setFolders(listing.folders ?? [])
+          setTreeFailed(false)
           const files = listing.files ?? []
           setShown({ key, rows: files.map((entry) => ({ file: fromEntry(entry, path), matches: [] })), after: files.at(-1)?.id ?? null, cursor: null, total: listing.total })
           setError(null)
@@ -237,6 +245,8 @@ export function BrowseLibraryDialog({
   // Best match orders a search; a folder or a place has none, so it lists by name.
   const sortBy: Sort = sort === 'best' && !searching ? 'name' : sort
   const shownRows = rows ? sorted(rows, sortBy) : null
+  // A folder is read a page at a time: a sort or a type filter acts on the files read so far.
+  const readSoFar = current?.rows.length ?? 0
 
   const projects = useMemo(() => {
     const byProject = new Map<number, LibraryFolderView>()
@@ -262,7 +272,7 @@ export function BrowseLibraryDialog({
   }
 
   function choose(file: LibraryPick) {
-    onChoose(file)
+    onChoose(file, place.kind === 'recent')
     onOpenChange(false)
   }
 
@@ -305,6 +315,14 @@ export function BrowseLibraryDialog({
               </PlaceGroup>
             )}
             <PlaceGroup name="Folders">
+              {treeFailed && (
+                <div role="alert" className="flex flex-col items-start gap-1 text-[12px] text-warn">
+                  Could not read the folders.
+                  <Button type="button" size="sm" variant="outline" onClick={() => setTreeAttempt((n) => n + 1)}>
+                    Read again
+                  </Button>
+                </div>
+              )}
               <LibraryTree
                 folders={folders}
                 selected={place.kind === 'folder' ? place.id : -1}
@@ -386,7 +404,13 @@ export function BrowseLibraryDialog({
                 <p className="text-[13px] text-muted-foreground">Reading…</p>
               ) : shownRows.length === 0 ? (
                 <p className="text-[13px] text-muted-foreground">
-                  {searching ? 'No file here matches.' : place.kind === 'recent' ? 'No file chosen in this browser yet.' : 'This folder has no file to list.'}
+                  {more
+                    ? `None of the ${readSoFar} files read so far is listed here. Show more reads the rest.`
+                    : searching
+                      ? 'No file here matches.'
+                      : place.kind === 'recent'
+                        ? 'No file chosen in this browser yet.'
+                        : 'This folder has no file to list.'}
                 </p>
               ) : (
                 <ul aria-label="Files" className={view === 'cards' ? 'grid grid-cols-[repeat(auto-fill,minmax(10rem,1fr))] gap-2' : 'flex flex-col'}>
@@ -402,6 +426,11 @@ export function BrowseLibraryDialog({
                     />
                   ))}
                 </ul>
+              )}
+              {more && failed === null && sortBy !== 'best' && shownRows !== null && shownRows.length > 1 && (
+                <p data-testid="browse-sorted-so-far" className="mt-3 text-[12px] text-muted-foreground">
+                  {`Sorted among the ${readSoFar} files read so far. Show more reads the rest.`}
+                </p>
               )}
               {more && failed === null && (
                 <Button type="button" variant="outline" size="sm" className="mt-3" disabled={loadingMore} onClick={() => void showMore()}>

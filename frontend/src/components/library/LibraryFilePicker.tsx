@@ -559,7 +559,7 @@ export function LibraryFilePicker({
           keep={keep}
           types={types}
           suggested={suggested}
-          onChoose={(file) => void choose({ file, matches: [] })}
+          onChoose={(file, fromRecent) => void choose({ file, matches: [] }, fromRecent)}
         />
       )}
     </div>

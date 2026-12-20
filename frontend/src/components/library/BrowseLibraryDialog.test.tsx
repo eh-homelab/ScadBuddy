@@ -2,6 +2,7 @@ import { screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { setLibrarySearchServed } from '../../mocks/features/librarySearch'
 import { server } from '../../mocks/server'
+import { api } from '../../api/client'
 import { renderPage } from '../../test/utils'
 import { BROWSE_VIEW_KEY, BrowseLibraryDialog } from './BrowseLibraryDialog'
 import { rememberRecent, fromSuggestion, type LibraryPick } from './libraryPick'
@@ -44,7 +45,7 @@ describe('BrowseLibraryDialog (#7338)', () => {
     await user.click(within(dialog).getByRole('button', { name: 'drawer-label.3mf' }))
     expect(within(dialog).getByTestId('browse-picked')).toHaveTextContent('drawer-label.3mfSpec / MakerWorld / Work')
     await user.click(within(dialog).getByRole('button', { name: 'Choose' }))
-    expect(onChoose).toHaveBeenCalledWith(expect.objectContaining({ id: 120, folder_path: ['Spec', 'MakerWorld', 'Work'] }))
+    expect(onChoose).toHaveBeenCalledWith(expect.objectContaining({ id: 120, folder_path: ['Spec', 'MakerWorld', 'Work'] }), false)
     expect(onOpenChange).toHaveBeenCalledWith(false)
   })
 
@@ -100,8 +101,24 @@ describe('BrowseLibraryDialog (#7338)', () => {
     const { user, dialog } = draw()
     await user.click(await within(dialog).findByRole('treeitem', { name: 'Bulk' }))
     expect(names(await files(dialog))).toHaveLength(60)
+    // The sort acts on the files read so far, and says so.
+    expect(within(dialog).getByTestId('browse-sorted-so-far')).toHaveTextContent('Sorted among the 60 files read so far.')
     await user.click(within(dialog).getByRole('button', { name: 'Show more' }))
     expect(await within(dialog).findByRole('button', { name: 'part-60.3mf' })).toBeInTheDocument()
+  })
+
+  it('says when the folders could not be read, and reads them again', async () => {
+    let fail = true
+    const real = api.listLibraryPage
+    vi.spyOn(api, 'listLibraryPage').mockImplementation((query, page) =>
+      fail && query.folderId === null ? Promise.reject(new Error('offline')) : real(query, page),
+    )
+    const { user, dialog } = draw({ suggested: [] })
+    const alert = (await within(dialog).findByText('Could not read the folders.')).closest('[role="alert"]') as HTMLElement
+    fail = false
+    await user.click(within(alert).getByRole('button', { name: 'Read again' }))
+    expect(await within(dialog).findByRole('treeitem', { name: 'Spec' })).toBeInTheDocument()
+    expect(within(dialog).queryByText('Could not read the folders.')).not.toBeInTheDocument()
   })
 
   it('opens on the suggested files, lists Recent and keeps only the files the caller keeps', async () => {
