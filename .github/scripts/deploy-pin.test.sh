@@ -688,6 +688,16 @@ if run "$(deployment scadbuddy "$IMAGE:$old" "$agent")"; then
 else
   fail "three camera-edge lines: step failed: $(grep '::error' "$work/log")"
 fi
+# A third line that differs from the first two fails as two that differ do.
+cam_edge_content=$(printf '%s\n' "# Pinned by digest, the build of the API's sha-1111111." \
+  "$(deployment scadbuddy-camera-edge "$CAMERA_EDGE_IMAGE:$cam_old" "$CAMERA_EDGE_IMAGE:$cam_old" \
+    "$CAMERA_EDGE_IMAGE:sha-4444444@sha256:$(printf 'a0%.0s' {1..32})")")
+if run "$(deployment scadbuddy "$IMAGE:$old" "$agent")"; then
+  fail "three camera-edge lines, the third differs: step passed, expected an error"
+else
+  grep -q 'its camera-edge image lines differ' "$work/log" \
+    || fail "three camera-edge lines, the third differs: wrong error: $(grep '::error' "$work/log")"
+fi
 cam_edge_content=
 cam_edge_line="$CAMERA_EDGE_IMAGE:sha-4444444@sha256:$(printf 'a0%.0s' {1..32})"
 if CAMERA_EDGE_DIGEST="" run "$(deployment scadbuddy "$IMAGE:$old" "$agent")"; then
