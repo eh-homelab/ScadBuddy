@@ -324,6 +324,9 @@ def _item_body(body: ItemInput | InventoryItemPatch) -> dict[str, Any]:
 
 class ItemList(BaseModel):
     items: list[Item]
+    # Every item the filters select, `after` aside (#10911); null from a scadbuddy-core
+    # build that does not count them.
+    total: int | None = None
 
 
 @router.get(
@@ -340,9 +343,13 @@ class ItemList(BaseModel):
         "matches the name, the manufacturer or any property value, in any case; `low` "
         "keeps those at or below their `low_stock`; "
         "`compatible` those that name the printer model code; `archived` adds archived "
-        "items. Up to `limit` (1 to 5000, 1000 when absent)."
+        "items; `has_offer` keeps those with (true) or without (false) an unarchived offer; "
+        "`cost_unknown` those whose stock has (true) or has not (false) an unknown cost. "
+        "Up to `limit` (1 to 5000, 1000 when absent), by name; `after`, an item's id, starts "
+        "after that item, 409 `cursor_stale` when no item has it. `total` counts the items "
+        "the filters select, `after` aside (#10911)."
     ),
-    responses=codes(_UNAVAILABLE),
+    responses=codes((409, "`cursor_stale`"), _UNAVAILABLE),
 )
 async def list_items(
     inventory: InventoryDep,
@@ -352,6 +359,9 @@ async def list_items(
     low: bool = False,
     archived: bool = False,
     compatible: Annotated[str | None, Query(max_length=100, pattern=NO_NUL)] = None,
+    has_offer: bool | None = None,
+    cost_unknown: bool | None = None,
+    after: UUID | None = None,
     limit: Annotated[int, Query(ge=1, le=5000)] = 1000,
 ) -> ItemList:
     params = {
@@ -361,6 +371,9 @@ async def list_items(
         "low": low,
         "archived": archived,
         "compatible": compatible,
+        "has_offer": has_offer,
+        "cost_unknown": cost_unknown,
+        "after": after,
         "limit": limit,
     }
     return ItemList.model_validate(await inventory.core.read("/items", params=params))

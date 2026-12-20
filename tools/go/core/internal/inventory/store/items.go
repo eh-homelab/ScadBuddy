@@ -38,7 +38,10 @@ type Items struct {
 // ItemFilter is phase 2's list filters. Kind takes its descendants too unless Descendants
 // is false; Q matches the name, the manufacturer or a property value, in any case; Low only
 // items at or below their low_stock; Compatible those related to the model kind of that
-// code (by its name or the §8 id rule); Archived the archived ones too. Limit is 1 to 5000;
+// code (by its name or the §8 id rule); Archived the archived ones too; HasOffer, when set,
+// those with (true) or without (false) an unarchived offer; CostUnknown, when set, those
+// whose stock has (true) or has not (false) an unknown cost. After, an item's id, starts the
+// list after that item (#10911); an id no item has is 409 cursor_stale. Limit is 1 to 5000;
 // 0 is 1000.
 type ItemFilter struct {
 	Kind        string
@@ -47,7 +50,14 @@ type ItemFilter struct {
 	Low         bool
 	Archived    bool
 	Compatible  string
+	HasOffer    *bool
+	CostUnknown *bool
+	After       string
 	Limit       int
+}
+
+func cursorStale(id string) error {
+	return &Refused{Status: 409, Code: "cursor_stale", Detail: "no item to list after: " + id}
 }
 
 func itemNotFound(id string) error {
@@ -108,13 +118,13 @@ func escapeLike(s string) string {
 	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
 }
 
-// List is items by name, up to f.Limit.
-func (s *Items) List(ctx context.Context, q Querier, f ItemFilter) ([]wire.Item, error) {
+// List is items by name, up to f.Limit, and how many items the filters select, After aside.
+func (s *Items) List(ctx context.Context, q Querier, f ItemFilter) ([]wire.Item, int, error) {
 	if f.Limit == 0 {
 		f.Limit = 1000
 	}
 	if f.Limit < 1 || f.Limit > 5000 {
-		return nil, &Refused{Status: 422, Code: "bad_limit", Detail: fmt.Sprintf("a limit is 1 to 5000, not %d", f.Limit)}
+		return nil, 0, &Refused{Status: 422, Code: "bad_limit", Detail: fmt.Sprintf("a limit is 1 to 5000, not %d", f.Limit)}
 	}
 	var where []string
 	var args []any
@@ -155,11 +165,40 @@ func (s *Items) List(ctx context.Context, q Querier, f ItemFilter) ([]wire.Item,
 			" WHERE r.type_id = 'compatible_with' AND r.ended_at IS NULL"+
 			" AND mk.parent_id = 'printer' AND lower(mk.name) = lower(btrim("+code+")))")
 	}
+	if f.HasOffer != nil {
+		where = append(where, "(s.offer_count > 0) = "+arg(*f.HasOffer))
+	}
+	if f.CostUnknown != nil {
+		where = append(where, "s.cost_unknown = "+arg(*f.CostUnknown))
+	}
 	clause := ""
 	if len(where) > 0 {
 		clause = " WHERE " + strings.Join(where, " AND ")
 	}
-	return s.read(ctx, q, clause+" ORDER BY lower(s.name), s.id LIMIT "+arg(f.Limit), args...)
+	var total int
+	if err := q.QueryRow(ctx, "SELECT count(*) FROM ("+itemsBase+") s"+clause, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	if f.After != "" {
+		if !uuidText.MatchString(f.After) {
+			return nil, 0, cursorStale(f.After)
+		}
+		var name string
+		if err := q.QueryRow(ctx, "SELECT lower(name) FROM items WHERE id = $1::uuid", f.After).Scan(&name); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil, 0, cursorStale(f.After)
+			}
+			return nil, 0, err
+		}
+		keyset := "(lower(s.name), s.id) > (" + arg(name) + ", " + arg(f.After) + "::uuid)"
+		if clause == "" {
+			clause = " WHERE " + keyset
+		} else {
+			clause += " AND " + keyset
+		}
+	}
+	items, err := s.read(ctx, q, clause+" ORDER BY lower(s.name), s.id LIMIT "+arg(f.Limit), args...)
+	return items, total, err
 }
 
 // Get is the item, or item_not_found.

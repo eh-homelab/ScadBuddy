@@ -36,7 +36,8 @@ import (
 // K3's shopping list codes (plan Task 12): shopping_item_not_found (404) and
 // bad_shopping_ref (422); cost per unit's cost_too_high (422, plan Task 13). A receive of
 // owed units (#8778 Ruling D7): more_than_owed (409, with owed_units), and
-// owed_units_unavailable (503) for a line that owes units before the API's migration.
+// owed_units_unavailable (503) for a line that owes units before the API's migration. The
+// item list's cursor_stale (409, #10911): its after names no item.
 var Codes = map[string]int{
 	// 404
 	"kind_not_found": 404, "item_not_found": 404, "lot_not_found": 404, "unit_not_found": 404,
@@ -53,6 +54,7 @@ var Codes = map[string]int{
 	"invoice_no_lines": 409, "invoice_supplier_archived": 409, "invoice_currency": 409, "invoice_not_reconciled": 409,
 	"invoice_line_refused": 409, "invoice_line_over_adopted": 409, "invoice_not_confirmed": 409, "link_currency": 409, "link_order_not_submitted": 409,
 	"spool_refused": 409, "spool_type_refused": 409, "zero_cost_line_needs_value": 409, "more_than_owed": 409,
+	"cursor_stale": 409,
 	// 422
 	"kind_cycle": 422, "bad_quantity": 422, "bad_property_schema": 422, "bad_entity_ref": 422,
 	"unknown_entity_kind": 422, "steps_invalid": 422, "class_changed": 422, "class_open": 422,

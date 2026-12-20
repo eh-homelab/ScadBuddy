@@ -98,6 +98,7 @@ const INVENTORY_MESSAGES: Record<string, string> = {
   spool_refused: 'A spool on this invoice cannot be written. Check the spool and its type, then try again.',
   spool_type_refused: 'A new spool type on this invoice cannot be made. Check its code and names, then try again.',
   more_than_owed: 'That is more units than the line still owes. Receive at most the units it owes.',
+  cursor_stale: 'The list changed while you paged through it. Go back to the first page.',
   // 422
   kind_cycle: 'A kind cannot be under itself or under one of its own kinds. Choose another parent.',
   bad_quantity: 'Enter a quantity above 0.',
