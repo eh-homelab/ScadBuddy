@@ -970,6 +970,20 @@ describe('mock media routes, as api/media.py holds them (#274)', () => {
     expect(reset.sources?.media_upload_max_bytes).toBe('default')
   })
 
+  it.each([
+    [0, 'Input should be greater than or equal to 1'],
+    [17, 'Input should be less than or equal to 16'],
+  ])('refuses %s uploads at once as the backend does, and stores nothing (#10882)', async (value, msg) => {
+    const response = await fetch('/api/v1/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ media_uploads_at_once: value }),
+    })
+    expect(response.status).toBe(422)
+    expect(await response.json()).toMatchObject({ errors: [{ loc: ['body', 'media_uploads_at_once'], msg }] })
+    expect((await api.getSettings()).media_uploads_at_once).toBe(4)
+  })
+
   it('echoes the caller\'s normalised inputs on a submit, as RenderAccepted does (#904)', async () => {
     const accepted = await api.render('name-keychain', { params: { name: 'Echo' }, tab: 'a' })
     expect(accepted.inputs).toEqual({ params: { name: 'Echo' }, tab: 'a', v: 0 })
