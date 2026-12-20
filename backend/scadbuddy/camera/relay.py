@@ -63,6 +63,7 @@ from scadbuddy.camera.process import (
     HOOK_HOST,
     HOOK_PORT,
     healthy,
+    hook_command,
     main_with,
     serve_health,
     serve_local,
@@ -386,8 +387,8 @@ class Relay:
             "sourceOnDemand": False,
             # MediaMTX expands $MTX_PATH itself, with no shell (measured 2026-11-24 UTC on
             # v1.21.4). The older runOnReady/runOnNotReady are deprecated in favour of these.
-            "runOnAvailable": f"curl -fsS -X POST {self._hook_url}/$MTX_PATH/ready",
-            "runOnUnavailable": f"curl -fsS -X POST {self._hook_url}/$MTX_PATH/not_ready",
+            "runOnAvailable": hook_command(f"{self._hook_url}/$MTX_PATH/ready"),
+            "runOnUnavailable": hook_command(f"{self._hook_url}/$MTX_PATH/not_ready"),
         }
 
     async def _existing(self) -> dict[str, dict[str, Any]]:

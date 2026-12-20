@@ -28,6 +28,19 @@ HOOK_HOST: Final = "127.0.0.1"
 HOOK_PORT: Final = 9091
 HEALTH_PORT: Final = 9090
 
+#: The longest one hook command (`hook_command`) waits for the hook server. MediaMTX waits
+#: for its running hooks when it stops, and a hook whose action waits for a busy controller
+#: kept a relay's MediaMTX from serving for minutes (#10980). The hook server still finishes
+#: the action after the command gives up.
+HOOK_MAX_SECONDS: Final = 5
+
+
+def hook_command(url: str) -> str:
+    """The command MediaMTX runs for a hook: a POST to ``url`` that gives up after
+    `HOOK_MAX_SECONDS`. MediaMTX splits it on spaces and runs it with no shell."""
+    return f"curl -fsS --max-time {HOOK_MAX_SECONDS} -X POST {url}"
+
+
 #: A hook request's method and target (``/path?query``) to the action that handles it, or
 #: ``None`` when no route takes the request.
 Route = Callable[[str, str], Callable[[], Awaitable[None]] | None]

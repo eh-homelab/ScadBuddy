@@ -62,7 +62,10 @@ flowchart LR
   (`api/crud_camera_relay.py`). It gives MediaMTX one RTSPS pull per printer through the
   control API, never through a file. The path name is the printer id. MediaMTX's
   `runOnAvailable` and `runOnUnavailable` hooks call the relay's hook server, and the relay
-  reports the feed state (`pulling`, `retrying`) to the API.
+  reports the feed state (`pulling`, `retrying`) to the API. Each hook command gives up after
+  `HOOK_MAX_SECONDS` (`backend/scadbuddy/camera/process.py` `hook_command`), so a stopping
+  MediaMTX never waits long on a busy controller; the hook server still finishes the action
+  (#10980).
 - **Three relays, one leader (#8717).** Three relay pods run, and each printer still has one
   camera client. Every `LEASE_TICK` (`backend/scadbuddy/camera/relay.py`) each relay asks core's `POST
   /api/v1/internal/crud/camera-relay/lease` (`tools/go/core/internal/camerarelay`, table

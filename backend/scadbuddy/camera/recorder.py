@@ -91,6 +91,7 @@ from scadbuddy.camera.process import (
     HOOK_HOST,
     HOOK_PORT,
     healthy,
+    hook_command,
     main_with,
     serve_health,
     serve_local,
@@ -389,9 +390,8 @@ class Recorder:
             "recordDeleteAfter": "0s",
             # MediaMTX expands the MTX_* variables itself, with no shell; the duration is in
             # seconds, such as "4.8" (measured 2026-11-24 UTC on v1.21.4).
-            "runOnRecordSegmentComplete": (
-                f"curl -fsS -X POST {self._hook_url}/$MTX_PATH"
-                "?duration=$MTX_SEGMENT_DURATION&file=$MTX_SEGMENT_PATH"
+            "runOnRecordSegmentComplete": hook_command(
+                f"{self._hook_url}/$MTX_PATH?duration=$MTX_SEGMENT_DURATION&file=$MTX_SEGMENT_PATH"
             ),
         }
 
