@@ -879,6 +879,39 @@ def test_a_configure_still_open_moves_the_link_when_it_ends(
 
 
 @respx.mock
+def test_a_configure_still_open_moves_the_link_the_watch_unloaded(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """While the configure runs, the printer's report shows the sent values: the watch
+    unloads the spool, as its fingerprint no longer matches. The run's end links it to the
+    tray again, as the watch is not a person."""
+    pid, spool, number, _ = _lan_answer_setup(client, monkeypatch, idle())
+    monkeypatch.setattr(lan_command_module, "LAN_ROUTE_WAIT_S", 0)
+    hold = threading.Event()
+    request = LanPrinter.request
+
+    async def held(self: LanPrinter, command: dict[str, Any], **kwargs: Any) -> Any:
+        await asyncio.to_thread(hold.wait, 30)
+        return await request(self, command, **kwargs)
+
+    monkeypatch.setattr(LanPrinter, "request", held)
+
+    response = client.post(LAN_TRAY, json={"spool_id": number}, headers=press())
+    assert response.status_code == 200, response.text
+    assert response.json()["configure"]["outcome"] == "pending"
+    shown = idle()
+    tray = shown["ams"]["ams"][0]["tray"][2]
+    tray["tray_color"], tray["cols"] = "112233FF", ["112233FF"]
+    printers_of(client).reports.put(pid, shown, datetime.now(UTC))
+    unloaded = _filament(client).spools.get(spool)
+    assert unloaded is not None and unloaded.location_id is None
+    hold.set()
+    _follows_done()
+
+    assert _holds_configured(client, pid, spool)
+
+
+@respx.mock
 @pytest.mark.parametrize("change", ["linked_another", "took_it_out"])
 def test_a_configure_still_open_leaves_a_tray_the_person_changed_meanwhile(
     client: TestClient, monkeypatch: pytest.MonkeyPatch, change: str

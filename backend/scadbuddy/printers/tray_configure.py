@@ -42,6 +42,7 @@ from scadbuddy.core.problems import ApiError
 from scadbuddy.filament import models as m
 from scadbuddy.filament.capture import BACKSTOP_ACTOR, WATCH_ACTOR
 from scadbuddy.filament.component import Filament
+from scadbuddy.filament.inventory import RECONCILE_ACTOR
 from scadbuddy.filament.presets import effective_k_values, effective_presets
 from scadbuddy.printers import ams_slots as sc
 from scadbuddy.printers.lan_command_models import LanCommandPending, LanCommandRun
@@ -95,8 +96,9 @@ class TrayConfigure(BaseModel):
 
 
 #: Moves of a configured spool that `_Relink` still re-links after: the report capture's
-#: (`filament/capture.py`), which unloads the spool once the tray shows the sent values.
-CAPTURE_ACTORS = (WATCH_ACTOR, BACKSTOP_ACTOR)
+#: (`filament/capture.py`), which unloads the spool once the tray shows the sent values,
+#: and the tray reconcile's (`FilamentInventory.reconcile_trays`).
+CAPTURE_ACTORS = (WATCH_ACTOR, BACKSTOP_ACTOR, RECONCILE_ACTOR)
 
 
 #: The command that writes the slot's material and colour, which a link's fingerprint holds.

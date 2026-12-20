@@ -866,7 +866,8 @@ class FilamentInventory:
     ) -> bool:
         """`link` ``spool_id`` to the tray again with what ``shown`` shows, only while the
         tray is still the one a link with ``seen`` made (#7641, the configured tray): the
-        spool is unarchived and keeps ``seen``'s fingerprint (or ``shown``'s), no other
+        spool is unarchived and keeps ``seen``'s fingerprint (or ``shown``'s, or none: the
+        capture's unload clears it), no other
         unarchived spool is placed at the tray, and each ``moved`` event of the spool after
         the ledger event ``mark`` (`event_mark`) is by an actor in ``moved_by``. Those are
         the report capture's actors, which unload the spool once the tray shows the sent
@@ -885,7 +886,7 @@ class FilamentInventory:
             _tray_lock(conn, printer_id, ams_id, tray_id)
             spool = conn.execute(
                 "SELECT 1 FROM filament_spools WHERE id = %s AND archived_at IS NULL"
-                " AND tray_fingerprint = ANY(%s)",
+                " AND (tray_fingerprint IS NULL OR tray_fingerprint = ANY(%s))",
                 (spool_id, prints),
             ).fetchone()
             other = conn.execute(
