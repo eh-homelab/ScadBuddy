@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import shutil
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
@@ -9,7 +11,13 @@ import httpx
 import pytest
 
 from scadbuddy.camera.mediamtx import MediaMtx
-from scadbuddy.camera.process import healthy, serve_health
+from scadbuddy.camera.process import (
+    HOOK_MAX_SECONDS,
+    healthy,
+    hook_command,
+    serve_health,
+    serve_local,
+)
 
 
 def mtx(status: int | None, running: tuple[str, ...] = ()) -> MediaMtx:
@@ -247,3 +255,38 @@ async def test_readyz_503_when_the_ready_check_fails() -> None:
         raise RuntimeError("boom")
 
     assert (await get("/readyz", yes, boom)).status_code == 503
+
+
+async def test_a_hook_command_gives_up_and_the_action_still_ends() -> None:
+    """MediaMTX waits for its running hooks when it stops (#10980). The command gives up
+    after `HOOK_MAX_SECONDS` on an action that waits for a busy controller, and the hook
+    server finishes the action after that."""
+    curl = shutil.which("curl")
+    assert curl is not None, "curl is not on PATH"
+    busy, ended = asyncio.Event(), asyncio.Event()
+
+    async def action() -> None:
+        await busy.wait()
+        ended.set()
+
+    server = await serve_local(lambda method, target: action, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    # MediaMTX expands $MTX_PATH and splits the command on spaces, with no shell.
+    command = hook_command(f"http://127.0.0.1:{port}/hook/$MTX_PATH/not_ready")
+    argv = command.replace("$MTX_PATH", "p1").split(" ")
+    start = time.monotonic()
+    proc = await asyncio.create_subprocess_exec(curl, *argv[1:])
+    try:
+        async with asyncio.timeout(HOOK_MAX_SECONDS + 10):
+            code = await proc.wait()
+        assert code != 0
+        assert time.monotonic() - start < HOOK_MAX_SECONDS + 3
+        busy.set()
+        async with asyncio.timeout(5):
+            await ended.wait()
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()
+        busy.set()
+        server.close()

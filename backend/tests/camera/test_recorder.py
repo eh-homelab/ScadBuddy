@@ -563,11 +563,11 @@ async def test_segment_hook_calls_the_given_url(tmp_path: Path, api: FakeCamera)
         hook_url="http://127.0.0.1:40002/segment",
     )
     assert recorder._conf(P1)["runOnRecordSegmentComplete"] == (
-        "curl -fsS -X POST http://127.0.0.1:40002/segment/$MTX_PATH"
+        "curl -fsS --max-time 5 -X POST http://127.0.0.1:40002/segment/$MTX_PATH"
         "?duration=$MTX_SEGMENT_DURATION&file=$MTX_SEGMENT_PATH"
     )
     assert rig.recorder._conf(P1)["runOnRecordSegmentComplete"].startswith(
-        "curl -fsS -X POST http://127.0.0.1:9091/segment/$MTX_PATH?"
+        "curl -fsS --max-time 5 -X POST http://127.0.0.1:9091/segment/$MTX_PATH?"
     )
 
 

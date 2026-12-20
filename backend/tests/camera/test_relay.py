@@ -120,8 +120,10 @@ async def test_reconcile_all_adds_and_removes() -> None:
     assert conf["source"] == "rtsps://bblp:12345678@10.0.0.5:322/streaming/live/1"
     assert conf["sourceFingerprint"] == FINGERPRINT
     assert conf["sourceOnDemand"] is False
-    assert conf["runOnAvailable"] == f"curl -fsS -X POST {HOOK_URL}/$MTX_PATH/ready"
-    assert conf["runOnUnavailable"] == f"curl -fsS -X POST {HOOK_URL}/$MTX_PATH/not_ready"
+    assert conf["runOnAvailable"] == f"curl -fsS --max-time 5 -X POST {HOOK_URL}/$MTX_PATH/ready"
+    assert (
+        conf["runOnUnavailable"] == f"curl -fsS --max-time 5 -X POST {HOOK_URL}/$MTX_PATH/not_ready"
+    )
     await subject.flushed()
     assert api.states("old") == ["stopped"]
 
@@ -132,9 +134,12 @@ async def test_hooks_call_the_given_url() -> None:
     subject = Relay(api.client(), mtx.client(), hook_url="http://127.0.0.1:40001/hook")
     await subject.reconcile_all()
     conf = mtx.paths["p1"]
-    assert conf["runOnAvailable"] == "curl -fsS -X POST http://127.0.0.1:40001/hook/$MTX_PATH/ready"
+    assert (
+        conf["runOnAvailable"]
+        == "curl -fsS --max-time 5 -X POST http://127.0.0.1:40001/hook/$MTX_PATH/ready"
+    )
     assert conf["runOnUnavailable"] == (
-        "curl -fsS -X POST http://127.0.0.1:40001/hook/$MTX_PATH/not_ready"
+        "curl -fsS --max-time 5 -X POST http://127.0.0.1:40001/hook/$MTX_PATH/not_ready"
     )
     await subject.aclose()
 
