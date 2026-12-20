@@ -221,6 +221,29 @@ describe('AnalyzerPanel', () => {
     expect(within(dialog).queryByRole('button', { name: 'Next place' })).toBeNull()
   })
 
+  it("shows a finding's one place on the model from its Where line (#10230)", async () => {
+    const floating: AnalyzerDiagnostic = {
+      ...overhangDiagnostic,
+      id: 'SB1005',
+      key: 'SB1005',
+      location: {
+        kind: 'mesh',
+        bbox: { min: [8, 2, 3], max: [10, 4, 3.2], size: [2, 2, 0.2] },
+        edges_truncated: false,
+        places: [
+          { bbox: { min: [8, 2, 3], max: [10, 4, 3.2], size: [2, 2, 0.2] }, centre: [9, 3, 3], height_mm: 3, area_mm2: 4 },
+        ],
+      },
+    }
+    reportWith([floating])
+    const { user } = renderPanel()
+    const finding = await screen.findByTestId('diagnostic-SB1005')
+    await user.click(within(finding).getByRole('button', { name: 'Show this finding on the model' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByTestId('place-view-text')).toHaveTextContent('x 9.0, y 3.0')
+    expect(within(dialog).getByTestId('place-view-text')).not.toHaveTextContent('Place 1 of 1')
+  })
+
   it('says nothing about the mesh for a print that does not repair it (#10191)', async () => {
     renderPanel()
     expect(await screen.findByTestId('checks-headline')).toBeVisible()

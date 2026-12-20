@@ -164,7 +164,7 @@ function DiagnosticItem({ diagnostic, scopes, decisions, target, request, onChan
       {diagnostic.location && (
         <p className="mt-0.5 text-[12px] text-subtle">
           Where: {describeLocation(diagnostic.location)}
-          {onShow && places.length <= 1 &&<ShowPlace label="Show this finding on the model" onShow={() => onShow(0)} />}
+          {onShow && places.length <= 1 && <ShowPlace label="Show this finding on the model" onShow={() => onShow(0)} />}
         </p>
       )}
       {places.length > 1 && (

@@ -709,12 +709,11 @@ def _placed(
     return moved, faces[:, ::-1] if mirrors else faces
 
 
-def _placed_z(archive: zipfile.ZipFile, assembly_ids: Sequence[str]) -> float | None:
+def _placed_z(root: ET.Element, assembly_ids: Sequence[str]) -> float | None:
     """The z a plate's one build item moves its model by; None for a plate of several
     build items (each object has its own) or an item with no readable transform."""
     if len(assembly_ids) != 1:
         return None
-    root = parse_model(archive, ROOT_MODEL_NAME).root
     for item in root.iter(f"{{{CORE_NS}}}item"):
         if item.get("objectid") != assembly_ids[0]:
             continue
@@ -732,7 +731,7 @@ _NO_TURN = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
 
 
 def _placed_offset(
-    archive: zipfile.ZipFile, assembly_ids: Sequence[str]
+    root: ET.Element, assembly_ids: Sequence[str]
 ) -> tuple[float, float, float] | None:
     """The move of a plate's build items, when each one only moves its object and all of
     them move it alike: what takes the analysis's coordinates to where the file places
@@ -741,7 +740,6 @@ def _placed_offset(
     wanted = set(assembly_ids)
     if not wanted:
         return None
-    root = parse_model(archive, ROOT_MODEL_NAME).root
     found: tuple[float, float, float] | None = None
     for item in root.iter(f"{{{CORE_NS}}}item"):
         if item.get("objectid") not in wanted:
@@ -826,8 +824,12 @@ def _read_parts(
                     mesh=trimesh.Trimesh(vertices=vertices, faces=faces, process=False),
                 )
             )
-        placed_z = _placed_z(archive, chosen.assembly_ids)
-        offset = _placed_offset(archive, chosen.assembly_ids)
+        placed_z: float | None = None
+        offset: tuple[float, float, float] | None = None
+        if chosen.assembly_ids:
+            root = parse_model(archive, ROOT_MODEL_NAME).root
+            placed_z = _placed_z(root, chosen.assembly_ids)
+            offset = _placed_offset(root, chosen.assembly_ids)
     return parts, len(laid_out), placed_z, offset
 
 

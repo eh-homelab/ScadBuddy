@@ -220,9 +220,10 @@ const MARK_COLOUR = '#f2a93b'
 const MARK_MIN = 2
 
 /**
- * One place, in the mesh's frame (`top` is the mesh's highest point): its box's edges, drawn over the model (no depth test), and for the active one
- * a translucent fill and a line up from it past the model's top, so a place under the model
- * can be found from any side.
+ * One place, in the mesh's frame (`top` is the mesh's highest point): its box's edges,
+ * drawn over the model (no depth test), and for the active one a translucent fill and a
+ * line up from it past the model's top, so a place under the model can be found from any
+ * side.
  */
 function PlaceMark({ box, active, top }: { box: SceneBox; active: boolean; top: number }) {
   const shape = useMemo(() => {
