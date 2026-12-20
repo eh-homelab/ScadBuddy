@@ -22,7 +22,11 @@ from scadbuddy.core.components import Component, Components, Core, Key
 from scadbuddy.filament.bb_sync_nudge import instance_for
 from scadbuddy.filament.component import FILAMENT
 from scadbuddy.filament.preset_history import PresetHistory, backfill_at_start
-from scadbuddy.filament.sb_presets import FilamentPresetStore, adopt_at_start
+from scadbuddy.filament.sb_presets import (
+    UNREAD_INSTANCE,
+    FilamentPresetStore,
+    adopt_at_start,
+)
 from scadbuddy.library.settings_store import SettingsStore, settings_kek
 from scadbuddy.render.analyser import Analyser, use_analyser
 from scadbuddy.render.file_facts import FactWorkers, use_fact_workers
@@ -57,15 +61,17 @@ NO_CONTENT_STORE = (
 
 def configured_instance(settings: SettingsStore) -> str | None:
     """The configured Bambuddy's instance id (`instance_for`), or ``None`` with no
-    Bambuddy URL. A failed read of the setting is ``None`` too, logged: the catalogue
-    then gives every preset's Bambuddy id, as with no Bambuddy, and is not lost (#8215)."""
+    Bambuddy URL. A failed read of the setting is `UNREAD_INSTANCE`, logged: the catalogue
+    is not lost (#8215), and it gives the Bambuddy id only of a preset that records no
+    instance, as no recorded instance matches it (#11080)."""
     try:
         url = settings.read({"bambuddy_url"})["bambuddy_url"]
     except psycopg.Error as exc:
         logger.warning(
-            "own presets: bambuddy_url unread, no instance filter: %s", type(exc).__name__
+            "own presets: bambuddy_url unread, only unrecorded Bambuddy ids given: %s",
+            type(exc).__name__,
         )
-        return None
+        return UNREAD_INSTANCE
     return instance_for(url) if url else None
 
 
