@@ -129,7 +129,7 @@ func moveSpoolCreated(ctx context.Context, tx pgx.Tx, unitID string, at time.Tim
 			return badInput("received_at is not before this unit's spool's first event since its creation (%s)",
 				next.UTC().Format(time.RFC3339))
 		}
-		if _, err := tx.Exec(ctx, `UPDATE filament_spool_events SET at = $1
+		if _, err := tx.Exec(ctx, `UPDATE filament_spool_events SET at = least($1, clock_timestamp())
 			WHERE spool_id = $2::uuid AND kind = 'created'`, at, spoolID); err != nil {
 			return err
 		}
