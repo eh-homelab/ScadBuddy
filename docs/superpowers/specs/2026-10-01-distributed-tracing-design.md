@@ -518,7 +518,10 @@ span of each piece activity (`workflows/activities.py`, the interceptor's
 `RunActivity:*`), the cache hit (`cache_hit`) on `cached_piece`'s,
 `triangle_count`, `colour_count` and the 3MF's `size_bytes` on
 `finish_piece`'s, `job_id`, `slug`, `job_state` and `render_key` on
-`render.settled`, and `output_id` on `output.write`.
+`render.settled`, and `output_id` on `output.write`. A print's: the source kind
+(`print_source`), `all_plates`, its output's `output_id` and the `printer_id`
+on `print_plan`'s span, and `printer_id` and `plate_id` on `print_enqueue`'s and
+`lan_print`'s.
 
 **Never recorded.** This list is this design's own. It follows the same
 approach as `ai_audit` (`agent/src/audit/log.ts`), which records a fixed set

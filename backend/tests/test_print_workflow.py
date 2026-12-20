@@ -12,6 +12,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 import pytest
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from temporalio import activity
 from temporalio.api.enums.v1 import EventType
 from temporalio.client import Client, WorkflowExecutionStatus, WorkflowFailureError
@@ -44,6 +45,7 @@ from scadbuddy.bambuddy.print_run import (
 from scadbuddy.bambuddy.resolver import NozzleChoice, PrintChoices
 from scadbuddy.bambuddy.runs import UNEXPECTED_DETAIL, PrintRun, PrintRunError
 from scadbuddy.bambuddy.subject import PrintSubject
+from scadbuddy.core.tracing import span
 from scadbuddy.library.outputs import PlateSend
 from scadbuddy.library.settings_store import StoredSettings
 from scadbuddy.workflows import print_activities, printing
@@ -1377,3 +1379,26 @@ async def test_a_slice_with_object_conflicts_records_one_warning_naming_the_plat
     [warning] = run.error.extensions["warnings"]
     assert (warning["kind"], warning["plate_id"]) == ("object-conflict", 3)
     assert fake.slice_starts == 1
+
+
+async def test_an_enqueue_names_its_printer_and_plate_on_its_span(
+    spans: InMemorySpanExporter,
+) -> None:
+    """Spec 2026-10-01 §6 (#1062): before it asks Bambuddy anything."""
+    real = real_activities(_Settings(url=None))
+    planned = PlannedRun(
+        library_file_id=41,
+        printer_id=3,
+        nozzle_size="0.4",
+        copies=1,
+        options=PrintOptions(),
+        plates=[PlatePlan(plate_id=2, plan=PLAN)],
+    )
+    with span("enqueue"), pytest.raises(ApplicationError):
+        await ActivityEnvironment().run(
+            real.enqueue, EnqueueInput(planned=planned, plate=planned.plates[0], sliced=52)
+        )
+    [enqueue] = [s for s in spans.get_finished_spans() if s.name == "enqueue"]
+    attributes = enqueue.attributes or {}
+    assert attributes["scadbuddy.printer_id"] == 3
+    assert attributes["scadbuddy.plate_id"] == 2

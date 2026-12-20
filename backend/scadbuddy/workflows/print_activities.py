@@ -75,6 +75,7 @@ from scadbuddy.bambuddy.trays import held_tray_plan
 from scadbuddy.bambuddy.uploads import BambuddyUploadStore, DestinationKind
 from scadbuddy.core.heartbeat import heartbeating
 from scadbuddy.core.problems import ApiError
+from scadbuddy.core.tracing import annotate
 from scadbuddy.crud.client import CrudRefusedError, CrudUnavailableError
 from scadbuddy.filament.inventory import SbSpoolReads, read_sb_spools
 from scadbuddy.filament.models import SbSpools
@@ -464,8 +465,18 @@ class PrintActivities:
     async def plan(self, input: PlanInput) -> PlannedRun:
         """The upload and every plate resolved; nothing sliced yet. It reads and lays
         out the print's 3MF, so it runs in one of the process's file slots (#10237)."""
+        source = input.input.source
+        annotate(
+            {
+                "print_source": source.kind,
+                "all_plates": input.input.request.all_plates,
+                **({"output_id": source.output_id} if source.output_id is not None else {}),
+            }
+        )
         async with holding_a_file():
-            return await self._plan(input)
+            planned = await self._plan(input)
+        annotate({"printer_id": planned.printer_id})
+        return planned
 
     async def _plan(self, input: PlanInput) -> PlannedRun:
         settings = await self._settings()
@@ -634,6 +645,7 @@ class PrintActivities:
         deleted library file with 400 "Library file not found" (``print_queue.py`` at
         maziggy/bambuddy@943f3587), or 404 where the caller may not read it; the read
         back, not that text, is what decides."""
+        annotate({"printer_id": input.planned.printer_id, "plate_id": input.plate_id})
         try:
             async with client_for(await self._settings()) as client:
                 try:
