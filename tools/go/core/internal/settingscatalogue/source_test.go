@@ -92,6 +92,13 @@ func TestTestdataHoldsOnlyThePinnedSource(t *testing.T) {
 	}
 }
 
+// printOptionCounts is the size of s_Preset_print_options at each Bambu Studio version the
+// Dockerfile has pinned, counted by hand from that tag's Preset.cpp.
+var printOptionCounts = map[string]int{
+	"02.09.02.62": 311,
+	"02.09.02.65": 311,
+}
+
 func TestProcessKeysAreThePresetsPrintOptions(t *testing.T) {
 	src := sources(t, pinnedVersion(t))
 	list, err := initializer(stripComments(src.Preset), regexp.MustCompile(`static\s+std::vector<std::string>\s+s_Preset_print_options\s*\{`))
@@ -119,10 +126,16 @@ func TestProcessKeysAreThePresetsPrintOptions(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("the process keys (%d) are not s_Preset_print_options (%d)", len(got), len(want))
 	}
-	// The list's size at v02.09.02.62, counted apart from the generator (its literals less the
-	// HAS_PRESSURE_EQUALIZER block), so a parse that drops keys from both sides fails here too.
-	if src.Version == "02.09.02.62" && len(want) != 311 {
-		t.Fatalf("s_Preset_print_options read as %d keys, not 311", len(want))
+	// The list's size at each pinned version, counted apart from the generator (its literals
+	// less the HAS_PRESSURE_EQUALIZER block and a commented-out one), so a parse that drops keys
+	// from both sides fails here too. A version with no count fails, so a bump counts again.
+	counted, ok := printOptionCounts[src.Version]
+	if !ok {
+		t.Fatalf("no count of s_Preset_print_options for Bambu Studio %s: count it in Preset.cpp "+
+			"and add it to printOptionCounts", src.Version)
+	}
+	if len(want) != counted {
+		t.Fatalf("s_Preset_print_options read as %d keys, not %d", len(want), counted)
 	}
 }
 
