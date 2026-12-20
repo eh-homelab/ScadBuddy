@@ -1042,22 +1042,28 @@ func TestTheUploadersStatesKeepLittlePerFile(t *testing.T) {
 		s.LastChunk = &registry.Chunk{Offset: 2048, Size: 2048, SHA256: digest}
 	}
 	// The smallest of several measures: another goroutine of the test binary may allocate
-	// while one runs, which only adds to it.
+	// while one runs, which only adds to it. A run whose heap did not grow measured nothing
+	// and is skipped. Each read follows two collections: a sync.Pool's items (encoding/json's
+	// encode buffer, one JSON of every state) outlive the first in its victim cache.
 	retained := func(keep func() any) uint64 {
 		least := uint64(math.MaxUint64)
 		for range 5 {
 			var before, after runtime.MemStats
 			runtime.GC()
+			runtime.GC()
 			runtime.ReadMemStats(&before)
 			kept := keep()
 			runtime.GC()
+			runtime.GC()
 			runtime.ReadMemStats(&after)
 			runtime.KeepAlive(kept)
-			if after.HeapAlloc > before.HeapAlloc {
-				least = min(least, (after.HeapAlloc-before.HeapAlloc)/n)
-			} else {
-				least = 0
+			if after.HeapAlloc <= before.HeapAlloc {
+				continue
 			}
+			least = min(least, (after.HeapAlloc-before.HeapAlloc)/n)
+		}
+		if least == math.MaxUint64 {
+			t.Fatal("no run measured a heap increase")
 		}
 		return least
 	}
