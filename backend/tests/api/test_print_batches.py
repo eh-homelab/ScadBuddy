@@ -460,6 +460,41 @@ def test_queue_all_sent_again_while_it_runs_joins_it(
 
 
 @respx.mock
+def test_a_read_that_says_queue_all_ended_shows_what_it_did(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#10929: a read that answers ``queueing`` false shows the batch as Queue all left
+    it. The workflow ends while the read runs: its describe opens the gate and answers
+    only once the workflow has closed, so a batch read before the describe is stale."""
+    gate, started = _gated_starts(monkeypatch)
+
+    async def closes_meanwhile(client: Any, batch_id: str) -> bool | None:
+        gate.set()
+        async with asyncio.timeout(QUEUE_WAIT_S):
+            while (state := await queue_state(client, batch_id)) is not False:
+                await asyncio.sleep(0.05)
+        return state
+
+    configure(client)
+    sliced_file(104)
+    run_routes()
+    queued = queue_route()
+    batch = new_batch(client, 104)
+    choose(client, batch["id"], 0, request=SLICED_RUN)
+    assert client.post(f"{BATCHES}/{batch['id']}/queue").status_code == 202
+    monkeypatch.setattr(print_batches, "queue_state", closes_meanwhile)
+
+    read = client.get(f"{BATCHES}/{batch['id']}")
+
+    assert read.status_code == 200, read.text
+    assert read.json()["queueing"] is False
+    assert started == [104]
+    assert read.json()["status"] == "queued", read.json()
+    follow_run(client, read.json()["items"][0]["outcome"]["run_id"])
+    assert queued.call_count == 1
+
+
+@respx.mock
 def test_a_steps_accepted_fixes_are_applied_as_a_single_prints(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

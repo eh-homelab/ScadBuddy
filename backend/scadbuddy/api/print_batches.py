@@ -188,9 +188,12 @@ async def get_pending_batches(batches: PrintBatchesDep) -> list[PrintBatch]:
 async def get_batch(
     batch_id: BatchIdPath, batches: PrintBatchesDep, runs: PrintRunsDep
 ) -> PrintBatch:
+    # The workflow's state before the batch: a workflow that has closed has committed its
+    # last write, so the batch read after it shows what Queue all did. The batch read
+    # first could be from before that write, answered as ended (#10929).
+    state = await queue_state(runs.client, batch_id)
     # A read keeps the batch from the prune, as a change does (#2718 review).
     batch = await _read_runs(batches, runs.store, await _batch(batches, batch_id, touch=True))
-    state = await queue_state(runs.client, batch_id)
     return batch.model_copy(update={"queueing": queueing(state)})
 
 
