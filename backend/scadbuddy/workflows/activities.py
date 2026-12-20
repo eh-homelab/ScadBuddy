@@ -21,12 +21,14 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Concatenate
 
 import psycopg
+from opentelemetry.trace import Status, StatusCode
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from scadbuddy.core.config import Config
 from scadbuddy.core.metrics import Metrics, RenderOutcome, RenderStage
 from scadbuddy.core.paths import DataPaths
+from scadbuddy.core.tracing import AttributeValue, annotate, span
 from scadbuddy.library.assets import (
     AssetUnavailableError,
     UsesAssets,
@@ -383,6 +385,26 @@ async def _checkout(blobs: BlobStore, key: str) -> str | None:
         ) from None
 
 
+def _trace_settled(job: Job) -> None:
+    """The job's outcome as a span of the run's trace (spec 2026-10-01 §6): ERROR
+    exactly when the write that settled the row settled it `failed`. Temporal's
+    workflow spans cannot say it: `RunWorkflow:*` ends when the run starts, and a run
+    whose job failed may complete (#1062)."""
+    attributes: dict[str, AttributeValue] = {
+        "scadbuddy.job_id": job.id,
+        "scadbuddy.slug": job.slug,
+        "scadbuddy.job_state": job.state,
+    }
+    # `render-<render key>` (`workflow_id_for_key`); an older build's run is
+    # `render-<job id>`, or its row names none: no render key.
+    workflow_id = job.workflow_id or ""
+    if workflow_id.startswith("render-") and workflow_id != f"render-{job.id}":
+        attributes["scadbuddy.render_key"] = workflow_id.removeprefix("render-")
+    with span("render.settled", attributes=attributes) as current:
+        if job.state == "failed":
+            current.set_status(Status(StatusCode.ERROR))
+
+
 def _write_piece(work: Path, piece: PieceResult) -> None:
     staging = work / f".{PIECE_NAME}.{uuid.uuid4().hex}"
     staging.write_text(piece.model_dump_json(), encoding="utf-8")
@@ -488,6 +510,12 @@ class RenderActivities:
     @heartbeated
     async def cached_piece(self, req: PieceRequest) -> PieceResult | None:
         """The piece as a finished render left it, so it is never rendered in place again."""
+        annotate({"piece_key": req.piece_key})
+        piece = await self._cached_piece(req)
+        annotate({"cache_hit": piece is not None})
+        return piece
+
+    async def _cached_piece(self, req: PieceRequest) -> PieceResult | None:
         blobs = self.deps.blobs
         # Phase 1's guard (85b83de0) stays: without a revision the key stands for a
         # live source that can change under it.
@@ -543,6 +571,7 @@ class RenderActivities:
     @activity.defn(name="prepare")
     @heartbeated
     async def prepare(self, req: PieceRequest) -> PrepareResult:
+        annotate({"piece_key": req.piece_key})
         d = self.deps
         await self.materialize(req.slug, req.revision)
         try:
@@ -606,6 +635,7 @@ class RenderActivities:
     ) -> RenderMainResult | None:
         """The piece as an earlier piece's geometry in its own colours, ready for
         `finish_piece`; None when no finished piece shares its geometry key."""
+        annotate({"piece_key": req.piece_key})
         d = self.deps
         key = prepared.geometry_key
         if d.geometry is None or key is None:
@@ -687,6 +717,7 @@ class RenderActivities:
     @activity.defn(name="render_main")
     @heartbeated
     async def render_main(self, req: PieceRequest, prepared: PrepareResult) -> RenderMainResult:
+        annotate({"piece_key": req.piece_key})
         d = self.deps
         await self.materialize(req.slug, req.revision)
         await self.sync_fonts(prepared.scad, req)
@@ -730,6 +761,7 @@ class RenderActivities:
     async def render_solids(
         self, req: PieceRequest, prepared: PrepareResult, main: RenderMainResult
     ) -> None:
+        annotate({"piece_key": req.piece_key})
         d = self.deps
         await self.materialize(req.slug, req.revision)
         await self.sync_fonts(prepared.scad, req)
@@ -771,6 +803,7 @@ class RenderActivities:
     async def finish_piece(
         self, req: PieceRequest, prepared: PrepareResult, main: RenderMainResult
     ) -> PieceResult:
+        annotate({"piece_key": req.piece_key})
         d = self.deps
         await self.materialize(req.slug, req.revision)
         await self.sync_fonts(prepared.scad, req)
@@ -806,6 +839,12 @@ class RenderActivities:
             raise _failure(error) from None
         except DETERMINISTIC as error:
             raise _deterministic(error) from None
+        annotate(
+            {
+                "colour_count": len(result.colors),
+                "size_bytes": (await asyncio.to_thread((work / MODEL_NAME).stat)).st_size,
+            }
+        )
         piece = PieceResult(result=result, log_tail=main.log_tail)
         # Last, and atomically: from here on the piece is answered by `cached_piece`.
         await asyncio.to_thread(_write_piece, work, piece)
@@ -1018,6 +1057,7 @@ class RenderActivities:
                 extra={"job_id": job.id, "state": projection.state},
             )
             return True
+        _trace_settled(job)
         if self.deps.metrics is not None and job.state in ("done", "failed"):
             _observe_settled(self.deps.metrics, job)
         return True

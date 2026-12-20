@@ -285,7 +285,10 @@ def output_kinds(state: AppState, components: Components) -> list[OperationKind]
         stack = AsyncExitStack()
         try:
             await asyncio.to_thread(hold_parts, state.refs, output_id, manifest)
-            with span("output.write", attributes={"scadbuddy.job_id": job.id}):
+            with span(
+                "output.write",
+                attributes={"scadbuddy.job_id": job.id, "scadbuddy.output_id": output_id},
+            ):
                 # #7256, #7257: staged on the spool, then the bytes in the blob store, then
                 # the row.
                 saving = state.outputs.saving(

@@ -31,6 +31,7 @@ from scadbuddy.core.metrics import Metrics
 from scadbuddy.core.paths import DataPaths
 from scadbuddy.core.pg_events import PgNotifyEventBus
 from scadbuddy.core.pg_listener import PgListener
+from scadbuddy.core.tracing import span
 from scadbuddy.library.assets import AssetStore, AssetUnavailableError, file_assets
 from scadbuddy.library.libraries import CheckoutGate, LibraryNotInstalledError
 from scadbuddy.render import jobs
@@ -251,6 +252,40 @@ async def test_the_four_stages_render_into_the_piece_blob(tmp_path: Path) -> Non
     assert piece.log_tail == main.log_tail
     assert main.returncode == 0
     assert piece.result.libraries == []
+
+
+async def test_each_stage_activity_names_its_piece_and_what_it_made(
+    tmp_path: Path, spans: InMemorySpanExporter
+) -> None:
+    """Spec 2026-10-01 §6 (#1062): the piece key, the cache hit and the finished piece's
+    colours, triangles and size, on the span each activity runs in."""
+    paths = demo_paths(tmp_path)
+    acts = RenderActivities(worker_deps(tmp_path, paths))
+    env = ActivityEnvironment()
+    req = piece_request()
+
+    async def traced[T](name: str, call: Any, *args: Any) -> T:
+        with span(name):
+            result: T = await env.run(call, *args)
+        return result
+
+    await traced("miss", acts.cached_piece, req)
+    prepared: PrepareResult = await traced("prepare", acts.prepare, req)
+    main: RenderMainResult = await traced("main", acts.render_main, req, prepared)
+    await traced("solids", acts.render_solids, req, prepared, main)
+    piece: PieceResult = await traced("finish", acts.finish_piece, req, prepared, main)
+    await traced("hit", acts.cached_piece, req)
+
+    attributes = {s.name: dict(s.attributes or {}) for s in spans.get_finished_spans()}
+    for name in ("miss", "prepare", "main", "solids", "finish", "hit"):
+        assert attributes[name]["scadbuddy.piece_key"] == req.piece_key
+    assert attributes["miss"]["scadbuddy.cache_hit"] is False
+    assert attributes["hit"]["scadbuddy.cache_hit"] is True
+    finish = attributes["finish"]
+    assert finish["scadbuddy.colour_count"] == len(piece.result.colors) > 0
+    assert finish["scadbuddy.size_bytes"] == (paths.root / piece.result.model_3mf).stat().st_size
+    assert isinstance(finish["scadbuddy.triangle_count"], int)
+    assert finish["scadbuddy.triangle_count"] > 0
 
 
 async def test_render_solids_renders_with_the_solid_concurrency_in_effect_now(
@@ -662,9 +697,9 @@ def projecting(
     )
 
 
-def _submitted(projection: JobProjection) -> Job:
-    job = _job(width=1)
-    key = render_key("demo", {"width": 1}, None)
+def _submitted(projection: JobProjection, width: int = 1) -> Job:
+    job = _job(width=width)
+    key = render_key("demo", {"width": width}, None)
     return projection.accept(job, key, workflow_id=f"render-{key}", run_id=uuid.uuid4().hex)
 
 
@@ -803,6 +838,37 @@ async def test_project_running_says_whether_the_row_is_still_open(
 
     gone = Projection(job_id=uuid.uuid4().hex, slug="demo", state="running")
     assert await acts.project(gone) is False
+
+
+@pytest.mark.requires_postgres
+async def test_a_settled_job_is_a_span_in_error_exactly_when_it_failed(
+    projecting: tuple[RenderActivities, JobProjection, BlobRefs], spans: InMemorySpanExporter
+) -> None:
+    """#1062: a run's workflow spans cannot say how its job ended, so the write that
+    settles the row does; a write that finds it settled already adds nothing."""
+    acts, projection, _ = projecting
+    failed, done = _submitted(projection, 1), _submitted(projection, 2)
+    for job in (failed, done):
+        await acts.project(Projection(job_id=job.id, slug="demo", state="running"))
+    await acts.project(
+        Projection(job_id=failed.id, slug="demo", state="failed", failure=Failure(error="x"))
+    )
+    await acts.project(Projection(job_id=done.id, slug="demo", state="done", result=_result()))
+    await acts.project(Projection(job_id=failed.id, slug="demo", state="done", result=_result()))
+
+    settled = {
+        (s.attributes or {})["scadbuddy.job_id"]: s
+        for s in spans.get_finished_spans()
+        if s.name == "render.settled"
+    }
+    assert set(settled) == {failed.id, done.id}
+    assert settled[failed.id].status.status_code is StatusCode.ERROR
+    assert settled[done.id].status.status_code is StatusCode.UNSET
+    for job, width in ((failed, 1), (done, 2)):
+        attributes = settled[job.id].attributes or {}
+        assert attributes["scadbuddy.job_state"] == projection.read(job.id).state
+        assert attributes["scadbuddy.render_key"] == render_key("demo", {"width": width}, None)
+        assert attributes["scadbuddy.slug"] == "demo"
 
 
 @pytest.mark.requires_postgres

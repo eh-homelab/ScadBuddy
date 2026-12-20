@@ -513,6 +513,13 @@ library file's id or name, which are Bambuddy's, #1231); for the agent, tool
 name, tier, outcome, token counts and cost. High cardinality is fine here.
 These are span attributes and never become metric labels.
 
+A render's are set on the spans that know them (#1062): `piece_key` on the
+span of each piece activity (`workflows/activities.py`, the interceptor's
+`RunActivity:*`), the cache hit (`cache_hit`) on `cached_piece`'s,
+`triangle_count`, `colour_count` and the 3MF's `size_bytes` on
+`finish_piece`'s, `job_id`, `slug`, `job_state` and `render_key` on
+`render.settled`, and `output_id` on `output.write`.
+
 **Never recorded.** This list is this design's own. It follows the same
 approach as `ai_audit` (`agent/src/audit/log.ts`), which records a fixed set
 of fields and keeps inputs only as keyed hashes and scrubbed summaries. It is
@@ -580,7 +587,11 @@ honour the browser's decision.
   `RenderTimeoutError`).
 
 A render's spans end in `ERROR` exactly when its job settles `failed`, so a
-trace and its `render_jobs` row agree. Our spans inside an activity carry
+trace and its `render_jobs` row agree. The job's outcome is the span
+`render.settled`, which the `project` write that settles the row starts
+(`workflows/activities.py` `_trace_settled`): `ERROR` when that write settled it
+`failed`. Temporal's `RunWorkflow:*` span cannot carry it: the interceptor ends
+it when the run starts, and a run whose job failed can complete (#1062). Our spans inside an activity carry
 `scadbuddy.attempt`; an attempt that Temporal retries names its
 `scadbuddy.failure_class` and ends `UNSET` (#1183). The `RunActivity:*` span is
 Temporal's own `TracingInterceptor`'s, which marks every failed attempt `ERROR`,
