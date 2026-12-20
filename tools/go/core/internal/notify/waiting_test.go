@@ -1,12 +1,18 @@
 package notify
 
 import (
+	"context"
 	"net/http"
+	"net/url"
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/stillurl"
+	"github.com/eh-homelab/ScadBuddy/tools/go/pgkit/seal"
 )
 
 func TestTheWaitingGrantsAreListedByID(t *testing.T) {
@@ -126,13 +132,78 @@ func TestAnOpenTaskWithACameraCarriesItsPrintersStill(t *testing.T) {
 	if want := []string{"task:k-shot", "task:k-dark", "task:k-late", "task:k-plain"}; !reflect.DeepEqual(ids, want) {
 		t.Fatal(ids)
 	}
+	got0 := stills["task:k-shot"].(map[string]any)
+	link, _ := got0["url"].(string)
+	delete(got0, "url")
 	want := map[string]any{"printer_id": shot, "name": blob, "mediaType": "image/jpeg"}
-	if !reflect.DeepEqual(stills["task:k-shot"], want) {
-		t.Fatal(stills["task:k-shot"])
+	if !reflect.DeepEqual(got0, want) {
+		t.Fatal(got0)
+	}
+	// #10852: the still's signed URL, which loads it with no session.
+	u, err := url.Parse(link)
+	if err != nil || u.Path != stillurl.Path(shot, blob) {
+		t.Fatal(link, err)
+	}
+	if err := stillurl.Check(&seal.Keys{Current: kek}, shot, blob, u.Query().Get("expires"), u.Query().Get("signature"),
+		time.Now()); err != nil {
+		t.Fatal(err)
 	}
 	for _, id := range []string{"task:k-dark", "task:k-late", "task:k-plain"} {
 		if stills[id] != nil {
 			t.Fatal(id, stills[id])
 		}
+	}
+}
+
+// startedStills records the printers the waiting read asks a still of.
+type startedStills struct {
+	mu       sync.Mutex
+	printers []string
+}
+
+func (s *startedStills) StartStill(_ context.Context, printer string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.printers = append(s.printers, printer)
+	return nil
+}
+
+// #10852: a task held back for its still asks for one, so a task whose open event core missed
+// still gets its still before its push; a task with its still, or whose printer records
+// nothing, asks for none.
+func TestATaskHeldForItsStillAsksForOne(t *testing.T) {
+	stills := &startedStills{}
+	a := newAPIWith(t, &seal.Keys{Current: kek}, stills)
+	shot := "11111111-1111-4111-8111-111111111111"
+	waits := "22222222-2222-4222-8222-222222222222"
+	dark := "33333333-3333-4333-8333-333333333333"
+	a.sql(`INSERT INTO workflow_definitions (id, name, version, created_by) VALUES ('d1', 'f', 1, '{}')`)
+	a.sql(`INSERT INTO workflow_runs (id, definition_id, version, name, status, workflow_id,
+		workflow_run_id, started_by) VALUES ('r1', 'd1', 1, 'f', 'running', 'r1', 'r1', '{}')`)
+	for _, id := range []string{shot, waits, dark} {
+		a.sql(`INSERT INTO printers (id, serial, name) VALUES ($1::uuid, $2, 'P')`, id, "S-"+id[:4])
+	}
+	a.sql(`INSERT INTO camera_stills (printer_id, segment_key, blob_key, media_type, sha256, bytes, taken_at, made_at)
+		VALUES ($1::uuid, 'new', $2, 'image/jpeg', $3, 4, now(), now())`,
+		shot, "camera_still-"+strings.Repeat("a", 64), strings.Repeat("a", 64))
+	for _, printer := range []string{shot, waits} {
+		a.sql(`INSERT INTO camera_segments (printer_id, started_at, duration_ms, object_key, bytes, init_bytes, init_sha256, recorder)
+			VALUES ($1::uuid, now() - interval '5 seconds', 4000, $2, 1, 1, 'a', 'r')`, printer, "camera/"+printer+".mp4")
+	}
+	task := func(id, printer string) {
+		a.sql(`INSERT INTO tasks (id, run_id, title, schema, context, state, notify)
+			VALUES ($1, 'r1', 't', '{"type":"object"}', $2::jsonb, 'open', true)`,
+			id, `[{"camera": {"printer": "`+printer+`"}}]`)
+	}
+	task("k-shot", shot)
+	task("k-waits", waits)
+	task("k-waits-too", waits)
+	task("k-dark", dark)
+	got := a.ok("GET", "/push/waiting", nil)["requests"].([]any)
+	if len(got) != 2 {
+		t.Fatal(got)
+	}
+	if !reflect.DeepEqual(stills.printers, []string{waits}) {
+		t.Fatal(stills.printers)
 	}
 }

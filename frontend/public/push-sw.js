@@ -12,7 +12,8 @@
  * session (`answerTask`: sent once more after a network error or a 5xx), and any other click,
  * or an answer that is refused or still fails, opens the task's run page. A task with a camera
  * block (#9925) carries its still as still_printer_id and still_name, a blob that ScadBuddy's own
- * recorders made: the notification shows it as its image, read from the API by its URL.
+ * recorders made, and still_url, its signed URL (#10852): the notification shows it as its image,
+ * read from the API by that URL (`stillOf`).
  * Titles mirror src/agent/attentionNotifications.ts `noticeTitle`.
  * A flow task's notification leaves once the task is not open (#9926): each push first reads
  * every other shown task's state (`GET /api/v1/tasks/{id}`) and closes the ones answered,
@@ -42,10 +43,26 @@ const CONFIRM_ACTION = 'confirm'
 const TASK_TAG = 'task:'
 /** How long the "Answered" notice of a confirm stays before the worker closes it. */
 const ANSWERED_SHOW_MS = 4000
-/** The task's camera still as a notification image's URL, or null (core's GET …/camera/stills/{name}). */
+/** The path of a still's signed URL (core's `internal/stillurl` `Path`), checked before the URL is used. */
+const SIGNED_STILL = /^\/api\/v1\/printers\/[^/]+\/camera\/stills\/[^/]+\/signed$/
+/**
+ * The task's camera still as a notification image's URL, or null. The push's `still_url` is the
+ * still's signed URL (#10852), which loads with no session: whether the browser sends its cookies
+ * with a notification image's fetch is not known. Only one on this origin, on the signed route,
+ * is taken. With none (an agent or API from before it, or one with no KEK), the session route
+ * GET …/camera/stills/{name} is the image.
+ */
 function stillOf(data) {
   if (data.reason !== 'task' || typeof data.still_printer_id !== 'string' || typeof data.still_name !== 'string') return null
   if (!data.still_printer_id || !data.still_name) return null
+  if (typeof data.still_url === 'string' && data.still_url) {
+    try {
+      const signed = new URL(data.still_url, self.location.origin)
+      if (signed.origin === self.location.origin && SIGNED_STILL.test(signed.pathname)) return signed.href
+    } catch {
+      // Not a URL: the session route below.
+    }
+  }
   const path = `/api/v1/printers/${encodeURIComponent(data.still_printer_id)}/camera/stills/${encodeURIComponent(data.still_name)}`
   return new URL(path, self.location.origin).href
 }

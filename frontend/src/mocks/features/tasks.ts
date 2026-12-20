@@ -1,5 +1,6 @@
 import { HttpResponse, http } from 'msw'
 import { resolveCodeText } from './filament'
+import { mockSignedStillUrl, mockStillOf } from './camera'
 import type { AnswerProblem, Task, TaskQuestion } from '../../api/types'
 
 /**
@@ -23,6 +24,17 @@ export const BLOCK_TASK_ID = '9889a2a2-0000-4000-8000-000000000002'
 
 /** A task whose print block ended (#9889): it is not open, so no list of open tasks has it. */
 export const ENDED_TASK_ID = '9889a2a2-0000-4000-8000-000000000003'
+
+/** The printer a task's first camera block names. */
+function cameraPrinter(task: Pick<Task, 'context'>): string | null {
+  for (const block of task.context) {
+    const camera = block['camera']
+    if (Object.keys(block).length !== 1 || typeof camera !== 'object' || camera === null) continue
+    const printer = (camera as Record<string, unknown>)['printer']
+    if (typeof printer === 'string' && printer !== '') return printer
+  }
+  return null
+}
 
 const INVALID = 'https://scadbuddy.dev/problems/tasks/invalid-answer'
 const NOT_OPEN = 'https://scadbuddy.dev/problems/tasks/not-open'
@@ -286,6 +298,17 @@ export const handlers = [
       .sort((a, b) => a.created_at.localeCompare(b.created_at))
       .map(({ answer: _answer, answered_by: _by, ...question }) => question)
     return HttpResponse.json({ tasks: found })
+  }),
+  // #10852 — core's `taskStill`: the still of the task's first camera block's printer, here its newest.
+  // The printer as `lib/needsYou.ts` `taskCameraPrinter` reads it.
+  http.get('/api/v1/tasks/:id/camera-still', ({ params }) => {
+    const found = tasks.find((task) => task.id === params['id'])
+    const printer = found ? cameraPrinter(found) : null
+    const still = printer ? mockStillOf(printer.toLowerCase()) ?? mockStillOf(printer) : undefined
+    if (!printer || !still) {
+      return HttpResponse.json({ title: 'Not Found', status: 404, detail: 'This task has no camera still yet.', reason: 'no_still' }, { status: 404 })
+    }
+    return HttpResponse.json({ printer_id: printer, ...still, url: mockSignedStillUrl(printer, still.name) })
   }),
   http.get('/api/v1/tasks/:id', ({ params }) => {
     const found = tasks.find((task) => task.id === params['id'])

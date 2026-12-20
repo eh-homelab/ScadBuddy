@@ -51,6 +51,7 @@ import {
   useGrantRequests,
   useNeedsYouToasts,
   useNotifyTasks,
+  useTaskStills,
   type NeedsYouSource,
   type NeedsYou,
 } from '../lib/needsYou'
@@ -373,9 +374,12 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
     () => (awaitedTrays !== null ? needsYouNotices(needsYouItems(NO_WAITING, null, NO_PAIRINGS, [], [], [], awaitedTrays)) : null),
     [awaitedTrays],
   )
+  // #10852 — a task's notice shows its camera still, as its push does.
+  const taskStills = useTaskStills(notifyTasks, !embedded)
   const taskNotices = useMemo(
-    () => (notifyTasks !== null ? needsYouNotices(needsYouItems(NO_WAITING, null, NO_PAIRINGS, [], [], [], [], notifyTasks)) : null),
-    [notifyTasks],
+    () =>
+      notifyTasks !== null ? needsYouNotices(needsYouItems(NO_WAITING, null, NO_PAIRINGS, [], [], [], [], notifyTasks), taskStills) : null,
+    [notifyTasks, taskStills],
   )
   const meshCheckNotices = useMemo(
     () => (meshChecks !== null ? needsYouNotices(needsYouItems(NO_WAITING, null, NO_PAIRINGS, [], [], [], [], [], meshChecks)) : null),

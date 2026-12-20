@@ -3,7 +3,7 @@
 // for a person: the list and one recording, its HLS playlist, the produce of its video
 // (print_video_produce), its download as one MP4 (export.go), its timelapse (timelapse.go)
 // and its delete, a printer's footage by time (the rewind), and a printer's camera still
-// (still.go). A
+// (still.go), with its signed URL for a push notice and a task's still (#10852). A
 // recording is one job as the printer's LAN report showed it; its video is the camera
 // footage of its time range. A deleted recording is not listed and reads as 404. Python has
 // no handler for these paths.
@@ -61,6 +61,12 @@ func Public(pool *pgxpool.Pool, keys *seal.Keys, signer Signer) map[string][]aut
 	// The still's bytes are an <img>'s, which sends no script header.
 	image := route("GET", stillFilePath, func(r *http.Request) (any, error) { return stillFile(r, pool, blobs.OpenKey) }, 0)
 	image.Route.Scriptless = true
+	// A signed still URL (#10852) is its own credential: class public, so the gate asks for no
+	// session in any mode, and the handler refuses a URL that is not signed for that still.
+	signed := route("GET", signedStillPath, func(r *http.Request) (any, error) {
+		return signedStillFile(r, pool, keys, blobs.OpenKey, time.Now())
+	}, 0)
+	signed.Route.Class, signed.Route.Scriptless = "public", true
 	return map[string][]auth.Public{Area: {
 		route("GET", listPath, func(r *http.Request) (any, error) { return list(r, pool) }, 0),
 		route("GET", onePath, func(r *http.Request) (any, error) { return get(r, pool) }, 0),
@@ -73,7 +79,9 @@ func Public(pool *pgxpool.Pool, keys *seal.Keys, signer Signer) map[string][]aut
 		route("POST", timelapsePath, func(r *http.Request) (any, error) { return makeTimelapse(r, pool, signer) }, 4096),
 		route("GET", stillPath, func(r *http.Request) (any, error) { return getStill(r, pool) }, 0),
 		route("POST", stillPath, func(r *http.Request) (any, error) { return makeStill(r, signer) }, 0),
+		route("GET", taskStillPath, func(r *http.Request) (any, error) { return taskStill(r, pool, keys, time.Now()) }, 0),
 		image,
+		signed,
 	}}
 }
 

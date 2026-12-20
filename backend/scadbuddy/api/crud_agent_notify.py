@@ -48,6 +48,7 @@ from scadbuddy.agent_data.notify import channel_aad as _channel_aad
 from scadbuddy.agent_data.notify import subscription_aad as _subscription_aad
 from scadbuddy.api.deps import StateDep
 from scadbuddy.api.flow_triggers import GRANT_REQUESTS_MAX
+from scadbuddy.camera.still_url import STILL_URL_LIFE_S, sign_still_url, still_url_key
 from scadbuddy.core.problems import ApiError
 from scadbuddy.core.secrets import (
     Envelope,
@@ -415,13 +416,16 @@ async def push_poll_lease(body: PollLease, state: StateDep) -> Held:
 class WaitingStill(BaseModel):
     """#9925: a task's camera still, its printer and its blob by name and media type, never
     its bytes (`waiting.go` ``waitingStill``). ``GET /api/v1/printers/{printer_id}/camera/
-    stills/{name}`` serves them."""
+    stills/{name}`` serves them to a signed-in page, and ``url``, the still's signed URL
+    (#10852, `camera/still_url.py`; none when the API holds no KEK), to a push notice's image
+    fetch, which may carry no session."""
 
     model_config = ConfigDict(serialize_by_alias=True)
 
     printer_id: str
     name: str
     media_type: str = Field(serialization_alias="mediaType")
+    url: str | None = None
 
 
 class WaitingRequest(BaseModel):
@@ -473,11 +477,23 @@ async def push_waiting(triggers: TriggersDep, state: StateDep) -> WaitingRequest
     #9889: the open tasks a flow opened with ``notify`` follow, under ``task:<id>``.
     #9925: each with its first camera block's printer's still, made since ``STILL_SINCE``
     before the task opened; a task with no still yet is left out for ``STILL_WAIT`` while
-    its printer has recent footage. Go's copy is `tools/go/core/internal/notify/waiting.go`."""
+    its printer has recent footage. #10852: each still with its signed URL. Go's copy is
+    `tools/go/core/internal/notify/waiting.go`, which also asks for the still of each task it
+    holds back (``askStills``); this copy asks for none."""
     # Only those the agent still pushes, so older ones never crowd a new one out of the page.
     newer_than = datetime.now(UTC) - PUSH_WINDOW
     runs, _ = await triggers.flows.store.requested_grants(GRANT_REQUESTS_MAX, newer_than)
     standing = await triggers.store.requested_grant_ids(GRANT_REQUESTS_MAX, newer_than)
+
+    try:
+        kek = settings_kek(state.settings.secret_key_file)
+    except SecretKeyError:
+        kek = None
+    url_key = None if kek is None else still_url_key(kek)
+    expiry = int(datetime.now(UTC).timestamp()) + STILL_URL_LIFE_S
+
+    def signed(printer: str, name: str) -> str | None:
+        return None if url_key is None else sign_still_url(url_key, printer, name, expiry)
 
     def read_tasks(conn: psycopg.Connection[Any]) -> list[WaitingRequest]:
         rows = conn.execute(
@@ -525,6 +541,7 @@ async def push_waiting(triggers: TriggersDep, state: StateDep) -> WaitingRequest
                             printer_id=row["still_printer"],
                             name=row["blob_key"],
                             media_type=row["media_type"],
+                            url=signed(row["still_printer"], row["blob_key"]),
                         )
                         if row["blob_key"] is not None
                         else None

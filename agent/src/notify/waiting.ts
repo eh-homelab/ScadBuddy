@@ -6,7 +6,7 @@ import type { AttentionNotice } from './dispatcher.js'
 // and the channels (dispatcher.ts `waiting`). The flow grants are the API's: read through its
 // CRUD route (backend api/crud_agent_notify.py `push_waiting`, area `notify`), by id only, and
 // the open tasks a flow opened with `notify` (#9889) with them, each with its task id, its run id,
-// its confirm field and its camera still (#9925). The pairing requests are this service's own (bridge/pairings.ts). Each notice's id is the one the
+// its confirm field and its camera still (#9925) with its signed URL (#10852). The pairing requests are this service's own (bridge/pairings.ts). Each notice's id is the one the
 // page's "Needs you" gives it (frontend `lib/needsYou.ts`), so a push and the page's own
 // notification share a tag.
 
@@ -18,7 +18,7 @@ type WaitingRow = {
   run_id?: string
   confirm_field?: string
   confirm_label?: string
-  still?: { printer_id?: string; name?: string; mediaType?: string }
+  still?: { printer_id?: string; name?: string; mediaType?: string; url?: string }
 }
 
 /** The flow grants and the open notify tasks waiting for a person, as the API lists them. */
@@ -38,9 +38,16 @@ export function crudGrantRequests(target: CrudTarget): () => Promise<AttentionNo
               id: r.task_id,
               runId: r.run_id,
               ...(r.confirm_field && r.confirm_label ? { confirm: { field: r.confirm_field, label: r.confirm_label } } : {}),
-              // #9925: the camera still of the task's printer, a blob by name.
+              // #9925: the camera still of the task's printer, a blob by name; #10852: its signed URL.
               ...(r.still?.printer_id && r.still.name && r.still.mediaType
-                ? { still: { printerId: r.still.printer_id, name: r.still.name, mediaType: r.still.mediaType } }
+                ? {
+                    still: {
+                      printerId: r.still.printer_id,
+                      name: r.still.name,
+                      mediaType: r.still.mediaType,
+                      ...(r.still.url ? { url: r.still.url } : {}),
+                    },
+                  }
                 : {}),
             },
           }

@@ -42,9 +42,15 @@ type api struct {
 
 func newAPI(t *testing.T, keys *seal.Keys) *api {
 	t.Helper()
+	return newAPIWith(t, keys, nil)
+}
+
+// newAPIWith is newAPI whose waiting read asks stills for a held task's still.
+func newAPIWith(t *testing.T, keys *seal.Keys, stills StillStarter) *api {
+	t.Helper()
 	pool := testdb.New(t)
 	router := &crud.Router{Resolver: &auth.Resolver{Pool: pool}, Next: http.NotFoundHandler()}
-	router.Add("agent", Areas(pool, keys)["notify"]...)
+	router.Add("agent", AreasWith(pool, keys, stills)["notify"]...)
 	server := httptest.NewServer(router)
 	t.Cleanup(server.Close)
 	a := &api{t: t, pool: pool, url: server.URL}

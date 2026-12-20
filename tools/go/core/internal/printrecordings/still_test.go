@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"strings"
 	"testing"
@@ -18,9 +19,13 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.temporal.io/sdk/temporal"
 
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/auth"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/blobstore"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/bus"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/httpx"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/stillurl"
+	"github.com/eh-homelab/ScadBuddy/tools/go/pgkit/seal"
 )
 
 func TestTheStillSealOpensPythonsValuesAndNoOtherOnes(t *testing.T) {
@@ -374,4 +379,165 @@ func TestTheTaskStillsWatchEndsWithItsContext(t *testing.T) {
 	if it, ok := sub.Next(context.Background(), 50*time.Millisecond); ok {
 		t.Fatalf("the watch's subscriber was still open: %+v", it)
 	}
+}
+
+// stillKeys is a KEK for the signed still links (#10852).
+var stillKeys = &seal.Keys{Current: seal.NewKEK(bytes.Repeat([]byte{9}, 32))}
+
+// signedQuery is the expires and signature of the printer's still name's signed URL at now.
+func signedQuery(t *testing.T, printer, name string, now time.Time) url.Values {
+	t.Helper()
+	u, err := url.Parse(stillurl.Sign(stillKeys, printer, name, now))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u.Query()
+}
+
+func TestASignedStillLinkServesOnlyTheStillItNames(t *testing.T) {
+	pool := seed(t)
+	name := "camera_still-" + strings.Repeat("d", 64)
+	if _, err := pool.Exec(t.Context(), `INSERT INTO camera_stills (printer_id, segment_key, blob_key, media_type, sha256,
+		bytes, taken_at) VALUES ($1, 's', $2, 'image/jpeg', $3, 4, now())`, h2c, name, strings.Repeat("d", 64)); err != nil {
+		t.Fatal(err)
+	}
+	opened := 0
+	open := func(_ context.Context, key string) (io.ReadCloser, blobstore.Ref, error) {
+		opened++
+		return openedStill{strings.NewReader("\xff\xd8ok")}, blobstore.Ref{Kind: StillKind}, nil
+	}
+	now := time.Now()
+	req := func(printer, still string, query url.Values, keys *seal.Keys, at time.Time) (any, error) {
+		r := httptest.NewRequest(http.MethodGet, "/x?"+query.Encode(), nil)
+		r.SetPathValue("printer_id", printer)
+		r.SetPathValue("name", still)
+		return signedStillFile(r, pool, keys, open, at)
+	}
+	good := signedQuery(t, h2c, name, now)
+	got, err := req(strings.ToUpper(h2c), name, good, stillKeys, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reply := got.(*crud.Reply); string(reply.Body) != "\xff\xd8ok" || reply.MediaType != "image/jpeg" {
+		t.Fatalf("%+v", reply)
+	}
+	tampered := url.Values{"expires": good["expires"], "signature": {strings.Repeat("0", 64)}}
+	refused := map[string]func() (any, error){
+		"expired":         func() (any, error) { return req(h2c, name, good, stillKeys, now.Add(stillurl.Life)) },
+		"another printer": func() (any, error) { return req(other, name, good, stillKeys, now) },
+		"another still":   func() (any, error) { return req(h2c, "camera_still-"+strings.Repeat("e", 64), good, stillKeys, now) },
+		"another key": func() (any, error) {
+			return req(h2c, name, good, &seal.Keys{Current: seal.NewKEK(bytes.Repeat([]byte{1}, 32))}, now)
+		},
+		"a wrong signature": func() (any, error) { return req(h2c, name, tampered, stillKeys, now) },
+		"no signature":      func() (any, error) { return req(h2c, name, url.Values{}, stillKeys, now) },
+	}
+	for why, call := range refused {
+		var problem *httpx.Problem
+		if _, err := call(); !errors.As(err, &problem) || problem.Status != http.StatusForbidden || reasonOf(problem) != "still_link_refused" {
+			t.Errorf("%s: %v", why, err)
+		}
+	}
+	if opened != 1 {
+		t.Fatalf("the store was read %d times", opened)
+	}
+	// A link signed for a name no still of the printer's has is 404, and reads no store.
+	ghost := "camera_still-" + strings.Repeat("f", 64)
+	if _, err := req(h2c, ghost, signedQuery(t, h2c, ghost, now), stillKeys, now); err == nil || opened != 1 {
+		t.Fatal(err, opened)
+	}
+	var problem *httpx.Problem
+	if _, err := req(h2c, name, good, nil, now); !errors.As(err, &problem) || problem.Status != 503 {
+		t.Fatal(err)
+	}
+}
+
+// Behind the gate in enforce, the signed link needs no session; the still's own route does.
+func TestASignedStillLinkNeedsNoSession(t *testing.T) {
+	pool := seed(t)
+	name := "camera_still-" + strings.Repeat("d", 64)
+	gate := auth.NewGate(&auth.Resolver{Pool: pool}, auth.Enforce, nil)
+	mux := http.NewServeMux()
+	for _, route := range Public(pool, stillKeys, nil)[Area] {
+		mux.Handle(route.Pattern, gate.Wrap(route.Route, route.Handler))
+	}
+	get := func(path string) (int, string) {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		var problem struct{ Reason string }
+		_ = json.Unmarshal(rec.Body.Bytes(), &problem)
+		return rec.Code, problem.Reason
+	}
+	plain := "/api/v1/printers/" + h2c + "/camera/stills/" + name
+	if code, reason := get(plain); code != http.StatusUnauthorized || reason != auth.SignedOut {
+		t.Fatal(code, reason)
+	}
+	// Past the gate: no still of that name, so 404, never 401.
+	if code, reason := get(stillurl.Sign(stillKeys, h2c, name, time.Now())); code != http.StatusNotFound || reason != "still_not_found" {
+		t.Fatal(code, reason)
+	}
+	if code, reason := get(plain + "/signed?expires=1&signature=" + strings.Repeat("0", 64)); code != http.StatusForbidden ||
+		reason != "still_link_refused" {
+		t.Fatal(code, reason)
+	}
+}
+
+func TestATasksStillIsTheOneItsPushCarriesWithItsLink(t *testing.T) {
+	pool := seed(t)
+	ctx := t.Context()
+	if _, err := pool.Exec(ctx, `INSERT INTO workflow_definitions (id, name, version, created_by) VALUES ('d1', 'f', 1, '{}');
+		INSERT INTO workflow_runs (id, definition_id, version, name, status, workflow_id, workflow_run_id, started_by)
+		VALUES ('r1', 'd1', 1, 'f', 'running', 'r1', 'r1', '{}')`); err != nil {
+		t.Fatal(err)
+	}
+	newer, older := "camera_still-"+strings.Repeat("1", 64), "camera_still-"+strings.Repeat("2", 64)
+	if _, err := pool.Exec(ctx, `INSERT INTO camera_stills (printer_id, segment_key, blob_key, media_type, sha256, bytes, taken_at, made_at) VALUES
+		($1, 'new', $2, 'image/jpeg', $4, 4, now(), now()),
+		($1, 'old', $3, 'image/jpeg', $4, 4, now() - interval '1 hour', now() - interval '1 hour')`,
+		h2c, newer, older, strings.Repeat("a", 64)); err != nil {
+		t.Fatal(err)
+	}
+	camera := `[{"text": "look"}, {"camera": {"printer": "` + strings.ToUpper(h2c) + `"}}, {"camera": {"printer": "` + other + `"}}]`
+	if _, err := pool.Exec(ctx, `INSERT INTO tasks (id, run_id, title, schema, context, state, notify, created_at) VALUES
+		('k-shot', 'r1', 't', '{}', $1::jsonb, 'open', true, now() - interval '10 seconds'),
+		('k-plain', 'r1', 't', '{}', '[]', 'open', true, now()),
+		('k-other', 'r1', 't', '{}', $2::jsonb, 'open', true, now())`,
+		camera, `[{"camera": {"printer": "`+other+`"}}]`); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	read := func(task string, keys *seal.Keys) (any, error) {
+		r := httptest.NewRequest(http.MethodGet, "/x", nil)
+		r.SetPathValue("task_id", task)
+		return taskStill(r, pool, keys, now)
+	}
+	got, err := read("k-shot", stillKeys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	still := got.(TaskStill)
+	if still.PrinterID != h2c || still.Name != newer || still.MediaType != "image/jpeg" ||
+		still.URL != stillurl.Sign(stillKeys, h2c, newer, now) {
+		t.Fatalf("%+v", still)
+	}
+	if got, _ := read("k-shot", nil); got.(TaskStill).URL != "" {
+		t.Fatal("a core with no KEK signed a link")
+	}
+	for _, task := range []string{"k-plain", "k-other", "k-none"} {
+		var problem *httpx.Problem
+		if _, err := read(task, stillKeys); !errors.As(err, &problem) || problem.Status != 404 || reasonOf(problem) != "no_still" {
+			t.Errorf("%s: %v", task, err)
+		}
+	}
+}
+
+// reasonOf is a problem's reason extension.
+func reasonOf(p *httpx.Problem) string {
+	for _, f := range p.Extensions {
+		if f.Key == "reason" {
+			s, _ := f.Value.(string)
+			return s
+		}
+	}
+	return ""
 }

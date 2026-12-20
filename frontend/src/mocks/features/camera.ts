@@ -54,6 +54,16 @@ function problem(status: number, title: string, detail: string, reason: string) 
   return HttpResponse.json({ title, status, detail, reason }, { status })
 }
 
+/** #10852 — the printer's newest still, for the task still's mock (`tasks.ts`). */
+export function mockStillOf(printerId: string): MockStill | undefined {
+  return state.stills.get(printerId)
+}
+
+/** The mock's signed URL of a still: core signs one (`internal/stillurl`); the mock does not check it. */
+export function mockSignedStillUrl(printerId: string, name: string): string {
+  return `/api/v1/printers/${encodeURIComponent(printerId)}/camera/stills/${encodeURIComponent(name)}/signed?expires=0&signature=mock`
+}
+
 export function reset(): void {
   state.feeds = new Map()
   state.reconnects = []
@@ -154,6 +164,11 @@ export const handlers = [
     return HttpResponse.json(still)
   }),
   http.get('/api/v1/printers/:id/camera/stills/:name', ({ params }) => {
+    const still = state.stills.get(String(params.id))
+    if (still?.name !== String(params.name)) return problem(404, 'Not Found', 'This printer has no such still.', 'still_not_found')
+    return new HttpResponse(STILL_SVG, { headers: { 'Content-Type': 'image/svg+xml' } })
+  }),
+  http.get('/api/v1/printers/:id/camera/stills/:name/signed', ({ params }) => {
     const still = state.stills.get(String(params.id))
     if (still?.name !== String(params.name)) return problem(404, 'Not Found', 'This printer has no such still.', 'still_not_found')
     return new HttpResponse(STILL_SVG, { headers: { 'Content-Type': 'image/svg+xml' } })

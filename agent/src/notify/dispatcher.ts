@@ -18,7 +18,7 @@ import { encryptPayload, vapidAuthorization } from './webPush.js'
 //
 // What is pushed is the request's id, its session's id and its reason, never its message (a
 // notify task's push adds its task id, its run id, its confirm button's field and label, and
-// its camera still's printer and blob name, #9925, `pushPayload`): enough to name the notification and open the request, and nothing a push service could
+// its camera still's printer, blob name and signed URL, #9925 and #10852, `pushPayload`): enough to name the notification and open the request, and nothing a push service could
 // read of the conversation even if it could open the payload. Each push is checked by
 // pushEgress.ts (https, an allowlisted push service, public addresses only) and connects to
 // the address it checked, following no redirect. A pass has at most PUSH_CONCURRENCY pushes
@@ -47,12 +47,12 @@ export type AttentionNotice = {
   reason: string
   /** #6399: when a grant, a pairing request or a notify task started to wait (ms since the epoch); past WAITING_PUSH_WINDOW_MS it is not pushed. */
   since?: number
-  /** #9889: a flow task's id and run, and the one confirm button of its schema, when it has one; #9925: its camera still's printer and blob, when it has one. */
+  /** #9889: a flow task's id and run, and the one confirm button of its schema, when it has one; #9925: its camera still's printer and blob, when it has one, and (#10852) the still's signed URL, a path the API signed that loads it with no session. */
   task?: {
     id: string
     runId: string
     confirm?: { field: string; label: string }
-    still?: { printerId: string; name: string; mediaType: string }
+    still?: { printerId: string; name: string; mediaType: string; url?: string }
   }
 }
 
@@ -294,8 +294,9 @@ export class NotificationDispatcher {
 /**
  * What a push carries: the notice's id, session and reason; for a flow task also its id, its
  * run, its confirm button (`confirm_field`, `confirm_label`) and its camera still (#9925:
- * `still_printer_id`, `still_name`, `still_media_type`), a blob the service worker shows by
- * its URL. Never the task's title or context, and never an image's bytes.
+ * `still_printer_id`, `still_name`, `still_media_type`, and #10852 `still_url`, its signed URL),
+ * a blob the service worker shows by that URL. Never the task's title or context, and never an
+ * image's bytes.
  */
 export function pushPayload(notice: AttentionNotice): Record<string, string | null> {
   const base = { request_id: notice.id, session_id: notice.sessionId, reason: notice.reason }
@@ -307,6 +308,7 @@ export function pushPayload(notice: AttentionNotice): Record<string, string | nu
     run_id: runId,
     ...(confirm ? { confirm_field: confirm.field, confirm_label: confirm.label } : {}),
     ...(still ? { still_printer_id: still.printerId, still_name: still.name, still_media_type: still.mediaType } : {}),
+    ...(still?.url ? { still_url: still.url } : {}),
   }
 }
 

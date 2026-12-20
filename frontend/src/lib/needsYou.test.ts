@@ -1,9 +1,21 @@
-import { renderHook } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { act, renderHook, waitFor } from '@testing-library/react'
+import { HttpResponse, http } from 'msw'
+import { afterEach, describe, expect, it } from 'vitest'
+import { server } from '../mocks/server'
 import type { AwaitedTray, Spool } from '../api/filament'
 import type { TaskQuestion } from '../api/types'
 import type { UnknownSpoolTray } from '../api/unknownTrays'
-import { needsYouItems, needsYouNotices, sourceOf, useNeedsYouToasts, type NeedsYouItem, type NeedsYouSource } from './needsYou'
+import {
+  needsYouItems,
+  needsYouNotices,
+  sourceOf,
+  taskCameraPrinter,
+  taskStillFollow,
+  useNeedsYouToasts,
+  useTaskStills,
+  type NeedsYouItem,
+  type NeedsYouSource,
+} from './needsYou'
 import { dismissToast, getToasts } from './toast'
 
 const tray = (first_seen_at: string): UnknownSpoolTray => ({
@@ -138,6 +150,12 @@ describe('needsYouItems: a flow task that notifies (#9889)', () => {
     expect(getToasts()).toHaveLength(0)
   })
 
+  it("a task's notice shows its camera still as its image (#10852)", () => {
+    const items = needsYouItems([], null, [], [], [], [], [], [task('t1'), task('t2')])
+    const stills = new Map([['t1', '/api/v1/printers/p/camera/stills/n/signed?expires=1&signature=s']])
+    expect(needsYouNotices(items, stills).map((n) => n.image)).toEqual(['/api/v1/printers/p/camera/stills/n/signed?expires=1&signature=s', undefined])
+  })
+
   it('a task without notify is not listed', () => {
     expect(needsYouItems([], null, [], [], [], [], [], [task('t2', { notify: false })])).toEqual([])
   })
@@ -169,5 +187,65 @@ describe('useNeedsYouToasts: a flow run\'s request (#8527)', () => {
       ['The assistant has a question', 'prompt'],
     ])
     for (const one of getToasts()) dismissToast(one.id)
+  })
+})
+
+// #10852 — the page reads the still a task's push carries, so its own notice shows it too.
+describe('useTaskStills', () => {
+  const PRINTER = '7f6876fe-546e-432b-b155-9e4cb6a6eab7'
+  const camera = (id: string): TaskQuestion => ({
+    id,
+    run_id: 'run-1',
+    source: 'flow',
+    notify: true,
+    title: 'Is the plate clear?',
+    schema: { type: 'object', properties: {} },
+    context: [{ text: 'look' }, { camera: { printer: PRINTER } }],
+    state: 'open',
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+  })
+  const saved = { ...taskStillFollow }
+  afterEach(() => Object.assign(taskStillFollow, saved))
+
+  it("names a task's first camera block's printer", () => {
+    expect(taskCameraPrinter(camera('t1'))).toBe(PRINTER)
+    expect(taskCameraPrinter({ context: [{ camera: 'x' }, { text: 'y' }] })).toBeNull()
+    expect(taskCameraPrinter({ context: [] })).toBeNull()
+  })
+
+  it("reads a task's still again until it is made, and keeps its signed URL", async () => {
+    taskStillFollow.intervalMs = 10
+    let reads = 0
+    const url = `/api/v1/printers/${PRINTER}/camera/stills/n/signed?expires=1&signature=s`
+    server.use(
+      http.get('/api/v1/tasks/:id/camera-still', () => {
+        reads += 1
+        if (reads < 3) return HttpResponse.json({ status: 404, reason: 'no_still' }, { status: 404 })
+        return HttpResponse.json({ printer_id: PRINTER, name: 'n', mediaType: 'image/jpeg', taken_at: new Date().toISOString(), url })
+      }),
+    )
+    const tasks = [camera('t1')]
+    const { result, rerender } = renderHook(({ list }) => useTaskStills(list, true), { initialProps: { list: tasks } })
+    await waitFor(() => expect(result.current.get('t1')).toBe(url))
+    expect(reads).toBe(3)
+    // A task that leaves the list leaves the map.
+    rerender({ list: [] })
+    await waitFor(() => expect(result.current.size).toBe(0))
+  })
+
+  it('reads nothing when off, for a task with no camera, or for an old task', async () => {
+    let reads = 0
+    server.use(
+      http.get('/api/v1/tasks/:id/camera-still', () => {
+        reads += 1
+        return HttpResponse.json({ status: 404 }, { status: 404 })
+      }),
+    )
+    const old = { ...camera('t3'), created_at: new Date(Date.now() - taskStillFollow.youngMs - 1000).toISOString() }
+    renderHook(() => useTaskStills([camera('t1')], false))
+    renderHook(() => useTaskStills([{ ...camera('t2'), context: [] }, old], true))
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)))
+    expect(reads).toBe(0)
   })
 })

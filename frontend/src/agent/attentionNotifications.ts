@@ -12,7 +12,9 @@ import type { AttentionNotice } from './attention'
  *
  * #6399: the shell adds the requests no session holds (`lib/needsYou.ts` `needsYouNotices`: a
  * flow run's or a trigger's requested grant, an agent asking to pair with a tab), each with the
- * `href` a click opens: the Activity page's "Needs you".
+ * `href` a click opens: the Activity page's "Needs you". #10852: a flow task's notice shows its
+ * camera still as its image, the one its push shows (`useTaskStills`); a still that comes after
+ * the notice replaces it under the same tag.
  *
  * Only an open tab can notify from here; with every tab closed, Web Push does (`webPush.ts`,
  * `public/push-sw.js`). Each notification is tagged with its request id, so several ScadBuddy
@@ -95,6 +97,37 @@ export const NOTICE_BODY_MAX = 200
 const bodyOf = (message: string) => (message.length > NOTICE_BODY_MAX ? `${message.slice(0, NOTICE_BODY_MAX - 1)}…` : message)
 
 /**
+ * Raises the notice's notification and keeps it, with the image it shows, in `shown` and
+ * `images`; false where the browser has no constructor.
+ */
+function raise(
+  notice: AttentionNotice,
+  shown: Map<string, Notification>,
+  images: Map<string, string | undefined>,
+  open: { readonly current: (sessionId: string | null, href?: string) => void },
+): boolean {
+  // `image` is the spec's, which the DOM types leave out.
+  const options: NotificationOptions & { image?: string } = { body: bodyOf(notice.message), tag: notice.id }
+  if (notice.image) options.image = notice.image
+  let notification: Notification
+  try {
+    notification = new Notification(titleOf(notice), options)
+  } catch {
+    // Android's Chrome has no constructor (only a service worker's showNotification).
+    return false
+  }
+  notification.onclick = () => {
+    window.focus()
+    notification.close()
+    if (notice.href) open.current(notice.sessionId, notice.href)
+    else open.current(notice.sessionId)
+  }
+  shown.set(notice.id, notification)
+  images.set(notice.id, notice.image)
+  return true
+}
+
+/**
  * Raises a notification for each notice first seen while the page is hidden, and closes it
  * once its request is no longer listed or the page is shown again. A request that leaves the
  * list also closes the push worker's notification under its tag (`webPush.ts` `closePushedNotices`). `notices` is null while
@@ -109,6 +142,8 @@ export function useAttentionNotifications(
 ): void {
   const seen = useRef<Set<string> | null>(null)
   const shown = useRef(new Map<string, Notification>())
+  /** The image each shown notification was raised with. */
+  const images = useRef(new Map<string, string | undefined>())
   const open = useRef(onOpen)
   useEffect(() => {
     open.current = onOpen
@@ -125,6 +160,7 @@ export function useAttentionNotifications(
       if (!ids.has(id)) {
         notification.close()
         shown.current.delete(id)
+        images.current.delete(id)
       }
     }
     const before = seen.current
@@ -134,30 +170,26 @@ export function useAttentionNotifications(
     if (gone.length > 0) void closePushedNotices(gone)
     if (document.visibilityState !== 'hidden' || attentionNotificationsState() !== 'granted') return
     for (const notice of notices) {
-      if (before.has(notice.id)) continue
-      let notification: Notification
-      try {
-        notification = new Notification(titleOf(notice), { body: bodyOf(notice.message), tag: notice.id })
-      } catch {
-        // Android's Chrome has no constructor (only a service worker's showNotification).
-        return
+      if (before.has(notice.id)) {
+        // #10852 — a shown task notice whose camera still came after it is raised again with the
+        // still: the same tag replaces it.
+        if (shown.current.has(notice.id) && notice.image && images.current.get(notice.id) !== notice.image) {
+          if (!raise(notice, shown.current, images.current, open)) return
+        }
+        continue
       }
-      notification.onclick = () => {
-        window.focus()
-        notification.close()
-        if (notice.href) open.current(notice.sessionId, notice.href)
-        else open.current(notice.sessionId)
-      }
-      shown.current.set(notice.id, notification)
+      if (!raise(notice, shown.current, images.current, open)) return
     }
   }, [notices, enabled])
 
   useEffect(() => {
     const live = shown.current
+    const kept = images.current
     const onVisible = () => {
       if (document.visibilityState !== 'visible') return
       for (const notification of live.values()) notification.close()
       live.clear()
+      kept.clear()
     }
     document.addEventListener('visibilitychange', onVisible)
     return () => {

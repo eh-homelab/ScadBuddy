@@ -734,10 +734,12 @@ func ignoreClosed(err error) error {
 // SCADBUDDY_SECRET_KEY_FILE).
 type areaRoutes func(pool *pgxpool.Pool, keys *seal.Keys) map[string][]crud.Route
 
-// areaPackages are the packages whose areas the switch below does not name.
+// areaPackages are the packages whose areas the switch below does not name. Area notify's
+// routes are not among them: its waiting read asks for stills through the router's Temporal
+// (#10852), so newRouter adds them itself.
 var areaPackages = []areaRoutes{
 	access.Areas, agentreads.Areas, agentstart.Areas, approvals.Areas, audit.Areas, blobs.Areas,
-	edits.Areas, escalations.Areas, forget.Areas, gate.Areas, mcprelay.Areas, notify.Areas,
+	edits.Areas, escalations.Areas, forget.Areas, gate.Areas, mcprelay.Areas,
 	ordercosts.Areas, packages.Areas, pending.Areas, pendingtasks.Areas, plugins.Areas, publish.Areas,
 	questions.Areas, secrets.Areas, sessions.Areas, stores.Areas, sweeps.Areas, tasks.Areas,
 	transcripts.Areas, workspace.Areas,
@@ -784,6 +786,7 @@ func areaNames() []string {
 	for _, p := range publicPackages {
 		names = slices.AppendSeq(names, maps.Keys(p(nil, keys)))
 	}
+	names = slices.AppendSeq(names, maps.Keys(notify.Areas(nil, keys)))
 	names = slices.AppendSeq(names, maps.Keys(unknowntrays.Public(nil, keys, nil)))
 	names = slices.AppendSeq(names, maps.Keys(printrecordings.Public(nil, keys, nil)))
 	slices.Sort(names)
@@ -987,6 +990,14 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 		if err := add("agent", p); err != nil {
 			return nil, err
 		}
+	}
+	// Area notify's waiting read asks for a held task's camera still (#10852) through the
+	// footage signer, when it can make stills.
+	stills, _ := opts.footage.(notify.StillStarter)
+	if err := add("agent", func(pool *pgxpool.Pool, keys *seal.Keys) map[string][]crud.Route {
+		return notify.AreasWith(pool, keys, stills)
+	}); err != nil {
+		return nil, err
 	}
 	for caller, p := range callers {
 		if err := add(caller, p); err != nil {

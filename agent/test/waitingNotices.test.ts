@@ -210,8 +210,10 @@ describe('waiting requests by Web Push (#6399)', () => {
     expect(claims.sort()).toEqual(['task:k1 -> push:b1', 'task:k2 -> push:b1'])
   })
 
-  it("carries a task's camera still by name, never its bytes (#9925)", async () => {
-    const still = { printer_id: 'p1', name: `camera_still-${'a'.repeat(64)}`, mediaType: 'image/jpeg' }
+  it("carries a task's camera still by name and its signed URL, never its bytes (#9925, #10852)", async () => {
+    const name = `camera_still-${'a'.repeat(64)}`
+    const url = `/api/v1/printers/p1/camera/stills/${name}/signed?expires=1795001200&signature=${'0'.repeat(64)}`
+    const still = { printer_id: 'p1', name, mediaType: 'image/jpeg', url }
     const fetch = () =>
       Promise.resolve(
         new Response(
@@ -234,6 +236,7 @@ describe('waiting requests by Web Push (#6399)', () => {
       still_printer_id: 'p1',
       still_name: still.name,
       still_media_type: 'image/jpeg',
+      still_url: url,
     })
     // A still that names no blob is none.
     expect(pushPayload(half!)).toEqual({ request_id: 'task:k4', session_id: null, reason: 'task', task_id: 'k4', run_id: 'r4' })

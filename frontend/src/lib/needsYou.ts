@@ -1,5 +1,6 @@
 import { createContext, useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../api/client'
+import { taskStill } from '../api/printRecordings'
 import type { FlowGrantRequests, FlowRunGrantRequest, FlowTrigger, RenderCheck, TaskQuestion } from '../api/types'
 import { type AttentionNotice, type WaitingEntry } from '../agent/attention'
 import type { PairingEntry } from '../agent/linkProtocol'
@@ -124,8 +125,11 @@ export function needsYouLabel(n: number): string {
   return n > 0 ? `${n} ${n === 1 ? 'needs' : 'need'} you` : ''
 }
 
-/** The OS notification each item that is not the agent's raises (`attentionNotifications.ts`); the agent's are its own read's `notices`. */
-export function needsYouNotices(items: readonly NeedsYouItem[]): AttentionNotice[] {
+/**
+ * The OS notification each item that is not the agent's raises (`attentionNotifications.ts`); the agent's are its own read's `notices`.
+ * `stills` are the tasks' camera stills by task id (`useTaskStills`): a task's notice shows its still as its image (#10852).
+ */
+export function needsYouNotices(items: readonly NeedsYouItem[], stills?: ReadonlyMap<string, string>): AttentionNotice[] {
   const out: AttentionNotice[] = []
   for (const item of items) {
     if (item.kind === 'run-grant') {
@@ -141,7 +145,8 @@ export function needsYouNotices(items: readonly NeedsYouItem[]): AttentionNotice
     } else if (item.kind === 'spool-wait') {
       out.push({ id: item.key, sessionId: null, reason: 'spool_wait', message: spoolWaitTitle(item), href: NEEDS_YOU_PATH })
     } else if (item.kind === 'task') {
-      out.push({ id: item.key, sessionId: null, reason: 'task', message: item.task.title, href: taskPath(item.task) })
+      const image = stills?.get(item.task.id)
+      out.push({ id: item.key, sessionId: null, reason: 'task', message: item.task.title, href: taskPath(item.task), ...(image ? { image } : {}) })
     } else if (item.kind === 'mesh-check') {
       out.push({ id: item.key, sessionId: null, reason: 'mesh_check', message: meshCheckTitle(item.check), href: NEEDS_YOU_PATH })
     }
@@ -374,4 +379,81 @@ export function useNotifyTasks(): { tasks: TaskQuestion[] | null; refresh: () =>
   useFollowedRead(refresh, TASK_TOPICS)
 
   return { tasks, refresh }
+}
+
+/** The printer a task's first camera block names (core's `waiting.go`), or null when it has none. */
+export function taskCameraPrinter(task: Pick<TaskQuestion, 'context'>): string | null {
+  for (const block of task.context) {
+    const camera = block['camera']
+    if (Object.keys(block).length !== 1 || typeof camera !== 'object' || camera === null) continue
+    const printer = (camera as Record<string, unknown>)['printer']
+    if (typeof printer === 'string' && printer !== '') return printer
+  }
+  return null
+}
+
+/**
+ * How the page waits for a task's camera still while the recorders make it: a read each
+ * interval, so many times, for a task at most `youngMs` old when first seen. Core holds a
+ * task's push for its still for a minute (`waiting.go` `stillWait`); a test shortens these.
+ */
+export const taskStillFollow = { intervalMs: 5000, reads: 12, youngMs: 2 * 60_000 }
+
+/**
+ * #10852 — the camera still of each open notify task with a camera block, by task id: its
+ * signed URL, which an OS notification loads with no session (core's
+ * `GET /api/v1/tasks/{id}/camera-still`). A new task's still is read again each
+ * `taskStillFollow.intervalMs` until it is made, at most `reads` times; a task that leaves the
+ * list leaves the map. Off (`enabled` false) it reads nothing.
+ */
+export function useTaskStills(tasks: readonly TaskQuestion[] | null, enabled: boolean): ReadonlyMap<string, string> {
+  const [stills, setStills] = useState<ReadonlyMap<string, string>>(() => new Map())
+  const followed = useRef(new Map<string, ReturnType<typeof setTimeout> | null>())
+
+  useEffect(() => {
+    const live = followed.current
+    if (!enabled || tasks === null) return
+    const listed = new Set(tasks.map((t) => t.id))
+    for (const [id, timer] of live) {
+      if (listed.has(id)) continue
+      if (timer !== null) clearTimeout(timer)
+      live.delete(id)
+    }
+    setStills((now) => {
+      const kept = [...now].filter(([id]) => listed.has(id))
+      return kept.length === now.size ? now : new Map(kept)
+    })
+    for (const task of tasks) {
+      if (live.has(task.id) || taskCameraPrinter(task) === null) continue
+      if (Date.now() - Date.parse(task.created_at) > taskStillFollow.youngMs) continue
+      live.set(task.id, null)
+      const read = (left: number) => {
+        // A failed read is read again, as a still not made yet is.
+        void taskStill(task.id)
+          .catch(() => null)
+          .then((still) => {
+            if (!live.has(task.id)) return
+            if (still?.url) {
+              const url = still.url
+              live.set(task.id, null)
+              setStills((now) => new Map(now).set(task.id, url))
+              return
+            }
+            if (still || left <= 1) return
+            live.set(task.id, setTimeout(() => read(left - 1), taskStillFollow.intervalMs))
+          })
+      }
+      read(taskStillFollow.reads)
+    }
+  }, [tasks, enabled])
+
+  useEffect(() => {
+    const live = followed.current
+    return () => {
+      for (const timer of live.values()) if (timer !== null) clearTimeout(timer)
+      live.clear()
+    }
+  }, [])
+
+  return stills
 }

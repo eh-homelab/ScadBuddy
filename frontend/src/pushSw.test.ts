@@ -138,6 +138,21 @@ describe('the push service worker and a flow task', () => {
     expect(plain.shown[0]!.options).not.toHaveProperty('image')
   })
 
+  it("shows a task's camera still by its signed URL, which needs no session (#10852)", async () => {
+    const name = `camera_still-${'a'.repeat(64)}`
+    const signed = `/api/v1/printers/p1/camera/stills/${name}/signed?expires=1795001200&signature=${'0'.repeat(64)}`
+    const still = { still_printer_id: 'p1', still_name: name, still_media_type: 'image/jpeg' }
+    const sw = boot(() => Promise.resolve({ ok: true }))
+    await sw.run('push', push({ ...task, ...still, still_url: signed }))
+    expect(sw.shown[0]!.options['image']).toBe(`https://sb.example${signed}`)
+    // Another origin's URL, or another route's, is not taken: the session route is the image.
+    for (const url of [`https://evil.example${signed}`, '/api/v1/tasks/k1', '//evil.example/x/signed']) {
+      const other = boot(() => Promise.resolve({ ok: true }))
+      await other.run('push', push({ ...task, ...still, still_url: url }))
+      expect(other.shown[0]!.options['image']).toBe(`https://sb.example/api/v1/printers/p1/camera/stills/${name}`)
+    }
+  })
+
   it('a push closes the shown task notifications whose task is no longer open (#9926)', async () => {
     const states: Record<string, () => Promise<FetchResult>> = {
       '/api/v1/tasks/done': () => Promise.resolve({ ok: true, json: () => Promise.resolve({ state: 'answered' }) }),
