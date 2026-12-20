@@ -3,6 +3,7 @@ import { http, HttpResponse } from 'msw'
 import { useLocation } from 'react-router'
 import { beforeEach, describe, expect, it, onTestFinished } from 'vitest'
 import { setMakerWorldImportDelay, setMakerWorldStatus } from '../../mocks/features/makerworld'
+import { OPERATION_UNFINISHED } from '../../api/client'
 import { resetMockState } from '../../mocks/handlers'
 import { server } from '../../mocks/server'
 import { renderPage } from '../../test/utils'
@@ -138,6 +139,72 @@ describe('Import from MakerWorld (#8585)', () => {
     expect(keys[0]).toBeTruthy()
     expect(keys[1]).toBeTruthy()
     expect(keys[1]).not.toBe(keys[0])
+  })
+
+  it('follows the same import on the next press after one that may have run (#10956)', async () => {
+    const keys: (string | null)[] = []
+    server.use(
+      http.post('/api/v1/makerworld/import', ({ request }) => {
+        keys.push(request.headers.get('Idempotency-Key'))
+        if (keys.length === 1) {
+          return HttpResponse.json(
+            { type: OPERATION_UNFINISHED, title: 'Unfinished', status: 409, detail: 'The import may have started.' },
+            { status: 409 },
+          )
+        }
+      }),
+    )
+    const { user, dialog } = await openDialog()
+    await user.type(within(dialog).getByLabelText('MakerWorld link'), LINK)
+    await user.click(within(dialog).getByRole('button', { name: 'Look up' }))
+    await user.click(await within(dialog).findByRole('button', { name: 'Import' }))
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('The import may have started.')
+    await user.click(within(dialog).getByRole('button', { name: 'Import' }))
+    await waitFor(() => expect(keys).toHaveLength(2))
+    expect(keys[0]).toBeTruthy()
+    expect(keys[1]).toBe(keys[0])
+  })
+
+  it('takes the looked-up design away when the link is edited (#10956)', async () => {
+    const { user, dialog } = await openDialog()
+    const field = within(dialog).getByLabelText('MakerWorld link')
+    await user.type(field, LINK)
+    await user.click(within(dialog).getByRole('button', { name: 'Look up' }))
+    expect(await within(dialog).findByText('Cable clip set')).toBeInTheDocument()
+
+    await user.type(field, 'x')
+    expect(within(dialog).queryByText('Cable clip set')).toBeNull()
+    expect(within(dialog).queryByRole('button', { name: 'Import' })).toBeNull()
+    expect(within(dialog).getByRole('button', { name: 'Look up' })).toBeEnabled()
+  })
+
+  it('drops a lookup that answers after the dialog was closed and opened again (#10956)', async () => {
+    let release = () => {}
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let answered = 0
+    const listener = ({ request }: { request: Request }) => {
+      if (request.url.endsWith('/makerworld/resolve')) answered += 1
+    }
+    server.events.on('response:mocked', listener)
+    onTestFinished(() => server.events.removeListener('response:mocked', listener))
+    // The first lookup waits, then falls through to the mock's own answer.
+    server.use(http.post('/api/v1/makerworld/resolve', async () => held, { once: true }))
+
+    const { user, dialog } = await openDialog()
+    await user.type(within(dialog).getByLabelText('MakerWorld link'), LINK)
+    await user.click(within(dialog).getByRole('button', { name: 'Look up' }))
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Import from MakerWorld' })).toBeNull())
+
+    await user.click(screen.getByRole('button', { name: 'From MakerWorld…' }))
+    const again = await screen.findByRole('dialog', { name: 'Import from MakerWorld' })
+    release()
+    await waitFor(() => expect(answered).toBe(1))
+    expect(within(again).queryByText('Cable clip set')).toBeNull()
+    expect(within(again).getByLabelText('MakerWorld link')).toHaveValue('')
+    expect(within(again).getByLabelText('MakerWorld link')).toBeEnabled()
   })
 
   it('is not offered where Bambuddy cannot download, or with no Bambuddy', async () => {

@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link } from 'react-router'
 import { USER_ONLY } from '../../agent/dom'
 import { api, ApiError, mayHaveRun, newRequestId } from '../../api/client'
@@ -104,12 +104,16 @@ export function MakerWorldImportDialog({ open, onClose, folder, onImported }: Pr
   const [busy, setBusy] = useState<'resolving' | 'importing' | null>(null)
   const [error, setError] = useState<string | null>(null)
   // One key per pick of a profile, kept after a failure only when that import may still
-  // have run: "Try again" then follows it instead of starting a second one. Any other
-  // failure gets a new key, so the next press starts a new import.
+  // have run (`mayHaveRun`): the next Import press then follows it instead of starting a
+  // second one. Any other failure gets a new key, so the next press starts a new import.
   const [key, setKey] = useState(newRequestId)
+  // Each open and each lookup takes a new number; a lookup's answer is shown only while its
+  // number is the newest, so a lookup that answers after a reopen or a later lookup is dropped.
+  const lookup = useRef(0)
 
   useEffect(() => {
     if (!open) return
+    lookup.current += 1
     setUrl('')
     setStep({ kind: 'link' })
     setPicked(null)
@@ -122,19 +126,32 @@ export function MakerWorldImportDialog({ open, onClose, folder, onImported }: Pr
     event.preventDefault()
     const link = url.trim()
     if (!link || busy) return
+    const mine = ++lookup.current
     setBusy('resolving')
     setError(null)
+    // The design on screen is the last link's; a new lookup takes it away, so Import never
+    // imports a design the link field no longer names.
+    setStep({ kind: 'link' })
+    setPicked(null)
     try {
       const resolved = await api.makerworldResolve(link)
+      if (mine !== lookup.current) return
       const profiles = profilesOf(resolved)
       setStep({ kind: 'pick', resolved, profiles })
       setPicked(firstPick(resolved, profiles))
       setKey(newRequestId())
     } catch (caught) {
-      setError(failure(caught))
+      if (mine === lookup.current) setError(failure(caught))
     } finally {
-      setBusy(null)
+      if (mine === lookup.current) setBusy(null)
     }
+  }
+
+  function editLink(next: string) {
+    setUrl(next)
+    if (step.kind !== 'pick') return
+    setStep({ kind: 'link' })
+    setPicked(null)
   }
 
   async function importPicked() {
@@ -194,7 +211,7 @@ export function MakerWorldImportDialog({ open, onClose, folder, onImported }: Pr
                 placeholder="https://makerworld.com/en/models/…"
                 value={url}
                 disabled={busy !== null}
-                onChange={(event) => setUrl(event.target.value)}
+                onChange={(event) => editLink(event.target.value)}
               />
             </div>
             <Button type="submit" variant={step.kind === 'link' ? 'default' : 'outline'} disabled={!url.trim() || busy !== null}>
