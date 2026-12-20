@@ -15,7 +15,8 @@ These notes cover `deploy/`; paths are repo-relative; the root `CLAUDE.md` has t
   `kustomization.yaml` and `[a-z0-9-]+.json` files may live here (no subdirectory):
   the deploy rejects anything else.
   A query may read only series `core/metrics.py` or a camera module
-  (`backend/scadbuddy/camera/*.py`, #7328) declares and span names the
+  (`backend/scadbuddy/camera/*.py`, #7328) declares, the Temporal SDK's and
+  scadbuddy-core's HTTP series that `lint-dashboard.sh` lists (#8208), and span names the
   service emits (`lint-dashboard.sh` checks both, in every file); a span named at run
   time (a server span, `bambuddy.<op>`, Temporal's) is matched by attribute instead.
 

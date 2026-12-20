@@ -1,7 +1,7 @@
 {
   "uid": "scadbuddy-api",
   "title": "ScadBuddy / API",
-  "description": "API latency, throughput and errors per route template (scadbuddy_http_* metrics) beside Tempo searches of the slow routes. Deployed from eh-homelab/ScadBuddy deploy/grafana.",
+  "description": "API latency, throughput and errors per route template (scadbuddy_http_* metrics) beside Tempo searches of the slow routes, and the same for the Go core (scadbuddy-core's http_server_* metrics). Deployed from eh-homelab/ScadBuddy deploy/grafana.",
   "tags": ["scadbuddy"],
   "editable": false,
   "graphTooltip": 1,
@@ -867,6 +867,145 @@
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
           "expr": "max by (subscriber) (scadbuddy_event_subscriber_lag_seconds{namespace=\"$namespace\"})",
           "legendFormat": "{{subscriber}} seconds"
+        }
+      ]
+    },
+    {
+      "id": 35,
+      "type": "row",
+      "title": "Go core (scadbuddy-core)",
+      "collapsed": false,
+      "gridPos": { "x": 0, "y": 101, "w": 24, "h": 1 },
+      "panels": []
+    },
+    {
+      "id": 36,
+      "type": "stat",
+      "title": "Go core: requests/s",
+      "description": "Requests per second that scadbuddy-core answers, the ones it forwards to Python and WebSocket upgrades included.",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "x": 0, "y": 102, "w": 6, "h": 4 },
+      "fieldConfig": { "defaults": { "unit": "reqps" }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+          "expr": "sum(rate(http_server_request_duration_seconds_count{job=\"scadbuddy-core\"}[$__rate_interval]) * on (job, instance) group_left () max by (job, instance) (target_info{k8s_namespace_name=\"$namespace\", job=\"scadbuddy-core\"}))",
+          "legendFormat": "",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "background" }
+    },
+    {
+      "id": 37,
+      "type": "stat",
+      "title": "Go core: 5xx share",
+      "description": "Share of core's answers over the range with a 5xx status.",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "x": 6, "y": 102, "w": 6, "h": 4 },
+      "fieldConfig": { "defaults": { "unit": "percentunit" }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+          "expr": "sum(increase(http_server_request_duration_seconds_count{job=\"scadbuddy-core\", http_response_status_code=~\"5..\"}[$__range]) * on (job, instance) group_left () max by (job, instance) (target_info{k8s_namespace_name=\"$namespace\", job=\"scadbuddy-core\"})) / sum(increase(http_server_request_duration_seconds_count{job=\"scadbuddy-core\"}[$__range]) * on (job, instance) group_left () max by (job, instance) (target_info{k8s_namespace_name=\"$namespace\", job=\"scadbuddy-core\"}))",
+          "legendFormat": "",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "background" }
+    },
+    {
+      "id": 38,
+      "type": "stat",
+      "title": "Go core: p95 latency",
+      "description": "95th percentile of core's request time over the range, WebSocket upgrades (101) left out.",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "x": 12, "y": 102, "w": 6, "h": 4 },
+      "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+          "expr": "histogram_quantile(0.95, sum by (le) (increase(http_server_request_duration_seconds_bucket{job=\"scadbuddy-core\", http_response_status_code!=\"101\"}[$__range]) * on (job, instance) group_left () max by (job, instance) (target_info{k8s_namespace_name=\"$namespace\", job=\"scadbuddy-core\"})))",
+          "legendFormat": "",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "background" }
+    },
+    {
+      "id": 39,
+      "type": "stat",
+      "title": "Go core: p99 latency",
+      "description": "99th percentile of core's request time over the range, WebSocket upgrades (101) left out.",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "x": 18, "y": 102, "w": 6, "h": 4 },
+      "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+          "expr": "histogram_quantile(0.99, sum by (le) (increase(http_server_request_duration_seconds_bucket{job=\"scadbuddy-core\", http_response_status_code!=\"101\"}[$__range]) * on (job, instance) group_left () max by (job, instance) (target_info{k8s_namespace_name=\"$namespace\", job=\"scadbuddy-core\"})))",
+          "legendFormat": "",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "background" }
+    },
+    {
+      "id": 40,
+      "type": "timeseries",
+      "title": "Go core: requests by route",
+      "description": "Requests per second per core route, the ten busiest.",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "x": 0, "y": 106, "w": 8, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "reqps", "min": 0 }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+          "expr": "topk(10, sum by (http_request_method, http_route) (rate(http_server_request_duration_seconds_count{job=\"scadbuddy-core\"}[$__rate_interval]) * on (job, instance) group_left () max by (job, instance) (target_info{k8s_namespace_name=\"$namespace\", job=\"scadbuddy-core\"})))",
+          "legendFormat": "{{http_request_method}} {{http_route}}"
+        }
+      ]
+    },
+    {
+      "id": 41,
+      "type": "timeseries",
+      "title": "Go core: p95 by route",
+      "description": "95th percentile of request time per core route, the ten slowest, WebSocket upgrades left out.",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "x": 8, "y": 106, "w": 8, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "s", "min": 0 }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+          "expr": "topk(10, histogram_quantile(0.95, sum by (le, http_request_method, http_route) (rate(http_server_request_duration_seconds_bucket{job=\"scadbuddy-core\", http_response_status_code!=\"101\"}[$__rate_interval]) * on (job, instance) group_left () max by (job, instance) (target_info{k8s_namespace_name=\"$namespace\", job=\"scadbuddy-core\"}))))",
+          "legendFormat": "{{http_request_method}} {{http_route}}"
+        }
+      ]
+    },
+    {
+      "id": 42,
+      "type": "timeseries",
+      "title": "Go core: errors by route",
+      "description": "4xx and 5xx answers per second per core route and status.",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "x": 16, "y": 106, "w": 8, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "reqps", "min": 0 }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+          "expr": "sum by (http_route, http_response_status_code) (rate(http_server_request_duration_seconds_count{job=\"scadbuddy-core\", http_response_status_code=~\"[45]..\"}[$__rate_interval]) * on (job, instance) group_left () max by (job, instance) (target_info{k8s_namespace_name=\"$namespace\", job=\"scadbuddy-core\"}))",
+          "legendFormat": "{{http_response_status_code}} {{http_route}}"
         }
       ]
     }
