@@ -207,8 +207,31 @@ describe('ActivityBell', () => {
       const links = toasts().getAllByRole('link')
       expect(links).toHaveLength(4)
       expect(links[0]).toHaveTextContent('Print box: failed')
-      const more = toasts().getByRole('link', { name: /2 more finished/ })
+      const more = toasts().getByRole('link', { name: /More finished/ })
+      expect(more).toHaveTextContent(/^More finished\s*×2$/)
       expect(more).toHaveAttribute('href', '/activity')
+    })
+
+    it('lets a later failure take the place of a succeeded toast', async () => {
+      const finish = await bell()
+      const done = ['A', 'B', 'C'].map((name) => finished('browser', { id: `r:${name}`, title: `Render ${name}` }))
+      await finish(done)
+      expect(toasts().getAllByRole('link')).toHaveLength(3)
+      await finish([...done, finished('browser', { id: 'r:f', title: 'Print box', status: 'failed' })])
+      expect(toasts().getByRole('link', { name: /Print box: failed/ })).toBeInTheDocument()
+      expect(toasts().getAllByRole('link', { name: /: succeeded/ })).toHaveLength(2)
+      expect(toasts().getByRole('link', { name: /More finished/ })).toHaveTextContent(/^More finished$/)
+    })
+
+    it('keeps one toast per principal for rows of one title', async () => {
+      setMockSettings({ ...mockSettings(), activity_follow: ['browser', 'token:t1'] })
+      const finish = await bell()
+      await finish([finished('browser', { id: 'r:1' }), finished('token:t1', { id: 'r:2' })])
+      const links = toasts().getAllByRole('link', { name: /Render box: succeeded/ })
+      expect(links.map((link) => link.getAttribute('href')).sort()).toEqual([
+        '/activity?principal=browser&status=succeeded',
+        '/activity?principal=token%3At1&status=succeeded',
+      ])
     })
 
     it('counts, but does not toast, what an agent did', async () => {

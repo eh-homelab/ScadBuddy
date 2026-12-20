@@ -8,7 +8,7 @@ import { NEEDS_YOU_PATH, NeedsYouContext, needsYouLabel } from '../../lib/needsY
 import { cn } from '@/lib/utils'
 import { NeedsYouList } from './NeedsYou'
 import { getRealtime, readAgain, recordRead, useSubscription, type ReadRecord } from '../../lib/realtime'
-import { getToasts, toast } from '../../lib/toast'
+import { dismissToast, getToasts, toast } from '../../lib/toast'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
@@ -56,6 +56,7 @@ const finishedAt = (row: Activity): number => Date.parse(row.finished_at ?? '')
 export const ACTIVITY_TOASTS_MAX = 3
 const TOAST_KEY = 'activity:'
 const MORE_KEY = 'activity:more'
+const SUCCEEDED_KEY = `${TOAST_KEY}succeeded:`
 
 /**
  * Work the person started in this browser, not an agent's: a row an agent tool or an agent
@@ -64,15 +65,16 @@ const MORE_KEY = 'activity:more'
 const foreground = (row: Activity): boolean => row.via_tool === null && row.session === null
 
 /**
- * One toast per title and status of the rows `fresh` adds, failures first; a toast already on
- * screen for the same title and status takes the new rows' count. Past
- * {@link ACTIVITY_TOASTS_MAX} on screen, the rest go into one toast that opens Activity.
+ * One toast per principal, title and status of the rows `fresh` adds, failures first; a toast
+ * already on screen for the same group takes the new rows' count. Past
+ * {@link ACTIVITY_TOASTS_MAX} on screen, a failure takes the place of the oldest succeeded
+ * toast, and the rest go into one toast that opens Activity.
  */
 function toastFinished(fresh: readonly Activity[]): void {
   const groups = new Map<string, Activity[]>()
   for (const row of fresh) {
     if (!foreground(row)) continue
-    const key = `${TOAST_KEY}${row.status}:${row.title}`
+    const key = `${TOAST_KEY}${row.status}:${row.principal ?? ''}:${row.title}`
     groups.set(key, [...(groups.get(key) ?? []), row])
   }
   const order = [...groups.entries()].sort(([, a], [, b]) => Number(a[0]!.status === 'succeeded') - Number(b[0]!.status === 'succeeded'))
@@ -80,8 +82,13 @@ function toastFinished(fresh: readonly Activity[]): void {
   for (const [key, rows] of order) {
     const shown = getToasts().filter((one) => one.key?.startsWith(TOAST_KEY) && one.key !== MORE_KEY)
     if (!shown.some((one) => one.key === key) && shown.length >= ACTIVITY_TOASTS_MAX) {
-      more += rows.length
-      continue
+      const succeeded = rows[0]!.status === 'succeeded' ? undefined : shown.find((one) => one.key!.startsWith(SUCCEEDED_KEY))
+      if (!succeeded) {
+        more += rows.length
+        continue
+      }
+      more += succeeded.count
+      dismissToast(succeeded.id)
     }
     const { title, status, principal } = rows[0]!
     toast({
@@ -91,7 +98,7 @@ function toastFinished(fresh: readonly Activity[]): void {
       href: `/activity?principal=${encodeURIComponent(principal ?? '')}&status=${status}`,
     })
   }
-  if (more > 0) toast({ key: MORE_KEY, count: more, title: (n) => `${n} more finished`, href: '/activity' })
+  if (more > 0) toast({ key: MORE_KEY, count: more, title: 'More finished', href: '/activity' })
 }
 
 /**
