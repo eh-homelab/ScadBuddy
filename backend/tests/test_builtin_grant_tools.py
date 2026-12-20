@@ -23,12 +23,8 @@ def test_the_builtins_own_version_may_be_granted_invoice_confirm() -> None:
     assert builtin_tool_problems(spec("invoice_confirm"), INVOICE_IMPORT_FLOW.author) == []
 
 
-@pytest.mark.parametrize(
-    "tool", ["invoice_confirm", "filament_invoice_confirm", "invoice_receive_owed"]
-)
+@pytest.mark.parametrize("tool", ["invoice_confirm", "invoice_receive_owed"])
 def test_another_authors_version_may_not(tool: str) -> None:
-    """By every name that reaches the confirm's handler: the agent's alias
-    (`agent/src/tools/filamentPurchasing.ts` `ALIASES`) runs the same tool."""
     for author in (
         {"kind": "browser"},
         {"kind": "agent", "principal": "p", "session": "s"},

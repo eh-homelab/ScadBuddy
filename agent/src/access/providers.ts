@@ -12,9 +12,8 @@ import { type Access, CapabilityError, type CapabilityProvider, type ItemDetails
 import { skillItem, subagentItem } from './items.js'
 import { BUILTIN_ITEMS, MONITOR, type NativeBuiltin, SERVED_PREFIX, SESSION_NAMES } from './nativeBuiltins.js'
 import type { ListedTool, ToolListings } from './listings.js'
-import { type AccessRow, BUILTIN_SOURCES, isToolAccess, registrySource, remoteSource, type StoredOverrides, type ToolAccess } from './model.js'
-import { isRegistrySource, itemOverrides, sourceEnabled, toolAccess } from './resolve.js'
-import { withAliases } from './resolver.js'
+import { type AccessRow, BUILTIN_SOURCES, isToolAccess, registrySource, remoteSource, type ToolAccess } from './model.js'
+import { isRegistrySource, sourceEnabled, toolAccess } from './resolve.js'
 import { AccessError, type AccessReader, type AccessWriter } from './store.js'
 
 // The four built-in sources of the capabilities tree (#2171, Task 3), over ai_access through
@@ -38,13 +37,10 @@ export const HTTP_DEFAULT_NOTE = 'read for GET and HEAD to a site on the headles
 const rowOf = (rows: readonly AccessRow[], source: string, item: string): AccessRow | undefined =>
   rows.find((r) => r.source === source && r.item === item)
 
-function registryItem(tool: Tool, rows: readonly AccessRow[], grouped: StoredOverrides): ItemView {
-  // The item's access, no source `*` switch (builtin:browser's, #4757) folded in. An alias and its
-  // tool show the group's (`withAliases`), as the gates apply it; `own_access` and `overridden`
-  // stay the name's own row, so Reset removes the row this name holds.
+function registryItem(tool: Tool, rows: readonly AccessRow[]): ItemView {
+  // The item's own access: a source `*` switch (builtin:browser's, #4757) is not folded in.
   const row = rowOf(rows, registrySource(tool.name), tool.name)
-  const own = toolAccess(tool.risk, row, true)
-  const access: ToolAccess = grouped.disabled_tools.includes(tool.name) ? 'off' : (grouped.tool_tiers[tool.name] ?? tool.risk)
+  const access = toolAccess(tool.risk, row, true)
   return {
     id: tool.name,
     kind: 'tool',
@@ -56,7 +52,7 @@ function registryItem(tool: Tool, rows: readonly AccessRow[], grouped: StoredOve
     default_note: null,
     suggested: null,
     access,
-    own_access: own,
+    own_access: access,
     // Any stored row, so Reset can remove it (#4994): a migrated row at or below the tier is
     // inert now (resolve.ts `toolAccess`), but takes effect if the tool's tier drops below it.
     overridden: row !== undefined,
@@ -177,10 +173,7 @@ export function builtInProviders(deps: { access: AccessReader & AccessWriter; to
 
   const view = (spec: Spec, rows: readonly AccessRow[]): SourceView => {
     let items: ItemView[] = []
-    if (isRegistrySource(spec.id)) {
-      const grouped = withAliases(itemOverrides(tools, rows), rows, tools)
-      items = tools.filter((t) => registrySource(t.name) === spec.id).map((t) => registryItem(t, rows, grouped))
-    }
+    if (isRegistrySource(spec.id)) items = tools.filter((t) => registrySource(t.name) === spec.id).map((t) => registryItem(t, rows))
     else if (spec.id === BUILTIN_SOURCES.http) items = [httpItem(rows)]
     else if (spec.id === BUILTIN_SOURCES.ownPlugin) items = ownPluginItems(reviewOf(OWN_PLUGIN), rows)
     else if (spec.id === BUILTIN_SOURCES.claudeCode) items = BUILTIN_ITEMS.map((b) => nativeItem(b, rows))

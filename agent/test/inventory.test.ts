@@ -79,15 +79,6 @@ describe('inventory tools', () => {
         ],
       ],
       inventory_item_archive: ['write', ['POST /api/v1/inventory/items/{item_id}/archive', 'POST /api/v1/inventory/items/{item_id}/restore']],
-      inventory_offer_list: [
-        'read',
-        ['GET /api/v1/inventory/items/{item_id}/offers', 'GET /api/v1/inventory/suppliers/{supplier_id}/offers', 'GET /api/v1/inventory/offers/{offer_id}/prices'],
-      ],
-      inventory_offer_upsert: [
-        'write',
-        ['POST /api/v1/inventory/offers', 'PATCH /api/v1/inventory/offers/{offer_id}', 'POST /api/v1/inventory/offers/{offer_id}/archive'],
-      ],
-      inventory_offer_price_add: ['write', ['POST /api/v1/inventory/offers/{offer_id}/prices']],
       inventory_lot_receive: ['write', ['POST /api/v1/inventory/items/{item_id}/lots']],
       inventory_lot_update: ['write', ['PATCH /api/v1/inventory/lots/{lot_id}']],
       inventory_lot_recost: ['write', ['POST /api/v1/inventory/lots/{lot_id}/recost']],
@@ -450,11 +441,11 @@ describe('inventory tools', () => {
       http.get(`${INV}/suppliers/${SUPPLIER}/offers`, () => (asked.push('supplier'), HttpResponse.json({ offers: [] }))),
       http.get(`${INV}/offers/${OFFER}/prices`, () => (asked.push('prices'), HttpResponse.json({ prices: [{ id: 'p1', price: '4.99' }] }))),
     )
-    await runTool(tool('inventory_offer_list'), { item_id: ITEM, archived: true }, ctx())
-    await runTool(tool('inventory_offer_list'), { supplier_id: SUPPLIER }, ctx())
-    expect(firstText(await runTool(tool('inventory_offer_list'), { offer_id: OFFER }, ctx()))).toEqual({ prices: [{ id: 'p1', price: '4.99' }] })
+    await runTool(tool('offer_list'), { item_id: ITEM, archived: true }, ctx())
+    await runTool(tool('offer_list'), { supplier_id: SUPPLIER }, ctx())
+    expect(firstText(await runTool(tool('offer_list'), { offer_id: OFFER }, ctx()))).toEqual({ prices: [{ id: 'p1', price: '4.99' }] })
     expect(asked).toEqual(['item ?archived=true&limit=26', 'supplier', 'prices'])
-    await expect(tool('inventory_offer_list').execute({}, ctx())).rejects.toThrow('one of')
+    await expect(tool('offer_list').execute({}, ctx())).rejects.toThrow('one of')
   })
 
   it('adds, edits and archives an offer, and adds a pack price', async () => {
@@ -467,22 +458,22 @@ describe('inventory tools', () => {
       http.post(`${INV}/offers/${OFFER}/prices`, async ({ request }) => (calls.push(`price ${JSON.stringify(await request.json())}`), HttpResponse.json({ id: 'p1' }))),
     )
     const made = firstText(
-      await runTool(tool('inventory_offer_upsert'), { fields: { item_id: ITEM, supplier_id: SUPPLIER, sku: 'N3', pack_size: '100' } }, ctx()),
+      await runTool(tool('offer_upsert'), { fields: { item_id: ITEM, supplier_id: SUPPLIER, sku: 'N3', pack_size: '100' } }, ctx()),
     )
     expect(made).toMatchObject({ ui_path: `/inventory/items/${ITEM}#offer-${OFFER}`, item_ui_path: `/inventory/items/${ITEM}` })
-    await runTool(tool('inventory_offer_upsert'), { offer_id: OFFER, fields: { url: null }, archived: true }, ctx())
-    await runTool(tool('inventory_offer_price_add'), { offer_id: OFFER, price: '4.99', currency: 'EUR' }, ctx())
+    await runTool(tool('offer_upsert'), { offer_id: OFFER, fields: { url: null }, archived: true }, ctx())
+    await runTool(tool('price_add'), { offer_id: OFFER, price: '4.99', currency: 'EUR' }, ctx())
     expect(calls).toEqual([
       `POST {"item_id":"${ITEM}","supplier_id":"${SUPPLIER}","sku":"N3","pack_size":"100"}`,
       'PATCH {"url":null}',
       'archive',
       'price {"price":"4.99","currency":"EUR"}',
     ])
-    await expect(tool('inventory_offer_upsert').execute({ fields: { sku: 'N3' } }, ctx())).rejects.toThrow('supplier_id')
-    await expect(tool('inventory_offer_upsert').execute({ offer_id: OFFER, fields: { item_id: ITEM } }, ctx())).rejects.toThrow('do not change')
-    await expect(tool('inventory_offer_upsert').execute({ offer_id: OFFER, fields: { supplier_id: SUPPLIER } }, ctx())).rejects.toThrow('do not change')
+    await expect(tool('offer_upsert').execute({ fields: { sku: 'N3' } }, ctx())).rejects.toThrow('supplier_id')
+    await expect(tool('offer_upsert').execute({ offer_id: OFFER, fields: { item_id: ITEM } }, ctx())).rejects.toThrow('do not change')
+    await expect(tool('offer_upsert').execute({ offer_id: OFFER, fields: { supplier_id: SUPPLIER } }, ctx())).rejects.toThrow('do not change')
     await expect(
-      tool('inventory_offer_upsert').execute({ fields: { item_id: ITEM, supplier_id: SUPPLIER, sku: 'N3' }, archived: true }, ctx()),
+      tool('offer_upsert').execute({ fields: { item_id: ITEM, supplier_id: SUPPLIER, sku: 'N3' }, archived: true }, ctx()),
     ).rejects.toThrow('archived needs an offer_id')
     expect(calls).toHaveLength(4)
   })
@@ -506,12 +497,12 @@ describe('inventory tools', () => {
     const added = { ...ctx(), callKey: 'session-1:offer-1' }
     const edited = { ...ctx(), callKey: 'session-1:offer-2' }
     const priced = { ...ctx(), callKey: 'session-1:offer-3' }
-    await runTool(tool('inventory_offer_upsert'), add, added)
-    await runTool(tool('inventory_offer_upsert'), add, added)
-    await runTool(tool('inventory_offer_upsert'), edit, edited)
-    await runTool(tool('inventory_offer_upsert'), edit, edited)
-    await runTool(tool('inventory_offer_price_add'), price, priced)
-    await runTool(tool('inventory_offer_price_add'), price, priced)
+    await runTool(tool('offer_upsert'), add, added)
+    await runTool(tool('offer_upsert'), add, added)
+    await runTool(tool('offer_upsert'), edit, edited)
+    await runTool(tool('offer_upsert'), edit, edited)
+    await runTool(tool('price_add'), price, priced)
+    await runTool(tool('price_add'), price, priced)
     const [made, madeAgain, patch, archive, patchAgain, archiveAgain, first, firstAgain] = keys
     expect(made).toMatch(/^POST \/api\/v1\/inventory\/offers [0-9a-f]{64}:add$/)
     expect(patch).toMatch(/^PATCH \/api\/v1\/inventory\/offers\/[^ ]+ [0-9a-f]{64}:edit$/)
@@ -557,8 +548,8 @@ describe('inventory tools', () => {
     expect(() => tool('inventory_move_use').parse({ item_id: ITEM, qty: 0.1234567 })).toThrow()
     expect(() => tool('inventory_move_use').parse({ item_id: ITEM, qty: 0.123456 })).not.toThrow()
     expect(() => tool('inventory_move_use').parse({ item_id: ITEM, qty: 1e-7 })).toThrow()
-    expect(() => tool('inventory_offer_price_add').parse({ offer_id: OFFER, price: 4.99999 })).toThrow()
-    expect(() => tool('inventory_offer_price_add').parse({ offer_id: OFFER, price: 4.9999 })).not.toThrow()
+    expect(() => tool('price_add').parse({ offer_id: OFFER, price: 4.99999 })).toThrow()
+    expect(() => tool('price_add').parse({ offer_id: OFFER, price: 4.9999 })).not.toThrow()
     expect(() => tool('inventory_item_upsert').parse({ item_id: ITEM, fields: { life_hours: '1.255' } })).toThrow()
     expect(() => tool('inventory_item_upsert').parse({ item_id: ITEM, fields: { life_hours: '12345678901' } })).toThrow()
     expect(() => tool('inventory_item_upsert').parse({ item_id: ITEM, fields: { life_hours: 1234567890.25 } })).not.toThrow()

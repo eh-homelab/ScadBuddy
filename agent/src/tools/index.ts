@@ -19,7 +19,7 @@ import { historyTools } from './history.js'
 import { hostedPluginTools } from './hostedPlugins.js'
 import { inspectTools } from './inspect.js'
 import { inventoryTools } from './inventory.js'
-import { inventoryOfferAliases, purchasingTools } from './purchasing.js'
+import { purchasingTools } from './purchasing.js'
 import { libraryTools } from './libraries.js'
 import { meshCheckTools } from './meshChecks.js'
 import { meshModelTools } from './meshModels.js'
@@ -104,7 +104,6 @@ export const ALL_TOOLS: readonly Tool[] = [
   ...orderTools,
   ...inventoryTools,
   ...purchasingTools,
-  ...inventoryOfferAliases,
   ...entityTools,
   ...storefrontTools,
   ...hostedPluginTools,

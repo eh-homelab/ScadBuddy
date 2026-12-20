@@ -6,8 +6,7 @@ import { ALL_TOOLS } from '../src/tools/index.js'
 import { runTool, type Tool, type ToolContext } from '../src/tools/registry.js'
 import { BACKEND, firstText, services } from './helpers/mcp.js'
 
-// #6266: the filament purchasing names, aliases of the purchasing tools since #9006 K3 (R-K3-8;
-// their behaviour is test/purchasing.test.ts's), and Bambu Studio's colour table.
+// #6266: Bambu Studio's colour table. The purchasing tools are test/purchasing.test.ts's.
 
 const server = setupServer()
 beforeAll(() => server.listen({ onUnhandledFrame: 'error' }))
@@ -31,36 +30,7 @@ function ctx(): ToolContext {
   }
 }
 
-describe('filament purchasing tools', () => {
-  it.each([
-    ['filament_supplier_list', 'read'],
-    ['filament_supplier_upsert', 'write'],
-    ['filament_product_list', 'read'],
-    ['filament_product_upsert', 'write'],
-    ['filament_price_list', 'read'],
-    ['filament_price_add', 'write'],
-    ['filament_price_delete', 'write'],
-    ['filament_price_sheet', 'read'],
-    ['filament_invoice_list', 'read'],
-    ['filament_invoice_get', 'read'],
-    ['filament_bambu_colour', 'read'],
-    ['filament_invoice_candidates', 'read'],
-    ['filament_invoice_upsert', 'write'],
-    ['filament_invoice_delete', 'write'],
-    ['filament_shopping_list', 'read'],
-    ['filament_shopping_add', 'write'],
-    ['filament_shopping_update', 'write'],
-    ['filament_shopping_remove', 'write'],
-  ])('%s is %s tier, never gated', (name, risk) => {
-    expect(tool(name).risk).toBe(risk)
-    expect(tool(name).gated).toBe(false)
-  })
-
-  it('filament_invoice_confirm is outward tier, and a gated call', () => {
-    expect(tool('filament_invoice_confirm').risk).toBe('outward')
-    expect(tool('filament_invoice_confirm').gated).toBe(true)
-  })
-
+describe('filament_bambu_colour', () => {
   it('looks a Bambu colour code up by the `code` query', async () => {
     let seen: string | null = null
     server.use(

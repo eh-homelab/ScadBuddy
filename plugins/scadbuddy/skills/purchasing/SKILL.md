@@ -43,11 +43,6 @@ Sources, relative to the root of
 - Reads: `purchasing_metrics` (price per unit and spend, by supplier, month and kind) and
   `cost_per_unit` (what a price, tax and shipping come to per unit; per kg with `uom` `g`).
 
-The old names (`filament_invoice_*`, `filament_supplier_*`, `filament_product_*`,
-`filament_price_*`, `filament_shopping_*`, `filament_purchasing_metrics`,
-`filament_cost_per_kg` and `inventory_offer_*`) are aliases of these tools for one release
-(R-K3-8). They take the new tools' input. Call the new names.
-
 ## The line
 
 Every line has these fields (K3 plan, Global Constraints, "One line model"):

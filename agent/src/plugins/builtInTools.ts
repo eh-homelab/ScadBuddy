@@ -1,6 +1,6 @@
 import { BUILTIN_SOURCES, type StoredOverrides } from '../access/model.js'
 import { itemOverrides, registryOverrides } from '../access/resolve.js'
-import { AccessResolver, withAliases } from '../access/resolver.js'
+import { AccessResolver } from '../access/resolver.js'
 import type { AccessReader, AccessWriter } from '../access/store.js'
 import type { RiskTier } from '../harness/permissions.js'
 import { ALL_TOOLS } from '../tools/index.js'
@@ -27,8 +27,7 @@ import { OWN_PLUGIN_NAME } from './packages/vet.js'
 // names a tool that is gone is ignored, and a row the migration copied counts only
 // where it still raises, since the old overrides could only raise.
 
-/** `aliasOf`: the tool this one is an old name of (#9006 K3, R-K3-8); the gates treat the two as one tool. */
-export type BuiltInTool = { name: string; harness_name: string; risk: RiskTier; aliasOf?: string }
+export type BuiltInTool = { name: string; harness_name: string; risk: RiskTier }
 
 export type BuiltInToolSet = {
   name: string
@@ -52,7 +51,7 @@ const SOURCES: Readonly<Record<string, (tools: readonly Tool[]) => Omit<BuiltInT
     const prefix = `mcp__${SERVER_NAME}__`
     return {
       tool_prefix: prefix,
-      tools: tools.map((t) => ({ name: t.name, harness_name: `${prefix}${t.name}`, risk: t.risk, ...(t.aliasOf === undefined ? {} : { aliasOf: t.aliasOf }) })),
+      tools: tools.map((t) => ({ name: t.name, harness_name: `${prefix}${t.name}`, risk: t.risk })),
       switchable: false,
     }
   },
@@ -129,27 +128,20 @@ export class BuiltInTools {
     return this.sets.find((s) => s.name === name)
   }
 
-  /** The set's overrides as the gates apply them now (`builtin:browser`'s switch and each alias's tool folded in); none without a database. */
+  /** The set's overrides as the gates apply them now (`builtin:browser`'s switch folded in); none without a database. */
   async overrides(set: BuiltInToolSet): Promise<StoredOverrides> {
-    const rows = this.#access ? await this.#access.rows(REGISTRY_SOURCES) : []
-    return withAliases(registryOverrides(set.tools, rows), rows, set.tools)
+    return registryOverrides(set.tools, this.#access ? await this.#access.rows(REGISTRY_SOURCES) : [])
   }
 
-  /** Each tool's own stored access, no switch or alias folded in: what `update` patches (the view shows `shown`). */
+  /** Each tool's own stored access, no switch folded in: what `update` patches and the view shows. */
   async stored(set: BuiltInToolSet): Promise<StoredOverrides> {
     return itemOverrides(set.tools, this.#access ? await this.#access.rows(REGISTRY_SOURCES) : [])
-  }
-
-  /** What Settings shows: each tool's own stored access, with each alias group at the tier the gates apply to all its names (R-K3-19). */
-  async shown(set: BuiltInToolSet): Promise<StoredOverrides> {
-    const rows = this.#access ? await this.#access.rows(REGISTRY_SOURCES) : []
-    return withAliases(itemOverrides(set.tools, rows), rows, set.tools)
   }
 
   async view(set: BuiltInToolSet): Promise<BuiltInPluginView> {
     const builtIn = builtInNamed(set.name)
     const [overrides, enabled] = await Promise.all([
-      this.shown(set),
+      this.stored(set),
       set.switchable && builtIn ? builtInEnabled(this.#access, builtIn) : Promise.resolve(true),
     ])
     return {

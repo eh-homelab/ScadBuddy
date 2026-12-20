@@ -149,8 +149,7 @@ describe('filament ui paths (#6869)', () => {
   })
 
   it('tells the model to link names with the paths, on every filament tool', () => {
-    // An alias (#9006 K3, R-K3-8) has its tool's description, which says what that tool's answer links.
-    const filament = ALL_TOOLS.filter((one) => one.name.startsWith('filament_') && !one.description.startsWith('Alias of '))
+    const filament = ALL_TOOLS.filter((one) => one.name.startsWith('filament_'))
     expect(filament.length).toBeGreaterThan(40)
     for (const one of filament) expect(one.description.endsWith(UI_PATH_NOTE)).toBe(true)
     expect(UI_PATH_NOTE).toMatch(/link the name/)

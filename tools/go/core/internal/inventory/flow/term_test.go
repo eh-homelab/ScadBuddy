@@ -88,7 +88,7 @@ func TestCoversRefusesAThingItsRuleRefuses(t *testing.T) {
 	f, pool := setup(t)
 	plan := termItem(t, pool, 12)
 	var supplier string
-	if err := pool.QueryRow(bg, `INSERT INTO filament_suppliers (name) VALUES ('Shop') RETURNING id::text`).Scan(&supplier); err != nil {
+	if err := pool.QueryRow(bg, `INSERT INTO suppliers (name) VALUES ('Shop') RETURNING id::text`).Scan(&supplier); err != nil {
 		t.Fatal(err)
 	}
 

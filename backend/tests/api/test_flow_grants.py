@@ -94,14 +94,12 @@ def test_an_invalid_grant_is_refused_and_starts_nothing(client: TestClient) -> N
     assert client.get("/api/v1/workflow-runs").json() == []
 
 
-@pytest.mark.parametrize(
-    "tool", ["invoice_confirm", "filament_invoice_confirm", "invoice_receive_owed"]
-)
+@pytest.mark.parametrize("tool", ["invoice_confirm", "invoice_receive_owed"])
 def test_invoice_confirm_is_granted_only_to_the_builtins_own_version(
     client: TestClient, agent_tools: FakeAgentTools, tool: str
 ) -> None:
     """#8774 ruling T8-4: a version a person wrote, even under the built-in's name, gets
-    no grant of `invoice_confirm`, by any of its names, at the start or at an approval."""
+    no grant of `invoice_confirm`, at the start or at an approval."""
     agent_tools.tiers = {tool: "outward"}
     confirm = {"fn": "tool", "tool": tool, "max_calls": 1}
     definition = register(client, WAITS)
