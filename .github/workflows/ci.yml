@@ -141,7 +141,7 @@ jobs:
       run_agent: ${{ steps.lanes.outputs.agent }}
       docs_only: ${{ steps.lanes.outputs.docs_only }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           # The PR's merge commit and its base, for changed-paths.sh.
           fetch-depth: 2
@@ -237,7 +237,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 1
 
@@ -263,7 +263,7 @@ jobs:
       # runs on ubuntu-latest, so there is no custom label left to declare.
       # Bring it back with the file if a job ever moves back onto a pool.
       - name: actionlint
-        uses: raven-actions/actionlint@v2.3.0
+        uses: raven-actions/actionlint@b2c081142d48083ced1b35912160cab58b91b816 # v2.3.0
         with:
           fail-on-error: true
           flags: -ignore create-github-app-token
@@ -281,7 +281,7 @@ jobs:
       # named `Dockerfile` (the action's `**/Dockerfile` glob): the root one and
       # each Go CLI's, tools/go/<m>/Dockerfile (#2686).
       - name: hadolint
-        uses: hadolint/hadolint-action@v3.5.0
+        uses: hadolint/hadolint-action@06be81baf89a55ffd0e24b8f04a4185738dd3387 # v3.5.0
         with:
           dockerfile: Dockerfile
           recursive: true
@@ -459,6 +459,13 @@ jobs:
       - name: Test the buildx mirror check
         run: .github/scripts/lint-buildx-mirror.test.sh
 
+      # Every action from another repository is pinned to a commit SHA (#8482).
+      - name: Check that every action is pinned to a commit SHA
+        run: .github/scripts/lint-action-pins.sh
+
+      - name: Test the action pin check
+        run: .github/scripts/lint-action-pins.test.sh
+
       # The Postgres service containers pull from the mirror with no Docker Hub
       # fallback, so they are pinned by a digest it holds (#4729).
       - name: Check that the Postgres service image is pinned by digest
@@ -513,10 +520,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 1
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: "24"
       - name: markdownlint-cli2
@@ -532,13 +539,13 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 1
 
       # Pin the Node major to the one the Dockerfile's Node stage uses, so a
       # `pnpm build` that passes here is the same build the image performs.
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: "24"
 
@@ -546,7 +553,7 @@ jobs:
       # backend's spec with uv: the spec and the generated clients are not
       # committed (#492). Same pinned action as the `freshness` job.
       - name: Set up uv
-        uses: astral-sh/setup-uv@v10.4.2
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           cache-dependency-glob: backend/uv.lock
@@ -608,17 +615,17 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 1
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: "24"
 
       # `pnpm test` runs `pnpm gen:api` first, which exports the spec with uv.
       - name: Set up uv
-        uses: astral-sh/setup-uv@v10.4.2
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           cache-dependency-glob: backend/uv.lock
@@ -676,17 +683,17 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 1
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: "24"
 
       # `pnpm gen:api` (below, and the webServer's `pnpm build` again) exports the spec with uv.
       - name: Set up uv
-        uses: astral-sh/setup-uv@v10.4.2
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           cache-dependency-glob: backend/uv.lock
@@ -763,7 +770,7 @@ jobs:
 
       - name: Upload the count
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: frontend-e2e-count-${{ matrix.shard }}
           path: frontend/counts/shard-${{ matrix.shard }}.txt
@@ -771,7 +778,7 @@ jobs:
 
       - name: Upload the Playwright report
         if: ${{ failure() }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: playwright-report-${{ matrix.shard }}
           path: |
@@ -787,7 +794,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: frontend-e2e-count-*
           merge-multiple: true
@@ -854,12 +861,12 @@ jobs:
       run:
         working-directory: agent
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 1
 
       # Pinned with the Dockerfile's agent stages and the `frontend` job.
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: "24"
 
@@ -868,7 +875,7 @@ jobs:
       # committed (#492). Same pinned action as the `freshness` job. The gate store's
       # parity test (test/gateStore.pg.test.ts) runs agent-durable's port with uv too.
       - name: Set up uv
-        uses: astral-sh/setup-uv@v10.4.2
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           cache-dependency-glob: |
@@ -918,7 +925,7 @@ jobs:
       - name: Build
         run: pnpm build
 
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
         # Google's Docker Hub mirror: Docker Hub refuses some anonymous pulls (#3370).
         with:
           driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
@@ -931,7 +938,7 @@ jobs:
       # parallel, do not overwrite each other's cache index; build-image.yml
       # writes the same scope from main, which is what warms it for PRs.
       - name: Build the agent image
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           target: agent
@@ -1020,7 +1027,7 @@ jobs:
       # the agent's cache and writes none. Run as its pod runs it (read-only root,
       # /work and /tmp writable), then one bash and one pwsh command through its API.
       - name: Build the sandbox image
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           target: sandbox
@@ -1061,7 +1068,7 @@ jobs:
       # build-image.yml's `playwright-mcp` job writes, and writes none. Its unit tests run
       # in the image, on the image's Node; the smoke runs it as its pod runs it.
       - name: Build the playwright-mcp image
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           target: playwright-mcp
@@ -1106,12 +1113,12 @@ jobs:
       run:
         working-directory: agent-durable
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 1
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v10.4.2
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           cache-dependency-glob: agent-durable/uv.lock
@@ -1147,7 +1154,7 @@ jobs:
           SCADBUDDY_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/scadbuddy_test
         run: uv run --frozen pytest -v
 
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
         # Google's Docker Hub mirror: Docker Hub refuses some anonymous pulls (#3370).
         with:
           driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
@@ -1156,7 +1163,7 @@ jobs:
               mirrors = ["mirror.gcr.io"]
 
       - name: Build the agent-durable image
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           target: agent-durable
@@ -1222,11 +1229,11 @@ jobs:
           --health-timeout 5s
           --health-retries 12
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 1
 
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
         # Google's Docker Hub mirror: Docker Hub refuses some anonymous pulls (#3370).
         with:
           driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
@@ -1255,7 +1262,7 @@ jobs:
       # dependency group), so building it warms every layer the smoke test
       # below needs and `--target runtime` is then almost free.
       - name: Build the test image
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           target: test
@@ -1282,7 +1289,7 @@ jobs:
       # The backend suite runs in `backend-pytest`, eight jobs of its own (#1167, #6783).
 
       - name: Build the runtime image
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           target: runtime
@@ -1378,7 +1385,7 @@ jobs:
       # two suites are complements, not duplicates: that one pins the UI
       # against a fixed contract, this one proves a real OpenSCAD renders,
       # splits and packs a 3MF the browser can download.
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         if: ${{ needs.layout.outputs.app == 'true' && needs.layout.outputs.e2e == 'true' }}
         with:
           node-version: "24"
@@ -1397,7 +1404,7 @@ jobs:
       # runs `pnpm gen:api`, so it is run here, with uv for the spec's export.
       - name: Set up uv
         if: ${{ needs.layout.outputs.app == 'true' && needs.layout.outputs.e2e == 'true' }}
-        uses: astral-sh/setup-uv@v10.4.2
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           cache-dependency-glob: backend/uv.lock
@@ -1457,7 +1464,7 @@ jobs:
 
       - name: Upload the real-backend Playwright report
         if: ${{ failure() && needs.layout.outputs.app == 'true' && needs.layout.outputs.e2e == 'true' }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: playwright-report-real-backend
           path: |
@@ -1471,7 +1478,7 @@ jobs:
       # own ScadBuddy (database and Temporal namespace of its own, on temporal-ci),
       # mounts it on the runner and walks one file through it; the script prints the
       # containers' logs when it fails. The toolchain is go.work's, as go-module-ci's.
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         if: ${{ needs.layout.outputs.app == 'true' }}
         with:
           go-version-file: go.work
@@ -1571,7 +1578,7 @@ jobs:
     outputs:
       key: ${{ steps.lfs.outputs.key }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 1
       # hashFiles() reads only the workspace, so the list's hash is taken here.
@@ -1580,7 +1587,7 @@ jobs:
         run: echo "key=$(git lfs ls-files --long --include 'test-fixtures/**' | sha256sum | cut -c1-64)" >> "$GITHUB_OUTPUT"
       # Restore and save as two steps (#2488): the save is a step of its own, in this
       # job's log, not a post-step that can quietly not happen.
-      - uses: actions/cache/restore@v6
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         id: cache
         with:
           path: .git/lfs/objects
@@ -1588,7 +1595,7 @@ jobs:
       - name: Fetch the LFS fixtures
         if: ${{ steps.cache.outputs.cache-hit != 'true' }}
         run: git lfs pull --include "test-fixtures/**"
-      - uses: actions/cache/save@v6
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         if: ${{ steps.cache.outputs.cache-hit != 'true' }}
         with:
           path: .git/lfs/objects
@@ -1627,14 +1634,14 @@ jobs:
           --health-timeout 5s
           --health-retries 12
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 1
 
       # The real 3MFs under test-fixtures/ (Git LFS, ~290 MB, #2146), from the cache
       # `lfs-fixtures` filled. They are mounted into the test container below; no image
       # carries them (.dockerignore).
-      - uses: actions/cache/restore@v6
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         id: lfs-cache
         with:
           path: .git/lfs/objects
@@ -1649,7 +1656,7 @@ jobs:
       - name: Check out the LFS fixtures
         run: git lfs checkout
 
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
         # Google's Docker Hub mirror: Docker Hub refuses some anonymous pulls (#3370).
         with:
           driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
@@ -1658,7 +1665,7 @@ jobs:
               mirrors = ["mirror.gcr.io"]
 
       - name: Build the test image
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           target: test
@@ -1809,7 +1816,7 @@ jobs:
       # its tests wrote (the workflow tests split across shards). Kept a week.
       - name: Upload the recorded stock workflow histories
         if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.record_histories }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: order-stock-histories-${{ matrix.group }}
           path: results/order_stock_histories/
@@ -1946,14 +1953,14 @@ jobs:
 
       - name: Upload the count
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: backend-pytest-count-${{ matrix.group }}
           path: counts/shard-${{ matrix.group }}.txt
 
       - name: Upload this shard's timings
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: backend-pytest-durations-${{ matrix.group }}
           path: counts/durations-${{ matrix.group }}.json
@@ -1972,18 +1979,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 1
           sparse-checkout: .github/scripts
 
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: backend-pytest-count-*
           merge-multiple: true
           path: counts
 
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: backend-pytest-durations-*
           merge-multiple: true
@@ -2024,7 +2031,7 @@ jobs:
 
       - name: Upload the merged timings
         if: ${{ steps.durations.outputs.merged == 'true' }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: backend-test-durations
           path: merged/.test_durations
@@ -2079,7 +2086,7 @@ jobs:
       # Depth 2: on a pull_request the checkout is GitHub's merge commit, and
       # its first parent is the base branch tip, so `HEAD^1..HEAD` is exactly
       # what this PR changes against the base it would merge into.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 2
 
@@ -2120,7 +2127,7 @@ jobs:
           echo "${pipelines} of them run a pipeline check."
           echo "pipelines=${pipelines}" >>"$GITHUB_OUTPUT"
 
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
         if: ${{ steps.select.outputs.count != '0' }}
         # Google's Docker Hub mirror: Docker Hub refuses some anonymous pulls (#3370).
         with:
@@ -2145,7 +2152,7 @@ jobs:
       # from here keeps one writer per scope.
       - name: Build the verify image (Dockerfile `base` stage)
         if: ${{ steps.select.outputs.count != '0' }}
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           target: base
@@ -2161,7 +2168,7 @@ jobs:
       # PR misses the cache from there on, and only those templates use it.
       - name: Build the pipeline image (Dockerfile `test` stage)
         if: ${{ steps.select.outputs.pipelines != '0' && steps.select.outputs.count != '0' }}
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           target: test
@@ -2190,7 +2197,7 @@ jobs:
       # python3 the runner already has.
       - name: Set up uv
         if: ${{ steps.select.outputs.count != '0' }}
-        uses: astral-sh/setup-uv@v10.4.2
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
       - name: Run the selected verify.sh scripts
         if: ${{ steps.select.outputs.count != '0' }}
@@ -2223,7 +2230,7 @@ jobs:
     outputs:
       run: ${{ steps.select.outputs.run }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 2
       - name: Did this change touch Go?
@@ -2261,7 +2268,7 @@ jobs:
       run:
         working-directory: workers/rust
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 1
 
@@ -2281,7 +2288,7 @@ jobs:
           toolchain: ${{ steps.toolchain.outputs.channel }}
           components: rustfmt, clippy
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: workers/rust
 
@@ -2336,13 +2343,13 @@ jobs:
       run:
         working-directory: app/ScadBuddy
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       # The SDK (here and in app/global.json) and the workload set are pinned (app/CLAUDE.md): a new release must not break
       # an unchanged commit. Move both together.
-      - uses: actions/setup-dotnet@v6
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
         with:
           dotnet-version: 10.0.301
-      - uses: actions/setup-java@v6
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: microsoft
           java-version: '17'
@@ -2368,11 +2375,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 1
 
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
         # Google's Docker Hub mirror: Docker Hub refuses some anonymous pulls (#3370).
         with:
           driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
@@ -2384,7 +2391,7 @@ jobs:
       # The build already runs `scadbuddy-slicer --check-cli` as root; the two runs
       # below repeat it as the image's own user, the way the cluster runs it.
       - name: Build the slicer image
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           target: slicer
@@ -2427,11 +2434,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 1
 
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
         # Google's Docker Hub mirror: Docker Hub refuses some anonymous pulls (#3370).
         with:
           driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
@@ -2443,7 +2450,7 @@ jobs:
       # Playwright's full Chromium is installed. build-image.yml's `profile-fetch`
       # job shares the scope; mode=min (the Actions cache is at its ceiling, #743).
       - name: Build the profile-fetch image
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           target: profile-fetch
@@ -2454,7 +2461,7 @@ jobs:
           cache-to: type=gha,scope=profile-fetch,mode=min
 
       - name: Build the profile-fetch test image
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           target: profile-fetch-test
@@ -2524,11 +2531,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 1
 
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
         # Google's Docker Hub mirror: Docker Hub refuses some anonymous pulls (#3370).
         with:
           driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
@@ -2539,7 +2546,7 @@ jobs:
       # build-image.yml's `camera` job shares the scope; mode=min (the Actions cache is
       # at its ceiling, #743).
       - name: Build the camera relay image
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           target: camera-relay
@@ -2553,7 +2560,7 @@ jobs:
       # recorder shares every layer of the relay's but its config COPY and its ENV TZ, which
       # take no time to build.
       - name: Build the camera recorder image
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           target: camera-recorder
@@ -2566,7 +2573,7 @@ jobs:
       # which the relay's build caches, plus its own config COPY, its ffmpeg and its MJPEG
       # server's Go build (#10736), which this build makes again each run.
       - name: Build the camera edge image
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           target: camera-edge
@@ -2813,11 +2820,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 1
 
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
         # Google's Docker Hub mirror: Docker Hub refuses some anonymous pulls (#3370).
         with:
           driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
@@ -2828,7 +2835,7 @@ jobs:
       # build-image.yml's `cups` job shares the scope; mode=min (the Actions cache is at
       # its ceiling, #743).
       - name: Build the CUPS image
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           target: cups
@@ -3029,14 +3036,14 @@ jobs:
       - name: Generate app token
         id: app-token
         if: ${{ env.CAN_COMMENT == 'true' }}
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
         with:
           client-id: ${{ secrets.RUNNER_APP_ID }}
           private-key: ${{ secrets.RUNNER_APP_PRIVATE_KEY }}
 
       # The default `pull_request` checkout: the PR merged into its base. That
       # is the API this PR would ship, which is what the diff should show.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 1
 
@@ -3065,7 +3072,7 @@ jobs:
       # github-actions ecosystem bumps this line.
       - name: Set up uv
         if: ${{ steps.detect.outputs.backend == 'true' }}
-        uses: astral-sh/setup-uv@v10.4.2
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           cache-dependency-glob: backend/uv.lock
@@ -3164,7 +3171,7 @@ jobs:
       # changed. A missing API diff (main did not export) counts as changed.
       - name: Set up Go for the client
         if: ${{ steps.detect.outputs.backend == 'true' }}
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.work
           cache-dependency-path: tools/go/*/go.sum
@@ -3229,7 +3236,7 @@ jobs:
       - name: Generate push token
         id: push-token
         if: ${{ steps.goclient-commit.outputs.sha != '' }}
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
         with:
           client-id: ${{ secrets.RUNNER_APP_ID }}
           private-key: ${{ secrets.RUNNER_APP_PRIVATE_KEY }}
@@ -3260,7 +3267,7 @@ jobs:
 
       - name: Upload the API diff
         if: ${{ steps.diff.outputs.changed_lines != '' && steps.diff.outputs.changed_lines != '0' }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: api-diff
           path: ${{ runner.temp }}/api.diff
@@ -3332,7 +3339,7 @@ jobs:
 
       # Same Node major and the same corepack-driven pnpm as the `frontend`
       # job, so the msw the worker is copied from is the msw the tests run.
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         if: ${{ steps.detect.outputs.frontend == 'true' }}
         with:
           node-version: "24"
@@ -3395,17 +3402,17 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 1
       # As `freshness`: the spec depends on the locked FastAPI/pydantic, not on uv.
       - name: Set up uv
-        uses: astral-sh/setup-uv@v10.4.2
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           cache-dependency-glob: backend/uv.lock
       - name: Set up Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.work
           cache-dependency-path: tools/go/*/go.sum
@@ -3436,7 +3443,7 @@ jobs:
       # bootstrap allowance: a skipped `frontend` job is only acceptable if
       # frontend/ really is absent from this commit, and the only way to know
       # that is to look. Depth 2 for changed-paths.sh, which re-derives the lanes.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 2
 

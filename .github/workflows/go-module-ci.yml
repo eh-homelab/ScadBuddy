@@ -58,12 +58,12 @@ jobs:
         if: ${{ inputs.run != 'true' }}
         run: echo "This change touches no Go; nothing to check." >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         if: ${{ inputs.run == 'true' }}
 
       # With the root vendor/ the module cache is barely used; the glob only
       # gives the cache key something that exists (there is no root go.sum).
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         if: ${{ inputs.run == 'true' }}
         with:
           go-version-file: go.work
@@ -268,7 +268,7 @@ jobs:
       # mirror as every other image build's does (#3370, #4012).
       - name: Set up Docker Buildx
         if: ${{ !cancelled() && inputs.run == 'true' }}
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
         with:
           driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
           buildkitd-config-inline: |
