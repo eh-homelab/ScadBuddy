@@ -199,6 +199,22 @@ func TestNewSessionReadsThePromptFromABufferAndNeverTypesIt(t *testing.T) {
 	}
 }
 
+func TestNewSessionDeletesThePromptsBufferWhenThePasteFails(t *testing.T) {
+	f := &fake{answer: func(args []string) ([]byte, error) {
+		if args[0] == "has-session" || args[0] == "paste-buffer" {
+			return nil, errors.New("no")
+		}
+		return nil, nil
+	}}
+	if err := NewSession(context.Background(), f, "fleet-x", "/tmp", nil, "'claude'", "run the tests"); err == nil {
+		t.Fatal("a failed paste passed")
+	}
+	buf := f.calls[2][2]
+	if got := strings.Join(f.calls[len(f.calls)-1], " "); got != "delete-buffer -b "+buf {
+		t.Fatalf("last call %q, want the prompt's buffer deleted", got)
+	}
+}
+
 func TestQuoteKeepsOneWord(t *testing.T) {
 	if got := Quote("/home/o'brien/bin/claude"); got != `'/home/o'\''brien/bin/claude'` {
 		t.Fatal(got)
