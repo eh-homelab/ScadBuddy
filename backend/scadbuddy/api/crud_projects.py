@@ -252,7 +252,9 @@ async def move_hop(run_id: str, body: HopMove, flows: FlowsDep) -> FlowWaiting |
     if entry is None or entry.hop != "person" or body.record not in entry.hops:
         return None
     mine = entry.hops.index(body.record)
-    return entry.model_copy(update={"hops": entry.hops[: mine + 1], "resolved_at": None})
+    return entry.model_copy(
+        update={"hops": entry.hops[: mine + 1], "resolved_at": None, "resolved_by": None}
+    )
 
 
 @router.get("/decisions", name="crud_projects_get_decision")
