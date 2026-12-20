@@ -42,6 +42,77 @@ describe('ServiceCredentials', () => {
     expect(await within(list).findByText('revoked')).toBeInTheDocument()
   })
 
+  it('names each credential\u2019s proof and pod, and lists every caller (#5499)', async () => {
+    renderPage(<ServiceCredentials />)
+    const print = await screen.findByRole('list', { name: 'Print worker credentials' })
+    expect(await within(print).findByText('Kubernetes service account, pod scadbuddy-print-0')).toBeInTheDocument()
+    expect(within(print).getByText('00000002-0000-4000-8000-000000000000')).toBeInTheDocument()
+    expect(within(screen.getByRole('list', { name: 'Agent credentials' })).getByText('Sealed credential')).toBeInTheDocument()
+    const render = screen.getByRole('region', { name: 'Render worker' })
+    expect(await within(render).findByRole('button', { name: 'Suspend' })).toBeInTheDocument()
+  })
+
+  it('revokes a pod\u2019s credentials only once confirmed (#5499)', async () => {
+    const user = userEvent.setup()
+    renderPage(<ServiceCredentials />)
+    const list = await screen.findByRole('list', { name: 'Print worker credentials' })
+    await user.click(await within(list).findByRole('button', { name: 'Revoke this pod\'s credentials' }))
+    const dialog = await screen.findByRole('alertdialog', { name: 'Revoke every credential of scadbuddy-print-0?' })
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    expect(within(list).queryByText('revoked')).not.toBeInTheDocument()
+
+    await user.click(within(list).getByRole('button', { name: 'Revoke this pod\'s credentials' }))
+    const again = await screen.findByRole('alertdialog')
+    await user.click(within(again).getByRole('button', { name: 'Revoke the pod\u2019s credentials' }))
+    expect(await within(list).findByText('revoked')).toBeInTheDocument()
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    expect(within(list).queryByRole('button', { name: 'Revoke this pod\'s credentials' })).not.toBeInTheDocument()
+  })
+
+  it('shows a pod revoke\u2019s refusal in its dialog (#5499)', async () => {
+    server.use(
+      http.delete('/api/v1/auth/service-credentials/pods/:podUid', () =>
+        HttpResponse.json({ detail: 'No live credential is bound to that pod' }, { status: 404 }),
+      ),
+    )
+    const user = userEvent.setup()
+    renderPage(<ServiceCredentials />)
+    const list = await screen.findByRole('list', { name: 'Print worker credentials' })
+    await user.click(await within(list).findByRole('button', { name: 'Revoke this pod\'s credentials' }))
+    const dialog = await screen.findByRole('alertdialog')
+    await user.click(within(dialog).getByRole('button', { name: 'Revoke the pod\u2019s credentials' }))
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('No live credential is bound to that pod')
+  })
+
+  it('suspends and resumes a caller, each once confirmed (#5499)', async () => {
+    const user = userEvent.setup()
+    renderPage(<ServiceCredentials />)
+    const section = await screen.findByRole('region', { name: 'Print worker' })
+    await user.click(await within(section).findByRole('button', { name: 'Suspend' }))
+    const dialog = await screen.findByRole('alertdialog', { name: 'Suspend the print worker?' })
+    await user.click(within(dialog).getByRole('button', { name: 'Suspend' }))
+    expect(await within(section).findByText('Suspended')).toBeInTheDocument()
+    expect(within(section).getByText(/Its exchanges are refused/)).toBeInTheDocument()
+    expect(within(within(section).getByRole('list')).getByText('revoked')).toBeInTheDocument()
+
+    await user.click(within(section).getByRole('button', { name: 'Resume' }))
+    const resume = await screen.findByRole('alertdialog', { name: 'Resume the print worker?' })
+    expect(within(resume).getByText('It gets a new credential at its next exchange.')).toBeInTheDocument()
+    await user.click(within(resume).getByRole('button', { name: 'Resume' }))
+    expect(await within(section).findByRole('button', { name: 'Suspend' })).toBeInTheDocument()
+    expect(within(section).queryByText('Suspended')).not.toBeInTheDocument()
+  })
+
+  it('holds "Rotate now" while the agent is suspended (#5499)', async () => {
+    const user = userEvent.setup()
+    renderPage(<ServiceCredentials />)
+    const section = await screen.findByRole('region', { name: 'Agent' })
+    await user.click(await within(section).findByRole('button', { name: 'Suspend' }))
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Suspend' }))
+    expect(await within(section).findByRole('button', { name: 'Resume' })).toBeInTheDocument()
+    expect(within(section).getByRole('button', { name: 'Rotate now' })).toBeDisabled()
+  })
+
   it('folds a service\u2019s expired and revoked credentials behind a toggle, and says when none is live (#8538)', async () => {
     const row = (id: string, caller: 'print' | 'projects', ended: 'expired' | 'revoked' | null): ServiceCredentialView => ({
       id,
