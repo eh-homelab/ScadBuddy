@@ -103,7 +103,9 @@ func abs(n int) int {
 
 // LoadsPydantic is raw as Python's json.loads reads it, its numbers as pydantic_core then
 // writes them to JSON (a FastAPI response_model's answer): an int exactly, a float as
-// PydanticFloat. So Dumps(LoadsPydantic(raw)) is what a route answers for a jsonb value.
+// PydanticFloat, and a float past float64's range (json.loads reads it as inf) as null, as
+// a model's default ser_json_inf_nan writes it. So Dumps(LoadsPydantic(raw)) is what a route
+// answers for a jsonb value.
 func LoadsPydantic(raw []byte) (any, error) {
 	v, err := Parse(raw)
 	if err != nil {
@@ -120,7 +122,10 @@ func pydanticNumbers(v any) any {
 			return json.Number(PyNumber(text))
 		}
 		f, err := strconv.ParseFloat(text, 64)
-		if err != nil && !math.IsInf(f, 0) {
+		if math.IsInf(f, 0) {
+			return nil
+		}
+		if err != nil {
 			return t
 		}
 		return json.Number(PydanticFloat(f))

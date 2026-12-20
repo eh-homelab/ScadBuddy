@@ -31,6 +31,24 @@ func TestLoadsWritesWhatPythonsJSONWrites(t *testing.T) {
 	}
 }
 
+// TestLoadsPydanticWritesAnOutOfRangeFloatAsNull holds LoadsPydantic to FastAPI's answer
+// for a JsonValue field holding json.loads of each input, measured 2026-12-20 with pydantic
+// 2.14.4 (a response_model of a JsonValue field, read through fastapi.testclient).
+func TestLoadsPydanticWritesAnOutOfRangeFloatAsNull(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{"1e400", "null"}, {"-1e400", "null"},
+		{"[1e400,-1e400,1.5]", "[null,null,1.5]"}, {`{"a":-1e400}`, `{"a":null}`},
+	} {
+		v, err := LoadsPydantic([]byte(c.in))
+		if err != nil {
+			t.Fatalf("%s: %v", c.in, err)
+		}
+		if got := Dumps(v); got != c.want {
+			t.Errorf("%s: got %s, want %s", c.in, got, c.want)
+		}
+	}
+}
+
 // TestUnstorableIsPythons holds Unstorable to json_values.py unstorable's first problem:
 // backend/tests/tasks/test_validate.py reads the same vectors (#9922).
 func TestUnstorableIsPythons(t *testing.T) {

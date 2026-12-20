@@ -240,10 +240,20 @@ func TestAFailedReadOfTheLogEndsTheStream(t *testing.T) {
 
 	again := s.open("agent", s.token, map[string]string{"Last-Event-ID": first})
 	expect(t, again.next(), "")
+	// An id the log does not hold, and a malformed one, resync from the newest event. While
+	// the log cannot be read, "bogus" ends at the read of its place, "bogus!" (not an id) at
+	// the read of the newest event.
+	unplaced := []string{"bogus", "bogus!"}
+	for _, id := range unplaced {
+		expect(t, s.open("agent", s.token, map[string]string{"Last-Event-ID": id}).next(), "")
+	}
 
 	s.sql(`ALTER TABLE events_away RENAME TO events`)
 	back := s.open("agent", s.token, map[string]string{"Last-Event-ID": first})
 	expect(t, back.next(), ready(false, true, first))
+	for _, id := range unplaced {
+		expect(t, s.open("agent", s.token, map[string]string{"Last-Event-ID": id}).next(), ready(true, true, first))
+	}
 }
 
 func TestAQuietStreamSendsAKeepalive(t *testing.T) {
