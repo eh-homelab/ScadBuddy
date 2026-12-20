@@ -459,6 +459,21 @@ def test_queue_all_sent_again_while_it_runs_joins_it(
     assert queued.call_count == 2
 
 
+def test_a_read_of_an_unknown_batch_asks_temporal_nothing(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#10943: the 404 does not wait on the workflow's describe."""
+    asked: list[str] = []
+
+    async def describe(client: Any, batch_id: str) -> bool | None:
+        asked.append(batch_id)
+        return None
+
+    monkeypatch.setattr(print_batches, "queue_state", describe)
+    assert client.get(f"{BATCHES}/nope").status_code == 404
+    assert asked == []
+
+
 @respx.mock
 def test_a_read_that_says_queue_all_ended_shows_what_it_did(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
