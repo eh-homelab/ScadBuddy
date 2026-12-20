@@ -1720,7 +1720,7 @@ does not reach it on its own.
 - A spool draft from a label photo (#8069): `tools/go/core/internal/labeldraft` and
   `tools/go/core/internal/scan/label.go`; the agent tool `filament_label_draft` in
   `agent/src/tools/filament.ts`, over `agent/src/api/labelDrafts.ts`.
-- Agent tools: `agent/src/tools/filament.ts`, `filamentPurchasing.ts` (the colour table, and the purchasing aliases of `purchasing.ts`), `traySpools.ts`, `printerSlots.ts`,
+- Agent tools: `agent/src/tools/filament.ts`, `filamentPurchasing.ts` (the colour table), `traySpools.ts`, `printerSlots.ts`,
   `printerKProfiles.ts`, `printerCommand.ts` (a printer command's 202, followed or read with `printer_command_get`).
 
 ## Data
