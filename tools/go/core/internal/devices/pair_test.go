@@ -213,7 +213,7 @@ func TestClaimNamesTheAwayOrigin(t *testing.T) {
 	}
 	h.sql(`INSERT INTO settings (name, value) VALUES ($1, '"https://ScadBuddy.Example.com/"')`, AwayURLSetting)
 	expect(t, claim().body["away_origin"], any("https://scadbuddy.example.com"))
-	for _, stored := range []string{`null`, `"http://scadbuddy.example.com"`, `"https://scadbuddy.example.com/app"`, `7`} {
+	for _, stored := range []string{`null`, `"http://scadbuddy.example.com"`, `"https://scadbuddy.example.com/app"`, `"https://u@scadbuddy.example.com"`, `7`} {
 		h.sql(`UPDATE settings SET value = $2::jsonb WHERE name = $1`, AwayURLSetting, stored)
 		if got, ok := claim().body["away_origin"]; ok {
 			t.Fatalf("stored %s: away_origin %v", stored, got)
