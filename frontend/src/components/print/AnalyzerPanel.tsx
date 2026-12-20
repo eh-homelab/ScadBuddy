@@ -74,10 +74,10 @@ export const PLATE_FIT_PENDING_TEXT =
 export const MESH_REPAIR_UNREAD_TEXT =
   'The repaired file is too large for the checks to read. The print repairs the file before the slice.'
 
-/** A text-sized link button, for the actions inside a sentence. */
 /** #10230 — the place viewer draws with three.js: its chunk loads when a place is first shown. */
 const PlaceViewDialog = lazy(async () => ({ default: (await import('./PlaceViewDialog')).PlaceViewDialog }))
 
+/** A text-sized link button, for the actions inside a sentence. */
 const INLINE = 'h-auto p-0 text-[12px] text-inherit underline underline-offset-2 hover:text-foreground'
 
 function SourceList({ sources }: { sources: AnalyzerSource[] }) {
@@ -164,7 +164,7 @@ function DiagnosticItem({ diagnostic, scopes, decisions, target, request, onChan
       {diagnostic.location && (
         <p className="mt-0.5 text-[12px] text-subtle">
           Where: {describeLocation(diagnostic.location)}
-          {onShow && places.length === 0 && <ShowPlace label="Show this finding on the model" onShow={() => onShow(0)} />}
+          {onShow && places.length <= 1 &&<ShowPlace label="Show this finding on the model" onShow={() => onShow(0)} />}
         </p>
       )}
       {places.length > 1 && (
