@@ -1656,14 +1656,28 @@ class FlowStore:
         return cur.rowcount > 0
 
 
+def session_denial(row: Decision) -> bool:
+    """Whether `row` is the starter session's denial (`flow_escalate`)."""
+    return (
+        row.kind == "approval" and row.outcome == "denied" and row.responder.startswith("session:")
+    )
+
+
 def may_take_over(decision: Decision, held: Decision, seen: list[str] | None) -> bool:
     """Whether `decision` may take the row of `held` over: an approval, a person's from a
-    person's; an answer, a person's from any answerer's and an agent's from its own (#7471),
-    never a run grant's. Putting back (`seen` None) restores the answer that landed."""
+    person's or from the starter session's denial (#7675); an answer, a person's from any
+    answerer's and an agent's from its own (#7471), never a run grant's. Putting back (`seen`
+    None) restores the decision that landed, over the person's that took its row."""
     if decision.kind != held.kind or held.responder.startswith("grant:"):
         return False
     if decision.kind == "approval":
-        return decision.responder == held.responder == "browser"
+        if seen is None:
+            return held.responder == "browser" and (
+                decision.responder == "browser" or session_denial(decision)
+            )
+        return decision.responder == "browser" and (
+            held.responder == "browser" or session_denial(held)
+        )
     return seen is None or decision.responder in ("browser", held.responder)
 
 

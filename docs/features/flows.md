@@ -677,12 +677,12 @@ Reset falls between the decision and the call. In the last case the person was t
 "approved" for the execution that the Reset replaced.
 
 **Two decisions.** The first one on the row wins, and another one is refused with a 409. The
-exception is a person's row whose decision never reached the run and that nothing may still
-send, while the call still waits: a later decision of a person takes it over (`take_over`,
-#7588). Two approvals are two decisions when they approve another input or were shown
-another printer or draft. An approval of a call that names no printer or draft takes no
-`bound_hash` (422 `flow-call-not-bound`). The row of a grant or of the starter session is never
-taken over (#7675), and a grant's use is never given back (`RuleUse` in
+exception is a person's row, or the starter session's denial, whose decision never reached
+the run and that nothing may still send, while the call still waits: a later decision of a
+person takes it over (`take_over`, #7588, #7675). Two approvals are two decisions when they
+approve another input or were shown another printer or draft. An approval of a call that names
+no printer or draft takes no `bound_hash` (422 `flow-call-not-bound`). The row of a grant is
+never taken over, and a grant's use is never given back (`RuleUse` in
 `backend/scadbuddy/flows/grants.py`).
 
 **A late Update.** When a replaced denial reaches the run first, the call is denied and the

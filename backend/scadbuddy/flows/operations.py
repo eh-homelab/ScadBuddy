@@ -29,8 +29,9 @@ are the same only with the same input: the call as it was parked, or the same pr
 and the same binding shown (`_same`).
 
 A person's decision takes over the row of another one of theirs that never landed (#7575,
-#7588, `take_over`). For an answer, a person also takes over an agent's row, and an agent
-only one of its own (#7471, `may_take_over`). All of these must hold:
+#7588, `take_over`), and the row of the starter session's denial that never landed (#7675).
+For an answer, a person also takes over an agent's row, and an agent only one of its own
+(#7471, `may_take_over`). All of these must hold:
 
 - No running operation may still send the row's decision. An operation's record is
   `running` from before its run until the operation ends, so this reads no clock.
@@ -42,11 +43,12 @@ only one of its own (#7471, `may_take_over`). All of these must hold:
   (`record_decision`): it is seen there, or it finds the new row.
 
 Anything else refuses the decision, and a later one may take the row over. The row of a
-grant or of the starter session is never taken over. A send past all this (a paused or
-cancelled attempt, an Update on its way) is another Update: the run takes one of the two and
-refuses the other, which undoes its own row alone (`withdraw`). When the attempt that took
-the row over is refused so, or finds the run ended, it puts the first decision back if that
-one landed. A replaced approval is not put back: the new decision stands (below).
+grant is never taken over, nor is a session's row taken over by anyone but a person. A send
+past all this (a paused or cancelled attempt, an Update on its way) is another Update: the run
+takes one of the two and refuses the other, which undoes its own row alone (`withdraw`). When
+the attempt that took the row over is refused so, or finds the run ended, it puts the first
+decision back if that one landed. A replaced approval is not put back: the new decision stands
+(below).
 
 The harness resolves a call once, and an Update id is of one decision, so a late one is not
 taken for another's. For an answer that is the safety against a late Update: the script gets
@@ -157,6 +159,7 @@ from scadbuddy.flows.store import (
     ResetBeforeFloorError,
     ResetSupersededError,
     may_take_over,
+    session_denial,
 )
 from scadbuddy.operations.kinds import KindsBuild, OperationKind
 from scadbuddy.tasks.models import Task, TaskState
@@ -577,9 +580,12 @@ def flow_kinds(
         if existing is not None and "task_id" not in request:
             answer = await answer_of(request) if kind == "answer" else None
             # A decision on a call that still waits may take a row over (#7575): a person's
-            # any answerer's, an agent's its own (#7471).
+            # any answerer's or the starter session's denial (#7675), an agent's its own
+            # (#7471).
             may_take = entry is not None and (
-                existing.responder == responder or (kind == "answer" and responder == "browser")
+                existing.responder == responder
+                or (kind == "answer" and responder == "browser")
+                or (responder == "browser" and session_denial(existing))
             )
             if not may_take and not _same(existing, kind, request, answer, responder):
                 raise _resolved()
@@ -692,6 +698,13 @@ def flow_kinds(
         request = operation.request
         if request is None:
             return False
+        if operation.kind == FLOW_ESCALATE:
+            # A retried attempt sends the session's denial on record, whatever its reason.
+            return (
+                session_denial(held)
+                and request.get("action") == "deny"
+                and f"session:{request.get('session')}" == held.responder
+            )
         if held.kind == "approval":
             # Whatever binding it was shown: an old worker's resend ignores it, and the
             # row's hash is the one that is sent in any case.
