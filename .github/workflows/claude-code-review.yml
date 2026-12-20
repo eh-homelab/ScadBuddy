@@ -79,7 +79,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           # Full history (#6570): `gh pr diff` answers HTTP 406 for a PR over 300
           # files or 20,000 lines, so the reviewer reads such a PR with
@@ -1192,7 +1192,7 @@ jobs:
       # read the rules of the review out of the thing being reviewed.
       - name: Check out the gate's own scripts
         if: always()
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 1
@@ -1202,7 +1202,7 @@ jobs:
         id: app-token
         if: always()
         continue-on-error: true
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
         with:
           client-id: ${{ secrets.RUNNER_APP_ID }}
           private-key: ${{ secrets.RUNNER_APP_PRIVATE_KEY }}
