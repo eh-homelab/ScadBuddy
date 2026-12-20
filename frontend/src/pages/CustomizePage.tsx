@@ -604,9 +604,11 @@ export function CustomizePage() {
   // #1025 — the parameter panel folded away, remembered per browser. A parameter shown to
   // the user (the agent's touch, "Show the field") unfolds it for this template's visit
   // only, so the stored fold stays the person's own choice (#11076). Held as the slug it
-  // was shown on, as the page stays mounted when it moves to another template (#11085).
+  // was shown on, and dropped when the page moves to another template, as the page stays
+  // mounted across templates (#11085): a return to the template is a new visit.
   const [storedHidden, setStoredHidden] = useStoredFlag(PARAMS_HIDDEN_KEY)
   const [shownFor, setShownFor] = useState<string | null>(null)
+  if (shownFor !== null && shownFor !== slug) setShownFor(null)
   const paramsHidden = storedHidden && shownFor !== slug
   const setParamsHidden = useCallback(
     (next: boolean) => {

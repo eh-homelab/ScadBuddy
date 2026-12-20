@@ -182,7 +182,7 @@ describe('customizer tools', () => {
 
   // #11085: the page stays mounted from one template to the next, and the unfold stays
   // with the template it was for.
-  it('folds the panel again on another template after an edit unfolded it', async () => {
+  it('folds the panel again on another template, and on a return, after an edit unfolded it', async () => {
     window.localStorage.setItem(PARAMS_HIDDEN_KEY, '1')
     try {
       await open()
@@ -191,6 +191,12 @@ describe('customizer tools', () => {
 
       expect(await call('navigate', { route: '/m/gridfinity-bin' })).toMatchObject({ ok: true })
       await waitFor(() => expect(bridge.snapshot().page.customize).toMatchObject({ slug: 'gridfinity-bin', loaded: true }))
+      expect(await screen.findByRole('button', { name: /^Show parameters/ })).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Hide parameters' })).not.toBeInTheDocument()
+
+      // A return to the first template is a new visit: it opens folded too.
+      expect(await call('navigate', { route: '/m/name-keychain' })).toMatchObject({ ok: true })
+      await waitFor(() => expect(bridge.snapshot().page.customize).toMatchObject({ slug: 'name-keychain', loaded: true }))
       expect(await screen.findByRole('button', { name: /^Show parameters/ })).toBeInTheDocument()
       expect(screen.queryByRole('button', { name: 'Hide parameters' })).not.toBeInTheDocument()
     } finally {
