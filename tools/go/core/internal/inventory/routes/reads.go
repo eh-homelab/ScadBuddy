@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
@@ -274,7 +275,12 @@ func (s *reads) itemList(r *http.Request, _ crud.Params) (any, error) {
 	if given {
 		f.Limit = int(limit)
 	}
-	items, total, err := s.items.List(r.Context(), s.pool, f)
+	var items []wire.Item
+	var total int
+	err = s.within(r, func(tx pgx.Tx) error {
+		items, total, err = s.items.List(r.Context(), tx, f)
+		return err
+	})
 	if items == nil {
 		items = []wire.Item{}
 	}

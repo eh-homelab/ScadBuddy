@@ -344,3 +344,20 @@ func TestAnInvoiceFileReadsItsKey(t *testing.T) {
 		t.Fatalf("no invoice: %d %v", code, body)
 	}
 }
+
+// A page and its total read one snapshot: the reads' transaction is REPEATABLE READ
+// (#11035, #11041).
+func TestTheReadsTransactionIsRepeatableRead(t *testing.T) {
+	pool := testdb.New(t)
+	s := &reads{pool: pool}
+	req, _ := http.NewRequestWithContext(context.Background(), "GET", "/", nil)
+	var level string
+	if err := s.within(req, func(tx pgx.Tx) error {
+		return tx.QueryRow(req.Context(), "SHOW transaction_isolation").Scan(&level)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if level != "repeatable read" {
+		t.Fatalf("isolation %q", level)
+	}
+}

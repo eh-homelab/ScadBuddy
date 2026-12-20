@@ -45,7 +45,7 @@ func ItemUnits(ctx context.Context, pool *pgxpool.Pool, itemID, status string) (
 }
 
 func readOnly(ctx context.Context, pool *pgxpool.Pool, fn func(pgx.Tx) error) error {
-	return pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, fn)
+	return pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, fn)
 }
 
 // Quantity is a quantity given as text: bad_quantity when it is not a plain decimal, or is

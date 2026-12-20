@@ -50,9 +50,10 @@ type (
 	}
 )
 
-// within runs fn in a read-only transaction.
+// within runs fn in a read-only transaction at REPEATABLE READ, so a page and its total
+// read one snapshot (#11035, #11041).
 func (s *reads) within(r *http.Request, fn func(pgx.Tx) error) error {
-	return pgx.BeginTxFunc(r.Context(), s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, fn)
+	return pgx.BeginTxFunc(r.Context(), s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, fn)
 }
 
 func (s *reads) supplierList(r *http.Request, _ crud.Params) (any, error) {

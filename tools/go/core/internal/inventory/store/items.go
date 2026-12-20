@@ -119,6 +119,7 @@ func escapeLike(s string) string {
 }
 
 // List is items by name, up to f.Limit, and how many items the filters select, After aside.
+// The total and the page agree only when q is a transaction at REPEATABLE READ or above.
 func (s *Items) List(ctx context.Context, q Querier, f ItemFilter) ([]wire.Item, int, error) {
 	if f.Limit == 0 {
 		f.Limit = 1000
