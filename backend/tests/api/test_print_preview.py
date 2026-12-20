@@ -43,6 +43,7 @@ from scadbuddy.filament.models import Material, SpoolCreate
 from scadbuddy.operations.component import OPERATIONS
 from scadbuddy.preview_follow.component import PREVIEW_FOLLOWS
 from scadbuddy.printers import tray_configure
+from scadbuddy.printers.lan import LanPrinter
 from scadbuddy.printers.models import LanLink
 from scadbuddy.spools.models import SeenTray
 from scadbuddy.workflows import lan_command as lan_command_module
@@ -793,6 +794,7 @@ def test_yes_on_a_lan_printer_configures_the_slot_over_the_lan(
         "code": None,
         "detail": None,
         "workflow_id": None,
+        "printer_id": None,
     }
     assert again.json()["configure"]["outcome"] == "sent"
     [setting] = scripted.sent("ams_filament_setting")
@@ -874,6 +876,47 @@ def test_a_configure_still_open_moves_the_link_when_it_ends(
     assert configured["workflow_id"]
     _follows_done()
     assert _holds_configured(client, pid, spool)
+
+
+@respx.mock
+@pytest.mark.parametrize("change", ["linked_another", "took_it_out"])
+def test_a_configure_still_open_leaves_a_tray_the_person_changed_meanwhile(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    """While the configure runs, the person links another spool to the tray or takes the
+    spool out: the run's end keeps their choice and puts the first spool back nowhere."""
+    pid, spool, number, scripted = _lan_answer_setup(client, monkeypatch, idle())
+    monkeypatch.setattr(lan_command_module, "LAN_ROUTE_WAIT_S", 0)
+    hold = threading.Event()
+    request = LanPrinter.request
+
+    async def held(self: LanPrinter, command: dict[str, Any], **kwargs: Any) -> Any:
+        await asyncio.to_thread(hold.wait, 30)
+        return await request(self, command, **kwargs)
+
+    monkeypatch.setattr(LanPrinter, "request", held)
+    store = _filament(client)
+    other = store.spools.create(SpoolCreate(material_id=pla(store), rgba="#445566FF"), actor="ann")
+    other_seen = SeenTray(ams_id=0, tray_id=2, material="PLA", colour="#445566", rgba="#445566FF")
+
+    response = client.post(LAN_TRAY, json={"spool_id": number}, headers=press())
+    assert response.status_code == 200, response.text
+    configured = response.json()["configure"]
+    assert (configured["outcome"], configured["printer_id"]) == ("pending", pid)
+    if change == "linked_another":
+        store.inventory.link(UUID(pid), 0, 2, other.id, other_seen, actor="ann")
+    else:
+        assert store.inventory.unlink(UUID(pid), 0, 2, actor="ann") == 1
+    hold.set()
+    _follows_done()
+
+    assert scripted.sent("ams_filament_setting")
+    assert not _holds_configured(client, pid, spool)
+    first = store.spools.get(spool)
+    assert first is not None and first.location_id is None
+    if change == "linked_another":
+        view = store.inventory.trays(UUID(pid), [other_seen])
+        assert [tray.spool.id for tray in view.trays if tray.spool is not None] == [other.id]
 
 
 @respx.mock

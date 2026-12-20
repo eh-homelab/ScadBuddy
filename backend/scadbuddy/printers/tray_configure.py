@@ -12,14 +12,16 @@ and no filament write reaches a printer through Bambuddy (the owner's rule of 20
 
 The link is recorded before this runs, so a configure that cannot go out leaves the link
 and says why (`TrayConfigure`). Once the configure went out and no command of it was
-refused, the spool's tray fingerprint becomes what was sent (`FilamentInventory.link`
-again), since the report then shows the sent material and colour and a link kept at the old
+refused, the spool's tray fingerprint becomes what was sent (`FilamentInventory.relink_held`
+links it again), since the report then shows the sent material and colour and a link kept at the old
 values would drop. That holds for a run the printer acknowledged, for one sent but not
 acknowledged (``unconfirmed``), and for one still open when the answer returns
 (``pending``): that run is followed in the process (`_follow`) and the link moves when it
 ends unrefused. A refused or failed run leaves the fingerprint as it was, unless its
 ``ams_filament_setting`` went out before the command that failed (`_setting_went_out`):
-the slot then shows the sent material and colour, so the link moves too."""
+the slot then shows the sent material and colour, so the link moves too. The link moves
+only while the tray is still the one the answer linked: once the person linked another
+spool to it, or took the spool out, the run's end leaves their choice."""
 
 from __future__ import annotations
 
@@ -38,6 +40,7 @@ from temporalio.service import RPCError
 from scadbuddy.bambuddy.catalogue import Catalogue
 from scadbuddy.core.problems import ApiError
 from scadbuddy.filament import models as m
+from scadbuddy.filament.capture import BACKSTOP_ACTOR, WATCH_ACTOR
 from scadbuddy.filament.component import Filament
 from scadbuddy.filament.presets import effective_k_values, effective_presets
 from scadbuddy.printers import ams_slots as sc
@@ -77,7 +80,7 @@ class TrayConfigure(BaseModel):
 
     #: ``sent``: the printer acknowledged it. ``unconfirmed``: sent, not acknowledged in
     #: time. ``pending``: the run is still open (follow ``workflow_id`` at
-    #: ``GET /printers/{id}/commands/{command_id}``). ``skipped``: nothing was sent, or the
+    #: ``GET /printers/{printer_id}/commands/{workflow_id}``). ``skipped``: nothing was sent, or the
     #: run was refused or failed; ``code`` and ``detail`` say why (``not_lan_linked``,
     #: ``printer_offline``, ``printer_busy``, ``ams_busy``, ``unit_drying``, ``no_nozzle``,
     #: ``no_preset``, ``unsupported_unit``, ``printer_refused``, ``temporal_unavailable``,
@@ -86,6 +89,14 @@ class TrayConfigure(BaseModel):
     code: str | None = None
     detail: str | None = None
     workflow_id: str | None = None
+    #: With ``pending``: the ScadBuddy printer's id, which the follow's path names (the
+    #: tray answer's own path names the Bambuddy printer).
+    printer_id: str | None = None
+
+
+#: Moves of a configured spool that `_Relink` still re-links after: the report capture's
+#: (`filament/capture.py`), which unloads the spool once the tray shows the sent values.
+CAPTURE_ACTORS = (WATCH_ACTOR, BACKSTOP_ACTOR)
 
 
 #: The command that writes the slot's material and colour, which a link's fingerprint holds.
@@ -146,6 +157,8 @@ async def configure_tray(
     run: LanCommandRun | None = None
     started: LanCommandRun | None = None
     try:
+        # The spool's moves after the answer's link are read from here (`_Relink`).
+        mark = await asyncio.to_thread(filament.inventory.event_mark, spool_id)
         started = None if key is None else await commands.keyed(row.id, "tray-configure", key)
         if started is not None:
             # The key's first answer started this run: join it or read its outcome, with no
@@ -199,7 +212,9 @@ async def configure_tray(
         # A run under the key carries the same spool's values as this one (P63).
         sent_run = started or run
         if sent_run is not None and _setting_went_out(error):
-            await _Relink(filament, row.id, ams_id, tray_id, spool_id, seen, sent_run, actor)()
+            await _Relink(
+                filament, row.id, ams_id, tray_id, spool_id, seen, sent_run, mark, actor
+            )()
         return _skipped(error)
     except RPCError as error:
         logger.warning(
@@ -222,10 +237,10 @@ async def configure_tray(
             code="configure_failed",
             detail=f"ScadBuddy could not configure {row.name}'s slot. The spool is linked.",
         )
-    relink = _Relink(filament, row.id, ams_id, tray_id, spool_id, seen, started, actor)
+    relink = _Relink(filament, row.id, ams_id, tray_id, spool_id, seen, started, mark, actor)
     if isinstance(answer, LanCommandPending):
         _follow(commands, answer.workflow_id, relink)
-        return TrayConfigure(outcome="pending", workflow_id=answer.workflow_id)
+        return TrayConfigure(outcome="pending", workflow_id=answer.workflow_id, printer_id=row.id)
     await relink()
     if not all(reply.confirmed for reply in answer.replies):
         return TrayConfigure(outcome="unconfirmed")
@@ -235,7 +250,9 @@ async def configure_tray(
 @dataclass(frozen=True)
 class _Relink:
     """The link moved to the values ``started`` sent (`SlotConfigured`), which the report
-    shows once the printer applied them."""
+    shows once the printer applied them, while the tray is still the one the answer linked
+    (`FilamentInventory.relink_held`, from the spool's ledger event ``mark``). It never
+    raises: a failure is logged, and the link keeps what it was."""
 
     filament: Filament
     printer_id: str
@@ -244,6 +261,7 @@ class _Relink:
     spool_id: UUID
     seen: SeenTray
     started: LanCommandRun
+    mark: int
     actor: str
 
     def where(self) -> dict[str, object]:
@@ -259,13 +277,16 @@ class _Relink:
             }
         )
         try:
-            await asyncio.to_thread(
-                self.filament.inventory.link,
+            moved = await asyncio.to_thread(
+                self.filament.inventory.relink_held,
                 UUID(self.printer_id),
                 self.ams_id,
                 self.tray_id,
                 self.spool_id,
+                self.seen,
                 shown,
+                mark=self.mark,
+                moved_by=CAPTURE_ACTORS,
                 actor=self.actor,
             )
         except (LookupError, ValueError):
@@ -275,6 +296,15 @@ class _Relink:
                 "the configured tray kept its link's earlier values",
                 extra=self.where(),
                 exc_info=True,
+            )
+            return
+        except Exception:
+            logger.exception("could not move the configured tray's link", extra=self.where())
+            return
+        if not moved:
+            logger.info(
+                "the configured tray was linked again or emptied since the answer; its link stays",
+                extra=self.where(),
             )
 
 
