@@ -37,20 +37,22 @@ framework. The parts this design builds on:
 
 - **Markup** (`.gooey` XML, `docs/markup-reference.md`): elements map to components,
   attributes to dependency properties, `{{.Path}}` to bindings resolved once at build time.
-  `markup/property.go` `propKinds` is the type system.
+  [`markup/property.go`](https://github.com/WonderForgeLabs/gooey/blob/54b008c77a21bcd5686ad30ace7b3629609d8918/markup/property.go) `propKinds` is the type system.
 - **Handler and value namespaces:** `{{net:Get .Url | into .Body}}`. Registering a
   namespace is the capability grant: markup reaches only what its host registered.
-- **Workflow-served apps** (`handlers/temporal`, `cmd/wizardui`, epic #44, open, unclaimed
+- **Workflow-served apps** ([`handlers/temporal`](https://github.com/WonderForgeLabs/gooey/tree/54b008c77a21bcd5686ad30ace7b3629609d8918/handlers/temporal),
+  [`cmd/wizardui`](https://github.com/WonderForgeLabs/gooey/tree/54b008c77a21bcd5686ad30ace7b3629609d8918/handlers/temporal/cmd/wizardui), epic WonderForgeLabs/gooey#44, open, unclaimed
   on 2026-12-19): a Temporal workflow answers a `ui` query with `{Version, Revision,
   Markup, Values}`. A `Version` change rebuilds the tree; a `Revision` change sets only the
   changed sources. Markup and values travel together. The one workflow the markup may
   signal is host configuration.
-- **The control plane** (`control` package, `proto/gooey/control/v1`, MCP in `mcp/`, gRPC in
+- **The control plane** (`control` package, [`proto/gooey/control/v1`](https://github.com/WonderForgeLabs/gooey/tree/54b008c77a21bcd5686ad30ace7b3629609d8918/proto/gooey/control/v1), MCP in `mcp/`, gRPC in
   `grpc/`, generated Python and TS clients): read the tree and screen, set properties,
   invoke commands, swap or patch markup, validate markup, read the declared schema. Agents
   already drive running apps through it (`apps/kanban`, `apps/dynamic-activities`).
-- `TreeNode` carries Go types and Go props. Fields 12-15 are reserved for the semantic
-  tree of #101 (roles, names, states), which is open.
+- `TreeNode` ([`types.proto`](https://github.com/WonderForgeLabs/gooey/blob/54b008c77a21bcd5686ad30ace7b3629609d8918/proto/gooey/control/v1/types.proto)) carries Go types and
+  Go props. Fields 12-15 are reserved for the semantic tree of WonderForgeLabs/gooey#101 (roles, names,
+  states), which is open.
 - The one renderer is the terminal (cell plane plus pixel graphics). `gooey.App` owns a
   terminal.
 
@@ -140,7 +142,7 @@ Then, how clients draw Gooey without a DSL on top of React or MAUI:
   values, runs the property graph and the Dispatcher as the terminal app does, and renders
   to a **semantic tree** instead of cells. Layout (Measure/Arrange) does not run; clients
   lay out natively.
-- The semantic tree is #101's, landed in `control.v1` `TreeNode` fields 12-15 first (step 1),
+- The semantic tree is WonderForgeLabs/gooey#101's, landed in `control.v1` `TreeNode` fields 12-15 first (step 1),
   because a .NET or React client cannot use Go types and Go props. Each node: a stable `id`,
   a `role`, a `name` (accessible label), a `value` (`TypedValue`), `states` (enabled,
   checked, selected, busy, invalid with its message), `hints` (role-specific, §5.2),
@@ -186,7 +188,8 @@ v1, the set every client must draw in full. Gooey's record
 
 ### 5.3 The contract (`proto/gooey/serve/v1`)
 
-A sibling of `gooey.control.v1`, as its contract record anticipated. Same evolution rules:
+A sibling of `gooey.control.v1`, as its contract record
+([`docs/specs/2026-08-10-grpc-contract.md`](https://github.com/WonderForgeLabs/gooey/blob/54b008c77a21bcd5686ad30ace7b3629609d8918/docs/specs/2026-08-10-grpc-contract.md)) anticipated. Same evolution rules:
 additive within v1, `buf breaking` in CI, generated clients committed. Gooey's record
 `docs/specs/2026-12-19-serve-contract.md` is the authority for the messages and errors.
 
@@ -197,7 +200,7 @@ additive within v1, `buf breaking` in CI, generated clients committed. Gooey's r
 - **Hello** (client): `{client, role_set_version, capabilities[]}`.
 - **Surface**: `{surface_id, kind, version, revision}` where `kind` is `page`, `sheet` or
   `notification` (§5.6). `version` changes when the markup changes, `revision` when the
-  state changes, as in #44.
+  state changes, as in WonderForgeLabs/gooey#44.
 - **Snapshot**: the whole semantic tree at a revision. **Diff**: the ops from one revision to
   the next.
 - **Act** (client): `{session_id, revision_seen, node_id, oneof {invoke(action),
@@ -205,7 +208,7 @@ additive within v1, `buf breaking` in CI, generated clients committed. Gooey's r
   (no such action, a disabled node, a value that does not parse) is refused as an invalid
   argument; a host fault never shows its text.
 - **Commands.** Markup binds a button to a command the server registers, through a `serve`
-  namespace (``Click="{{serve:Command `approve`}}"``), as #44 binds `wf:Signal`. It appears
+  namespace (``Click="{{serve:Command `approve`}}"``), as WonderForgeLabs/gooey#44 binds `wf:Signal`. It appears
   as an `invoke` action on the node. Markup never names a target; the serving host decides.
 - **Capabilities.** On the server, the host registers a proxy namespace for each capability
   the client's hello lists (``{{nfc:Read | into .Tag}}``). Invoking it puts a capability
@@ -380,8 +383,8 @@ names keeps that path open.
 Each is marked in the text above; listed here to check while reading.
 
 - Buttons bind through a `serve` command namespace; lists get a `records` value case.
-- Step 1 lands Gooey #101 first, and conformance compares that tree.
-- This session builds the Gooey half in Gooey's repo (no session held #44 on 2026-12-19).
+- Step 1 lands WonderForgeLabs/gooey#101 first, and conformance compares that tree.
+- This session builds the Gooey half in Gooey's repo (no session held WonderForgeLabs/gooey#44 on 2026-12-19).
 - The libraries ship as GitHub Release assets with checksums, not npm or NuGet.
 - The socket carries `surface.changed` ids only; content comes over HTTP.
 - Phone notification buttons can open things and answer tasks only; approvals stay on the
@@ -392,7 +395,8 @@ Each is marked in the text above; listed here to check while reading.
 ## 10. Step 1 as built (2026-12-19)
 
 Step 1 shipped as a chain of Gooey PRs, each closing its issue: WonderForgeLabs/gooey#603
-(#101), #604 and #611 (#597), #605 (#598), #608 (#596), #616 (#599). The plan is
+(WonderForgeLabs/gooey#101), WonderForgeLabs/gooey#604 and WonderForgeLabs/gooey#611 (WonderForgeLabs/gooey#597), WonderForgeLabs/gooey#605 (WonderForgeLabs/gooey#598), WonderForgeLabs/gooey#608
+(WonderForgeLabs/gooey#596), WonderForgeLabs/gooey#616 (WonderForgeLabs/gooey#599). The plan is
 `docs/superpowers/plans/2026-12-19-gooey-semantic-backend.md`. Gooey's records are the
 authority for what was built: `docs/specs/2026-12-19-role-set-v1.md` and
 `docs/specs/2026-12-19-serve-contract.md`, with the fixture format in `conformance/README.md`.
@@ -412,7 +416,7 @@ costs if wrong, is on WonderForgeLabs/gooey#44):
   that lock is released; a panic closes only its own session.
 
 Known limits, each with a follow-up: the element catalog still marks `Image` `Src` as required
-(WonderForgeLabs/gooey#606); sessions run graph work one at a time (#607); no per-person session
-quota (#610); list rows are read-only (#612); no push into a live session, and capability
-requests do not survive a rebuild (#613); no style tokens (#614); the value hook's ordering
-(#615).
+(WonderForgeLabs/gooey#606); sessions run graph work one at a time (WonderForgeLabs/gooey#607); no per-person
+session quota (WonderForgeLabs/gooey#610); list rows are read-only (WonderForgeLabs/gooey#612); no push into a live session, and
+capability requests do not survive a rebuild (WonderForgeLabs/gooey#613); no style tokens (WonderForgeLabs/gooey#614); the value
+hook's ordering (WonderForgeLabs/gooey#615).
