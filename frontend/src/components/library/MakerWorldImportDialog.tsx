@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { Link } from 'react-router'
 import { USER_ONLY } from '../../agent/dom'
-import { api, ApiError, newRequestId } from '../../api/client'
+import { api, ApiError, mayHaveRun, newRequestId } from '../../api/client'
 import type { MakerWorldImported, MakerWorldImportRequest, MakerWorldResolved } from '../../api/types'
 import { Spinner } from '../ui/spinner'
 import { Button } from '@/components/ui/button'
@@ -103,8 +103,9 @@ export function MakerWorldImportDialog({ open, onClose, folder, onImported }: Pr
   const [picked, setPicked] = useState<number | null>(null)
   const [busy, setBusy] = useState<'resolving' | 'importing' | null>(null)
   const [error, setError] = useState<string | null>(null)
-  // One key per pick of a profile: "Try again" after a lost answer follows the first
-  // import instead of starting a second one.
+  // One key per pick of a profile, kept after a failure only when that import may still
+  // have run: "Try again" then follows it instead of starting a second one. Any other
+  // failure gets a new key, so the next press starts a new import.
   const [key, setKey] = useState(newRequestId)
 
   useEffect(() => {
@@ -152,6 +153,7 @@ export function MakerWorldImportDialog({ open, onClose, folder, onImported }: Pr
       onImported(imported)
     } catch (caught) {
       setError(failure(caught))
+      if (!mayHaveRun(caught)) setKey(newRequestId())
     } finally {
       setBusy(null)
     }
@@ -187,7 +189,7 @@ export function MakerWorldImportDialog({ open, onClose, folder, onImported }: Pr
               <Label htmlFor="makerworld-link">MakerWorld link</Label>
               <Input
                 id="makerworld-link"
-                type="url"
+                type="text"
                 inputMode="url"
                 placeholder="https://makerworld.com/en/models/…"
                 value={url}
@@ -218,7 +220,17 @@ export function MakerWorldImportDialog({ open, onClose, folder, onImported }: Pr
                 {step.resolved.already_imported_library_ids.map((id, at) => (
                   <span key={id}>
                     {at > 0 && ', '}
-                    <Link to={`/library?file=${id}`} className="text-primary underline underline-offset-4" onClick={onClose}>
+                    <Link
+                      to={`/library?file=${id}`}
+                      className="text-primary underline underline-offset-4 aria-disabled:pointer-events-none aria-disabled:opacity-60"
+                      aria-disabled={busy === 'importing' || undefined}
+                      tabIndex={busy === 'importing' ? -1 : undefined}
+                      onClick={(event) => {
+                        // The dialog stays open while a download runs, as Cancel and Escape do.
+                        if (busy === 'importing') event.preventDefault()
+                        else onClose()
+                      }}
+                    >
                       file {id}
                     </Link>
                   </span>

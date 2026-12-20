@@ -22,7 +22,9 @@ read it offers nothing (#8585). Its dialog takes a link, shows the design and it
 profiles (the one the link names picked first, else MakerWorld's first), and imports the
 picked one into the folder the page shows: `folder_id` on the native library,
 `bambuddy_folder_id` on Bambuddy's (the resolve's `library` says which). It follows the
-operation until the file is in the library, then links to it. The dialog shows no
+operation until the file is in the library, then links to it. A failed import keeps the
+pick; the next Import starts a new one under a new `Idempotency-Key`, unless the failure
+may still have run (`api/client.ts` `mayHaveRun`), which the same key follows. The dialog shows no
 MakerWorld picture, since the page's CSP `img-src` allows only its own origin.
 
 ## Code

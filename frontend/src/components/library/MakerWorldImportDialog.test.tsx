@@ -117,6 +117,29 @@ describe('Import from MakerWorld (#8585)', () => {
     expect(within(dialog).getByRole('button', { name: 'Import' })).toBeEnabled()
   })
 
+  it('starts a new import on the next press after one that failed and did not run', async () => {
+    const keys: (string | null)[] = []
+    server.use(
+      http.post('/api/v1/makerworld/import', ({ request }) => {
+        keys.push(request.headers.get('Idempotency-Key'))
+        // The first answers a refusal; the next falls through to the mock's own import.
+        if (keys.length === 1) {
+          return HttpResponse.json({ title: 'Conflict', status: 409, detail: 'MakerWorld refused the download.' }, { status: 409 })
+        }
+      }),
+    )
+    const { user, dialog } = await openDialog()
+    await user.type(within(dialog).getByLabelText('MakerWorld link'), LINK)
+    await user.click(within(dialog).getByRole('button', { name: 'Look up' }))
+    await user.click(await within(dialog).findByRole('button', { name: 'Import' }))
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('MakerWorld refused the download.')
+    await user.click(within(dialog).getByRole('button', { name: 'Import' }))
+    await waitFor(() => expect(keys).toHaveLength(2))
+    expect(keys[0]).toBeTruthy()
+    expect(keys[1]).toBeTruthy()
+    expect(keys[1]).not.toBe(keys[0])
+  })
+
   it('is not offered where Bambuddy cannot download, or with no Bambuddy', async () => {
     let answered = 0
     const listener = ({ request }: { request: Request }) => {
