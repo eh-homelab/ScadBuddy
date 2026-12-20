@@ -1,4 +1,4 @@
-import { screen, within } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { HttpResponse, http } from 'msw'
 import { describe, expect, it } from 'vitest'
@@ -111,6 +111,48 @@ describe('ServiceCredentials', () => {
     await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Suspend' }))
     expect(await within(section).findByRole('button', { name: 'Resume' })).toBeInTheDocument()
     expect(within(section).getByRole('button', { name: 'Rotate now' })).toBeDisabled()
+  })
+
+  it('resumes the agent with a new live credential, and "Rotate now" again (#10946)', async () => {
+    const user = userEvent.setup()
+    renderPage(<ServiceCredentials />)
+    const section = await screen.findByRole('region', { name: 'Agent' })
+    await user.click(await within(section).findByRole('button', { name: 'Suspend' }))
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Suspend' }))
+    await user.click(await within(section).findByRole('button', { name: 'Resume' }))
+    const resume = await screen.findByRole('alertdialog', { name: 'Resume the agent?' })
+    expect(within(resume).getByText('ScadBuddy issues it a new credential now.')).toBeInTheDocument()
+    await user.click(within(resume).getByRole('button', { name: 'Resume' }))
+    expect(await within(section).findByRole('button', { name: 'Suspend' })).toBeInTheDocument()
+    const list = within(section).getByRole('list')
+    expect(await within(list).findAllByRole('button', { name: 'Revoke' })).toHaveLength(1)
+    expect(within(section).getByRole('button', { name: 'Rotate now' })).toBeEnabled()
+  })
+
+  it('closes the dialog once a resume answers, and shows a failed list read on the page (#10946)', async () => {
+    const user = userEvent.setup()
+    renderPage(<ServiceCredentials />)
+    const section = await screen.findByRole('region', { name: 'Print worker' })
+    await user.click(await within(section).findByRole('button', { name: 'Suspend' }))
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Suspend' }))
+    expect(await within(section).findByText('Suspended')).toBeInTheDocument()
+
+    let resumes = 0
+    server.use(
+      http.delete('/api/v1/auth/service-callers/:caller/suspension', () => {
+        resumes += 1
+        return HttpResponse.json([])
+      }),
+      http.get('/api/v1/auth/service-credentials', () =>
+        HttpResponse.json({ type: 'about:blank', title: 'Service Unavailable', status: 503, detail: 'the list is down' }, { status: 503 }),
+      ),
+    )
+    await user.click(within(section).getByRole('button', { name: 'Resume' }))
+    const resume = await screen.findByRole('alertdialog', { name: 'Resume the print worker?' })
+    await user.click(within(resume).getByRole('button', { name: 'Resume' }))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+    expect(await screen.findByText('the list is down')).toBeInTheDocument()
+    expect(resumes).toBe(1)
   })
 
   it('folds a service\u2019s expired and revoked credentials behind a toggle, and says when none is live (#8538)', async () => {

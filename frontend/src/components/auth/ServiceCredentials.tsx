@@ -119,7 +119,16 @@ export function ServiceCredentials() {
           confirming.kind === 'suspend' ? await api.suspendServiceCaller(caller) : await api.resumeServiceCaller(caller)
         setCallerRows(next)
         if (confirming.kind === 'suspend') keepInView(ended)
-        setRows(await api.listServiceCredentials())
+        // The write has answered: the dialog closes, so a failed list read below cannot
+        // offer the same write again (#10946).
+        setConfirming(null)
+        setError(null)
+        try {
+          setRows(await api.listServiceCredentials())
+        } catch (err) {
+          setError((err as Error).message)
+        }
+        return
       }
       setConfirming(null)
     } catch (err) {
