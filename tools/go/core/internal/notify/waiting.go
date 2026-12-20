@@ -57,20 +57,23 @@ type StillStarter interface {
 // askTimeout bounds the waiting read's asks for stills: each is a start, not a wait.
 const askTimeout = 5 * time.Second
 
-// askStills asks for a still of each printer a held task waits on. Each ask joins the
-// printer's running camera_still_keep, so a read while one runs starts none. A failed ask is
-// logged; the task is pushed with no still once stillWait has passed.
+// askStills asks for a still of each printer a held task waits on, in a goroutine, so a slow
+// Temporal does not hold back the read's answer; the asks end within askTimeout. Each ask
+// joins the printer's running camera_still_keep, so a read while one runs starts none. A
+// failed ask is logged; the task is pushed with no still once stillWait has passed.
 func (s *Store) askStills(ctx context.Context, printers []string) {
 	if s.Stills == nil || len(printers) == 0 {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), askTimeout)
-	defer cancel()
-	for _, printer := range printers {
-		if err := s.Stills.StartStill(ctx, printer); err != nil {
-			slog.WarnContext(ctx, "a held task's camera still was not asked for", "error", err.Error())
+	go func() {
+		defer cancel()
+		for _, printer := range printers {
+			if err := s.Stills.StartStill(ctx, printer); err != nil {
+				slog.WarnContext(ctx, "a held task's camera still was not asked for", "error", err.Error())
+			}
 		}
-	}
+	}()
 }
 
 // waitingRequest is one request. A task's has its own id, its run's, for a task whose
@@ -155,7 +158,10 @@ func (s *Store) waiting(r *http.Request, _ crud.Params) (any, error) {
 	// with no still yet is left out for stillWait while its printer has recent footage (held).
 	// #10852: a task held for its still asks for one (askStills), so a task whose open event
 	// core did not hear (WatchTaskStills) still gets its still before its push.
+	// A held task is never listed, so the page's limit counts the tasks that are not held, and
+	// the held ones, up to the same limit, apart (place).
 	tasks, err := s.Pool.Query(ctx, `SELECT id, run_id, schema, created_at, printer, still_printer, blob_key, media_type, held
+		FROM (SELECT w.*, row_number() OVER (PARTITION BY held ORDER BY created_at DESC, id DESC) AS place
 		FROM (SELECT t.id, t.run_id, t.schema, t.created_at, c.printer, s.printer_id::text AS still_printer, s.blob_key,
 			s.media_type, (s.blob_key IS NULL AND t.created_at > now() - $4::interval AND EXISTS (
 				SELECT 1 FROM camera_segments g WHERE g.printer_id::text = c.printer
@@ -169,8 +175,9 @@ func (s *Store) waiting(r *http.Request, _ crud.Params) (any, error) {
 		LEFT JOIN LATERAL (SELECT cs.printer_id, cs.blob_key, cs.media_type FROM camera_stills cs
 			WHERE cs.printer_id::text = c.printer AND cs.made_at >= t.created_at - $3::interval
 			ORDER BY cs.taken_at DESC, cs.id DESC LIMIT 1) s ON true
-		WHERE t.state = 'open' AND t.notify AND t.source = 'flow' AND t.created_at > $1) w
-		ORDER BY created_at DESC, id DESC LIMIT $2`, newerThan, grantRequestsMax, stillSince, stillWait, footageFresh)
+		WHERE t.state = 'open' AND t.notify AND t.source = 'flow' AND t.created_at > $1) w) p
+		WHERE place <= $2
+		ORDER BY created_at DESC, id DESC`, newerThan, grantRequestsMax, stillSince, stillWait, footageFresh)
 	if err != nil {
 		return nil, err
 	}

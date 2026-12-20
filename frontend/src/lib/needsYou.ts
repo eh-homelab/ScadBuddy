@@ -14,6 +14,7 @@ import { meshCheckTitle } from './meshChecks'
 import { needsYouTopic, useFollowedRead } from './followedRead'
 import { dismissToast, toast } from './toast'
 import { unknownSpoolTitle } from './unknownSpools'
+import { taskCameraPrinter } from './taskCamera'
 
 /**
  * #6399 — every request that waits on the person, of every kind, in one list: what the bell's
@@ -381,17 +382,6 @@ export function useNotifyTasks(): { tasks: TaskQuestion[] | null; refresh: () =>
   return { tasks, refresh }
 }
 
-/** The printer a task's first camera block names (core's `waiting.go`), or null when it has none. */
-export function taskCameraPrinter(task: Pick<TaskQuestion, 'context'>): string | null {
-  for (const block of task.context) {
-    const camera = block['camera']
-    if (Object.keys(block).length !== 1 || typeof camera !== 'object' || camera === null) continue
-    const printer = (camera as Record<string, unknown>)['printer']
-    if (typeof printer === 'string' && printer !== '') return printer
-  }
-  return null
-}
-
 /**
  * How the page waits for a task's camera still while the recorders make it: a read each
  * interval, so many times, for a task at most `youngMs` old when first seen. Core holds a
@@ -412,7 +402,13 @@ export function useTaskStills(tasks: readonly TaskQuestion[] | null, enabled: bo
 
   useEffect(() => {
     const live = followed.current
-    if (!enabled || tasks === null) return
+    if (!enabled) {
+      // Off stops each task's reads: no timer fires, and a read in flight schedules none.
+      for (const timer of live.values()) if (timer !== null) clearTimeout(timer)
+      live.clear()
+      return
+    }
+    if (tasks === null) return
     const listed = new Set(tasks.map((t) => t.id))
     for (const [id, timer] of live) {
       if (listed.has(id)) continue

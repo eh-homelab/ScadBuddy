@@ -5,11 +5,11 @@ import { server } from '../mocks/server'
 import type { AwaitedTray, Spool } from '../api/filament'
 import type { TaskQuestion } from '../api/types'
 import type { UnknownSpoolTray } from '../api/unknownTrays'
+import { taskCameraPrinter } from './taskCamera'
 import {
   needsYouItems,
   needsYouNotices,
   sourceOf,
-  taskCameraPrinter,
   taskStillFollow,
   useNeedsYouToasts,
   useTaskStills,
@@ -232,6 +232,24 @@ describe('useTaskStills', () => {
     // A task that leaves the list leaves the map.
     rerender({ list: [] })
     await waitFor(() => expect(result.current.size).toBe(0))
+  })
+
+  it('stops reading when it turns off', async () => {
+    taskStillFollow.intervalMs = 10
+    let reads = 0
+    server.use(
+      http.get('/api/v1/tasks/:id/camera-still', () => {
+        reads += 1
+        return HttpResponse.json({ status: 404, reason: 'no_still' }, { status: 404 })
+      }),
+    )
+    const tasks = [camera('t1')]
+    const { rerender } = renderHook(({ on }) => useTaskStills(tasks, on), { initialProps: { on: true } })
+    await waitFor(() => expect(reads).toBeGreaterThan(0))
+    rerender({ on: false })
+    const seen = reads
+    await act(() => new Promise((resolve) => setTimeout(resolve, 100)))
+    expect(reads).toBe(seen)
   })
 
   it('reads nothing when off, for a task with no camera, or for an old task', async () => {

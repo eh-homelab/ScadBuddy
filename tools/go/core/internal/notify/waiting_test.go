@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -168,6 +169,22 @@ func (s *startedStills) StartStill(_ context.Context, printer string) error {
 	return nil
 }
 
+// wait returns the printers asked for once there are n of them, since the read asks after
+// it answers.
+func (s *startedStills) wait(t *testing.T, n int) []string {
+	t.Helper()
+	for end := time.Now().Add(askTimeout * 2); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		s.mu.Lock()
+		got := slices.Clone(s.printers)
+		s.mu.Unlock()
+		if len(got) >= n {
+			return got
+		}
+	}
+	t.Fatalf("fewer than %d stills asked for", n)
+	return nil
+}
+
 // #10852: a task held back for its still asks for one, so a task whose open event core missed
 // still gets its still before its push; a task with its still, or whose printer records
 // nothing, asks for none.
@@ -203,7 +220,76 @@ func TestATaskHeldForItsStillAsksForOne(t *testing.T) {
 	if len(got) != 2 {
 		t.Fatal(got)
 	}
-	if !reflect.DeepEqual(stills.printers, []string{waits}) {
-		t.Fatal(stills.printers)
+	if asked := stills.wait(t, 1); !reflect.DeepEqual(asked, []string{waits}) {
+		t.Fatal(asked)
+	}
+}
+
+// A task held for its still does not take a place on the page: with a full page of tasks
+// that are not held, each of them is listed, and the held task is still asked for.
+func TestAHeldTaskPushesNoTaskOffThePage(t *testing.T) {
+	stills := &startedStills{}
+	a := newAPIWith(t, &seal.Keys{Current: kek}, stills)
+	waits := "22222222-2222-4222-8222-222222222222"
+	a.sql(`INSERT INTO workflow_definitions (id, name, version, created_by) VALUES ('d1', 'f', 1, '{}')`)
+	a.sql(`INSERT INTO workflow_runs (id, definition_id, version, name, status, workflow_id,
+		workflow_run_id, started_by) VALUES ('r1', 'd1', 1, 'f', 'running', 'r1', 'r1', '{}')`)
+	a.sql(`INSERT INTO printers (id, serial, name) VALUES ($1::uuid, 'S-2222', 'P')`, waits)
+	a.sql(`INSERT INTO camera_segments (printer_id, started_at, duration_ms, object_key, bytes, init_bytes, init_sha256, recorder)
+		VALUES ($1::uuid, now() - interval '5 seconds', 4000, 'camera/x.mp4', 1, 1, 'a', 'r')`, waits)
+	a.sql(`INSERT INTO tasks (id, run_id, title, schema, state, notify, created_at)
+		SELECT 'k-' || n, 'r1', 't', '{"type":"object"}', 'open', true, now() - n * interval '1 minute'
+		FROM generate_series(1, $1::int) n`, grantRequestsMax)
+	a.sql(`INSERT INTO tasks (id, run_id, title, schema, context, state, notify)
+		VALUES ('k-held', 'r1', 't', '{"type":"object"}', $1::jsonb, 'open', true)`,
+		`[{"camera": {"printer": "`+waits+`"}}]`)
+	got := a.ok("GET", "/push/waiting", nil)["requests"].([]any)
+	if len(got) != grantRequestsMax {
+		t.Fatal(len(got))
+	}
+	if last := got[len(got)-1].(map[string]any)["id"]; last != "task:k-"+strconv.Itoa(grantRequestsMax) {
+		t.Fatal(last)
+	}
+	if asked := stills.wait(t, 1); !reflect.DeepEqual(asked, []string{waits}) {
+		t.Fatal(asked)
+	}
+}
+
+// blockedStills holds each ask until release closes or the ask's context ends.
+type blockedStills struct {
+	startedStills
+	release chan struct{}
+}
+
+func (s *blockedStills) StartStill(ctx context.Context, printer string) error {
+	select {
+	case <-s.release:
+	case <-ctx.Done():
+	}
+	return s.startedStills.StartStill(ctx, printer)
+}
+
+// A slow ask for a still does not hold back the waiting read's answer.
+func TestASlowAskForAStillDoesNotDelayTheRead(t *testing.T) {
+	stills := &blockedStills{release: make(chan struct{})}
+	a := newAPIWith(t, &seal.Keys{Current: kek}, stills)
+	waits := "22222222-2222-4222-8222-222222222222"
+	a.sql(`INSERT INTO workflow_definitions (id, name, version, created_by) VALUES ('d1', 'f', 1, '{}')`)
+	a.sql(`INSERT INTO workflow_runs (id, definition_id, version, name, status, workflow_id,
+		workflow_run_id, started_by) VALUES ('r1', 'd1', 1, 'f', 'running', 'r1', 'r1', '{}')`)
+	a.sql(`INSERT INTO printers (id, serial, name) VALUES ($1::uuid, 'S-2222', 'P')`, waits)
+	a.sql(`INSERT INTO camera_segments (printer_id, started_at, duration_ms, object_key, bytes, init_bytes, init_sha256, recorder)
+		VALUES ($1::uuid, now() - interval '5 seconds', 4000, 'camera/x.mp4', 1, 1, 'a', 'r')`, waits)
+	a.sql(`INSERT INTO tasks (id, run_id, title, schema, context, state, notify)
+		VALUES ('k-held', 'r1', 't', '{"type":"object"}', $1::jsonb, 'open', true)`,
+		`[{"camera": {"printer": "`+waits+`"}}]`)
+	start := time.Now()
+	a.ok("GET", "/push/waiting", nil)
+	if took := time.Since(start); took >= askTimeout/2 {
+		t.Fatalf("the read took %v", took)
+	}
+	close(stills.release)
+	if asked := stills.wait(t, 1); !reflect.DeepEqual(asked, []string{waits}) {
+		t.Fatal(asked)
 	}
 }
