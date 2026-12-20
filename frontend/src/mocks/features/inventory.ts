@@ -1381,6 +1381,7 @@ export const handlers = [
       }
       if ('location_id' in input) unit.location_id = place(input.location_id)
       if (input.received_at) setReceivedAt(unit, 'unit_id', input.received_at)
+      if ('printer_id' in input) unit.printer_id = input.printer_id ?? null
       return answerUnit(unit)
     })
   }),

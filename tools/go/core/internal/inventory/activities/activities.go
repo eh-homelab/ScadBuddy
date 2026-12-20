@@ -372,7 +372,7 @@ func (a *Activities) Count(ctx context.Context, in Input) (store.Answer, error) 
 	})
 }
 
-// UnitUpdate is PATCH /inventory/units/{unit_id} (name, serial, place): Unit.
+// UnitUpdate is PATCH /inventory/units/{unit_id} (name, serial, received date, printer, place): Unit.
 func (a *Activities) UnitUpdate(ctx context.Context, in Input) (store.Answer, error) {
 	return a.write(ctx, "inventory.UnitUpdate", in, func(tx pgx.Tx, by store.Actor) (int, any, error) {
 		var patch wire.UnitPatch

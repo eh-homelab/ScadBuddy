@@ -1381,6 +1381,36 @@ func TestAPlaceChangeWritesNoMove(t *testing.T) {
 	eq(t, len(moves(t, pool, store.MoveFilter{UnitID: unit.ID})), 1)
 }
 
+func TestUnitUpdateSetsAndClearsThePrinterTheUnitIs(t *testing.T) {
+	f, pool := setup(t)
+	item := newItem(t, pool, "printer", "H2C")
+	unit := out(receiveUnits(f, t, item, wire.ReceiveUnits{Count: 1})).ok(t)[0]
+	printer := newPrinter(t, pool, "P-10937")
+	patch := func(p wire.UnitPatch) (wire.Unit, *store.Refused) {
+		return run(t, pool, func(ctx context.Context, tx pgx.Tx) (wire.Unit, error) {
+			return f.UnitUpdate(ctx, tx, unit.ID, p, store.Actor(by))
+		})
+	}
+
+	set := out(patch(wire.UnitPatch{PrinterID: wire.Some(printer)})).ok(t)
+	if set.PrinterID == nil || *set.PrinterID != printer {
+		t.Fatalf("%+v", set)
+	}
+	kept := out(patch(wire.UnitPatch{Name: ptr("Workshop H2C")})).ok(t)
+	if kept.PrinterID == nil || *kept.PrinterID != printer {
+		t.Fatalf("a patch without printer_id kept no printer: %+v", kept)
+	}
+	cleared := out(patch(wire.UnitPatch{PrinterID: wire.Null[string]()})).ok(t)
+	if cleared.PrinterID != nil {
+		t.Fatalf("%+v", cleared)
+	}
+	_, refused := patch(wire.UnitPatch{PrinterID: wire.Some("0b7f6a4e-5d3c-4b2a-9e1f-123456789abc")})
+	wantRefused(t, refused, 404, "printer_not_found")
+	_, bad := patch(wire.UnitPatch{PrinterID: wire.Some("H2C")})
+	wantRefused(t, bad, 422, "bad_input")
+	eq(t, len(moves(t, pool, store.MoveFilter{UnitID: unit.ID})), 1)
+}
+
 func TestRecostRefusesAnUnlockedOrder(t *testing.T) {
 	f, pool := setup(t)
 	item := bolt(t, pool)

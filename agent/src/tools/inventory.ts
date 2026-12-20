@@ -21,6 +21,7 @@ const unitId = id("A unit's id, as inventory_item_get gives it")
 export const offerId = id("A supplier offer's id, as offer_list gives it")
 export const supplierId = id("A supplier's id, as supplier_list gives it")
 const locationId = id("A place's id, as filament_location_list gives it")
+const printerId = id("A registry printer's `id`, as list_printers lists them")
 const kindId = z.string().regex(/^[a-z][a-z0-9_]{0,39}$/).describe('A kind id, `^[a-z][a-z0-9_]{0,39}$`: `part`, `hardware`, `tool`, `spool_part`, ...')
 export const noNul = (s: string) => !s.includes('\u0000')
 export const text = (max: number) => z.string().max(max).refine(noNul, 'no U+0000')
@@ -531,8 +532,10 @@ export const inventoryTools = [
     name: 'inventory_unit_update',
     label: 'Edit a unit',
     description:
-      "Change a unit's name, serial, place or received date; only what is given changes, and `serial` or `location_id` " +
-      'null clears it. A serial is unique within the item (409 `serial_exists`). `received_at` (ISO 8601 with a time ' +
+      "Change a unit's name, serial, place, received date or printer; only what is given changes, and `serial`, " +
+      '`location_id` or `printer_id` null clears it. `printer_id` names the printer the unit is (a printer kept as a ' +
+      "unit); a unit put in service in a printer keeps that printer on its `use` move's `entity` " +
+      '(inventory_unit_status), not here. An unknown printer is 404 `printer_not_found`. A serial is unique within the item (409 `serial_exists`). `received_at` (ISO 8601 with a time ' +
       "zone) moves the unit's `receive` move and its spool's `created` event with it; a date after another of the " +
       "unit's moves or its spool's events, or more than a day ahead, is 422 `bad_input`. " +
       'No new stock moves; its status changes with ' +
@@ -544,13 +547,14 @@ export const inventoryTools = [
       serial: text(200).nullable().optional(),
       location_id: locationId.nullable().optional(),
       received_at: z.iso.datetime({ offset: true }).optional(),
+      printer_id: printerId.nullable().optional(),
     }),
     risk: 'write',
     source: SOURCE,
     routes: ['PATCH /api/v1/inventory/units/{unit_id}'],
     summarize: ({ unit_id }) => `Edit unit ${unit_id}`,
     handler: async ({ unit_id, ...fields }, { backend, callKey }) => {
-      if (empty(fields)) throw new ToolError('nothing to change: give `name`, `serial`, `location_id` or `received_at`')
+      if (empty(fields)) throw new ToolError('nothing to change: give `name`, `serial`, `location_id`, `received_at` or `printer_id`')
       return answer(await wrote(backend.PATCH('/api/v1/inventory/units/{unit_id}', { params: { path: { unit_id } }, body: changes(fields), ...keyed(callKey, 'edit') }), `edit unit ${unit_id}`), 'unit')
     },
   }),

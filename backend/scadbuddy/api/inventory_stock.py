@@ -430,10 +430,12 @@ async def get_unit(unit_id: UUID, inventory: InventoryDep) -> Unit:
         "within the item), its location (null clears it) and its received date "
         "(`received_at`, which moves the unit's `receive` move and its spool's `created` "
         "event with it; a date after another of the unit's moves or its spool's events, or "
-        "more than a day ahead, is 422 `bad_input`). No new stock moves."
+        "more than a day ahead, is 422 `bad_input`), and `printer_id`, the printer the "
+        "unit is (null clears it; a unit put in service in a printer keeps that printer on "
+        "its `use` move's `entity`, not here). No new stock moves."
     ),
     responses=write_codes(
-        (404, "`unit_not_found` or `location_not_found`"),
+        (404, "`unit_not_found`, `location_not_found` or `printer_not_found`"),
         (409, "`serial_exists`"),
         (422, "`bad_input`"),
     ),

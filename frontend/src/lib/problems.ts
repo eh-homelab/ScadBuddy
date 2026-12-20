@@ -54,6 +54,7 @@ const INVENTORY_MESSAGES: Record<string, string> = {
   lot_not_found: 'That lot is not there. It may have been merged or deleted.',
   unit_not_found: 'That unit is not there. It may have been merged or deleted.',
   location_not_found: 'That place is not there. Choose another place.',
+  printer_not_found: 'That printer is not there. Choose another printer.',
   entity_not_found: 'Something this names is not there. It may have been merged or deleted.',
   operation_not_found: 'ScadBuddy has no record of that operation.',
   supplier_not_found: 'That supplier is not there. It may have been deleted.',
