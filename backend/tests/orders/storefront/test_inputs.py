@@ -294,6 +294,18 @@ def test_each_colour_choice_is_offered_once_whatever_its_case(listing: Listing) 
     assert isinstance(colour, PublicChoice) and colour.choices == ["#ff0000", "#0000FF"]
 
 
+def test_the_public_params_keep_the_templates_order(listing: Listing) -> None:
+    """A listing's params come back from a `jsonb` column in Postgres' key order (by
+    length, then by bytes), not as the template lists them (#8141). The public listing
+    puts them back in the schema's order, and its JSON keeps that order."""
+    stored = dict(sorted(listing.params.items(), key=lambda kv: (len(kv[0]), kv[0])))
+    assert list(stored) != ["width", "colour", "shape", "label", "count"]
+    shuffled = Listing.model_validate({**listing.model_dump(by_alias=True), "params": stored})
+    shown = _public(shuffled, FILAMENTS)
+    assert list(shown.params) == ["width", "colour", "shape", "label", "count"]
+    assert list(json.loads(shown.model_dump_json())["params"]) == list(shown.params)
+
+
 def test_a_public_param_has_no_help(listing: Listing) -> None:
     """The schema has no help text (`Parameter` has none), so the view shows none."""
     assert "help" not in _public(listing, FILAMENTS).params["width"].model_dump()
