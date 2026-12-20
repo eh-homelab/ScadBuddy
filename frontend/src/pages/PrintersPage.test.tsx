@@ -155,6 +155,27 @@ it('names the linked spool on its slot, and says which slots link none', async (
   expect(within(first!).queryByText('Spool does not match the slot')).toBeNull()
 })
 
+it('names a linked spool with no names by its code alone (#10883)', async () => {
+  setPrintersNow([PRINTERS_NOW[0]!])
+  setLanLinked(H2C)
+  const unit = amsFor(H2C).units[0]!
+  const units: AmsUnitView[] = [
+    {
+      ...unit,
+      slots: unit.slots.map((slot) =>
+        slot.tray_id === 1 ? { ...slot, spool_names: null, spool_colour_name: null } : slot,
+      ),
+    },
+  ]
+  setMockAms(H2C, { units })
+  renderPage(<Pages />, { route: '/printers' })
+
+  const [, second] = await swatches(await card(H2C_NAME))
+  const linked = within(second!).getByTestId('slot-spool')
+  expect(linked).toHaveTextContent(/^S-9$/)
+  expect(linked).toHaveAttribute('title', 'S-9')
+})
+
 it('shows the remaining filament', async () => {
   setPrintersNow([PRINTERS_NOW[0]!])
   setLanLinked(H2C)

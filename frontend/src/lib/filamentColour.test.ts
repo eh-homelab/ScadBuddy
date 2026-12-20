@@ -1,5 +1,20 @@
 import { describe, expect, it } from 'vitest'
-import { spoolChip, spoolColour, spoolValue } from './filamentColour'
+import type { FilamentInventorySpool } from '../api/types'
+import { spoolChip, spoolColour, spoolName, spoolValue } from './filamentColour'
+
+describe('spoolName (#10883)', () => {
+  const row = (effective: string | null, own: string | null) =>
+    ({
+      spool: { number: 4, names: null, colour_name: own, effective: { colour_name: effective } },
+    }) as unknown as Pick<FilamentInventorySpool, 'spool'>
+
+  it("takes the spool's own colour name when the effective one is empty, as the AMS slot does", () => {
+    expect(spoolName(row('', 'Gold'))).toBe('Gold')
+    expect(spoolName(row(null, 'Gold'))).toBe('Gold')
+    expect(spoolName(row('Silver', 'Gold'))).toBe('Silver')
+    expect(spoolName(row('', null))).toBe('Spool #4')
+  })
+})
 
 describe('spoolChip (#3358)', () => {
   it('reads a colour, keeping whether it is translucent', () => {
