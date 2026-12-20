@@ -178,14 +178,17 @@ const PHOTO_EXTENSIONS: Record<string, string> = { 'image/jpeg': 'jpg', 'image/p
 
 /**
  * #8996 — a `camera.capture` read's photo as a file to upload like a picked one
- * (`GET /devices/reads/{id}/blob`), named from its media type and the time it was read.
+ * (`GET /devices/reads/{id}/blob`), named from its media type and the time it was read. Its type is
+ * the answer's, never guessed.
  */
 export async function photoOfRead(readId: string, at = new Date()): Promise<File> {
   const response = await requestRaw(`/devices/reads/${seg(readId)}/blob`)
   const blob = await response.blob()
   const type = blob.type.split(';')[0]!.trim().toLowerCase()
   const stamp = at.toISOString().slice(0, 19).replace(/[:T]/g, '-')
-  return new File([blob], `phone-photo-${stamp}.${PHOTO_EXTENSIONS[type] ?? 'jpg'}`, { type: type || 'image/jpeg' })
+  // A type outside PHOTO_EXTENSIONS keeps its own name and type, so the upload's check refuses it.
+  const extension = PHOTO_EXTENSIONS[type] ?? (type.split('/')[1] || 'bin')
+  return new File([blob], `phone-photo-${stamp}.${extension}`, { type })
 }
 
 /** Task 6: the code decoder (#8155) takes a device read in place of a blob key. */

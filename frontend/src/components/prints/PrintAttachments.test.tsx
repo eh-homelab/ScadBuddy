@@ -3,6 +3,7 @@ import { HttpResponse, http } from 'msw'
 import { Route, Routes } from 'react-router'
 import { describe, expect, it, vi } from 'vitest'
 import { api } from '../../api/client'
+import { LIST_POLL_MS } from '../devices/useDevices'
 import { OLD_PHONE, PHONE, setDevices, setStepMs } from '../../mocks/features/devices'
 import { attachmentsOf } from '../../mocks/features/printAttachments'
 import { prints } from '../../mocks/fixtures'
@@ -519,6 +520,49 @@ describe('Take a photo with a paired phone (#8996)', () => {
     release()
     await waitFor(() => expect(served).toBe(true))
     await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(sent).not.toHaveBeenCalled()
+    sent.mockRestore()
+  })
+
+  it('keeps the dialog and the call when the phone stops being callable while it takes the photo', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    try {
+      setStepMs(1500)
+      const sent = vi.spyOn(api, 'addPrintAttachment')
+      const { user } = render()
+      const section = await attachments()
+      await user.click(await within(section).findByRole('button', { name: 'Take a photo' }))
+      await user.click(await screen.findByRole('menuitem', { name: 'Pixel 8' }))
+      await screen.findByRole('dialog', { name: 'Take a photo with Pixel 8' })
+
+      // The camera pauses the app, so core stops calling the phone callable.
+      setDevices([{ ...PHONE, callable: false }, OLD_PHONE])
+      vi.advanceTimersByTime(LIST_POLL_MS)
+      await waitFor(() => expect(within(section).queryByRole('button', { name: 'Take a photo' })).toBeNull())
+      expect(screen.getByRole('dialog', { name: 'Take a photo with Pixel 8' })).toBeInTheDocument()
+
+      await waitFor(() => expect(sent).toHaveBeenCalledTimes(1), { timeout: 5000 })
+      expect(sent.mock.calls[0]![0]).toBe(35)
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      sent.mockRestore()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('refuses a phone’s photo of a type the attachments do not take, by its own type', async () => {
+    setStepMs(10)
+    server.use(
+      http.get('/api/v1/devices/reads/:id/blob', () =>
+        new HttpResponse(new Uint8Array([0, 0, 0, 24]), { headers: { 'Content-Type': 'image/heic' } }),
+      ),
+    )
+    const sent = vi.spyOn(api, 'addPrintAttachment')
+    const { user } = render()
+    const section = await attachments()
+    await user.click(await within(section).findByRole('button', { name: 'Take a photo' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Pixel 8' }))
+    expect(await within(section).findByText(/phone-photo-[\d-]+\.heic is not a PNG, JPEG or WebP image/)).toBeInTheDocument()
     expect(sent).not.toHaveBeenCalled()
     sent.mockRestore()
   })

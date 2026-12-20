@@ -69,49 +69,56 @@ export function TakePhoto({ onPick }: { onPick: (files: File[]) => void }) {
     }
   }
 
-  if (phones.hidden || phones.usable.length === 0) {
-    return <FilePick label="Take a photo" icon={<CameraIcon aria-hidden="true" />} accept="image/*" capture onPick={onPick} />
-  }
+  const menu =
+    phones.hidden || phones.usable.length === 0 ? (
+      <FilePick label="Take a photo" icon={<CameraIcon aria-hidden="true" />} accept="image/*" capture onPick={onPick} />
+    ) : (
+      <>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant="outline" size="sm">
+              <CameraIcon aria-hidden="true" />
+              Take a photo
+              <ChevronDownIcon aria-hidden="true" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start">
+            <DropdownMenuItem onSelect={() => input.current?.click()}>
+              <CameraIcon aria-hidden="true" />
+              This device’s camera
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">Paired phones</DropdownMenuLabel>
+            {phones.usable.map((one) => (
+              <DropdownMenuItem key={one.id} onSelect={() => start(one)}>
+                <SmartphoneIcon aria-hidden="true" />
+                {one.name}
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <input
+          ref={input}
+          type="file"
+          aria-label="Take a photo"
+          accept="image/*"
+          // A phone opens its camera rather than the photo library.
+          capture="environment"
+          hidden
+          onChange={(event) => {
+            const files = [...(event.target.files ?? [])]
+            event.target.value = ''
+            onPick(files)
+          }}
+        />
+      </>
+    )
 
+  // The dialog does not hang on the phone list: a phone that stops being callable while it
+  // takes the photo (the camera pauses the app) leaves its call open.
   return (
     <>
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button variant="outline" size="sm">
-            <CameraIcon aria-hidden="true" />
-            Take a photo
-            <ChevronDownIcon aria-hidden="true" />
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="start">
-          <DropdownMenuItem onSelect={() => input.current?.click()}>
-            <CameraIcon aria-hidden="true" />
-            This device’s camera
-          </DropdownMenuItem>
-          <DropdownMenuSeparator />
-          <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">Paired phones</DropdownMenuLabel>
-          {phones.usable.map((one) => (
-            <DropdownMenuItem key={one.id} onSelect={() => start(one)}>
-              <SmartphoneIcon aria-hidden="true" />
-              {one.name}
-            </DropdownMenuItem>
-          ))}
-        </DropdownMenuContent>
-      </DropdownMenu>
-      <input
-        ref={input}
-        type="file"
-        aria-label="Take a photo"
-        accept="image/*"
-        // A phone opens its camera rather than the photo library.
-        capture="environment"
-        hidden
-        onChange={(event) => {
-          const files = [...(event.target.files ?? [])]
-          event.target.value = ''
-          onPick(files)
-        }}
-      />
+      {menu}
       <Dialog open={call !== null} onOpenChange={(open) => !open && close()}>
         {call && (
           <DialogContent>
