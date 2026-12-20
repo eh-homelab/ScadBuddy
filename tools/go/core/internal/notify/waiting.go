@@ -1,14 +1,18 @@
 package notify
 
 import (
+	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/stillurl"
 )
 
 const (
@@ -19,7 +23,8 @@ const (
 	grantRequestsMax = 100
 	// stillWait is how long a task with a camera block is held back for its printer's still
 	// (#9925), while that printer has recent footage: core asks the recorders for it when the
-	// task opens (internal/printrecordings still.go), and the push is sent once.
+	// task opens (internal/printrecordings still.go) and at each read that holds the task
+	// (askStills, #10852), and the push is sent once.
 	stillWait = time.Minute
 	// stillSince is how much older than its task a still may be: one the printer's still made
 	// just before the task opened shows the printer as the task found it.
@@ -33,11 +38,39 @@ const (
 var terminal = []string{"failed", "succeeded", "terminated"}
 
 // waitingStill is a task's camera still (#9925): its printer and its blob, by name and media
-// type, never its bytes. GET /api/v1/printers/{printer_id}/camera/stills/{name} serves them.
+// type, never its bytes. GET /api/v1/printers/{printer_id}/camera/stills/{name} serves them to
+// a signed-in page, and URL, the still's signed URL (#10852, internal/stillurl; empty when core
+// holds no KEK), to a push notice's image fetch, which may carry no session.
 type waitingStill struct {
 	PrinterID string `json:"printer_id"`
 	Name      string `json:"name"`
 	MediaType string `json:"mediaType"`
+	URL       string `json:"url,omitempty"`
+}
+
+// StillStarter starts a printer's still, or joins the one being made, and does not wait
+// (internal/printrecordings CameraSigner StartStill).
+type StillStarter interface {
+	StartStill(ctx context.Context, printer string) error
+}
+
+// askTimeout bounds the waiting read's asks for stills: each is a start, not a wait.
+const askTimeout = 5 * time.Second
+
+// askStills asks for a still of each printer a held task waits on. Each ask joins the
+// printer's running camera_still_keep, so a read while one runs starts none. A failed ask is
+// logged; the task is pushed with no still once stillWait has passed.
+func (s *Store) askStills(ctx context.Context, printers []string) {
+	if s.Stills == nil || len(printers) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), askTimeout)
+	defer cancel()
+	for _, printer := range printers {
+		if err := s.Stills.StartStill(ctx, printer); err != nil {
+			slog.WarnContext(ctx, "a held task's camera still was not asked for", "error", err.Error())
+		}
+	}
 }
 
 // waitingRequest is one request. A task's has its own id, its run's, for a task whose
@@ -81,7 +114,7 @@ func confirmOf(schema []byte) (field, label string) {
 // grant) requested within pushWindow, by id only, newest first, at most grantRequestsMax of
 // each (flows/store.py _requested_grants, flow_triggers/store.py _requested_grant_ids), and
 // the open tasks opened with notify in the same window (#9889), each with its camera still
-// (#9925). A
+// (#9925) and its signed URL (#10852). A
 // standing grant's id carries its requested_at in whole epoch seconds, as the page's does.
 func (s *Store) waiting(r *http.Request, _ crud.Params) (any, error) {
 	ctx := r.Context()
@@ -119,8 +152,14 @@ func (s *Store) waiting(r *http.Request, _ crud.Params) (any, error) {
 	// A flow's task has a run_id (the table's CHECK); another source's has none, so it is left out.
 	// #9925: a task's first camera block names a printer (tasks/widgets.py camera_printers); its
 	// still is that printer's newest one made since stillSince before the task opened. A task
-	// with no still yet is left out for stillWait while its printer has recent footage.
-	tasks, err := s.Pool.Query(ctx, `SELECT t.id, t.run_id, t.schema, t.created_at, s.printer_id::text, s.blob_key, s.media_type
+	// with no still yet is left out for stillWait while its printer has recent footage (held).
+	// #10852: a task held for its still asks for one (askStills), so a task whose open event
+	// core did not hear (WatchTaskStills) still gets its still before its push.
+	tasks, err := s.Pool.Query(ctx, `SELECT id, run_id, schema, created_at, printer, still_printer, blob_key, media_type, held
+		FROM (SELECT t.id, t.run_id, t.schema, t.created_at, c.printer, s.printer_id::text AS still_printer, s.blob_key,
+			s.media_type, (s.blob_key IS NULL AND t.created_at > now() - $4::interval AND EXISTS (
+				SELECT 1 FROM camera_segments g WHERE g.printer_id::text = c.printer
+				AND g.started_at + g.duration_ms * interval '1 millisecond' > now() - $5::interval)) AS held
 		FROM tasks t
 		LEFT JOIN LATERAL (SELECT lower(b->'camera'->>'printer') AS printer
 			FROM jsonb_array_elements(CASE WHEN jsonb_typeof(t.context) = 'array' THEN t.context ELSE '[]'::jsonb END)
@@ -130,28 +169,34 @@ func (s *Store) waiting(r *http.Request, _ crud.Params) (any, error) {
 		LEFT JOIN LATERAL (SELECT cs.printer_id, cs.blob_key, cs.media_type FROM camera_stills cs
 			WHERE cs.printer_id::text = c.printer AND cs.made_at >= t.created_at - $3::interval
 			ORDER BY cs.taken_at DESC, cs.id DESC LIMIT 1) s ON true
-		WHERE t.state = 'open' AND t.notify AND t.source = 'flow' AND t.created_at > $1
-		AND NOT (s.blob_key IS NULL AND t.created_at > now() - $4::interval AND EXISTS (
-			SELECT 1 FROM camera_segments g WHERE g.printer_id::text = c.printer
-			AND g.started_at + g.duration_ms * interval '1 millisecond' > now() - $5::interval))
-		ORDER BY t.created_at DESC, t.id DESC LIMIT $2`, newerThan, grantRequestsMax, stillSince, stillWait, footageFresh)
+		WHERE t.state = 'open' AND t.notify AND t.source = 'flow' AND t.created_at > $1) w
+		ORDER BY created_at DESC, id DESC LIMIT $2`, newerThan, grantRequestsMax, stillSince, stillWait, footageFresh)
 	if err != nil {
 		return nil, err
 	}
+	asks := []string{}
 	err = func() error {
 		defer tasks.Close()
 		for tasks.Next() {
 			var id, run string
 			var schema []byte
 			var at time.Time
-			var printer, name, mediaType *string
-			if err := tasks.Scan(&id, &run, &schema, &at, &printer, &name, &mediaType); err != nil {
+			var camera, printer, name, mediaType *string
+			var wait bool
+			if err := tasks.Scan(&id, &run, &schema, &at, &camera, &printer, &name, &mediaType, &wait); err != nil {
 				return err
+			}
+			if wait {
+				if camera != nil && crud.IsUUID(*camera) && !slices.Contains(asks, *camera) {
+					asks = append(asks, *camera)
+				}
+				continue
 			}
 			field, label := confirmOf(schema)
 			var still *waitingStill
 			if printer != nil && name != nil && mediaType != nil {
-				still = &waitingStill{PrinterID: *printer, Name: *name, MediaType: *mediaType}
+				still = &waitingStill{PrinterID: *printer, Name: *name, MediaType: *mediaType,
+					URL: stillurl.Sign(s.Keys, *printer, *name, time.Now())}
 			}
 			requests = append(requests, waitingRequest{ID: "task:" + id, Reason: "task", Since: crud.Time(at),
 				TaskID: id, RunID: run, ConfirmField: field, ConfirmLabel: label, Still: still})
@@ -161,6 +206,7 @@ func (s *Store) waiting(r *http.Request, _ crud.Params) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	s.askStills(ctx, asks)
 	return struct {
 		Requests []waitingRequest `json:"requests"`
 	}{requests}, nil

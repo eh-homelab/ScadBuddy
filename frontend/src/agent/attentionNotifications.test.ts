@@ -240,6 +240,42 @@ describe('useAttentionNotifications: a flow task', () => {
   })
 })
 
+// #10852 — a task's notice shows its camera still, by its signed URL, as its push does.
+describe('useAttentionNotifications: a task with a camera still', () => {
+  const still = '/api/v1/printers/p1/camera/stills/camera_still-a/signed?expires=1&signature=s'
+  const task: AttentionNotice = { id: 'task:t1', sessionId: null, reason: 'task', message: 'Clear the plate', href: '/workflows/runs/run-1' }
+
+  it('shows the still as the image of its notice', () => {
+    const { rerender } = setup()
+    rerender({ notices: [], on: true })
+    rerender({ notices: [{ ...task, image: still }], on: true })
+    expect(FakeNotification.made.map((n) => n.options)).toEqual([{ body: 'Clear the plate', tag: 'task:t1', image: still }])
+  })
+
+  it('raises the notice again with a still that comes after it, under the same tag, once', () => {
+    const { rerender } = setup()
+    rerender({ notices: [], on: true })
+    rerender({ notices: [task], on: true })
+    rerender({ notices: [{ ...task, image: still }], on: true })
+    rerender({ notices: [{ ...task, image: still }], on: true })
+    expect(FakeNotification.made.map((n) => n.options)).toEqual([
+      { body: 'Clear the plate', tag: 'task:t1' },
+      { body: 'Clear the plate', tag: 'task:t1', image: still },
+    ])
+  })
+
+  it('does not raise a notice again that was closed', () => {
+    const { rerender } = setup()
+    rerender({ notices: [], on: true })
+    rerender({ notices: [task], on: true })
+    visibility = 'visible'
+    document.dispatchEvent(new Event('visibilitychange'))
+    visibility = 'hidden'
+    rerender({ notices: [{ ...task, image: still }], on: true })
+    expect(FakeNotification.made).toHaveLength(1)
+  })
+})
+
 describe('flowNoticeTitle', () => {
   it.each([
     ['approval', 'Flow Weigh needs your approval'],

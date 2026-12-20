@@ -59,11 +59,19 @@ func last4(secret string) string {
 type Store struct {
 	Pool *pgxpool.Pool
 	Keys *seal.Keys
+	// Stills asks for a held task's camera still (#10852); nil asks for none.
+	Stills StillStarter
 }
 
-// Areas are the package's routes by area name.
+// Areas are the package's routes by area name, with no StillStarter.
 func Areas(pool *pgxpool.Pool, keys *seal.Keys) map[string][]crud.Route {
-	s := &Store{Pool: pool, Keys: keys}
+	return AreasWith(pool, keys, nil)
+}
+
+// AreasWith are the package's routes by area name; GET /push/waiting asks stills for the
+// camera still of each task it holds back for one.
+func AreasWith(pool *pgxpool.Pool, keys *seal.Keys, stills StillStarter) map[string][]crud.Route {
+	s := &Store{Pool: pool, Keys: keys, Stills: stills}
 	reads := []crud.Route{
 		{Method: "GET", Path: "/push/vapid", Handle: s.vapid},
 		{Method: "GET", Path: "/push/subscriptions", Handle: s.subscriptions},

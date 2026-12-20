@@ -98,6 +98,8 @@ export interface AttentionNotice {
   href?: string
   /** #8527 — the flow run's name, for a request a flow's call parked: its title names the flow. */
   flow?: string
+  /** #10852 — the notification's image: a flow task's camera still, by its signed URL. */
+  image?: string
 }
 
 /** What waits on the user: everything but the done summaries. */

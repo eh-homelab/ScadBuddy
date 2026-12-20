@@ -197,6 +197,23 @@ export async function takeStill(
   }
 }
 
+/**
+ * #10852 — a task's camera still: the still its push carries (core's `still.go` `taskStill`),
+ * with `url`, the still's signed URL, which loads it with no session (absent when core holds
+ * no KEK).
+ */
+export type TaskStill = CameraStill & { printer_id: string; url?: string }
+
+/** The task's camera still, or null while it has none (no camera block, or none made yet). */
+export async function taskStill(taskId: string): Promise<TaskStill | null> {
+  try {
+    return await request<TaskStill>(`/tasks/${seg(taskId)}/camera-still`)
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) return null
+    throw error
+  }
+}
+
 /** The still's bytes, for an <img>. */
 export function stillUrl(printerId: string, name: string): string {
   return `${API_BASE}/printers/${seg(printerId)}/camera/stills/${seg(name)}`

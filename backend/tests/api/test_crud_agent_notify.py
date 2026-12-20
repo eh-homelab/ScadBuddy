@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from scadbuddy.agent_data.rotation import rotate
+from scadbuddy.camera.still_url import STILL_URL_LIFE_S, still_url_key, still_url_mac
 from scadbuddy.core.secrets import Envelope, kek_from_base64, open_secret, seal_secret
 from scadbuddy.core.settings import Settings
 from tests.api.test_crud_agent_cost import token
@@ -397,5 +399,12 @@ def test_an_open_task_with_a_camera_carries_its_printers_still(
 
     assert [r["id"] for r in got] == ["task:k-shot", "task:k-dark", "task:k-late", "task:k-plain"]
     stills = {r["id"]: r.get("still") for r in got}
+    link = stills["task:k-shot"].pop("url")
     assert stills["task:k-shot"] == {"printer_id": shot, "name": blob, "mediaType": "image/jpeg"}
+    # #10852: the still's signed URL, which loads it with no session (Go's `stillurl.Check`).
+    path, query = link.split("?")
+    assert path == f"/api/v1/printers/{shot}/camera/stills/{blob}/signed"
+    params = dict(part.split("=") for part in query.split("&"))
+    assert 0 < int(params["expires"]) - time.time() <= STILL_URL_LIFE_S
+    assert params["signature"] == still_url_mac(still_url_key(KEK), shot, blob, params["expires"])
     assert all(stills[i] is None for i in ("task:k-dark", "task:k-late", "task:k-plain"))

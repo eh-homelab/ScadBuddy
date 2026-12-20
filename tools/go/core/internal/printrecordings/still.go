@@ -24,6 +24,8 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/bus"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/httpx"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/stillurl"
+	"github.com/eh-homelab/ScadBuddy/tools/go/pgkit/seal"
 )
 
 // A printer's camera still (#9925, spec 2026-12-05 G3, G4): a JPEG of ScadBuddy's own camera
@@ -43,11 +45,16 @@ import (
 // printer's id only; it reads the segment from camera_segments.
 //
 // A still is named by its blob key and media type ({name, mediaType}), never its bytes in
-// JSON: GET …/camera/stills/{name} serves the bytes.
+// JSON: GET …/camera/stills/{name} serves the bytes to a signed-in page, and
+// GET …/camera/stills/{name}/signed to a signed URL with no session (#10852, a push notice's
+// image; internal/stillurl).
 
 const (
 	stillPath     = "/api/v1/printers/{printer_id}/camera/still"
 	stillFilePath = "/api/v1/printers/{printer_id}/camera/stills/{name}"
+	// signedStillPath is stillFilePath for a signed URL (internal/stillurl Path).
+	signedStillPath = stillFilePath + "/signed"
+	taskStillPath   = "/api/v1/tasks/{task_id}/camera-still"
 	// StillActivity is the recorders' activity (backend/scadbuddy/camera/activities.py).
 	StillActivity = "camera_still"
 	// KeepStillActivity is core's activity that makes and keeps one still.
@@ -434,10 +441,37 @@ func stillFile(r *http.Request, pool *pgxpool.Pool, open stillOpener) (any, erro
 	if err != nil {
 		return nil, err
 	}
-	gone := httpx.WithReason(http.StatusNotFound, "This printer has no such still.", "still_not_found")
+	return serveStill(r.Context(), pool, open, printer, r.PathValue("name"))
+}
+
+// signedStillFile is GET …/camera/stills/{name}/signed (#10852): the same bytes for a signed
+// URL (internal/stillurl), with no session, so a push notice's image loads whether or not the
+// browser sends its cookie with that fetch. The signature is checked before any read: a bad,
+// expired or other still's URL is 403 still_link_refused and says nothing of the still.
+func signedStillFile(r *http.Request, pool *pgxpool.Pool, keys *seal.Keys, open stillOpener, now time.Time) (any, error) {
+	printer, err := printerOf(r)
+	if err != nil {
+		return nil, err
+	}
 	name := r.PathValue("name")
+	query := r.URL.Query()
+	switch err := stillurl.Check(keys, printer, name, query.Get("expires"), query.Get("signature"), now); {
+	case errors.Is(err, stillurl.ErrNoKey):
+		return nil, httpx.WithReason(http.StatusServiceUnavailable,
+			"Signed still links need SCADBUDDY_SECRET_KEY_FILE.", "not_configured")
+	case err != nil:
+		return nil, httpx.WithReason(http.StatusForbidden, "This still link is not valid or has expired.",
+			"still_link_refused")
+	}
+	return serveStill(r.Context(), pool, open, printer, name)
+}
+
+// serveStill is the bytes of the printer's still name, 404 still_not_found when no row of the
+// printer's names it.
+func serveStill(ctx context.Context, pool *pgxpool.Pool, open stillOpener, printer, name string) (any, error) {
+	gone := httpx.WithReason(http.StatusNotFound, "This printer has no such still.", "still_not_found")
 	var mediaType string
-	err = pool.QueryRow(r.Context(), `SELECT media_type FROM camera_stills WHERE printer_id = $1::uuid AND blob_key = $2
+	err := pool.QueryRow(ctx, `SELECT media_type FROM camera_stills WHERE printer_id = $1::uuid AND blob_key = $2
 		LIMIT 1`, printer, name).Scan(&mediaType)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, gone
@@ -445,7 +479,7 @@ func stillFile(r *http.Request, pool *pgxpool.Pool, open stillOpener) (any, erro
 	if err != nil {
 		return nil, err
 	}
-	stream, ref, err := open(r.Context(), name)
+	stream, ref, err := open(ctx, name)
 	switch {
 	case errors.Is(err, blobstore.ErrBlobNotFound):
 		return nil, gone
@@ -462,9 +496,53 @@ func stillFile(r *http.Request, pool *pgxpool.Pool, open stillOpener) (any, erro
 	if err != nil || len(body) > maxStillBytes {
 		return nil, httpx.WithReason(http.StatusServiceUnavailable, "The still could not be read.", "store_unavailable")
 	}
-	// The name is the bytes' hash, so a browser may keep them; only a signed-in person's.
+	// The name is the bytes' hash, so a browser may keep them; only for its own user.
 	headers := map[string]string{"X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=86400, immutable"}
 	return &crud.Reply{Status: http.StatusOK, MediaType: mediaType, Headers: headers, Body: body}, nil
+}
+
+// TaskStill is a task's camera still (#10852): the still its push carries, and the signed URL
+// that loads it with no session ("" when core holds no KEK).
+type TaskStill struct {
+	PrinterID string    `json:"printer_id"`
+	Name      string    `json:"name"`
+	MediaType string    `json:"mediaType"`
+	TakenAt   time.Time `json:"taken_at"`
+	URL       string    `json:"url,omitempty"`
+}
+
+// taskStillSince is internal/notify waiting.go stillSince: how much older than its task a
+// still may be.
+const taskStillSince = 2 * time.Minute
+
+// taskStill is GET /api/v1/tasks/{task_id}/camera-still (#10852): the still of the printer of
+// the task's first camera block, made at most taskStillSince before the task opened, as
+// GET …/push/waiting picks it for the task's push (internal/notify waiting.go), with its signed
+// URL. 404 no_still while the task has no such still (no camera block, or none made yet).
+func taskStill(r *http.Request, pool *pgxpool.Pool, keys *seal.Keys, now time.Time) (any, error) {
+	task := r.PathValue("task_id")
+	if task == "" || len(task) > 200 {
+		return nil, httpx.Invalid(httpx.Issue{Loc: []string{"path", "task_id"}, Msg: "a task id"})
+	}
+	var still TaskStill
+	err := pool.QueryRow(r.Context(), `SELECT s.printer_id::text, s.blob_key, s.media_type, s.taken_at FROM tasks t
+		JOIN LATERAL (SELECT lower(b->'camera'->>'printer') AS printer
+			FROM jsonb_array_elements(CASE WHEN jsonb_typeof(t.context) = 'array' THEN t.context ELSE '[]'::jsonb END)
+				WITH ORDINALITY AS e(b, n)
+			WHERE jsonb_typeof(b) = 'object' AND jsonb_typeof(b->'camera') = 'object'
+			ORDER BY n LIMIT 1) c ON true
+		JOIN LATERAL (SELECT cs.printer_id, cs.blob_key, cs.media_type, cs.taken_at FROM camera_stills cs
+			WHERE cs.printer_id::text = c.printer AND cs.made_at >= t.created_at - $2::interval
+			ORDER BY cs.taken_at DESC, cs.id DESC LIMIT 1) s ON true
+		WHERE t.id = $1`, task, taskStillSince).Scan(&still.PrinterID, &still.Name, &still.MediaType, &still.TakenAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, httpx.WithReason(http.StatusNotFound, "This task has no camera still yet.", "no_still")
+	}
+	if err != nil {
+		return nil, err
+	}
+	still.URL = stillurl.Sign(keys, still.PrinterID, still.Name, now)
+	return still, nil
 }
 
 // TaskStillWaiter is the bus's subscribe side, as WatchTaskStills uses it.

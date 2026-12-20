@@ -1,0 +1,20 @@
+{
+  "_comment": "#10852: camera still signed URLs (backend/scadbuddy/camera/still_url.py, tools/go/core/internal/stillurl). kek is the KEK and key the HKDF-SHA256 of it under scadbuddy:camera:still-url:v1, both hex; written by backend/tests/camera/test_still_url.py (UPDATE_STILL_URL_VECTORS=1).",
+  "kek": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "key": "4006e258cc655f23377fff2b36a91500980276f109e55d4fbecdb2891ce2d13a",
+  "life_s": 1200,
+  "good": [
+    {
+      "printer": "3f1c3a52-6a43-4d2b-9a3e-0d2f4f0b8c11",
+      "name": "camera_still-abababababababababababababababababababababababababababababababab",
+      "expiry": 1795001200,
+      "url": "/api/v1/printers/3f1c3a52-6a43-4d2b-9a3e-0d2f4f0b8c11/camera/stills/camera_still-abababababababababababababababababababababababababababababababab/signed?expires=1795001200&signature=26b9d63531147381b224486e20956794424ab244662b9d69cefa0017b754fc5c"
+    },
+    {
+      "printer": "0c6a1e2f-7b3d-4e9a-8f15-2d4b6c8e0a13",
+      "name": "camera_still-0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f",
+      "expiry": 1795000001,
+      "url": "/api/v1/printers/0c6a1e2f-7b3d-4e9a-8f15-2d4b6c8e0a13/camera/stills/camera_still-0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f/signed?expires=1795000001&signature=0acd9a7714de424cf5543b037079afccff8f0f16695562d5fc960c10c4f4d58d"
+    }
+  ]
+}

@@ -616,7 +616,8 @@ footage. A flow task's `camera` block shows it, and the task's push shows it as 
 - **When.** When a task opens with a `camera` block (`task.changed`, state `open`), core's
   watch of the event stream (`still.go` `WatchTaskStills`) starts `camera_still_keep` for each
   printer the blocks name. Every core replica watches; each start joins the printer's
-  running activity. An event core did not hear (the process was away) asks for no still.
+  running activity. An event core did not hear (the process was away) asks for no still there;
+  the push's read asks instead (below, #10852).
 - **Routes** (Go, area `print-recordings`): `GET /api/v1/printers/{printer_id}/camera/still`
   is the newest still, `{name, mediaType, taken_at}`, or 404 `no_still`.
   `POST` on the same path starts or joins `camera_still_keep` and waits up to 25 s: 200 with
@@ -624,12 +625,40 @@ footage. A flow task's `camera` block shows it, and the task's push shows it as 
   `still_not_configured` (core has no Temporal or presign key) or `still_failed`.
   `GET /api/v1/printers/{printer_id}/camera/stills/{name}` is the JPEG, for an `<img>` (a
   scriptless route), only for a name of that printer's rows.
+  `GET /api/v1/tasks/{task_id}/camera-still` (#10852) is the still the task's push carries (the
+  rule under **Push**), `{printer_id, name, mediaType, taken_at, url}`, or 404 `no_still`.
+- **Signed URL** (#10852, `tools/go/core/internal/stillurl`, Python's copy
+  `backend/scadbuddy/camera/still_url.py`, both held to
+  `backend/tests/fixtures/still-url-vectors.json`).
+  `GET /api/v1/printers/{printer_id}/camera/stills/{name}/signed?expires=&signature=` is the
+  same JPEG with no session: the route's class is `public`, and the URL is its credential. The
+  signature is the hex HMAC-SHA256 of the printer, the still's name and the expiry, under a key
+  HKDF derives from the KEK (`scadbuddy:camera:still-url:v1`), so making one takes the KEK
+  (`SCADBUDDY_SECRET_KEY_FILE`), and the KEK before a rotation still checks. It names one still of one printer and lives
+  20 minutes (`stillurl.Life`): a push service holds a push 15 minutes (the agent's
+  `PUSH_TTL_S`) and the phone loads the image when it shows the notice, with 5 minutes more
+  for the send and the replicas' clocks. A URL whose expiry lies further ahead is refused. The
+  signature is checked before any read: a bad, expired or other still's URL is 403
+  `still_link_refused` and says nothing of the still; no KEK is 503 `not_configured`. Nobody
+  has checked whether a browser sends its cookies with a notification image's fetch, so the
+  notice does not depend on it. A leaked URL (an access log keeps the query) shows that one
+  still until it expires.
 - **Push.** `GET …/push/waiting` (core's area `notify`, `internal/notify/waiting.go`, and
   Python's copy `api/crud_agent_notify.py` `push_waiting`) gives an
   open notify task with a `camera` block the still of its first camera's printer, made at most
-  2 minutes before the task opened, as `still {printer_id, name, mediaType}`. It leaves the task
-  out for up to a minute while that printer has no such still and has footage from the last 2
-  minutes.
+  2 minutes before the task opened, as `still {printer_id, name, mediaType, url}`, `url` its
+  signed URL (none without a KEK). It leaves the task out for up to a minute while that printer
+  has no such still and has footage from the last 2 minutes. Core's copy also starts or joins
+  that printer's `camera_still_keep` at each read that leaves a task out (`askStills`), so a
+  task whose open event core missed still gets its still before its push; Python's copy asks
+  for none. The agent pushes the URL as `still_url` (`notify/dispatcher.ts` `pushPayload`), and
+  the push worker (`frontend/public/push-sw.js` `stillOf`) shows it as the notice's image, a
+  URL on its own origin and the signed route only; with none it shows the session route's.
+- **Open tab.** While a tab is hidden, its notice for a task with a `camera` block
+  (`lib/needsYou.ts` `useTaskStills`, `agent/attentionNotifications.ts`) shows the same still by
+  its signed URL. The page reads `GET /api/v1/tasks/{task_id}/camera-still` for a task at most 2
+  minutes old, again every 5 s while the still is not made, at most 12 times; a still that comes
+  after the notice replaces it under the same tag, with no second alert.
 - **The UI.** `CameraBlock.tsx` reads the newest still and its time. Refresh (or "Take a still"
   when there is none) posts the route; on a 202 it reads the still again every 3 s, up to 10
   reads, and on a 409 it says that ScadBuddy is not recording the printer now.
@@ -767,9 +796,13 @@ footage. A flow task's `camera` block shows it, and the task's push shows it as 
 - Camera stills: `backend/tests/camera/test_still.py` (moto and the real ffmpeg: the first
   frame, made once per still id, each refusal), `backend/tests/camera/test_presign.py` (the
   seal's vectors), `tools/go/core/internal/printrecordings/still_test.go` (the keep, the
-  checks of the recorder's file, the prune, the routes, the task watch),
-  `tools/go/core/internal/notify/waiting_test.go` (the push list's still and its wait),
-  `agent/test/waitingNotices.test.ts`, `frontend/src/pushSw.test.ts` and
+  checks of the recorder's file, the prune, the routes, the signed route behind the gate in
+  `enforce`, the task's still, the task watch), `tools/go/core/internal/stillurl/stillurl_test.go`
+  and `backend/tests/camera/test_still_url.py` (the signed URL's vectors and refusals),
+  `tools/go/core/internal/notify/waiting_test.go` (the push list's still, its URL, its wait and
+  the ask for a held task's still), `backend/tests/api/test_crud_agent_notify.py`,
+  `agent/test/waitingNotices.test.ts`, `frontend/src/pushSw.test.ts`,
+  `frontend/src/agent/attentionNotifications.test.ts`, `frontend/src/lib/needsYou.test.ts` and
   `frontend/src/components/flows/ContextBlocks.test.tsx`.
 - Footage retention: `backend/tests/camera/test_footage.py` (the recorders' activities: the
   deletes, the listing, each refusal, the seal's vectors), `tools/go/core/internal/camerafootage`
