@@ -4,6 +4,7 @@ import {
   ArrowLeftRightIcon,
   ChevronDownIcon,
   CopyIcon,
+  DownloadIcon,
   FolderIcon,
   FolderInputIcon,
   FolderOpenIcon,
@@ -48,6 +49,7 @@ import { BatchPrintDialog } from '../components/BatchPrintDialog'
 import { RenameLibraryFileDialog } from '../components/library/RenameLibraryFileDialog'
 import { TransferLibraryFilesDialog, type TransferMode } from '../components/library/TransferLibraryFilesDialog'
 import { LibraryCopyDialog } from '../components/library/LibraryCopyDialog'
+import { MakerWorldImportDialog } from '../components/library/MakerWorldImportDialog'
 import { FileUploadDialog, uploadEach } from '../components/workspace/FileUploadDialog'
 import { PrintPicker } from '../components/PrintPicker'
 import { libraryPrintsPath } from '../components/prints/prints'
@@ -223,6 +225,23 @@ export function LibraryPage() {
   const [reload, setReload] = useState(0)
   /** #4703 — a file is being uploaded into the folder on screen: from disk, or from an assistant session's workspace. */
   const [uploading, setUploading] = useState(false)
+  // #8585 — the MakerWorld import shows only where Bambuddy can download (no Bambuddy is a 409).
+  const [makerworld, setMakerworld] = useState(false)
+  const [importing, setImporting] = useState(false)
+  useEffect(() => {
+    let cancelled = false
+    api
+      .makerworldStatus()
+      .then((status) => {
+        if (!cancelled) setMakerworld(status.can_download)
+      })
+      .catch(() => {
+        if (!cancelled) setMakerworld(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
   /**
    * Files dropped on the open folder or on a folder in the tree: where the batch going up
    * goes and how far it is, how many dropped files wait behind it, and once all are done,
@@ -945,6 +964,12 @@ export function LibraryPage() {
         }}
         workspace={{ resource: null, label: 'this folder' }}
       />
+      <MakerWorldImportDialog
+        open={importing}
+        onClose={() => setImporting(false)}
+        folder={folder ? { id: folder.id, label: folderLabel(tree ?? [], folder.id) } : null}
+        onImported={() => setReload((n) => n + 1)}
+      />
       <LibraryCopyDialog
         open={copying}
         onClose={() => setCopying(false)}
@@ -1214,6 +1239,7 @@ export function LibraryPage() {
               entries={folder ? folderEntries(folder, false) : undefined}
               onNewFolder={() => setFolderAction({ kind: 'create', folder: folder ?? null })}
               onUpload={() => setUploading(true)}
+              onMakerWorld={makerworld ? () => setImporting(true) : undefined}
             />
           )}
 
@@ -1454,6 +1480,7 @@ function WhereHeader({
   entries,
   onNewFolder,
   onUpload,
+  onMakerWorld,
 }: {
   byProject: boolean
   project: LibraryProject | undefined
@@ -1464,6 +1491,8 @@ function WhereHeader({
   onNewFolder: () => void
   /** #4703 — upload a file into this folder. */
   onUpload: () => void
+  /** #8585 — import a MakerWorld model into this folder; absent where Bambuddy cannot download. */
+  onMakerWorld?: () => void
 }) {
   if (tree === null) return null
   if (byProject) {
@@ -1511,6 +1540,11 @@ function WhereHeader({
         <Button size="sm" variant="ghost" onClick={onUpload} data-testid="library-upload">
           <UploadIcon /> Upload…
         </Button>
+        {onMakerWorld && (
+          <Button size="sm" variant="ghost" onClick={onMakerWorld} data-testid="library-makerworld">
+            <DownloadIcon /> From MakerWorld…
+          </Button>
+        )}
         <Button size="sm" variant="ghost" onClick={onNewFolder} data-testid="library-new-folder">
           <FolderPlusIcon /> New folder
         </Button>
