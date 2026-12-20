@@ -1,4 +1,4 @@
-import { ApiError, request } from './client'
+import { ApiError, request, requestRaw } from './client'
 import { postTagRead } from './filament'
 import type { CodeScan } from './scan'
 
@@ -172,6 +172,21 @@ export const cancelCall = (callId: string) => request<CallView>(`/devices/calls/
 
 /** Task 6: the tag decoder takes a device read in place of inline records. */
 export const tagReadFromDevice = (readId: string) => postTagRead({ read_id: readId })
+
+/** The file extension of each photo type core keeps (`uploads?kind=scan_image`: JPEG, PNG or WebP). */
+const PHOTO_EXTENSIONS: Record<string, string> = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' }
+
+/**
+ * #8996 — a `camera.capture` read's photo as a file to upload like a picked one
+ * (`GET /devices/reads/{id}/blob`), named from its media type and the time it was read.
+ */
+export async function photoOfRead(readId: string, at = new Date()): Promise<File> {
+  const response = await requestRaw(`/devices/reads/${seg(readId)}/blob`)
+  const blob = await response.blob()
+  const type = blob.type.split(';')[0]!.trim().toLowerCase()
+  const stamp = at.toISOString().slice(0, 19).replace(/[:T]/g, '-')
+  return new File([blob], `phone-photo-${stamp}.${PHOTO_EXTENSIONS[type] ?? 'jpg'}`, { type: type || 'image/jpeg' })
+}
 
 /** Task 6: the code decoder (#8155) takes a device read in place of a blob key. */
 export const codeScanFromDevice = (readId: string) =>

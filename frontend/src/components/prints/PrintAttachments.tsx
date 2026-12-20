@@ -1,11 +1,11 @@
-import { useRef, useState, type DragEvent, type ReactNode } from 'react'
+import { useRef, useState, type DragEvent } from 'react'
 import { Link } from 'react-router'
 import { api, ApiError } from '../../api/client'
 import type { PrintAttachment, PrintDetail } from '../../api/types'
 import { formatBytes, formatDuration } from '../../lib/format'
 import { MEDIA_ACCEPT, failure, mediaProblem, useUploadLimit, useUploadsAtOnce } from '../../lib/mediaFiles'
 import { modelPath } from '../../lib/deeplink'
-import { CameraIcon, ImagePlusIcon, Trash2Icon } from 'lucide-react'
+import { ImagePlusIcon, Trash2Icon } from 'lucide-react'
 import { Hint } from '../Hint'
 import {
   AlertDialog,
@@ -22,7 +22,9 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { cn } from '@/lib/utils'
 import { Spinner } from '../ui/spinner'
+import { FilePick } from './FilePick'
 import { PrintStatus } from './PrintStatus'
+import { TakePhoto } from './TakePhoto'
 
 type Upload = { id: number; name: string; fraction: number }
 /** Its own id, as an upload's: two files can fail with the same words (#3114). */
@@ -76,7 +78,7 @@ function runName({ run, number }: NumberedRun): string {
 
 /**
  * #309, #311 — photos and videos of the real finished object. Dropped, chosen, or taken
- * with a phone's camera; each with a caption, removable, and copied into the template's
+ * with this device's camera or a paired phone's (`TakePhoto`, #8996); each with a caption, removable, and copied into the template's
  * gallery on request. Bambuddy keeps the files (a photo on the print too), ScadBuddy
  * which they are and their captions.
  */
@@ -196,13 +198,7 @@ export function PrintAttachments({ print, onChanged }: { print: PrintDetail; onC
             </SelectContent>
           </Select>
         )}
-        <FilePick
-          label="Take a photo"
-          icon={<CameraIcon aria-hidden="true" />}
-          accept="image/*"
-          capture
-          onPick={(files) => void add(files)}
-        />
+        <TakePhoto onPick={(files) => void add(files)} />
         <FilePick
           label="Choose files"
           icon={<ImagePlusIcon aria-hidden="true" />}
@@ -334,52 +330,6 @@ function ByRun({ print, onChanged }: { print: PrintDetail; onChanged: () => void
         </section>
       )}
     </div>
-  )
-}
-
-function FilePick({
-  label,
-  icon,
-  accept,
-  capture,
-  multiple,
-  onPick,
-}: {
-  label: string
-  icon: ReactNode
-  accept: string
-  capture?: boolean
-  multiple?: boolean
-  onPick: (files: File[]) => void
-}) {
-  return (
-    // The file input inside it is what takes focus and opens the picker, so the ring
-    // follows its focus.
-    <Button
-      asChild
-      variant="outline"
-      size="sm"
-      className="cursor-pointer has-focus-visible:border-ring has-focus-visible:ring-3 has-focus-visible:ring-ring/50"
-    >
-      <label>
-        {icon}
-        {label}
-        <input
-          type="file"
-          aria-label={label}
-          accept={accept}
-          multiple={multiple}
-          // A phone opens its camera rather than the photo library.
-          capture={capture ? 'environment' : undefined}
-          className="sr-only"
-          onChange={(event) => {
-            const files = [...(event.target.files ?? [])]
-            event.target.value = ''
-            onPick(files)
-          }}
-        />
-      </label>
-    </Button>
   )
 }
 

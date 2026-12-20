@@ -371,7 +371,9 @@ same way, `vite.config.ts`).
   (`CodeCard`, `NewTag`, `ScanCode.tsx` `ScannedCodeView`). Offline phones that share a name show
   once, the one seen last, with "And N older pairings" and a link to `/devices` (`awayByName`, #9825).
   The assistant composer's "Scan" (`components/assistant/TagScanPicker.tsx`, below) also calls
-  `usePhones`, `DeviceCall` and `decodeDeviceRead`, with `nfc.read`. Mocks
+  `usePhones`, `DeviceCall` and `decodeDeviceRead`, with `nfc.read`. A print's "Take a photo"
+  (`components/prints/TakePhoto.tsx`, #8996) calls `usePhones` and `DeviceCall` with `camera.capture`
+  and uploads the read's bytes (`api/devices.ts` `photoOfRead`, `GET /devices/reads/{id}/blob`). Mocks
   `src/mocks/features/devices.ts` (`PHONE` online and in front, `OLD_PHONE` offline; a call goes only to a `callable` device and plays its events 400 ms apart
   on the mock socket, `setStepMs` in tests); e2e `e2e/devices.spec.ts`. After a reconnect `lib/realtime.ts`
   resubscribes the `device:call:<id>` topics in frames of at most `MAX_CALL_TOPICS` (8, core's `MaxCallTopics`; a frame with more is refused whole), apart from the other topics.
