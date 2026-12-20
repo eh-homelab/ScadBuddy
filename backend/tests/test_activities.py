@@ -271,13 +271,14 @@ async def test_each_stage_activity_names_its_piece_and_what_it_made(
 
     await traced("miss", acts.cached_piece, req)
     prepared: PrepareResult = await traced("prepare", acts.prepare, req)
+    assert await traced("reuse", acts.reuse_geometry, req, prepared) is None
     main: RenderMainResult = await traced("main", acts.render_main, req, prepared)
     await traced("solids", acts.render_solids, req, prepared, main)
     piece: PieceResult = await traced("finish", acts.finish_piece, req, prepared, main)
     await traced("hit", acts.cached_piece, req)
 
     attributes = {s.name: dict(s.attributes or {}) for s in spans.get_finished_spans()}
-    for name in ("miss", "prepare", "main", "solids", "finish", "hit"):
+    for name in ("miss", "prepare", "reuse", "main", "solids", "finish", "hit"):
         assert attributes[name]["scadbuddy.piece_key"] == req.piece_key
     assert attributes["miss"]["scadbuddy.cache_hit"] is False
     assert attributes["hit"]["scadbuddy.cache_hit"] is True

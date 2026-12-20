@@ -819,7 +819,7 @@ class RenderActivities:
             # fetcher restores the pin, its retry renders.
             # #867 — as `render_main`'s: a cancel (a timeout) returns once the stage has.
             async with library_lease(d.checkouts, f"piece:{req.piece_key}", source.library_path):
-                result = await _heartbeating(
+                finished = await _heartbeating(
                     asyncio.create_task(
                         finish_piece_stage(
                             source,
@@ -839,9 +839,11 @@ class RenderActivities:
             raise _failure(error) from None
         except DETERMINISTIC as error:
             raise _deterministic(error) from None
+        result = finished.result
         annotate(
             {
                 "colour_count": len(result.colors),
+                "triangle_count": finished.triangle_count,
                 "size_bytes": (await asyncio.to_thread((work / MODEL_NAME).stat)).st_size,
             }
         )

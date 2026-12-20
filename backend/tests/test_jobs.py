@@ -1343,7 +1343,7 @@ async def test_the_four_stages_give_what_render_job_gives(
             checkouts=None,
             holder="piece",
         )
-        result = await finish_piece_stage(
+        result, _ = await finish_piece_stage(
             prepared,
             params,
             work,
@@ -1446,7 +1446,7 @@ async def test_the_layout_round_trips_and_the_last_stage_works_from_it_alone(
             notes=tuple(output.notes),
             plates=output.plates,
         )
-        result = await finish_piece_stage(
+        result, _ = await finish_piece_stage(
             fresh,
             dict(params),
             Path(str(work)),
@@ -1495,7 +1495,7 @@ async def test_the_last_stage_warns_of_a_glyph_the_font_lacks(
         await render_solids_stage(
             prepared, {}, work, output, config=config, assets=assets, checkouts=None, holder="piece"
         )
-        result = await finish_piece_stage(
+        result, _ = await finish_piece_stage(
             prepared,
             {},
             work,
