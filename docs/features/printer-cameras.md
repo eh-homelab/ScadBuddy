@@ -648,17 +648,19 @@ footage. A flow task's `camera` block shows it, and the task's push shows it as 
   open notify task with a `camera` block the still of its first camera's printer, made at most
   2 minutes before the task opened, as `still {printer_id, name, mediaType, url}`, `url` its
   signed URL (none without a KEK). It leaves the task out for up to a minute while that printer
-  has no such still and has footage from the last 2 minutes. Core's copy also starts or joins
-  that printer's `camera_still_keep` at each read that leaves a task out (`askStills`), so a
-  task whose open event core missed still gets its still before its push; Python's copy asks
-  for none. The agent pushes the URL as `still_url` (`notify/dispatcher.ts` `pushPayload`), and
+  has no such still and has footage from the last 2 minutes. A task left out takes no place in
+  the read's limit, so it never pushes a listed task off the page. Core's copy also starts or
+  joins that printer's `camera_still_keep` at each read that leaves a task out (`askStills`,
+  after the read has answered), so a task whose open event core missed still gets its still
+  before its push; Python's copy asks for none. The agent pushes the URL as `still_url` (`notify/dispatcher.ts` `pushPayload`), and
   the push worker (`frontend/public/push-sw.js` `stillOf`) shows it as the notice's image, a
   URL on its own origin and the signed route only; with none it shows the session route's.
 - **Open tab.** While a tab is hidden, its notice for a task with a `camera` block
   (`lib/needsYou.ts` `useTaskStills`, `agent/attentionNotifications.ts`) shows the same still by
   its signed URL. The page reads `GET /api/v1/tasks/{task_id}/camera-still` for a task at most 2
-  minutes old, again every 5 s while the still is not made, at most 12 times; a still that comes
-  after the notice replaces it under the same tag, with no second alert.
+  minutes old, again every 5 s while the still is not made, at most 12 times, and stops when the
+  tab's notices turn off; a still that comes after the notice replaces it under the same tag,
+  with no second alert.
 - **The UI.** `CameraBlock.tsx` reads the newest still and its time. Refresh (or "Take a still"
   when there is none) posts the route; on a 202 it reads the still again every 3 s, up to 10
   reads, and on a 409 it says that ScadBuddy is not recording the printer now.

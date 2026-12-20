@@ -412,7 +412,13 @@ export function useTaskStills(tasks: readonly TaskQuestion[] | null, enabled: bo
 
   useEffect(() => {
     const live = followed.current
-    if (!enabled || tasks === null) return
+    if (!enabled) {
+      // Off stops each task's reads: no timer fires, and a read in flight schedules none.
+      for (const timer of live.values()) if (timer !== null) clearTimeout(timer)
+      live.clear()
+      return
+    }
+    if (tasks === null) return
     const listed = new Set(tasks.map((t) => t.id))
     for (const [id, timer] of live) {
       if (listed.has(id)) continue
