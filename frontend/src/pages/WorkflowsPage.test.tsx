@@ -24,6 +24,12 @@ const row = (id: string) => document.querySelector<HTMLElement>(`[data-run="${id
 const flowRow = (name: string) => document.querySelector<HTMLElement>(`[data-flow="${name}"]`)
 
 describe('WorkflowsPage', () => {
+  it('links the stations list as a tab (#8521)', async () => {
+    render()
+    const tabs = screen.getByRole('navigation', { name: 'Workflows' })
+    expect(within(tabs).getByRole('link', { name: 'Stations' })).toHaveAttribute('href', '/station')
+  })
+
   it('lists each run with its flow and version, its status and what it waits on', async () => {
     render()
     await list()

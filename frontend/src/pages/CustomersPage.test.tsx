@@ -28,6 +28,13 @@ describe('CustomersPage (#4249)', () => {
     await waitFor(() => expect(within(screen.getByRole('table', { name: 'Customers' })).getAllByRole('link')).toHaveLength(1))
   })
 
+  it('is a tab of the Orders views, beside Orders, Profit and Parts (#8521)', async () => {
+    renderPage(<CustomersPage />, { route: '/customers' })
+    const tabs = await screen.findByRole('navigation', { name: 'Orders views' })
+    expect(within(tabs).getAllByRole('link').map((l) => l.textContent)).toEqual(['Orders', 'Profit', 'Customers', 'Parts'])
+    expect(within(tabs).getByRole('link', { name: 'Customers' })).toHaveAttribute('aria-current', 'page')
+  })
+
   it('lists archived customers too with show:archived, the old ?archived=1 link', async () => {
     const { user } = renderPage(
       <>

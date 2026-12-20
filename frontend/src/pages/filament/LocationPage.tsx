@@ -174,6 +174,7 @@ function Place() {
           <span className="tabular-nums text-muted-foreground">{place.code}</span>
           <span className="text-muted-foreground">{place.kind_name}</span>
           {place.archived_at && <span className="rounded-full bg-muted px-2 text-[12px] text-muted-foreground">Archived</span>}
+          {place.station && <span className="rounded-full bg-muted px-2 text-[12px] text-muted-foreground">Station</span>}
           {roleOf(place) !== 'tray' && (
             <span className="ml-auto flex flex-wrap gap-2">
               <Button type="button" size="sm" variant="outline" aria-expanded={editing} onClick={() => setEditing((open) => !open)}>
@@ -222,6 +223,11 @@ function Place() {
           <Link to={filamentLinks.locationSpools(place.id)} className="underline">
             View spools
           </Link>
+          {place.station && (
+            <Link to={`/station/${encodeURIComponent(place.id)}`} className="underline">
+              Open the station
+            </Link>
+          )}
           {place.printer_root && (
             <Link to={filamentLinks.printers} className="underline">
               Printer settings

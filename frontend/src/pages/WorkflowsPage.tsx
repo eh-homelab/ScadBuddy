@@ -65,7 +65,8 @@ function Loading({ label }: { label: string }) {
  * deleted there; Show archived lists those too, deleted ones with Restore. #2484 — each
  * flow's triggers under it: when one fires next, its last run, and pause or resume.
  * #3186 — each flow and run by its flow's display name (the slug beside it), and the
- * Flows list searched by name, display name and description.
+ * Flows list searched by name, display name and description. #8521 — the Stations tab opens
+ * `/station`, the places that show flow tasks.
  */
 export function WorkflowsPage({ tab = 'runs' }: { tab?: 'runs' | 'flows' }) {
   return (
@@ -85,6 +86,9 @@ export function WorkflowsPage({ tab = 'runs' }: { tab?: 'runs' | 'flows' }) {
           </NavLink>
           <NavLink to={FLOWS_PATH} className={tabClass}>
             Flows
+          </NavLink>
+          <NavLink to="/station" className={tabClass}>
+            Stations
           </NavLink>
         </nav>
         {tab === 'runs' ? <Runs /> : <Flows />}
