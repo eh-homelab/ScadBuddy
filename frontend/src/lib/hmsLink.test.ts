@@ -6,6 +6,10 @@ describe('hmsCodeForms', () => {
     expect(hmsCodeForms('050002000003000A')).toEqual({ code: '0500_0200_0003_000A', short: '0x3000a' })
     expect(hmsCodeForms('0300_0100_0001_0007')).toEqual({ code: '0300_0100_0001_0007', short: '0x10007' })
   })
+  it('reads a 16-digit code written with the HMS_ prefix as the code itself (#10939)', () => {
+    expect(hmsCodeForms('HMS_0500_0200_0003_000A')).toEqual(hmsCodeForms('0500_0200_0003_000A'))
+    expect(hmsCodeForms('hms_050002000003000A')).toEqual({ code: '0500_0200_0003_000A', short: '0x3000a' })
+  })
   it('keeps any other code as given', () => {
     expect(hmsCodeForms('0x20006')).toEqual({ code: '0x20006', short: '0x20006' })
     expect(hmsCodeForms('0C008042')).toEqual({ code: '0C008042', short: '0C008042' })

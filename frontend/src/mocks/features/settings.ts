@@ -414,8 +414,10 @@ function putSettings(body: Record<string, unknown>) {
         return refused(name, `Value error, ${envName(name)} must contain {trace_id}, where the trace id goes`)
       }
     }
-    if (name === 'hms_search_url_template' && typeof value === 'string') {
-      if (!/^https?:\/\//.test(value)) {
+    // #10939 — `core/settings.py` `_hms_search_url_template_is_http_with_a_code`: blank is
+    // no template; an http(s) URL with a host and no whitespace; a place for the code.
+    if (name === 'hms_search_url_template' && typeof value === 'string' && value.trim()) {
+      if (!/^https?:\/\/[^/?#]/i.test(value) || /\s/.test(value)) {
         return refused(name, `Value error, ${envName(name)} must be an http(s) URL, not '${value}'`)
       }
       if (!value.includes('{code}') && !value.includes('{short}')) {
