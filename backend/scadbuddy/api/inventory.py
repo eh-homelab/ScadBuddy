@@ -521,15 +521,23 @@ async def restore_item(
     summary="An item's supplier offers",
     description=(
         "Each supplier's offer of the item by SKU, with its newest pack price. With "
-        "`archived`, archived offers too."
+        "`archived`, archived offers too. Up to `limit` "
+        "(1 to 500; every one when absent); `after`, an offer's id, starts after it in that "
+        "order, 409 `cursor_stale` when no offer has it. `total` counts the offers listed, "
+        "`after` aside (#11027)."
     ),
-    responses=codes((404, "`item_not_found`"), _UNAVAILABLE),
+    responses=codes((404, "`item_not_found`"), (409, "`cursor_stale`"), _UNAVAILABLE),
 )
 async def list_item_offers(
-    item_id: UUID, inventory: InventoryDep, archived: bool = False
+    item_id: UUID,
+    inventory: InventoryDep,
+    archived: bool = False,
+    after: UUID | None = None,
+    limit: Annotated[int | None, Query(ge=1, le=500)] = None,
 ) -> OfferList:
+    params = {"archived": archived, "after": after, "limit": limit}
     return OfferList.model_validate(
-        await inventory.core.read(f"/items/{item_id}/offers", params={"archived": archived})
+        await inventory.core.read(f"/items/{item_id}/offers", params=params)
     )
 
 
@@ -539,15 +547,23 @@ async def list_item_offers(
     summary="A supplier's offers",
     description=(
         "Every item the supplier offers, by SKU, with its newest pack price. One SKU may "
-        "cover several items (a bundle). With `archived`, archived offers too."
+        "cover several items (a bundle). With `archived`, archived offers too. Up to `limit` "
+        "(1 to 500; every one when absent); `after`, an offer's id, starts after it in that "
+        "order, 409 `cursor_stale` when no offer has it. `total` counts the offers listed, "
+        "`after` aside (#11027)."
     ),
-    responses=codes((404, "`supplier_not_found`"), _UNAVAILABLE),
+    responses=codes((404, "`supplier_not_found`"), (409, "`cursor_stale`"), _UNAVAILABLE),
 )
 async def list_supplier_offers(
-    supplier_id: UUID, inventory: InventoryDep, archived: bool = False
+    supplier_id: UUID,
+    inventory: InventoryDep,
+    archived: bool = False,
+    after: UUID | None = None,
+    limit: Annotated[int | None, Query(ge=1, le=500)] = None,
 ) -> OfferList:
+    params = {"archived": archived, "after": after, "limit": limit}
     return OfferList.model_validate(
-        await inventory.core.read(f"/suppliers/{supplier_id}/offers", params={"archived": archived})
+        await inventory.core.read(f"/suppliers/{supplier_id}/offers", params=params)
     )
 
 

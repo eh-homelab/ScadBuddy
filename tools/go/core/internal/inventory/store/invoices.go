@@ -230,11 +230,28 @@ func scanInvoice(row pgx.Row) (wire.Invoice, error) {
 }
 
 // Invoices is invoices.py list: newest invoice_date first, filtered by supplier and status
-// when they are not "".
-func Invoices(ctx context.Context, q Querier, supplierID, status string) ([]wire.Invoice, error) {
-	return collect(ctx, q, scanInvoice, invoiceSelect+`
-		WHERE ($1 = '' OR i.supplier_id::text = $1) AND ($2 = '' OR i.status = $2)
-		ORDER BY i.invoice_date DESC, i.created_at DESC, i.id`, supplierID, status)
+// when they are not "", one page of them, and how many the filters select, page.After aside.
+func Invoices(ctx context.Context, q Querier, supplierID, status string, page Page) ([]wire.Invoice, int, error) {
+	where := ` WHERE ($1 = '' OR i.supplier_id::text = $1) AND ($2 = '' OR i.status = $2)`
+	args := []any{supplierID, status}
+	var total int
+	if err := q.QueryRow(ctx, `SELECT count(*) FROM invoices i`+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	if page.After != "" {
+		if err := afterThere(ctx, q, "invoices", "invoice", page.After); err != nil {
+			return nil, 0, err
+		}
+		// The order is (invoice_date, created_at) descending, then id ascending.
+		args = append(args, page.After)
+		at := `(SELECT invoice_date, created_at FROM invoices WHERE id = $3::uuid)`
+		where += ` AND ((i.invoice_date, i.created_at) < ` + at +
+			` OR ((i.invoice_date, i.created_at) = ` + at + ` AND i.id > $3::uuid))`
+	}
+	limit, args := page.limited(args)
+	out, err := collect(ctx, q, scanInvoice, invoiceSelect+where+`
+		ORDER BY i.invoice_date DESC, i.created_at DESC, i.id`+limit, args...)
+	return out, total, err
 }
 
 // InvoiceGet is the invoice with its lines: invoice_not_found.

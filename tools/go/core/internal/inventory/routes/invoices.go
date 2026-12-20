@@ -159,6 +159,7 @@ func (s *reads) invoiceFile(r *http.Request, p crud.Params) (any, error) {
 type (
 	invoiceList struct {
 		Invoices []wire.Invoice `json:"invoices"`
+		Total    *int           `json:"total,omitempty"`
 	}
 	candidateList struct {
 		Candidates []wire.LineCandidates `json:"candidates"`
@@ -174,12 +175,17 @@ func (s *reads) invoiceList(r *http.Request, _ crud.Params) (any, error) {
 	if status != "" && status != "draft" && status != "confirmed" {
 		return nil, httpx.Invalid(httpx.Issue{Loc: []string{"query", "status"}, Msg: "Input should be 'draft' or 'confirmed'"})
 	}
+	page, err := queryPage(r)
+	if err != nil {
+		return nil, err
+	}
 	var out []wire.Invoice
+	var total int
 	err = s.within(r, func(tx pgx.Tx) error {
-		out, err = store.Invoices(r.Context(), tx, supplier, status)
+		out, total, err = store.Invoices(r.Context(), tx, supplier, status, page)
 		return err
 	})
-	return invoiceList{out}, err
+	return invoiceList{out, &total}, err
 }
 
 // invoiceReview is the back-fill's review (plan Task 10): the confirmed invoices that miss
@@ -194,7 +200,7 @@ func (s *reads) invoiceReview(r *http.Request, _ crud.Params) (any, error) {
 	if out == nil {
 		out = []wire.Invoice{}
 	}
-	return invoiceList{out}, err
+	return invoiceList{Invoices: out}, err
 }
 
 func (s *reads) invoice(r *http.Request, p crud.Params) (any, error) {

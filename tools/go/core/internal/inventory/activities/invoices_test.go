@@ -759,3 +759,65 @@ func TestHeaderEditsAreRecorded(t *testing.T) {
 	other := draft(f, invoiceBody(supplier(f, "Other")))
 	f.refused("inventory.InvoiceUpdate", 409, "import_run_changed", p("invoice_id", id(other)), map[string]any{"import_run_id": "run-10"})
 }
+
+// pages reads path a page of one at a time from the start, by after, and gives the ids in
+// the order read with each page's total.
+func pages(f *fixture, path, list string) ([]string, []any) {
+	f.t.Helper()
+	sep := "?"
+	if strings.Contains(path, "?") {
+		sep = "&"
+	}
+	var ids []string
+	var totals []any
+	after := ""
+	for range 10 {
+		q := path + sep + "limit=1"
+		if after != "" {
+			q += "&after=" + after
+		}
+		got := f.read(q, 200)
+		totals = append(totals, got["total"])
+		rows := listOf(got, list)
+		if len(rows) == 0 {
+			return ids, totals
+		}
+		after = id(rows[0])
+		ids = append(ids, after)
+	}
+	f.t.Fatalf("%s: more pages than rows", path)
+	return nil, nil
+}
+
+func TestTheInvoiceListPagesInItsOwnOrder(t *testing.T) {
+	f := newFixture(t)
+	sid := supplier(f, "Acme")
+	a := draft(f, invoiceBody(sid, "number", "A", "invoice_date", "2026-11-02"))
+	b := draft(f, invoiceBody(sid, "number", "B"))
+	c := draft(f, invoiceBody(sid, "number", "C"))
+	d := draft(f, invoiceBody(supplier(f, "Other"), "number", "D", "invoice_date", "2026-12-01"))
+	// b and c tie on the date and the creation time, so the id orders them.
+	if _, err := f.pool.Exec(context.Background(),
+		`UPDATE invoices SET created_at = '2026-11-01T00:00:00Z' WHERE id IN ($1::uuid, $2::uuid)`, id(b), id(c)); err != nil {
+		t.Fatal(err)
+	}
+	whole := invoices(f, "")
+	if len(whole) != 4 || whole[0] != id(d) || whole[1] != id(a) {
+		t.Fatalf("%v", whole)
+	}
+	got, totals := pages(f, "/invoices", "invoices")
+	same(t, []any{strings.Join(got, ",")}, strings.Join(whole, ","))
+	same(t, totals, float64(4), float64(4), float64(4), float64(4), float64(4))
+	got, totals = pages(f, "/invoices?supplier_id="+sid, "invoices")
+	same(t, []any{strings.Join(got, ",")}, strings.Join(whole[1:], ","))
+	same(t, totals, float64(3), float64(3), float64(3), float64(3))
+	if all := f.read("/invoices", 200); all["total"] != float64(4) || len(listOf(all, "invoices")) != 4 {
+		t.Fatalf("%v", all)
+	}
+	if got := f.read("/invoices?after="+noID, 409); got["code"] != "cursor_stale" {
+		t.Fatalf("%v", got)
+	}
+	f.read("/invoices?after=nope", 422)
+	f.read("/invoices?limit=0", 422)
+	f.read("/invoices?limit=501", 422)
+}

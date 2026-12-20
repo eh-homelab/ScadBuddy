@@ -452,7 +452,7 @@ describe('inventory tools', () => {
     await runTool(tool('inventory_offer_list'), { item_id: ITEM, archived: true }, ctx())
     await runTool(tool('inventory_offer_list'), { supplier_id: SUPPLIER }, ctx())
     expect(firstText(await runTool(tool('inventory_offer_list'), { offer_id: OFFER }, ctx()))).toEqual({ prices: [{ id: 'p1', price: '4.99' }] })
-    expect(asked).toEqual(['item ?archived=true', 'supplier', 'prices'])
+    expect(asked).toEqual(['item ?archived=true&limit=26', 'supplier', 'prices'])
     await expect(tool('inventory_offer_list').execute({}, ctx())).rejects.toThrow('one of')
   })
 

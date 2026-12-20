@@ -71,6 +71,9 @@ class SupplierLinked(BaseModel):
 
 class OfferList(BaseModel):
     offers: list[Offer]
+    # The rows the filters select, `after` aside (#11027); null from a scadbuddy-core build
+    # that does not count them.
+    total: int | None = None
 
 
 class PriceList(BaseModel):
@@ -206,6 +209,9 @@ class InvoiceConfirm(BaseModel):
 
 class InvoiceList(BaseModel):
     invoices: list[pm.Invoice]
+    # The rows the filters select, `after` aside (#11027); null from a scadbuddy-core build
+    # that does not count them.
+    total: int | None = None
 
 
 class ProposedOffer(BaseModel):

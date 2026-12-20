@@ -263,20 +263,22 @@ async def delete_inventory_price(
     description=(
         "Newest `invoice_date` first; by `supplier_id` and `status` (`draft` or "
         "`confirmed`). Each carries `difference` (its total less its lines and shipping), "
-        "`reconciles`, `line_count`, `spool_count` and its `file` pointer."
+        "`reconciles`, `line_count`, `spool_count` and its `file` pointer. Up to `limit` "
+        "(1 to 500; every one when absent); `after`, an invoice's id, starts after it in that "
+        "order, 409 `cursor_stale` when no invoice has it. `total` counts the invoices the "
+        "filters select, `after` aside (#11027)."
     ),
-    responses=codes(_UNAVAILABLE),
+    responses=codes((409, "`cursor_stale`"), _UNAVAILABLE),
 )
 async def list_inventory_invoices(
     inventory: InventoryDep,
     supplier_id: UUID | None = None,
     status: pm.InvoiceStatus | None = None,
+    after: UUID | None = None,
+    limit: Annotated[int | None, Query(ge=1, le=500)] = None,
 ) -> InvoiceList:
-    return InvoiceList.model_validate(
-        await inventory.core.read(
-            "/invoices", params={"supplier_id": supplier_id, "status": status}
-        )
-    )
+    params = {"supplier_id": supplier_id, "status": status, "after": after, "limit": limit}
+    return InvoiceList.model_validate(await inventory.core.read("/invoices", params=params))
 
 
 @router.post(

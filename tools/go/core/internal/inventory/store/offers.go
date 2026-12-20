@@ -119,22 +119,48 @@ func OfferGet(ctx context.Context, q Querier, id string) (wire.Offer, error) {
 	return offers[0], nil
 }
 
-// SupplierOffers is the supplier's offers by SKU, the archived ones only when archived:
-// supplier_not_found (an archived supplier is listed).
-func SupplierOffers(ctx context.Context, q Querier, supplierID string, archived bool) ([]wire.Offer, error) {
-	if _, err := SupplierGet(ctx, q, supplierID); err != nil {
-		return nil, err
+// offerPage is one page of the offers where selects, by SKU, and how many it selects,
+// page.After aside. where takes one argument, $1.
+func offerPage(ctx context.Context, q Querier, where, arg string, page Page) ([]wire.Offer, int, error) {
+	args := []any{arg}
+	var total int
+	if err := q.QueryRow(ctx, `SELECT count(*)`+offerFrom+` WHERE `+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
 	}
-	return readOffers(ctx, q, `o.supplier_id = $1::uuid`+live(archived), supplierID)
+	if page.After != "" {
+		if err := afterThere(ctx, q, "supplier_offers", "offer", page.After); err != nil {
+			return nil, 0, err
+		}
+		// offerOrder: upper(o.sku), lower(i.name), o.id, all ascending.
+		args = append(args, page.After)
+		where += ` AND (upper(o.sku), lower(i.name), o.id) > (SELECT upper(ao.sku), lower(ai.name), ao.id
+			FROM supplier_offers ao JOIN items ai ON ai.id = ao.item_id WHERE ao.id = $2::uuid)`
+	}
+	limit, args := page.limited(args)
+	offers, err := collect(ctx, q, func(row pgx.Row) (wire.Offer, error) { return scanOffer(row) },
+		`SELECT `+offerColumns+offerFrom+` WHERE `+where+offerOrder+limit, args...)
+	if err != nil {
+		return nil, 0, err
+	}
+	return offers, total, withLatest(ctx, q, offers)
 }
 
-// ItemOffers is the item's offers by SKU, the archived ones only when archived:
-// item_not_found.
-func ItemOffers(ctx context.Context, q Querier, itemID string, archived bool) ([]wire.Offer, error) {
-	if err := itemThere(ctx, q, itemID); err != nil {
-		return nil, err
+// SupplierOffers is the supplier's offers by SKU, the archived ones only when archived, one
+// page of them and their count: supplier_not_found (an archived supplier is listed).
+func SupplierOffers(ctx context.Context, q Querier, supplierID string, archived bool, page Page) ([]wire.Offer, int, error) {
+	if _, err := SupplierGet(ctx, q, supplierID); err != nil {
+		return nil, 0, err
 	}
-	return readOffers(ctx, q, `o.item_id = $1::uuid`+live(archived), itemID)
+	return offerPage(ctx, q, `o.supplier_id = $1::uuid`+live(archived), supplierID, page)
+}
+
+// ItemOffers is the item's offers by SKU, the archived ones only when archived, one page of
+// them and their count: item_not_found.
+func ItemOffers(ctx context.Context, q Querier, itemID string, archived bool, page Page) ([]wire.Offer, int, error) {
+	if err := itemThere(ctx, q, itemID); err != nil {
+		return nil, 0, err
+	}
+	return offerPage(ctx, q, `o.item_id = $1::uuid`+live(archived), itemID, page)
 }
 
 func live(archived bool) string {

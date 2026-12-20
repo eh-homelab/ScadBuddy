@@ -571,6 +571,39 @@ def test_offers_are_read_through_go(client: TestClient, go: Go) -> None:
     assert go.temporal.starts == []
 
 
+def test_the_offer_lists_pass_a_page_to_go(client: TestClient, go: Go) -> None:
+    """#11027: `after` and `limit` go to Go as sent, and Go's `total` comes back."""
+    offer = _purchasing("Offer")
+    after = uuid.uuid4()
+    go.reads[f"/items/{offer['item_id']}/offers"] = (200, _purchasing("OfferList"))
+    listed = client.get(
+        f"{API}/items/{offer['item_id']}/offers", params={"after": str(after), "limit": 2}
+    )
+    assert listed.json() == _purchasing("OfferList")
+    assert listed.json()["total"] is not None
+    assert dict(go.seen[0].url.params) == {
+        "archived": "false",
+        "after": str(after),
+        "limit": "2",
+    }
+    gone = {
+        "type": PROBLEMS + "cursor_stale",
+        "title": "Conflict",
+        "status": 409,
+        "detail": f"no offer to list after: {after}",
+        "code": "cursor_stale",
+    }
+    go.reads[f"/suppliers/{offer['supplier_id']}/offers"] = (409, gone)
+    _code(
+        client.get(f"{API}/suppliers/{offer['supplier_id']}/offers", params={"after": str(after)}),
+        409,
+        "cursor_stale",
+    )
+    for limit in (0, 501):
+        bad = client.get(f"{API}/items/{offer['item_id']}/offers", params={"limit": limit})
+        assert bad.status_code == 422
+
+
 def test_offer_writes_start_gos_activities(client: TestClient, go: Go) -> None:
     offer = _purchasing("Offer")
     go.temporal.answers += [

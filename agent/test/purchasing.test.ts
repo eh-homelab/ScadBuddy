@@ -53,7 +53,7 @@ function record(): string[] {
     http.all(`${INV}/*`, ({ request }) => {
       seen.push(`${request.method} ${new URL(request.url).pathname}`)
       if (request.method === 'DELETE' && !new URL(request.url).pathname.endsWith('/shopping-list')) return new HttpResponse(null, { status: 204 })
-      return HttpResponse.json({ id: 'x', removed: 0, items: [], offers: [], prices: [] })
+      return HttpResponse.json({ id: 'x', removed: 0, items: [], offers: [], prices: [], invoices: [] })
     }),
   )
   return seen
@@ -94,6 +94,33 @@ const CALLS: Record<string, Record<string, unknown>[]> = {
 }
 
 describe('purchasing tools', () => {
+  it('pages the invoices and the offers by the last id read (#11027)', async () => {
+    const asked: string[] = []
+    const rows = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `00000000-0000-4000-8000-00000000000${i + 1}` }))
+    server.use(
+      http.get(`${INV}/invoices`, ({ request }) => {
+        asked.push(new URL(request.url).search)
+        const after = new URL(request.url).searchParams.get('after')
+        return HttpResponse.json({ invoices: after === null ? rows(3) : rows(1), total: 4 })
+      }),
+      http.get(`${INV}/suppliers/${SUPPLIER}/offers`, ({ request }) => (asked.push(new URL(request.url).search), HttpResponse.json({ offers: rows(2), total: 2 }))),
+    )
+    const first = firstText(await run(tool('invoice_list'), { status: 'draft', limit: 2 }, ctx('session-1:call-1'))) as {
+      invoices: { id: string }[]
+      next_cursor: string | null
+      total: number
+    }
+    expect(first.invoices.map((i) => i.id)).toEqual(rows(2).map((r) => r.id))
+    expect(first.total).toBe(4)
+    expect(first.next_cursor).not.toBeNull()
+    await run(tool('invoice_list'), { status: 'draft', limit: 2, cursor: first.next_cursor }, ctx('session-1:call-1'))
+    expect(asked).toEqual(['?status=draft&limit=3', `?status=draft&limit=3&after=${rows(2)[1]!.id}`])
+    const offers = firstText(await run(tool('offer_list'), { supplier_id: SUPPLIER, limit: 5 }, ctx('session-1:call-1'))) as { offers: unknown[]; next_cursor: string | null; total: number }
+    expect([offers.offers.length, offers.next_cursor, offers.total]).toEqual([2, null, 2])
+    expect(asked[2]).toBe('?archived=false&limit=6')
+    await expect(run(tool('offer_list'), { offer_id: OFFER, limit: 5 }, ctx('session-1:call-1'))).rejects.toThrow('not an offer')
+  })
+
   it('has every tool the plan names, each on the /api/v1/inventory routes only', () => {
     for (const name of Object.keys(CALLS)) {
       const t = tool(name)
