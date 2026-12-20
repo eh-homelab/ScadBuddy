@@ -661,13 +661,21 @@ def _address(answer: LeaseAnswer) -> str | None:
         return None
 
 
+#: The failures of a lease call (`CrudUnavailableError.failure`) that say the route answered
+#: nothing: no connection, a lost answer, no CRUD route, or core's 503 that says the database
+#: is out of reach, the one 503 core's lease route sends (``crud.problemOf``, ``refusal``).
+OUTAGE_FAILURES: Final = frozenset(
+    {"unreached", "transport", "route_missing", "database_unavailable"}
+)
+
+
 def is_outage(error: BaseException) -> bool:
-    """Whether a lease call's failure says that the lease route answered nothing: no
-    connection, a lost answer, a missing route, a 5xx, or a call cut at its time. A refusal
-    (a 4xx, a stale credential) or an answer the relay cannot read is no outage: the route
-    answers, so it can answer another relay too."""
+    """Whether a lease call's failure says that the lease route answered nothing
+    (`OUTAGE_FAILURES`, or a call cut at its time). A refusal (a 4xx, a stale credential),
+    any other 5xx, or an answer the relay cannot read is no outage: the route answers, and
+    it may answer another relay with the lease."""
     if isinstance(error, CrudUnavailableError):
-        return error.failure != "reexchange"
+        return error.failure in OUTAGE_FAILURES
     return isinstance(error, (TimeoutError, httpx.TransportError))
 
 

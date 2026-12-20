@@ -80,10 +80,11 @@ flowchart LR
   starts after the send, so the leader stops before another relay can take the lease. An
   answer that comes late still counts from its send; a failed renew is asked again after
   `RENEW_RETRY`. While the lease route answers nothing at all (no connection, a lost answer,
-  a 5xx, or a call cut at its time: `relay.py` `is_outage`), the leader keeps pulling past
-  that deadline for up to `OUTAGE_GRACE` (#10877): only that route grants the lease, so no
-  other relay can take it meanwhile. Any answer ends that: held, it leads on; held by another
-  relay, it stops at once; a refusal stops it too. The same deadline cuts its start as leader
+  core's 503 for a database out of reach, or a call cut at its time: `relay.py`
+  `is_outage`), the leader keeps pulling past that deadline for up to `OUTAGE_GRACE`
+  (#10877): only that route grants the lease, so no other relay can take it meanwhile. Any
+  answer ends that: held, it leads on; held by another relay, it stops at once; a refusal or
+  any other 5xx stops it too. The same deadline cuts its start as leader
   (`Relay.lead`), so a reconcile that holds the relay's lock while it waits on the API cannot
   keep a pull past the lease. On SIGTERM it deletes them, then releases the lease; when the
   delete fails, it keeps the lease until the lease runs out.

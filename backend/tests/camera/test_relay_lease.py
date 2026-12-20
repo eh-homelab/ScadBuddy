@@ -30,6 +30,7 @@ from scadbuddy.camera.relay import (
     leader_source,
 )
 from scadbuddy.crud.client import CrudClient, CrudRefusedError, CrudUnavailableError
+from scadbuddy.crud.wire import DATABASE_UNAVAILABLE
 from tests.camera.support import FakeMtx, Token
 from tests.camera.test_relay import CRUD, FakeApi, source
 
@@ -44,8 +45,10 @@ class LeaseApi(FakeApi):
         super().__init__(sources)
         self.holder: tuple[str, str] | None = None
         self.lease_calls: list[str] = []
-        #: The next lease calls that answer 503.
+        #: The next lease calls that answer core's 503 for a database out of reach.
         self.lease_failures = 0
+        #: The next lease calls that answer a plain 500.
+        self.lease_errors = 0
         #: The next lease calls that the route refuses with a 422.
         self.lease_refusals = 0
         #: While set, a lease call waits for it.
@@ -66,7 +69,14 @@ class LeaseApi(FakeApi):
                 await self.lease_gate.wait()
             if self.lease_failures > 0:
                 self.lease_failures -= 1
-                return httpx.Response(503, headers=CRUD, json={"detail": "down"})
+                problem = {
+                    "detail": "The database is out of reach.",
+                    "reason": DATABASE_UNAVAILABLE,
+                }
+                return httpx.Response(503, headers=CRUD, json=problem)
+            if self.lease_errors > 0:
+                self.lease_errors -= 1
+                return httpx.Response(500, headers=CRUD, json={"detail": "InternalError"})
             if self.lease_refusals > 0:
                 self.lease_refusals -= 1
                 return httpx.Response(422, headers=CRUD, json={"detail": "refused"})
@@ -321,6 +331,32 @@ async def test_a_refusal_rides_no_outage() -> None:
     await a.aclose()
 
 
+async def test_a_plain_500_rides_no_outage() -> None:
+    # A route that answers 500 to this relay may answer another relay with the lease: the
+    # leader stops at its lead's deadline.
+    api = LeaseApi([source(P1)])
+    mtx = FakeMtx()
+    a = standby_relay(api, mtx)
+    now = [100.0]
+    lease = Leadership(api.client(), a, "relay-a", "10.0.0.1", clock=lambda: now[0])
+    await lease.step()
+    api.lease_errors = 1
+    now[0] = 114.0
+    with pytest.raises(CrudUnavailableError):
+        await lease.step()
+    assert a.leading() and P1 in mtx.paths
+    api.lease_errors = 1
+    now[0] = 114.5
+    with pytest.raises(CrudUnavailableError):
+        await lease.step()
+    now[0] = 115.0
+    with pytest.raises(TimeoutError):
+        await lease.step()
+    assert not a.leading()
+    assert mtx.paths == {}
+    await a.aclose()
+
+
 async def test_a_refusal_while_riding_an_outage_stops_the_leader() -> None:
     api = LeaseApi([source(P1)])
     mtx = FakeMtx()
@@ -340,15 +376,16 @@ async def test_a_refusal_while_riding_an_outage_stops_the_leader() -> None:
 
 
 def test_only_a_route_that_answers_nothing_is_an_outage() -> None:
-    assert is_outage(CrudUnavailableError("503", "unavailable"))
     assert is_outage(CrudUnavailableError("down", "database_unavailable"))
     assert is_outage(CrudUnavailableError("gone", "unreached"))
     assert is_outage(CrudUnavailableError("lost", "transport"))
     assert is_outage(CrudUnavailableError("missing", "route_missing"))
     assert is_outage(TimeoutError())
     assert is_outage(httpx.ConnectError("refused"))
-    # The route answered: a stale credential, a refusal, an answer the relay cannot read.
+    # The route answered: a stale credential, a refusal, a plain 5xx, an answer the relay
+    # cannot read.
     assert not is_outage(CrudUnavailableError("401", "reexchange"))
+    assert not is_outage(CrudUnavailableError("500", "unavailable"))
     assert not is_outage(CrudRefusedError(422, {}))
     assert not is_outage(ValueError("not JSON"))
 
