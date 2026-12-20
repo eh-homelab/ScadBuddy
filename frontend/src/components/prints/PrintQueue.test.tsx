@@ -2,6 +2,7 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { HttpResponse, http } from 'msw'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { api } from '../../api/client'
+import type { QueueItem } from '../../api/types'
 import { resetBambuddyLinks, setBambuddyLinks } from '../../lib/bambuddyLinks'
 import { PRINT_QUEUE, setPrintQueue } from '../../mocks/features/printQueue'
 import { server } from '../../mocks/server'
@@ -152,6 +153,29 @@ describe('PrintQueue (#2351)', () => {
     fireEvent.error(theirs.querySelector('img')!)
     expect(theirs.querySelector('img')).toBeNull()
     expect(within(theirs).getByTestId('job-picture-placeholder')).toBeInTheDocument()
+  })
+
+  // #7458: a queue item for plate 2 of an archive draws that plate's picture, which the
+  // API names, not the archive's cover (plate 1).
+  it("shows a later plate's own picture (#7458)", async () => {
+    const plate2: QueueItem = {
+      id: 504,
+      printer_id: 1,
+      printer_name: '3DP-31B-598',
+      archive_id: 326,
+      archive_name: 'Menorah',
+      plate_id: 2,
+      status: 'pending',
+      position: 10,
+      manual_start: false,
+      filament_short: false,
+      picture: '/api/v1/farm/archives/326/plate-thumbnail/2',
+    }
+    setPrintQueue([...PRINT_QUEUE, plate2])
+    renderPage(<PrintQueue />)
+
+    const picture = within(await screen.findByTestId('queue-item-504')).getByTestId('job-picture')
+    expect(picture.querySelector('img')).toHaveAttribute('src', '/api/v1/farm/archives/326/plate-thumbnail/2')
   })
 
   it('opens Bambuddy on the hostname framing ScadBuddy (#3743)', async () => {

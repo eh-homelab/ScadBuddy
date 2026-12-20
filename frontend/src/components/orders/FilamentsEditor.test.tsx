@@ -349,4 +349,24 @@ describe('FilamentsEditor (#4250)', () => {
     expect(alert).not.toHaveTextContent(/stays in the catalog/)
     expect((await listCatalog('brands', { includeArchived: true })).map((one) => one.name)).not.toContain('Zed')
   })
+
+  // #8215: a refusal with no field errors says the server's text and adds no catalog row either.
+  it('the dialog says a refusal with no field errors and adds no catalog row (#8215)', async () => {
+    entityMock.schemas.spool_type = { ...entityMock.schemas.spool_type!, required: ['mpn'] }
+    server.use(
+      http.post('/api/v1/filament/types', () =>
+        HttpResponse.json({ code: 'type_code_taken', detail: 'A type already has that code.' }, { status: 409 }),
+      ),
+    )
+    const row = await api.createFilament({ material: 'PLA', brand: 'Yonder', colour: '#00FF00', cost_per_kg: '20' })
+    const { user } = renderPage(<FilamentsEditor types={[]} />)
+    await user.click(await within(await screen.findByTestId(`filament-${row.id}`)).findByRole('button', { name: /Make a type/ }))
+    const dialog = await screen.findByRole('dialog', { name: 'The new type needs these properties' })
+    await user.type(within(dialog).getByLabelText('mpn'), 'P-1')
+    await user.click(within(dialog).getByRole('button', { name: 'Create type' }))
+    const alert = await within(dialog).findByRole('alert')
+    expect(alert).toHaveTextContent('A type already has that code.')
+    expect(within(dialog).getByLabelText('mpn')).not.toHaveAttribute('aria-invalid')
+    expect((await listCatalog('brands', { includeArchived: true })).map((one) => one.name)).not.toContain('Yonder')
+  })
 })

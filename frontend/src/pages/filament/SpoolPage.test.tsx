@@ -1,6 +1,6 @@
 import { act, screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
-import { Route, Routes } from 'react-router'
+import { Link, Route, Routes } from 'react-router'
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { addSpoolEvent, archiveSpool, createTagBackup, getSpool, getType, listSpoolEvents, listSpools, patchSpool, setSpoolKValues, setSpoolPresets, spoolTagRecords, spoolTagWritten, upsertLocation } from '../../api/filament'
 import { SPOOL_ADVANCED_KEY } from '../../components/filament/SpoolSections'
@@ -989,6 +989,22 @@ describe("the spool page's Advanced toggle", () => {
       expect(posts.at(-1)).toMatchObject({ quantity: 1, spool: { properties: { lot_number: 'L-7' } } })
       const made = (await listSpools()).find((one) => one.number === 20)!
       expect(entityMock.properties.get(`spool:${made.id}`)?.map((p) => [p.key, p.value])).toEqual([['lot_number', 'L-7']])
+    })
+
+    // #8215 review: a new spool's form for another copy source starts with no typed property.
+    it('drops a typed property when the new spool copies another source (#8215)', async () => {
+      const { user } = renderPage(
+        <>
+          <Link to={`/filament/spools/new?copy=${spoolId(4)}`}>Copy four</Link>
+          <Routes>
+            <Route path="/filament/spools/:id" element={<SpoolPage />} />
+          </Routes>
+        </>,
+        { route: `/filament/spools/new?copy=${spoolId(6)}` },
+      )
+      await user.type(await screen.findByLabelText('lot_number'), 'L-6')
+      await user.click(screen.getByRole('link', { name: 'Copy four' }))
+      await waitFor(() => expect(screen.getByLabelText('lot_number')).toHaveValue(''))
     })
 
     // #8227 (spec §6.3b): the panel lists only the keys the form does not show.

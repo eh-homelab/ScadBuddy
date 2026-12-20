@@ -65,7 +65,8 @@ import { TagPanel } from '../../components/filament/TagPanel'
 import { AttachmentsPanel } from '../../components/entities/AttachmentsPanel'
 import { LinksPanel } from '../../components/entities/LinksPanel'
 import { PropertiesPanel } from '../../components/entities/PropertiesPanel'
-import { entityApi, type PropertyValue } from '../../components/entities/api'
+import { entityApi } from '../../components/entities/api'
+import { useDefinedProperties } from '../../components/entities/useDefinedProperties'
 import { DefinedFields } from '../../components/entities/DefinedFields'
 import { definedKeys, fieldErrorsOf, propertiesPatch, refusalText, sentValues, requiredOf, type FieldErrors } from '../../components/entities/definedProperties'
 import { RequiredKeysDialog } from '../../components/entities/RequiredKeysDialog'
@@ -498,9 +499,12 @@ function SpoolForm() {
   // #7703: the spool's defined keys are fields of this form, saved with it. A copy starts with none.
   const keys = useAsync(() => entityApi.propertySchema('spool'), [])
   const schema = keys.data?.schema ?? {}
-  const [defined, setDefined] = useState<Record<string, PropertyValue | undefined>>({})
-  const [definedBefore, setDefinedBefore] = useState<Record<string, PropertyValue | undefined>>({})
-  const [propertiesError, setPropertiesError] = useState<string | null>(null)
+  const { defined, setDefined, definedBefore, setDefinedBefore, error: propertiesError } = useDefinedProperties(
+    id === 'new' ? null : `spool:${id}`,
+    (cause) => `The spool's properties could not be loaded: ${message(cause)}`,
+    // A new spool's form starts again for each copy source and respool continuation.
+    `${asked ?? ''}|${continues}|${continuedGrams ?? ''}`,
+  )
   const [fieldErrors, setFieldErrors] = useState<FieldErrors | undefined>()
   // #7703: "Create type from this spool" asks first for the keys a type requires.
   const typeKeys = useAsync(() => entityApi.propertySchema('spool_type'), [])
@@ -519,21 +523,7 @@ function SpoolForm() {
     setCreateKey(crypto.randomUUID())
     setSourceGone(false)
     setSourceNumber(null)
-    setDefined({})
-    setDefinedBefore({})
     setFieldErrors(undefined)
-    setPropertiesError(null)
-    if (id !== 'new')
-      entityApi.properties(`spool:${id}`).then(
-        (own) => {
-          if (!live) return
-          const values = Object.fromEntries(own.map((p) => [p.key, p.value]))
-          // A key typed before the read answered keeps what was typed (#7951).
-          setDefined((typed) => ({ ...values, ...typed }))
-          setDefinedBefore(values)
-        },
-        (cause: unknown) => live && setPropertiesError(`The spool's properties could not be loaded: ${message(cause)}`),
-      )
     Promise.all([
       id === 'new' ? Promise.resolve(null) : getSpool(id),
       asked ? copySpool(asked) : Promise.resolve(null),

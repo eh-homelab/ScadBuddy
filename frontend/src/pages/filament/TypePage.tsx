@@ -4,7 +4,8 @@ import { Link, useLocation, useParams } from 'react-router'
 import { AttachmentsPanel } from '../../components/entities/AttachmentsPanel'
 import { LinksPanel } from '../../components/entities/LinksPanel'
 import { PropertiesPanel } from '../../components/entities/PropertiesPanel'
-import { entityApi, type PropertyValue } from '../../components/entities/api'
+import { entityApi } from '../../components/entities/api'
+import { useDefinedProperties } from '../../components/entities/useDefinedProperties'
 import { DefinedFields } from '../../components/entities/DefinedFields'
 import { definedKeys, fieldErrorsOf, propertiesPatch, refusalText, sentValues, type FieldErrors } from '../../components/entities/definedProperties'
 import { useAsync } from '../../lib/useAsync'
@@ -330,9 +331,11 @@ export function TypePage() {
   // #7703: the type's defined keys are fields of this form, saved with it.
   const keys = useAsync(() => entityApi.propertySchema('spool_type'), [])
   const schema = keys.data?.schema ?? {}
-  const [defined, setDefined] = useState<Record<string, PropertyValue | undefined>>({})
-  const [definedBefore, setDefinedBefore] = useState<Record<string, PropertyValue | undefined>>({})
-  const [propertiesError, setPropertiesError] = useState<string | null>(null)
+  // Apart from the type, so a failed read leaves the type open (#7951).
+  const { defined, setDefined, definedBefore, setDefinedBefore, error: propertiesError } = useDefinedProperties(
+    id === 'new' ? null : `spool_type:${id}`,
+    (cause) => `The type's properties could not be loaded: ${message(cause)}`,
+  )
   const [fieldErrors, setFieldErrors] = useState<FieldErrors | undefined>()
 
   useEffect(() => {
@@ -341,22 +344,7 @@ export function TypePage() {
     setSaved(null)
     setDraft(BLANK)
     setMadeId(null)
-    setDefined({})
-    setDefinedBefore({})
     setFieldErrors(undefined)
-    setPropertiesError(null)
-    // Apart from the type, so a failed read leaves the type open (#7951).
-    if (id !== 'new')
-      entityApi.properties(`spool_type:${id}`).then(
-        (own) => {
-          if (!live) return
-          const values = Object.fromEntries(own.map((p) => [p.key, p.value]))
-          // A key typed before the read answered keeps what was typed.
-          setDefined((typed) => ({ ...values, ...typed }))
-          setDefinedBefore(values)
-        },
-        (cause: unknown) => live && setPropertiesError(`The type's properties could not be loaded: ${message(cause)}`),
-      )
     Promise.all([
       id === 'new' ? Promise.resolve(null) : getType(id),
       listCatalog('materials'),
