@@ -144,6 +144,9 @@ class FlowWaiting(BaseModel):
     resolved_at: int | None = None
     #: The execution whose write parked it, set by the store, as on `FlowStep`.
     workflow_run_id: str | None = None
+    #: The execution whose write resolved it, set by the store (#7413): a Reset whose
+    #: commit was lost keeps what its new execution resolved since.
+    resolved_by: str | None = None
     #: An approval outside the run's grant (#2482): where it waits now, `parent` (the
     #: starter session) until `hop_until`, then `person`; None for one parked before.
     hop: Hop | None = None

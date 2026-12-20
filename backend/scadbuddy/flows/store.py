@@ -1449,7 +1449,12 @@ class FlowStore:
             waiting = [w for w in run.waiting_on if w.call_id != write.waiting_remove]
             done = _done(row)
             done += [
-                w.model_copy(update={"resolved_at": write.history_length})
+                w.model_copy(
+                    update={
+                        "resolved_at": write.history_length,
+                        "resolved_by": write.workflow_run_id,
+                    }
+                )
                 for w in run.waiting_on
                 if w.call_id == write.waiting_remove
             ]
@@ -1533,8 +1538,11 @@ class FlowStore:
 
             def own(record: FlowStep | FlowWaiting) -> bool:
                 # Written by the new execution already: this Reset landed on an earlier
-                # attempt whose commit was lost, and the execution has run since.
-                return record.workflow_run_id == current
+                # attempt whose commit was lost, and the execution has run since. An
+                # entry it resolved stays resolved: the run has taken that answer.
+                return record.workflow_run_id == current or (
+                    isinstance(record, FlowWaiting) and record.resolved_by == current
+                )
 
             # Temporal keeps the history up to the reset task's started event and does
             # that task again (with new randomness): what was recorded in it or after
@@ -1569,7 +1577,7 @@ class FlowStore:
                 if w.resolved_at is not None and w.resolved_at < redone:
                     done.append(w)
                 else:
-                    waiting.append(w.model_copy(update={"resolved_at": None}))
+                    waiting.append(w.model_copy(update={"resolved_at": None, "resolved_by": None}))
             updated = conn.execute(
                 "UPDATE workflow_runs SET status = %s, waiting_on = %s, waiting_done = %s,"
                 " steps = %s, result = NULL, result_value = NULL, result_truncated = false,"

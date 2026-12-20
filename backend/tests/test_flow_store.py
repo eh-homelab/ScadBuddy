@@ -834,6 +834,33 @@ async def test_a_run_that_ends_cancels_its_open_tasks_before_its_own_event(
     assert len(first) == 2 and isinstance(last, FlowRunEvent)
 
 
+async def test_a_retried_reset_keeps_an_answer_the_new_execution_took(store: FlowStore) -> None:
+    """#7413 case 2: the Reset landed but its commit was lost, and the new execution took
+    the answer to a call parked before the point. The retry keeps the call answered and
+    its task's answer, which the run has already used."""
+    await started(store)
+    tasks = opened(store, "x")
+    await park(store, "x", 10)
+    attempts: list[str] = []
+
+    async def reset() -> str:
+        attempts.append("reset")
+        if len(attempts) == 1:
+            raise TimeoutError
+        return "wr2"
+
+    with pytest.raises(TimeoutError):
+        await store.reset_run("r1", replaced="wr1", point=15, request_id="q", reset=reset)
+    await store.project(
+        ProjectionWrite(run_id="r1", workflow_run_id="wr2", waiting_remove="x", history_length=30)
+    )
+    tasks.mark_answered("x", {"ok": True}, None, "wr2", final=True)
+    run = await store.reset_run("r1", replaced="wr1", point=15, request_id="q", reset=reset)
+    assert run is not None and (run.status, run.waiting_on) == ("running", [])
+    held = tasks.get("x")
+    assert held is not None and (held.state, held.answer) == ("answered", {"ok": True})
+
+
 async def test_a_reset_matches_the_runs_tasks_before_its_own_event(
     store: FlowStore, events: Events
 ) -> None:
