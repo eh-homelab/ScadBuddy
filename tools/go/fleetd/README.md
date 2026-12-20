@@ -599,6 +599,8 @@ many commands wait. Only when that count is above zero does fleetd list them
    from stdin and pastes `claude -- "$(tmux show-buffer -b <buffer> && tmux delete-buffer -b <buffer>)"`
    (`internal/tmux` `NewSession`), so Claude Code starts with the prompt as its first message,
    and neither the pasted line, the shell's history nor its line editor gets any of the prompt.
+   The line needs a shell that expands `"$(…)"`: measured with bash and `zsh -f` under tmux 3.4
+   (2026-12-19); fish before 3.4 does not expand it ([fish 3.4.0 release notes](https://fishshell.com/docs/current/relnotes.html)). The shell drops the prompt's trailing new lines.
    The prompt is still an argument of the `claude` process: another user of the machine can read
    it with `ps`. A fleetd older than #10869 ignores a spawn's prompt and starts Claude Code with
    none. A capture (#9904, the session page's read-only Terminal view)
