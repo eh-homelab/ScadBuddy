@@ -71,6 +71,7 @@ from scadbuddy.store.content import ContentStore
 from scadbuddy.store.content_models import BlobScope
 from scadbuddy.store.refs import BlobRefs
 from tests.bambuddy.conftest import recording
+from tests.bambuddy.test_nozzle_plan import h2c
 from tests.conftest import PgPool
 from tests.orders.test_quote import (
     BY,
@@ -798,6 +799,17 @@ def test_the_nozzle_flow_comes_from_the_printers_status(shop: Shop) -> None:
     assert [(n.size, n.flow) for n in choices.nozzles] == [("0.4", "high_flow")] * 2
     assert (choices.tier, choices.process_name) == ("standard", None)
     assert choices.bed_type == "Textured PEI Plate"
+
+
+def test_each_slot_takes_the_side_the_back_office_would_keep(shop: Shop) -> None:
+    """#8100: the variant is sliced on the nozzles the back office plans for spools of its
+    filaments. PLA and PETG cannot share a hotend, so each takes a side; with the Track
+    Switch fitted the back office keeps those sides, and so do the choices. Without it the
+    back office lets the slicer group them, and the choices name no side."""
+    switch = _planned_choices(shop, StoredSettings(), PrinterOpening(status=h2c()))
+    assert switch.sides == {1: "L", 2: "R"}
+    wired = _planned_choices(shop, StoredSettings(), PrinterOpening(status=h2c(switch=False)))
+    assert wired.sides == {}
 
 
 def test_a_kept_opening_reads_the_plate_remembered_after_it(shop: Shop) -> None:

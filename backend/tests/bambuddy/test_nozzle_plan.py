@@ -17,9 +17,12 @@ from scadbuddy.bambuddy.filaments import FilamentPlan, family
 from scadbuddy.bambuddy.models import NozzleChoice, PrinterStatus, Spool, SpoolAssignment
 from scadbuddy.bambuddy.nozzle_plan import (
     PlanInput,
+    plan_for,
     plan_inputs,
     plan_nozzles,
+    resting_side,
     spool_name,
+    stock_sides,
 )
 from scadbuddy.bambuddy.resolver import PrintChoices
 from scadbuddy.render.bambu3mf import FilamentMap, state_nozzles
@@ -243,3 +246,46 @@ def test_a_map_of_another_length_is_not_written() -> None:
 def test_the_choices_carry_sides_chosen_by_hand() -> None:
     choices = PrintChoices.model_validate({"nozzles": [{"size": "0.4"}], "sides": {"2": "L"}})
     assert choices.sides == {2: "L"}
+
+
+def test_a_slot_with_no_spool_rests_where_a_loaded_tray_of_it_rests() -> None:
+    """#8100: a storefront price's slot has no spool. It rests where a loaded tray of its
+    material's family and colour rests, as the spool the back office picks from the
+    loaded trays would."""
+    status = h2c()
+
+    assert resting_side(status, "PLA", "#EC008C") == LEFT  # AMS 2, inlet A
+    assert resting_side(status, "PLA Basic", "#27272C") == RIGHT  # AMS 0, inlet B
+    assert resting_side(status, "PETG", "#27272C") is None  # no PETG is loaded
+    assert resting_side(status, "PLA", "#3F8E43") is None  # no green is loaded
+    assert resting_side(None, "PLA", "#EC008C") is None
+
+
+MAGENTA = PlanInput(1, "PLA", "#EC008C", rests=LEFT)
+PLUM = PlanInput(3, "PLA", "#720062", rests=LEFT)
+
+
+def test_a_storefront_slice_names_the_sides_the_back_office_keeps() -> None:
+    """#8100: with the switch, a plan on both sides keeps them, so the slice names them;
+    without it the back office lets the slicer group the filaments, and so does the slice."""
+    black = replace(BLACK, rests=RIGHT)
+
+    assert stock_sides(h2c(), HF, [MAGENTA, black, PLUM]) == {1: "L", 2: "R", 3: "L"}
+    assert stock_sides(h2c(switch=False), HF, [MAGENTA, black, PLUM]) == {}
+    # One side used: the back office offers the slicer only that side.
+    assert stock_sides(h2c(switch=False), HF, [MAGENTA, PLUM]) == {1: "L", 3: "L"}
+    # A side chosen by hand (a remembered choice) wins, as in the back office.
+    assert stock_sides(h2c(), HF, [MAGENTA, black, PLUM], {3: "R"}) == {1: "L", 2: "R", 3: "R"}
+    assert stock_sides(None, HF, [MAGENTA, black]) == {}
+
+
+async def test_a_plan_with_no_spool_plans_the_sides_chosen() -> None:
+    """#8100: a storefront price's plan names no spool; the sides its choices name are
+    planned by hand, so a one-plate slice keeps them."""
+    plan = await plan_for(None, h2c(), 1, FilamentPlan(ids="sb"), HF, {1: "L", 2: "R"})
+
+    assert plan is not None
+    assert [(s.slot_id, s.side, s.by_hand) for s in plan.slots] == [(1, "L", True), (2, "R", True)]
+    stated = plan.stated_map(2, one_plate=True)
+    assert stated is not None and stated.pinned
+    assert await plan_for(None, h2c(), 1, FilamentPlan(ids="sb"), HF) is None
