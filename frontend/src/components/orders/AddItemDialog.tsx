@@ -300,9 +300,15 @@ export function AddItemDialog({
     }
   }
 
+  const failure = error ?? models.error?.message
+  const alerted = Boolean((confirm && confirming) || failure)
+
   return (
     <Dialog open={open} onOpenChange={(next) => !next && !busy && onClose()}>
-      <DialogContent className={source === 'recent' || source === 'past' ? 'sm:max-w-2xl' : 'sm:max-w-lg'}>
+      {/* The body scrolls between a fixed header and footer, so the actions stay on screen (#7429). */}
+      <DialogContent
+        className={`${alerted ? 'grid-rows-[auto_minmax(0,1fr)_auto_auto]' : 'grid-rows-[auto_minmax(0,1fr)_auto]'} ${source === 'recent' || source === 'past' ? 'sm:max-w-3xl' : 'sm:max-w-lg'}`}
+      >
         <DialogHeader>
           <DialogTitle>{revise ? 'New revision' : 'Add item'}</DialogTitle>
           <DialogDescription>
@@ -319,9 +325,9 @@ export function AddItemDialog({
                       : 'A template becomes a line item of this order, pinned to one revision and its settings.'}
           </DialogDescription>
         </DialogHeader>
-        <div className="flex min-w-0 flex-col gap-3">
+        <div className="-mx-1 flex min-h-0 min-w-0 flex-col gap-3 overflow-y-auto px-1 py-0.5" data-testid="add-item-body">
           {!revise && (
-            <div className="flex gap-2" role="group" aria-label="Kind of item">
+            <div className="flex flex-wrap gap-2" role="group" aria-label="Kind of item">
               <Button type="button" size="sm" variant={source === 'template' ? 'secondary' : 'outline'} aria-pressed={source === 'template'} onClick={() => pickSource('template')}>
                 From a template
               </Button>
@@ -363,7 +369,7 @@ export function AddItemDialog({
           )}
           {source === 'past' && (
             <>
-              <PastPrintsPicker open={open} picked={archive} disabled={busy} onPick={(next) => {
+              <PastPrintsPicker open={open} picked={archive} disabled={busy} scrolls={false} onPick={(next) => {
                 setArchive(next)
                 setError(null)
               }} />
@@ -503,17 +509,22 @@ export function AddItemDialog({
 
           {source === 'template' && model && choice && choice !== CURRENT && !revise && <RoughEstimate outputId={choice} idPrefix="add-item-estimate" />}
 
-          {confirm && confirming && (
-            <p role="alert" aria-label="Confirm the change" className="rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-[13px]">
-              {(revise ? reviseWarning : afterAcceptanceWarning)(order ?? { number: 'This order', status: 'accepted' })}
-            </p>
-          )}
-          {(error ?? models.error?.message) && (
-            <p role="alert" className="text-[13px] text-warn">
-              {error ?? `Could not load the catalogue: ${models.error?.message}`}
-            </p>
-          )}
         </div>
+        {/* Outside the scrolling body, so a warning or an error is on screen whenever the buttons are. */}
+        {alerted && (
+          <div className="flex min-w-0 flex-col gap-2" data-testid="add-item-alerts">
+            {confirm && confirming && (
+              <p role="alert" aria-label="Confirm the change" className="rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-[13px]">
+                {(revise ? reviseWarning : afterAcceptanceWarning)(order ?? { number: 'This order', status: 'accepted' })}
+              </p>
+            )}
+            {failure && (
+              <p role="alert" className="text-[13px] text-warn">
+                {error ?? `Could not load the catalogue: ${models.error?.message}`}
+              </p>
+            )}
+          </div>
+        )}
         <DialogFooter>
           <Button type="button" variant="outline" disabled={busy} onClick={confirming ? () => setConfirming(false) : onClose}>
             {confirming ? 'Back' : 'Cancel'}
