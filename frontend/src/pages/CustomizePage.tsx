@@ -18,6 +18,7 @@ import { FlyoutHeader, FullscreenButton, ParametersButton } from '../components/
 import { ModelLibrariesButton } from '../components/ModelLibrariesButton'
 import { PreviewGallery } from '../components/media/PreviewGallery'
 import { ParameterPanel } from '../components/ParameterPanel'
+import { useStoredFlag } from '../lib/advanced'
 import { RawInputs } from '../components/RawInputs'
 import { RenderDiagnostics } from '../components/RenderDiagnostics'
 import { PresetPicker, type OfferedPreset, type SelectedElsewhere } from '../components/PresetPicker'
@@ -81,6 +82,8 @@ import {
 const BANNER = 'flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b px-3 py-2 text-xs'
 /** A line under the preview: what the render says. */
 const STRIP = 'border-t px-3 py-2 text-xs'
+/** #1025 — `'1'` while the model page's parameter panel is folded away. */
+export const PARAMS_HIDDEN_KEY = 'scadbuddy.customize.parametersHidden'
 /** A warning's colours, on a banner or a strip. */
 const WARN = 'border-destructive/40 bg-destructive/10 text-destructive'
 
@@ -598,10 +601,23 @@ export function CustomizePage() {
   // #254 — the parameter the agent last touched: the panel shows its tab, and the row
   // gets the highlight once it is on screen.
   const [reveal, setReveal] = useState<{ name: string } | undefined>(undefined)
-  const showTouched = useCallback((name: string) => {
-    setReveal({ name })
-    touchAfterRender(() => findParamRow(name))
-  }, [])
+  // #1025 — the parameter panel folded away, remembered per browser. A parameter shown to
+  // the user (the agent's touch, "Show the field") unfolds it first.
+  const [paramsHidden, setParamsHidden] = useStoredFlag(PARAMS_HIDDEN_KEY)
+  const revealParam = useCallback(
+    (name: string) => {
+      setParamsHidden(false)
+      setReveal({ name })
+    },
+    [setParamsHidden],
+  )
+  const showTouched = useCallback(
+    (name: string) => {
+      revealParam(name)
+      touchAfterRender(() => findParamRow(name))
+    },
+    [revealParam],
+  )
 
   const live = useLatest({
     slug,
@@ -1307,6 +1323,9 @@ export function CustomizePage() {
     />
   )
 
+  // The narrow rail only where the generated form is the column (not a template UI's).
+  const paramsFolded = paramsHidden && !full && !choosing && !templateUi
+
   return (
     // #971 — `short:` scrolls the stacked page on a short window, and #1741 `phone:` at a
     // phone's width; full screen is the view
@@ -1508,7 +1527,9 @@ export function CustomizePage() {
             ? `bg-background [--sb-flyout:100%] md:[--sb-flyout:360px] ${
                 fullscreen.mode === 'window' ? 'fixed inset-0 z-40' : 'relative'
               }`
-            : 'lg:grid-cols-[minmax(300px,360px)_minmax(0,1fr)]'
+            : paramsFolded
+              ? 'lg:grid-cols-[2.75rem_minmax(0,1fr)]'
+              : 'lg:grid-cols-[minmax(300px,360px)_minmax(0,1fr)]'
         }`}
       >
         <PortalContainer value={full ? workspaceElement : null}>
@@ -1543,6 +1564,9 @@ export function CustomizePage() {
               reveal={reveal}
               rendered={renderedOutput}
               growsWithPage={!full}
+              collapsed={paramsHidden}
+              onCollapsedChange={full ? undefined : setParamsHidden}
+              presetName={presetInUse?.name}
               missingFonts={fontRefusal}
               onFontInstalled={() => {
                 fontsState.reload()
@@ -1613,7 +1637,7 @@ export function CustomizePage() {
           {invalid && !templateUi && unrenderable && (
             <p role="status" data-testid="render-blocked" className={`${STRIP} ${WARN}`}>
               Not rendering: {invalid}{' '}
-              <Button type="button" size="xs" variant="outline" onClick={() => setReveal({ name: unrenderable.name })}>
+              <Button type="button" size="xs" variant="outline" onClick={() => revealParam(unrenderable.name)}>
                 Show the field
               </Button>
             </p>
