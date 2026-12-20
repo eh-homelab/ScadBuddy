@@ -527,7 +527,7 @@ func wantBadInput(t *testing.T, err error) {
 }
 
 // #10948: an edited received date moves the spool's created event with the unit's receive
-// move, and is refused once it would fall after another of the spool's events.
+// move, never past now, and is refused once it would fall after another of the spool's events.
 func TestAnEditedReceivedDateMovesTheSpoolsCreatedEvent(t *testing.T) {
 	f := newFixture(t)
 	day := time.Date(2026, 11, 3, 0, 0, 0, 0, time.UTC)
@@ -539,6 +539,17 @@ func TestAnEditedReceivedDateMovesTheSpoolsCreatedEvent(t *testing.T) {
 	}
 	if at := createdAt(f, unit.ID); !at.Equal(earlier) {
 		t.Fatalf("created event at %v, want %v", at, earlier)
+	}
+
+	ahead := time.Now().Add(store.ReceivedAhead / 2)
+	if err := editReceivedAt(f, unit.ID, ahead); err != nil {
+		t.Fatal(err)
+	}
+	if at := createdAt(f, unit.ID); at.After(time.Now()) {
+		t.Fatalf("an edit to %v put the created event in the future, at %v", ahead, at)
+	}
+	if err := editReceivedAt(f, unit.ID, earlier); err != nil {
+		t.Fatal(err)
 	}
 
 	weighed := day.AddDate(0, 0, 1)

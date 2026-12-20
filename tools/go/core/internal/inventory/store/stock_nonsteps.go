@@ -107,34 +107,30 @@ func SetReceivedAt(ctx context.Context, tx pgx.Tx, t Target, at time.Time) error
 }
 
 // moveSpoolCreated dates the `created` event of the unit's spool at at, as CreateSpool booked
-// it at the unit's received_at, so the spool's history starts on the edited day (#10948). A
-// date after another of the spool's events is refused, bad_input: the ledger would read out
-// of order.
+// it at the unit's received_at, so the spool's history starts on the edited day (#10948). An
+// at after now is booked at now, as the receive path books it (#9900). A date not before
+// another of the spool's events is refused, bad_input: the ledger would read out of order.
 func moveSpoolCreated(ctx context.Context, tx pgx.Tx, unitID string, at time.Time) error {
 	rows, err := tx.Query(ctx, `SELECT id::text FROM filament_spools WHERE unit_id = $1::uuid ORDER BY id FOR UPDATE`, unitID)
 	if err != nil {
 		return err
 	}
 	spools, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
+	if err != nil || len(spools) == 0 {
 		return err
 	}
-	for _, spoolID := range spools {
-		var next *time.Time
-		if err := tx.QueryRow(ctx, `SELECT min(at) FROM filament_spool_events
-			WHERE spool_id = $1::uuid AND kind <> 'created'`, spoolID).Scan(&next); err != nil {
-			return err
-		}
-		if next != nil && !at.Before(*next) {
-			return badInput("received_at is not before this unit's spool's first event since its creation (%s)",
-				next.UTC().Format(time.RFC3339))
-		}
-		if _, err := tx.Exec(ctx, `UPDATE filament_spool_events SET at = least($1, clock_timestamp())
-			WHERE spool_id = $2::uuid AND kind = 'created'`, at, spoolID); err != nil {
-			return err
-		}
+	var next *time.Time
+	if err := tx.QueryRow(ctx, `SELECT min(at) FROM filament_spool_events
+		WHERE spool_id = ANY($1::uuid[]) AND kind <> 'created'`, spools).Scan(&next); err != nil {
+		return err
 	}
-	return nil
+	if next != nil && !at.Before(*next) {
+		return badInput("received_at is not before this unit's spool's first event since its creation (%s)",
+			next.UTC().Format(time.RFC3339))
+	}
+	_, err = tx.Exec(ctx, `UPDATE filament_spool_events SET at = least($1, clock_timestamp())
+		WHERE spool_id = ANY($2::uuid[]) AND kind = 'created'`, at, spools)
+	return err
 }
 
 // UpdateUnit is phase 2 update_unit's name and serial (C30): the unit locked as
