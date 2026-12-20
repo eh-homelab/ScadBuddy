@@ -901,6 +901,10 @@ function setUnitStatus(unitId: string, body: S['UnitStatusInput']): MockUnit {
   if (unit.installed_in_unit_id) throw new Refused(409, 'unit_installed', 'the unit is fitted in another unit')
   const from = unit.status
   const to = body.status
+  const item = findItem(unit.item_id)
+  if (to === 'sold' && from !== 'sold' && !(item.saleable ?? kindOf(item.kind_id)!.saleable)) {
+    throw new Refused(409, 'not_saleable', `the item is not for sale: ${unit.item_id}`)
+  }
   if (from === to) return unit
   if (from === 'in_stock') move({ item_id: unit.item_id, unit_id: unit.id, kind: STATUS_MOVE[to]!, qty: '-1', unit_cost: unit.cost, cost_unknown: unit.cost_unknown, reason: body.note ?? '' })
   else if (to === 'in_stock') move({ item_id: unit.item_id, unit_id: unit.id, kind: 'return', qty: '1', unit_cost: unit.cost, cost_unknown: unit.cost_unknown, reason: body.note ?? '' })

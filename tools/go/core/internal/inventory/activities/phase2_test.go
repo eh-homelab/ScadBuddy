@@ -65,7 +65,7 @@ func TestUseAndStatusNameAnEntity(t *testing.T) {
 	if movesOf(used)[0]["entity_id"] == nil {
 		t.Fatalf("%v", used)
 	}
-	nozzle := item(f, "nozzle", "0.2")
+	nozzle := id(f.call("inventory.ItemCreate", 201, nil, map[string]any{"kind_id": "nozzle", "name": "0.2", "saleable": true}))
 	unit := id(f.call("inventory.ReceiveUnits", 201, p("item_id", nozzle), map[string]any{"count": 1})["units"].([]any)[0].(map[string]any))
 	f.call("inventory.UnitStatus", 200, p("unit_id", unit), map[string]any{"status": "sold", "entity": ref})
 	moves := movesOf(f.read("/moves?unit_id="+unit, 200))

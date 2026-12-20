@@ -506,6 +506,16 @@ func (Stock) SetUnitStatus(ctx context.Context, tx pgx.Tx, unitID string, in wir
 	if installed != nil {
 		return wire.Unit{}, unitInstalled(unitID)
 	}
+	if in.Status == "sold" && status != "sold" {
+		var saleable bool
+		if err := tx.QueryRow(ctx, `SELECT coalesce(i.saleable, k.saleable) FROM items i
+			JOIN item_kinds k ON k.id = i.kind_id WHERE i.id = $1::uuid`, itemID).Scan(&saleable); err != nil {
+			return wire.Unit{}, err
+		}
+		if !saleable {
+			return wire.Unit{}, notSaleable(itemID)
+		}
+	}
 	wasIn, nowIn := status == "in_stock", in.Status == "in_stock"
 	if wasIn == nowIn && (in.Entity != nil || in.Note != "") {
 		return wire.Unit{}, badInput("a change from %s to %s writes no move, so it keeps no entity or note", status, in.Status)

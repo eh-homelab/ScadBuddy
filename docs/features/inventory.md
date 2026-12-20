@@ -174,7 +174,8 @@ read in the page's snapshot (#11028, #11035).
 
 An item's attributes are entity properties, files and links (`entities/`): the item, lot and
 unit are entity kinds (`entities/registry.py`). `part` is not (R-P2-18).
-`saleable` is stored and shown only. Refusing to sell is phase 6 (#7071).
+A unit's change to `sold` is 409 `not_saleable` when its item is not for sale: the item's
+`saleable`, else its kind's (`store/stock_steps.go` `SetUnitStatus`, #8222).
 
 ### Offers and price points
 

@@ -469,11 +469,12 @@ async def patch_unit(
         "move, so a change that writes none refuses them (422 `bad_input`). That includes a "
         "repeat of a change the unit already made: to resend one whose answer was lost, send "
         "the same `Idempotency-Key`, which answers the first change. A unit fitted in "
-        "another is 409 `unit_installed`."
+        "another is 409 `unit_installed`. A change to `sold` of a unit whose item is not "
+        "for sale (the item's `effective_saleable`) is 409 `not_saleable`."
     ),
     responses=write_codes(
         (404, "`unit_not_found` or `entity_not_found`"),
-        (409, "`unit_installed`, `step_not_applicable` or `handler_not_built`"),
+        (409, "`unit_installed`, `not_saleable`, `step_not_applicable` or `handler_not_built`"),
         (422, "`bad_input`, " + _ENTITY),
     ),
 )

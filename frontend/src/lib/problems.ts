@@ -71,6 +71,7 @@ const INVENTORY_MESSAGES: Record<string, string> = {
   item_exists: 'An item of this kind already has that name. Choose another name.',
   lot_empty: 'That lot has no stock on hand. Take from another lot.',
   unit_installed: 'The unit is fitted in another unit. Take it out first.',
+  not_saleable: 'This item is not for sale. Turn on "For sale" on the item or its kind first.',
   serial_exists: 'Another unit of this item has that serial.',
   filament_item_refused: 'Filament is kept on the Filament pages, not here.',
   step_not_applicable: 'This item cannot do that: its kind has no such step.',
