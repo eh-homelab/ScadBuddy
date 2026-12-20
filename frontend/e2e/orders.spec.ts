@@ -237,6 +237,28 @@ test.describe('orders', () => {
     await expect(page.getByRole('table', { name: 'Line items' }).getByRole('button', { name: 'Ball Maze' })).toBeVisible()
   })
 
+  // #10958 — in a short window the Add item dialog's body scrolls, and its actions, the
+  // confirm warning on an accepted order included, stay on screen.
+  test('the Add item dialog keeps its actions on screen in a short window', async ({ page }) => {
+    await page.setViewportSize({ width: 600, height: 500 })
+    await page.goto('/orders')
+    await page.getByRole('link', { name: 'ORD-2026-2', exact: true }).click()
+    await expect(page.getByRole('heading', { name: 'ORD-2026-2', exact: true })).toBeVisible()
+    await page.getByRole('button', { name: 'Add product' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Add item' })
+    await dialog.getByRole('button', { name: 'Past prints' }).click()
+    await dialog.getByTestId('past-9103').click()
+    const body = dialog.getByTestId('add-item-body')
+    expect(await body.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true)
+    const add = dialog.getByRole('button', { name: 'Add item' })
+    await expect(add).toBeInViewport()
+
+    await add.click()
+    await expect(dialog.getByRole('alert', { name: 'Confirm the change' })).toBeInViewport()
+    await expect(dialog.getByRole('button', { name: 'Change the accepted order' })).toBeInViewport()
+    expect(await body.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true)
+  })
+
   // #5280 — a design request goes through a revision the customer accepts, then a quote,
   // to approved (design first).
   test('a design request through a revision to approved (#5280)', async ({ page }) => {
