@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ClockIcon, FolderKanbanIcon, LayoutGridIcon, ListIcon, PrinterIcon, SearchIcon, SparklesIcon } from 'lucide-react'
 import { api } from '../../api/client'
 import { searchLibraryRanked, type LibrarySearchType } from '../../api/librarySearch'
@@ -136,6 +136,8 @@ export function BrowseLibraryDialog({
   const scopeId = place.kind === 'folder' && !everywhere ? place.id : null
   const key = JSON.stringify([place, words, typeFilter, scopeId, attempt])
   const pathOf = (id: number | null) => ancestry(folders, id).map((folder) => folder.name)
+  // The running "Show more" search, aborted when the shown list changes or the dialog goes.
+  const moreRead = useRef<AbortController | null>(null)
 
   async function search(signal: AbortSignal, cursor?: string): Promise<Shown> {
     const q = words.join(' ')
@@ -181,8 +183,10 @@ export function BrowseLibraryDialog({
       api.listLibraryPage({ folderId: place.id, all: true }, { limit: FOLDER_PAGE }).then(
         (listing) => {
           if (!live) return
-          const path = pathOf(place.id)
-          setFolders(listing.folders ?? [])
+          // The listing's own tree: this answer can come before the dialog's tree read.
+          const tree = listing.folders ?? []
+          const path = ancestry(tree, place.id).map((folder) => folder.name)
+          setFolders(tree)
           setTreeFailed(false)
           const files = listing.files ?? []
           setShown({ key, rows: files.map((entry) => ({ file: fromEntry(entry, path), matches: [] })), after: files.at(-1)?.id ?? null, cursor: null, total: listing.total })
@@ -209,12 +213,17 @@ export function BrowseLibraryDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, open])
 
+  useEffect(() => () => moreRead.current?.abort(), [key, open])
+
   async function showMore() {
     if (!shown) return
+    const controller = new AbortController()
+    moreRead.current?.abort()
+    moreRead.current = controller
     setLoadingMore(true)
     try {
       if (shown.cursor) {
-        const next = await search(new AbortController().signal, shown.cursor)
+        const next = await search(controller.signal, shown.cursor)
         setShown((now) => (now && now.key === key ? { ...now, rows: [...now.rows, ...next.rows], cursor: next.cursor } : now))
       } else if (shown.after !== null && place.kind === 'folder') {
         const listing = await api.listLibraryPage({ folderId: place.id, all: true }, { limit: FOLDER_PAGE, after: shown.after })
@@ -227,8 +236,9 @@ export function BrowseLibraryDialog({
         )
       }
     } catch (caught) {
-      setError({ key, message: caught instanceof Error ? caught.message : String(caught) })
+      if (!controller.signal.aborted) setError({ key, message: caught instanceof Error ? caught.message : String(caught) })
     } finally {
+      if (moreRead.current === controller) moreRead.current = null
       setLoadingMore(false)
     }
   }
