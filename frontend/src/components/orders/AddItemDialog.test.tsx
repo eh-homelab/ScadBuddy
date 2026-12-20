@@ -127,6 +127,23 @@ describe('AddItemDialog (#4251)', () => {
     expect(order.items.at(-1)?.origin_archive_ids).toEqual([9101, 9102])
   })
 
+  it('marks the picked past print, names each in full and keeps the actions outside the scrolling body (#7429)', async () => {
+    const { user } = renderPage(<AddItemDialog open orderId={ORDER_DRAFT} onAdded={() => {}} onClose={() => {}} />)
+    const dialog = screen.getByRole('dialog', { name: 'Add item' })
+    await user.click(within(dialog).getByRole('button', { name: 'Past prints' }))
+    const row = await within(dialog).findByTestId('past-9102')
+    expect(within(dialog).queryByTestId('past-picked-mark')).toBeNull()
+    await user.click(row)
+    expect(row).toHaveAttribute('aria-pressed', 'true')
+    expect(within(row).getByTestId('past-picked-mark')).toBeInTheDocument()
+    const name = row.querySelector('[title]')
+    expect(name?.getAttribute('title')).toBe(name?.textContent)
+    const body = within(dialog).getByTestId('add-item-body')
+    expect(body).toContainElement(row)
+    expect(body).not.toContainElement(within(dialog).getByRole('button', { name: 'Add item' }))
+    expect(body).not.toContainElement(within(dialog).getByRole('button', { name: 'Cancel' }))
+  })
+
   it("does not send a design request's title as a library file's (#5544)", async () => {
     const add = vi.spyOn(api, 'addOrderItem')
     const onClose = vi.fn()

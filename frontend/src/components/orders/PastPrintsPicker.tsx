@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { Check } from 'lucide-react'
 import { api } from '../../api/client'
 import type { ArchiveOutcome, FarmArchivesQuery } from '../../api/types'
 import { timeAgo } from '../../lib/format'
@@ -167,21 +168,27 @@ export function PastPrintsPicker({
                   aria-pressed={on}
                   disabled={disabled}
                   data-testid={`past-${archive.id}`}
-                  className={`flex w-full flex-col items-start px-3 py-1.5 text-left text-sm hover:bg-muted focus-visible:bg-muted focus-visible:outline-none ${on ? 'bg-muted' : ''}`}
+                  className={`flex w-full items-start gap-2 px-3 py-1.5 text-left text-sm focus-visible:outline-none ${on ? 'bg-primary/10 shadow-[inset_3px_0_0_var(--primary)]' : 'hover:bg-muted focus-visible:bg-muted'}`}
                   onClick={() => onPick(on ? null : archive)}
                 >
-                  <span className="font-medium">{name}</span>
-                  <span className="text-xs text-muted-foreground">
-                    {[
-                      archive.status ?? 'unknown status',
-                      printerName(archive.printer_id),
-                      archive.plate_id ? `plate ${archive.plate_id}` : '',
-                      minutes(archive.actual_time_seconds ?? archive.print_time_seconds),
-                      archive.filament_used_grams ? `${archive.filament_used_grams.toFixed(1)} g` : '',
-                      when ? timeAgo(when) : '',
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')}
+                  <Check aria-hidden="true" data-testid={on ? 'past-picked-mark' : undefined} className={`mt-0.5 size-4 shrink-0 text-primary ${on ? '' : 'invisible'}`} />
+                  <span className="flex min-w-0 flex-1 flex-col">
+                    {/* A long Bambu name wraps anywhere, so its plate part stays on screen (#7429). */}
+                    <span className="font-medium [overflow-wrap:anywhere]" title={name}>
+                      {name}
+                    </span>
+                    <span className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
+                      {[
+                        archive.status ?? 'unknown status',
+                        printerName(archive.printer_id),
+                        archive.plate_id ? `plate ${archive.plate_id}` : '',
+                        minutes(archive.actual_time_seconds ?? archive.print_time_seconds),
+                        archive.filament_used_grams ? `${archive.filament_used_grams.toFixed(1)} g` : '',
+                        when ? timeAgo(when) : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </span>
                   </span>
                 </button>
               </li>

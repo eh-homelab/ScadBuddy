@@ -302,7 +302,10 @@ export function AddItemDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => !next && !busy && onClose()}>
-      <DialogContent className={source === 'recent' || source === 'past' ? 'sm:max-w-2xl' : 'sm:max-w-lg'}>
+      {/* The body scrolls between a fixed header and footer, so the actions stay on screen (#7429). */}
+      <DialogContent
+        className={`grid-rows-[auto_minmax(0,1fr)_auto] ${source === 'recent' || source === 'past' ? 'sm:max-w-3xl' : 'sm:max-w-lg'}`}
+      >
         <DialogHeader>
           <DialogTitle>{revise ? 'New revision' : 'Add item'}</DialogTitle>
           <DialogDescription>
@@ -319,9 +322,9 @@ export function AddItemDialog({
                       : 'A template becomes a line item of this order, pinned to one revision and its settings.'}
           </DialogDescription>
         </DialogHeader>
-        <div className="flex min-w-0 flex-col gap-3">
+        <div className="-mx-1 flex min-h-0 min-w-0 flex-col gap-3 overflow-y-auto px-1 py-0.5" data-testid="add-item-body">
           {!revise && (
-            <div className="flex gap-2" role="group" aria-label="Kind of item">
+            <div className="flex flex-wrap gap-2" role="group" aria-label="Kind of item">
               <Button type="button" size="sm" variant={source === 'template' ? 'secondary' : 'outline'} aria-pressed={source === 'template'} onClick={() => pickSource('template')}>
                 From a template
               </Button>
