@@ -249,14 +249,14 @@ test.describe('orders', () => {
     await dialog.getByRole('button', { name: 'Past prints' }).click()
     await dialog.getByTestId('past-9103').click()
     const body = dialog.getByTestId('add-item-body')
-    expect(await body.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true)
+    await expect.poll(() => body.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true)
     const add = dialog.getByRole('button', { name: 'Add item' })
     await expect(add).toBeInViewport()
 
     await add.click()
     await expect(dialog.getByRole('alert', { name: 'Confirm the change' })).toBeInViewport()
     await expect(dialog.getByRole('button', { name: 'Change the accepted order' })).toBeInViewport()
-    expect(await body.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true)
+    await expect.poll(() => body.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true)
   })
 
   // #5280 — a design request goes through a revision the customer accepts, then a quote,
