@@ -21,7 +21,7 @@ import { Money } from '../../components/inventory/purchasing/Money'
 import { useLineInvoices } from '../../components/inventory/purchasing/useLineInvoices'
 import { activityHref, failed, usePress } from './usePress'
 import { placeName, usePlaces, type Place } from './places'
-import { dayText, dec, foreignCostShown, majorToMinor, minorShown, minorToMajor, packCost, pricedOffer, qtyText, SETTABLE_STATUSES, STATUS_LABELS, unitLabel, valueText } from './format'
+import { arrivedAt, dayStart, dayText, dayValue, dec, foreignCostShown, majorToMinor, minorShown, minorToMajor, packCost, pricedOffer, qtyText, SETTABLE_STATUSES, STATUS_LABELS, unitLabel, valueText } from './format'
 
 
 /** A typed unit cost may keep four places past the currency's own. */
@@ -56,6 +56,15 @@ function Field({ label, children, id }: { label: string; children: ReactNode; id
       <Label htmlFor={id}>{label}</Label>
       {children}
     </div>
+  )
+}
+
+/** #7915 — the day the stock came; empty is today, at the receive's own time. No later day than today. */
+function ArrivedField({ id, value, onChange }: { id: string; value: string; onChange: (day: string) => void }) {
+  return (
+    <Field label="Arrived on" id={id}>
+      <Input id={id} type="date" className="w-40" max={dayValue(new Date())} value={value} onChange={(e) => onChange(e.target.value)} />
+    </Field>
   )
 }
 
@@ -119,6 +128,7 @@ export function LotStock({ item, offers, money, moved, version, onChanged }: { i
   const named = lotAnchored(useHashTarget(!!lots.data))
   const places = usePlaces()
   const [placing, setPlacing] = useState<string | null>(null)
+  const [dating, setDating] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [open, setOpen] = useState<Open>(null)
   const [editing, setEditing] = useState<string | null>(null)
@@ -160,7 +170,28 @@ export function LotStock({ item, offers, money, moved, version, onChanged }: { i
   }
 
   const columns: Column<Lot>[] = [
-    { key: 'received', header: 'Received', cell: (lot) => dayText(lot.received_at) },
+    {
+      key: 'received',
+      header: 'Received',
+      cell: (lot) =>
+        dating === lot.id ? (
+          <LotReceivedEditor
+            lot={lot}
+            onCancel={() => setDating(null)}
+            onSaved={() => {
+              setDating(null)
+              onChanged()
+            }}
+          />
+        ) : (
+          <span className="flex flex-wrap items-center gap-1">
+            {dayText(lot.received_at)}
+            <Button size="xs" variant="ghost" onClick={() => setDating(lot.id)}>
+              Edit date
+            </Button>
+          </span>
+        ),
+    },
     { key: 'qty', header: 'Quantity', className: 'sb-num', cell: (lot) => qtyText(lot.received_qty, item.uom) },
     { key: 'on_hand', header: 'On hand', className: 'sb-num', cell: (lot) => <span className={Number(dec(lot.on_hand)) < 0 ? 'text-warn' : undefined}>{qtyText(lot.on_hand, item.uom)}</span> },
     {
@@ -313,6 +344,45 @@ function LotCostEditor({ lot, money, onCancel, onSaved }: { lot: Lot; money: Sho
   )
 }
 
+/**
+ * #7915 — a lot's received date (`PATCH /inventory/lots/{id}` `received_at`, the start of the
+ * day picked). Its `receive` move moves with it; a day after the lot's first use is refused.
+ */
+function LotReceivedEditor({ lot, onCancel, onSaved }: { lot: Lot; onCancel: () => void; onSaved: () => void }) {
+  const id = useId()
+  const [day, setDay] = useState(dayValue(lot.received_at))
+  const write = useWrite(onSaved)
+
+  function save() {
+    if (day === dayValue(lot.received_at)) return onCancel()
+    const at = dayStart(day)
+    if (at === null) return write.fail('Pick the day the lot came.')
+    const body = { received_at: at }
+    void write.run((o) => inventoryApi.patchLot(lot.id, body, o), 'The received date could not be saved. Try again.', ['patchLot', lot.id, body])
+  }
+
+  return (
+    <span className="flex flex-wrap items-center gap-1">
+      <label htmlFor={`${id}-day`} className="sr-only">
+        Received on
+      </label>
+      <Input id={`${id}-day`} type="date" className="h-7 w-36" max={dayValue(new Date())} value={day} onChange={(e) => setDay(e.target.value)} />
+      <Button size="xs" disabled={write.busy} onClick={save}>
+        Save date
+      </Button>
+      <Button size="xs" variant="ghost" onClick={onCancel}>
+        Cancel
+      </Button>
+      {write.running && <StillWorking id={write.running.id} href={activityHref(write.running.id)} />}
+      {write.error && (
+        <span role="alert" className="w-full text-warn">
+          {write.error}
+        </span>
+      )}
+    </span>
+  )
+}
+
 /** R-P2-38 — a lot's place (`PATCH /inventory/lots/{id}` `location_id`; null clears it). */
 function LotPlaceEditor({ lot, places, onCancel, onSaved }: { lot: Lot; places: Place[]; onCancel: () => void; onSaved: () => void }) {
   const [place, setPlace] = useState<string | null>(lot.location_id)
@@ -370,6 +440,7 @@ function ReceiveLotForm({ item, offer, money, places, onDone }: { item: Item; of
   const [qty, setQty] = useState(offer ? offer.pack_size : '')
   const [cost, setCost] = useState<string | null>(null)
   const [note, setNote] = useState('')
+  const [arrived, setArrived] = useState('')
   const write = useWrite(onDone)
   // Until the person types a cost, it follows the quantity: the newest pack price × qty / pack size.
   const parsedQty = parseDecimal(qty)
@@ -383,7 +454,7 @@ function ReceiveLotForm({ item, offer, money, places, onDone }: { item: Item; of
       total = majorToMinor(shown, money.exponent)
       if (total === null) return write.fail(`Enter the total cost, such as 12.50, with up to ${money.exponent} decimals, or leave it empty.`)
     }
-    const body = { qty: parsedQty, ...(total !== null ? { total_cost_minor: total } : {}), ...(place ? { location_id: place } : {}), note: note.trim() }
+    const body = { qty: parsedQty, ...(total !== null ? { total_cost_minor: total } : {}), ...(place ? { location_id: place } : {}), ...arrivedAt(arrived), note: note.trim() }
     void write.run((o) => inventoryApi.receiveLot(item.id, body, o), 'The lot could not be received. Try again.', ['receiveLot', item.id, body])
   }
 
@@ -395,6 +466,7 @@ function ReceiveLotForm({ item, offer, money, places, onDone }: { item: Item; of
       <Field label={`Total cost (${money.currency ?? 'shop currency'})`} id={`${id}-cost`}>
         <Input id={`${id}-cost`} inputMode="decimal" className="w-28 text-right tabular-nums" value={shown} placeholder="unknown" disabled={!money.currency} onChange={(e) => setCost(e.target.value)} />
       </Field>
+      <ArrivedField id={`${id}-arrived`} value={arrived} onChange={setArrived} />
       <Field label="Place" id={`${id}-place`}>
         <PlaceSelect id={`${id}-place`} label="Place" places={places} value={place} onChange={setPlace} />
       </Field>
@@ -580,6 +652,7 @@ function ReceiveUnitsForm({ item, money, places, onDone }: { item: Item; money: 
   const [count, setCount] = useState('1')
   const [cost, setCost] = useState('')
   const [serials, setSerials] = useState('')
+  const [arrived, setArrived] = useState('')
   const write = useWrite(onDone)
 
   function submit() {
@@ -593,7 +666,7 @@ function ReceiveUnitsForm({ item, money, places, onDone }: { item: Item; money: 
     const listed = serials.split('\n').map((line) => line.trim())
     const named = listed.some((line) => line !== '')
     if (named && listed.length !== n) return write.fail(`Give one serial a line for each of the ${n} units, or none.`)
-    const body = { count: n, ...(each !== null ? { cost_minor: each } : {}), ...(named ? { serials: listed } : {}), ...(place ? { location_id: place } : {}) }
+    const body = { count: n, ...(each !== null ? { cost_minor: each } : {}), ...(named ? { serials: listed } : {}), ...(place ? { location_id: place } : {}), ...arrivedAt(arrived) }
     void write.run((o) => inventoryApi.receiveUnits(item.id, body, o), 'The units could not be received. Try again.', ['receiveUnits', item.id, body])
   }
 
@@ -605,6 +678,7 @@ function ReceiveUnitsForm({ item, money, places, onDone }: { item: Item; money: 
       <Field label={`Cost of one (${money.currency ?? 'shop currency'})`} id={`${id}-cost`}>
         <Input id={`${id}-cost`} inputMode="decimal" className="w-28 text-right tabular-nums" placeholder="unknown" value={cost} disabled={!money.currency} onChange={(e) => setCost(e.target.value)} />
       </Field>
+      <ArrivedField id={`${id}-arrived`} value={arrived} onChange={setArrived} />
       <Field label="Serials, one a line" id={`${id}-serials`}>
         <textarea id={`${id}-serials`} rows={Math.min(Math.max(Number(count) || 1, 1), 6)} className="w-48 rounded-md border bg-transparent px-2 py-1" value={serials} onChange={(e) => setSerials(e.target.value)} />
       </Field>

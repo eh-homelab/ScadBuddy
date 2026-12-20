@@ -91,6 +91,34 @@ export function minorToMajor(minor: string, exponent: number): string {
 /** A date-time as the viewer's day. */
 export const dayText = (at: string) => new Date(at).toLocaleDateString()
 
+const two = (n: number) => String(n).padStart(2, '0')
+
+/** A date-time as the viewer's day in an `<input type="date">`'s form, `2026-09-28`. */
+export function dayValue(at: Date | string): string {
+  const day = new Date(at)
+  return `${day.getFullYear()}-${two(day.getMonth() + 1)}-${two(day.getDate())}`
+}
+
+/**
+ * An `<input type="date">` day as the start of that day where the viewer is, in UTC
+ * (`received_at`, #7915); null for an empty or unreadable day.
+ */
+export function dayStart(day: string): string | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return null
+  const at = new Date(`${day}T00:00`)
+  return Number.isNaN(at.getTime()) ? null : at.toISOString()
+}
+
+/**
+ * The `received_at` a receive form sends for its "Arrived on" day: none for an empty day or
+ * today (the receive's own time), else the day's start.
+ */
+export function arrivedAt(day: string, now = new Date()): { received_at?: string } {
+  if (!day || day === dayValue(now)) return {}
+  const at = dayStart(day)
+  return at ? { received_at: at } : {}
+}
+
 export const STATUS_LABELS: Record<UnitStatus, string> = { in_stock: 'In stock', in_service: 'In service', retired: 'Retired', scrapped: 'Scrapped', sold: 'Sold', ended: 'Ended' }
 /** The statuses a person can choose, as `STATUS_LABELS` orders them. */
 export const SETTABLE_STATUSES = (Object.keys(STATUS_LABELS) as UnitStatus[]).filter((status): status is SettableStatus => status !== 'ended')

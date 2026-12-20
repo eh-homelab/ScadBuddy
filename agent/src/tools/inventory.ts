@@ -417,7 +417,9 @@ export const inventoryTools = [
     name: 'inventory_lot_update',
     label: 'Edit a lot',
     description:
-      "Change a lot's cost, place or note; only what is given changes, and `location_id` null clears the place. " +
+      "Change a lot's cost, place, note or received date; only what is given changes, and `location_id` null clears the place. " +
+      '`received_at` (ISO 8601 with a time zone) moves the lot\'s `receive` move with it; a date after another of the ' +
+      "lot's moves is 422 `bad_input`. " +
       "`unit_cost_minor` (minor units of the shop currency) makes the lot's cost known from now on. No past move " +
       "changes: each move's cost is a snapshot (spec D14) until inventory_lot_recost re-costs the lot's past uses. " +
       'Writes ScadBuddy only.' +
@@ -427,13 +429,14 @@ export const inventoryTools = [
       unit_cost_minor: decimal.optional(),
       location_id: locationId.nullable().optional(),
       note: note.optional(),
+      received_at: z.iso.datetime({ offset: true }).optional(),
     }),
     risk: 'write',
     source: SOURCE,
     routes: ['PATCH /api/v1/inventory/lots/{lot_id}'],
     summarize: ({ lot_id, unit_cost_minor }) => `Edit lot ${lot_id}${unit_cost_minor !== undefined ? `: unit cost ${unit_cost_minor}` : ''}`,
     handler: async ({ lot_id, ...fields }, { backend, callKey }) => {
-      if (empty(fields)) throw new ToolError('nothing to change: give `unit_cost_minor`, `location_id` or `note`')
+      if (empty(fields)) throw new ToolError('nothing to change: give `unit_cost_minor`, `location_id`, `note` or `received_at`')
       return answer(await wrote(backend.PATCH('/api/v1/inventory/lots/{lot_id}', { params: { path: { lot_id } }, body: changes(fields), ...keyed(callKey, 'edit') }), `edit lot ${lot_id}`), 'lot')
     },
   }),
@@ -461,7 +464,8 @@ export const inventoryTools = [
     description:
       '`count` units (1 to 100) in stock, each with a `receive` move, at `cost_minor` each in minor units of the shop ' +
       'currency (unknown when absent). `serials`, when given, has one entry per unit; a serial is unique within the ' +
-      'item (409 `serial_exists`). Only for an item counted in units (409 `wrong_counting`). Writes ScadBuddy only.' +
+      'item (409 `serial_exists`). `received_at` (ISO 8601 with a time zone) is when they came, now when absent. ' +
+      'Only for an item counted in units (409 `wrong_counting`). Writes ScadBuddy only.' +
       INVENTORY_UI_PATH_NOTE,
     input: z.object({
       item_id: itemId,
@@ -470,6 +474,7 @@ export const inventoryTools = [
       serials: z.array(text(200)).max(100).optional(),
       location_id: locationId.optional(),
       name: text(200).optional(),
+      received_at: z.iso.datetime({ offset: true }).optional(),
     }).refine((v) => v.serials === undefined || v.serials.length === v.count, 'serials has one entry per unit'),
     risk: 'write',
     source: SOURCE,
@@ -510,8 +515,10 @@ export const inventoryTools = [
     name: 'inventory_unit_update',
     label: 'Edit a unit',
     description:
-      "Change a unit's name, serial or place; only what is given changes, and `serial` or `location_id` null clears it. " +
-      'A serial is unique within the item (409 `serial_exists`). No stock moves; its status changes with ' +
+      "Change a unit's name, serial, place or received date; only what is given changes, and `serial` or `location_id` " +
+      'null clears it. A serial is unique within the item (409 `serial_exists`). `received_at` (ISO 8601 with a time ' +
+      "zone) moves the unit's `receive` move with it; a date after another of the unit's moves is 422 `bad_input`. " +
+      'No new stock moves; its status changes with ' +
       'inventory_unit_status. Writes ScadBuddy only.' +
       INVENTORY_UI_PATH_NOTE,
     input: z.object({
@@ -519,13 +526,14 @@ export const inventoryTools = [
       name: text(200).optional(),
       serial: text(200).nullable().optional(),
       location_id: locationId.nullable().optional(),
+      received_at: z.iso.datetime({ offset: true }).optional(),
     }),
     risk: 'write',
     source: SOURCE,
     routes: ['PATCH /api/v1/inventory/units/{unit_id}'],
     summarize: ({ unit_id }) => `Edit unit ${unit_id}`,
     handler: async ({ unit_id, ...fields }, { backend, callKey }) => {
-      if (empty(fields)) throw new ToolError('nothing to change: give `name`, `serial` or `location_id`')
+      if (empty(fields)) throw new ToolError('nothing to change: give `name`, `serial`, `location_id` or `received_at`')
       return answer(await wrote(backend.PATCH('/api/v1/inventory/units/{unit_id}', { params: { path: { unit_id } }, body: changes(fields), ...keyed(callKey, 'edit') }), `edit unit ${unit_id}`), 'unit')
     },
   }),

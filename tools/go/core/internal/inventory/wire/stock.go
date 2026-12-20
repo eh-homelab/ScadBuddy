@@ -72,12 +72,12 @@ type ReceiveUnits struct {
 	Serials    []string `json:"serials,omitempty"`
 	LocationID *string  `json:"location_id,omitempty"`
 	Name       string   `json:"name,omitempty"`
+	// ReceivedAt is when the units came (an invoice confirm sets the invoice line's); nil
+	// is the receive's own time.
+	ReceivedAt *time.Time `json:"received_at,omitempty"`
 	// Line is the invoice line the units are received on (origin invoice_line). Only Go
 	// sets it (an invoice confirm): no body decodes it.
 	Line *LineRef `json:"-"`
-	// ReceivedAt is when the units came: the invoice line's received_at. Only Go sets it,
-	// with Line; nil is the receive's own time.
-	ReceivedAt *time.Time `json:"-"`
 }
 
 // LineRef is an invoice line and its invoice.
@@ -146,6 +146,7 @@ type LotPatch struct {
 	UnitCostMinor *Decimal    `json:"unit_cost_minor,omitempty"`
 	LocationID    Opt[string] `json:"location_id,omitzero"`
 	Note          *string     `json:"note,omitempty"`
+	ReceivedAt    *time.Time  `json:"received_at,omitempty"`
 }
 
 // UnitPatch is models.py UnitPatch: serial null or blank clears it, as location_id null
@@ -154,6 +155,7 @@ type UnitPatch struct {
 	Name       *string     `json:"name,omitempty"`
 	Serial     Opt[string] `json:"serial,omitzero"`
 	LocationID Opt[string] `json:"location_id,omitzero"`
+	ReceivedAt *time.Time  `json:"received_at,omitempty"`
 }
 
 // UnitStatusInput is models.py UnitStatusInput.

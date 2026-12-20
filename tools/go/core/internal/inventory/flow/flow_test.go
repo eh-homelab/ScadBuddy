@@ -1550,3 +1550,40 @@ func TestAnIncompleteItemStillTakesStock(t *testing.T) {
 	eq(t, shapes(ms), []shape{{"-4", "500"}})
 	eq(t, onHands(t, pool, item), []string{"6"})
 }
+
+func TestAReceivedDateIsSetAtReceiveAndEditedWithItsMove(t *testing.T) {
+	f, pool := setup(t)
+	nozzle := newItem(t, pool, "nozzle", "0.4")
+	arrived := time.Date(2026, 9, 28, 12, 0, 0, 0, time.UTC)
+
+	unit := out(receiveUnits(f, t, nozzle, wire.ReceiveUnits{Count: 1, ReceivedAt: &arrived})).ok(t)[0]
+
+	eq(t, unit.ReceivedAt.Equal(arrived), true)
+	eq(t, moves(t, pool, store.MoveFilter{UnitID: unit.ID})[0].At.Equal(arrived), true)
+
+	earlier := arrived.AddDate(0, 0, -8)
+	edited := out(run(t, pool, func(ctx context.Context, tx pgx.Tx) (wire.Unit, error) {
+		return f.UnitUpdate(ctx, tx, unit.ID, wire.UnitPatch{ReceivedAt: &earlier}, store.Actor(by))
+	})).ok(t)
+	eq(t, edited.ReceivedAt.Equal(earlier), true)
+	eq(t, moves(t, pool, store.MoveFilter{UnitID: unit.ID})[0].At.Equal(earlier), true)
+
+	// A lot used since its receive takes no date after that use.
+	item := bolt(t, pool)
+	first, _ := twoLots(f, t, item)
+	out(take(f, t, item, "1", wire.UseInput{LotID: &first})).ok(t)
+	lot := out(run(t, pool, func(ctx context.Context, tx pgx.Tx) (wire.Lot, error) {
+		return f.LotUpdate(ctx, tx, first, wire.LotPatch{ReceivedAt: &arrived}, store.Actor(by))
+	})).ok(t)
+	eq(t, lot.ReceivedAt.Equal(arrived), true)
+	late := time.Now().Add(time.Hour)
+	_, refused := run(t, pool, func(ctx context.Context, tx pgx.Tx) (wire.Lot, error) {
+		return f.LotUpdate(ctx, tx, first, wire.LotPatch{ReceivedAt: &late}, store.Actor(by))
+	})
+	wantRefused(t, refused, 422, "bad_input")
+	for _, m := range moves(t, pool, store.MoveFilter{LotID: first}) {
+		if m.Kind == "receive" && !m.At.Equal(arrived) {
+			t.Fatalf("the refused edit moved the receive: %+v", m)
+		}
+	}
+}
