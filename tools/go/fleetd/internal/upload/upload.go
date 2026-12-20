@@ -116,7 +116,7 @@ type Uploader struct {
 	machine string
 	o       Options
 	loaded  bool
-	states  map[string]registry.FileState
+	states  map[string]coreState
 	// done is each file's stat when all of it was in core: an unchanged file is not read.
 	done map[string]stamp
 	// unknown is when core last answered unknown-session for a session.
@@ -158,7 +158,7 @@ func New(api API, machine string, o Options) *Uploader {
 	if o.BackfillTurn <= 0 {
 		o.BackfillTurn = DefaultBackfillTurn
 	}
-	return &Uploader{api: api, machine: machine, o: o, states: map[string]registry.FileState{},
+	return &Uploader{api: api, machine: machine, o: o, states: map[string]coreState{},
 		done: map[string]stamp{}, unknown: map[string]time.Time{}, refused: map[string]time.Time{},
 		refusedLive: map[string]stamp{}, held: map[string]bool{}, now: time.Now, sleep: sleepCtx, sent: func(discover.File) {}}
 }
@@ -381,7 +381,7 @@ func (u *Uploader) holder(f discover.File) string {
 }
 
 func (u *Uploader) load(ctx context.Context) error {
-	states := map[string]registry.FileState{}
+	states := map[string]coreState{}
 	var after int64
 	for {
 		var list []registry.FileState
@@ -394,7 +394,7 @@ func (u *Uploader) load(ctx context.Context) error {
 			return err
 		}
 		for _, s := range list {
-			states[key(s.SessionID, s.Path)] = s
+			states[key(s.SessionID, s.Path)] = stateOf(s)
 			u.held[s.SessionID] = true
 			after = max(after, s.ID)
 		}
@@ -469,13 +469,47 @@ type doneEntry struct {
 	SHA256     string `json:"file_sha256,omitempty"`
 }
 
-func entryOf(st stamp, s registry.FileState) doneEntry {
-	e := doneEntry{Size: st.size, MTimeNS: st.mtime.UnixNano(), Ino: st.ino, Generation: s.Generation,
-		Uploaded: s.UploadedBytes}
-	if s.FileSHA256 != nil {
-		e.SHA256 = *s.FileSHA256
+func entryOf(st stamp, s coreState) doneEntry {
+	e := doneEntry{Size: st.size, MTimeNS: st.mtime.UnixNano(), Ino: st.ino, Generation: s.generation,
+		Uploaded: s.uploaded}
+	if s.hasSHA {
+		e.SHA256 = hex.EncodeToString(s.sha[:])
 	}
 	return e
+}
+
+// coreState is what the uploader keeps of core's state of one file: the fields it reads, and
+// the digests as bytes, in one value with no pointer. The session id and path are in its key.
+// sha holds the one digest a file has: core's schema gives a transcript no file digest
+// (fleet_session_files' CHECK), and core writes chunks for transcripts only.
+type coreState struct {
+	generation, uploaded int64
+	sha                  [sha256.Size]byte
+	// hasSHA: sha is the file's digest. hasLast: lastOffset, lastSize and sha are core's last
+	// chunk. lastOK: that chunk's digest was one; no bytes match one that was not.
+	hasSHA, hasLast, lastOK bool
+	lastOffset, lastSize    int64
+}
+
+func stateOf(s registry.FileState) coreState {
+	c := coreState{generation: s.Generation, uploaded: s.UploadedBytes}
+	if l := s.LastChunk; l != nil {
+		c.hasLast, c.lastOffset, c.lastSize = true, l.Offset, l.Size
+		c.sha, c.lastOK = digestOf(l.SHA256)
+	} else if s.FileSHA256 != nil {
+		c.sha, c.hasSHA = digestOf(*s.FileSHA256)
+	}
+	return c
+}
+
+// digestOf is a hex SHA-256 as bytes, and whether it is one.
+func digestOf(h string) ([sha256.Size]byte, bool) {
+	var d [sha256.Size]byte
+	if hex.DecodedLen(len(h)) != len(d) {
+		return d, false
+	}
+	_, err := hex.Decode(d[:], []byte(h))
+	return d, err == nil
 }
 
 func (e doneEntry) stamp() stamp {
@@ -617,9 +651,9 @@ func (u *Uploader) transcript(ctx context.Context, f discover.File, deadline tim
 	defer h.Close()
 	k := key(f.SessionID, f.Path)
 	s, known := u.states[k]
-	gen, off := s.Generation, s.UploadedBytes
+	gen, off := s.generation, s.uploaded
 	if known && u.rewritten(h, st.size, s) {
-		gen, off = s.Generation+1, 0
+		gen, off = s.generation+1, 0
 		slog.Info("fleetd: a transcript shrank or was rewritten; sending it again as a new generation",
 			"session", f.SessionID, "path", f.Path, "generation", gen)
 	}
@@ -655,7 +689,7 @@ func (u *Uploader) transcript(ctx context.Context, f discover.File, deadline tim
 		if err != nil {
 			return st, err
 		}
-		u.states[k] = next
+		u.states[k] = stateOf(next)
 		off += cut
 	}
 	u.markDone(k, st)
@@ -664,15 +698,15 @@ func (u *Uploader) transcript(ctx context.Context, f discover.File, deadline tim
 
 // rewritten is whether the file is not what core holds: shorter than core's bytes, or other
 // bytes where core's last chunk is.
-func (u *Uploader) rewritten(h *os.File, size int64, s registry.FileState) bool {
-	if size < s.UploadedBytes {
+func (u *Uploader) rewritten(h *os.File, size int64, s coreState) bool {
+	if size < s.uploaded {
 		return true
 	}
-	if s.LastChunk == nil {
+	if !s.hasLast {
 		return false
 	}
-	b, err := readAt(h, s.LastChunk.Offset, s.LastChunk.Size)
-	return err == nil && (int64(len(b)) != s.LastChunk.Size || sum(b) != s.LastChunk.SHA256)
+	b, err := readAt(h, s.lastOffset, s.lastSize)
+	return err == nil && (int64(len(b)) != s.lastSize || !s.lastOK || sha256.Sum256(b) != s.sha)
 }
 
 func lastNewline(b []byte) int {
@@ -698,8 +732,9 @@ func (u *Uploader) file(ctx context.Context, f discover.File, deadline time.Time
 		return st, err
 	}
 	k := key(f.SessionID, f.Path)
-	digest := sum(body)
-	if s, known := u.states[k]; known && s.FileSHA256 != nil && *s.FileSHA256 == digest {
+	raw := sha256.Sum256(body)
+	digest := hex.EncodeToString(raw[:])
+	if s, known := u.states[k]; known && s.hasSHA && s.sha == raw {
 		u.markDone(k, st)
 		return st, nil
 	}
@@ -712,7 +747,7 @@ func (u *Uploader) file(ctx context.Context, f discover.File, deadline time.Time
 	if err != nil {
 		return st, err
 	}
-	u.states[k] = next
+	u.states[k] = stateOf(next)
 	u.markDone(k, st)
 	return st, nil
 }
