@@ -108,6 +108,7 @@ prints one line that points here and exits 0.
 | `print-groups` | Public, class `api` (`internal/printgroups`, #9561): `GET /api/v1/print-groups?by=file\|family`, the print history grouped into stacks with each group's counts, `GET /api/v1/print-groups/{key}/copies`, one stack's copies, and `GET /api/v1/print-groups/{key}/slot-spools`, the spools a file's prints used by slot (#9876), all from ScadBuddy's own print records with no call to Bambuddy ("Print groups"). Python has no handler for these paths |
 | `prints-list` | Public, class `api` (`internal/printgroups/prints.go`, #10002): `GET /api/v1/prints`, the flat History list as Python's `PrintPage`, from the same read as `print-groups`, with no call to Bambuddy ("Print groups"). Python's handler for the path stays; without the area the path goes on to it |
 | `printer-rack-usage` | Public, class `api` (`internal/rackusage`, #10307): `GET /api/v1/printers/{printer_id}/rack-usage`, what each hotend on a registry printer's rack has printed, from ScadBuddy's own stored LAN report, with no call to Bambuddy ("Printer rack usage"). Python has no handler for the path |
+| `entity-property-history` | Public, class `api` (`internal/entityhistory`, #8206): `GET /api/v1/entities/{ref}/properties/history` (`key`, `limit`) and `GET /api/v1/entity-kinds/{kind}/property-schema/history` (`limit`), an entity's property changes and a kind's property schema changes, newest first, from the tables `internal/history` writes ("Entity property history"). Python's handlers for the paths stay; without the area the paths go on to them |
 | `library-search` | Public, class `api` (`internal/librarysearch`, #7336): `GET /api/v1/library/search`, the native library's files ranked by name, folder path, model and the model's tags, with typo matches by pg_trgm, filters and a cursor ("Library search"). Python has no handler for the path |
 | `filament-use-costs` | Public, class `api` (`internal/usecost`, #10757): `POST /api/v1/filament/use-costs` `{uses: [{spool, grams}]}`, 1 to `UsesMax` uses, each an SB spool's number and a plain decimal of grams, priced by `internal/costing`'s use query: `{currency, minor_exponent, total, unpriced, uses: [{spool, grams, cost_per_kg, cost, source}]}`. A number no spool has is `source` `missing`. The print dialog's footer shows the slice's cost from it. Python has no handler for the path |
 | `settings-catalogue` | Public, class `api` (`internal/settingscatalogue`, #6273): `GET /api/v1/print/settings-catalogue` (`q`, `section`, `scope`, `limit`), Bambu Studio's slicer settings at the pinned release, from the embedded `settings-catalogue.json` with no database read ("Settings catalogue"). Python has no handler for the path |
@@ -1728,6 +1729,28 @@ Bambuddy's status, and stays.
   filament profiles.
 - A printer with no stored report, or whose report has no rack id, lists no hotends. An id
   that is no UUID is a 422; one the registry does not hold is 404 `printer_not_found`.
+
+## Entity property history (#8206)
+
+Area `entity-property-history` (`internal/entityhistory`) answers the two history reads of
+`api/entity_properties.py`, `get_entity_property_history` and `get_property_schema_history`,
+with the same status and bytes. `backend/tests/fixtures/entity-history-vectors.json` holds
+them to that: `backend/tests/api/test_entity_history_vectors.py` writes the rows it seeds and
+Python's answer to each path, and the package's test seeds the same rows and compares each
+answer byte for byte.
+
+- `limit` is 1 to 500, 100 by default, and is checked before the path, as FastAPI does. A
+  repeated `key` or `limit` is its last value, as Starlette reads it.
+- A ref is `kind:ref` (`store.ParseEntityRef`, else 422 `bad_entity_ref`), and a kind must be
+  one of `inventory/store`'s entity kinds (422 `unknown_entity_kind`). The vectors list
+  `entities/registry.py` `KINDS`, and the test holds Go's kinds (`store.EntityKindNames`) to
+  them. The schema history of `item` is 409 `schema_owned_by_item_kind`.
+- The property history is `entities/properties.py` `history`'s statement: the rows of the kind
+  and ref, and the rows of the entity the ref names now, each read newest first and capped,
+  then merged.
+- `old`, `new` and `actor` are jsonb read as psycopg reads them and written as pydantic writes
+  them (`jsonv.LoadsPydantic`: a float as `jsonv.PydanticFloat`), and the actor has its four
+  fields `kind`, `principal`, `session` and `run_id`, a missing one null.
 
 ## Settings catalogue (#6273)
 

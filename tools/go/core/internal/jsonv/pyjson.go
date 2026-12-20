@@ -100,3 +100,60 @@ func abs(n int) int {
 	}
 	return n
 }
+
+// LoadsPydantic is raw as Python's json.loads reads it, its numbers as pydantic_core then
+// writes them to JSON (a FastAPI response_model's answer): an int exactly, a float as
+// PydanticFloat. So Dumps(LoadsPydantic(raw)) is what a route answers for a jsonb value.
+func LoadsPydantic(raw []byte) (any, error) {
+	v, err := Parse(raw)
+	if err != nil {
+		return nil, err
+	}
+	return pydanticNumbers(v), nil
+}
+
+func pydanticNumbers(v any) any {
+	switch t := v.(type) {
+	case json.Number:
+		text := string(t)
+		if !strings.ContainsAny(text, ".eE") {
+			return json.Number(PyNumber(text))
+		}
+		f, err := strconv.ParseFloat(text, 64)
+		if err != nil && !math.IsInf(f, 0) {
+			return t
+		}
+		return json.Number(PydanticFloat(f))
+	case []any:
+		for i := range t {
+			t[i] = pydanticNumbers(t[i])
+		}
+	case Object:
+		for i := range t {
+			t[i].Value = pydanticNumbers(t[i].Value)
+		}
+	}
+	return v
+}
+
+// PydanticFloat is a finite float as pydantic_core writes it to JSON: the shortest digits
+// that read back, as repr, but fixed notation for exponents from -5 to 15 (0.00001, where
+// repr writes 1e-05) and an exponent with no leading zero (1e-6, 1e+16). Measured with
+// pydantic 2.14.4: pydantic_core.to_json(1e-05) is 0.00001, to_json(1e-06) is 1e-6.
+func PydanticFloat(f float64) string {
+	s := strconv.FormatFloat(f, 'e', -1, 64)
+	at := strings.IndexByte(s, 'e')
+	exp, _ := strconv.Atoi(s[at+1:])
+	if exp >= -5 && exp < 16 {
+		s = strconv.FormatFloat(f, 'f', -1, 64)
+		if !strings.Contains(s, ".") {
+			s += ".0"
+		}
+		return s
+	}
+	sign := "+"
+	if exp < 0 {
+		sign = "-"
+	}
+	return s[:at] + "e" + sign + strconv.Itoa(abs(exp))
+}

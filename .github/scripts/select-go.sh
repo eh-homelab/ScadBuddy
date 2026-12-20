@@ -15,14 +15,15 @@
 # preset-fork-vectors.json (#9990), and the preset detail's uses read preset-use-vectors.json
 # (#10158), and the print recordings' presign seal reads camera-presign-seal-vectors.json
 # (#7329), the footage sweep's seal camera-footage-seal-vectors.json (#7333) and the still's
-# signed URL still-url-vectors.json (#10852). Core's inventory store reads
+# signed URL still-url-vectors.json (#10852), and entityhistory reads
+# entity-history-vectors.json (#8206). Core's inventory store reads
 # backend/scadbuddy/filament/shopping.py `_ITEM_LOCK` (#9146). Core's invoice-file read and
 # invoice proposal read test-fixtures/inventory/invoice-text-wire.json (#8774). Core's
 # filamentids test reads backend/scadbuddy/bambuddy/filament_ids.json (#10307). pluginpkg's tests
 # read test-fixtures/plugin-package/ and the agent's hosted-plugin-hash-vectors.json. Core's
 # settings catalogue test reads the root Dockerfile's BAMBU_STUDIO_VERSION (#6273).
 set -euo pipefail
-if grep -qE '^(Dockerfile$|go\.work(\.sum)?$|vendor/|tools/go/|backend/scadbuddy/migrations(_agent)?/|backend/scadbuddy/filament/shopping\.py$|backend/scadbuddy/bambuddy/filament_ids\.json$|backend/scadbuddy/(entities|crud)/shared/|backend/tests/fixtures/((event-stream|auth|plugin-seal|workspace-seal|blob-upload|pack-dir|preset-fork|preset-use|python-json|activity-title|fetch-grant|assistant-cost|filament-preset|secret|payload|subject|approval-hash|response-hash|pending-input|device-assertion|cost-refusal|unstorable|camera-presign-seal|camera-footage-seal|still-url)-vectors|unknown-tray-vectors|unknown-trays-block)\.json$|docs/inventory-model/|scripts/generate-go-client\.(sh|jq)$|\.github/scripts/generate-go-client-jq\.test\.sh$|\.github/workflows/(ci|go-module-ci)\.yml$|\.github/scripts/select-go(\.test)?\.sh$|\.github/scripts/changed-paths\.sh$|agent/test/fixtures/(rate-limit-reset|hosted-plugin-hash)-vectors\.json$|test-fixtures/plugin-package/|test-fixtures/filament/(preset-wire|tag-uid-vectors)\.json$|test-fixtures/inventory/invoice-text-wire\.json$)'; then
+if grep -qE '^(Dockerfile$|go\.work(\.sum)?$|vendor/|tools/go/|backend/scadbuddy/migrations(_agent)?/|backend/scadbuddy/filament/shopping\.py$|backend/scadbuddy/bambuddy/filament_ids\.json$|backend/scadbuddy/(entities|crud)/shared/|backend/tests/fixtures/((event-stream|auth|plugin-seal|workspace-seal|blob-upload|pack-dir|preset-fork|preset-use|python-json|activity-title|fetch-grant|assistant-cost|filament-preset|secret|payload|subject|approval-hash|response-hash|pending-input|device-assertion|cost-refusal|unstorable|camera-presign-seal|camera-footage-seal|still-url|entity-history)-vectors|unknown-tray-vectors|unknown-trays-block)\.json$|docs/inventory-model/|scripts/generate-go-client\.(sh|jq)$|\.github/scripts/generate-go-client-jq\.test\.sh$|\.github/workflows/(ci|go-module-ci)\.yml$|\.github/scripts/select-go(\.test)?\.sh$|\.github/scripts/changed-paths\.sh$|agent/test/fixtures/(rate-limit-reset|hosted-plugin-hash)-vectors\.json$|test-fixtures/plugin-package/|test-fixtures/filament/(preset-wire|tag-uid-vectors)\.json$|test-fixtures/inventory/invoice-text-wire\.json$)'; then
   echo true
 else
   echo false
