@@ -867,7 +867,8 @@ async def test_a_reset_clears_who_resolved_an_entry_it_puts_back_to_waiting(
     """#10945: an entry answered after the point waits again with no ``resolved_at`` and
     no ``resolved_by``, so a later Reset does not keep it as answered."""
     await started(store)
-    await park(store, "x", 10)
+    # Parked by an earlier execution, so only ``resolved_by`` can name ``wr1`` below.
+    await park(store, "x", 10, execution="wr0")
     await answer(store, "x", 20)
     run = await store.reset_run("r1", replaced="wr1", point=15, request_id="q", reset=to_wr2)
     assert run is not None and run.status == "waiting"
