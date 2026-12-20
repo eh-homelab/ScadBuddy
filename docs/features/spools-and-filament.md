@@ -641,10 +641,11 @@ An override tag's slot is configured the same way: the RFID reconcile
 (`backend/scadbuddy/filament/rfid_slots.py`) runs the configure's commands over the LAN link
 and does not call Bambuddy.
 
-One write to a printer still goes through Bambuddy. The print dialog's tray-question
-answer (`BambuddyClient.assign_spool`, `POST /inventory/assignments`) places the spool at the
-tray in ScadBuddy and writes Bambuddy's assignment for a linked spool, after which Bambuddy
-configures the tray over MQTT. #7641 moves it. The type profile fill and the 3DFP fetch read
+The print dialog's tray-question answer (`backend/scadbuddy/api/printing.py`
+`post_tray_spool`) places the spool at the tray in ScadBuddy, then, on a printer linked over
+the LAN, configures the slot with the spool's values over the same link
+([#7641](https://github.com/eh-homelab/ScadBuddy/issues/7641),
+`backend/scadbuddy/printers/tray_configure.py`). It writes nothing to Bambuddy. The type profile fill and the 3DFP fetch read
 the printers' K tables over the LAN link too
 ([#7604](https://github.com/eh-homelab/ScadBuddy/issues/7604), `printers/native.py`
 `LanKTables`), so they read only printers linked over the LAN.
@@ -1682,7 +1683,7 @@ does not reach it on its own.
   - `bb_sync_*.py` and `bambuddy_pull.py`;
   - `profile_fetch.py`, `sb_presets.py` (ScadBuddy's presets) and
     `backend/scadbuddy/slicing/own_presets.py` (their refs, as the native slicer reads them);
-  - a printer's K-profiles: `backend/scadbuddy/printers/kprofiles.py` (the bodies and the LAN steps) and `backend/scadbuddy/api/printer_kprofiles.py` (over ScadBuddy's own LAN link, #7276); `BambuddyClient` has no printer K-profile write, slot command, slot preset or AMS label call any more (removed in #7276; it keeps `put_spool_k_profiles` for the sync's spool K values, and `assign_spool` for the tray question, until #7641).
+  - a printer's K-profiles: `backend/scadbuddy/printers/kprofiles.py` (the bodies and the LAN steps) and `backend/scadbuddy/api/printer_kprofiles.py` (over ScadBuddy's own LAN link, #7276); `BambuddyClient` has no printer K-profile write, slot command, slot preset or AMS label call any more (removed in #7276; it keeps `put_spool_k_profiles` for the sync's spool K values, and no tray assignment call since #7641).
 - Unknown spools (#7143):
   - `tools/go/core/internal/unknowntrays` (list, rank, dismiss, and the print worker's block read);
   - `backend/scadbuddy/filament/unknown_tray_rows.py` (the rows and the block text) and `unknown_resolve.py` (the resolve activity);

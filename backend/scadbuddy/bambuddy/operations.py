@@ -273,23 +273,17 @@ def bambuddy_kinds_over(
         return {}
 
     async def assign_tray_run(request: dict[str, Any], checked: dict[str, Any]) -> dict[str, Any]:
-        """#2164: the person confirmed which spool is in a filled tray Bambuddy had no
-        spool for. Bambuddy upserts by tray, so a rerun records the same answer.
-        ``spool_id`` is Bambuddy's spool; the result names ``sb_number``, the SB spool the
-        person chose (#6262 Task 7 review M2), when the request carries it."""
-        settings = await asyncio.to_thread(settings_store.load)
-        async with client_for(settings) as client:
-            assigned = await client.assign_spool(
-                spool_id=request["spool_id"],
-                printer_id=request["printer_id"],
-                ams_id=request["ams_id"],
-                tray_id=request["tray_id"],
-            )
+        """#2164: the tray answer of an older build, which wrote Bambuddy's assignment. No
+        route starts it (#7641: `api/printing.py` `post_tray_spool` configures the slot over
+        the LAN and writes nothing to Bambuddy, whose assignment configures the tray); it
+        stays registered so an operation started before that answers, with what it asked
+        and no Bambuddy call. ``sb_number`` is the SB spool the person chose (#6262 Task 7
+        review M2), else ``spool_id``, Bambuddy's."""
         return {
-            "spool_id": request.get("sb_number", assigned.spool_id),
-            "printer_id": assigned.printer_id,
-            "ams_id": assigned.ams_id,
-            "tray_id": assigned.tray_id,
+            "spool_id": request.get("sb_number", request["spool_id"]),
+            "printer_id": request["printer_id"],
+            "ams_id": request["ams_id"],
+            "tray_id": request["tray_id"],
         }
 
     async def preview_run(request: dict[str, Any], checked: dict[str, Any]) -> dict[str, Any]:

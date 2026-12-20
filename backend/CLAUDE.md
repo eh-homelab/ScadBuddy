@@ -981,9 +981,10 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   code, an unlinked slot dropped. The worker reads both through `…/filament/rows` and
   `…/filament/bb-to-sb`. The tray question's answer
   (`POST /print/printers/{id}/trays/{ams}/{tray}/spool`) takes the SB number, places it
-  at the tray, then writes Bambuddy's assignment for a linked spool
-  (`BambuddyClient.assign_spool`, after which Bambuddy configures the tray over MQTT). This is
-  the one write to a printer that still goes through Bambuddy; #7641 moves it. A
+  at the tray, then, on a printer linked over the LAN, configures the slot with the spool's
+  values over ScadBuddy's own link (#7641, `printers/tray_configure.py` `configure_tray`;
+  its answer's `configure` says what was sent, or why nothing was). It writes nothing to
+  Bambuddy. A
   LAN start books its slots' grams as `print_started` estimates at the plate's start in
   `filament_spool_events`, and a print end the report times books its `print_ended` at that time (`filament/prints.py`); the run's settle books any start still open as its actual
   (`done`) or 0 (`filament/print_uses.py`, `print_use_hook`; on the worker through
