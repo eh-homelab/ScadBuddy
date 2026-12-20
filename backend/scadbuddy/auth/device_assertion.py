@@ -27,6 +27,7 @@ import binascii
 import hashlib
 import hmac
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from cryptography.hazmat.primitives import hashes
@@ -43,6 +44,10 @@ ROUTE_ANSWER = "device-answer"
 ROUTE_PHOTO = "device-photo"
 ROUTE_IMAGE = "device-image"
 ROUTE_LABELS = "device-labels"
+#: Where `auth/check.py` puts the ``(label, task id, DeviceAnswerer)`` of an assertion it
+#: admitted (#8626), which the route then takes as is, so a check at the route that would
+#: now fail (its 60 seconds ran out between the two) cannot serve the request as anonymous.
+DEVICE_SCOPE_KEY = "scadbuddy.device_answerer"
 #: The longest an assertion may live from now: core mints one for 60 seconds.
 MAX_LIFETIME_S = 120
 _MAX_OWNER = 200
@@ -123,6 +128,22 @@ def check_device_assertion(
     if not hmac.compare_digest(mac.encode("ascii", "replace"), want.encode("ascii")):
         return "bad_mac"
     return DeviceAnswerer(owner=owner, device_id=device)
+
+
+def check_with_keys(
+    keys: Sequence[bytes], header: str, route: str, task_id: str, now: float
+) -> DeviceAnswerer | str:
+    """:func:`check_device_assertion` under each of ``keys`` in turn: the current KEK's key,
+    then during a rotation the previous KEK's (`AuthComponent.device_assertion_keys`), since
+    core may still MAC under the KEK this API replaced. A refusal is the first key's reason,
+    or ``no_key`` with no key."""
+    first: str | None = None
+    for key in keys:
+        checked = check_device_assertion(key, header, route, task_id, now)
+        if not isinstance(checked, str):
+            return checked
+        first = first or checked
+    return first or "no_key"
 
 
 def verify_device_assertion(

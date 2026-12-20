@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import base64
 import os
+import time
+import uuid
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -19,6 +21,13 @@ from scadbuddy.api import realtime
 from scadbuddy.api.deps import STATE_ATTR
 from scadbuddy.auth.check import FORBIDDEN, SIGNED_OUT
 from scadbuddy.auth.component import AUTH
+from scadbuddy.auth.device_assertion import (
+    DEVICE_ASSERTION_HEADER,
+    ROUTE_ANSWER,
+    ROUTE_PHOTO,
+    device_assertion_key,
+    mint_device_assertion,
+)
 from scadbuddy.auth.gate import SESSION_COOKIE
 from scadbuddy.auth.oidc import OidcClient
 from scadbuddy.auth.service_credentials import (
@@ -28,6 +37,7 @@ from scadbuddy.auth.service_credentials import (
     TokenReader,
 )
 from scadbuddy.auth.start_check import LoginNotUsableError
+from scadbuddy.core.secrets import load_kek
 from scadbuddy.core.settings import AuthMode, Settings
 from scadbuddy.main import create_app
 from tests.api.test_customers import ADA
@@ -316,3 +326,108 @@ def test_a_flow_host_route_answers_everyone_as_an_api_route(
     assert refused.status_code == 403
     assert refused.json()["type"] == FORBIDDEN
     assert refused.json()["reason"] == "out_of_scope"
+
+
+# A paired phone's request (#8626): core forwards it with no credential, only the device's
+# assertion, which the gate admits on the device routes for the assertion's own task.
+
+DEVICE = "3f1c3a52-6a43-4d2b-9a3e-0d2f4f0b8c11"
+
+
+def _assertion(
+    key: bytes, task: str, *, route: str = ROUTE_ANSWER, expiry: int | None = None
+) -> dict[str, str]:
+    expiry = int(time.time()) + 60 if expiry is None else expiry
+    return {
+        DEVICE_ASSERTION_HEADER: mint_device_assertion(key, route, DEVICE, task, "alice", expiry)
+    }
+
+
+def _device_key(client: TestClient) -> bytes:
+    app = client.app
+    assert isinstance(app, FastAPI)
+    key: bytes | None = getattr(app.state, STATE_ATTR).components.get(AUTH).device_assertion_key()
+    assert key is not None
+    return key
+
+
+def _answer(client: TestClient, task: str, headers: dict[str, str]) -> httpx.Response:
+    response: httpx.Response = client.post(
+        f"/api/v1/tasks/{task}/answer",
+        json={"answer": {}},
+        headers={"Idempotency-Key": "k1", **headers},
+    )
+    return response
+
+
+def _photo(client: TestClient, ref: str, headers: dict[str, str]) -> httpx.Response:
+    response: httpx.Response = client.post(
+        f"/api/v1/entities/{ref}/attachments",
+        files={"file": ("p.png", b"x", "image/png")},
+        headers={"Idempotency-Key": "k1", **headers},
+    )
+    return response
+
+
+def test_enforce_admits_a_paired_phones_answer_and_photo(enforced: TestClient) -> None:
+    # No such task: past the gate, the route answers 404, where with no assertion the gate
+    # refuses the request as signed out.
+    task = str(uuid.uuid4())
+    key = _device_key(enforced)
+    assert _answer(enforced, task, {}).status_code == 401
+    answered = _answer(enforced, task, _assertion(key, task))
+    assert answered.status_code == 404, answered.text
+    assert _photo(enforced, f"task:{task}", {}).status_code == 401
+    photo = _photo(enforced, f"task:{task}", _assertion(key, task, route=ROUTE_PHOTO))
+    assert photo.status_code == 404, photo.text
+
+
+@pytest.mark.parametrize("bad", ["another task", "another route", "expired", "wrong mac"])
+def test_enforce_refuses_a_bad_assertion(enforced: TestClient, bad: str) -> None:
+    task = str(uuid.uuid4())
+    key = _device_key(enforced)
+    headers = _assertion(key, task)
+    if bad == "another task":
+        headers = _assertion(key, str(uuid.uuid4()))
+    elif bad == "another route":
+        # A photo's assertion is no answer's.
+        headers = _assertion(key, task, route=ROUTE_PHOTO)
+    elif bad == "expired":
+        headers = _assertion(key, task, expiry=int(time.time()) - 1)
+    else:
+        value = headers[DEVICE_ASSERTION_HEADER]
+        headers = {DEVICE_ASSERTION_HEADER: value[:-4] + "0000"}
+    refused = _answer(enforced, task, headers)
+    assert refused.status_code == 401, refused.text
+    assert refused.json()["type"] == SIGNED_OUT
+
+
+def test_enforce_refuses_an_assertion_on_another_route(enforced: TestClient) -> None:
+    task = str(uuid.uuid4())
+    refused = enforced.get(f"/api/v1/tasks/{task}", headers=_assertion(_device_key(enforced), task))
+    assert refused.status_code == 401, refused.text
+
+
+def test_an_assertion_under_the_previous_kek_is_admitted(
+    settings: Settings, issuer: FakeIssuer, tmp_path: Path
+) -> None:
+    """During a KEK rotation core may still MAC under the KEK the API replaced."""
+    assert settings.secret_key_file is not None
+    previous = tmp_path / "previous-kek"
+    previous.write_text(settings.secret_key_file.read_text())
+    rotated = tmp_path / "rotated-kek"
+    rotated.write_text(base64.b64encode(os.urandom(32)).decode())
+    old_key = device_assertion_key(load_kek(previous))
+    _configure(settings, issuer)
+    app = _app(
+        settings,
+        "enforce",
+        issuer.transport(),
+        secret_key_file=rotated,
+        secret_key_previous_file=previous,
+    )
+    with TestClient(app, base_url=PUBLIC) as client:
+        task = str(uuid.uuid4())
+        assert _device_key(client) != old_key
+        answered = _answer(client, task, _assertion(old_key, task))
+        assert answered.status_code == 404, answered.text

@@ -10,18 +10,32 @@ same requests (§8.2): a missing or dead credential is 401 ``…/auth/signed-out
 ``WWW-Authenticate: Bearer`` where a bearer is what is wanted, and a live one without the
 class is 403 ``…/auth/forbidden``. A socket is closed with 1008 before it is accepted
 (§5.4).
+
+A paired phone's request (#8574, #9003) reaches the API from core with no credential, only
+the device's assertion. On the device routes (`DEVICE_ROUTES`) an assertion that verifies for
+the request's task is admitted here (#8626): the gate refuses nothing, and the route takes the
+answerer this check found (`DEVICE_SCOPE_KEY`), so the two can never disagree.
 """
 
 from __future__ import annotations
+
+import time
 
 from fastapi import WebSocketException, status
 from fastapi.routing import APIRoute, APIWebSocketRoute
 from starlette.requests import HTTPConnection
 
 from scadbuddy.api.deps import get_state
-from scadbuddy.auth.component import AUTH
+from scadbuddy.auth.component import AUTH, AuthComponent
+from scadbuddy.auth.device_assertion import (
+    DEVICE_ASSERTION_HEADER,
+    DEVICE_SCOPE_KEY,
+    ROUTE_ANSWER,
+    ROUTE_PHOTO,
+    check_with_keys,
+)
 from scadbuddy.auth.gate import caller_of
-from scadbuddy.auth.models import PersonalToken
+from scadbuddy.auth.models import Anonymous, Caller, PersonalToken
 from scadbuddy.auth.personal_tokens import PERSON_SCOPES
 from scadbuddy.auth.routes import (
     REQUEST_HEADER,
@@ -33,6 +47,7 @@ from scadbuddy.auth.routes import (
 )
 from scadbuddy.core.authorship import AUTHOR_REFUSAL_KEY
 from scadbuddy.core.problems import ApiError
+from scadbuddy.entities.refs import BadEntityRef, EntityRef
 
 PROBLEMS = "https://scadbuddy.dev/problems/auth/"
 SIGNED_OUT = f"{PROBLEMS}signed-out"
@@ -50,6 +65,51 @@ _DETAILS: dict[Reason, str] = {
     "author_header": "This caller may not name an author.",
     "wrong_author": "This caller may not name that author.",
 }
+
+
+#: The routes core forwards a paired phone's request to, by method and template (as the
+#: matched route holds it, under `/api/v1`), and the label each checks an assertion with
+#: (`auth/device_assertion.py`).
+DEVICE_ROUTES: dict[tuple[str, str], str] = {
+    ("POST", "/tasks/{task_id}/answer"): ROUTE_ANSWER,
+    ("POST", "/entities/{ref}/attachments"): ROUTE_PHOTO,
+}
+
+
+def _asserted_task(connection: HTTPConnection, label: str) -> str | None:
+    """The task a device route's request asserts for, as the route reads it: the answer's
+    ``task_id``; a photo's ``task:<id>`` ref, else its ``task`` query."""
+    params = connection.scope.get("path_params") or {}
+    if label == ROUTE_ANSWER:
+        task = params.get("task_id")
+        return task if isinstance(task, str) else None
+    try:
+        ref = EntityRef.parse(str(params.get("ref", "")))
+    except BadEntityRef:
+        return None
+    return ref.ref if ref.kind == "task" else connection.query_params.get("task")
+
+
+def admit_device(
+    connection: HTTPConnection, route: APIRoute, caller: Caller, auth: AuthComponent
+) -> bool:
+    """Whether a request with no credential carries a paired phone's assertion that verifies
+    for this device route and its task, under the current KEK or the previous one. When it
+    does, the answerer is put on the scope for the route."""
+    if not isinstance(caller, Anonymous):
+        return False
+    header = connection.headers.get(DEVICE_ASSERTION_HEADER)
+    label = DEVICE_ROUTES.get((connection.scope.get("method", ""), route.path))
+    if header is None or label is None:
+        return False
+    task = _asserted_task(connection, label)
+    if task is None:
+        return False
+    checked = check_with_keys(auth.device_assertion_keys(), header, label, task, time.time())
+    if isinstance(checked, str):
+        return False
+    connection.scope[DEVICE_SCOPE_KEY] = (label, task, checked)
+    return True
 
 
 def refusal(route_cls: RouteClass, reason: Reason, *, bearer: bool) -> ApiError:
@@ -86,6 +146,12 @@ async def auth_check(connection: HTTPConnection) -> None:
         header_needed=not websocket and not scriptless(route),
         method=connection.scope.get("method", "GET"),
     )
+    if (
+        reason is not None
+        and isinstance(route, APIRoute)
+        and admit_device(connection, route, caller, state.components.get(AUTH))
+    ):
+        reason = None
     if reason is not None:
         # A fleet token is refused in every mode (#8041): it is new, so no client needs
         # `off` or `observe` to let it through, and it must never act as its person.

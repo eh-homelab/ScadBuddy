@@ -19,9 +19,10 @@ from collections.abc import Callable
 from typing import Annotated, Any, Final, Literal
 
 import psycopg
-from fastapi import APIRouter, Header, Path, Query, Response, status
+from fastapi import APIRouter, Header, Path, Query, Request, Response, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
+from starlette.requests import HTTPConnection
 
 from scadbuddy.api.crud_agent_events import UUID_PATTERN
 from scadbuddy.api.deps import SettingsStoreDep
@@ -36,9 +37,10 @@ from scadbuddy.api.operations import (
 from scadbuddy.auth.component import AuthComponent, AuthDep, CallerDep
 from scadbuddy.auth.device_assertion import (
     DEVICE_ASSERTION_HEADER,
+    DEVICE_SCOPE_KEY,
     ROUTE_ANSWER,
     DeviceAnswerer,
-    check_device_assertion,
+    check_with_keys,
 )
 from scadbuddy.auth.models import Anonymous, Caller
 from scadbuddy.codes.parse import parse_code
@@ -219,22 +221,32 @@ DeviceAssertion = Annotated[
 
 
 def device_answerer(
-    auth: AuthComponent, caller: Caller, header: str | None, route: str, task_id: str
+    auth: AuthComponent,
+    connection: HTTPConnection,
+    caller: Caller,
+    header: str | None,
+    route: str,
+    task_id: str,
 ) -> DeviceAnswerer | None:
     """The paired device a request answers through: only for a request with no credential
     of its own (core forwards none), and a valid assertion for this task and ``route`` (the
-    serving route's label, `auth/device_assertion.py`). Anything else answers as it would
-    without the header."""
+    serving route's label, `auth/device_assertion.py`), under the current KEK or the previous
+    one (#8626). An assertion the auth check admitted (`DEVICE_SCOPE_KEY`) is taken as it
+    admitted it. Anything else answers as it would without the header."""
+    admitted = connection.scope.get(DEVICE_SCOPE_KEY)
+    if admitted is not None and admitted[0] == route and admitted[1] == task_id:
+        answerer: DeviceAnswerer = admitted[2]
+        return answerer
     if header is None:
         return None
     if not isinstance(caller, Anonymous):
         _refused(route, "not_anonymous")
         return None
-    key = auth.device_assertion_key()
-    if key is None:
+    keys = auth.device_assertion_keys()
+    if not keys:
         _refused(route, "no_key")
         return None
-    checked = check_device_assertion(key, header, route, task_id, time.time())
+    checked = check_with_keys(keys, header, route, task_id, time.time())
     if isinstance(checked, str):
         _refused(route, checked)
         return None
@@ -395,6 +407,7 @@ async def answer_task(
     settings: SettingsStoreDep,
     caller: CallerDep,
     auth: AuthDep,
+    request: Request,
     idempotency_key: IdempotencyKey = None,
     device_assertion: DeviceAssertion = None,
 ) -> TaskView | JSONResponse:
@@ -408,7 +421,7 @@ async def answer_task(
     paired phone answers through core as its owner (#8574), recorded as ``<owner> via device
     <id>``."""
     found = answerer(caller)
-    device = device_answerer(auth, caller, device_assertion, ROUTE_ANSWER, task_id)
+    device = device_answerer(auth, request, caller, device_assertion, ROUTE_ANSWER, task_id)
     answer = body.answer
     # First: nothing below walks an answer that is too large.
     if not _fits(answer):

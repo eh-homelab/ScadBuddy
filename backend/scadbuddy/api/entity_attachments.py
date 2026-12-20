@@ -206,7 +206,7 @@ async def add_entity_attachment(
     device = (
         None
         if asserted is None
-        else device_answerer(auth, caller, device_assertion, ROUTE_PHOTO, asserted)
+        else device_answerer(auth, request, caller, device_assertion, ROUTE_PHOTO, asserted)
     )
     if device is not None and entity.kind != "task":
         await _task_attaches_here(tasks, asserted or "", entity, source)

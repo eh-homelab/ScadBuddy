@@ -8,6 +8,7 @@ import time
 from typing import cast
 
 import pytest
+from starlette.requests import HTTPConnection
 
 from scadbuddy.api import tasks as tasks_api
 from scadbuddy.api.tasks import REFUSAL_LOG_INTERVAL, RefusalLog, device_answerer
@@ -27,12 +28,22 @@ class Auth:
     def __init__(self, key: bytes | None) -> None:
         self.key = key
 
-    def device_assertion_key(self) -> bytes | None:
-        return self.key
+    def device_assertion_keys(self) -> tuple[bytes, ...]:
+        return () if self.key is None else (self.key,)
 
 
 def auth(key: bytes | None = KEY) -> AuthComponent:
     return cast(AuthComponent, Auth(key))
+
+
+class Connection:
+    """A request the auth check admitted nothing on."""
+
+    def __init__(self) -> None:
+        self.scope: dict[str, object] = {}
+
+
+NOTHING_ADMITTED = cast(HTTPConnection, Connection())
 
 
 def header(task: str = TASK, route: str = ROUTE_ANSWER) -> str:
@@ -80,7 +91,7 @@ def test_a_refusal_logs_the_route_and_the_reason_and_never_the_header(
     # Minted here, not at collection: the assertion expires 60 s after it is made.
     value = header(**made) if isinstance(made, dict) else made
     caplog.set_level(logging.DEBUG, logger=LOGGER)
-    assert device_answerer(auth(key), caller, value, ROUTE_ANSWER, TASK) is None
+    assert device_answerer(auth(key), NOTHING_ADMITTED, caller, value, ROUTE_ANSWER, TASK) is None
     assert lines(caplog) == [f"a device assertion was refused on {ROUTE_ANSWER}: {reason}"]
     assert caplog.records[-1].levelno == logging.WARNING
     # The header's parts that could name something: a one-letter part is in any text.
@@ -93,10 +104,10 @@ def test_a_refusal_logs_the_route_and_the_reason_and_never_the_header(
 @pytest.mark.usefixtures("clock")
 def test_a_good_assertion_and_no_header_log_nothing(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.DEBUG, logger=LOGGER)
-    found = device_answerer(auth(), ANONYMOUS, header(), ROUTE_ANSWER, TASK)
+    found = device_answerer(auth(), NOTHING_ADMITTED, ANONYMOUS, header(), ROUTE_ANSWER, TASK)
     assert found is not None
     assert found.device_id == DEVICE
-    assert device_answerer(auth(), ANONYMOUS, None, ROUTE_ANSWER, TASK) is None
+    assert device_answerer(auth(), NOTHING_ADMITTED, ANONYMOUS, None, ROUTE_ANSWER, TASK) is None
     assert lines(caplog) == []
 
 
@@ -106,7 +117,7 @@ def test_refusals_log_once_per_route_and_reason_each_interval(
     caplog.set_level(logging.DEBUG, logger=LOGGER)
 
     def refuse(route: str = ROUTE_ANSWER, value: str = "a.b.c.d") -> None:
-        assert device_answerer(auth(), ANONYMOUS, value, route, TASK) is None
+        assert device_answerer(auth(), NOTHING_ADMITTED, ANONYMOUS, value, route, TASK) is None
 
     for _ in range(5):
         refuse()
@@ -141,19 +152,31 @@ def test_a_held_count_is_written_at_the_next_refusal_of_another_key(
     its interval ends, at the next refusal of any other key."""
     caplog.set_level(logging.DEBUG, logger=LOGGER)
     for _ in range(4):
-        assert device_answerer(auth(), ANONYMOUS, "a.b.c.d", ROUTE_ANSWER, TASK) is None
+        assert (
+            device_answerer(auth(), NOTHING_ADMITTED, ANONYMOUS, "a.b.c.d", ROUTE_ANSWER, TASK)
+            is None
+        )
     caplog.clear()
     # Inside the interval, another key's refusal writes nothing for the first key.
-    assert device_answerer(auth(), ANONYMOUS, "a.b.c.d", ROUTE_PHOTO, TASK) is None
+    assert (
+        device_answerer(auth(), NOTHING_ADMITTED, ANONYMOUS, "a.b.c.d", ROUTE_PHOTO, TASK) is None
+    )
     assert lines(caplog) == [f"a device assertion was refused on {ROUTE_PHOTO}: malformed"]
     caplog.clear()
     clock.now += REFUSAL_LOG_INTERVAL
-    assert device_answerer(auth(), ANONYMOUS, header(route=ROUTE_PHOTO), ROUTE_ANSWER, TASK) is None
+    assert (
+        device_answerer(
+            auth(), NOTHING_ADMITTED, ANONYMOUS, header(route=ROUTE_PHOTO), ROUTE_ANSWER, TASK
+        )
+        is None
+    )
     assert lines(caplog) == [
         f"3 more device assertions were refused on {ROUTE_ANSWER}: malformed since the last line",
         f"a device assertion was refused on {ROUTE_ANSWER}: bad_mac",
     ]
     # Written once: the next refusal of another key writes no count for it again.
     caplog.clear()
-    assert device_answerer(auth(), ANONYMOUS, "a.b.c.d", ROUTE_PHOTO, TASK) is None
+    assert (
+        device_answerer(auth(), NOTHING_ADMITTED, ANONYMOUS, "a.b.c.d", ROUTE_PHOTO, TASK) is None
+    )
     assert lines(caplog) == [f"a device assertion was refused on {ROUTE_PHOTO}: malformed"]
