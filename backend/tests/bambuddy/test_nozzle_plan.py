@@ -7,15 +7,19 @@ from __future__ import annotations
 import io
 import json
 import zipfile
+from collections.abc import Sequence
 from dataclasses import replace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
+from scadbuddy.bambuddy import print_run
+from scadbuddy.bambuddy.client import BambuddyClient
 from scadbuddy.bambuddy.extruders import LEFT, RIGHT
 from scadbuddy.bambuddy.filaments import FilamentPlan, family
 from scadbuddy.bambuddy.models import NozzleChoice, PrinterStatus, Spool, SpoolAssignment
 from scadbuddy.bambuddy.nozzle_plan import (
+    NozzlePlan,
     PlanInput,
     plan_for,
     plan_inputs,
@@ -25,7 +29,11 @@ from scadbuddy.bambuddy.nozzle_plan import (
     stock_plan,
     stock_sides,
 )
+from scadbuddy.bambuddy.print_run import PreparedPlates, PrintRunRequest
+from scadbuddy.bambuddy.print_source import PrintSource
 from scadbuddy.bambuddy.resolver import PrintChoices
+from scadbuddy.filament.models import EffectivePreset
+from scadbuddy.library.settings_store import StoredSettings
 from scadbuddy.render.bambu3mf import FilamentMap, state_nozzles
 from tests.bambuddy.test_extruders import fts_status, mapped_status
 from tests.support.sb_rows import rows_of, sb_spool
@@ -298,3 +306,96 @@ async def test_a_print_with_no_plan_slots_leaves_the_sides_to_the_slicer() -> No
     with sides remembered, so no map is pinned and the slicer groups the filaments."""
     assert await plan_for(None, h2c(), 1, FilamentPlan(ids="sb"), HF, {2: "R"}) is None
     assert await plan_for(None, h2c(), 1, FilamentPlan(ids="sb"), HF) is None
+
+
+class _PlannedError(Exception):
+    """Stops :func:`print_run.plan_run` once it has its nozzle plan."""
+
+    def __init__(self, plan: NozzlePlan | None) -> None:
+        self.plan = plan
+
+
+class _UnslicedSource:
+    """As much of a :class:`PrintSource` as ``plan_run`` reads before its filament map."""
+
+    def __init__(self) -> None:
+        self.is_sliced = False
+        self.print_settings: dict[str, Any] = {}
+        self.colours = ["#FF0000", "#00FF00"]
+
+    async def fetched_3mf(self, client: object) -> None:
+        return None
+
+    async def plate_ids(self, client: object) -> list[int]:
+        return [1]
+
+
+async def _nozzle_plan_of_run(
+    monkeypatch: pytest.MonkeyPatch,
+    slot_presets: dict[int, Sequence[EffectivePreset]] | None,
+) -> NozzlePlan | None:
+    """The nozzle plan ``plan_run`` makes for a request with no plan slots and the sides
+    {1: L, 2: R} chosen, read where it is turned into the file's filament map. Every
+    read of Bambuddy before that is stubbed."""
+
+    async def nothing(*_args: object, **_kwargs: object) -> Any:
+        return None
+
+    async def no_warnings(*_args: object, **_kwargs: object) -> list[Any]:
+        return []
+
+    async def no_profiles(*_args: object, **_kwargs: object) -> tuple[Any, ...]:
+        return {}, [], []
+
+    async def no_supports(*_args: object, **_kwargs: object) -> tuple[Any, ...]:
+        return {}, []
+
+    def stop(plan: NozzlePlan | None, filaments: int, *, one_plate: bool) -> None:
+        raise _PlannedError(plan)
+
+    monkeypatch.setattr(print_run, "catalogue_for", nothing)
+    monkeypatch.setattr(print_run, "process_preset_for", lambda *_args: None)
+    monkeypatch.setattr(print_run, "values_for", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(print_run, "profile_overrides", no_profiles)
+    monkeypatch.setattr(print_run, "planned_project", nothing)
+    monkeypatch.setattr(print_run, "read_inventory", no_warnings)
+    monkeypatch.setattr(print_run, "support_overrides", no_supports)
+    monkeypatch.setattr(print_run, "prime_tower_warnings", no_warnings)
+    monkeypatch.setattr(print_run, "_override_warnings", no_warnings)
+    monkeypatch.setattr(print_run, "_filament_map", stop)
+    request = PrintRunRequest(
+        filament_plan=FilamentPlan(ids="sb"),
+        choices=PrintChoices(nozzles=HF, sides={1: "L", 2: "R"}),
+    )
+    prepared = PreparedPlates(plate_ids=[1], printer_id=1, printer_status=h2c())
+    with pytest.raises(_PlannedError) as planned:
+        await print_run.plan_run(
+            cast(BambuddyClient, object()),
+            cast(PrintSource, _UnslicedSource()),
+            StoredSettings(),
+            request,
+            prepared,
+            slot_presets=slot_presets,
+        )
+    return planned.value.plan
+
+
+async def test_a_storefront_run_plans_its_spoolless_slots_on_the_sides_chosen(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#11100: a storefront price's run (``slot_presets``, no plan slots) plans with
+    :func:`stock_plan`, so the sides its choices name are pinned in the file."""
+    plan = await _nozzle_plan_of_run(monkeypatch, {1: [], 2: []})
+
+    assert plan is not None
+    assert [(s.slot_id, s.side, s.by_hand) for s in plan.slots] == [(1, "L", True), (2, "R", True)]
+    stated = plan.stated_map(2, one_plate=True)
+    assert stated is not None and stated.pinned
+
+
+async def test_a_back_office_run_with_no_plan_slots_pins_no_sides(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#11100: without ``slot_presets`` the run plans with :func:`plan_for`, which plans
+    nothing for no plan slots, whatever sides the choices name (#11053)."""
+    assert await _nozzle_plan_of_run(monkeypatch, None) is None
