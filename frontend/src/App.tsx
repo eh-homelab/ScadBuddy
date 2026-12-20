@@ -50,6 +50,7 @@ const OrdersPage = lazyRetry(async () => ({ default: (await import('./pages/Orde
 const ProfitPage = lazyRetry(async () => ({ default: (await import('./pages/ProfitPage')).ProfitPage }))
 const PrintersPage = lazyRetry(async () => ({ default: (await import('./pages/PrintersPage')).PrintersPage }))
 const PrintDetailPage = lazyRetry(async () => ({ default: (await import('./pages/PrintDetailPage')).PrintDetailPage }))
+const RecordingsPage = lazyRetry(async () => ({ default: (await import('./pages/RecordingsPage')).RecordingsPage }))
 const RecordingPage = lazyRetry(async () => ({ default: (await import('./pages/RecordingPage')).RecordingPage }))
 const QueueItemPage = lazyRetry(async () => ({ default: (await import('./pages/QueueItemPage')).QueueItemPage }))
 // Two pages of one module, so one chunk.
@@ -136,6 +137,7 @@ export function App() {
         <Route path="prints/*" element={<MovedPrints />} />
         <Route path="printers" element={<PrintersPage />} />
         <Route path="printers/:printerId" element={<PrintersPage />} />
+        <Route path="recordings" element={<RecordingsPage />} />
         <Route path="recordings/:recordingId" element={<RecordingPage />} />
         <Route path="scan" element={<ScanPage />} />
         <Route path="devices" element={<DevicesPage />} />

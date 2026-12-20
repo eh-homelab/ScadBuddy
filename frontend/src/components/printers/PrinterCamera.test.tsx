@@ -258,9 +258,32 @@ describe('the snapshot fallback', () => {
   })
 })
 
+describe('the camera tools without Advanced (#10975)', () => {
+  it('shows no feed states while every feed receives, and links to the recordings', async () => {
+    renderPage(<PrinterCamera printer={spare()} advanced={false} />)
+    expect(screen.getByRole('link', { name: 'Recordings' })).toHaveAttribute('href', `/recordings?printer=${SPARE}`)
+    // The feeds are read; all of the mock's receive, so neither they nor Reconnect show.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)))
+    expect(screen.queryByRole('list', { name: 'Camera feeds' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Reconnect' })).toBeNull()
+  })
+
+  it('shows the feed states and Reconnect once a feed stops receiving', async () => {
+    renderPage(<PrinterCamera printer={spare()} advanced={false} />)
+    setCameraFeeds(SPARE, [
+      { part: 'relay', state: 'stalled', detail: 'no frames', updated_at: '2026-11-25T12:00:00Z' },
+    ])
+    act(() => emitRealtime('camera.feed', ['printers', `printer:${SPARE}`], { printer_id: SPARE }))
+    await waitFor(() => expect(screen.getByTestId('camera-feed-relay')).toHaveTextContent('Stalled'))
+    expect(screen.getByRole('button', { name: 'Reconnect' })).toBeInTheDocument()
+  })
+})
+
 describe('the rewind (#7329)', () => {
   it('plays the recorded footage from a step back, then goes back to live', async () => {
     renderPage(<PrinterCamera printer={spare()} />)
+    expect(screen.queryByTestId('camera-rewind')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Rewind' }))
     const rewind = await screen.findByTestId('camera-rewind')
     expect(within(rewind).getByTestId('camera-rewind-at')).toHaveTextContent('Live')
     // The track: the mock's footage of the last 6 hours, and its prints on it.
@@ -276,6 +299,20 @@ describe('the rewind (#7329)', () => {
     fireEvent.click(within(rewind).getByRole('button', { name: 'Back to live' }))
     expect(await screen.findByTestId('live-player')).toBeInTheDocument()
     expect(screen.queryByTestId('recorded-player')).toBeNull()
+  })
+
+  it('goes back to live when the track is closed (#10975)', async () => {
+    renderPage(<PrinterCamera printer={spare()} />)
+    const toggle = screen.getByRole('button', { name: 'Rewind' })
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    fireEvent.click(within(await screen.findByTestId('camera-rewind')).getByRole('button', { name: 'Back 5 min' }))
+    expect(await screen.findByTestId('recorded-player')).toBeInTheDocument()
+
+    fireEvent.click(toggle)
+    expect(await screen.findByTestId('live-player')).toBeInTheDocument()
+    expect(screen.queryByTestId('camera-rewind')).toBeNull()
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
   })
 
   it('asks for the footage from the picked time, on to now within the cap', () => {

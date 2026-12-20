@@ -27,11 +27,22 @@ const DOT: Record<PrinterNow['activity'], string> = {
   unknown: 'bg-muted-foreground/40',
 }
 
-/** The printers as links to their own address, the selected one marked current. */
-export function PrinterList({ cards, selectedId }: { cards: NowCard[]; selectedId: string | null }) {
+/**
+ * The printers as links to their own address, the selected one marked current. `row` lays them
+ * out side by side over the card (#10975), wrapping when they do not fit; else one under another.
+ */
+export function PrinterList({
+  cards,
+  selectedId,
+  row = false,
+}: {
+  cards: NowCard[]
+  selectedId: string | null
+  row?: boolean
+}) {
   return (
     <nav aria-label="Printers">
-      <ul className="space-y-1.5">
+      <ul className={row ? 'flex flex-wrap gap-2' : 'space-y-1.5'}>
         {cards.map((card) => {
           const { printer } = card
           const activity = ACTIVITY[printer.activity]
@@ -39,13 +50,14 @@ export function PrinterList({ cards, selectedId }: { cards: NowCard[]; selectedI
           const errors = printer.hms?.length ?? 0
           const working = printer.activity === 'printing' || printer.activity === 'paused'
           return (
-            <li key={printer.id}>
+            <li key={printer.id} className={row ? 'min-w-0' : undefined}>
               <Link
                 to={printerCardPath(printer.id)}
                 data-testid={`printer-row-${printer.id}`}
                 aria-current={selected ? 'page' : undefined}
                 className={cn(
                   'block rounded-lg px-3 py-2 ring-1 ring-foreground/10 hover:bg-muted',
+                  row && 'min-w-44',
                   selected && 'bg-muted ring-primary/40',
                   card.stale && 'border border-dashed ring-0',
                 )}

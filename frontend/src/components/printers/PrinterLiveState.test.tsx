@@ -284,25 +284,6 @@ describe('PrinterLiveState', () => {
     expect(within(screen.getByTestId('printer-hms-1')).queryByRole('link')).toBeNull()
   })
 
-  it('shows the camera inline, with no dialog', () => {
-    show({ ...IDLE, camera_live: true })
-    expect(screen.getByTestId('live-player')).toBeInTheDocument()
-    expect(screen.queryByRole('dialog')).toBeNull()
-  })
-
-  it('shows no camera for an offline, failed or stale printer', () => {
-    const live = { ...IDLE, camera_live: true }
-    const offline = show({ ...live, activity: 'offline' })
-    expect(screen.queryByTestId('live-player')).toBeNull()
-    offline.unmount()
-    const failed = show({ ...live, error: 'boom' })
-    expect(screen.queryByTestId('live-player')).toBeNull()
-    expect(screen.getByText('boom')).toBeInTheDocument()
-    failed.unmount()
-    show(live, 'read failed')
-    expect(screen.queryByTestId('live-player')).toBeNull()
-  })
-
   it("shows a native run's controls on its printer's card, with the plate warning while it waits for a clear", () => {
     const control = { run_id: 'f'.repeat(32), waiting: 2, awaiting_clear: true, queued: false, queued_for_print: false, printer_idle: false, waiting_for_trays: false, clear_said: false }
     const finished = {

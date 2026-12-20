@@ -49,6 +49,7 @@ test.describe('printers', () => {
     const atticCard = page.getByRole('region', { name: 'Attic', exact: true })
     await expect(atticCard.getByText('LAN', { exact: true })).toBeVisible()
     await expect(atticCard.getByTestId('live-player')).toHaveCount(0)
+    await expect(atticCard.getByRole('button', { name: /camera/ })).toHaveCount(0)
     await expect(atticCard.getByRole('img', { name: /camera of Attic/ })).toHaveCount(0)
   })
 })

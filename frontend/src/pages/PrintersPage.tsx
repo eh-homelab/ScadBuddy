@@ -11,6 +11,11 @@ import { filamentLinks } from '../lib/filamentLinks'
 import { NARROW_QUERY, useMediaQuery } from '../lib/useMediaQuery'
 import type { AmsView } from '../api/types'
 import { Skeleton } from '@/components/ui/skeleton'
+import { ChevronRightIcon } from 'lucide-react'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
+import { Label } from '@/components/ui/label'
+import { Switch } from '@/components/ui/switch'
+import { useAdvanced } from '../lib/advanced'
 
 /** The element id the address's hash names; `null` with no hash or one that does not decode. */
 function hashTarget(hash: string): string | null {
@@ -29,6 +34,9 @@ function liveTarget(opened: SlotTarget, view: AmsView | undefined): SlotTarget {
   return view && unit && slot ? { ...opened, view, unit, slot } : opened
 }
 
+/** #313 — where the page remembers its Advanced switch. */
+export const PRINTERS_ADVANCED_KEY = 'scadbuddy.printers.advanced'
+
 /** The hotend usage section's id, and the hash that scrolls to it. */
 const HOTEND_USAGE = 'hotend-usage'
 
@@ -40,21 +48,22 @@ function legacyTarget(hash: string): string | null {
 }
 
 /**
- * #8948 — the printers (`usePrintersNow`) as a list, and the selected printer's card beside
- * it: its camera, state, HMS errors, run controls, nozzles and the filament in each slot
+ * #8948 — the printers (`usePrintersNow`) as a row of links over the selected printer's card
+ * (#10975): its state, HMS errors, run controls, camera, nozzles and the filament in each slot
  * (`PrinterCard`). The address `/printers/<id>` selects a printer; with none, a wide screen
  * goes to the first printer that needs attention, else the first (written to the address, so
  * later reads do not move it), and a narrow one shows the list alone. Only the selected card is drawn, so only its camera plays. A `#printer-<id>`
  * address goes to `/printers/<id>`. A swatch opens the slot's dialog (`SlotDialog`).
  *
  * Below, each rack hotend's use (`HotendUsagePanel`), read for each listed printer by its
- * registry id; with no rack, the section does not show. `#hotend-usage` scrolls to it once it
- * draws, and again once the selected card's slots are read, as the card above it grows then.
+ * registry id, folded closed and shown only with the page's Advanced switch (#313, #10975); with no
+ * rack, the section does not show. `#hotend-usage` shows it, opens it and scrolls to it once it draws, and again once the selected card's slots are read, as the card above it grows then.
  * Once the person scrolls, clicks or presses a key, the page scrolls no more until the next
  * navigation, one to the same address included.
  */
 export function PrintersPage() {
   const { cards, error } = usePrintersNow()
+  const [advanced, toggleAdvanced] = useAdvanced(PRINTERS_ADVANCED_KEY)
   // #10307: the hotend usage reads each registry printer, by its registry id.
   const rackPrinters: RackPrinter[] | null =
     cards === null
@@ -131,12 +140,27 @@ export function PrintersPage() {
   return (
     <div className="h-full overflow-y-auto">
       <div className="mx-auto max-w-page px-4 py-6">
-        <div className="mb-5">
-          <h1 className="text-lg font-semibold tracking-tight">Printers</h1>
-          <p className="mt-0.5 text-[13px] text-subtle">
-            Each printer, its camera, its nozzles, and the filament in each slot, from the printer's own report over the LAN.
-          </p>
-        </div>
+        <header className="mb-5 flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
+          <div>
+            <h1 className="text-lg font-semibold tracking-tight">Printers</h1>
+            <p className="mt-0.5 text-[13px] text-subtle">What each printer is doing, and the filament it holds.</p>
+          </div>
+          <span className="flex items-center gap-2">
+            <Label id="printers-advanced" htmlFor="printers-advanced-switch">
+              Advanced
+            </Label>
+            <Switch
+              id="printers-advanced-switch"
+              checked={advanced}
+              onCheckedChange={toggleAdvanced}
+              aria-labelledby="printers-advanced"
+              aria-describedby="printers-advanced-help"
+            />
+            <span id="printers-advanced-help" className="sr-only">
+              Advanced shows the camera's feed states, each slot's preset, the sensor readings and hotend usage.
+            </span>
+          </span>
+        </header>
         {loading && (
           <div aria-busy="true">
             <Skeleton className="h-56 rounded-xl" />
@@ -153,8 +177,8 @@ export function PrintersPage() {
           </p>
         )}
         {cards !== null && cards.length > 0 && (
-          <div className="grid items-start gap-4 md:grid-cols-[18rem_minmax(0,1fr)]">
-            {showList && <PrinterList cards={cards} selectedId={selected?.printer.id ?? null} />}
+          <div className="grid gap-4">
+            {showList && <PrinterList cards={cards} selectedId={selected?.printer.id ?? null} row={selected !== undefined} />}
             <div className="min-w-0">
               {narrow && addressed !== undefined && (
                 <Link
@@ -164,28 +188,52 @@ export function PrintersPage() {
                   All printers
                 </Link>
               )}
-              {selected && <PrinterCard key={selected.printer.id} card={selected} onSlot={setOpened} onSettled={settled} onView={viewed} />}
+              {selected && (
+                <PrinterCard
+                  key={selected.printer.id}
+                  card={selected}
+                  onSlot={setOpened}
+                  onSettled={settled}
+                  onView={viewed}
+                  advanced={advanced}
+                />
+              )}
               {addressed !== undefined && !selected && (
                 <p className="text-[13px] text-muted-foreground">No printer {addressed} is listed.</p>
               )}
             </div>
           </div>
         )}
-        <HotendUsageSection printers={rackPrinters} onDrawn={hotendShown} />
+        {(advanced || toHotend) && (
+          <HotendUsageSection printers={rackPrinters} onDrawn={hotendShown} open={toHotend} navigation={key} />
+        )}
       </div>
       <SlotDialog target={slot} onClose={closeSlot} onWrote={wroteSlot} />
     </div>
   )
 }
 
-/** The hotend usage under its own heading, hidden until the panel draws a rack or its failed note. */
+/**
+ * The hotend usage under its own heading, hidden until the panel draws a rack or its failed note.
+ * It is folded closed, and opens on each navigation to `#hotend-usage` (`open`); the panel stays
+ * drawn while folded, so its reads and `onDrawn` do not wait for the fold.
+ */
 function HotendUsageSection({
   printers,
   onDrawn,
+  open,
+  navigation,
 }: {
   printers: RackPrinter[] | null
   onDrawn: () => void
+  open: boolean
+  /** The navigation's key: a second link to `#hotend-usage` opens the fold again. */
+  navigation: string
 }) {
+  const [unfolded, setUnfolded] = useState(open)
+  useEffect(() => {
+    if (open) setUnfolded(true)
+  }, [open, navigation])
   const [drawn, setDrawn] = useState(false)
   const panelDrawn = useCallback(() => setDrawn(true), [])
   // The page scrolls to the section only once it shows.
@@ -194,10 +242,21 @@ function HotendUsageSection({
   }, [drawn, onDrawn])
   return (
     <section id={HOTEND_USAGE} aria-labelledby="hotend-usage-title" className="mt-8 scroll-mt-4" hidden={!drawn}>
-      <h2 id="hotend-usage-title" className="mb-3 text-base font-semibold tracking-tight">
-        Hotend usage
-      </h2>
-      <HotendUsagePanel printers={printers} onDrawn={panelDrawn} />
+      <Collapsible open={unfolded} onOpenChange={setUnfolded}>
+        <h2 id="hotend-usage-title" className="text-base font-semibold tracking-tight">
+          <CollapsibleTrigger className="group/hotend flex cursor-pointer items-center gap-1.5 rounded-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
+            <ChevronRightIcon
+              aria-hidden="true"
+              className="size-4 text-muted-foreground transition-transform group-data-[state=open]/hotend:rotate-90"
+            />
+            Hotend usage
+          </CollapsibleTrigger>
+        </h2>
+        {/* Mounted while folded, so the panel's reads and `onDrawn` do not wait for the fold. */}
+        <CollapsibleContent forceMount className="mt-3 data-[state=closed]:hidden">
+          <HotendUsagePanel printers={printers} onDrawn={panelDrawn} />
+        </CollapsibleContent>
+      </Collapsible>
     </section>
   )
 }

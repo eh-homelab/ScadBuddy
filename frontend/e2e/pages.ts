@@ -21,6 +21,9 @@ export const PAGES = [
   // The printers and their slots (#8948).
   '/printers',
   '/printers/00000000-0000-4000-8000-000000000001',
+  // The recordings (#10975), every printer's and one printer's.
+  '/recordings',
+  '/recordings?printer=00000000-0000-4000-8000-000000000003',
   // One print recording (#7329), the mock's finished print (src/mocks/features/printRecordings.ts).
   '/recordings/20000000-0000-4000-8000-000000000002',
   '/history/35',

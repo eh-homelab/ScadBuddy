@@ -79,7 +79,7 @@ it('sets a slot from a spool in three clicks', async () => {
 
   await waitFor(() => expect(bodies('POST', '/trays/0/2/configure')).toEqual([{ spool_id: S3 }]))
   const third = await swatch('AMS-A slot 3')
-  await waitFor(() => expect(within(third).getByText('Shop PLA')).toBeInTheDocument())
+  await waitFor(() => expect(third).toHaveAttribute('title', 'Shop PLA'))
 })
 
 it('opens the spool picker with the slot material as the search', async () => {
@@ -204,13 +204,13 @@ it('keeps the configured slot when an older read lands late', async () => {
   const stale = reads.mock.results[0]!.value as Promise<AmsView>
   await pickS3(user, dialog)
   await user.click(within(dialog).getByRole('button', { name: 'Set slot' }))
-  await waitFor(() => expect(within(third).getByText('Shop PLA')).toBeInTheDocument())
+  await waitFor(() => expect(third).toHaveAttribute('title', 'Shop PLA'))
 
   release()
   await act(async () => {
     await stale
   })
-  expect(within(third).getByText('Shop PLA')).toBeInTheDocument()
+  expect(third).toHaveAttribute('title', 'Shop PLA')
   expect(within(third).queryByText('Bambu PLA Matte')).toBeNull()
 })
 
@@ -536,12 +536,12 @@ it('builds the written view on a read that landed while the configure ran', asyn
   // A read lands while the configure runs: slot 4 now holds filament.
   await withSlot(3, { filled: true, material: 'ABS', colour: '#202020FF', preset_name: 'Shop ABS' })
   act(() => void document.dispatchEvent(new Event('visibilitychange')))
-  await waitFor(() => expect(within(fourth).getByText('Shop ABS')).toBeInTheDocument())
+  await waitFor(() => expect(fourth).toHaveAttribute('title', 'Shop ABS'))
   const releaseReads = holdReads()
   release()
 
-  await waitFor(() => expect(within(third).getByText('Shop PLA')).toBeInTheDocument())
-  expect(within(fourth).getByText('Shop ABS')).toBeInTheDocument()
+  await waitFor(() => expect(third).toHaveAttribute('title', 'Shop PLA'))
+  expect(fourth).toHaveAttribute('title', 'Shop ABS')
   releaseReads()
 })
 
@@ -556,7 +556,7 @@ it('drops the old spool’s mismatch when another spool sets the slot', async ()
   const releaseReads = holdReads()
   await user.click(within(dialog).getByRole('button', { name: 'Set slot' }))
 
-  await waitFor(() => expect(within(third).getByText('Shop PLA')).toBeInTheDocument())
+  await waitFor(() => expect(third).toHaveAttribute('title', 'Shop PLA'))
   expect(within(third).queryByRole('img', { name: 'Preset does not match the spool', hidden: true })).toBeNull()
   releaseReads()
 })
@@ -755,15 +755,15 @@ it('builds the remembered view on a read that landed after the configure answere
   // A read lands before the spool remembers the preset: slot 4 now holds filament.
   await withSlot(3, { filled: true, material: 'ABS', colour: '#202020FF', preset_name: 'Shop ABS' })
   act(() => void document.dispatchEvent(new Event('visibilitychange')))
-  await waitFor(() => expect(within(fourth).getByText('Shop ABS')).toBeInTheDocument())
+  await waitFor(() => expect(fourth).toHaveAttribute('title', 'Shop ABS'))
   expect(within(third).getByRole('img', { name: 'Preset does not match the spool' })).toBeInTheDocument()
   const releaseReads = holdReads()
   release()
 
   await waitFor(() => expect(dialog).not.toBeInTheDocument())
-  expect(within(third).getByText(MATTE)).toBeInTheDocument()
+  expect(third).toHaveAttribute('title', MATTE)
   expect(within(third).queryByRole('img', { name: 'Preset does not match the spool' })).toBeNull()
-  expect(within(fourth).getByText('Shop ABS')).toBeInTheDocument()
+  expect(fourth).toHaveAttribute('title', 'Shop ABS')
   releaseReads()
 })
 
@@ -1009,7 +1009,7 @@ it('drops the earlier spool’s saved preset once a configure sets the slot (#99
   await pickS3(user, dialog)
   const releaseReads = holdReads()
   await user.click(within(dialog).getByRole('button', { name: 'Set slot' }))
-  await waitFor(() => expect(within(third).getByText('Shop PLA')).toBeInTheDocument())
+  await waitFor(() => expect(third).toHaveAttribute('title', 'Shop PLA'))
 
   // The written view, before any read: the saved preset is the one just sent.
   await user.click(third)

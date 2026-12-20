@@ -529,10 +529,10 @@ same way, `vite.config.ts`).
   model's Prints tab does when the model has such a print (`PrintsPage.tsx`
   `LanPrintsNote`).
 - `frontend/src/pages/PrintersPage.tsx` and `components/printers/` — the Printers page (#8948):
-  a list of the printers (`PrinterList`) and the selected printer's card (`/printers/<id>`): its live state (`PrinterLiveState`: camera, job, plate, HMS errors, run controls), its nozzles and a swatch per AMS slot. `usePrinterAms` reads a
+  the printers as a row of links (`PrinterList`) over the selected printer's card (`/printers/<id>`): its live state (`PrinterLiveState`: job, plate, HMS errors, run controls), its camera behind a Show camera button (`cameraShown`, #10975), its nozzles and a swatch per AMS slot. The page's Advanced switch (`useAdvanced`, `PRINTERS_ADVANCED_KEY`) adds the camera's feed states, each slot's preset, the sensors fold and the hotend usage. `usePrinterAms` reads a
   printer's slots, `SlotDialog` sets a slot, `SlotActions` holds its commands and
-  `presetMemory` stores a spool's own preset. `HotendUsagePanel` (below the list and the card, `#hotend-usage`) is each rack hotend's use, read for each listed printer by its registry id from Go core's `GET /api/v1/printers/{id}/rack-usage` (`api/rackUsage.ts`, area `printer-rack-usage`, #10307); a printer linked to Bambuddy is read from Python's Bambuddy route when its card is read through Bambuddy and its report has no rack, or when core answers the route 404 with no reason (the area not served); core's 404 `printer_not_found` lists no rack. `PrinterSensors` (#9252) has each unit's humidity,
-  temperature and drying, and the folded "Sensors" panel (nozzles, bed, chamber, track switch,
+  `presetMemory` stores a spool's own preset. `HotendUsagePanel` (below the card, folded, with Advanced or at `#hotend-usage`) is each rack hotend's use, read for each listed printer by its registry id from Go core's `GET /api/v1/printers/{id}/rack-usage` (`api/rackUsage.ts`, area `printer-rack-usage`, #10307); a printer linked to Bambuddy is read from Python's Bambuddy route when its card is read through Bambuddy and its report has no rack, or when core answers the route 404 with no reason (the area not served); core's 404 `printer_not_found` lists no rack. `PrinterSensors` (#9252) has each unit's humidity,
+  temperature and drying, and the folded "Sensors" panel (nozzles, bed, chamber, each unit's codes, track switch,
   fans, lights); a report value whose meaning is not verified shows as a code. Mocks:
   `mocks/features/printerAmsSlots.ts` (`setMockAms`, with `sensors`; `dryingHt`;
   `setMockPresetChoices`, `setMockSuggested`, `setMockPresetsUnavailable`). E2e:

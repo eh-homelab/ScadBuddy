@@ -5,12 +5,12 @@ import type { NowCard } from '../prints/nowCards'
 import { PlateWarning } from '../prints/PlateWarning'
 import { QueuedFromScadBuddy } from '../prints/QueuedFromScadBuddy'
 import { HmsErrors } from './HmsErrors'
-import { canShowCamera, PrinterCamera } from './PrinterCamera'
 import { LastJob } from './LastJob'
 
 /**
- * A printer's live state on its card: a failed status read, its camera, the job it is
- * working (else its last job), the plate warning, its HMS errors and a native run's controls.
+ * A printer's live state on its card: a failed status read, the job it is working with its
+ * picture and progress (else its last job), the plate warning, its HMS errors and a native
+ * run's controls. The camera is the card's own, behind its Show camera button (#10975).
  */
 export function PrinterLiveState({ card }: { card: NowCard }) {
   const { printer, stale } = card
@@ -19,23 +19,16 @@ export function PrinterLiveState({ card }: { card: NowCard }) {
   return (
     <>
       {printer.error && <p className="mt-1 text-xs text-muted-foreground">{printer.error}</p>}
-      {canShowCamera(card) && (
-        <div className="mt-3">
-          <PrinterCamera printer={printer} />
-        </div>
-      )}
       {working && (
-        <>
-          {/* #3742 — ScadBuddy's picture of its own job, else Bambuddy's cover. */}
-          <div className="mt-2 flex items-center gap-2">
-            <JobPicture src={printer.picture} />
-            <div className="min-w-0 flex-1 [&>p]:mt-0">
-              <JobLink printer={printer} />
-            </div>
+        // #3742 — ScadBuddy's picture of its own job, else Bambuddy's cover.
+        <div className="mt-3 flex items-center gap-3">
+          <JobPicture src={printer.picture} className="size-16" />
+          <div className="min-w-0 flex-1 [&>p:first-child]:mt-0">
+            <JobLink printer={printer} />
+            {printer.scadbuddy && <QueuedFromScadBuddy job={printer.scadbuddy} className="mt-1 self-start" />}
+            <JobProgress printer={printer} />
           </div>
-          {printer.scadbuddy && <QueuedFromScadBuddy job={printer.scadbuddy} className="mt-1 self-start" />}
-          <JobProgress printer={printer} />
-        </>
+        </div>
       )}
       {!working && !stale && <LastJob printerId={printer.id} activity={printer.activity} />}
       <PlateWarning printer={printer} testId={`printer-plate-${key}`} />

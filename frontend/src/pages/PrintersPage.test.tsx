@@ -12,7 +12,9 @@ import { setLanLinked, setMockPrinterModel } from '../mocks/features/printers'
 import { PRINTERS_NOW, setPrintersNow } from '../mocks/features/printersNow'
 import { NARROW_QUERY } from '../lib/useMediaQuery'
 import { renderPage } from '../test/utils'
-import { PrintersPage } from './PrintersPage'
+import { rememberAdvanced } from '../test/advanced'
+import { CAMERA_SHOWN_KEY, storeCameraShown } from '../components/printers/cameraShown'
+import { PRINTERS_ADVANCED_KEY, PrintersPage } from './PrintersPage'
 
 /** The mock's Garage row: no Bambuddy link, so it has a card only once it is linked over the LAN. */
 const GARAGE = '00000000-0000-4000-8000-0000000000aa'
@@ -63,6 +65,8 @@ const card = (name: string) => screen.findByRole('region', { name })
 const swatches = (within_: HTMLElement) => within(within_).findAllByRole('button', { name: /^AMS-A slot \d/ })
 
 afterEach(() => {
+  window.localStorage.removeItem(PRINTERS_ADVANCED_KEY)
+  window.localStorage.removeItem(CAMERA_SHOWN_KEY)
   strip.now = undefined
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
@@ -275,6 +279,7 @@ it('ignores a hash that does not name a printer', async () => {
 })
 
 it("plays one live camera: the selected printer's", async () => {
+  storeCameraShown(true)
   const live = (id: string, name: string) =>
     asCard({ ...PRINTERS_NOW[2]!, id, name, camera_live: true, activity: 'idle' })
   strip.now = { cards: [live(H2C, 'One'), live(GARAGE, 'Two'), live(SPARE, 'Three')], error: null }
@@ -319,6 +324,7 @@ it('says so when the printer in the URL is not listed, and keeps the list', asyn
 })
 
 it('drops the camera when the selected printer leaves the read', async () => {
+  storeCameraShown(true)
   const live = (id: string, name: string) =>
     asCard({ ...PRINTERS_NOW[2]!, id, name, camera_live: true, activity: 'idle' })
   strip.now = { cards: [live(H2C, 'One'), live(GARAGE, 'Two')], error: null }
@@ -334,6 +340,7 @@ it('drops the camera when the selected printer leaves the read', async () => {
 })
 
 it('keeps a selected printer the read lost or failed as a stale card, with no camera', async () => {
+  storeCameraShown(true)
   const live = (id: string, name: string, stale: string | null = null) =>
     asCard({ ...PRINTERS_NOW[2]!, id, name, camera_live: true, activity: 'idle' }, stale)
   strip.now = { cards: [live(H2C, 'One'), live(GARAGE, 'Two')], error: null }
@@ -473,6 +480,7 @@ it('scrolls again to the hotend usage when the person follows its link a second 
 })
 
 it('shows no hotend usage heading at any point when no printer has a rack', async () => {
+  rememberAdvanced(PRINTERS_ADVANCED_KEY)
   let release!: () => void
   const held = new Promise<void>((resolve) => (release = resolve))
   let answered = false
@@ -504,6 +512,7 @@ it('shows no hotend usage heading at any point when no printer has a rack', asyn
 })
 
 it("shows a LAN-only printer's hotend usage, read by its registry id (#10307)", async () => {
+  rememberAdvanced(PRINTERS_ADVANCED_KEY)
   const targets = vi.spyOn(api, 'getBambuddyTargets')
   server.use(
     http.get(`/api/v1/printers/${GARAGE}/rack-usage`, () =>
@@ -526,6 +535,7 @@ it("shows a LAN-only printer's hotend usage, read by its registry id (#10307)", 
 })
 
 it('reads a Bambuddy-linked printer by its registry id and asks Bambuddy for no targets (#10307)', async () => {
+  rememberAdvanced(PRINTERS_ADVANCED_KEY)
   const targets = vi.spyOn(api, 'getBambuddyTargets')
   setPrintersNow([PRINTERS_NOW[0]!])
   setLanLinked(H2C)
@@ -549,6 +559,7 @@ it('asks Bambuddy for nothing when every shown printer is LAN-only (#10060)', as
 // #10307: the usage is read per registry printer, so with no printers read there is none
 // to read, and Bambuddy is no stand-in for ScadBuddy's own list.
 it('reads no hotend usage and asks Bambuddy nothing when the printers read fails', async () => {
+  rememberAdvanced(PRINTERS_ADVANCED_KEY)
   const targets = vi.spyOn(api, 'getBambuddyTargets')
   setLanLinked(H2C)
   strip.now = { cards: null, error: 'The printers could not be read.' }
@@ -703,37 +714,83 @@ it('says when a label names no place', async () => {
   expect(said).toHaveClass('text-warn')
 })
 
-it("shows each unit's humidity and temperature, and its level as a code", async () => {
+it("shows each unit's humidity and temperature, and its codes only under Advanced (#10975)", async () => {
   setPrintersNow([PRINTERS_NOW[0]!])
   setLanLinked(H2C)
-  renderPage(<Pages />, { route: '/printers' })
+  const { user } = renderPage(<Pages />, { route: '/printers' })
 
-  const unit = await within(await card(H2C_NAME)).findByRole('group', { name: 'AMS-A' })
+  const h2c = await card(H2C_NAME)
+  const unit = await within(h2c).findByRole('group', { name: 'AMS-A' })
   expect(within(unit).getByText('29% humidity')).toBeInTheDocument()
   expect(within(unit).getByText('26.1 °C')).toBeInTheDocument()
-  expect(within(unit).getByText('level code').querySelector('code')).toHaveTextContent('3')
+  expect(within(unit).queryByText(/level code/)).toBeNull()
   expect(within(unit).queryByText(/Drying/)).toBeNull()
+  expect(within(h2c).queryByRole('button', { name: /^Sensors/ })).toBeNull()
+
+  await user.click(screen.getByRole('switch', { name: 'Advanced' }))
+  await user.click(await within(h2c).findByRole('button', { name: /^Sensors/ }))
+  const codes = within(h2c).getByText('AMS-A', { selector: 'dt' }).nextElementSibling as HTMLElement
+  expect(within(codes).getByText('humidity level code').querySelector('code')).toHaveTextContent('3')
+  expect(window.localStorage.getItem(PRINTERS_ADVANCED_KEY)).toBe('1')
 })
 
-it('marks a drying unit with its time left, its job and its codes', async () => {
+it('marks a drying unit with its time left and its job, and keeps its codes for Advanced', async () => {
   setPrintersNow([PRINTERS_NOW[0]!])
   setLanLinked(H2C)
   setMockAms(H2C, { units: [...amsFor(H2C).units, dryingHt()] })
-  renderPage(<Pages />, { route: '/printers' })
+  const { user } = renderPage(<Pages />, { route: '/printers' })
 
-  const ht = await within(await card(H2C_NAME)).findByRole('group', { name: 'HT-A' })
+  const h2c = await card(H2C_NAME)
+  const ht = await within(h2c).findByRole('group', { name: 'HT-A' })
   expect(ht).toHaveClass('ring-1')
   expect(within(ht).getByText('Drying, 137 min left')).toBeInTheDocument()
   expect(within(ht).getByText(/^Drying TPU at 75 °C for 18 h\. A drying unit refuses slot settings/)).toBeInTheDocument()
-  expect(within(ht).getByText('dry_sf_reason')).toBeInTheDocument()
-  expect(within(ht).getByText('6')).toBeInTheDocument()
+  expect(within(ht).queryByText('dry_sf_reason')).toBeNull()
   expect(within(ht).getByText('7% humidity')).toBeInTheDocument()
   // The other units dry nothing.
-  const ams = within(await card(H2C_NAME)).getByRole('group', { name: 'AMS-A' })
+  const ams = within(h2c).getByRole('group', { name: 'AMS-A' })
   expect(ams).not.toHaveClass('ring-1')
+
+  await user.click(screen.getByRole('switch', { name: 'Advanced' }))
+  await user.click(await within(h2c).findByRole('button', { name: /^Sensors/ }))
+  const codes = within(h2c).getByText('HT-A', { selector: 'dt' }).nextElementSibling as HTMLElement
+  expect(within(codes).getByText('dry_sf_reason')).toBeInTheDocument()
+  expect(within(codes).getByText('6')).toBeInTheDocument()
+})
+
+it('shows the camera only after Show camera, and remembers the choice (#10975)', async () => {
+  const live = asCard({ ...PRINTERS_NOW[2]!, id: H2C, name: 'One', camera_live: true, activity: 'idle' })
+  strip.now = { cards: [live], error: null }
+  const { user, unmount } = renderPage(<Pages />, { route: `/printers/${H2C}` })
+
+  const one = await card('One')
+  expect(screen.queryByTestId('live-player')).toBeNull()
+  await user.click(within(one).getByRole('button', { name: 'Show camera' }))
+  expect(await screen.findByTestId('live-player')).toBeInTheDocument()
+  expect(window.localStorage.getItem(CAMERA_SHOWN_KEY)).toBe('shown')
+  unmount()
+
+  const again = renderPage(<Pages />, { route: `/printers/${H2C}` })
+  expect(await screen.findByTestId('live-player')).toBeInTheDocument()
+  await again.user.click(within(await card('One')).getByRole('button', { name: 'Hide camera' }))
+  expect(screen.queryByTestId('live-player')).toBeNull()
+  expect(window.localStorage.getItem(CAMERA_SHOWN_KEY)).toBe('hidden')
+})
+
+it('shows the hotend usage only under Advanced or its own link, folded until asked (#10975)', async () => {
+  setPrintersNow([PRINTERS_NOW[0]!])
+  setLanLinked(H2C)
+  const { user } = renderPage(<Pages />, { route: '/printers' })
+  await swatches(await card(H2C_NAME))
+  expect(document.getElementById('hotend-usage')).toBeNull()
+
+  await user.click(screen.getByRole('switch', { name: 'Advanced' }))
+  await screen.findByRole('heading', { name: 'Hotend usage' })
+  expect(screen.getByRole('button', { name: 'Hotend usage' })).toHaveAttribute('aria-expanded', 'false')
 })
 
 it("folds the printer's sensors under its units: both nozzles, the bed, the chamber, the track switch, fans and lights", async () => {
+  rememberAdvanced(PRINTERS_ADVANCED_KEY)
   setPrintersNow([PRINTERS_NOW[0]!])
   setLanLinked(H2C)
   const [right, left] = amsFor(H2C).nozzles

@@ -9,6 +9,7 @@ import { QueueNotes, usePrintQueue } from '../components/prints/PrintQueue'
 import { PrintHistory, PrintsPart, PrintsParts } from '../components/prints/PrintHistory'
 import { lanPrintsActivityPath } from '../components/prints/prints'
 import { UnsortedImports } from '../components/prints/UnsortedImports'
+import { recordingsPath } from '../components/recordings/recordingText'
 import { modelPath } from '../lib/deeplink'
 import { nativeBackends } from '../lib/printerRegistry'
 import { isFiltered, parsePrintsQuery, readStoredPrintsView } from '../lib/printsQuery'
@@ -72,7 +73,12 @@ export function PrintsPage() {
           <div>
             <h1 className="text-lg font-semibold tracking-tight">History</h1>
             <p className="mt-0.5 text-[13px] text-subtle">
-              What prints now and what waits to print, then every print that has finished, newest first.
+              What prints now and what waits to print, then every print that has finished, newest first. The camera
+              video of each print is in{' '}
+              <Link to={recordingsPath()} className="font-medium text-primary underline-offset-4 hover:underline">
+                Recordings
+              </Link>
+              .
             </p>
           </div>
           {bambuddy && (

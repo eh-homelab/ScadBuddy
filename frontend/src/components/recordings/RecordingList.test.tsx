@@ -5,11 +5,11 @@ import { emitRealtime } from '../../mocks/realtime'
 import { server } from '../../mocks/server'
 import { renderPage } from '../../test/utils'
 import { http, HttpResponse } from 'msw'
-import { PrinterRecordings } from './PrinterRecordings'
+import { RecordingList } from './RecordingList'
 
-describe('PrinterRecordings (#7329)', () => {
+describe('RecordingList (#7329)', () => {
   it("lists the printer's prints newest first, each linking to its page", async () => {
-    renderPage(<PrinterRecordings printerId={RECORDED_PRINTER} />)
+    renderPage(<RecordingList printerId={RECORDED_PRINTER} />)
     const list = await screen.findByRole('list')
     const links = within(list).getAllByRole('link')
     expect(links.map((link) => link.textContent)).toEqual([
@@ -30,7 +30,7 @@ describe('PrinterRecordings (#7329)', () => {
         return HttpResponse.json({ items: [], next_cursor: null })
       }),
     )
-    renderPage(<PrinterRecordings printerId={RECORDED_PRINTER} />)
+    renderPage(<RecordingList printerId={RECORDED_PRINTER} />)
     expect(await screen.findByText('No print has been recorded on this printer yet.')).toBeInTheDocument()
     // The subscription's first resync may read once more; wait until the reads settle.
     await act(() => new Promise((resolve) => setTimeout(resolve, 100)))
