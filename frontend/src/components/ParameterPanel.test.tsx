@@ -183,6 +183,29 @@ describe('ParameterPanel', () => {
       expect(screen.getByRole('textbox', { name: 'Name on the tag' })).toHaveValue('Nova')
     })
 
+    // #11076: only a click on the fold button moves the focus.
+    it('leaves the focus where it is when the fold changes without a click', () => {
+      const props = {
+        schema: keychainSchema,
+        slug: 'name-keychain',
+        values: defaultValues(keychainSchema),
+        fonts,
+        onChange: () => undefined,
+        onReset: () => undefined,
+        onCollapsedChange: () => undefined,
+      }
+      const { rerender } = render(<ParameterPanel {...props} collapsed />)
+      const name = () => screen.queryByRole('textbox', { name: 'Name on the tag' })
+      expect(name()).not.toBeInTheDocument()
+      rerender(<ParameterPanel {...props} collapsed={false} />)
+      name()?.focus()
+      expect(name()).toHaveFocus()
+      rerender(<ParameterPanel {...props} collapsed />)
+      expect(screen.getByRole('button', { name: /^Show parameters/ })).not.toHaveFocus()
+      rerender(<ParameterPanel {...props} collapsed={false} />)
+      expect(screen.getByRole('button', { name: 'Hide parameters' })).not.toHaveFocus()
+    })
+
     it('has no fold button where the caller gives no way to fold', () => {
       render(<Harness />)
       expect(screen.queryByRole('button', { name: 'Hide parameters' })).not.toBeInTheDocument()

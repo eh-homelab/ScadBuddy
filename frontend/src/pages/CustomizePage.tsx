@@ -602,15 +602,22 @@ export function CustomizePage() {
   // gets the highlight once it is on screen.
   const [reveal, setReveal] = useState<{ name: string } | undefined>(undefined)
   // #1025 — the parameter panel folded away, remembered per browser. A parameter shown to
-  // the user (the agent's touch, "Show the field") unfolds it first.
-  const [paramsHidden, setParamsHidden] = useStoredFlag(PARAMS_HIDDEN_KEY)
-  const revealParam = useCallback(
-    (name: string) => {
-      setParamsHidden(false)
-      setReveal({ name })
+  // the user (the agent's touch, "Show the field") unfolds it for this visit only, so the
+  // stored fold stays the person's own choice (#11076).
+  const [storedHidden, setStoredHidden] = useStoredFlag(PARAMS_HIDDEN_KEY)
+  const [shownForVisit, setShownForVisit] = useState(false)
+  const paramsHidden = storedHidden && !shownForVisit
+  const setParamsHidden = useCallback(
+    (next: boolean) => {
+      setShownForVisit(false)
+      setStoredHidden(next)
     },
-    [setParamsHidden],
+    [setStoredHidden],
   )
+  const revealParam = useCallback((name: string) => {
+    setShownForVisit(true)
+    setReveal({ name })
+  }, [])
   const showTouched = useCallback(
     (name: string) => {
       revealParam(name)

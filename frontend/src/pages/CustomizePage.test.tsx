@@ -1137,7 +1137,9 @@ describe('CustomizePage', () => {
     await user.click(within(screen.getByTestId('render-blocked')).getByRole('button', { name: 'Show the field' }))
     expect(screen.getByRole('spinbutton', { name: 'Text size value' })).toHaveValue(500)
     expect(screen.getByRole('button', { name: 'Hide parameters' })).toBeInTheDocument()
-    expect(window.localStorage.getItem(PARAMS_HIDDEN_KEY)).toBe('0')
+    // #11076: the unfold is for this visit; the stored fold is the person's.
+    expect(window.localStorage.getItem(PARAMS_HIDDEN_KEY)).toBe('1')
+    window.localStorage.removeItem(PARAMS_HIDDEN_KEY)
   }, 20000)
 
   // #2464 — a submit that failed (a 503 during a deploy) leaves the previous job on show;
