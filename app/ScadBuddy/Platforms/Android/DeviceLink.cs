@@ -308,10 +308,18 @@ public sealed class DeviceLink
 	// back home sends its requests there until its socket opens at home again.
 	static volatile string? reached;
 
-	// How long a dial or a request waits at the paired origin when the away origin follows it:
-	// away from home, a LAN address that does not answer can hold a connect for the system's
-	// TCP timeout.
+	// How long a dial, or a request's connect, waits at the paired origin when the away origin
+	// follows it: away from home, a LAN address that does not answer can hold a connect for the
+	// system's TCP timeout. A request bounds its connect only (HomeHttp), so a slow answer at home
+	// is still an answer and does not move the requests to the away origin (#11077).
 	static readonly TimeSpan HomeWait = TimeSpan.FromSeconds(10);
+
+	// The client of a request at an origin the away origin follows: Http's timeout, with the
+	// connect bounded at HomeWait.
+	static readonly HttpClient HomeHttp = new(new Traced(new Xamarin.Android.Net.AndroidMessageHandler { ConnectTimeout = HomeWait }))
+	{
+		Timeout = Http.Timeout,
+	};
 
 	async Task Dial(Pairing p, CatchUpGate catchUp, CancellationToken stop)
 	{
@@ -611,11 +619,9 @@ public sealed class DeviceLink
 			var last = i == origins.Count - 1;
 			using var request = RequestAt(p, origins[i], method, path);
 			request.Content = content();
-			using var wait = CancellationTokenSource.CreateLinkedTokenSource(stop);
-			if (!last) wait.CancelAfter(HomeWait);
 			try
 			{
-				var answer = await Http.SendAsync(request, HttpCompletionOption.ResponseContentRead, wait.Token);
+				var answer = await (last ? Http : HomeHttp).SendAsync(request, HttpCompletionOption.ResponseContentRead, stop);
 				reached = origins[i];
 				return answer;
 			}
@@ -1026,8 +1032,10 @@ public sealed class UploadFailed(int status) : Exception($"upload_failed: ScadBu
 /// template, <see cref="DeviceProtocol.RouteOf"/>), the status or the error's type, and a
 /// <c>traceparent</c>, so core's server span joins it. No token, query or body is recorded.
 /// </summary>
-sealed class Traced() : DelegatingHandler(new HttpClientHandler())
+sealed class Traced(HttpMessageHandler inner) : DelegatingHandler(inner)
 {
+	public Traced() : this(new HttpClientHandler()) { }
+
 	public static readonly HttpRequestOptionsKey<string> Route = new("scadbuddy.route");
 
 	protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
