@@ -35,7 +35,7 @@ from scadbuddy.render.plate_profiles import CLEARANCES, Clearances, Polygon
 from scadbuddy.slicing.profiles import Profiles
 
 #: The Bambu Studio release whose source the rules are read from.
-BAMBU_STUDIO_VERSION: Final[str] = "02.09.02.62"
+BAMBU_STUDIO_VERSION: Final[str] = "02.09.02.65"
 _SOURCE: Final[str] = (
     f"https://github.com/bambulab/BambuStudio/blob/v{BAMBU_STUDIO_VERSION}/src/libslic3r"
 )

@@ -1,6 +1,6 @@
 {
-  "version": "02.09.02.62",
-  "source": "https://github.com/bambulab/BambuStudio/tree/v02.09.02.62",
+  "version": "02.09.02.65",
+  "source": "https://github.com/bambulab/BambuStudio/tree/v02.09.02.65",
   "settings": [
     {
       "key": "accel_to_decel_enable",

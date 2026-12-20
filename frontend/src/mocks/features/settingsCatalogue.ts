@@ -4,12 +4,12 @@ import type { CatalogueSetting } from '../../api/settingsCatalogue'
 /**
  * #6281 — Go core's `GET /print/settings-catalogue` (`internal/settingscatalogue`, #6273): some
  * settings of its `settings-catalogue.json`, copied as it holds them (Bambu Studio
- * 02.09.02.62): the keys of `processValues.ts`, a few part keys and a filament key. The mock
+ * 02.09.02.65): the keys of `processValues.ts`, a few part keys and a filament key. The mock
  * answers every one of them whatever the query, and 404 with no body while
  * `setSettingsCatalogueServed(false)`.
  */
 
-export const CATALOGUE_VERSION = '02.09.02.62'
+export const CATALOGUE_VERSION = '02.09.02.65'
 
 export const CATALOGUE_SETTINGS: CatalogueSetting[] = [
   {
