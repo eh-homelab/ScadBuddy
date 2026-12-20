@@ -1,0 +1,24 @@
+{
+  "result": 0,
+  "t": 1755870814,
+  "ver": 202508192303,
+  "data": {
+    "device_hms": {
+      "ver": 202508191204,
+      "en": [
+        {
+          "ecode": "0C00020000010001",
+          "intro": "The height measuring laser is not lit. Check for obstructions or a loose toolhead camera cable."
+        },
+        {
+          "ecode": "0300010000010007",
+          "intro": "The heatbed temperature is abnormal; the sensor may have an open circuit."
+        }
+      ]
+    },
+    "device_error": {
+      "ver": 202508192303,
+      "en": []
+    }
+  }
+}

@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -39,6 +40,8 @@ from tests.support.printers import MERGED_BY
 pytestmark = pytest.mark.requires_postgres
 
 SERIAL = "01P00A000000001"
+#: Bambu Studio's HMS tables for the strip's text (#9457), trimmed copies.
+HMS_TABLES = Path(__file__).resolve().parents[1] / "fixtures" / "hms_tables"
 NOW = "/api/v1/print/printers/now"
 
 
@@ -625,6 +628,36 @@ def test_now_uses_report_for_lan_only_printer(client: TestClient) -> None:
 
     assert (card["id"], card["printer_id"], card["path"]) == (pid, None, "native")
     assert (card["activity"], card["job_name"], card["progress"]) == ("printing", "Bracket", 30.0)
+
+
+def test_each_hms_code_has_bambu_studios_text_module_and_severity(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#9457: a code the report sends with no text takes the text of Bambu Studio's table
+    for the printer's type (the serial's first three characters); a code the table lists
+    with no text is `listed`; one it lacks is neither."""
+    state: AppState = getattr(client.app.state, STATE_ATTR)  # type: ignore[attr-defined]
+    monkeypatch.setattr(state.settings, "slicer_profiles_dir", HMS_TABLES)
+    pid = _lan_printer(client, serial="31B00A000000001")
+    hms = [
+        {"attr": 0x03000100, "code": 0x00010007},
+        {"attr": 0x05000600, "code": 0x00020005},
+        {"attr": 0x07002200, "code": 0x00020025},
+    ]
+    _registry(client).reports.put(pid, {"gcode_state": "PAUSE", "hms": hms}, datetime.now(UTC))
+
+    (card,) = client.get(NOW).json()["printers"]
+
+    shown = [
+        (n["code"], n["description_source"], n["listed"], n["module"], n["severity_label"])
+        for n in card["hms"]
+    ]
+    assert shown == [
+        ("0300010000010007", "bambu_studio", True, "Motion controller", "fatal"),
+        ("0500060000020005", None, True, "Mainboard", "serious"),
+        ("0700220000020025", None, False, "AMS", "serious"),
+    ]
+    assert card["hms"][0]["description"].startswith("The heatbed temperature is abnormal")
 
 
 def test_a_lan_linked_virtual_printer_is_not_on_the_strip(client: TestClient) -> None:

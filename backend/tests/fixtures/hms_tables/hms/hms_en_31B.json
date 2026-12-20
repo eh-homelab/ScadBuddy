@@ -1,0 +1,37 @@
+{
+  "result": 0,
+  "t": 1761711923,
+  "ver": 202511162200,
+  "data": {
+    "device_hms": {
+      "ver": 202511162200,
+      "en": [
+        {
+          "ecode": "0500060000020005",
+          "intro": ""
+        },
+        {
+          "ecode": "0300010000010007",
+          "intro": "The heatbed temperature is abnormal; the sensor may have an open circuit."
+        },
+        {
+          "ecode": "0500060000020006",
+          "intro": ""
+        },
+        {
+          "ecode": "0C00020000010001",
+          "intro": "The height measuring laser is not lit. Please check if it is blocked or if the connection cable is disconnected."
+        }
+      ]
+    },
+    "device_error": {
+      "ver": 202511162200,
+      "en": [
+        {
+          "ecode": "0C008042",
+          "intro": "The AI print monitor has detected a spaghetti defect. Please check the print and take the necessary action."
+        }
+      ]
+    }
+  }
+}

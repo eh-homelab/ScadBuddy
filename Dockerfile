@@ -577,7 +577,8 @@ RUN apt-get update \
 #
 # /opt/slicer-profiles is what the API reads (settings.slicer_profiles_dir): the
 # vendor file BBL.json beside the machine, process and filament presets, laid out
-# as resources/profiles/ is, without the tree's cover images and bed models.
+# as resources/profiles/ is, without the tree's cover images and bed models; and
+# the English HMS tables, resources/hms/hms_en_<printer type>.json, in hms/ (#9457).
 WORKDIR /opt
 RUN { curl --fail --silent --show-error --location --retry 3 --retry-all-errors \
            --output bambu-studio.AppImage \
@@ -600,7 +601,9 @@ RUN { curl --fail --silent --show-error --location --retry 3 --retry-all-errors 
     && mkdir -p slicer-profiles/BBL \
     && cp bambu-studio/resources/profiles/BBL.json bambu-studio/VERSION slicer-profiles/ \
     && cp -r bambu-studio/resources/profiles/BBL/machine bambu-studio/resources/profiles/BBL/process \
-         bambu-studio/resources/profiles/BBL/filament slicer-profiles/BBL/
+         bambu-studio/resources/profiles/BBL/filament slicer-profiles/BBL/ \
+    && mkdir -p slicer-profiles/hms \
+    && cp bambu-studio/resources/hms/hms_en_*.json slicer-profiles/hms/
 
 # ── slicer: the worker image ───────────────────────────────────────────────────
 # Ubuntu 24.04, not debian:bookworm-slim: the AppImage is Bambu Studio's
@@ -1262,7 +1265,8 @@ COPY --chown=scadbuddy:scadbuddy --from=frontend /src/frontend/dist /app/fronten
 COPY --link --from=openscad-lsp /usr/local/bin/openscad-lsp /usr/local/bin/openscad-lsp
 
 # Bambu Studio's BBL presets and its VERSION, which the native slicer's preset files
-# are built from (settings.slicer_profiles_dir, #3822). From `slicer-dist`, not
+# are built from (settings.slicer_profiles_dir, #3822), and its English HMS tables
+# (`hms/`, `printers/hms_text.py`, #9457). From `slicer-dist`, not
 # `slicer`, so this build never compiles the slicer worker.
 COPY --link --from=slicer-dist /opt/slicer-profiles /opt/slicer-profiles
 
