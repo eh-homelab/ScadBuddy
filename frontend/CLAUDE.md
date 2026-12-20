@@ -855,7 +855,7 @@ same way, `vite.config.ts`).
   `pairing:<id>`, and a notify task's `task:<id>`, #9889), so a push and the page's notification share one tag; a click opens
   `#needs-you`, or a task's run page for a `task:<id>` (`public/push-sw.js` `hrefOf`). A task's
   pushed notification closes on the next push once the task is not open, and when it leaves an
-  open tab's list (`agent/webPush.ts` `closePushedNotices`, #9926). Tests build the same
+  open tab's list (`agent/webPush.ts` `closePushedNotices`, #9926), except inside Bambuddy's frame. Tests build the same
   context with `src/test/needsYou.tsx` `NeedsYouHarness`; a Playwright test parks agent
   requests with the `sessionStorage` key `scadbuddy.mock.pending-input`
   (`mocks/features/pendingInput.ts`). The sources other than the agent's read on realtime topics,

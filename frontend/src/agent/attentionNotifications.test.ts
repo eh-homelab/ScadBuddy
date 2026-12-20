@@ -127,6 +127,22 @@ describe('useAttentionNotifications', () => {
     expect(FakeNotification.requestPermission).not.toHaveBeenCalled()
   })
 
+  it("closes no push worker's notification when off (embedded) (#10953)", async () => {
+    const getRegistration = vi.fn(async () => ({ getNotifications: vi.fn(async () => []) }))
+    vi.stubGlobal('PushManager', class {})
+    Object.defineProperty(navigator, 'serviceWorker', { value: { getRegistration }, configurable: true })
+    try {
+      const { rerender } = setup(false)
+      rerender({ notices: [tab, blocked], on: false })
+      rerender({ notices: [blocked], on: false })
+      rerender({ notices: [], on: false })
+      await Promise.resolve()
+      expect(getRegistration).not.toHaveBeenCalled()
+    } finally {
+      Reflect.deleteProperty(navigator, 'serviceWorker')
+    }
+  })
+
   it('shows nothing when off (embedded, or the assistant gone)', () => {
     const { rerender } = setup(false)
     rerender({ notices: [], on: false })
