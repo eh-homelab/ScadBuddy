@@ -7,7 +7,7 @@ import { fakeRealtime } from '../../lib/realtime.fake'
 import { getRealtime } from '../../lib/realtime'
 import { seedActivity, setActivityListCursor } from '../../mocks/features/activity'
 import { mockSettings, resetMockState, setMockSettings } from '../../mocks/handlers'
-import { clearToasts, getToasts, holdToast } from '../../lib/toast'
+import { clearToasts, getToasts, holdToast, isToastHeld } from '../../lib/toast'
 import { renderPage } from '../../test/utils'
 import { NeedsYouHarness } from '../../test/needsYou'
 import { respondRequests, setPendingApprovals } from '../../mocks/features/pendingInput'
@@ -458,6 +458,21 @@ describe('ActivityBell', () => {
       expect(toasts.getByRole('link', { name: new RegExp(oldest!) })).toBeInTheDocument()
       expect(toasts.queryByRole('link', { name: new RegExp(next!) })).not.toBeInTheDocument()
       expect(toasts.getByRole('link', { name: new RegExp(newest!) })).toBeInTheDocument()
+    })
+
+    it('takes the oldest one that is not focused, and a blur ends the hold', async () => {
+      const { fail } = await showDone()
+      const [oldest, next, newest] = getToasts()
+      const link = screen.getByRole('link', { name: new RegExp(oldest!.title) })
+      await act(async () => link.focus())
+      expect(isToastHeld(oldest!.id)).toBe(true)
+      const toasts = await fail()
+      expect(toasts.getByRole('link', { name: /Print box: failed/ })).toBeInTheDocument()
+      expect(toasts.getByRole('link', { name: new RegExp(oldest!.title) })).toBeInTheDocument()
+      expect(toasts.queryByRole('link', { name: new RegExp(next!.title) })).not.toBeInTheDocument()
+      expect(toasts.getByRole('link', { name: new RegExp(newest!.title) })).toBeInTheDocument()
+      await act(async () => link.blur())
+      expect(isToastHeld(oldest!.id)).toBe(false)
     })
 
     it('takes the oldest held one when every one is held', async () => {

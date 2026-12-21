@@ -236,6 +236,8 @@ describe('useTaskStills', () => {
 
   it('stops reading when it turns off', async () => {
     taskStillFollow.intervalMs = 10
+    // A hook that ignored off would still be reading through the window below.
+    taskStillFollow.reads = 1000
     let reads = 0
     server.use(
       http.get('/api/v1/tasks/:id/camera-still', () => {
