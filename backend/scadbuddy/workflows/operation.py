@@ -11,6 +11,9 @@
 
 Every kind is ``done`` (§4.2 step 4), the Update answering once the effect ended, except
 one whose kind ``answers_running``: it answers with the record once it is written (#2462).
+A done kind answers with what ``op_finish`` will record as soon as the run returns, and
+``op_finish`` runs after the answer (#7447): its own workflow task can be lost (#7288),
+which held the caller about 10 s more.
 
 A kind the build running the workflow task does not register is deferred, not attempted
 (#4139): the task fails (`UnregisteredKindError`), which schedules nothing and fails no
@@ -20,7 +23,7 @@ attempt, and Temporal retries it, on the current build once a newer one is curre
 from __future__ import annotations
 
 import asyncio
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from temporalio import workflow
@@ -43,6 +46,7 @@ with workflow.unsafe.imports_passed_through():
     from scadbuddy.operations.store import Operation
     from scadbuddy.workflows.handlers import handler_wait
     from scadbuddy.workflows.operation_models import (
+        ANSWER_ON_RUN_PATCH,
         DEFER_CHECK_PATCH,
         DEFER_RUN_PATCH,
         FINISH_ACTIVITY,
@@ -108,6 +112,19 @@ def heartbeat_timed_out(error: BaseException) -> bool:
     )
 
 
+def outcome_of(op: Operation, finish: FinishOp, at: datetime) -> Operation:
+    """The record ``op_finish`` writes for ``finish``, as the Update answers it before the
+    write (#7447). Its ``finished_at`` is the workflow's time, not the row's."""
+    return op.model_copy(
+        update={
+            "status": "failed" if finish.error is not None else "succeeded",
+            "result": finish.result if finish.error is None else None,
+            "error": finish.error,
+            "finished_at": at,
+        }
+    )
+
+
 class UnregisteredKindError(Exception):
     """A kind's activity this build does not register (#4139). Not an
     ``ApplicationError``, so raised from the workflow it fails the workflow task, not
@@ -142,6 +159,8 @@ class OperationWorkflow:
         self.done: Operation | None = None
         #: The record, once written, for a kind that answers while it runs (#2462).
         self.running: Operation | None = None
+        #: What ``op_finish`` will record, once the effect ended (#7447).
+        self.outcome: Operation | None = None
         self.refusal: PrintRunError | None = None
         self.updates = 0
         self.search_attributes = False
@@ -151,10 +170,17 @@ class OperationWorkflow:
         self.updates += 1
         repeated = self.updates > 1
         await handler_wait(
-            lambda: self.done is not None or self.refusal is not None or self.running is not None
+            lambda: (
+                self.done is not None
+                or self.outcome is not None
+                or self.refusal is not None
+                or self.running is not None
+            )
         )
         return OperationAnswer(
-            operation=self.done or self.running, refusal=self.refusal, repeated=repeated
+            operation=self.done or self.outcome or self.running,
+            refusal=self.refusal,
+            repeated=repeated,
         )
 
     @workflow.run
@@ -216,6 +242,8 @@ class OperationWorkflow:
             if cancelled
             else await self._effect(input, op.id, checked)
         )
+        if workflow.patched(ANSWER_ON_RUN_PATCH):
+            self.outcome = outcome_of(op, finish, workflow.now())
         finishing = workflow.start_activity(
             FINISH_ACTIVITY,
             finish,

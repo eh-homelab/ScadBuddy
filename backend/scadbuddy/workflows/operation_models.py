@@ -26,6 +26,8 @@ DEFER_CHECK_PATCH = "op-defer-unregistered-check"
 DEFER_RUN_PATCH = "op-defer-unregistered-run"
 #: Guards the run's schedule-to-close bound (``OperationInput.run_total_s``, #8734).
 RUN_TOTAL_PATCH = "op-run-total"
+#: Guards the ``accepted`` Update's answer at the run's end, before ``op_finish`` (#7447).
+ANSWER_ON_RUN_PATCH = "op-answer-on-run"
 #: The extern function a worker gives its workflows (`client.RegisteredActivities`):
 #: the names of the activities it registers.
 REGISTERED_ACTIVITIES = "scadbuddy_registered_activities"

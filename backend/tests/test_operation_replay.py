@@ -17,6 +17,11 @@ Recorded on temporalio 1.36.0, which runs a workflow task's activation jobs in o
 runs the second recording below; #7377): ``cancelled_during_check_136`` (a cancel while the
 check runs: the Update answers the cancelled refusal) and ``cancelled_during_insert_136``
 (a cancel while the insert runs: the row is recorded and ended). Never re-record them.
+
+Recorded on temporalio 1.38.0 by the workflow as #7447 left it
+(``SCADBUDDY_RECORD_HISTORIES=1`` runs the third recording below): ``answered_on_run``
+(a done kind whose Update answers when the run returns, before ``op_finish``, behind
+``ANSWER_ON_RUN_PATCH``). Never re-record it.
 """
 
 from __future__ import annotations
@@ -40,9 +45,10 @@ from tests.test_operation_workflow import BAMBUDDY_502, Fake, ended, op_input, s
 HISTORIES = Path(__file__).parent / "fixtures" / "operation_histories"
 NAMES = ["succeeded", "answered_running", "refused", "failed"]
 CANCEL_NAMES = ["cancelled_during_check_136", "cancelled_during_insert_136"]
+ANSWER_NAMES = ["answered_on_run"]
 
 
-@pytest.mark.parametrize("name", NAMES + CANCEL_NAMES)
+@pytest.mark.parametrize("name", NAMES + CANCEL_NAMES + ANSWER_NAMES)
 async def test_operation_replays_its_recorded_history(name: str) -> None:
     history = WorkflowHistory.from_json(f"op-{name}", (HISTORIES / f"{name}.json").read_text())
     replayer = Replayer(workflows=[OperationWorkflow], data_converter=pydantic_data_converter)
@@ -114,4 +120,22 @@ async def test_record_operation_cancel_histories() -> None:
                     gate.set()
                     await accepting
                     await ended(client, arg)
+            await _record(client, name, f"op-{arg.kind}-{arg.key}")
+
+
+@pytest.mark.requires_temporal
+@pytest.mark.skipif(os.environ.get("SCADBUDDY_RECORD_HISTORIES") != "1", reason="records histories")
+async def test_record_operation_answer_histories() -> None:
+    async with temporal_client() as client:
+        for name in ANSWER_NAMES:
+            fake = Fake()
+            fake.finish_gate = asyncio.Event()
+            queue = f"op-{uuid.uuid4().hex[:8]}"
+            arg = op_input()
+            async with Worker(
+                client, task_queue=queue, workflows=[OperationWorkflow], activities=fake.all()
+            ):
+                await start(client, queue, arg)  # answered while the finish waits
+                fake.finish_gate.set()
+                await ended(client, arg)
             await _record(client, name, f"op-{arg.kind}-{arg.key}")

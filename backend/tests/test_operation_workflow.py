@@ -15,7 +15,7 @@ from typing import Any, cast
 import pytest
 from temporalio import activity
 from temporalio.api.enums.v1 import EventType
-from temporalio.client import Client, WorkflowFailureError
+from temporalio.client import Client, WorkflowFailureError, WorkflowHistory
 from temporalio.common import RetryPolicy, WorkflowIDReusePolicy
 from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
@@ -47,7 +47,10 @@ from scadbuddy.workflows.commands import start_command
 from scadbuddy.workflows.operation import OperationWorkflow
 from scadbuddy.workflows.operation_activities import _kind_activities
 from scadbuddy.workflows.operation_models import (
+    ANSWER_ON_RUN_PATCH,
     HEARTBEAT_THROTTLE,
+    PRELUDE_PATCH,
+    RUN_TOTAL_PATCH,
     FinishOp,
     InsertOp,
     OperationAnswer,
@@ -197,6 +200,16 @@ async def ended(client: Client, arg: OperationInput) -> Operation:
     return result
 
 
+def patch_markers(history: WorkflowHistory, patch: str) -> int:
+    """How many of the history's markers record ``patch``: its id is in the marker's
+    details."""
+    return sum(
+        e.event_type == EventType.EVENT_TYPE_MARKER_RECORDED
+        and patch.encode() in e.marker_recorded_event_attributes.SerializeToString()
+        for e in history.events
+    )
+
+
 async def test_a_refusal_answers_the_update_and_writes_nothing(
     client: Client, worker: str, fake: Fake
 ) -> None:
@@ -216,7 +229,39 @@ async def test_a_done_kind_answers_the_finished_operation(
     answer = await start(client, worker, arg)
     assert answer.operation is not None and answer.operation.status == "succeeded"
     assert answer.operation.result == {"queue_item_id": 7} and not answer.repeated
+    await ended(client, arg)
     assert fake.calls == ["check", "insert", "run", "finish:ok"]
+
+
+async def test_a_done_kind_answers_when_its_run_returns_not_after_the_finish(
+    client: Client, worker: str, fake: Fake
+) -> None:
+    """#7447: ``op_finish`` needs a workflow task of its own, which can be lost (#7288);
+    the caller had the run's result only after it, past the route's Update deadline."""
+    fake.finish_gate = asyncio.Event()
+    arg = op_input()
+    answer = await asyncio.wait_for(start(client, worker, arg), timeout=10)
+    assert answer.operation is not None and answer.operation.status == "succeeded"
+    assert answer.operation.result == {"queue_item_id": 7}
+    assert answer.operation.finished_at is not None and not answer.repeated
+    fake.finish_gate.set()
+    assert (await ended(client, arg)).status == "succeeded"
+    assert fake.calls == ["check", "insert", "run", "finish:ok"]
+
+
+async def test_a_failed_run_answers_its_problem_before_the_finish(
+    client: Client, worker: str, fake: Fake
+) -> None:
+    fake.finish_gate = asyncio.Event()
+    fake.run_error = ApplicationError(
+        BAMBUDDY_502.detail, BAMBUDDY_502, type=FAILED, non_retryable=True
+    )
+    arg = op_input()
+    answer = await asyncio.wait_for(start(client, worker, arg), timeout=10)
+    assert answer.operation is not None and answer.operation.status == "failed"
+    assert answer.operation.error == BAMBUDDY_502 and answer.operation.result is None
+    fake.finish_gate.set()
+    assert (await ended(client, arg)).status == "failed"
 
 
 async def test_a_kind_that_answers_running_answers_once_recorded(
@@ -296,9 +341,7 @@ async def test_a_run_with_a_total_bound_bounds_all_its_attempts(
         await start(client, worker, arg)
         await ended(client, arg)
         history = await client.get_workflow_handle(f"op-{arg.kind}-{arg.key}").fetch_history()
-        markers[name] = sum(
-            e.event_type == EventType.EVENT_TYPE_MARKER_RECORDED for e in history.events
-        )
+        markers[name] = patch_markers(history, RUN_TOTAL_PATCH)
         for event in history.events:
             if event.event_type == EventType.EVENT_TYPE_ACTIVITY_TASK_SCHEDULED:
                 scheduled = event.activity_task_scheduled_event_attributes
@@ -817,8 +860,10 @@ async def test_a_prelude_runs_on_its_queue_before_the_run(
     client: Client, worker: str, fake: Fake, prelude: tuple[str, Prelude]
 ) -> None:
     queue, step = prelude
-    answer = await start(client, worker, with_prelude(queue))
+    arg = with_prelude(queue)
+    answer = await start(client, worker, arg)
     assert answer.operation is not None and answer.operation.status == "succeeded"
+    await ended(client, arg)
     assert fake.calls == ["check", "insert", "prelude", "run", "finish:ok"]
     assert step.requests == [{"archive_id": 5}]
 
@@ -865,7 +910,7 @@ async def test_a_failed_prelude_says_to_check_where_the_prelude_writes(
     assert "Check the model and its libraries before" in answer.operation.error.detail
 
 
-async def test_an_operation_without_a_prelude_records_no_patch_marker(
+async def test_an_operation_without_a_prelude_records_no_prelude_marker(
     client: Client, worker: str, fake: Fake
 ) -> None:
     """A history recorded before preludes replays unchanged (`workflow.patched`)."""
@@ -873,7 +918,8 @@ async def test_an_operation_without_a_prelude_records_no_patch_marker(
     await start(client, worker, arg)
     await ended(client, arg)
     history = await client.get_workflow_handle(f"op-{arg.kind}-{arg.key}").fetch_history()
-    assert not [e for e in history.events if e.event_type == EventType.EVENT_TYPE_MARKER_RECORDED]
+    assert patch_markers(history, PRELUDE_PATCH) == 0
+    assert patch_markers(history, ANSWER_ON_RUN_PATCH) == 1
 
 
 async def test_the_run_activity_heartbeats_while_the_effect_runs(
