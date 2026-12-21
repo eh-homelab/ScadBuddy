@@ -1,4 +1,4 @@
-import { fireEvent, screen } from '@testing-library/react'
+import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { HttpResponse, http } from 'msw'
 import { describe, expect, it, vi } from 'vitest'
 import type { Output } from '../api/types'
@@ -69,8 +69,9 @@ describe('PrintPicker · the slice in the 3D preview (#2072)', () => {
       ),
     )
     slice.state = { ...slice.state, result: done, toolpathUrl: doneToolpath, stale: false }
-    const dialog = await openPreview()
-    expect(dialog).toHaveAttribute('data-toolpath', 'null')
+    await openPreview()
+    // The plates are read after the picker opens; the dialog takes none once they say two.
+    await waitFor(() => expect(screen.getByRole('dialog', { name: 'Plate in 3D' })).toHaveAttribute('data-toolpath', 'null'))
   })
 
   it('hands it none while the slice shown is of older choices', async () => {
