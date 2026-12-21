@@ -72,7 +72,7 @@ describe('FulfilmentForm archive row (#7236)', () => {
     state.fulfilments.find((f) => f.id === attempt.id)!.archive_ids = [82]
     // Any change on the page reads the order again; here, an accept.
     await user.click(screen.getByRole('button', { name: `Accept attempt ${attempt.attempt}` }))
-    const again = await screen.findByLabelText(`Attempt ${attempt.attempt}'s Bambuddy archives`)
-    await waitFor(() => expect(again).toHaveTextContent('Archive 82'))
+    // Another archive mounts a new row once the order's read lands: query it afresh each time.
+    await waitFor(() => expect(screen.getByLabelText(`Attempt ${attempt.attempt}'s Bambuddy archives`)).toHaveTextContent('Archive 82'))
   })
 })
