@@ -42,7 +42,7 @@ FROM ghcr.io/astral-sh/uv:0.14.0 AS uv
 # cannot move under a build. OpenSCAD's only stable release (2021.01) has no
 # Manifold backend, so a nightly it has to be. Bump deliberately: tag, digest and
 # OPENSCAD_VERSION below together, after re-verifying §3 of the design spec.
-FROM openscad/openscad:dev.2026-12-14@sha256:ed6fed381a366bdd3c375ec63199254914b7f1bb8f208e10d910467a6a31266e AS base
+FROM openscad/openscad:dev.2026-12-21@sha256:cefe05250dab26e8669984e044eae7bbd401dd89abafc60c4111a59d4b90f15e AS base
 
 # DL3008 (pin apt versions) is disabled repo-wide in .hadolint.yaml: the base is
 # a nightly on Debian trixie, so a pinned version here would break the
@@ -1155,7 +1155,7 @@ FROM base AS app
 # never fire; it stays as the check that the tag, digest and version agree. When
 # bumping the base, re-verify §3 of the design spec against the new build and
 # change the FROM line and the default below in the same commit.
-ARG OPENSCAD_VERSION=2026.12.14
+ARG OPENSCAD_VERSION=2026.12.21
 # Written to a file rather than piped into sed: every `run:`-style pipe here
 # trips hadolint's DL4006, and `SHELL -o pipefail` for one command is a worse
 # trade than a temp file.
