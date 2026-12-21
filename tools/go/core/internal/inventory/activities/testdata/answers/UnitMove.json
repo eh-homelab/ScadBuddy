@@ -32,6 +32,7 @@
     "unit_id": "00000000-0000-4000-8000-000000000003"
   },
   "unit": {
+    "code": "U-1",
     "cost_minor": "1800",
     "cost_unknown": false,
     "created_by": {
@@ -51,6 +52,7 @@
     "location_id": null,
     "location_ref_id": null,
     "name": "",
+    "number": 1,
     "origin": "manual",
     "printer_id": null,
     "production_run_id": null,
