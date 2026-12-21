@@ -86,9 +86,11 @@ def template_title(model_dir: Path, fallback: str) -> str:
 #: for (#11193).
 USAGE_MAX_AGE = 60.0
 #: Seconds a put's cap check takes a snapshot for, far from both caps (#11193).
-ROOM_MAX_AGE = 300.0
-#: The share of a cap past which a put's check measures the backend now (#11193): the
-#: puts of one `ROOM_MAX_AGE` must not reach the cap from below it.
+ROOM_MAX_AGE = 60.0
+#: The share of a cap past which a put's check measures the backend now (#11193). The caps
+#: are checked, not reserved: each writing process counts its own puts since it last
+#: measured, so within one `ROOM_MAX_AGE` the others' puts can take the store past a cap
+#: by at most this margin per writing process.
 NEAR_CAP = 0.95
 
 
