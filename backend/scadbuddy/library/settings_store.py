@@ -1256,6 +1256,8 @@ class SettingsPatch(BaseModel):
     pricing_labour_rate_per_hour: str | None = None
     pricing_usd_rate: str | None = None
     orders_thin_margin_percent: str | None = None
+    #: A settings re-quote's price policy (#9090).
+    order_requote_price: Literal["absorb", "update_charge"] | None = None
     #: Auto tax (#5281): the percent, and whether shipping is in its base.
     orders_tax_percent: str | None = None
     orders_tax_shipping: bool | None = None

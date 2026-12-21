@@ -132,6 +132,7 @@ from scadbuddy.orders.models import (
     PricingPolicy,
     Product,
     Quote,
+    RequotePrice,
     Revision,
     Shipment,
     SpoolImport,
@@ -145,6 +146,7 @@ from scadbuddy.orders.operations import (
     ORDER_ITEM_PRINT,
     ORDER_ITEM_QUOTE,
     ORDER_ITEM_RENDER,
+    REQUOTE,
 )
 from scadbuddy.orders.past_prints import NativeArchiveCopies, copied_file, quote_from_archive
 from scadbuddy.orders.price_book_activity import (
@@ -152,7 +154,7 @@ from scadbuddy.orders.price_book_activity import (
     run_price_book_import,
     vendor_densities,
 )
-from scadbuddy.orders.printing import ItemPrintRequest, print_request_id
+from scadbuddy.orders.printing import ItemPrintRequest, RequotePrintRequest, print_request_id
 from scadbuddy.orders.problems import PROBLEMS, refused
 from scadbuddy.orders.projects import ensure_projects
 from scadbuddy.orders.quote import (
@@ -2967,19 +2969,40 @@ async def _slice_revision(
         "the item's current accepted quote stood, of its current revision or library file, is "
         "taken (409 `quote_stale` otherwise); the customer's accept never finds one (404 "
         "`quote_not_found`) and `…/accept-for-customer` refuses it (409 `requote_shop_accepts`)."
+        " Such a quote's `price_policy` (#9090) says what the accept does to the item's price:"
+        " `absorb` keeps the agreed price on it, so the order's total stands and its"
+        " `absorbed_minor` is what the slice priced over that; `update_charge` charges its own"
+        " price. Left out, the stored `order_requote_price`. The customer is told nothing."
+        " On any other quote a `price_policy` is 409 `price_not_requote`."
     ),
 )
 async def accept_quote(
-    order_id: str, item_id: str, quote_id: str, orders: OrdersDep, service: PaymentsDep
+    order_id: str,
+    item_id: str,
+    quote_id: str,
+    orders: OrdersDep,
+    service: PaymentsDep,
+    settings: SettingsStoreDep,
+    price_policy: Annotated[RequotePrice | None, Query()] = None,
 ) -> OrderItem:
     check_path(order_id, item_id, quote_id)
     by = current_actor()
+    price = price_policy
+    if price is None:
+        basis = await asyncio.to_thread(orders.store.quote_basis, quote_id)
+        if basis is not None and basis.requotes_quote_id is not None:
+            price = await asyncio.to_thread(_requote_price, settings)
     return await _run_closing_linked(
-        lambda: orders.lifecycle.accept_quote(order_id, item_id, quote_id, by),
+        lambda: orders.lifecycle.accept_quote(order_id, item_id, quote_id, by, price=price),
         order_id,
         orders,
         service,
     )
+
+
+def _requote_price(settings: SettingsStore) -> RequotePrice:
+    """The stored ``order_requote_price`` (#9090). Blocking."""
+    return settings.snapshot().runtime.order_requote_price
 
 
 @router.get(
@@ -3077,6 +3100,55 @@ async def print_item(
             "request_id": print_request_id(item_id, idempotency_key or ""),
             # Ruling 12: who it is for comes from the author header, never the body.
             "by": current_actor().model_dump(mode="json"),
+        },
+        idempotency_key=idempotency_key,
+    )
+    return operation_answer(result, Fulfilment)
+
+
+@router.post(
+    "/{order_id}/items/{item_id}/quotes/{quote_id}/print",
+    response_model=Fulfilment,
+    summary="Print an item and update its quote",
+    responses=OPERATION_RESPONSES,
+)
+async def print_requoted_item(
+    order_id: str,
+    item_id: str,
+    quote_id: str,
+    body: RequotePrintRequest,
+    response: Response,
+    ops: OperationsDep,
+    settings: SettingsStoreDep,
+    idempotency_key: IdempotencyKey = None,
+) -> Fulfilment | JSONResponse:
+    """#9090: an accepted item's print from a settings re-quote (#9091), in one step. The
+    ``order_item_print`` operation as ``POST …/print`` runs it, but its check first takes
+    the quote as a settings re-quote the shop may accept now, as ``POST
+    …/quotes/{quote}/accept`` checks one (404 ``quote_not_found``, 409 ``quote_stale``,
+    ``price_not_requote`` for a manual or archive quote, ``item_locked``,
+    ``order_on_hold``, ``requote_shop_accepts``, ``print_in_flight``, …), and then checks
+    the print against that quote in place of the accepted one; a quote the item already
+    accepted prints as ``POST …/print`` prints it. Its run accepts the quote with
+    ``price_policy`` (left out, the stored ``order_requote_price``), then claims the item
+    and starts the print from the quote's slice, which the quote's own slice made: the
+    print slices nothing again while that slice is kept. A print refused after the accept
+    leaves the new quote accepted. The customer is told nothing."""
+    check_path(order_id, item_id, quote_id)
+    price = body.price_policy or await asyncio.to_thread(_requote_price, settings)
+    result = await run_operation(
+        ops,
+        response,
+        kind=ops.kinds[ORDER_ITEM_PRINT],
+        subject=subject_of(item_id),
+        request={
+            "order_id": order_id,
+            "item_id": item_id,
+            "request": body.model_dump(mode="json", exclude_unset=True, exclude={"price_policy"}),
+            # The print run's key: a re-send (the same Idempotency-Key) repeats its run.
+            "request_id": print_request_id(item_id, idempotency_key or ""),
+            "by": current_actor().model_dump(mode="json"),
+            REQUOTE: {"quote_id": quote_id, "price_policy": price},
         },
         idempotency_key=idempotency_key,
     )
