@@ -22,6 +22,9 @@ function render(id: string) {
   )
 }
 
+/** The unit's page, past "Loading the unit…", whose heading is a level-one heading too. */
+const loaded = () => screen.findByRole('form', { name: 'Unit details' })
+
 describe('UnitPage (#7067)', () => {
   beforeEach(() => resetMockState())
 
@@ -52,7 +55,7 @@ describe('UnitPage (#7067)', () => {
 
   it('changes its status with a note', async () => {
     const { user } = render(INVENTORY.NOZZLE_UNIT)
-    await screen.findByRole('heading', { level: 1 })
+    await loaded()
     await choose(user, screen.getByRole('combobox', { name: 'New status' }), 'Retired')
     await user.type(screen.getByLabelText('Note'), 'worn out')
     await user.click(screen.getByRole('button', { name: 'Change status' }))
@@ -63,7 +66,7 @@ describe('UnitPage (#7067)', () => {
   it('asks for a status when the unit has ended, as ended is not one a person picks (#8256)', async () => {
     inventoryMock.units.find((u) => u.id === INVENTORY.NOZZLE_UNIT)!.status = 'ended'
     render(INVENTORY.NOZZLE_UNIT)
-    await screen.findByRole('heading', { level: 1 })
+    await loaded()
     expect(screen.getByRole('combobox', { name: 'New status' })).toHaveTextContent('Pick a status')
     expect(screen.getByRole('button', { name: 'Change status' })).toBeDisabled()
   })
@@ -75,7 +78,7 @@ describe('UnitPage (#7067)', () => {
 
   it('edits its name, serial and place after it was received (R-P2-38)', async () => {
     const { user } = render(INVENTORY.NOZZLE_UNIT)
-    await screen.findByRole('heading', { level: 1 })
+    await loaded()
     const form = screen.getByRole('form', { name: 'Unit details' })
     await user.type(within(form).getByLabelText('Name'), 'Left nozzle')
     const serial = within(form).getByLabelText('Serial')
@@ -90,7 +93,7 @@ describe('UnitPage (#7067)', () => {
 
   it('moves its received date, and sends none when the day is unchanged (#7915)', async () => {
     const { user } = render(INVENTORY.NOZZLE_UNIT)
-    await screen.findByRole('heading', { level: 1 })
+    await loaded()
     const form = screen.getByRole('form', { name: 'Unit details' })
     await user.click(within(form).getByRole('button', { name: 'Save unit' }))
     await waitFor(() => expect(inventoryMock.bodies.filter((b) => b.route === 'patchUnit')).toHaveLength(1))
@@ -106,7 +109,7 @@ describe('UnitPage (#7067)', () => {
 
   it('shows no Printer field on a unit that is not a printer (#10937)', async () => {
     render(INVENTORY.NOZZLE_UNIT)
-    await screen.findByRole('heading', { level: 1 })
+    await loaded()
     expect(within(screen.getByRole('form', { name: 'Unit details' })).queryByRole('combobox', { name: 'Printer' })).toBeNull()
     expect(screen.queryByTestId('unit-printer')).toBeNull()
   })
