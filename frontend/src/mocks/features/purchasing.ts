@@ -1267,13 +1267,12 @@ export const handlers = [
       next.lines.forEach((line, at) => {
         if (at < old.length) Object.assign(line, { allocated_cost: old[at]!.allocated_cost, line_tax: old[at]!.line_tax, line_total: old[at]!.line_total })
       })
-      const held = old.map((line) => line.allocated_cost).reduce(addDecimals, '0')
       const fresh = next.lines.slice(old.length)
-      const left = max0(subDecimals(subDecimals(total, held), fresh.map((line) => line.line_subtotal).reduce(addDecimals, '0')))
-      // The shipping no confirmed line holds goes on the new business lines only, as Go's `spreadNew`.
+      // The header tax and shipping no confirmed line holds go on the new lines, the shipping on
+      // the new business lines only, as Go's `spreadNew`.
+      const taxLeft = max0(subDecimals(tax, old.map((line) => line.line_tax).reduce(addDecimals, '0')))
       const heldShipping = old.map((line) => subDecimals(line.allocated_cost, line.line_total)).reduce(addDecimals, '0')
-      const shipLeft = max0(subDecimals(shipping, heldShipping))
-      const ship = cmpDecimals(shipLeft, left) < 0 ? shipLeft : left
+      const ship = max0(subDecimals(shipping, heldShipping))
       const business = fresh.filter((line) => line.kind !== 'personal')
       if (business.length === 0 && cmpDecimals(ship, '0') > 0 && old.some((line) => line.kind !== 'personal')) {
         return problem(
@@ -1283,8 +1282,9 @@ export const handlers = [
           { shipping: ship },
         )
       }
-      const taxShares = spread(subDecimals(left, ship), fresh.map((line) => line.line_subtotal))
+      const taxShares = spread(taxLeft, fresh.map((line) => line.line_subtotal))
       fresh.forEach((line, at) => {
+        line.line_tax = money(taxShares[at]!)
         line.line_total = money(addDecimals(line.line_subtotal, taxShares[at]!))
         line.allocated_cost = line.line_total
       })
