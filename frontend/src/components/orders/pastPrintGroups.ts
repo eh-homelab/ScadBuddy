@@ -7,6 +7,14 @@ export const PAST_KEYS = new Set(['status', 'printer', 'project'])
 /** The status value that shows every status, failed and cancelled included. */
 export const ANY_STATUS = 'any'
 
+/** The statuses the `status:` key offers. */
+export const STATUSES = [
+  { value: ANY_STATUS, label: 'Any status' },
+  { value: 'completed', label: 'Completed' },
+  { value: 'failed', label: 'Failed' },
+  { value: 'cancelled', label: 'Cancelled' },
+]
+
 /** The statuses a list with no `status:` token leaves out. */
 export const HIDDEN_BY_DEFAULT = new Set(['failed', 'cancelled'])
 
@@ -22,11 +30,13 @@ export function readPastQuery(
   const pick = (key: string, list: ReadonlyArray<{ id: number; name: string }>) => {
     const value = values.get(key)?.at(-1)?.trim()
     if (!value) return undefined
-    if (/^\d+$/.test(value)) return Number(value)
+    if (/^\d+$/.test(value)) return list.find((p) => p.id === Number(value))?.id
     return list.find((p) => p.name.toLocaleLowerCase() === value.toLocaleLowerCase())?.id
   }
   return {
-    statuses: (values.get('status') ?? []).map((s) => s.toLocaleLowerCase()),
+    statuses: (values.get('status') ?? [])
+      .map((s) => s.toLocaleLowerCase())
+      .filter((s) => STATUSES.some((o) => o.value === s)),
     printer: pick('printer', printers),
     project: pick('project', projects),
     free,

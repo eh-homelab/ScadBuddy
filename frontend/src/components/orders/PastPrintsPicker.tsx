@@ -17,6 +17,7 @@ import {
   HIDDEN_BY_DEFAULT,
   plateOf,
   readPastQuery,
+  STATUSES,
   statusShown,
   type AttemptGroup,
 } from './pastPrintGroups'
@@ -24,13 +25,6 @@ import {
 /** How many archives a page lists; "Load more" adds as many again, up to the route's 200. */
 const PAGE = 50
 const MOST = 200
-/** The statuses the `status:` key offers. */
-const STATUSES = [
-  { value: ANY_STATUS, label: 'Any status' },
-  { value: 'completed', label: 'Completed' },
-  { value: 'failed', label: 'Failed' },
-  { value: 'cancelled', label: 'Cancelled' },
-]
 
 function minutes(seconds: number | null | undefined): string {
   if (!seconds) return ''
