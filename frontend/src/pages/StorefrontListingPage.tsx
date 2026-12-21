@@ -633,7 +633,10 @@ export function StorefrontListingPage() {
     })
   }
 
-  /** #6131 — why Publish and Save draft wait, said beside them. */
+  /**
+   * #6131 — why Publish and Save draft wait, said beside them. A save builds its body from the
+   * design's settings and the price book (`listingInput`), so both wait for those reads (#11111).
+   */
   const missing = !draft
     ? null
     : isFileDraft(draft)
@@ -641,12 +644,16 @@ export function StorefrontListingPage() {
         ? 'Choose a library file to publish.'
         : !draft.title.trim()
           ? 'Give the product a title to publish.'
-          : null
+          : !loaded
+            ? 'Publish waits for the price book.'
+            : null
       : !draft.commit
         ? 'Choose a design and its version to publish.'
         : !draft.title.trim()
           ? 'Give the product a title to publish.'
-          : null
+          : !loaded
+            ? 'Publish waits for the design’s settings and the price book.'
+            : null
   /** #6131 — a published listing with unsaved changes: saving it takes it off the store. */
   const liveChanged = open !== null && open.published && draft !== undefined && loaded && open.saved !== savedKey(listingInput(draft, schema.data, filaments))
   /** Whether the open listing holds what a save would write and has not: a new one always does. */

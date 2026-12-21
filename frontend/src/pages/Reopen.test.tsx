@@ -106,7 +106,8 @@ describe('undoing an archive, a close and a cancel', () => {
     expect(await within(row).findByText('not counted')).toBeInTheDocument()
     expect(within(row).queryByText('not accepted')).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Put on hold' }))
-    await user.click(screen.getByRole('button', { name: 'Release hold' }))
+    // The hold shows once the page reads the order again.
+    await user.click(await screen.findByRole('button', { name: 'Release hold' }))
     await user.click(within(screen.getByTestId(`order-item-${ITEM_DRAFT}`)).getByRole('button', { name: 'Name Keychain' }))
     const again = await screen.findByRole('dialog', { name: 'Name Keychain' })
     // An accepted order takes an unpriced item, so it takes this one back, still not accepted.
@@ -118,7 +119,8 @@ describe('undoing an archive, a close and a cancel', () => {
     if (target) target.status = 'shipped'
     await user.click(within(again).getByRole('button', { name: 'Close' }))
     await user.click(screen.getByRole('button', { name: 'Put on hold' }))
-    await user.click(screen.getByRole('button', { name: 'Release hold' }))
+    // The hold shows once the page reads the order again.
+    await user.click(await screen.findByRole('button', { name: 'Release hold' }))
     await user.click(within(screen.getByTestId(`order-item-${ITEM_DRAFT}`)).getByRole('button', { name: 'Name Keychain' }))
     const shipped = await screen.findByRole('dialog', { name: 'Name Keychain' })
     expect(await within(shipped).findByTestId('reopen-unpriced')).toHaveTextContent(/shipped order/)

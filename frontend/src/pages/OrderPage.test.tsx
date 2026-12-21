@@ -575,7 +575,8 @@ describe('OrderPage payment requests (#4957)', () => {
     mockPaymentEvent(ORDER_ACCEPTED, opened.id, 'paid')
     render(ORDER_ACCEPTED)
     const payments = await screen.findByRole('list', { name: 'Payments' })
-    expect(within(payments).getByText(/Paid by Fake/)).toBeInTheDocument()
+    // The provider's label comes with the providers read, which can land after the order's.
+    expect(await within(payments).findByText(/Paid by Fake/)).toBeInTheDocument()
   })
 
   it('offers no request to record against once none is open', async () => {
@@ -619,7 +620,7 @@ describe('OrderPage payment requests (#4957)', () => {
     const opened = await api.requestPayment(ORDER_ACCEPTED, { amount_minor: 1000 })
     mockPaymentEvent(ORDER_ACCEPTED, opened.id, 'paid')
     render(ORDER_ACCEPTED)
-    expect(within(await screen.findByRole('list', { name: 'Payments' })).getByText(/Paid by Fake/)).toBeInTheDocument()
+    expect(await within(await screen.findByRole('list', { name: 'Payments' })).findByText(/Paid by Fake/)).toBeInTheDocument()
   })
 
   it('names the method a provider paid by, such as Venmo through PayPal (#4960)', async () => {
@@ -627,7 +628,7 @@ describe('OrderPage payment requests (#4957)', () => {
     const opened = await api.requestPayment(ORDER_ACCEPTED, { amount_minor: 1000 })
     mockPaymentEvent(ORDER_ACCEPTED, opened.id, 'paid', 'venmo')
     render(ORDER_ACCEPTED)
-    expect(within(await screen.findByRole('list', { name: 'Payments' })).getByText(/Paid by Venmo via Fake/)).toBeInTheDocument()
+    expect(await within(await screen.findByRole('list', { name: 'Payments' })).findByText(/Paid by Venmo via Fake/)).toBeInTheDocument()
   })
 
   it('offers the manual methods in a list and records the chosen one (#4960)', async () => {
@@ -763,7 +764,7 @@ describe('OrderPage, the shipping option and the charges (#5281)', () => {
     const { user } = render(ORDER_DRAFT)
     await screen.findByRole('heading', { name: 'ORD-2026-3' })
     const charges = screen.getByRole('region', { name: 'Charges' })
-    await choose(user, screen.getByRole('combobox', { name: 'Shipping option' }), 'Tracked post · $6.50')
+    await choose(user, await screen.findByRole('combobox', { name: 'Shipping option' }), 'Tracked post · $6.50')
     await waitFor(() => expect(within(charges).getByRole('button', { name: 'Add charge' })).toBeDisabled())
     release()
     await waitFor(() => expect(within(charges).getByLabelText('Charge 1 label')).toHaveValue('Tracked post'))
@@ -803,7 +804,8 @@ describe('OrderPage, the customer link (#5283)', () => {
     await user.click(within(card).getByRole('button', { name: 'Send a new link' }))
     expect(within(card).getByText(/stops working/)).toHaveTextContent('The link sent to ada@example.test stops working.')
     await user.click(within(card).getByRole('button', { name: 'Yes, send a new link' }))
-    expect(await within(card).findByText(/Sent to/)).toHaveTextContent('grace@example.org')
+    // The old link's line shows until the read after the send lands.
+    await waitFor(() => expect(within(card).getByText(/Sent to/)).toHaveTextContent('grace@example.org'))
 
     await user.click(within(card).getByRole('button', { name: 'Revoke' }))
     expect(await within(card).findByText(/Revoked/)).toBeInTheDocument()

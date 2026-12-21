@@ -4,12 +4,14 @@ import { api, ApiError } from '../../api/client'
 import type { OrderItem, Quote, SliceQuoteRequest } from '../../api/types'
 import { verifiedFixDiagnostic } from '../../mocks/analyzers'
 import { setMockAnalyzerDiagnostics } from '../../mocks/features/analyzers'
+import { http } from 'msw'
 import { reset, seedUnitCost } from '../../mocks/features/orders/history'
+import { server } from '../../mocks/server'
 import { printersState } from '../../mocks/features/printers'
 import { mockSettings, resetMockState, setMockSettings } from '../../mocks/handlers'
 import { FILAMENT_PETG, FILAMENT_PLA, ITEM_DRAFT, ORDER_ACCEPTED, ORDER_DRAFT, item, state } from '../../mocks/features/orders/state'
 import { acceptTimelapseFix } from '../../test/analyzerFix'
-import { selectOption } from '../../test/select'
+import { choose, selectOption } from '../../test/select'
 import { readSpec } from '../../test/spec'
 import { renderPage } from '../../test/utils'
 import { CHECK_DEBOUNCE_MS, QuoteEditor } from './QuoteEditor'
@@ -176,7 +178,7 @@ describe('QuoteEditor · a quote from a slice (#4250)', () => {
     const form = screen.getByRole('group', { name: 'Quote from the print' })
     const quote = within(form).getByRole('button', { name: 'Quote' })
     for (const slot of within(form).queryAllByRole('combobox', { name: /^Filament for slot/ })) {
-      if (quote.hasAttribute('disabled')) await selectOption(user, slot, /^Bambu PLA/)
+      if (quote.hasAttribute('disabled')) await choose(user, slot, /^Bambu PLA/)
     }
     await waitFor(() => expect(quote).toBeEnabled())
     await user.click(quote)
@@ -199,7 +201,7 @@ describe('QuoteEditor · a quote from a slice (#4250)', () => {
     expect(units).toHaveAttribute('max', String(specArchiveUnitsMax()))
     const quote = within(form).getByRole('button', { name: 'Quote' })
     for (const slot of within(form).queryAllByRole('combobox', { name: /^Filament for slot/ })) {
-      if (quote.hasAttribute('disabled')) await selectOption(user, slot, /^Bambu PLA/)
+      if (quote.hasAttribute('disabled')) await choose(user, slot, /^Bambu PLA/)
     }
     // An empty count or one out of bounds sends nothing.
     await user.clear(units)
@@ -932,6 +934,55 @@ describe('QuoteEditor · print setups (#4673)', () => {
     const body = start.mock.calls[0]![0]
     expect(body.choices).toMatchObject({ tier: 'draft' })
     expect(body).toMatchObject({ print_sequence: 'by object', process_overrides: { skirt_loops: '3' } })
+  })
+
+  // The seed waits for the default project's answer, so Quote waits for the seed: a Quote
+  // before it would send the dialog's own choices, not the last quote's.
+  it("holds Quote until the last slice quote's setup is applied", async () => {
+    let answer: () => void = () => undefined
+    const answered = new Promise<void>((resolve) => { answer = resolve })
+    server.use(http.get('*/print/projects/default', async () => { await answered }))
+    const start = vi.fn<(body: SliceQuoteRequest) => Promise<void>>().mockResolvedValue(undefined)
+    const draft = item(ITEM_DRAFT, ORDER_DRAFT, 'quoted', { quantity: 2 })
+    const last = {
+      id: 'q-last',
+      order_item_id: ITEM_DRAFT,
+      revision_id: null,
+      created_at: '2026-11-02T00:00:00Z',
+      source: 'slice',
+      accepted: false,
+      plates: [],
+      lines: [],
+      unit_cost_minor: 1,
+      unit_price_minor: 1,
+      quantity: 1,
+      total_minor: 1,
+      created_by: { kind: 'browser' },
+      filament_plan: null,
+      choices: {
+        printer_id: null,
+        printer: null,
+        path: null,
+        choices: { nozzles: [{ size: '0.4', flow: 'standard' }], tier: 'draft', process_name: null },
+        prime_tower: null,
+        supports: null,
+        print_sequence: 'by object',
+        process_overrides: { skirt_loops: '3' },
+      },
+    } as unknown as Quote
+    const { user } = renderPage(
+      <QuoteEditor orderId={ORDER_DRAFT} itemId={ITEM_DRAFT} currency="USD" exponent={2} quotes={[last]} editable onChanged={vi.fn()} item={draft} slice={{ start, dismiss: vi.fn() }} startSlicing={1} />,
+    )
+    const dialog = await screen.findByRole('dialog', { name: 'Quote from a slice' })
+    const slots = await within(dialog).findAllByRole('group', { name: /^Price for slot/ })
+    for (const slot of slots) await priceWith(user, slot, /^Bambu PLA/)
+    const quote = within(dialog).getByTestId('run-quote')
+    expect(quote).toBeDisabled()
+    answer()
+    await waitFor(() => expect(quote).toBeEnabled())
+    await user.click(quote)
+    await waitFor(() => expect(start).toHaveBeenCalledTimes(1))
+    expect(start.mock.calls[0]![0].choices).toMatchObject({ tier: 'draft' })
   })
 
   it('names what a setup changed from the accepted one', () => {
