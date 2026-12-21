@@ -125,6 +125,8 @@ const INVENTORY_MESSAGES: Record<string, string> = {
   bad_shopping_ref: 'The shopping list entry names an item or offer that is not there, or an offer of another item.',
   cost_too_high: 'The cost per unit is too large to keep. Check the amounts.',
   relation_target_refused: 'A service term covers only a unit or an item. Remove the other entry.',
+  kind_counting_differs: 'That kind counts its items another way. Choose a kind with the same tracking and unit.',
+  kind_special_differs: 'That kind is of another special type. Choose a kind of the same type.',
   // 500
   inventory_activity_failed: 'The change stopped before it finished. Check the item before you try again.',
   // 503
