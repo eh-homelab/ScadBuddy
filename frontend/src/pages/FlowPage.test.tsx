@@ -163,7 +163,8 @@ describe('FlowPage', () => {
     await choose(user, within(compare).getByRole('combobox', { name: 'To' }), /^v1 /)
     await user.click(within(compare).getByRole('button', { name: 'Compare' }))
     expect(await screen.findByRole('heading', { name: 'v2 → v1' })).toBeInTheDocument()
-    expect(screen.getByTestId('original')).toHaveTextContent('await queue_print')
+    // The heading shows while the two sources are read; the diff follows.
+    await waitFor(() => expect(screen.getByTestId('original')).toHaveTextContent('await queue_print'))
   })
 
   it('restores an older version as a new one and goes to it; the newest has no Restore', async () => {
@@ -245,7 +246,7 @@ describe('FlowPage', () => {
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /^Restore/ })).not.toBeInTheDocument()
-    const compare = screen.getByRole('region', { name: 'Compare versions' })
+    const compare = await screen.findByRole('region', { name: 'Compare versions' })
     await choose(user, within(compare).getByRole('combobox', { name: 'To' }), /^v2 /)
     await user.click(within(compare).getByRole('button', { name: 'Compare' }))
     expect(await screen.findByTestId('source-diff')).toHaveAttribute('data-side-by-side', 'false')

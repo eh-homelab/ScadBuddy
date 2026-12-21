@@ -33,7 +33,7 @@ func TestTitleIsPythonsCapitalizedKindAndSubject(t *testing.T) {
 }
 
 // The attribution's flow run is set once, as Python's upsert_in sets it (#11073): a later
-// write that names none keeps it.
+// write that names none keeps it, and the run's own row as the parent (#11115).
 func TestUpsertKeepsTheAttributionsFlowRun(t *testing.T) {
 	pool := testdb.New(t)
 	ctx := context.Background()
@@ -57,11 +57,15 @@ func TestUpsertKeepsTheAttributionsFlowRun(t *testing.T) {
 	write(row)
 	row.Status, row.FlowRun = "succeeded", nil
 	write(row)
-	var got *string
-	if err := pool.QueryRow(ctx, `SELECT flow_run FROM activity WHERE id = $1`, row.ID).Scan(&got); err != nil {
+	var got, parent *string
+	if err := pool.QueryRow(ctx, `SELECT flow_run, parent_id FROM activity WHERE id = $1`,
+		row.ID).Scan(&got, &parent); err != nil {
 		t.Fatal(err)
 	}
 	if got == nil || *got != run {
 		t.Fatalf("flow_run = %v, want %q", got, run)
+	}
+	if parent == nil || *parent != "flow_run:"+run {
+		t.Fatalf("parent_id = %v, want %q", parent, "flow_run:"+run)
 	}
 }

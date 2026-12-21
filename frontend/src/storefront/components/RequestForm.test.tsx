@@ -1,4 +1,4 @@
-import { screen } from '@testing-library/react'
+import { screen, waitFor } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import { describe, expect, it } from 'vitest'
 import { server } from '../../mocks/server'
@@ -24,7 +24,10 @@ describe('RequestForm', () => {
     )
     const { user } = renderPage(<RequestForm />)
     await user.type(await screen.findByLabelText('What should we make?'), 'A hook for my bike')
-    await user.click(screen.getByRole('button', { name: 'Send request' }))
+    // Send waits for the bot check's site key read.
+    const send = screen.getByRole('button', { name: 'Send request' })
+    await waitFor(() => expect(send).toBeEnabled())
+    await user.click(send)
     expect(await screen.findByText('The shop is busy with other uploads. Try again in a minute.')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Send request' }))
     expect(await screen.findByText('Your request is in your order.')).toBeInTheDocument()
@@ -46,7 +49,9 @@ describe('RequestForm', () => {
     await user.click(screen.getByRole('button', { name: 'Add a thing to buy' }))
     await user.type(screen.getByLabelText('Link to buy 1'), ' https://parts.example.com/bulb ')
     await user.type(screen.getByLabelText('Note for link 1'), 'E14 bulb')
-    await user.click(screen.getByRole('button', { name: 'Send request' }))
+    const send = screen.getByRole('button', { name: 'Send request' })
+    await waitFor(() => expect(send).toBeEnabled())
+    await user.click(send)
     expect(await screen.findByText('Your request is in your order.')).toBeInTheDocument()
     expect(JSON.parse(String(part))).toEqual([{ url: 'https://parts.example.com/bulb', note: 'E14 bulb' }])
   })

@@ -483,6 +483,8 @@ describe("the scan button's photo of a label (#9041)", () => {
     const { user } = render('/filament/ledger')
     await user.click(screen.getByRole('button', { name: /Find filament/ }))
     const dialog = await screen.findByRole('dialog')
+    // A spool code opens its spool only once the spools are read; before, it fills the search.
+    await waitFor(() => expect(within(dialog).queryByRole('status', { name: 'Reading the spools and types' })).toBeNull())
     await user.click(within(dialog).getByRole('button', { name: 'Scan' }))
     expect(await within(dialog).findByText('This browser reads no codes or tags. Attach a photo of the label, or type the code.')).toBeInTheDocument()
     await attach()

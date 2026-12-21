@@ -589,6 +589,8 @@ describe('HistoryPage', () => {
     const { user } = render()
     await user.click(within(await row('Reagan')).getByRole('checkbox', { name: 'Select Reagan' }))
     await user.click(screen.getByRole('button', { name: 'Arrange selected (1)' }))
+    // The dialog names the model once its model list has answered.
+    await waitFor(() => expect(screen.getByLabelText('Name')).toHaveAttribute('placeholder', 'Arrange of Name Keychain'))
     await user.click(await screen.findByRole('button', { name: 'Arrange' }))
     const note = await screen.findByRole('status', { name: 'Arranged' })
     expect(note).toHaveTextContent(/in Name Keychain's history\.$/)

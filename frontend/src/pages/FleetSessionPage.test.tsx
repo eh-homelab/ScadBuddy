@@ -42,7 +42,7 @@ it('shows the messages in order, each tool result folded under its call', async 
 it('opens a subagent’s messages under the call that started it', async () => {
   const { user } = open()
   const list = await messages()
-  const agent = call(await waitFor(() => list), 'Agent')
+  const agent = await waitFor(() => call(list, 'Agent'))
   await user.click(within(agent).getByText('Explore the code'))
   await user.click(within(agent).getByRole('button', { name: 'Show the subagent’s messages' }))
   const nested = await within(agent).findByRole('list', { name: 'Subagent messages' })
@@ -296,7 +296,7 @@ it('reads the touches again after a failed re-read while core still counts (#945
 it('keeps the Messages tab’s state while another tab is shown (#9451)', async () => {
   const { user } = open()
   const list = await messages()
-  const agent = call(await waitFor(() => list), 'Agent')
+  const agent = await waitFor(() => call(list, 'Agent'))
   await user.click(within(agent).getByText('Explore the code'))
   await user.click(within(agent).getByRole('button', { name: 'Show the subagent’s messages' }))
   await within(agent).findByRole('list', { name: 'Subagent messages' })

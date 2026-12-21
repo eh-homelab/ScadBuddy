@@ -250,7 +250,10 @@ it('asks for the limit on screen after a poll that read the larger limit fails (
   expect(rows(await sessionList())).toHaveLength(SESSIONS_PAGE)
 
   fail = false
-  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  // Refresh stays disabled until the held refresh's other reads land too.
+  const refresh = screen.getByRole('button', { name: 'Refresh' })
+  await waitFor(() => expect(refresh).toBeEnabled())
+  await user.click(refresh)
   await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
   expect(limits.at(-1)).toBe(String(SESSIONS_PAGE))
 })

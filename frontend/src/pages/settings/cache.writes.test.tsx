@@ -535,7 +535,11 @@ describe('Settings saves, resets and reads in order (#4776)', () => {
     const timeout = screen.getByLabelText('Render timeout')
     await user.clear(timeout)
     await user.type(timeout, '45')
-    await act(async () => signalRead.release())
+    // The release starts the real read: wait for its answer to land.
+    await act(async () => {
+      signalRead.release()
+      await signalRead.answer
+    })
     await act(flushMicrotasks)
     // The superseded reread fails, dropped, and a later read fails.
     await act(async () => reread.fail())

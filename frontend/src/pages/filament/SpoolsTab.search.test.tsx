@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useLocation, useNavigate, useParams } from 'react-router'
 import { http, HttpResponse } from 'msw'
 import { Fragment, StrictMode } from 'react'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { server } from '../../mocks/server'
 import { seedEntityProperties } from '../../mocks/features/entities'
 import { spoolId, T } from '../../mocks/features/filament/seed'
@@ -275,25 +275,26 @@ describe('a scan-made spool search (#8372)', () => {
   it('does not decide on the answer of a load a newer one replaced', async () => {
     seedEntityProperties(`spool_type:${T.ORANGE}`, { gtin: [GTIN] })
     // StrictMode runs the mount effect twice, so two loads start. The first load's type read
-    // answers at once; the second's is held.
+    // goes out at once; the second's is held before it reaches msw. The loads call fetch in
+    // their order, while msw may take two requests in either order, so the hold is on fetch.
+    const typeRead = '/entity-kinds/spool_type/properties'
     let reads = 0
     let release = () => {}
     const held = new Promise<void>((resolve) => (release = resolve))
-    server.use(
-      http.get('/api/v1/entity-kinds/spool_type/properties', async () => {
-        reads++
-        if (reads === 2) await held
-        return undefined
-      }),
-    )
-    // The reads of both loads: the first load's answers all come back while the second's type
-    // read is held. Counted as the mock answers them, with no wait on the clock.
+    const fetchNow = globalThis.fetch
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      if (String(input instanceof Request ? input.url : input).endsWith(typeRead) && ++reads === 2) await held
+      return fetchNow(input, init)
+    })
+    onTestFinished(() => fetchSpy.mockRestore())
+    // Both loads' lists and the first load's type read answer while the second's type read is held.
+    // Counted as the mock answers them, with no wait on the clock.
     const answered = { list: 0, typeProperties: 0 }
     const onAnswer = ({ request }: { request: Request }) => {
       const { pathname } = new URL(request.url)
       if (request.method !== 'GET') return
       if (pathname.endsWith('/filament/spools')) answered.list++
-      if (pathname.endsWith('/entity-kinds/spool_type/properties') && reads === 1) answered.typeProperties++
+      if (pathname.endsWith(typeRead)) answered.typeProperties++
     }
     server.events.on('response:mocked', onAnswer)
     try {
