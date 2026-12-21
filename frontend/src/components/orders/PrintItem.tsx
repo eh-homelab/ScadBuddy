@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { api, ApiError } from '../../api/client'
-import type { Order, OrderItemDetail, Output, PartSettingsMap, PrintRunRequest, Revision, SliceQuoteRequest } from '../../api/types'
+import type { Order, OrderItemDetail, Output, PartSettingsMap, PrintRunRequest, Quote, RequotePrintRequest, Revision, SliceQuoteRequest } from '../../api/types'
+import { useAsync } from '../../lib/useAsync'
 import { orderItemSource } from '../../lib/printSource'
 import { PrintPicker } from '../PrintPicker'
 import { quoteToPrint } from './price'
@@ -180,7 +181,11 @@ export function ItemPrintDialog({
   // or for a test print the newest slice quote of that revision (`test_print_check`).
   const quoted = quoteToPrint(item, testRevision?.id)
   const seed = useMemo(() => quotedSeed(quoted), [quoted])
+  // #9090 — the price policy and thin margin the one-step print shows, while it is offered.
+  const offersRequotePrint = requote !== undefined && !testRevision
+  const settings = useAsync(() => (offersRequotePrint ? api.getSettings() : Promise.resolve(null)), [offersRequotePrint])
   if (!source) return null
+  const agreed: Quote | null = item.quotes.find((q) => q.accepted) ?? null
   return (
     <PrintPicker
       open
@@ -193,6 +198,22 @@ export function ItemPrintDialog({
         quoted: (quoted?.part_settings ?? null) as PartSettingsMap | null,
         seed,
         ...(requote ? { requote } : {}),
+        ...(offersRequotePrint
+          ? {
+              requotePrint: {
+                quote: (body: SliceQuoteRequest) => api.quoteItem(order.id, item.id, body),
+                print: async (quoteId: string, body: RequotePrintRequest) => {
+                  await api.printRequotedItem(order.id, item.id, quoteId, body)
+                  onChanged()
+                },
+                agreed,
+                currency: order.currency,
+                exponent: order.minor_exponent,
+                thinMarginPercent: settings.data?.orders_thin_margin_percent ?? null,
+                storedPolicy: settings.data?.order_requote_price ?? null,
+              },
+            }
+          : {}),
         start: async (body) => {
           try {
             if (testRevision) await api.testPrintRevision(order.id, item.id, testRevision.id, body as PrintRunRequest)
