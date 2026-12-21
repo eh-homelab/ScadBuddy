@@ -189,10 +189,12 @@ describe('ActivityBell', () => {
 
     it('merges rows of one title and status into one toast with a count', async () => {
       const finish = await bell()
-      await finish([finished('browser', { id: 'r:1' }), finished('browser', { id: 'r:2' })])
+      // A row keeps its end once set, so a read again gives the same rows.
+      const first = [finished('browser', { id: 'r:1' }), finished('browser', { id: 'r:2' })]
+      await finish(first)
       expect(toasts().getAllByRole('link')).toHaveLength(1)
       expect(toasts().getByRole('link', { name: /Render box: succeeded/ })).toHaveTextContent('×2')
-      await finish([finished('browser', { id: 'r:1' }), finished('browser', { id: 'r:2' }), finished('browser', { id: 'r:3' })])
+      await finish([...first, finished('browser', { id: 'r:3' })])
       expect(toasts().getAllByRole('link')).toHaveLength(1)
       expect(toasts().getByRole('link', { name: /Render box: succeeded/ })).toHaveTextContent('×3')
       expect(screen.getByTestId('activity-bell-count')).toHaveTextContent('3')
@@ -264,6 +266,18 @@ describe('ActivityBell', () => {
       ])
       expect(toasts().getAllByRole('link').map((link) => link.textContent)).toEqual([expect.stringMatching(/Flow swap: failed/)])
       expect(screen.getByTestId('activity-bell-count')).toHaveTextContent('3')
+    })
+
+    it('toasts a reset flow run again when it ends again under the same id (#11115 review)', async () => {
+      const finish = await bell()
+      const run = { id: 'flow_run:run-1', kind: 'flow_run', title: 'Flow swap', subject: 'flow:run-1' }
+      await finish([finished('browser', { ...run, status: 'failed' })])
+      expect(toasts().getAllByRole('link').map((link) => link.textContent)).toEqual([expect.stringMatching(/Flow swap: failed/)])
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000)
+      })
+      await finish([finished('browser', { ...run, status: 'succeeded' })])
+      expect(toasts().getAllByRole('link').map((link) => link.textContent)).toContainEqual(expect.stringMatching(/Flow swap: succeeded/))
     })
   })
 
@@ -433,12 +447,13 @@ describe('ActivityBell', () => {
     const live = fakeRealtime()
     const { user } = mount()
     await waitFor(() => expect(live.following()).toContain('activity'))
-    seedActivity([finished('browser', { id: 'r:1' })])
+    const first = finished('browser', { id: 'r:1' })
+    seedActivity([first])
     await live.signal('activity', 'activity.changed', { principal: 'browser' })
     const shown = await screen.findByRole('link', { name: /Render box: succeeded/ })
     await user.hover(shown)
 
-    seedActivity([finished('browser', { id: 'r:1' }), finished('browser', { id: 'r:2' })])
+    seedActivity([first, finished('browser', { id: 'r:2' })])
     await live.signal('activity', 'activity.changed', { principal: 'browser' })
     await advance(800)
     expect(screen.getByRole('link', { name: /Render box: succeeded/ })).toHaveTextContent('×2')
