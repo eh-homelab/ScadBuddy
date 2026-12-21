@@ -633,7 +633,9 @@ opens every one and seals it again byte for byte).
     plugin's URL or secret: it gets `http://127.0.0.1:<port>/p/<token>` on the loopback
     forwarder (`src/plugins/forwarder.ts`), which pins the checked address, refuses
     redirects and 401/OAuth discovery, and adds the header (Claude Code's own MCP client
-    follows both with the header). A plugin with no header may be signed in with OAuth
+    follows both with the header). A POST whose every message is an `initialize` or
+    `tools/list` request (`REPEATABLE_METHODS`) is sent once more when its connection fails
+    before any response (#8360); a `tools/call` is not (`test/forwarder.test.ts`). A plugin with no header may be signed in with OAuth
     instead (#780, `src/plugins/oauth.ts`, `oauthStore.ts`, `ai_plugin_oauth`): only
     Settings starts discovery (`POST …/:name/oauth/start`, then the browser's
     `/api/v1/ai/plugin-oauth/authorize` and `/callback`, `routes/pluginOAuth.ts`), the

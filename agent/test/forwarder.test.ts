@@ -246,3 +246,66 @@ describe("a session's browser options (#7027)", () => {
     for (const r of [plain, other, again]) r.release()
   })
 })
+
+describe('a connection that fails before any response (#8360)', () => {
+  /** An upstream that resets the first `resets` POSTs' connections before it answers, and records each POST's method. */
+  async function resetting(resets: number) {
+    const methods: string[] = []
+    const server = createServer((req, res) => {
+      const chunks: Buffer[] = []
+      req.on('data', (c: Buffer) => chunks.push(c))
+      req.on('end', () => {
+        const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { method?: string } | { method?: string }[]
+        methods.push((Array.isArray(parsed) ? parsed : [parsed]).map((m) => m.method).join('+'))
+        if (methods.length <= resets) {
+          req.socket.destroy()
+          return
+        }
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: 1, result: {} }))
+      })
+    })
+    servers.push(server)
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+    const plugin: RemotePlugin = {
+      name: 'exa',
+      url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`,
+      header: { name: 'X-Api-Key', value: 'plugin-secret-1' },
+      toolTiers: {},
+      disabledTools: [],
+    }
+    const forwarder = await PluginForwarder.start()
+    forwarders.push(forwarder)
+    return { methods, url: forwarder.register(plugin, '127.0.0.1').url }
+  }
+  const send = (url: string, message: unknown) =>
+    fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+      body: JSON.stringify(message),
+    })
+  const request = (method: string, params: unknown = {}) => ({ jsonrpc: '2.0', id: 1, method, params })
+
+  it.each(['initialize', 'tools/list'])('sends a %s again once, and answers what the second attempt got', async (method) => {
+    const { methods, url } = await resetting(1)
+    const response = await send(url, request(method))
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ jsonrpc: '2.0', id: 1, result: {} })
+    expect(methods).toEqual([method, method])
+  })
+
+  it('sends it again only once: a second failure is the 502', async () => {
+    const { methods, url } = await resetting(2)
+    const response = await send(url, request('initialize'))
+    expect(response.status).toBe(502)
+    expect(((await response.json()) as { error: string }).error).toMatch(/^plugin endpoint unreachable/)
+    expect(methods).toEqual(['initialize', 'initialize'])
+  })
+
+  it('never sends a tools/call again, alone or in a batch', async () => {
+    const { methods, url } = await resetting(2)
+    expect((await send(url, request('tools/call', { name: 'web_search_exa', arguments: {} }))).status).toBe(502)
+    expect((await send(url, [request('tools/list'), { ...request('tools/call', { name: 'web_search_exa' }), id: 2 }])).status).toBe(502)
+    expect(methods).toEqual(['tools/call', 'tools/list+tools/call'])
+  })
+})
