@@ -63,7 +63,8 @@ def refresh_subscriber_metrics(state: AppState) -> None:
         state.metrics.event_subscriber_stopped_seq.labels(row["name"]).set(row["stopped_seq"])
 
 
-#: Seconds a local store walk answers the scraper for.
+#: Seconds a store usage answers the scraper for: a local store's walk, or a remote
+#: store's snapshot (`BlobIndex.usage`, #11193).
 STORE_USAGE_MAX_AGE = 60.0
 #: Seconds a walk of the piece cache answers the scraper for (#6354): it is a walk of
 #: the shared NFS volume in the API, 13 s or more.
@@ -71,7 +72,8 @@ CACHE_BYTES_MAX_AGE = 300.0
 
 
 async def refresh_store_metrics(state: AppState) -> None:
-    # A scrape every 15-30s would otherwise walk the whole local store each time.
+    # A scrape every 15-30s would otherwise walk the local store, or aggregate every row
+    # of a remote one, each time.
     usage = await asyncio.to_thread(
         store_usage, state.store, state.config, max_age=STORE_USAGE_MAX_AGE
     )

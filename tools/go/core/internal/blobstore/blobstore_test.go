@@ -1080,3 +1080,38 @@ func TestOnlyTheS3StoreTakesUploads(t *testing.T) {
 		t.Fatal(status, got)
 	}
 }
+
+// #11193: far from the caps a put reads the snapshot in store_usage, with this process's
+// own puts since it last measured; near one it measures store_blobs now.
+func TestRoomReadsTheSnapshotFarFromTheCaps(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	measured := func() time.Time {
+		t.Helper()
+		var at time.Time
+		if err := h.pool.QueryRow(ctx, `SELECT measured_at FROM store_usage WHERE backend = 's3'`).Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
+	far := &Store{MaxCount: 100}
+	if err := h.blobs.room(ctx, far, 1); err != nil {
+		t.Fatal(err)
+	}
+	first := measured()
+	if _, err := h.pool.Exec(ctx, `INSERT INTO store_blobs
+ (key, sha256, kind, backend, backend_id, size) VALUES ('k', 's', 'piece', 's3', 't/piece/s', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.blobs.room(ctx, far, 1); err != nil || !measured().Equal(first) {
+		t.Fatalf("far: %v, measured again: %v", err, !measured().Equal(first))
+	}
+	// The snapshot holds 0 blobs and this process let 2 through: near a cap of 3, so the
+	// put measures the 1 row now and is let through.
+	if err := h.blobs.room(ctx, &Store{MaxCount: 3}, 1); err != nil || measured().Equal(first) {
+		t.Fatalf("near: %v, measured again: %v", err, !measured().Equal(first))
+	}
+	if status, reason := reasonOf(h.blobs.room(ctx, &Store{MaxCount: 1}, 1)); status != http.StatusInsufficientStorage || reason != "store_full" {
+		t.Fatalf("at the cap: %d %s", status, reason)
+	}
+}

@@ -194,6 +194,11 @@ type Blobs struct {
 
 	slotsOnce sync.Once
 	slots     chan struct{}
+
+	// usageMu guards the puts room let through since this process last measured the
+	// backend, which a snapshot taken before them does not hold (#11193).
+	usageMu                          sync.Mutex
+	unmeasuredCount, unmeasuredBytes int64
 	// layoutSpools are the slots of keepLayout's spooled bodies (layoutSlots).
 	layoutOnce   sync.Once
 	layoutSpools chan struct{}
@@ -352,17 +357,36 @@ func (b *Blobs) BeginUpload(ctx context.Context, caller string, kinds map[string
 	return upload{UploadID: t.sign(b.Keys.Current), URL: url, Headers: headers, ExpiresAt: crud.Time(t.Expires)}, nil
 }
 
+// roomMaxAge is how old a usage snapshot a put's cap check takes far from both caps, and
+// nearCap the share of a cap past which it measures the backend now (store/content.py
+// `ROOM_MAX_AGE`, `NEAR_CAP`, #11193).
+const (
+	roomMaxAge = 300 * time.Second
+	nearCap    = 0.95
+)
+
 // room refuses an upload that would take the store past its caps (store/content.py
 // `_require_room`): checked, not reserved. With no cap set it runs no usage aggregate
-// (#8110, #8195).
+// (#8110, #8195). Far from both caps a snapshot decides, with the puts this process let
+// through since it last measured (#11193); near one it measures the backend now.
 func (b *Blobs) room(ctx context.Context, store *Store, size int64) error {
 	if store.MaxCount <= 0 && store.MaxTotalBytes <= 0 {
 		return nil
 	}
-	count, total, err := usage(ctx, b.Pool, backendS3)
+	count, total, err := usage(ctx, b.Pool, backendS3, roomMaxAge)
 	if err != nil {
 		return err
 	}
+	b.usageMu.Lock()
+	defer b.usageMu.Unlock()
+	if !nearOf(store, count+b.unmeasuredCount, total+b.unmeasuredBytes, size) {
+		b.unmeasuredCount, b.unmeasuredBytes = b.unmeasuredCount+1, b.unmeasuredBytes+size
+		return nil
+	}
+	if count, total, err = usage(ctx, b.Pool, backendS3, 0); err != nil {
+		return err
+	}
+	b.unmeasuredCount, b.unmeasuredBytes = 0, 0
 	if store.MaxCount > 0 && count+1 > store.MaxCount {
 		return refused(http.StatusInsufficientStorage, "store_full",
 			fmt.Sprintf("the store holds %d blobs, the most SCADBUDDY_STORE_MAX_COUNT (%d) allows", count, store.MaxCount))
@@ -371,7 +395,15 @@ func (b *Blobs) room(ctx context.Context, store *Store, size int64) error {
 		return refused(http.StatusInsufficientStorage, "store_full",
 			fmt.Sprintf("storing %d bytes would take the store past SCADBUDDY_STORE_MAX_TOTAL_BYTES (%d)", size, store.MaxTotalBytes))
 	}
+	b.unmeasuredCount, b.unmeasuredBytes = 1, size
 	return nil
+}
+
+// nearOf is whether a put of size, at count blobs and total bytes, comes within nearCap
+// of either of store's caps (store/content.py `_near_cap`).
+func nearOf(store *Store, count, total, size int64) bool {
+	return (store.MaxCount > 0 && float64(count+1) > float64(store.MaxCount)*nearCap) ||
+		(store.MaxTotalBytes > 0 && float64(total+size) > float64(store.MaxTotalBytes)*nearCap)
 }
 
 func unknownUpload() error {

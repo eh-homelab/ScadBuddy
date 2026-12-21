@@ -25,6 +25,7 @@ import uuid
 from collections.abc import Callable
 from contextlib import aclosing
 from datetime import datetime
+from functools import partial
 from typing import Annotated, Any
 
 from fastapi import Query, Request, status
@@ -69,7 +70,7 @@ from scadbuddy.render.job_models import Job, JobNotFoundError, QueueFullError, S
 from scadbuddy.render.projection import PROJECT_POOL_TIMEOUT
 from scadbuddy.slicing.transfer import SLICED_OUTPUT_META
 from scadbuddy.store.assets import asset_key
-from scadbuddy.store.content import ContentStore
+from scadbuddy.store.content import USAGE_MAX_AGE, ContentStore
 from scadbuddy.store.content_models import (
     BlobCorruptError,
     BlobMissingError,
@@ -730,9 +731,16 @@ async def index_now(state: StateDep) -> IndexNow:
 
 
 @router.get("/blob-index/usage", name="crud_render_index_usage")
-async def index_usage(state: StateDep, backend: str = Query()) -> IndexUsage:
-    """R13: the distinct objects on ``backend`` and their bytes, in all and per kind."""
-    count, total, by_kind = await asyncio.to_thread(_index(state).usage, backend)
+async def index_usage(
+    state: StateDep,
+    backend: str = Query(),
+    max_age: Annotated[float, Query(ge=0)] = USAGE_MAX_AGE,
+) -> IndexUsage:
+    """R13: the distinct objects on ``backend`` and their bytes, in all and per kind, at
+    most ``max_age`` seconds old; 0 measures now (`BlobIndex.usage`, #11193)."""
+    count, total, by_kind = await asyncio.to_thread(
+        partial(_index(state).usage, backend, max_age=max_age)
+    )
     return IndexUsage(count=count, bytes=total, by_kind=by_kind)
 
 

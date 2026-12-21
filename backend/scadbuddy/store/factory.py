@@ -180,10 +180,11 @@ def _saved_or(saved: int | None, own: int) -> int:
 
 
 def store_usage(bundle: StoreBundle, config: Config, *, max_age: float = 0) -> StoreUsage:
-    """The store's totals. The local backend's are a walk of its tree, so a caller that
-    asks often (the `/metrics` scrape) passes `max_age` to reuse a walk that recent."""
+    """The store's totals, at most ``max_age`` seconds old; 0 measures now. The local
+    backend's are a walk of its tree; a remote backend's are the snapshot `BlobIndex.usage`
+    keeps (#11193)."""
     if bundle.content is not None:
-        return bundle.content.usage()
+        return bundle.content.usage(max_age=max_age)
     now = monotonic()
     if max_age and bundle.local_usage is not None and now - bundle.local_usage[0] < max_age:
         return bundle.local_usage[1]

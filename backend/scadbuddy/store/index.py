@@ -43,6 +43,12 @@ COPIED_REFS_SQL = (
 
 #: How many saves may be in their upload phase at once on one pod, each with one
 #: connection of the API's stage-lock pool (`StageLocks`, #7477 review I2).
+#: #11193: the advisory lock, with the backend's name after it, that one usage measurement
+#: holds at a time (Go core's blobstore `usageLock` is the same string).
+USAGE_LOCK = "scadbuddy:store_usage"
+#: The memory one measurement may sort and hash in before it spills to disk.
+USAGE_WORK_MEM = "64MB"
+
 STAGE_LOCK_SLOTS = 3
 #: The stage-lock pool's connections kept for removals' exclusive locks
 #: (`StageLocks.claim_connection`, #7756 review): a removal holds one through the
@@ -250,7 +256,7 @@ class IndexesBlobs(Protocol):
         *,
         backend: str | None = None,
     ) -> list[BlobStat]: ...
-    def usage(self, backend: str) -> tuple[int, int, dict[str, int]]: ...
+    def usage(self, backend: str, *, max_age: float = 0) -> tuple[int, int, dict[str, int]]: ...
 
 
 class BlobIndex:
@@ -752,14 +758,66 @@ class BlobIndex:
             )
         return cursor.rowcount
 
-    def usage(self, backend: str) -> tuple[int, int, dict[str, int]]:
-        """Distinct stored objects and their bytes, in total and per kind."""
+    def usage(self, backend: str, *, max_age: float = 0) -> tuple[int, int, dict[str, int]]:
+        """Distinct stored objects and their bytes, in total and per kind, from the
+        snapshot in ``store_usage`` (#11193). With ``max_age`` 0 it measures now, after any
+        measurement another process runs (`USAGE_LOCK`), so two never run at once. With
+        ``max_age`` it answers a snapshot that recent; an older one is measured again under
+        a try-lock, and while another process holds it the last snapshot answers."""
+        lock = f"{USAGE_LOCK}:{backend}"
         with self._pool.connection() as conn:
-            rows = conn.execute(
-                "SELECT kind, count(*) AS n, coalesce(sum(size), 0) AS b FROM ("
-                " SELECT DISTINCT ON (backend_id) backend_id, kind, size FROM store_blobs"
-                " WHERE backend = %s) AS objects GROUP BY kind",
-                (backend,),
-            ).fetchall()
-        by_kind = {row["kind"]: int(row["b"]) for row in rows}
-        return sum(int(row["n"]) for row in rows), sum(by_kind.values()), by_kind
+            if max_age > 0:
+                kept = _kept_usage(conn, backend)
+                if kept is not None and kept[1] <= max_age:
+                    return kept[0]
+                with conn.transaction():
+                    held = conn.execute(
+                        "SELECT pg_try_advisory_xact_lock(hashtextextended(%s, 0)) AS held",
+                        (lock,),
+                    ).fetchone()
+                    if held is not None and held["held"]:
+                        return _measure_usage(conn, backend)
+                if kept is not None:
+                    return kept[0]
+            with conn.transaction():
+                conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (lock,))
+                return _measure_usage(conn, backend)
+
+
+def _kept_usage(
+    conn: Connection[DictRow], backend: str
+) -> tuple[tuple[int, int, dict[str, int]], float] | None:
+    """The backend's last measured usage and its age in seconds, or None."""
+    row = conn.execute(
+        "SELECT count, bytes, by_kind, extract(epoch FROM now() - measured_at) AS age"
+        " FROM store_usage WHERE backend = %s",
+        (backend,),
+    ).fetchone()
+    if row is None:
+        return None
+    by_kind = {str(kind): int(size) for kind, size in row["by_kind"].items()}
+    return (int(row["count"]), int(row["bytes"]), by_kind), float(row["age"])
+
+
+def _measure_usage(conn: Connection[DictRow], backend: str) -> tuple[int, int, dict[str, int]]:
+    """Aggregate the backend's rows into one count per distinct object and keep the result,
+    in the caller's transaction. Grouped by ``backend_id``, so Postgres can hash the rows
+    rather than sort them all (a ``DISTINCT ON`` sorts); an object's kind is the least of
+    its rows'."""
+    conn.execute(f"SET LOCAL work_mem = '{USAGE_WORK_MEM}'")
+    rows = conn.execute(
+        "SELECT kind, count(*) AS n, coalesce(sum(size), 0) AS b FROM ("
+        " SELECT backend_id, min(kind) AS kind, max(size) AS size FROM store_blobs"
+        " WHERE backend = %s GROUP BY backend_id) AS objects GROUP BY kind",
+        (backend,),
+    ).fetchall()
+    by_kind = {row["kind"]: int(row["b"]) for row in rows}
+    count, total = sum(int(row["n"]) for row in rows), sum(by_kind.values())
+    conn.execute(
+        "INSERT INTO store_usage (backend, count, bytes, by_kind, measured_at)"
+        " VALUES (%s, %s, %s, %s, now()) ON CONFLICT (backend) DO UPDATE SET"
+        " count = excluded.count, bytes = excluded.bytes, by_kind = excluded.by_kind,"
+        " measured_at = excluded.measured_at",
+        (backend, count, total, Jsonb(by_kind)),
+    )
+    return count, total, by_kind

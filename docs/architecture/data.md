@@ -30,7 +30,7 @@ same schema, created by a file in `backend/scadbuddy/migrations/` or
 
 | Domain | Tables (creating migration) | Written by |
 |---|---|---|
-| Render and blobs | `render_jobs` (`20260927T2243Z_render_jobs`), `blob_refs` (`20260928T0900Z_render_jobs_projection`), `store_blobs`, `store_folders` (`20260928T1800Z_blob_store`), `assets` (`20260928T1631Z_assets`), `piece_geometry` (`20261013T0719Z_piece_geometry`), `model_previews`, `template_media`, `saved_presets`, `analyzer_decisions`, `library_leases`, `library_pin_holds`, `library_install_slots`, `transfer_puts` | the API; the render worker through `crud.render` routes (`scadbuddy/api/crud_render.py:87`) |
+| Render and blobs | `render_jobs` (`20260927T2243Z_render_jobs`), `blob_refs` (`20260928T0900Z_render_jobs_projection`), `store_blobs`, `store_folders` (`20260928T1800Z_blob_store`), `store_usage` (`20261221T1046Z_store_usage`), `assets` (`20260928T1631Z_assets`), `piece_geometry` (`20261013T0719Z_piece_geometry`), `model_previews`, `template_media`, `saved_presets`, `analyzer_decisions`, `library_leases`, `library_pin_holds`, `library_install_slots`, `transfer_puts` | the API; the render worker through `crud.render` routes (`scadbuddy/api/crud_render.py:87`) |
 | Core | `events` (`20260928T0630Z_events`), `settings`, `model_print_choices`, `printer_bed_types` (`20260928T0840Z_settings`), `operations`, `activity` (`20261010T0533Z_activity`), `crud_requests`, `models_repo_head`, `templates`, `template_copy_runs` (`20261124T1824Z_templates`, #7317), `flows_repo_head`, `presets_repo_head` (`20261206T1713Z_filament_preset_commits`, #9989), `git_remote_pushes`, `outputs` (`20261124T0053Z_outputs_records`, #7255; `output_index` and `output_hold_slugs` were dropped by `20261125T1737Z_outputs_drop_output_index`, #7257), `output_files`, `output_derived` (`20261124T0245Z_output_bytes`, #7256), `render_checks` (`20261210T2140Z_render_checks`, #10216: the background mesh check of a saved output's model file, one row per file's sha256 and analysis version), `output_claims` (`20261125T0758Z_outputs_cut_over`, #7257; `output_copy_runs`, `output_byte_runs` and `output_cutover` were dropped by `20261127T0259Z_outputs_drop_copy_state`, #7887; see [Saved outputs](#saved-outputs)) | the API |
 | Auth | `auth_sessions`, `auth_login_config`, `auth_break_glass_codes`, `service_credentials`, `personal_access_tokens`, `auth_delegation_codes`, `service_caller_suspensions` (2026-11-02 to 2026-11-06 files) | the API |
 | Printing | `print_runs`, `print_sends`, `print_links`, `output_bambuddy_uploads`, `output_bambuddy_slices`, `output_last_prints`, `print_preview_slices`, `print_slice_starts`, `print_batches`, `print_batch_items`, `print_attachments`, `print_outcomes`, `printers`, `printer_reports` (`20261018T1659Z_printers`), `rack_nozzle_*`, `library_folders`, `library_files` (`20261017T2250Z_print_library`), `native_slices`, `library_copies`, `print_imports`, `print_lan_imports`, `lan_print_archives` and more | the API; the print worker through `crud.print` routes (`scadbuddy/api/crud_print.py:316`) |
@@ -110,6 +110,15 @@ kind, backend, backend id, size; `scadbuddy/store/content_models.py` `BlobRef`),
 `fleet_file`, `webhook`, `repaired` and `layout` (`content_models.py` `BlobKind`). A blob stays alive while a `blob_refs`
 row holds it (`scadbuddy/store/refs.py:22-30`); unreferenced blobs of the swept kinds are
 deleted after a grace period.
+
+The caps (`SCADBUDDY_STORE_MAX_COUNT`, `SCADBUDDY_STORE_MAX_TOTAL_BYTES`) are checked against
+`store_usage`, one snapshot per backend of the aggregate over `store_blobs` (#11193,
+`scadbuddy/store/index.py` `BlobIndex.usage`, Go core's `blobstore` `usage`). One process
+measures a backend at a time under an advisory lock; the others answer the last snapshot.
+A put far from both caps takes a snapshot up to `ROOM_MAX_AGE` old, plus the puts its own
+process let through since it last measured; within `NEAR_CAP` of a cap it measures now
+(`scadbuddy/store/content.py` `_require_room`). The usage route and `/metrics` take a
+snapshot up to `USAGE_MAX_AGE` old.
 
 | Logical key | What | Code |
 |---|---|---|
