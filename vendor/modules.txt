@@ -327,7 +327,7 @@ go.opentelemetry.io/proto/slim/otlp/common/v1
 go.opentelemetry.io/proto/slim/otlp/logs/v1
 go.opentelemetry.io/proto/slim/otlp/metrics/v1
 go.opentelemetry.io/proto/slim/otlp/resource/v1
-# go.temporal.io/api v1.64.5
+# go.temporal.io/api v1.64.6
 ## explicit; go 1.25.4
 go.temporal.io/api/activity/v1
 go.temporal.io/api/batch/v1
