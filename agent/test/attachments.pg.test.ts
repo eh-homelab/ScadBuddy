@@ -13,6 +13,9 @@ import type { ServerEvent } from '../src/sessions/protocol.js'
 import { frontendClientMessages } from './support/frontendProtocol.js'
 import { TEST_DATABASE_URL, TEST_DATABASE_URL_ENV, throwawayDatabase } from './support/postgres.js'
 import { agentA, browser, manager, promptText, scriptedRunner, tempPaths } from './support/sessions.js'
+import { ALL_TOOLS } from '../src/tools/index.js'
+import { runTool } from '../src/tools/registry.js'
+import { firstText, services } from './helpers/mcp.js'
 import { AGENT_SESSIONS_SKIP, agentSessions } from './support/agentSessions.js'
 
 // #1941: the panel uploads an image when it is attached, and a user.message
@@ -392,6 +395,42 @@ describe.skipIf((skip !== undefined) || AGENT_SESSIONS_SKIP !== '')(`attachments
         expect(logged).toMatchObject([{ type: 'workspace.file', path: attachmentPath(NAME), change: 'uploaded', sha256: sha(PNG) }])
         const note = withAttachmentNote(undefined, attached)!
         expect(note.split(attachmentPath(NAME))).toHaveLength(2)
+      })
+
+      it('sessions_start and sessions_send write the file and name its path in the turn', async () => {
+        const files = new SessionFiles(db.sql)
+        const byName = new Map(ALL_TOOLS.map((t) => [t.name, t]))
+        const ctx = {
+          ...services({ sessions: m, attachments: new AttachmentsWithFiles(store, files) }),
+          principal: { kind: 'browser' as const, id: browser.id, tiers: ['read', 'write'] as const },
+          progress: async () => {},
+          signal: new AbortController().signal,
+        }
+
+        let pushed = prompts.length
+        const startId = (await store.put(browser, image)).id
+        const started = (await runTool(byName.get('sessions_start')!, { prompt: 'what is this?', images: [{ kind: 'attachment', id: startId }] }, ctx)) as {
+          isError?: boolean
+          content: { type: string; text?: string }[]
+        }
+        expect(started.isError ?? false, JSON.stringify(started)).toBe(false)
+        const sessionId = (firstText(started) as { session: { id: string } }).session.id
+        await expect.poll(() => prompts.length, { timeout: 15_000 }).toBe(pushed + 1)
+        expect(promptText(prompts.at(-1)!)).toContain(attachmentPath(NAME))
+        await expect.poll(async () => (await files.read({ kind: 'session', sessionId }, attachmentPath(NAME)))?.sha256, { timeout: 15_000 }).toBe(sha(PNG))
+
+        pushed = prompts.length
+        const sendId = (await store.put(browser, image)).id
+        const sent = (await runTool(byName.get('sessions_send')!, { session_id: sessionId, text: 'and this?', images: [{ kind: 'attachment', id: sendId }] }, ctx)) as {
+          isError?: boolean
+          content: { type: string; text?: string }[]
+        }
+        expect(sent.isError ?? false, JSON.stringify(sent)).toBe(false)
+        await expect.poll(() => prompts.length, { timeout: 15_000 }).toBe(pushed + 1)
+        expect(promptText(prompts.at(-1)!)).toContain(attachmentPath(NAME))
+        const file = await files.read({ kind: 'session', sessionId }, attachmentPath(NAME))
+        expect(file).toMatchObject({ mediaType: 'image/png', sha256: sha(PNG) })
+        expect(Buffer.from(file!.bytes).equals(PNG)).toBe(true)
       })
 
       it('keeps the blob copy when the workspace refuses the file, and the claim names the path', async () => {
