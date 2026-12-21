@@ -596,8 +596,14 @@ describe('PrintItem', () => {
     const { user } = render(`/orders/${ORDER_ACCEPTED}?item=${ITEM_APPROVED}`)
     await user.click(await screen.findByTestId('print-item'))
     const dialog = await screen.findByRole('dialog', { name: 'Print the line item' })
-    // The accepted quote is gone meanwhile: the item wants a new one.
-    for (const quote of state.quotes) if (quote.order_item_id === ITEM_APPROVED) quote.accepted = false
+    // The accepted quote is gone meanwhile: the item wants a new one. It goes as the print is sent,
+    // so no read of the page still out shows the item with no accepted quote.
+    server.use(
+      http.post('/api/v1/orders/:id/items/:item/print', () => {
+        for (const quote of state.quotes) if (quote.order_item_id === ITEM_APPROVED) quote.accepted = false
+        return undefined
+      }),
+    )
     const run = within(dialog).getByTestId('run-item-print')
     await waitFor(() => expect(run).toBeEnabled())
     await user.click(run)
