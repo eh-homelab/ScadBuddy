@@ -585,8 +585,10 @@ opens every one and seals it again byte for byte).
     `http_request`'s `save_to_workspace` gets the session's from `sessions/manager.ts`.
     Never a file on the pod; a session's working directory, `<SCADBUDDY_SESSION_DIR>/<id>/`
     (each worker's own capped emptyDir, Step 9.5; not the NAS share, whose backup cannot leave
-    the plaintext copies out), is a copy of it that each turn's placement fills and each park
-    and its end write back by sha256 (`src/workspace/directory.ts`). The rows, the bytes and
+    the plaintext copies out), is a copy of it that each turn's placement fills, each file tool
+    and sandbox command pulls into during the turn (`SessionDirectory.pull`, the run's
+    `beforeFileTool` hook and `ShellContext.pull`, #8360), and each park and its end write back
+    by sha256 (`src/workspace/directory.ts`). The rows, the bytes and
     their holds are the API's (area `workspace`, above; backend `agent_data/workspace.py`): the
     bytes (#4789) are a blob of the content store, sealed under a per-file key wrapped under
     the session's data key, held in `blob_refs` as `(ai_session_file, <workspace>/<path>)`

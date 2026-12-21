@@ -218,7 +218,7 @@ describe.skipIf(skip !== undefined)(`a session's working directory${skip ? ` (sk
     expect((await files.read(ws(id), 'result.txt'))?.bytes.toString()).toBe('keep me')
   })
 
-  it('a deletion in the directory is written back, and a panel write during the turn wins over it', async () => {
+  it('a deletion in the directory is written back, and a panel write during the turn wins over it at the write-back', async () => {
     const id = await session()
     const dirs = new SessionDirectory(files, await root())
     await files.write(ws(id), 'a.txt', Buffer.from('a'))
@@ -228,6 +228,9 @@ describe.skipIf(skip !== undefined)(`a session's working directory${skip ? ` (sk
     await writeFile(path.join(turn.dir, 'b.txt'), 'the turn wrote b')
     // The panel replaces a.txt while the turn runs: the record's newer write is kept.
     await files.write(ws(id), 'a.txt', Buffer.from('the panel wrote a'))
+    // A pull before then keeps the turn's copy and names it (#8360).
+    expect(await dirs.pull(turn)).toEqual({ written: [], removed: [], conflicts: ['a.txt'] })
+    expect(await readFile(path.join(turn.dir, 'a.txt'), 'utf8')).toBe('the turn wrote a')
     const back = await dirs.writeBack(turn)
     expect(back.written).toEqual(['b.txt'])
     expect(back.skipped).toEqual([{ path: 'a.txt', why: expect.stringContaining('changed'), code: 'conflict' }])
@@ -238,6 +241,55 @@ describe.skipIf(skip !== undefined)(`a session's working directory${skip ? ` (sk
     await rm(path.join(next.dir, 'b.txt'))
     expect(await dirs.writeBack(next)).toMatchObject({ written: [], deleted: ['b.txt'] })
     expect(await files.stat(ws(id), 'b.txt')).toBeUndefined()
+  })
+
+  it('a panel upload during the turn is in the directory at the next pull, before any placement (#8360)', async () => {
+    const id = await session()
+    const dirs = new SessionDirectory(files, await root())
+    const turn = await dirs.place(id)
+    await files.write(ws(id), 'uploads/photo.jpg', Buffer.from('jpeg bytes'))
+    await files.write(ws(id), 'sync-test.txt', Buffer.from('from workspace_write'))
+    expect(await dirs.pull(turn)).toEqual({ written: ['sync-test.txt', 'uploads/photo.jpg'].sort(), removed: [], conflicts: [] })
+    expect(await readFile(path.join(turn.dir, 'uploads', 'photo.jpg'), 'utf8')).toBe('jpeg bytes')
+    expect(await readFile(path.join(turn.dir, 'sync-test.txt'), 'utf8')).toBe('from workspace_write')
+    // Both are the record's already: nothing to write back, and a second pull brings nothing.
+    expect(await dirs.writeBack(turn)).toMatchObject({ written: [], deleted: [], skipped: [] })
+    expect(await dirs.pull(turn)).toEqual({ written: [], removed: [], conflicts: [] })
+    dirs.done(turn)
+  })
+
+  it("a record change during the turn replaces a file the turn left, and a record delete removes it; the turn's changed copy stays (#8360)", async () => {
+    const id = await session()
+    const dirs = new SessionDirectory(files, await root())
+    for (const name of ['left.txt', 'gone.txt', 'edited.txt']) await files.write(ws(id), name, Buffer.from(`old ${name}`))
+    const turn = await dirs.place(id)
+    await writeFile(path.join(turn.dir, 'edited.txt'), 'the turn wrote it')
+    await files.write(ws(id), 'left.txt', Buffer.from('the panel wrote it'))
+    await files.delete(ws(id), 'gone.txt')
+    await files.delete(ws(id), 'edited.txt')
+    expect(await dirs.pull(turn)).toEqual({ written: ['left.txt'], removed: ['gone.txt'], conflicts: ['edited.txt'] })
+    expect(await readFile(path.join(turn.dir, 'left.txt'), 'utf8')).toBe('the panel wrote it')
+    expect(existsSync(path.join(turn.dir, 'gone.txt'))).toBe(false)
+    expect(await readFile(path.join(turn.dir, 'edited.txt'), 'utf8')).toBe('the turn wrote it')
+    // The pulled file is the record's, so the write-back sends it nowhere.
+    expect((await dirs.writeBack(turn)).written).not.toContain('left.txt')
+    dirs.done(turn)
+  })
+
+  it('a pull never removes or writes through what the turn put in the way (#8360)', async () => {
+    const id = await session()
+    const dirs = new SessionDirectory(files, await root())
+    const turn = await dirs.place(id)
+    // A file where the record now has a directory, and a directory where it has a file.
+    await writeFile(path.join(turn.dir, 'x'), 'the turn file')
+    await mkdir(path.join(turn.dir, 'y'))
+    await writeFile(path.join(turn.dir, 'y', 'inner.txt'), 'the turn dir')
+    await files.write(ws(id), 'x/inside.txt', Buffer.from('record'))
+    await files.write(ws(id), 'y', Buffer.from('record'))
+    expect(await dirs.pull(turn)).toEqual({ written: [], removed: [], conflicts: ['x/inside.txt', 'y'] })
+    expect(await readFile(path.join(turn.dir, 'x'), 'utf8')).toBe('the turn file')
+    expect(await readFile(path.join(turn.dir, 'y', 'inner.txt'), 'utf8')).toBe('the turn dir')
+    dirs.done(turn)
   })
 
   it('writes back only regular files at workspace paths: never a symlink, and never through one', async () => {
@@ -358,7 +410,7 @@ describe.skipIf(skip !== undefined)(`a session's working directory${skip ? ` (sk
     expect((await files.list(ws(id))).map((f) => f.path).sort()).toEqual(['node_modules/pinned.js', 'src/a.py'])
   })
 
-  it('a workspace write under a scratch directory during the turn is kept, and the next placement brings it in (#5140)', async () => {
+  it("a workspace write under a scratch directory during the turn keeps the turn's copy, and the next placement brings it in (#5140)", async () => {
     const id = await session()
     const dirs = new SessionDirectory(files, await root())
     const turn = await dirs.place(id)
@@ -366,6 +418,9 @@ describe.skipIf(skip !== undefined)(`a session's working directory${skip ? ` (sk
     await mkdir(path.join(turn.dir, 'node_modules'))
     await writeFile(path.join(turn.dir, 'node_modules', 'kept.js'), 'the turn')
     await files.write(ws(id), 'node_modules/kept.js', Buffer.from('the record'))
+    // The turn's file is there first: a pull keeps it (#8360).
+    expect(await dirs.pull(turn)).toEqual({ written: [], removed: [], conflicts: ['node_modules/kept.js'] })
+    expect(await readFile(path.join(turn.dir, 'node_modules', 'kept.js'), 'utf8')).toBe('the turn')
     expect(await dirs.writeBack(turn)).toMatchObject({ written: [], deleted: [], skipped: [], scratch: 1 })
     dirs.done(turn)
     expect((await files.read(ws(id), 'node_modules/kept.js'))?.bytes.toString()).toBe('the record')
@@ -478,6 +533,7 @@ describe.skipIf(skip !== undefined)(`a session's working directory${skip ? ` (sk
     let walks = 0
     const directory = {
       place: async (sessionId: string) => ({ sessionId, dir, base: new Map<string, string>() }),
+      pull: async () => ({ written: [], removed: [], conflicts: [] }),
       writeBack: noWriteBack,
       // The first walk never ends (a hung disk): no tick may start another under it, and enforcement must not end with it.
       usage: () => {
@@ -499,6 +555,7 @@ describe.skipIf(skip !== undefined)(`a session's working directory${skip ? ` (sk
     let over = false
     const directory = {
       place: async (sessionId: string) => ({ sessionId, dir, base: new Map<string, string>() }),
+      pull: async () => ({ written: [], removed: [], conflicts: [] }),
       // A write-back during the turn never ends (a slow store); the turn's last one (prune) does.
       writeBack: (_placed: unknown, options: { prune?: boolean; newFiles?: boolean } = {}) => {
         if (options.prune !== false) return noWriteBack()
@@ -595,6 +652,7 @@ describe.skipIf(skip !== undefined)(`a session's working directory${skip ? ` (sk
     const { result, warned } = await cappedTurn(
       {
         place: async (sessionId: string) => ({ sessionId, dir, base: new Map<string, string>() }),
+        pull: async () => ({ written: [], removed: [], conflicts: [] }),
         writeBack: noWriteBack,
         usage: () => Promise.reject(Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' })),
         done: () => {},
@@ -643,6 +701,7 @@ describe.skipIf(skip !== undefined)(`a session's working directory${skip ? ` (sk
     const skipped = [{ path: 'big.bin', why: 'big.bin is past the cap', code: 'too_large' as const }]
     const directory = {
       place: async (sessionId: string) => ({ sessionId, dir, base: new Map<string, string>() }),
+      pull: async () => ({ written: [], removed: [], conflicts: [] }),
       writeBack: async () => {
         writeBacks += 1
         return { written: [], deleted: [], skipped, strays: 0, scratch: 0, bytes: 0 }
@@ -701,6 +760,7 @@ describe.skipIf(skip !== undefined)(`a session's working directory${skip ? ` (sk
     const { result, warned } = await cappedTurn(
       {
         place: async (sessionId: string) => ({ sessionId, dir, base: new Map<string, string>() }),
+        pull: async () => ({ written: [], removed: [], conflicts: [] }),
         writeBack: noWriteBack,
         usage: async () => ({ bytes: 0, cap: 1_000, maxEntries: 50, overEntries: true }),
         done: () => {},
@@ -729,6 +789,7 @@ describe.skipIf(skip !== undefined)(`a session's working directory${skip ? ` (sk
     const done: unknown[] = []
     const directory = {
       place: async () => ({ sessionId: id, dir, base: new Map<string, string>() }),
+      pull: async () => ({ written: [], removed: [], conflicts: [] }),
       writeBack: async () => {
         writeBacks += 1
         return { written: [], deleted: [], skipped: [], strays: 0, scratch: 0, bytes: 0 }
@@ -805,5 +866,39 @@ describe.skipIf(skip !== undefined)(`a session's working directory${skip ? ` (sk
     await m.warm.close()
     await directory.evict(await evicted)
     expect(existsSync(directory.dirOf(id))).toBe(false)
+  })
+
+  it("an AgentSession turn's file tools see a workspace write made during the turn (#8360)", async () => {
+    const stateDir = await mkdtemp(path.join(os.tmpdir(), 'sessions-'))
+    const sessionsDir = await root()
+    // The turn stays open on a reply cut off mid-way until it is interrupted, so the test acts inside it.
+    let turnRun: ((run: Parameters<Parameters<typeof scriptedRunner>[0]>[0]) => void) | undefined
+    const running = new Promise<Parameters<Parameters<typeof scriptedRunner>[0]>[0]>((resolve) => (turnRun = resolve))
+    const scripted = scriptedRunner((run) => {
+      turnRun?.(run)
+      return { stall: { model: 'claude-sonnet-4-5', usage: { input_tokens: 10 } }, resultCostUsd: 0.01 }
+    })
+    m = manager({ sql: db.sql, paths: { stateDir, sessionsDir }, run: scripted.runner, workspace: files })
+    const { session: started } = await m.start(browser, { origin: 'chat' })
+    const sessionId = started.id
+    const turnId = randomUUID()
+    await db.sql`
+      UPDATE ai_sessions SET status = 'running', runtime = 'unified', durable_turn_id = ${turnId}, updated_at = now()
+      WHERE id = ${sessionId}`
+    const directory = new SessionDirectory(files, sessionsDir)
+    const host = new TurnHost({ core: m.turnCore, ...hostStores(db.sql), images: new SessionBlobs(db.sql), hostQueue: 'agent-sessions.pod-a', directory })
+    const cancel = new AbortController()
+    const result = host.run(
+      { sessionId, turnId, attempt: 'run:1', message: { turn_id: turnId, author: browser, text: 'look', images: [], system_append: null } },
+      { heartbeat: () => {}, cancelled: cancel.signal, cancelReason: () => 'interrupt' },
+    )
+    const run = await running
+    // A panel upload while the turn runs, then the PreToolUse pull before a Read or a Glob.
+    await files.write(ws(sessionId), 'uploads/photo.jpg', Buffer.from('jpeg bytes'))
+    expect(await run.beforeFileTool?.()).toEqual({ written: ['uploads/photo.jpg'], removed: [], conflicts: [] })
+    expect(await readFile(path.join(run.cwd ?? '', 'uploads', 'photo.jpg'), 'utf8')).toBe('jpeg bytes')
+    cancel.abort()
+    await result.catch(() => undefined)
+    await host.stop({ graceMs: 0, abortWaitMs: 0 })
   })
 })

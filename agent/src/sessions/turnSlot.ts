@@ -23,6 +23,7 @@ import type { QuestionGate } from '../harness/questions.js'
 import type { MemoryHooks } from '../memory/hindsight.js'
 import type { TurnTrace } from '../telemetry/turn.js'
 import type { WaitForTab } from '../tools/registry.js'
+import type { Pull } from '../workspace/directory.js'
 import type { TurnPrincipal } from './manager.js'
 
 /** What every slot-reading callback answers, or is refused with, when no turn is running. */
@@ -59,6 +60,12 @@ export type TurnContext = {
   waitForTab?: WaitForTab
   /** The turn's automatic memory hooks (memory/hindsight.ts), built for its own prompt. */
   memory?: MemoryHooks
+  /**
+   * The record's changes since the placement or the last pull, brought into the session
+   * directory (workspace/directory.ts `pull`, #8360): before each native file tool and sandbox
+   * command. Undefined when the turn has no placed directory or the pull failed (logged).
+   */
+  pull?: () => Promise<Pull | undefined>
   signalInterrupt(): void
 }
 

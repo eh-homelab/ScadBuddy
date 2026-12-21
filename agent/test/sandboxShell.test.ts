@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { BUILTINS } from '../src/builtins/server.js'
-import { OUTPUT_MAX_CHARS, runShell, type ShellContext } from '../src/builtins/sandboxShell.js'
+import { CONFLICT_REASON, OUTPUT_MAX_CHARS, runShell, sandboxStarter, type ShellContext } from '../src/builtins/sandboxShell.js'
 import { runInSandbox, type Sandboxes } from '../src/sandbox/client.js'
 import { UNTRUSTED_KEY } from '../src/safety/untrusted.js'
 import { LocalSandboxes } from './support/sandbox.js'
@@ -59,6 +59,27 @@ describe('Bash in the session sandbox', () => {
     await rm(path.join(dir, 'a.txt'))
     const body = content((await runShell(ctx, 'bash', { command: 'ls' })).text)
     expect(body.stdout).toBe('b.txt\n')
+  })
+
+  it("pulls the turn's workspace into the session directory before each command and slot start, and names its conflicts (#8360)", async () => {
+    let pulls = 0
+    const pulling: ShellContext = {
+      ...ctx,
+      // What the turn host's pull does: a workspace write made during the turn lands in the directory.
+      pull: async () => {
+        pulls += 1
+        await mkdir(path.join(dir, 'uploads'), { recursive: true })
+        await writeFile(path.join(dir, 'uploads', 'photo.txt'), `upload ${pulls}`)
+        return { written: ['uploads/photo.txt'], removed: [], conflicts: ['mine.txt'] }
+      },
+    }
+    const body = content((await runShell(pulling, 'bash', { command: 'cat uploads/photo.txt' })).text)
+    expect(body.stdout).toBe('upload 1')
+    expect(body.workspace_conflicts).toEqual([{ path: 'mine.txt', reason: CONFLICT_REASON }])
+    const started = await sandboxStarter(pulling).start('bash', 'cat uploads/photo.txt', 5_000)
+    expect(pulls).toBe(2)
+    expect(started.conflicts).toEqual(['mine.txt'])
+    await sandboxStarter(pulling).stop(started.slot.id)
   })
 
   it('never writes a file back through a link in the session directory', async () => {

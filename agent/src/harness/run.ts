@@ -293,10 +293,41 @@ export type HarnessRun = {
    * command it runs makes with the token (sessions/turnHost.ts counts what Claude Code did not price).
    */
   onSpend?: (usd: number) => void
+  /**
+   * Runs before each native file tool (`CONFINED_TOOLS`) as a PreToolUse hook: the session's
+   * pull of its workspace into `cwd` (#8360). Each path it names in `conflicts` is told to the
+   * model with the call.
+   */
+  beforeFileTool?: () => Promise<{ conflicts: readonly string[] } | undefined>
   /** Tests only: the SDK's own process hook, to count and inspect spawns (test/warm.sdk.test.ts). */
   spawnClaudeCodeProcess?: Options['spawnClaudeCodeProcess']
   /** The resolver WebFetch's egress check uses (webFetchEgress.ts); the system's when omitted. */
   resolve?: Resolver
+}
+
+/** How long a file tool waits for the pull before it (`beforeFileTool`), in seconds: a pull may fetch many files. */
+const PULL_HOOK_TIMEOUT_S = 120
+
+/** The PreToolUse hook that runs `before` for a native file tool, naming its conflicts to the model (#8360). */
+function beforeFileToolHook(before: () => Promise<{ conflicts: readonly string[] } | undefined>): HookCallbackMatcher {
+  return {
+    timeout: PULL_HOOK_TIMEOUT_S,
+    hooks: [
+      async (input) => {
+        if (input.hook_event_name !== 'PreToolUse' || !CONFINED_TOOLS.has(input.tool_name)) return {}
+        const pulled = await before()
+        if (!pulled?.conflicts.length) return {}
+        return {
+          hookSpecificOutput: {
+            hookEventName: 'PreToolUse' as const,
+            additionalContext:
+              `These files changed in the session's workspace and in the session directory since this turn last synced: ${pulled.conflicts.join(', ')}. ` +
+              "The session directory keeps this turn's copy; the workspace's copy wins when the turn's changes are written back.",
+          },
+        }
+      },
+    ],
+  }
 }
 
 /** The permission seam's PreToolUse hook first, then the memory hooks, then the trace hooks, by event. */
@@ -543,6 +574,7 @@ function buildHarness(run: HarnessRun): { options: Options; stderr: LineRedactor
             // a session turn is given the agent's instead (builtins/server.ts), so this is a second line.
             webFetchEgressHook(run.resolve),
             ...(questions ? [QUESTION_PROMPT_HOOK] : []),
+            ...(run.beforeFileTool ? [beforeFileToolHook(run.beforeFileTool)] : []),
           ],
           ...(browser
             ? { PostToolUse: [makeResultScreenHook((name, input, text) => browser.screen(name, input, text), browser.covers)] }
