@@ -51,7 +51,9 @@ sandbox's watchdog stopped before any step, run again after each wait of
 `host_wait_cancelled` on #7377's (a run whose build lacked a host function its start
 named, cancelled while it waited, so that build closed it cancelled behind
 `HOST_WAIT_CANCEL_PATCH`, recorded by `tests/flows/test_flow_cancel.py`
-`test_a_cancel_while_execute_waits_for_its_host_functions_ends_the_run`).
+`test_a_cancel_while_execute_waits_for_its_host_functions_ends_the_run`; with
+workflow logic flag 2 off, and as `host_wait_cancelled_flag_2` with it on, as a run
+recorded on temporalio 1.36 has it).
 Their payloads are sealed under `flows_support.Keys`, a key derived from each subject.
 """
 
@@ -101,6 +103,7 @@ NAMES = [
     "first_step_retried",
     "prompt_block_ended",
     "host_wait_cancelled",
+    "host_wait_cancelled_flag_2",
 ]
 RECORD = os.environ.get("SCADBUDDY_RECORD_HISTORIES") == "1"
 
