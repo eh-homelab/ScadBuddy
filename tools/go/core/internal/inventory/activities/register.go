@@ -39,6 +39,7 @@ func byName(a *Activities) map[string]any {
 		"inventory.ReceiveTerm":  a.ReceiveTerm,
 		"inventory.LotUpdate":    a.LotUpdate,
 		"inventory.LotAdjust":    a.LotAdjust,
+		"inventory.BreakDown":    a.BreakDown,
 		"inventory.Take":         a.Take,
 		"inventory.Count":        a.Count,
 		"inventory.UnitUpdate":   a.UnitUpdate,

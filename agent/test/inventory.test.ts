@@ -82,6 +82,7 @@ describe('inventory tools', () => {
       inventory_lot_receive: ['write', ['POST /api/v1/inventory/items/{item_id}/lots']],
       inventory_lot_update: ['write', ['PATCH /api/v1/inventory/lots/{lot_id}']],
       inventory_lot_recost: ['write', ['POST /api/v1/inventory/lots/{lot_id}/recost']],
+      inventory_lot_break_down: ['write', ['POST /api/v1/inventory/lots/{lot_id}/break-down']],
       inventory_unit_receive: ['write', ['POST /api/v1/inventory/items/{item_id}/units']],
       inventory_term_receive: ['write', ['POST /api/v1/inventory/items/{item_id}/terms']],
       inventory_unit_update: ['write', ['PATCH /api/v1/inventory/units/{unit_id}']],
@@ -514,6 +515,29 @@ describe('inventory tools', () => {
     const callOf = (line: string | undefined) => line!.split(' ')[2]!.split(':')[0]
     expect(callOf(patch)).toBe(callOf(archive))
     expect(new Set([callOf(made), callOf(patch), callOf(first)]).size).toBe(3)
+  })
+
+  it('breaks a lot down into its contents, with the source lot and each new lot linked (#9288)', async () => {
+    const NEW = '00000000-0000-4000-8000-0000000000aa'
+    let sent: unknown
+    server.use(
+      http.post(`${INV}/lots/${LOT}/break-down`, async ({ request }) => {
+        sent = await request.json()
+        return HttpResponse.json({
+          source: { id: LOT, item_id: ITEM, on_hand: '0' },
+          lots: [{ id: NEW, item_id: ITEM, origin: 'break_down', source_lot_id: LOT }],
+          moves: [],
+        })
+      }),
+    )
+    const out = firstText(await runTool(tool('inventory_lot_break_down'), { lot_id: LOT, contents: [{ item_id: ITEM, qty: '49', cost_share: '2' }] }, ctx())) as {
+      source: Record<string, unknown>
+      lots: Record<string, unknown>[]
+    }
+    expect(sent).toEqual({ contents: [{ item_id: ITEM, qty: '49', cost_share: '2' }] })
+    expect(out.source.ui_path).toBe(`/inventory/lots/${LOT}`)
+    expect(out.lots[0]).toMatchObject({ ui_path: `/inventory/lots/${NEW}`, source_lot_ui_path: `/inventory/lots/${LOT}` })
+    expect(() => tool('inventory_lot_break_down').parse({ lot_id: LOT, contents: [] })).toThrow()
   })
 
   it('receives, edits, re-costs, uses and counts lots through their routes', async () => {

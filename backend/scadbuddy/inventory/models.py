@@ -461,13 +461,22 @@ def _checked_sku(sku: str) -> str:
 # -- stock (§6.4, §6.6) -------------------------------------------------------------------
 
 #: Where a lot or a unit came from (`stock_lots.origin`); `manual` is a receive with no
-#: invoice yet.
-Origin = Literal["invoice_line", "production_run", "opening", "adjustment", "manual"]
+#: invoice yet, `break_down` a lot of another lot's contents (#9288).
+Origin = Literal["invoice_line", "production_run", "opening", "adjustment", "manual", "break_down"]
 UnitStatus = Literal["in_stock", "in_service", "retired", "scrapped", "sold"]
 #: A unit's status as it reads: a service term `ended` too (`life.term`, design §4.5).
 UnitState = Literal["in_stock", "in_service", "retired", "scrapped", "sold", "ended"]
 MoveKind = Literal[
-    "receive", "use", "return", "adjust", "produce", "transfer", "sell", "retire", "scrap"
+    "receive",
+    "use",
+    "return",
+    "adjust",
+    "produce",
+    "transfer",
+    "sell",
+    "retire",
+    "scrap",
+    "break_down",
 ]
 
 
@@ -492,6 +501,9 @@ class Lot(_Decimals):
     note: str
     received_at: datetime
     created_by: Actor
+    #: The lot a `break_down` lot came from (#9288), and that lot's invoice line.
+    source_lot_id: UUID | None = None
+    source_invoice_line_id: UUID | None = None
 
     @field_serializer("received_qty", "on_hand", "unit_cost_minor", "foreign_unit_cost_minor")
     def _decimals(self, value: Decimal | None) -> str | None:
@@ -631,6 +643,36 @@ class UseInput(BaseModel):
     #: What it was used on, `kind:ref` (a printer, say).
     entity: Text | None = Field(default=None, max_length=MAX_ENTITY_REF)
     reason: Text = Field(default="", max_length=4000)
+
+
+class BreakDownContent(BaseModel):
+    """One content of a break down: a lot of `qty` of the item."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    item_id: UUID
+    qty: Decimal = Field(gt=0, max_digits=20, decimal_places=6)
+    #: This content's weight in the cost; with none given, its quantity.
+    cost_share: Decimal | None = Field(default=None, ge=0, max_digits=20, decimal_places=6)
+
+
+class BreakDownInput(BaseModel):
+    """A lot broken down into a lot of each content (#9288): a kit into its parts."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: How much of the lot; all it has on hand when absent.
+    qty: Decimal | None = Field(default=None, gt=0, max_digits=20, decimal_places=6)
+    contents: list[BreakDownContent] = Field(min_length=1, max_length=50)
+    note: Text = Field(default="", max_length=4000)
+
+
+class BreakDown(BaseModel):
+    """A break down's answer: the source lot, the new lots and every move."""
+
+    source: Lot
+    lots: list[Lot]
+    moves: list[Move]
 
 
 class AdjustInput(BaseModel):

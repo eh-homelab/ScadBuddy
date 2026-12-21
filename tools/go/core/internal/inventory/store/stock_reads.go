@@ -20,7 +20,8 @@ const (
 	lotColumns = `id::text, item_id::text, location_id::text, trim_scale(received_qty)::text,
 	trim_scale(on_hand)::text, trim_scale(unit_cost_minor)::text, cost_unknown, cost_currency,
 	trim_scale(foreign_unit_cost_minor)::text, origin, invoice_line_id::text, production_run_id::text, note,
-	received_at, created_by`
+	received_at, created_by, source_lot_id::text,
+	(SELECT s.invoice_line_id::text FROM stock_lots s WHERE s.id = stock_lots.source_lot_id)`
 	unitColumns = `id::text, item_id::text, serial, name, location_id::text, status, installed_in_unit_id::text,
 	trim_scale(cost_minor)::text, cost_unknown, origin, invoice_line_id::text, production_run_id::text,
 	in_service_at, retired_at, trim_scale(life_hours)::text, life_months::bigint, printer_id::text,
@@ -35,7 +36,7 @@ func scanLot(row pgx.Row) (wire.Lot, error) {
 	var l wire.Lot
 	err := row.Scan(&l.ID, &l.ItemID, &l.LocationID, &l.ReceivedQty, &l.OnHand, &l.UnitCostMinor, &l.CostUnknown,
 		&l.CostCurrency, &l.ForeignUnitCostMinor, &l.Origin, &l.InvoiceLineID, &l.ProductionRunID, &l.Note,
-		&l.ReceivedAt, &l.CreatedBy)
+		&l.ReceivedAt, &l.CreatedBy, &l.SourceLotID, &l.SourceInvoiceLineID)
 	return l, err
 }
 

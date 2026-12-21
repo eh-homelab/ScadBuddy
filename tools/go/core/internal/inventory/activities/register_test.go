@@ -15,6 +15,7 @@ var k1Names = []string{
 	"inventory.KindCreate", "inventory.KindUpdate", "inventory.KindArchive", "inventory.KindRestore",
 	"inventory.ItemCreate", "inventory.ItemUpdate", "inventory.ItemArchive", "inventory.ItemRestore",
 	"inventory.ReceiveLot", "inventory.ReceiveUnits", "inventory.ReceiveTerm", "inventory.LotUpdate", "inventory.LotAdjust",
+	"inventory.BreakDown",
 	"inventory.Take", "inventory.Count", "inventory.UnitUpdate", "inventory.UnitStatus",
 	"inventory.GiveBack", "inventory.Recost", "inventory.Repoint",
 }

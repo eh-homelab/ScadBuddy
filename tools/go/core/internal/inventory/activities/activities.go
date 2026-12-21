@@ -347,6 +347,19 @@ func (a *Activities) LotAdjust(ctx context.Context, in Input) (store.Answer, err
 	})
 }
 
+// BreakDown is POST /inventory/lots/{lot_id}/break-down: BreakDown, the lot's qty broken
+// down into a lot of each content (#9288).
+func (a *Activities) BreakDown(ctx context.Context, in Input) (store.Answer, error) {
+	return a.write(ctx, "inventory.BreakDown", in, func(tx pgx.Tx, by store.Actor) (int, any, error) {
+		var body wire.BreakDownInput
+		if err := decode(in.Body, &body); err != nil {
+			return 0, nil, err
+		}
+		out, err := store.BreakDown(ctx, tx, in.Params["lot_id"], body, by)
+		return answer(http.StatusOK, out, err)
+	})
+}
+
 // Take is POST /inventory/items/{item_id}/use, and an order's take (the body names the
 // order and its item): MoveList.
 func (a *Activities) Take(ctx context.Context, in Input) (store.Answer, error) {

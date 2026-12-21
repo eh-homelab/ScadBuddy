@@ -106,6 +106,22 @@ def test_lot_writes_start_their_activities(client: TestClient, go: Go) -> None:
     assert {s.options["task_queue"] for s in go.temporal.starts} == {"inventory"}
 
 
+def test_a_break_down_starts_its_activity(client: TestClient, go: Go) -> None:
+    go.temporal.answers.append(done(200, answer("BreakDown")))
+    body = {"qty": "1", "contents": [{"item_id": ITEM, "qty": "49", "cost_share": "2"}]}
+
+    broken = _post(client, f"/lots/{LOT}/break-down", body)
+
+    assert broken.status_code == 200
+    assert broken.json() == answer("BreakDown")
+    assert broken.json()["lots"][0]["origin"] == "break_down"
+    assert [(s.name, s.arg["params"], s.arg["body"]) for s in go.temporal.starts] == [
+        ("inventory.BreakDown", {"lot_id": LOT}, body)
+    ]
+    assert go.temporal.starts[0].options["summary"] == f"BreakDown lot:{LOT}"
+    assert _post(client, f"/lots/{LOT}/break-down", {"contents": []}).status_code == 422
+
+
 # -- units -------------------------------------------------------------------------------
 
 

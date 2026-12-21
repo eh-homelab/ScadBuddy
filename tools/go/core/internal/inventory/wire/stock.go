@@ -25,6 +25,10 @@ type Lot struct {
 	Note                 string          `json:"note"`
 	ReceivedAt           time.Time       `json:"received_at"`
 	CreatedBy            json.RawMessage `json:"created_by"`
+	// SourceLotID is the lot a break_down lot came from (#9288), and SourceInvoiceLineID
+	// that lot's invoice line, where it was bought.
+	SourceLotID         *string `json:"source_lot_id"`
+	SourceInvoiceLineID *string `json:"source_invoice_line_id"`
 }
 
 // Move is models.py Move.
@@ -126,6 +130,30 @@ type UseInput struct {
 	Reason      string  `json:"reason,omitempty"`
 	OrderID     *string `json:"order_id,omitempty"`
 	OrderItemID *string `json:"order_item_id,omitempty"`
+}
+
+// BreakDownInput is models.py BreakDownInput: a lot broken down into lots of its contents
+// (#9288). Qty is how much of the lot, all it has on hand when absent. Each content's
+// CostShare weighs its part of the cost; with none given, each unit of every content
+// weighs the same.
+type BreakDownInput struct {
+	Qty      *Decimal           `json:"qty,omitempty"`
+	Contents []BreakDownContent `json:"contents"`
+	Note     string             `json:"note,omitempty"`
+}
+
+// BreakDownContent is one content of a break down: a lot of qty of the item.
+type BreakDownContent struct {
+	ItemID    string   `json:"item_id"`
+	Qty       Decimal  `json:"qty"`
+	CostShare *Decimal `json:"cost_share,omitempty"`
+}
+
+// BreakDown is a break down's answer: the source lot, the new lots and every move.
+type BreakDown struct {
+	Source Lot    `json:"source"`
+	Lots   []Lot  `json:"lots"`
+	Moves  []Move `json:"moves"`
 }
 
 // AdjustInput is models.py AdjustInput: a count of one lot.
