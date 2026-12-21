@@ -758,7 +758,8 @@ func (s *Items) ChangeKind(ctx context.Context, tx pgx.Tx, id, kindID string, by
 		return wire.Item{}, &Refused{Status: 422, Code: "kind_special_differs",
 			Detail: fmt.Sprintf("the item's kind has the special type %q; the kind %s has %q", oldSpecial, kindID, special)}
 	}
-	if oldCls != cls {
+	// An open class is refused class_open by resolve below, as an item save is (#11265).
+	if cls.Complete() && oldCls != cls {
 		return wire.Item{}, &Refused{Status: 422, Code: "kind_class_differs",
 			Detail: fmt.Sprintf("the item's kind is %s; the kind %s is %s", classText(oldCls), kindID, classText(cls))}
 	}
@@ -785,6 +786,9 @@ func (s *Items) ChangeKind(ctx context.Context, tx pgx.Tx, id, kindID string, by
 
 // classText names a class's nature, role and billing, the keys a kind change keeps.
 func classText(c model.Class) string {
+	if !c.Complete() {
+		return "an open class"
+	}
 	if c.Nature == "service" {
 		return "a service billed " + c.Billing
 	}
