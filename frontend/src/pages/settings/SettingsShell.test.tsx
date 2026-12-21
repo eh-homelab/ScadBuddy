@@ -144,6 +144,16 @@ const withGhostMcp: readonly SettingsSection[] = [
 const tree = () => screen.getByRole('navigation', { name: 'Settings pages' })
 const linkIn = (container: HTMLElement, name: string | RegExp) => within(container).getByRole('link', { name })
 
+/** The page's one status once its settings are read: until then the shell's "Loading settings"
+ * (`aria-busy`) is a status too. */
+function settledStatus(): Promise<HTMLElement> {
+  return waitFor(() => {
+    const shown = screen.getAllByRole('status').filter((status) => status.getAttribute('aria-busy') !== 'true')
+    expect(shown).toHaveLength(1)
+    return shown[0]!
+  })
+}
+
 describe('SettingsShell (#2171, #9493)', () => {
   afterEach(() => {
     Object.assign(availability, { available: true, state: 'configured' })
@@ -373,7 +383,7 @@ describe('SettingsShell (#2171, #9493)', () => {
     it('opens a direct link to a hidden page, and says where to look', async () => {
       Object.assign(availability, { available: false, state: 'not_configured' })
       renderSettingsShell(withGhostMcp, { route: '/settings/access/mcp' })
-      const notice = await screen.findByRole('status')
+      const notice = await settledStatus()
       expect(notice).toHaveTextContent('Nothing here until the assistant service is set up. Status & model says what it needs.')
       expect(within(notice).getByRole('link', { name: 'Status & model' })).toHaveAttribute(
         'href',
@@ -390,8 +400,8 @@ describe('SettingsShell (#2171, #9493)', () => {
       Object.assign(availability, { available: false, state })
       const notice = 'The assistant service is not answering: the settings it serves are hidden until it does.'
       const { user } = renderSettingsShell(fakes, { route: '/settings/tools/packages' })
-      await waitFor(() => expect(screen.getAllByRole('status')).toHaveLength(1))
-      expect(screen.getByRole('status')).toHaveTextContent(notice)
+      expect(await settledStatus()).toHaveTextContent(notice)
+      expect(screen.getAllByRole('status')).toHaveLength(1)
       // Kept in the tree: the service is set up.
       expect(linkIn(tree(), 'Packages')).toHaveAttribute('aria-current', 'page')
       await user.click(linkIn(tree(), 'Printers'))
@@ -411,15 +421,13 @@ describe('SettingsShell (#2171, #9493)', () => {
 
   it('says why a page the agent serves is empty while the assistant is set up', async () => {
     renderSettingsShell(withGhostMcp, { route: '/settings/access/mcp' })
-    // "Loading settings" is a status too, until the page's first read answers.
-    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Nothing to set on this page yet.'))
+    expect(await settledStatus()).toHaveTextContent('Nothing to set on this page yet.')
   })
 
   it('says it waits on a page the agent serves while the first answer is out', async () => {
     Object.assign(availability, { available: false, state: 'checking' })
     renderSettingsShell(withGhostMcp, { route: '/settings/access/mcp' })
-    // "Loading settings" is a status too, until the page's first read answers.
-    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Waiting for the assistant service to answer…'))
+    expect(await settledStatus()).toHaveTextContent('Waiting for the assistant service to answer…')
   })
 
   it.each(['unavailable', 'unreachable'] as const)(
@@ -427,7 +435,7 @@ describe('SettingsShell (#2171, #9493)', () => {
     async (state) => {
       Object.assign(availability, { available: false, state })
       renderSettingsShell(withGhostMcp, { route: '/settings/access/mcp' })
-      await screen.findByRole('status')
+      await settledStatus()
       expect(screen.queryByText(/Nothing here/)).toBeNull()
     },
   )
