@@ -155,6 +155,13 @@ type Route = {
 export const MAX_TRACKED_IDS = 4096
 
 export const MAX_BODY_BYTES = 4 * 1024 * 1024
+/**
+ * The JSON-RPC methods a POST may be sent again for after its connection failed before any
+ * response (#8360): they change nothing upstream. A `tools/call` never is.
+ */
+export const REPEATABLE_METHODS: ReadonlySet<string> = new Set(['initialize', 'tools/list'])
+/** How long the forwarder waits before it sends a repeatable POST again. */
+export const RESEND_DELAY_MS = 250
 const REQUEST_HEADERS = ['content-type', 'accept', 'mcp-session-id', 'mcp-protocol-version', 'last-event-id']
 const RESPONSE_HEADERS = ['content-type', 'mcp-session-id', 'cache-control']
 
@@ -510,6 +517,8 @@ export class PluginForwarder {
     const own = new Set<unknown>()
     /** Every request id this POST carries: told why when a capped response is cut (`maxResponseBytes`). */
     const asked = new Set<unknown>()
+    /** Whether every message is a request of `REPEATABLE_METHODS`, so the POST may be sent twice. */
+    let repeatable = false
     if (method === 'POST') {
       const read = await readBody(req)
       if (read === 'too large') return fail(res, 413, 'request body too large')
@@ -521,6 +530,11 @@ export class PluginForwarder {
         return fail(res, 400, 'request body is not JSON')
       }
       const messages = (Array.isArray(parsed) ? parsed : [parsed]) as JsonRpc[]
+      repeatable =
+        messages.length > 0 &&
+        messages.every(
+          (m) => isRecord(m) && typeof m.method === 'string' && REPEATABLE_METHODS.has(m.method) && m.id !== undefined && m.id !== null,
+        )
       for (const m of messages) {
         if (!isRecord(m)) continue
         if (m.id !== undefined && m.id !== null) asked.add(m.id)
@@ -574,20 +588,35 @@ export class PluginForwarder {
     res.on('close', () => {
       if (!res.writableFinished) upstream?.destroy()
     })
+    /** Whether the repeatable POST was sent again after a connection error (at most once). */
+    let resent = false
     const send = (retried: boolean): void => {
       const headers: OutgoingHttpHeaders = { ...pick(req.headers, REQUEST_HEADERS), host: target.host }
       if (auth) headers[auth.name] = auth.value
       if (route.browserHeader) headers[BROWSER_HEADER] = route.browserHeader
       if (body) headers['content-length'] = body.length
-      upstream = requestFor(target)({ ...pinnedRequestOptions(target, route.address), method, headers })
-      upstream.on('error', (err) => {
+      const attempt = requestFor(target)({ ...pinnedRequestOptions(target, route.address), method, headers })
+      upstream = attempt
+      let answered = false
+      attempt.on('error', (err) => {
+        if (repeatable && !answered && !resent && !res.destroyed) {
+          // A reset or refusal before any response (#8360): an `initialize` or `tools/list` is sent once more.
+          resent = true
+          setTimeout(() => {
+            if (!res.destroyed) send(retried)
+          }, RESEND_DELAY_MS)
+          return
+        }
         const secrets = auth ? headerSecretVariants(auth.value) : []
         let message = err.message
         for (const s of secrets) message = message.split(s).join('[redacted]')
         fail(res, 502, `plugin endpoint unreachable: ${message}`)
       })
-      upstream.on('response', (up) => respond(up, retried))
-      upstream.end(body)
+      attempt.on('response', (up) => {
+        answered = true
+        respond(up, retried)
+      })
+      attempt.end(body)
     }
     const respond = (up: IncomingMessage, retried: boolean): void => {
       const status = up.statusCode ?? 502
