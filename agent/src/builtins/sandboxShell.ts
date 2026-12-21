@@ -8,6 +8,7 @@ import { MAX_ACTIVE } from '../background/store.js'
 import { wrapUntrustedText } from '../safety/untrusted.js'
 import type { BackgroundContext } from './background.js'
 import type { BuiltinResult } from './result.js'
+import { PULL_CONFLICT_NOTE, type Pull } from '../workspace/directory.js'
 
 // Bash and PowerShell in a sandbox pod (#5864, issue comment "Design"): the session's own tools of
 // those names, served on its `builtin` server in place of Claude Code's, which would run in the
@@ -27,6 +28,16 @@ export type ShellContext = {
   dir: string
   limits: () => Promise<SyncLimits>
   signal: AbortSignal
+  /** The turn's pull of its workspace into `dir` (turnSlot.ts `TurnContext.pull`), before each command and slot start (#8360). */
+  pull?: () => Promise<Pull | undefined>
+}
+
+/** Why a pull left a file as the turn made it (#8360). */
+export const CONFLICT_REASON = `it changed in the session's workspace too since this turn last synced; ${PULL_CONFLICT_NOTE}`
+
+/** A pull's conflicts as a result's field. */
+function conflictFields(conflicts: readonly string[] | undefined): Record<string, unknown> {
+  return conflicts?.length ? { workspace_conflicts: conflicts.map((path) => ({ path, reason: CONFLICT_REASON })) } : {}
 }
 
 /**
@@ -89,7 +100,8 @@ function cut(text: string, room: number): { text: string; cut: number } {
  * `command` and Bash's `run_in_background` (BackgroundContext.sandbox).
  */
 export type SandboxStarter = {
-  start(shell: Shell, command: string, timeoutMs: number): Promise<SlotRun>
+  /** The slot's start, after the turn's pull; `conflicts` are that pull's. */
+  start(shell: Shell, command: string, timeoutMs: number): Promise<SlotRun & { conflicts?: string[] }>
   /** Stops a slot this call started but could not keep (its task was refused). */
   stop(slot: string): Promise<void>
 }
@@ -97,7 +109,11 @@ export type SandboxStarter = {
 /** The starter over the session's sandbox (ShellContext). */
 export function sandboxStarter(ctx: ShellContext): SandboxStarter {
   return {
-    start: async (shell, command, timeoutMs) => startInSandbox({ ...ctx, limits: await ctx.limits() }, shell, command, timeoutMs),
+    start: async (shell, command, timeoutMs) => {
+      const pulled = await ctx.pull?.()
+      const run = await startInSandbox({ ...ctx, limits: await ctx.limits() }, shell, command, timeoutMs)
+      return pulled?.conflicts.length ? { ...run, conflicts: pulled.conflicts } : run
+    },
     stop: async (slot) => {
       const signal = AbortSignal.timeout(30_000)
       const endpoint = await findSandbox(ctx.sandboxes, ctx.sessionId, signal).catch(() => undefined)
@@ -139,7 +155,7 @@ async function runInBackground(ctx: ShellContext, shell: Shell, input: ShellInpu
   const active = (await background.tasks.store.list(background.sessionId)).length
   if (active >= MAX_ACTIVE) return { text: `This session already has ${MAX_ACTIVE} background tasks running; stop one with TaskStop first.`, isError: true }
   const sandbox = sandboxStarter(ctx)
-  let run: SlotRun
+  let run: SlotRun & { conflicts?: string[] }
   try {
     run = await sandbox.start(shell, input.command, SLOT_MAX_TIMEOUT_MS)
   } catch (err) {
@@ -171,7 +187,7 @@ async function runInBackground(ctx: ShellContext, shell: Shell, input: ShellInpu
     await sandbox.stop(run.slot.id)
     return { text: `This session already has ${MAX_ACTIVE} background tasks running; stop one with TaskStop first.`, isError: true }
   }
-  const extra = { ...pulledFields(run.pulled, run.overwritten), ...(run.notSent.length ? { files_not_in_sandbox: run.notSent } : {}) }
+  const extra = { ...conflictFields(run.conflicts), ...pulledFields(run.pulled, run.overwritten), ...(run.notSent.length ? { files_not_in_sandbox: run.notSent } : {}) }
   return {
     text:
       `Command running in background with ID: ${t.id}. Output is being written to: ${run.slot.output_file} (a file in this ` +
@@ -189,13 +205,15 @@ export async function runShell(ctx: ShellContext, shell: Shell, input: ShellInpu
   const tool = shell === 'bash' ? 'Bash' : 'PowerShell'
   let run
   let limits: SyncLimits
+  const pulled = await ctx.pull?.()
   try {
     limits = await ctx.limits()
     run = await runInSandbox({ ...ctx, limits }, shell, input.command, input.timeout ?? DEFAULT_TIMEOUT_MS)
   } catch (err) {
     return { text: `${tool} could not run: the session's sandbox failed: ${err instanceof Error ? err.message : String(err)}`, isError: true }
   }
-  const { result, back, notSent, pulled, overwritten } = run
+  const conflicts = pulled?.conflicts
+  const { result, back, notSent, pulled: fromSlots, overwritten } = run
   const out = cut(result.stdout, OUTPUT_MAX_CHARS)
   const errText = cut(result.stderr, OUTPUT_MAX_CHARS - out.text.length)
   const body = {
@@ -210,7 +228,8 @@ export async function runShell(ctx: ShellContext, shell: Shell, input: ShellInpu
     ...(errText.cut > 0 || result.stderr_bytes > Buffer.byteLength(result.stderr)
       ? { stderr_cut: `${result.stderr_bytes} bytes in all; the rest is not shown` }
       : {}),
-    ...pulledFields(pulled, overwritten),
+    ...conflictFields(conflicts),
+    ...pulledFields(fromSlots, overwritten),
     ...(back.written.length ? { files_changed: back.written } : {}),
     ...(back.removed.length ? { files_removed: back.removed } : {}),
     ...(back.left.length ? { files_left_in_sandbox: back.left } : {}),

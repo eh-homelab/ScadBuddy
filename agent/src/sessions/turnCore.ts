@@ -30,6 +30,7 @@ import { UnpricedSpend } from './unpricedSpend.js'
 import type { WarmEntry, WarmSessions, WarmTurn } from './warm.js'
 import { continuationMemory, warmAttempts, type WarmTurnRun } from './warmTurn.js'
 import type { Continuation } from '../temporal/session/models.js'
+import type { Pull } from '../workspace/directory.js'
 
 // One turn on the session's warm Claude Code (unified runtime spec 2026-10-13 §5.2, §5.3), which
 // `TurnHost.run` (turnHost.ts) runs for a `session_turn` activity: its assembly, warm process,
@@ -164,6 +165,8 @@ export type CoreTurnArgs = {
   shownFirst?: readonly SDKMessage[]
   /** True for an event the turn does not write: once a shutdown cut it, the error results Claude Code gives the calls it stopped (#7874). */
   drops?: (e: ServerEvent) => boolean
+  /** The turn's pull of its workspace into its directory (turnSlot.ts `TurnContext.pull`). */
+  pull?: () => Promise<Pull | undefined>
 }
 
 /** How the turn's stream ended. */
@@ -357,6 +360,7 @@ export class CoreTurn {
           metered: this.#metered,
           credential: onCredential,
           ...(memory ? { memory: continuing ? continuationMemory(memory) : memory } : {}),
+          ...(this.#args.pull ? { pull: this.#args.pull } : {}),
           signalInterrupt: () => this.#args.interrupt(),
         })
         this.#args.onAcquired?.(acquired)

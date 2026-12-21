@@ -2017,8 +2017,15 @@ files ([`agent/src/workspace/store.ts`](../../agent/src/workspace/store.ts), too
   command's output between turns or a file whose write-back failed, before it removes
   anything. A file the record cannot take now (`unavailable`) is never removed or
   overwritten: placements, the eviction and the sweep keep it until a write-back succeeds.
-  While a Monitor command runs, nothing in the directory is removed. A panel upload or a `workspace_*` write during the turn wins over the
-  directory's change to the same file, and reaches the directory at the next turn. A turn
+  While a Monitor command runs, nothing in the directory is removed. During the turn, before
+  each of Claude Code's file tools (Read, Glob, Grep, Write, Edit, NotebookEdit) and each
+  sandboxed command or background slot start, the worker pulls what changed in the workspace
+  since the placement or the last pull (`SessionDirectory.pull`, #8360): a panel upload, a
+  `workspace_*` write or a delete reaches a file the turn has not changed (a delete waits for the
+  first pull after the Monitor command ends). Where the turn changed the file too, the directory
+  keeps the turn's copy and the next call names it once, until either copy changes again
+  (`workspace_conflicts` in a command's result, the hook's context for a file tool); the
+  workspace's write still wins at the write-back, and the first pull after it brings it in. A turn
   cut off because another placement took it writes nothing back. A worker that dies
   mid-turn loses only that turn's changes since its last sync.
   - As built, against Q5: Q5 put the directory on the NAS share. It is a capped emptyDir of

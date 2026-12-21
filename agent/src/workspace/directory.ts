@@ -212,6 +212,18 @@ export type WriteBack = {
 /** How a write-back runs: `prune: false` removes nothing (a running turn's), `newFiles: false` offers no new file (its timer's). */
 export type WriteBackOptions = { prune?: boolean; newFiles?: boolean }
 
+/**
+ * What a pull did (#8360): the files it wrote from the record or removed after the record's
+ * delete, and those it left because the turn changed them too (`conflicts`, the turn's copy kept).
+ */
+export type Pull = { written: string[]; removed: string[]; conflicts: string[] }
+
+/** What a pull's conflict means for the turn, as the shell's result and the file tools' hook say it. */
+export const PULL_CONFLICT_NOTE = "the session directory keeps this turn's copy, and the workspace's copy wins when the turn's changes are written back"
+
+/** What a pull finds at a workspace path: nothing, a regular file's sha256, or another entry in the way (`other`). */
+type Entry = { kind: 'none' } | { kind: 'file'; sha256: string } | { kind: 'other' }
+
 /** What a walk found: the regular files at workspace paths, by path, and every other entry (absolute). */
 type Walked = { files: Map<string, string>; strays: string[]; bytes: number }
 
@@ -434,6 +446,24 @@ export async function removeDirFile(dir: string, rel: string): Promise<void> {
   if (st?.isFile()) await rm(abs, { force: true })
 }
 
+/**
+ * What is at workspace path `rel` under `dir`, never following a link: nothing (its directory too
+ * may be missing), a regular file's sha256, or anything else (a link, a directory, a parent that
+ * is not a directory, a file that cannot be read), which a pull leaves alone.
+ */
+async function entryAt(dir: string, rel: string): Promise<Entry> {
+  const parts = rel.split('/')
+  let at = dir
+  for (const [i, part] of parts.entries()) {
+    at = path.join(at, part)
+    const st = await lstat(at).catch((err: unknown) => (missing(err) ? undefined : Promise.reject(err)))
+    if (!st) return { kind: 'none' }
+    if (i < parts.length - 1 ? !st.isDirectory() : !st.isFile()) return { kind: 'other' }
+  }
+  const sha = await dirFileSha256(dir, rel)
+  return sha === undefined ? { kind: 'other' } : { kind: 'file', sha256: sha }
+}
+
 /** The directory itself, a real one: a link or a file in its place is removed first. */
 async function ensureDir(dir: string): Promise<void> {
   const st = await lstat(dir).catch((err: unknown) => (missing(err) ? undefined : Promise.reject(err)))
@@ -460,6 +490,8 @@ export class SessionDirectory {
   readonly #last = new Map<string, Placement>()
   /** The sessions a Monitor command runs in now, by how many (a subset of `#busy`). */
   readonly #monitors = new Map<string, number>()
+  /** The conflicts a placement's pulls have named, by path: the record's sha256 and the directory's at the time. */
+  readonly #named = new WeakMap<Placement, Map<string, string>>()
   /** Evictions refused while the session was busy: each runs once it is not, unless a placement came first. */
   readonly #evictWanted = new Set<string>()
   /** Whether a session's row still stands; without it (tests), every session's does. */
@@ -735,6 +767,76 @@ export class SessionDirectory {
         const root = base.has(rel) ? undefined : scratchRoot(rel)
         if (root !== undefined && recorded.has(root)) await rm(abs, { force: true })
       }
+    }
+    return out
+  }
+
+  /**
+   * Brings what changed in the record since the placement, or the last pull, into the directory
+   * during the turn (#8360): before each sandbox command and each native file tool. A file the
+   * turn has not changed (its sha256 is still the base's) takes the record's newer bytes, or goes
+   * with the record's delete; a new record file takes its path while the turn has nothing there.
+   * Where the turn changed the file as well, the turn's copy stays and the path is in `conflicts`.
+   */
+  pull(placement: Placement): Promise<Pull> {
+    return this.#serial(placement.sessionId, () => this.#pull(placement))
+  }
+
+  async #pull(placement: Placement): Promise<Pull> {
+    const { sessionId, dir, base } = placement
+    const out: Pull = { written: [], removed: [], conflicts: [] }
+    // A Monitor command still runs here (`hold`): nothing is removed under it, as `#place` and
+    // `#writeBack` keep; the first pull after it stops removes what the record deleted.
+    const monitored = this.#monitors.has(sessionId.toLowerCase())
+    // A conflict is named once while the record's and the directory's copies stay as they were.
+    const named = this.#named.get(placement) ?? new Map<string, string>()
+    this.#named.set(placement, named)
+    const conflict = (rel: string, record: string, here: Entry): void => {
+      const state = `${record}:${here.kind === 'file' ? here.sha256 : here.kind}`
+      if (named.get(rel) === state) return
+      named.set(rel, state)
+      out.conflicts.push(rel)
+    }
+    const record = await this.#files.list(ws(sessionId))
+    const held = new Set(record.map((f) => f.path))
+    // As `#place`: a file named as another file's directory stays out of the directory and the base.
+    const parents = new Set(record.flatMap((f) => f.path.split('/').slice(0, -1).map((_, i, segments) => segments.slice(0, i + 1).join('/'))))
+    for (const file of record) {
+      const was = base.get(file.path)
+      if (parents.has(file.path) || was === file.sha256) continue
+      const here = await entryAt(dir, file.path)
+      if (here.kind === 'file' && here.sha256 === file.sha256) {
+        base.set(file.path, file.sha256)
+        continue
+      }
+      // The turn's own change since the base (or its own new file, or something else in the way).
+      if (here.kind === 'other' || (here.kind === 'file' ? here.sha256 !== was : was !== undefined)) {
+        conflict(file.path, file.sha256, here)
+        continue
+      }
+      let read
+      try {
+        read = await this.#files.read(ws(sessionId), file.path)
+      } catch (err) {
+        // Not readable now (store.ts `unavailable`): the next pull tries again.
+        if (err instanceof WorkspaceError) continue
+        throw err
+      }
+      if (!read) continue
+      await writeInside(dir, file.path, read.bytes)
+      base.set(file.path, read.sha256)
+      out.written.push(file.path)
+    }
+    for (const [rel, digest] of [...base]) {
+      if (held.has(rel)) continue
+      const here = await entryAt(dir, rel)
+      if (here.kind === 'none') base.delete(rel)
+      else if (here.kind === 'file' && here.sha256 === digest) {
+        if (monitored) continue
+        await removeDirFile(dir, rel)
+        base.delete(rel)
+        out.removed.push(rel)
+      } else conflict(rel, 'deleted', here)
     }
     return out
   }

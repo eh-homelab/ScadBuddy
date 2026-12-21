@@ -119,6 +119,34 @@ describe.skipIf(cliMissing !== undefined)("Claude Code's own built-ins in a sess
     expect(results[4]).toContain('a.txt')
   }, 60_000)
 
+  it('pulls the workspace into the session directory before each file tool, so Glob and Read find a file uploaded during the turn (#8360)', async () => {
+    const { paths, cwd } = await session()
+    const upload = path.join(cwd, 'uploads', 'photo.txt')
+    let pulls = 0
+    steps = [
+      { toolUse: { name: 'Glob', input: { pattern: 'uploads/*.txt' } } },
+      { toolUse: { name: 'Read', input: { file_path: upload } } },
+    ]
+    await turn({
+      paths,
+      cwd,
+      // What the turn host's pull does when the panel uploaded a file meanwhile.
+      beforeFileTool: async () => {
+        pulls += 1
+        await mkdir(path.dirname(upload), { recursive: true })
+        await writeFile(upload, 'uploaded during the turn\n')
+        return { conflicts: pulls === 2 ? ['mine.txt'] : [] }
+      },
+    })
+    expect(pulls).toBe(2)
+    const results = toolResults().map((b) => JSON.stringify(b.content))
+    expect(toolResults().filter((b) => b.is_error)).toEqual([])
+    expect(results[0]).toContain('photo.txt')
+    expect(results[1]).toContain('uploaded during the turn')
+    // The second pull's conflict reaches the model with the call.
+    expect(JSON.stringify(requests.at(-1)?.body?.messages)).toContain('mine.txt')
+  }, 60_000)
+
   // confine.ts `grepGlobs` copies how Claude Code splits Grep's `glob` (read from 2.1.314):
   // on whitespace, then on commas unless the piece holds both braces. A build that splits
   // another way fails here, so the guard is checked against the pieces rg really gets.
