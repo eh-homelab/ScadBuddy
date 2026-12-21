@@ -17,6 +17,8 @@ import { byCreated, parseUnitPrice, recordQuote, UNIT_PRICE_HINT } from './price
 import { AcceptForCustomerButton } from './AcceptForCustomer'
 import { ArchiveQuote } from './ArchiveQuote'
 import { QuoteWarning } from './QuoteWarning'
+import { REQUOTE_PRICE_SETTING_PATH } from './requote'
+import { AppLink } from '../AppLink'
 import { refusalText } from './refusal'
 import { leastBacked, rateTag } from './machineRateTag'
 import type { SliceQuoteRun } from './useSliceQuotes'
@@ -342,6 +344,14 @@ export function QuoteEditor({
                   {OLD_REVISION_TEXT}
                 </span>
               )}
+              {/* #9090: an accepted settings re-quote that kept the agreed price. */}
+              {quote.price_policy === 'absorb' && quote.absorbed_minor != null && quote.absorbed_minor !== 0 && (
+                <span className="ml-3 text-xs text-muted-foreground" data-testid="quote-absorbed">
+                  {quote.absorbed_minor > 0
+                    ? `The agreed price was kept: the shop absorbs ${formatMoney(quote.absorbed_minor, currency, exponent)} of this quote's price.`
+                    : `The agreed price was kept: ${formatMoney(-quote.absorbed_minor, currency, exponent)} over this quote's price.`}
+                </span>
+              )}
               <SetupFacts orderId={orderId} itemId={itemId} quote={quote} changes={setupChanges(quote, acceptedQuote, item?.revisions ?? [])} />
               {quote.source !== 'manual' && (
                 <ul className="ml-3 flex flex-col text-xs text-muted-foreground" aria-label="Quote lines">
@@ -424,7 +434,13 @@ export function QuoteEditor({
           >
             Quote from a slice…
           </Button>
-          <span className="text-xs text-muted-foreground">The accepted price stands until you accept the new quote.</span>
+          <span className="text-xs text-muted-foreground">
+            The accepted price stands until you accept the new quote. Its accept then keeps the agreed price or charges the new one, as{' '}
+            <AppLink href={REQUOTE_PRICE_SETTING_PATH} className="underline underline-offset-2">
+              Settings › Shop › Orders
+            </AppLink>{' '}
+            says.
+          </span>
         </div>
       )}
       {editable && item && slice && (

@@ -2245,7 +2245,10 @@ At a stop, the servers drain and the three signals flush within the 20 s shutdow
   over the units received plus the units owed, not over `quantity`; the two are the same for
   a line of packs of 1 received as billed. `inventory.InvoiceReceiveOwed` (#8778, POST
   `…/invoices/{invoice_id}/lines/{line_id}/receive-owed`) receives owed units later at that
-  unit cost.
+  unit cost. `inventory.InvoiceLineKind` (#9290, POST
+  `…/invoices/{invoice_id}/lines/{line_id}/kind`, `store/line_kind.go`) marks a confirmed
+  expense line `personal` or a personal line `expense` again; what a personal line is, is in
+  `docs/features/inventory.md` "A personal line".
 - Inventory invoices: each refusal has a code. Python's 422 `InvoiceRefError` is
   `bad_invoice_ref` (a missing or archived supplier, a missing item or offer, an offer of
   another supplier or item) or `invoice_out_of_range` (a column check); a mixed line tax is

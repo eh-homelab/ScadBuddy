@@ -19,8 +19,9 @@ import (
 // Invoice lines (#9006 K3, plan Task 5): the one line model of every kind (ruling 6). A
 // line names an item, or proposes one that only a confirm makes (ruling 9). Quantity
 // counts the packs billed, pack_size is the offer's (else 1), and received_units is what
-// came, null for as billed (ruling 4). No rule here is for one kind only: a filament line
-// differs only by its item.
+// came, null for as billed (ruling 4). No rule here is for one item kind only: a filament
+// line differs only by its item. A personal line (#9290) is a private purchase on the
+// receipt: it names no item, adopts nothing, owes nothing and takes no shipping.
 
 const (
 	lineDescriptionMax = 500
@@ -32,7 +33,11 @@ const (
 	filamentSpecial = "filament_spool"
 )
 
-var lineKinds = []string{"stock", "expense", "asset"}
+// personalKind is the line kind of a private purchase (#9290): it counts in the invoice's
+// total and is out of spend, the metrics and the spread of shipping.
+const personalKind = "personal"
+
+var lineKinds = []string{"stock", "expense", "asset", personalKind}
 
 func badProposed(format string, args ...any) error {
 	return &Refused{Status: 422, Code: "bad_proposed_item", Detail: fmt.Sprintf(format, args...)}
@@ -110,7 +115,7 @@ func checkLine(ctx context.Context, tx pgx.Tx, supplierID string, l wire.Invoice
 	r.kind = "stock"
 	if l.Kind != nil {
 		if !slices.Contains(lineKinds, *l.Kind) {
-			return r, badInput("kind is stock, expense or asset: %q", *l.Kind)
+			return r, badInput("kind is stock, expense, asset or personal: %q", *l.Kind)
 		}
 		r.kind = *l.Kind
 	}
@@ -149,6 +154,9 @@ func checkLine(ctx context.Context, tx pgx.Tx, supplierID string, l wire.Invoice
 			return r, badRef("no such item: %s", *r.itemID)
 		}
 	}
+	if r.kind == personalKind && (l.ItemID != nil || l.OfferID != nil || l.ProposedItem != nil) {
+		return r, badInput("a personal line names no item, offer or proposed item")
+	}
 	if l.ProposedItem != nil {
 		if r.itemID != nil {
 			return r, badInput("a line names an item or proposes one, not both")
@@ -178,6 +186,9 @@ func checkLine(ctx context.Context, tx pgx.Tx, supplierID string, l wire.Invoice
 	if len(l.AdoptIDs) > adoptMax || big.NewRat(int64(len(l.AdoptIDs)), 1).Cmp(received) > 0 {
 		return r, badInput("adopt_ids names more stock than the line receives (or more than %d)", adoptMax)
 	}
+	if r.kind == personalKind && len(l.AdoptIDs) > 0 {
+		return r, badInput("a personal line adopts no stock")
+	}
 	r.adopt = []string{}
 	for _, id := range l.AdoptIDs {
 		if !uuidText.MatchString(id) {
@@ -194,7 +205,7 @@ func checkLine(ctx context.Context, tx pgx.Tx, supplierID string, l wire.Invoice
 // checkReceived checks the line's received_units and owed_units (#8778 Ruling D7) into r,
 // whose quantity, pack and kind are set: each is 0 or more with at most six places;
 // received_units is 0 only when owed_units is above 0; a line that owes units is no expense
-// line, gives its received_units, and receives and owes at most its billed units.
+// or personal line, gives its received_units, and receives and owes at most its billed units.
 func checkReceived(r *lineRow, l wire.InvoiceLineInput) error {
 	if l.OwedUnits != nil {
 		owed, err := decimal(*l.OwedUnits)
@@ -218,8 +229,8 @@ func checkReceived(r *lineRow, l wire.InvoiceLineInput) error {
 	if r.owed == nil {
 		return nil
 	}
-	if r.kind == "expense" {
-		return badInput("an expense line owes no units")
+	if r.kind == "expense" || r.kind == personalKind {
+		return badInput("an %s line owes no units", r.kind)
 	}
 	if r.received == nil {
 		return badInput("a line with owed_units gives its received_units")
@@ -428,7 +439,9 @@ func insertLines(ctx context.Context, tx pgx.Tx, invoiceID string, first int, li
 }
 
 // recompute is invoices.py _recompute: the tax, line total and allocated cost of every
-// line, from the header and the lines' subtotals. mixed_line_tax, invoice_math, or
+// line, from the header and the lines' subtotals. A personal line keeps the tax it is
+// charged (its own, or its share of the receipt's by subtotal) and takes no shipping
+// (allocate). mixed_line_tax, invoice_math, or
 // invoice_out_of_range when a total passes the money columns, invoice_line_over_adopted
 // for a line that adopts more stock rows than it received.
 func recompute(ctx context.Context, tx pgx.Tx, invoiceID string) error {
@@ -440,19 +453,21 @@ func recompute(ctx context.Context, tx pgx.Tx, invoiceID string) error {
 	type row struct {
 		id              string
 		subtotal, given *big.Rat
+		personal        bool
 	}
 	rows, err := collect(ctx, tx, func(r pgx.Row) (row, error) {
 		var out row
-		var subtotal, lineTax, basis string
-		if err := r.Scan(&out.id, &subtotal, &lineTax, &basis); err != nil {
+		var subtotal, lineTax, basis, kind string
+		if err := r.Scan(&out.id, &subtotal, &lineTax, &basis, &kind); err != nil {
 			return out, err
 		}
+		out.personal = kind == personalKind
 		out.subtotal = numeric(subtotal)
 		if basis == "line" {
 			out.given = numeric(lineTax)
 		}
 		return out, nil
-	}, `SELECT id::text, line_subtotal::text, line_tax::text, tax_basis FROM invoice_lines WHERE invoice_id = $1::uuid
+	}, `SELECT id::text, line_subtotal::text, line_tax::text, tax_basis, kind FROM invoice_lines WHERE invoice_id = $1::uuid
 		ORDER BY position`, invoiceID)
 	if err != nil || len(rows) == 0 {
 		return err
@@ -465,11 +480,12 @@ func recompute(ctx context.Context, tx pgx.Tx, invoiceID string) error {
 	if err != nil {
 		return moneyRefusal(err)
 	}
-	totals := make([]*big.Rat, len(rows))
-	for i := range rows {
+	totals, personal := make([]*big.Rat, len(rows)), make([]bool, len(rows))
+	for i, r := range rows {
 		totals[i] = new(big.Rat).Add(subtotals[i], taxes[i])
+		personal[i] = r.personal
 	}
-	costs, err := money.Allocate(totals, numeric(shipping))
+	costs, err := allocate(totals, personal, numeric(shipping))
 	if err != nil {
 		return moneyRefusal(err)
 	}
@@ -481,6 +497,37 @@ func recompute(ctx context.Context, tx pgx.Tx, invoiceID string) error {
 		}
 	}
 	return nil
+}
+
+// allocate is money.Allocate over the lines that are not personal: a personal line takes
+// no shipping, so its allocated cost is its line total. When every line is personal they
+// share the shipping, so the allocated costs still add up to the lines plus shipping.
+func allocate(totals []*big.Rat, personal []bool, shipping *big.Rat) ([]*big.Rat, error) {
+	var business []int
+	for i := range totals {
+		if !personal[i] {
+			business = append(business, i)
+		}
+	}
+	if len(business) == 0 {
+		return money.Allocate(totals, shipping)
+	}
+	shared := make([]*big.Rat, len(business))
+	for k, i := range business {
+		shared[k] = totals[i]
+	}
+	costs, err := money.Allocate(shared, shipping)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*big.Rat, len(totals))
+	for i, t := range totals {
+		out[i] = money.Quantize(t)
+	}
+	for k, i := range business {
+		out[i] = costs[k]
+	}
+	return out, nil
 }
 
 // moneyRefusal is a money error as its 422.

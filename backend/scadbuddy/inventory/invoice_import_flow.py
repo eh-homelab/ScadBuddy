@@ -73,7 +73,10 @@ CLAIM_TRIES = 5
 #: those tries.
 PROPOSAL_TRIES = 1
 #: The line kinds a part line may be.
-LINE_KINDS = ["stock", "expense", "asset"]
+LINE_KINDS = ["stock", "expense", "asset", "personal"]
+#: The line kinds that receive nothing and propose no item: a personal line (#9290) is a
+#: private purchase on the receipt.
+NO_STOCK_KINDS = ["expense", "personal"]
 #: The choice that keeps a line's proposed item.
 NEW_TYPE = "New type"
 #: The most spools one question lists.
@@ -464,7 +467,7 @@ def apply_part(line, kinds, labels, answer):
     """A part's answer: its line kind, and for a stock or asset line the item it proposes."""
     line["kind"] = answer.get("line_kind") or "stock"
     picked = answer.get("item_kind")
-    if line["kind"] == "expense" or picked not in labels:
+    if line["kind"] in NO_STOCK_KINDS or picked not in labels:
         line["proposed_item"] = None
         return
     line["proposed_item"] = {
@@ -742,8 +745,8 @@ def whole(text):
 def room(line, mode):
     """The whole units the delivery brings to `line` (Ruling T3-17): in mode `owed` its owed
     units; else its `received_units`, or its billed units when that is null. 0 for an expense
-    line."""
-    if line.get("kind") == "expense":
+    or a personal line."""
+    if line.get("kind") in NO_STOCK_KINDS:
         return 0
     if mode == "owed":
         return whole(line.get("owed_units"))
@@ -758,11 +761,11 @@ def is_refill(line):
 
 
 def rfid_positions(lines, mode):
-    """The positions of the lines a tag can match: a variant, not an expense, and in mode
-    `owed` owed units."""
+    """The positions of the lines a tag can match: a variant, not an expense or a personal
+    line, and in mode `owed` owed units."""
     return [
         line["position"] for line in lines
-        if line.get("variant_id") and line.get("kind") != "expense"
+        if line.get("variant_id") and line.get("kind") not in NO_STOCK_KINDS
         and (mode != "owed" or whole(line.get("owed_units")) > 0)
     ]
 
@@ -1684,7 +1687,7 @@ async def receive_scan(invoice_id, lines, mode):
             if why is not None:
                 return {"end": why}
             continue
-        if line.get("kind") == "expense":
+        if line.get("kind") in NO_STOCK_KINDS:
             continue
         title, schema, context = came_question(ask, line, mode)
         answer = await prompt(title, schema, context=context, people_only=True)

@@ -20,6 +20,9 @@ import type {
   PrintRunResult,
   PrintSequence,
   OrderItemPrintRequest,
+  Quote,
+  RequotePrice,
+  RequotePrintRequest,
   SliceQuoteRequest,
   SupportsChoice,
   PrimeTowerChoice,
@@ -133,6 +136,7 @@ import { DesignInputs, type ItemDesign } from './orders/DesignInputs'
 import { QuoteSupport, SlotPricing } from './orders/QuoteFilaments'
 import { spoolFilament } from '../lib/spoolFilament'
 import { refusalText } from './orders/refusal'
+import { RequoteConfirm } from './orders/RequoteConfirm'
 import { breadcrumbs, type ProjectList, useProjectList } from '../lib/projects'
 import { ProjectPicker } from './ProjectPicker'
 import { Button } from '@/components/ui/button'
@@ -345,6 +349,25 @@ interface Props {
      * the quote is accepted to run, and the dialog closes. The new quote waits for Accept.
      */
     requote?: (body: SliceQuoteRequest) => Promise<void>
+    /**
+     * #9090 — Print and update the quote, offered in place of Print while the dialog's
+     * setup is not the accepted quote's. Its first press records a slice quote of the
+     * dialog's setup (`quote`, followed to the quote, from the dialog's own background
+     * slice) and shows it beside `agreed` with the price policy; its second prints from
+     * that quote (`print`), whose run accepts it first.
+     */
+    requotePrint?: {
+      quote: (body: SliceQuoteRequest) => Promise<Quote>
+      print: (quoteId: string, body: RequotePrintRequest) => Promise<void>
+      /** The item's accepted quote. */
+      agreed: Quote | null
+      currency: string
+      exponent: number
+      /** `orders_thin_margin_percent`, or null while unread. */
+      thinMarginPercent: string | null
+      /** The stored `order_requote_price`, which the policy starts at; null while unread. */
+      storedPolicy: RequotePrice | null
+    }
   }
   /**
    * #9480 — Print again: the dialog opens on a past print's file, seeded with what that
@@ -1310,6 +1333,13 @@ function PrintPickerFor({
    * so the dialog says so in place of offering Print again, as the run's `unanswered`.
    */
   const [handingUnanswered, setHandingUnanswered] = useState<string | null>(null)
+  /**
+   * #9090 — the slice quote Print and update the quote recorded, with the `handingKey` it
+   * was made for: shown only while the dialog's choices are still those.
+   */
+  const [requoted, setRequoted] = useState<{ quote: Quote; key: string } | null>(null)
+  /** #9090 — the price policy picked for this print; null is the stored one. */
+  const [pickedPolicy, setPickedPolicy] = useState<RequotePrice | null>(null)
   /** A print, of either kind, whose answer never came. */
   const unanswered = runUnanswered ?? handingUnanswered
   const quoteSeed = quote ? JSON.stringify(quote.filaments) : ''
@@ -2230,15 +2260,12 @@ function PrintPickerFor({
    * #9091 — Quote again with these settings: the item's print setup as a slice quote, as
    * Quote sends it. The item's own filaments price it, and no design changes.
    */
-  async function runRequote() {
-    if (!itemPrint?.requote || !printChoices) return
-    handingStarts()
-    try {
-      await itemPrint.requote({
+  function requoteBody(choices: NonNullable<typeof printChoices>): SliceQuoteRequest {
+    return {
         ...(registryPrinter ? { printer: registryPrinter } : {}),
         printer_id: sentPrinterId,
         filament_plan: { slots: plan, force_colour_match: forceColourMatch, ids: 'sb' },
-        choices: printChoices,
+        choices,
         filaments: {},
         ...(sentParts === null ? {} : { part_settings: apiParts(sentParts) }),
         ...(printSequence === null ? {} : { print_sequence: printSequence }),
@@ -2249,7 +2276,14 @@ function PrintPickerFor({
         ...sentFilamentValues,
         ...sentRepair,
         ...(acceptedFixes.length > 0 ? { accepted_fixes: [...acceptedFixes] } : {}),
-      })
+    }
+  }
+
+  async function runRequote() {
+    if (!itemPrint?.requote || !printChoices) return
+    handingStarts()
+    try {
+      await itemPrint.requote(requoteBody(printChoices))
       close()
     } catch (cause) {
       handingRefused(cause)
@@ -2258,16 +2292,13 @@ function PrintPickerFor({
     }
   }
 
-  /** #4719 — Print an order item: the dialog's choices, posted as the item's print. */
-  async function runItemPrint() {
-    if (!itemPrint || !printChoices) return
-    handingStarts()
-    try {
-      await itemPrint.start({
+  /** #4719 — an order item's print body: the dialog's choices, as the item's print sends them. */
+  function itemPrintBody(choices: NonNullable<typeof printChoices>): OrderItemPrintRequest {
+    return {
         ...(registryPrinter ? { printer: registryPrinter } : {}),
         printer_id: sentPrinterId,
         filament_plan: { slots: plan, force_colour_match: forceColourMatch, ids: 'sb' },
-        choices: printChoices,
+        choices,
         // #5627: the quote's, as the background slice was made with them.
         ...(sentParts === null ? {} : { part_settings: apiParts(sentParts) }),
         // #9476: the rack choice, as the run sends it; the quote does not compare it.
@@ -2291,9 +2322,56 @@ function PrintPickerFor({
         // #9492, #9545: the accepted analyzer fixes Checks holds, only when `fixesUnquoted`
         // (the server refuses them `requote_needed`); none sent applies the quote's.
         ...(fixesUnquoted && checksFixes !== null ? { accepted_fixes: [...checksFixes] } : {}),
-      })
+    }
+  }
+
+  /** #4719 — Print an order item: the dialog's choices, posted as the item's print. */
+  async function runItemPrint() {
+    if (!itemPrint || !printChoices) return
+    handingStarts()
+    try {
+      await itemPrint.start(itemPrintBody(printChoices))
       // #9476: the plate the printer now has on it, as a print remembers it. Not the
       // model's choices: an item's spools and setup are the customer's.
+      runPrint.rememberBedType()
+      close()
+    } catch (cause) {
+      if (mayHaveRun(cause)) setHandingUnanswered((cause as ApiError).detail)
+      else handingRefused(cause)
+    } finally {
+      setHandingBusy(false)
+    }
+  }
+
+  /**
+   * #9090 — Print and update the quote, first press: a slice quote of the dialog's setup,
+   * sent as "Quote again with these settings" sends it, so it takes the background slice
+   * the dialog made (`bambuddy/preview.py`). The dialog stays open on the new quote beside
+   * the accepted one.
+   */
+  async function runRequoteQuote() {
+    if (!itemPrint?.requotePrint || !printChoices) return
+    const key = handingKey
+    handingStarts()
+    try {
+      const made = await itemPrint.requotePrint.quote(requoteBody(printChoices))
+      setRequoted({ quote: made, key })
+    } catch (cause) {
+      handingRefused(cause)
+    } finally {
+      setHandingBusy(false)
+    }
+  }
+
+  /**
+   * #9090 — Print and update the quote, second press: the item's print from the new quote,
+   * whose run accepts it with the price policy shown, then prints the quote's own slice.
+   */
+  async function runRequotePrint() {
+    if (!itemPrint?.requotePrint || !printChoices || !shownRequote) return
+    handingStarts()
+    try {
+      await itemPrint.requotePrint.print(shownRequote.id, { ...itemPrintBody(printChoices), ...(requotePolicy === null ? {} : { price_policy: requotePolicy }) })
       runPrint.rememberBedType()
       close()
     } catch (cause) {
@@ -2552,6 +2630,14 @@ function PrintPickerFor({
    */
   const handingKey = JSON.stringify([checkRequest, sentPriced, support, designInputs, acceptedFixes])
   const handingHeld = refusedFor !== null && refusedFor === handingKey
+  const shownRequote = requoted !== null && requoted.key === handingKey ? requoted.quote : null
+  /**
+   * #9090 — the dialog's setup or settings per colour are not the accepted quote's, so Print
+   * would be refused. Fixes that are not the quote's keep Print, which sends Checks' list.
+   */
+  const setupUnquoted = partsUnquoted || unquotedSetup.length > 0
+  /** Null while the stored policy is unread and none is picked: the print then sends none, and the server applies the stored one. */
+  const requotePolicy: RequotePrice | null = pickedPolicy ?? itemPrint?.requotePrint?.storedPolicy ?? null
   /** #9476 — a new quote opens on the last slice quote's setup: until it is applied, the choices are not yet its. */
   const quoteSeedPending = quoting && quote?.seed != null && !seedDone
   /** The footer's estimate: the plate the preview shows, as the preview pane says it. */
@@ -2633,7 +2719,7 @@ function PrintPickerFor({
             <Button type="button" variant="outline" onClick={close} disabled={handingBusy}>
               Cancel
             </Button>
-            {itemPrint.requote && (partsUnquoted || unquotedSetup.length > 0 || fixesUnquoted) && (
+            {itemPrint.requote && (setupUnquoted || fixesUnquoted) && !shownRequote && (
               <Button
                 type="button"
                 variant="outline"
@@ -2645,18 +2731,43 @@ function PrintPickerFor({
                 Quote again with these settings
               </Button>
             )}
-            <Button
-              type="button"
-              onClick={() => guardMissing(() => void runItemPrint())}
-              // #9520: and until the quote's setup has seeded the dialog, or Print would send
-              // the dialog's own, which the server refuses `requote_needed`.
-              disabled={handingHolds || (itemSeed !== null && !seedDone) || partsUnquoted || quoteFilamentRefused}
-              data-testid="run-item-print"
-              {...USER_ONLY}
-            >
-              {handingBusy && <Spinner />}
-              Print
-            </Button>
+            {shownRequote ? (
+              <Button
+                type="button"
+                onClick={() => guardMissing(() => void runRequotePrint())}
+                disabled={handingHolds || quoteFilamentRefused}
+                data-testid="run-requote-print"
+                {...USER_ONLY}
+              >
+                {handingBusy && <Spinner />}
+                Print and update the quote
+              </Button>
+            ) : itemPrint.requotePrint && setupUnquoted ? (
+              <Button
+                type="button"
+                // #9090: in place of Print, which the server would refuse `requote_needed`.
+                onClick={() => guardMissing(() => void runRequoteQuote())}
+                disabled={handingHolds || (itemSeed !== null && !seedDone) || quoteFilamentRefused}
+                data-testid="requote-and-print"
+                {...USER_ONLY}
+              >
+                {handingBusy && <Spinner />}
+                Print and update the quote…
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                onClick={() => guardMissing(() => void runItemPrint())}
+                // #9520: and until the quote's setup has seeded the dialog, or Print would send
+                // the dialog's own, which the server refuses `requote_needed`.
+                disabled={handingHolds || (itemSeed !== null && !seedDone) || partsUnquoted || quoteFilamentRefused}
+                data-testid="run-item-print"
+                {...USER_ONLY}
+              >
+                {handingBusy && <Spinner />}
+                Print
+              </Button>
+            )}
           </>
         ) : batch ? (
           <>
@@ -3023,7 +3134,20 @@ function PrintPickerFor({
                       onRetry={retryRepair}
                     />
                   )}
-                  {partsUnquoted && (
+                  {shownRequote && itemPrint?.requotePrint && (
+                    <RequoteConfirm
+                      agreed={itemPrint.requotePrint.agreed}
+                      quote={shownRequote}
+                      currency={itemPrint.requotePrint.currency}
+                      exponent={itemPrint.requotePrint.exponent}
+                      thinMarginPercent={itemPrint.requotePrint.thinMarginPercent}
+                      policy={requotePolicy}
+                      storedPolicy={itemPrint.requotePrint.storedPolicy}
+                      onPolicy={setPickedPolicy}
+                      disabled={handingBusy}
+                    />
+                  )}
+                  {partsUnquoted && !shownRequote && (
                     <p className="text-sm text-muted-foreground" role="status" data-testid="part-settings-unquoted">
                       These settings per colour are not the accepted quote&rsquo;s, so the print would not be
                       what was priced. Quote again with them, or{' '}
@@ -3044,7 +3168,7 @@ function PrintPickerFor({
                       .
                     </p>
                   )}
-                  {unquotedSetup.length > 0 && (
+                  {unquotedSetup.length > 0 && !shownRequote && (
                     <p className="text-sm text-muted-foreground" role="status" data-testid="setup-unquoted">
                       {`This print's ${listed(unquotedSetup)} ${unquotedSetup.length === 1 ? 'is' : 'are'} not the accepted quote's, so the print would be refused. Quote again with ${unquotedSetup.length === 1 ? 'it' : 'them'}, or `}
                       <Button

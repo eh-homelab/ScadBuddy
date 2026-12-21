@@ -229,7 +229,7 @@ function recompute(invoice: Stored) {
     basis = 'none'
   }
   const totals = subtotals.map((subtotal, at) => addDecimals(subtotal, taxes[at]!))
-  const shares = spread(invoice.shipping, totals)
+  const shares = shippingShares(invoice.shipping, totals, lines.map((line) => line.kind === 'personal'))
   lines.forEach((line, at) => {
     line.line_tax = money(taxes[at]!)
     line.line_total = money(totals[at]!)
@@ -237,6 +237,19 @@ function recompute(invoice: Stored) {
     line.tax_basis = basis
     line.updated_at = now()
   })
+}
+
+/**
+ * Go's `store/invoice_lines.go` `allocate` (#9290): the shipping goes onto the lines that are
+ * not personal, by their totals; when every line is personal, they share it.
+ */
+function shippingShares(shipping: string, totals: string[], personal: boolean[]): string[] {
+  const business = totals.map((_, at) => at).filter((at) => !personal[at])
+  if (business.length === 0) return spread(shipping, totals)
+  const shares = spread(shipping, business.map((at) => totals[at]!))
+  const out = totals.map(() => '0')
+  business.forEach((at, k) => (out[at] = shares[k]!))
+  return out
 }
 
 const difference = (invoice: Stored) =>
@@ -353,7 +366,8 @@ const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
 /** `GET /inventory/metrics/purchasing` from `since` to `until`, both included; archived suppliers and offers count. */
 function purchasingMetrics(since: string, until: string): S['InventoryPurchasingMetrics'] {
   const series = new Map<string, S['InventoryPriceSeries']>()
-  for (const price of allPrices().filter((one) => since <= one.on_date && one.on_date <= until)) {
+  const personal = new Set(state.invoices.flatMap((invoice) => invoice.lines.filter((line) => line.kind === 'personal').map((line) => line.id)))
+  for (const price of allPrices().filter((one) => since <= one.on_date && one.on_date <= until && !(one.invoice_line_id && personal.has(one.invoice_line_id)))) {
     const offer = offerRow(price.offer_id)
     const item = offer ? purchasingItem(offer.item_id) : undefined
     if (!offer || !item) continue
@@ -382,8 +396,11 @@ function purchasingMetrics(since: string, until: string): S['InventoryPurchasing
     const supplier_name = supplierOf(invoice.supplier_id)?.name ?? ''
     const key = `${invoice.supplier_id}|${month}|${invoice.currency}`
     const found = spend.get(key)
-    spend.set(key, found ? { ...found, total: addDecimals(found.total, invoice.total), invoices: found.invoices + 1 } : { supplier_id: invoice.supplier_id, supplier_name, month, currency: invoice.currency, total: invoice.total, invoices: 1 })
+    // A personal line counts in the total but not in spend (#9290).
+    const total = subDecimals(invoice.total, invoice.lines.filter((line) => line.kind === 'personal').map((line) => line.allocated_cost).reduce(addDecimals, '0'))
+    spend.set(key, found ? { ...found, total: addDecimals(found.total, total), invoices: found.invoices + 1 } : { supplier_id: invoice.supplier_id, supplier_name, month, currency: invoice.currency, total: money(total), invoices: 1 })
     for (const line of invoice.lines) {
+      if (line.kind === 'personal') continue
       const kind_id = line.item_id ? (purchasingItem(line.item_id)?.kind_id ?? null) : null
       const k = `${key}|${kind_id}`
       const had = byKind.get(k)
@@ -449,7 +466,9 @@ function lineRefusal(line: unknown): Response | null {
     const bad = badMoney(field, body[field])
     if (bad) return fieldProblem(bad)
   }
-  if (body.kind != null && !['stock', 'expense', 'asset'].includes(String(body.kind))) return fieldProblem("kind: Input should be 'stock', 'expense' or 'asset'")
+  if (body.kind != null && !['stock', 'expense', 'asset', 'personal'].includes(String(body.kind))) return fieldProblem("kind: Input should be 'stock', 'expense', 'asset' or 'personal'")
+  if (body.kind === 'personal' && (body.item_id != null || body.offer_id != null || body.proposed_item != null)) return problem(422, 'bad_input', 'a personal line names no item, offer or proposed item')
+  if (body.kind === 'personal' && Array.isArray(body.adopt_ids) && body.adopt_ids.length) return problem(422, 'bad_input', 'a personal line adopts no stock')
   const owed = typeof body.owed_units === 'string' && /^\d+(\.\d{1,6})?$/.test(body.owed_units) ? body.owed_units : null
   if (body.owed_units != null && owed === null) return fieldProblem('owed_units: Input should be greater than or equal to 0')
   const owes = owed !== null && cmpDecimals(owed, '0') > 0
@@ -460,7 +479,7 @@ function lineRefusal(line: unknown): Response | null {
     if (bad) return fieldProblem(bad)
   }
   if (owes) {
-    if (body.kind === 'expense') return problem(422, 'bad_input', 'an expense line owes no units')
+    if (body.kind === 'expense' || body.kind === 'personal') return problem(422, 'bad_input', `an ${String(body.kind)} line owes no units`)
     if (typeof body.received_units !== 'string') return problem(422, 'bad_input', 'a line with owed_units gives its received_units')
     const billed = mulDecimal(typeof body.pack_size === 'string' ? body.pack_size : '1', body.quantity as number)
     if (cmpDecimals(addDecimals(body.received_units, owed), billed) > 0) return problem(422, 'bad_input', 'received_units and owed_units together are at most the billed units')
@@ -556,6 +575,7 @@ async function linesRefusal(invoice: Stored, lines: Line[]): Promise<Response | 
   const codes = new Set<string>()
   const claimed = new Set<string>()
   for (const line of lines) {
+    if (line.kind === 'personal') continue
     if (line.kind === 'expense' && line.adopt_ids.length) return lineRefused(line, 'an expense line adopts no stock')
     let tracking: string | undefined
     if (line.item_id) {
@@ -671,6 +691,8 @@ function confirmLines(invoice: Stored, lines: Line[], zero: Map<number, S['ZeroC
   const newTypes: string[] = []
   const at = `${invoice.invoice_date}T12:00:00Z`
   for (const line of lines) {
+    // A personal line makes nothing (#9290).
+    if (line.kind === 'personal') continue
     if (!line.item_id && line.proposed_item) {
       const proposed = line.proposed_item as { kind: string; name?: string; manufacturer?: string; spool_type?: Record<string, unknown> }
       if (kindTracking(proposed.kind) === 'filament') {
@@ -997,7 +1019,7 @@ export const handlers = [
           spool_count: usage.count,
           remaining_g: usage.remaining_g,
           consumed_g: usage.consumed_g,
-          spend: lines.map((line) => line.allocated_cost).reduce(addDecimals, money('0')),
+          spend: lines.filter((line) => line.kind !== 'personal').map((line) => line.allocated_cost).reduce(addDecimals, money('0')),
           archived: !!supplier.archived_at,
           received,
         } satisfies S['InventorySupplierStats'],
@@ -1179,7 +1201,8 @@ export const handlers = [
   http.get(`${BASE}/invoices/:id/candidates`, ({ params }) => {
     const row = invoiceOf(String(params.id))
     if (!row) return problem(404, 'invoice_not_found', `no invoice ${String(params.id)}`)
-    return HttpResponse.json({ candidates: row.lines.map((line) => lineCandidates(row.supplier_id, line.position, line)) })
+    // A personal line has no candidates (#9290).
+    return HttpResponse.json({ candidates: row.lines.map((line) => (line.kind === 'personal' ? { position: line.position, items: [], adopt: [] } : lineCandidates(row.supplier_id, line.position, line))) })
   }),
   // #9277: an amend's new lines, by the positions the amend gives them (after the last line).
   http.post(`${BASE}/invoices/:id/candidates`, async ({ params, request }) => {
@@ -1276,6 +1299,25 @@ export const handlers = [
     state.invoices[state.invoices.indexOf(row)] = next
     return HttpResponse.json({ ...detailView(next), new_type_ids: newTypes, changed, allocations })
   }),
+  // #9290: a confirmed expense line marked personal, or a personal line made an expense again.
+  http.post(`${BASE}/invoices/:id/lines/:lineId/kind`, async ({ params, request }) => {
+    const body = (await request.json()) as Record<string, unknown>
+    const extra = extraKeys(body, ['kind'])
+    if (extra) return extra
+    if (body.kind !== 'personal' && body.kind !== 'expense') return fieldProblem("kind: Input should be 'personal' or 'expense'")
+    const row = invoiceOf(String(params.id))
+    if (!row) return problem(404, 'invoice_not_found', `no invoice ${String(params.id)}`)
+    if (row.status !== 'confirmed') return problem(409, 'invoice_not_confirmed', "only a confirmed invoice's line is marked here: set a draft's line kind in its lines")
+    const line = row.lines.find((one) => one.id === String(params.lineId))
+    if (!line) return problem(404, 'invoice_line_not_found', `no invoice line ${String(params.lineId)}`)
+    if (line.kind !== body.kind) {
+      if (line.kind !== 'expense' && line.kind !== 'personal') return problem(409, 'line_made_stock', `a ${line.kind} line made stock: only an expense line is marked personal`, { kind: line.kind })
+      if (line.links.length) return problem(409, 'line_linked', 'the line has links: remove them first, since a personal line takes none', { links: line.links.length })
+      line.kind = body.kind
+      line.updated_at = now()
+    }
+    return HttpResponse.json(detailView(row))
+  }),
   http.post(`${BASE}/invoices/:id/file`, async ({ params, request }) => {
     const row = invoiceOf(String(params.id))
     if (!row) return problem(404, 'invoice_not_found', `no invoice ${String(params.id)}`)
@@ -1330,6 +1372,7 @@ export const handlers = [
     if (shared && shared !== links.length) return problem(422, 'bad_input', 'every link gives a share, or none does')
     const found = lineOf(String(params.id))
     if (!found) return problem(404, 'invoice_line_not_found', `no invoice line ${String(params.id)}`)
+    if (found.line.kind === 'personal' && links.length) return problem(409, 'line_personal', 'a personal line takes no links: make it a business expense first')
     found.line.links = links.map((link) => {
       const kept = found.line.links.find((one) => one.entity === link.entity)
       return { id: kept?.id ?? newId(), entity_id: kept?.entity_id ?? newId(), entity: String(link.entity), share: link.share == null ? null : plain(String(link.share)), maintenance_event_id: null, cost_entry_id: null, created_at: kept?.created_at ?? now() }

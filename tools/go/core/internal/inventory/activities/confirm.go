@@ -80,3 +80,17 @@ func (a *Activities) InvoiceAmend(ctx context.Context, in Input) (store.Answer, 
 		return answer(http.StatusOK, d, err)
 	})
 }
+
+// InvoiceLineKind is POST /inventory/invoices/{invoice_id}/lines/{line_id}/kind (#9290; body
+// wire.LineKindIn): a confirmed expense line becomes personal, or a personal line an expense
+// again (store.SetLineKind). wire.InvoiceDetail.
+func (a *Activities) InvoiceLineKind(ctx context.Context, in Input) (store.Answer, error) {
+	return a.write(ctx, "inventory.InvoiceLineKind", in, func(tx pgx.Tx, _ store.Actor) (int, any, error) {
+		var body wire.LineKindIn
+		if err := decode(in.Body, &body); err != nil {
+			return 0, nil, err
+		}
+		d, err := store.SetLineKind(ctx, tx, in.Params["invoice_id"], in.Params["line_id"], body)
+		return answer(http.StatusOK, d, err)
+	})
+}

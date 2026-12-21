@@ -63,7 +63,8 @@ async def _run(client: Client, queue: str, fakes: Fakes) -> str:
         ):
             await TemporalChecker(client, queue).start([source_id])
             handle = client.get_workflow_handle(check_workflow_id(source_id), result_type=str)
-            return await asyncio.wait_for(handle.result(), 60)
+            checked: str = await asyncio.wait_for(handle.result(), 60)
+            return checked
     finally:
         await terminate_open_workflows(client, queue)
 

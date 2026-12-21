@@ -15,3 +15,12 @@ overrides:
   # eslint (@eslint/config-array) and typescript-estree resolve minimatch 11.0.6 to 11.0.9, which
   # have an open advisory (#9873), fixed in 11.0.10. Drop this once they resolve it unaided.
   minimatch@>=11.0.6 <11.0.10: 11.0.10
+
+# jsdom 31.3.0 moved implForWrapper from lib/generated/idl/utils.js to webidl2js-api.js.
+# vitest 5.1.2's jsdom environment looks only at the old paths, so URL.createObjectURL,
+# and a Request with a Blob body, throw on every jsdom Blob
+# (https://github.com/vitest-dev/vitest/issues/12288). The patch adds the new path. The key
+# pins the exact version, so a vitest bump fails install on the unused patch: check whether
+# that release reads webidl2js-api.js, then drop the patch or port it.
+patchedDependencies:
+  vitest@5.1.2: patches/vitest@5.1.2.patch

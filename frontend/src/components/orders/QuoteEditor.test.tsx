@@ -4,7 +4,7 @@ import { api, ApiError } from '../../api/client'
 import type { OrderItem, Quote, SliceQuoteRequest } from '../../api/types'
 import { verifiedFixDiagnostic } from '../../mocks/analyzers'
 import { setMockAnalyzerDiagnostics } from '../../mocks/features/analyzers'
-import { http } from 'msw'
+import { http, HttpResponse } from 'msw'
 import { reset, seedUnitCost } from '../../mocks/features/orders/history'
 import { server } from '../../mocks/server'
 import { printersState } from '../../mocks/features/printers'
@@ -30,6 +30,36 @@ function specArchiveUnitsMax(): number {
 }
 
 /** Prices one slot of the slice dialog with a filament other than its spool's, in the modal. */
+/** An order item's last slice quote, whose setup a new quote opens on (#9476). */
+function lastSliceQuote(): Quote {
+  return {
+    id: 'q-last',
+    order_item_id: ITEM_DRAFT,
+    revision_id: null,
+    created_at: '2026-11-02T00:00:00Z',
+    source: 'slice',
+    accepted: false,
+    plates: [],
+    lines: [],
+    unit_cost_minor: 1,
+    unit_price_minor: 1,
+    quantity: 1,
+    total_minor: 1,
+    created_by: { kind: 'browser' },
+    filament_plan: null,
+    choices: {
+      printer_id: null,
+      printer: null,
+      path: null,
+      choices: { nozzles: [{ size: '0.4', flow: 'standard' }], tier: 'draft', process_name: null },
+      prime_tower: null,
+      supports: null,
+      print_sequence: 'by object',
+      process_overrides: { skirt_loops: '3' },
+    },
+  } as unknown as Quote
+}
+
 async function priceWith(user: ReturnType<typeof renderPage>['user'], slot: HTMLElement, name: RegExp) {
   await user.click(within(slot).getByRole('checkbox', { name: 'Price with this spool' }))
   const picker = await screen.findByRole('dialog', { name: /^Price slot \d+ with$/ })
@@ -895,32 +925,7 @@ describe('QuoteEditor · print setups (#4673)', () => {
   it("opens a new quote on the last slice quote's setup", async () => {
     const start = vi.fn<(body: SliceQuoteRequest) => Promise<void>>().mockResolvedValue(undefined)
     const draft = item(ITEM_DRAFT, ORDER_DRAFT, 'quoted', { quantity: 2 })
-    const last = {
-      id: 'q-last',
-      order_item_id: ITEM_DRAFT,
-      revision_id: null,
-      created_at: '2026-11-02T00:00:00Z',
-      source: 'slice',
-      accepted: false,
-      plates: [],
-      lines: [],
-      unit_cost_minor: 1,
-      unit_price_minor: 1,
-      quantity: 1,
-      total_minor: 1,
-      created_by: { kind: 'browser' },
-      filament_plan: null,
-      choices: {
-        printer_id: null,
-        printer: null,
-        path: null,
-        choices: { nozzles: [{ size: '0.4', flow: 'standard' }], tier: 'draft', process_name: null },
-        prime_tower: null,
-        supports: null,
-        print_sequence: 'by object',
-        process_overrides: { skirt_loops: '3' },
-      },
-    } as unknown as Quote
+    const last = lastSliceQuote()
     const { user } = renderPage(
       <QuoteEditor orderId={ORDER_DRAFT} itemId={ITEM_DRAFT} currency="USD" exponent={2} quotes={[last]} editable onChanged={vi.fn()} item={draft} slice={{ start, dismiss: vi.fn() }} startSlicing={1} />,
     )
@@ -944,32 +949,7 @@ describe('QuoteEditor · print setups (#4673)', () => {
     server.use(http.get('*/print/projects/default', async () => { await answered }))
     const start = vi.fn<(body: SliceQuoteRequest) => Promise<void>>().mockResolvedValue(undefined)
     const draft = item(ITEM_DRAFT, ORDER_DRAFT, 'quoted', { quantity: 2 })
-    const last = {
-      id: 'q-last',
-      order_item_id: ITEM_DRAFT,
-      revision_id: null,
-      created_at: '2026-11-02T00:00:00Z',
-      source: 'slice',
-      accepted: false,
-      plates: [],
-      lines: [],
-      unit_cost_minor: 1,
-      unit_price_minor: 1,
-      quantity: 1,
-      total_minor: 1,
-      created_by: { kind: 'browser' },
-      filament_plan: null,
-      choices: {
-        printer_id: null,
-        printer: null,
-        path: null,
-        choices: { nozzles: [{ size: '0.4', flow: 'standard' }], tier: 'draft', process_name: null },
-        prime_tower: null,
-        supports: null,
-        print_sequence: 'by object',
-        process_overrides: { skirt_loops: '3' },
-      },
-    } as unknown as Quote
+    const last = lastSliceQuote()
     const { user } = renderPage(
       <QuoteEditor orderId={ORDER_DRAFT} itemId={ITEM_DRAFT} currency="USD" exponent={2} quotes={[last]} editable onChanged={vi.fn()} item={draft} slice={{ start, dismiss: vi.fn() }} startSlicing={1} />,
     )
@@ -978,9 +958,39 @@ describe('QuoteEditor · print setups (#4673)', () => {
     for (const slot of slots) await priceWith(user, slot, /^Bambu PLA/)
     const quote = within(dialog).getByTestId('run-quote')
     expect(quote).toBeDisabled()
+    expect(await within(dialog).findByText("Loading the last quote's setup…")).toBeInTheDocument()
     answer()
     await waitFor(() => expect(quote).toBeEnabled())
+    expect(within(dialog).queryByText("Loading the last quote's setup…")).toBeNull()
     await user.click(quote)
+    await waitFor(() => expect(start).toHaveBeenCalledTimes(1))
+    expect(start.mock.calls[0]![0].choices).toMatchObject({ tier: 'draft' })
+  })
+
+  it("names a failed print choices read, not a loading setup, and Retry applies the last quote's setup (#11158)", async () => {
+    let reads = 0
+    server.use(
+      http.get('*/choices', () => {
+        reads += 1
+        if (reads === 1) return HttpResponse.json({ detail: 'Bambuddy did not answer.' }, { status: 502 })
+        return undefined
+      }),
+    )
+    const start = vi.fn<(body: SliceQuoteRequest) => Promise<void>>().mockResolvedValue(undefined)
+    const draft = item(ITEM_DRAFT, ORDER_DRAFT, 'quoted', { quantity: 2 })
+    const { user } = renderPage(
+      <QuoteEditor orderId={ORDER_DRAFT} itemId={ITEM_DRAFT} currency="USD" exponent={2} quotes={[lastSliceQuote()]} editable onChanged={vi.fn()} item={draft} slice={{ start, dismiss: vi.fn() }} startSlicing={1} />,
+    )
+    const dialog = await screen.findByRole('dialog', { name: 'Quote from a slice' })
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Bambuddy did not answer.')
+    expect(within(dialog).queryByText("Loading the last quote's setup…")).toBeNull()
+    expect(within(dialog).getByTestId('run-quote')).toBeDisabled()
+    await user.click(within(dialog).getByRole('button', { name: 'Retry' }))
+    const slots = await within(dialog).findAllByRole('group', { name: /^Price for slot/ })
+    for (const slot of slots) await priceWith(user, slot, /^Bambu PLA/)
+    await waitFor(() => expect(within(dialog).getByTestId('run-quote')).toBeEnabled())
+    expect(within(dialog).queryByText(/quote's setup/)).toBeNull()
+    await user.click(within(dialog).getByTestId('run-quote'))
     await waitFor(() => expect(start).toHaveBeenCalledTimes(1))
     expect(start.mock.calls[0]![0].choices).toMatchObject({ tier: 'draft' })
   })
@@ -1100,7 +1110,7 @@ describe('QuoteEditor · a settings re-quote of an accepted item (#9091)', () =>
     expect(within(screen.getByTestId('quote-q-slice')).getByRole('button', { name: 'Accept' })).toBeInTheDocument()
     expect(within(screen.getByTestId('quote-q-hand')).queryByRole('button', { name: 'Accept' })).toBeNull()
     expect(screen.queryByLabelText('Price per unit (USD)')).toBeNull()
-    expect(screen.getByText('The accepted price stands until you accept the new quote.')).toBeInTheDocument()
+    expect(screen.getByText(/The accepted price stands until you accept the new quote\./)).toBeInTheDocument()
     await user.click(screen.getByTestId('quote-from-slice'))
     const dialog = await screen.findByRole('dialog', { name: 'Quote from a slice' })
     expect(within(dialog).queryByTestId('design-inputs')).toBeNull()

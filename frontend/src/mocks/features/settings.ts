@@ -351,6 +351,9 @@ function putSettings(body: Record<string, unknown>) {
         return refused(name, `Value error, ${envName(name)} is 0 to 100 with at most two decimals`)
       }
     }
+    if (name === 'order_requote_price' && value !== 'absorb' && value !== 'update_charge') {
+      return refused(name, "Input should be 'absorb' or 'update_charge'")
+    }
     if (name === 'pricing_rounding' && value !== 'to_minor_unit' && value !== 'to_major') {
       return refused(name, "Input should be 'to_minor_unit' or 'to_major'")
     }

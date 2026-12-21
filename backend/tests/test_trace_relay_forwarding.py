@@ -541,7 +541,7 @@ async def test_a_forward_task_that_dies_is_logged_at_once_and_refuses_later_batc
             forwarder.offer(BATCH)
             await until(lambda: forwarder.dead)
             (record,) = [r for r in caplog.records if r.name == forwarder_module.__name__]
-            assert record.exc_info is not None and record.exc_info[0] is ZeroDivisionError
+            assert record.exc_info and record.exc_info[0] is ZeroDivisionError
             forwarder.offer(BATCH)
             assert outcome(metrics, "failed") == 1
             assert outcome(metrics, "queue_full") == 0

@@ -456,7 +456,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   timer of a recorded `wait_for_human`, one patch id per call. A later change of what
   `prompt` takes, stricter or looser, goes behind a patch (`_prompt_task`). A run whose start names a host function
   (`FlowStart.host_functions`) its worker lacks waits after `flow_record` for a build
-  that has it (`project.offers_host_functions`). A flow's payloads are sealed per run
+  that has it (`project.offers_host_functions`); a workflow cancel ends that wait on the
+  build that lacks it (`HOST_WAIT_CANCEL_PATCH`, #7377). A flow's payloads are sealed per run
   (`payload_codec.py`, `flows_client.py`), so flows need `SCADBUDDY_SECRET_KEY_FILE`.
 - `backend/scadbuddy/flows/` — flow versions and runs (`store.py`: `workflow_definitions`,
   `workflow_runs`, the latter written only by the run's workflow, with `result_value`, the
@@ -2893,7 +2894,15 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   (`POST /orders/{id}/items/{item}/print`, `library` queue, check `orders/printing.py`
   `print_check`, `requote_needed` when the accepted slice quote's file is gone or changed)
   starts the item's output's print through `api/printing.py` `accept_run`, never a path of
-  its own, its `request_id` from the operation's key. Its body's `path` and `options` are
+  its own, its `request_id` from the operation's key. `POST /orders/{id}/items/{item}/quotes/{quote}/print`
+  (#9090, `print_requoted_item`) runs the same kind with the request key `REQUOTE`
+  (`orders/operations.py`): the check also checks the settings re-quote
+  (`Lifecycle.check_settings_requote`) and the print against that quote (`print_check`
+  `quote_id`), and the run accepts it first with the price policy
+  (`accept_requote_to_print`; `order_requote_price` when the body names none; `absorb`
+  rewrites the accepted re-quote's price to the agreed one and records `absorbed_minor`,
+  `store.py` `price_requote`). `docs/features/orders-and-quotes.md` "Print and update the
+  quote". Its body's `path` and `options` are
   the print route's (#5352): with `path` `bambuddy` the print files under the item's
   project (`item_project_of` judges the route with `asked`) and the calibrations and
   timelapse reach the queue item. The item is claimed first, under the

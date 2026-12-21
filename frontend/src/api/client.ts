@@ -302,6 +302,7 @@ import type {
   AcceptForCustomerInput,
   RevisionCreate,
   OrderItemPrintRequest,
+  RequotePrintRequest,
   SliceQuoteRequest,
   SpoolImport,
   DensityFill,
@@ -3171,6 +3172,13 @@ export const api = {
    * it recorded, the item `queued`. */
   printItem: (orderId: string, itemId: string, body: OrderItemPrintRequest) =>
     command<Fulfilment>(`/orders/${seg(orderId)}/items/${seg(itemId)}/print`, { method: 'POST', body: JSON.stringify(body) }),
+  /** #9090 — the same operation from a settings re-quote: its run accepts the quote with
+   * `price_policy`, then prints the quote's own slice; followed to the attempt. */
+  printRequotedItem: (orderId: string, itemId: string, quoteId: string, body: RequotePrintRequest) =>
+    command<Fulfilment>(`/orders/${seg(orderId)}/items/${seg(itemId)}/quotes/${seg(quoteId)}/print`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   /**
    * #4736 — the slice quotes still running, as the activity index lists them: each row's
    * `subject` is `order_item:<id>`, its `id` `operation:<operation id>`. Running quotes are

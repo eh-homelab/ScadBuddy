@@ -24,9 +24,10 @@ from psycopg.rows import DictRow
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
-from scadbuddy.activity.index import ActivityIndex
+from scadbuddy.activity.index import FLOW_RUN_PREFIX, ActivityIndex
 from scadbuddy.bambuddy.runs import TransactionalEvents
-from scadbuddy.core.events import FlowRunEvent
+from scadbuddy.core.events import ActivityEvent, FlowRunEvent
+from scadbuddy.core.pg_events import hold_event_log
 from scadbuddy.flows.activity import attribution_of, row_of
 from scadbuddy.flows.answerers import BY_SETTING, SessionOwner
 from scadbuddy.flows.grants import (
@@ -1678,8 +1679,29 @@ class FlowStore:
             conn.execute("SELECT 1 FROM workflow_runs WHERE id = %s FOR UPDATE", (run_id,))
             tasks = self._tasks.delete_for_run_in(conn, run_id)
             cur = conn.execute("DELETE FROM workflow_runs WHERE id = %s", (run_id,))
-            # Last: it takes the event log's lock, and everything above takes row locks.
+            # It takes the event log's lock for each cancelled task, and everything above
+            # takes row locks.
             self._tasks.announce_cancelled_in(conn, tasks)
+            # The run's own activity row goes with it, and the rows it made stop naming it as
+            # their parent. The event log's lock first, as a row's writer takes it
+            # (`ActivityIndex.upsert_in`): these rows' changes are published below.
+            if self.events is not None:
+                hold_event_log(conn)
+            own = f"{FLOW_RUN_PREFIX}{run_id}"
+            changed = conn.execute(
+                "DELETE FROM activity WHERE id = %s RETURNING id, principal", (own,)
+            ).fetchall()
+            changed += conn.execute(
+                "UPDATE activity SET parent_id = NULL WHERE parent_id = %s RETURNING id, principal",
+                (own,),
+            ).fetchall()
+            if self.events is not None:
+                # An open Activity list reads again: the run leaves it, and its steps
+                # stand alone.
+                for row in changed:
+                    self.events.publish_in(
+                        conn, ActivityEvent(activity_id=row["id"], principal=row["principal"])
+                    )
         return cur.rowcount > 0
 
 

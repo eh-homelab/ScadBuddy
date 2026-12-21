@@ -108,5 +108,5 @@ def test_a_pricer_that_raises_leaves_the_values_unknown_and_logs_it(
     assert values.unknown
     assert values.of(spool) is None
     [record] = caplog.records
-    assert record.exc_info is not None
+    assert record.exc_info
     assert isinstance(record.exc_info[1], RuntimeError)

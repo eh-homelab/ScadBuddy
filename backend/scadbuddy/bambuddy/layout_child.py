@@ -744,7 +744,9 @@ class ChildLayouts:
             logger.warning("a kept layout was not read: %s", type(error).__name__)
             return False, None
         finally:
-            await asyncio.shield(asyncio.to_thread(shutil.rmtree, directory, True))
+            await asyncio.shield(
+                asyncio.to_thread(lambda: shutil.rmtree(directory, ignore_errors=True))
+            )
         await asyncio.to_thread(self._kept.keep, key, laid)
         return True, laid
 
@@ -768,7 +770,9 @@ class ChildLayouts:
             await self._run(directory)
             return await asyncio.to_thread(_read_answer, directory, payload)
         finally:
-            await asyncio.shield(asyncio.to_thread(shutil.rmtree, directory, True))
+            await asyncio.shield(
+                asyncio.to_thread(lambda: shutil.rmtree(directory, ignore_errors=True))
+            )
 
     async def _run(self, directory: Path) -> None:
         starting = asyncio.ensure_future(

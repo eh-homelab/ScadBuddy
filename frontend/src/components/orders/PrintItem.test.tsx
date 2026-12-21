@@ -387,6 +387,67 @@ describe('PrintItem', () => {
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Print the line item' })).toBeNull())
   })
 
+  // #9090 — in one step: Print becomes "Print and update the quote…", which quotes the
+  // dialog's setup once, shows the new quote beside the accepted one with the price policy,
+  // and then prints from that quote, whose run accepts it with the policy shown.
+  it('prints and updates the quote in one step', async () => {
+    const quoted = { nozzles: [{ size: '0.4', flow: 'standard' }], tier: 'draft', process_name: null }
+    for (const quote of state.quotes) {
+      if (quote.order_item_id === ITEM_APPROVED && quote.accepted) {
+        Object.assign(quote, {
+          choices: { printer_id: null, printer: null, path: null, choices: quoted, prime_tower: null, supports: null, print_sequence: null },
+        })
+      }
+    }
+    for (const colour of state.items.find((row) => row.id === ITEM_APPROVED)!.colours) colour.filament_id = FILAMENT_PLA
+    const agreed = state.quotes.find((q) => q.order_item_id === ITEM_APPROVED && q.accepted)!
+    const quoting = vi.spyOn(api, 'quoteItem')
+    const printed = vi.spyOn(api, 'printItem')
+    const oneStep = vi.spyOn(api, 'printRequotedItem')
+    const { user } = render(`/orders/${ORDER_ACCEPTED}?item=${ITEM_APPROVED}`)
+    await user.click(await screen.findByTestId('print-item'))
+    const dialog = await screen.findByRole('dialog', { name: 'Print the line item' })
+    await waitFor(() => expect(within(dialog).getByTestId('run-item-print')).toBeEnabled())
+    expect(within(dialog).queryByTestId('requote-and-print')).toBeNull()
+
+    await user.click(within(dialog).getByTestId('print-summary-quality-open'))
+    await choose(user, within(dialog).getByLabelText('Process'), '0.20mm Standard @BBL H2C')
+    const start = await within(dialog).findByTestId('requote-and-print')
+    expect(start).toHaveTextContent('Print and update the quote…')
+    expect(within(dialog).queryByTestId('run-item-print')).toBeNull()
+    await waitFor(() => expect(start).toBeEnabled())
+    await user.click(start)
+
+    const confirm = await within(dialog).findByTestId('requote-confirm', {}, { timeout: 5000 })
+    expect(quoting).toHaveBeenCalledTimes(1)
+    const [, , body] = quoting.mock.calls[0]!
+    expect(body.choices).toMatchObject({ process_name: '0.20mm Standard @BBL H2C' })
+    const made = state.quotes.find((q) => q.order_item_id === ITEM_APPROVED && q.requotes_quote_id === agreed.id)!
+    expect(within(confirm).getByTestId('requote-row-Price')).toHaveTextContent(/\$/)
+    expect(within(confirm).getByTestId('requote-policy-absorb')).toHaveTextContent('(your setting)')
+    expect(within(confirm).getByRole('radio', { name: 'Keep the agreed price' })).toBeChecked()
+    expect(within(confirm).queryByTestId('requote-customer-untold')).toBeNull()
+
+    await user.click(within(confirm).getByRole('radio', { name: 'Charge the new price' }))
+    expect(within(confirm).getByTestId('requote-customer-untold')).toHaveTextContent('The customer is not told of the new price.')
+    expect(within(confirm).getByRole('link', { name: 'Tell the customer' })).toHaveAttribute('href', '#customer-contact')
+    await user.click(within(confirm).getByRole('radio', { name: 'Keep the agreed price' }))
+
+    await user.click(within(dialog).getByTestId('run-requote-print'))
+    await waitFor(() => expect(oneStep).toHaveBeenCalledTimes(1))
+    const [orderId, itemId, quoteId, sent] = oneStep.mock.calls[0]!
+    expect([orderId, itemId, quoteId]).toEqual([ORDER_ACCEPTED, ITEM_APPROVED, made.id])
+    expect(sent.price_policy).toBe('absorb')
+    expect(sent.choices).toMatchObject({ process_name: '0.20mm Standard @BBL H2C' })
+    // One slice quote, and no plain print.
+    expect(quoting).toHaveBeenCalledTimes(1)
+    expect(printed).not.toHaveBeenCalled()
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Print the line item' })).toBeNull())
+    expect(made.accepted).toBe(true)
+    expect(made.total_minor).toBe(agreed.total_minor)
+    expect(made.price_policy).toBe('absorb')
+  })
+
   // #9520 — the notice compares what `setup_differences` compares: a quote that recorded no
   // bed type was sliced on the default plate, so another plate is named.
   it("names a bed plate the quote did not record, and puts the quote's back", async () => {

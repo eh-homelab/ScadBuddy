@@ -176,7 +176,7 @@ func Candidates(ctx context.Context, q Querier, invoiceID string) ([]wire.LineCa
 	lines, err := collect(ctx, q, func(r pgx.Row) (candidateLine, error) {
 		var l candidateLine
 		var proposed []byte
-		if err := r.Scan(&l.position, &l.description, &l.sku, &l.colour, &l.itemID, &l.kind, &proposed); err != nil {
+		if err := r.Scan(&l.position, &l.description, &l.sku, &l.colour, &l.itemID, &l.kind, &proposed, &l.personal); err != nil {
 			return l, err
 		}
 		if proposed != nil {
@@ -186,20 +186,22 @@ func Candidates(ctx context.Context, q Querier, invoiceID string) ([]wire.LineCa
 			}
 		}
 		return l, nil
-	}, `SELECT l.position, l.description, l.sku, l.colour_code, l.item_id::text, i.kind_id, l.proposed_item
-		FROM invoice_lines l LEFT JOIN items i ON i.id = l.item_id WHERE l.invoice_id = $1::uuid ORDER BY l.position`, invoiceID)
+	}, `SELECT l.position, l.description, l.sku, l.colour_code, l.item_id::text, i.kind_id, l.proposed_item,
+		l.kind = 'personal' FROM invoice_lines l LEFT JOIN items i ON i.id = l.item_id WHERE l.invoice_id = $1::uuid ORDER BY l.position`, invoiceID)
 	if err != nil {
 		return nil, err
 	}
 	return candidatesOf(ctx, q, supplierID, lines)
 }
 
-// candidateLine is a line as its candidates read it: kind is its item's kind.
+// candidateLine is a line as its candidates read it: kind is its item's kind, and personal
+// says the line is a personal one, which has no candidates.
 type candidateLine struct {
 	position                  int
 	description               string
 	sku, colour, itemID, kind *string
 	proposed                  *wire.ProposedItem
+	personal                  bool
 }
 
 // NewLineCandidates is the candidates of lines not saved yet (an amend's new lines, #9277),
@@ -241,7 +243,7 @@ func NewLineCandidates(ctx context.Context, q Querier, invoiceID string, in []wi
 	return candidatesOf(ctx, q, supplierID, lines)
 }
 
-// candidatesOf is each line's candidates at the supplier.
+// candidatesOf is each line's candidates at the supplier; a personal line's are empty.
 func candidatesOf(ctx context.Context, q Querier, supplierID string, lines []candidateLine) ([]wire.LineCandidates, error) {
 	set, err := loadKinds(ctx, q)
 	if err != nil {
@@ -250,6 +252,10 @@ func candidatesOf(ctx context.Context, q Querier, supplierID string, lines []can
 	out := make([]wire.LineCandidates, 0, len(lines))
 	for _, l := range lines {
 		c := wire.LineCandidates{Position: l.position, Items: []wire.ItemMatch{}, Adopt: []wire.Adoptable{}}
+		if l.personal {
+			out = append(out, c)
+			continue
+		}
 		seen := map[string]bool{}
 		for _, m := range matchSQL {
 			value := ""

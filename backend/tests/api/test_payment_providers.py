@@ -42,7 +42,7 @@ def settings(settings: Settings, tmp_path: Path) -> Settings:
 
 def fake_status(client: TestClient) -> dict[str, Any]:
     """The fake provider's row; Stripe (#4958) is offered beside it."""
-    found = client.get("/api/v1/payments/providers").json()
+    found: list[dict[str, Any]] = client.get("/api/v1/payments/providers").json()
     return next(s for s in found if s["id"] == "fake")
 
 

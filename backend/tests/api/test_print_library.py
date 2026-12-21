@@ -1802,7 +1802,7 @@ def test_a_check_whose_fetch_runs_out_of_memory_is_refused_saying_how_to_bound_i
     assert check.json()["errors"] == [str(ReadOutOfMemoryError())]
     assert fetches == [89]
     [logged] = [r for r in caplog.records if "ran out of memory" in r.getMessage()]
-    assert logged.exc_info is not None and logged.exc_info[0] is MemoryError
+    assert logged.exc_info and logged.exc_info[0] is MemoryError
 
 
 @respx.mock
@@ -1833,7 +1833,7 @@ def test_a_check_that_runs_out_of_memory_in_its_preparation_is_refused_too(
     assert loads, "the catalogue's read was never reached"
     [logged] = [r for r in caplog.records if "ran out of memory" in r.getMessage()]
     assert logged.getMessage() == "print check ran out of memory preparing the run"
-    assert logged.exc_info is not None and logged.exc_info[0] is MemoryError
+    assert logged.exc_info and logged.exc_info[0] is MemoryError
 
 
 @respx.mock

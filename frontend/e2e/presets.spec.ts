@@ -64,6 +64,8 @@ test.describe('template presets', () => {
   test('Save as preset takes typing at once, keeps Tab inside, and gives focus back (#351)', async ({ page }) => {
     await page.goto('/m/name-keychain')
     const saveAs = page.getByRole('button', { name: 'Save as preset…' })
+    // Save as waits for the preset list's first read (#11138); a key press does not.
+    await expect(saveAs).toBeEnabled()
     await saveAs.focus()
     await page.keyboard.press('Enter')
     const dialog = page.getByRole('dialog', { name: 'Save as preset' })

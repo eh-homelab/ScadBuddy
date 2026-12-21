@@ -87,6 +87,7 @@ from scadbuddy.orders.models import (
     QuoteLine,
     QuoteSource,
     Reference,
+    RequotePrice,
     Revision,
     RevisionAnswer,
     Shipment,
@@ -251,7 +252,8 @@ _REVISION = (
 _QUOTE = (
     "id, order_item_id, created_at, source, accepted, sliced_sha256, sliced_blob_key, plates,"
     " lines, unit_cost_minor, unit_price_minor, quantity, total_minor, created_by, revision_id,"
-    " part_settings, printer, machine_rate_breakdown, choices, filament_plan, requotes_quote_id"
+    " part_settings, printer, machine_rate_breakdown, choices, filament_plan, requotes_quote_id,"
+    " price_policy, absorbed_minor"
 )
 _FULFILMENT = (
     "id, order_item_id, attempt, quantity, outcome, failure_reason, started_at, finished_at,"
@@ -1147,7 +1149,7 @@ class OrderStore:
             " LEFT JOIN filament_brands b ON b.id = t.brand_id"
             f" WHERE t.archived_at IS NULL ORDER BY t.number{' FOR UPDATE OF t' if lock else ''}"
         ).fetchall()
-        return [ImportType(**(row | {"key": tuple(row["key"])})) for row in rows]
+        return [ImportType(**{**row, "key": tuple(row["key"])}) for row in rows]
 
     def link_type(self, conn: Conn, type_id: UUID, filament_id: str | None) -> None:
         """Make spool type ``type_id`` name book row ``filament_id`` (``None``: none)."""
@@ -2156,6 +2158,34 @@ class OrderStore:
         ).fetchone()
         if row is None:
             raise LookupError(f"no quote {quote_id} of item {item_id}")
+        return Quote.model_validate(row)
+
+    def price_requote(
+        self,
+        conn: Conn,
+        quote_id: str,
+        policy: RequotePrice,
+        agreed: Quote | None,
+    ) -> Quote:
+        """Records how an accepted settings re-quote prices its item (#9090), in the
+        caller's transaction: with `absorb` its price becomes ``agreed``'s and
+        ``absorbed_minor`` keeps what its slice priced over that; with `update_charge` its
+        own price stands. `absorb` with no ``agreed`` quote keeps its own price."""
+        if policy == "absorb" and agreed is not None:
+            row = conn.execute(
+                "UPDATE order_item_quotes SET price_policy = 'absorb',"
+                " absorbed_minor = total_minor - %s, unit_price_minor = %s, total_minor = %s"
+                f" WHERE id = %s RETURNING {_QUOTE}",
+                (agreed.total_minor, agreed.unit_price_minor, agreed.total_minor, quote_id),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "UPDATE order_item_quotes SET price_policy = %s, absorbed_minor = NULL"
+                f" WHERE id = %s RETURNING {_QUOTE}",
+                (policy, quote_id),
+            ).fetchone()
+        if row is None:
+            raise LookupError(f"no quote {quote_id}")
         return Quote.model_validate(row)
 
     def drop_released_holds(self, holder_kind: str, quote_ids: Sequence[str]) -> list[str]:

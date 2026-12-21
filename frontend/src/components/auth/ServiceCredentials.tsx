@@ -81,6 +81,8 @@ export function ServiceCredentials() {
   /** Listed while folded: a live row, or one revoked in this view. */
   const kept = (row: ServiceCredentialView) => row.live || revokedHere.has(row.id)
   const shown = rows ?? listed.data ?? []
+  /** The first list read is out: an empty list is not yet "none issued". */
+  const loading = rows === null && listed.loading
   const callers = callerRows ?? callersListed.data
 
   const keepInView = (ids: string[]) => setRevokedHere((current) => new Set([...current, ...ids]))
@@ -206,7 +208,9 @@ export function ServiceCredentials() {
               </p>
             )}
             <ul className="divide-y rounded-md border" aria-label={`${label} credentials`}>
-              {own.length === 0 && <li className="px-3 py-2 text-sm text-muted-foreground">None issued.</li>}
+              {own.length === 0 && (
+                <li className="px-3 py-2 text-sm text-muted-foreground">{loading ? 'Loading credentials…' : 'None issued.'}</li>
+              )}
               {own.length > 0 && listedRows.length === 0 && (
                 <li className="px-3 py-2 text-sm text-muted-foreground">None live.</li>
               )}

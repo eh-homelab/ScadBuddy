@@ -279,6 +279,12 @@ class Settings(BaseSettings):
     pricing_labour_rate_per_hour: str = "0"
     pricing_usd_rate: str = "1"
     orders_thin_margin_percent: str = "15"
+    # SCADBUDDY_ORDER_REQUOTE_PRICE (#9090): what accepting a settings re-quote of an accepted
+    # item does to its price. `absorb` keeps the customer's agreed price and books the new
+    # quote's cost (the difference shows as absorbed); `update_charge` charges the new price.
+    # The print dialog and the quote's Accept start from it and may pick the other for one
+    # accept.
+    order_requote_price: Literal["absorb", "update_charge"] = "absorb"
     # Auto tax (#5281, storefront spec §9): the percent of an open order's items (and its
     # shipping charges, with `SCADBUDDY_ORDERS_TAX_SHIPPING`) added as one `tax` charge,
     # a decimal string at least 0 and below 100 (`SCADBUDDY_ORDERS_TAX_PERCENT`); "0" adds
@@ -1546,6 +1552,8 @@ APPLIES: Final[Mapping[str, Applies]] = MappingProxyType(
         "pricing_labour_rate_per_hour": "live",
         "pricing_usd_rate": "live",
         "orders_thin_margin_percent": "live",
+        # Read from the store by each settings re-quote's accept (#9090).
+        "order_requote_price": "live",
         # Read from the store by each recompute of an order's auto tax (#5281).
         "orders_tax_percent": "live",
         "orders_tax_shipping": "live",

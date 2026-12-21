@@ -45,8 +45,9 @@ const day = z.iso.date()
 
 const LINE_FIELDS =
   'A line is `{description, quantity, unit_price, line_subtotal?, line_tax?, sku?, colour_code?, kind?, item_id?, offer_id?, ' +
-  'pack_size?, received_units?, owed_units?, proposed_item?, adopt_ids?, received_at?}`. `kind` is `stock` (the default), `expense` or ' +
-  '`asset`. A stock line names its `item_id`, of any kind, or a `proposed_item` that the confirm makes; a good that is not ' +
+  'pack_size?, received_units?, owed_units?, proposed_item?, adopt_ids?, received_at?}`. `kind` is `stock` (the default), `expense`, ' +
+  '`asset` or `personal` (a private purchase on the receipt: in its total, out of spend and the metrics, no shipping; it names ' +
+  'no item and makes nothing). A stock line names its `item_id`, of any kind, or a `proposed_item` that the confirm makes; a good that is not ' +
   "filament is made only when a person confirms. `quantity` counts the packs billed; `pack_size` is the offer's, else 1; " +
   '`received_units` is what came, when it is not `quantity * pack_size`. `owed_units` is what is billed and still coming ' +
   '(a back-order): the confirm receives `received_units` only, and invoice_receive_owed receives the rest later at the ' +
@@ -644,6 +645,39 @@ const generic: Tool[] = [
   }),
 
   defineTool({
+    name: 'invoice_line_kind_set',
+    label: "Set an invoice line's kind",
+    description:
+      "Change a confirmed invoice line's kind (#9290): `personal` for a private purchase on the receipt, or `expense` to " +
+      'make a personal line a business expense again. The line keeps its amounts, item and offer, and no other line or ' +
+      'stock changes; a personal line is out of spend, the purchasing metrics and the supplier stats, and still in the ' +
+      "invoice's total. Answers the invoice. A line of that kind already answers the invoice with no change. 409 " +
+      '`invoice_not_confirmed` for a draft (its lines take any kind in invoice_upsert), `line_made_stock` for a stock or ' +
+      'asset line, `line_linked` for a line with links (remove them with invoice_line_links_set first); 404 ' +
+      '`invoice_not_found` or `invoice_line_not_found`. Only what the person says. Writes ScadBuddy only.',
+    input: z.object({
+      invoice_id: invoiceId,
+      line_id: lineId,
+      kind: z.enum(['personal', 'expense']).describe("The line's new kind"),
+    }),
+    risk: 'write',
+    source: SOURCE,
+    routes: ['POST /api/v1/inventory/invoices/{invoice_id}/lines/{line_id}/kind'],
+    summarize: ({ invoice_id, line_id, kind }) => `Mark line ${line_id} of invoice ${invoice_id} ${kind === 'personal' ? 'personal' : 'a business expense'}`,
+    handler: async ({ invoice_id, line_id, kind }, { backend, callKey }) =>
+      json(
+        await wrote(
+          backend.POST('/api/v1/inventory/invoices/{invoice_id}/lines/{line_id}/kind', {
+            params: { path: { invoice_id, line_id } },
+            body: { kind },
+            ...keyed(callKey, 'kind'),
+          }),
+          `mark line ${line_id} of invoice ${invoice_id} ${kind}`,
+        ),
+      ),
+  }),
+
+  defineTool({
     name: 'invoice_delete',
     label: 'Delete an invoice draft',
     description: 'Delete a draft invoice and its lines. 409 `invoice_confirmed` for a confirmed invoice. Only when the user asks. Writes ScadBuddy only.',
@@ -878,7 +912,8 @@ const generic: Tool[] = [
     description:
       "Each item's price per unit (and per kg for a filament item) at each supplier over time, one series per currency " +
       "and pack unit; the confirmed invoices' totals per supplier, month and currency; and their lines' allocated cost per " +
-      'supplier, month, currency and item kind (`kind_id` null for a line with no item), never converted. `since` and ' +
+      'supplier, month, currency and item kind (`kind_id` null for a line with no item), never converted. Personal lines are ' +
+      'left out of all three. `since` and ' +
       '`until` are dates (`YYYY-MM-DD`), both included; default the 365 days before today. 422 when `since` is after ' +
       '`until` or the range is longer than three years.',
     input: z.object({ since: day.optional(), until: day.optional() }),

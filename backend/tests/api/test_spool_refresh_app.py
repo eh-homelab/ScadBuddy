@@ -6,6 +6,7 @@ a run pulls Bambuddy's spools into ScadBuddy's own (#6261); no provider is refre
 from __future__ import annotations
 
 import asyncio
+from typing import Any
 
 import respx
 from fastapi.testclient import TestClient
@@ -82,7 +83,7 @@ def test_a_schedule_pulls_bambuddys_spools(settings: Settings) -> None:
     )
     # The recording's tag keys are scrubbed to one placeholder on six spools. Real tags
     # differ per spool, and since #6264 a second spool on a held tag is not pulled.
-    spools = [
+    spools: list[dict[str, Any]] = [
         {**spool, "tag_uid": f"{spool['id']:016X}", "tray_uuid": None}
         if spool.get("tag_uid")
         else spool

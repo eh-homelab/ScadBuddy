@@ -76,6 +76,7 @@ const CALLS: Record<string, Record<string, unknown>[]> = {
   invoice_amend: [{ invoice_id: INVOICE, subtotal: '10' }],
   invoice_receive_owed: [{ invoice_id: INVOICE, line_id: LINE, units: 2 }],
   invoice_line_links_set: [{ line_id: LINE, links: [{ entity: `printer:${ITEM}` }] }],
+  invoice_line_kind_set: [{ invoice_id: INVOICE, line_id: LINE, kind: 'personal' }],
   invoice_delete: [{ invoice_id: INVOICE }],
   invoice_review: [{}],
   shopping_list: [{}],
@@ -682,6 +683,23 @@ describe('owed units (#8778)', () => {
     expect(seen[1]?.key).toBe(seen[0]?.key)
     status = 202
     expect(firstText(await t.execute(input, ctx('call:s:2')))).toMatchObject({ still_running: true, operation_id: 'op-1' })
+  })
+
+  it('invoice_line_kind_set sends the kind with an Idempotency-Key (#9290)', async () => {
+    const seen: { key: string | null; body: unknown }[] = []
+    server.use(
+      http.post(`${INV}/invoices/${INVOICE}/lines/${LINE}/kind`, async ({ request }) => {
+        seen.push({ key: request.headers.get('Idempotency-Key'), body: await request.json() })
+        return HttpResponse.json({ id: INVOICE, lines: [] })
+      }),
+    )
+    const t = tool('invoice_line_kind_set')
+    expect(t.risk).toBe('write')
+    expect(() => t.parse({ invoice_id: INVOICE, line_id: LINE, kind: 'stock' })).toThrow()
+    const input = { invoice_id: INVOICE, line_id: LINE, kind: 'personal' }
+    expect(firstText(await t.execute(input, ctx('call:s:4')))).toMatchObject({ id: INVOICE })
+    expect(seen[0]?.key).toMatch(/^[0-9a-f]{64}:kind$/)
+    expect(seen[0]?.body).toEqual({ kind: 'personal' })
   })
 
   it('invoice_upsert takes owed_units on a line', async () => {

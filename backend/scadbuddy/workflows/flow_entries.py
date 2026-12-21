@@ -13,6 +13,12 @@ way, and the caller sees `TimeoutError`.
 Approvals the same way (the user's answer to plan open question 5): an outward call
 parked longer than its run's approval timeout is denied with `tool_approval`'s public
 deny, and the script sees `ToolApprovalDenied: timed out`.
+
+The waits here run in the task the harness runs `execute` in (`ProjectWorkflow`), which is
+neither the run's own task nor an Update handler's. A workflow cancel goes to the run's
+own task, the harness's turn loop, which ends: the run closes cancelled with the wait
+never resumed, and the flow-run sweep (`flows/sweep.py`) ends its row and its open tasks.
+Tests: `tests/flows/test_flow_cancel.py`.
 """
 
 import asyncio
