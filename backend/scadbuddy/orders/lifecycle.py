@@ -4979,7 +4979,8 @@ class Lifecycle:
         the rows with no lock and nothing written, for a check before a 202 (the one-step
         print of #9090). The quote the item already accepted passes as it is. Refused as
         :meth:`accept_quote` refuses it: `quote_not_found`, `order_on_hold`, `quote_stale`,
-        `requote_shop_accepts`, `item_locked` and the rest."""
+        `requote_shop_accepts`, `item_locked` and the rest; and `print_in_flight` while a
+        print of the item is in flight, as the run's claim would refuse it."""
         with self.store.transaction() as conn:
             order = self.store.order(order_id, conn=conn)
             if order is None:
@@ -4992,6 +4993,7 @@ class Lifecycle:
                 raise LifecycleError(
                     "quote_not_found", f"no quote {quote_id} of item {item_id}", not_found=True
                 )
+            self._none_in_flight(conn, item)
             if quote.accepted:
                 return quote
             if quote.source != "slice":

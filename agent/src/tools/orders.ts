@@ -2250,7 +2250,8 @@ export const orderTools: Tool[] = [
       'cost is booked, `absorbed_minor` the difference); `update_charge` charges the new price. Omitted, the ' +
       "shop's stored `order_requote_price` applies (get_settings). Neither tells the customer: after " +
       '`update_charge`, order_notify_customer drafts the notice. Refused `quote_stale` when the quote is not a ' +
-      'settings re-quote of the accepted one at the current design. Outward: it prints.',
+      'settings re-quote of the accepted one at the current design, `price_not_requote` for a manual or ' +
+      'archive quote, and `print_in_flight` while a print of the item is in flight. Outward: it prints.',
     input: z.object({
       order_id: orderId,
       item_id: itemId,
