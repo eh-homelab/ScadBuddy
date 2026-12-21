@@ -184,7 +184,14 @@ function stored(row: SeedInvoice): Stored {
 
 // -- the arithmetic (`internal/inventory/money`) ----------------------------------------------
 
-class MoneyError extends Error {}
+/** A refusal of the arithmetic: `mixed_line_tax`, or `invoice_math` (Go's `moneyRefusal`). */
+class MoneyError extends Error {
+  readonly code: 'mixed_line_tax' | 'invoice_math'
+  constructor(code: 'mixed_line_tax' | 'invoice_math', message: string) {
+    super(message)
+    this.code = code
+  }
+}
 
 /** `total` shared by `weights` by the largest remainder; equal shares when every weight is 0. */
 function spread(total: string, weights: string[]): string[] {
@@ -205,29 +212,27 @@ function spread(total: string, weights: string[]): string[] {
   return floors.map((floor) => fromScaled(floor, UNIT))
 }
 
+/** Each line's tax and the basis, as Go's `money.TaxPerLine`: the lines' own, or `tax` spread. */
+function taxPerLine(lines: Line[], tax: string): { taxes: string[]; basis: string } {
+  const subtotals = lines.map((line) => line.line_subtotal)
+  const given = lines.map((line) => (line.tax_basis === 'line' ? line.line_tax : null))
+  const set = given.filter((value) => value !== null)
+  if (set.length && set.length === given.length) return { taxes: set.map(money), basis: 'line' }
+  if (set.length) throw new MoneyError('mixed_line_tax', 'some lines give a tax and others do not')
+  if (cmpDecimals(tax, '0') > 0) {
+    const sum = subtotals.reduce(addDecimals)
+    if (cmpDecimals(sum, '0') === 0) throw new MoneyError('invoice_math', 'tax on a receipt whose lines cost nothing')
+    return { taxes: spread(tax, subtotals), basis: `receipt-wide ${divDecimal(mulDecimal(tax, 100), sum, 1)}%` }
+  }
+  return { taxes: subtotals.map(() => money('0')), basis: 'none' }
+}
+
 /** Tax, line totals and allocated costs of every line from the header and the lines' subtotals. */
 function recompute(invoice: Stored) {
   const lines = invoice.lines
   if (!lines.length) return
   const subtotals = lines.map((line) => line.line_subtotal)
-  const given = lines.map((line) => (line.tax_basis === 'line' ? line.line_tax : null))
-  const set = given.filter((value) => value !== null)
-  let taxes: string[]
-  let basis: string
-  if (set.length && set.length === given.length) {
-    taxes = set.map(money)
-    basis = 'line'
-  } else if (set.length) {
-    throw new MoneyError('some lines give a tax and others do not')
-  } else if (cmpDecimals(invoice.tax, '0') > 0) {
-    const sum = subtotals.reduce(addDecimals)
-    if (cmpDecimals(sum, '0') === 0) throw new MoneyError('tax on a receipt whose lines cost nothing')
-    taxes = spread(invoice.tax, subtotals)
-    basis = `receipt-wide ${divDecimal(mulDecimal(invoice.tax, 100), sum, 1)}%`
-  } else {
-    taxes = subtotals.map(() => money('0'))
-    basis = 'none'
-  }
+  const { taxes, basis } = taxPerLine(lines, invoice.tax)
   const totals = subtotals.map((subtotal, at) => addDecimals(subtotal, taxes[at]!))
   const shares = shippingShares(invoice.shipping, totals, lines.map((line) => line.kind === 'personal'))
   lines.forEach((line, at) => {
@@ -543,13 +548,13 @@ function numberTaken(supplierId: string, number: unknown, self?: string): Respon
   return taken ? problem(409, 'invoice_exists', 'the supplier has an invoice with that number', { existing_invoice_id: taken.id }) : null
 }
 
-/** Runs `recompute`, turning its refusal into the route's 422. */
-function worked(invoice: Stored): Response | null {
+/** Runs `work`, turning a refusal of the arithmetic into the route's 422. */
+function worked(work: () => void): Response | null {
   try {
-    recompute(invoice)
+    work()
     return null
   } catch (error) {
-    if (error instanceof MoneyError) return problem(422, 'mixed_line_tax', error.message)
+    if (error instanceof MoneyError) return problem(422, error.code, error.message)
     throw error
   }
 }
@@ -1140,7 +1145,7 @@ export const handlers = [
       updated_at: now(),
       lines: (lines as Record<string, unknown>[]).map((line, at) => newLine(id, line, at + 1)),
     }
-    const failed = worked(made)
+    const failed = worked(() => recompute(made))
     if (failed) return failed
     state.invoices.push(made)
     return HttpResponse.json(detailView(made), { status: 201 })
@@ -1178,7 +1183,7 @@ export const handlers = [
     for (const field of HEADER_MONEY) if (field in body) next[field] = money(String(body[field]))
     if ('number' in body) next.number = text(body.number) || null
     if ('note' in body) next.note = text(body.note) || null
-    const failed = worked(next)
+    const failed = worked(() => recompute(next))
     if (failed) return failed
     state.invoices[state.invoices.indexOf(row)] = next
     return HttpResponse.json(detailView(next))
@@ -1197,7 +1202,7 @@ export const handlers = [
     if (row.status === 'confirmed') return problem(409, 'invoice_confirmed', 'a confirmed invoice takes its note only; amend it to add lines')
     // The server's ReplaceLines leaves the invoice's updated_at as it was.
     const next: Stored = { ...row, lines: (body.lines as Record<string, unknown>[]).map((line, at) => newLine(row.id, line, at + 1)) }
-    const failed = worked(next)
+    const failed = worked(() => recompute(next))
     if (failed) return failed
     state.invoices[state.invoices.indexOf(row)] = next
     return HttpResponse.json(detailView(next))
@@ -1260,19 +1265,22 @@ export const handlers = [
     // A new line is received on the invoice's date unless it gives its own (#9277).
     const added = (lines as Record<string, unknown>[]).map((line, at) => newLine(row.id, { ...line, received_at: line.received_at ?? row.invoice_date }, row.lines.length + at + 1))
     const next: Stored = { ...row, subtotal, tax, shipping, total, lines: [...old.map((line) => ({ ...line })), ...added] }
-    const failed = worked(next)
-    if (failed) return failed
-    if (!respread) {
-      // The confirmed lines keep their allocation; what no line holds is spread over the new ones.
-      next.lines.forEach((line, at) => {
-        if (at < old.length) Object.assign(line, { allocated_cost: old[at]!.allocated_cost, line_tax: old[at]!.line_tax, line_total: old[at]!.line_total })
-      })
+    if (respread) {
+      const failed = worked(() => recompute(next))
+      if (failed) return failed
+    } else if (added.length) {
+      // The confirmed lines keep their tax and allocation. The header tax and shipping no
+      // confirmed line holds go on the new lines, the tax as a new line states it, the shipping
+      // on the new business lines only, as Go's `spreadNew`.
       const fresh = next.lines.slice(old.length)
-      // The header tax and shipping no confirmed line holds go on the new lines, the shipping on
-      // the new business lines only, as Go's `spreadNew`.
       const taxLeft = max0(subDecimals(tax, old.map((line) => line.line_tax).reduce(addDecimals, '0')))
       const heldShipping = old.map((line) => subDecimals(line.allocated_cost, line.line_total)).reduce(addDecimals, '0')
       const ship = max0(subDecimals(shipping, heldShipping))
+      let shares = { taxes: [] as string[], basis: '' }
+      const failed = worked(() => {
+        shares = taxPerLine(fresh, taxLeft)
+      })
+      if (failed) return failed
       const business = fresh.filter((line) => line.kind !== 'personal')
       if (business.length === 0 && cmpDecimals(ship, '0') > 0 && old.some((line) => line.kind !== 'personal')) {
         return problem(
@@ -1282,11 +1290,12 @@ export const handlers = [
           { shipping: ship },
         )
       }
-      const taxShares = spread(taxLeft, fresh.map((line) => line.line_subtotal))
+      const { taxes, basis } = shares
       fresh.forEach((line, at) => {
-        line.line_tax = money(taxShares[at]!)
-        line.line_total = money(addDecimals(line.line_subtotal, taxShares[at]!))
+        line.line_tax = money(taxes[at]!)
+        line.line_total = money(addDecimals(line.line_subtotal, taxes[at]!))
         line.allocated_cost = line.line_total
+        line.tax_basis = basis
       })
       const takers = business.length ? business : fresh
       const shipShares = spread(ship, takers.map((line) => line.line_total))
