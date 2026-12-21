@@ -8,6 +8,7 @@ from pathlib import Path
 
 import psycopg
 import pytest
+from psycopg.types.json import Jsonb
 
 from scadbuddy.bambuddy.uploads import (
     BambuddyUploadStore,
@@ -100,6 +101,42 @@ async def test_a_slice_of_a_file_no_longer_recorded_is_dropped(
     await uploads.record_sliced(OUTPUT, 11, SlicedCopy(id=21))
 
     assert await uploads.for_output(OUTPUT) == []
+
+
+@pytest.mark.requires_postgres
+async def test_a_recorded_native_slice_carries_its_slices_warnings(
+    uploads: BambuddyUploadStore,
+) -> None:
+    """#10167: a reprint that queues a native slice reads the warnings its slice row
+    recorded, from the newest completed row of its blob, and none for a slice with no row."""
+    await uploads.record(OUTPUT, copy(11))
+    await uploads.record_sliced(
+        OUTPUT, 11, SlicedCopy(id=21, preset_key="1", sliced_blob_key="blob-a")
+    )
+    await uploads.record_sliced(OUTPUT, 11, SlicedCopy(id=22, preset_key="1"))
+    rows = [
+        ("old", "completed", ["old warning"], "2026-12-01T00:00:00Z"),
+        ("new", "completed", ["Floating regions", "Large overhangs"], "2026-12-02T00:00:00Z"),
+        ("failed", "failed", ["not this"], "2026-12-03T00:00:00Z"),
+    ]
+    with uploads._pool.connection() as conn:
+        for workflow, state, warnings, finished in rows:
+            conn.execute(
+                "INSERT INTO native_slices (workflow_id, subject, library_file_id, plate_id,"
+                " preset_key, status, sliced_blob_key, warnings, finished_at)"
+                " VALUES (%s, %s, 11, 1, '1', %s, 'blob-a', %s, %s)",
+                (workflow, OUTPUT, state, Jsonb(warnings), finished),
+            )
+
+    found = await uploads.slices_of(OUTPUT, 11, "1")
+
+    assert {sliced.id: sliced.warnings for sliced in found} == {
+        21: ["Floating regions", "Large overhangs"],
+        22: None,
+    }
+    # Left out of a copy's answer, which never reads them.
+    [kept] = await uploads.for_output(OUTPUT)
+    assert all("warnings" not in sliced.model_dump() for sliced in kept.sliced)
 
 
 @pytest.mark.requires_postgres

@@ -158,10 +158,11 @@ class PrintSource(Protocol):
 
     async def recorded_slice(
         self, client: BambuddyClient | None, library_file_id: int, preset_key: str
-    ) -> int | None:
+    ) -> SlicedCopy | None:
         """A slice ScadBuddy already made of copy ``library_file_id`` with these presets
         (:meth:`record`) that Bambuddy still has, newest first: queued in place of
-        slicing again (#2671). ``None`` when there is none.
+        slicing again (#2671), with the warnings of the native slice it came from
+        (:attr:`SlicedCopy.warnings`, #10167). ``None`` when there is none.
 
         Matched on ``preset_key``, which leaves the filament colours out: a copy left
         uncoloured is shared by prints of other spools, so a reused slice keeps the
@@ -511,7 +512,7 @@ class PrintPipeline:
 
     async def recorded_slice(
         self: _Fetching, client: BambuddyClient | None, library_file_id: int, preset_key: str
-    ) -> int | None:
+    ) -> SlicedCopy | None:
         uploads = self.uploads
         if uploads is None:
             return None
@@ -547,7 +548,7 @@ class PrintPipeline:
             # 19db20ab1), but one uploaded before that read as a plain 3MF.
             sliced_kind = is_native_id(sliced.id) or is_sliced(file.file_type)
             if sliced_kind and file.file_hash == sliced.file_hash:
-                return sliced.id
+                return sliced
             if file.file_hash is None or file.file_hash == sliced.file_hash:
                 # No hash to compare, or the same file read as another type for now:
                 # nothing says the id holds another file, so the row stays (#3896). It
