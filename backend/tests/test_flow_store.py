@@ -1052,6 +1052,48 @@ async def test_a_run_has_one_activity_row_that_follows_it(jobs: JobProjection) -
     assert await _run_row(index) == ("succeeded", "user:a", None, None, True)
 
 
+async def test_a_reset_of_a_succeeded_run_opens_its_row_and_the_next_end_closes_it(
+    jobs: JobProjection,
+) -> None:
+    """#11115 review: ``reopen`` clears the end a finished row holds, the next end sets a
+    later one, and the sweep's follow of a new execution moves the row's run id."""
+    index = ActivityIndex(jobs.pool, events=None)
+    store = FlowStore(jobs.pool, activity=index)
+    definition = await define(store, "swap")
+    await store.insert_run(
+        FlowRecord(
+            run_id="r1",
+            definition_id=definition.id,
+            version=definition.version,
+            name=definition.name,
+            workflow_id="flow-r1",
+            workflow_run_id="wr1",
+            started_by={"kind": "browser", "principal": "user:a"},
+        )
+    )
+    await store.project(
+        ProjectionWrite(run_id="r1", workflow_run_id="wr1", status="succeeded", result="ok")
+    )
+    first = await index.get("flow_run:r1")
+    assert first is not None and first.status == "succeeded" and first.finished_at is not None
+
+    async def reset() -> str:
+        return "wr2"
+
+    await store.reset_run("r1", replaced="wr1", point=1, request_id="op1", reset=reset)
+    opened = await index.get("flow_run:r1")
+    assert opened is not None and opened.status != "succeeded" and opened.finished_at is None
+    await store.follow_run("r1", "wr3")
+    followed = await index.get("flow_run:r1")
+    assert followed is not None and followed.run_id == "wr3"
+    await store.project(
+        ProjectionWrite(run_id="r1", workflow_run_id="wr3", status="succeeded", result="ok")
+    )
+    again = await index.get("flow_run:r1")
+    assert again is not None and again.finished_at is not None
+    assert again.finished_at > first.finished_at
+
+
 async def test_a_runs_activity_row_names_an_agent_starter_and_the_sweeps_end(
     jobs: JobProjection,
 ) -> None:

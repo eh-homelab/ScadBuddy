@@ -1342,12 +1342,8 @@ class FlowStore:
 
     def _announce(self, conn: Connection[DictRow], run: Run) -> None:
         """The run's activity row and its ``flow_run.changed`` event, after every other write
-        of the transaction: both take the event log's lock. A Reset opens the row again
-        (``reopen``): the run's row lock orders these writes."""
-        if self.activity is not None:
-            self.activity.upsert_in(
-                conn, lambda: row_of(run), attribution=attribution_of(run.started_by), reopen=True
-            )
+        of the transaction: both take the event log's lock."""
+        self._index(conn, run)
         if self.events is not None:
             self.events.publish_in(
                 conn,
@@ -1640,12 +1636,23 @@ class FlowStore:
             self._announce(conn, run)
         return run
 
-    def _follow_run(self, run_id: str, workflow_run_id: str) -> None:
-        with self._pool.connection() as conn:
-            conn.execute(
-                "UPDATE workflow_runs SET workflow_run_id = %s, updated_at = now() WHERE id = %s",
-                (workflow_run_id, run_id),
+    def _index(self, conn: Connection[DictRow], run: Run) -> None:
+        """The run's own activity row (#11115). A Reset opens the row again (``reopen``):
+        the run's row lock orders these writes."""
+        if self.activity is not None:
+            self.activity.upsert_in(
+                conn, lambda: row_of(run), attribution=attribution_of(run.started_by), reopen=True
             )
+
+    def _follow_run(self, run_id: str, workflow_run_id: str) -> None:
+        with self._pool.connection() as conn, conn.transaction():
+            row = conn.execute(
+                "UPDATE workflow_runs SET workflow_run_id = %s, updated_at = now() WHERE id = %s"
+                f" RETURNING {_RUN}",
+                (workflow_run_id, run_id),
+            ).fetchone()
+            if row is not None:
+                self._index(conn, Run.model_validate(row))
 
     def _delete_run(self, run_id: str) -> bool:
         with self._pool.connection() as conn, conn.transaction():
