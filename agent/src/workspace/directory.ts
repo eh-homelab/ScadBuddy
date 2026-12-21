@@ -810,11 +810,15 @@ export class SessionDirectory {
       base.set(file.path, read.sha256)
       out.written.push(file.path)
     }
+    // As `#place` and `#writeBack`: while a Monitor command runs here, nothing is removed; the
+    // next pull after it stops removes the file.
+    const monitored = this.#monitors.has(sessionId.toLowerCase())
     for (const [rel, digest] of [...base]) {
       if (held.has(rel)) continue
       const here = await entryAt(dir, rel)
       if (here.kind === 'none') base.delete(rel)
       else if (here.kind === 'file' && here.sha256 === digest) {
+        if (monitored) continue
         await removeDirFile(dir, rel)
         base.delete(rel)
         out.removed.push(rel)
