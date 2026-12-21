@@ -170,6 +170,9 @@ overrides:
   monaco-editor>dompurify: 3.5.1
   minimatch@>=11.0.6 <11.0.10: 11.0.10
 
+patchedDependencies:
+  vitest@5.1.2: c5eb3ab71d14e5a9ae818fc335e901c4bf1f8299db247fc3f2aad12102f472d6
+
 importers:
 
   .:
@@ -279,7 +282,7 @@ importers:
         version: 4.3.5(vite@8.4.4(@types/node@26.6.12)(jiti@2.7.0))
       '@testing-library/jest-dom':
         specifier: ^8.0.0
-        version: 8.0.0(@testing-library/dom@10.4.2)(vitest@5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.12)(jsdom@31.3.0)(msw@3.0.11(@types/node@26.6.12)(graphql@16.14.2)(supports-color@10.2.2)(typescript@6.0.3)(vite@8.4.4(@types/node@26.6.12)(jiti@2.7.0)))(vite@8.4.4(@types/node@26.6.12)(jiti@2.7.0)))
+        version: 8.0.0(@testing-library/dom@10.4.2)(vitest@5.1.2(patch_hash=c5eb3ab71d14e5a9ae818fc335e901c4bf1f8299db247fc3f2aad12102f472d6)(@opentelemetry/api@1.10.0)(@types/node@26.6.12)(jsdom@31.3.0)(msw@3.0.11(@types/node@26.6.12)(graphql@16.14.2)(supports-color@10.2.2)(typescript@6.0.3)(vite@8.4.4(@types/node@26.6.12)(jiti@2.7.0)))(vite@8.4.4(@types/node@26.6.12)(jiti@2.7.0)))
       '@testing-library/react':
         specifier: ^16.3.3
         version: 16.3.3(@testing-library/dom@10.4.2)(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -339,7 +342,7 @@ importers:
         version: 8.4.4(@types/node@26.6.12)(jiti@2.7.0)
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.12)(jsdom@31.3.0)(msw@3.0.11(@types/node@26.6.12)(graphql@16.14.2)(supports-color@10.2.2)(typescript@6.0.3)(vite@8.4.4(@types/node@26.6.12)(jiti@2.7.0)))(vite@8.4.4(@types/node@26.6.12)(jiti@2.7.0))
+        version: 5.1.2(patch_hash=c5eb3ab71d14e5a9ae818fc335e901c4bf1f8299db247fc3f2aad12102f472d6)(@opentelemetry/api@1.10.0)(@types/node@26.6.12)(jsdom@31.3.0)(msw@3.0.11(@types/node@26.6.12)(graphql@16.14.2)(supports-color@10.2.2)(typescript@6.0.3)(vite@8.4.4(@types/node@26.6.12)(jiti@2.7.0)))(vite@8.4.4(@types/node@26.6.12)(jiti@2.7.0))
 
 packages:
 
@@ -4922,7 +4925,7 @@ snapshots:
       picocolors: 1.1.1
       pretty-format: 27.5.1
 
-  '@testing-library/jest-dom@8.0.0(@testing-library/dom@10.4.2)(vitest@5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.12)(jsdom@31.3.0)(msw@3.0.11(@types/node@26.6.12)(graphql@16.14.2)(supports-color@10.2.2)(typescript@6.0.3)(vite@8.4.4(@types/node@26.6.12)(jiti@2.7.0)))(vite@8.4.4(@types/node@26.6.12)(jiti@2.7.0)))':
+  '@testing-library/jest-dom@8.0.0(@testing-library/dom@10.4.2)(vitest@5.1.2(patch_hash=c5eb3ab71d14e5a9ae818fc335e901c4bf1f8299db247fc3f2aad12102f472d6)(@opentelemetry/api@1.10.0)(@types/node@26.6.12)(jsdom@31.3.0)(msw@3.0.11(@types/node@26.6.12)(graphql@16.14.2)(supports-color@10.2.2)(typescript@6.0.3)(vite@8.4.4(@types/node@26.6.12)(jiti@2.7.0)))(vite@8.4.4(@types/node@26.6.12)(jiti@2.7.0)))':
     dependencies:
       '@adobe/css-tools': 4.5.0
       '@testing-library/dom': 10.4.2
@@ -4932,7 +4935,7 @@ snapshots:
       picocolors: 1.1.1
       redent: 3.0.0
     optionalDependencies:
-      vitest: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.12)(jsdom@31.3.0)(msw@3.0.11(@types/node@26.6.12)(graphql@16.14.2)(supports-color@10.2.2)(typescript@6.0.3)(vite@8.4.4(@types/node@26.6.12)(jiti@2.7.0)))(vite@8.4.4(@types/node@26.6.12)(jiti@2.7.0))
+      vitest: 5.1.2(patch_hash=c5eb3ab71d14e5a9ae818fc335e901c4bf1f8299db247fc3f2aad12102f472d6)(@opentelemetry/api@1.10.0)(@types/node@26.6.12)(jsdom@31.3.0)(msw@3.0.11(@types/node@26.6.12)(graphql@16.14.2)(supports-color@10.2.2)(typescript@6.0.3)(vite@8.4.4(@types/node@26.6.12)(jiti@2.7.0)))(vite@8.4.4(@types/node@26.6.12)(jiti@2.7.0))
 
   '@testing-library/react@16.3.3(@testing-library/dom@10.4.2)(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
     dependencies:
@@ -6318,7 +6321,7 @@ snapshots:
       jiti: 2.7.0
       napi-windows-process-start-time: 0.1.0
 
-  vitest@5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.12)(jsdom@31.3.0)(msw@3.0.11(@types/node@26.6.12)(graphql@16.14.2)(supports-color@10.2.2)(typescript@6.0.3)(vite@8.4.4(@types/node@26.6.12)(jiti@2.7.0)))(vite@8.4.4(@types/node@26.6.12)(jiti@2.7.0)):
+  vitest@5.1.2(patch_hash=c5eb3ab71d14e5a9ae818fc335e901c4bf1f8299db247fc3f2aad12102f472d6)(@opentelemetry/api@1.10.0)(@types/node@26.6.12)(jsdom@31.3.0)(msw@3.0.11(@types/node@26.6.12)(graphql@16.14.2)(supports-color@10.2.2)(typescript@6.0.3)(vite@8.4.4(@types/node@26.6.12)(jiti@2.7.0)))(vite@8.4.4(@types/node@26.6.12)(jiti@2.7.0)):
     dependencies:
       '@types/chai': 5.2.3
       '@vitest/mocker': 5.1.2(msw@3.0.11(@types/node@26.6.12)(graphql@16.14.2)(supports-color@10.2.2)(typescript@6.0.3)(vite@8.4.4(@types/node@26.6.12)(jiti@2.7.0)))(vite@8.4.4(@types/node@26.6.12)(jiti@2.7.0))
