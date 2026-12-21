@@ -825,7 +825,9 @@ AMEND_REFUSALS = (
     "`invoice_line_refused`; a refusal of one new line's step keeps its own code, and its "
     "message names the line; `invoice_line_over_adopted` (with `line_id`) for a line that "
     "adopts more stock than it received; `zero_cost_line_needs_value` (with `positions` and "
-    "`type_cost_positions`) for a $0 line it adds or changes with no values in `zero_cost`",
+    "`type_cost_positions`) for a $0 line it adds or changes with no values in `zero_cost`; "
+    "`invoice_personal_shipping` (with `shipping`) when, without `respread`, every new line is "
+    "personal, a confirmed line is not, and shipping is left that no confirmed line holds",
 )
 
 AMEND_DESCRIPTION = (

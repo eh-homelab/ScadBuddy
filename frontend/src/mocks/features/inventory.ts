@@ -4,7 +4,7 @@ import type { components } from '../../api/schema'
 import { mockSettings } from '../handlers'
 import { itemKeysInUse, marksOf, rowPropertiesRefusal, saveRowProperties, schemaProblem } from './entities'
 import { filamentItemRows, locationExists, mockTypes, typeInfo } from './filament'
-import { seedPurchasingOffers, supplierById } from './purchasing'
+import { personalLineIds, seedPurchasingOffers, supplierById } from './purchasing'
 import { SUPPLIER } from './purchasingSeed'
 import { INVENTORY } from './inventorySeed'
 import { BROWSER, fieldProblem, now, problem, PROBLEMS as ORDER_PROBLEMS, state as orders } from './orders/state'
@@ -489,8 +489,14 @@ function round4(a: string, b: string): string {
   return fromScaled(negative ? -q : q, 4)
 }
 
+/** The offer's price points but a personal line's, as Go's `costing.NotPersonal` keeps them. */
+function pricePointsOf(offerId: string): MockPrice[] {
+  const personal = personalLineIds()
+  return inventoryMock.prices.filter((p) => p.offer_id === offerId && !(p.invoice_line_id && personal.has(p.invoice_line_id)))
+}
+
 function latestPrice(offerId: string): S['OfferPricePoint'] | null {
-  const newest = inventoryMock.prices.filter((p) => p.offer_id === offerId).sort(newestFirst)[0]
+  const newest = pricePointsOf(offerId).sort(newestFirst)[0]
   return newest ? answerPrice(newest) : null
 }
 
@@ -965,12 +971,9 @@ export function newOffer(fields: Partial<MockOffer> & { item_id: string; supplie
   return inventoryMock.offers.find((o) => o.id === made.id)!
 }
 
-/** An offer's price points, newest first. */
+/** An offer's price points, newest first, but a personal line's. */
 export function offerPrices(offerId: string): S['OfferPricePoint'][] {
-  return inventoryMock.prices
-    .filter((p) => p.offer_id === offerId)
-    .sort(newestFirst)
-    .map(answerPrice)
+  return pricePointsOf(offerId).sort(newestFirst).map(answerPrice)
 }
 
 /** Every price point, oldest first (Go's `costing.OldestFirst`), for the metrics. */
@@ -1288,10 +1291,7 @@ export const handlers = [
     answer(request, () => {
       if (!inventoryMock.offers.some((o) => o.id === p.id)) throw new Refused(404, 'offer_not_found', `no offer '${String(p.id)}'`)
       return {
-        prices: inventoryMock.prices
-          .filter((x) => x.offer_id === p.id)
-          .sort(newestFirst)
-          .map(answerPrice),
+        prices: offerPrices(String(p.id)),
       }
     }),
   ),

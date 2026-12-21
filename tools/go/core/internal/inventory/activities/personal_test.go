@@ -1,10 +1,13 @@
 package activities
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/costing"
 )
 
 // A personal invoice line (#9290): a private purchase on a business receipt. It counts in
@@ -274,4 +277,79 @@ func TestAnAmendsPersonalLineTakesNoShipping(t *testing.T) {
 			personalLine("Putty", "40"),
 		}})
 	same(t, field(linesOf(got), "allocated_cost"), "60.0000", "50.0000", "40.0000")
+}
+
+// An amend whose new lines are all personal has no new line to take the shipping the
+// confirmed lines do not hold, and a personal line takes none while the invoice has a
+// business line: 409 invoice_personal_shipping, and nothing changes. A respread puts that
+// shipping on the confirmed business line.
+func TestAnAmendOfOnlyPersonalLinesPutsNoShippingOnThem(t *testing.T) {
+	f := newFixture(t)
+	sid := supplier(f, "Acme")
+	bolt := item(f, "hardware", "M3 bolt")
+	invoice := untaxed(f, sid, map[string]any{"description": "M3 bolts", "quantity": 1, "unit_price": "60", "item_id": bolt})
+	confirmInvoice(f, id(invoice))
+	body := map[string]any{"subtotal": "100", "tax": "0", "shipping": "10", "total": "110",
+		"lines": []any{personalLine("Putty", "40")}}
+	got := f.refused("inventory.InvoiceAmend", 409, "invoice_personal_shipping", p("invoice_id", id(invoice)), body)
+	if got["shipping"] != "10.0000" {
+		t.Fatalf("%v", got)
+	}
+	read := f.read("/invoices/"+id(invoice), 200)
+	if read["total"] != "60.0000" || len(linesOf(read)) != 1 {
+		t.Fatalf("%v", read)
+	}
+	body["respread"] = true
+	got = amend(f, id(invoice), body)
+	same(t, field(linesOf(got), "allocated_cost"), "70.0000", "40.0000")
+}
+
+// A line marked personal sets no price of its offer: the offer's newest price, its price
+// history, the item's price history, the supplier's price sheet and costing's newest price
+// all skip the line's invoice price point, and take it again once the line is an expense again.
+func TestAPersonalLineSetsNoOfferPrice(t *testing.T) {
+	f := newFixture(t)
+	bolt, invoice := confirmedExpense(f)
+	expense := linesOf(invoice)[1]
+	o := str(expense["offer_id"])
+	manual := id(price(f, o, "35", "2026-10-01"))
+	invoicePoint := func() string {
+		f.t.Helper()
+		var pp string
+		if err := f.pool.QueryRow(context.Background(), `SELECT id::text FROM offer_price_points WHERE invoice_line_id = $1::uuid`,
+			id(expense)).Scan(&pp); err != nil {
+			f.t.Fatal(err)
+		}
+		return pp
+	}()
+	check := func(newest string, history ...any) {
+		f.t.Helper()
+		if latest := f.read("/offers/"+o, 200)["latest_price"].(map[string]any); latest["id"] != newest {
+			f.t.Fatalf("latest %v, want %s", latest, newest)
+		}
+		same(f.t, field(listOf(f.read("/offers/"+o+"/prices", 200), "prices"), "id"), history...)
+		itemPoints := []any{}
+		for _, pp := range listOf(f.read("/items/"+bolt+"/prices", 200), "prices") {
+			if pp["offer_id"] == o {
+				itemPoints = append(itemPoints, pp["id"])
+			}
+		}
+		same(f.t, itemPoints, history...)
+		sheet := []any{}
+		for _, r := range listOf(f.read("/suppliers/"+str(invoice["supplier_id"])+"/price-sheet", 200), "rows") {
+			if offer, _ := r["offer"].(map[string]any); offer["id"] == o {
+				sheet = append(sheet, r["newest"].(map[string]any)["id"])
+			}
+		}
+		same(f.t, sheet, newest)
+		got, err := costing.NewestPrices(context.Background(), f.pool, []string{o})
+		if err != nil || got[0] == nil || got[0].ID != newest {
+			f.t.Fatalf("costing %+v %v, want %s", got[0], err, newest)
+		}
+	}
+	check(invoicePoint, invoicePoint, manual)
+	lineKind(f, id(invoice), id(expense), "personal")
+	check(manual, manual)
+	lineKind(f, id(invoice), id(expense), "expense")
+	check(invoicePoint, invoicePoint, manual)
 }

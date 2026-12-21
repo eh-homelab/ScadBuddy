@@ -363,10 +363,14 @@ export function supplierById(id: string): { id: string; name: string; archived_a
 /** Code-point order, as Go and Postgres compare these strings here. */
 const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
 
+/** The ids of every personal invoice line (#9290): their price points set no offer's price. */
+export const personalLineIds = (): Set<string> =>
+  new Set(state.invoices.flatMap((invoice) => invoice.lines.filter((line) => line.kind === 'personal').map((line) => line.id)))
+
 /** `GET /inventory/metrics/purchasing` from `since` to `until`, both included; archived suppliers and offers count. */
 function purchasingMetrics(since: string, until: string): S['InventoryPurchasingMetrics'] {
   const series = new Map<string, S['InventoryPriceSeries']>()
-  const personal = new Set(state.invoices.flatMap((invoice) => invoice.lines.filter((line) => line.kind === 'personal').map((line) => line.id)))
+  const personal = personalLineIds()
   for (const price of allPrices().filter((one) => since <= one.on_date && one.on_date <= until && !(one.invoice_line_id && personal.has(one.invoice_line_id)))) {
     const offer = offerRow(price.offer_id)
     const item = offer ? purchasingItem(offer.item_id) : undefined

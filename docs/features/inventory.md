@@ -190,7 +190,8 @@ It has a date and a source (`invoice` with its invoice line, or `manual`). A man
 comes from `inventory.PriceAdd`; an invoice confirm writes an `invoice` point for each line
 with an offer (`tools/go/core/internal/inventory/store/confirm.go`). The newest by date, then
 by when it was written, then by id, in any currency, is the offer's price
-(`tools/go/core/internal/costing/prices.go` `NewestPrices`; #9301). Its price per unit and per
+(`tools/go/core/internal/costing/prices.go` `NewestPrices`; #9301); a personal line's point is
+never one (see "A personal line"). Its price per unit and per
 kg are worked out exactly and rounded once, to four places, half to even (`costing.PerUnit`,
 `costing.PerKg`). Python reads the newest points through `inventory.Cost` with `offers`
 (`backend/scadbuddy/inventory/pricer.py`): the spool page's suppliers and the price per kg
@@ -227,12 +228,17 @@ remainder (`internal/inventory/money`).
 `personal`. It counts in the invoice's total, so the invoice still reconciles. It keeps the tax
 it is charged (its own line tax, or its share of the receipt-wide tax), and it takes no
 shipping: the shipping goes onto the other lines only, or is shared among the lines when every
-line is personal (`store/invoice_lines.go` `allocate`). It names no item, offer or proposed
+line is personal (`store/invoice_lines.go` `allocate`). An amend without `respread` whose new
+lines are all personal is refused when the invoice has a business line and the amend leaves
+shipping that no confirmed line holds (409 `invoice_personal_shipping`, with `shipping`,
+`store/amend.go` `spreadNew`); a respread puts that shipping on the business lines. It names no item, offer or proposed
 item, adopts nothing and owes nothing (422 `bad_input`). The confirm makes nothing of it: no
 stock, no item, no offer and no price point. It takes no links (409 `line_personal`) and has no
 candidates. The purchasing metrics leave it out: spend is the invoice's total less its personal
 lines' `allocated_cost`, the spend by kind skips it, and the price series skip a price point of
-a personal line. A supplier's stats leave it out of `spend`. The receiving matcher and the
+a personal line. Such a point (an expense line marked personal keeps its own) sets no offer's
+price: an offer's newest price, its and its item's price history, a supplier's price sheet and
+costing's newest price leave it out (`costing.NotPersonal`). A supplier's stats leave it out of `spend`. The receiving matcher and the
 invoice import's receive skip it, as they skip an expense line.
 
 A confirmed invoice's expense line becomes personal, and a personal line an expense again,
