@@ -98,6 +98,7 @@ const INVENTORY_MESSAGES: Record<string, string> = {
   line_linked: 'This line has links. Remove its links first: a personal or stock line takes none.',
   line_not_expense: 'Only an expense line can be made stock or an asset. This line is not an expense.',
   line_made_stock: 'This line made stock, so it cannot be marked personal.',
+  invoice_personal_shipping: 'Every new line is personal, and a personal line takes no shipping, so the new shipping goes on no line. Add a business line, or re-spread over all lines.',
   link_currency: 'That order is in another currency than the invoice. Link the line to an order in the same currency.',
   link_order_not_submitted: 'That order is a storefront cart that has not been submitted yet. Link the line to a submitted order.',
   link_consumer_twice: 'Two links reach the same printer or order. Keep one link for each.',

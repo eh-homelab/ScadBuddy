@@ -41,7 +41,8 @@ import (
 // (#10937): printer_not_found (404). A personal line (#9290): line_personal (409, its
 // links' refusal), and a confirmed line's kind change's line_made_stock (409, with kind),
 // line_linked (409, with links) and, for a line made stock or asset (#9291),
-// line_not_expense (409, with kind).
+// line_not_expense (409, with kind), and the amend's invoice_personal_shipping (409, with
+// shipping: shipping that only new personal lines could take).
 var Codes = map[string]int{
 	// 404
 	"kind_not_found": 404, "item_not_found": 404, "lot_not_found": 404, "unit_not_found": 404,
@@ -59,6 +60,7 @@ var Codes = map[string]int{
 	"invoice_line_refused": 409, "invoice_line_over_adopted": 409, "invoice_not_confirmed": 409, "link_currency": 409, "link_order_not_submitted": 409,
 	"spool_refused": 409, "spool_type_refused": 409, "zero_cost_line_needs_value": 409, "more_than_owed": 409,
 	"cursor_stale": 409, "line_personal": 409, "line_made_stock": 409, "line_linked": 409, "line_not_expense": 409,
+	"invoice_personal_shipping": 409,
 	// 422
 	"kind_cycle": 422, "bad_quantity": 422, "bad_property_schema": 422, "bad_entity_ref": 422,
 	"unknown_entity_kind": 422, "steps_invalid": 422, "class_changed": 422, "class_open": 422,

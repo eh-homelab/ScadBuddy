@@ -639,7 +639,7 @@ same way, `vite.config.ts`).
   (debounced, `invoiceLines.ts` checks them first). A line names an item of any kind (`ItemPicker`, or
   "New item"), its offer, packs and pack size (billed units), and the units received, with the free or
   short gap. Confirm waits for an item, named or proposed, on every line but an expense or a personal one, the shop's currency and `reconciles`.
-  A confirmed invoice keeps only its note, its file and each line's links; "Amend" (`AmendDialog`)
+  A confirmed invoice keeps only its note, its file, each line's links and an expense or personal line's kind ("Mark as personal" / "Mark as business expense", #9290); "Amend" (`AmendDialog`)
   changes its amounts and adds lines. A unit test
   that uploads a file answers the `/file` part itself (jsdom's `FormData` does not reach msw;
   `InvoiceUpload.test.tsx`). The Shopping list tab (`ShoppingListTab`) adds any item or a

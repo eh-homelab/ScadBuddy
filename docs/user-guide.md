@@ -635,7 +635,8 @@ draft and its lines. It never removes stock.
 ![A confirmed invoice](images/purchasing-invoice-confirmed.png)
 
 A confirmed invoice keeps its amounts. You can still edit its note, its file and each
-line's links. When a receipt has lines the first confirm did not hold (for example, you
+line's links, and mark an expense line as personal (or a personal line as a business
+expense again). When a receipt has lines the first confirm did not hold (for example, you
 typed only the filament from a large store receipt), click **Amend**.
 
 ![The Amend dialog with the rest of a receipt](images/purchasing-amend.png)

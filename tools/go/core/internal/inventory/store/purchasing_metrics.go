@@ -41,7 +41,7 @@ func PurchasingMetrics(ctx context.Context, q Querier, since, until string) (wir
 		LEFT JOIN filament_spool_types t ON t.item_id = o.item_id
 		JOIN suppliers s ON s.id = o.supplier_id
 		LEFT JOIN invoice_lines il ON il.id = pp.invoice_line_id
-		WHERE pp.on_date BETWEEN $1::date AND $2::date AND il.kind IS DISTINCT FROM 'personal'
+		WHERE pp.on_date BETWEEN $1::date AND $2::date AND `+costing.NotPersonal+`
 		ORDER BY upper(i.name), i.id, upper(s.name), o.supplier_id, pp.currency, o.pack_uom,
 			`+costing.OldestFirst, since, until)
 	if err != nil {
