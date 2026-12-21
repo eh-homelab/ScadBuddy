@@ -71,7 +71,7 @@ CACHE_BYTES_MAX_AGE = 300.0
 
 
 async def refresh_store_metrics(state: AppState) -> None:
-    # A scrape every 15-30s would otherwise walk the whole local store each time.
+    # A scrape every 15-30s would otherwise read the whole store's usage each time.
     usage = await asyncio.to_thread(
         store_usage, state.store, state.config, max_age=STORE_USAGE_MAX_AGE
     )
