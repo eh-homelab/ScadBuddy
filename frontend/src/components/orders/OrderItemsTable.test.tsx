@@ -604,8 +604,13 @@ describe('OrderItemsTable · the items card (#4955)', () => {
       await user.click(await screen.findByRole('menuitem', { name: 'Quote from a slice…' }))
       await screen.findByRole('dialog', { name: 'Name Keychain' })
       await waitFor(() => expect(scrolled).toContain('item-section-quote'))
+      await screen.findByRole('dialog', { name: 'Quote from a slice' })
+      // Escape closes the top layer only: the slice dialog first, then the drawer under it.
       await user.keyboard('{Escape}')
-      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Name Keychain' })).toBeNull())
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Quote from a slice', hidden: true })).toBeNull())
+      expect(screen.getByRole('dialog', { name: 'Name Keychain', hidden: true })).toBeInTheDocument()
+      await user.keyboard('{Escape}')
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Name Keychain', hidden: true })).toBeNull())
       scrolled.length = 0
       await user.click(within(row(ITEM_DRAFT)).getByRole('button', { name: 'Row actions' }))
       await user.click(await screen.findByRole('menuitem', { name: 'Open details' }))
