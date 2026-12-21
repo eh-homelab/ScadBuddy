@@ -718,7 +718,7 @@ including `inventory_lot_recost` (Ruling 8). None reaches Bambuddy.
 | Purchasing reads | `purchasing_metrics`, `cost_per_unit` |
 | Lots | `inventory_lot_receive`, `inventory_lot_update`, `inventory_lot_recost`, `inventory_lot_break_down` |
 | Units | `inventory_unit_receive`, `inventory_term_receive`, `inventory_unit_update`, `inventory_unit_status` |
-| Moves | `inventory_move_list`, `inventory_move_use`, `inventory_move_count` |
+| Moves | `inventory_move_list`, `inventory_move_use`, `inventory_move_count`, `inventory_move_record`, `inventory_move_kind_list`, `inventory_move_kind_upsert` |
 | Operations | `inventory_operation_get` (reads a write that answered 202 "still working") |
 
 `invoice_confirm`, `invoice_amend` and `invoice_receive_owed` are `outward`: they make stock and
