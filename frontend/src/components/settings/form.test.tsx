@@ -1,6 +1,6 @@
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { describe, expect, it } from 'vitest'
 import { ChoiceSelect, SuggestInput } from './form'
 
@@ -20,6 +20,16 @@ function Suggest() {
 
 const options = () => screen.getAllByRole('option').map((option) => option.textContent)
 
+/** Shows `Suggest` once a timer fires, outside act, as a page does when its read lands. */
+function SuggestLater() {
+  const [shown, setShown] = useState(false)
+  useEffect(() => {
+    const timer = setTimeout(() => setShown(true), 10)
+    return () => clearTimeout(timer)
+  }, [])
+  return shown ? <Suggest /> : null
+}
+
 describe('SuggestInput (#3671)', () => {
   it('narrows the suggestions to what is typed, as a datalist did', async () => {
     const user = userEvent.setup()
@@ -37,6 +47,20 @@ describe('SuggestInput (#3671)', () => {
     expect(screen.getByRole('combobox', { name: 'Model' })).toHaveValue('claude-sonnet')
     await user.click(screen.getByRole('button', { name: 'Suggested models' }))
     expect(options()).toHaveLength(3)
+  })
+
+  it('keeps its suggestions button from the first render, so a click at once opens the list (#11257)', async () => {
+    const user = userEvent.setup()
+    render(<SuggestLater />)
+    const button = await screen.findByRole('button', { name: 'Suggested models' })
+    await user.click(button)
+    expect(button.isConnected).toBe(true)
+    expect(button).toHaveAttribute('aria-expanded', 'true')
+    expect(options()).toEqual(['claude-opus', 'claude-sonnet', 'claude-haiku'])
+
+    await user.click(button)
+    expect(screen.queryByRole('option')).toBeNull()
+    expect(button).toHaveFocus()
   })
 
   it('says when nothing matches', async () => {
