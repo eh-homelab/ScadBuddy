@@ -282,6 +282,48 @@ describe.skipIf(skip !== undefined)(`a session's working directory${skip ? ` (sk
     dirs.done(turn)
   })
 
+  /** A placement that could not read `a.txt`'s newer bytes, so it left the older copy. */
+  async function staleTurn(id: string): Promise<{ dirs: SessionDirectory; turn: Awaited<ReturnType<SessionDirectory['place']>> }> {
+    let down = false
+    const flaky = new Proxy(files, {
+      get(target, prop, receiver) {
+        if (prop === 'read' && down) return () => Promise.reject(new WorkspaceError('unavailable', 'the blob store is down'))
+        const value = Reflect.get(target, prop, receiver) as unknown
+        return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value
+      },
+    })
+    const dirs = new SessionDirectory(flaky, await root())
+    await files.write(ws(id), 'a.txt', Buffer.from('old'))
+    dirs.done(await dirs.place(id))
+    await files.write(ws(id), 'a.txt', Buffer.from('new'))
+    down = true
+    const turn = await dirs.place(id)
+    down = false
+    expect(await readFile(path.join(turn.dir, 'a.txt'), 'utf8')).toBe('old')
+    return { dirs, turn }
+  }
+
+  it("the record's delete of a file the placement could not read removes its older copy, and the write-back offers nothing (#11254)", async () => {
+    const id = await session()
+    const { dirs, turn } = await staleTurn(id)
+    await files.delete(ws(id), 'a.txt')
+    expect(await dirs.pull(turn)).toEqual({ written: [], removed: ['a.txt'], conflicts: [] })
+    expect(existsSync(path.join(turn.dir, 'a.txt'))).toBe(false)
+    expect(await dirs.writeBack(turn)).toMatchObject({ written: [], deleted: [] })
+    expect(await files.stat(ws(id), 'a.txt')).toBeUndefined()
+    dirs.done(turn)
+  })
+
+  it('a turn that deleted the older copy a placement left gets a conflict, not the record\'s newer bytes (#11254)', async () => {
+    const id = await session()
+    const { dirs, turn } = await staleTurn(id)
+    await rm(path.join(turn.dir, 'a.txt'))
+    await files.write(ws(id), 'a.txt', Buffer.from('newer'))
+    expect(await dirs.pull(turn)).toEqual({ written: [], removed: [], conflicts: ['a.txt'] })
+    expect(existsSync(path.join(turn.dir, 'a.txt'))).toBe(false)
+    dirs.done(turn)
+  })
+
   it('a pull names a conflict once while neither copy changes, and again when one does (#8360)', async () => {
     const id = await session()
     const dirs = new SessionDirectory(files, await root())
