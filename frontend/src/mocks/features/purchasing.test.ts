@@ -531,6 +531,7 @@ describe('the purchasing mocks (#9006 K3)', () => {
     const mixed = await refusal(amendInvoice(INVOICE.CONFIRMED_A, body([{ ...hooks, line_tax: '0.1' }, hooks])))
     expect(mixed.status).toBe(422)
     expect(mixed.problem).toMatchObject({ code: 'mixed_line_tax' })
+    expect(mixed.detail).toBe("every line gives a line_tax, or none does and the invoice's tax is spread")
     const amended = await amendInvoice(INVOICE.CONFIRMED_A, body([{ ...hooks, line_tax: '0.1' }, { ...hooks, line_tax: '0.3' }]))
     expect(amended.lines.slice(-2).map((line) => [line.line_tax, line.tax_basis, line.allocated_cost])).toEqual([
       ['0.1000', 'line', '4.1000'],
