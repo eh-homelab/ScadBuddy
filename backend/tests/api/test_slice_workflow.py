@@ -32,6 +32,7 @@ from temporalio.exceptions import CancelledError
 from scadbuddy.api.deps import STATE_ATTR
 from scadbuddy.bambuddy.client import client_for
 from scadbuddy.bambuddy.dispatch import SlicePlan
+from scadbuddy.bambuddy.filaments import FILAMENT_PARTS_SKIPPED
 from scadbuddy.bambuddy.models import PresetRef
 from scadbuddy.core.settings import Settings
 from scadbuddy.library.settings_store import S3Settings
@@ -66,7 +67,6 @@ from scadbuddy.store.content_models import BlobScope
 from scadbuddy.store.s3 import S3ContentBackend
 from scadbuddy.workflows.commands import SHORT_TASK_TIMEOUT
 from scadbuddy.workflows.slicing import SLICE_RETRY, SliceWorkflow
-from scadbuddy.workflows.slicing_activities import FILAMENT_PARTS_SKIPPED
 from scadbuddy.workflows.slicing_models import SLICE_PLATE, SliceWorkflowInput
 from tests.api.test_send import API, configure
 from tests.bambuddy.test_part_settings import without_model_settings
