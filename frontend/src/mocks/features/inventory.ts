@@ -456,7 +456,7 @@ export const unitByNumber = (number: number): { id: string; code: string; name: 
   const unit = inventoryMock.units.find((u) => u.number === number)
   if (!unit) return undefined
   const named = unit.name.trim() || inventoryMock.items.find((i) => i.id === unit.item_id)?.name
-  return { id: unit.id, code: unit.code, name: [named, unit.serial].filter(Boolean).join(' '), archived: ['retired', 'scrapped', 'sold'].includes(unit.status) }
+  return { id: unit.id, code: unit.code, name: [named, unit.serial].filter(Boolean).join(' '), archived: ['retired', 'scrapped', 'sold', 'ended'].includes(unit.status) }
 }
 
 /** The kind a K-<number> code names (`codes/resolve.py`), or undefined. */

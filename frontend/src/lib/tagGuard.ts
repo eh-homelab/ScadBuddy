@@ -60,7 +60,7 @@ export const backupKeeps = (holds: TagHolds) => holds.kind !== 'raw_data'
 export const isOpenPrintTag = (record: WireRecord) => record.media_type?.trim().toLowerCase() === OPENPRINTTAG
 
 /** The noun of each code prefix, as `resolvedCode.ts` `codeLabel` names the thing. */
-const PREFIX_NOUN: Record<string, string> = { L: 'Place', S: 'Spool', T: 'Type', I: 'Item', K: 'Kind' }
+const PREFIX_NOUN: Record<string, string> = { L: 'Place', S: 'Spool', T: 'Type', I: 'Item', K: 'Kind', U: 'Unit' }
 
 /** A typed code, as `backend/scadbuddy/codes/parse.py` `parse_code` reads it: any case, the dash optional. */
 function parseCode(text: string): { prefix: string; number: number } | null {

@@ -65,6 +65,13 @@ func TestAUnitCodeResolvesAndASpoolsUnitDoesNot(t *testing.T) {
 		got.Name == nil || *got.Name != itemName+" SN7" || got.Code != "U-"+strconv.Itoa(number) {
 		t.Fatalf("%+v %v", got, err)
 	}
+	// #11244: an ended service term counts as gone, as a sold unit does.
+	if _, err := pool.Exec(ctx, `UPDATE stock_units SET status = 'ended' WHERE id = $1::uuid`, unitID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Resolve(ctx, pool, "U-"+strconv.Itoa(number)); err != nil || got == nil || !got.Archived {
+		t.Fatalf("ended: %+v %v", got, err)
+	}
 	if _, err := pool.Exec(ctx, `UPDATE stock_units SET status = 'sold' WHERE id = $1::uuid`, unitID); err != nil {
 		t.Fatal(err)
 	}
