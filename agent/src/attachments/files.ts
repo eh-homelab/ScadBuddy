@@ -27,7 +27,7 @@ export function withAttachmentNote(context: string | undefined, attached: readon
   const paths = [...byPath(attached).keys()].join(', ')
   const note =
     `The images attached to this message are also written to the session's workspace and working directory: ${paths}. ` +
-    "A path that is not there was refused by the workspace's caps."
+    'A path that is not there could not be written to the workspace (its caps, or a failed write); the image itself is in this message.'
   return context ? `${note}\n\n${context}` : note
 }
 
