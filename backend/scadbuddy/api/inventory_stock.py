@@ -222,7 +222,8 @@ async def adjust_lot(
         "of its own: a kit bought as one line becomes its parts. Each new lot has origin "
         "`break_down`, names the lot it came from (`source_lot_id`) and keeps its place, "
         "received date and currency. The cost given up (`qty` times the lot's unit cost) is "
-        "shared by the contents' `cost_share`, or by their quantities when none is given; a "
+        "shared by the contents' `cost_share`, given on every content or on none, or by "
+        "their quantities when none is given; a "
         "lot of unknown cost gives contents of unknown cost. A new lot names no invoice "
         "line, so the source lot stays the line's stock."
     ),

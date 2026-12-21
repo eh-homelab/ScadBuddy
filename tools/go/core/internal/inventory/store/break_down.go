@@ -22,7 +22,10 @@ const breakDownContentsMax = 50
 // source lot (source_lot_id), with the source lot's place, received_at and currency, and
 // a break_down move that brings its qty in. The cost the source lot gives up (qty times
 // its unit cost) is shared by the contents' cost_share weights, or by their quantities
-// when none is given; a source of unknown cost gives contents of unknown cost. Refusals:
+// when none is given; every content gives one or none does. The content of least quantity
+// with a share above 0 takes what the rounding of the others leaves, so the moves net to
+// zero when that rest over its quantity has at most six places. A source of unknown cost gives
+// contents of unknown cost. Refusals:
 // lot_not_found, lot_empty, bad_input, bad_quantity (qty past the lot's on hand too), and
 // for an item that is not counted in lots wrong_counting or step_not_applicable.
 //
@@ -106,6 +109,22 @@ func BreakDown(ctx context.Context, tx pgx.Tx, lotID string, in wire.BreakDownIn
 		FROM stock_lots WHERE id = $1::uuid`, lotID).Scan(&place, &currency, &foreign, &received); err != nil {
 		return wire.BreakDown{}, err
 	}
+	total := new(big.Rat).Mul(qty, src.Cost)
+	var foreignTotal *big.Rat
+	if foreign != nil {
+		foreignTotal = new(big.Rat).Mul(qty, numeric(*foreign))
+	}
+	rest := restTaker(parts, shares)
+	unitCosts, err := shareOut(total, parts, shares, weights, rest)
+	if err != nil {
+		return wire.BreakDown{}, err
+	}
+	var foreignCosts []*big.Rat
+	if foreignTotal != nil {
+		if foreignCosts, err = shareOut(foreignTotal, parts, shares, weights, rest); err != nil {
+			return wire.BreakDown{}, err
+		}
+	}
 	out := wire.BreakDown{Lots: []wire.Lot{}, Moves: []wire.Move{}}
 	gone, err := (move{Item: src.ItemID, Lot: &src.ID, Kind: "break_down", Qty: new(big.Rat).Neg(qty), Cost: src.Cost,
 		Unknown: src.Unknown, Reason: in.Note, By: by}).write(ctx, tx)
@@ -113,22 +132,11 @@ func BreakDown(ctx context.Context, tx pgx.Tx, lotID string, in wire.BreakDownIn
 		return wire.BreakDown{}, err
 	}
 	out.Moves = append(out.Moves, gone)
-	total := new(big.Rat).Mul(qty, src.Cost)
-	var foreignTotal *big.Rat
-	if foreign != nil {
-		foreignTotal = new(big.Rat).Mul(qty, numeric(*foreign))
-	}
 	for i, c := range in.Contents {
-		// Each content's unit cost: its share of what the source gives up, per unit.
-		per := func(of *big.Rat) *big.Rat {
-			r := new(big.Rat).Mul(of, shares[i])
-			r.Quo(r, weights)
-			return six(r.Quo(r, parts[i]))
-		}
-		unitCost := per(total)
+		unitCost := unitCosts[i]
 		var foreignCost *string
-		if foreignTotal != nil {
-			foreignCost = ptrTo(arg(per(foreignTotal)))
+		if foreignCosts != nil {
+			foreignCost = ptrTo(arg(foreignCosts[i]))
 		}
 		var id string
 		if err := tx.QueryRow(ctx, `INSERT INTO stock_lots (item_id, location_id, received_qty, on_hand, unit_cost_minor,
@@ -157,11 +165,61 @@ func BreakDown(ctx context.Context, tx pgx.Tx, lotID string, in wire.BreakDownIn
 	return out, nil
 }
 
+// restTaker is the content that takes what the rounding of the others leaves: the one of
+// least quantity among those whose share is above 0, the first of them on a tie.
+func restTaker(parts, shares []*big.Rat) int {
+	at := -1
+	for i := range parts {
+		if shares[i].Sign() > 0 && (at < 0 || parts[i].Cmp(parts[at]) < 0) {
+			at = i
+		}
+	}
+	return at
+}
+
+// shareOut is each content's unit cost of total: its share of total over its quantity, in six
+// places, but the rest taker's, which is what the others' amounts leave of total's, over its
+// quantity.
+func shareOut(total *big.Rat, parts, shares []*big.Rat, weights *big.Rat, rest int) ([]*big.Rat, error) {
+	left, err := amount(big.NewRat(1, 1), total)
+	if err != nil {
+		return nil, err
+	}
+	costs := make([]*big.Rat, len(parts))
+	for i := range parts {
+		if i == rest {
+			continue
+		}
+		r := new(big.Rat).Mul(total, shares[i])
+		r.Quo(r, weights)
+		costs[i] = six(r.Quo(r, parts[i]))
+		a, err := amount(parts[i], costs[i])
+		if err != nil {
+			return nil, err
+		}
+		left.Sub(left, a)
+	}
+	if left.Sign() < 0 {
+		left.SetInt64(0)
+	}
+	costs[rest] = six(left.Quo(left, parts[rest]))
+	return costs, nil
+}
+
 // checkBreakDown checks the input's shape: 1 to breakDownContentsMax contents, each with an
-// item id, and the note's length.
+// item id, a cost_share on every content or on none, and the note's length.
 func checkBreakDown(in wire.BreakDownInput) error {
 	if len(in.Contents) == 0 || len(in.Contents) > breakDownContentsMax {
 		return badInput("contents has 1 to %d items, not %d", breakDownContentsMax, len(in.Contents))
+	}
+	shared := 0
+	for _, c := range in.Contents {
+		if c.CostShare != nil {
+			shared++
+		}
+	}
+	if shared > 0 && shared < len(in.Contents) {
+		return badInput("give every content a cost_share, or none: %d of %d have one", shared, len(in.Contents))
 	}
 	seen := map[string]bool{}
 	for _, c := range in.Contents {

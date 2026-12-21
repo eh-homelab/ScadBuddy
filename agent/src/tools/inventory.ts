@@ -506,7 +506,7 @@ export const inventoryTools = [
       "the lot (all it has on hand when absent) leaves stock with a `break_down` move, not a `use`; each content's lot " +
       "has origin `break_down`, names the lot it came from (`source_lot_id`, and the line it was bought on as " +
       "`source_invoice_line_id`) and keeps the lot's place, received date and currency. The cost given up is shared by " +
-      "each content's `cost_share`, or by the contents' quantities when none is given. The lot's item and every content " +
+      "each content's `cost_share` (on every content or on none), or by the contents' quantities when none is given. The lot's item and every content " +
       'are counted in lots. 409 `lot_empty` when the lot has nothing on hand; 422 `bad_quantity` for a `qty` past it. ' +
       'Writes ScadBuddy only.' +
       INVENTORY_UI_PATH_NOTE,
@@ -518,7 +518,9 @@ export const inventoryTools = [
           z.object({
             item_id: id('A content item\'s id, counted in lots'),
             qty: positive,
-            cost_share: decimal.optional().describe("This content's weight in the cost; its quantity when absent"),
+            cost_share: decimal
+              .optional()
+              .describe("This content's weight in the cost; its quantity when absent. Give it on every content or on none"),
           }),
         )
         .min(1)
