@@ -278,12 +278,12 @@ describe.skipIf(cliMissing !== undefined)(`credential fallback against a fake en
     expect(error).toBeInstanceOf(Error)
     expect(callsWith(TOKEN_B)).toHaveLength(0)
     expect(reports.map((r) => r.outcome.class)).toEqual(['ok'])
-    // Claude Code 2.1.314 sends it twice more on the same credential, first without
-    // the token-count beta, then without the display beta too, and its messages do
-    // not show it: no `api_retry`.
+    // Claude Code 2.1.352 sends it twice more on the same credential, first as it
+    // was, then with its optional betas off (the token-count and display betas among
+    // them), and its messages do not show it: no `api_retry`.
     expect(callsWith(TOKEN_A).map((c) => [tokenCount(c), displayUpdates(c)])).toEqual([
       [true, true],
-      [false, true],
+      [true, true],
       [false, false],
     ])
     expect(messages.filter((m) => m.type === 'system' && m.subtype === 'api_retry')).toEqual([])
