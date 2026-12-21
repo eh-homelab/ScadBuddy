@@ -2552,6 +2552,8 @@ function PrintPickerFor({
    */
   const handingKey = JSON.stringify([checkRequest, sentPriced, support, designInputs, acceptedFixes])
   const handingHeld = refusedFor !== null && refusedFor === handingKey
+  /** #9476 — a new quote opens on the last slice quote's setup: until it is applied, the choices are not yet its. */
+  const quoteSeedPending = quoting && quote?.seed != null && !seedDone
   /** The footer's estimate: the plate the preview shows, as the preview pane says it. */
   const footerEstimate = sliced ? slicedEstimate(sliced, previewPlate, filaments, single ?? 'all') : previewSlice.result
   const footerCost = useSliceCost(footerEstimate, plan)
@@ -2568,6 +2570,9 @@ function PrintPickerFor({
             : itemPrint && itemSeed !== null && !seedDone
               ? // #9762 — an item's Print waits for the quote's setup (`run-item-print`).
                 "Loading the accepted quote's setup…"
+              : quoteSeedPending
+                ? // #11111 — Quote waits for the last slice quote's setup (`run-quote`).
+                  "Loading the last quote's setup…"
               : runRefuses
                 ? (check.verdict?.errors?.[0] ?? null)
                 : printerHold !== null
@@ -2615,7 +2620,7 @@ function PrintPickerFor({
               type="button"
               // As Print: an empty slot is said, not sent (#6885).
               onClick={() => guardMissing(() => void runQuote())}
-              disabled={handingHolds || unpriced}
+              disabled={handingHolds || unpriced || quoteSeedPending}
               data-testid="run-quote"
               {...USER_ONLY}
             >

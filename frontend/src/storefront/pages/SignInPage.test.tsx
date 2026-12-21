@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { screen, waitFor } from '@testing-library/react'
+import type { UserEvent } from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { useLocation } from 'react-router'
 import { describe, expect, it } from 'vitest'
@@ -29,6 +30,13 @@ function Where() {
   return <output data-testid="where">{`${location.pathname}${location.hash}`}</output>
 }
 
+/** Clicks a send button once it is enabled: each waits for the bot check's site key read. */
+async function press(user: UserEvent, name: string) {
+  const button = screen.getByRole('button', { name })
+  await waitFor(() => expect(button).toBeEnabled())
+  await user.click(button)
+}
+
 function page(route = '/account/sign-in') {
   return renderPage(
     <>
@@ -51,7 +59,7 @@ describe('SignInPage', () => {
     const { user } = page()
     expect(screen.queryByLabelText('Code')).toBeNull()
     await user.type(screen.getByLabelText('Email'), ' ada@example.com ')
-    await user.click(screen.getByRole('button', { name: 'Send me a code' }))
+    await press(user, 'Send me a code')
     expect(
       await screen.findByText('We emailed a code to ada@example.com. It can take a few minutes to arrive.'),
     ).toHaveAttribute('role', 'status')
@@ -70,7 +78,7 @@ describe('SignInPage', () => {
       }),
     )
     const { user } = page()
-    await user.click(screen.getByRole('button', { name: 'Send me a code' }))
+    await press(user, 'Send me a code')
     expect(await screen.findByRole('alert')).toHaveTextContent('Enter your email address.')
     expect(posted).toBe(false)
   })
@@ -81,7 +89,7 @@ describe('SignInPage', () => {
     )
     const { user } = page()
     await user.type(screen.getByLabelText('Email'), 'ada@example.com')
-    await user.click(screen.getByRole('button', { name: 'Send me a code' }))
+    await press(user, 'Send me a code')
     expect((await screen.findByRole('alert')).textContent).toBe('Too many codes asked for. Try again in 300 seconds.')
     expect(screen.queryByLabelText('Code')).toBeNull()
   })
@@ -89,7 +97,7 @@ describe('SignInPage', () => {
   it('names only the address the code went to', async () => {
     const { user } = page()
     await user.type(screen.getByLabelText('Email'), 'a@example.com')
-    await user.click(screen.getByRole('button', { name: 'Send me a code' }))
+    await press(user, 'Send me a code')
     expect(await screen.findByText(/We emailed a code to a@example.com\./)).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Send me a new code' }))
     await user.clear(screen.getByLabelText('Email'))
@@ -102,7 +110,7 @@ describe('SignInPage', () => {
   it('drops the note when the address changes on the code step', async () => {
     const { user } = page()
     await user.type(screen.getByLabelText('Email'), 'a@example.com')
-    await user.click(screen.getByRole('button', { name: 'Send me a code' }))
+    await press(user, 'Send me a code')
     expect(await screen.findByText(/We emailed a code to a@example.com\./)).toBeInTheDocument()
     await user.type(screen.getByLabelText('Email'), 'x')
     expect(screen.queryByText(/We emailed a code to/)).toBeNull()
@@ -123,13 +131,13 @@ describe('SignInPage', () => {
     )
     const { user } = page()
     await user.type(screen.getByLabelText('Email'), 'ada@example.com')
-    await user.click(screen.getByRole('button', { name: 'Send me a code' }))
+    await press(user, 'Send me a code')
     expect(await screen.findByRole('button', { name: 'I have a code' })).toBeDisabled()
     answer()
     expect(await screen.findByLabelText('Code')).toBeInTheDocument()
 
     await user.type(screen.getByLabelText('Code'), CODE)
-    await user.click(screen.getByRole('button', { name: 'Sign in' }))
+    await press(user, 'Sign in')
     expect(await screen.findByRole('button', { name: 'Send me a new code' })).toBeDisabled()
     answer()
     await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent(/^\/account$/))
@@ -163,7 +171,7 @@ describe('SignInPage', () => {
     await user.click(screen.getByRole('button', { name: 'I have a code' }))
     await user.type(screen.getByLabelText('Email'), 'ada@example.com')
     await user.type(screen.getByLabelText('Code'), CODE)
-    await user.click(screen.getByRole('button', { name: 'Sign in' }))
+    await press(user, 'Sign in')
     await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent(/^\/account$/))
     expect(sent).toEqual({ email: 'ada@example.com', code: CODE })
   })
@@ -173,7 +181,7 @@ describe('SignInPage', () => {
     await user.click(screen.getByRole('button', { name: 'I have a code' }))
     await user.type(screen.getByLabelText('Email'), 'ada@example.com')
     await user.type(screen.getByLabelText('Code'), 'nope')
-    await user.click(screen.getByRole('button', { name: 'Sign in' }))
+    await press(user, 'Sign in')
     expect(await screen.findByRole('alert')).toHaveTextContent('That code did not sign you in.')
     expect(screen.getByTestId('where')).toHaveTextContent(/^\/account\/sign-in$/)
   })
@@ -186,7 +194,7 @@ describe('SignInPage', () => {
     await user.click(screen.getByRole('button', { name: 'I have a code' }))
     await user.type(screen.getByLabelText('Email'), 'ada@example.com')
     await user.type(screen.getByLabelText('Code'), CODE)
-    await user.click(screen.getByRole('button', { name: 'Sign in' }))
+    await press(user, 'Sign in')
     expect((await screen.findByRole('alert')).textContent).toBe('Too many wrong codes. Try again in 120 seconds.')
   })
 })

@@ -221,7 +221,7 @@ describe('PaymentRequests (#4957)', () => {
   it('offers a By hand choice with one provider connected, and asks with no provider', async () => {
     const { user } = await setup()
     await user.click(await screen.findByRole('button', { name: 'Request payment' }))
-    await choose(user, screen.getByRole('combobox', { name: 'Provider' }), 'By hand')
+    await choose(user, await screen.findByRole('combobox', { name: 'Provider' }), 'By hand')
     await user.click(screen.getByRole('button', { name: 'Request' }))
     expect(await screen.findByText('Record the payment below when it arrives')).toBeInTheDocument()
     expect(state.paymentRequests.at(-1)?.provider).toBeNull()

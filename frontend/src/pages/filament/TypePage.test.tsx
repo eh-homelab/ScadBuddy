@@ -246,7 +246,8 @@ describe('the type page', () => {
     )
     await user.type(await screen.findByLabelText('Colour name'), 'x')
     await user.click(screen.getByRole('button', { name: 'Save type' }))
-    await screen.findByRole('status')
+    // The edit is held until the saved type is read again; then the page has nothing unsaved.
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Fill from slicer profile' })).toBeEnabled())
     await user.click(screen.getByRole('link', { name: 'Away' }))
     expect(await screen.findByText('Elsewhere')).toBeInTheDocument()
   })
@@ -555,6 +556,8 @@ describe('the 3DFP id and fetch (#6625)', () => {
       expect(await screen.findByText('Fill the required properties first: mpn.')).toBeVisible()
       expect(screen.getByLabelText('mpn')).toHaveAttribute('aria-invalid', 'true')
       await user.type(screen.getByLabelText('mpn'), 'A00-W1')
+      // The refused save reads the type again before Save takes another click.
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Save type' })).toBeEnabled())
       await user.click(screen.getByRole('button', { name: 'Save type' }))
       await waitFor(() => expect(entityMock.properties.get(`spool_type:${T.JADE}`)?.map((p) => [p.key, p.value])).toEqual([['mpn', 'A00-W1']]))
       expect(patches.at(-1)).toEqual({ note: 'x', properties: { mpn: 'A00-W1' } })

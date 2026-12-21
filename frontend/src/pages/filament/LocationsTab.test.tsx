@@ -1,6 +1,6 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, onTestFinished } from 'vitest'
 import { listLocations, upsertLocation } from '../../api/filament'
 import { L, LK, spoolId } from '../../mocks/features/filament/seed'
 import { seedUnknownTray } from '../../mocks/features/filament/unknownTrays'
@@ -11,11 +11,13 @@ import { choose, optionsOf } from '../../test/select'
 import { LocationsTab } from './LocationsTab'
 
 const tree = () => screen.findByRole('list', { name: 'Locations' })
-const place = async (id: string) => {
-  const found = within(await tree()).getAllByRole('listitem').find((item) => item.dataset.place === id)
-  if (!found) throw new Error(`no place ${id}`)
-  return found
-}
+/** The place's row, once the list shows it: a filter's change reads the list again. */
+const place = (id: string) =>
+  waitFor(async () => {
+    const found = within(await tree()).getAllByRole('listitem').find((item) => item.dataset.place === id)
+    if (!found) throw new Error(`no place ${id}`)
+    return found
+  })
 
 describe('the Locations tab', () => {
   it('links to the printer labels', async () => {
@@ -105,8 +107,19 @@ describe('the Locations tab', () => {
     await user.click(within(await place(L.DRY_BOX)).getByRole('button', { name: 'Edit Dry box 1' }))
     // A change to save: an untouched form sends nothing (#9837).
     await user.type(await screen.findByLabelText('Name'), ' old')
+    // Active hides the place at once and reads the list again without it. Nothing on screen
+    // changes when that read lands, so the test waits for the load's reads to be answered.
+    const answered = new Set<string>()
+    const onAnswer = ({ request }: { request: Request }) => {
+      const url = new URL(request.url)
+      if (request.method === 'GET' && !url.searchParams.has('include_archived')) answered.add(url.pathname)
+    }
+    server.events.on('response:mocked', onAnswer)
+    onTestFinished(() => server.events.removeListener('response:mocked', onAnswer))
     await user.click(screen.getByRole('button', { name: 'Active' }))
     await waitFor(() => expect(within(screen.getByRole('list', { name: 'Locations' })).queryByText('Dry box 1')).toBeNull())
+    await waitFor(() => expect([...answered]).toEqual(expect.arrayContaining(['/api/v1/filament/locations', '/api/v1/filament/catalog/location-kinds', '/api/v1/filament/spools'])))
+    await act(async () => {})
     await user.click(screen.getByRole('button', { name: 'Save' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('That place is no longer in the list')
     expect(JSON.stringify(await listLocations({ includeArchived: true })).split('"name":"Dry box 1"')).toHaveLength(2)

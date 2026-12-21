@@ -472,7 +472,8 @@ describe('MachineRates actuals (#5774)', () => {
     await user.click(within(panel).getByRole('button', { name: 'Save machine rate' }))
     await waitFor(() => expect(machineRateEvents(GARAGE)[0]?.name).toBe('Hardened nozzle'))
 
-    await user.click(within(panel).getByRole('button', { name: 'Remove wear part Hardened nozzle' }))
+    // The form shows the saved rename once the view's read after the save lands.
+    await user.click(await within(panel).findByRole('button', { name: 'Remove wear part Hardened nozzle' }))
     await user.click(within(panel).getByRole('button', { name: 'Save machine rate' }))
     expect(await within(panel).findByTestId('orphaned')).toHaveTextContent('Events kept for rows removed: Hardened nozzle (1 replacement)')
   })
@@ -574,8 +575,11 @@ describe('MachineRates actuals follow-up (#6665)', () => {
         ),
       ),
     )
+    // The panel's own view read stamps the read time too, so "just now" can show before the press.
+    const before = within(panel).getByTestId('events-read').querySelector('time')?.getAttribute('datetime')
     await user.click(within(panel).getByRole('button', { name: 'Read from Bambuddy' }))
-    await waitFor(() => expect(within(panel).getByTestId('events-read')).toHaveTextContent('Last read just now'))
+    await waitFor(() => expect(within(panel).getByTestId('events-read').querySelector('time')?.getAttribute('datetime')).not.toBe(before))
+    expect(within(panel).getByTestId('events-read')).toHaveTextContent('Last read just now')
     expect(within(panel).queryByText(/Bambuddy did not answer\. The rate uses/)).not.toBeInTheDocument()
   })
 

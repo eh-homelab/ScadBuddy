@@ -39,7 +39,8 @@ describe('DepositSuggestions (#4961)', () => {
     // Shown, not recorded.
     expect(screen.getByTestId('paid')).toHaveTextContent('0')
     await user.click(within(list).getByRole('button', { name: 'Record this deposit as payment' }))
-    expect(await screen.findByTestId('paid')).toHaveTextContent('2500')
+    // The order's read after the record shows the payment and drops the suggestion.
+    await waitFor(() => expect(screen.getByTestId('paid')).toHaveTextContent('2500'))
     expect(screen.queryByRole('list', { name: 'Suggested bank deposits' })).not.toBeInTheDocument()
     const [payment] = (await api.order(ORDER_ACCEPTED)).payments
     expect(payment).toMatchObject({ method: 'bank_transfer', reference: deposit.transaction_id, amount_minor: 2500 })
@@ -51,8 +52,8 @@ describe('DepositSuggestions (#4961)', () => {
     const list = await screen.findByRole('list', { name: 'Suggested bank deposits' })
     expect(within(list).getByText(/names this order/)).toBeInTheDocument()
     await user.click(within(list).getByRole('button', { name: 'Not this order' }))
-    expect(await screen.findByTestId('paid')).toHaveTextContent('0')
-    expect(screen.queryByRole('list', { name: 'Suggested bank deposits' })).not.toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByRole('list', { name: 'Suggested bank deposits' })).not.toBeInTheDocument())
+    expect(screen.getByTestId('paid')).toHaveTextContent('0')
   })
 
   it("shows the refusal when the deposit was recorded on another order first", async () => {

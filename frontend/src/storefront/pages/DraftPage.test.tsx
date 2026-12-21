@@ -1,4 +1,5 @@
 import { screen, waitFor, within } from '@testing-library/react'
+import type { UserEvent } from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Draft, DraftItem } from '../api/client'
@@ -8,6 +9,13 @@ import { DraftPage } from './DraftPage'
 import { TURNSTILE_SCRIPT, resetTurnstileForTests } from '../turnstile'
 
 const HOSTILE = '<img src=x onerror=alert(1)>'
+
+/** Clicks "Send my order" once it is enabled: it waits for the bot check's site key read. */
+async function sendOrder(user: UserEvent) {
+  const send = screen.getByRole('button', { name: 'Send my order' })
+  await waitFor(() => expect(send).toBeEnabled())
+  await user.click(send)
+}
 
 const DRAFT: Draft = {
   id: 'd1',
@@ -193,7 +201,7 @@ describe('Submitting the order', () => {
     await user.type(screen.getByLabelText('Recipient'), 'Ada Lovelace')
     await user.type(screen.getByLabelText('Street address'), '1 Analytical Way')
     await user.type(screen.getByLabelText('Town or city'), 'London')
-    await user.click(screen.getByRole('button', { name: 'Send my order' }))
+    await sendOrder(user)
     expect(await screen.findByText('We have your order. We sent a link to ada@example.com.')).toBeInTheDocument()
     expect(sent!.key).toMatch(/^[0-9a-f-]{36}$/)
     expect(sent!.body).toEqual({
@@ -216,7 +224,7 @@ describe('Submitting the order', () => {
     const { user } = renderPage(<DraftPage />)
     await user.type(await screen.findByLabelText('Your name'), 'Ada')
     await user.type(screen.getByLabelText('Email'), 'ada@example.com')
-    await user.click(screen.getByRole('button', { name: 'Send my order' }))
+    await sendOrder(user)
     expect(await screen.findByText(/Follow the link in the mail to pay for your order/)).toBeInTheDocument()
   })
 
@@ -241,7 +249,7 @@ describe('Submitting the order', () => {
     const { user } = renderPage(<DraftPage />)
     await user.type(await screen.findByLabelText('Your name'), 'Ada')
     await user.type(screen.getByLabelText('Email'), 'ada@example.com')
-    await user.click(screen.getByRole('button', { name: 'Send my order' }))
+    await sendOrder(user)
     expect(await screen.findByText('Some prices changed. Check your order, then send it again.')).toBeInTheDocument()
     expect(await screen.findByText('$14.00')).toBeInTheDocument()
     expect(screen.queryByText(/We have your order/)).toBeNull()
@@ -273,7 +281,7 @@ describe('Submitting the order', () => {
     const { user } = renderPage(<DraftPage />)
     await user.type(await screen.findByLabelText('Your name'), 'Ada')
     await user.type(screen.getByLabelText('Email'), 'ada@example.com')
-    await user.click(screen.getByRole('button', { name: 'Send my order' }))
+    await sendOrder(user)
     expect(await screen.findByText('Some prices changed. Check your order, then send it again.')).toBeInTheDocument()
     const keychain = (await screen.findByText('Name keychain')).closest('li')!
     expect(await within(keychain).findByText('The shop prices this by hand')).toBeInTheDocument()
@@ -297,7 +305,7 @@ describe('Submitting the order', () => {
     await user.type(screen.getByLabelText('Street address'), '1 Analytical Way')
     await user.type(screen.getByLabelText('Town or city'), 'London')
     await user.type(screen.getByLabelText(/Country code/), 'gb')
-    await user.click(screen.getByRole('button', { name: 'Send my order' }))
+    await sendOrder(user)
     expect(await screen.findByText(/We have your order/)).toBeInTheDocument()
     expect(body!.address!.country).toBe('GB')
   })
@@ -319,7 +327,7 @@ describe('Submitting the order', () => {
     await user.type(screen.getByLabelText('Street address'), '1 Analytical Way')
     await user.type(screen.getByLabelText('Town or city'), 'London')
     await user.type(screen.getByLabelText(/Country code/), '1a')
-    await user.click(screen.getByRole('button', { name: 'Send my order' }))
+    await sendOrder(user)
     expect(await screen.findByText('Give the country as two letters, such as US.')).toBeInTheDocument()
     expect(sent).toBe(false)
   })
@@ -337,7 +345,7 @@ describe('Submitting the order', () => {
     await user.type(await screen.findByLabelText('Your name'), 'Ada')
     await user.type(screen.getByLabelText('Email'), 'ada@example.com')
     await user.click(screen.getByRole('radio', { name: /Pick up/ }))
-    await user.click(screen.getByRole('button', { name: 'Send my order' }))
+    await sendOrder(user)
     await screen.findByText('We have your order. We sent a link to ada@example.com.')
     expect(body).toEqual({ draft_id: 'd1', name: 'Ada', email: 'ada@example.com', shipping_option_id: 'pickup' })
   })
@@ -356,7 +364,7 @@ describe('Submitting the order', () => {
     await user.type(await screen.findByLabelText('Your name'), 'Ada')
     await user.type(screen.getByLabelText('Email'), 'ada@example.com')
     await user.click(screen.getByRole('radio', { name: /Pick up/ }))
-    await user.click(screen.getByRole('button', { name: 'Send my order' }))
+    await sendOrder(user)
     expect(await screen.findByText('Give one email address, such as ada@example.com.')).toBeInTheDocument()
     expect(screen.getByLabelText('Your name')).toHaveValue('Ada')
   })
@@ -379,7 +387,7 @@ describe('Submitting the order', () => {
     await user.type(await screen.findByLabelText('Your name'), 'Ada')
     await user.type(screen.getByLabelText('Email'), 'ada@example.com')
     await user.click(screen.getByRole('radio', { name: /Pick up/ }))
-    await user.click(screen.getByRole('button', { name: 'Send my order' }))
+    await sendOrder(user)
     expect(await screen.findByText('Your order is empty.')).toBeInTheDocument()
     expect(screen.getByRole('alert')).toHaveTextContent('This order is sent already.')
     expect(screen.queryByLabelText('Your name')).toBeNull()
@@ -409,7 +417,7 @@ describe('Submitting the order', () => {
     expect(render.mock.calls[0]![1]).toMatchObject({ action: 'submit' })
     await user.type(screen.getByLabelText('Your name'), 'Ada')
     await user.type(screen.getByLabelText('Email'), 'ada@example.com')
-    await user.click(screen.getByRole('button', { name: 'Send my order' }))
+    await sendOrder(user)
     await screen.findByText('We have your order. We sent a link to ada@example.com.')
     expect(token).toBe('token-1')
   })

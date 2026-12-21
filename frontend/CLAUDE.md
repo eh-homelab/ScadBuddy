@@ -34,6 +34,10 @@ same way, `vite.config.ts`).
   a test also fails all three `frontend-e2e` shards (#6238).
 - No prettier here; eslint is the only lint and format check.
 - Shared test helpers go in `src/test/` (e.g. `src/test/appLinks.ts`), not copied per file.
+- `SCADBUDDY_SLOW_READS=<ms> pnpm exec vitest run <file>` answers every mock GET that many
+  milliseconds late (`vitest.setup.ts`, #11111). A test that checks a page before its reads land
+  then fails on every run, not only on a loaded runner. Wait for the loaded page (a value only the
+  answered read shows), never for a heading or status that the loading view shows too.
 - The pending-input stream (`lib/pendingChanges.ts`) opens in a passive effect after the
   first paint: a test that ticks a fake `EventSource` waits for `stream.open()` first (#6287).
 

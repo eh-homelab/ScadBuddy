@@ -284,8 +284,11 @@ describe('VersionsPage, item context (#975)', () => {
       const [newest] = await rows()
 
       await user.click(within(newest as HTMLElement).getByRole('button', { name: /^Agent, for MCP token ci-bot/ }))
-      expect(await within(newest as HTMLElement).findByRole('status')).toHaveTextContent(
-        'That chat is gone, or is not one you can open.',
+      // The row's status is on screen, empty, until the session read answers.
+      await waitFor(() =>
+        expect(within(newest as HTMLElement).getByRole('status')).toHaveTextContent(
+          'That chat is gone, or is not one you can open.',
+        ),
       )
       expect(openSession).not.toHaveBeenCalled()
     })
@@ -305,7 +308,9 @@ describe('VersionsPage, item context (#975)', () => {
       const [newest] = await rows()
 
       await user.click(within(newest as HTMLElement).getByRole('button', { name: /^Agent, for you/ }))
-      expect(await within(newest as HTMLElement).findByRole('status')).toHaveTextContent('Could not open that chat.')
+      await waitFor(() =>
+        expect(within(newest as HTMLElement).getByRole('status')).toHaveTextContent('Could not open that chat.'),
+      )
       expect(openSession).not.toHaveBeenCalled()
     })
 

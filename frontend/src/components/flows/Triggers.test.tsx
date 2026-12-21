@@ -338,6 +338,8 @@ describe('FlowTriggers', () => {
       const { user, dialog, events } = await openEvent()
       await choose(user, events, "A spool's record changes")
       await user.type(within(dialog).getByLabelText('Only for spool (optional)'), 'S-3{Enter}')
+      // The field shows the code at once, and takes the spool's id once the spool's read names it.
+      await within(dialog).findByText('Spool')
       await user.click(within(dialog).getByLabelText('loaded'))
       await user.click(within(dialog).getByRole('button', { name: 'Create' }))
       await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())

@@ -268,8 +268,12 @@ describe('the location page · edit in place (#9827)', () => {
     const old = await upsertLocation({ name: 'Old shelf', kind_id: LK.SHELF, parent_id: L.WORKSHOP, sort_order: 0 })
     await upsertLocation({ archived: true }, old.id)
     const { user, form } = await edit(L.SHELF_A)
-    const offered = await optionsOf(user, within(form).getByRole('combobox', { name: 'Inside' }))
-    expect(offered).toEqual(expect.arrayContaining(['Nowhere (top level)', 'Workshop', 'Workshop / Dry box 1']))
+    // Until the place tree is read, "Inside" offers only the place's own parent.
+    let offered: string[] = []
+    await waitFor(async () => {
+      offered = await optionsOf(user, within(form).getByRole('combobox', { name: 'Inside' }))
+      expect(offered).toEqual(expect.arrayContaining(['Nowhere (top level)', 'Workshop', 'Workshop / Dry box 1']))
+    })
     expect(offered.filter((name) => /Shelf A|Bin 1|Old shelf|H2C|3DP-31B-598/.test(name))).toEqual([])
   })
 
@@ -285,7 +289,8 @@ describe('the location page · edit in place (#9827)', () => {
 
   it('shows a full box in place: a place that holds two spools cannot be made a dry box', async () => {
     const { user, form } = await edit(L.DRY_BOX)
-    await user.click(within(form).getByRole('switch', { name: 'Dry box' }))
+    // The switch shows once the location kinds are read.
+    await user.click(await within(form).findByRole('switch', { name: 'Dry box' }))
     await user.click(within(form).getByRole('button', { name: 'Save details' }))
     expect(await within(form).findByRole('alert')).toHaveTextContent('the place holds more than one spool, so it cannot be a dry box')
   })

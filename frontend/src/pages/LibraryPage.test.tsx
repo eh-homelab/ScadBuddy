@@ -930,8 +930,11 @@ describe('LibraryPage, item context (#975)', () => {
     expect(within(toast).getByTestId('library-skipped')).toHaveTextContent('alex-headphone-hook.3mf')
     // The skipped file stays selected and listed; the deleted ones leave the selection.
     expect(await screen.findByRole('button', { name: 'Delete selected (1)' })).toBeEnabled()
-    await waitFor(() => expect(screen.queryByTestId('library-file-122')).toBeNull())
-    expect(screen.getByTestId('library-file-121')).toBeInTheDocument()
+    // The folder's re-read lists neither file while it runs: wait for its answer.
+    await waitFor(() => {
+      expect(screen.getByTestId('library-file-121')).toBeInTheDocument()
+      expect(screen.queryByTestId('library-file-122')).toBeNull()
+    })
   })
 
   it('sells a 3MF on the storefront from its menu (#6710 §9.5)', async () => {
@@ -1319,7 +1322,8 @@ describe('LibraryPage file details (#1031)', () => {
 
     // The output ScadBuddy made it from, with a way back to the customizer.
     const origin = await within(drawer).findByTestId('library-details-origin')
-    expect(origin).toHaveTextContent('name-keychain')
+    // The section says it is reading until the output's read answers.
+    await waitFor(() => expect(origin).toHaveTextContent('name-keychain'))
     expect(origin).toHaveTextContent('Reagan')
     expect(within(origin).getByRole('link', { name: /Open in the customizer/ })).toHaveAttribute(
       'href',
@@ -1392,7 +1396,10 @@ describe('LibraryPage file details (#1031)', () => {
     await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent(/^\/library\/MakerWorld\?details=67$/))
     expect(within(drawer).getByTestId('library-details-facts')).toHaveTextContent('MakerWorld')
     const plates = await within(drawer).findByTestId('library-details-plates')
-    expect(within(plates).getAllByRole('img').map((img) => img.getAttribute('alt'))).toEqual(['Side', 'Side', 'Roller Bolt'])
+    // The section says it is reading until the plates' read answers.
+    await waitFor(() =>
+      expect(within(plates).getAllByRole('img').map((img) => img.getAttribute('alt'))).toEqual(['Side', 'Side', 'Roller Bolt']),
+    )
     const objects = await within(drawer).findByTestId('library-details-objects')
     expect(objects).toHaveTextContent('Wand')
     expect(objects).toHaveTextContent('Star')

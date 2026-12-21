@@ -36,6 +36,8 @@ describe('ShippingOptionPicker (#5281)', () => {
     await choose(user, picker, 'Pick up at the shop · pickup, no address')
     await waitFor(() => expect(shipping(ORDER_DRAFT).map((c) => [c.label, c.amount_minor, c.shipping_option_id])).toEqual([['Pick up at the shop', 0, 'pickup']]))
 
+    // The picker is off until the order's read after the write lands.
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Shipping option' })).toBeEnabled())
     await choose(user, screen.getByRole('combobox', { name: 'Shipping option' }), 'Tracked post · $6.50')
     expect(await screen.findByRole('alert')).toHaveTextContent(/has no shipping address: Tracked post ships it/)
     expect(shipping(ORDER_DRAFT).map((c) => c.shipping_option_id)).toEqual(['pickup'])

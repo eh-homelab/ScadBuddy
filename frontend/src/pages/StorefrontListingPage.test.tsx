@@ -78,6 +78,20 @@ function renderStorefront(route = '/storefront/listings/new', extra?: React.Reac
   )
 }
 
+/** Clicks Publish or Save draft once it is on: both wait for the design's settings and the price book. */
+async function press(user: ReturnType<typeof renderStorefront>['user'], name: 'Publish' | 'Save draft') {
+  const button = await screen.findByRole('button', { name })
+  await waitFor(() => expect(button).toBeEnabled())
+  await user.click(button)
+}
+
+/** Types `query` into the library file search once it is on: it waits for the settings read that names the library. */
+async function searchFile(user: ReturnType<typeof renderStorefront>['user'], query: string) {
+  const box = screen.getByLabelText('Library file')
+  await waitFor(() => expect(box).toBeEnabled())
+  await user.type(box, query)
+}
+
 describe('StorefrontListingPage (#5282, #6157)', () => {
   beforeEach(() => resetMockState())
   afterEach(() => vi.restoreAllMocks())
@@ -90,7 +104,7 @@ describe('StorefrontListingPage (#5282, #6157)', () => {
     expect(within(preview).queryByLabelText('Text size')).toBeNull()
     await user.click(screen.getByRole('switch', { name: 'Customer can change Text size' }))
     expect(await within(preview).findByLabelText('Text size')).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Publish' }))
+    await press(user, 'Publish')
     expect(await screen.findByText('Published')).toBeInTheDocument()
 
     const [saved] = await stored()
@@ -129,7 +143,7 @@ describe('StorefrontListingPage (#5282, #6157)', () => {
     expect(await screen.findByLabelText('Title')).toHaveValue('Second')
     const title = screen.getByLabelText('Title')
     await user.type(title, '!')
-    await user.click(screen.getByRole('button', { name: 'Save draft' }))
+    await press(user, 'Save draft')
     // A save stays on the editor.
     await waitFor(() => expect(screen.queryByText('Unsaved changes')).toBeNull())
     expect(screen.getByLabelText('Title')).toHaveValue('Second!')
@@ -144,13 +158,13 @@ describe('StorefrontListingPage (#5282, #6157)', () => {
     const seen = recordRequests()
     const { user } = renderStorefront('/storefront/listings/new', <Where />)
     await within(await screen.findByTestId('listing-preview')).findByLabelText('Name on the tag')
-    await user.click(screen.getByRole('button', { name: 'Save draft' }))
+    await press(user, 'Save draft')
     await waitFor(async () => expect(await stored()).toHaveLength(1))
     const [saved] = await stored()
     await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent(`/storefront/listings/${saved?.id}`))
     // The next save edits it: no second create.
     await user.type(screen.getByLabelText('Title'), '!')
-    await user.click(screen.getByRole('button', { name: 'Save draft' }))
+    await press(user, 'Save draft')
     await waitFor(() => expect(seen).toContain(`PUT /api/v1/storefront/listings/${saved?.id}`))
     expect(await stored()).toHaveLength(1)
   })
@@ -176,12 +190,12 @@ describe('StorefrontListingPage (#5282, #6157)', () => {
     it('makes a listing of a library file: its name as the title, its plate pictures, its parts, then publishes it', async () => {
       const { user } = renderStorefront()
       await user.click(await screen.findByRole('radio', { name: 'A library file' }))
-      await user.type(screen.getByLabelText('Library file'), 'drawer')
+      await searchFile(user, 'drawer')
       await user.click(await screen.findByRole('option', { name: 'drawer-label.3mf' }))
       await waitFor(() => expect(screen.getByLabelText('Title')).toHaveValue('drawer-label'))
       expect(await within(screen.getByRole('region', { name: 'Parts' })).findAllByTestId('listing-part')).toHaveLength(2)
       await waitFor(() => expect(within(screen.getByRole('group', { name: 'Pictures' })).getByRole('img', { name: 'Plate 1' })).toBeInTheDocument())
-      await user.click(screen.getByRole('button', { name: 'Publish' }))
+      await press(user, 'Publish')
       expect(await screen.findByText('Published')).toBeInTheDocument()
       const [saved] = await stored()
       expect(saved).toMatchObject({ source: 'library_file', slug: null, commit: null, media_ids: ['plate:1'], published: true })
@@ -197,7 +211,7 @@ describe('StorefrontListingPage (#5282, #6157)', () => {
       await waitFor(() => expect(screen.getByLabelText('Title')).toHaveValue('drawer-label'))
       release()
       await waitFor(() => expect(within(screen.getByRole('group', { name: 'Pictures' })).getByRole('img', { name: 'Plate 1' })).toBeInTheDocument())
-      await user.click(screen.getByRole('button', { name: 'Save draft' }))
+      await press(user, 'Save draft')
       await waitFor(async () => expect((await stored())[0]?.media_ids).toEqual(['plate:1']))
     })
 
@@ -234,7 +248,7 @@ describe('StorefrontListingPage (#5282, #6157)', () => {
       const { user } = renderStorefront(`/storefront/listings/${listing.id}`)
       expect(await within(await screen.findByRole('region', { name: 'Parts' })).findAllByTestId('listing-part')).toHaveLength(2)
       await user.type(screen.getByLabelText('Title'), '!')
-      await user.click(screen.getByRole('button', { name: 'Save draft' }))
+      await press(user, 'Save draft')
       await waitFor(() => expect(screen.queryByText('Unsaved changes')).toBeNull())
       expect(within(screen.getByRole('region', { name: 'Parts' })).getAllByTestId('listing-part')).toHaveLength(2)
     })
@@ -245,9 +259,9 @@ describe('StorefrontListingPage (#5282, #6157)', () => {
       await user.click(within(await screen.findByTestId('listing-source')).getByRole('button', { name: 'Change' }))
       await user.click(within(screen.getByTestId('listing-file')).getByRole('button', { name: 'Change' }))
       const release = hold('get', '/api/v1/print/library/:id/plates')
-      await user.type(screen.getByLabelText('Library file'), 'drawer')
+      await searchFile(user, 'drawer')
       await user.click(await screen.findByRole('option', { name: 'drawer-label.3mf' }))
-      await user.click(screen.getByRole('button', { name: 'Save draft' }))
+      await press(user, 'Save draft')
       const ask = await screen.findByRole('alertdialog')
       release()
       // The question holds the page modal; the defaults fill in behind it.
@@ -264,8 +278,7 @@ describe('StorefrontListingPage (#5282, #6157)', () => {
       await user.click(screen.getByRole('radio', { name: 'A design' }))
       await user.click(screen.getByRole('combobox', { name: 'Design' }))
       await user.click(await screen.findByRole('option', { name: 'Name Keychain' }))
-      await waitFor(() => expect(screen.getByRole('button', { name: 'Save draft' })).toBeEnabled())
-      await user.click(screen.getByRole('button', { name: 'Save draft' }))
+      await press(user, 'Save draft')
       expect(await screen.findByRole('alertdialog')).toHaveTextContent('Customers lose the version you published. The next publish sells the design you picked.')
     })
 
@@ -277,7 +290,7 @@ describe('StorefrontListingPage (#5282, #6157)', () => {
       await user.click(within(await screen.findByTestId('listing-source')).getByRole('button', { name: 'Change' }))
       const change = async (query: string, name: string) => {
         await user.click(within(screen.getByTestId('listing-file')).getByRole('button', { name: 'Change' }))
-        await user.type(screen.getByLabelText('Library file'), query)
+        await searchFile(user, query)
         await user.click(await screen.findByRole('option', { name }))
       }
       await change('drawer', 'drawer-label.3mf')
@@ -296,7 +309,7 @@ describe('StorefrontListingPage (#5282, #6157)', () => {
       await waitFor(() => expect(within(screen.getByRole('group', { name: 'Pictures' })).getByText('Uploaded picture')).toBeInTheDocument())
       release()
       await waitFor(() => expect(within(screen.getByRole('group', { name: 'Pictures' })).getByRole('img', { name: 'Plate 1' })).toBeInTheDocument())
-      await user.click(screen.getByRole('button', { name: 'Save draft' }))
+      await press(user, 'Save draft')
       await waitFor(async () => expect((await stored())[0]?.media_ids).toEqual(['plate:1', expect.stringMatching(/^upload:/)]))
       expect((await stored())[0]?.colours.length).toBeGreaterThan(0)
     })
@@ -324,7 +337,7 @@ describe('StorefrontListingPage (#5282, #6157)', () => {
       expect(await screen.findByText('This file changed in the library since you published. Customers still get the version you published.')).toBeInTheDocument()
       await user.click(screen.getByRole('button', { name: 'Use the library’s version' }))
       expect(screen.getByText('The next publish takes the library’s version.')).toBeInTheDocument()
-      await user.click(screen.getByRole('button', { name: 'Save draft' }))
+      await press(user, 'Save draft')
       await waitFor(async () => expect((await stored())[0]?.library_file).toMatchObject({ id: 46, repin: true, pinned: listing.library_file?.pinned }))
     })
 
@@ -333,14 +346,14 @@ describe('StorefrontListingPage (#5282, #6157)', () => {
       const { user } = renderStorefront(`/storefront/listings/${listing.id}`)
       await user.click(within(await screen.findByTestId('listing-source')).getByRole('button', { name: 'Change' }))
       await user.click(within(screen.getByTestId('listing-file')).getByRole('button', { name: 'Change' }))
-      await user.type(screen.getByLabelText('Library file'), 'drawer')
+      await searchFile(user, 'drawer')
       await user.click(await screen.findByRole('option', { name: 'drawer-label.3mf' }))
-      await user.click(screen.getByRole('button', { name: 'Save draft' }))
+      await press(user, 'Save draft')
       const ask = await screen.findByRole('alertdialog')
       expect(ask).toHaveTextContent('Customers lose the version you published. The next publish sells the file you picked.')
       await user.click(within(ask).getByRole('button', { name: 'Cancel' }))
       expect((await stored())[0]?.library_file?.id).toBe(46)
-      await user.click(screen.getByRole('button', { name: 'Save draft' }))
+      await press(user, 'Save draft')
       await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Save' }))
       await waitFor(async () => expect((await stored())[0]?.library_file).toMatchObject({ id: 120, pinned: null }))
     })
@@ -362,7 +375,7 @@ describe('StorefrontListingPage (#5282, #6157)', () => {
       const seen = recordRequests()
       const { user } = renderStorefront('/storefront/listings/new', <Where />)
       await user.click(await screen.findByRole('radio', { name: 'A library file' }))
-      await user.type(screen.getByLabelText('Library file'), 'drawer')
+      await searchFile(user, 'drawer')
       await user.click(await screen.findByRole('option', { name: 'drawer-label.3mf' }))
       await waitFor(() => expect(screen.getByLabelText('Title')).toHaveValue('drawer-label'))
       const picture = new File([new Uint8Array([137, 80, 78, 71])], 'photo.png', { type: 'image/png' })
@@ -371,7 +384,7 @@ describe('StorefrontListingPage (#5282, #6157)', () => {
       const [saved] = await stored()
       expect(seen.indexOf('POST /api/v1/storefront/listings')).toBeLessThan(seen.indexOf(`POST /api/v1/storefront/listings/${saved?.id}/pictures`))
       await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent(`/storefront/listings/${saved?.id}`))
-      await user.click(screen.getByRole('button', { name: 'Save draft' }))
+      await press(user, 'Save draft')
       await waitFor(async () => expect((await stored())[0]?.media_ids).toEqual(['plate:1', expect.stringMatching(/^upload:/)]))
     })
 
@@ -386,7 +399,7 @@ describe('StorefrontListingPage (#5282, #6157)', () => {
         ),
       )
       const { user } = renderStorefront(`/storefront/listings/${listing.id}`)
-      await user.click(await screen.findByRole('button', { name: 'Publish' }))
+      await press(user, 'Publish')
       expect(await within(screen.getByRole('region', { name: 'Source' })).findByRole('alert')).toHaveTextContent('Not published: the file is larger than 512 MB, which a print cannot read.')
       // The page's own alert points there.
       expect(screen.getByText('Not published: the file needs a change. See the note under “What this listing sells” below.')).toBeInTheDocument()
@@ -397,7 +410,7 @@ describe('StorefrontListingPage (#5282, #6157)', () => {
       await waitFor(() => expect(screen.getByLabelText('Title')).toHaveValue('drawer-label'))
       expect(screen.getByRole('radio', { name: 'A library file' })).toBeChecked()
       expect(within(screen.getByTestId('listing-file')).getByText('drawer-label.3mf')).toBeInTheDocument()
-      await user.click(screen.getByRole('button', { name: 'Save draft' }))
+      await press(user, 'Save draft')
       await waitFor(async () => expect((await stored())[0]?.library_file).toMatchObject({ id: 120, library: 'bambuddy' }))
     })
   })
@@ -430,7 +443,7 @@ describe('StorefrontListingPage (#5282, #6157)', () => {
     expect(screen.getByRole('checkbox', { name: 'PETG Black' })).toBeChecked()
     // Locking is the person's choice.
     await user.click(screen.getByRole('switch', { name: 'Customer can change Text' }))
-    await user.click(screen.getByRole('button', { name: 'Save draft' }))
+    await press(user, 'Save draft')
     await waitFor(async () => expect(await stored()).toHaveLength(1))
     const [saved] = await stored()
     expect(saved?.colours).toEqual([FILAMENT_PLA, FILAMENT_PETG])
@@ -452,7 +465,7 @@ describe('StorefrontListingPage (#5282, #6157)', () => {
     )
     const { user } = renderStorefront()
     await within(await screen.findByTestId('listing-preview')).findByLabelText('Name on the tag')
-    await user.click(screen.getByRole('button', { name: 'Publish' }))
+    await press(user, 'Publish')
     // #5701 — said in the Design block; the alert points there.
     expect(await within(await screen.findByRole('group', { name: 'Design' })).findByRole('alert')).toHaveTextContent(detail)
     expect(screen.getAllByRole('alert')[0]).toHaveTextContent('See the note under “Design” below.')
@@ -472,7 +485,7 @@ describe('StorefrontListingPage (#5282, #6157)', () => {
     const listing = await seed('Open')
     const { user } = renderStorefront(`/storefront/listings/${listing.id}`)
     await waitFor(() => expect(screen.getByLabelText('Title')).toHaveValue('Open'))
-    await user.click(screen.getByRole('button', { name: 'Publish' }))
+    await press(user, 'Publish')
     // No Design block note exists without the schema, so the alert does not point there.
     expect(await screen.findByText('Not published: “text_size” needs a change. See the note under it below.')).toBeInTheDocument()
   })
@@ -489,7 +502,7 @@ describe('StorefrontListingPage (#5282, #6157)', () => {
       expect(await design()).toHaveTextContent('House: Modules wide 3, Modules deep 1, Storeys 2, Windows per storey 4')
       expect(screen.queryByText('Unsaved changes')).toBeNull()
       await user.type(screen.getByLabelText('Title'), '!')
-      await user.click(screen.getByRole('button', { name: 'Publish' }))
+      await press(user, 'Publish')
       expect(await screen.findByText('Published')).toBeInTheDocument()
       const [saved] = await stored()
       expect(saved).toMatchObject({ title: 'House!', inputs: { house: HOUSE }, inputs_v: 1, snapshot: { pipeline: true, inputs: { house: HOUSE } } })
@@ -499,7 +512,7 @@ describe('StorefrontListingPage (#5282, #6157)', () => {
       const listing = await seedHouse({ ...HOUSE, storeys: 9 })
       const { user } = renderStorefront(`/storefront/listings/${listing.id}`)
       const block = await design()
-      await user.click(screen.getByRole('button', { name: 'Publish' }))
+      await press(user, 'Publish')
       expect(await within(block).findByRole('alert')).toHaveTextContent('Storeys: at most 3.')
       expect(screen.getAllByRole('alert')[0]).toHaveTextContent('See the note under “Design” below.')
       await user.type(screen.getByLabelText('Title'), '!')
@@ -513,7 +526,7 @@ describe('StorefrontListingPage (#5282, #6157)', () => {
       const settings = screen.getByRole('region', { name: 'Settings' })
       expect(await within(settings).findByRole('group', { name: 'Course height' })).toBeInTheDocument()
       expect(within(settings).queryByRole('group', { name: 'Piece' })).toBeNull()
-      await user.click(screen.getByRole('button', { name: 'Save draft' }))
+      await press(user, 'Save draft')
       await waitFor(async () => expect((await stored())[0]?.params).toEqual({}))
     })
 
@@ -529,7 +542,7 @@ describe('StorefrontListingPage (#5282, #6157)', () => {
       const listing = await seedHouse(HOUSE)
       const { user } = renderStorefront(`/storefront/listings/${listing.id}`)
       const block = await design()
-      await user.click(screen.getByRole('button', { name: 'Publish' }))
+      await press(user, 'Publish')
       // Another code names the parameter, and says the design sets it, not that a note is under it (#7778, #7862).
       await waitFor(() => expect(screen.getAllByRole('alert')[0]).toHaveTextContent('needs a change, but the design sets it itself, so this editor shows no row for it'))
       expect(screen.getAllByRole('alert')[0]).not.toHaveTextContent('See the note under it below')
@@ -550,7 +563,7 @@ describe('StorefrontListingPage (#5282, #6157)', () => {
       const listing = await seedHouse(HOUSE)
       const { user } = renderStorefront(`/storefront/listings/${listing.id}`)
       await design()
-      await user.click(screen.getByRole('button', { name: 'Publish' }))
+      await press(user, 'Publish')
       await waitFor(() =>
         expect(screen.getAllByRole('alert')[0]).toHaveTextContent('“gone_param” needs a change, but this editor shows no row for it: it is a hidden parameter of this design, or one this version does not have.'),
       )
@@ -580,14 +593,14 @@ describe('StorefrontListingPage (#5282, #6157)', () => {
     expect(await within(allowed).findByText('Shop default (PETG, PLA)')).toBeInTheDocument()
     await user.click(within(allowed).getByRole('button', { name: 'Choose for this listing' }))
     await user.click(within(allowed).getByRole('button', { name: 'Remove PETG' }))
-    await user.click(screen.getByRole('button', { name: 'Publish' }))
+    await press(user, 'Publish')
     expect(await within(allowed).findByRole('alert')).toHaveTextContent('Not published: PETG Black is PETG, which this listing does not allow.')
     expect(screen.getAllByRole('alert')[0]).toHaveTextContent('See “Materials allowed” below.')
     expect(screen.queryByText('Published')).toBeNull()
     // The edit that fixes it clears the message; the next publish goes through.
     await user.click(within(screen.getByTestId('materials-not-allowed')).getByRole('button', { name: 'Allow PETG' }))
     expect(within(allowed).queryByRole('alert')).toBeNull()
-    await user.click(screen.getByRole('button', { name: 'Publish' }))
+    await press(user, 'Publish')
     expect(await screen.findByText('Published')).toBeInTheDocument()
     const [saved] = await stored()
     expect(saved?.materials).toEqual(['PLA', 'PETG'])
@@ -604,7 +617,7 @@ describe('StorefrontListingPage (#5282, #6157)', () => {
     )
     const { user } = renderStorefront()
     await within(await screen.findByTestId('listing-preview')).findByLabelText('Name on the tag')
-    await user.click(screen.getByRole('button', { name: 'Publish' }))
+    await press(user, 'Publish')
     const colours = screen.getByRole('group', { name: 'Colours on offer' })
     expect(await within(colours).findByRole('alert')).toHaveTextContent('Not published: no allowed material has the locked colour of Text')
   })
@@ -615,7 +628,7 @@ describe('StorefrontListingPage (#5282, #6157)', () => {
     const title = await screen.findByLabelText('Title')
     await api.updateStorefrontListing(listing.id, { slug: KEYCHAIN, commit: COMMIT, title: 'Theirs' }, listing.updated_at)
     await user.type(title, '!')
-    await user.click(screen.getByRole('button', { name: 'Save draft' }))
+    await press(user, 'Save draft')
     expect(await screen.findByRole('alert')).toHaveTextContent('changed since it was read')
   })
 
@@ -625,7 +638,7 @@ describe('StorefrontListingPage (#5282, #6157)', () => {
     const release = hold('post', '/api/v1/storefront/listings/:id/publish')
     const { user } = renderStorefront(`/storefront/listings/${first.id}`, <GoTo to={`/storefront/listings/${second.id}`} />)
     await screen.findByLabelText('Title')
-    await user.click(await screen.findByRole('button', { name: 'Publish' }))
+    await press(user, 'Publish')
     await user.click(screen.getByRole('button', { name: 'Go' }))
     await waitFor(() => expect(screen.getByLabelText('Title')).toHaveValue('Second'))
     release()
@@ -663,7 +676,7 @@ describe('StorefrontListingPage (#5282, #6157)', () => {
     await user.click(within(screen.getByRole('group', { name: 'Colours on offer' })).getByRole('button', { name: /^Show all/ }))
     await user.click(await screen.findByRole('checkbox', { name: 'PLA Sunflower Yellow' }))
     await user.click(screen.getByRole('checkbox', { name: 'PETG Black' }))
-    await user.click(screen.getByRole('button', { name: 'Save draft' }))
+    await press(user, 'Save draft')
     expect(await screen.findByRole('alert')).toHaveTextContent(/“Plate” is offered with nothing to choose.*tick a colour on offer/)
     expect(seen.filter((r) => r.startsWith('POST /api/v1/storefront/listings'))).toEqual([])
   })
@@ -672,10 +685,10 @@ describe('StorefrontListingPage (#5282, #6157)', () => {
     const seen = recordRequests()
     const { user } = renderStorefront()
     await within(await screen.findByTestId('listing-preview')).findByLabelText('Name on the tag')
-    await user.click(screen.getByRole('button', { name: 'Publish' }))
+    await press(user, 'Publish')
     expect(await screen.findByText('Published')).toBeInTheDocument()
     const [listing] = await stored()
-    await user.click(screen.getByRole('button', { name: 'Publish' }))
+    await press(user, 'Publish')
     await waitFor(() => expect(seen.filter((r) => r === `POST /api/v1/storefront/listings/${listing?.id}/publish`)).toHaveLength(2))
     expect(seen.filter((r) => r.startsWith('PUT /api/v1/storefront/listings/'))).toEqual([])
   })
@@ -686,7 +699,7 @@ describe('StorefrontListingPage (#5282, #6157)', () => {
     const seen = recordRequests()
     const { user } = renderStorefront(`/storefront/listings/${listing.id}`)
     await within(await screen.findByTestId('listing-preview')).findByText('Live')
-    await user.click(screen.getByRole('button', { name: 'Publish' }))
+    await press(user, 'Publish')
     await waitFor(() => expect(seen).toContain(`POST /api/v1/storefront/listings/${listing.id}/publish`))
     expect(seen.filter((r) => r.startsWith('PUT /api/v1/storefront/listings/'))).toEqual([])
   })
@@ -709,10 +722,13 @@ describe('StorefrontListingPage (#5282, #6157)', () => {
     })
     const { user } = renderStorefront(`/storefront/listings/${listing.id}`)
     await user.click(await screen.findByRole('button', { name: 'Change' }))
-    await user.click(await screen.findByRole('combobox', { name: 'Version' }))
+    // The version list is off until the design's versions read lands.
+    const version = await screen.findByRole('combobox', { name: 'Version' })
+    await waitFor(() => expect(version).toBeEnabled())
+    await user.click(version)
     await user.click(await screen.findByRole('option', { name: /Update name-keychain metadata/ }))
     await waitFor(() => expect(screen.queryByRole('group', { name: /Text size/ })).toBeNull())
-    await user.click(screen.getByRole('button', { name: 'Save draft' }))
+    await press(user, 'Save draft')
     await waitFor(async () => expect((await stored())[0]?.commit).toBe(older))
     const [saved] = await stored()
     expect(saved?.params).toEqual({})
@@ -754,7 +770,7 @@ describe('StorefrontListingPage (#5282, #6157)', () => {
     const { user } = renderStorefront()
     await waitFor(() => expect(screen.getByRole('combobox', { name: 'Design' })).toHaveTextContent('Name Keychain'))
     await waitFor(() => expect(screen.getByRole('switch', { name: 'Customer can change Plate' })).toBeChecked())
-    await user.click(screen.getByRole('button', { name: 'Save draft' }))
+    await press(user, 'Save draft')
     expect(await screen.findByTestId('listing-design')).toHaveTextContent('Name Keychain')
     expect(screen.getByRole('button', { name: 'Change' })).toBeInTheDocument()
     expect(screen.queryByRole('combobox', { name: 'Design' })).toBeNull()
@@ -913,7 +929,12 @@ describe('StorefrontListingPage (#5282, #6157)', () => {
   it('asks before Back, or any other link, drops unsaved edits (#6157 review)', async () => {
     const listing = await seed('Edited')
     const { user } = renderStorefront(`/storefront/listings/${listing.id}`, <a href="/models">Models</a>)
-    await user.type(await screen.findByLabelText('Title'), '!')
+    const title = await screen.findByLabelText('Title')
+    await waitFor(() => expect(title).toHaveValue('Edited'))
+    await user.type(title, '!')
+    // The page holds a link only once it can tell the edit from the saved listing: the design's
+    // settings and the price book read.
+    expect(await screen.findByText('Unsaved changes')).toBeInTheDocument()
     await user.click(screen.getByRole('link', { name: 'Back to listings' }))
     await user.click(within(await screen.findByRole('alertdialog', { name: 'Leave without saving?' })).getByRole('button', { name: 'Stay' }))
     expect(screen.getByLabelText('Title')).toHaveValue('Edited!')
@@ -928,16 +949,37 @@ describe('StorefrontListingPage (#5282, #6157)', () => {
     await api.publishStorefrontListing(listing.id)
     const { user } = renderStorefront(`/storefront/listings/${listing.id}`)
     const title = await screen.findByLabelText('Title')
+    await waitFor(() => expect(title).toHaveValue('Live'))
     expect(screen.queryByText(/takes this listing off the store/)).toBeNull()
     await user.type(title, '!')
-    expect(screen.getByText(/takes this listing off the store/)).toBeInTheDocument()
+    // Said once the design's settings and the price book read land.
+    expect(await screen.findByText(/takes this listing off the store/)).toBeInTheDocument()
   })
 
   it('says why Publish waits for a title', async () => {
     const { user } = renderStorefront()
-    await user.clear(await screen.findByLabelText('Title'))
-    expect(screen.getByText('Give the product a title to publish.')).toBeInTheDocument()
+    const title = await screen.findByLabelText('Title')
+    // The design's name fills the untouched title once it is read.
+    await waitFor(() => expect(title).toHaveValue('Name Keychain'))
+    await user.clear(title)
+    // Until the design's versions read lands, Publish waits for a version first.
+    expect(await screen.findByText('Give the product a title to publish.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Publish' })).toBeDisabled()
+  })
+
+  // #11111 — a save builds its body from the design's settings: one made while they load would
+  // offer a colour with nothing to choose, or keep a parameter the version does not have.
+  it('holds Publish and Save draft until the design’s settings are read', async () => {
+    const release = hold('get', '/api/v1/models/:slug/versions/:commit/schema')
+    renderStorefront()
+    const title = await screen.findByLabelText('Title')
+    await waitFor(() => expect(title).toHaveValue('Name Keychain'))
+    expect(await screen.findByText('Publish waits for the design’s settings and the price book.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Publish' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Save draft' })).toBeDisabled()
+    release()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Publish' })).toBeEnabled())
+    expect(screen.queryByText('Publish waits for the design’s settings and the price book.')).toBeNull()
   })
 
   describe('Sell on storefront (#6131)', () => {
@@ -984,7 +1026,7 @@ describe('StorefrontListingPage (#5282, #6157)', () => {
       expect(screen.queryByTestId('colour-problems')).not.toBeInTheDocument()
       expect(seen.filter((r) => r.startsWith('POST /api/v1/storefront/listings'))).toEqual([])
 
-      await user.click(screen.getByRole('button', { name: 'Publish' }))
+      await press(user, 'Publish')
       expect(await screen.findByText('Published')).toBeInTheDocument()
 
       const [saved] = await stored()
@@ -1032,7 +1074,7 @@ describe('StorefrontListingPage (#5282, #6157)', () => {
       serveJob({ slug: DOLLHOUSE_SLUG, model_version: DOLLHOUSE_VERSION, params: { piece: 'roof_panel', course_height: 220 }, inputs: { params: { piece: 'roof_panel', course_height: 220 }, v: 0 } })
       const { user } = renderStorefront('/storefront/listings/new?sell=job:j1')
       expect(await screen.findByText('The design the template starts with')).toBeInTheDocument()
-      await user.click(screen.getByRole('button', { name: 'Publish' }))
+      await press(user, 'Publish')
       expect(await screen.findByText('Published')).toBeInTheDocument()
       const [saved] = await stored()
       expect(saved).toMatchObject({ inputs: {}, inputs_v: 0, snapshot: { inputs: { house: { cols: 2 } }, inputs_version: 1 } })
@@ -1108,7 +1150,7 @@ describe('StorefrontListingPage (#5282, #6157)', () => {
     ]))
     await user.click(screen.getByRole('button', { name: 'Remove Clip' }))
     await user.click(screen.getByRole('button', { name: 'Remove 0123456789ab' }))
-    await user.click(screen.getByRole('button', { name: 'Save draft' }))
+    await press(user, 'Save draft')
     await waitFor(async () => expect((await api.storefrontListing(listing.id)).media_ids).toEqual(['thumbnail']))
     expect(screen.getAllByTestId('listing-picture')).toHaveLength(1)
   })
