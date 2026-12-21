@@ -59,8 +59,8 @@ describe('PastPrintsPicker', () => {
     await user.click(copy)
     expect(onPick).toHaveBeenLastCalledWith(expect.objectContaining({ id: 9107 }))
     expect(copy).toHaveAttribute('aria-pressed', 'true')
-    // The picked attempt stays in view when the group is folded.
-    await user.click(toggle)
+    // While an older attempt is picked, the attempts stay shown and the toggle is off.
+    expect(toggle).toBeDisabled()
     expect(within(list).getByTestId('past-9107')).toBeInTheDocument()
   })
 
@@ -91,9 +91,14 @@ describe('PastPrintsPicker', () => {
     const { user } = render()
     const list = await screen.findByRole('list', { name: 'Past prints' })
     await waitFor(() => expect(topRows(list)).toHaveLength(5))
+    // Printer 2 is in no printer listed: its id filters nothing.
     await addToQueryBox(user, 'Search past prints', 'printer:2 ')
-    await waitFor(() => expect(listed).toHaveBeenLastCalledWith({ printer_id: 2 }, { limit: 50 }))
-    await waitFor(() => expect(topRows(list)).toEqual(['past-9105']))
+    await waitFor(() => expect(topRows(list)).toHaveLength(5))
+    expect(listed).toHaveBeenLastCalledWith({}, { limit: 50 })
+    await user.click(screen.getByRole('button', { name: 'Clear filters' }))
+    await addToQueryBox(user, 'Search past prints', 'printer:1 ')
+    await waitFor(() => expect(listed).toHaveBeenLastCalledWith({ printer_id: 1 }, { limit: 50 }))
+    await waitFor(() => expect(topRows(list)).not.toContain('past-9105'))
     await user.click(screen.getByRole('button', { name: 'Clear filters' }))
     await waitFor(() => expect(listed).toHaveBeenLastCalledWith({}, { limit: 50 }))
     await addToQueryBox(user, 'Search past prints', 'bracket')

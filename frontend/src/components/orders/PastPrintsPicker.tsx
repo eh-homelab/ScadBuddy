@@ -161,6 +161,7 @@ export function PastPrintsPicker({
               picked={picked}
               onPick={onPick}
               disabled={disabled}
+              holdsPick={group.older.some((a) => a.id === picked?.id)}
               open={expanded.has(group.key) || group.older.some((a) => a.id === picked?.id)}
               onToggle={() =>
                 setExpanded((s) => {
@@ -198,6 +199,7 @@ function AttemptRow({
   picked,
   onPick,
   disabled,
+  holdsPick,
   open,
   onToggle,
   printerName,
@@ -206,6 +208,8 @@ function AttemptRow({
   picked: ArchiveOutcome | null
   onPick: (next: ArchiveOutcome | null) => void
   disabled?: boolean
+  /** The picked print is one of the older attempts: they stay shown, so the toggle is off. */
+  holdsPick: boolean
   open: boolean
   onToggle: () => void
   printerName: (id: number | null | undefined) => string
@@ -223,7 +227,9 @@ function AttemptRow({
             aria-expanded={open}
             aria-controls={listId}
             aria-label={`${count} attempts of ${name}`}
-            className="mt-1.5 mr-2 inline-flex shrink-0 items-center gap-0.5 rounded-sm px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            disabled={holdsPick}
+            title={holdsPick ? 'The picked print is an older attempt, so they stay shown.' : undefined}
+            className="mt-1.5 mr-2 inline-flex shrink-0 items-center gap-0.5 rounded-sm px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:hover:bg-transparent disabled:hover:text-muted-foreground"
             onClick={onToggle}
           >
             <ChevronRightIcon aria-hidden="true" className={`size-3.5 transition-transform motion-reduce:transition-none ${open ? 'rotate-90' : ''}`} />

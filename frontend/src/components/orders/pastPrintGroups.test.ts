@@ -37,10 +37,29 @@ describe('pastPrintGroups', () => {
   it('reads status, printer and project tokens', () => {
     const printers = [{ id: 2, name: 'H2C' }]
     expect(readPastQuery('status:failed printer:h2c vase', printers, [])).toEqual({ statuses: ['failed'], printer: 2, project: undefined, free: 'vase' })
-    expect(readPastQuery('project:7 printer:nope', printers, []).project).toBe(7)
+    expect(readPastQuery('project:7 printer:nope', printers, [{ id: 7, name: 'Shop' }]).project).toBe(7)
     expect(readPastQuery('printer:nope', printers, []).printer).toBeUndefined()
     expect(statusShown('failed', [])).toBe(false)
     expect(statusShown('cancelled', ['any'])).toBe(true)
     expect(statusShown(null, [])).toBe(true)
+  })
+
+  it('takes no value the keys do not offer: a half-typed status, an unlisted id', () => {
+    const printers = [{ id: 2, name: 'H2C' }]
+    const projects = [{ id: 7, name: 'Shop' }]
+    expect(readPastQuery('status:c', printers, projects).statuses).toEqual([])
+    expect(readPastQuery('status:foo status:failed', printers, projects).statuses).toEqual(['failed'])
+    expect(readPastQuery('printer:1', printers, projects).printer).toBeUndefined()
+    expect(readPastQuery('printer:2', printers, projects).printer).toBe(2)
+    expect(readPastQuery('project:99', printers, projects).project).toBeUndefined()
+    expect(readPastQuery('project:7', printers, projects).project).toBe(7)
+  })
+
+  it('folds every print of one name and plate into one job, whatever file or month it came from', () => {
+    const groups = groupAttempts([
+      archive(2, { print_name: 'Benchy.3mf', created_at: '2026-11-05T10:00:00Z' }),
+      archive(1, { print_name: 'Benchy', created_at: '2026-06-01T10:00:00Z' }),
+    ])
+    expect(groups.map((g) => [g.head.id, g.older.map((a) => a.id)])).toEqual([[2, [1]]])
   })
 })
