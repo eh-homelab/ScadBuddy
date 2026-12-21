@@ -515,6 +515,30 @@ describe('the purchasing mocks (#9006 K3)', () => {
     expect(amended.lines.at(-1)!.allocated_cost).toBe('9.0000')
   })
 
+  it("keeps the tax a new line states, as Go's spreadNew, and leaves the confirmed lines' basis (#11220)", async () => {
+    resetMockState()
+    const before = await getInvoice(INVOICE.CONFIRMED_A)
+    const sum = before.lines.map((line) => Number(line.allocated_cost)).reduce((a, b) => a + b, 0)
+    const body = (lines: NonNullable<Parameters<typeof amendInvoice>[1]['lines']>) => ({
+      subtotal: (Number(before.subtotal) + 8).toFixed(4),
+      tax: (Number(before.tax) + 0.4).toFixed(4),
+      shipping: before.shipping,
+      total: (sum + 8.4).toFixed(4),
+      lines,
+      respread: false,
+    })
+    const hooks = { description: 'Hooks', quantity: 1, unit_price: '4', item_id: INVENTORY.HOOK }
+    const mixed = await refusal(amendInvoice(INVOICE.CONFIRMED_A, body([{ ...hooks, line_tax: '0.1' }, hooks])))
+    expect(mixed.status).toBe(422)
+    expect(mixed.problem).toMatchObject({ code: 'mixed_line_tax' })
+    const amended = await amendInvoice(INVOICE.CONFIRMED_A, body([{ ...hooks, line_tax: '0.1' }, { ...hooks, line_tax: '0.3' }]))
+    expect(amended.lines.slice(-2).map((line) => [line.line_tax, line.tax_basis, line.allocated_cost])).toEqual([
+      ['0.1000', 'line', '4.1000'],
+      ['0.3000', 'line', '4.3000'],
+    ])
+    expect(amended.lines.slice(0, -2).map((line) => line.tax_basis)).toEqual(before.lines.map((line) => line.tax_basis))
+  })
+
   it('amends with "Re-spread over all lines": the confirmed spools take their new cost, listed as changed', async () => {
     resetMockState()
     const before = await getInvoice(INVOICE.CONFIRMED_A)
