@@ -336,7 +336,7 @@ describe('OrderPage (#4249)', () => {
     // of other slicer settings is offered (#9091); the accepted price stands until its Accept.
     expect(within(drawer).getByLabelText('Quantity')).toBeDisabled()
     expect(within(drawer).getByRole('button', { name: 'Quote from a slice…' })).toBeInTheDocument()
-    expect(within(drawer).getByText('The accepted price stands until you accept the new quote.')).toBeInTheDocument()
+    expect(within(drawer).getByText(/The accepted price stands until you accept the new quote\./)).toBeInTheDocument()
     expect(within(drawer).queryByRole('button', { name: 'Record and accept' })).toBeNull()
     first.unmount()
 

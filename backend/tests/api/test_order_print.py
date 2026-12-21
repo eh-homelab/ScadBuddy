@@ -1047,6 +1047,50 @@ def test_a_print_whose_choices_differ_from_the_quotes_wants_a_new_quote(
     assert attempt["sliced_sha256"] == quote["sliced_sha256"]
 
 
+def test_an_accepted_item_prints_and_updates_its_quote_in_one_step(
+    bambuddy: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#9090: a slice quote of other settings, taken after the item's quote was accepted,
+    is printed by `POST …/quotes/{quote}/print`: its run accepts the quote with the price
+    policy, then prints the quote's own slice. With `absorb` the item's charge stays the
+    agreed one and the new quote's cost is booked."""
+    shop, agreed, sent = _quoted_with_setup(bambuddy, monkeypatch)
+    _accepted(bambuddy, shop, agreed)
+    total = bambuddy.get(f"/api/v1/orders/{shop.order['id']}").json()["totals"]["total_minor"]
+    other = {**SETUP, "print_sequence": "by layer"}
+    BambuddySlices({1: sliced_plate(1, 7200, [25.0, 6.0])})
+    started = shop.post(**other)
+    assert started.status_code == 202, started.text
+    op = follow_operation(bambuddy, started.json(), timeout=120, poll=0.2)
+    assert op["status"] == "succeeded", op.get("error")
+    new = op["result"]
+    assert new["total_minor"] > agreed["total_minor"]
+    asked = {**body(), "print_sequence": "by layer"}
+    problem(bambuddy.post(f"{shop.path}/print", json=asked, headers=press()), "requote_needed")
+
+    queue_route()
+    attempt = answered(
+        bambuddy,
+        bambuddy.post(
+            f"{shop.path}/quotes/{new['id']}/print",
+            json={**asked, "price_policy": "absorb"},
+            headers=press(),
+        ),
+    )
+
+    assert attempt["sliced_sha256"] == new["sliced_sha256"]
+    [request] = sent
+    assert request.print_sequence == "by layer"
+    quotes = {q["id"]: q for q in shop.get_item()["quotes"]}
+    taken = quotes[new["id"]]
+    assert taken["accepted"] and not quotes[agreed["id"]]["accepted"]
+    assert taken["total_minor"] == agreed["total_minor"]
+    assert taken["absorbed_minor"] == new["total_minor"] - agreed["total_minor"]
+    assert taken["price_policy"] == "absorb"
+    order = bambuddy.get(f"/api/v1/orders/{shop.order['id']}").json()
+    assert order["totals"]["total_minor"] == total
+
+
 @pytest.mark.parametrize(
     ("quoted", "printed", "refused"),
     [(False, True, True), (None, True, False), (False, None, False)],

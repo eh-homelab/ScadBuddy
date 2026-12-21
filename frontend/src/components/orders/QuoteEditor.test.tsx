@@ -1110,7 +1110,7 @@ describe('QuoteEditor · a settings re-quote of an accepted item (#9091)', () =>
     expect(within(screen.getByTestId('quote-q-slice')).getByRole('button', { name: 'Accept' })).toBeInTheDocument()
     expect(within(screen.getByTestId('quote-q-hand')).queryByRole('button', { name: 'Accept' })).toBeNull()
     expect(screen.queryByLabelText('Price per unit (USD)')).toBeNull()
-    expect(screen.getByText('The accepted price stands until you accept the new quote.')).toBeInTheDocument()
+    expect(screen.getByText(/The accepted price stands until you accept the new quote\./)).toBeInTheDocument()
     await user.click(screen.getByTestId('quote-from-slice'))
     const dialog = await screen.findByRole('dialog', { name: 'Quote from a slice' })
     expect(within(dialog).queryByTestId('design-inputs')).toBeNull()

@@ -77,6 +77,44 @@ off) is recorded in `order_attempt_media_not_offered`, and the sweep leaves it o
 The order page's row shows what is attached, says to attach a refused medium by hand, and
 offers a copy only for what is still missing ([orders spec §8.2](../superpowers/specs/2026-10-18-orders-design.md#82-archives)).
 
+### Print and update the quote (#9090)
+
+An accepted item's Print dialog compares its setup with the accepted quote's. When they
+differ, Print would be refused `requote_needed`, so the dialog offers **Print and update the
+quote…** in its place (`frontend/src/components/PrintPicker.tsx` `runRequoteQuote`). The
+first press records a slice quote of the dialog's setup, as "Quote again with these
+settings" does (#9091). That quote request is the dialog's background slice request, so the
+quote takes the slice the dialog already made (`backend/scadbuddy/bambuddy/preview.py`).
+The dialog then shows the accepted quote's grams, time and price beside the new quote's
+(`frontend/src/components/orders/RequoteConfirm.tsx`), and the price policy. The second
+press prints from the new quote: `POST /orders/{id}/items/{item}/quotes/{quote}/print`
+(`api/orders.py` `print_requoted_item`) runs the operation `order_item_print`. Its check
+(`orders/operations.py` `item_print_check`) checks the quote as its accept would
+(`Lifecycle.check_settings_requote`) and checks the print against that quote
+(`printing.py` `print_check` `quote_id`). Its run accepts the quote with the policy
+(`Lifecycle.accept_requote_to_print`, which does nothing when the quote is accepted
+already), then prints the quote's own slice. A print refused after the accept leaves the
+new quote accepted. The agent's `order_item_print` takes the same step with `quote_id` and
+`price_policy`.
+
+The price policy is the stored setting `order_requote_price` (Settings › Shop › Orders), and
+the dialog lets the person pick the other one for this print:
+
+- `absorb` (the default): the item keeps the customer's agreed price. The new quote becomes
+  the accepted quote with the agreed quote's unit price and total, its own cost, and
+  `absorbed_minor`, what its slice priced over the agreed total (`store.py`
+  `price_requote`). Job cost and profit use the new cost.
+- `update_charge`: the new quote's own price is the item's charge. The customer is not
+  told: the dialog says so and links to the order page's customer card, where the shop
+  sends the order link or a mail.
+
+Either way the accept records `quote.requote_priced` with the agreed, quoted and charged
+totals (`Lifecycle._price_requote`). The quote accept route takes `price_policy` too, and a
+settings re-quote accepted with none takes the stored setting; a policy on any other quote
+is refused `price_not_requote`. Over the thin-margin threshold (`orders_thin_margin_percent`)
+the dialog warns, as the quote warnings do, and does not block. An item in production (an
+earlier attempt failed) takes the same path, a library file item included.
+
 ### Duplicate customers (#8701)
 
 A storefront order sent without an account makes a new customer, whatever its email
@@ -151,7 +189,8 @@ quote estimate prices parts at what a FIFO take would cost now and returns `part
   `printer_cost_profiles`, `payment_*`, `bank_*`.
 - Blob keys: `quote-<sha256>`, `attachment-<sha256>`.
 - Settings: `orders_currency`, `pricing_*`, `orders_tax_percent`, `rough_estimate_factor`,
-  `orders_deposit_policy` (`backend/scadbuddy/core/settings.py:235-324`).
+  `orders_deposit_policy` (`backend/scadbuddy/core/settings.py:235-324`), `order_requote_price`
+  (a settings re-quote's price policy, `core/settings.py` `order_requote_price`).
 
 ## Tests
 

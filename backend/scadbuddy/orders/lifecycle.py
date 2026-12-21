@@ -82,6 +82,7 @@ from scadbuddy.orders.models import (
     Quote,
     QuoteLine,
     Reference,
+    RequotePrice,
     Revision,
     Shipment,
     ShipmentItem,
@@ -4855,6 +4856,7 @@ class Lifecycle:
         by: Actor,
         *,
         within: InTransaction | None = None,
+        price: RequotePrice | None = None,
     ) -> OrderItem:
         """Pins the quote (§3.4): the item is `approved`, the order `quoted` once every
         item not cancelled is. A quote of an earlier revision is `quote_stale`, and on a
@@ -4865,10 +4867,12 @@ class Lifecycle:
         item `approved` accepts the order (§6.2). A settings re-quote (#9091,
         :func:`settings_requote_open`) is accepted in place of the item's agreed quote
         while no print of the item is in flight (`print_in_flight`), by the shop only and
-        only as :meth:`_settings_requote` allows. ``within`` runs it in the caller's
-        transaction."""
+        only as :meth:`_settings_requote` allows. ``price`` is such a quote's price policy
+        (#9090, :meth:`_price_requote`): None charges its own price, as `update_charge`
+        does, and records no policy; on any other quote it is `price_not_requote`.
+        ``within`` runs it in the caller's transaction."""
         return self._accept_quote_of(
-            order_id, item_id, quote_id, by, for_customer=None, within=within
+            order_id, item_id, quote_id, by, for_customer=None, within=within, price=price
         )
 
     def _accept_quote_of(
@@ -4880,6 +4884,7 @@ class Lifecycle:
         *,
         for_customer: str | None,
         within: InTransaction | None = None,
+        price: RequotePrice | None = None,
     ) -> OrderItem:
         """`accept_quote`, or with ``for_customer`` (a reason) the shop's accept of it for
         a storefront customer (`accept_for_customer`)."""
@@ -4898,12 +4903,14 @@ class Lifecycle:
             self._not_ended(order)
             item = self._item_of(conn, order, item_id)
             quote = self.store.quote(quote_id, conn=conn)
+            settings_requote = False
             if quote is not None and quote.order_item_id == item.id and quote.source == "slice":
                 settings = self._open_for_slice_quote(conn, order, item)
                 if settings or requote:
                     self._settings_requote(conn, order, item, quote, basis, by, for_customer)
                     # #9091: a settings re-quote is not accepted while a print of the item runs.
                     self._none_in_flight(conn, item)
+                    settings_requote = True
             else:
                 self._open_for_requote(conn, order, item, "an item's price")
             self._not_on_hold(order)
@@ -4911,11 +4918,106 @@ class Lifecycle:
                 raise LifecycleError(
                     "quote_not_found", f"no quote {quote_id} of item {item_id}", not_found=True
                 )
+            if price is not None and not settings_requote:
+                raise LifecycleError(
+                    "price_not_requote",
+                    f"quote {quote.id} is no settings re-quote of an accepted item: it takes no"
+                    " price policy",
+                    items=[item.id],
+                )
+            agreed = self._agreed(conn, item)
             order, item, released = self._accept_quote(conn, order, item, quote, by)
+            if price is not None:
+                order = self._price_requote(conn, order, item, quote, agreed, price, by)
             self._for_customer(conn, order, by, item, "quote", quote.id, for_customer)
             order = self._accepted_by_the_last(conn, order, by)
         self._tell(_Change(order, [(item, None)], released), within)
         return item
+
+    def _agreed(self, conn: Conn, item: OrderItem) -> Quote | None:
+        """The item's accepted quote, read in ``conn``."""
+        return next((q for q in self.store.quotes(item.id, conn=conn) if q.accepted), None)
+
+    def _price_requote(
+        self,
+        conn: Conn,
+        order: Order,
+        item: OrderItem,
+        quote: Quote,
+        agreed: Quote | None,
+        price: RequotePrice,
+        by: Actor,
+    ) -> Order:
+        """A settings re-quote just accepted, priced by ``price`` (#9090): `absorb` keeps
+        ``agreed``'s price on it (``OrderStore.price_requote``), so the order's totals,
+        its balance and the customer's view stand while job cost reads the new quote's
+        cost; `update_charge` charges its own price, which the accept already put in the
+        totals. Either way the order is taxed and derived again and the audit line holds
+        `quote.requote_priced` with both totals. The customer is told nothing here."""
+        priced = self.store.price_requote(conn, quote.id, price, agreed)
+        self._event(
+            conn,
+            order,
+            by,
+            "quote.requote_priced",
+            item_id=item.id,
+            quote_id=quote.id,
+            agreed_quote_id=None if agreed is None else agreed.id,
+            policy=price,
+            agreed_total_minor=None if agreed is None else agreed.total_minor,
+            quoted_total_minor=quote.total_minor,
+            charged_total_minor=priced.total_minor,
+            absorbed_minor=priced.absorbed_minor,
+        )
+        self._retax(conn, order, by)
+        return self._rederive(conn, order, by)
+
+    def check_settings_requote(
+        self, order_id: str, item_id: str, quote_id: str, by: Actor
+    ) -> Quote:
+        """Whether ``quote_id`` is a settings re-quote (#9091) the shop may accept now, from
+        the rows with no lock and nothing written, for a check before a 202 (the one-step
+        print of #9090). The quote the item already accepted passes as it is. Refused as
+        :meth:`accept_quote` refuses it: `quote_not_found`, `order_on_hold`, `quote_stale`,
+        `requote_shop_accepts`, `item_locked` and the rest."""
+        with self.store.transaction() as conn:
+            order = self.store.order(order_id, conn=conn)
+            if order is None:
+                raise LifecycleError("order_not_found", f"no order {order_id}", not_found=True)
+            check_submitted(order)
+            self._not_ended(order)
+            item = self._item_of(conn, order, item_id)
+            quote = self.store.quote(quote_id, conn=conn)
+            if quote is None or quote.order_item_id != item.id:
+                raise LifecycleError(
+                    "quote_not_found", f"no quote {quote_id} of item {item_id}", not_found=True
+                )
+            if quote.accepted:
+                return quote
+            if quote.source != "slice":
+                raise LifecycleError(
+                    "price_not_requote",
+                    f"quote {quote.id} is a {quote.source} quote, no settings re-quote",
+                    items=[item.id],
+                )
+            basis = self.store.quote_basis(quote_id, conn=conn)
+            self._open_for_slice_quote(conn, order, item)
+            self._settings_requote(conn, order, item, quote, basis, by, None)
+            self._not_on_hold(order)
+            return quote
+
+    def accept_requote_to_print(
+        self, order_id: str, item_id: str, quote_id: str, by: Actor, price: RequotePrice
+    ) -> OrderItem:
+        """The accept of the one-step print of #9090: :meth:`accept_quote` with ``price``,
+        or nothing when ``quote_id`` is the item's accepted quote already (a retry of the
+        print's run after its accept committed, or a quote accepted since the check)."""
+        quote = self.store.quote(quote_id)
+        if quote is not None and quote.accepted and quote.order_item_id == item_id:
+            item = self.store.item(item_id)
+            assert item is not None
+            return item
+        return self.accept_quote(order_id, item_id, quote_id, by, price=price)
 
     def _settings_requote(
         self,

@@ -749,6 +749,12 @@ class MachineRateBreakdown(BaseModel):
     confidence: int | None = None
 
 
+#: What a settings re-quote's acceptance does to the item's price (#9090, setting
+#: `order_requote_price`): `absorb` keeps the customer's agreed price and the shop takes the
+#: difference; `update_charge` charges the new quote's price.
+RequotePrice = Literal["absorb", "update_charge"]
+
+
 class Quote(BaseModel):
     id: str
     order_item_id: str
@@ -788,6 +794,11 @@ class Quote(BaseModel):
     #: A settings re-quote's (#9091) agreed quote, the one it may replace: only such a
     #: quote is accepted on an accepted item. Null for every other quote.
     requotes_quote_id: str | None = None
+    #: How an accepted settings re-quote priced the item (#9090, ``RequotePrice``): with
+    #: `absorb` its price is the agreed quote's, and ``absorbed_minor`` is what its slice
+    #: priced over that (below 0 when it priced less). Null until such a quote is accepted.
+    price_policy: RequotePrice | None = None
+    absorbed_minor: Money | None = None
 
 
 # -- fulfilment (§6.1 by hand) and shipments (§6.3) ------------------------------------

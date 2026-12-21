@@ -28,6 +28,7 @@ from scadbuddy.orders.quote import (
 from scadbuddy.orders.revisions import RevisionAnswerInput
 from scadbuddy.orders.store import OrderStore
 from scadbuddy.orders.storefront.customers import customer_actor
+from scadbuddy.orders.totals import item_price
 from scadbuddy.store.refs import BlobRefs
 from tests.conftest import PgPool
 from tests.orders.storefront.test_customer_actor import storefront_order
@@ -264,3 +265,98 @@ def test_a_settings_requote_mails_the_customer_no_price(shop: Shop) -> None:
     slice_quote(shop, order, shop.get_item(item))
 
     assert len(queued(shop.rows, "price_ready")) == 1
+
+
+# -- the price policy of a settings re-quote's accept (#9090) -------------------------
+
+
+def charged(shop: Shop, item: OrderItem) -> int:
+    found = item_price(shop.get_item(item), shop.rows.quotes(item.id))
+    assert found is not None
+    return found[0]
+
+
+def test_absorb_keeps_the_agreed_price_and_books_the_new_cost(shop: Shop) -> None:
+    order, item = accepted_library_item(shop)
+    agreed = accepted_quote(shop, item)
+    new = slice_quote(shop, order, item)
+    assert new.total_minor != agreed.total_minor
+
+    shop.lifecycle.accept_quote(order.id, item.id, new.id, BY, price="absorb")
+
+    taken = accepted_quote(shop, item)
+    assert taken.id == new.id
+    assert (taken.unit_price_minor, taken.total_minor) == (
+        agreed.unit_price_minor,
+        agreed.total_minor,
+    )
+    assert taken.unit_cost_minor == new.unit_cost_minor
+    assert (taken.price_policy, taken.absorbed_minor) == (
+        "absorb",
+        new.total_minor - agreed.total_minor,
+    )
+    assert charged(shop, item) == agreed.total_minor
+    [event] = [e for e in shop.rows.events(order.id) if e.kind == "quote.requote_priced"]
+    assert event.detail["policy"] == "absorb"
+    assert event.detail["agreed_quote_id"] == agreed.id
+    assert event.detail["quoted_total_minor"] == new.total_minor
+    assert event.detail["charged_total_minor"] == agreed.total_minor
+
+
+def test_update_charge_charges_the_new_price(shop: Shop) -> None:
+    order, item = accepted_library_item(shop)
+    new = slice_quote(shop, order, item)
+
+    shop.lifecycle.accept_quote(order.id, item.id, new.id, BY, price="update_charge")
+
+    taken = accepted_quote(shop, item)
+    assert (taken.id, taken.total_minor) == (new.id, new.total_minor)
+    assert (taken.price_policy, taken.absorbed_minor) == ("update_charge", None)
+    assert charged(shop, item) == new.total_minor
+
+
+def test_a_price_policy_is_only_for_a_settings_requote(shop: Shop) -> None:
+    order = shop.order()
+    item = shop.lifecycle.add_library_item(order.id, BY, FILE, quantity=1)
+    quote = shop.lifecycle.record_manual_quote(
+        order.id, item.id, ManualQuoteInput(unit_price_minor=500, label="typed"), BY
+    )
+    with pytest.raises(LifecycleError) as taken:
+        shop.lifecycle.accept_quote(order.id, item.id, quote.id, BY, price="absorb")
+    assert taken.value.slug == "price_not_requote"
+
+
+def test_the_one_step_print_takes_a_library_item_in_production(shop: Shop) -> None:
+    """#9090's own case: a library file item of an `in_production` order whose attempt is
+    recorded and not accepted is checked, then accepted once whatever retries."""
+    order, item = accepted_library_item(shop, quantity=2)
+    shop.lifecycle.record_fulfilment(
+        order.id, item.id, FulfilmentInput(quantity=1, outcome="failed"), BY
+    )
+    order, item = shop.get(order), shop.get_item(item)
+    assert (order.status, item.status) == ("in_production", "failed")
+    with shop.rows.transaction() as conn:
+        # The slice priced the item's quantity, as the quote's run prices it.
+        conn.execute("UPDATE order_items SET quantity = 1 WHERE id = %s", (item.id,))
+    new = slice_quote(shop, order, item)
+
+    assert shop.lifecycle.check_settings_requote(order.id, item.id, new.id, BY).id == new.id
+    shop.lifecycle.accept_requote_to_print(order.id, item.id, new.id, BY, "absorb")
+    again = shop.lifecycle.accept_requote_to_print(order.id, item.id, new.id, BY, "update_charge")
+
+    assert again.status == "approved"
+    assert accepted_quote(shop, item).price_policy == "absorb"
+    priced = [e for e in shop.rows.events(order.id) if e.kind == "quote.requote_priced"]
+    assert len(priced) == 1
+    # The accepted quote passes the check as it is.
+    assert shop.lifecycle.check_settings_requote(order.id, item.id, new.id, BY).accepted
+
+
+def test_the_one_step_print_refuses_a_stale_requote(shop: Shop) -> None:
+    order, item = accepted_library_item(shop)
+    first = slice_quote(shop, order, item)
+    second = slice_quote(shop, order, item)
+    shop.lifecycle.accept_quote(order.id, item.id, second.id, BY)
+    with pytest.raises(LifecycleError) as checked:
+        shop.lifecycle.check_settings_requote(order.id, item.id, first.id, BY)
+    assert checked.value.slug == "quote_stale"

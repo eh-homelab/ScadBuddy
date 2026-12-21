@@ -906,6 +906,15 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             "An order or item whose margin is below this percent of what was charged is"
             " marked thin, in amber. Below 0 it is a loss, in red. Such as 15.",
         ),
+        "order_requote_price": SettingDoc(
+            "When an accepted item is quoted again",
+            "What accepting a quote of an accepted item with other slicer settings does to"
+            " its price. Keep the agreed price: the customer pays what they agreed, and the"
+            " new cost is booked, so the difference shows as absorbed. Charge the new price:"
+            " the item's charge follows the new quote, and the customer is not told until"
+            " you send them a message. The print dialog starts from this and can pick the"
+            " other for one print.",
+        ),
         "orders_tax_percent": SettingDoc(
             "Tax, percent",
             "Added to an open order as one tax charge: this percent of its items, rounded"
