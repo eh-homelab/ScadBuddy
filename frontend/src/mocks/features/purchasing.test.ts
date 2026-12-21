@@ -27,6 +27,7 @@ import {
   putInvoiceLines,
   putLineLinks,
   runningImportId,
+  setInvoiceLineKind,
   startInvoiceImport,
   uploadInvoiceFile,
   addShopping,
@@ -352,6 +353,81 @@ describe('the purchasing mocks (#9006 K3)', () => {
     expect((await refusal(confirmInvoice(adopts.id))).detail).toBe('line 1: an expense line adopts no stock')
     const plain = await createInvoice({ ...base, lines: [{ description: 'Glue', quantity: 1, unit_price: '3', kind: 'expense' }] })
     expect((await confirmInvoice(plain.id)).lines[0]).toMatchObject({ kind: 'expense', made: [] })
+  })
+
+  describe('a personal line (#9290)', () => {
+    /** A draft at a new supplier: a $60 hook line and a $40 personal line, tax 7, shipping 10. */
+    async function withPersonal() {
+      const supplier = await createSupplier({ name: 'Corner Shop' })
+      return createInvoice({
+        supplier_id: supplier.id,
+        invoice_date: '2026-11-16',
+        currency: 'USD',
+        subtotal: '100',
+        tax: '7',
+        shipping: '10',
+        total: '117',
+        lines: [
+          { description: 'Keychain hooks', quantity: 1, unit_price: '60', item_id: INVENTORY.HOOK },
+          { description: 'Snacks', quantity: 1, unit_price: '40', kind: 'personal' },
+        ],
+      })
+    }
+
+    it('keeps its tax, takes no shipping, and the invoice still reconciles', async () => {
+      resetMockState()
+      const draft = await withPersonal()
+      expect(draft.reconciles).toBe(true)
+      expect(draft.lines.map((line) => [line.line_tax, line.line_total, line.allocated_cost])).toEqual([
+        ['4.2000', '64.2000', '74.2000'],
+        ['2.8000', '42.8000', '42.8000'],
+      ])
+    })
+
+    it('names no item, adopts and owes nothing, makes nothing, takes no links and has no candidates', async () => {
+      resetMockState()
+      const base = { supplier_id: SUPPLIER.AMAZON, invoice_date: '2026-11-16', currency: 'USD', subtotal: '3', total: '3' }
+      const line = { description: 'Snacks', quantity: 1, unit_price: '3', kind: 'personal' as const }
+      expect((await refusal(createInvoice({ ...base, lines: [{ ...line, item_id: INVENTORY.HOOK }] }))).status).toBe(422)
+      expect((await refusal(createInvoice({ ...base, lines: [{ ...line, adopt_ids: [INVENTORY.HOOK_LOT] }] }))).status).toBe(422)
+      expect((await refusal(createInvoice({ ...base, lines: [{ ...line, received_units: '0', owed_units: '1' }] }))).status).toBe(422)
+      const draft = await createInvoice({ ...base, lines: [line] })
+      expect((await getCandidates(draft.id))[0]).toEqual({ position: 1, items: [], adopt: [] })
+      const done = await confirmInvoice(draft.id)
+      expect(done.lines[0]).toMatchObject({ kind: 'personal', item_id: null, offer_id: null, made: [] })
+      const linked = await refusal(putLineLinks(done.lines[0]!.id, [{ entity: 'printer:3', share: null }]))
+      expect([linked.status, linked.problem.code]).toEqual([409, 'line_personal'])
+    })
+
+    it('is left out of spend, the spend by kind and the supplier stats', async () => {
+      resetMockState()
+      const done = await confirmInvoice((await withPersonal()).id)
+      const metrics = await getPurchasingMetrics({ since: '2026-11-01', until: '2026-11-30' })
+      expect(metrics.spend.find((row) => row.supplier_id === done.supplier_id)?.total).toBe('74.2000')
+      expect(metrics.spend_by_kind.filter((row) => row.supplier_id === done.supplier_id).map((row) => [row.kind_id, row.total, row.lines])).toEqual([['hardware', '74.2000', 1]])
+      expect((await getSupplierStats()).find((row) => row.supplier_id === done.supplier_id)?.spend).toBe('74.2000')
+    })
+
+    it('marks a confirmed expense line personal and back, and refuses a linked, a stock or a draft line', async () => {
+      resetMockState()
+      const base = { supplier_id: SUPPLIER.AMAZON, invoice_date: '2026-11-16', currency: 'USD', subtotal: '63', total: '63' }
+      const lines = [
+        { description: 'Keychain hooks', quantity: 1, unit_price: '60', item_id: INVENTORY.HOOK },
+        { description: 'Glue', quantity: 1, unit_price: '3', kind: 'expense' as const },
+      ]
+      const draft = await createInvoice({ ...base, lines })
+      const notYet = await refusal(setInvoiceLineKind(draft.id, draft.lines[1]!.id, 'personal'))
+      expect([notYet.status, notYet.problem.code]).toEqual([409, 'invoice_not_confirmed'])
+      const done = await confirmInvoice(draft.id)
+      const [stock, glue] = [done.lines[0]!, done.lines[1]!]
+      expect((await setInvoiceLineKind(done.id, glue.id, 'personal')).lines[1]).toMatchObject({ kind: 'personal', allocated_cost: glue.allocated_cost })
+      expect((await setInvoiceLineKind(done.id, glue.id, 'expense')).lines[1]!.kind).toBe('expense')
+      const made = await refusal(setInvoiceLineKind(done.id, stock.id, 'personal'))
+      expect([made.status, made.problem.code, made.problem.kind]).toEqual([409, 'line_made_stock', 'stock'])
+      await putLineLinks(glue.id, [{ entity: 'printer:3', share: null }])
+      const linked = await refusal(setInvoiceLineKind(done.id, glue.id, 'personal'))
+      expect([linked.status, linked.problem.code, linked.problem.links]).toEqual([409, 'line_linked', 1])
+    })
   })
 
   it('offers each saved line its candidates: the item by SKU and the stock it may adopt', async () => {

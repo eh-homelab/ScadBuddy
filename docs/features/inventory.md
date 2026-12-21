@@ -213,7 +213,7 @@ route. `api/inventory_purchasing.py` serves `/api/v1/inventory/suppliers`, `/inv
 the `/api/v1/filament/*` contract.
 
 **One line model** (ruling 6 of #7068). Every line has the same fields: `kind` (`stock`,
-`expense` or `asset`), an `item_id` of any kind or a `proposed_item`, an `offer_id`,
+`expense`, `asset` or `personal`), an `item_id` of any kind or a `proposed_item`, an `offer_id`,
 `quantity` (the packs billed), `pack_size` (the offer's, else 1), `received_units` (by
 default `quantity × pack_size`), `owed_units` (a back-order, 0 by default), `adopt_ids`,
 `colour_code` and `received_at`. No field is for filament only. The price paid stays fixed and
@@ -223,6 +223,27 @@ received and 2 owed gives each unit `allocated_cost / 3`, and the owed units are
 later at that cost (`POST …/invoices/{invoice_id}/lines/{line_id}/receive-owed`). Tax and shipping are spread over the lines by value, at four places, by the largest
 remainder (`internal/inventory/money`).
 
+**A personal line** (#9290). A private purchase on a business receipt is a line of kind
+`personal`. It counts in the invoice's total, so the invoice still reconciles. It keeps the tax
+it is charged (its own line tax, or its share of the receipt-wide tax), and it takes no
+shipping: the shipping goes onto the other lines only, or is shared among the lines when every
+line is personal (`store/invoice_lines.go` `allocate`). It names no item, offer or proposed
+item, adopts nothing and owes nothing (422 `bad_input`). The confirm makes nothing of it: no
+stock, no item, no offer and no price point. It takes no links (409 `line_personal`) and has no
+candidates. The purchasing metrics leave it out: spend is the invoice's total less its personal
+lines' `allocated_cost`, the spend by kind skips it, and the price series skip a price point of
+a personal line. A supplier's stats leave it out of `spend`. The receiving matcher and the
+invoice import's receive skip it, as they skip an expense line.
+
+A confirmed invoice's expense line becomes personal, and a personal line an expense again,
+through `POST /inventory/invoices/{invoice_id}/lines/{line_id}/kind` with `{"kind": "personal"}`
+or `{"kind": "expense"}` and an `Idempotency-Key` (`inventory.InvoiceLineKind`,
+`store/line_kind.go`). The line keeps its amounts, item and offer, and no other line or stock
+changes. A line with links is refused (409 `line_linked`, with `links`), a stock or asset line
+too (409 `line_made_stock`, with `kind`), and a draft (409 `invoice_not_confirmed`: a draft's
+line kind changes in its lines). The invoice page offers "Mark as personal" and "Mark as
+business expense" on such a line.
+
 **Candidates.** `GET /inventory/invoices/{id}/candidates` lists, per line, the items it could
 be (by offer SKU, `mpn`, name or colour code) and the stock it could adopt. A special type may
 register an adopt matcher: `filament_spool`'s finds spools by material and colour (R-K3-13).
@@ -230,7 +251,8 @@ register an adopt matcher: `filament_spool`'s finds spools by material and colou
 **Confirm** (`inventory.InvoiceConfirm`, `store/confirm.go`). In one transaction, each stock
 line makes its proposed item (and its offer at the supplier), then runs its item's `receive`
 step: `receive.lot`, `receive.units`, `receive.service_term` or `filament.receive`. A line with
-`adopt_ids` costs that stock instead. An expense or asset line receives nothing. Each line
+`adopt_ids` costs that stock instead. An expense or asset line receives nothing, and a
+personal line makes nothing. Each line
 with an offer gets an `invoice` price point. A total more than 0.05 off the lines plus
 shipping, or one bad line, refuses the whole confirm; the refusal names the line's position,
 and the invoice stays a draft. A second confirm answers the first result and makes nothing.

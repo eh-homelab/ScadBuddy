@@ -4,7 +4,7 @@ import { Route, Routes } from 'react-router'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { AssistantOpenerContext } from '../../../agent/chat/opener'
 import { getType } from '../../../api/filament'
-import { createInvoice, getInvoice } from '../../../api/purchasing'
+import { confirmInvoice, createInvoice, getInvoice, putLineLinks } from '../../../api/purchasing'
 import { cmpDecimals, formatCost } from '../../../lib/decimal'
 import { spoolId, T } from '../../../mocks/features/filament/seed'
 import { INVOICE, PRODUCT, SUPPLIER } from '../../../mocks/features/purchasingSeed'
@@ -319,6 +319,63 @@ describe('the invoice page', () => {
       await new Promise((resolve) => setTimeout(resolve, 50))
       expect(within(lines).getAllByRole('link', { name: /^Spool #/ })).toHaveLength(5)
       expect(lines).not.toHaveTextContent('(deleted)')
+    })
+  })
+
+  describe('a personal line (#9290)', () => {
+    it('a draft line marked Personal names no item, and Confirm waits for it no more', async () => {
+      const draft = await withUntypedLine()
+      const { user } = render(draft.id)
+      await heading()
+      expect(await screen.findByText('Line 2 names no item')).toBeInTheDocument()
+      await choose(user, await screen.findByRole('combobox', { name: 'Line kind, line 2' }), 'Personal')
+      expect(screen.queryByRole('combobox', { name: 'Item, line 2' })).not.toBeInTheDocument()
+      expect(screen.getByText(/Not a business cost/)).toBeInTheDocument()
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Confirm' })).toBeEnabled())
+      await waitFor(async () => expect((await getInvoice(draft.id)).lines[1]).toMatchObject({ kind: 'personal', item_id: null }))
+    })
+
+    /** A confirmed Bambu invoice: a Jade line and an expense line that names no item. */
+    async function withExpense() {
+      const draft = await createInvoice({
+        supplier_id: SUPPLIER.BAMBU,
+        invoice_date: '2026-11-16',
+        currency: 'USD',
+        subtotal: '25.99',
+        total: '25.99',
+        lines: [
+          { description: 'PLA Basic Jade White', quantity: 1, unit_price: '15.99', item_id: T.JADE },
+          { description: 'Snacks', quantity: 1, unit_price: '10.00', kind: 'expense' },
+        ],
+      })
+      return confirmInvoice(draft.id)
+    }
+
+    it('marks a confirmed expense line personal, and back', async () => {
+      const done = await withExpense()
+      const seen = requests()
+      const { user } = render(done.id)
+      await heading()
+      const lines = await screen.findByRole('table', { name: 'Invoice lines' })
+      expect(within(lines).queryByRole('button', { name: /Mark as personal, line 1/ })).not.toBeInTheDocument()
+      await user.click(within(lines).getByRole('button', { name: 'Mark as personal, line 2' }))
+      expect(await within(lines).findByRole('button', { name: 'Mark as business expense, line 2' })).toBeEnabled()
+      expect(within(lines).getByRole('row', { name: /Snacks/ })).toHaveTextContent('Personal')
+      expect(seen).toContain(`POST /api/v1/inventory/invoices/${done.id}/lines/${done.lines[1]!.id}/kind`)
+      expect((await getInvoice(done.id)).lines[1]!.kind).toBe('personal')
+      await user.click(within(lines).getByRole('button', { name: 'Mark as business expense, line 2' }))
+      expect(await within(lines).findByRole('button', { name: 'Mark as personal, line 2' })).toBeEnabled()
+      expect((await getInvoice(done.id)).lines[1]!.kind).toBe('expense')
+    })
+
+    it('says why an expense line with links cannot be personal', async () => {
+      const done = await withExpense()
+      await putLineLinks(done.lines[1]!.id, [{ entity: 'printer:3', share: null }])
+      render(done.id)
+      await heading()
+      const lines = await screen.findByRole('table', { name: 'Invoice lines' })
+      expect(await within(lines).findByRole('button', { name: 'Mark as personal, line 2' })).toBeDisabled()
+      expect(within(lines).getByText('Remove its links first: a personal line takes none.')).toBeInTheDocument()
     })
   })
 

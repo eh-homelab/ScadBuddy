@@ -226,7 +226,7 @@ def test_a_part_line_with_no_match_is_asked() -> None:
     title, schema, _, labels = _in_monty("part_question(ask, kinds)", ask=asks[0], kinds=shown)
     assert title == "Line 1 matches no item: what is it?"
     properties = schema["properties"]
-    assert properties["line_kind"]["enum"] == ["stock", "expense", "asset"]
+    assert properties["line_kind"]["enum"] == ["stock", "expense", "asset", "personal"]
     assert properties["item_kind"]["enum"] == ["AMS part"]
     assert properties["name"]["default"] == "AMS Hub"
     answered = _in_monty(
@@ -246,6 +246,14 @@ def test_a_part_line_with_no_match_is_asked() -> None:
         labels=labels,
     )
     assert expense["kind"] == "expense" and expense["proposed_item"] is None
+    personal = _in_monty(
+        "apply_part(line, kinds, labels, answer)\nline",
+        answer={"line_kind": "personal", "item_kind": "AMS part", "name": "x"},
+        line=lines[0],
+        kinds=shown,
+        labels=labels,
+    )
+    assert personal["kind"] == "personal" and personal["proposed_item"] is None
 
 
 def _zero(**changes: Any) -> dict[str, Any]:

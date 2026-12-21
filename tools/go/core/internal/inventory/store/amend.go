@@ -203,7 +203,8 @@ func (Confirmer) receivable(ctx context.Context, tx pgx.Tx, h confirmHead, shop 
 // spreadNew is the amend without respread: the new lines take the header tax that the
 // confirmed lines' taxes do not hold (spread by subtotal, unless every new line gives its
 // own) and the header shipping that the confirmed lines' allocations do not hold (spread
-// by line total). The confirmed lines do not change.
+// by line total over the new lines that are not personal, allocate). The confirmed lines
+// do not change.
 func spreadNew(ctx context.Context, tx pgx.Tx, old []wire.InvoiceLine, ids []string, rows []lineRow, tax, shipping *big.Rat) error {
 	if len(rows) == 0 {
 		return nil
@@ -227,11 +228,12 @@ func spreadNew(ctx context.Context, tx pgx.Tx, old []wire.InvoiceLine, ids []str
 	if err != nil {
 		return moneyRefusal(err)
 	}
-	totals := make([]*big.Rat, len(rows))
-	for i := range rows {
+	totals, personal := make([]*big.Rat, len(rows)), make([]bool, len(rows))
+	for i, r := range rows {
 		totals[i] = new(big.Rat).Add(subtotals[i], taxes[i])
+		personal[i] = r.kind == personalKind
 	}
-	costs, err := money.Allocate(totals, shipLeft)
+	costs, err := allocate(totals, personal, shipLeft)
 	if err != nil {
 		return moneyRefusal(err)
 	}

@@ -1,7 +1,7 @@
 import { PlusIcon, SparklesIcon, Trash2Icon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { Spool } from '../../../api/filament'
-import type { InvoiceLine, LineCandidates, LineKind } from '../../../api/purchasing'
+import { setInvoiceLineKind, type InvoiceLine, type LineCandidates, type LineKind } from '../../../api/purchasing'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -15,17 +15,21 @@ import type { ItemKind, Offer } from '../../../pages/inventory/api'
 import { EntityLink } from '../../filament/EntityLink'
 import { SpoolLink } from '../../filament/SpoolLink'
 import { TD, TH } from '../../filament/formClasses'
-import { billedOf, blankLine, countText, fillable, owedOf, receivedGap, receivedOf, type LineDraft, type LineErrors, type LineItem } from './invoiceLines'
+import { billedOf, blankLine, countText, fillable, owedOf, receivedGap, receivedOf, receivesNothing, type LineDraft, type LineErrors, type LineItem } from './invoiceLines'
 import { ItemPicker } from './ItemPicker'
 import { LineLinks } from './LineLinks'
 import { NewItemDialog } from './NewItemDialog'
+import { message } from './priceFormat'
 import { SpoolMatchPicker } from './SpoolMatchPicker'
 import { StockAdoptPicker } from './StockAdoptPicker'
 
 const NO_OFFER = '__none__'
 
 /** What each line kind does at confirm (ruling 3), as its choice says it. */
-const KIND_TITLES: Record<LineKind, string> = { stock: 'Stock', expense: 'Expense', asset: 'Asset' }
+const KIND_TITLES: Record<LineKind, string> = { stock: 'Stock', expense: 'Expense', asset: 'Asset', personal: 'Personal' }
+
+/** What a personal line is (#9290), where the line would name its item. */
+const PERSONAL_NOTE = 'Not a business cost: counted in the total, left out of spend and shipping.'
 
 interface Shared {
   /** A money amount in the invoice's currency, with its own digits. */
@@ -177,7 +181,13 @@ function Editable({ rows, computed, errors, pending = false, offers, items, kind
                         <Select
                           value={row.kind}
                           onValueChange={(next) => {
-                            change(at, { kind: next as LineKind, ...(next === 'expense' ? { adoptIds: [] } : {}) })
+                            const kind = next as LineKind
+                            change(at, {
+                              kind,
+                              ...(receivesNothing(kind) ? { adoptIds: [], owedUnits: '' } : {}),
+                              // A personal line names no item (#9290).
+                              ...(kind === 'personal' ? { itemId: '', offerId: '', proposedItem: null } : {}),
+                            })
                             onCommit()
                           }}
                         >
@@ -192,7 +202,9 @@ function Editable({ rows, computed, errors, pending = false, offers, items, kind
                             ))}
                           </SelectContent>
                         </Select>
-                        {row.proposedItem && !row.itemId ? (
+                        {row.kind === 'personal' ? (
+                          <p className={`${note} flex-1 self-center`}>{PERSONAL_NOTE}</p>
+                        ) : row.proposedItem && !row.itemId ? (
                           <span className="flex min-w-0 flex-1 items-center gap-1 rounded-md border border-dashed px-2 text-[12px]" title="Made when you confirm the invoice">
                             <SparklesIcon aria-hidden className="size-3 shrink-0 text-muted-foreground" />
                             <span className="truncate">New: {row.proposedItem.name ?? String((row.proposedItem.spool_type as { code?: string } | null)?.code ?? row.proposedItem.kind)}</span>
@@ -201,12 +213,12 @@ function Editable({ rows, computed, errors, pending = false, offers, items, kind
                           <ItemPicker label={`Item, line ${n}`} items={items} kinds={kinds} value={row.itemId} onPick={(next) => pickItem(at, next)} className="min-w-0 flex-1" />
                         )}
                       </div>
-                      {suggested && itemOf(suggested.item_id) && (
+                      {row.kind !== 'personal' && suggested && itemOf(suggested.item_id) && (
                         <button type="button" className="w-fit text-left text-[12px] text-muted-foreground underline underline-offset-4 hover:text-foreground" onClick={() => pickItem(at, itemOf(suggested.item_id)!)}>
                           Use {itemOf(suggested.item_id)!.name} (by {suggested.by})
                         </button>
                       )}
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                      <div className={cn('flex flex-wrap items-center gap-x-3 gap-y-1', row.kind === 'personal' && 'hidden')}>
                         <button type="button" className="text-[12px] underline underline-offset-4" onClick={() => setProposing(at)}>
                           New item
                         </button>
@@ -246,10 +258,10 @@ function Editable({ rows, computed, errors, pending = false, offers, items, kind
                           </SelectContent>
                         </Select>
                       )}
-                      {row.kind !== 'expense' && item && filament && (
+                      {!receivesNothing(row.kind) && item && filament && (
                         <FilamentAdopt line={n} row={row} spools={spools} taken={taken(at)} quantity={adoptMax} money={money} onChange={(next) => (change(at, { adoptIds: next }), onCommit())} />
                       )}
-                      {row.kind !== 'expense' && item && !filament && item.tracking !== 'none' && (
+                      {!receivesNothing(row.kind) && item && !filament && item.tracking !== 'none' && (
                         <StockAdoptPicker
                           line={n}
                           rows={(candidate?.adopt ?? []).filter((one) => one.item_id === row.itemId && !one.spool_id && !taken(at).has(one.lot_id ?? one.unit_id ?? ''))}
@@ -299,7 +311,7 @@ function Editable({ rows, computed, errors, pending = false, offers, items, kind
                         {owed && <OwedChip owed={owed} />}
                       </div>
                       {problems.receivedUnits && <p className="max-w-40 text-[12px] text-warn">{problems.receivedUnits}</p>}
-                      {row.kind !== 'expense' && (
+                      {!receivesNothing(row.kind) && (
                         <div className="flex items-center gap-1">
                           <Input
                             className={`${field} w-16`}
@@ -432,6 +444,10 @@ function FilamentAdopt({ line, row, spools, taken, quantity, money, onChange }: 
 interface FrozenOnly {
   lines: InvoiceLine[]
   supplierId?: string
+  /** The invoice's id: with it, an expense line can be marked personal and back (#9290). */
+  invoiceId?: string
+  /** A line's kind changed: read the invoice again. */
+  onKindChanged?: () => void
   /** `spools` was read after the invoice was confirmed, so a spool it lacks is gone. */
   spoolsCurrent?: boolean
   /** A line's links were saved: read the invoice again. */
@@ -441,7 +457,7 @@ interface FrozenOnly {
 /** What a confirmed line made: its lots, units and spools, each linked to its page (#6869). */
 function MadeList({ line, spools, spoolsCurrent }: { line: InvoiceLine; spools: Spool[]; spoolsCurrent: boolean }) {
   const spoolNumber = new Map(spools.map((spool) => [spool.id, spool.number]))
-  if (line.made.length === 0) return <span className="text-muted-foreground">{line.kind === 'expense' ? 'An expense' : '—'}</span>
+  if (line.made.length === 0) return <span className="text-muted-foreground">{line.kind === 'expense' ? 'An expense' : line.kind === 'personal' ? 'Nothing: a personal purchase' : '—'}</span>
   return (
     <ul className="flex flex-wrap gap-x-2 gap-y-1">
       {line.made.map((made) => (
@@ -468,8 +484,48 @@ function MadeList({ line, spools, spoolsCurrent }: { line: InvoiceLine; spools: 
   )
 }
 
+/**
+ * A confirmed expense line's "Mark as personal", and a personal line's "Mark as business
+ * expense" (#9290). An expense line with links cannot be personal: the action is off and says
+ * so. A stock or asset line made stock, so it has no action.
+ */
+function KindAction({ invoiceId, line, onChanged }: { invoiceId: string; line: Pick<InvoiceLine, 'id' | 'position' | 'kind' | 'links'>; onChanged?: () => void }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  if (line.kind !== 'expense' && line.kind !== 'personal') return null
+  const next = line.kind === 'expense' ? 'personal' : 'expense'
+  const linked = line.kind === 'expense' && line.links.length > 0
+
+  async function mark() {
+    setBusy(true)
+    setError(null)
+    try {
+      await setInvoiceLineKind(invoiceId, line.id, next)
+      onChanged?.()
+    } catch (failure) {
+      setError(message(failure, 'The line was not changed. Try again.'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="mt-1 flex flex-col items-start gap-0.5 text-[12px]">
+      <button type="button" className="underline underline-offset-4 disabled:text-muted-foreground disabled:no-underline" aria-label={`${next === 'personal' ? 'Mark as personal' : 'Mark as business expense'}, line ${line.position}`} disabled={busy || linked} onClick={() => void mark()}>
+        {next === 'personal' ? 'Mark as personal' : 'Mark as business expense'}
+      </button>
+      {linked && <span className="text-muted-foreground">Remove its links first: a personal line takes none.</span>}
+      {error && (
+        <span role="alert" className="text-warn">
+          {error}
+        </span>
+      )}
+    </div>
+  )
+}
+
 /** A confirmed invoice's lines: what was bought, billed and received, what it cost, what it made, and its links. */
-function Frozen({ lines, items, spools, spoolsCurrent = false, money, supplierId, onLinksChanged }: Shared & FrozenOnly) {
+function Frozen({ lines, items, spools, spoolsCurrent = false, money, supplierId, invoiceId, onLinksChanged, onKindChanged }: Shared & FrozenOnly) {
   // A link to one line (`inventoryPaths.invoiceLine`) scrolls to it and marks it (#6869).
   const target = useHashTarget(lines.length > 0)
   return (
@@ -517,6 +573,7 @@ function Frozen({ lines, items, spools, spoolsCurrent = false, money, supplierId
                     <span className="text-muted-foreground">No item</span>
                   )}
                   <span className="block text-[12px] text-muted-foreground">{KIND_TITLES[line.kind]}</span>
+                  {invoiceId && <KindAction invoiceId={invoiceId} line={line} onChanged={onKindChanged} />}
                 </td>
                 <td className={`${TD} text-right tabular-nums`}>
                   {line.quantity} × {countText(line.pack_size)} = {countText(line.billed_units)}
@@ -547,7 +604,7 @@ function Frozen({ lines, items, spools, spoolsCurrent = false, money, supplierId
                   <MadeList line={line} spools={spools} spoolsCurrent={spoolsCurrent} />
                 </td>
                 <td className={TD}>
-                  <LineLinks line={line} onSaved={onLinksChanged} />
+                  {line.kind === 'personal' ? <span className="text-[12px] text-muted-foreground">None: a personal line takes no links</span> : <LineLinks line={line} onSaved={onLinksChanged} />}
                 </td>
               </tr>
             )

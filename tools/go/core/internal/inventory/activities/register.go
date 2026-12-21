@@ -65,6 +65,7 @@ func byName(a *Activities) map[string]any {
 		"inventory.InvoiceConfirm":      a.InvoiceConfirm,
 		"inventory.InvoiceAmend":        a.InvoiceAmend,
 		"inventory.InvoiceReceiveOwed":  a.InvoiceReceiveOwed,
+		"inventory.InvoiceLineKind":     a.InvoiceLineKind,
 		"inventory.LineLinkSet":         a.LineLinkSet,
 
 		"inventory.ShoppingAdd":    a.ShoppingAdd,

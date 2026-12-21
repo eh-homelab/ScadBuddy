@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { billedOf, blankLine, bodyOfLines, confirmCounts, lineErrors, receivedGap, type LineDraft } from './invoiceLines'
+import { billedOf, blankLine, bodyOfLines, confirmCounts, hasItem, lineErrors, receivedGap, type LineDraft } from './invoiceLines'
 
 const line = (patch: Partial<LineDraft>): LineDraft => ({ ...blankLine(), description: 'Hooks', unitPrice: '5.99', ...patch })
 
@@ -59,6 +59,16 @@ describe('one line model for every item (#9006 K3)', () => {
     const proposed = { kind: 'hardware', name: 'Hooks' }
     expect(bodyOfLines([line({ proposedItem: proposed })])[0]!.proposed_item).toEqual(proposed)
     expect(bodyOfLines([line({ proposedItem: proposed, itemId: 'i1' })])[0]!.proposed_item).toBeNull()
+  })
+
+  // #9290: a personal line names no item, adopts, owes and makes nothing.
+  it('sends a personal line with no item, offer, proposed item, adopted rows or owed units, and counts nothing of it', () => {
+    const personal = line({ kind: 'personal', itemId: 'hook', offerId: 'offer', proposedItem: { kind: 'hardware', name: 'Hook' } as LineDraft['proposedItem'], adoptIds: ['lot'], owedUnits: '1' })
+    expect(hasItem(line({ kind: 'personal' }))).toBe(true)
+    expect(lineErrors([personal])[personal.key]?.owedUnits).toBeUndefined()
+    expect(bodyOfLines([personal])[0]).toMatchObject({ kind: 'personal', item_id: null, offer_id: null, proposed_item: null, adopt_ids: [] })
+    expect(bodyOfLines([personal])[0]!.owed_units ?? null).toBeNull()
+    expect(confirmCounts([personal])).toEqual({ stock: 0, adopted: 0, proposed: 0, prices: 0 })
   })
 
   it('counts what a confirm does: stock lines, adopted rows, new items and price points', () => {

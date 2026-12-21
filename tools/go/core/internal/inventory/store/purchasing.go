@@ -232,7 +232,7 @@ func LinkSupplier(ctx context.Context, tx pgx.Tx, in wire.SupplierLink) (wire.Su
 
 // SupplierStats is, per supplier with a confirmed invoice (archived ones marked), what its
 // confirmed invoices made and cost (filament/suppliers.py stats): spend is their lines'
-// allocated_cost, of every kind; Received is the units, or the lots' quantity, per kind;
+// allocated_cost, of every kind but personal; Received is the units, or the lots' quantity, per kind;
 // the grams are the filament spools'. Sorted by the grams used, most first, then by name.
 func SupplierStats(ctx context.Context, pool *pgxpool.Pool) ([]wire.SupplierStats, error) {
 	var out []wire.SupplierStats
@@ -303,7 +303,7 @@ var statsSQL = `SELECT s.id::text, s.name, s.archived_at IS NOT NULL,
     coalesce((SELECT sum(sp.grams_left) ` + confirmedSpools + ` AND i.supplier_id = s.id
         AND sp.archived_at IS NULL), 0)::float8,
     coalesce((SELECT trim_scale(sum(l.allocated_cost)) FROM invoice_lines l JOIN invoices i ON i.id = l.invoice_id
-        WHERE i.supplier_id = s.id AND i.status = 'confirmed'), 0)::text
+        WHERE i.supplier_id = s.id AND i.status = 'confirmed' AND l.kind <> 'personal'), 0)::text
 FROM suppliers s
 WHERE EXISTS (SELECT 1 FROM invoices i WHERE i.supplier_id = s.id AND i.status = 'confirmed')`
 

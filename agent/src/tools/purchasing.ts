@@ -45,8 +45,9 @@ const day = z.iso.date()
 
 const LINE_FIELDS =
   'A line is `{description, quantity, unit_price, line_subtotal?, line_tax?, sku?, colour_code?, kind?, item_id?, offer_id?, ' +
-  'pack_size?, received_units?, owed_units?, proposed_item?, adopt_ids?, received_at?}`. `kind` is `stock` (the default), `expense` or ' +
-  '`asset`. A stock line names its `item_id`, of any kind, or a `proposed_item` that the confirm makes; a good that is not ' +
+  'pack_size?, received_units?, owed_units?, proposed_item?, adopt_ids?, received_at?}`. `kind` is `stock` (the default), `expense`, ' +
+  '`asset` or `personal` (a private purchase on the receipt: in its total, out of spend and the metrics, no shipping; it names ' +
+  'no item and makes nothing). A stock line names its `item_id`, of any kind, or a `proposed_item` that the confirm makes; a good that is not ' +
   "filament is made only when a person confirms. `quantity` counts the packs billed; `pack_size` is the offer's, else 1; " +
   '`received_units` is what came, when it is not `quantity * pack_size`. `owed_units` is what is billed and still coming ' +
   '(a back-order): the confirm receives `received_units` only, and invoice_receive_owed receives the rest later at the ' +
@@ -878,7 +879,8 @@ const generic: Tool[] = [
     description:
       "Each item's price per unit (and per kg for a filament item) at each supplier over time, one series per currency " +
       "and pack unit; the confirmed invoices' totals per supplier, month and currency; and their lines' allocated cost per " +
-      'supplier, month, currency and item kind (`kind_id` null for a line with no item), never converted. `since` and ' +
+      'supplier, month, currency and item kind (`kind_id` null for a line with no item), never converted. Personal lines are ' +
+      'left out of all three. `since` and ' +
       '`until` are dates (`YYYY-MM-DD`), both included; default the 365 days before today. 422 when `since` is after ' +
       '`until` or the range is longer than three years.',
     input: z.object({ since: day.optional(), until: day.optional() }),
