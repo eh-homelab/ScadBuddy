@@ -1276,6 +1276,19 @@ describe('the print conditions (#9261)', () => {
     expect(within(section).queryByRole('row', { name: /Chamber/ })).toBeNull()
   })
 
+  it('tells a server that keeps no conditions from a read that failed', async () => {
+    server.use(http.get('/api/v1/prints/recordings/:id/conditions', () => new HttpResponse(null, { status: 404 })))
+    const first = render(35)
+    const section = await screen.findByRole('region', { name: 'Conditions' })
+    expect(await within(section).findByText('This server keeps no conditions for this print.')).toBeInTheDocument()
+    first.unmount()
+
+    server.use(http.get('/api/v1/prints/recordings/:id/conditions', () => new HttpResponse(null, { status: 500 })))
+    render(35)
+    const again = await screen.findByRole('region', { name: 'Conditions' })
+    expect(await within(again).findByText("Could not read this print's conditions.")).toBeInTheDocument()
+  })
+
   it('shows none for a print no recording is linked to', async () => {
     render(36)
     await screen.findByRole('region', { name: 'Outcome' })

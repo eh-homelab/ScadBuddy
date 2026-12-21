@@ -173,47 +173,66 @@ func RunConditions(ctx context.Context, pool *pgxpool.Pool, o ConditionsOptions)
 }
 
 // KeepConditions keeps the AMS readings of at most batch ended recordings owed them, oldest
-// end first, in one transaction, and says how many it kept. now is when they were kept.
+// end first, each in a transaction of its own, and says how many it kept. now is when they
+// were kept.
 func KeepConditions(ctx context.Context, pool *pgxpool.Pool, batch int, now time.Time) (int, error) {
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	lead, err := conditionsLead(ctx, tx)
-	if err != nil {
-		return 0, err
-	}
-	rows, err := tx.Query(ctx, `SELECT c.recording_id::text, r.printer_id::text, r.started_at, r.ended_at
+	rows, err := pool.Query(ctx, `SELECT c.recording_id::text
 		FROM print_recording_conditions c JOIN print_recordings r ON r.id = c.recording_id
 		WHERE c.ams IS NULL AND r.ended_at IS NOT NULL
-		ORDER BY r.ended_at, c.recording_id LIMIT $1 FOR UPDATE OF c SKIP LOCKED`, batch)
+		ORDER BY r.ended_at, c.recording_id LIMIT $1`, batch)
 	if err != nil {
 		return 0, err
 	}
-	type owed struct {
-		id, printer string
-		start, end  time.Time
-	}
-	todo, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (owed, error) {
-		var o owed
-		err := row.Scan(&o.id, &o.printer, &o.start, &o.end)
-		return o, err
-	})
+	owed, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		return 0, err
 	}
-	for _, o := range todo {
-		ams, err := readAMS(ctx, tx, o.printer, o.start, o.end, lead)
+	kept := 0
+	for _, id := range owed {
+		done, err := keepOne(ctx, pool, id, now)
 		if err != nil {
-			return 0, err
+			return kept, err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE print_recording_conditions SET ams = $2, ams_at = $3
-			WHERE recording_id = $1::uuid AND ams IS NULL`, o.id, ams, now); err != nil {
-			return 0, err
+		if done {
+			kept++
 		}
 	}
-	return len(todo), tx.Commit(ctx)
+	return kept, nil
+}
+
+// keepOne keeps one recording's AMS readings, unless another replica holds its row or has
+// kept them since the list was read.
+func keepOne(ctx context.Context, pool *pgxpool.Pool, id string, now time.Time) (bool, error) {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	var printer string
+	var start, end time.Time
+	err = tx.QueryRow(ctx, `SELECT r.printer_id::text, r.started_at, r.ended_at
+		FROM print_recording_conditions c JOIN print_recordings r ON r.id = c.recording_id
+		WHERE c.recording_id = $1::uuid AND c.ams IS NULL AND r.ended_at IS NOT NULL
+		FOR UPDATE OF c SKIP LOCKED`, id).Scan(&printer, &start, &end)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	lead, err := conditionsLead(ctx, tx)
+	if err != nil {
+		return false, err
+	}
+	ams, err := readAMS(ctx, tx, printer, start, end, lead)
+	if err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE print_recording_conditions SET ams = $2, ams_at = $3
+		WHERE recording_id = $1::uuid`, id, ams, now); err != nil {
+		return false, err
+	}
+	return true, tx.Commit(ctx)
 }
 
 // conditionsLead reads print_conditions_lead_seconds: no row, or one that is no integer from
@@ -234,8 +253,8 @@ func conditionsLead(ctx context.Context, tx pgx.Tx) (time.Duration, error) {
 	return time.Duration(v) * time.Second, nil
 }
 
-// readAMS reads the printer's AMS sensors, archived ones too, from start - lead to end, and
-// the newest reading of each before that. Sensors of one AMS id and kind are one series.
+// readAMS reads the printer's AMS sensors from start - lead to end, and the newest reading of
+// each before that. An archived sensor counts unless it was archived before start - lead. Sensors of one AMS id and kind are one series.
 func readAMS(ctx context.Context, tx pgx.Tx, printer string, start, end time.Time, lead time.Duration) (AMS, error) {
 	from := start.Add(-lead)
 	rows, err := tx.Query(ctx, `SELECT s.ams_id, s.kind, coalesce(s.unit, ''), l.name, r.at, r.value

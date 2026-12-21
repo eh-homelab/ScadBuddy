@@ -119,6 +119,34 @@ func TestAnEndedRecordingKeepsEachAMSUnitsReadings(t *testing.T) {
 	}
 }
 
+func TestASensorArchivedBeforeTheWindowIsLeftOut(t *testing.T) {
+	pool := seed(t)
+	seedSensors(t, pool)
+	exec(t, pool, `INSERT INTO filament_locations (id, name, kind_id, printer_id, ams_id)
+		SELECT '20000000-0000-4000-8000-000000000003', 'AMS-B',
+			(SELECT id FROM filament_location_kinds WHERE ams ORDER BY sort_order LIMIT 1), $1, 1`, h2c)
+	exec(t, pool, `INSERT INTO filament_location_sensors
+		(id, location_id, source, kind, printer_id, ams_id, name, unit, archived_at) VALUES
+		('30000000-0000-4000-8000-000000000005', '20000000-0000-4000-8000-000000000003', 'ams', 'humidity', $1, 1,
+			'AMS-B humidity', '%', '2026-11-01T00:00:00Z')`, h2c)
+	exec(t, pool, `INSERT INTO filament_sensor_readings (sensor_id, at, value)
+		VALUES ('30000000-0000-4000-8000-000000000005', '2026-10-31T00:00:00Z', 33)`)
+	exec(t, pool, `INSERT INTO print_recording_conditions (recording_id) VALUES ($1)`, done)
+	if _, err := KeepConditions(t.Context(), pool, 20, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	var c Conditions
+	call(t, pool, "/api/v1/prints/recordings/"+done+"/conditions", &c)
+	for _, u := range c.AMS.Units {
+		if u.AmsID == 1 {
+			t.Fatalf("a unit archived a month before the print is listed: %+v", u)
+		}
+	}
+	if len(c.AMS.Units) != 2 {
+		t.Fatalf("units %+v", c.AMS.Units)
+	}
+}
+
 func TestTheLeadIsASetting(t *testing.T) {
 	pool := seed(t)
 	seedSensors(t, pool)

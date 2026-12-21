@@ -23,7 +23,8 @@ const HEATERS: [string, string][] = [
  * unit. The AMS readings are kept once the print has ended, so an open print says so.
  */
 export function PrintConditions({ recordingId }: { recordingId: string }) {
-  const [conditions, setConditions] = useState<Conditions | null | undefined>(undefined)
+  // null: core does not serve the conditions, or the recording is gone; 'failed': the read failed.
+  const [conditions, setConditions] = useState<Conditions | null | 'failed' | undefined>(undefined)
   useEffect(() => {
     let live = true
     setConditions(undefined)
@@ -32,14 +33,15 @@ export function PrintConditions({ recordingId }: { recordingId: string }) {
         if (live) setConditions(answer)
       })
       .catch(() => {
-        if (live) setConditions(null)
+        if (live) setConditions('failed')
       })
     return () => {
       live = false
     }
   }, [recordingId])
   if (conditions === undefined) return null
-  if (conditions === null) return <p className="text-[13px] text-muted-foreground">Could not read this print's conditions.</p>
+  if (conditions === 'failed') return <p className="text-[13px] text-muted-foreground">Could not read this print's conditions.</p>
+  if (conditions === null) return <p className="text-[13px] text-muted-foreground">This server keeps no conditions for this print.</p>
   const heaters = HEATERS.filter(([key]) => conditions.start_heaters?.[key] || conditions.end_heaters?.[key])
   return (
     <div className="space-y-4" data-testid="print-conditions">
