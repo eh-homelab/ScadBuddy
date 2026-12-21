@@ -998,3 +998,75 @@ func TestALimitOutOfRangeIsRefused(t *testing.T) {
 		refusal(t, err, 422, "bad_limit")
 	}
 }
+
+// An item moves to another kind of the same counting in place (#9289): its id, number,
+// lots and properties stay.
+func TestAnItemChangesItsKindInPlace(t *testing.T) {
+	pool, s, k := testdb.New(t), itemStore(), kindStore()
+	must(createKind(t, pool, k, wire.KindInput{ID: "nfc_tag", Name: "NFC tag", ParentID: ptr("consumable"), Tracking: ptr("lot")}))
+	made := must(createItem(t, pool, s, wire.ItemInput{KindID: "general_consumable", Name: "NTAG215 stickers"}))
+	lots(t, pool, made.ID, [4]any{100, 100, 0.12, false})
+
+	moved := must(inTx(t, pool, func(ctx context.Context, tx pgx.Tx) (wire.Item, error) {
+		return s.ChangeKind(ctx, tx, made.ID, "nfc_tag", Actor(browser))
+	}))
+	if moved.ID != made.ID || moved.Number != made.Number || moved.KindID != "nfc_tag" || moved.OnHand != "100" {
+		t.Fatalf("%+v", moved)
+	}
+	again := must(inTx(t, pool, func(ctx context.Context, tx pgx.Tx) (wire.Item, error) {
+		return s.ChangeKind(ctx, tx, made.ID, "nfc_tag", Actor(browser))
+	}))
+	if again.KindID != "nfc_tag" {
+		t.Fatalf("%+v", again)
+	}
+}
+
+func TestAKindChangeIsRefusedAcrossCountingSpecialOrName(t *testing.T) {
+	pool, s, k := testdb.New(t), itemStore(), kindStore()
+	change := func(id, kind string) error {
+		_, err := inTx(t, pool, func(ctx context.Context, tx pgx.Tx) (wire.Item, error) {
+			return s.ChangeKind(ctx, tx, id, kind, Actor(browser))
+		})
+		return err
+	}
+	nut := must(createItem(t, pool, s, wire.ItemInput{KindID: "hardware", Name: "M3 nut"}))
+	refusal(t, change(nut.ID, "nope"), 404, "kind_not_found")
+	refusal(t, change("6a0c3c9e-8f4e-4c39-9d3a-3c3f3f3f3f3f", "hardware"), 404, "item_not_found")
+	refusal(t, change(nut.ID, "nozzle"), 422, "kind_counting_differs")
+	must(createKind(t, pool, k, wire.KindInput{ID: "grams", Name: "By weight", ParentID: ptr("consumable"), Tracking: ptr("lot"), UOM: "g"}))
+	refusal(t, change(nut.ID, "grams"), 422, "kind_counting_differs")
+	refusal(t, change(nut.ID, "filament"), 422, "kind_counting_differs")
+	nozzle := must(createItem(t, pool, s, wire.ItemInput{KindID: "nozzle", Name: "0.4 nozzle"}))
+	must(createKind(t, pool, k, wire.KindInput{ID: "machine", Name: "Machine", ParentID: ptr("durable"), SpecialType: ptr("printer")}))
+	refusal(t, change(nozzle.ID, "machine"), 422, "kind_special_differs")
+
+	must(createItem(t, pool, s, wire.ItemInput{KindID: "ams_part", Name: "m3 NUT"}))
+	refusal(t, change(nut.ID, "ams_part"), 409, "item_exists")
+
+	must(createKind(t, pool, k, wire.KindInput{ID: "widget", Name: "Widget", ParentID: ptr("consumable"), Tracking: ptr("lot")}))
+	must(archiveKind(t, pool, k, "widget"))
+	refusal(t, change(nut.ID, "widget"), 409, "kind_archived")
+	if got := getItem(t, pool, s, nut.ID); got.KindID != "hardware" {
+		t.Fatalf("a refused change moved the item to %s", got.KindID)
+	}
+}
+
+func TestAKindChangeNeedsTheNewKindsRequiredProperties(t *testing.T) {
+	pool, s, k := testdb.New(t), itemStore(), kindStore()
+	must(createKind(t, pool, k, wire.KindInput{ID: "tagged", Name: "Tagged", ParentID: ptr("consumable"), Tracking: ptr("lot"),
+		AttributeSchema: json.RawMessage(`{"type":"object","properties":{"chip":{"type":"string"}},"required":["chip"]}`)}))
+	made := must(createItem(t, pool, s, wire.ItemInput{KindID: "general_consumable", Name: "Stickers"}))
+	_, err := inTx(t, pool, func(ctx context.Context, tx pgx.Tx) (wire.Item, error) {
+		return s.ChangeKind(ctx, tx, made.ID, "tagged", Actor(browser))
+	})
+	if r := refusal(t, err, 422, "missing_required_properties"); fmt.Sprint(r.Fields["missing"]) != "[chip]" {
+		t.Fatalf("missing %v", r.Fields["missing"])
+	}
+	setProps(t, pool, made.ID, map[string]any{"chip": "NTAG215"})
+	moved := must(inTx(t, pool, func(ctx context.Context, tx pgx.Tx) (wire.Item, error) {
+		return s.ChangeKind(ctx, tx, made.ID, "tagged", Actor(browser))
+	}))
+	if moved.KindID != "tagged" || len(moved.MissingProperties) != 0 {
+		t.Fatalf("%+v", moved)
+	}
+}

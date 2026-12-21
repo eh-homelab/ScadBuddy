@@ -172,6 +172,13 @@ low stock, compatible printer (`compatible`), `has_offer` and `cost_unknown`. It
 `cursor_stale`), and answers `total`, how many items the filters select with `after` aside,
 read in the page's snapshot (#11028, #11035).
 
+An item moves to another kind in place with `POST /inventory/items/{item_id}/kind` (the
+activity `inventory.ItemKindChange`, `store/items.go` `ChangeKind`, #9289). It keeps its id,
+number, lots, units, moves, offers, invoice links and properties. The new kind must have the
+same tracking and uom (422 `kind_counting_differs`) and the same special type (422
+`kind_special_differs`), and the item must meet its schema (422
+`missing_required_properties`). Its steps are resolved over the new kind's chain.
+
 An item's attributes are entity properties, files and links (`entities/`): the item, lot and
 unit are entity kinds (`entities/registry.py`). `part` is not (R-P2-18).
 A unit's change to `sold` is 409 `not_saleable` when its item is not for sale: the item's
@@ -670,7 +677,7 @@ including `inventory_lot_recost` (Ruling 8). None reaches Bambuddy.
 | Family | Tools |
 |---|---|
 | Kinds | `inventory_kind_list`, `inventory_kind_upsert` |
-| Items | `inventory_item_list`, `inventory_item_get`, `inventory_item_upsert`, `inventory_item_archive` |
+| Items | `inventory_item_list`, `inventory_item_get`, `inventory_item_upsert`, `inventory_item_archive`, `inventory_item_change_kind` |
 | Suppliers | `supplier_list`, `supplier_upsert`, `supplier_stats` |
 | Offers and prices | `offer_list`, `offer_upsert`, `price_list`, `price_add`, `price_delete`, `price_sheet` |
 | Invoices | `invoice_list`, `invoice_get`, `invoice_candidates`, `invoice_upsert`, `invoice_confirm`, `invoice_amend`, `invoice_receive_owed`, `invoice_line_links_set`, `invoice_delete`, `invoice_review`, `invoice_proposal`, `invoice_import_claim` |

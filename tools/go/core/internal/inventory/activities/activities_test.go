@@ -726,6 +726,18 @@ func TestItemRefusals(t *testing.T) {
 	f.refused("inventory.ItemCreate", 404, "kind_not_found", nil, map[string]any{"kind_id": "nope_kind", "name": "X"})
 }
 
+// An item's kind changes in place (#9289): the answer is the item of its new kind.
+func TestAnItemsKindChanges(t *testing.T) {
+	f := newFixture(t)
+	it := item(f, "general_consumable", "NTAG215 stickers")
+	moved := f.call("inventory.ItemKindChange", 200, p("item_id", it), map[string]any{"kind_id": "hardware"})
+	if moved["id"] != it || moved["kind_id"] != "hardware" {
+		t.Fatalf("%v", moved)
+	}
+	f.refused("inventory.ItemKindChange", 422, "kind_counting_differs", p("item_id", it), map[string]any{"kind_id": "nozzle"})
+	f.refused("inventory.ItemKindChange", 422, "bad_input", p("item_id", it), map[string]any{})
+}
+
 // The golden answers: one body per activity and per read family, which layer 5 validates
 // with the pydantic models (Task 13 test_go_answers.py).
 

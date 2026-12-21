@@ -79,6 +79,7 @@ describe('inventory tools', () => {
         ],
       ],
       inventory_item_archive: ['write', ['POST /api/v1/inventory/items/{item_id}/archive', 'POST /api/v1/inventory/items/{item_id}/restore']],
+      inventory_item_change_kind: ['write', ['POST /api/v1/inventory/items/{item_id}/kind']],
       inventory_lot_receive: ['write', ['POST /api/v1/inventory/items/{item_id}/lots']],
       inventory_lot_update: ['write', ['PATCH /api/v1/inventory/lots/{lot_id}']],
       inventory_lot_recost: ['write', ['POST /api/v1/inventory/lots/{lot_id}/recost']],
@@ -433,6 +434,13 @@ describe('inventory tools', () => {
     await runTool(tool('inventory_item_archive'), { item_id: ITEM }, ctx())
     await runTool(tool('inventory_item_archive'), { item_id: ITEM, restore: true }, ctx())
     expect(calls).toEqual(['archive', 'restore'])
+  })
+
+  it("moves an item to another kind with the kind in the body", async () => {
+    const bodies: unknown[] = []
+    server.use(http.post(`${INV}/items/${ITEM}/kind`, async ({ request }) => (bodies.push(await request.json()), HttpResponse.json(item()))))
+    await runTool(tool('inventory_item_change_kind'), { item_id: ITEM, kind_id: 'nfc_tag' }, ctx())
+    expect(bodies).toEqual([{ kind_id: 'nfc_tag' }])
   })
 
   it("lists an item's or a supplier's offers, or an offer's prices", async () => {

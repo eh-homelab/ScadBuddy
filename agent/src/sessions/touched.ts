@@ -352,6 +352,7 @@ export const EXTRACTORS: Readonly<Record<string, Extractor>> = {
   inventory_kind_upsert: () => [],
   inventory_item_upsert: () => [],
   inventory_item_archive: () => [],
+  inventory_item_change_kind: () => [],
   inventory_lot_receive: () => [],
   inventory_lot_update: () => [],
   inventory_lot_recost: () => [],

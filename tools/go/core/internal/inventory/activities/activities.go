@@ -255,6 +255,24 @@ func (a *Activities) ItemRestore(ctx context.Context, in Input) (store.Answer, e
 	})
 }
 
+// ItemKindChange is POST /inventory/items/{item_id}/kind: Item, moved in place to the
+// body's kind_id (#9289).
+func (a *Activities) ItemKindChange(ctx context.Context, in Input) (store.Answer, error) {
+	return a.write(ctx, "inventory.ItemKindChange", in, func(tx pgx.Tx, by store.Actor) (int, any, error) {
+		var body struct {
+			KindID string `json:"kind_id"`
+		}
+		if err := decode(in.Body, &body); err != nil {
+			return 0, nil, err
+		}
+		if body.KindID == "" {
+			return 0, nil, &store.Refused{Status: http.StatusUnprocessableEntity, Code: "bad_input", Detail: "kind_id is at least 1 character"}
+		}
+		it, err := a.Items.ChangeKind(ctx, tx, in.Params["item_id"], body.KindID, by)
+		return answer(http.StatusOK, it, err)
+	})
+}
+
 // -- stock -------------------------------------------------------------------------------
 
 // ReceiveLot is POST /inventory/items/{item_id}/lots: 201 Lot, its cost in the shop's
