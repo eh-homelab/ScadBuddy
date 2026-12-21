@@ -31,6 +31,8 @@ class ActivityRow(BaseModel):
     principal: str | None = None
     session: str | None = None
     via_tool: str | None = None
+    #: The flow run whose host call made the row (#11073); the bell toasts no such row.
+    flow_run: str | None = None
     subject: str = ""
     status: ActivityStatus
     title: str

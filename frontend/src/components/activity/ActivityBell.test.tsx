@@ -243,6 +243,17 @@ describe('ActivityBell', () => {
       expect(screen.getByTestId('toasts')).toBeEmptyDOMElement()
       expect(screen.getByTestId('activity-bell-count')).toHaveTextContent('2')
     })
+
+    it("counts, but does not toast, a flow run's steps, and still toasts the person's own row (#11073)", async () => {
+      const finish = await bell()
+      await finish([
+        finished('browser', { id: 'render:step', flow_run: 'run-1' }),
+        finished('browser', { id: 'operation:step', title: 'Save output', flow_run: 'run-1' }),
+        finished('browser', { id: 'render:own', title: 'Render lid' }),
+      ])
+      expect(toasts().getAllByRole('link').map((link) => link.textContent)).toEqual([expect.stringMatching(/Render lid: succeeded/)])
+      expect(screen.getByTestId('activity-bell-count')).toHaveTextContent('3')
+    })
   })
 
   it('ignores principals not followed', async () => {

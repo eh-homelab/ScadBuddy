@@ -50,6 +50,9 @@ type Row struct {
 	// Principal is the attribution's principal ("browser" when the operation names none).
 	Principal        string
 	Session, ViaTool *string
+	// FlowRun is the attribution's flow run (index.py Attribution.flow_run, #11073). An
+	// ai_operations row records none, so operationRow leaves it nil.
+	FlowRun *string
 }
 
 // Title is the row's title: the kind with its underscores as spaces, capitalised as
@@ -168,9 +171,10 @@ func upsert(ctx context.Context, tx pgx.Tx, row *Row) (written bool, err error) 
 			return err
 		}
 		if err := sp.QueryRow(ctx, `UPDATE activity SET principal = coalesce(principal, $1),
-			session = coalesce(session, $2), via_tool = coalesce(via_tool, $3)
-			WHERE id = $4 RETURNING principal`,
-			row.Principal, row.Session, row.ViaTool, row.ID).Scan(&principal); err != nil {
+			session = coalesce(session, $2), via_tool = coalesce(via_tool, $3),
+			flow_run = coalesce(flow_run, $4)
+			WHERE id = $5 RETURNING principal`,
+			row.Principal, row.Session, row.ViaTool, row.FlowRun, row.ID).Scan(&principal); err != nil {
 			return err
 		}
 		written = true

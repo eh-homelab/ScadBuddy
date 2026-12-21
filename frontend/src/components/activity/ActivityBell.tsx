@@ -59,10 +59,11 @@ const MORE_KEY = 'activity:more'
 const SUCCEEDED_KEY = `${TOAST_KEY}succeeded:`
 
 /**
- * Work the person started in this browser, not an agent's: a row an agent tool or an agent
- * session made is counted and listed, never toasted (#3189).
+ * Work the person started in this browser, not an agent's or a flow run's: a row an agent
+ * tool or an agent session made (#3189), or a flow run's host call made (#11073), is counted
+ * and listed, never toasted.
  */
-const foreground = (row: Activity): boolean => row.via_tool === null && row.session === null
+const foreground = (row: Activity): boolean => row.via_tool === null && row.session === null && !row.flow_run
 
 /**
  * One toast per principal, title and status of the rows `fresh` adds, failures first; a toast

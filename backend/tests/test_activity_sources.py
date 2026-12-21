@@ -92,6 +92,26 @@ async def test_operation_from_a_session_without_a_principal_is_not_the_browsers(
     assert got is not None and got.principal is None
 
 
+async def test_an_operation_a_flow_run_made_names_the_run(
+    jobs: JobProjection, index: ActivityIndex
+) -> None:
+    """#11073: a flow run's host call names the starter with no tool and no session; the
+    row keeps the run, and the operation's end leaves it."""
+    store = OperationStore(jobs.pool, activity=index)
+    op = await _insert(store, OperationAuthor(principal="user:a", flow_run="run-1"))
+    got = await index.get("operation:o1")
+    assert got is not None
+    assert (got.principal, got.session, got.via_tool, got.flow_run) == (
+        "user:a",
+        None,
+        None,
+        "run-1",
+    )
+    await store.finish(op.id, result={"ok": True})
+    got = await index.get("operation:o1")
+    assert got is not None and got.status == "succeeded" and got.flow_run == "run-1"
+
+
 async def test_operation_without_activity_index_still_inserts(jobs: JobProjection) -> None:
     op = await _insert(OperationStore(jobs.pool))
     assert op.status == "running"
@@ -269,6 +289,25 @@ async def test_a_held_lan_run_sends_once_its_print_starts(
 
 def test_author_from_tool_alone_is_none() -> None:
     assert author_from(Headers({"x-scadbuddy-agent-tool": "render_model"})) is None
+
+
+def test_author_keeps_flow_run() -> None:
+    """#11073: the operation's author carries the flow run to its activity row."""
+    with authored_as(AgentAuthor("user:a", None, None, "run-1")):
+        got = _author()
+    assert got is not None
+    assert got.model_dump() == {
+        "principal": "user:a",
+        "session": None,
+        "tool": None,
+        "flow_run": "run-1",
+    }
+
+
+def test_a_flow_run_header_alone_marks_nothing() -> None:
+    """A run with no starter sends no author: its flow run header alone names no author, so
+    it marks no row."""
+    assert author_from(Headers({"x-scadbuddy-flow-run": "run-1"})) is None
 
 
 def test_author_keeps_tool() -> None:

@@ -85,6 +85,8 @@ class ActivityItem(BaseModel):
     principal: str | None
     session: str | None
     via_tool: str | None
+    #: The flow run whose host call made the row (#11073), or None.
+    flow_run: str | None = None
     subject: str
     status: ActivityStatus
     title: str

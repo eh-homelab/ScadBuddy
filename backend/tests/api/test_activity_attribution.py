@@ -29,6 +29,25 @@ def test_coalesced_render_keeps_first_principal(
     assert got is not None and got.principal == "token:t1"
 
 
+def test_a_flow_runs_render_names_the_run(
+    client: TestClient, activity_index: ActivityIndex, model: str
+) -> None:
+    """#11073: a flow run's host call (`workflows/flow_routes.py` `RouteAuthor.headers`) names
+    the starter with no tool and no session; the row keeps the run, and the API answers it."""
+    response = client.post(
+        f"/api/v1/models/{model}/render",
+        json={"params": {"width": 15}},
+        headers={"X-ScadBuddy-Agent-Author": "user:a", "X-ScadBuddy-Flow-Run": "run-1"},
+    )
+    assert response.status_code == 202, response.text
+    activity_id = f"render:{response.json()['job_id']}"
+    got = asyncio.run(activity_index.get(activity_id))
+    assert got is not None and (got.principal, got.flow_run) == ("user:a", "run-1")
+    answered = client.get(f"/api/v1/activity/{activity_id}")
+    assert answered.status_code == 200, answered.text
+    assert answered.json()["row"]["flow_run"] == "run-1"
+
+
 def test_a_browser_render_is_attributed_to_the_browser(
     client: TestClient, activity_index: ActivityIndex, model: str
 ) -> None:
