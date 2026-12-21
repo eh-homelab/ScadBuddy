@@ -122,6 +122,61 @@ def test_a_break_down_starts_its_activity(client: TestClient, go: Go) -> None:
     assert _post(client, f"/lots/{LOT}/break-down", {"contents": []}).status_code == 422
 
 
+def test_move_kinds_are_read_and_written_through_go(client: TestClient, go: Go) -> None:
+    go.reads["/move-kinds"] = (200, answer("MoveKindList"))
+    go.temporal.answers += [
+        done(201, answer("MoveKindCreate")),
+        done(200, answer("MoveKindUpdate")),
+        done(200, answer("MoveKindArchive")),
+    ]
+    made = {"id": "lent", "label": "Lent out", "effect": "out", "unit_status": "lent"}
+
+    listed = client.get(f"{API}/move-kinds")
+    created = _post(client, "/move-kinds", made)
+    patched = client.patch(f"{API}/move-kinds/lent", json={"kind_ids": None}, headers=press())
+    archived = _post(client, "/move-kinds/lent/archive", None)
+
+    assert listed.json() == answer("MoveKindList")
+    assert {k["id"] for k in listed.json()["kinds"]} >= {"returned", "replaced", "use"}
+    assert [r.status_code for r in (created, patched, archived)] == [201, 200, 200]
+    assert [(s.name, s.arg["params"], s.arg["body"]) for s in go.temporal.starts] == [
+        ("inventory.MoveKindCreate", {}, made),
+        ("inventory.MoveKindUpdate", {"move_kind_id": "lent"}, {"kind_ids": None}),
+        ("inventory.MoveKindArchive", {"move_kind_id": "lent"}, None),
+    ]
+    assert go.temporal.starts[0].options["summary"] == "MoveKindCreate move_kind:lent"
+    assert _post(client, "/move-kinds", {**made, "id": "Lent"}).status_code == 422
+    assert _post(client, "/move-kinds", {**made, "effect": "none"}).status_code == 422
+
+
+def test_returned_and_replaced_moves_start_their_activities(client: TestClient, go: Go) -> None:
+    go.temporal.answers += [
+        done(200, answer("LotMove")),
+        done(200, answer("UnitMove")),
+        done(201, answer("ItemMove")),
+    ]
+    out = {"kind": "returned", "qty": "2", "details": {"outcome": "replacement"}}
+    unit_out = {"kind": "returned", "at": "2026-12-03T10:00:00Z"}
+    back = {"kind": "replaced", "replaces_unit_ids": [UNIT]}
+
+    lot = _post(client, f"/lots/{LOT}/moves", out)
+    unit = _post(client, f"/units/{UNIT}/moves", unit_out)
+    item = _post(client, f"/items/{ITEM}/moves", back)
+
+    assert [r.status_code for r in (lot, unit, item)] == [200, 200, 201]
+    assert lot.json()["move"]["kind"] == "returned"
+    assert unit.json()["unit"]["status"] == "returned"
+    assert item.json() == answer("ItemMove")
+    assert item.json()["lot"]["origin"] == "move"
+    assert [(s.name, s.arg["params"], s.arg["body"]) for s in go.temporal.starts] == [
+        ("inventory.LotMove", {"lot_id": LOT}, out),
+        ("inventory.UnitMove", {"unit_id": UNIT}, unit_out),
+        ("inventory.ItemMove", {"item_id": ITEM}, back),
+    ]
+    assert _post(client, f"/lots/{LOT}/moves", {"kind": "returned", "qty": "0"}).status_code == 422
+    assert _post(client, f"/items/{ITEM}/moves", {"kind": "x", "count": 101}).status_code == 422
+
+
 # -- units -------------------------------------------------------------------------------
 
 

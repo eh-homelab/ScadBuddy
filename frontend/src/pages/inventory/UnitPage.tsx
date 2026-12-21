@@ -16,7 +16,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { inventoryApi, type SettableStatus, type Unit } from './api'
-import { dayStart, dayText, dayValue, lifeText, minorShown, SETTABLE_STATUSES, STATUS_LABELS } from './format'
+import { dayStart, dayText, dayValue, isSettable, lifeText, minorShown, SETTABLE_STATUSES, STATUS_LABELS, statusText } from './format'
 import { PlaceSelect, PlacesError } from './PlaceSelect'
 import { placeName, usePlaces, type Place } from './places'
 import { StillWorking } from './StillWorking'
@@ -92,7 +92,7 @@ export function UnitPage() {
       <dl className="my-5 grid grid-cols-2 gap-x-6 gap-y-2 text-[13px] sm:grid-cols-4">
         <div>
           <dt className="text-muted-foreground">Status</dt>
-          <dd data-testid="unit-status">{STATUS_LABELS[shown.status]}</dd>
+          <dd data-testid="unit-status">{statusText(shown.status)}</dd>
         </div>
         <div>
           <dt className="text-muted-foreground">Cost</dt>
@@ -306,7 +306,7 @@ function DetailsForm({
 
 function StatusForm({ unit, onChanged }: { unit: Unit; onChanged: (unit: Unit) => void }) {
   const id = useId()
-  const [status, setStatus] = useState<SettableStatus | null>(unit.status === 'ended' ? null : unit.status)
+  const [status, setStatus] = useState<SettableStatus | null>(isSettable(unit.status) ? unit.status : null)
   const [note, setNote] = useState('')
   const { busy, running, press } = usePress()
   const [error, setError] = useState<string | null>(null)

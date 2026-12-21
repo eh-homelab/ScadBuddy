@@ -50,6 +50,12 @@ var owedNames = []string{"inventory.InvoiceReceiveOwed"}
 // whose shape the invoice goldens hold, so it has no golden file of its own.
 var lineKindNames = []string{"inventory.InvoiceLineKind"}
 
+// moveKindNames are the move kinds' writes and the moves of a configured kind (#7925).
+var moveKindNames = []string{
+	"inventory.MoveKindCreate", "inventory.MoveKindUpdate", "inventory.MoveKindArchive", "inventory.MoveKindRestore",
+	"inventory.LotMove", "inventory.UnitMove", "inventory.ItemMove",
+}
+
 // registry records what Register registers.
 type registry struct{ names []string }
 
@@ -72,7 +78,7 @@ func TestEveryActivityIsRegisteredByName(t *testing.T) {
 	r := &registry{}
 	Register(r, &Activities{})
 	got := slices.Clone(r.names)
-	want := slices.Concat(k1Names, purchasingNames, invoiceNames, shoppingNames, costNames, owedNames, lineKindNames)
+	want := slices.Concat(k1Names, purchasingNames, invoiceNames, shoppingNames, costNames, owedNames, lineKindNames, moveKindNames)
 	slices.Sort(got)
 	slices.Sort(want)
 	if !slices.Equal(got, want) {

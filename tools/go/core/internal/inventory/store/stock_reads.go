@@ -32,10 +32,11 @@ const (
 	coalesce((to_jsonb(stock_units) ->> 'number')::bigint, 0),
 	coalesce((SELECT 'S-' || s.number FROM filament_spools s WHERE s.unit_id = stock_units.id),
 		'U-' || (to_jsonb(stock_units) ->> 'number'), '')`
-	moveColumns = `id::text, at, item_id::text, lot_id::text, unit_id::text, kind, trim_scale(qty)::text,
+	baseMoveColumns = `id::text, at, item_id::text, lot_id::text, unit_id::text, kind, trim_scale(qty)::text,
 	trim_scale(unit_cost_minor)::text, trim_scale(amount_minor)::text, cost_unknown, needs_review,
 	reverses_move_id::text, reason, order_id, order_item_id, production_run_id::text, print_run_id,
 	entity_id::text, actor`
+	moveColumns = baseMoveColumns + `, details, replaces_lot_id::text, replaces_unit_id::text`
 )
 
 func scanLot(row pgx.Row) (wire.Lot, error) {
@@ -63,7 +64,7 @@ func scanMove(row pgx.Row) (wire.Move, error) {
 	var m wire.Move
 	err := row.Scan(&m.ID, &m.At, &m.ItemID, &m.LotID, &m.UnitID, &m.Kind, &m.Qty, &m.UnitCostMinor, &m.AmountMinor,
 		&m.CostUnknown, &m.NeedsReview, &m.ReversesMoveID, &m.Reason, &m.OrderID, &m.OrderItemID,
-		&m.ProductionRunID, &m.PrintRunID, &m.EntityID, &m.Actor)
+		&m.ProductionRunID, &m.PrintRunID, &m.EntityID, &m.Actor, &m.Details, &m.ReplacesLotID, &m.ReplacesUnitID)
 	return m, err
 }
 
