@@ -170,7 +170,15 @@ export function LotStock({ item, offers, money, moved, version, onChanged }: { i
 
   function done() {
     setOpen(null)
+    setLotCount(null)
     onChanged()
+  }
+
+  // A lot count's summary says what that count changed; another stock form opened after it
+  // may change the lot again, so the summary goes (#11241).
+  function openForm(action: Open) {
+    setLotCount(null)
+    setOpen(action)
   }
 
   const columns: Column<Lot>[] = [
@@ -261,10 +269,16 @@ export function LotStock({ item, offers, money, moved, version, onChanged }: { i
       cell: (lot) =>
         editing === lot.id ? null : (
           <span className="flex flex-wrap gap-1">
-            <Button size="xs" variant="ghost" disabled={!money.currency} onClick={() => setEditing(lot.id)}>
+            <Button size="xs" variant="ghost" disabled={!money.currency} onClick={() => {
+                setLotCount(null)
+                setEditing(lot.id)
+              }}>
               Edit cost
             </Button>
-            <Button size="xs" variant={counting === lot.id ? 'outline' : 'ghost'} aria-label={`Count the lot received on ${dayText(lot.received_at)}`} aria-expanded={counting === lot.id} onClick={() => setCounting(counting === lot.id ? null : lot.id)}>
+            <Button size="xs" variant={counting === lot.id ? 'outline' : 'ghost'} aria-label={`Count the lot received on ${dayText(lot.received_at)}`} aria-expanded={counting === lot.id} onClick={() => {
+                setLotCount(null)
+                setCounting(counting === lot.id ? null : lot.id)
+              }}>
               Count
             </Button>
             {hasUses(lot, moved) && (
@@ -282,7 +296,7 @@ export function LotStock({ item, offers, money, moved, version, onChanged }: { i
       <div className="flex flex-wrap items-center gap-2">
         <h2 className="mr-auto text-sm font-semibold tracking-tight">Stock</h2>
         {(['receive', 'use', 'count'] as const).map((action) => (
-          <Button key={action} size="sm" variant={action === 'receive' ? 'default' : 'outline'} aria-expanded={open === action} onClick={() => setOpen(open === action ? null : action)}>
+          <Button key={action} size="sm" variant={action === 'receive' ? 'default' : 'outline'} aria-expanded={open === action} onClick={() => openForm(open === action ? null : action)}>
             {action === 'receive' ? 'Receive' : action === 'use' ? 'Use' : 'Count'}
           </Button>
         ))}
