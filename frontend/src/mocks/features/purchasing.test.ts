@@ -500,6 +500,21 @@ describe('the purchasing mocks (#9006 K3)', () => {
     expect(amended.lines.slice(-2).map((line) => line.allocated_cost)).toEqual(['2.0000', '9.0000'])
   })
 
+  it("puts all the new shipping on the new lines when the total grows by less, within the tolerance, as Go's spreadNew", async () => {
+    resetMockState()
+    const before = await getInvoice(INVOICE.CONFIRMED_A)
+    const sum = before.lines.map((line) => Number(line.allocated_cost)).reduce((a, b) => a + b, 0)
+    const amended = await amendInvoice(INVOICE.CONFIRMED_A, {
+      subtotal: (Number(before.subtotal) + 4).toFixed(4),
+      tax: before.tax,
+      shipping: (Number(before.shipping) + 5).toFixed(4),
+      total: (sum + 4 + 4.97).toFixed(4),
+      lines: [{ description: 'Hooks', quantity: 1, unit_price: '4', item_id: INVENTORY.HOOK }],
+      respread: false,
+    })
+    expect(amended.lines.at(-1)!.allocated_cost).toBe('9.0000')
+  })
+
   it('amends with "Re-spread over all lines": the confirmed spools take their new cost, listed as changed', async () => {
     resetMockState()
     const before = await getInvoice(INVOICE.CONFIRMED_A)
