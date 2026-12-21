@@ -447,7 +447,45 @@ describe('the invoice page', () => {
       expect(within(dialog).getByRole('button', { name: 'Adopts existing stock, line 1' })).toHaveTextContent('Adopts spools (1)')
       await user.click(within(dialog).getByRole('button', { name: 'Make it stock' }))
       await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Make line 1 stock' })).not.toBeInTheDocument())
-      expect(body).toMatchObject({ kind: 'stock', item_id: T.JADE, adopt_ids: [spoolId(6)] })
+      // #11203: an empty day is left to the server, which takes today in UTC.
+      expect(body).toMatchObject({ kind: 'stock', item_id: T.JADE, adopt_ids: [spoolId(6)], received_at: null })
+    })
+
+    it('says the spools are loading or could not load, and holds the line until they are read (#11206)', async () => {
+      const draft = await createInvoice({ supplier_id: SUPPLIER.BAMBU, invoice_date: '2026-11-16', currency: 'USD', subtotal: '20', total: '20', lines: [{ description: 'PLA Basic Jade White', quantity: 1, unit_price: '20', kind: 'expense' }] })
+      const done = await confirmInvoice(draft.id)
+      let fail: () => void = () => undefined
+      const held = new Promise<void>((resolve) => {
+        fail = resolve
+      })
+      server.use(
+        http.get(
+          '*/api/v1/filament/spools',
+          async () => {
+            await held
+            return HttpResponse.json({ detail: 'down' }, { status: 500 })
+          },
+          { once: true },
+        ),
+      )
+      const { user } = render(done.id)
+      await heading()
+      await user.click(await screen.findByRole('button', { name: 'Make it stock, line 1' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Make line 1 stock' })
+      await user.click(within(dialog).getByRole('combobox', { name: 'Item, line 1' }))
+      await user.type(screen.getByPlaceholderText('Search items'), 'Jade')
+      await user.click(await screen.findByRole('option', { name: /Jade White/ }))
+      expect(await within(dialog).findByRole('status')).toHaveTextContent('Loading spools…')
+      expect(within(dialog).queryByRole('button', { name: 'Adopts existing stock, line 1' })).toBeNull()
+      expect(within(dialog).getByRole('button', { name: 'Make it stock' })).toBeDisabled()
+      fail()
+      expect(await within(dialog).findByRole('alert')).toHaveTextContent('Could not load spools, so none can be adopted.')
+      expect(within(dialog).getByRole('button', { name: 'Make it stock' })).toBeDisabled()
+      await user.click(within(dialog).getByRole('button', { name: 'Try again' }))
+      await user.click(await within(dialog).findByRole('button', { name: 'Adopts existing stock, line 1' }))
+      expect(await screen.findByRole('checkbox', { name: /S-6\b/ })).toBeInTheDocument()
+      await user.click(screen.getByRole('button', { name: 'Done' }))
+      expect(within(dialog).getByRole('button', { name: 'Make it stock' })).toBeEnabled()
     })
 
     it("shows the server's refusal in the form", async () => {

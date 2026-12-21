@@ -15,17 +15,15 @@ import { StockAdoptPicker } from './StockAdoptPicker'
 
 const NONE_TAKEN: ReadonlySet<string> = new Set()
 
-/** Today in the browser's own zone, as a date input reads it. */
-function today(): string {
-  const now = new Date()
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
-}
+/** Where the page's newest read of the spools is. */
+export type SpoolsRead = 'loading' | 'ready' | 'failed'
 
 /**
  * A confirmed expense line made stock or asset (#9291): its item, the stock it adopts (what was
  * received by hand before, from the candidates a confirm offers: for a filament item the spools
- * `SpoolMatchPicker` offers, #11185) and the day it came. The line keeps its cost, which becomes
- * the cost of what it receives or adopts.
+ * `SpoolMatchPicker` offers, #11185, once the spools are read) and the day it came, which the
+ * server takes as today in UTC when it is left empty. The line keeps its cost, which becomes the
+ * cost of what it receives or adopts.
  */
 export function MakeStockDialog({
   open,
@@ -35,6 +33,8 @@ export function MakeStockDialog({
   items,
   kinds,
   spools,
+  spoolsRead = 'ready',
+  onReadSpools,
   money,
   onDone,
 }: {
@@ -46,6 +46,10 @@ export function MakeStockDialog({
   kinds: readonly Pick<ItemKind, 'id' | 'name'>[]
   /** Every spool, archived ones too: a filament item adopts from those on no invoice line. */
   spools: Spool[]
+  /** A filament item's spools are offered, and the line made stock, only once this is `ready`. */
+  spoolsRead?: SpoolsRead
+  /** Read the spools again, after a failed read. */
+  onReadSpools?: () => void
   money: (amount: string) => string
   onDone?: () => void
 }) {
@@ -54,12 +58,13 @@ export function MakeStockDialog({
   const [itemId, setItemId] = useState(line.item_id ?? '')
   const [adopt, setAdopt] = useState<string[]>([])
   const [rows, setRows] = useState<Adoptable[]>([])
-  const [day, setDay] = useState(today)
+  const [day, setDay] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const max = Number(line.received_units ?? line.billed_units)
   const named = line.item_id ? items.find((one) => one.id === line.item_id) : undefined
   const filament = items.find((one) => one.id === itemId)?.tracking === 'filament'
+  const waitsForSpools = filament && spoolsRead !== 'ready'
 
   // The stock of the chosen item that no invoice line has, as a confirm's candidates list it. A
   // filament item adopts spools instead.
@@ -130,7 +135,20 @@ export function MakeStockDialog({
               <>
                 <span className="text-muted-foreground">Adopts</span>
                 <div>
-                  {filament ? (
+                  {filament && spoolsRead === 'loading' ? (
+                    <p role="status" className="text-muted-foreground">
+                      Loading spools…
+                    </p>
+                  ) : filament && spoolsRead === 'failed' ? (
+                    <p role="alert" className="text-warn">
+                      Could not load spools, so none can be adopted.{' '}
+                      {onReadSpools && (
+                        <button type="button" className="underline underline-offset-4" onClick={onReadSpools}>
+                          Try again
+                        </button>
+                      )}
+                    </p>
+                  ) : filament ? (
                     <SpoolMatchPicker line={line.position} candidates={fillable(spools, itemId, NONE_TAKEN)} quantity={Math.max(1, Math.floor(max))} value={adopt} money={money} onChange={setAdopt} />
                   ) : (
                     <StockAdoptPicker line={line.position} rows={rows} max={max} value={adopt} onChange={setAdopt} />
@@ -139,7 +157,10 @@ export function MakeStockDialog({
               </>
             )}
             <Label htmlFor={`${id}-day`}>Received on</Label>
-            <Input id={`${id}-day`} type="date" className="h-8 w-40 px-2 text-[13px]" value={day} onChange={(e) => setDay(e.target.value)} />
+            <Input id={`${id}-day`} type="date" className="h-8 w-40 px-2 text-[13px]" value={day} aria-describedby={`${id}-day-hint`} onChange={(e) => setDay(e.target.value)} />
+            <span id={`${id}-day-hint`} className="col-start-2 -mt-2 text-[12px] text-muted-foreground">
+              Leave it empty for today.
+            </span>
           </div>
           {error && (
             <p role="alert" className="text-warn">
@@ -151,7 +172,7 @@ export function MakeStockDialog({
           <Button type="button" variant="ghost" disabled={busy} onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
-          <Button type="button" disabled={busy || !itemId} onClick={() => void submit()}>
+          <Button type="button" disabled={busy || !itemId || waitsForSpools} onClick={() => void submit()}>
             {kind === 'asset' ? 'Make it an asset' : 'Make it stock'}
           </Button>
         </DialogFooter>

@@ -1,7 +1,8 @@
 import { ApiError } from '../../../api/client'
+import { inventoryProblemMessage } from '../../../lib/problems'
 
-/** What a refused or failed request says: the server's own words, else `fallback`. */
-export const message = (cause: unknown, fallback: string) => (cause instanceof ApiError ? cause.detail : fallback)
+/** What a refused or failed request says: the text for its inventory code, else the server's own words, else `fallback`. */
+export const message = (cause: unknown, fallback: string) => (cause instanceof ApiError ? (inventoryProblemMessage(cause.problem) ?? cause.detail) : fallback)
 
 /** Today as the date input reads it: the viewer's local day, `YYYY-MM-DD`. */
 export function today(now: Date = new Date()): string {
