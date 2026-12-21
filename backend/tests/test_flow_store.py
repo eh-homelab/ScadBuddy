@@ -12,8 +12,10 @@ import pytest
 from psycopg import Connection
 
 from scadbuddy.activity.index import ActivityIndex
-from scadbuddy.core.events import ActivityEvent, Event, FlowRunEvent, TaskChanged
+from scadbuddy.core.events import ActivityEvent, Event, FlowRunEvent, TaskChanged, decode_event
 from scadbuddy.core.metrics import Metrics
+from scadbuddy.core.pg_events import PgNotifyEventBus
+from scadbuddy.core.pg_listener import PgListener
 from scadbuddy.flows import activity as flow_activity
 from scadbuddy.flows import store as flow_store
 from scadbuddy.flows.models import RESULT_MAX, Decision
@@ -1153,6 +1155,56 @@ async def test_an_open_run_whose_row_cannot_be_built_counts_once(
     monkeypatch.setattr(flow_activity, "row_of", real)
     assert await index.repair(3600) == 1
     assert (await _run_row(index))[0] == "running"
+
+
+async def test_the_repair_forgets_a_row_it_could_not_build_once_the_row_is_gone(
+    jobs: JobProjection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#11182: a pass keeps only the rows it found and could not build, so a run deleted
+    while its row could not be built leaves the repair's set."""
+    index = ActivityIndex(jobs.pool, events=None)
+    store = FlowStore(jobs.pool)
+    await started(store, "r1")
+
+    def broken(run: Any) -> Any:
+        raise ValueError("no row")
+
+    monkeypatch.setattr(flow_activity, "row_of", broken)
+    assert await index.repair(3600) == 0
+    assert index._unbuildable["workflow_runs"] == {"flow_run:r1"}
+    assert await store.delete_run("r1")
+    assert await index.repair(3600) == 0
+    assert index._unbuildable["workflow_runs"] == set()
+
+
+async def test_forgetting_a_run_with_an_open_task_publishes_both_on_the_bus(
+    jobs: JobProjection, pg_conninfo: str
+) -> None:
+    """#11182: a forget cancels the run's open task and deletes its activity row in one
+    transaction, each published through the Postgres bus's log, whose lock both take."""
+    bus = PgNotifyEventBus(pg_conninfo, listener=PgListener(pg_conninfo))
+    try:
+        index = ActivityIndex(jobs.pool, events=bus)
+        store = FlowStore(jobs.pool, events=bus, activity=index)
+        await started(store, "r1")
+        opened(store, "t1")
+        with jobs.pool.connection() as conn:
+            before = conn.execute("SELECT coalesce(max(seq), 0) AS seq FROM events").fetchone()
+        assert before is not None
+        assert await asyncio.wait_for(store.delete_run("r1"), timeout=30)
+        with jobs.pool.connection() as conn:
+            rows = conn.execute(
+                "SELECT payload::text AS payload FROM events WHERE seq > %s ORDER BY seq",
+                (before["seq"],),
+            ).fetchall()
+        logged = [decode_event(r["payload"]) for r in rows]
+        assert [(e.task_id, e.state) for e in logged if isinstance(e, TaskChanged)] == [
+            ("t1", "cancelled")
+        ]
+        assert [e.activity_id for e in logged if isinstance(e, ActivityEvent)] == ["flow_run:r1"]
+        assert await index.get("flow_run:r1") is None
+    finally:
+        await bus.aclose()
 
 
 async def test_forgetting_a_run_deletes_its_activity_row(jobs: JobProjection) -> None:
