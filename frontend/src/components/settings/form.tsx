@@ -270,9 +270,14 @@ export function SuggestInput({
   const [open, setOpen] = useState(false)
   const button = useRef<HTMLButtonElement>(null)
   const listId = useId()
+  // The list was closed by a press or focus outside it: focus stays where that put it.
+  const interactedOutside = useRef(false)
   function change(next: boolean) {
     setOpen(next)
-    if (next) onOpen?.()
+    if (next) {
+      interactedOutside.current = false
+      onOpen?.()
+    }
   }
   // Narrowed by what is typed, as a `<datalist>` was; a value that is one of them (just
   // picked, or saved) lists them all, so another can be picked.
@@ -313,10 +318,11 @@ export function SuggestInput({
         // The button's own click toggles the list; a press on it is not a press outside.
         onInteractOutside={(event) => {
           if (event.target instanceof Node && button.current?.contains(event.target)) event.preventDefault()
+          else interactedOutside.current = true
         }}
         onCloseAutoFocus={(event) => {
           event.preventDefault()
-          button.current?.focus()
+          if (!interactedOutside.current) button.current?.focus()
         }}
       >
         <Command label={suggestionsLabel} shouldFilter={false}>
