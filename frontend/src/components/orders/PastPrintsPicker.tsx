@@ -1,20 +1,32 @@
-import { useEffect, useMemo, useState } from 'react'
-import { Check } from 'lucide-react'
+import { useEffect, useId, useMemo, useState } from 'react'
+import { Check, ChevronRightIcon } from 'lucide-react'
 import { api } from '../../api/client'
 import type { ArchiveOutcome, FarmArchivesQuery } from '../../api/types'
 import { timeAgo } from '../../lib/format'
+import { ANY_TIME, resolveOpenRange, type TimeRange } from '../../lib/timeRange'
 import { useAsync } from '../../lib/useAsync'
+import { fixed } from '../search/fields'
+import { ListSearch } from '../search/ListSearch'
+import type { QueryField } from '../search/QueryBox'
+import { TimeRangePicker } from '../search/TimeRangePicker'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import {
+  ANY_STATUS,
+  displayName,
+  groupAttempts,
+  HIDDEN_BY_DEFAULT,
+  plateOf,
+  readPastQuery,
+  statusShown,
+  type AttemptGroup,
+} from './pastPrintGroups'
 
-const ANY = 'any'
 /** How many archives a page lists; "Load more" adds as many again, up to the route's 200. */
 const PAGE = 50
 const MOST = 200
-/** The statuses Bambuddy gives an archive that the filter offers. */
+/** The statuses the `status:` key offers. */
 const STATUSES = [
+  { value: ANY_STATUS, label: 'Any status' },
   { value: 'completed', label: 'Completed' },
   { value: 'failed', label: 'Failed' },
   { value: 'cancelled', label: 'Cancelled' },
@@ -26,12 +38,19 @@ function minutes(seconds: number | null | undefined): string {
   return total >= 60 ? `${Math.floor(total / 60)} h ${total % 60} min` : `${total} min`
 }
 
+/** The route's day (`YYYY-MM-DD`, of `created_at` in UTC) that holds `d`. */
+const utcDay = (d: Date) => d.toISOString().slice(0, 10)
+
 /**
- * The Add item dialog's "Past prints" (#4777, order operations spec 2026-11-07 §3.2):
- * every Bambuddy archive, ScadBuddy's or not (`GET /farm/archives`), newest first,
- * filtered by day, printer and project (the route's filters) and by status and name (over
- * the archives listed). One is picked; the backend makes it an item of the output or
- * library file that printed it, or of a copy of its file in the native library.
+ * The Add item dialog's "Past prints" (#4777, order operations spec 2026-11-07 §3.2), also
+ * Import print's and Open a mesh's: every Bambuddy archive, ScadBuddy's or not
+ * (`GET /farm/archives`), newest first. One query box filters them (#10950): `printer:` and
+ * `project:` go to the route, `status:` and the free text (the name) are applied here, and
+ * the time range goes to the route by day and here by the hour. Failed and cancelled prints
+ * show only for a `status:` token. Attempts of one job are one row with its older attempts
+ * under it. The filters are this component's state, not the page's URL. One archive is
+ * picked; the backend makes it an item of the output or library file that printed it, or of
+ * a copy of its file in the native library.
  */
 export function PastPrintsPicker({
   open,
@@ -50,13 +69,10 @@ export function PastPrintsPicker({
   /** False leaves the list at its full height, for a host whose body scrolls already. */
   scrolls?: boolean
 }) {
-  const [fromDay, setFromDay] = useState('')
-  const [toDay, setToDay] = useState('')
-  const [printer, setPrinter] = useState(ANY)
-  const [project, setProject] = useState(ANY)
-  const [state, setState] = useState(ANY)
   const [text, setText] = useState('')
+  const [range, setRange] = useState<TimeRange>(ANY_TIME)
   const [limit, setLimit] = useState(PAGE)
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set())
 
   const printers = useAsync(() => (open ? api.listPrinters() : Promise.resolve([])), [open])
   const projects = useAsync(() => (open ? api.getProjects() : Promise.resolve(null)), [open])
@@ -64,15 +80,28 @@ export function PastPrintsPicker({
     () => (printers.data ?? []).flatMap((p) => (typeof p.bambuddy_printer_id === 'number' ? [{ id: p.bambuddy_printer_id, name: p.name }] : [])),
     [printers.data],
   )
+  const projectChoices = useMemo(() => (projects.data?.projects ?? []).map((p) => ({ id: p.id, name: p.name })), [projects.data])
+
+  const fields = useMemo<QueryField[]>(
+    () => [
+      { key: 'status', label: 'Status', values: fixed(STATUSES) },
+      { key: 'printer', label: 'Printer', values: fixed(printerChoices.map((p) => ({ value: String(p.id), label: p.name }))) },
+      { key: 'project', label: 'Project', values: fixed(projectChoices.map((p) => ({ value: String(p.id), label: p.name }))) },
+    ],
+    [printerChoices, projectChoices],
+  )
+  const query = useMemo(() => readPastQuery(text, printerChoices, projectChoices), [text, printerChoices, projectChoices])
+  // A relative range (`now-7d`) is resolved when it is picked, not on each render.
+  const sides = useMemo(() => resolveOpenRange(range, new Date()), [range])
 
   const filters = useMemo<FarmArchivesQuery>(
     () => ({
-      ...(fromDay ? { date_from: fromDay } : {}),
-      ...(toDay ? { date_to: toDay } : {}),
-      ...(printer !== ANY ? { printer_id: Number(printer) } : {}),
-      ...(project !== ANY ? { project_id: Number(project) } : {}),
+      ...(sides.from ? { date_from: utcDay(sides.from) } : {}),
+      ...(sides.to ? { date_to: utcDay(sides.to) } : {}),
+      ...(query.printer !== undefined ? { printer_id: query.printer } : {}),
+      ...(query.project !== undefined ? { project_id: query.project } : {}),
     }),
-    [fromDay, toDay, printer, project],
+    [sides, query.printer, query.project],
   )
   useEffect(() => setLimit(PAGE), [filters])
 
@@ -87,117 +116,78 @@ export function PastPrintsPicker({
   useEffect(() => {
     if (allLinked && limit < MOST) setLimit((n) => Math.min(n + PAGE, MOST))
   }, [allLinked, limit])
-  const rows = useMemo(() => {
-    const q = text.trim().toLocaleLowerCase()
-    return (page ?? []).filter(
-      (a) =>
-        (!unlinkedOnly || a.scadbuddy_print !== true) &&
-        (state === ANY || a.status === state) &&
-        (!q || (a.print_name ?? '').toLocaleLowerCase().includes(q)),
-    )
-  }, [page, state, text, unlinkedOnly])
+
+  const { groups, hidden } = useMemo(() => {
+    const q = query.free.trim().toLocaleLowerCase()
+    const from = sides.from?.getTime() ?? -Infinity
+    const to = sides.to?.getTime() ?? Infinity
+    const kept = (page ?? []).filter((a) => {
+      if (unlinkedOnly && a.scadbuddy_print === true) return false
+      const at = Date.parse(a.created_at ?? '')
+      if (!Number.isNaN(at) && (at < from || at > to)) return false
+      return !q || (a.print_name ?? '').toLocaleLowerCase().includes(q) || displayName(a).toLocaleLowerCase().includes(q)
+    })
+    const shown = kept.filter((a) => statusShown(a.status, query.statuses))
+    const hidden = query.statuses.length === 0 ? kept.filter((a) => HIDDEN_BY_DEFAULT.has(a.status ?? '')).length : 0
+    return { groups: groupAttempts(shown), hidden }
+  }, [page, query.free, query.statuses, sides, unlinkedOnly])
+
   const printerName = (id: number | null | undefined) => printerChoices.find((p) => p.id === id)?.name ?? (id ? `Printer ${id}` : 'No printer')
+  const filtered = text.trim() !== '' || range.from !== '' || range.to !== ''
 
   return (
     <div className="flex min-w-0 flex-col gap-2">
-      <div className="flex flex-wrap gap-3">
-        <div className="flex flex-col gap-1">
-          <Label htmlFor="past-from">From</Label>
-          <Input id="past-from" type="date" value={fromDay} onChange={(e) => setFromDay(e.target.value)} />
-        </div>
-        <div className="flex flex-col gap-1">
-          <Label htmlFor="past-to">To</Label>
-          <Input id="past-to" type="date" value={toDay} onChange={(e) => setToDay(e.target.value)} />
-        </div>
-      </div>
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-        <Select value={printer} onValueChange={setPrinter}>
-          <SelectTrigger aria-label="Printer">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value={ANY}>Any printer</SelectItem>
-            {printerChoices.map((p) => (
-              <SelectItem key={p.id} value={String(p.id)}>
-                {p.name}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <Select value={project} onValueChange={setProject}>
-          <SelectTrigger aria-label="Project">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value={ANY}>Any project</SelectItem>
-            {(projects.data?.projects ?? []).map((p) => (
-              <SelectItem key={p.id} value={String(p.id)}>
-                {p.name}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <Select value={state} onValueChange={setState}>
-          <SelectTrigger aria-label="Status">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value={ANY}>Any status</SelectItem>
-            {STATUSES.map((s) => (
-              <SelectItem key={s.value} value={s.value}>
-                {s.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <Input aria-label="Search past prints" type="search" placeholder="Name" maxLength={256} value={text} onChange={(e) => setText(e.target.value)} />
-      </div>
+      <ListSearch
+        label="Past print filters"
+        boxLabel="Search past prints"
+        placeholder="Search names, or key:value"
+        value={text}
+        fields={fields}
+        onChange={(next) => setText(next)}
+        filtered={filtered}
+        onClear={() => {
+          setText('')
+          setRange(ANY_TIME)
+        }}
+      >
+        <TimeRangePicker anyTime value={range} onChange={setRange} />
+      </ListSearch>
       {listed.error ? (
         <p className="text-xs text-warn">Could not list the past prints: {listed.error.message}</p>
       ) : !page ? (
         <p className="text-[13px] text-muted-foreground">Loading past prints…</p>
-      ) : rows.length === 0 ? (
+      ) : groups.length === 0 ? (
         <p className="text-[13px] text-muted-foreground">No past print matches{page.length > 0 ? ' in the prints listed' : ''}.</p>
       ) : (
         <ul aria-label="Past prints" className={`flex flex-col rounded-md border ${scrolls ? 'max-h-72 overflow-y-auto' : ''}`}>
-          {rows.map((archive) => {
-            const name = archive.print_name || `Archive ${archive.id}`
-            const on = picked?.id === archive.id
-            const when = archive.completed_at ?? archive.created_at
-            return (
-              <li key={archive.id} className="border-b last:border-b-0">
-                <button
-                  type="button"
-                  aria-pressed={on}
-                  disabled={disabled}
-                  data-testid={`past-${archive.id}`}
-                  className={`flex w-full items-start gap-2 px-3 py-1.5 text-left text-sm focus-visible:outline-none ${on ? 'bg-primary/10 shadow-[inset_3px_0_0_var(--primary)]' : 'hover:bg-muted focus-visible:bg-muted'}`}
-                  onClick={() => onPick(on ? null : archive)}
-                >
-                  <Check aria-hidden="true" data-testid={on ? 'past-picked-mark' : undefined} className={`mt-0.5 size-4 shrink-0 text-primary ${on ? '' : 'invisible'}`} />
-                  <span className="flex min-w-0 flex-1 flex-col">
-                    {/* A long Bambu name wraps anywhere, so its plate part stays on screen (#7429). */}
-                    <span className="font-medium [overflow-wrap:anywhere]" title={name}>
-                      {name}
-                    </span>
-                    <span className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
-                      {[
-                        archive.status ?? 'unknown status',
-                        printerName(archive.printer_id),
-                        archive.plate_id ? `plate ${archive.plate_id}` : '',
-                        minutes(archive.actual_time_seconds ?? archive.print_time_seconds),
-                        archive.filament_used_grams ? `${archive.filament_used_grams.toFixed(1)} g` : '',
-                        when ? timeAgo(when) : '',
-                      ]
-                        .filter(Boolean)
-                        .join(' · ')}
-                    </span>
-                  </span>
-                </button>
-              </li>
-            )
-          })}
+          {groups.map((group) => (
+            <AttemptRow
+              key={group.key}
+              group={group}
+              picked={picked}
+              onPick={onPick}
+              disabled={disabled}
+              open={expanded.has(group.key) || group.older.some((a) => a.id === picked?.id)}
+              onToggle={() =>
+                setExpanded((s) => {
+                  const next = new Set(s)
+                  if (next.has(group.key)) next.delete(group.key)
+                  else next.add(group.key)
+                  return next
+                })
+              }
+              printerName={printerName}
+            />
+          ))}
         </ul>
+      )}
+      {page && hidden > 0 && (
+        <p className="text-xs text-muted-foreground">
+          {hidden === 1 ? '1 failed or cancelled print is hidden.' : `${hidden} failed or cancelled prints are hidden.`}{' '}
+          <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => setText((t) => `${t.trim()} status:${ANY_STATUS}`.trim())}>
+            Show them
+          </button>
+        </p>
       )}
       {page && page.length >= limit && limit < MOST && (
         <Button type="button" variant="ghost" size="sm" className="self-start" onClick={() => setLimit((n) => Math.min(n + PAGE, MOST))}>
@@ -205,5 +195,114 @@ export function PastPrintsPicker({
         </Button>
       )}
     </div>
+  )
+}
+
+/** One job: its newest attempt, and its older attempts under it once opened. */
+function AttemptRow({
+  group,
+  picked,
+  onPick,
+  disabled,
+  open,
+  onToggle,
+  printerName,
+}: {
+  group: AttemptGroup
+  picked: ArchiveOutcome | null
+  onPick: (next: ArchiveOutcome | null) => void
+  disabled?: boolean
+  open: boolean
+  onToggle: () => void
+  printerName: (id: number | null | undefined) => string
+}) {
+  const listId = useId()
+  const name = displayName(group.head)
+  const count = group.older.length + 1
+  return (
+    <li className="border-b last:border-b-0">
+      <div className="flex items-start">
+        <Attempt archive={group.head} picked={picked} onPick={onPick} disabled={disabled} printerName={printerName} named />
+        {group.older.length > 0 && (
+          <button
+            type="button"
+            aria-expanded={open}
+            aria-controls={listId}
+            aria-label={`${count} attempts of ${name}`}
+            className="mt-1.5 mr-2 inline-flex shrink-0 items-center gap-0.5 rounded-sm px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            onClick={onToggle}
+          >
+            <ChevronRightIcon aria-hidden="true" className={`size-3.5 transition-transform motion-reduce:transition-none ${open ? 'rotate-90' : ''}`} />
+            {count} attempts
+          </button>
+        )}
+      </div>
+      {open && group.older.length > 0 && (
+        <ul id={listId} aria-label={`Older attempts of ${name}`} className="border-t border-dashed bg-muted/30 pl-6">
+          {group.older.map((archive) => (
+            <li key={archive.id}>
+              <Attempt archive={archive} picked={picked} onPick={onPick} disabled={disabled} printerName={printerName} />
+            </li>
+          ))}
+        </ul>
+      )}
+    </li>
+  )
+}
+
+/** A pickable archive: its name first (a head row only), then its plate and file name, then
+ * how it went. */
+function Attempt({
+  archive,
+  picked,
+  onPick,
+  disabled,
+  printerName,
+  named = false,
+}: {
+  archive: ArchiveOutcome
+  picked: ArchiveOutcome | null
+  onPick: (next: ArchiveOutcome | null) => void
+  disabled?: boolean
+  printerName: (id: number | null | undefined) => string
+  named?: boolean
+}) {
+  const on = picked?.id === archive.id
+  const name = displayName(archive)
+  const plate = plateOf(archive)
+  const file = archive.print_name && archive.print_name !== name ? archive.print_name : ''
+  const when = archive.completed_at ?? archive.created_at
+  const source = [plate ? `Plate ${plate}` : '', file].filter(Boolean).join(' · ')
+  return (
+    <button
+      type="button"
+      aria-pressed={on}
+      disabled={disabled}
+      data-testid={`past-${archive.id}`}
+      className={`flex w-full min-w-0 flex-1 items-start gap-2 px-3 py-1.5 text-left text-sm focus-visible:outline-none ${on ? 'bg-primary/10 shadow-[inset_3px_0_0_var(--primary)]' : 'hover:bg-muted focus-visible:bg-muted'}`}
+      onClick={() => onPick(on ? null : archive)}
+    >
+      <Check aria-hidden="true" data-testid={on ? 'past-picked-mark' : undefined} className={`mt-0.5 size-4 shrink-0 text-primary ${on ? '' : 'invisible'}`} />
+      <span className="flex min-w-0 flex-1 flex-col">
+        {named && (
+          <span className="font-medium [overflow-wrap:anywhere]" title={name}>
+            {name}
+          </span>
+        )}
+        {/* A long Bambu name wraps anywhere, so its plate part stays on screen (#7429). */}
+        {source && <span className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{source}</span>}
+        <span className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
+          {[
+            archive.status ?? 'unknown status',
+            printerName(archive.printer_id),
+            minutes(archive.actual_time_seconds ?? archive.print_time_seconds),
+            archive.filament_used_grams ? `${archive.filament_used_grams.toFixed(1)} g` : '',
+            when ? timeAgo(when) : '',
+          ]
+            .filter(Boolean)
+            .join(' · ')}
+        </span>
+      </span>
+    </button>
   )
 }

@@ -6,7 +6,9 @@ import { OUTPUT_REAGAN } from './state'
  * #4777 (order operations spec 2026-11-07 §3.2): Bambuddy's archives as `GET /farm/archives`
  * lists them, and what the backend reads of each for a past print's item and its `archive`
  * quote (`orders/past_prints.py`). 9101 and 9102 are one two-plate run of the output
- * `OUTPUT_REAGAN`; 9103 printed library file 120; 9104 is nobody's; 9105 failed. The
+ * `OUTPUT_REAGAN`; 9103 printed library file 120; 9104 is nobody's, and 9107 (its archived
+ * copy, with no printer) and 9106 (a cancelled try) are attempts of the same job (#10950);
+ * 9105 is nobody's, on printer 2. The
  * route's `date_from`, `date_to`, `printer_id`, `project_id`, `limit` and `offset` are
  * honoured; status and name are the browser's. Each row's `scadbuddy_print` (#4698) says
  * whether an output or a library file printed it, or a person imported it (`archiveImports`).
@@ -45,9 +47,11 @@ const print = (id: number, fields: Partial<PastPrint>): PastPrint => ({
 })
 
 export const PAST_PRINTS: PastPrint[] = [
-  print(9105, { print_name: 'Vase', status: 'failed', printer_id: 2 }),
+  print(9105, { print_name: 'Vase', printer_id: 2 }),
   print(9104, { print_name: 'Benchy', filename: 'benchy.gcode.3mf', project_id: 7 }),
+  print(9107, { print_name: 'Benchy', filename: 'benchy.gcode.3mf', printer_id: null, status: 'archived', created_at: '2026-11-04T09:30:00Z', completed_at: null, actual_time_seconds: null, filament_used_grams: null }),
   print(9103, { print_name: 'Bracket', library_file_id: 120 }),
+  print(9106, { print_name: 'Benchy', filename: 'benchy.gcode.3mf', status: 'cancelled', created_at: '2026-11-03T09:00:00Z', completed_at: '2026-11-03T09:20:00Z', actual_time_seconds: 1200, filament_used_grams: 3 }),
   print(9102, { print_name: 'Name tag, plate 2', output_id: OUTPUT_REAGAN, plate_id: 2, run: [9101, 9102], slots: [{ slot_id: 1, used_g: 4, color: '#D62828' }] }),
   print(9101, { print_name: 'Name tag, plate 1', output_id: OUTPUT_REAGAN, run: [9101, 9102] }),
 ]
