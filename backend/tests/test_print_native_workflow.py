@@ -283,6 +283,10 @@ class NativeFake(Fake):
         self.sides: dict[int, Side] = {}
         #: The run's own nozzle plan (`PlannedRun.nozzle_plan`), if any.
         self.nozzle_plan: NozzlePlan | None = None
+        #: The earlier slice each plate sends (`PlatePlan.sliced_file_id`), if any (#10167).
+        self.sliced_file_id: int | None = None
+        #: The plan's own warnings (`PlannedRun.warnings`), as a reused slice's are (#11229).
+        self.plan_warnings: list[FilamentWarning] = []
 
     def _run(self, status: str = "running", **fields: object) -> PrintRun:
         return super()._run(status, **fields).model_copy(update={"id": self.run_id})
@@ -304,8 +308,15 @@ class NativeFake(Fake):
             copies=self.copies,
             options=PrintOptions(),
             plates=[
-                PlatePlan(plate_id=plate, plan=PLAN, sides=self.sides) for plate in self.plates
+                PlatePlan(
+                    plate_id=plate,
+                    plan=PLAN,
+                    sides=self.sides,
+                    sliced_file_id=self.sliced_file_id,
+                )
+                for plate in self.plates
             ],
+            warnings=list(self.plan_warnings),
             nozzle_plan=self.nozzle_plan,
             slicer="native" if self.native_slicer else "bambuddy",
             library_queue=self.queue,
@@ -485,6 +496,8 @@ async def _run(
     connect_virtual: ConnectVirtual | None = None,
     settings_store: object | None = None,
     unsandboxed: bool = False,
+    sliced_file_id: int | None = None,
+    plan_warnings: list[FilamentWarning] | None = None,
     after: Callable[[Client, PrintRun], Awaitable[None]] | None = None,
 ) -> tuple[NativeFake, PrintRun]:
     queue = f"print-{uuid.uuid4().hex[:8]}"
@@ -507,6 +520,8 @@ async def _run(
     fake.virtual = virtual
     fake.sides = sides or {}
     fake.nozzle_plan = nozzle_plan
+    fake.sliced_file_id = sliced_file_id
+    fake.plan_warnings = list(plan_warnings or [])
     extra: dict[str, Any] = {} if connect_virtual is None else {"connect_virtual": connect_virtual}
     deps = LanDeps(
         printers=PrinterStore(pg_pool, KEK),
@@ -2756,6 +2771,36 @@ async def test_a_slice_that_needs_supports_holds_the_run_until_someone_confirms(
     assert _ends(run) == [("run-1:1", "supports", "answered")]
     assert FilamentWarning(kind="slicer", plate_id=1, message=NEEDS_SUPPORTS) in result.warnings
     await _record_lan(client, "lan_supports_confirmed", seen["key"], "run-1")
+
+
+async def test_a_reused_slice_that_needs_supports_holds_the_run(
+    client: Client, pg_pool: PgPool, fake_lan: FakeLan, registry_native: str
+) -> None:
+    """#10167: a plate that sends an earlier slice is not sliced again, and its slicer
+    warnings come on the plan; one that says an object needs supports holds the run too."""
+    seen: dict[str, Any] = {}
+
+    async def confirm(client: Client, arg: PrintRunInput, fake: NativeFake) -> None:
+        seen["queued"] = await _queued(fake)
+        seen["sent_before"] = len(fake_lan.project_files())
+        await client.get_workflow_handle(lan_sequence_id("run-1")).signal(
+            SUPPORTS_CONFIRMED_SIGNAL, "run-1:1"
+        )
+
+    async with asyncio.timeout(BLOCK_TEST_BOUND):
+        fake, run = await _run(
+            client,
+            pg_pool,
+            registry_native,
+            blobs=Blobs(),
+            reports=FakeReports(fake_lan),
+            sliced_file_id=41,
+            plan_warnings=[FilamentWarning(kind="slicer", plate_id=1, message=NEEDS_SUPPORTS)],
+            during=confirm,
+        )
+    assert not [call for call in fake.calls if call.startswith("slice_run")]
+    assert seen["queued"].lan_awaiting_supports and seen["sent_before"] == 0
+    assert _ends(run) == [("run-1:1", "supports", "answered")]
 
 
 async def test_a_confirm_for_another_block_starts_nothing(
