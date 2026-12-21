@@ -160,7 +160,10 @@ RUN corepack enable
 # manifest and lockfile produced an install that worked in the `frontend` CI job
 # (whole tree checked out) and failed only here, which is the worst shape for
 # this class of bug. Verified on CI run 35820566117.
+# frontend/patches holds the dependency patches pnpm-workspace.yaml names
+# (patchedDependencies); the frozen install fails without them.
 COPY frontend/package.json frontend/pnpm-lock.yaml frontend/pnpm-workspace.yaml ./
+COPY frontend/patches ./patches
 RUN pnpm install --frozen-lockfile
 
 # After the install, so an API change does not re-download node_modules. The storefront
