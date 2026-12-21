@@ -64,10 +64,12 @@ describe('Settings › Shop › Payments (#4961)', () => {
 
   it('links nothing when the shop closes Plaid Link', async () => {
     mockBankLink({ linked: false })
-    stubLink('exit')
+    const create = stubLink('exit')
     const { user } = renderSettingsSection(<BankAccount />, { route })
     await user.click(await screen.findByRole('button', { name: 'Link a bank account' }))
-    expect(await screen.findByRole('button', { name: 'Link a bank account' })).toBeEnabled()
+    // The button stays off until the status read after the closed Link lands.
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Link a bank account' })).toBeEnabled())
+    expect(create).toHaveBeenCalledTimes(1)
     expect(screen.queryByText('Plaid Checking')).not.toBeInTheDocument()
   })
 
@@ -97,10 +99,11 @@ describe('Settings › Shop › Payments (#4961)', () => {
 
   it('keeps Reconnect when the shop closes update mode', async () => {
     mockBankLink({ linked: true, loginRequired: true })
-    stubLink('exit')
+    const create = stubLink('exit')
     const { user } = renderSettingsSection(<BankAccount />, { route })
     await user.click(await screen.findByRole('button', { name: 'Reconnect' }))
-    expect(await screen.findByRole('button', { name: 'Reconnect' })).toBeEnabled()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Reconnect' })).toBeEnabled())
+    expect(create).toHaveBeenCalledTimes(1)
   })
 
   it('unlinks the account and keeps the keys', async () => {
