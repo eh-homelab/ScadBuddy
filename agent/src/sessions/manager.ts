@@ -1395,6 +1395,11 @@ export class SessionManager {
     return this.durableOrRefuse().editQueued(session, entryId, words)
   }
 
+  /** Refuses as `send` does when `principal` may not send to session `id` (its owner, not archived, not done). */
+  async maySend(id: string, principal: Owner): Promise<void> {
+    await this.mayQueue(id, principal)
+  }
+
   /** The session, when `principal` may send to it, as `send` checks (its owner, not archived, not done); else why not. */
   private async mayQueue(id: string, principal: Owner): Promise<SessionRecord> {
     const session = await this.get(id, principal)

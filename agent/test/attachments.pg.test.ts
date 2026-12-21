@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto'
 import { Hono } from 'hono'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { AttachmentStore } from './support/sql/attachments.js'
+import { SessionFiles } from './support/sql/sessionFiles.js'
+import { attachmentPath, AttachmentsWithFiles, withAttachmentNote, writeBeforeSend } from '../src/attachments/files.js'
 import type { Database } from './support/database.js'
 import { originPolicy } from '../src/http/origins.js'
 import { ATTACHMENTS_PATH, registerAttachmentRoutes } from '../src/routes/attachments.js'
@@ -10,7 +12,10 @@ import type { SessionManager } from '../src/sessions/manager.js'
 import type { ServerEvent } from '../src/sessions/protocol.js'
 import { frontendClientMessages } from './support/frontendProtocol.js'
 import { TEST_DATABASE_URL, TEST_DATABASE_URL_ENV, throwawayDatabase } from './support/postgres.js'
-import { agentA, browser, manager, scriptedRunner, tempPaths } from './support/sessions.js'
+import { agentA, browser, manager, promptText, scriptedRunner, tempPaths } from './support/sessions.js'
+import { ALL_TOOLS } from '../src/tools/index.js'
+import { runTool } from '../src/tools/registry.js'
+import { firstText, services } from './helpers/mcp.js'
 import { AGENT_SESSIONS_SKIP, agentSessions } from './support/agentSessions.js'
 
 // #1941: the panel uploads an image when it is attached, and a user.message
@@ -342,6 +347,138 @@ describe.skipIf((skip !== undefined) || AGENT_SESSIONS_SKIP !== '')(`attachments
       expect(images()).toHaveLength(1)
       expect(await db.sql`SELECT 1 FROM ai_attachments WHERE id = ${id}`).toHaveLength(0)
       expect(await m.blob(session.id, NAME, browser)).toMatchObject({ mediaType: 'image/png' })
+    })
+
+    describe('as workspace files (#8360)', () => {
+      it("writes a claimed attachment to the session's workspace at attachments/<name>, and the turn names the path", async () => {
+        const files = new SessionFiles(db.sql)
+        const { id } = await store.put(browser, image)
+        const pushed = prompts.length
+        const out: ServerEvent[] = []
+        const connection = new ChatConnection(m, (e) => out.push(e), { attachments: new AttachmentsWithFiles(store, files), snapshotMs: 60_000 })
+        await connection.open()
+        const { clientMessage } = await frontendClientMessages()
+        await connection.receive(JSON.stringify(clientMessage({ type: 'user.message', text: 'what is this?', context: { route: '/' }, images: [{ kind: 'attachment', id }] })))
+        await expect.poll(() => prompts.length, { timeout: 15_000 }).toBe(pushed + 1)
+        await expect.poll(() => out.some((e) => e.type === 'session.started'), { timeout: 15_000 }).toBe(true)
+        connection.close()
+        const sessionId = (out.find((e) => e.type === 'session.started') as { sessionId: string }).sessionId
+        expect(promptText(prompts.at(-1)!)).toContain(attachmentPath(NAME))
+        const file = await files.read({ kind: 'session', sessionId }, attachmentPath(NAME))
+        expect(file).toMatchObject({ mediaType: 'image/png', sha256: sha(PNG) })
+        expect(Buffer.from(file!.bytes).equals(PNG)).toBe(true)
+        // The blob copy the transcript reloads by name is kept.
+        expect(await m.blob(sessionId, NAME, browser)).toMatchObject({ mediaType: 'image/png' })
+      })
+
+      it('writes one file for an image attached twice, with its workspace.file event, and names its path once', async () => {
+        const files = new SessionFiles(db.sql)
+        const { session } = await m.start(browser, { origin: 'chat' })
+        const first = (await store.put(browser, image)).id
+        const second = (await store.put(browser, image)).id
+        const attached = await store.resolve(browser, [
+          { kind: 'attachment', id: first },
+          { kind: 'attachment', id: second },
+        ])
+        const writes: string[] = []
+        const counting: Pick<SessionFiles, 'write'> = {
+          write: (ws, path, bytes, options) => {
+            writes.push(path)
+            return files.write(ws, path, bytes, options)
+          },
+        }
+        const logged: ServerEvent[] = []
+        await new AttachmentsWithFiles(store, counting, (id, events) => {
+          if (id === session.id) logged.push(...events)
+        }).claim(session.id, browser, attached)
+        expect(writes).toEqual([attachmentPath(NAME)])
+        expect(logged).toMatchObject([{ type: 'workspace.file', path: attachmentPath(NAME), change: 'uploaded', sha256: sha(PNG) }])
+        const note = withAttachmentNote(undefined, attached)!
+        expect(note.split(attachmentPath(NAME))).toHaveLength(2)
+      })
+
+      it('sessions_start and sessions_send write the file and name its path in the turn', async () => {
+        const files = new SessionFiles(db.sql)
+        const byName = new Map(ALL_TOOLS.map((t) => [t.name, t]))
+        const ctx = {
+          ...services({ sessions: m, attachments: new AttachmentsWithFiles(store, files) }),
+          principal: { kind: 'browser' as const, id: browser.id, tiers: ['read', 'write'] as const },
+          progress: async () => {},
+          signal: new AbortController().signal,
+        }
+
+        let pushed = prompts.length
+        const startId = (await store.put(browser, image)).id
+        const started = (await runTool(byName.get('sessions_start')!, { prompt: 'what is this?', images: [{ kind: 'attachment', id: startId }] }, ctx)) as {
+          isError?: boolean
+          content: { type: string; text?: string }[]
+        }
+        expect(started.isError ?? false, JSON.stringify(started)).toBe(false)
+        const sessionId = (firstText(started) as { session: { id: string } }).session.id
+        await expect.poll(() => prompts.length, { timeout: 15_000 }).toBe(pushed + 1)
+        expect(promptText(prompts.at(-1)!)).toContain(attachmentPath(NAME))
+        await expect.poll(async () => (await files.read({ kind: 'session', sessionId }, attachmentPath(NAME)))?.sha256, { timeout: 15_000 }).toBe(sha(PNG))
+
+        pushed = prompts.length
+        const sendId = (await store.put(browser, image)).id
+        const sent = (await runTool(byName.get('sessions_send')!, { session_id: sessionId, text: 'and this?', images: [{ kind: 'attachment', id: sendId }] }, ctx)) as {
+          isError?: boolean
+          content: { type: string; text?: string }[]
+        }
+        expect(sent.isError ?? false, JSON.stringify(sent)).toBe(false)
+        await expect.poll(() => prompts.length, { timeout: 15_000 }).toBe(pushed + 1)
+        expect(promptText(prompts.at(-1)!)).toContain(attachmentPath(NAME))
+        const file = await files.read({ kind: 'session', sessionId }, attachmentPath(NAME))
+        expect(file).toMatchObject({ mediaType: 'image/png', sha256: sha(PNG) })
+        expect(Buffer.from(file!.bytes).equals(PNG)).toBe(true)
+      })
+
+      it('keeps the blob copy when the workspace refuses the file, and the claim names the path', async () => {
+        const { session } = await m.start(browser, { origin: 'chat' })
+        const [attached] = await store.resolve(browser, [{ kind: 'attachment', id: (await store.put(browser, image)).id }])
+        const refusing = { write: () => Promise.reject(new Error('the workspace is full')) }
+        await expect(new AttachmentsWithFiles(store, refusing).claim(session.id, browser, [attached!])).rejects.toThrow(
+          `${attachmentPath(NAME)}: the workspace is full`,
+        )
+        expect(await m.blob(session.id, NAME, browser)).toMatchObject({ mediaType: 'image/png' })
+        expect(await db.sql`SELECT 1 FROM ai_attachments WHERE id = ${attached!.id}`).toHaveLength(0)
+      })
+
+      it('writes the files when the blob claim fails, and the claim names the blobs', async () => {
+        const files = new SessionFiles(db.sql)
+        const { session } = await m.start(browser, { origin: 'chat' })
+        const attached = await store.resolve(browser, [{ kind: 'attachment', id: (await store.put(browser, image)).id }])
+        const failing: typeof store = Object.assign(Object.create(store) as typeof store, { claim: () => Promise.reject(new Error('the blob store is down')) })
+        await expect(new AttachmentsWithFiles(failing, files).claim(session.id, browser, attached)).rejects.toThrow('the blobs: the blob store is down')
+        expect((await files.read({ kind: 'session', sessionId: session.id }, attachmentPath(NAME)))?.sha256).toBe(sha(PNG))
+      })
+
+      it('writes nothing before a send that the session refuses its caller', async () => {
+        const files = new SessionFiles(db.sql)
+        const { session } = await m.start(browser, { origin: 'chat' })
+        const attached = await store.resolve(browser, [{ kind: 'attachment', id: (await store.put(browser, image)).id }])
+        const logged: string[] = []
+        await writeBeforeSend(new AttachmentsWithFiles(store, files), () => m.maySend(session.id, agentA), session.id, browser, attached, (l) => logged.push(l))
+        expect(await files.read({ kind: 'session', sessionId: session.id }, attachmentPath(NAME))).toBeUndefined()
+        expect(logged).toEqual([])
+      })
+
+      it('keeps a file already at the path: an image attached again neither replaces it nor logs it again', async () => {
+        const files = new SessionFiles(db.sql)
+        const { session } = await m.start(browser, { origin: 'chat' })
+        const ws = { kind: 'session' as const, sessionId: session.id }
+        const edited = Buffer.from('the model changed this')
+        await files.write(ws, attachmentPath(NAME), edited)
+        const logged: ServerEvent[] = []
+        const withFiles = new AttachmentsWithFiles(store, files, (id, events) => {
+          if (id === session.id) logged.push(...events)
+        })
+        const attached = await store.resolve(browser, [{ kind: 'attachment', id: (await store.put(browser, image)).id }])
+        await withFiles.writeFiles(session.id, browser, attached)
+        await withFiles.claim(session.id, browser, attached)
+        expect(Buffer.from((await files.read(ws, attachmentPath(NAME)))!.bytes).equals(edited)).toBe(true)
+        expect(logged).toEqual([])
+      })
     })
   })
 })

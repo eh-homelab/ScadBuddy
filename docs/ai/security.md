@@ -1354,8 +1354,13 @@ The model gets the images as `image` blocks in the turn's user message. Claude C
 re-encodes them and keeps a copy under its own temp directory in the agent's state, as
 it does for any pasted image. Once the turn has started, the attachments move into the
 session: their bytes go to `ai_session_blobs` through `SessionBlobs.put`, named
-`<sha256>.<ext>`, and the staging rows are deleted. The session's own lifetime governs
-them from then on (deleting the session cascades). A durable session (#1056) reads
+`<sha256>.<ext>`, and the staging rows are deleted. Each image is also written to the
+session's workspace at `attachments/<sha256>.<ext>` (`agent/src/attachments/files.ts`
+`AttachmentsWithFiles`, #8360), so the session directory and its sandbox get a plaintext
+copy, as they do of every workspace file, and the turn's text names the paths. These
+files count against the workspace caps (`docs/ai/operating.md` §13), and a write never
+replaces a file already at its path. The
+session's own lifetime governs them from then on (deleting the session cascades). A durable session (#1056) reads
 images from that table by name in an activity, so no image enters a Temporal payload.
 Every image a turn starts with, whatever brought it (an attachment, or a backend
 reference over `sessions_send`), is also stored in
