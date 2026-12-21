@@ -411,13 +411,15 @@ describe('SettingsShell (#2171, #9493)', () => {
 
   it('says why a page the agent serves is empty while the assistant is set up', async () => {
     renderSettingsShell(withGhostMcp, { route: '/settings/access/mcp' })
-    expect(await screen.findByRole('status')).toHaveTextContent('Nothing to set on this page yet.')
+    // "Loading settings" is a status too, until the page's first read answers.
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Nothing to set on this page yet.'))
   })
 
   it('says it waits on a page the agent serves while the first answer is out', async () => {
     Object.assign(availability, { available: false, state: 'checking' })
     renderSettingsShell(withGhostMcp, { route: '/settings/access/mcp' })
-    expect(await screen.findByRole('status')).toHaveTextContent('Waiting for the assistant service to answer…')
+    // "Loading settings" is a status too, until the page's first read answers.
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Waiting for the assistant service to answer…'))
   })
 
   it.each(['unavailable', 'unreachable'] as const)(
