@@ -885,6 +885,19 @@ export class SessionDirectory {
         out.removed.push(rel)
       } else conflict(rel, 'deleted', here)
     }
+    // The older copy a placement left of a file the record has since deleted goes the same way
+    // (#11254); left here, the next write-back would offer it as a new file.
+    for (const [rel, digest] of stale ? [...stale] : []) {
+      if (held.has(rel) || base.has(rel)) continue
+      const here = await entryAt(dir, rel)
+      if (here.kind === 'none') stale?.delete(rel)
+      else if (here.kind === 'file' && here.sha256 === digest) {
+        if (monitored) continue
+        await removeDirFile(dir, rel)
+        stale?.delete(rel)
+        out.removed.push(rel)
+      } else conflict(rel, 'deleted', here)
+    }
     return out
   }
 
