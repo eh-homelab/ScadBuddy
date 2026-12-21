@@ -36,6 +36,7 @@ ACTIVITIES = (
     "ReceiveTerm",
     "LotUpdate",
     "LotAdjust",
+    "BreakDown",
     "Take",
     "Count",
     "UnitUpdate",
