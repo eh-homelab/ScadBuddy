@@ -44,8 +44,8 @@ with `filament_process_values` on, and none of the fork's with it off.
   `backend/tests/printers/test_fake_printer.py` and `backend/tests/test_bambuddy_recorder.py`.
   `.github/workflows/hot-path-e2e.yml` runs the stack (its `stack` job) weekly and on
   dispatch, never on a PR. Its `fakes` job (those two tests, ruff and mypy over the fakes)
-  runs on a PR that touches `e2e-stack/**`, `backend/**` or the workflow, and is not in
-  `CI Summary`. The test image carries mosquitto (`SCADBUDDY_TEST_MQTT`) and both fakes
+  runs on a PR that touches `e2e-stack/**`, `backend/**`, `.github/scripts/apt-install.sh`
+  or the workflow, and is not in `CI Summary`. The test image carries mosquitto (`SCADBUDDY_TEST_MQTT`) and both fakes
   (#4541), so the fake-printer tests (`tests/test_print_native_workflow.py`,
   `tests/api/test_hot_path_native.py` and the fakes' own) run in every backend-pytest shard;
   locally they skip without a `mosquitto` on `PATH` or `SCADBUDDY_TEST_MQTT`.
