@@ -93,7 +93,8 @@ describe('CataloguePage filters (#276)', () => {
 
     await user.click(within(coaster).getByRole('button', { name: 'Filter by Tea & Coffee' }))
     expect(screen.getByTestId('search')).toHaveTextContent('?tag=Tea+%26+Coffee')
-    expect(names()).toEqual(['Crème Coaster'])
+    // The last list stays on screen while the filter's read runs (#2290): wait for its answer.
+    await waitFor(() => expect(names()).toEqual(['Crème Coaster']))
     expect(screen.getByRole('button', { name: 'Tea & Coffee 1' })).toHaveAttribute(
       'aria-pressed',
       'true',
@@ -116,10 +117,10 @@ describe('CataloguePage filters (#276)', () => {
     await screen.findByRole('heading', { name: 'Crème Coaster' })
     expect(names()[0]).toBe('Name Keychain')
 
-    await user.click(screen.getByRole('combobox', { name: 'Sort' }))
+    await user.click(await screen.findByRole('combobox', { name: 'Sort' }))
     await user.click(await screen.findByRole('option', { name: 'Name' }))
     expect(screen.getByTestId('search')).toHaveTextContent('?sort=name')
-    expect(names()).toEqual([
+    await waitFor(() => expect(names()).toEqual([
       'Ball Maze',
       'Bookmark',
       'Crème Coaster',
@@ -130,7 +131,7 @@ describe('CataloguePage filters (#276)', () => {
       'UI Broken',
       'UI Demo',
       'Unmigrated Inputs',
-    ])
+    ]))
   })
 
   it('says when nothing matches, apart from an empty catalogue, and clears back', async () => {
@@ -141,7 +142,7 @@ describe('CataloguePage filters (#276)', () => {
     await user.click(screen.getAllByRole('button', { name: 'Clear filters' })[0] as HTMLElement)
     expect(screen.getByTestId('search')).toHaveTextContent('?sort=name')
     expect(screen.getByRole('searchbox')).toHaveValue('')
-    expect(names()).toHaveLength(models.length)
+    await waitFor(() => expect(names()).toHaveLength(models.length))
   })
 
   it('counts tags over the models the other filters leave, so no chip is a dead end', async () => {
@@ -151,12 +152,13 @@ describe('CataloguePage filters (#276)', () => {
     expect(tags.getByRole('button', { name: 'template 1' })).toBeInTheDocument()
 
     await user.click(screen.getByRole('radio', { name: 'Mine' }))
-    expect(tags.queryByRole('button', { name: /^template/ })).not.toBeInTheDocument()
+    // The last counts stay on screen while the facets' read runs: wait for its answer.
+    await waitFor(() => expect(tags.queryByRole('button', { name: /^template/ })).not.toBeInTheDocument())
 
     await user.type(screen.getByRole('searchbox', { name: 'Search models' }), 'coaster')
     await waitFor(() => expect(names()).toEqual(['Crème Coaster']))
+    await waitFor(() => expect(tags.queryByRole('button', { name: /^keychain/ })).not.toBeInTheDocument())
     expect(tags.getByRole('button', { name: 'kitchen 1' })).toBeInTheDocument()
-    expect(tags.queryByRole('button', { name: /^keychain/ })).not.toBeInTheDocument()
   })
 
   it('keeps a selected tag that nothing matches any more, so it can be unselected', async () => {
@@ -718,7 +720,7 @@ describe('CataloguePage list mode (#278)', () => {
   it('shows cards for a URL with no view, and writes the view into it', async () => {
     const { user } = renderCatalogue('/?tag=keychain')
     await screen.findByRole('heading', { name: 'Name Keychain' })
-    const view = screen.getByRole('radiogroup', { name: 'View' })
+    const view = await screen.findByRole('radiogroup', { name: 'View' })
     expect(within(view).getByRole('radio', { name: 'Cards' })).toHaveAttribute('aria-checked', 'true')
     expect(rows()).toHaveLength(0)
     expect(screen.getByTestId('search')).toHaveTextContent(/^\?tag=keychain&view=cards$/)
@@ -742,7 +744,7 @@ describe('CataloguePage list mode (#278)', () => {
     const { user } = renderCatalogue()
     await screen.findByRole('heading', { name: 'Crème Coaster' })
 
-    await user.click(screen.getByRole('radio', { name: 'List' }))
+    await user.click(await screen.findByRole('radio', { name: 'List' }))
     expect(screen.getByTestId('search')).toHaveTextContent(/^\?view=list$/)
     expect(rows()).toHaveLength(models.length)
 
@@ -754,7 +756,7 @@ describe('CataloguePage list mode (#278)', () => {
   it('shows what the URL says on in-app navigation to the catalogue', async () => {
     const { user } = renderCatalogue()
     await screen.findByRole('heading', { name: 'Crème Coaster' })
-    await user.click(screen.getByRole('radio', { name: 'List' }))
+    await user.click(await screen.findByRole('radio', { name: 'List' }))
     expect(rows()).toHaveLength(models.length)
 
     // The agent's `navigate` and the Models tab name no view, so they show Cards.
@@ -812,7 +814,7 @@ describe('CataloguePage list mode (#278)', () => {
     const { user } = renderCatalogue()
     await screen.findByRole('heading', { name: 'Crème Coaster' })
 
-    await user.click(screen.getByRole('radio', { name: 'List' }))
+    await user.click(await screen.findByRole('radio', { name: 'List' }))
     expect(rows()).toHaveLength(models.length)
 
     await user.click(screen.getByRole('button', { name: 'Back' }))
@@ -828,7 +830,7 @@ describe('CataloguePage list mode (#278)', () => {
   it('keeps the filters and sort when the view changes', async () => {
     const { user } = renderCatalogue('/?tag=keychain&sort=name')
     await screen.findByRole('heading', { name: 'Keychain Template' })
-    await user.click(screen.getByRole('radio', { name: 'List' }))
+    await user.click(await screen.findByRole('radio', { name: 'List' }))
     expect(screen.getByTestId('search')).toHaveTextContent('?tag=keychain&sort=name&view=list')
     expect(names()).toEqual(['Keychain Template', 'Name Keychain'])
   })
@@ -897,7 +899,7 @@ describe('CataloguePage list mode (#278)', () => {
       within(rowOf('Crème Coaster')).getByRole('button', { name: 'Filter by Tea & Coffee' }),
     )
     expect(screen.getByTestId('search')).toHaveTextContent('?tag=Tea+%26+Coffee&view=list')
-    expect(names()).toEqual(['Crème Coaster'])
+    await waitFor(() => expect(names()).toEqual(['Crème Coaster']))
   })
 
   it('badges the media count and opens the lightbox at the cover from the thumbnail', async () => {
@@ -1028,7 +1030,7 @@ describe('CataloguePage list mode (#278)', () => {
     await screen.findByRole('heading', { name: 'Crème Coaster' })
     expect(within(screen.getByRole('list', { name: 'Models' })).getAllByRole('heading', { level: 2 })).toHaveLength(models.length)
 
-    await user.click(screen.getByRole('radio', { name: 'List' }))
+    await user.click(await screen.findByRole('radio', { name: 'List' }))
     expect(rows()).toHaveLength(models.length)
     expect(within(screen.getByRole('list', { name: 'Models' })).getAllByRole('heading', { level: 2 })).toHaveLength(models.length)
   })

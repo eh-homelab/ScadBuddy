@@ -299,6 +299,13 @@ describe('UploadDialog', () => {
     const png = (name: string) => new File([bytes(MEDIA_PNG_BASE64)], name, { type: 'image/png' })
     const mp4 = (name: string) => new File([bytes(MEDIA_MP4_BASE64)], name, { type: 'video/mp4' })
     const plain = models[1] as (typeof models)[number]
+    /** The media rows, once there are `count`: a file is listed after the upload limit's read. */
+    const mediaRows = (dialog: HTMLElement, count: number) =>
+      waitFor(() => {
+        const rows = within(within(dialog).getByTestId('upload-media')).getAllByRole('listitem')
+        expect(rows).toHaveLength(count)
+        return rows
+      })
 
     it('takes several images and videos and uploads them after the model, the first as cover', async () => {
       const create = vi.spyOn(api, 'uploadModel').mockResolvedValue(plain)
@@ -316,7 +323,7 @@ describe('UploadDialog', () => {
       await user.upload(within(dialog).getByLabelText('Images and videos'), [first, second])
       await user.upload(within(dialog).getByLabelText('Images and videos'), third)
 
-      const listed = within(within(dialog).getByTestId('upload-media')).getAllByRole('listitem')
+      const listed = await mediaRows(dialog, 3)
       expect(listed.map((row) => row.textContent)).toEqual([
         expect.stringContaining('front.png'),
         expect.stringContaining('print.mp4'),
@@ -346,7 +353,7 @@ describe('UploadDialog', () => {
       ])
       await user.upload(within(dialog).getByLabelText('Images and videos'), png('front.png'))
 
-      const [row] = within(within(dialog).getByTestId('upload-media')).getAllByRole('listitem')
+      const [row] = await mediaRows(dialog, 1)
       expect(row).not.toHaveTextContent('cover')
       expect(within(dialog).getByTestId('upload-media')).toHaveTextContent('after the thumbnail')
     })
@@ -380,6 +387,7 @@ describe('UploadDialog', () => {
 
       await user.upload(within(dialog).getByLabelText('OpenSCAD source file'), file('bin.scad'))
       await user.upload(within(dialog).getByLabelText('Images and videos'), png('front.png'))
+      await mediaRows(dialog, 1)
       await user.click(within(dialog).getByRole('button', { name: 'Add model' }))
 
       const alert = await within(dialog).findByRole('alert')

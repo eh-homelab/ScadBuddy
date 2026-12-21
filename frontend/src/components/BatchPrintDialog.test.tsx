@@ -39,6 +39,12 @@ async function loaded() {
   await screen.findByTestId('filament-slot-1')
 }
 
+/** Presses Next, which stays disabled until the step's reads have answered. */
+async function next(user: ReturnType<typeof renderPage>['user']) {
+  await waitFor(() => expect(screen.getByTestId('batch-next')).toBeEnabled())
+  await user.click(screen.getByTestId('batch-next'))
+}
+
 /** Slot 1's checked spool, and one that is not. */
 /** Slot 1's spools, its list opened: shadcn radios are buttons, checked by `aria-checked`. */
 function slot1() {
@@ -80,14 +86,14 @@ describe('BatchPrintDialog (#2672)', () => {
     expect(screen.getByTestId('batch-strip')).toHaveTextContent(name(89))
     const spool = Number(slot1().other.value)
     await user.click(slot1().other)
-    await user.click(screen.getByTestId('batch-next'))
+    await next(user)
 
     await step(2, 2)
     await loaded()
     await waitFor(() => expect(Number(slot1().checked.value)).toBe(spool))
     expect(screen.getByTestId('batch-step-0')).toHaveAttribute('data-state', 'chosen')
     expect(screen.getByTestId('batch-next')).toHaveTextContent('Review')
-    await user.click(screen.getByTestId('batch-next'))
+    await next(user)
 
     expect(await screen.findByRole('dialog', { name: 'Review 2 files' })).toBeInTheDocument()
     expect(saved).toHaveLength(2)
@@ -103,14 +109,12 @@ describe('BatchPrintDialog (#2672)', () => {
     const { user } = renderPage(<BatchPrintDialog batchId={batch.id} onClose={vi.fn()} />)
     await step(1, 2)
     await loaded()
-    await waitFor(() => expect(screen.getByTestId('batch-next')).toBeEnabled())
-    await user.click(screen.getByTestId('batch-next'))
+    await next(user)
 
     await step(2, 2)
     await loaded()
     await waitFor(() => expect(screen.getByLabelText('Print sequence')).toHaveTextContent('By object'))
-    await waitFor(() => expect(screen.getByTestId('batch-next')).toBeEnabled())
-    await user.click(screen.getByTestId('batch-next'))
+    await next(user)
 
     await screen.findByRole('dialog', { name: 'Review 2 files' })
     expect(saved[0]?.request).not.toHaveProperty('print_sequence')
@@ -129,7 +133,7 @@ describe('BatchPrintDialog (#2672)', () => {
     const { user } = renderPage(<BatchPrintDialog batchId={batch.id} onClose={vi.fn()} />)
     await step(1, 2)
     await loaded()
-    await user.click(screen.getByTestId('batch-next'))
+    await next(user)
 
     await step(2, 2)
     expect(saved[0]?.step).toBe(1)
@@ -146,8 +150,7 @@ describe('BatchPrintDialog (#2672)', () => {
     await user.click(screen.getByRole('switch', { name: 'Advanced' }))
     const list = await openPicker(user, await screen.findByTestId('project-select'))
     await user.click(within(list).getByTestId('folder-option-1'))
-    await waitFor(() => expect(screen.getByTestId('batch-next')).toBeEnabled())
-    await user.click(screen.getByTestId('batch-next'))
+    await next(user)
 
     await step(2, 2)
     expect(saved[0]?.request).toMatchObject({ folder_id: 1 })
@@ -169,8 +172,7 @@ describe('BatchPrintDialog (#2672)', () => {
     const { user } = renderPage(<BatchPrintDialog batchId={batch.id} onClose={vi.fn()} />)
     await step(1, 1)
     await loaded()
-    await waitFor(() => expect(screen.getByTestId('batch-next')).toBeEnabled())
-    await user.click(screen.getByTestId('batch-next'))
+    await next(user)
     await screen.findByRole('dialog', { name: 'Review 1 files' })
     expect(mockLibraryChoices(89).tier).toBeNull()
     expect(mockPrinterBedTypes()).toEqual({})
@@ -188,8 +190,7 @@ describe('BatchPrintDialog (#2672)', () => {
     const { user } = renderPage(<BatchPrintDialog batchId={batch.id} onClose={onClose} />)
     await step(1, 2)
     await loaded()
-    await waitFor(() => expect(screen.getByTestId('batch-next')).toBeEnabled())
-    await user.click(screen.getByTestId('batch-next'))
+    await next(user)
     const second = await step(2, 2)
     await user.click(within(second).getByRole('button', { name: 'Cancel' }))
     await waitFor(() => expect(onClose).toHaveBeenCalled())
@@ -206,16 +207,14 @@ describe('BatchPrintDialog (#2672)', () => {
     const first = renderPage(<BatchPrintDialog batchId={batch.id} onClose={vi.fn()} />)
     await step(1, 2)
     await loaded()
-    await waitFor(() => expect(screen.getByTestId('batch-next')).toBeEnabled())
-    await first.user.click(screen.getByTestId('batch-next'))
+    await next(first.user)
     await step(2, 2)
     first.unmount()
 
     const { user } = renderPage(<BatchPrintDialog batchId={batch.id} onClose={vi.fn()} />)
     await step(2, 2)
     await loaded()
-    await waitFor(() => expect(screen.getByTestId('batch-next')).toBeEnabled())
-    await user.click(screen.getByTestId('batch-next'))
+    await next(user)
     await screen.findByRole('dialog', { name: 'Review 2 files' })
     await user.click(screen.getByTestId('batch-queue-all'))
     await screen.findByRole('dialog', { name: 'Batch print queued' })
@@ -244,7 +243,7 @@ describe('BatchPrintDialog (#2672)', () => {
     await loaded()
     const suggested = Number(slot1().checked.value)
     await user.click(slot1().other)
-    await user.click(screen.getByTestId('batch-next'))
+    await next(user)
 
     await step(2, 2)
     await loaded()
@@ -263,7 +262,7 @@ describe('BatchPrintDialog (#2672)', () => {
     await loaded()
     expect(await screen.findByTestId('print-verdict-error')).toHaveTextContent('No spool loaded for slot 2.')
     // Flagged, not held: the review lists it, and Queue all lets the run refuse it.
-    await user.click(screen.getByTestId('batch-next'))
+    await next(user)
     await step(2, 3)
     expect(screen.getByTestId('batch-step-0')).toHaveAttribute('data-state', 'flagged')
     await user.click(screen.getByTestId('batch-skip'))
@@ -271,7 +270,7 @@ describe('BatchPrintDialog (#2672)', () => {
     expect(screen.getByTestId('batch-step-1')).toHaveAttribute('data-state', 'skipped')
     expect(await screen.findByTestId('sliced-settings')).toBeInTheDocument()
     await loaded()
-    await user.click(screen.getByTestId('batch-next'))
+    await next(user)
 
     await screen.findByRole('dialog', { name: 'Review 3 files' })
     expect(screen.getByTestId('batch-row-0')).toHaveTextContent('⚠ No spool loaded for slot 2.')
@@ -313,13 +312,12 @@ describe('BatchPrintDialog (#2672)', () => {
     await step(1, 2)
     await loaded()
     await screen.findByText(warning)
-    await waitFor(() => expect(screen.getByTestId('batch-next')).toBeEnabled())
-    await user.click(screen.getByTestId('batch-next'))
+    await next(user)
     await step(2, 2)
     expect(screen.getByTestId('batch-step-0')).toHaveAttribute('data-state', 'warned')
     expect(screen.getByTestId('batch-step-0')).toHaveAccessibleName(/chosen, with a warning/)
     await loaded()
-    await user.click(screen.getByTestId('batch-next'))
+    await next(user)
 
     await screen.findByRole('dialog', { name: 'Review 2 files' })
     expect(screen.getByTestId('batch-row-0')).toHaveTextContent(`! ${warning}`)
@@ -505,8 +503,7 @@ describe('BatchPrintDialog (#2672)', () => {
     await user.click(within(screen.getByTestId('batch-row-0')).getByRole('button', { name: /^Edit / }))
     await step(1, 2)
     await loaded()
-    await waitFor(() => expect(screen.getByTestId('batch-next')).toBeEnabled())
-    await user.click(screen.getByTestId('batch-next'))
+    await next(user)
 
     await waitFor(() => expect(saved).toHaveLength(1))
     expect(saved[0]?.request).toMatchObject({ supports: chosen.supports, prime_tower: chosen.prime_tower })
@@ -649,8 +646,7 @@ describe('BatchPrintDialog (#2672)', () => {
     await user.click(within(preview).getByRole('button', { name: 'Apply' }))
     expect(await screen.findByTestId('accepted-changes')).toHaveTextContent('1 accepted change goes with this print.')
 
-    await waitFor(() => expect(screen.getByTestId('batch-next')).toBeEnabled())
-    await user.click(screen.getByTestId('batch-next'))
+    await next(user)
     await screen.findByRole('dialog', { name: 'Review 1 files' })
     expect(saved[0]?.request?.accepted_fixes).toHaveLength(1)
   })

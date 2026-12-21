@@ -408,7 +408,7 @@ describe('LibraryFilePicker (#7337)', () => {
     const { user, onChoose } = draw()
     await user.click(screen.getByRole('button', { name: 'Browse all files' }))
     const dialog = await screen.findByRole('dialog', { name: 'Browse library files' })
-    await user.click(within(dialog).getByRole('treeitem', { name: 'Raegan' }))
+    await user.click(await within(dialog).findByRole('treeitem', { name: 'Raegan' }))
     await user.click(await within(dialog).findByRole('button', { name: 'keychain-reagan-2.3mf' }))
     await user.click(within(dialog).getByRole('button', { name: 'Choose' }))
     expect(onChoose).toHaveBeenCalledWith(expect.objectContaining({ id: 141, filename: 'keychain-reagan-2.3mf', folder_path: ['Raegan'] }))
