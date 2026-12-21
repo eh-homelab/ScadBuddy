@@ -250,7 +250,7 @@ export function LotStock({ item, offers, money, moved, version, onChanged }: { i
           </span>
         ),
     },
-    { key: 'note', header: 'Note', className: 'break-words text-muted-foreground', cell: (lot) => lot.note || (lot.origin === 'adjustment' ? 'Opened by a count or a shortfall' : '') },
+    { key: 'note', header: 'Note', className: 'break-words text-muted-foreground', cell: (lot) => lot.note || LOT_NOTES[lot.origin] || '' },
     {
       key: 'actions',
       header: <span className="sr-only">Actions</span>,
@@ -692,6 +692,12 @@ function ReceiveUnitsForm({ item, money, places, onDone }: { item: Item; money: 
   )
 }
 
+/** The note a lot with none shows, by where it came from. */
+const LOT_NOTES: Partial<Record<Lot['origin'], string>> = {
+  adjustment: 'Opened by a count or a shortfall',
+  break_down: 'From a broken-down lot',
+}
+
 const MOVE_LABELS: Record<Move['kind'], string> = {
   receive: 'Received',
   use: 'Used',
@@ -702,6 +708,7 @@ const MOVE_LABELS: Record<Move['kind'], string> = {
   sell: 'Sold',
   retire: 'Retired',
   scrap: 'Scrapped',
+  break_down: 'Broken down',
 }
 
 /** The item's newest stock moves, each with the cost it was written at (a snapshot, D14). */

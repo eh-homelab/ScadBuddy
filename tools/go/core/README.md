@@ -1206,7 +1206,7 @@ starts it. The SDK keeps a worker's first `Start` result, so after a failed star
 builds a new worker. At shutdown core stops the worker within the drain's 20 s. Each write of the inventory is one activity,
 registered by its name: `inventory.KindCreate`, `…KindUpdate`, `…KindArchive`, `…KindRestore`,
 `…ItemCreate`, `…ItemUpdate`, `…ItemArchive`, `…ItemRestore`, `…ReceiveLot`, `…ReceiveUnits`, `…ReceiveTerm` (a service term and its `covers` relations),
-`…LotUpdate` (cost, place, note), `…LotAdjust`, `…Take` (a use, and an order's take), `…Count`,
+`…LotUpdate` (cost, place, note), `…LotAdjust`, `…BreakDown` (a lot into a lot of each content, #9288), `…Take` (a use, and an order's take), `…Count`,
 `…UnitUpdate` (name, serial, received date, printer, place), `…UnitStatus`, `…GiveBack`, `…Recost`, `…Repoint`, and
 the purchasing writes of K3 (#9006): `…SupplierCreate`, `…SupplierUpdate` (an archive and a
 restore too), `…SupplierLinkBambuddy` (the Bambuddy pull's `link_bb_on`), `…OfferCreate`,

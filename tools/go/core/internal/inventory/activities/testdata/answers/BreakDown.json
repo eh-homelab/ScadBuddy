@@ -1,0 +1,106 @@
+{
+  "lots": [
+    {
+      "cost_currency": null,
+      "cost_unknown": false,
+      "created_by": {
+        "kind": "browser",
+        "principal": "p1",
+        "run_id": null,
+        "session": null
+      },
+      "foreign_unit_cost_minor": null,
+      "id": "00000000-0000-4000-8000-000000000001",
+      "invoice_line_id": null,
+      "item_id": "00000000-0000-4000-8000-000000000002",
+      "location_id": null,
+      "note": "",
+      "on_hand": "49",
+      "origin": "break_down",
+      "production_run_id": null,
+      "received_at": "2026-11-26T12:00:00Z",
+      "received_qty": "49",
+      "source_invoice_line_id": null,
+      "source_lot_id": "00000000-0000-4000-8000-000000000003",
+      "unit_cost_minor": "10"
+    }
+  ],
+  "moves": [
+    {
+      "actor": {
+        "kind": "browser",
+        "principal": "p1",
+        "run_id": null,
+        "session": null
+      },
+      "amount_minor": "-490",
+      "at": "2026-11-26T12:00:00Z",
+      "cost_unknown": false,
+      "entity_id": null,
+      "id": "00000000-0000-4000-8000-000000000004",
+      "item_id": "00000000-0000-4000-8000-000000000005",
+      "kind": "break_down",
+      "lot_id": "00000000-0000-4000-8000-000000000003",
+      "needs_review": false,
+      "order_id": null,
+      "order_item_id": null,
+      "print_run_id": null,
+      "production_run_id": null,
+      "qty": "-1",
+      "reason": "",
+      "reverses_move_id": null,
+      "unit_cost_minor": "490",
+      "unit_id": null
+    },
+    {
+      "actor": {
+        "kind": "browser",
+        "principal": "p1",
+        "run_id": null,
+        "session": null
+      },
+      "amount_minor": "490",
+      "at": "2026-11-26T12:00:00Z",
+      "cost_unknown": false,
+      "entity_id": null,
+      "id": "00000000-0000-4000-8000-000000000006",
+      "item_id": "00000000-0000-4000-8000-000000000002",
+      "kind": "break_down",
+      "lot_id": "00000000-0000-4000-8000-000000000001",
+      "needs_review": false,
+      "order_id": null,
+      "order_item_id": null,
+      "print_run_id": null,
+      "production_run_id": null,
+      "qty": "49",
+      "reason": "",
+      "reverses_move_id": null,
+      "unit_cost_minor": "10",
+      "unit_id": null
+    }
+  ],
+  "source": {
+    "cost_currency": null,
+    "cost_unknown": false,
+    "created_by": {
+      "kind": "browser",
+      "principal": "p1",
+      "run_id": null,
+      "session": null
+    },
+    "foreign_unit_cost_minor": null,
+    "id": "00000000-0000-4000-8000-000000000003",
+    "invoice_line_id": null,
+    "item_id": "00000000-0000-4000-8000-000000000005",
+    "location_id": null,
+    "note": "",
+    "on_hand": "0",
+    "origin": "manual",
+    "production_run_id": null,
+    "received_at": "2026-11-26T12:00:00Z",
+    "received_qty": "1",
+    "source_invoice_line_id": null,
+    "source_lot_id": null,
+    "unit_cost_minor": "490"
+  }
+}

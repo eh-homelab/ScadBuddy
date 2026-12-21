@@ -551,6 +551,19 @@ for a unit of a kind under `printer`, or one that already names a printer.
   each order item whose parts cost changed, with both figures (R-P2-31; `recost_lot`,
   `python_stock.py:305`). It is tier `write` (Ruling 8). The orders layer audits it as
   `item.parts_recosted`.
+- **Break down (#9288).** `POST /inventory/lots/{id}/break-down` ("Break a lot down into its
+  contents", activity `inventory.BreakDown`) turns a lot of a kit into lots of what it holds.
+  The body names each content's `item_id` and `qty`, and optionally a `cost_share`; with no
+  share, each content weighs by its quantity. `qty` is the part of the lot to break down
+  (the whole lot when omitted). The source leaves stock as one `break_down` move at its own
+  cost. Each content gets a new lot of origin `break_down` with a `break_down` move in, at
+  its share of that cost, in the source's currency, with the source's receive date. A new
+  lot names its source in `source_lot_id` and carries no `invoice_line_id`, so the invoice
+  line's stock reads stay on the source lot; a lot read answers the source's line as
+  `source_invoice_line_id`. A content that is the source's item, a duplicate, or one counted
+  in units is refused 422 `bad_input` or 409 `wrong_counting`; more than the lot holds is 422
+  `bad_quantity`, and an empty lot is 409 `lot_empty` (`store/break_down.go`). A unit source
+  is not broken down.
 - **The open lock and the lock order.** Two callers that both find no lot must not both open
   one. Every lot insert (`receive_in`, `_open_lots`) first takes a transaction advisory lock
   on the item (`_open_lock`, `python_stock.py:666`). `lock_items` takes, for each item in
@@ -564,7 +577,7 @@ for a unit of a kind under `printer`, or one that already names a printer.
   An `each` item takes whole numbers only.
 
 Routes: `GET/POST /inventory/items/{id}/lots`, `GET/PATCH /inventory/lots/{id}`, `POST
-.../adjust`, `POST .../recost`, `POST /inventory/items/{id}/use`, `.../count`, the same for
+.../adjust`, `POST .../recost`, `POST .../break-down`, `POST /inventory/items/{id}/use`, `.../count`, the same for
 units with `POST /inventory/units/{id}/status`, and `GET /inventory/moves`
 (`api/inventory_stock.py`).
 
@@ -663,7 +676,7 @@ including `inventory_lot_recost` (Ruling 8). None reaches Bambuddy.
 | Invoices | `invoice_list`, `invoice_get`, `invoice_candidates`, `invoice_upsert`, `invoice_confirm`, `invoice_amend`, `invoice_receive_owed`, `invoice_line_links_set`, `invoice_delete`, `invoice_review`, `invoice_proposal`, `invoice_import_claim` |
 | Shopping list | `shopping_list`, `shopping_add`, `shopping_update`, `shopping_remove` |
 | Purchasing reads | `purchasing_metrics`, `cost_per_unit` |
-| Lots | `inventory_lot_receive`, `inventory_lot_update`, `inventory_lot_recost` |
+| Lots | `inventory_lot_receive`, `inventory_lot_update`, `inventory_lot_recost`, `inventory_lot_break_down` |
 | Units | `inventory_unit_receive`, `inventory_term_receive`, `inventory_unit_update`, `inventory_unit_status` |
 | Moves | `inventory_move_list`, `inventory_move_use`, `inventory_move_count` |
 | Operations | `inventory_operation_get` (reads a write that answered 202 "still working") |

@@ -475,6 +475,42 @@ export const inventoryTools = [
       answer(await ok(backend.POST('/api/v1/inventory/lots/{lot_id}/recost', { params: { path: { lot_id } } }), `re-cost lot ${lot_id}`)),
   }),
   defineTool({
+    name: 'inventory_lot_break_down',
+    label: 'Break a lot down into its contents',
+    description:
+      'A lot broken down into a new lot of each content: a kit bought as one invoice line becomes its parts. `qty` of ' +
+      "the lot (all it has on hand when absent) leaves stock with a `break_down` move, not a `use`; each content's lot " +
+      "has origin `break_down`, names the lot it came from (`source_lot_id`, and the line it was bought on as " +
+      "`source_invoice_line_id`) and keeps the lot's place, received date and currency. The cost given up is shared by " +
+      "each content's `cost_share`, or by the contents' quantities when none is given. The lot's item and every content " +
+      'are counted in lots. 409 `lot_empty` when the lot has nothing on hand; 422 `bad_quantity` for a `qty` past it. ' +
+      'Writes ScadBuddy only.' +
+      INVENTORY_UI_PATH_NOTE,
+    input: z.object({
+      lot_id: lotId,
+      qty: positive.optional().describe('How much of the lot; all it has on hand when absent'),
+      contents: z
+        .array(
+          z.object({
+            item_id: id('A content item\'s id, counted in lots'),
+            qty: positive,
+            cost_share: decimal.optional().describe("This content's weight in the cost; its quantity when absent"),
+          }),
+        )
+        .min(1)
+        .max(50),
+      note: note.optional(),
+    }),
+    risk: 'write',
+    source: SOURCE,
+    routes: ['POST /api/v1/inventory/lots/{lot_id}/break-down'],
+    summarize: ({ lot_id, contents }) => `Break lot ${lot_id} down into ${contents.length === 1 ? 'one content' : `${contents.length} contents`}`,
+    handler: async ({ lot_id, ...body }, { backend, callKey }) => {
+      const out = await wrote(backend.POST('/api/v1/inventory/lots/{lot_id}/break-down', { params: { path: { lot_id } }, body, ...keyed(callKey, 'break-down') }), `break lot ${lot_id} down`)
+      return answer('source' in out ? { ...out, source: withInventoryPaths(out.source, 'lot') } : out)
+    },
+  }),
+  defineTool({
     name: 'inventory_unit_receive',
     label: 'Receive units of an item',
     description:

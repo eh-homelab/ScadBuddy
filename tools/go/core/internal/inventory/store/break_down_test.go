@@ -1,0 +1,118 @@
+package store
+
+import (
+	"context"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/wire"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/testdb"
+)
+
+// A lot broken down into its contents (#9288): the kit bought on one line becomes its parts.
+
+func breakDown(t *testing.T, pool *pgxpool.Pool, lotID string, in wire.BreakDownInput) (wire.BreakDown, error) {
+	t.Helper()
+	return inTx(t, pool, func(ctx context.Context, tx pgx.Tx) (wire.BreakDown, error) {
+		return BreakDown(ctx, tx, lotID, in, []byte(browser))
+	})
+}
+
+// kitLot is a lot of qty kits at cost each, received on an earlier day.
+func kitLot(t *testing.T, pool *pgxpool.Pool, itemID string, qty, cost string) string {
+	t.Helper()
+	var id string
+	if err := pool.QueryRow(context.Background(), `INSERT INTO stock_lots (item_id, received_qty, on_hand,
+		unit_cost_minor, cost_unknown, origin, received_at, created_by)
+		VALUES ($1, $2::numeric, $2::numeric, $3::numeric, false, 'manual', '2026-12-01T06:00:00Z', $4) RETURNING id::text`,
+		itemID, qty, cost, browser).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func TestAKitLotBreaksDownIntoLotsOfItsContents(t *testing.T) {
+	pool, s := testdb.New(t), itemStore()
+	kit := must(createItem(t, pool, s, wire.ItemInput{KindID: "general_consumable", Name: "Laser kit"}))
+	wood := must(createItem(t, pool, s, wire.ItemInput{KindID: "general_consumable", Name: "Basswood"}))
+	acrylic := must(createItem(t, pool, s, wire.ItemInput{KindID: "general_consumable", Name: "Acrylic"}))
+	lot := kitLot(t, pool, kit.ID, "1", "10773")
+
+	got := must(breakDown(t, pool, lot, wire.BreakDownInput{Note: "opened", Contents: []wire.BreakDownContent{
+		{ItemID: wood.ID, Qty: "30"}, {ItemID: acrylic.ID, Qty: "19"},
+	}}))
+
+	if got.Source.OnHand != "0" || len(got.Lots) != 2 || len(got.Moves) != 3 {
+		t.Fatalf("%+v", got)
+	}
+	if m := got.Moves[0]; m.Kind != "break_down" || m.Qty != "-1" || m.AmountMinor != "-10773" {
+		t.Fatalf("source move %+v", m)
+	}
+	// 10773 over 49 pieces, each piece weighs the same.
+	for i, want := range [][2]string{{"30", "219.857143"}, {"19", "219.857143"}} {
+		l := got.Lots[i]
+		if l.Origin != "break_down" || deref(l.SourceLotID) != lot || l.OnHand != want[0] || l.UnitCostMinor != want[1] ||
+			l.InvoiceLineID != nil || l.ReceivedAt.UTC().Format("2006-01-02") != "2026-12-01" || l.Note != "opened" {
+			t.Fatalf("lot %d %+v", i, l)
+		}
+		if m := got.Moves[i+1]; m.Kind != "break_down" || m.Qty != want[0] || deref(m.LotID) != l.ID {
+			t.Fatalf("move %d %+v", i, m)
+		}
+	}
+	if on := getItem(t, pool, s, wood.ID).OnHand; on != "30" {
+		t.Fatalf("basswood on hand %s", on)
+	}
+}
+
+func TestCostSharesWeighTheContentsAndPartOfALotBreaksDown(t *testing.T) {
+	pool, s := testdb.New(t), itemStore()
+	kit := must(createItem(t, pool, s, wire.ItemInput{KindID: "general_consumable", Name: "Kit"}))
+	a := must(createItem(t, pool, s, wire.ItemInput{KindID: "general_consumable", Name: "A"}))
+	b := must(createItem(t, pool, s, wire.ItemInput{KindID: "general_consumable", Name: "B"}))
+	lot := kitLot(t, pool, kit.ID, "4", "100")
+
+	got := must(breakDown(t, pool, lot, wire.BreakDownInput{Qty: dec("2"), Contents: []wire.BreakDownContent{
+		{ItemID: a.ID, Qty: "2", CostShare: dec("3")}, {ItemID: b.ID, Qty: "5", CostShare: dec("1")},
+	}}))
+	if got.Source.OnHand != "2" {
+		t.Fatalf("source %+v", got.Source)
+	}
+	// 200 given up: A takes 150 over 2, B 50 over 5.
+	if got.Lots[0].UnitCostMinor != "75" || got.Lots[1].UnitCostMinor != "10" {
+		t.Fatalf("%s %s", got.Lots[0].UnitCostMinor, got.Lots[1].UnitCostMinor)
+	}
+}
+
+func TestABreakDownIsRefused(t *testing.T) {
+	pool, s := testdb.New(t), itemStore()
+	kit := must(createItem(t, pool, s, wire.ItemInput{KindID: "general_consumable", Name: "Kit"}))
+	part := must(createItem(t, pool, s, wire.ItemInput{KindID: "general_consumable", Name: "Part"}))
+	nozzle := must(createItem(t, pool, s, wire.ItemInput{KindID: "nozzle", Name: "0.4 nozzle"}))
+	lot := kitLot(t, pool, kit.ID, "2", "50")
+	one := func(id string, qty wire.Decimal) []wire.BreakDownContent {
+		return []wire.BreakDownContent{{ItemID: id, Qty: qty}}
+	}
+
+	_, err := breakDown(t, pool, "6a0c3c9e-8f4e-4c39-9d3a-3c3f3f3f3f3f", wire.BreakDownInput{Contents: one(part.ID, "1")})
+	refusal(t, err, 404, "lot_not_found")
+	_, err = breakDown(t, pool, lot, wire.BreakDownInput{})
+	refusal(t, err, 422, "bad_input")
+	_, err = breakDown(t, pool, lot, wire.BreakDownInput{Contents: one(kit.ID, "1")})
+	refusal(t, err, 422, "bad_input")
+	_, err = breakDown(t, pool, lot, wire.BreakDownInput{Contents: []wire.BreakDownContent{{ItemID: part.ID, Qty: "1"}, {ItemID: part.ID, Qty: "2"}}})
+	refusal(t, err, 422, "bad_input")
+	_, err = breakDown(t, pool, lot, wire.BreakDownInput{Contents: one(nozzle.ID, "1")})
+	refusal(t, err, 409, "wrong_counting")
+	_, err = breakDown(t, pool, lot, wire.BreakDownInput{Qty: dec("3"), Contents: one(part.ID, "1")})
+	refusal(t, err, 422, "bad_quantity")
+	_, err = breakDown(t, pool, lot, wire.BreakDownInput{Contents: one(part.ID, "1.5")})
+	refusal(t, err, 422, "bad_quantity")
+	_, err = breakDown(t, pool, lot, wire.BreakDownInput{Contents: []wire.BreakDownContent{{ItemID: part.ID, Qty: "1", CostShare: dec("0")}}})
+	refusal(t, err, 422, "bad_input")
+
+	must(breakDown(t, pool, lot, wire.BreakDownInput{Contents: one(part.ID, "8")}))
+	_, err = breakDown(t, pool, lot, wire.BreakDownInput{Contents: one(part.ID, "1")})
+	refusal(t, err, 409, "lot_empty")
+}
