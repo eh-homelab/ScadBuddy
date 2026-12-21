@@ -53,9 +53,15 @@ class SlicedCopy(BaseModel):
     #: Bambuddy's SHA-256 of the sliced file, read once (#306). An archive of a print of
     #: it has the same ``content_hash``: the link once the queue item is gone.
     file_hash: str | None = None
-    #: The native slicer's blob it was uploaded from (plan 2026-10-16 Task 13):
-    #: provenance only. Nothing reads it, and the blob goes with its `native_slices` row.
+    #: The native slicer's blob it was uploaded from (plan 2026-10-16 Task 13). The blob
+    #: goes with its `native_slices` row.
     sliced_blob_key: str | None = None
+    #: The warnings of the native slice it was uploaded from (`native_slices.warnings`,
+    #: the newest completed row of :attr:`sliced_blob_key`), read by :meth:`slices_of`
+    #: only (#10167): a reprint that queues this slice reports them as the run that
+    #: sliced it did. ``None`` when not read, or when no such row stands (a Bambuddy
+    #: slice, or a row swept since). Left out of the answer when ``None``.
+    warnings: list[str] | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class LibraryCopy(BaseModel):
@@ -938,9 +944,13 @@ class BambuddyUploadStore:
     def _slices_of(self, output_id: str, library_file_id: int, preset_key: str) -> list[SlicedCopy]:
         with self._pool.connection() as conn:
             rows = conn.execute(
-                "SELECT sliced_library_file_id, preset_key, file_hash FROM output_bambuddy_slices"
-                " WHERE output_id = %s AND source_library_file_id = %s AND preset_key = %s"
-                " ORDER BY created_at DESC, sliced_library_file_id DESC",
+                "SELECT s.sliced_library_file_id, s.preset_key, s.file_hash,"
+                " (SELECT n.warnings FROM native_slices n"
+                "  WHERE n.sliced_blob_key = s.sliced_blob_key AND n.status = 'completed'"
+                "  ORDER BY n.finished_at DESC NULLS LAST, n.id DESC LIMIT 1) AS warnings"
+                " FROM output_bambuddy_slices s"
+                " WHERE s.output_id = %s AND s.source_library_file_id = %s AND s.preset_key = %s"
+                " ORDER BY s.created_at DESC, s.sliced_library_file_id DESC",
                 (output_id, library_file_id, preset_key),
             ).fetchall()
         return [
@@ -948,6 +958,7 @@ class BambuddyUploadStore:
                 id=row["sliced_library_file_id"],
                 preset_key=row["preset_key"],
                 file_hash=row["file_hash"],
+                warnings=row["warnings"],
             )
             for row in rows
         ]

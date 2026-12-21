@@ -1328,6 +1328,7 @@ export const printTools: Tool[] = [
       '`result` (warnings, queue item ids, the Bambuddy URL) or `failed` with the `error` that stopped it. ' +
       'A run that printed over the LAN (`path: "native"`) has no queue item ids: its `follow` names the ' +
       'get_print_progress call that follows it. ' +
+      "Tell the person each `result.warnings` entry of kind `slicer` (the slicer's own text for a plate, such as floating regions or large overhangs, also for a plate that queued an earlier slice): it may mean a failed print. " +
       FOLLOW_NAMES,
     input: z.object({ run_id: runId }),
     risk: 'read',
@@ -2188,6 +2189,7 @@ export const printTools: Tool[] = [
       '`result` (warnings, queue item ids; over the LAN, `path: "native"` and a `follow` handle instead), or ' +
       'hands back the still-running run to poll with get_print_run. Then follow the print with ' +
       'get_print_progress. ' +
+      "Tell the person each `result.warnings` entry of kind `slicer` (the slicer's own text for a plate, such as floating regions or large overhangs, also for a plate that queued an earlier slice): it may mean a failed print. " +
       'Before anything is sliced the print analyzers judge the print (as run_analyzers does), and `analysis` in ' +
       'the answer lists what they found. An open error finding refuses the print: after the user agrees, ' +
       'ignore it with record_analyzer_decision or accept one of its fixes and name it in `accepted_fixes`, ' +
