@@ -254,6 +254,17 @@ describe('ActivityBell', () => {
       expect(toasts().getAllByRole('link').map((link) => link.textContent)).toEqual([expect.stringMatching(/Render lid: succeeded/)])
       expect(screen.getByTestId('activity-bell-count')).toHaveTextContent('3')
     })
+
+    it("toasts a flow run's end once, from the run's own row, and none of its steps (#11115)", async () => {
+      const finish = await bell()
+      await finish([
+        finished('browser', { id: 'render:step', parent_id: 'flow_run:run-1', flow_run: 'run-1' }),
+        finished('browser', { id: 'operation:step', title: 'Save output', parent_id: 'flow_run:run-1', flow_run: 'run-1' }),
+        finished('browser', { id: 'flow_run:run-1', kind: 'flow_run', title: 'Flow swap', status: 'failed', subject: 'flow:run-1' }),
+      ])
+      expect(toasts().getAllByRole('link').map((link) => link.textContent)).toEqual([expect.stringMatching(/Flow swap: failed/)])
+      expect(screen.getByTestId('activity-bell-count')).toHaveTextContent('3')
+    })
   })
 
   it('ignores principals not followed', async () => {

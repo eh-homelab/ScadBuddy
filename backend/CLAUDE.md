@@ -2236,7 +2236,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   order them by the template schema's parameters (#6302).
 - Activity (principal jobs, spec `2026-10-09-principal-jobs-design.md`): the `activity`
   table is one row per piece of background work, written by the sources (render, operation,
-  print run, agent operation) through `ActivityIndex.upsert_in` (`backend/scadbuddy/activity/`:
+  print run, agent operation, flow run) through `ActivityIndex.upsert_in` (`backend/scadbuddy/activity/`:
   `index.py`, `kinds.py` the registry, `models.py`, `component.py` `ACTIVITY`), under a
   savepoint so a failed write never fails the work. A feature registers kinds by exporting
   `ACTIVITY_KINDS` from its `scadbuddy/<feature>/activity.py` (found like components;
@@ -2245,7 +2245,11 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `render_model`, `post_run` and `arrange_outputs` do. The author's flow run
   (`AgentAuthor.flow_run`) is the row's `flow_run` (#11073; migration
   `20261221T0002Z_activity_flow_run.sql`), set once as `principal` is, from that route path,
-  an operation's `OperationAuthor` and an inventory operation's actor `run_id`. `api/activity.py` serves
+  an operation's `OperationAuthor` and an inventory operation's actor `run_id`; its `parent_id`
+  is then the run's own row, `flow_run:<run id>` (`index.py` `FLOW_RUN_PREFIX`), which a later
+  write that names no parent keeps (#11115). That row is the run's: `flows/store.py`
+  `FlowStore._announce` writes it (`flows/activity.py` `row_of`) with each write of the run's
+  row, with `reopen`, so a Reset opens it again. `api/activity.py` serves
   `/activity`, `/activity/facets` and `/activity/{id}`, and the realtime `activity` topic;
   both read everything, as the browser does. `/activity` with `subject` repeated (at most
   `MAX_SUBJECTS`, 200) reads each subject's newest `limit` rows in one query

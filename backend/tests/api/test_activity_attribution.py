@@ -7,9 +7,12 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from scadbuddy.activity.index import ActivityIndex
-from scadbuddy.api.deps import get_render
+from scadbuddy.api.deps import STATE_ATTR, AppState, get_render
+from scadbuddy.flows.component import FLOWS
+from scadbuddy.workflows.flow_models import FlowRecord
 from tests.api.test_arrange_api import Arranger
 from tests.conftest import PgPool
+from tests.flows.flows_support import define
 from tests.support.arrange import saved_output
 
 
@@ -43,9 +46,44 @@ def test_a_flow_runs_render_names_the_run(
     activity_id = f"render:{response.json()['job_id']}"
     got = asyncio.run(activity_index.get(activity_id))
     assert got is not None and (got.principal, got.flow_run) == ("user:a", "run-1")
+    # #11115: under the run's own row.
+    assert got.parent_id == "flow_run:run-1"
     answered = client.get(f"/api/v1/activity/{activity_id}")
     assert answered.status_code == 200, answered.text
     assert answered.json()["row"]["flow_run"] == "run-1"
+
+
+def test_the_apps_flow_store_writes_the_runs_own_row(
+    client: TestClient, activity_index: ActivityIndex
+) -> None:
+    """#11115: the flows component's store writes each run's activity row (the activity
+    component hands it the index), named for the starter and with no flow run."""
+    state: AppState = getattr(client.app.state, STATE_ATTR)  # type: ignore[attr-defined]
+    store = state.components.get(FLOWS).store
+
+    async def start() -> None:
+        definition = await define(store, "swap")
+        await store.insert_run(
+            FlowRecord(
+                run_id="run-1",
+                definition_id=definition.id,
+                version=definition.version,
+                name=definition.name,
+                workflow_id="flow-run-1",
+                workflow_run_id="wr1",
+                started_by={"kind": "browser", "principal": "user:a"},
+            )
+        )
+
+    asyncio.run(start())
+    got = asyncio.run(activity_index.get("flow_run:run-1"))
+    assert got is not None
+    assert (got.kind, got.status, got.principal, got.flow_run) == (
+        "flow_run",
+        "running",
+        "user:a",
+        None,
+    )
 
 
 def test_a_browser_render_is_attributed_to_the_browser(

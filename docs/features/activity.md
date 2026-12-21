@@ -86,7 +86,17 @@ the Filament tabs' box with its Scan button is `components/filament/ScanQueryBox
   `X-ScadBuddy-Flow-Run` as `flow_run` (#11073): a flow run's host calls
   (`backend/scadbuddy/workflows/flow_routes.py` `RouteAuthor.headers`) and the agent's tools a
   flow calls send it. The bell (`ActivityBell.tsx` `foreground`) counts such a row and does
-  not toast it, as it does for a row with `via_tool` or `session`.
+  not toast it, as it does for a row with `via_tool` or `session`. Such a row's `parent_id` is
+  the run's own row (#11115), and a source's later write keeps it
+  (`backend/scadbuddy/activity/index.py` `upsert_in`; Go's copy
+  `tools/go/core/internal/activity` `upsert`).
+- A flow run's own row (#11115): `flow_run:<run id>`, kind `flow_run`, written by
+  `backend/scadbuddy/flows/store.py` `FlowStore._announce` in the transaction of each write of
+  the run's row, from `backend/scadbuddy/flows/activity.py` `row_of`. Its status follows the
+  run (`terminated` is `cancelled`), and a Reset opens it again (`upsert_in` `reopen`). It
+  names the run's starter (its principal, else `browser`, and an agent's session) and no
+  `flow_run`, so the bell toasts the run's end once, unless an agent session started it. The
+  repair restores a lost one from `workflow_runs`.
 - Agent tools: `agent/src/tools/activity.ts`.
 
 ## Data
@@ -100,7 +110,7 @@ the Filament tabs' box with its Scan button is `components/filament/ScanQueryBox
 
 ## Limits and known issues
 
-- A flow run has no activity row of its own, so the bell does not toast a run's end.
 - A run that names no signed-in starter sends no author headers, so its calls are recorded as
-  `browser` with no flow run, and the bell still toasts them, merged and capped
+  `browser` with no flow run and no parent, and the bell still toasts them, merged and capped,
+  beside the run's own row
   ([#11073](https://github.com/eh-homelab/ScadBuddy/issues/11073)).

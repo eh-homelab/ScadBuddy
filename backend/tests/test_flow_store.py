@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 from psycopg import Connection
 
+from scadbuddy.activity.index import ActivityIndex
 from scadbuddy.core.events import Event, FlowRunEvent, TaskChanged
 from scadbuddy.flows import store as flow_store
 from scadbuddy.flows.models import RESULT_MAX, Decision
@@ -989,3 +990,86 @@ async def test_a_moved_hop_and_a_followed_run_touch_no_task(store: FlowStore) ->
     record = HopRecord(hop="parent", action="timeout", actor="system", at=NOW)
     await store.move_hop("r1", "a", record)
     assert states(tasks) == {"a": "open"}
+
+
+async def _run_row(index: ActivityIndex, run_id: str = "r1") -> tuple[Any, ...]:
+    row = await index.get(f"flow_run:{run_id}")
+    assert row is not None
+    return (
+        row.status,
+        row.principal,
+        row.session,
+        row.flow_run,
+        row.finished_at is not None,
+    )
+
+
+async def test_a_run_has_one_activity_row_that_follows_it(jobs: JobProjection) -> None:
+    """#11115: the run's own row names its starter and no flow run, so the bell toasts its
+    end once; its status follows the run, back to running after a Reset."""
+    index = ActivityIndex(jobs.pool, events=None)
+    store = FlowStore(jobs.pool, activity=index)
+    definition = await define(store, "swap")
+    await store.insert_run(
+        FlowRecord(
+            run_id="r1",
+            definition_id=definition.id,
+            version=definition.version,
+            name=definition.name,
+            workflow_id="flow-r1",
+            workflow_run_id="wr1",
+            started_by={"kind": "browser", "principal": "user:a"},
+        )
+    )
+    row = await index.get("flow_run:r1")
+    assert row is not None
+    assert (row.kind, row.title, row.subject, row.source, row.source_id) == (
+        "flow_run",
+        "Flow swap",
+        "flow:r1",
+        "workflow_runs",
+        "r1",
+    )
+    assert await _run_row(index) == ("running", "user:a", None, None, False)
+    waiting = FlowWaiting(call_id="c", kind="answer", fn="wait_for_human", prompt="q", since=NOW)
+    await store.project(ProjectionWrite(run_id="r1", workflow_run_id="wr1", waiting_add=waiting))
+    assert (await _run_row(index))[0] == "waiting"
+    await store.project(
+        ProjectionWrite(run_id="r1", workflow_run_id="wr1", status="failed", result="boom")
+    )
+    assert await _run_row(index) == ("failed", "user:a", None, None, True)
+    failed = await index.get("flow_run:r1")
+    assert failed is not None and failed.detail == {"summary": "boom"}
+
+    async def reset() -> str:
+        return "wr2"
+
+    await store.reset_run("r1", replaced="wr1", point=1, request_id="op1", reset=reset)
+    assert await _run_row(index) == ("waiting", "user:a", None, None, False)
+    await store.project(
+        ProjectionWrite(run_id="r1", workflow_run_id="wr2", status="succeeded", result="ok")
+    )
+    assert await _run_row(index) == ("succeeded", "user:a", None, None, True)
+
+
+async def test_a_runs_activity_row_names_an_agent_starter_and_the_sweeps_end(
+    jobs: JobProjection,
+) -> None:
+    """#11115: an agent's run is its session's, as its steps are; a run the sweep ends is
+    cancelled. A browser run with no signed-in person is ``browser``'s."""
+    index = ActivityIndex(jobs.pool, events=None)
+    store = FlowStore(jobs.pool, activity=index)
+    await started(store, "r1", session="s1")
+    await started(store, "r2")
+    assert await _run_row(index, "r1") == ("running", "p", "s1", None, False)
+    await store.mark_terminated("r2")
+    assert await _run_row(index, "r2") == ("cancelled", "browser", None, None, True)
+
+
+async def test_a_lost_run_row_is_repaired_with_its_starter(jobs: JobProjection) -> None:
+    """#11115: the repair restores a run's row whose write was lost, attributed."""
+    index = ActivityIndex(jobs.pool, events=None)
+    await started(FlowStore(jobs.pool), "r1", session="s1")
+    assert await index.get("flow_run:r1") is None
+    assert await index.repair(3600) == 1
+    assert await _run_row(index) == ("running", "p", "s1", None, False)
