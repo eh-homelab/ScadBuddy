@@ -337,6 +337,9 @@ jobs:
       - name: Test the merge gate's CI Summary read
         run: .github/scripts/ci-summary-state.test.sh
 
+      - name: Test the runner package install
+        run: .github/scripts/apt-install.test.sh
+
       - name: Test the issue-intake failure check
         run: .github/scripts/intake-verify.test.sh
 
@@ -1486,7 +1489,7 @@ jobs:
 
       - name: Install fuse3
         if: ${{ needs.layout.outputs.app == 'true' }}
-        run: sudo apt-get update -qq && sudo apt-get install -y fuse3
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/apt-install.sh" fuse3
 
       - name: bambuddy-fs live mount (native)
         if: ${{ needs.layout.outputs.app == 'true' }}
@@ -2294,7 +2297,7 @@ jobs:
 
       # The Temporal Core SDK's build runs protoc (its README).
       - name: Install protoc
-        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/apt-install.sh" protobuf-compiler
 
       # The worker's tests start their own dev server from this CLI and skip
       # without one. The same version and amd64 digest as the `agent` job and the

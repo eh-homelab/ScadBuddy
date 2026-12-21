@@ -73,7 +73,7 @@ jobs:
       # which hosted runners have).
       - name: Install fuse3
         if: ${{ inputs.run == 'true' }}
-        run: sudo apt-get update -qq && sudo apt-get install -y fuse3
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/apt-install.sh" fuse3
 
       # WonderForgeLabs/gooey's gofmt step (its ci.yml, "gofmt"): one walk, not
       # one per module. gofmt is purely syntactic, so a single walk covers every
