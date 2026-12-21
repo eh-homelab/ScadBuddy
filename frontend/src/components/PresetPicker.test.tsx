@@ -955,6 +955,26 @@ describe('PresetPicker', () => {
 describe('PresetPicker: the smaller gaps (#360)', () => {
   beforeEach(() => resetMockState())
 
+  it('holds Save as preset until the presets are read, and says so (#11138)', async () => {
+    let release!: () => void
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    server.use(
+      http.get('/api/v1/models/:slug/presets', async () => {
+        await held
+        return HttpResponse.json(fixturePresets['name-keychain'] ?? [])
+      }),
+    )
+    renderPage(<Harness onApply={vi.fn()} />)
+    const save = screen.getByRole('button', { name: 'Save as preset…' })
+    expect(save).toBeDisabled()
+    expect(screen.getByText('Loading the presets…')).toBeInTheDocument()
+    release()
+    await waitFor(() => expect(save).toBeEnabled())
+    expect(screen.queryByText('Loading the presets…')).toBeNull()
+  })
+
   it('will not save a preset that holds nothing, and says why', async () => {
     const create = vi.spyOn(api, 'createPreset')
     const { user } = render()
