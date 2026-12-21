@@ -41,14 +41,14 @@ COPIED_REFS_SQL = (
 )
 
 
-#: How many saves may be in their upload phase at once on one pod, each with one
-#: connection of the API's stage-lock pool (`StageLocks`, #7477 review I2).
 #: #11193: the advisory lock, with the backend's name after it, that one usage measurement
 #: holds at a time (Go core's blobstore `usageLock` is the same string).
 USAGE_LOCK = "scadbuddy:store_usage"
 #: The memory one measurement may sort and hash in before it spills to disk.
 USAGE_WORK_MEM = "64MB"
 
+#: How many saves may be in their upload phase at once on one pod, each with one
+#: connection of the API's stage-lock pool (`StageLocks`, #7477 review I2).
 STAGE_LOCK_SLOTS = 3
 #: The stage-lock pool's connections kept for removals' exclusive locks
 #: (`StageLocks.claim_connection`, #7756 review): a removal holds one through the

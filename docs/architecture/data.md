@@ -114,7 +114,9 @@ deleted after a grace period.
 The caps (`SCADBUDDY_STORE_MAX_COUNT`, `SCADBUDDY_STORE_MAX_TOTAL_BYTES`) are checked against
 `store_usage`, one snapshot per backend of the aggregate over `store_blobs` (#11193,
 `scadbuddy/store/index.py` `BlobIndex.usage`, Go core's `blobstore` `usage`). One process
-measures a backend at a time under an advisory lock; the others answer the last snapshot.
+measures a backend at a time under an advisory lock; while it does, a reader that accepts a
+snapshot answers the last one, and an exact read (or a backend with no snapshot yet) waits for
+the lock and measures again.
 A put far from both caps takes a snapshot up to `ROOM_MAX_AGE` old (checked, not reserved: other processes' puts since it are bounded only by `NEAR_CAP`'s margin), plus the puts its own
 process let through since it last measured; within `NEAR_CAP` of a cap it measures now
 (`scadbuddy/store/content.py` `_require_room`). The usage route and `/metrics` take a
