@@ -135,6 +135,8 @@ const WARNING_TONE: Record<FilamentWarning['kind'], string> = {
   // #10165 — what a native slice recorded of a plate, such as floating regions. Advisory,
   // so in the checks' warning tone (#10195), not the red of a warning about the run.
   slicer: ADVISORY_WARNING_TEXT,
+  // #10167 — ScadBuddy's prepare could not apply the presets' per-part process values.
+  'filament-parts-skipped': ADVISORY_WARNING_TEXT,
 }
 
 /**

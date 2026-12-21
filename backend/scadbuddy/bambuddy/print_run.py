@@ -1350,7 +1350,7 @@ class PrintCheck(BaseModel):
     #: The process values of each slot's ScadBuddy filament preset that the slice applies
     #: (#9992), for the plate the check covers; only a slot that has some is listed. On a
     #: copy with a painted part on the plate, the slice writes no per-part value
-    #: (`slicing_activities.FILAMENT_PARTS_SKIPPED`), so each ``per_part`` is empty.
+    #: (`filaments.FILAMENT_PARTS_SKIPPED`), so each ``per_part`` is empty.
     #: The same holds for a copy with no ``model_settings.config`` or one whose parts
     #: cannot be written (`render/bambu3mf.py` `takes_part_defaults`).
     #: ``None`` when the slice applies none: no slot's preset has any, the request turned
