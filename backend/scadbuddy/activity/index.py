@@ -595,6 +595,7 @@ class ActivityIndex:
             row.finished_at = found["finished_at"]
             return row
 
+        terminal = ", ".join(repr(s) for s in sorted(TERMINAL))
         sources: list[_RepairSource] = [
             _RepairSource(
                 "render:",
@@ -662,16 +663,17 @@ class ActivityIndex:
                 finished="r.seen_at",
             ),
             # #11115: a flow run's own row. The run keeps no end time: a finished run's
-            # last write is its end.
+            # last write is its end. An open run is restored whenever its row is lost,
+            # however long it has waited: the prune deletes only finished rows, so a
+            # restored open row stays.
             _RepairSource(
                 FLOW_RUN_PREFIX,
                 "workflow_runs",
                 "r.id, r.definition_id, r.version, r.name, r.status, r.result,"
                 " r.workflow_id, r.workflow_run_id, r.started_by, r.created_at, r.updated_at,"
-                f" CASE WHEN r.status IN ({', '.join(repr(s) for s in sorted(TERMINAL))})"
-                " THEN r.updated_at END AS finished_at",
+                f" CASE WHEN r.status IN ({terminal}) THEN r.updated_at END AS finished_at",
                 lambda f: timed(flow_run_row_of(Run.model_validate(f)), f),
-                finished="r.updated_at",
+                finished=f"CASE WHEN r.status IN ({terminal}) THEN r.updated_at ELSE now() END",
                 attribution=lambda f: attribution_of(f["started_by"]),
             ),
         ]

@@ -1115,3 +1115,36 @@ async def test_a_lost_run_row_is_repaired_with_its_starter(jobs: JobProjection) 
     assert await index.get("flow_run:r1") is None
     assert await index.repair(3600) == 1
     assert await _run_row(index) == ("running", "p", "s1", None, False)
+
+
+async def test_a_long_open_run_whose_row_was_lost_is_repaired(jobs: JobProjection) -> None:
+    """#11117 review: an open run is restored however long ago it was last written."""
+    index = ActivityIndex(jobs.pool, events=None)
+    await started(FlowStore(jobs.pool), "r1")
+    with jobs.pool.connection() as conn:
+        conn.execute(
+            "UPDATE workflow_runs SET created_at = now() - interval '2 days',"
+            " updated_at = now() - interval '2 days' WHERE id = 'r1'"
+        )
+    assert await index.repair(3600) == 1
+    assert (await _run_row(index))[0] == "running"
+
+
+async def test_forgetting_a_run_deletes_its_activity_row(jobs: JobProjection) -> None:
+    """#11117 review: a forgotten run leaves no row, and its steps name no parent."""
+    index = ActivityIndex(jobs.pool, events=None)
+    store = FlowStore(jobs.pool, activity=index)
+    await started(store, "r1")
+    await index.attribute(
+        "operation:step", principal="p", session=None, via_tool=None, flow_run="r1"
+    )
+    with jobs.pool.connection() as conn:
+        parent = conn.execute(
+            "SELECT parent_id FROM activity WHERE id = 'operation:step'"
+        ).fetchone()
+    assert parent is not None and parent["parent_id"] == "flow_run:r1"
+    assert await store.delete_run("r1")
+    assert await index.get("flow_run:r1") is None
+    with jobs.pool.connection() as conn:
+        rows = conn.execute("SELECT id, parent_id FROM activity ORDER BY id").fetchall()
+    assert [(r["id"], r["parent_id"]) for r in rows] == [("operation:step", None)]

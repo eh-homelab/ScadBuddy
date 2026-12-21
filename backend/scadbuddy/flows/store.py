@@ -24,7 +24,7 @@ from psycopg.rows import DictRow
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
-from scadbuddy.activity.index import ActivityIndex
+from scadbuddy.activity.index import FLOW_RUN_PREFIX, ActivityIndex
 from scadbuddy.bambuddy.runs import TransactionalEvents
 from scadbuddy.core.events import FlowRunEvent
 from scadbuddy.flows.activity import attribution_of, row_of
@@ -1678,8 +1678,14 @@ class FlowStore:
             conn.execute("SELECT 1 FROM workflow_runs WHERE id = %s FOR UPDATE", (run_id,))
             tasks = self._tasks.delete_for_run_in(conn, run_id)
             cur = conn.execute("DELETE FROM workflow_runs WHERE id = %s", (run_id,))
-            # Last: it takes the event log's lock, and everything above takes row locks.
+            # It takes the event log's lock, and everything above takes row locks.
             self._tasks.announce_cancelled_in(conn, tasks)
+            # The run's own activity row goes with it, and the rows it made stop naming it as
+            # their parent. After the event log's lock, which a row's writer takes first
+            # (`ActivityIndex.upsert_in`).
+            own = f"{FLOW_RUN_PREFIX}{run_id}"
+            conn.execute("DELETE FROM activity WHERE id = %s", (own,))
+            conn.execute("UPDATE activity SET parent_id = NULL WHERE parent_id = %s", (own,))
         return cur.rowcount > 0
 
 
