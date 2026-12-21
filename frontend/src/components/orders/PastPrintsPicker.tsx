@@ -40,7 +40,7 @@ const utcDay = (d: Date) => d.toISOString().slice(0, 10)
  * Import print's and Open a mesh's: every Bambuddy archive, ScadBuddy's or not
  * (`GET /farm/archives`), newest first. One query box filters them (#10950): `printer:` and
  * `project:` go to the route, `status:` and the free text (the name) are applied here, and
- * the time range goes to the route by day and here by the hour. Failed and cancelled prints
+ * the time range goes to the route by day (an end of `now` stays open) and here by the hour. Failed and cancelled prints
  * show only for a `status:` token. Attempts of one job are one row with its older attempts
  * under it. The filters are this component's state, not the page's URL. One archive is
  * picked; the backend makes it an item of the output or library file that printed it, or of
@@ -91,11 +91,11 @@ export function PastPrintsPicker({
   const filters = useMemo<FarmArchivesQuery>(
     () => ({
       ...(sides.from ? { date_from: utcDay(sides.from) } : {}),
-      ...(sides.to ? { date_to: utcDay(sides.to) } : {}),
+      ...(sides.to && range.to !== 'now' ? { date_to: utcDay(sides.to) } : {}),
       ...(query.printer !== undefined ? { printer_id: query.printer } : {}),
       ...(query.project !== undefined ? { project_id: query.project } : {}),
     }),
-    [sides, query.printer, query.project],
+    [sides, range.to, query.printer, query.project],
   )
   useEffect(() => setLimit(PAGE), [filters])
 
