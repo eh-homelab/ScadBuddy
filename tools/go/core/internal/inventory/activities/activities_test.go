@@ -835,6 +835,7 @@ func TestTheAnswersMatchTheirGoldenFiles(t *testing.T) {
 		func(t *testing.T) *fixture { return golden(t, TestAKindWithNoIDIsNumbered) },
 		func(t *testing.T) *fixture { return golden(t, TestATermIsReceivedAsAUnit) },
 		func(t *testing.T) *fixture { return golden(t, TestALotBreaksDown) },
+		func(t *testing.T) *fixture { return golden(t, TestAnItemsKindChanges) },
 	} {
 		for k, v := range run(t).answers {
 			if _, ok := all[k]; !ok {
