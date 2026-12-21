@@ -56,6 +56,11 @@ from scadbuddy.orders.models import Actor
 
 #: The kinds of move "Re-cost past uses" re-snapshots (the plan's Task 4).
 _RECOST_KINDS = ("use", "return", "adjust")
+#: A unit row with its code, as Go's `store/stock_reads.go` `unitColumns` reads it (#8419).
+_UNIT = (
+    "*, coalesce((SELECT 'S-' || s.number FROM filament_spools s"
+    " WHERE s.unit_id = stock_units.id), 'U-' || number) AS code"
+)
 #: A unit's move when it leaves `in_stock` for this status.
 _LEAVES = {"in_service": "use", "sold": "sell", "retired": "retire", "scrapped": "scrap"}
 
@@ -88,7 +93,7 @@ class StockStore:
         with self.pool.connection() as conn:
             _item(conn, item_id, "unit", lock=False)
             rows = conn.execute(
-                "SELECT * FROM stock_units WHERE item_id = %s"
+                f"SELECT {_UNIT} FROM stock_units WHERE item_id = %s"
                 " AND (%s::text IS NULL OR status = %s) ORDER BY received_at, id",
                 (item_id, status, status),
             ).fetchall()
@@ -96,7 +101,9 @@ class StockStore:
 
     def unit(self, unit_id: UUID) -> Unit | None:
         with self.pool.connection() as conn:
-            row = conn.execute("SELECT * FROM stock_units WHERE id = %s", (unit_id,)).fetchone()
+            row = conn.execute(
+                f"SELECT {_UNIT} FROM stock_units WHERE id = %s", (unit_id,)
+            ).fetchone()
         return None if row is None else Unit.model_validate(dict(row))
 
     def moves(
@@ -523,7 +530,8 @@ class StockStore:
                 )
                 made.append(row["id"])
             rows = conn.execute(
-                "SELECT * FROM stock_units WHERE id = ANY(%s) ORDER BY received_at, id", (made,)
+                f"SELECT {_UNIT} FROM stock_units WHERE id = ANY(%s) ORDER BY received_at, id",
+                (made,),
             ).fetchall()
         return [Unit.model_validate(dict(r)) for r in rows]
 
@@ -562,7 +570,9 @@ class StockStore:
                     " WHERE id = %s",
                     (status, status, status, status, unit_id),
                 )
-            row = conn.execute("SELECT * FROM stock_units WHERE id = %s", (unit_id,)).fetchone()
+            row = conn.execute(
+                f"SELECT {_UNIT} FROM stock_units WHERE id = %s", (unit_id,)
+            ).fetchone()
         assert row is not None
         return Unit.model_validate(dict(row))
 
@@ -594,7 +604,9 @@ class StockStore:
                     )
                 except psycopg.errors.ForeignKeyViolation:
                     raise LocationNotFound(str(fields["location_id"])) from None
-            row = conn.execute("SELECT * FROM stock_units WHERE id = %s", (unit_id,)).fetchone()
+            row = conn.execute(
+                f"SELECT {_UNIT} FROM stock_units WHERE id = %s", (unit_id,)
+            ).fetchone()
         assert row is not None
         return Unit.model_validate(dict(row))
 
@@ -630,7 +642,7 @@ class StockStore:
             raise UnitNotFound(str(unit_id))
         _item(conn, found["item_id"], "unit", lock=True)
         row = conn.execute(
-            "SELECT * FROM stock_units WHERE id = %s FOR UPDATE", (unit_id,)
+            f"SELECT {_UNIT} FROM stock_units WHERE id = %s FOR UPDATE", (unit_id,)
         ).fetchone()
         assert row is not None
         return dict(row)

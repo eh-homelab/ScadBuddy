@@ -2552,3 +2552,36 @@ def test_the_k3_compatibility_views_are_gone(pg_conninfo: str) -> None:
             ).fetchall()
             == []
         )
+
+
+@pytest.mark.requires_postgres
+def test_the_unit_numbers_migration_numbers_units_by_their_receipt(pg_conninfo: str) -> None:
+    # #8419: each unit gets a number in received_at, then id order, and a new unit takes
+    # the next one.
+    at = _index("unit_numbers")
+    with psycopg.connect(pg_conninfo) as conn:
+        migrate(conn, MIGRATIONS[:at])
+        item = conn.execute(
+            "INSERT INTO items (kind_id, name) VALUES ('hardware', 'Nozzle') RETURNING id"
+        ).fetchone()
+        assert item is not None
+        units = {}
+        for serial, received in (("NEWER", "2026-01-02"), ("OLDER", "2026-01-01")):
+            row = conn.execute(
+                "INSERT INTO stock_units (item_id, serial, cost_minor, origin, created_by,"
+                " received_at) VALUES (%s, %s, 0, 'manual', '{}', %s) RETURNING id",
+                (item[0], serial, received),
+            ).fetchone()
+            assert row is not None
+            units[serial] = row[0]
+        assert migrate(conn)[0] == MIGRATIONS[at].id
+        numbers: dict[object, object] = dict(
+            conn.execute("SELECT id, number FROM stock_units WHERE item_id = %s", item).fetchall()
+        )
+        made = conn.execute(
+            "INSERT INTO stock_units (item_id, cost_minor, origin, created_by)"
+            " VALUES (%s, 0, 'manual', '{}') RETURNING number",
+            item,
+        ).fetchone()
+    assert numbers == {units["OLDER"]: 1, units["NEWER"]: 2}
+    assert made == (3,)

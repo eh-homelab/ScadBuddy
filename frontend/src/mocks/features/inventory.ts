@@ -450,6 +450,15 @@ export const itemByNumber = (number: number): MockItem | undefined => {
   return inventoryMock.items.find((i) => i.number === number)
 }
 
+/** #8419 — the unit a U-<number> code names (`codes/resolve.py`), with its label name, or undefined. */
+export const unitByNumber = (number: number): { id: string; code: string; name: string; archived: boolean } | undefined => {
+  ready()
+  const unit = inventoryMock.units.find((u) => u.number === number)
+  if (!unit) return undefined
+  const named = unit.name.trim() || inventoryMock.items.find((i) => i.id === unit.item_id)?.name
+  return { id: unit.id, code: unit.code, name: [named, unit.serial].filter(Boolean).join(' '), archived: ['retired', 'scrapped', 'sold'].includes(unit.status) }
+}
+
 /** The kind a K-<number> code names (`codes/resolve.py`), or undefined. */
 export const kindByNumber = (number: number): MockKind | undefined => {
   ready()
@@ -726,9 +735,13 @@ function openLot(itemId: string, qty: string, unitCost: string, unknown: boolean
 }
 
 function newUnit(itemId: string, cost: string, unknown: boolean, fields: Partial<MockUnit> = {}): MockUnit {
+  // #8419: `stock_unit_numbers_seq`; no mock spool is a unit, so every code is U-<number>.
+  const number = nextNumber(inventoryMock.units)
   const unit: MockUnit = {
     id: id(),
     item_id: itemId,
+    number,
+    code: `U-${number}`,
     serial: null,
     name: '',
     location_id: null,

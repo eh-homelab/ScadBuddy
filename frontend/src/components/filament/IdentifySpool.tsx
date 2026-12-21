@@ -80,6 +80,7 @@ const NOT_A_SPOOL: Record<Exclude<Resolved['kind'], 'spool'>, string> = {
   spool_type: 'a spool type',
   item: 'an item',
   item_kind: 'an item kind',
+  unit: 'an inventory unit',
 }
 
 /** An old spool label's QR text: `scadbuddy:spool:<id>` (`labelPayload`). */

@@ -219,15 +219,17 @@ def pdf_labels(
     type_ids: Sequence[UUID] = (),
     item_ids: Sequence[UUID] = (),
     kind_ids: Sequence[str] = (),
+    unit_ids: Sequence[UUID] = (),
 ) -> list[Label]:
-    """The labels of ``spool_ids``, then ``location_ids``, ``type_ids``, ``item_ids`` and
-    ``kind_ids`` (#7169), from SB's own rows, with what the
+    """The labels of ``spool_ids``, then ``location_ids``, ``type_ids``, ``item_ids``,
+    ``kind_ids`` (#7169) and ``unit_ids`` (#8419), from SB's own rows, with what the
     browser label carries (`frontend/src/components/filament/Label.tsx`): a spool's number,
     material and subtype, colour name and brand, its QR (`spool_payload`), and the values
     of the other fields a spool label can print (#7216, R-7216-9: the effective colour as
     `#RRGGBB`, its place's name, nozzle temperatures, label weight, the note's first line and
-    the row's `created_at` day in UTC); a place's, a spool type's, an item's and a kind's
-    code and name, its QR `<base>/x/<code>`. An archived row still gets its label."""
+    the row's `created_at` day in UTC); a place's, a spool type's, an item's, a kind's and a
+    unit's code and name, its QR `<base>/x/<code>`. An archived row still gets its label. A
+    spool's unit has the spool's label, so its id is not found as a unit."""
     labels: list[Label] = []
     # One read per kind (at most `MAX_LABELS` ids); the labels keep the request's order.
     found_spools = spools.get_many(spool_ids) if spool_ids else {}
@@ -263,11 +265,12 @@ def pdf_labels(
         if place is None:
             raise LabelNotFoundError("location", location_id)
         labels.append(_code_label(format_code("L", place.number), place.name, base))
-    if type_ids or item_ids or kind_ids:
+    if type_ids or item_ids or kind_ids or unit_ids:
         with locations.pool.connection() as conn:
             labels += _code_labels(conn, "T", "spool type", type_ids, base)
             labels += _code_labels(conn, "I", "item", item_ids, base)
             labels += _code_labels(conn, "K", "item kind", kind_ids, base)
+            labels += _code_labels(conn, "U", "unit", unit_ids, base)
     return labels
 
 
@@ -291,10 +294,10 @@ def _code_labels(
     """The labels of ``ids`` in their order, from one read of the prefix's table."""
     if not ids:
         return []
-    table = PREFIXES[prefix].table
-    # The table and the name fragment come from code, never from the request.
+    table, only = PREFIXES[prefix].table, PREFIXES[prefix].only
+    # The table, the name fragment and the condition come from code, never from the request.
     rows = conn.execute(
-        f"SELECT id, number, {NAME_SQL[table]} AS name FROM {table} WHERE id = ANY(%s)",
+        f"SELECT id, number, {NAME_SQL[table]} AS name FROM {table} WHERE id = ANY(%s) AND {only}",
         (list(ids),),
     ).fetchall()
     found = {row["id"]: row for row in rows}

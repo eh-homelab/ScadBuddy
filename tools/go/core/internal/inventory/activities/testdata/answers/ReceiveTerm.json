@@ -1,6 +1,7 @@
 {
   "units": [
     {
+      "code": "U-2",
       "cost_minor": "4900",
       "cost_unknown": false,
       "created_by": {
@@ -20,6 +21,7 @@
       "location_id": null,
       "location_ref_id": null,
       "name": "",
+      "number": 2,
       "origin": "manual",
       "printer_id": null,
       "production_run_id": null,

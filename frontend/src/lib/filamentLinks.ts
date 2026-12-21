@@ -69,6 +69,8 @@ export const filamentLinks = {
   typeLabel: (id: string) => `${BASE}/labels?types=${encodeURIComponent(id)}`,
   /** #7169 — the labels page for one inventory item. */
   itemLabel: (id: string) => `${BASE}/labels?items=${encodeURIComponent(id)}`,
+  /** #8419 — the labels page for one inventory unit. */
+  unitLabel: (id: string) => `${BASE}/labels?units=${encodeURIComponent(id)}`,
   /** #7169 — the labels page for one item kind. */
   kindLabel: (id: string) => `${BASE}/labels?kinds=${encodeURIComponent(id)}`,
   /** A catalog entry's list (the Catalog tab opens on materials). */

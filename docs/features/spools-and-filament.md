@@ -1792,8 +1792,9 @@ does not reach it on its own.
     baseline column is kept.
 - Codes (#6955): each place has a number and the code `L-<n>`, each spool `S-<n>`, each
   spool type `T-<n>`, each inventory item `I-<n>` (#7169; a type and an item share one
-  number sequence, so no number is both) and each item kind `K-<n>` (#6949; it opens the
-  inventory list of the kind's items). A code
+  number sequence, so no number is both), each item kind `K-<n>` (#6949; it opens the
+  inventory list of the kind's items) and each inventory unit `U-<n>` (#8419; it opens the
+  unit's page; a spool's unit answers its spool's `S-<n>`, and its `U-<n>` names nothing). A code
   opens at `/x/<code>` (`frontend/src/pages/CodePage.tsx`; route `GET /api/v1/codes/{code}`,
   `backend/scadbuddy/api/codes.py`). Any case works, with or without the dash. A number is
   never reused, and an archived thing still resolves. A text with no code shape (a lot, a
@@ -1852,8 +1853,9 @@ does not reach it on its own.
   stored with spaces around it is saved without them (#9839). While the form is open, a field
   the person has not changed shows the place as reloaded (#9845), and a save names each field
   the person changed that someone else also changed, and asks before it writes over it (#9843). `POST /api/v1/filament/labels` also takes `type_ids`, `item_ids`
-  and `kind_ids` (#7169), after the spools and places. A spool type's, an item's and a kind's
-  label is the place label's shape: its code (`T-<n>`, `I-<n>`, `K-<n>`), its name and the QR
+  and `kind_ids` (#7169), then `unit_ids` (#8419; a spool's unit is a 404 there, as its spool
+  has the label), after the spools and places. A spool type's, an item's and a kind's
+  label is the place label's shape: its code (`T-<n>`, `I-<n>`, `K-<n>`, `U-<n>`), its name and the QR
   `<base>/x/<code>`. A type's name is its code and colour name, as `GET /api/v1/codes/{code}`
   gives it (`codes/resolve.py` `NAME_SQL`). An archived row still gets its label.
 - Label templates and the PDF (#7157, plan

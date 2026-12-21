@@ -17,7 +17,7 @@ import { H2C, L, LK, seed, spoolId, type Catalogs, type Seed, type SpoolRow } fr
 import { jobOf } from '../../../components/filament/eventText'
 import { CATALOGS } from '../../../components/filament/catalogs'
 import { checksSave, entityMock, marksOf, rowPropertiesRefusal, saveRowProperties } from '../entities'
-import { itemByNumber, kindByNumber, nextItemNumber } from '../inventory'
+import { itemByNumber, kindByNumber, nextItemNumber, unitByNumber } from '../inventory'
 import { catalogKey } from '../../../lib/catalogKey'
 import { nextNumber } from '../../nextNumber'
 import { announceNeedsYou } from '../../realtime'
@@ -2367,6 +2367,10 @@ export function resolveCodeText(text: string): S['Resolved'] | null {
     const item = itemByNumber(parsed.number)
     return item ? { kind: 'item', id: item.id, code: `I-${item.number}`, name: item.name, archived: !!item.archived_at } : null
   }
+  if (parsed.prefix === 'U') {
+    const unit = unitByNumber(parsed.number)
+    return unit ? { kind: 'unit', ...unit } : null
+  }
   return null
 }
 
@@ -3595,9 +3599,9 @@ export const handlers = [
     const body = (await request.json()) as S['LabelsRequest']
     const spools = body.spool_ids ?? []
     const places = body.location_ids ?? []
-    const codes = (body.type_ids?.length ?? 0) + (body.item_ids?.length ?? 0) + (body.kind_ids?.length ?? 0)
+    const codes = (body.type_ids?.length ?? 0) + (body.item_ids?.length ?? 0) + (body.kind_ids?.length ?? 0) + (body.unit_ids?.length ?? 0)
     const count = spools.length + places.length + codes
-    if (count < 1 || count > 100) return problem(422, 'name 1 to 100 spools, places, types, items and kinds')
+    if (count < 1 || count > 100) return problem(422, 'name 1 to 100 spools, places, types, items, kinds and units')
     const noSpool = spools.find((id) => !findSpool(id))
     if (noSpool) return problem(404, `no spool ${noSpool}`)
     const noPlace = places.find((id) => !state.locations.some((one) => one.id === id))

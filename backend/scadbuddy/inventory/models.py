@@ -501,6 +501,10 @@ class Lot(_Decimals):
 class Unit(_Decimals):
     id: UUID
     item_id: UUID
+    #: The unit's number; `code` is U-<number>, or its spool's S-<number> when a spool
+    #: names the unit (#8419).
+    number: int
+    code: str
     serial: str | None
     name: str
     location_id: UUID | None

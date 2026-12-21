@@ -130,8 +130,12 @@ parent's keys; its own subschema for a key wins (`inventory/kinds.py:1-5`).
 Each kind has a `number` from the sequence `item_kinds_number_seq`
 (`20261126T0218Z_inventory_class.sql`, step 1a). Its code is `K-<number>`, which
 `GET /api/v1/codes/{code}` resolves (`codes/resolve.py` `PREFIXES`). An item has its own
-code, `I-<number>` (#7169), which the same route resolves. A kind's number is never
-reused. The kinds that existed before that migration keep their text ids and got numbers
+code, `I-<number>` (#7169), which the same route resolves. A unit has the code
+`U-<number>` (#8419; `stock_units.number`, from `stock_unit_numbers_seq`), and the route
+gives its name (its own, else its item's, then its serial) and marks it archived once it is
+retired, scrapped or sold. A spool's unit has no unit code: the unit's read answers the
+spool's `S-<number>` as its `code`, and its `U-<number>` resolves to nothing. A lot has no
+code. A kind's number is never reused. The kinds that existed before that migration keep their text ids and got numbers
 in `created_at`, then `id` order. A kind made without an id, and a model kind that Go makes
 for a new `compatible_with` code, get the id `k<number>`. The seeded kinds keep their text
 ids. An id of `k` and digits must be `'k' || number` (`item_kinds_made_id_check`), so a person
@@ -698,7 +702,8 @@ The sidebar entry is **Inventory**. The routes are in `frontend/src/App.tsx:149-
   moves table), and the Files, links and properties panel.
 - An item's page shows its code, `I-<number>`, and has a "Print label" link. Each row of the
   kind tree has one too. Both open the label page with the item or kind chosen (#7169), as a
-  saved spool type's page does for its type.
+  saved spool type's page does for its type. A unit's page shows its code and has a "Print
+  label" link to `?units=<id>`; a spool's unit has neither link nor unit label (#8419).
 - `/inventory/units/:id` (`UnitPage`) and `/inventory/lots/:id` (`LotPage`): a lot's path
   opens its item's page at the lot's row, where its cost, "Re-cost past uses" and its
   result show.
