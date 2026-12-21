@@ -1226,7 +1226,9 @@ export const printTools: Tool[] = [
       'How the last print of an output, or of a Bambuddy library file (`library_file_id`), is going, per copy; ' +
       'null when it was never printed. Poll until `settled` is true. A run over the LAN with prints still to ' +
       'start names them in `lan_run` (`run_id`, `waiting`, and `awaiting_clear` while it waits for the plate ' +
-      'to be cleared): stop_print_run stops them, confirm_plate_clear starts the next.',
+      'to be cleared, `awaiting_supports` while it waits to be told it may print without the supports its slicer ' +
+      'asked for): stop_print_run stops them, confirm_plate_clear starts the next, confirm_print_without_supports ' +
+      'lets a run held for its supports start.',
     input: withSource({}),
     risk: 'read',
     source:
@@ -1329,6 +1331,8 @@ export const printTools: Tool[] = [
       'A run that printed over the LAN (`path: "native"`) has no queue item ids: its `follow` names the ' +
       'get_print_progress call that follows it. ' +
       "Tell the person each `result.warnings` entry of kind `slicer` (the slicer's own text for a plate, such as floating regions or large overhangs, also for a plate that queued an earlier slice): it may mean a failed print. " +
+      'A LAN run whose slice said an object needs supports starts nothing and waits (`result.lan_awaiting_supports`): ask the person, ' +
+      'then confirm_print_without_supports, or stop_print_run and print again with supports on. ' +
       FOLLOW_NAMES,
     input: z.object({ run_id: runId }),
     risk: 'read',
@@ -1391,6 +1395,39 @@ export const printTools: Tool[] = [
       if (answer.response.status === 409 && (answer.error as { code?: unknown } | undefined)?.code === BLOCK_ENDED) {
         // Written `(HTTP 409, block_ended)`, so a flow's script can tell a wait that ended
         // (the built-in plate-clear flow ends quietly on it) from any other refusal.
+        throw new ToolError(`${what} failed (HTTP 409, ${BLOCK_ENDED}): that wait has ended, so nothing was sent`, 409, undefined, BLOCK_ENDED)
+      }
+      return json(followed(await ok(Promise.resolve(answer), what)))
+    },
+  }),
+
+  defineTool({
+    name: 'confirm_print_without_supports',
+    label: 'Let a print start without supports',
+    description:
+      'Tells a run over the LAN that it may print without the supports its slicer asked for. A run whose slice ' +
+      'warned that an object needs supports (its `warnings`, kind `slicer`, ending "enable support generation") ' +
+      'sends nothing to the printer and waits (`lan_awaiting_supports`, and get_print_progress ' +
+      '`lan_run.awaiting_supports`). After this call it reads the printer and its trays as a run does, then starts. ' +
+      'Only call it once the user has said the print may go without supports: a print that needs them can fail. To ' +
+      'print with supports, stop the run (stop_print_run) and print again with supports on. 409 when the run is not waiting for this.',
+    input: z.object({
+      run_id: runId,
+      block_id: z
+        .string()
+        .optional()
+        .describe("The wait this answers, from the run's blocks (`block_id`, reason `supports`). Name it, so an answer for a wait that ended is refused (409 `block_ended`) and starts nothing."),
+    }),
+    risk: 'outward',
+    routes: ['POST /api/v1/print/runs/{run_id}/supports-confirmed'],
+    summarize: ({ run_id }) => `Let print run ${run_id} print without the supports its slicer asked for`,
+    handler: async ({ run_id, block_id }, { backend }) => {
+      const what = `let print run ${run_id} print without supports`
+      const answer = await backend.POST('/api/v1/print/runs/{run_id}/supports-confirmed', {
+        params: { path: { run_id } },
+        ...(block_id === undefined ? {} : { body: { block_id } }),
+      })
+      if (answer.response.status === 409 && (answer.error as { code?: unknown } | undefined)?.code === BLOCK_ENDED) {
         throw new ToolError(`${what} failed (HTTP 409, ${BLOCK_ENDED}): that wait has ended, so nothing was sent`, 409, undefined, BLOCK_ENDED)
       }
       return json(followed(await ok(Promise.resolve(answer), what)))

@@ -523,6 +523,7 @@ export const EXTRACTORS: Readonly<Record<string, Extractor>> = {
   // later is the run's own.
   stop_print_run: runTouched,
   confirm_plate_clear: runTouched,
+  confirm_print_without_supports: runTouched,
   // Libraries and fonts.
   pin_library: pinned,
   pin_library_from_url: pinned,

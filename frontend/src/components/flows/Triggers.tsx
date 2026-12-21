@@ -107,6 +107,7 @@ const BLOCK_REASONS = [
   { reason: 'spools', choice: 'Spools to be loaded', short: 'spools to load' },
   { reason: 'trays', choice: 'The trays to be read', short: 'trays to read' },
   { reason: 'printer_busy', choice: 'The printer to be free', short: 'printer busy' },
+  { reason: 'supports', choice: 'A print without supports to be allowed', short: 'supports to confirm' },
   { reason: 'other', choice: 'Something else', short: 'something else' },
 ] as const
 const reasonText = (reason: string) => BLOCK_REASONS.find((r) => r.reason === reason)?.short ?? reason

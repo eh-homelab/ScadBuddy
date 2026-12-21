@@ -802,6 +802,10 @@ class PrintRunResult(BaseModel):
     #: ``force_colour_match`` is on and no tray of the printer holds each now. Empty once
     #: a tray holds every one, and the run then maps those trays and starts.
     lan_awaiting_spools: list[AwaitedSpool] = Field(default_factory=list)
+    #: The slicer warned that an object needs supports the print has off (#10167,
+    #: `filaments.needs_supports`), so the run started nothing and waits for someone to
+    #: say it may print without them: ``POST /print/runs/{id}/supports-confirmed``.
+    lan_awaiting_supports: bool = False
     #: The slicer settings per filament slot this print was laid out with (#5571,
     #: #5627), as the request set them (``part_settings.normalised``); ``None`` for none.
     #: Only the request's: a template's ``part_print_settings`` (#5626) are not recorded,

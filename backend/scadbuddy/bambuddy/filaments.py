@@ -321,6 +321,23 @@ def slicer_warnings(texts: Sequence[str], plate_id: int) -> list[FilamentWarning
     ]
 
 
+#: The end of Bambu Studio's support necessity warning, which it gives only for an
+#: object it slices with supports off (`generate_support_material`'s
+#: ``if (!has_support() && ...)``,
+#: https://github.com/bambulab/BambuStudio/blob/v02.09.02.62/src/libslic3r/PrintObject.cpp#L1336-L1355).
+SUPPORTS_NEEDED = "Please re-orient the object or enable support generation."
+
+
+def needs_supports(warnings: Sequence[FilamentWarning]) -> list[FilamentWarning]:
+    """The ``slicer`` warnings of ``warnings`` that say an object needs supports the
+    print has off: a native run waits for a person before it starts (#10167)."""
+    return [
+        warning
+        for warning in warnings
+        if warning.kind == "slicer" and warning.message.endswith(SUPPORTS_NEEDED)
+    ]
+
+
 #: The source a request's choices were read and made for (#10312), as the print dialog
 #: keys its sources (`frontend/src/lib/printSource.ts` `sourceKey`): ``output:<output id>``
 #: or ``library:<file id>``.

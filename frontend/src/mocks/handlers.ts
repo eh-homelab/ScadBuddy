@@ -3721,6 +3721,7 @@ export const handlers = [
           : mockRackPicks(body.rack_position ?? null, [body.plate_id ?? 1]),
       lan_awaiting_clear: false,
       lan_clear_said: false,
+      lan_awaiting_supports: false,
       // #5627 — the settings per slot the copy was laid out with, for the print record.
       part_settings: body.part_settings ?? null,
     } satisfies PrintRunResult
@@ -3750,10 +3751,11 @@ export const handlers = [
 
   // #4942, #4939 — a native run's prints still to start, as `api/printing.py` answers:
   // 202, and the change recorded as its sequence would record it. A plate-cleared answers
-  // the run with the clear recorded (#9155, `lan_clear_said`); a stop, the run as read.
+  // the run with the clear recorded (#9155, `lan_clear_said`); a supports-confirmed, the run
+  // no longer held for its supports (#10167); a stop, the run as read.
   http.post(`${base}/print/runs/:id/:action`, ({ params }) => {
     const action = String(params['action'])
-    if (action !== 'stop' && action !== 'plate-cleared') return undefined
+    if (action !== 'stop' && action !== 'plate-cleared' && action !== 'supports-confirmed') return undefined
     const run = state.printRuns.get(String(params['id']))
     if (!run) return problem(404, 'Not Found', `there is no print run ${params['id']}`)
     const result = run.result
@@ -3763,10 +3765,15 @@ export const handlers = [
     if (action === 'plate-cleared' && !result.lan_awaiting_clear) {
       return problem(409, 'Conflict', 'This run is not waiting for the plate to be cleared.')
     }
+    if (action === 'supports-confirmed' && !result.lan_awaiting_supports) {
+      return problem(409, 'Conflict', 'This run is not waiting to be told it may print without supports.')
+    }
     const next =
       action === 'stop'
-        ? { ...result, lan_awaiting_clear: false, lan_stopped: { stage: 'cancelled' as const, message: 'The run was stopped, so the plates still to print were not started.' } }
-        : { ...result, lan_awaiting_clear: false, lan_clear_said: true }
+        ? { ...result, lan_awaiting_clear: false, lan_awaiting_supports: false, lan_stopped: { stage: 'cancelled' as const, message: 'The run was stopped, so the plates still to print were not started.' } }
+        : action === 'supports-confirmed'
+          ? { ...result, lan_awaiting_supports: false }
+          : { ...result, lan_awaiting_clear: false, lan_clear_said: true }
     const recorded = { ...run, result: next }
     state.printRuns.set(run.id, recorded)
     return HttpResponse.json(action === 'stop' ? run : recorded, { status: 202 })

@@ -1082,6 +1082,11 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `…/plate-cleared`, #8995; `api/printing.py` `_shown`) answers `result.lan_queued.place` read again, and the progress gives it as
   `lan_run.queue_place`. The place a run stored when it checked the printer can be stale,
   so no reply shows it (only the print worker's CRUD routes answer the stored value).
+  A slice that says an object needs supports (`bambuddy/filaments.py` `needs_supports`)
+  holds a native run before its first start (#10167, `SUPPORT_CONFIRM_PATCH`,
+  `PrintRunResult.lan_awaiting_supports`, `LanRunControl.awaiting_supports`): its sequence
+  waits for the `supports_confirmed` signal (`POST /print/runs/{id}/supports-confirmed`),
+  then reads the printer and its trays; `docs/features/print-dialog-and-slicing.md` has the rest.
   A native run that waits for a tray's planned colour (no SB number) is listed for
   "Needs you" by `GET /filament/awaited-trays` (#8841, `filament/spools.py`
   `awaited_trays`): the run's printer, the slot, the material and colour (`label`), the

@@ -10,11 +10,12 @@ const (
 	SPOOLS_BLOCK_REASON
 	TRAYS_BLOCK_REASON
 	PRINTER_BUSY_BLOCK_REASON
+	SUPPORTS_BLOCK_REASON
 	OTHER_BLOCK_REASON
 )
 
 func (i Block_reason) String() string {
-	return []string{"plate_clear", "spools", "trays", "printer_busy", "other"}[i]
+	return []string{"plate_clear", "spools", "trays", "printer_busy", "supports", "other"}[i]
 }
 
 func ParseBlock_reason(v string) (any, error) {
@@ -28,6 +29,8 @@ func ParseBlock_reason(v string) (any, error) {
 		result = TRAYS_BLOCK_REASON
 	case "printer_busy":
 		result = PRINTER_BUSY_BLOCK_REASON
+	case "supports":
+		result = SUPPORTS_BLOCK_REASON
 	case "other":
 		result = OTHER_BLOCK_REASON
 	default:

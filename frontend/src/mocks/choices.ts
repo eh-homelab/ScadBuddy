@@ -120,4 +120,5 @@ export const queuedResult: PrintRunResult = {
   bambuddy_url: `${settings.bambuddy_url}/queue`,
   lan_awaiting_clear: false,
   lan_clear_said: false,
+  lan_awaiting_supports: false,
 }

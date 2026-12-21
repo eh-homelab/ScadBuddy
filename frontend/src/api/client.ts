@@ -3597,6 +3597,10 @@ export const api = {
   confirmPlateClear: (runId: string) =>
     request<PrintRun>(`/print/runs/${seg(runId)}/plate-cleared`, { method: 'POST' }),
 
+  /** #10167 — a native run held for the supports its slicer asked for may print without them. */
+  confirmPrintWithoutSupports: (runId: string) =>
+    request<PrintRun>(`/print/runs/${seg(runId)}/supports-confirmed`, { method: 'POST' }),
+
   putLibraryChoices: (fileId: number, body: ModelPrintChoices) =>
     request<ModelPrintChoices>(`/print/library/${fileId}/choices`, {
       method: 'PUT',
