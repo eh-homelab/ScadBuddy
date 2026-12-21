@@ -1287,6 +1287,26 @@ export const handlers = [
       return answerOffer(offer)
     }),
   ),
+  // #8586 — Go's `UpdateOffer`: only what is sent changes; `url` or `note` null or blank clears it.
+  http.patch(`${B}/offers/:id`, async ({ request, params: p }) => {
+    const input = await body<S['OfferPatch']>(request, 'patchOffer')
+    return answer(request, () => {
+      const offer = inventoryMock.offers.find((o) => o.id === p.id)
+      if (!offer) throw new Refused(404, 'offer_not_found', `no offer '${String(p.id)}'`)
+      const sku = input.sku?.trim()
+      if (input.sku != null && !sku) throw new FieldRefused('sku', 'Value error, a sku is not blank')
+      if (sku && inventoryMock.offers.some((o) => o.id !== offer.id && !o.archived_at && o.supplier_id === offer.supplier_id && o.item_id === offer.item_id && o.sku.toUpperCase() === sku.toUpperCase())) {
+        throw new Refused(409, 'offer_exists', 'the item already has an unarchived offer with that SKU at the supplier')
+      }
+      if (sku) offer.sku = sku
+      if ('url' in input) offer.url = input.url?.trim() || null
+      if (input.pack_size != null) offer.pack_size = dec(String(input.pack_size))
+      if (input.pack_uom != null) offer.pack_uom = input.pack_uom.trim()
+      if ('note' in input) offer.note = input.note?.trim() ? input.note : null
+      offer.updated_at = now()
+      return answerOffer(offer)
+    })
+  }),
   http.get(`${B}/offers/:id/prices`, ({ request, params: p }) =>
     answer(request, () => {
       if (!inventoryMock.offers.some((o) => o.id === p.id)) throw new Refused(404, 'offer_not_found', `no offer '${String(p.id)}'`)
@@ -1331,6 +1351,18 @@ export const handlers = [
     })
   }),
   http.post(`${B}/lots/:id/recost`, ({ request, params: p }) => answer(request, () => recost(String(p.id)))),
+  // #8586 — Go's `AdjustLot`: one `adjust` move of the difference at the lot's cost, none when it matches.
+  http.post(`${B}/lots/:id/adjust`, async ({ request, params: p }) => {
+    const input = await body<S['AdjustInput']>(request, 'adjustLot')
+    return answer(request, () => {
+      const lot = findLot(String(p.id))
+      const item = counted(lot.item_id, 'lot')
+      if (!input.note?.trim()) throw new FieldRefused('note', 'Value error, a note is not blank')
+      const diff = dec(subDecimals(quantity(item, input.on_hand, 'on_hand', true), lotOnHand(lot.id)))
+      if (cmpDecimals(diff, '0') !== 0) move({ item_id: lot.item_id, lot_id: lot.id, kind: 'adjust', qty: diff, unit_cost: lot.unit_cost, cost_unknown: lot.cost_unknown, reason: input.note.trim() })
+      return answerLot(lot)
+    })
+  }),
   http.post(`${B}/items/:id/use`, async ({ request, params: p }) => {
     const input = await body<S['UseInput']>(request, 'use')
     return answer(request, () => {

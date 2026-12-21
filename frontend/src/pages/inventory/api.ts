@@ -24,10 +24,12 @@ export type ItemInput = Schemas['ItemInput']
 export type ItemPatch = Schemas['InventoryItemPatch']
 export type Offer = Schemas['Offer']
 export type OfferInput = Schemas['OfferInput']
+export type OfferPatch = Schemas['OfferPatch']
 export type OfferPricePoint = Schemas['OfferPricePoint']
 export type PriceInput = Schemas['PriceInput']
 export type Lot = Schemas['Lot']
 export type LotPatch = Schemas['LotPatch']
+export type AdjustInput = Schemas['AdjustInput']
 export type ReceiveLot = Schemas['ReceiveLot']
 export type ReceiveUnits = Schemas['ReceiveUnits']
 export type Unit = Schemas['Unit']
@@ -111,6 +113,8 @@ export const inventoryApi = {
   supplierOffers: (supplierId: string, archived = false) => request<{ offers: Offer[] }>(`${BASE}/suppliers/${seg(supplierId)}/offers${query({ archived })}`).then((body) => body.offers),
   createOffer: (body: OfferInput) => request<Offer>(`${BASE}/offers`, json('POST', body)),
   archiveOffer: (id: string) => request<Offer>(`${BASE}/offers/${seg(id)}/archive`, { method: 'POST' }),
+  /** Only what is sent changes; `url` or `note` null clears it. */
+  patchOffer: (id: string, body: OfferPatch, o?: WriteOptions) => write<Offer>(`${BASE}/offers/${seg(id)}`, json('PATCH', body), o),
   /** A pack price, `manual`; the shop's currency and today when absent. */
   addPrice: (offerId: string, body: PriceInput) => request<OfferPricePoint>(`${BASE}/offers/${seg(offerId)}/prices`, json('POST', body)),
   /** An offer's price points, newest first. */
@@ -122,6 +126,8 @@ export const inventoryApi = {
   /** A cost set here moves no past move until the lot is re-costed. */
   patchLot: (id: string, body: LotPatch, o?: WriteOptions) => write<Lot>(`${BASE}/lots/${seg(id)}`, json('PATCH', body), o),
   /** A 202 is the `RecostLot` workflow still running (#6949 K1 Task 16). */
+  /** A count of one lot: one `adjust` move of the difference at the lot's cost, none when it matches. */
+  adjustLot: (id: string, body: AdjustInput, o?: WriteOptions) => write<Lot>(`${BASE}/lots/${seg(id)}/adjust`, json('POST', body), o),
   recostLot: (id: string, key?: string) => stockWrite<RecostResult>(`${BASE}/lots/${seg(id)}/recost`, { method: 'POST' }, key),
   use: (itemId: string, body: UseInput, o?: WriteOptions) => write<{ moves: Move[] }>(`${BASE}/items/${seg(itemId)}/use`, json('POST', body), o).then((b) => b.moves),
   count: (itemId: string, body: CountInput, o?: WriteOptions) => write<{ moves: Move[] }>(`${BASE}/items/${seg(itemId)}/count`, json('POST', body), o).then((b) => b.moves),

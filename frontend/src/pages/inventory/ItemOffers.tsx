@@ -13,8 +13,11 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { inventoryApi, type Item, type Offer } from './api'
+import { inventoryApi, type Item, type Offer, type OfferPatch } from './api'
+import { cmpDecimals } from '../../lib/decimal'
 import { currencyExponent, dayText } from './format'
+import { StillWorking } from './StillWorking'
+import { activityHref, failed as pressFailed, usePress } from './usePress'
 
 const failed = (cause: unknown, fallback: string) => (cause instanceof ApiError ? cause.detail : fallback)
 
@@ -30,11 +33,13 @@ function priceText(offer: Offer, money: ShopMoney): string {
 /**
  * #7067, #9006 K3 — an item's supplier offers: the supplier's SKU, pack and link (opened in a
  * new tab), the newest pack price and "Add price", then each offer's price history
- * (`PricePanel`: per pack and per unit, with a sparkline). Nothing here reaches Bambuddy (D16). `named` is the
+ * (`PricePanel`: per pack and per unit, with a sparkline). "Edit" changes an offer's SKU, link,
+ * pack and note, sending only what changed (#8586). Nothing here reaches Bambuddy (D16). `named` is the
  * offer an address names by anchor (`inventoryPaths.offer`).
  */
 export function ItemOffers({ item, offers, money, named, onChanged }: { item: Item; offers: Offer[]; money: ShopMoney; named: string | null; onChanged: () => void }) {
   const [pricing, setPricing] = useState<string | null>(null)
+  const [editing, setEditing] = useState<string | null>(null)
   const [adding, setAdding] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -71,6 +76,9 @@ export function ItemOffers({ item, offers, money, named, onChanged }: { item: It
           <Button size="xs" variant="outline" aria-label={`Add price for ${offer.sku}`} aria-expanded={pricing === offer.id} onClick={() => setPricing(pricing === offer.id ? null : offer.id)}>
             Add price
           </Button>
+          <Button size="xs" variant="outline" aria-label={`Edit offer ${offer.sku}`} aria-expanded={editing === offer.id} onClick={() => setEditing(editing === offer.id ? null : offer.id)}>
+            Edit
+          </Button>
           <Button size="xs" variant="ghost" aria-label={`Archive offer ${offer.sku}`} onClick={() => void archive(offer)}>
             Archive
           </Button>
@@ -79,6 +87,7 @@ export function ItemOffers({ item, offers, money, named, onChanged }: { item: It
     },
   ]
   const priced = offers.find((offer) => offer.id === pricing)
+  const edited = offers.find((offer) => offer.id === editing)
 
   return (
     <section aria-label="Offers" className="flex flex-col gap-2">
@@ -107,6 +116,17 @@ export function ItemOffers({ item, offers, money, named, onChanged }: { item: It
         selected={named}
         empty="No offers yet. Add one to keep the supplier's link and pack price."
       />
+      {edited && (
+        <EditOfferForm
+          key={edited.id}
+          offer={edited}
+          onCancel={() => setEditing(null)}
+          onDone={() => {
+            setEditing(null)
+            onChanged()
+          }}
+        />
+      )}
       {priced && (
         <AddOfferPrice
           key={priced.id}
@@ -125,6 +145,93 @@ export function ItemOffers({ item, offers, money, named, onChanged }: { item: It
       )}
       {offers.length > 0 && <PricePanel key={offers.map((offer) => offer.latest_price?.id ?? offer.id).join()} itemId={item.id} filament={item.tracking === 'filament'} currency={money.currency} exponent={money.exponent} canAddOffer={false} onPriceAdded={onChanged} />}
     </section>
+  )
+}
+
+/** The fields the form changed, and only those: an empty link or note is null, which clears it. */
+function offerChanges(offer: Offer, form: { sku: string; url: string; packSize: string; packUom: string; note: string }): OfferPatch | string {
+  const patch: OfferPatch = {}
+  const sku = form.sku.trim()
+  if (!sku) return "Enter the supplier's SKU."
+  if (sku !== offer.sku) patch.sku = sku
+  const url = form.url.trim() || null
+  if (url !== (offer.url ?? null)) patch.url = url
+  const size = parseDecimal(form.packSize)
+  if (size === null || Number(size) <= 0) return 'The pack size is a number above 0, such as 100.'
+  if (cmpDecimals(size, offer.pack_size) !== 0) patch.pack_size = size
+  const uom = form.packUom.trim()
+  if (!uom) return 'Enter the pack unit, such as g or each.'
+  if (uom !== offer.pack_uom) patch.pack_uom = uom
+  const note = form.note.trim() || null
+  if (note !== (offer.note?.trim() || null)) patch.note = note
+  return patch
+}
+
+/** #8586 — an offer's SKU, link, pack and note (`PATCH /inventory/offers/{id}`). */
+function EditOfferForm({ offer, onCancel, onDone }: { offer: Offer; onCancel: () => void; onDone: () => void }) {
+  const id = useId()
+  const [sku, setSku] = useState(offer.sku)
+  const [url, setUrl] = useState(offer.url ?? '')
+  const [packSize, setPackSize] = useState(offer.pack_size)
+  const [packUom, setPackUom] = useState(offer.pack_uom)
+  const [note, setNote] = useState(offer.note ?? '')
+  const { busy, running, press } = usePress()
+  const [error, setError] = useState<string | null>(null)
+
+  async function submit(event: FormEvent) {
+    event.preventDefault()
+    const patch = offerChanges(offer, { sku, url, packSize, packUom, note })
+    if (typeof patch === 'string') return setError(patch)
+    if (Object.keys(patch).length === 0) return onCancel()
+    setError(null)
+    try {
+      await press((o) => inventoryApi.patchOffer(offer.id, patch, o), ['patchOffer', offer.id, patch])
+      onDone()
+    } catch (cause) {
+      setError(pressFailed(cause, 'The offer could not be saved. Try again.'))
+    }
+  }
+
+  return (
+    <form aria-label={`Edit offer ${offer.sku}`} onSubmit={(event) => void submit(event)} className="flex flex-col gap-3 rounded-md border p-3 text-[13px]">
+      <div className="flex flex-wrap items-end gap-3">
+        <div className="flex flex-col gap-1">
+          <Label htmlFor={`${id}-sku`}>SKU</Label>
+          <Input id={`${id}-sku`} value={sku} onChange={(e) => setSku(e.target.value)} className="w-36" />
+        </div>
+        <div className="flex flex-col gap-1">
+          <Label htmlFor={`${id}-url`}>Link</Label>
+          <Input id={`${id}-url`} type="url" value={url} onChange={(e) => setUrl(e.target.value)} className="w-64" placeholder="https://" />
+        </div>
+        <div className="flex flex-col gap-1">
+          <Label htmlFor={`${id}-size`}>Pack size</Label>
+          <Input id={`${id}-size`} inputMode="decimal" value={packSize} onChange={(e) => setPackSize(e.target.value)} className="w-20" />
+        </div>
+        <div className="flex flex-col gap-1">
+          <Label htmlFor={`${id}-uom`}>Pack unit</Label>
+          <Input id={`${id}-uom`} value={packUom} onChange={(e) => setPackUom(e.target.value)} className="w-20" />
+        </div>
+        <div className="flex flex-col gap-1">
+          <Label htmlFor={`${id}-note`}>Note</Label>
+          <Input id={`${id}-note`} value={note} onChange={(e) => setNote(e.target.value)} className="w-56" />
+        </div>
+      </div>
+      <p className="text-muted-foreground">Clear the link or the note to remove it. The prices already kept stay as they are.</p>
+      <div className="flex flex-wrap gap-2">
+        <Button type="submit" size="sm" disabled={busy}>
+          Save offer
+        </Button>
+        <Button type="button" size="sm" variant="ghost" onClick={onCancel}>
+          Cancel
+        </Button>
+      </div>
+      {running && <StillWorking id={running.id} href={activityHref(running.id)} />}
+      {error && (
+        <p role="alert" className="text-warn">
+          {error}
+        </p>
+      )}
+    </form>
   )
 }
 
