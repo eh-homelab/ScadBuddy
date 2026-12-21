@@ -1854,7 +1854,7 @@ does not reach it on its own.
   the person has not changed shows the place as reloaded (#9845), and a save names each field
   the person changed that someone else also changed, and asks before it writes over it (#9843). `POST /api/v1/filament/labels` also takes `type_ids`, `item_ids`
   and `kind_ids` (#7169), then `unit_ids` (#8419; a spool's unit is a 404 there, as its spool
-  has the label), after the spools and places. A spool type's, an item's and a kind's
+  has the label), after the spools and places. A spool type's, an item's, a kind's and a unit's
   label is the place label's shape: its code (`T-<n>`, `I-<n>`, `K-<n>`, `U-<n>`), its name and the QR
   `<base>/x/<code>`. A type's name is its code and colour name, as `GET /api/v1/codes/{code}`
   gives it (`codes/resolve.py` `NAME_SQL`). An archived row still gets its label.
