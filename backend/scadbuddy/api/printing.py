@@ -1695,7 +1695,8 @@ async def post_supports_confirmed(
     (``lan_awaiting_supports``) until someone says it may print without them. This says
     so, and the run reads the printer and starts its first print. To print with supports
     instead, stop the run and print again with supports on. Answers **202** with the run
-    as read: the run records the answer at once, so a read soon after shows no wait. 409
+    as read before the signal: it still shows the wait, which the run's sequence clears
+    when it records the answer. 409
     when the run does not wait for this, or when its sequence is no longer running (the
     run then records its prints still to start as stopped).
 

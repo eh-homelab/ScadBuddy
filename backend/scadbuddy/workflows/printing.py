@@ -1531,9 +1531,9 @@ class PrintRunWorkflow(_PlateStarts):
         # Every plate is sliced, so every warning of the slices is known (#10167): one
         # that says an object needs supports holds the whole run for a person. The
         # sequence reads the printer and the trays once that person has answered.
-        confirm = bool(needs_supports(self.slice_warnings)) and workflow.patched(
-            SUPPORT_CONFIRM_PATCH
-        )
+        confirm = bool(
+            needs_supports([*planned.warnings, *self.slice_warnings])
+        ) and workflow.patched(SUPPORT_CONFIRM_PATCH)
         queued: LanQueued | None = None
         if not confirm and planned.queue_when_busy and workflow.patched(BUSY_PATCH):
             # Read before the upload (#6871, ruling 2), and before the start counts as
