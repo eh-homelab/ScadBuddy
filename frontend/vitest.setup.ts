@@ -14,6 +14,7 @@ import { resetDevicesMissingForTests } from './src/lib/devicesMissing'
 import { resetStartableFlowsForTests } from './src/lib/flowsForSubject'
 import { resetSettingsCatalogueForTests } from './src/api/settingsCatalogue'
 import { resetPlateDocumentsUnservedForTests } from './src/api/plateDocument'
+import { forgetSharedSettingsReadForTests } from './src/api/client'
 import { clearToasts } from './src/lib/toast'
 import { forgetRecentForTests } from './src/components/library/libraryPick'
 import { FakeIntersectionObserver, resetIntersections } from './src/test/intersection'
@@ -114,6 +115,9 @@ afterEach(async () => {
   resetStartableFlowsForTests()
   resetSettingsCatalogueForTests()
   resetPlateDocumentsUnservedForTests()
+  // #11111 — a settings read this test left held by a mocked delay is shared with every
+  // caller for SETTINGS_SHARE_MS; the next test's callers must not join it.
+  forgetSharedSettingsReadForTests()
   resetIntersections()
   // #2372 — the assistant panel remembers per tab; every test starts in a fresh one.
   window.sessionStorage.clear()
