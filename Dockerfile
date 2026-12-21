@@ -1004,7 +1004,7 @@ CMD ["python", "-m", "scadbuddy.camera.recorder"]
 # The edge's MJPEG server (`tools/go/camera-mjpeg`, #10736), built as core's Dockerfile
 # builds core. The golang tag is go.work's `toolchain`; tools/go/CLAUDE.md lists the pins
 # that move together.
-FROM --platform=$BUILDPLATFORM golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34 AS camera-mjpeg-build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e AS camera-mjpeg-build
 ARG TARGETOS
 ARG TARGETARCH
 WORKDIR /src
