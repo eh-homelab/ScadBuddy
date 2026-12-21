@@ -181,13 +181,13 @@ func invoiceOf(ctx context.Context, q store.Querier, id string) (wire.InvoiceDet
 }
 
 // linesFor are the invoice's lines as a scan of mode matches them: each line but an
-// expense's, with the whole units this delivery brings as its room. In a draft that is what
+// expense's or a personal one's, with the whole units this delivery brings as its room. In a draft that is what
 // the line receives (received_units, else its billed units, quantity × pack_size); in an owed
 // scan, its owed units. A line with no room is left out, so a tag of its variant is no_line.
 func linesFor(d wire.InvoiceDetail, mode string) []Line {
 	out := []Line{}
 	for _, l := range d.Lines {
-		if l.Kind == "expense" {
+		if l.Kind == "expense" || l.Kind == "personal" {
 			continue
 		}
 		room := l.BilledUnits

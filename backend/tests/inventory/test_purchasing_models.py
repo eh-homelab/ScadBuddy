@@ -14,6 +14,7 @@ from pydantic import ValidationError
 from scadbuddy.inventory.purchasing_models import (
     InventoryInvoice,
     InvoiceLineInput,
+    LineKindInput,
     ReceiveOwedInput,
 )
 
@@ -63,3 +64,22 @@ def test_a_receive_of_owed_units_takes_units_above_zero() -> None:
             ReceiveOwedInput.model_validate({"units": units})
     with pytest.raises(ValidationError):
         ReceiveOwedInput.model_validate({"units": "1", "extra": True})
+
+
+def test_a_personal_line_reads_and_is_sent() -> None:
+    """#9290: a draft line may be `personal`, and Go's answer with one reads."""
+    assert InvoiceLineInput.model_validate(_line(kind="personal")).kind == "personal"
+    recorded = json.loads((ANSWERS / "InvoiceLinesReplace.json").read_text(encoding="utf-8"))
+    recorded["lines"][0]["kind"] = "personal"
+    model = InventoryInvoice.model_validate(recorded)
+    assert model.lines[0].kind == "personal"
+
+
+def test_a_line_kind_change_is_personal_or_expense() -> None:
+    assert LineKindInput.model_validate({"kind": "personal"}).kind == "personal"
+    assert LineKindInput.model_validate({"kind": "expense"}).kind == "expense"
+    for kind in ("stock", "asset", ""):
+        with pytest.raises(ValidationError):
+            LineKindInput.model_validate({"kind": kind})
+    with pytest.raises(ValidationError):
+        LineKindInput.model_validate({"kind": "personal", "extra": True})

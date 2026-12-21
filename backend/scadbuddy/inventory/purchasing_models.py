@@ -24,7 +24,10 @@ from scadbuddy.filament import purchasing_models as pm
 from scadbuddy.filament.models import Name, Note, Text
 from scadbuddy.inventory.models import Offer, OfferPricePoint
 
-LineKind = Literal["stock", "expense", "asset"]
+#: A line's kind. `personal` (#9290) is a private purchase on a business receipt: it counts
+#: in the invoice's total but not in spend or the metrics, takes no shipping, names no item
+#: and makes nothing.
+LineKind = Literal["stock", "expense", "asset", "personal"]
 
 # -- suppliers ----------------------------------------------------------------------------
 
@@ -250,7 +253,8 @@ class InvoiceLineInput(BaseModel):
     has: the stock the line takes instead of new stock. ``owed_units`` are units billed and
     still coming (#8778); ``received_units`` is 0 only beside them. scadbuddy-core checks the
     rest (422 `bad_input`): a line that owes gives its ``received_units``, is no expense
-    line, and receives and owes at most its billed units."""
+    or personal line, and receives and owes at most its billed units; a personal line names
+    no item, offer or proposed item and adopts nothing."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -278,6 +282,15 @@ class InvoiceLineInput(BaseModel):
         if self.received_units == 0 and not (self.owed_units and self.owed_units > 0):
             raise ValueError("received_units is 0 only when owed_units is above 0")
         return self
+
+
+class LineKindInput(BaseModel):
+    """A confirmed line's new kind (#9290): an expense line becomes `personal`, or a
+    personal line an `expense` again."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["personal", "expense"]
 
 
 class ReceiveOwedInput(BaseModel):
