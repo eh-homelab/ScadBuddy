@@ -740,7 +740,9 @@ class OutputStore:
                 keeping.cancel()
                 await asyncio.wait([keeping])
             # Shielded: a cancelled save still removes its staged folder.
-            await asyncio.shield(asyncio.to_thread(shutil.rmtree, staging, True))
+            await asyncio.shield(
+                asyncio.to_thread(lambda: shutil.rmtree(staging, ignore_errors=True))
+            )
 
     async def _keep_claim(self, output_id: str) -> None:
         """Make the id's claim young again every `claim_refresh_seconds` until cancelled.

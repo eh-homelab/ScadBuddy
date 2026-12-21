@@ -194,10 +194,10 @@ def _rule_type_answer(pool: Any, type_ids: Sequence[UUID], default: Decimal | No
             " WHERE id = ANY(%s) AND archived_at IS NULL AND cost_per_kg > 0",
             (list(type_ids),),
         ).fetchall()
-    costs = [row["cost_per_kg"] for row in rows]
+    costs: list[Decimal] = [row["cost_per_kg"] for row in rows]
     per_kg, source = None, "none"
     if costs:
-        per_kg, source = sum(costs) / len(costs), "type"
+        per_kg, source = sum(costs, Decimal(0)) / len(costs), "type"
     elif default is not None and default > 0:
         per_kg, source = default, "default"
     return CostAnswer(

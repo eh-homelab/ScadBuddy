@@ -383,8 +383,9 @@ async def test_each_refusal_of_a_thread_is_logged_with_its_traceback(
         (logging.ERROR, "a layout raised and is refused as layout_failed"),
     ]
     for _, _, raised in logged:
-        assert raised is not None and raised[2] is not None
-    assert isinstance(logged[0][2][1], ValueError)  # type: ignore[index]
+        assert raised and raised[2] is not None
+    first = logged[0][2]
+    assert first and isinstance(first[1], ValueError)
 
 
 async def test_each_refusal_of_a_child_is_logged_at_the_threads_level(

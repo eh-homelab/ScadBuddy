@@ -964,7 +964,7 @@ class PrintRunWorkflow(_PlateStarts):
     async def _fail(
         self, input: PrintRunInput, accepted: Accepted, error: PrintRunError
     ) -> PrintRun:
-        record = workflow.start_activity(
+        record: workflow.ActivityHandle[PrintRun] = workflow.start_activity(
             "print_fail",
             FailInput(
                 run_id=accepted.run.id,
@@ -1400,7 +1400,7 @@ class PrintRunWorkflow(_PlateStarts):
         if copy > 1:
             stem = f"{stem}-c{copy}"
         options = planned.options
-        hand = workflow.start_activity(
+        hand: workflow.ActivityHandle[HandedOver] = workflow.start_activity(
             LAN_HAND_OVER_ACTIVITY,
             LanHandOverInput(
                 printer=planned.virtual,

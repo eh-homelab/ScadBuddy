@@ -1147,7 +1147,7 @@ class OrderStore:
             " LEFT JOIN filament_brands b ON b.id = t.brand_id"
             f" WHERE t.archived_at IS NULL ORDER BY t.number{' FOR UPDATE OF t' if lock else ''}"
         ).fetchall()
-        return [ImportType(**(row | {"key": tuple(row["key"])})) for row in rows]
+        return [ImportType(**{**row, "key": tuple(row["key"])}) for row in rows]
 
     def link_type(self, conn: Conn, type_id: UUID, filament_id: str | None) -> None:
         """Make spool type ``type_id`` name book row ``filament_id`` (``None``: none)."""

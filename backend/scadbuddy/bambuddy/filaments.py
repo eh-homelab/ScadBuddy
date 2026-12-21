@@ -42,7 +42,7 @@ import logging
 import math
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from typing import Annotated, Literal, Protocol
+from typing import Annotated, Literal, Protocol, cast
 from uuid import UUID
 
 from fastapi import status
@@ -1401,8 +1401,10 @@ async def gather_plate_options(
     slot_materials: list[SlotMaterial] = []
     if printer_id is not None:
         # Read beside the plates (#2354), and still failing after them.
-        printer = settled(answers[len(plate_ids)])
-        slot_materials = settled(answers[len(plate_ids) + 1]).slot_materials
+        printer = settled(cast("Printer | BaseException", answers[len(plate_ids)]))
+        slot_materials = settled(
+            cast("InventoryRemain | BaseException", answers[len(plate_ids) + 1])
+        ).slot_materials
 
     return [
         build_options(

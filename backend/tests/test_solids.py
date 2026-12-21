@@ -297,7 +297,7 @@ async def test_a_second_colour_failing_at_once_is_logged_not_lost(
             model, CustomizerSchema(), {}, colours, work, config=Config(solid_concurrency=2)
         )
 
-    logged = [r.exc_info[1] for r in caplog.records if r.exc_info is not None]
+    logged = [r.exc_info[1] for r in caplog.records if r.exc_info]
     assert len(logged) == 1
     assert {str(raised.value), str(logged[0])} == {"first broke", "second broke"}
 
