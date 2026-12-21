@@ -39,6 +39,8 @@ ACTIVITY: Key[ActivityComponent] = Key("activity")
 
 
 def _build(core: Core, components: Components) -> ActivityComponent:
+    from scadbuddy.flows.component import FLOWS
+
     ops = components.get(OPERATIONS)
     index = ActivityIndex(
         core.projection.pool, events=transactional_events(core.events), metrics=core.metrics
@@ -46,6 +48,8 @@ def _build(core: Core, components: Components) -> ActivityComponent:
     core.projection.activity = index
     ops.store.activity = index
     core.print_runs.store.activity = index  # `PrintCommands.store`, as `api/outputs.py` reads it
+    # Built by the operations above (`flows/operations.py` `_kinds`), so no cycle (#11115).
+    components.get(FLOWS).store.activity = index
     loaded: list[tuple[float, KindRegistry]] = []
 
     def kinds() -> KindRegistry:

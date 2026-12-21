@@ -140,7 +140,9 @@ func Traceparent(ctx context.Context) *string {
 }
 
 // upsert is upsert_in's write, not a repair's, under a savepoint. The row keeps the trace
-// of its first write, as upsert_in does.
+// of its first write, as upsert_in does. A row whose attribution names a flow run takes
+// that run's own row (index.py FLOW_RUN_PREFIX) as its parent, which a later write keeps
+// (#11115).
 func upsert(ctx context.Context, tx pgx.Tx, row *Row) (written bool, err error) {
 	err = pgx.BeginFunc(ctx, tx, func(sp pgx.Tx) error {
 		// The event log's lock before the row (#3221).
@@ -153,7 +155,8 @@ func upsert(ctx context.Context, tx pgx.Tx, row *Row) (written bool, err error) 
 			VALUES ($1, $2, $3, $4, $5, NULL, '{}', $6::jsonb, 'ai_operations', $7, $8, $9, $11,
 			CASE WHEN $10::boolean THEN now() END)
 			ON CONFLICT (id) DO UPDATE SET kind = EXCLUDED.kind, subject = EXCLUDED.subject,
-			status = EXCLUDED.status, title = EXCLUDED.title, parent_id = EXCLUDED.parent_id,
+			status = EXCLUDED.status, title = EXCLUDED.title,
+			parent_id = coalesce(EXCLUDED.parent_id, activity.parent_id),
 			facets = EXCLUDED.facets, detail = EXCLUDED.detail, source = EXCLUDED.source,
 			source_id = EXCLUDED.source_id, workflow_id = EXCLUDED.workflow_id,
 			run_id = EXCLUDED.run_id, traceparent = coalesce(activity.traceparent, EXCLUDED.traceparent),
@@ -172,7 +175,8 @@ func upsert(ctx context.Context, tx pgx.Tx, row *Row) (written bool, err error) 
 		}
 		if err := sp.QueryRow(ctx, `UPDATE activity SET principal = coalesce(principal, $1),
 			session = coalesce(session, $2), via_tool = coalesce(via_tool, $3),
-			flow_run = coalesce(flow_run, $4)
+			flow_run = coalesce(flow_run, $4::text),
+			parent_id = coalesce(parent_id, 'flow_run:' || $4::text)
 			WHERE id = $5 RETURNING principal`,
 			row.Principal, row.Session, row.ViaTool, row.FlowRun, row.ID).Scan(&principal); err != nil {
 			return err

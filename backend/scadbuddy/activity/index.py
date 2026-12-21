@@ -79,6 +79,9 @@ _AGENT_STATUS: dict[str, ActivityStatus] = {
 #: Stored-setting defaults (``activity_ttl_seconds``, ``activity_repair_window_seconds``).
 ACTIVITY_TTL_DEFAULT = 30 * 86400.0
 ACTIVITY_REPAIR_WINDOW_DEFAULT = 86400.0
+#: A flow run's own row is this and the run's id (`flows/activity.py` `row_of`). A row whose
+#: attribution names a flow run takes that run's row as its `parent_id` (#11115).
+FLOW_RUN_PREFIX = "flow_run:"
 #: How far inside the TTL the repair window stays (`main.py` `_sweep_activity_logged`).
 ACTIVITY_PRUNE_MARGIN = 3600.0
 DEFAULT_LIMIT = 50
@@ -244,6 +247,8 @@ class _RepairSource:
     columns: str
     build: Callable[[Any], ActivityRow]
     key: str = "r.id"
+    #: Who the restored row names, from the same source row; None leaves it unattributed.
+    attribution: Callable[[Any], Attribution] | None = None
     created: str = "r.created_at"
     finished: str = "r.finished_at"
 
@@ -267,14 +272,17 @@ class ActivityIndex:
         *,
         attribution: Attribution | None = None,
         restore: bool = False,
+        reopen: bool = False,
     ) -> bool:
         """Write ``row`` in the caller's transaction, under a savepoint: a failure is
         logged and counted, and the caller's own write still commits (Review Focus 4).
         A callable is built inside the guard, so a read or a mapping that raises cannot
         abort the source's write either. ``restore`` is the repair's write: it takes the
         row's ``created_at``/``finished_at`` (the source's, never now()) and touches only
-        a placeholder, so a row another writer landed meanwhile is left alone. True when
-        a row was written."""
+        a placeholder, so a row another writer landed meanwhile is left alone. ``reopen``
+        lets an unfinished write move a finished row back, for a source whose own row can
+        start again and whose writes are ordered under its row lock (a flow run's Reset).
+        True when a row was written."""
         activity_id = row.id if isinstance(row, ActivityRow) else None
         try:
             with conn.transaction():
@@ -311,10 +319,12 @@ class ActivityIndex:
                     else ", finished_at = CASE WHEN %(finished)s"
                     " THEN coalesce(activity.finished_at, now()) END"
                 )
-                # A late or retried write never reopens a finished row.
+                # A late or retried write never reopens a finished row, unless `reopen`.
                 guard = (
                     " WHERE activity.source = ''"
                     if restore
+                    else ""
+                    if reopen
                     else " WHERE activity.finished_at IS NULL OR EXCLUDED.finished_at IS NOT NULL"
                 )
                 found = conn.execute(
@@ -334,10 +344,14 @@ class ActivityIndex:
                         vals=sql.SQL(", ").join(sql.Placeholder(c) for c in _WRITTEN),
                         sets=sql.SQL(", ").join(
                             # A row keeps the trace of its first write (#9489): a later
-                            # one (an operation's end, on a worker) can be in another.
+                            # one (an operation's end, on a worker) can be in another. A
+                            # write that names no parent keeps the one the attribution
+                            # gave (#11115).
                             sql.SQL(
                                 "{c} = coalesce(activity.{c}, EXCLUDED.{c})"
                                 if c == "traceparent"
+                                else "{c} = coalesce(EXCLUDED.{c}, activity.{c})"
+                                if c == "parent_id"
                                 else "{c} = EXCLUDED.{c}"
                             ).format(c=sql.Identifier(c))
                             for c in _WRITTEN
@@ -359,13 +373,15 @@ class ActivityIndex:
                     found = conn.execute(
                         "UPDATE activity SET principal = coalesce(principal, %s),"
                         " session = coalesce(session, %s), via_tool = coalesce(via_tool, %s),"
-                        " flow_run = coalesce(flow_run, %s)"
+                        " flow_run = coalesce(flow_run, %s),"
+                        " parent_id = coalesce(parent_id, %s)"
                         " WHERE id = %s RETURNING principal",
                         (
                             attribution.principal,
                             attribution.session,
                             attribution.via_tool,
                             attribution.flow_run,
+                            _run_parent(attribution.flow_run),
                             row.id,
                         ),
                     ).fetchone()
@@ -409,19 +425,20 @@ class ActivityIndex:
             # again finds it attributed, and fans out no event for it (#3566).
             changed = conn.execute(
                 "INSERT INTO activity (id, kind, principal, session, via_tool, flow_run,"
-                " status, title, source, source_id)"
-                " VALUES (%s, '', %s, %s, %s, %s, 'queued', '', '', '')"
+                " parent_id, status, title, source, source_id)"
+                " VALUES (%s, '', %s, %s, %s, %s, %s, 'queued', '', '', '')"
                 " ON CONFLICT (id) DO UPDATE SET"
                 " principal = coalesce(activity.principal, EXCLUDED.principal),"
                 " session = coalesce(activity.session, EXCLUDED.session),"
                 " via_tool = coalesce(activity.via_tool, EXCLUDED.via_tool),"
-                " flow_run = coalesce(activity.flow_run, EXCLUDED.flow_run)"
+                " flow_run = coalesce(activity.flow_run, EXCLUDED.flow_run),"
+                " parent_id = coalesce(activity.parent_id, EXCLUDED.parent_id)"
                 " WHERE (activity.principal IS NULL AND EXCLUDED.principal IS NOT NULL)"
                 " OR (activity.session IS NULL AND EXCLUDED.session IS NOT NULL)"
                 " OR (activity.via_tool IS NULL AND EXCLUDED.via_tool IS NOT NULL)"
                 " OR (activity.flow_run IS NULL AND EXCLUDED.flow_run IS NOT NULL)"
                 " RETURNING id",
-                (activity_id, principal, session, via_tool, flow_run),
+                (activity_id, principal, session, via_tool, flow_run, _run_parent(flow_run)),
             ).fetchone()
             if changed is not None and self.events is not None:
                 self.events.publish_in(
@@ -560,6 +577,9 @@ class ActivityIndex:
     def _repair(self, window: float) -> int:
         from scadbuddy.bambuddy.activity import row_of as print_row_of
         from scadbuddy.bambuddy.runs import PrintRun
+        from scadbuddy.flows.activity import attribution_of
+        from scadbuddy.flows.activity import row_of as flow_run_row_of
+        from scadbuddy.flows.models import TERMINAL, Run
         from scadbuddy.operations.activity import row_of as operation_row_of
         from scadbuddy.operations.store import Operation
         from scadbuddy.print_watch.activity import lan_row_of
@@ -640,6 +660,19 @@ class ActivityIndex:
                 key="r.id::text",
                 created="r.seen_at",
                 finished="r.seen_at",
+            ),
+            # #11115: a flow run's own row. The run keeps no end time: a finished run's
+            # last write is its end.
+            _RepairSource(
+                FLOW_RUN_PREFIX,
+                "workflow_runs",
+                "r.id, r.definition_id, r.version, r.name, r.status, r.result,"
+                " r.workflow_id, r.workflow_run_id, r.started_by, r.created_at, r.updated_at,"
+                f" CASE WHEN r.status IN ({', '.join(repr(s) for s in sorted(TERMINAL))})"
+                " THEN r.updated_at END AS finished_at",
+                lambda f: timed(flow_run_row_of(Run.model_validate(f)), f),
+                finished="r.updated_at",
+                attribution=lambda f: attribution_of(f["started_by"]),
             ),
         ]
         restored = 0
@@ -741,7 +774,10 @@ class ActivityIndex:
             # is held to commit, and one transaction over the whole pass would hold every
             # publisher up until its end.
             for row in found:
-                restored += self.upsert_in(conn, partial(build, row), restore=True)
+                attribution = None if source.attribution is None else source.attribution(row)
+                restored += self.upsert_in(
+                    conn, partial(build, row), attribution=attribution, restore=True
+                )
         return restored
 
     async def get(self, activity_id: str) -> ActivityRow | None:
@@ -886,6 +922,11 @@ class ActivityIndex:
                 ).fetchall()
                 counted[column] = [Count(r["value"], r["count"]) for r in found]
         return Counts(counted["principal"], counted["via_tool"], counted["subject"])
+
+
+def _run_parent(flow_run: str | None) -> str | None:
+    """The activity id of the flow run's own row, the parent of a row it made (#11115)."""
+    return None if flow_run is None else f"{FLOW_RUN_PREFIX}{flow_run}"
 
 
 async def attribute_request(index: ActivityIndex, activity_id: str) -> None:

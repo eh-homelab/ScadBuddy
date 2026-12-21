@@ -10,6 +10,7 @@ import pytest
 from starlette.datastructures import Headers
 
 from scadbuddy.activity.index import ActivityIndex
+from scadbuddy.activity.models import ActivityRow
 from scadbuddy.api.operations import _author
 from scadbuddy.bambuddy.activity import row_of as run_row_of
 from scadbuddy.bambuddy.print_run import PrintRunResult
@@ -107,9 +108,36 @@ async def test_an_operation_a_flow_run_made_names_the_run(
         None,
         "run-1",
     )
+    # #11115: under the run's own row, which a later write that names no parent keeps.
+    assert got.parent_id == "flow_run:run-1"
     await store.finish(op.id, result={"ok": True})
     got = await index.get("operation:o1")
     assert got is not None and got.status == "succeeded" and got.flow_run == "run-1"
+    assert got.parent_id == "flow_run:run-1"
+
+
+async def test_a_flow_runs_attributed_step_is_a_child_of_the_run(index: ActivityIndex) -> None:
+    """#11115: a route's attribution (`attribute_request`) comes before the source's write;
+    the step stays under the run's row through the source's writes, and the run lists it."""
+    await index.attribute(
+        "render:j1", principal="user:a", session=None, via_tool=None, flow_run="run-1"
+    )
+    with index.pool.connection() as conn:
+        for status in ("running", "succeeded"):
+            assert index.upsert_in(
+                conn,
+                ActivityRow(
+                    id="render:j1",
+                    kind="render",
+                    status=status,
+                    title="Render lid",
+                    source="render_jobs",
+                    source_id="j1",
+                ),
+            )
+    got = await index.get("render:j1")
+    assert got is not None and (got.status, got.parent_id) == ("succeeded", "flow_run:run-1")
+    assert [row.id for row in await index.children("flow_run:run-1")] == ["render:j1"]
 
 
 async def test_operation_without_activity_index_still_inserts(jobs: JobProjection) -> None:
