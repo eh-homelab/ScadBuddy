@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math/big"
 	"regexp"
 	"slices"
@@ -259,11 +260,11 @@ func UpdateMoveKind(ctx context.Context, tx pgx.Tx, id string, patch wire.MoveKi
 		}
 		k.Fields = patch.Fields
 	}
-	if patch.UnitStatus != nil && !slices.Contains(k.Tracking, "unit") {
+	if patch.UnitStatus.Value != nil && !slices.Contains(k.Tracking, "unit") {
 		return wire.MoveKind{}, badInput(noUnitStatus)
 	}
-	if patch.UnitStatus != nil {
-		k.UnitStatus = patch.UnitStatus
+	if patch.UnitStatus.Set {
+		k.UnitStatus = patch.UnitStatus.Value
 	}
 	// A kind whose tracking no longer names units keeps no unit status.
 	if !slices.Contains(k.Tracking, "unit") {
@@ -273,7 +274,7 @@ func UpdateMoveKind(ctx context.Context, tx pgx.Tx, id string, patch wire.MoveKi
 	if err := checkUnitStatus(effect, k.Tracking, k.UnitStatus); err != nil {
 		return wire.MoveKind{}, err
 	}
-	if k.UnitStatus != nil && patch.UnitStatus != nil {
+	if k.UnitStatus != nil && patch.UnitStatus.Value != nil {
 		if err := unitStatus(ctx, tx, *k.UnitStatus, patch.UnitStatusLabel, k.Label); err != nil {
 			return wire.MoveKind{}, err
 		}
@@ -533,9 +534,11 @@ type replacedLot struct {
 // lot of qty (origin move); one counted in units gets count new units (origin move), or one
 // per replaced unit. Stock it replaces (replaces_lot_id, replaces_unit_ids: the item's
 // own) gives its cost and place, so a like-for-like swap keeps the stock's value; else
-// unit_cost_minor, in the shop currency, or a cost unknown. Refusals: item_not_found,
-// lot_not_found, unit_not_found, location_not_found, bad_quantity, bad_input,
-// bad_move_details and recordable's.
+// unit_cost_minor, in the shop currency, or a cost unknown. Only stock that left with an out
+// move of a configured kind is replaced, and only once: 409 not_replaceable (more of the lot
+// than left and is not replaced yet, or a unit that did not leave) or already_replaced (a
+// unit). Other refusals: item_not_found, lot_not_found, unit_not_found, location_not_found,
+// bad_quantity, bad_input, bad_move_details and recordable's.
 func RecordInMove(ctx context.Context, tx pgx.Tx, itemID string, in wire.MoveIn, by json.RawMessage) (wire.MoveInResult, error) {
 	if err := checkMoveText(in.Note); err != nil {
 		return wire.MoveInResult{}, err
@@ -578,6 +581,24 @@ func RecordInMove(ctx context.Context, tx pgx.Tx, itemID string, in wire.MoveIn,
 	return inUnits(ctx, tx, sub.Item, k, in, given, details, by)
 }
 
+// replaceableQty is how much of lot $1 an in move may still replace: what left it with out
+// moves of a configured kind, less what in moves replaced. A move that a reversal names
+// counts for neither.
+const replaceableQty = `SELECT (coalesce(sum(-m.qty) FILTER (WHERE m.lot_id = $1::uuid AND k.effect = 'out'
+	AND NOT k.system), 0) - coalesce(sum(m.qty) FILTER (WHERE m.replaces_lot_id = $1::uuid), 0))::text
+	FROM stock_moves m JOIN stock_move_kinds k ON k.id = m.kind
+	WHERE (m.lot_id = $1::uuid OR m.replaces_lot_id = $1::uuid)
+	AND NOT EXISTS (SELECT 1 FROM stock_moves r WHERE r.reverses_move_id = m.id)`
+
+// unitReplaceable says whether unit $1 left with an out move of a configured kind, and
+// whether an in move replaced it already. A move that a reversal names counts for neither.
+const unitReplaceable = `SELECT
+	coalesce(bool_or(m.unit_id = $1::uuid AND k.effect = 'out' AND NOT k.system), false),
+	coalesce(bool_or(m.replaces_unit_id = $1::uuid), false)
+	FROM stock_moves m JOIN stock_move_kinds k ON k.id = m.kind
+	WHERE (m.unit_id = $1::uuid OR m.replaces_unit_id = $1::uuid)
+	AND NOT EXISTS (SELECT 1 FROM stock_moves r WHERE r.reverses_move_id = m.id)`
+
 func inLot(ctx context.Context, tx pgx.Tx, item wire.Item, k wire.MoveKind, in wire.MoveIn, given *big.Rat,
 	details json.RawMessage, by json.RawMessage) (wire.MoveInResult, error) {
 	if in.Count != nil || in.ReplacesUnitIDs != nil {
@@ -601,8 +622,8 @@ func inLot(ctx context.Context, tx pgx.Tx, item wire.Item, k wire.MoveKind, in w
 		}
 		var owner, costText string
 		err := tx.QueryRow(ctx, `SELECT item_id::text, unit_cost_minor::text, cost_unknown, cost_currency,
-			foreign_unit_cost_minor::text, location_id::text FROM stock_lots WHERE id = $1::uuid`, id).Scan(&owner,
-			&costText, &from.unknown, &from.currency, &from.foreign, &from.place)
+			foreign_unit_cost_minor::text, location_id::text FROM stock_lots WHERE id = $1::uuid FOR UPDATE`,
+			id).Scan(&owner, &costText, &from.unknown, &from.currency, &from.foreign, &from.place)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return wire.MoveInResult{}, lotNotFound(id)
 		}
@@ -611,6 +632,15 @@ func inLot(ctx context.Context, tx pgx.Tx, item wire.Item, k wire.MoveKind, in w
 		}
 		if owner != item.ID {
 			return wire.MoveInResult{}, badInput("the lot replaced is another item's: %s", id)
+		}
+		var leftText string
+		if err := tx.QueryRow(ctx, replaceableQty, id).Scan(&leftText); err != nil {
+			return wire.MoveInResult{}, err
+		}
+		if left := numeric(leftText); qty.Cmp(left) > 0 {
+			return wire.MoveInResult{}, moveKindRefused("not_replaceable", fmt.Sprintf(
+				"%s of the lot left with a move of a configured kind and is not replaced yet, less than %s: %s",
+				text(left), text(qty), id))
 		}
 		from.cost = numeric(costText)
 		in.ReplacesLotID = &id
@@ -682,7 +712,7 @@ func inUnits(ctx context.Context, tx pgx.Tx, item wire.Item, k wire.MoveKind, in
 			r := replacedUnit{id: &id}
 			var owner, costText string
 			err := tx.QueryRow(ctx, `SELECT item_id::text, name, cost_minor::text, cost_unknown, location_id::text
-				FROM stock_units WHERE id = $1::uuid FOR SHARE`, id).Scan(&owner, &r.name, &costText, &r.unknown, &r.place)
+				FROM stock_units WHERE id = $1::uuid FOR UPDATE`, id).Scan(&owner, &r.name, &costText, &r.unknown, &r.place)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return wire.MoveInResult{}, unitNotFound(id)
 			}
@@ -691,6 +721,17 @@ func inUnits(ctx context.Context, tx pgx.Tx, item wire.Item, k wire.MoveKind, in
 			}
 			if owner != item.ID {
 				return wire.MoveInResult{}, badInput("the unit replaced is another item's: %s", id)
+			}
+			var left, replaced bool
+			if err := tx.QueryRow(ctx, unitReplaceable, id).Scan(&left, &replaced); err != nil {
+				return wire.MoveInResult{}, err
+			}
+			if replaced {
+				return wire.MoveInResult{}, moveKindRefused("already_replaced", "a move replaced the unit already: "+id)
+			}
+			if !left {
+				return wire.MoveInResult{}, moveKindRefused("not_replaceable",
+					"the unit did not leave with a move of a configured kind: "+id)
 			}
 			r.cost = numeric(costText)
 			news = append(news, r)

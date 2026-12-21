@@ -766,7 +766,9 @@ export const inventoryTools = [
       'stock to `item_id`: a new lot of `qty`, `count` new units (one when absent), or one unit per ' +
       "`replaces_unit_ids`. Stock it replaces (`replaces_lot_id`, `replaces_unit_ids`, the item's own) gives the new " +
       "stock its cost and place, so a like-for-like swap keeps the stock's value; else `unit_cost_minor` in the shop's " +
-      'currency, or a cost unknown. A returned-and-replaced pack is a `returned` move of what went back, then a ' +
+      'currency, or a cost unknown. Only stock that left with an `out` move of a configured kind is replaced, and ' +
+      'only once: 409 `not_replaceable` (more of the lot than is left to replace, or a unit that did not leave), ' +
+      '`already_replaced` (a unit replaced before). A returned-and-replaced pack is a `returned` move of what went back, then a ' +
       '`replaced` move that names it. `details` must fit the kind\'s `fields` (422 `bad_move_details`). `at` (ISO 8601 ' +
       'with a time zone) back-dates it, never before the stock\'s last move. 409 `move_kind_archived`, ' +
       '`move_kind_not_applicable` (its tracking or item kinds), `wrong_effect` (an `in` kind on a lot or unit, or an ' +

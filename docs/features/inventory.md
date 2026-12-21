@@ -608,9 +608,13 @@ for a unit of a kind under `printer`, or one that already names a printer.
   (`inventory.ItemMove`) brings a new lot or new units in, of origin `move`. Stock an in move
   replaces (`replaces_lot_id`, `replaces_unit_ids`, the item's own) gives the new stock its
   cost and place, so a like-for-like swap keeps the stock's value; the move names it in
-  `replaces_lot_id` or `replaces_unit_id`. `at` back-dates a move, never before the stock's
+  `replaces_lot_id` or `replaces_unit_id`. Only stock that left with an out move of a
+  configured kind is replaced, and only once: the replaced lot or unit is locked `FOR UPDATE`,
+  and an in move may replace at most what left the lot and no move has replaced yet (a move a
+  reversal names counts for neither). `at` back-dates a move, never before the stock's
   last move. The refusals: 409 `move_kind_system`, `move_kind_archived`, `wrong_effect`,
-  `move_kind_not_applicable`, `unit_not_in_stock`; 422 `bad_move_details`
+  `move_kind_not_applicable`, `unit_not_in_stock`, `not_replaceable` (more of the lot than is
+  left to replace, or a unit that did not leave), `already_replaced` (a unit); 422 `bad_move_details`
   (`store/move_kinds.go`).
 - **The open lock and the lock order.** Two callers that both find no lot must not both open
   one. Every lot insert (`receive_in`, `_open_lots`) first takes a transaction advisory lock
