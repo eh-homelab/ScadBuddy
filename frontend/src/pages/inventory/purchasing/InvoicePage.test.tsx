@@ -424,6 +424,32 @@ describe('the invoice page', () => {
       expect(within(lines).queryByRole('button', { name: 'Make it stock, line 2' })).not.toBeInTheDocument()
     })
 
+    it('adopts a spool on no invoice line for a filament item (#11185)', async () => {
+      const draft = await createInvoice({ supplier_id: SUPPLIER.BAMBU, invoice_date: '2026-11-16', currency: 'USD', subtotal: '20', total: '20', lines: [{ description: 'PLA Basic Jade White', quantity: 1, unit_price: '20', kind: 'expense' }] })
+      const done = await confirmInvoice(draft.id)
+      let body: Record<string, unknown> | null = null
+      server.events.on('request:start', async ({ request }) => {
+        if (request.method === 'POST' && request.url.endsWith('/kind')) body = (await request.clone().json()) as Record<string, unknown>
+      })
+      const { user } = render(done.id)
+      await heading()
+      await user.click(await screen.findByRole('button', { name: 'Make it stock, line 1' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Make line 1 stock' })
+      await user.click(within(dialog).getByRole('combobox', { name: 'Item, line 1' }))
+      await user.type(screen.getByPlaceholderText('Search items'), 'Jade')
+      await user.click(await screen.findByRole('option', { name: /Jade White/ }))
+      await user.click(await within(dialog).findByRole('button', { name: 'Adopts existing stock, line 1' }))
+      const list = await screen.findByRole('dialog', { name: 'Adopts existing spools, line 1' })
+      // S-1 is on a confirmed invoice's line; S-6 is on none and has no type, so it may take Jade White.
+      expect(within(list).queryByRole('checkbox', { name: /S-1\b/ })).toBeNull()
+      await user.click(await within(list).findByRole('checkbox', { name: /S-6\b/ }))
+      await user.click(within(list).getByRole('button', { name: 'Done' }))
+      expect(within(dialog).getByRole('button', { name: 'Adopts existing stock, line 1' })).toHaveTextContent('Adopts spools (1)')
+      await user.click(within(dialog).getByRole('button', { name: 'Make it stock' }))
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Make line 1 stock' })).not.toBeInTheDocument())
+      expect(body).toMatchObject({ kind: 'stock', item_id: T.JADE, adopt_ids: [spoolId(6)] })
+    })
+
     it("shows the server's refusal in the form", async () => {
       const draft = await createInvoice({ supplier_id: SUPPLIER.AMAZON, invoice_date: '2026-11-16', currency: 'USD', subtotal: '60', total: '60', lines: [{ description: 'Spare nozzle', quantity: 1, unit_price: '60', kind: 'expense' }] })
       const done = await confirmInvoice(draft.id)
