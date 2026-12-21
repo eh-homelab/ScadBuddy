@@ -494,6 +494,12 @@ export class SessionDirectory {
   readonly #monitors = new Map<string, number>()
   /** The conflicts a placement's pulls have named, by path: the record's sha256 and the directory's at the time. */
   readonly #named = new WeakMap<Placement, Map<string, string>>()
+  /**
+   * The record files a placement could not read (`unavailable`) and left an older copy of here, by
+   * path: that copy's sha256. A pull takes it as the turn's start for that path, so the copy is
+   * not named as the turn's change, and the record's bytes replace it while the turn leaves it.
+   */
+  readonly #stale = new WeakMap<Placement, Map<string, string>>()
   /** Evictions refused while the session was busy: each runs once it is not, unless a placement came first. */
   readonly #evictWanted = new Set<string>()
   /** Whether a session's row still stands; without it (tests), every session's does. */
@@ -663,6 +669,7 @@ export class SessionDirectory {
     // a directory cannot be both, so the file is left out here and out of the base, and no
     // write-back can read its absence as a deletion. The tools and the panel still reach it.
     const parents = new Set(record.flatMap((f) => f.path.split('/').slice(0, -1).map((_, i, segments) => segments.slice(0, i + 1).join('/'))))
+    const stale = new Map<string, string>()
     for (const file of record) {
       if (unsynced.has(file.path) || parents.has(file.path)) continue
       const there = found.files.get(file.path)
@@ -677,7 +684,10 @@ export class SessionDirectory {
       } catch (err) {
         // A blob that cannot be read now (workspace store.ts `unavailable`): left out of the
         // base, so the write-back cannot replace or delete the record's file over it.
-        if (err instanceof WorkspaceError) continue
+        if (err instanceof WorkspaceError) {
+          if (current && 'bytes' in current) stale.set(file.path, sha256(current.bytes))
+          continue
+        }
         throw err
       }
       if (!read) continue
@@ -692,6 +702,7 @@ export class SessionDirectory {
       'scadbuddy.workspace.unsynced': unsynced.size,
     })
     const placement = { sessionId, dir, base }
+    if (stale.size > 0) this.#stale.set(placement, stale)
     this.#last.set(sessionId.toLowerCase(), placement)
     return placement
   }
@@ -796,7 +807,8 @@ export class SessionDirectory {
   /**
    * Brings what changed in the record since the placement, or the last pull, into the directory
    * during the turn (#8360): before each sandbox command and each native file tool. A file the
-   * turn has not changed (its sha256 is still the base's) takes the record's newer bytes, or goes
+   * turn has not changed (its sha256 is still the base's, or still that of the older copy a
+   * placement left because it could not read the record's) takes the record's newer bytes, or goes
    * with the record's delete; a new record file takes its path while the turn has nothing there.
    * Where the turn changed the file as well, the turn's copy stays and the path is in `conflicts`.
    */
@@ -833,12 +845,14 @@ export class SessionDirectory {
     const held = new Set(record.map((f) => f.path))
     // As `#place`: a file named as another file's directory stays out of the directory and the base.
     const parents = new Set(record.flatMap((f) => f.path.split('/').slice(0, -1).map((_, i, segments) => segments.slice(0, i + 1).join('/'))))
+    const stale = this.#stale.get(placement)
     for (const file of record) {
-      const was = base.get(file.path)
+      const was = base.get(file.path) ?? stale?.get(file.path)
       if (parents.has(file.path) || was === file.sha256) continue
       const here = await entryAt(dir, file.path)
       if (here.kind === 'file' && here.sha256 === file.sha256) {
         base.set(file.path, file.sha256)
+        stale?.delete(file.path)
         continue
       }
       // The turn's own change since the base (or its own new file, or something else in the way).
@@ -857,6 +871,7 @@ export class SessionDirectory {
       if (!read) continue
       await writeInside(dir, file.path, read.bytes)
       base.set(file.path, read.sha256)
+      stale?.delete(file.path)
       out.written.push(file.path)
     }
     for (const [rel, digest] of [...base]) {
