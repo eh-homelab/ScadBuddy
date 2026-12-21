@@ -331,7 +331,10 @@ opens every one and seals it again byte for byte).
   process. A session's working directory is `<SCADBUDDY_SESSION_DIR>/<id>/` (see the workspace
   below); a turn whose transcript last ran in another directory (a fork's first) is told so in
   its prompt (`sessions/directoryNote.ts`, #5867). Spans: `agent.turn` (with `scadbuddy.continuation` on a continued placement),
-  `agent.turn.spawn` (`warm.outcome`), `agent.turn.release`, the turn's span of each call with
+  `agent.turn.spawn` (`warm.outcome`), `agent.turn.release`, the session directory's
+  `agent.workspace.fill` and `agent.workspace.pull` (`workspace/directory.ts`) and the sandbox's
+  `agent.sandbox.sync_in` and `agent.sandbox.sync_back` (`sandbox/client.ts`), each with the
+  counts of the files it moved and, for a pull, its conflicts (#8360), the turn's span of each call with
   `scadbuddy.eager` (above), and each ToolCall's
   `agent.tool/<name>` with `scadbuddy.task_queue`, which `deploy/grafana/scadbuddy-agent.json`
   charts; a flow run's call (a `flow-<id>` workflow's ScadBuddy tool or `turn:` activity) has the

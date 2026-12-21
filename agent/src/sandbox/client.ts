@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { Agent, type Dispatcher, fetch } from 'undici'
+import { withSpan } from '../telemetry/trace.js'
 import { dirBytes, dirFileSha256, dirFiles, readDirFile, removeDirFile, writeDirFile } from '../workspace/directory.js'
 import {
   type ExecResult,
@@ -630,12 +631,33 @@ async function pullChanges(
  * background slot's writes are never overwritten by an older session copy. Returns the pod's
  * manifest as it is then.
  */
-export async function syncIn(
+export function syncIn(
   client: SandboxClient,
   dir: string,
   limits: SyncLimits,
   kept: Kept = new Map(),
   base: ReadonlyMap<string, string> | null = null,
+): Promise<SyncedIn> {
+  return withSpan('agent.sandbox.sync_in', {}, async (span) => {
+    const sent = { put: 0, deleted: 0 }
+    const out = await syncInFiles(client, dir, limits, kept, base, sent)
+    span.setAttributes({
+      'scadbuddy.sandbox.sent': sent.put,
+      'scadbuddy.sandbox.deleted': sent.deleted,
+      'scadbuddy.sandbox.not_sent': out.notSent.length,
+      'scadbuddy.sandbox.pulled': out.pulled?.written.length ?? 0,
+    })
+    return out
+  })
+}
+
+async function syncInFiles(
+  client: SandboxClient,
+  dir: string,
+  limits: SyncLimits,
+  kept: Kept,
+  base: ReadonlyMap<string, string> | null,
+  sent: { put: number; deleted: number },
 ): Promise<SyncedIn> {
   const local = await localManifest(dir, limits, kept)
   const remote = await checkedManifest(client)
@@ -650,12 +672,14 @@ export async function syncIn(
       if (there.has(rel)) {
         await client.delete(rel)
         there.delete(rel)
+        sent.deleted++
       }
       continue
     }
     if (there.get(rel) !== entry.sha256) {
       await client.put(rel, entry.bytes)
       there.set(rel, entry.sha256)
+      sent.put++
     }
   }
   for (const rel of [...there.keys()]) {
@@ -663,6 +687,7 @@ export async function syncIn(
     if (local.get(rel) === undefined) {
       await client.delete(rel)
       there.delete(rel)
+      sent.deleted++
     }
   }
   return { files: there, truncated: remote.truncated, unsynced: new Set(remote.unsynced), notSent, ...(pull ? { pulled: pull.back, overwritten: pull.overwritten } : {}) }
@@ -701,7 +726,19 @@ async function localState(dir: string, rel: string, limits: SyncLimits): Promise
  * pod and is recorded in `kept`. A path the command made that never syncs is named in `left` too.
  * A truncated manifest removes nothing.
  */
-export async function syncBack(client: SandboxClient, dir: string, before: SyncedIn, limits: SyncLimits, kept: Kept = new Map()): Promise<SyncBack> {
+export function syncBack(client: SandboxClient, dir: string, before: SyncedIn, limits: SyncLimits, kept: Kept = new Map()): Promise<SyncBack> {
+  return withSpan('agent.sandbox.sync_back', {}, async (span) => {
+    const out = await syncBackFiles(client, dir, before, limits, kept)
+    span.setAttributes({
+      'scadbuddy.sandbox.brought_back': out.written.length,
+      'scadbuddy.sandbox.removed': out.removed.length,
+      'scadbuddy.sandbox.left': out.left.length,
+    })
+    return out
+  })
+}
+
+async function syncBackFiles(client: SandboxClient, dir: string, before: SyncedIn, limits: SyncLimits, kept: Kept): Promise<SyncBack> {
   const after = await checkedManifest(client)
   const out: SyncBack = { written: [], removed: [], left: [] }
   for (const path of after.bad) out.left.push({ path, reason: 'it is not a workspace path that syncs' })

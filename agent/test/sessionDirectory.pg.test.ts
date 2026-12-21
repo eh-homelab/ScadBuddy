@@ -20,6 +20,7 @@ import { TEST_DATABASE_URL, TEST_DATABASE_URL_ENV, throwawayDatabase } from './s
 import { browser, manager, scriptedRunner } from './support/sessions.js'
 import { PgSessionPresence } from './support/sql/sessionPresence.js'
 import { hostStores } from './support/agentSessions.js'
+import { flushTracing, resetTracing, testTracing } from './support/tracing.js'
 
 // A session's working directory as a working copy of its workspace (plan 2026-10-13 Step 9.5,
 // decision Q5, workspace/directory.ts): SessionFiles is the record; a placement fills the
@@ -273,6 +274,29 @@ describe.skipIf(skip !== undefined)(`a session's working directory${skip ? ` (sk
     expect((await dirs.pull(turn)).conflicts).toEqual(['a.txt'])
     expect((await dirs.pull(turn)).conflicts).toEqual([])
     dirs.done(turn)
+  })
+
+  it('records the fill and each pull as spans, with their counts (#8360)', async () => {
+    const spans = testTracing()
+    await resetTracing()
+    const id = await session()
+    const dirs = new SessionDirectory(files, await root())
+    for (const name of ['a.txt', 'b.txt', 'c.txt']) await files.write(ws(id), name, Buffer.from(name))
+    const turn = await dirs.place(id)
+    await writeFile(path.join(turn.dir, 'c.txt'), 'the turn wrote c')
+    await files.write(ws(id), 'a.txt', Buffer.from('the panel wrote a'))
+    await files.write(ws(id), 'c.txt', Buffer.from('the panel wrote c'))
+    await files.delete(ws(id), 'b.txt')
+    await dirs.pull(turn)
+    dirs.done(turn)
+    await flushTracing()
+    const named = (name: string) => spans.getFinishedSpans().filter((span) => span.name === name)
+    expect(named('agent.workspace.fill').map((span) => span.attributes)).toEqual([
+      { 'scadbuddy.workspace.files': 3, 'scadbuddy.workspace.filled': 3, 'scadbuddy.workspace.removed': 0, 'scadbuddy.workspace.unsynced': 0 },
+    ])
+    expect(named('agent.workspace.pull').map((span) => span.attributes)).toEqual([
+      { 'scadbuddy.workspace.pulled': 1, 'scadbuddy.workspace.removed': 1, 'scadbuddy.workspace.conflicts': 1 },
+    ])
   })
 
   it('a panel upload during the turn is in the directory at the next pull, before any placement (#8360)', async () => {

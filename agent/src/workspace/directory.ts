@@ -4,6 +4,8 @@ import { chmod, lstat, mkdir, open, readdir, realpath, rm, stat, utimes } from '
 import path from 'node:path'
 import type { SessionPresence } from '../sessions/presence.js'
 import { isUuid } from '../harness/uuid.js'
+import { withSpan } from '../telemetry/trace.js'
+import type { Span } from '@opentelemetry/api'
 import { DEFAULT_WORKSPACE_MAX_BYTES, sha256, type WorkspaceFiles, WORKSPACE_PATH_MAX, WorkspaceError, type WorkspaceErrorCode, WORKSPACE_MAX_FILES, type WorkspaceRef } from './store.js'
 
 // A session's working directory, Claude Code's `cwd` (plan 2026-10-13 Step 9.5, #4773 R3,
@@ -620,7 +622,12 @@ export class SessionDirectory {
     }
   }
 
-  async #place(sessionId: string): Promise<Placement> {
+  /** `#fill` in its span, `agent.workspace.fill`, with the counts of what it did. */
+  #place(sessionId: string): Promise<Placement> {
+    return withSpan('agent.workspace.fill', {}, (span) => this.#fill(sessionId, span))
+  }
+
+  async #fill(sessionId: string, span: Span): Promise<Placement> {
     const dir = this.dirOf(sessionId)
     // What changed here since the last sync goes to the record first: compared by sha256 against
     // that base, so a record changed elsewhere since still wins (expectedSha256).
@@ -634,7 +641,12 @@ export class SessionDirectory {
     const monitored = this.#monitors.has(id)
     await ensureDir(dir)
     const [record, found] = await Promise.all([this.#files.list(ws(sessionId)), walk(dir)])
-    if (!monitored) for (const stray of found.strays) await rm(stray, { recursive: true, force: true })
+    let removed = 0
+    let filled = 0
+    if (!monitored) {
+      for (const stray of found.strays) await rm(stray, { recursive: true, force: true })
+      removed += found.strays.length
+    }
     const base = new Map<string, string>()
     for (const rel of unsynced) {
       const was = last?.base.get(rel)
@@ -642,7 +654,10 @@ export class SessionDirectory {
     }
     const held = new Set(record.map((f) => f.path))
     for (const [rel, abs] of found.files) {
-      if (!held.has(rel) && !unsynced.has(rel) && !monitored) await rm(abs, { force: true })
+      if (!held.has(rel) && !unsynced.has(rel) && !monitored) {
+        await rm(abs, { force: true })
+        removed++
+      }
     }
     // A file named as another file's directory (a record from before the write refused it, store.ts):
     // a directory cannot be both, so the file is left out here and out of the base, and no
@@ -668,7 +683,14 @@ export class SessionDirectory {
       if (!read) continue
       await writeInside(dir, file.path, read.bytes)
       base.set(file.path, read.sha256)
+      filled++
     }
+    span.setAttributes({
+      'scadbuddy.workspace.files': record.length,
+      'scadbuddy.workspace.filled': filled,
+      'scadbuddy.workspace.removed': removed,
+      'scadbuddy.workspace.unsynced': unsynced.size,
+    })
     const placement = { sessionId, dir, base }
     this.#last.set(sessionId.toLowerCase(), placement)
     return placement
@@ -779,7 +801,17 @@ export class SessionDirectory {
    * Where the turn changed the file as well, the turn's copy stays and the path is in `conflicts`.
    */
   pull(placement: Placement): Promise<Pull> {
-    return this.#serial(placement.sessionId, () => this.#pull(placement))
+    return this.#serial(placement.sessionId, () =>
+      withSpan('agent.workspace.pull', {}, async (span) => {
+        const out = await this.#pull(placement)
+        span.setAttributes({
+          'scadbuddy.workspace.pulled': out.written.length,
+          'scadbuddy.workspace.removed': out.removed.length,
+          'scadbuddy.workspace.conflicts': out.conflicts.length,
+        })
+        return out
+      }),
+    )
   }
 
   async #pull(placement: Placement): Promise<Pull> {
