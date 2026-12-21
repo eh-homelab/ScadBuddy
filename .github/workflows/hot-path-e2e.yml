@@ -9,8 +9,8 @@
 # No job here is a required check: none is in ci.yml's `CI Summary` needs (plan
 # decision 6). The `stack` job runs weekly and on demand, never on a PR: it builds three
 # images and prints twice. On a PR that touches the `paths` below (e2e-stack/, the
-# backend, this file) only `fakes` runs: the two fakes' own tests and ruff and mypy over
-# them (#4187), a minute's work.
+# backend, .github/scripts/apt-install.sh, this file) only `fakes` runs: the two fakes'
+# own tests and ruff and mypy over them (#4187), a minute's work.
 #
 # #4541: the backend's tests that drive a native run against the fake printer
 # (`tests/test_print_native_workflow.py`, `tests/api/test_hot_path_native.py`, among them
