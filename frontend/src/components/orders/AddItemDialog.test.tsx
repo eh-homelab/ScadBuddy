@@ -6,6 +6,7 @@ import { BOOKMARK_SLUG, DOLLHOUSE_SLUG, MAZE_SLUG, outputs as fixtureOutputs } f
 import { addMockOutput, resetMockState } from '../../mocks/handlers'
 import { setLibrarySearchServed } from '../../mocks/features/librarySearch'
 import { ORDER_ACCEPTED, ORDER_DRAFT } from '../../mocks/features/orders/state'
+import { addToQueryBox } from '../../test/queryBox'
 import { choose } from '../../test/select'
 import { renderPage } from '../../test/utils'
 import { AddItemDialog } from './AddItemDialog'
@@ -101,7 +102,7 @@ describe('AddItemDialog (#4251)', () => {
     expect(await offered()).toEqual(['keychain-reagan.3mf'])
   })
 
-  it('adds a past print, filtered by printer, status and name (#4777)', async () => {
+  it('adds a past print, filtered by status, name and time (#4777, #10950)', async () => {
     const add = vi.spyOn(api, 'addOrderItem')
     const listed = vi.spyOn(api, 'listFarmArchives')
     const onClose = vi.fn()
@@ -109,15 +110,21 @@ describe('AddItemDialog (#4251)', () => {
     const dialog = screen.getByRole('dialog', { name: 'Add item' })
     await user.click(within(dialog).getByRole('button', { name: 'Past prints' }))
     const list = await within(dialog).findByRole('list', { name: 'Past prints' })
-    await waitFor(() => expect(within(list).getAllByRole('button')).toHaveLength(5))
+    // One row per job: Benchy's archived copy folds into it, its cancelled try is hidden.
+    await waitFor(() => expect(list.children).toHaveLength(5))
     expect(within(dialog).getByRole('button', { name: 'Add item' })).toBeDisabled()
-    await choose(user, within(dialog).getByRole('combobox', { name: 'Status' }), 'Failed')
-    await waitFor(() => expect(within(list).getAllByRole('button')).toHaveLength(1))
-    await choose(user, within(dialog).getByRole('combobox', { name: 'Status' }), 'Any status')
-    await user.type(within(dialog).getByLabelText('Search past prints'), 'name tag')
-    await waitFor(() => expect(within(list).getAllByRole('button')).toHaveLength(2))
-    // The route's own filters go to the route.
-    await user.type(within(dialog).getByLabelText('From'), '2026-11-02')
+    await addToQueryBox(user, 'Search past prints', 'status:cancelled ')
+    await waitFor(() => expect(list.children).toHaveLength(1))
+    expect(within(list).getByTestId('past-9106')).toBeInTheDocument()
+    await user.click(within(dialog).getByRole('button', { name: 'Clear filters' }))
+    await addToQueryBox(user, 'Search past prints', 'name tag')
+    await waitFor(() => expect(list.children).toHaveLength(2))
+    // The time range goes to the route by day.
+    await user.click(within(dialog).getByRole('button', { name: 'Any time' }))
+    const from = screen.getByLabelText('From')
+    await user.clear(from)
+    await user.type(from, '2026-11-02 00:00Z')
+    await user.click(screen.getByRole('button', { name: 'Apply time range' }))
     await waitFor(() => expect(listed).toHaveBeenLastCalledWith({ date_from: '2026-11-02' }, { limit: 50 }))
     await user.click(await within(dialog).findByTestId('past-9102'))
     await user.click(within(dialog).getByRole('button', { name: 'Add item' }))

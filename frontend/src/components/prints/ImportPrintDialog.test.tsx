@@ -33,7 +33,7 @@ describe('ImportPrintDialog', () => {
   it('lists only the archives no print link names', async () => {
     renderPage(<ImportPrintDialog open onOpenChange={() => {}} />)
     const list = await screen.findByRole('list', { name: 'Past prints' })
-    await waitFor(() => expect(within(list).getAllByRole('button')).toHaveLength(2))
+    await waitFor(() => expect(list.children).toHaveLength(2))
     expect(within(list).getByTestId('past-9104')).toHaveTextContent('Benchy')
     expect(within(list).getByTestId('past-9105')).toHaveTextContent('Vase')
   })

@@ -14,10 +14,10 @@ describe('past prints mock (#4777)', () => {
 
   it('lists the archives with the route filters', async () => {
     const all = await api.listFarmArchives({}, { limit: 50 })
-    expect(all.map((a) => a.id)).toEqual([9105, 9104, 9103, 9102, 9101])
+    expect(all.map((a) => a.id)).toEqual([9105, 9104, 9107, 9103, 9106, 9102, 9101])
     expect((await api.listFarmArchives({ printer_id: 2 })).map((a) => a.id)).toEqual([9105])
     expect((await api.listFarmArchives({ project_id: 7 })).map((a) => a.id)).toEqual([9104])
-    expect((await api.listFarmArchives({}, { limit: 2, offset: 1 })).map((a) => a.id)).toEqual([9104, 9103])
+    expect((await api.listFarmArchives({}, { limit: 2, offset: 1 })).map((a) => a.id)).toEqual([9104, 9107])
   })
 
   it('makes an archive the item of what printed it, else of its native copy', async () => {
