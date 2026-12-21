@@ -784,7 +784,7 @@ const LOT_NOTES: Partial<Record<Lot['origin'], string>> = {
   move: 'Brought in by a move',
 }
 
-/** The built-in kinds' labels; a kind added in Settings reads by its id (#7925). */
+/** The built-in kinds' labels; a kind people added reads by its id (#7925). */
 const MOVE_LABELS: Record<string, string> = {
   receive: 'Received',
   use: 'Used',
