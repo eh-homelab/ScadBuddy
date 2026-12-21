@@ -29,7 +29,6 @@ function specArchiveUnitsMax(): number {
   return max
 }
 
-/** Prices one slot of the slice dialog with a filament other than its spool's, in the modal. */
 /** An order item's last slice quote, whose setup a new quote opens on (#9476). */
 function lastSliceQuote(): Quote {
   return {
@@ -60,6 +59,7 @@ function lastSliceQuote(): Quote {
   } as unknown as Quote
 }
 
+/** Prices one slot of the slice dialog with a filament other than its spool's, in the modal. */
 async function priceWith(user: ReturnType<typeof renderPage>['user'], slot: HTMLElement, name: RegExp) {
   await user.click(within(slot).getByRole('checkbox', { name: 'Price with this spool' }))
   const picker = await screen.findByRole('dialog', { name: /^Price slot \d+ with$/ })

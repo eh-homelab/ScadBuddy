@@ -315,6 +315,40 @@ describe('the type page', () => {
     expect(screen.getByRole('button', { name: 'Discard changes' })).toBeEnabled()
   })
 
+  it('takes the saved value of a field not typed into while the type is read again, so only the typed field is unsaved (#11178)', async () => {
+    let reads = 0
+    let release: () => void = () => undefined
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    server.use(
+      http.get('/api/v1/filament/types/:id', async () => {
+        reads += 1
+        // The page's first read answers; the read after the save waits.
+        if (reads > 1) await held
+        return undefined
+      }),
+    )
+    const { user } = render(`/filament/types/${T.JADE}`)
+    const name = await screen.findByLabelText('Colour name')
+    const was = (name as HTMLInputElement).value
+    // The save sends the name trimmed, so the saved name has no trailing spaces.
+    await user.type(name, '  ')
+    await user.click(screen.getByRole('button', { name: 'Save type' }))
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Saved'))
+    expect(reads).toBe(2)
+    const note = screen.getByLabelText('Note')
+    const noteWas = (note as HTMLTextAreaElement).value
+    await user.type(note, 'z')
+    release()
+    await waitFor(() => expect(name).toHaveValue(was))
+    expect(note).toHaveValue(`${noteWas}z`)
+    expect(screen.getByRole('button', { name: 'Discard changes' })).toBeEnabled()
+    // Undoing the note's edit leaves nothing unsaved.
+    await user.type(note, '{Backspace}')
+    expect(screen.getByRole('button', { name: 'Discard changes' })).toBeDisabled()
+  })
+
   it('clears the subtype when the material changes to one it does not belong to', async () => {
     const { user } = render(`/filament/types/${T.JADE}`)
     await code()
