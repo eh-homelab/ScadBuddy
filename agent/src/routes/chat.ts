@@ -7,6 +7,7 @@ import { contextFrom } from '../telemetry/trace.js'
 import type { TabHub } from '../bridge/hub.js'
 import type { OriginPolicy } from '../http/origins.js'
 import { type AttachmentRef, AttachmentError, type Attachments, type ResolvedAttachment } from '../attachments/store.js'
+import { attachmentContext } from '../attachments/files.js'
 import { type ClientMessage, parseClientFrame, renderPageContext } from '../sessions/clientProtocol.js'
 import { checkedImages } from '../sessions/images.js'
 import { uniqueScans } from '../sessions/tagScans.js'
@@ -456,6 +457,8 @@ export class ChatConnection {
           const attached = await this.resolveAttachments(message.images)
           const images = attached ? { images: attached.map((a) => a.image) } : {}
           const tagScans = message.tagScans ? { tagScans: uniqueScans(message.tagScans) } : {}
+          // Where the attachments are in the workspace (attachments/files.ts, #8360).
+          const noted = attachmentContext(this.attachments, context, attached)
           // The turn is the browser's child when the frame names its span,
           // else a root (spec 2026-10-01 §4); a malformed one is ignored.
           const parent = contextFrom(message.traceparent)
@@ -464,7 +467,7 @@ export class ChatConnection {
               this.sessions.start(this.principal, {
                 origin: 'chat',
                 prompt: message.text,
-                context,
+                context: noted,
                 ...images,
                 ...tagScans,
                 ...(message.browser ? { browser: message.browser } : {}),
@@ -486,7 +489,7 @@ export class ChatConnection {
           // Before the turn starts, so its first browser_* call already finds this tab.
           this.pairTab(id)
           // While a turn runs, the message waits in the session's queue (#6386): its `session.queue` event says so.
-          await otelContext.with(parent, () => this.sessions.send(id, this.principal, message.text, { context, ...images, ...tagScans, queue: true }))
+          await otelContext.with(parent, () => this.sessions.send(id, this.principal, message.text, { context: noted, ...images, ...tagScans, queue: true }))
           await this.claim(id, attached)
           return
         }

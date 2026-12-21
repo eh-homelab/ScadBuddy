@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto'
 import { Hono } from 'hono'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { AttachmentStore } from './support/sql/attachments.js'
+import { SessionFiles } from './support/sql/sessionFiles.js'
+import { attachmentPath, AttachmentsWithFiles } from '../src/attachments/files.js'
 import type { Database } from './support/database.js'
 import { originPolicy } from '../src/http/origins.js'
 import { ATTACHMENTS_PATH, registerAttachmentRoutes } from '../src/routes/attachments.js'
@@ -10,7 +12,7 @@ import type { SessionManager } from '../src/sessions/manager.js'
 import type { ServerEvent } from '../src/sessions/protocol.js'
 import { frontendClientMessages } from './support/frontendProtocol.js'
 import { TEST_DATABASE_URL, TEST_DATABASE_URL_ENV, throwawayDatabase } from './support/postgres.js'
-import { agentA, browser, manager, scriptedRunner, tempPaths } from './support/sessions.js'
+import { agentA, browser, manager, promptText, scriptedRunner, tempPaths } from './support/sessions.js'
 import { AGENT_SESSIONS_SKIP, agentSessions } from './support/agentSessions.js'
 
 // #1941: the panel uploads an image when it is attached, and a user.message
@@ -342,6 +344,40 @@ describe.skipIf((skip !== undefined) || AGENT_SESSIONS_SKIP !== '')(`attachments
       expect(images()).toHaveLength(1)
       expect(await db.sql`SELECT 1 FROM ai_attachments WHERE id = ${id}`).toHaveLength(0)
       expect(await m.blob(session.id, NAME, browser)).toMatchObject({ mediaType: 'image/png' })
+    })
+
+    describe('as workspace files (#8360)', () => {
+      it("writes a claimed attachment to the session's workspace at attachments/<name>, and the turn names the path", async () => {
+        const files = new SessionFiles(db.sql)
+        const { id } = await store.put(browser, image)
+        const pushed = prompts.length
+        const out: ServerEvent[] = []
+        const connection = new ChatConnection(m, (e) => out.push(e), { attachments: new AttachmentsWithFiles(store, files), snapshotMs: 60_000 })
+        await connection.open()
+        const { clientMessage } = await frontendClientMessages()
+        await connection.receive(JSON.stringify(clientMessage({ type: 'user.message', text: 'what is this?', context: { route: '/' }, images: [{ kind: 'attachment', id }] })))
+        await expect.poll(() => prompts.length, { timeout: 15_000 }).toBe(pushed + 1)
+        await expect.poll(() => out.some((e) => e.type === 'session.started'), { timeout: 15_000 }).toBe(true)
+        connection.close()
+        const sessionId = (out.find((e) => e.type === 'session.started') as { sessionId: string }).sessionId
+        expect(promptText(prompts.at(-1)!)).toContain(attachmentPath(NAME))
+        const file = await files.read({ kind: 'session', sessionId }, attachmentPath(NAME))
+        expect(file).toMatchObject({ mediaType: 'image/png', sha256: sha(PNG) })
+        expect(Buffer.from(file!.bytes).equals(PNG)).toBe(true)
+        // The blob copy the transcript reloads by name is kept.
+        expect(await m.blob(sessionId, NAME, browser)).toMatchObject({ mediaType: 'image/png' })
+      })
+
+      it('keeps the blob copy when the workspace refuses the file, and the claim names the path', async () => {
+        const { session } = await m.start(browser, { origin: 'chat' })
+        const [attached] = await store.resolve(browser, [{ kind: 'attachment', id: (await store.put(browser, image)).id }])
+        const refusing = { write: () => Promise.reject(new Error('the workspace is full')) }
+        await expect(new AttachmentsWithFiles(store, refusing).claim(session.id, browser, [attached!])).rejects.toThrow(
+          `${attachmentPath(NAME)}: the workspace is full`,
+        )
+        expect(await m.blob(session.id, NAME, browser)).toMatchObject({ mediaType: 'image/png' })
+        expect(await db.sql`SELECT 1 FROM ai_attachments WHERE id = ${attached!.id}`).toHaveLength(0)
+      })
     })
   })
 })
