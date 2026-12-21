@@ -179,8 +179,9 @@ read in the page's snapshot (#11028, #11035).
 An item moves to another kind in place with `POST /inventory/items/{item_id}/kind` (the
 activity `inventory.ItemKindChange`, `store/items.go` `ChangeKind`, #9289). It keeps its id,
 number, lots, units, moves, offers, invoice links and properties. The new kind must have the
-same tracking and uom (422 `kind_counting_differs`) and the same special type (422
-`kind_special_differs`), and the item must meet its schema (422
+same tracking and uom (422 `kind_counting_differs`), the same special type (422
+`kind_special_differs`) and the same nature, role and billing (422 `kind_class_differs`: the
+stock handlers are chosen by the class), and the item must meet its schema (422
 `missing_required_properties`). Its steps are resolved over the new kind's chain.
 
 An item's attributes are entity properties, files and links (`entities/`): the item, lot and

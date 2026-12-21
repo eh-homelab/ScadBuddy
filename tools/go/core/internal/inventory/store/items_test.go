@@ -1021,7 +1021,7 @@ func TestAnItemChangesItsKindInPlace(t *testing.T) {
 	}
 }
 
-func TestAKindChangeIsRefusedAcrossCountingSpecialOrName(t *testing.T) {
+func TestAKindChangeIsRefusedAcrossCountingSpecialClassOrName(t *testing.T) {
 	pool, s, k := testdb.New(t), itemStore(), kindStore()
 	change := func(id, kind string) error {
 		_, err := inTx(t, pool, func(ctx context.Context, tx pgx.Tx) (wire.Item, error) {
@@ -1039,6 +1039,12 @@ func TestAKindChangeIsRefusedAcrossCountingSpecialOrName(t *testing.T) {
 	nozzle := must(createItem(t, pool, s, wire.ItemInput{KindID: "nozzle", Name: "0.4 nozzle"}))
 	must(createKind(t, pool, k, wire.KindInput{ID: "machine", Name: "Machine", ParentID: ptr("durable"), SpecialType: ptr("printer")}))
 	refusal(t, change(nozzle.ID, "machine"), 422, "kind_special_differs")
+	// #11243: the same counting and special type, but a consumable, whose units come under
+	// another handler.
+	must(createKind(t, pool, k, wire.KindInput{ID: "hand_tool_11243", Name: "Hand tool", ParentID: ptr("durable")}))
+	must(createKind(t, pool, k, wire.KindInput{ID: "cartridge_11243", Name: "Cartridge", ParentID: ptr("consumable"), Counting: ptr("unit")}))
+	wrench := must(createItem(t, pool, s, wire.ItemInput{KindID: "hand_tool_11243", Name: "Wrench"}))
+	refusal(t, change(wrench.ID, "cartridge_11243"), 422, "kind_class_differs")
 
 	must(createItem(t, pool, s, wire.ItemInput{KindID: "ams_part", Name: "m3 NUT"}))
 	refusal(t, change(nut.ID, "ams_part"), 409, "item_exists")

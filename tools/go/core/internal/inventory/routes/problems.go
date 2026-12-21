@@ -66,7 +66,7 @@ var Codes = map[string]int{
 	"unknown_entity_kind": 422, "steps_invalid": 422, "class_changed": 422, "class_open": 422,
 	"class_invalid": 422, "bad_input": 422, "bad_limit": 422,
 	"missing_required_properties": 422, "bad_property_value": 422, "relation_target_refused": 422,
-	"kind_counting_differs": 422, "kind_special_differs": 422,
+	"kind_counting_differs": 422, "kind_special_differs": 422, "kind_class_differs": 422,
 	"bad_invoice_ref": 422, "bad_proposed_item": 422, "mixed_line_tax": 422, "invoice_math": 422,
 	"invoice_out_of_range": 422, "link_consumer_twice": 422, "bad_shopping_ref": 422, "cost_too_high": 422,
 	// 500: an activity that Temporal closed without an answer (an operation's error only).

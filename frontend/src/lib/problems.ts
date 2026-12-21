@@ -127,6 +127,7 @@ const INVENTORY_MESSAGES: Record<string, string> = {
   relation_target_refused: 'A service term covers only a unit or an item. Remove the other entry.',
   kind_counting_differs: 'That kind counts its items another way. Choose a kind with the same tracking and unit.',
   kind_special_differs: 'That kind is of another special type. Choose a kind of the same type.',
+  kind_class_differs: 'That kind is another class of thing (consumable, durable or service). Choose a kind of the same class.',
   // 500
   inventory_activity_failed: 'The change stopped before it finished. Check the item before you try again.',
   // 503
