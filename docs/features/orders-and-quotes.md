@@ -103,7 +103,8 @@ the dialog lets the person pick the other one for this print:
 - `absorb` (the default): the item keeps the customer's agreed price. The new quote becomes
   the accepted quote with the agreed quote's unit price and total, its own cost, and
   `absorbed_minor`, what its slice priced over the agreed total (`store.py`
-  `price_requote`). Job cost and profit use the new cost.
+  `price_requote`). Job cost and profit use the new cost. Its lines stay the slice's, so
+  they add up to the quoted price, not to the total; the quote view says so beside them.
 - `update_charge`: the new quote's own price is the item's charge. The customer is not
   told: the dialog says so and links to the order page's customer card, where the shop
   sends the order link or a mail.
@@ -111,9 +112,11 @@ the dialog lets the person pick the other one for this print:
 Either way the accept records `quote.requote_priced` with the agreed, quoted and charged
 totals (`Lifecycle._price_requote`). The quote accept route takes `price_policy` too, and a
 settings re-quote accepted with none takes the stored setting; a policy on any other quote
-is refused `price_not_requote`. Over the thin-margin threshold (`orders_thin_margin_percent`)
-the dialog warns, as the quote warnings do, and does not block. An item in production (an
-earlier attempt failed) takes the same path, a library file item included.
+is refused `price_not_requote`. Below the thin-margin threshold (`orders_thin_margin_percent`),
+or below cost, the dialog warns, as the quote warnings do, and does not block. An item in
+production (an earlier attempt failed) takes the same path, a library file item included.
+The check before the 202 refuses `print_in_flight` while a print of the item is in flight
+(`Lifecycle.check_settings_requote`).
 
 ### Duplicate customers (#8701)
 
