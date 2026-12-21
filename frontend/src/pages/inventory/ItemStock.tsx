@@ -139,6 +139,8 @@ export function LotStock({ item, offers, money, moved, version, onChanged }: { i
   const [recostRunning, setRecostRunning] = useState<string | null>(null)
   const [counting, setCounting] = useState<string | null>(null)
   const [lotCount, setLotCount] = useState<LotCounted | null>(null)
+  // Moves at each clear of the lot count's summary, so a count that answers after one shows no line (#11260).
+  const lotCountClears = useRef(0)
   // Ends the follow of a re-cost's 202 when the page goes.
   const leaving = useRef(new AbortController())
   useEffect(() => {
@@ -168,17 +170,33 @@ export function LotStock({ item, offers, money, moved, version, onChanged }: { i
     }
   }
 
+  function dropLotCount() {
+    lotCountClears.current += 1
+    setLotCount(null)
+  }
+
   function done() {
     setOpen(null)
-    setLotCount(null)
+    dropLotCount()
     onChanged()
   }
 
   // A lot count's summary says what that count changed; another stock form opened after it
-  // may change the lot again, so the summary goes (#11241).
+  // may change the lot again, so the summary goes (#11241), also when the count answers later (#11260).
   function openForm(action: Open) {
-    setLotCount(null)
+    dropLotCount()
     setOpen(action)
+  }
+
+  // Called as a lot's count is sent: its answer closes that lot's form only, and shows the
+  // summary only when nothing cleared it meanwhile.
+  function startLotCount(lotId: string) {
+    const clears = lotCountClears.current
+    return (result: LotCounted) => {
+      setCounting((now) => (now === lotId ? null : now))
+      if (lotCountClears.current === clears) setLotCount(result)
+      onChanged()
+    }
   }
 
   const columns: Column<Lot>[] = [
@@ -270,13 +288,13 @@ export function LotStock({ item, offers, money, moved, version, onChanged }: { i
         editing === lot.id ? null : (
           <span className="flex flex-wrap gap-1">
             <Button size="xs" variant="ghost" disabled={!money.currency} onClick={() => {
-                setLotCount(null)
+                dropLotCount()
                 setEditing(lot.id)
               }}>
               Edit cost
             </Button>
             <Button size="xs" variant={counting === lot.id ? 'outline' : 'ghost'} aria-label={`Count the lot received on ${dayText(lot.received_at)}`} aria-expanded={counting === lot.id} onClick={() => {
-                setLotCount(null)
+                dropLotCount()
                 setCounting(counting === lot.id ? null : lot.id)
               }}>
               Count
@@ -311,11 +329,7 @@ export function LotStock({ item, offers, money, moved, version, onChanged }: { i
           item={item}
           lot={countedLot}
           onCancel={() => setCounting(null)}
-          onCounted={(result) => {
-            setCounting(null)
-            setLotCount(result)
-            onChanged()
-          }}
+          onStart={() => startLotCount(countedLot.id)}
         />
       )}
       {lotCount && <LotCountSummary result={lotCount} uom={item.uom} />}
@@ -589,7 +603,7 @@ interface LotCounted {
  * #8586 — one lot's count (`POST /inventory/lots/{id}/adjust`): its on hand becomes the count,
  * with one `adjust` move of the difference at the lot's cost, and none when the count matches.
  */
-function LotCountForm({ item, lot, onCancel, onCounted }: { item: Item; lot: Lot; onCancel: () => void; onCounted: (result: LotCounted) => void }) {
+function LotCountForm({ item, lot, onCancel, onStart }: { item: Item; lot: Lot; onCancel: () => void; onStart: () => (result: LotCounted) => void }) {
   const id = useId()
   const [count, setCount] = useState('')
   const [note, setNote] = useState('')
@@ -602,6 +616,7 @@ function LotCountForm({ item, lot, onCancel, onCounted }: { item: Item; lot: Lot
     if (!note.trim()) return setError('Say why the count changed.')
     const body = { on_hand: parsed, note: note.trim() }
     setError(null)
+    const onCounted = onStart()
     try {
       const answer = await press((o) => inventoryApi.adjustLot(lot.id, body, o), ['adjustLot', lot.id, body])
       onCounted({ received_at: lot.received_at, before: dec(lot.on_hand), after: dec(answer.on_hand) })

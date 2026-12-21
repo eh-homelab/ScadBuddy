@@ -528,6 +528,56 @@ describe('ItemPage: a lot count and an offer edit (#8586)', () => {
     expect(screen.queryByText(/went from 200 to 180 on hand/)).toBeNull()
   })
 
+  async function countLot(user: ReturnType<typeof render>['user'], count: string) {
+    const row = await screen.findByTestId(`lot-row-${INVENTORY.HOOK_LOT}`)
+    await user.click(within(row).getByRole('button', { name: /^Count the lot received on/ }))
+    const form = screen.getByRole('form', { name: /^Count the lot received on/ })
+    await user.type(within(form).getByLabelText(/^Count of this lot/), count)
+    await user.type(within(form).getByLabelText('Why it changed'), 'Shelf count')
+    await user.click(within(form).getByRole('button', { name: 'Save count' }))
+  }
+
+  it('shows no line for a lot count that answers after another stock form opened (#11260)', async () => {
+    const real = inventoryApi.adjustLot
+    let release = () => {}
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    const spy = vi.spyOn(inventoryApi, 'adjustLot').mockImplementation(async (...args) => {
+      await gate
+      return real(...args)
+    })
+    try {
+      const { user } = render(INVENTORY.HOOK)
+      await countLot(user, '180')
+      await waitFor(() => expect(spy).toHaveBeenCalled())
+      await user.click(screen.getByRole('button', { name: 'Use' }))
+      release()
+      await waitFor(() => expect(bodyOf('adjustLot')).toEqual([{ on_hand: '180', note: 'Shelf count' }]))
+      await waitFor(() => expect(screen.queryByRole('form', { name: /^Count the lot/ })).toBeNull())
+      expect(screen.getByRole('form', { name: 'Use some' })).toBeInTheDocument()
+      expect(screen.queryByText(/went from 200 to 180 on hand/)).toBeNull()
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it("drops a lot count's line when the lot is counted again (#11260)", async () => {
+    const { user } = render(INVENTORY.HOOK)
+    await countLot(user, '180')
+    expect(await screen.findByText(/went from 200 to 180 on hand/)).toBeInTheDocument()
+    const row = screen.getByTestId(`lot-row-${INVENTORY.HOOK_LOT}`)
+    await user.click(within(row).getByRole('button', { name: /^Count the lot received on/ }))
+    expect(screen.queryByText(/went from 200 to 180 on hand/)).toBeNull()
+  })
+
+  it("drops a lot count's line when a lot's cost is edited (#11260)", async () => {
+    const { user } = render(INVENTORY.HOOK)
+    await countLot(user, '180')
+    expect(await screen.findByText(/went from 200 to 180 on hand/)).toBeInTheDocument()
+    const row = screen.getByTestId(`lot-row-${INVENTORY.HOOK_LOT}`)
+    await user.click(within(row).getByRole('button', { name: 'Edit cost' }))
+    expect(screen.queryByText(/went from 200 to 180 on hand/)).toBeNull()
+  })
+
   it('edits an offer and sends only the fields that changed', async () => {
     const { user } = render(INVENTORY.HOOK)
     const offers = await screen.findByRole('table', { name: 'Offers' })
