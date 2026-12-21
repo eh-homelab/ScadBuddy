@@ -508,6 +508,26 @@ describe('ItemPage: a lot count and an offer edit (#8586)', () => {
     expect(inventoryMock.moves.some((m) => m.kind === 'adjust')).toBe(false)
   })
 
+  it("drops a lot count's line once a Use changes the stock after it (#11241)", async () => {
+    const { user } = render(INVENTORY.HOOK)
+    const row = await screen.findByTestId(`lot-row-${INVENTORY.HOOK_LOT}`)
+    await user.click(within(row).getByRole('button', { name: /^Count the lot received on/ }))
+    const form = screen.getByRole('form', { name: /^Count the lot received on/ })
+    await user.type(within(form).getByLabelText(/^Count of this lot/), '180')
+    await user.type(within(form).getByLabelText('Why it changed'), 'Shelf count')
+    await user.click(within(form).getByRole('button', { name: 'Save count' }))
+    expect(await screen.findByText(/went from 200 to 180 on hand/)).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Use' }))
+    expect(screen.queryByText(/went from 200 to 180 on hand/)).toBeNull()
+    const use = screen.getByRole('form', { name: 'Use some' })
+    await user.type(within(use).getByLabelText('Quantity'), '5')
+    await user.type(within(use).getByLabelText('Reason'), 'test print')
+    await user.click(within(use).getByRole('button', { name: 'Use' }))
+    await waitFor(() => expect(screen.getByTestId('item-on-hand')).toHaveTextContent('175'))
+    expect(screen.queryByText(/went from 200 to 180 on hand/)).toBeNull()
+  })
+
   it('edits an offer and sends only the fields that changed', async () => {
     const { user } = render(INVENTORY.HOOK)
     const offers = await screen.findByRole('table', { name: 'Offers' })
