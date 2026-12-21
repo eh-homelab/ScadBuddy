@@ -170,6 +170,15 @@ def test_a_unit_that_left_stock_is_archived(pg_pool: PgPool) -> None:
     assert got is not None and got.archived is True
 
 
+def test_a_unit_whose_service_term_ended_is_archived(pg_pool: PgPool) -> None:
+    """#11244: an ended service term is a unit no longer in use."""
+    with pg_pool.connection() as conn:
+        item_id, _ = _item(conn)
+        _, number = _unit(conn, item_id, status="ended")
+        got = resolve(conn, Code("U", number))
+    assert got is not None and got.archived is True
+
+
 def test_a_spools_unit_has_no_unit_code(pg_pool: PgPool) -> None:
     """#8419: a spool keeps its `S-` code, so its unit's `U-` code names nothing."""
     with pg_pool.connection() as conn:

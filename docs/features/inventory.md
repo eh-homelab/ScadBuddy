@@ -133,7 +133,7 @@ Each kind has a `number` from the sequence `item_kinds_number_seq`
 code, `I-<number>` (#7169), which the same route resolves. A unit has the code
 `U-<number>` (#8419; `stock_units.number`, from `stock_unit_numbers_seq`), and the route
 gives its name (its own, else its item's, then its serial) and marks it archived once it is
-retired, scrapped or sold. A spool's unit has no unit code: the unit's read answers the
+retired, scrapped, sold or ended. A spool's unit has no unit code: the unit's read answers the
 spool's `S-<number>` as its `code`, and its `U-<number>` resolves to nothing. A lot has no
 code. A kind's number is never reused. The kinds that existed before that migration keep their text ids and got numbers
 in `created_at`, then `id` order. A kind made without an id, and a model kind that Go makes

@@ -36,12 +36,13 @@ PREFIXES: dict[str, Lookup] = {
     "K": Lookup("item_kinds", "item_kind"),
     "T": Lookup("filament_spool_types", "spool_type"),
     "I": Lookup("items", "item"),
-    # A unit has no `archived_at`: one that left stock is archived. A spool's unit has the
-    # spool's code, so U-<number> names it not (#8419).
+    # A unit has no `archived_at`: one that left stock, or whose service term ended, is
+    # archived. A spool's unit has the spool's code, so U-<number> names it not (#8419).
+    # Go's copy is `tools/go/core/internal/codes/resolve.go` `prefixes`.
     "U": Lookup(
         "stock_units",
         "unit",
-        archived="status IN ('retired', 'scrapped', 'sold')",
+        archived="status IN ('retired', 'scrapped', 'sold', 'ended')",
         only="NOT EXISTS (SELECT 1 FROM filament_spools s WHERE s.unit_id = stock_units.id)",
     ),
 }

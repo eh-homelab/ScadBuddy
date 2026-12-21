@@ -42,9 +42,9 @@ var prefixes = map[string]lookup{
 	"K": {"item_kinds", "item_kind", "name", "", ""},
 	"T": {"filament_spool_types", "spool_type", "concat_ws(' ', code, colour_name)", "", ""},
 	"I": {"items", "item", "name", "", ""},
-	// A unit has no archived_at: one that left stock is archived. A spool's unit has the
-	// spool's code, so U-<number> names it not (#8419).
-	"U": {"stock_units", "unit", unitName, "status IN ('retired', 'scrapped', 'sold')",
+	// A unit has no archived_at: one that left stock, or whose service term ended, is
+	// archived. A spool's unit has the spool's code, so U-<number> names it not (#8419).
+	"U": {"stock_units", "unit", unitName, "status IN ('retired', 'scrapped', 'sold', 'ended')",
 		"NOT EXISTS (SELECT 1 FROM filament_spools s WHERE s.unit_id = stock_units.id)"},
 }
 
