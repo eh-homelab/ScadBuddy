@@ -36,7 +36,7 @@ const (
 	trim_scale(unit_cost_minor)::text, trim_scale(amount_minor)::text, cost_unknown, needs_review,
 	reverses_move_id::text, reason, order_id, order_item_id, production_run_id::text, print_run_id,
 	entity_id::text, actor`
-	moveColumns = baseMoveColumns + `, details, replaces_lot_id::text, replaces_unit_id::text`
+	moveColumns = baseMoveColumns + `, coalesce(to_jsonb(stock_moves) -> 'details', '{}'::jsonb), to_jsonb(stock_moves) ->> 'replaces_lot_id', to_jsonb(stock_moves) ->> 'replaces_unit_id'`
 )
 
 func scanLot(row pgx.Row) (wire.Lot, error) {
