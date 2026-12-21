@@ -1,7 +1,8 @@
 import path from 'node:path'
 import '@testing-library/jest-dom/vitest'
 import { cleanup, configure, getConfig } from '@testing-library/react'
-import { afterAll, afterEach, beforeAll, expect, vi } from 'vitest'
+import { delay, http } from 'msw'
+import { afterAll, afterEach, beforeAll, beforeEach, expect, vi } from 'vitest'
 import { resetMockState } from './src/mocks/handlers'
 import { server } from './src/mocks/server'
 import { resetDisplayUnit } from './src/lib/units'
@@ -173,3 +174,13 @@ if (!Element.prototype.hasPointerCapture) {
   Element.prototype.releasePointerCapture = () => {}
 }
 if (!Element.prototype.scrollIntoView) Element.prototype.scrollIntoView = () => {}
+
+// SCADBUDDY_SLOW_READS=<ms> answers every mock GET that many milliseconds late. A test that
+// checks a page before its reads land then fails on every run, not only on a loaded runner
+// (#11111). The handler returns nothing, so msw goes on to the real handler after the wait.
+const slowReads = Number(process.env.SCADBUDDY_SLOW_READS ?? 0)
+if (slowReads > 0) {
+  beforeEach(() => {
+    server.use(http.get('*', async () => { await delay(slowReads) }))
+  })
+}
