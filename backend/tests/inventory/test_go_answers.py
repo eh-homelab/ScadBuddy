@@ -66,6 +66,7 @@ MODELS: dict[str, type[BaseModel]] = {
     "GiveBack": MoveList,
     "ItemArchive": Item,
     "ItemCreate": Item,
+    "ItemKindChange": Item,
     "Item": Item,
     "ItemKind": ItemKind,
     "ItemList": ItemList,

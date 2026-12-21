@@ -101,7 +101,7 @@ const kindFields = z.object({
 })
 
 const itemFields = z.object({
-  kind_id: kindId.optional().describe("The item's kind, only when it is added; it never changes"),
+  kind_id: kindId.optional().describe("The item's kind, only when it is added; inventory_item_change_kind moves it"),
   name: z.string().min(1).max(200).refine(noNul, 'no U+0000').optional(),
   manufacturer: text(200).optional(),
   compatible_with: z.array(z.string().min(1).max(100).refine(noNul, 'no U+0000')).max(100).optional().describe('The printer model codes it fits'),
@@ -317,7 +317,7 @@ export const inventoryTools = [
     label: 'Add or edit an inventory item',
     description:
       'Add an item (no `item_id`; `fields` needs `kind_id` and `name`), or edit one: only the `fields` given change, and ' +
-      '`null` clears `life_hours`, `life_months` or `saleable`. The kind never changes. 409 `item_exists` when an ' +
+      '`null` clears `life_hours`, `life_months` or `saleable`. The kind does not change here (inventory_item_change_kind). 409 `item_exists` when an ' +
       'unarchived item of the kind has the name, in any case; 409 `filament_item_refused` for a `filament` kind. Its ' +
       "attributes (a part number, a thread size) are its `properties`, typed by its kind's merged schema " +
       "(inventory_kind_list with `kind_id`). They go in the same request as the item, so the item and its properties " +
@@ -397,6 +397,29 @@ export const inventoryTools = [
       const row = restore
         ? await wrote(backend.POST('/api/v1/inventory/items/{item_id}/restore', { ...path, ...keyed(callKey, 'restore') }), `restore inventory item ${item_id}`)
         : await wrote(backend.POST('/api/v1/inventory/items/{item_id}/archive', { ...path, ...keyed(callKey, 'archive') }), `archive inventory item ${item_id}`)
+      return answer(row, 'item')
+    },
+  }),
+  defineTool({
+    name: 'inventory_item_change_kind',
+    label: "Change an inventory item's kind",
+    description:
+      'Move an item to another kind in place: it keeps its id, number, lots, units, moves, offers, invoice links and ' +
+      "properties. The new kind must count the same way (its tracking and uom, else 422 `kind_counting_differs`) and have " +
+      'the same special type (else 422 `kind_special_differs`). 422 `missing_required_properties` when the item lacks a ' +
+      'property the new kind requires (set it first with inventory_item_upsert); 409 `item_exists` when an unarchived ' +
+      'item of the new kind has its name; 409 `kind_archived`. A move to its own kind writes nothing. Writes ScadBuddy only.' +
+      INVENTORY_UI_PATH_NOTE,
+    input: z.object({ item_id: itemId, kind_id: kindId }),
+    risk: 'write',
+    source: SOURCE,
+    routes: ['POST /api/v1/inventory/items/{item_id}/kind'],
+    summarize: ({ item_id, kind_id }) => `Move inventory item ${item_id} to kind ${kind_id}`,
+    handler: async ({ item_id, kind_id }, { backend, callKey }) => {
+      const row = await wrote(
+        backend.POST('/api/v1/inventory/items/{item_id}/kind', { params: { path: { item_id } }, body: { kind_id }, ...keyed(callKey, 'kind') }),
+        `move inventory item ${item_id} to kind ${kind_id}`,
+      )
       return answer(row, 'item')
     },
   }),

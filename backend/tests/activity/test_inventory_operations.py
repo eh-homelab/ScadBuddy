@@ -31,6 +31,7 @@ ACTIVITIES = (
     "ItemUpdate",
     "ItemArchive",
     "ItemRestore",
+    "ItemKindChange",
     "ReceiveLot",
     "ReceiveUnits",
     "ReceiveTerm",
