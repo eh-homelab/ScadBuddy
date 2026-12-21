@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"math/big"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -85,11 +86,42 @@ func TestCostSharesWeighTheContentsAndPartOfALotBreaksDown(t *testing.T) {
 	}
 }
 
+func TestTheBreakDownMovesNetToZero(t *testing.T) {
+	pool, s := testdb.New(t), itemStore()
+	kit := must(createItem(t, pool, s, wire.ItemInput{KindID: "general_consumable", Name: "Kit"}))
+	var contents []wire.BreakDownContent
+	for _, name := range []string{"A", "B", "C"} {
+		it := must(createItem(t, pool, s, wire.ItemInput{KindID: "general_consumable", Name: name}))
+		contents = append(contents, wire.BreakDownContent{ItemID: it.ID, Qty: "1"})
+	}
+	lot := kitLot(t, pool, kit.ID, "1", "100")
+
+	got := must(breakDown(t, pool, lot, wire.BreakDownInput{Contents: contents}))
+	// 100 in three equal shares: the first takes what the others' rounding leaves (#11239).
+	for i, want := range []string{"33.333334", "33.333333", "33.333333"} {
+		if got.Lots[i].UnitCostMinor != want {
+			t.Fatalf("lot %d cost %s, want %s", i, got.Lots[i].UnitCostMinor, want)
+		}
+	}
+	sum := new(big.Rat)
+	for _, m := range got.Moves {
+		v, ok := new(big.Rat).SetString(m.AmountMinor)
+		if !ok {
+			t.Fatalf("amount %q", m.AmountMinor)
+		}
+		sum.Add(sum, v)
+	}
+	if sum.Sign() != 0 {
+		t.Fatalf("the moves net to %s", sum.FloatString(6))
+	}
+}
+
 func TestABreakDownIsRefused(t *testing.T) {
 	pool, s := testdb.New(t), itemStore()
 	kit := must(createItem(t, pool, s, wire.ItemInput{KindID: "general_consumable", Name: "Kit"}))
 	part := must(createItem(t, pool, s, wire.ItemInput{KindID: "general_consumable", Name: "Part"}))
 	nozzle := must(createItem(t, pool, s, wire.ItemInput{KindID: "nozzle", Name: "0.4 nozzle"}))
+	other := must(createItem(t, pool, s, wire.ItemInput{KindID: "general_consumable", Name: "Other part"}))
 	lot := kitLot(t, pool, kit.ID, "2", "50")
 	one := func(id string, qty wire.Decimal) []wire.BreakDownContent {
 		return []wire.BreakDownContent{{ItemID: id, Qty: qty}}
@@ -110,6 +142,11 @@ func TestABreakDownIsRefused(t *testing.T) {
 	_, err = breakDown(t, pool, lot, wire.BreakDownInput{Contents: one(part.ID, "1.5")})
 	refusal(t, err, 422, "bad_quantity")
 	_, err = breakDown(t, pool, lot, wire.BreakDownInput{Contents: []wire.BreakDownContent{{ItemID: part.ID, Qty: "1", CostShare: dec("0")}}})
+	refusal(t, err, 422, "bad_input")
+	// A share on some contents only (#11239).
+	_, err = breakDown(t, pool, lot, wire.BreakDownInput{Contents: []wire.BreakDownContent{
+		{ItemID: part.ID, Qty: "1", CostShare: dec("2")}, {ItemID: other.ID, Qty: "1"},
+	}})
 	refusal(t, err, 422, "bad_input")
 
 	must(breakDown(t, pool, lot, wire.BreakDownInput{Contents: one(part.ID, "8")}))

@@ -524,8 +524,9 @@ keeps `estimate_unit_cost` and `PartsMoved`. The line numbers below are in that 
 they name another.
 
 A **move** (`stock_moves`) is the only thing that changes stock. Its `qty` is signed. Its
-kinds are `receive`, `use`, `return`, `adjust`, `produce`, `transfer`, `sell`, `retire` and
-`scrap`; phase 2 writes the first four and the unit ones. A move holds a lot or a unit, never
+kinds are `receive`, `use`, `return`, `adjust`, `produce`, `transfer`, `sell`, `retire`,
+`scrap` and `break_down`; phase 2 writes the first four and the unit ones, and a break down
+(#9288) writes `break_down`. A move holds a lot or a unit, never
 both (`stock_moves_one_holder`).
 
 A lot's or unit's `received_at` is the day it came (#7915). A lot receive and a unit receive
@@ -570,15 +571,20 @@ for a unit of a kind under `printer`, or one that already names a printer.
   `item.parts_recosted`.
 - **Break down (#9288).** `POST /inventory/lots/{id}/break-down` ("Break a lot down into its
   contents", activity `inventory.BreakDown`) turns a lot of a kit into lots of what it holds.
-  The body names each content's `item_id` and `qty`, and optionally a `cost_share`; with no
-  share, each content weighs by its quantity. `qty` is the part of the lot to break down
+  The body names each content's `item_id` and `qty`, and optionally a `cost_share` on every
+  content; with no share, each content weighs by its quantity, and a share on some contents
+  only is 422 `bad_input`. `qty` is the part of the lot to break down
   (the whole lot when omitted). The source leaves stock as one `break_down` move at its own
   cost. Each content gets a new lot of origin `break_down` with a `break_down` move in, at
-  its share of that cost, in the source's currency, with the source's receive date. A new
+  its share of that cost, in the source's currency, with the source's receive date. Each unit
+  cost has six places; the content of least quantity with a share above 0 takes what the
+  others' rounding leaves, so the moves net to zero when that rest over its quantity has at
+  most six places. A new
   lot names its source in `source_lot_id` and carries no `invoice_line_id`, so the invoice
   line's stock reads stay on the source lot; a lot read answers the source's line as
   `source_invoice_line_id`. A content that is the source's item, a duplicate, or one counted
-  in units is refused 422 `bad_input` or 409 `wrong_counting`; more than the lot holds is 422
+  in units is refused 422 `bad_input` or 409 `wrong_counting`, and one whose class is not
+  counted 409 `step_not_applicable`; more than the lot holds is 422
   `bad_quantity`, and an empty lot is 409 `lot_empty` (`store/break_down.go`). A unit source
   is not broken down.
 - **The open lock and the lock order.** Two callers that both find no lot must not both open
