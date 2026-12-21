@@ -359,8 +359,9 @@ func (b *Blobs) BeginUpload(ctx context.Context, caller string, kinds map[string
 
 // roomMaxAge is how old a usage snapshot a put's cap check takes far from both caps, and
 // nearCap the share of a cap past which it measures the backend now (store/content.py
-// `ROOM_MAX_AGE`, `NEAR_CAP`, #11193). Within one roomMaxAge, other processes' puts can
-// take the store past a cap by at most nearCap's margin per writing process.
+// `ROOM_MAX_AGE`, `NEAR_CAP`, #11193). Within one roomMaxAge, each other writing
+// process can add up to the gap between the snapshot and nearCap of a cap, so together
+// they can take the store past a cap.
 const (
 	roomMaxAge = 60 * time.Second
 	nearCap    = 0.95

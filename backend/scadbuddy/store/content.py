@@ -89,8 +89,9 @@ USAGE_MAX_AGE = 60.0
 ROOM_MAX_AGE = 60.0
 #: The share of a cap past which a put's check measures the backend now (#11193). The caps
 #: are checked, not reserved: each writing process counts its own puts since it last
-#: measured, so within one `ROOM_MAX_AGE` the others' puts can take the store past a cap
-#: by at most this margin per writing process.
+#: measured, so within one `ROOM_MAX_AGE` each other writing process can add up to the gap
+#: between the snapshot and this share of a cap, and together they can take the store past
+#: a cap.
 NEAR_CAP = 0.95
 
 
