@@ -8,6 +8,7 @@ import { CONFLICT_REASON, OUTPUT_MAX_CHARS, runShell, sandboxStarter, type Shell
 import { runInSandbox, type Sandboxes } from '../src/sandbox/client.js'
 import { UNTRUSTED_KEY } from '../src/safety/untrusted.js'
 import { LocalSandboxes } from './support/sandbox.js'
+import { flushTracing, resetTracing, testTracing } from './support/tracing.js'
 
 const SESSION = '00000000-0000-4000-8000-000000000001'
 const limits = { fileMaxBytes: 1024 * 1024, workspaceMaxBytes: 4 * 1024 * 1024 }
@@ -50,6 +51,22 @@ describe('Bash in the session sandbox', () => {
     // The scratch tree stays in the sandbox for the next call.
     const again = content((await runShell(ctx, 'bash', { command: 'cat node_modules/x/i.js' })).text)
     expect(again.stdout).toBe('s\n')
+  })
+
+  it('records the sync in and the sync back as spans, with their counts (#8360)', async () => {
+    const spans = testTracing()
+    await resetTracing()
+    await writeFile(path.join(dir, 'a.txt'), 'a')
+    await writeFile(path.join(dir, 'b.txt'), 'b')
+    await runShell(ctx, 'bash', { command: 'echo new > c.txt; rm a.txt' })
+    await flushTracing()
+    const named = (name: string) => spans.getFinishedSpans().filter((span) => span.name === name)
+    expect(named('agent.sandbox.sync_in').map((span) => span.attributes)).toEqual([
+      { 'scadbuddy.sandbox.sent': 2, 'scadbuddy.sandbox.deleted': 0, 'scadbuddy.sandbox.not_sent': 0, 'scadbuddy.sandbox.pulled': 0 },
+    ])
+    expect(named('agent.sandbox.sync_back').map((span) => span.attributes)).toEqual([
+      { 'scadbuddy.sandbox.brought_back': 1, 'scadbuddy.sandbox.removed': 1, 'scadbuddy.sandbox.left': 0 },
+    ])
   })
 
   it('makes the sandbox match the session directory before each command', async () => {
