@@ -456,7 +456,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   timer of a recorded `wait_for_human`, one patch id per call. A later change of what
   `prompt` takes, stricter or looser, goes behind a patch (`_prompt_task`). A run whose start names a host function
   (`FlowStart.host_functions`) its worker lacks waits after `flow_record` for a build
-  that has it (`project.offers_host_functions`). A flow's payloads are sealed per run
+  that has it (`project.offers_host_functions`); a workflow cancel ends that wait on the
+  build that lacks it (`HOST_WAIT_CANCEL_PATCH`, #7377). A flow's payloads are sealed per run
   (`payload_codec.py`, `flows_client.py`), so flows need `SCADBUDDY_SECRET_KEY_FILE`.
 - `backend/scadbuddy/flows/` — flow versions and runs (`store.py`: `workflow_definitions`,
   `workflow_runs`, the latter written only by the run's workflow, with `result_value`, the

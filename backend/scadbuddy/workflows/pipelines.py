@@ -1204,6 +1204,15 @@ class TemplatePipeline:
                             raise
                         continue  # it closed in between; start it again
                     self._raise_if_released()
+                    # A cancel of the run reaches this task through the template's await
+                    # of `piece`: the wait raises `CancelledError`, which nothing here
+                    # catches, and the job ends cancelled (`_settle_failed`). When the
+                    # piece's outcome arrives in the same workflow task as the cancel, the
+                    # wait may return it first (workflow logic flag 2 off); the cancel
+                    # then reaches the template at its next await. Only a `TimeoutError`
+                    # with no cancel looks again. Tests: `tests/test_workflows.py`
+                    # `test_a_job_cancelled_while_it_waits_on_anothers_piece_ends_cancelled`,
+                    # `test_a_job_whose_cancel_and_piece_outcome_arrive_together_ends_cancelled`.
                     try:
                         await workflow.wait_condition(
                             lambda: key in self._outcomes, timeout=_waiter_wait()
