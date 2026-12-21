@@ -267,10 +267,23 @@ export function ActionBar({
   const preselectKey =
     loadedProjects && !projects.loading ? preselectKeyFor(preset?.id ?? null, opensOn) : null
   const [preselected, setPreselected] = useState<string | null>(null)
+  // The model and preset a pick on either picker was made for, until the page moves to
+  // another pair. A pick made before the remembered projects are read stays: the
+  // preselect for that pair does not move it.
+  const pickKey = `${slug}\n${preset?.id ?? ''}`
+  const [pickedFor, setPickedFor] = useState<string | null>(null)
+  const [pairShown, setPairShown] = useState(pickKey)
+  if (pairShown !== pickKey) {
+    setPairShown(pickKey)
+    setPickedFor(null)
+  }
+  const pickedHere = pairShown === pickKey && pickedFor === pickKey
   if (preselectKey !== null && preselectKey !== preselected) {
     setPreselected(preselectKey)
-    setProjectId(opensOn)
-    setFolderId(null)
+    if (!pickedHere) {
+      setProjectId(opensOn)
+      setFolderId(null)
+    }
   }
   const latestPresetId = useLatest(preset?.id ?? null)
   const latestSlug = useLatest(slug)
@@ -290,12 +303,14 @@ export function ActionBar({
   const creatingProject = pageCreating || dialogCreating
 
   function chooseProject(next: number | null) {
+    setPickedFor(pickKey)
     setProjectId(next)
     setFolderId(null)
   }
 
   /** #3651 — a folder in place of a project; `null` is a project chosen instead. */
   function chooseFolder(next: number | null) {
+    setPickedFor(pickKey)
     setFolderId(next)
     if (next !== null) setProjectId(null)
   }
