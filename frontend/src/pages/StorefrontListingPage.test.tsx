@@ -944,6 +944,23 @@ describe('StorefrontListingPage (#5282, #6157)', () => {
     expect(screen.getByLabelText('Title')).toHaveValue('Edited!')
   })
 
+  it('asks before a link drops an edit typed while the design’s settings load (#11138)', async () => {
+    const listing = await seed('Early')
+    const release = hold('get', '/api/v1/models/:slug/versions/:commit/schema')
+    const { user } = renderStorefront(`/storefront/listings/${listing.id}`)
+    const title = await screen.findByLabelText('Title')
+    await waitFor(() => expect(title).toHaveValue('Early'))
+    expect(screen.getByText('Publish waits for the design’s settings and the price book.')).toBeInTheDocument()
+    await user.type(title, '!')
+    expect(await screen.findByText('Unsaved changes')).toBeInTheDocument()
+    await user.click(screen.getByRole('link', { name: 'Back to listings' }))
+    await user.click(within(await screen.findByRole('alertdialog', { name: 'Leave without saving?' })).getByRole('button', { name: 'Stay' }))
+    expect(screen.getByLabelText('Title')).toHaveValue('Early!')
+    release()
+    await waitFor(() => expect(screen.queryByText('Publish waits for the design’s settings and the price book.')).toBeNull())
+    expect(screen.getByText('Unsaved changes')).toBeInTheDocument()
+  })
+
   it('warns that saving a published listing takes it off the store', async () => {
     const listing = await seed('Live')
     await api.publishStorefrontListing(listing.id)
