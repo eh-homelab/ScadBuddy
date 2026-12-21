@@ -150,6 +150,10 @@ CARRIED = "carried_filaments"
 ORDER_ITEM_RENDER = "order_item_render"
 ORDER_ATTACHMENT_ADD = "order_attachment_add"
 ORDER_ITEM_PRINT = "order_item_print"
+#: Set in an ``order_item_print`` request by ``POST …/quotes/{quote}/print`` (#9090):
+#: ``{"quote_id", "price_policy"}``, the settings re-quote the print accepts first and how
+#: it prices the item. A request without it prints the accepted quote.
+REQUOTE = "requote"
 ORDER_ATTEMPT_COPY = "order_attempt_copy"
 #: Failures of a quote's run that another attempt would only repeat (#5353): a bug in
 #: ScadBuddy's code (an assertion, a wrong type or key, a value it cannot read) or SQL the
@@ -835,8 +839,24 @@ def order_kinds(core: Core, components: Components) -> list[OperationKind]:
     async def item_print_check(request: dict[str, Any]) -> dict[str, Any]:
         """§5.4's refusals (``orders/printing.py`` ``print_check``; a test print's,
         ``test_print_check``, when the request names its ``revision_id``), then the
-        printer the run would refuse, as a quote's check refuses it."""
+        printer the run would refuse, as a quote's check refuses it. A request with
+        ``requote`` (#9090, ``POST …/quotes/{quote}/print``) first checks that its quote is
+        a settings re-quote the shop may accept now (``Lifecycle.check_settings_requote``),
+        then checks the print against that quote in place of the accepted one."""
         orders = components.get(ORDERS)
+        requote: dict[str, Any] | None = request.get(REQUOTE)
+        if requote is not None:
+            by = Actor.model_validate(request["by"])
+            try:
+                await asyncio.to_thread(
+                    orders.lifecycle.check_settings_requote,
+                    request["order_id"],
+                    request["item_id"],
+                    requote["quote_id"],
+                    by,
+                )
+            except LifecycleError as error:
+                raise refused(error) from None
         sent = request["request"]
         # Validated once (#5720 review): choices and spools may be the quote's (#4673).
         asked = ItemPrintRequest.model_validate(sent)
@@ -868,6 +888,7 @@ def order_kinds(core: Core, components: Components) -> list[OperationKind]:
                 setup=setup,
                 content=core.store.content,
                 jobs=core.render.store,
+                quote_id=None if requote is None else requote["quote_id"],
             )
         # The request as it prints: what it left out is the quote's (`_same_setup` passed).
         body = PrintRunRequest.model_validate(filled(sent, checked.get("setup")))
@@ -979,6 +1000,30 @@ def order_kinds(core: Core, components: Components) -> list[OperationKind]:
                 Actor.model_validate(request["by"]),
             )
 
+    async def accept_requote(request: dict[str, Any], requote: dict[str, Any]) -> None:
+        """The settings re-quote the check passed, accepted with its price policy before the
+        item is claimed (#9090), its print then the item's print of that quote. A retry
+        after the accept committed finds the quote accepted and does nothing; a balance
+        request a grown total opens is linked, as the accept route links one."""
+        # Here, not at the top: the payments package imports the orders package.
+        from scadbuddy.payments.component import PAYMENTS
+
+        lifecycle = components.get(ORDERS).lifecycle
+        by = Actor.model_validate(request["by"])
+        try:
+            await components.get(PAYMENTS).service.run_linking(
+                request["order_id"],
+                lambda: lifecycle.accept_requote_to_print(
+                    request["order_id"],
+                    request["item_id"],
+                    requote["quote_id"],
+                    by,
+                    requote["price_policy"],
+                ),
+            )
+        except LifecycleError as error:
+            raise refused(error) from None
+
     async def item_print_run(request: dict[str, Any], checked: dict[str, Any]) -> dict[str, Any]:
         """The item claimed, then its print started as the print route starts one
         (``accept_run``), then the run attached (``orders/printing.py`` ``print_item``);
@@ -986,6 +1031,9 @@ def order_kinds(core: Core, components: Components) -> list[OperationKind]:
         # The run's one clock (#6193), on its first line: the project and the claim
         # count against its time (`print_item`'s `started`).
         started = time.monotonic()
+        requote: dict[str, Any] | None = request.get(REQUOTE)
+        if requote is not None:
+            await accept_requote(request, requote)
         # Here, not at the top: the orders package imports nothing of `api/` as it loads
         # (`orders/__init__.py`). This module imports `api/` lazily, inside the function that
         # needs it, as this run does for the print route.

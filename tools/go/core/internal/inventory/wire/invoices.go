@@ -162,7 +162,8 @@ type ProposedItem struct {
 }
 
 // InvoiceLineInput is a line as a person or the import sends it. Kind is stock (the
-// default), expense or asset. A line names an item or proposes one, not both. PackSize is
+// default), expense, asset or personal (#9290: a private purchase, which names no item,
+// adopts and owes nothing). A line names an item or proposes one, not both. PackSize is
 // the offer's when absent, else 1; an offer with no item names the line's item. Each
 // AdoptIDs entry names a lot, a unit or a spool (an Adoptable's lot_id, unit_id or
 // spool_id) that no invoice line has: the stock the line takes instead of receiving new
@@ -186,6 +187,12 @@ type InvoiceLineInput struct {
 	ProposedItem  *ProposedItem `json:"proposed_item"`
 	AdoptIDs      []string      `json:"adopt_ids"`
 	ReceivedAt    *string       `json:"received_at"`
+}
+
+// LineKindIn is the body of InvoiceLineKind (#9290): the confirmed line's new kind,
+// personal or expense.
+type LineKindIn struct {
+	Kind string `json:"kind"`
 }
 
 // ReceiveOwedIn is the body of InvoiceReceiveOwed (#8778 Ruling D7): Units of the line's

@@ -119,6 +119,16 @@ export const RUNTIME_FIELDS: readonly FieldSpec[] = [
     section: 'orders',
     kind: 'text',
   },
+  // #9090 — what accepting a settings re-quote of an accepted item does to its price.
+  {
+    name: 'order_requote_price',
+    section: 'orders',
+    kind: 'select',
+    choices: [
+      { value: 'absorb', label: 'Keep the agreed price' },
+      { value: 'update_charge', label: 'Charge the new price' },
+    ],
+  },
   // #5281 — auto tax (storefront spec §9): one `tax` charge ScadBuddy computes on an open order.
   {
     name: 'orders_tax_percent',

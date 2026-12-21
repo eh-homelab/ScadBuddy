@@ -32,7 +32,7 @@ Sources, relative to the root of
 - Offers and prices: `offer_list`, `offer_upsert`, `price_list`, `price_add`, `price_delete`,
   `price_sheet`.
 - Invoices: `invoice_list`, `invoice_get`, `invoice_candidates`, `invoice_upsert`,
-  `invoice_confirm`, `invoice_amend`, `invoice_line_links_set`, `invoice_delete`,
+  `invoice_confirm`, `invoice_amend`, `invoice_line_links_set`, `invoice_line_kind_set`, `invoice_delete`,
   `invoice_review`, `invoice_receive_owed` (the units of a back-ordered line that have come; a
   line's `owed_units` is what is billed and not yet received; it needs the person's approval,
   receives at most `owed_units` (409 `more_than_owed` otherwise) and costs each unit as the confirm
@@ -48,7 +48,10 @@ Sources, relative to the root of
 Every line has these fields (K3 plan, Global Constraints, "One line model"):
 
 - `kind`: `stock` (the default) for goods you keep in stock, `expense` for a cost that is
-  used up (a repair, a fee, a service), or `asset` for equipment.
+  used up (a repair, a fee, a service), `asset` for equipment, or `personal` for a private
+  purchase on a business receipt. A personal line counts in the invoice's total but not in
+  spend or the metrics, takes no shipping, and names no item. A person marks a confirmed
+  expense line personal on the invoice page.
 - `item_id`, an item of any kind, or `proposed_item`, an item the confirm makes. Give
   `offer_id` too when the supplier has an offer of the item (`offer_list` with
   `supplier_id`).

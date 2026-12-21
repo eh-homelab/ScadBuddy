@@ -85,8 +85,11 @@ export const blankLine = (): LineDraft => ({
   adoptIds: [],
 })
 
-/** A line knows what it is when it names an item or proposes one; an expense line may name none (it writes its consumer rows from its links). */
-export const hasItem = (row: LineDraft) => row.itemId !== '' || row.proposedItem != null || row.kind === 'expense'
+/**
+ * A line knows what it is when it names an item or proposes one; an expense line may name none
+ * (it writes its consumer rows from its links), and a personal line names none (#9290).
+ */
+export const hasItem = (row: LineDraft) => row.itemId !== '' || row.proposedItem != null || row.kind === 'expense' || row.kind === 'personal'
 
 const quantityOf = (row: LineDraft): number | null => (/^\d+$/.test(row.quantity.trim()) && Number(row.quantity) >= 1 && Number(row.quantity) <= 1_000 ? Number(row.quantity) : null)
 
@@ -103,9 +106,12 @@ export function billedOf(row: LineDraft, offerPack?: string): string | null {
   return quantity === null || pack === null ? null : mulDecimals(String(quantity), pack)
 }
 
-/** The units a line owes (#8778): its "Units owed" when above 0, else `null` (none, an expense line, or not a number). */
+/** Whether a line of this kind receives nothing: an expense line, or a personal one (#9290). */
+export const receivesNothing = (kind: LineKind) => kind === 'expense' || kind === 'personal'
+
+/** The units a line owes (#8778): its "Units owed" when above 0, else `null` (none, an expense or personal line, or not a number). */
 export function owedOf(row: LineDraft): string | null {
-  return row.kind === 'expense' || row.owedUnits.trim() === '' ? null : countOf(row.owedUnits)
+  return receivesNothing(row.kind) || row.owedUnits.trim() === '' ? null : countOf(row.owedUnits)
 }
 
 /** The typed units received: a count above 0, or 0 beside units owed (Go's `checkReceived`); `null` when empty or not such a count. */
@@ -147,7 +153,7 @@ export function lineErrors(rows: LineDraft[]): LineErrors {
     if (row.lineTax.trim() !== '' && parseDecimal(row.lineTax) === null) found.lineTax = 'Enter a tax such as 1.40, or leave it empty.'
     else if (some && row.lineTax.trim() === '') found.lineTax = 'Give every line a tax, or none.'
     if (row.packSize.trim() !== '' && countOf(row.packSize) === null) found.packSize = 'Enter the units in a pack, such as 50, or leave it empty.'
-    if (row.kind !== 'expense' && row.owedUnits.trim() !== '' && owedOf(row) === null) found.owedUnits = 'Enter the units still to come, a count above 0 such as 2, or leave it empty.'
+    if (!receivesNothing(row.kind) && row.owedUnits.trim() !== '' && owedOf(row) === null) found.owedUnits = 'Enter the units still to come, a count above 0 such as 2, or leave it empty.'
     if (owedOf(row) !== null && row.receivedUnits.trim() === '') found.receivedUnits = 'Enter the units that came, 0 for none: this line has units still to come.'
     else if (row.receivedUnits.trim() !== '' && typedReceived(row) === null) found.receivedUnits = 'Enter the units that came, or leave it empty for as billed.'
     if (Object.keys(found).length) errors[row.key] = found
@@ -165,23 +171,24 @@ export function bodyOfLines(rows: LineDraft[]): InvoiceLineIn[] {
     unit_price: parseDecimal(row.unitPrice)!,
     line_tax: row.lineTax.trim() === '' ? null : parseDecimal(row.lineTax),
     kind: row.kind,
-    item_id: row.itemId || null,
-    offer_id: row.offerId || null,
+    item_id: row.kind === 'personal' ? null : row.itemId || null,
+    offer_id: row.kind === 'personal' ? null : row.offerId || null,
     pack_size: row.packSize.trim() === '' ? null : countOf(row.packSize),
     received_units: typedReceived(row),
     owed_units: owedOf(row),
-    proposed_item: row.itemId ? null : row.proposedItem,
-    adopt_ids: row.kind === 'expense' ? [] : row.adoptIds,
+    proposed_item: row.itemId || row.kind === 'personal' ? null : row.proposedItem,
+    adopt_ids: receivesNothing(row.kind) ? [] : row.adoptIds,
   }))
 }
 
-/** What a confirm will do, for its dialog: lines that receive stock, rows adopted, new items, one price point per line with an item. */
+/** What a confirm will do, for its dialog: lines that receive stock, rows adopted, new items, one price point per line with an item. A personal line does none of these. */
 export function confirmCounts(rows: LineDraft[]): { stock: number; adopted: number; proposed: number; prices: number } {
   let stock = 0
   let adopted = 0
   let proposed = 0
   let prices = 0
   for (const row of rows) {
+    if (row.kind === 'personal') continue
     const named = row.itemId !== '' || row.proposedItem != null
     if (named) prices += 1
     if (!row.itemId && row.proposedItem) proposed += 1

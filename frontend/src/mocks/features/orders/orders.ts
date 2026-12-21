@@ -17,6 +17,7 @@ import type {
   PaymentRequestCreate,
   PaymentRequestView,
   Quote,
+  RequotePrice,
   Shipment,
   ShipmentEdit,
   ShipmentInput,
@@ -464,6 +465,113 @@ export function acceptQuote(order: Order, found: OrderItem, quote: Quote): Order
   retax(order.id)
   rederive(order)
   return found
+}
+
+/**
+ * #4719 — `order_item_print` (`orders/printing.py` `print_check`, then `Lifecycle.claim_print`,
+ * `attach_print`): the attempt, the item queued.
+ */
+export function startItemPrint(
+  request: Request,
+  orderId: string,
+  itemId: string,
+  body: { printer?: string | null; printer_id?: number | null },
+): Fulfilment {
+  const order = lock(orderId)
+  notEnded(order)
+  if (!DERIVED.has(order.status)) throw new Refused('order_not_accepted', `order ${order.number} is ${order.status}, not accepted`)
+  notOnHold(order)
+  const found = itemOf(order, itemId)
+  // `quote.py` `reference_of`, skipped for a library file item (#5544), which names its file.
+  if (found.reference === null && !found.library_file) {
+    if (found.kind === 'request') throw new Refused('item_has_no_design', `item ${found.id} is a request with no design yet: add a revision first`, [found.id])
+    throw new Refused('item_custom', `item ${found.id} is a custom item`, [found.id])
+  }
+  if (!FULFILLABLE.has(found.status)) {
+    throw new Refused(SETTLED.has(found.status) ? 'item_not_open' : 'item_not_approved', `item ${found.id} is ${found.status}`, [found.id])
+  }
+  const attempts = attemptsOf(found.id)
+  const open = printInFlight(found.id)
+  if (open) throw new Refused('print_in_flight', `item ${found.id}'s attempt ${open.attempt} (${open.purpose}) is still printing: settle it first`, [found.id])
+  const copies = found.quantity - productionOf(found.id).filter((f) => f.outcome === 'succeeded' || f.outcome === 'partial').reduce((sum, f) => sum + f.quantity, 0)
+  if (copies < 1) throw new Refused('item_made', `item ${found.id}'s attempts made its ${found.quantity} already: accept them`, [found.id])
+  const quote = quotesOf(found.id).find((q) => q.accepted)
+  if (!quote || (!found.library_file && found.output_id === null)) {
+    throw new Refused('requote_needed', `item ${found.id} needs a new quote before it prints`, [found.id])
+  }
+  // `printing.py` `_library_stands`: the file must still be in the library that serves.
+  if (found.library_file && !mockLibraryFile(found.library_file.id)) {
+    throw new Refused('library_file_gone', `item ${found.id}'s library file ${found.library_file.filename} (id ${found.library_file.id}) is no longer in the library`, [found.id])
+  }
+  // §8.4: the registry printer the run used (`run.printer`), as it was named then. The run
+  // has one only when the body names a row that is still there (`print_run.py`
+  // `_named_printer`): `printer_id` alone, or a row gone since, prints on no registry row.
+  const printer = body.printer == null ? undefined : printersState().find((row) => row.id === body.printer)
+  const attempt: Fulfilment = {
+    id: newId('f'),
+    order_item_id: found.id,
+    attempt: attempts.length + 1,
+    quantity: 0,
+    outcome: 'unknown',
+    failure_reason: null,
+    started_at: now(),
+    finished_at: null,
+    notes: '',
+    accepted_at: null,
+    created_by: BROWSER,
+    created_at: now(),
+    purpose: 'production',
+    // The design it prints: the item's current revision (`OrderStore.insert_fulfilment`, #5704).
+    revision_id: found.current_revision_id ?? null,
+    print_request_id: printRequestId(found.id, request.headers.get('Idempotency-Key')!),
+    print_run_id: newId('run'),
+    copies,
+    sliced_sha256: quote.sliced_sha256,
+    sliced_blob_key: quote.sliced_blob_key,
+    printer: printer?.id ?? null,
+    printer_serial: printer?.serial ?? null,
+    printer_name: printer?.name ?? null,
+    bambuddy_printer_id: printer?.bambuddy_printer_id ?? null,
+  }
+  state.fulfilments.push(attempt)
+  found.status = 'queued'
+  found.updated_at = now()
+  event(order, 'print.started', { item_id: found.id, fulfilment_id: attempt.id, attempt: attempt.attempt, print_run_id: attempt.print_run_id, copies })
+  rederive(order)
+  return attempt
+}
+
+/**
+ * `Lifecycle._price_requote` (#9090): a settings re-quote just accepted, priced by `policy`.
+ * `absorb` keeps the agreed quote's price on it and records what its slice priced over that;
+ * `update_charge` charges its own. Then the order is taxed and derived again.
+ */
+export function priceRequote(order: Order, found: OrderItem, quote: Quote, agreed: Quote | undefined, policy: RequotePrice) {
+  const quoted = quote.total_minor
+  quote.price_policy = policy
+  if (policy === 'absorb' && agreed) {
+    quote.absorbed_minor = quoted - agreed.total_minor
+    quote.unit_price_minor = agreed.unit_price_minor
+    quote.total_minor = agreed.total_minor
+  } else quote.absorbed_minor = null
+  event(order, 'quote.requote_priced', {
+    item_id: found.id,
+    quote_id: quote.id,
+    agreed_quote_id: agreed?.id ?? null,
+    policy,
+    agreed_total_minor: agreed?.total_minor ?? null,
+    quoted_total_minor: quoted,
+    charged_total_minor: quote.total_minor,
+    absorbed_minor: quote.absorbed_minor,
+  })
+  retax(order.id)
+  rederive(order)
+}
+
+/** The price policy a settings re-quote's accept takes: the request's, else the stored one. */
+export function requotePolicy(asked: string | null | undefined): RequotePrice {
+  if (asked === 'absorb' || asked === 'update_charge') return asked
+  return mockSettings().order_requote_price ?? 'absorb'
 }
 
 /** A transition: the lifecycle's rules, then the derivation, then the answer. */
@@ -1654,7 +1762,12 @@ export const handlers = [
       notOnHold(order)
       if (!quote) throw new Refused('quote_not_found', `no quote ${String(params.quote)} of item ${found.id}`, [], true)
       if (requote) checkSettingsRequote(order, found, quote, false)
-      return acceptQuote(order, found, quote)
+      const asked = new URL(request.url).searchParams.get('price_policy')
+      if (asked !== null && !requote) throw new Refused('price_not_requote', `quote ${quote.id} is no settings re-quote of an accepted item: it takes no price policy`, [found.id])
+      const agreed = quotesOf(found.id).find((q) => q.accepted)
+      const accepted = acceptQuote(order, found, quote)
+      if (requote) priceRequote(order, found, quote, agreed, requotePolicy(asked))
+      return accepted
     }),
   ),
 
@@ -1755,74 +1868,15 @@ export const handlers = [
   // #4719 — `order_item_print` (`orders/printing.py` `print_check`, then
   // `Lifecycle.claim_print`, `attach_print`): answered at once with the attempt, the item queued.
   // The mock prints nothing, so the item stays queued until an attempt is edited by hand.
+  // #4719 — `order_item_print` (`startItemPrint`): answered at once with the attempt, the
+  // item queued. The mock prints nothing, so the item stays queued until an attempt is edited by hand.
   http.post('/api/v1/orders/:id/items/:item/print', async ({ request, params }) => {
     if (!request.headers.get('Idempotency-Key')) {
       return problem(request, 428, 'This request needs an Idempotency-Key header', 'https://scadbuddy.dev/problems/idempotency-key-required')
     }
     const body = (await request.json()) as { printer?: string | null; printer_id?: number | null }
     try {
-      const order = lock(String(params.id))
-      notEnded(order)
-      if (!DERIVED.has(order.status)) throw new Refused('order_not_accepted', `order ${order.number} is ${order.status}, not accepted`)
-      notOnHold(order)
-      const found = itemOf(order, String(params.item))
-      // `quote.py` `reference_of`, skipped for a library file item (#5544), which names its file.
-      if (found.reference === null && !found.library_file) {
-        if (found.kind === 'request') throw new Refused('item_has_no_design', `item ${found.id} is a request with no design yet: add a revision first`, [found.id])
-        throw new Refused('item_custom', `item ${found.id} is a custom item`, [found.id])
-      }
-      if (!FULFILLABLE.has(found.status)) {
-        throw new Refused(SETTLED.has(found.status) ? 'item_not_open' : 'item_not_approved', `item ${found.id} is ${found.status}`, [found.id])
-      }
-      const attempts = attemptsOf(found.id)
-      const open = printInFlight(found.id)
-      if (open) throw new Refused('print_in_flight', `item ${found.id}'s attempt ${open.attempt} (${open.purpose}) is still printing: settle it first`, [found.id])
-      const copies = found.quantity - productionOf(found.id).filter((f) => f.outcome === 'succeeded' || f.outcome === 'partial').reduce((sum, f) => sum + f.quantity, 0)
-      if (copies < 1) throw new Refused('item_made', `item ${found.id}'s attempts made its ${found.quantity} already: accept them`, [found.id])
-      const quote = quotesOf(found.id).find((q) => q.accepted)
-      if (!quote || (!found.library_file && found.output_id === null)) {
-        throw new Refused('requote_needed', `item ${found.id} needs a new quote before it prints`, [found.id])
-      }
-      // `printing.py` `_library_stands`: the file must still be in the library that serves.
-      if (found.library_file && !mockLibraryFile(found.library_file.id)) {
-        throw new Refused('library_file_gone', `item ${found.id}'s library file ${found.library_file.filename} (id ${found.library_file.id}) is no longer in the library`, [found.id])
-      }
-      // §8.4: the registry printer the run used (`run.printer`), as it was named then. The run
-      // has one only when the body names a row that is still there (`print_run.py`
-      // `_named_printer`): `printer_id` alone, or a row gone since, prints on no registry row.
-      const printer = body.printer == null ? undefined : printersState().find((row) => row.id === body.printer)
-      const attempt: Fulfilment = {
-        id: newId('f'),
-        order_item_id: found.id,
-        attempt: attempts.length + 1,
-        quantity: 0,
-        outcome: 'unknown',
-        failure_reason: null,
-        started_at: now(),
-        finished_at: null,
-        notes: '',
-        accepted_at: null,
-        created_by: BROWSER,
-        created_at: now(),
-        purpose: 'production',
-        // The design it prints: the item's current revision (`OrderStore.insert_fulfilment`, #5704).
-        revision_id: found.current_revision_id ?? null,
-        print_request_id: printRequestId(found.id, request.headers.get('Idempotency-Key')!),
-        print_run_id: newId('run'),
-        copies,
-        sliced_sha256: quote.sliced_sha256,
-        sliced_blob_key: quote.sliced_blob_key,
-        printer: printer?.id ?? null,
-        printer_serial: printer?.serial ?? null,
-        printer_name: printer?.name ?? null,
-        bambuddy_printer_id: printer?.bambuddy_printer_id ?? null,
-      }
-      state.fulfilments.push(attempt)
-      found.status = 'queued'
-      found.updated_at = now()
-      event(order, 'print.started', { item_id: found.id, fulfilment_id: attempt.id, attempt: attempt.attempt, print_run_id: attempt.print_run_id, copies })
-      rederive(order)
-      return HttpResponse.json(attempt)
+      return HttpResponse.json(startItemPrint(request, String(params.id), String(params.item), body))
     } catch (error) {
       return refused(request, error)
     }

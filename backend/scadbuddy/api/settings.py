@@ -204,6 +204,8 @@ class SettingsView(BaseModel):
     pricing_labour_rate_per_hour: str = "0"
     pricing_usd_rate: str = "1"
     orders_thin_margin_percent: str = "15"
+    #: A settings re-quote's price policy (#9090).
+    order_requote_price: Literal["absorb", "update_charge"] = "absorb"
     #: Auto tax (#5281): the percent of an open order's items, and whether shipping is
     #: in its base.
     orders_tax_percent: str = "0"

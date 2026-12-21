@@ -21,8 +21,8 @@ import (
 // The confirm (#9006 K3, plan Task 8): one transaction that turns a draft into stock,
 // offers and price points, for lines of every kind. It ports filament/invoices.py confirm:
 // its refusals, the sorted lock of the rows the lines adopt, and a confirmed invoice that
-// answers itself with no writes. A line differs by its kind (stock, asset or expense) and
-// by its item's receive step, never by the item's kind (design §2).
+// answers itself with no writes. A line differs by its kind (stock, asset, expense or
+// personal) and by its item's receive step, never by the item's kind (design §2).
 
 // Receiver is the base flow's receive step (flow.Flow.Receive), which the confirm runs on
 // each stock or asset line's item. The store does not import the flow, which imports it.
@@ -203,13 +203,17 @@ func lockAdopted(ctx context.Context, tx pgx.Tx, lines []wire.InvoiceLine) error
 		SELECT (SELECT count(*) FROM s) + (SELECT count(*) FROM u) + (SELECT count(*) FROM l)`, ids).Scan(&n)
 }
 
-// line confirms one line: its item (made from its proposed item, Confirmer.item), its
-// offer (lineOffer), then by kind: a stock or asset line's adopted rows (adopt) and the
+// line confirms one line. A personal line makes nothing: no item, offer, price point,
+// stock or consumer row. Any other line: its item (made from its proposed item,
+// Confirmer.item), its offer (lineOffer), then by kind: a stock or asset line's adopted rows (adopt) and the
 // rest received through the item's receive step (receive); an expense line's consumer
 // rows (WriteConsumers). Then the line's price point, when it has an offer, and its item
 // and offer. A $0 line's price point is the offer value the person gave, and its type
 // takes the cost per kg they gave (setTypeCost); its stock keeps cost 0.
 func (c Confirmer) line(ctx context.Context, tx pgx.Tx, run *confirmRun, l wire.InvoiceLine) error {
+	if l.Kind == personalKind {
+		return nil
+	}
 	if l.Kind == "expense" && len(l.AdoptIDs) > 0 {
 		return lineRefused(l.Position, "an expense line adopts no stock")
 	}

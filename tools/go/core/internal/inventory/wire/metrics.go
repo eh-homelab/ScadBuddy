@@ -31,6 +31,7 @@ type PriceSeries struct {
 }
 
 // SpendRow is the confirmed invoices of one supplier, month and currency, never converted.
+// Total leaves out their personal lines' allocated cost.
 type SpendRow struct {
 	SupplierID   string `json:"supplier_id"`
 	SupplierName string `json:"supplier_name"`
@@ -41,7 +42,8 @@ type SpendRow struct {
 }
 
 // KindSpendRow is the allocated cost of the confirmed invoices' lines of one supplier,
-// month, currency and item kind. KindID is null for a line that names no item.
+// month, currency and item kind, personal lines left out. KindID is null for a line that
+// names no item.
 type KindSpendRow struct {
 	SupplierID   string  `json:"supplier_id"`
 	SupplierName string  `json:"supplier_name"`

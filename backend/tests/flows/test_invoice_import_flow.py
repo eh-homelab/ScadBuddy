@@ -981,6 +981,20 @@ def test_receive_mode_on_a_draft_with_lines_keeps_them() -> None:
     assert out["owed"] == []
 
 
+def test_receive_mode_asks_nothing_of_a_personal_line() -> None:
+    """#9290: a personal line receives nothing, as an expense line: no "how many came"
+    question, and it is written as it was."""
+    host = _Receive(list(ANSWERS))
+    lines = copy.deepcopy(host.invoice["lines"])
+    lines[4]["kind"] = "personal"
+    host.invoice = {**host.invoice, "lines": lines}
+    out = host.run()
+    assert out["outcome"] == "confirmed"
+    assert not any(title.startswith("Line 5") for title, _, _ in host.prompts)
+    written = host.args("invoice_upsert")[-1]["lines"]
+    assert (written[4]["kind"], written[4]["received_units"]) == ("personal", None)
+
+
 def test_receive_mode_on_an_empty_draft_fills_it_from_the_pdf_first() -> None:
     """A draft with no line takes the import's path to its lines, then the scan."""
     host = _Receive(

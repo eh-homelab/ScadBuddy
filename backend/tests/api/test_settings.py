@@ -71,6 +71,7 @@ DEFAULTS: dict[str, object] = {
     "pricing_labour_rate_per_hour": "0",
     "pricing_usd_rate": "1",
     "orders_thin_margin_percent": "15",
+    "order_requote_price": "absorb",
     "orders_tax_percent": "0",
     "orders_tax_shipping": False,
     "orders_purchase_fee_flat_minor": 0,
@@ -588,6 +589,16 @@ def test_a_currency_with_no_minor_unit_is_refused(client: TestClient) -> None:
     saved = client.put("/api/v1/settings", json={"orders_currency": "JPY"})
     assert saved.status_code == 200
     assert saved.json()["orders_currency"] == "JPY"
+
+
+def test_the_requote_price_policy_is_stored_and_read_live(client: TestClient) -> None:
+    """#9090: what a settings re-quote's accept does to the item's price."""
+    assert client.get("/api/v1/settings").json()["applies"]["order_requote_price"] == "live"
+    refused = client.put("/api/v1/settings", json={"order_requote_price": "split"})
+    assert refused.status_code == 422
+    saved = client.put("/api/v1/settings", json={"order_requote_price": "update_charge"}).json()
+    assert saved["order_requote_price"] == "update_charge"
+    assert saved["sources"]["order_requote_price"] == "stored"
 
 
 def test_the_pricing_policy_defaults_and_is_checked(client: TestClient, settings: Settings) -> None:

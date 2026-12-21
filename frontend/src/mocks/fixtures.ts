@@ -1202,6 +1202,8 @@ export const settingsDefaults = {
   pricing_labour_rate_per_hour: '0',
   pricing_usd_rate: '1',
   orders_thin_margin_percent: '15',
+  // #9090 — a settings re-quote's price policy.
+  order_requote_price: 'absorb',
   // #4939 — whether a native run waits for a cleared plate between its prints.
   lan_require_plate_clear: false,
   // #6871 — whether a native run waits for a busy printer rather than send.

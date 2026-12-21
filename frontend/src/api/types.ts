@@ -683,6 +683,12 @@ export type OrderItemPrintRequest = Pick<
   | 'print_sequence'
   | 'accepted_fixes'
 >
+/** #9090 — what a settings re-quote's accept does to the item's price (setting
+ * `order_requote_price`): `absorb` keeps the agreed price, `update_charge` charges the new. */
+export type RequotePrice = NonNullable<Schemas['RequotePrintRequest']['price_policy']>
+/** #9090 — `POST …/items/{item}/quotes/{quote}/print`: an item's print body, printed from a
+ * settings re-quote that the print's run accepts first with `price_policy`. */
+export type RequotePrintRequest = OrderItemPrintRequest & { price_policy?: RequotePrice }
 export type OrderEstimate = Schemas['OrderEstimate']
 /** #5328, job cost spec §6.3 — `GET /orders/history/unit-cost`: the quote warning's history. */
 export type UnitCostHistory = Schemas['UnitCostHistory']

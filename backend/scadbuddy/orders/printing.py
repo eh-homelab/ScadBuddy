@@ -97,7 +97,15 @@ from scadbuddy.orders.lifecycle import (
     LifecycleError,
     check_submitted,
 )
-from scadbuddy.orders.models import Actor, Fulfilment, Order, OrderItem, Quote, Reference
+from scadbuddy.orders.models import (
+    Actor,
+    Fulfilment,
+    Order,
+    OrderItem,
+    Quote,
+    Reference,
+    RequotePrice,
+)
 from scadbuddy.orders.problems import PROBLEMS, refused
 from scadbuddy.orders.quote import (
     SLICED_NAME,
@@ -260,6 +268,7 @@ async def print_check(
     setup: Mapping[str, Any] | None = None,
     content: ContentStore | None = None,
     jobs: JobReads | None = None,
+    quote_id: str | None = None,
 ) -> dict[str, Any]:
     """§5.4's refusals, from the rows and the quote's file, writing nothing: 404 for an
     unknown order or item; 409 ``order_not_submitted`` for a storefront cart (#5282),
@@ -292,7 +301,9 @@ async def print_check(
     print setup the request sent (#4673, :func:`sent_setup`, with ``filament_plan`` when
     it sent one), checked against the quote's (:func:`_same_setup`); what the run needs
     then carries the quote's (``setup``, :func:`quoted_setup`), which fills what the
-    request left out."""
+    request left out. ``quote_id`` names a settings re-quote the print accepts first
+    (#9090): it is checked in place of the accepted quote, which the caller has checked it
+    may replace (``Lifecycle.check_settings_requote``)."""
     order, item = await _order_and_item(store, order_id, item_id)
     if order.status in ENDED:
         raise _refused(f"order_{order.status}", f"order {order.label} is {order.status}")
@@ -336,9 +347,15 @@ async def print_check(
             f"item {item.id}'s attempts made its {item.quantity} already: accept them",
             items=[item.id],
         )
-    quote = accepted_quote(await asyncio.to_thread(store.quotes, item.id))
-    if quote is None:
-        raise requote(item, "it has no accepted quote")
+    quotes = await asyncio.to_thread(store.quotes, item.id)
+    if quote_id is None:
+        quote = accepted_quote(quotes)
+        if quote is None:
+            raise requote(item, "it has no accepted quote")
+    else:
+        quote = next((q for q in quotes if q.id == quote_id), None)
+        if quote is None:
+            raise ApiError(status.HTTP_404_NOT_FOUND, f"no quote {quote_id!r} of item {item.id}")
     _same_part_settings(item, quote, part_settings)
     _same_setup(item, quote, setup)
     if reference is None:
@@ -472,6 +489,14 @@ class ItemPrintRequest(PrintRunRequest):
         another file (#10312): ``choices_for`` is dropped, so the run never refuses a
         stored request for a source this route did not check."""
         return None
+
+
+class RequotePrintRequest(ItemPrintRequest):
+    """The one-step print of #9090 (``POST …/quotes/{quote}/print``): an item's print
+    body, printed from a settings re-quote that the print accepts first. ``price_policy``
+    is how that accept prices the item; left out, the stored ``order_requote_price``."""
+
+    price_policy: RequotePrice | None = None
 
 
 #: The parts of an item print's body that an explicit null leaves out, as if not sent

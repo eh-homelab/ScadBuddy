@@ -65,8 +65,9 @@ function Shell({ children }: { children: ReactNode }) {
  * #6266, #9006 K3 — one invoice at `/inventory/invoices/:id`, for items of every kind: its file
  * beside the receipt typed in. A draft is edited (the header saves on blur, the lines as they
  * are left, debounced) until it reconciles and every line names an item, proposes one, or is
- * an expense; "Confirm" then receives its stock. A confirmed invoice keeps its note, its file
- * and its lines' links; "Amend" adds lines and re-enters its amounts.
+ * an expense or a personal line; "Confirm" then receives its stock. A confirmed invoice keeps
+ * its note, its file and its lines' links, marks an expense line personal and back (#9290);
+ * "Amend" adds lines and re-enters its amounts.
  */
 export function InvoicePage() {
   const { id = '' } = useParams()
@@ -582,7 +583,7 @@ export function InvoicePage() {
                 onCommit={commit}
               />
             ) : (
-              <InvoiceLinesTable editable={false} lines={invoice.lines} supplierId={invoice.supplier_id} items={items} spools={spools} spoolsCurrent={spoolsCurrent} money={format} onLinksChanged={reload} />
+              <InvoiceLinesTable editable={false} lines={invoice.lines} supplierId={invoice.supplier_id} invoiceId={invoice.id} items={items} spools={spools} spoolsCurrent={spoolsCurrent} money={format} onLinksChanged={reload} onKindChanged={reload} />
             )}
           </section>
           <InvoiceTotals

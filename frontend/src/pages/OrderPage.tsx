@@ -31,6 +31,7 @@ import { OrderItemsTable } from '../components/orders/OrderItemsTable'
 import { itemPrice, parseUnitPrice, UNIT_PRICE_HINT, unitPrice } from '../components/orders/price'
 import { QUANTITY_HINT, parseQuantity } from '../components/orders/quantity'
 import { PrintItem } from '../components/orders/PrintItem'
+import { CUSTOMER_CONTACT_ANCHOR } from '../components/orders/requote'
 import { QuoteEditor } from '../components/orders/QuoteEditor'
 import { ItemPartsEditor, PartsShort } from '../components/orders/ItemParts'
 import { refusalItems, refusalText } from '../components/orders/refusal'
@@ -586,7 +587,7 @@ export function OrderPage() {
         {!isCart(order) && (
           <Card size="sm">
             <CardContent>
-              <div className="flex flex-col gap-4">
+              <div className="flex flex-col gap-4" id={CUSTOMER_CONTACT_ANCHOR}>
                 <CustomerLink
                   key={`link-${order.id}`}
                   orderId={order.id}

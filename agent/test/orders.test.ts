@@ -1311,6 +1311,33 @@ describe('pricing tools (#4250)', () => {
     )
   })
 
+  // #9090: a settings re-quote's id prints it in one step, accepted first with the price policy.
+  it('prints an item from its new quote and updates the quote in one step', async () => {
+    const QUOTE = 'q2'
+    let body: unknown
+    let keys = 0
+    server.use(
+      http.post(`${BACKEND}/api/v1/orders/${ORDER}/items/${ITEM}/quotes/${QUOTE}/print`, async ({ request }) => {
+        if (request.headers.get('Idempotency-Key')) keys += 1
+        body = await request.json()
+        return HttpResponse.json({ id: OPERATION, status: 'running' }, { status: 202 })
+      }),
+      http.get(`${BACKEND}/api/v1/operations/${OPERATION}`, () =>
+        HttpResponse.json({ id: OPERATION, status: 'succeeded', result: { id: 'f1' } }),
+      ),
+    )
+    const args = { order_id: ORDER, item_id: ITEM, quote_id: QUOTE, price_policy: 'update_charge', print_sequence: 'by object' }
+    expect(firstText(await tool('order_item_print').execute(args, ctx()))).toEqual({ id: 'f1' })
+    expect(keys).toBe(1)
+    expect(body).toEqual({ print_sequence: 'by object', price_policy: 'update_charge' })
+    expect(tool('order_item_print').summarize?.(args as never)).toContain('the customer is not told')
+    await tool('order_item_print').execute({ order_id: ORDER, item_id: ITEM, quote_id: QUOTE }, ctx())
+    expect(body).toEqual({})
+    await expect(
+      tool('order_item_print').execute({ order_id: ORDER, item_id: ITEM, price_policy: 'absorb' }, ctx()),
+    ).rejects.toThrow('price_policy goes with quote_id')
+  })
+
   it("prints an item through Bambuddy's queue with its calibrations and timelapse (#5352)", async () => {
     let body: unknown
     server.use(
