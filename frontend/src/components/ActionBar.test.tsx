@@ -563,6 +563,25 @@ describe("the remembered project across a model change (#1660, #2142's review)",
     await waitFor(() => expect(pickerValue(picker())).toBe('1'))
   })
 
+  it('keeps a project picked before the remembered projects are read (#11138)', async () => {
+    let release!: () => void
+    vi.spyOn(api, 'getModelProjects').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve({ projects: [{ preset_id: null, project_id: 1 }] })
+        }),
+    )
+    const { user } = renderPage(bar('apple'))
+    const picker = () => screen.getByTestId('customize-project-select')
+    await screen.findByTestId('customize-project-select')
+    await chooseProject(user, picker(), 2)
+    expect(pickerValue(picker())).toBe('2')
+    act(() => release())
+    await waitFor(() => expect(api.getModelProjects).toHaveBeenCalledOnce())
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(pickerValue(picker())).toBe('2')
+  })
+
   describe("and the settings subscription's confirmation (#1039)", () => {
     /** `getModelProjects`, answering with cursor `e5` the way the server stamps a read. */
     function counted() {
