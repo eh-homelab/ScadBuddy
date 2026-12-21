@@ -434,7 +434,9 @@ export function TypePage() {
       }
       const fresh = await getType(typeId)
       setSaved(fresh)
-      setDraft(draftOf(fresh))
+      // An edit typed while the type was read again stays, unsaved.
+      const sent = JSON.stringify(draft)
+      setDraft((now) => (JSON.stringify(now) === sent ? draftOf(fresh) : now))
       setWritten(null)
     } catch (cause) {
       setWritten(null)

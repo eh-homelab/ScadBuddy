@@ -286,6 +286,35 @@ describe('the type page', () => {
     release()
   })
 
+  it('keeps an edit typed while the saved type is read again, and counts it unsaved (#11162)', async () => {
+    let reads = 0
+    let release: () => void = () => undefined
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    server.use(
+      http.get('/api/v1/filament/types/:id', async () => {
+        reads += 1
+        // The page's first read answers; the read after the save waits.
+        if (reads > 1) await held
+        return undefined
+      }),
+    )
+    const { user } = render(`/filament/types/${T.JADE}`)
+    const name = await screen.findByLabelText('Colour name')
+    await user.type(name, 'x')
+    const sent = (name as HTMLInputElement).value
+    await user.click(screen.getByRole('button', { name: 'Save type' }))
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Saved'))
+    expect(reads).toBe(2)
+    await user.type(name, 'y')
+    release()
+    await waitFor(async () => expect((await getType(T.JADE)).colour_name).toBe(sent))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save type' })).toBeEnabled())
+    expect(name).toHaveValue(`${sent}y`)
+    expect(screen.getByRole('button', { name: 'Discard changes' })).toBeEnabled()
+  })
+
   it('clears the subtype when the material changes to one it does not belong to', async () => {
     const { user } = render(`/filament/types/${T.JADE}`)
     await code()
