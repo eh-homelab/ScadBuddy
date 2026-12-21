@@ -167,6 +167,23 @@ async def test_a_missed_notice_is_repaired(pg_pool: PgPool) -> None:
     )
 
 
+async def test_an_operation_a_flow_run_made_names_the_run(pg_pool: PgPool) -> None:
+    """#11073: the actor's `run_id` (`orders/actor.py` `current_actor`) is the row's flow run,
+    which the header bell toasts no row for."""
+    index = ActivityIndex(pg_pool, events=None)
+    actor = {"kind": "agent", "principal": "user:a", "session": None, "run_id": "run-1"}
+    _operation(pg_pool, "agent:a:flow", actor=actor)
+    _operation(pg_pool, "browser:p1:own")
+
+    await index.ingest_inventory_operation("agent:a:flow")
+    await index.ingest_inventory_operation("browser:p1:own")
+
+    flow = await index.get("inventory_operation:agent:a:flow")
+    own = await index.get("inventory_operation:browser:p1:own")
+    assert flow is not None and (flow.principal, flow.flow_run) == ("user:a", "run-1")
+    assert own is not None and own.flow_run is None
+
+
 TRACEPARENT = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
 
 

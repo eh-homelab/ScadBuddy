@@ -2242,7 +2242,10 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `ACTIVITY_KINDS` from its `scadbuddy/<feature>/activity.py` (found like components;
   `agent.*` keys are the agent's). A route attributes the job it starts with
   `attribute_request(activity.index, "<source>:<id>")` (author headers, else `browser`), as
-  `render_model`, `post_run` and `arrange_outputs` do. `api/activity.py` serves
+  `render_model`, `post_run` and `arrange_outputs` do. The author's flow run
+  (`AgentAuthor.flow_run`) is the row's `flow_run` (#11073; migration
+  `20261221T0002Z_activity_flow_run.sql`), set once as `principal` is, from that route path,
+  an operation's `OperationAuthor` and an inventory operation's actor `run_id`. `api/activity.py` serves
   `/activity`, `/activity/facets` and `/activity/{id}`, and the realtime `activity` topic;
   both read everything, as the browser does. `/activity` with `subject` repeated (at most
   `MAX_SUBJECTS`, 200) reads each subject's newest `limit` rows in one query

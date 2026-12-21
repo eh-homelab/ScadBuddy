@@ -271,7 +271,7 @@ class OperationStore:
                 attribution = (
                     Attribution(person or "browser", None, None)
                     if author is None
-                    else Attribution(author.principal, author.session, author.tool)
+                    else Attribution(author.principal, author.session, author.tool, author.flow_run)
                     if author.principal is not None
                     else None
                 )

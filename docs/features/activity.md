@@ -82,7 +82,11 @@ the Filament tabs' box with its Scan button is `components/filament/ScanQueryBox
 - UI: `frontend/src/pages/ActivityPage.tsx`, `frontend/src/components/activity/ActivityBell.tsx` `ActivityBell`,
   `ActivityDrawer.tsx` `ActivityDrawer`.
 - Attribution header: `backend/scadbuddy/core/authorship.py` (the `AgentAuthorship`
-  middleware), `agent/src/tools/authorship.ts`.
+  middleware), `agent/src/tools/authorship.ts`. A row keeps the author's
+  `X-ScadBuddy-Flow-Run` as `flow_run` (#11073): a flow run's host calls
+  (`backend/scadbuddy/workflows/flow_routes.py` `RouteAuthor.headers`) and the agent's tools a
+  flow calls send it. The bell (`ActivityBell.tsx` `foreground`) counts such a row and does
+  not toast it, as it does for a row with `via_tool` or `session`.
 - Agent tools: `agent/src/tools/activity.ts`.
 
 ## Data
@@ -96,4 +100,7 @@ the Filament tabs' box with its Scan button is `components/filament/ScanQueryBox
 
 ## Limits and known issues
 
-- A flow run's own calls carry the starter's principal with no tool and no session, so the bell still toasts them, merged and capped ([#11073](https://github.com/eh-homelab/ScadBuddy/issues/11073)).
+- A flow run has no activity row of its own, so the bell does not toast a run's end.
+- A run that names no signed-in starter sends no author headers, so its calls are recorded as
+  `browser` with no flow run, and the bell still toasts them, merged and capped
+  ([#11073](https://github.com/eh-homelab/ScadBuddy/issues/11073)).

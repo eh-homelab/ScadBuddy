@@ -53,6 +53,8 @@ class OperationAuthor(BaseModel):
     session: str | None = None
     #: The agent tool that made the call, for activity.
     tool: str | None = None
+    #: The flow run whose host call it is (``AgentAuthor.flow_run``), for activity (#11073).
+    flow_run: str | None = None
 
 
 class PreludeStep(BaseModel):
