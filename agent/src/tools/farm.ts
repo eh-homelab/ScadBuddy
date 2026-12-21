@@ -95,7 +95,11 @@ export const farmTools: Tool[] = [
       'when there is none. `lan_print` (#10314) says what a print sent to the printer over the LAN does now: ' +
       "`starts`, `queues` (it waits in ScadBuddy's queue behind the print that runs), `queues_for_plate` (it waits " +
       'until someone says the plate is clear), `refused` (the printer runs a print and the setting ' +
-      '`lan_queue_when_busy` is off) or `unreachable` (no report of it); null when the state is not known.',
+      '`lan_queue_when_busy` is off) or `unreachable` (no report of it); null when the state is not known. ' +
+      "`lan_run` names the printer's oldest ScadBuddy LAN run with prints still to start (`run_id`, `waiting`, " +
+      'and `awaiting_clear` while it waits for the plate to be cleared, `awaiting_supports` while it waits to be ' +
+      'told it may print without the supports its slicer asked for): stop_print_run stops them, ' +
+      'confirm_plate_clear starts the next, confirm_print_without_supports lets a run held for its supports start.',
     input: z.object({}),
     risk: 'read',
     source: SOURCE,

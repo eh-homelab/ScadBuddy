@@ -606,7 +606,7 @@ block. A flow can start on it with an event trigger.
 `template`, and its `match` may name `reason`. `trigger()` returns `PrintBlocked` or
 `PrintUnblocked` (`backend/scadbuddy/workflows/flow_tools.py`). `PrintBlocked` has `block_id`
 (`<print run id>:<n>`), `run_id`, `slug`, `printer`, `printer_name`, `reason` (`plate_clear`,
-`spools`, `trays`, `printer_busy` or `other`), `detail`, `waiting` (prints still to start),
+`spools`, `trays`, `printer_busy`, `supports` or `other`), `detail`, `waiting` (prints still to start),
 `spools` (for `spools`: each with its `label`) and `since`. `PrintUnblocked` has `block_id`,
 `run_id`, `slug`, `printer`, `reason` and `how` (`answered`, `printer`, `stopped` or `other`).
 A `print.blocked` fire whose block has ended before it ran is skipped.
