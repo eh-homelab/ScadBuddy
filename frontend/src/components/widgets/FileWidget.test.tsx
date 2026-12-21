@@ -344,7 +344,8 @@ describe('file parameter: the media picker', () => {
     const { user } = setup('', withSamples, undefined, GALLERY_SLUG)
     const picker = await openPicker(user)
 
-    const samples = within(picker).getByRole('region', { name: 'Samples' })
+    // The picker shows its sections once the template's read has answered.
+    const samples = await within(picker).findByRole('region', { name: 'Samples' })
     expect(within(samples).getAllByRole('button')).toHaveLength(2)
     const images = await within(picker).findByRole('region', { name: "Template's images" })
     // Images only: a video cannot be a parameter's file.
@@ -358,7 +359,7 @@ describe('file parameter: the media picker', () => {
   it('takes a sample picked there', async () => {
     const { onChange, user } = setup('', withSamples)
     const picker = await openPicker(user)
-    await user.click(within(picker).getByRole('button', { name: 'Choose sample-star.png' }))
+    await user.click(await within(picker).findByRole('button', { name: 'Choose sample-star.png' }))
 
     expect(onChange).toHaveBeenCalledWith('sample-star.png')
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
