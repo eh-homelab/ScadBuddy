@@ -288,3 +288,63 @@ def test_a_merge_moves_the_recordings_and_keeps_one_open(
 def test_a_print_recording_is_an_entity_kind() -> None:
     kind = KINDS["print_recording"]
     assert (kind.table, kind.id_cast) == ("print_recordings", "uuid")
+
+
+def _heated(
+    state: str, bed: tuple[int, int], chamber: tuple[int, int], **more: Any
+) -> dict[str, Any]:
+    """A report whose bed and chamber read ``(temp, target)``, packed as the H2C packs them
+    (`printers/status.py` `split_temp`)."""
+    device = {
+        "bed": {"info": {"temp": bed[1] << 16 | bed[0]}},
+        "ctc": {"info": {"temp": chamber[1] << 16 | chamber[0]}},
+    }
+    return _report(state, device=device, **more)
+
+
+def _conditions(pg_pool: PgPool, recording_id: str) -> dict[str, Any] | None:
+    with pg_pool.connection() as conn:
+        return conn.execute(
+            "SELECT start_heaters, end_heaters, ams FROM print_recording_conditions"
+            " WHERE recording_id = %s",
+            (recording_id,),
+        ).fetchone()
+
+
+def test_a_recording_keeps_the_heaters_at_its_start_and_its_end(
+    printers_with_kek: PrinterStore, pg_pool: PgPool
+) -> None:
+    """#9261: the bed and chamber as the report showed them when the job started and ended;
+    the AMS readings are core's, so they stay owed."""
+    pid = _linked(printers_with_kek)
+    reports = PrinterReportStore(pg_pool)
+    reports.put(pid, _heated("PREPARE", bed=(31, 65), chamber=(28, 0)), _at(10))
+    reports.put(pid, _heated("FINISH", bed=(64, 0), chamber=(39, 0)), _at(200))
+    [done] = _recordings(pg_pool, pid)
+    assert _conditions(pg_pool, done["id"]) == {
+        "start_heaters": {
+            "bed": {"temp": 31, "target": 65},
+            "chamber": {"temp": 28, "target": None},
+        },
+        "end_heaters": {
+            "bed": {"temp": 64, "target": None},
+            "chamber": {"temp": 39, "target": None},
+        },
+        "ams": None,
+    }
+
+
+def test_a_replaced_job_ends_with_the_report_that_replaced_it(
+    printers_with_kek: PrinterStore, pg_pool: PgPool
+) -> None:
+    pid = _linked(printers_with_kek)
+    reports = PrinterReportStore(pg_pool)
+    reports.put(pid, _report("RUNNING"), _at(10))
+    reports.put(pid, _heated("PREPARE", bed=(55, 60), chamber=(30, 0), subtask_name=OTHER), _at(30))
+    first, second = _recordings(pg_pool, pid)
+    heaters = {"bed": {"temp": 55, "target": 60}, "chamber": {"temp": 30, "target": None}}
+    replaced = _conditions(pg_pool, first["id"])
+    started = _conditions(pg_pool, second["id"])
+    assert replaced is not None and started is not None
+    assert (replaced["start_heaters"], replaced["end_heaters"]) == ({}, heaters)
+    assert (started["start_heaters"], started["end_heaters"]) == (heaters, None)

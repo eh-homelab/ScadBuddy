@@ -3,7 +3,8 @@
 // for a person: the list and one recording, its HLS playlist, the produce of its video
 // (print_video_produce), its download as one MP4 (export.go), its timelapse (timelapse.go)
 // and its delete, a printer's footage by time (the rewind), and a printer's camera still
-// (still.go), with its signed URL for a push notice and a task's still (#10852). A
+// (still.go), with its signed URL for a push notice and a task's still (#10852), and its
+// conditions (conditions.go, #9261). A
 // recording is one job as the printer's LAN report showed it; its video is the camera
 // footage of its time range. A deleted recording is not listed and reads as 404. Python has
 // no handler for these paths.
@@ -70,6 +71,7 @@ func Public(pool *pgxpool.Pool, keys *seal.Keys, signer Signer) map[string][]aut
 	return map[string][]auth.Public{Area: {
 		route("GET", listPath, func(r *http.Request) (any, error) { return list(r, pool) }, 0),
 		route("GET", onePath, func(r *http.Request) (any, error) { return get(r, pool) }, 0),
+		route("GET", conditionsPath, func(r *http.Request) (any, error) { return getConditions(r, pool) }, 0),
 		route("DELETE", onePath, func(r *http.Request) (any, error) { return remove(r, pool) }, 0),
 		route("POST", videoPath, func(r *http.Request) (any, error) { return produce(r, pool) }, 4096),
 		route("GET", playlistPath, func(r *http.Request) (any, error) { return recordingPlaylist(r, pool, signer) }, 0),

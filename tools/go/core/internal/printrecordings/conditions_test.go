@@ -1,0 +1,164 @@
+package printrecordings
+
+import (
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// seedSensors gives the H2C two AMS units' sensors, unit 0 humidity and temperature, unit 1
+// humidity on an archived sensor and a live one, with readings around done
+// (2026-12-02 10:00 to 12:00).
+func seedSensors(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	exec(t, pool, `INSERT INTO filament_locations (id, name, kind_id, printer_id, ams_id)
+		SELECT v.id::uuid, v.name, (SELECT id FROM filament_location_kinds WHERE ams ORDER BY sort_order LIMIT 1), $1, v.ams
+		FROM (VALUES ('20000000-0000-4000-8000-000000000001', 'AMS-A', 0),
+			('20000000-0000-4000-8000-000000000002', 'AMS-HT', 128)) v (id, name, ams)`, h2c)
+	exec(t, pool, `INSERT INTO filament_location_sensors
+		(id, location_id, source, kind, printer_id, ams_id, name, unit, archived_at) VALUES
+		('30000000-0000-4000-8000-000000000001', '20000000-0000-4000-8000-000000000001', 'ams', 'humidity', $1, 0, 'AMS-A humidity', '%', NULL),
+		('30000000-0000-4000-8000-000000000002', '20000000-0000-4000-8000-000000000001', 'ams', 'temperature', $1, 0, 'AMS-A temperature', '°C', NULL),
+		('30000000-0000-4000-8000-000000000003', '20000000-0000-4000-8000-000000000002', 'ams', 'humidity', $1, 128, 'AMS-HT humidity', '%', now()),
+		('30000000-0000-4000-8000-000000000004', '20000000-0000-4000-8000-000000000002', 'ams', 'humidity', $1, 128, 'AMS-HT humidity', '%', NULL)`, h2c)
+	exec(t, pool, `INSERT INTO filament_sensor_readings (sensor_id, at, value) VALUES
+		-- before the lead (24 h): only the newest counts, as the value at the lead's start
+		('30000000-0000-4000-8000-000000000001', '2026-11-30T08:00:00Z', 40),
+		('30000000-0000-4000-8000-000000000001', '2026-11-30T09:00:00Z', 30),
+		-- in the lead, before the start
+		('30000000-0000-4000-8000-000000000001', '2026-12-02T09:30:00Z', 20),
+		-- during the print: 20 % holds 30 min, 14 % for 60 min, 18 % for the last 30 min
+		('30000000-0000-4000-8000-000000000001', '2026-12-02T10:30:00Z', 14),
+		('30000000-0000-4000-8000-000000000001', '2026-12-02T11:30:00Z', 18),
+		-- after the end
+		('30000000-0000-4000-8000-000000000001', '2026-12-02T13:00:00Z', 50),
+		('30000000-0000-4000-8000-000000000002', '2026-12-02T10:40:00Z', 44.5),
+		('30000000-0000-4000-8000-000000000003', '2026-12-02T10:10:00Z', 12),
+		('30000000-0000-4000-8000-000000000004', '2026-12-02T11:10:00Z', 11)`)
+}
+
+func exec(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(), sql, args...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func f(v float64) *float64 { return &v }
+
+func at(s string) time.Time {
+	v, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
+
+func TestAnEndedRecordingKeepsEachAMSUnitsReadings(t *testing.T) {
+	pool := seed(t)
+	seedSensors(t, pool)
+	exec(t, pool, `INSERT INTO print_recording_conditions (recording_id, start_heaters, end_heaters)
+		VALUES ($1, '{"bed": {"temp": 31, "target": 65}}', '{"bed": {"temp": 64, "target": null}}'), ($2, NULL, NULL)`, done, open)
+
+	var before Conditions
+	if code := call(t, pool, "/api/v1/prints/recordings/"+done+"/conditions", &before); code != http.StatusOK {
+		t.Fatalf("status %d", code)
+	}
+	if before.AMS != nil || !before.AMSPending || *before.StartHeaters["bed"].Target != 65 || before.EndHeaters["bed"].Target != nil {
+		t.Fatalf("before the pass: %+v", before)
+	}
+
+	kept, err := KeepConditions(t.Context(), pool, 20, at("2026-12-03T00:00:00Z"))
+	if err != nil || kept != 1 {
+		t.Fatalf("kept %d, %v; the open recording is not owed yet", kept, err)
+	}
+	var c Conditions
+	call(t, pool, "/api/v1/prints/recordings/"+done+"/conditions", &c)
+	if c.AMSPending || c.AMS == nil {
+		t.Fatalf("after the pass: %+v", c)
+	}
+	if !c.AMS.From.Equal(at("2026-12-01T10:00:00Z")) || !c.AMS.To.Equal(at("2026-12-02T12:00:00Z")) {
+		t.Fatalf("window %s to %s", c.AMS.From, c.AMS.To)
+	}
+	if len(c.AMS.Units) != 2 {
+		t.Fatalf("units %+v", c.AMS.Units)
+	}
+	a, ht := c.AMS.Units[0], c.AMS.Units[1]
+	if a.AmsID != 0 || a.Name != "AMS-A" || ht.AmsID != 128 || ht.Temperature != nil {
+		t.Fatalf("units %+v %+v", a, ht)
+	}
+	h := a.Humidity
+	want := []Point{{at("2026-12-01T10:00:00Z"), 30}, {at("2026-12-02T09:30:00Z"), 20},
+		{at("2026-12-02T10:30:00Z"), 14}, {at("2026-12-02T11:30:00Z"), 18}}
+	if h.Unit != "%" || len(h.Points) != len(want) {
+		t.Fatalf("humidity %+v", h)
+	}
+	for i := range want {
+		if !h.Points[i].At.Equal(want[i].At) || h.Points[i].Value != want[i].Value {
+			t.Fatalf("point %d: %+v, want %+v", i, h.Points[i], want[i])
+		}
+	}
+	// (20*30 + 14*60 + 18*30) / 120 = 16.5
+	if *h.AtStart != 20 || *h.Min != 14 || *h.Max != 20 || *h.Mean != 16.5 {
+		t.Fatalf("humidity stats %v %v %v %v", *h.AtStart, *h.Min, *h.Max, *h.Mean)
+	}
+	temp := a.Temperature
+	if temp.AtStart != nil || *temp.Min != 44.5 || *temp.Mean != 44.5 || temp.Unit != "°C" {
+		t.Fatalf("temperature %+v", temp)
+	}
+	// The archived sensor and the live one of the HT are one series.
+	if len(ht.Humidity.Points) != 2 || *ht.Humidity.Min != 11 || *ht.Humidity.Max != 12 {
+		t.Fatalf("HT humidity %+v", ht.Humidity)
+	}
+
+	again, err := KeepConditions(t.Context(), pool, 20, time.Now())
+	if err != nil || again != 0 {
+		t.Fatalf("a second pass kept %d, %v", again, err)
+	}
+}
+
+func TestTheLeadIsASetting(t *testing.T) {
+	pool := seed(t)
+	seedSensors(t, pool)
+	exec(t, pool, `INSERT INTO settings (name, value) VALUES ($1, '0')`, SettingConditionsLead)
+	exec(t, pool, `INSERT INTO print_recording_conditions (recording_id) VALUES ($1)`, done)
+	if _, err := KeepConditions(t.Context(), pool, 20, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	var c Conditions
+	call(t, pool, "/api/v1/prints/recordings/"+done+"/conditions", &c)
+	h := c.AMS.Units[0].Humidity
+	if !c.AMS.From.Equal(at("2026-12-02T10:00:00Z")) || len(h.Points) != 3 || *h.AtStart != 20 {
+		t.Fatalf("with no lead: from %s, %+v", c.AMS.From, h)
+	}
+}
+
+func TestConditionsOfAnUnknownOrDeletedRecording(t *testing.T) {
+	pool := seed(t)
+	for _, id := range []string{gone, "10000000-0000-4000-8000-0000000000ff"} {
+		if code := call(t, pool, "/api/v1/prints/recordings/"+id+"/conditions", nil); code != http.StatusNotFound {
+			t.Fatalf("%s: status %d", id, code)
+		}
+	}
+	var c Conditions
+	if code := call(t, pool, "/api/v1/prints/recordings/"+first+"/conditions", &c); code != http.StatusOK {
+		t.Fatalf("status %d", code)
+	}
+	if c.AMS != nil || c.AMSPending || c.StartHeaters != nil {
+		t.Fatalf("a recording with no conditions row: %+v", c)
+	}
+}
+
+func TestDownsampleAveragesSpansOfTime(t *testing.T) {
+	start := at("2026-12-02T00:00:00Z")
+	var points []Point
+	for i := range 10 {
+		points = append(points, Point{At: start.Add(time.Duration(i) * time.Minute), Value: float64(i)})
+	}
+	got := downsample(points, 5)
+	if len(got) != 5 || got[0].Value != 0.5 || got[4].Value != 8.5 || !got[1].At.Equal(start.Add(2*time.Minute)) {
+		t.Fatalf("%+v", got)
+	}
+}

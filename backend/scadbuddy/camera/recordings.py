@@ -16,6 +16,9 @@ recording's end.
   (a job that started while the API's replicas rolled out), opens one at the report's time.
 - While a recording is open, each new ``layer_num`` is a row of ``print_recording_layers``
   (phase 4's timelapse reads them).
+- A recording's start and end keep the printer's bed and chamber as that report shows them
+  (`heaters_of`) in ``print_recording_conditions`` (#9261), whose AMS readings core works out
+  once the recording ended (`tools/go/core/internal/printrecordings` `conditions.go`).
 
 The footage a recording uses (the retention sweep's rule, phase 5, #7333): a kept recording
 (``deleted_at`` null) covers ``[video_from, video_to]`` once frozen, else
@@ -32,9 +35,11 @@ from typing import Any
 
 from psycopg import Connection
 from psycopg.rows import DictRow
+from psycopg.types.json import Jsonb
 
 from scadbuddy.core.events import PrintRecordingEnded
 from scadbuddy.core.pg_events import notify_payload, write_event
+from scadbuddy.printers.status import printer_sensors
 
 logger = logging.getLogger(__name__)
 
@@ -136,17 +141,29 @@ def advance_on(
     A job's name is bounded to `SUBTASK_MAX`, as the row stores it."""
     running = None if running is None else running[:SUBTASK_MAX]
     ended_subtask = None if ended_subtask is None else ended_subtask[:SUBTASK_MAX]
+    heaters = heaters_of(report)
     if ended_subtask is not None:
-        _step(
-            conn, printer_id, "end", lambda: _end(conn, printer_id, report, ended_subtask, seen_at)
-        )
+
+        def end() -> None:
+            _end(conn, printer_id, report, ended_subtask, seen_at, heaters=heaters)
+
+        _step(conn, printer_id, "end", end)
     if running is None:
         return
     task_id = report.get("task_id")
     task = task_id if isinstance(task_id, str) and 0 < len(task_id) <= 100 else None
 
     def start() -> None:
-        _start(conn, printer_id, running, task, seen_at, layer=_layer(report), old=old_report)
+        _start(
+            conn,
+            printer_id,
+            running,
+            task,
+            seen_at,
+            layer=_layer(report),
+            old=old_report,
+            heaters=heaters,
+        )
 
     _step(conn, printer_id, "start", start)
 
@@ -162,8 +179,22 @@ def _step(conn: Conn, printer_id: str, what: str, step: Any) -> None:
         )
 
 
+def heaters_of(report: dict[str, Any]) -> dict[str, dict[str, int | None]]:
+    """The report's bed and chamber, each ``{"temp", "target"}`` (`printers/status.py`
+    `printer_sensors`); a heater the report does not show is left out."""
+    sensors = printer_sensors(report)
+    shown = {"bed": sensors.bed, "chamber": sensors.chamber}
+    return {name: heater.model_dump() for name, heater in shown.items() if heater is not None}
+
+
 def _end(
-    conn: Conn, printer_id: str, report: dict[str, Any], ended_subtask: str, seen_at: datetime
+    conn: Conn,
+    printer_id: str,
+    report: dict[str, Any],
+    ended_subtask: str,
+    seen_at: datetime,
+    *,
+    heaters: dict[str, Any],
 ) -> None:
     state = end_state_of(report, ended_subtask)
     rows = conn.execute(
@@ -172,6 +203,12 @@ def _end(
         (seen_at, state, printer_id),
     ).fetchall()
     for row in rows:
+        # A recording opened before its conditions row existed gets one here.
+        conn.execute(
+            "INSERT INTO print_recording_conditions (recording_id, end_heaters) VALUES (%s, %s)"
+            " ON CONFLICT (recording_id) DO UPDATE SET end_heaters = EXCLUDED.end_heaters",
+            (row["id"], Jsonb(heaters)),
+        )
         links = link_on(conn, row["id"])
         _publish(
             conn,
@@ -195,17 +232,26 @@ def _start(
     *,
     layer: int | None,
     old: dict[str, Any] | None,
+    heaters: dict[str, Any],
 ) -> None:
-    """Open a recording for ``running`` unless the printer has one open; then record the
-    report's layer when it is new. An open recording of another job (none should be: the
-    report that moved on ended it) is closed ``REPLACED`` first."""
+    """Open a recording for ``running`` unless the printer has one open, with its conditions
+    row and the report's ``heaters``; then record the report's layer when it is new. An open
+    recording of another job (none should be: the report that moved on ended it) is closed
+    ``REPLACED`` first, with the same ``heaters``."""
     found = conn.execute(
         "SELECT id::text AS id, subtask_name FROM print_recordings"
         " WHERE printer_id = %s AND ended_at IS NULL",
         (printer_id,),
     ).fetchone()
     if found is not None and found["subtask_name"] != running:
-        _end(conn, printer_id, {"subtask_name": running}, found["subtask_name"], seen_at)
+        _end(
+            conn,
+            printer_id,
+            {"subtask_name": running},
+            found["subtask_name"],
+            seen_at,
+            heaters=heaters,
+        )
         found = None
     opened = False
     if found is None:
@@ -215,6 +261,12 @@ def _start(
             (printer_id, seen_at, running, task_id),
         ).fetchone()
         opened = found is not None
+        if found is not None:
+            conn.execute(
+                "INSERT INTO print_recording_conditions (recording_id, start_heaters)"
+                " VALUES (%s, %s) ON CONFLICT DO NOTHING",
+                (found["id"], Jsonb(heaters)),
+            )
     if found is None or layer is None:
         return
     if not opened and old is not None and _layer(old) == layer:

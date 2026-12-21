@@ -121,6 +121,12 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             "Print timelapse frames per second",
             "A print timelapse has one frame per layer, shown at this rate. 1 to 120.",
         ),
+        "print_conditions_lead_seconds": SettingDoc(
+            "Print conditions start before the print, seconds",
+            "A print's conditions (each AMS unit's humidity and temperature) are kept from"
+            " this many seconds before the print started to its end, once it ended. A change"
+            " applies to prints that end after it. 0 to 604800 (7 days).",
+        ),
         "camera_footage_retention_seconds": SettingDoc(
             "Keep camera footage that no print uses for, seconds",
             "Each recorded camera adds about 21.5 GB a day to the camera bucket (a Bambu"

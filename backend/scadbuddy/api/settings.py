@@ -237,6 +237,7 @@ class SettingsView(BaseModel):
     camera_print_lead_seconds: int = 30
     camera_print_tail_seconds: int = 60
     camera_timelapse_fps: int = 30
+    print_conditions_lead_seconds: int = 86400
     camera_footage_retention_seconds: int | None = 7 * 86400
     camera_print_video_retention_seconds: int | None = None
     store_s3_endpoint: str | None = None
