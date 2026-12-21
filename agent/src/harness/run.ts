@@ -42,6 +42,7 @@ import type { SystemPromptBase } from '../sessions/turnSettings.js'
 import type { BrowserGuard } from '../browser/guard.js'
 import type { HttpOriginGuard } from './httpOrigins.js'
 import type { BuiltInPolicy } from '../plugins/builtInTools.js'
+import { PULL_CONFLICT_NOTE } from '../workspace/directory.js'
 import type { HarnessPlugin } from '../plugins/forwarder.js'
 import { harnessToolName, pluginTierResolver, toolPrefix } from '../plugins/registry.js'
 
@@ -321,8 +322,8 @@ function beforeFileToolHook(before: () => Promise<{ conflicts: readonly string[]
           hookSpecificOutput: {
             hookEventName: 'PreToolUse' as const,
             additionalContext:
-              `These files changed in the session's workspace and in the session directory since this turn last synced: ${pulled.conflicts.join(', ')}. ` +
-              "The session directory keeps this turn's copy; the workspace's copy wins when the turn's changes are written back.",
+              `These files changed in the session's workspace and in the session directory since this turn last synced: ${pulled.conflicts.join(', ')}; ` +
+              `${PULL_CONFLICT_NOTE}.`,
           },
         }
       },

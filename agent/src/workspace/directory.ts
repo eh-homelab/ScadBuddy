@@ -218,6 +218,9 @@ export type WriteBackOptions = { prune?: boolean; newFiles?: boolean }
  */
 export type Pull = { written: string[]; removed: string[]; conflicts: string[] }
 
+/** What a pull's conflict means for the turn, as the shell's result and the file tools' hook say it. */
+export const PULL_CONFLICT_NOTE = "the session directory keeps this turn's copy, and the workspace's copy wins when the turn's changes are written back"
+
 /** What a pull finds at a workspace path: nothing, a regular file's sha256, or another entry in the way (`other`). */
 type Entry = { kind: 'none' } | { kind: 'file'; sha256: string } | { kind: 'other' }
 
@@ -487,6 +490,8 @@ export class SessionDirectory {
   readonly #last = new Map<string, Placement>()
   /** The sessions a Monitor command runs in now, by how many (a subset of `#busy`). */
   readonly #monitors = new Map<string, number>()
+  /** The conflicts a placement's pulls have named, by path: the record's sha256 and the directory's at the time. */
+  readonly #named = new WeakMap<Placement, Map<string, string>>()
   /** Evictions refused while the session was busy: each runs once it is not, unless a placement came first. */
   readonly #evictWanted = new Set<string>()
   /** Whether a session's row still stands; without it (tests), every session's does. */
@@ -780,6 +785,18 @@ export class SessionDirectory {
   async #pull(placement: Placement): Promise<Pull> {
     const { sessionId, dir, base } = placement
     const out: Pull = { written: [], removed: [], conflicts: [] }
+    // A Monitor command still runs here (`hold`): nothing is removed under it, as `#place` and
+    // `#writeBack` keep; the first pull after it stops removes what the record deleted.
+    const monitored = this.#monitors.has(sessionId.toLowerCase())
+    // A conflict is named once while the record's and the directory's copies stay as they were.
+    const named = this.#named.get(placement) ?? new Map<string, string>()
+    this.#named.set(placement, named)
+    const conflict = (rel: string, record: string, here: Entry): void => {
+      const state = `${record}:${here.kind === 'file' ? here.sha256 : here.kind}`
+      if (named.get(rel) === state) return
+      named.set(rel, state)
+      out.conflicts.push(rel)
+    }
     const record = await this.#files.list(ws(sessionId))
     const held = new Set(record.map((f) => f.path))
     // As `#place`: a file named as another file's directory stays out of the directory and the base.
@@ -794,7 +811,7 @@ export class SessionDirectory {
       }
       // The turn's own change since the base (or its own new file, or something else in the way).
       if (here.kind === 'other' || (here.kind === 'file' ? here.sha256 !== was : was !== undefined)) {
-        out.conflicts.push(file.path)
+        conflict(file.path, file.sha256, here)
         continue
       }
       let read
@@ -810,9 +827,6 @@ export class SessionDirectory {
       base.set(file.path, read.sha256)
       out.written.push(file.path)
     }
-    // As `#place` and `#writeBack`: while a Monitor command runs here, nothing is removed; the
-    // next pull after it stops removes the file.
-    const monitored = this.#monitors.has(sessionId.toLowerCase())
     for (const [rel, digest] of [...base]) {
       if (held.has(rel)) continue
       const here = await entryAt(dir, rel)
@@ -822,7 +836,7 @@ export class SessionDirectory {
         await removeDirFile(dir, rel)
         base.delete(rel)
         out.removed.push(rel)
-      } else out.conflicts.push(rel)
+      } else conflict(rel, 'deleted', here)
     }
     return out
   }

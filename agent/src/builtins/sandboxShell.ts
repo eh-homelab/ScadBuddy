@@ -8,7 +8,7 @@ import { MAX_ACTIVE } from '../background/store.js'
 import { wrapUntrustedText } from '../safety/untrusted.js'
 import type { BackgroundContext } from './background.js'
 import type { BuiltinResult } from './result.js'
-import type { Pull } from '../workspace/directory.js'
+import { PULL_CONFLICT_NOTE, type Pull } from '../workspace/directory.js'
 
 // Bash and PowerShell in a sandbox pod (#5864, issue comment "Design"): the session's own tools of
 // those names, served on its `builtin` server in place of Claude Code's, which would run in the
@@ -33,8 +33,7 @@ export type ShellContext = {
 }
 
 /** Why a pull left a file as the turn made it (#8360). */
-export const CONFLICT_REASON =
-  "it changed in the session's workspace too since this turn last synced; the copy in the session directory is kept, and the workspace's copy wins when the turn's changes are written back"
+export const CONFLICT_REASON = `it changed in the session's workspace too since this turn last synced; ${PULL_CONFLICT_NOTE}`
 
 /** A pull's conflicts as a result's field. */
 function conflictFields(conflicts: readonly string[] | undefined): Record<string, unknown> {

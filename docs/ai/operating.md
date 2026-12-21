@@ -2021,10 +2021,11 @@ files ([`agent/src/workspace/store.ts`](../../agent/src/workspace/store.ts), too
   each of Claude Code's file tools (Read, Glob, Grep, Write, Edit, NotebookEdit) and each
   sandboxed command or background slot start, the worker pulls what changed in the workspace
   since the placement or the last pull (`SessionDirectory.pull`, #8360): a panel upload, a
-  `workspace_*` write or a delete reaches a file the turn has not changed. Where the turn changed
-  the file too, the directory keeps the turn's copy and the call names it (`workspace_conflicts`
-  in a command's result, the hook's context for a file tool); the workspace's write still wins
-  at the write-back, and the first pull after it brings it in. A turn
+  `workspace_*` write or a delete reaches a file the turn has not changed (a delete waits for the
+  first pull after the Monitor command ends). Where the turn changed the file too, the directory
+  keeps the turn's copy and the next call names it once, until either copy changes again
+  (`workspace_conflicts` in a command's result, the hook's context for a file tool); the
+  workspace's write still wins at the write-back, and the first pull after it brings it in. A turn
   cut off because another placement took it writes nothing back. A worker that dies
   mid-turn loses only that turn's changes since its last sync.
   - As built, against Q5: Q5 put the directory on the NAS share. It is a capped emptyDir of

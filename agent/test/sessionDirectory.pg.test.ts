@@ -243,6 +243,38 @@ describe.skipIf(skip !== undefined)(`a session's working directory${skip ? ` (sk
     expect(await files.stat(ws(id), 'b.txt')).toBeUndefined()
   })
 
+  it('a pull removes nothing while a Monitor command runs; the first pull after it removes what the record deleted (#8360)', async () => {
+    const id = await session()
+    const dirs = new SessionDirectory(files, await root())
+    await files.write(ws(id), 'log.txt', Buffer.from('tail me'))
+    const turn = await dirs.place(id)
+    const release = dirs.hold(id)
+    await files.delete(ws(id), 'log.txt')
+    expect(await dirs.pull(turn)).toEqual({ written: [], removed: [], conflicts: [] })
+    expect(await readFile(path.join(turn.dir, 'log.txt'), 'utf8')).toBe('tail me')
+    release()
+    expect(await dirs.pull(turn)).toEqual({ written: [], removed: ['log.txt'], conflicts: [] })
+    expect(existsSync(path.join(turn.dir, 'log.txt'))).toBe(false)
+    dirs.done(turn)
+  })
+
+  it('a pull names a conflict once while neither copy changes, and again when one does (#8360)', async () => {
+    const id = await session()
+    const dirs = new SessionDirectory(files, await root())
+    await files.write(ws(id), 'a.txt', Buffer.from('a'))
+    const turn = await dirs.place(id)
+    await writeFile(path.join(turn.dir, 'a.txt'), 'the turn wrote a')
+    await files.write(ws(id), 'a.txt', Buffer.from('the panel wrote a'))
+    expect((await dirs.pull(turn)).conflicts).toEqual(['a.txt'])
+    expect((await dirs.pull(turn)).conflicts).toEqual([])
+    await files.write(ws(id), 'a.txt', Buffer.from('the panel wrote a again'))
+    expect((await dirs.pull(turn)).conflicts).toEqual(['a.txt'])
+    await writeFile(path.join(turn.dir, 'a.txt'), 'the turn wrote a again')
+    expect((await dirs.pull(turn)).conflicts).toEqual(['a.txt'])
+    expect((await dirs.pull(turn)).conflicts).toEqual([])
+    dirs.done(turn)
+  })
+
   it('a panel upload during the turn is in the directory at the next pull, before any placement (#8360)', async () => {
     const id = await session()
     const dirs = new SessionDirectory(files, await root())
