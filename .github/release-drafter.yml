@@ -25,7 +25,7 @@ categories:
   - title: "🔧 Dependencies"
     labels: ["dependencies"]
 
-change-template: "- $TITLE @$AUTHOR (#$NUMBER)"
+change-template: "- $CHANGE_TITLE @$CHANGE_AUTHOR ($CHANGE_REFERENCE)"
 # Escapes markdown that would otherwise render as formatting in a PR title.
 change-title-escapes: '\<*_&'
 
