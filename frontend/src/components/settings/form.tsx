@@ -300,7 +300,7 @@ export function SuggestInput({
               ref={button}
               size="icon-xs"
               aria-label={suggestionsLabel}
-              aria-haspopup="dialog"
+              aria-haspopup="listbox"
               aria-expanded={open}
               aria-controls={open ? listId : undefined}
               disabled={props.disabled}

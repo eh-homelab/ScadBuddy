@@ -63,6 +63,18 @@ describe('SuggestInput (#3671)', () => {
     expect(button).toHaveFocus()
   })
 
+  it('leaves the focus on what was clicked when a click outside closes the list', async () => {
+    const user = userEvent.setup()
+    render(<Suggest />)
+    await user.click(screen.getByRole('button', { name: 'Suggested models' }))
+    expect(options()).toHaveLength(3)
+    const field = screen.getByRole('combobox', { name: 'Model' })
+    await user.click(field)
+    expect(screen.queryByRole('option')).toBeNull()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(field).toHaveFocus()
+  })
+
   it('says when nothing matches', async () => {
     const user = userEvent.setup()
     render(<Suggest />)
