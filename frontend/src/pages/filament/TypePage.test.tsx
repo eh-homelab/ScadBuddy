@@ -252,6 +252,40 @@ describe('the type page', () => {
     expect(await screen.findByText('Elsewhere')).toBeInTheDocument()
   })
 
+  it('asks nothing on leave once it says Saved, while the saved type is read again (#11138)', async () => {
+    let reads = 0
+    let release: () => void = () => undefined
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    server.use(
+      http.get('/api/v1/filament/types/:id', async () => {
+        reads += 1
+        // The page's first read answers; the read after the save waits.
+        if (reads > 1) await held
+        return undefined
+      }),
+    )
+    const { user } = renderPage(
+      <>
+        <Link to="/other">Away</Link>
+        <Routes>
+          <Route path="/filament/types/:id" element={<TypePage />} />
+          <Route path="*" element={<p>Elsewhere</p>} />
+        </Routes>
+      </>,
+      { route: `/filament/types/${T.JADE}` },
+    )
+    await user.type(await screen.findByLabelText('Colour name'), 'x')
+    await user.click(screen.getByRole('button', { name: 'Save type' }))
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Saved'))
+    expect(reads).toBe(2)
+    await user.click(screen.getByRole('link', { name: 'Away' }))
+    expect(await screen.findByText('Elsewhere')).toBeInTheDocument()
+    expect(screen.queryByText('Leave without saving?')).toBeNull()
+    release()
+  })
+
   it('clears the subtype when the material changes to one it does not belong to', async () => {
     const { user } = render(`/filament/types/${T.JADE}`)
     await code()
