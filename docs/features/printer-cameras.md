@@ -449,7 +449,7 @@ the recording.
 - **AMS readings.** Once a recording has ended, core's pass (`printrecordings`
   `RunConditions`, a goroutine of core's start, every 30 s, rows taken
   `FOR UPDATE SKIP LOCKED`) keeps the readings of the printer's AMS sensors
-  (`filament_sensors` of source `ams`, archived ones too) from the lead before the start to
+  (`filament_location_sensors` of source `ams`, archived ones too) from the lead before the start to
   the end, grouped by unit, in `ams`. The lead is the setting
   `print_conditions_lead_seconds` (24 hours by default, 7 days at most). For each humidity
   and temperature: the value at the start (the newest reading at or before it), the minimum

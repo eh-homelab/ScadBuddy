@@ -247,6 +247,7 @@ func readAMS(ctx context.Context, tx pgx.Tx, printer string, start, end time.Tim
 			(SELECT at, value FROM filament_sensor_readings
 				WHERE sensor_id = s.id AND at >= $2 AND at <= $3)) r
 		WHERE s.source = 'ams' AND s.printer_id = $1::uuid
+			AND (s.archived_at IS NULL OR s.archived_at >= $2)
 		ORDER BY s.ams_id, s.kind, r.at`, printer, from, end)
 	if err != nil {
 		return AMS{}, err
