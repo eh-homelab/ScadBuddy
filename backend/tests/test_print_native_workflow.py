@@ -31,7 +31,12 @@ from temporalio.worker.workflow_sandbox import SandboxedWorkflowRunner
 from scadbuddy.bambuddy.dispatch import QueueOutcome
 from scadbuddy.bambuddy.errors import UNAVAILABLE_PROBLEM
 from scadbuddy.bambuddy.extruders import Side
-from scadbuddy.bambuddy.filaments import SUPPORTS_NEEDED, FilamentPlan, FilamentWarning
+from scadbuddy.bambuddy.filaments import (
+    FILAMENT_PARTS_SKIPPED,
+    SUPPORTS_NEEDED,
+    FilamentPlan,
+    FilamentWarning,
+)
 from scadbuddy.bambuddy.models import RackAlgorithm, SlotChoice, VirtualPrinter, VirtualPrinterCa
 from scadbuddy.bambuddy.nozzle_plan import NozzlePlan, PlannedSlot
 from scadbuddy.bambuddy.options import PrintOptions
@@ -1384,6 +1389,28 @@ async def test_what_the_slicer_said_of_each_plate_reaches_the_runs_result(
     assert run.result.warnings == [
         FilamentWarning(kind="slicer", plate_id=1, message=floating),
         FilamentWarning(kind="slicer", plate_id=2, message=floating),
+    ]
+
+
+async def test_a_prepare_warning_of_a_slice_reaches_the_runs_result_under_its_own_kind(
+    client: Client, pg_pool: PgPool, fake_lan: FakeLan, registry_native: str
+) -> None:
+    """#11235: a slice whose prepare skipped the filament presets' per-part values goes
+    to ``print_finish`` as ``filament-parts-skipped``; the slicer's own text stays
+    ``slicer``."""
+    floating = "It seems object part.stl has floating regions."
+    _, run = await _run(
+        client,
+        pg_pool,
+        registry_native,
+        blobs=Blobs(),
+        reports=FakeReports(fake_lan),
+        slicer_said=[FILAMENT_PARTS_SKIPPED, floating],
+    )
+    assert run.status == "succeeded" and run.result is not None
+    assert run.result.warnings == [
+        FilamentWarning(kind="filament-parts-skipped", plate_id=1, message=FILAMENT_PARTS_SKIPPED),
+        FilamentWarning(kind="slicer", plate_id=1, message=floating),
     ]
 
 
