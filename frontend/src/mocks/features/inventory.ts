@@ -81,9 +81,70 @@ type MockMove = {
   order_id: string | null
   order_item_id: string | null
   entity_id: string | null
+  details?: Record<string, unknown>
+  replaces_lot_id?: string | null
+  replaces_unit_id?: string | null
 }
 
 export { INVENTORY }
+
+/** #7925 — the kinds of move and unit statuses `*_move_kinds.sql` seeds. */
+function seededMoveKinds(): S['StockMoveKind'][] {
+  const at = '2026-12-20T00:00:00Z'
+  const row = (fields: Partial<S['StockMoveKind']> & Pick<S['StockMoveKind'], 'id' | 'label'>): S['StockMoveKind'] => ({
+    effect: null,
+    tracking: ['lot', 'unit'],
+    kind_ids: null,
+    fields: { type: 'object' },
+    unit_status: null,
+    builtin: true,
+    system: false,
+    archived_at: null,
+    created_at: at,
+    updated_at: at,
+    ...fields,
+  })
+  const system = (
+    [
+      ['receive', 'Received'],
+      ['use', 'Used'],
+      ['return', 'Returned'],
+      ['adjust', 'Counted'],
+      ['produce', 'Made'],
+      ['transfer', 'Moved'],
+      ['sell', 'Sold'],
+      ['retire', 'Retired'],
+      ['scrap', 'Scrapped'],
+      ['break_down', 'Broken down'],
+    ] as const
+  ).map(([id, label]) => row({ id, label, system: true }))
+  const reference = { type: 'string', title: 'Order or RMA number', maxLength: 200 }
+  return [
+    ...system,
+    row({
+      id: 'returned',
+      label: 'Returned to supplier',
+      effect: 'out',
+      unit_status: 'returned',
+      fields: { type: 'object', properties: { reference, supplier_id: { type: 'string', title: 'Supplier', format: 'uuid' }, outcome: { type: 'string', title: 'Outcome', enum: ['replacement', 'refund'] } } },
+    }),
+    row({ id: 'replaced', label: 'Replacement received', effect: 'in', fields: { type: 'object', properties: { reference } } }),
+  ]
+}
+
+function seededUnitStatuses(): S['UnitStatusKind'][] {
+  return (
+    [
+      ['in_stock', 'In stock'],
+      ['in_service', 'In service'],
+      ['retired', 'Retired'],
+      ['scrapped', 'Scrapped'],
+      ['sold', 'Sold'],
+      ['ended', 'Ended'],
+      ['returned', 'Returned to supplier'],
+    ] as const
+  ).map(([id, label]) => ({ id, label, builtin: true }))
+}
 
 const SEEDED_AT = '2026-11-20T09:00:00Z'
 
@@ -143,6 +204,8 @@ function fresh() {
     lots: [] as MockLot[],
     units: [] as MockUnit[],
     moves: [] as MockMove[],
+    moveKinds: seededMoveKinds(),
+    unitStatuses: seededUnitStatuses(),
     /** Each request body the routes took, by route name, for the tests. */
     bodies: [] as { route: string; body: unknown }[],
     /** Each write's `Idempotency-Key`, by route name, for the tests. */
@@ -586,6 +649,9 @@ function answerMove(m: MockMove): S['Move'] {
     print_run_id: null,
     entity_id: m.entity_id,
     actor: BROWSER,
+    details: m.details ?? {},
+    replaces_lot_id: m.replaces_lot_id ?? null,
+    replaces_unit_id: m.replaces_unit_id ?? null,
   }
 }
 
@@ -1452,4 +1518,161 @@ export const handlers = [
     )
     return HttpResponse.json({ moves: [...rows].reverse().slice(0, limit).map(answerMove) })
   }),
+
+  // -- kinds of move (#7925), as Go's `store/move_kinds.go` answers them
+  http.get(`${B}/move-kinds`, ({ request }) => {
+    const archived = params(request).get('archived') === 'true'
+    return HttpResponse.json({ kinds: inventoryMock.moveKinds.filter((k) => archived || !k.archived_at), statuses: inventoryMock.unitStatuses })
+  }),
+  http.get(`${B}/move-kinds/:id`, ({ request, params: p }) => answer(request, () => findMoveKind(String(p.id)))),
+  http.post(`${B}/move-kinds`, async ({ request }) => {
+    const input = await body<S['MoveKindInput']>(request, 'createMoveKind')
+    return answer(
+      request,
+      () => {
+        if (inventoryMock.moveKinds.some((k) => k.id === input.id)) throw new Refused(409, 'move_kind_exists', `a move kind has that id: ${input.id}`)
+        const at = now()
+        const kind: S['StockMoveKind'] = { id: input.id, label: input.label, effect: input.effect, tracking: input.tracking ?? ['lot', 'unit'], kind_ids: input.kind_ids ?? null, fields: input.fields ?? { type: 'object' }, unit_status: null, builtin: false, system: false, archived_at: null, created_at: at, updated_at: at }
+        kind.unit_status = kindStatus(kind, input.unit_status, input.unit_status_label)
+        inventoryMock.moveKinds.push(kind)
+        return kind
+      },
+      201,
+    )
+  }),
+  http.patch(`${B}/move-kinds/:id`, async ({ request, params: p }) => {
+    const input = await body<S['MoveKindPatch']>(request, 'patchMoveKind')
+    return answer(request, () => {
+      const kind = editableMoveKind(String(p.id))
+      if (input.label != null) kind.label = input.label
+      if (input.tracking != null) kind.tracking = input.tracking
+      if ('kind_ids' in input) kind.kind_ids = input.kind_ids ?? null
+      if (input.fields != null) kind.fields = input.fields
+      if (input.unit_status != null || input.tracking != null) kind.unit_status = kindStatus(kind, input.unit_status ?? kind.unit_status, input.unit_status_label)
+      kind.updated_at = now()
+      return kind
+    })
+  }),
+  http.post(`${B}/move-kinds/:id/archive`, ({ request, params: p }) =>
+    answer(request, () => {
+      const kind = editableMoveKind(String(p.id))
+      kind.archived_at ??= now()
+      return kind
+    }),
+  ),
+  http.post(`${B}/move-kinds/:id/restore`, ({ request, params: p }) =>
+    answer(request, () => {
+      const kind = editableMoveKind(String(p.id))
+      kind.archived_at = null
+      return kind
+    }),
+  ),
+
+  // -- moves of a configured kind (#7925)
+  http.post(`${B}/lots/:id/moves`, async ({ request, params: p }) => {
+    const input = await body<S['MoveOut']>(request, 'lotMove')
+    return answer(request, () => {
+      const lot = findLot(String(p.id))
+      const item = findItem(lot.item_id)
+      const kind = recordable(input.kind, 'out', 'lot', item)
+      const onHand = lotOnHand(lot.id)
+      if (!above(onHand)) throw new Refused(409, 'lot_empty', `the lot has nothing on hand: ${lot.id}`)
+      const qty = input.qty == null ? onHand : quantity(item, input.qty, 'qty')
+      if (cmpDecimals(qty, onHand) > 0) throw new Refused(422, 'bad_quantity', `${qty} is more than the lot has on hand, ${onHand}`)
+      const m = move({ item_id: item.id, lot_id: lot.id, kind: kind.id, qty: dec(`-${qty}`), unit_cost: lot.unit_cost, cost_unknown: lot.cost_unknown, reason: input.note ?? '', at: input.at ?? now(), details: input.details ?? {} })
+      return { lot: answerLot(lot), unit: null, move: answerMove(m) }
+    })
+  }),
+  http.post(`${B}/units/:id/moves`, async ({ request, params: p }) => {
+    const input = await body<S['MoveOut']>(request, 'unitMove')
+    return answer(request, () => {
+      if (input.qty != null) throw new Refused(422, 'bad_input', "a unit's move takes no qty: it moves the one unit")
+      const unit = findUnit(String(p.id))
+      const item = findItem(unit.item_id)
+      const kind = recordable(input.kind, 'out', 'unit', item)
+      if (unit.status !== 'in_stock') throw new Refused(409, 'unit_not_in_stock', `the unit is ${unit.status}, not in stock: ${unit.id}`)
+      const m = move({ item_id: item.id, unit_id: unit.id, kind: kind.id, qty: '-1', unit_cost: unit.cost, cost_unknown: unit.cost_unknown, reason: input.note ?? '', at: input.at ?? now(), details: input.details ?? {} })
+      unit.status = kind.unit_status ?? unit.status
+      return { lot: null, unit: answerUnit(unit), move: answerMove(m) }
+    })
+  }),
+  http.post(`${B}/items/:id/moves`, async ({ request, params: p }) => {
+    const input = await body<S['MoveIn']>(request, 'itemMove')
+    return answer(request, () => {
+      const item = findItem(String(p.id))
+      const tracking = trackingOf(item)
+      if (tracking !== 'lot' && tracking !== 'unit') throw new Refused(409, 'step_not_applicable', `the item is not counted in lots or units: ${item.id}`)
+      const kind = recordable(input.kind, 'in', tracking, item)
+      const given = input.unit_cost_minor == null ? null : dec(input.unit_cost_minor)
+      const at = input.at ?? now()
+      const common = { reason: input.note ?? '', at, details: input.details ?? {} }
+      if (tracking === 'lot') {
+        if (input.count != null || input.replaces_unit_ids != null) throw new Refused(422, 'bad_input', 'an item counted in lots takes qty and replaces_lot_id, not count or replaces_unit_ids')
+        if (input.qty == null) throw new Refused(422, 'bad_input', 'an in move of a lot item needs qty')
+        const qty = quantity(item, input.qty, 'qty')
+        const from = input.replaces_lot_id ? findLot(input.replaces_lot_id) : null
+        if (from && from.item_id !== item.id) throw new Refused(422, 'bad_input', `the lot replaced is another item's: ${from.id}`)
+        const cost = given ?? from?.unit_cost ?? '0'
+        const unknown = given == null && (from?.cost_unknown ?? true)
+        const lot: MockLot = { id: id(), item_id: item.id, location_id: place(input.location_id ?? from?.location_id), received_qty: qty, unit_cost: cost, cost_unknown: unknown, cost_currency: null, foreign_unit_cost: null, origin: 'move', invoice_line_id: null, note: input.note ?? '', received_at: at }
+        inventoryMock.lots.push(lot)
+        const m = move({ item_id: item.id, lot_id: lot.id, kind: kind.id, qty, unit_cost: cost, cost_unknown: unknown, replaces_lot_id: from?.id ?? null, ...common })
+        return { lot: answerLot(lot), units: [], moves: [answerMove(m)] }
+      }
+      if (input.qty != null || input.replaces_lot_id != null) throw new Refused(422, 'bad_input', 'an item counted in units takes count or replaces_unit_ids, not qty or replaces_lot_id')
+      if (input.replaces_unit_ids != null && input.count != null) throw new Refused(422, 'bad_input', 'count or replaces_unit_ids, not both: a unit comes in for each one replaced')
+      const replaced = (input.replaces_unit_ids ?? []).map((unitId) => {
+        const unit = findUnit(unitId)
+        if (unit.item_id !== item.id) throw new Refused(422, 'bad_input', `the unit replaced is another item's: ${unit.id}`)
+        return unit
+      })
+      const sources: (MockUnit | null)[] = input.replaces_unit_ids != null ? replaced : Array.from({ length: input.count ?? 1 }, () => null)
+      const units: S['Unit'][] = []
+      const moves: S['Move'][] = []
+      for (const from of sources) {
+        const cost = given ?? from?.cost ?? '0'
+        const unknown = given == null && (from?.cost_unknown ?? true)
+        const unit = newUnit(item.id, cost, unknown, { name: from?.name ?? '', location_id: place(input.location_id ?? from?.location_id), origin: 'move', received_at: at })
+        moves.push(answerMove(move({ item_id: item.id, unit_id: unit.id, kind: kind.id, qty: '1', unit_cost: cost, cost_unknown: unknown, replaces_unit_id: from?.id ?? null, ...common })))
+        units.push(answerUnit(unit))
+      }
+      return { lot: null, units, moves }
+    }, 201)
+  }),
 ]
+
+function findMoveKind(kindId: string): S['StockMoveKind'] {
+  const kind = inventoryMock.moveKinds.find((k) => k.id === kindId)
+  if (!kind) throw new Refused(404, 'move_kind_not_found', `no move kind: ${kindId}`)
+  return kind
+}
+
+function editableMoveKind(kindId: string): S['StockMoveKind'] {
+  const kind = findMoveKind(kindId)
+  if (kind.system) throw new Refused(409, 'move_kind_system', `the code writes this kind of move; it is not edited: ${kindId}`)
+  return kind
+}
+
+/** The status an out kind that tracks units gives, made from its label when it is new. */
+function kindStatus(kind: S['StockMoveKind'], status: string | null | undefined, label: string | null | undefined): string | null {
+  if (kind.effect !== 'out' || !kind.tracking.includes('unit')) return null
+  if (!status) throw new Refused(422, 'bad_input', 'an out kind that tracks units names the unit_status a unit takes')
+  if (status === 'in_stock' || status === 'in_service') throw new Refused(422, 'bad_input', `a unit that leaves stock is not ${status}`)
+  if (!inventoryMock.unitStatuses.some((s) => s.id === status)) {
+    if (!label) throw new Refused(422, 'bad_input', `a new unit status needs unit_status_label: ${status}`)
+    inventoryMock.unitStatuses.push({ id: status, label, builtin: false })
+  }
+  return status
+}
+
+/** A kind a person records on this stock, as Go's `recordable` refuses one. */
+function recordable(kindId: string, effect: 'in' | 'out', counting: 'lot' | 'unit', item: MockItem): S['StockMoveKind'] {
+  const kind = findMoveKind(kindId)
+  if (kind.system) throw new Refused(409, 'move_kind_system', `the code writes this kind of move; it is not recorded by hand: ${kindId}`)
+  if (kind.archived_at) throw new Refused(409, 'move_kind_archived', `the move kind is archived: ${kindId}`)
+  if (kind.effect !== effect) throw new Refused(409, 'wrong_effect', `the move kind ${kindId} is an ${kind.effect ?? ''} kind`)
+  if (!kind.tracking.includes(counting)) throw new Refused(409, 'move_kind_not_applicable', `the move kind ${kindId} is not recorded on stock counted in ${counting}s`)
+  const path = kindPath(item.kind_id).map((k) => k.id)
+  if (kind.kind_ids && !kind.kind_ids.some((k) => path.includes(k))) throw new Refused(409, 'move_kind_not_applicable', `the move kind ${kindId} is not recorded on items of this kind`)
+  return kind
+}
