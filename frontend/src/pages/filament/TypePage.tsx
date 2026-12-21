@@ -255,6 +255,12 @@ function changed(next: SpoolTypeCreate, was: SpoolTypeCreate | string): SpoolTyp
   return out as SpoolTypePatch
 }
 
+/** `now` with each field that still holds `sent`'s value taken from `fresh`, as `fetched` does for the presets and K values. */
+function rebased(now: Draft, sent: Draft, fresh: Draft): Draft {
+  const keys = Object.keys(fresh) as (keyof Draft)[]
+  return Object.fromEntries(keys.map((key) => [key, JSON.stringify(now[key]) === JSON.stringify(sent[key]) ? fresh[key] : now[key]])) as unknown as Draft
+}
+
 const message = (cause: unknown) => (cause instanceof ApiError ? cause.detail : 'The server could not be reached. Try again.')
 
 const NONE = '__none__'
@@ -434,9 +440,8 @@ export function TypePage() {
       }
       const fresh = await getType(typeId)
       setSaved(fresh)
-      // An edit typed while the type was read again stays, unsaved.
-      const sent = JSON.stringify(draft)
-      setDraft((now) => (JSON.stringify(now) === sent ? draftOf(fresh) : now))
+      // A field typed into while the type was read again keeps that edit, unsaved; every other field takes the saved value.
+      setDraft((now) => rebased(now, draft, draftOf(fresh)))
       setWritten(null)
     } catch (cause) {
       setWritten(null)
