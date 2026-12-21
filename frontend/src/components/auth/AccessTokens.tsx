@@ -43,6 +43,8 @@ export function AccessTokens() {
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const shown = rows ?? listed.data ?? []
+  /** The first list read is out: an empty list is not yet "no tokens". */
+  const loading = rows === null && listed.loading
 
   async function refresh() {
     setRows(await api.listAccessTokens())
@@ -147,7 +149,9 @@ export function AccessTokens() {
         </div>
       )}
       <ul className="divide-y rounded-md border" aria-label="Access tokens">
-        {shown.length === 0 && <li className="px-3 py-2 text-sm text-muted-foreground">No tokens.</li>}
+        {shown.length === 0 && (
+          <li className="px-3 py-2 text-sm text-muted-foreground">{loading ? 'Loading tokens…' : 'No tokens.'}</li>
+        )}
         {shown.map((row) => (
           <li key={row.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm">
             <div>

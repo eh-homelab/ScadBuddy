@@ -222,7 +222,7 @@ func TestSayIsShortEnoughForTheCallScreen(t *testing.T) {
 
 // Plan Ruling T3-17: a line's room is the whole units the delivery brings: a draft's received
 // units, else its billed units (quantity × pack_size); an owed scan's owed units. A line with
-// no room, and an expense, are left out.
+// no room, an expense and a personal line (#9290) are left out.
 func TestALinesRoomIsTheUnitsTheDeliveryBrings(t *testing.T) {
 	sku := func(s string) *string { return &s }
 	one := "1"
@@ -231,6 +231,7 @@ func TestALinesRoomIsTheUnitsTheDeliveryBrings(t *testing.T) {
 		{Position: 1, SKU: sku(pla), Quantity: 3, PackSize: "1", BilledUnits: "3", ReceivedUnits: &one, OwedUnits: "2",
 			Kind: "stock"},
 		{Position: 2, SKU: sku(pla), Quantity: 1, PackSize: "1", BilledUnits: "1", OwedUnits: "0", Kind: "expense"},
+		{Position: 3, SKU: sku(pla), Quantity: 1, PackSize: "1", BilledUnits: "1", OwedUnits: "0", Kind: "personal"},
 	}}
 	room := func(lines []Line) map[int]int {
 		out := map[int]int{}

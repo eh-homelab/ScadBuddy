@@ -321,6 +321,8 @@ export function TypePage() {
   const [notice, setNotice] = useState<string | null>(null)
   const [saved, setSaved] = useState<SpoolTypeDetail | null>(null)
   const [draft, setDraft] = useState<Draft>(BLANK)
+  /** The draft a save wrote, while the saved type is read again: that draft is not unsaved. */
+  const [written, setWritten] = useState<Draft | null>(null)
   const [lists, setLists] = useState<Lists | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -343,6 +345,7 @@ export function TypePage() {
     setLoadError(null)
     setSaved(null)
     setDraft(BLANK)
+    setWritten(null)
     setMadeId(null)
     setFieldErrors(undefined)
     Promise.all([
@@ -374,7 +377,9 @@ export function TypePage() {
 
   const base = useMemo(() => (saved ? draftOf(saved) : BLANK), [saved])
   const properties = propertiesPatch(schema, definedBefore, defined)
-  const dirty = JSON.stringify(draft) !== JSON.stringify(base) || Object.keys(properties).length > 0
+  const dirty =
+    (JSON.stringify(draft) !== JSON.stringify(base) && (written === null || JSON.stringify(draft) !== JSON.stringify(written))) ||
+    Object.keys(properties).length > 0
   const guard = useLeaveGuard(dirty)
   const set = <K extends keyof Draft>(key: K, value: Draft[K]) => {
     setNotice(null)
@@ -421,6 +426,7 @@ export function TypePage() {
       setDefinedBefore(sentValues(defined))
       if (JSON.stringify(draft.presets) !== JSON.stringify(presetsWere)) await setTypePresets(typeId, draft.presets)
       if (JSON.stringify(draft.k_values) !== JSON.stringify(kWere)) await setTypeKValues(typeId, draft.k_values)
+      setWritten(draft)
       setNotice('Saved')
       if (id === 'new') {
         guard.leaveTo(filamentLinks.type(typeId), { replace: true, state: location.state })
@@ -428,8 +434,13 @@ export function TypePage() {
       }
       const fresh = await getType(typeId)
       setSaved(fresh)
-      setDraft(draftOf(fresh))
+      // An edit typed while the type was read again stays, unsaved.
+      const sent = JSON.stringify(draft)
+      setDraft((now) => (JSON.stringify(now) === sent ? draftOf(fresh) : now))
+      setWritten(null)
     } catch (cause) {
+      setWritten(null)
+      setNotice(null)
       const refused = fieldErrorsOf(cause)
       setFieldErrors(refused ?? undefined)
       setError(refused ? refusalText(refused) : message(cause))

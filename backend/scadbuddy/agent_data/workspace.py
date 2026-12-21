@@ -827,7 +827,7 @@ def _copy_rows(
             " WHERE workspace = %s AND path = ANY(%s::text[]) AND data IS NOT NULL",
             (source, [r["path"] for r in inline]),
         )
-        written += cur.execute(
+        copied: int = cur.execute(
             "INSERT INTO ai_session_files (workspace, session_id, path, media_type, data,"
             " bytes_sha256, sha256, size, source, created_at, updated_at)"
             " SELECT %s, %s, path, media_type, data, bytes_sha256, sha256, size, source,"
@@ -836,6 +836,7 @@ def _copy_rows(
             " ON CONFLICT (workspace, path) DO NOTHING",
             (target, to_session, source),
         ).rowcount
+        written += copied
         for row, sealed in wrapped.values():
             inserted = cur.execute(
                 "INSERT INTO ai_session_files (workspace, session_id, path, media_type,"

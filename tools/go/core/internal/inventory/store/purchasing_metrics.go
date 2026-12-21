@@ -25,7 +25,9 @@ import (
 //   - the confirmed invoices' totals per supplier, month and currency;
 //   - their lines' allocated cost per supplier, month, currency and item kind.
 //
-// Archived suppliers and offers are kept: their prices were paid.
+// Archived suppliers and offers are kept: their prices were paid. A personal line (#9290)
+// is left out: its allocated cost is taken off its invoice's total, it is in no kind's
+// spend, and a price point of its line is in no series.
 func PurchasingMetrics(ctx context.Context, q Querier, since, until string) (wire.PurchasingMetrics, error) {
 	out := wire.PurchasingMetrics{Prices: []wire.PriceSeries{}}
 	type key struct{ item, supplier, currency, uom string }
@@ -38,7 +40,8 @@ func PurchasingMetrics(ctx context.Context, q Querier, since, until string) (wir
 		JOIN items i ON i.id = o.item_id
 		LEFT JOIN filament_spool_types t ON t.item_id = o.item_id
 		JOIN suppliers s ON s.id = o.supplier_id
-		WHERE pp.on_date BETWEEN $1::date AND $2::date
+		LEFT JOIN invoice_lines il ON il.id = pp.invoice_line_id
+		WHERE pp.on_date BETWEEN $1::date AND $2::date AND il.kind IS DISTINCT FROM 'personal'
 		ORDER BY upper(i.name), i.id, upper(s.name), o.supplier_id, pp.currency, o.pack_uom,
 			`+costing.OldestFirst, since, until)
 	if err != nil {
@@ -78,7 +81,8 @@ func PurchasingMetrics(ctx context.Context, q Querier, since, until string) (wir
 		var r wire.SpendRow
 		return r, row.Scan(&r.SupplierID, &r.SupplierName, &r.Month, &r.Currency, &r.Total, &r.Invoices)
 	}, `SELECT i.supplier_id::text, s.name, to_char(date_trunc('month', i.invoice_date), 'YYYY-MM-DD') AS month,
-		i.currency, sum(i.total)::numeric(14,4)::text, count(*)::int
+		i.currency, sum(i.total - coalesce((SELECT sum(l.allocated_cost) FROM invoice_lines l
+			WHERE l.invoice_id = i.id AND l.kind = 'personal'), 0))::numeric(14,4)::text, count(*)::int
 		FROM invoices i JOIN suppliers s ON s.id = i.supplier_id
 		WHERE i.status = 'confirmed' AND i.invoice_date BETWEEN $1::date AND $2::date
 		GROUP BY i.supplier_id, s.name, month, i.currency
@@ -94,7 +98,7 @@ func PurchasingMetrics(ctx context.Context, q Querier, since, until string) (wir
 		JOIN invoices i ON i.id = l.invoice_id
 		JOIN suppliers s ON s.id = i.supplier_id
 		LEFT JOIN items it ON it.id = l.item_id
-		WHERE i.status = 'confirmed' AND i.invoice_date BETWEEN $1::date AND $2::date
+		WHERE i.status = 'confirmed' AND i.invoice_date BETWEEN $1::date AND $2::date AND l.kind <> 'personal'
 		GROUP BY i.supplier_id, s.name, month, i.currency, it.kind_id
 		ORDER BY month, upper(s.name), i.supplier_id, i.currency, it.kind_id NULLS LAST`, since, until)
 	return out, err

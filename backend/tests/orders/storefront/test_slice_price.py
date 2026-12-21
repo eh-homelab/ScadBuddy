@@ -624,9 +624,10 @@ def test_the_plan_carries_the_templates_settings_in_its_key_and_its_request(
     assert supported.variant.template_settings == SUPPORTED
     assert plain.variant.template_settings is None
     # A file listing's key never takes a template's settings.
+    for_file: dict[str, Any] = {**asked, "reference": None, "model_sha256": None}
     with pytest.raises(ValueError, match="template"):
         plan_variant(
-            **{**asked, "reference": None, "model_sha256": None},
+            **for_file,
             library_file=priced_file(),
             template_settings=SUPPORTED,
         )

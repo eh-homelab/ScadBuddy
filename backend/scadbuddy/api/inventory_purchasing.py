@@ -67,6 +67,7 @@ from scadbuddy.inventory.purchasing_models import (
     InvoiceList,
     ItemPriceList,
     LineInvoiceList,
+    LineKindInput,
     LineLinkList,
     LineLinksInput,
     NewLineCandidatesIn,
@@ -288,8 +289,10 @@ async def list_inventory_invoices(
     summary="Add an invoice draft",
     description=(
         "A draft from the header and optionally its lines, of any kind: `stock` (the "
-        "default), `expense` or `asset`. A line names an `item_id` or proposes one "
-        "(`proposed_item`, made only at confirm), and may name the supplier's `offer_id`. "
+        "default), `expense`, `asset` or `personal` (a private purchase: in the total, out "
+        "of spend and the metrics, no shipping, no item). A line names an `item_id` or "
+        "proposes one (`proposed_item`, made only at confirm), and may name the supplier's "
+        "`offer_id`. "
         "`quantity` counts the packs billed; `received_units` is what came, when it is not "
         "`quantity * pack_size`. Tax and shipping are spread over the lines on every write. "
         "A repeated `import_run_id` answers 200 with the first invoice. 409 "
@@ -314,7 +317,7 @@ async def create_inventory_invoice(
 
 _LINK_REFUSALS = (
     (404, "`invoice_line_not_found` or `entity_not_found`"),
-    (409, "`link_currency` or `link_order_not_submitted`"),
+    (409, "`link_currency`, `link_order_not_submitted` or `line_personal`"),
     (422, "`bad_input`, `bad_entity_ref`, `unknown_entity_kind` or `link_consumer_twice`"),
 )
 
@@ -329,7 +332,8 @@ _LINK_REFUSALS = (
         "equally. A confirmed `expense` line's links write consumer rows again in the same "
         "write: a maintenance event for a printer or a unit that is a printer, a material "
         "cost entry for an order or an order item, none for any other entity. A closed "
-        "order's entry is replaced too, and its activity log records the change."
+        "order's entry is replaced too, and its activity log records the change. A "
+        "`personal` line takes no links (409 `line_personal`)."
     ),
     responses=write_codes(*_LINK_REFUSALS),
 )
@@ -672,6 +676,53 @@ async def receive_owed_inventory_invoice_line(
         inventory,
         "InvoiceReceiveOwed",
         InventoryInvoiceLine,
+        key=idempotency_key,
+        subject=f"invoice:{invoice_id}",
+        params={"invoice_id": str(invoice_id), "line_id": str(line_id)},
+        body=body,
+    )
+
+
+@router.post(
+    "/invoices/{invoice_id}/lines/{line_id}/kind",
+    response_model=InventoryInvoice,
+    summary="Mark a confirmed line personal or a business expense",
+    description=(
+        "A confirmed `expense` line becomes `personal` (#9290), a private purchase on the "
+        "receipt, or a `personal` line an `expense` again. The line keeps its amounts, item "
+        "and offer, and no other line or stock changes; while it is personal it is out of "
+        "spend, the purchasing metrics and the supplier stats, and still in the invoice's "
+        "total. A line of that kind already answers the invoice with no change. A draft's "
+        "lines take any kind in `PUT …/lines`. The answer is the invoice. Needs an "
+        "`Idempotency-Key` (428 without one): the same key and body answer the first "
+        "change again."
+    ),
+    responses=write_codes(
+        (404, "`invoice_not_found` or `invoice_line_not_found`"),
+        (
+            409,
+            "`invoice_not_confirmed`, `line_made_stock` (a stock or asset line, with "
+            "`kind`) or `line_linked` (a line with links, with `links`: remove them first)",
+        ),
+        (422, "`bad_input`, or `idempotency-key-reused` for a key sent with another body"),
+        (428, "`idempotency-key-required`: no `Idempotency-Key`"),
+    ),
+)
+async def set_inventory_invoice_line_kind(
+    invoice_id: UUID,
+    line_id: UUID,
+    body: LineKindInput,
+    inventory: InventoryDep,
+    idempotency_key: IdempotencyKey = None,
+) -> JSONResponse:
+    if idempotency_key is None:
+        raise ApiError(
+            status.HTTP_428_PRECONDITION_REQUIRED, KEY_REQUIRED_DETAIL, type_=KEY_REQUIRED_PROBLEM
+        )
+    return await forward(
+        inventory,
+        "InvoiceLineKind",
+        InventoryInvoice,
         key=idempotency_key,
         subject=f"invoice:{invoice_id}",
         params={"invoice_id": str(invoice_id), "line_id": str(line_id)},

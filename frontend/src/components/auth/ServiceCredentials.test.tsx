@@ -17,6 +17,26 @@ async function enabledButton(section: HTMLElement, name: string) {
 }
 
 describe('ServiceCredentials', () => {
+  it('says the credentials are loading, not that none were issued, while the first read is out (#11138)', async () => {
+    let release: () => void = () => undefined
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    server.use(
+      http.get('/api/v1/auth/service-credentials', async () => {
+        await held
+        return undefined
+      }),
+    )
+    renderPage(<ServiceCredentials />)
+    const list = await screen.findByRole('list', { name: 'Render worker credentials' })
+    expect(within(list).getByText('Loading credentials…')).toBeInTheDocument()
+    expect(within(list).queryByText('None issued.')).toBeNull()
+    release()
+    expect(await within(list).findByText('None issued.')).toBeInTheDocument()
+    expect(within(list).queryByText('Loading credentials…')).toBeNull()
+  })
+
   it('lists each service’s credentials, never a secret', async () => {
     renderPage(<ServiceCredentials />)
     const agent = await screen.findByRole('list', { name: 'Agent credentials' })

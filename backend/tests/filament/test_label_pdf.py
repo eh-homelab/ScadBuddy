@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 
 import pypdfium2
 import pytest
@@ -390,7 +391,7 @@ def test_the_lines_kept_come_from_line_heights_not_widths() -> None:
     # fit counts the number at its full size, so the browser and the PDF agree.
     template = LabelTemplateChoice(template="custom", width_mm=40, height_mm=25).resolved()
     short = _lines(render_pdf([FULL], template, "roll", list(ALL_FIELDS)))
-    long = SpoolLabel(**(FULL.__dict__ | {"number": 123456}))
+    long = replace(FULL, number=123456)
     assert len(_lines(render_pdf([long], template, "roll", list(ALL_FIELDS)))) == len(short) == 4
 
 
@@ -428,7 +429,7 @@ def test_without_the_qr_the_text_starts_at_the_quiet_zone(monkeypatch: pytest.Mo
 
 
 def test_without_the_qr_the_column_takes_the_qrs_width_too() -> None:
-    long = SpoolLabel(**(FULL.__dict__ | {"material": "PLA Basic Silk Matte Galaxy Glow"}))
+    long = replace(FULL, material="PLA Basic Silk Matte Galaxy Glow")
     narrow = _lines(render_pdf([long], BY_ID["roll_50x25"], "roll", ["number", "material", "qr"]))
     wide = _lines(render_pdf([long], BY_ID["roll_50x25"], "roll", ["number", "material"]))
     assert narrow[1].endswith(label_pdf.ELLIPSIS)

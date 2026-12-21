@@ -1780,3 +1780,53 @@ def test_a_receive_of_more_than_owed_is_gos_409(client: TestClient, go: Go) -> N
 
     assert refused.status_code == 409, refused.text
     assert (refused.json()["code"], refused.json()["owed_units"]) == ("more_than_owed", "1")
+
+
+def test_a_line_kind_change_needs_a_key_and_forwards_its_line(client: TestClient, go: Go) -> None:
+    """#9290: the route answers 428 with no `Idempotency-Key` and starts nothing; with one,
+    it forwards the invoice, the line and the kind, and answers Go's invoice, whose line
+    reads as `personal`."""
+    invoice = answer("InvoiceConfirm")
+    line = invoice["lines"][0]
+    url = f"{INVENTORY}/invoices/{invoice['id']}/lines/{line['id']}/kind"
+
+    unkeyed = client.post(url, json={"kind": "personal"})
+
+    assert unkeyed.status_code == 428, unkeyed.text
+    assert go.temporal.starts == []
+
+    marked = {**invoice, "lines": [{**line, "kind": "personal"}, *invoice["lines"][1:]]}
+    go.temporal.answers.append(done(200, marked))
+    changed = client.post(url, json={"kind": "personal"}, headers=press())
+
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["lines"][0]["kind"] == "personal"
+    assert (go.start.name, go.start.arg["params"], go.start.arg["body"]) == (
+        "inventory.InvoiceLineKind",
+        {"invoice_id": invoice["id"], "line_id": line["id"]},
+        {"kind": "personal"},
+    )
+
+
+def test_a_line_kind_change_takes_personal_or_expense_only(client: TestClient, go: Go) -> None:
+    invoice = answer("InvoiceConfirm")
+    url = f"{INVENTORY}/invoices/{invoice['id']}/lines/{invoice['lines'][0]['id']}/kind"
+
+    refused = client.post(url, json={"kind": "stock"}, headers=press())
+
+    assert refused.status_code == 422, refused.text
+    assert go.temporal.starts == []
+
+
+def test_a_linked_line_kind_change_is_gos_409(client: TestClient, go: Go) -> None:
+    invoice = answer("InvoiceConfirm")
+    go.temporal.answers.append(refusal(409, "line_linked", links=1))
+
+    refused = client.post(
+        f"{INVENTORY}/invoices/{invoice['id']}/lines/{invoice['lines'][0]['id']}/kind",
+        json={"kind": "personal"},
+        headers=press(),
+    )
+
+    assert refused.status_code == 409, refused.text
+    assert (refused.json()["code"], refused.json()["links"]) == ("line_linked", 1)

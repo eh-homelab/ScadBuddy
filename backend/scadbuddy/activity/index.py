@@ -12,7 +12,6 @@ import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from functools import partial
 from typing import Any
 
 from psycopg import Connection, errors, sql
@@ -264,6 +263,9 @@ class ActivityIndex:
         self.pool = pool
         self.events = events
         self.metrics = metrics
+        #: The rows the repair could not build from their source; each is logged and
+        #: counted once per process, and tried again at every pass.
+        self._unbuildable: set[str] = set()
 
     def upsert_in(
         self,
@@ -595,6 +597,7 @@ class ActivityIndex:
             row.finished_at = found["finished_at"]
             return row
 
+        terminal = ", ".join(repr(s) for s in sorted(TERMINAL))
         sources: list[_RepairSource] = [
             _RepairSource(
                 "render:",
@@ -662,16 +665,17 @@ class ActivityIndex:
                 finished="r.seen_at",
             ),
             # #11115: a flow run's own row. The run keeps no end time: a finished run's
-            # last write is its end.
+            # last write is its end. An open run is restored whenever its row is lost,
+            # however long it has waited: the prune deletes only finished rows, so a
+            # restored open row stays.
             _RepairSource(
                 FLOW_RUN_PREFIX,
                 "workflow_runs",
                 "r.id, r.definition_id, r.version, r.name, r.status, r.result,"
                 " r.workflow_id, r.workflow_run_id, r.started_by, r.created_at, r.updated_at,"
-                f" CASE WHEN r.status IN ({', '.join(repr(s) for s in sorted(TERMINAL))})"
-                " THEN r.updated_at END AS finished_at",
+                f" CASE WHEN r.status IN ({terminal}) THEN r.updated_at END AS finished_at",
                 lambda f: timed(flow_run_row_of(Run.model_validate(f)), f),
-                finished="r.updated_at",
+                finished=f"CASE WHEN r.status IN ({terminal}) THEN r.updated_at ELSE now() END",
                 attribution=lambda f: attribution_of(f["started_by"]),
             ),
         ]
@@ -741,7 +745,8 @@ class ActivityIndex:
         finished: str = "r.finished_at",
     ) -> sql.Composed:
         return sql.SQL(
-            "SELECT {columns} FROM {table} r LEFT JOIN activity a ON a.id = {prefix} || {key}"
+            "SELECT {columns}, {prefix} || {key} AS repair_id"
+            " FROM {table} r LEFT JOIN activity a ON a.id = {prefix} || {key}"
             " WHERE (a.id IS NULL OR a.source = '')"
             " AND ({created} >= now() - make_interval(secs => %(window)s)"
             " OR {finished} >= now() - make_interval(secs => %(window)s))"
@@ -774,10 +779,22 @@ class ActivityIndex:
             # is held to commit, and one transaction over the whole pass would hold every
             # publisher up until its end.
             for row in found:
-                attribution = None if source.attribution is None else source.attribution(row)
-                restored += self.upsert_in(
-                    conn, partial(build, row), attribution=attribution, restore=True
-                )
+                activity_id = row.pop("repair_id")
+                try:
+                    built = build(row)
+                    attribution = None if source.attribution is None else source.attribution(row)
+                except Exception:
+                    # An open source row stays in the window, so it fails at every pass.
+                    if activity_id not in self._unbuildable:
+                        self._unbuildable.add(activity_id)
+                        logger.exception(
+                            "an activity row could not be built for its repair",
+                            extra={"activity_id": activity_id},
+                        )
+                        self._count_failure()
+                    continue
+                self._unbuildable.discard(activity_id)
+                restored += self.upsert_in(conn, built, attribution=attribution, restore=True)
         return restored
 
     async def get(self, activity_id: str) -> ActivityRow | None:

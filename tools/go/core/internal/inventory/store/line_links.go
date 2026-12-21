@@ -64,7 +64,7 @@ func lockLine(ctx context.Context, tx pgx.Tx, lineID string) (lineHead, error) {
 }
 
 // SetLineLinks is LineLinkSet: the line's links are these, in order, for a draft or a
-// confirmed line of any kind. The old links' consumer rows go first, then the old links;
+// confirmed line of any kind; a personal line takes none (line_personal). The old links' consumer rows go first, then the old links;
 // the new links are written, and for a confirmed expense line their consumer rows
 // (writeNew). invoice_line_not_found, bad_input (a share on some links only, an
 // entity named twice, a share that is not above 0), the entity reference codes, and
@@ -73,6 +73,10 @@ func SetLineLinks(ctx context.Context, tx pgx.Tx, lineID string, in []wire.LineL
 	h, err := lockLine(ctx, tx, lineID)
 	if err != nil {
 		return wire.LineLinkList{}, err
+	}
+	if h.kind == personalKind && len(in) > 0 {
+		return wire.LineLinkList{}, &Refused{Status: 409, Code: "line_personal",
+			Detail: "a personal line takes no links: make it a business expense first"}
 	}
 	if len(in) > linksMax {
 		return wire.LineLinkList{}, badInput("a line has at most %d links", linksMax)

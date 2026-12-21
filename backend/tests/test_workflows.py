@@ -1213,7 +1213,8 @@ async def _release_with_its_piece(
     acts.loaded.set()
     await _until_loaded(handle)
     async with _workflows_only(client, queue, acts):
-        return await asyncio.wait_for(release, timeout=RELEASE_HANG_BOUND)
+        answer: ReleaseAnswer = await asyncio.wait_for(release, timeout=RELEASE_HANG_BOUND)
+        return answer
 
 
 #: How long a release may take before the test calls it hung: the job's piece is held

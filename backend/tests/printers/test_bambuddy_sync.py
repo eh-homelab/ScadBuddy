@@ -1001,7 +1001,7 @@ async def test_a_registry_api_error_at_boot_is_a_traceback_not_a_bambuddy_warnin
     with caplog.at_level(logging.WARNING, logger=main.logger.name):
         await main._adopt_virtual_rows_logged(_boot_state(printers))
     (record,) = [r for r in caplog.records if r.name == main.logger.name]
-    assert record.levelno == logging.ERROR and record.exc_info is not None
+    assert record.levelno == logging.ERROR and record.exc_info
     assert isinstance(record.exc_info[1], ApiError)
 
 

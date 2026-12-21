@@ -658,11 +658,12 @@ export function StorefrontListingPage() {
   const liveChanged = open !== null && open.published && draft !== undefined && loaded && open.saved !== savedKey(listingInput(draft, schema.data, filaments))
   /** Whether the open listing holds what a save would write and has not: a new one always does. */
   const unsaved = open !== null && (open.id === null || (loaded && open.saved !== savedKey(listingInput(open.draft, schema.data, filaments))))
-  // An edit always changes `open`, so this runs after each one.
+  // An edit always changes `open`, so this runs after each one. Before the reads a saved body
+  // is built from land, an edit cannot be compared with the saved listing: it counts as unsaved.
   useEffect(() => {
-    dirty.current = edited.current && unsaved
+    dirty.current = edited.current && (unsaved || (open !== null && !loaded))
     setLeaving(dirty.current)
-  }, [open, unsaved])
+  }, [open, unsaved, loaded])
   // Closing the tab or reloading with unsaved edits asks first.
   useEffect(() => {
     function onUnload(event: BeforeUnloadEvent) {
@@ -688,7 +689,7 @@ export function StorefrontListingPage() {
           </Button>
           <h1 className="mr-auto min-w-0 truncate text-xl font-semibold tracking-tight">{open?.id === null ? 'New listing' : (open?.draft.title ?? 'Listing')}</h1>
           {open && open.id !== null && (open.published ? <Badge>Published</Badge> : <Badge variant="outline">Draft</Badge>)}
-          {unsaved && open?.id !== null && <span className="text-[13px] text-muted-foreground">Unsaved changes</span>}
+          {(unsaved || leaving) && open?.id !== null && <span className="text-[13px] text-muted-foreground">Unsaved changes</span>}
         </div>
         {(error ?? loadError) && (
           <p role="alert" className="text-[13px] text-warn">
