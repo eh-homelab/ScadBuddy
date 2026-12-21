@@ -157,7 +157,8 @@ export const MAX_TRACKED_IDS = 4096
 export const MAX_BODY_BYTES = 4 * 1024 * 1024
 /**
  * The JSON-RPC methods a POST may be sent again for after its connection failed before any
- * response (#8360): they change nothing upstream. A `tools/call` never is.
+ * response (#8360): a `tools/list` changes nothing upstream, and an `initialize` whose answer
+ * was lost leaves at most an unused session there. A `tools/call` never is.
  */
 export const REPEATABLE_METHODS: ReadonlySet<string> = new Set(['initialize', 'tools/list'])
 /** How long the forwarder waits before it sends a repeatable POST again. */

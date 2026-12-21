@@ -259,6 +259,29 @@ describe.skipIf(skip !== undefined)(`a session's working directory${skip ? ` (sk
     dirs.done(turn)
   })
 
+  it('a file the placement could not read keeps its older copy, and the next pull that reads it writes it with no conflict (#11227)', async () => {
+    const id = await session()
+    let down = false
+    const flaky = new Proxy(files, {
+      get(target, prop, receiver) {
+        if (prop === 'read' && down) return () => Promise.reject(new WorkspaceError('unavailable', 'the blob store is down'))
+        const value = Reflect.get(target, prop, receiver) as unknown
+        return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value
+      },
+    })
+    const dirs = new SessionDirectory(flaky, await root())
+    await files.write(ws(id), 'a.txt', Buffer.from('old'))
+    dirs.done(await dirs.place(id))
+    await files.write(ws(id), 'a.txt', Buffer.from('new'))
+    down = true
+    const turn = await dirs.place(id)
+    expect(await readFile(path.join(turn.dir, 'a.txt'), 'utf8')).toBe('old')
+    down = false
+    expect(await dirs.pull(turn)).toEqual({ written: ['a.txt'], removed: [], conflicts: [] })
+    expect(await readFile(path.join(turn.dir, 'a.txt'), 'utf8')).toBe('new')
+    dirs.done(turn)
+  })
+
   it('a pull names a conflict once while neither copy changes, and again when one does (#8360)', async () => {
     const id = await session()
     const dirs = new SessionDirectory(files, await root())

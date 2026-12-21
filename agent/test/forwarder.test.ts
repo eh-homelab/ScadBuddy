@@ -1,7 +1,7 @@
 import { createServer, type IncomingHttpHeaders, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it } from 'vitest'
-import { BROWSER_HEADER, forwardForRun, PluginForwarder, type SessionLedger } from '../src/plugins/forwarder.js'
+import { BROWSER_HEADER, forwardForRun, PluginForwarder, RESEND_DELAY_MS, type SessionLedger } from '../src/plugins/forwarder.js'
 import type { RemotePlugin } from '../src/plugins/registry.js'
 
 // The session DELETE the forwarder sends for a process that ended (spec 2026-10-13 §5.3 E7).
@@ -300,6 +300,22 @@ describe('a connection that fails before any response (#8360)', () => {
     expect(response.status).toBe(502)
     expect(((await response.json()) as { error: string }).error).toMatch(/^plugin endpoint unreachable/)
     expect(methods).toEqual(['initialize', 'initialize'])
+  })
+
+  it('sends nothing again for a client that went away during the wait', async () => {
+    const { methods, url } = await resetting(1)
+    const client = new AbortController()
+    const sent = fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+      body: JSON.stringify(request('tools/list')),
+      signal: client.signal,
+    }).catch((err: unknown) => err)
+    await expect.poll(() => methods.length).toBe(1)
+    client.abort()
+    expect(await sent).toBeInstanceOf(Error)
+    await new Promise((r) => setTimeout(r, RESEND_DELAY_MS * 3))
+    expect(methods).toEqual(['tools/list'])
   })
 
   it('never sends a tools/call again, alone or in a batch', async () => {
