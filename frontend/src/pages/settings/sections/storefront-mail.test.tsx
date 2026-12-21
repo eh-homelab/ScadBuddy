@@ -54,7 +54,8 @@ describe('Settings › Shop › Customer mail (#5283)', () => {
     await enter(user, await screen.findByLabelText('SMTP password'), 'pw')
     await user.click(screen.getByRole('button', { name: 'Save password' }))
     expect(await screen.findByRole('alert')).toHaveTextContent(/key file/)
-    expect(screen.getByText('No password set')).toBeInTheDocument()
+    // The refusal can land before the password's status read does.
+    expect(await screen.findByText('No password set')).toBeInTheDocument()
   })
 
   it('asks for the host and user before the password', async () => {
