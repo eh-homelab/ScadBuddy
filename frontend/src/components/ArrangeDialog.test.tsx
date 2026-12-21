@@ -1,7 +1,7 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { HttpResponse, http } from 'msw'
 import { useState } from 'react'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { api, ApiError } from '../api/client'
 import type { LibraryEntry, Output } from '../api/types'
 import { fromFiles, fromOutputs, GOAL_LABELS, objectNames } from '../lib/arrange'
@@ -19,6 +19,10 @@ const first = fixtures.outputs[0] as Output
 /** A model's name, as the File under and Model lists show it. */
 const nameOf = (slug: string) => fixtures.models.find((m) => m.slug === slug)!.name ?? slug
 const second: Output = { ...first, id: 'o-2', name: 'second', manifest: [] }
+
+// A spy's answers queued with `mockResolvedValueOnce` and not yet used would answer the
+// next test's calls first.
+afterEach(() => vi.restoreAllMocks())
 
 describe('ArrangeDialog: sources of any kind (#1864)', () => {
   /** An output of a second template, with one object of its own. */
@@ -415,6 +419,8 @@ describe('ArrangeDialog', () => {
     await user.clear(count)
     await user.type(count, '5')
     await choose(user, screen.getByLabelText('Goal'), GOAL_LABELS.by_colour)
+    // The model is named once the model list has answered: the result is filed under it.
+    await waitFor(() => expect(screen.getByLabelText('Name')).toHaveAttribute('placeholder', 'Arrange of Name Keychain'))
     await user.click(screen.getByRole('button', { name: 'Arrange' }))
     await waitFor(() => expect(onArranged).toHaveBeenCalledOnce())
     expect(onArranged).toHaveBeenCalledWith({
@@ -987,6 +993,9 @@ describe('ArrangeDialog', () => {
         await user.click(button)
       }
       expect(screen.queryByLabelText(new RegExp(`^Copies of .* — ${firstName}$`))).not.toBeInTheDocument()
+      await waitFor(() =>
+        expect(screen.getByLabelText('Name')).toHaveAttribute('placeholder', `Arrange of ${nameOf('gridfinity-bin')}`),
+      )
       await user.click(screen.getByRole('button', { name: 'Arrange' }))
       await waitFor(() => expect(onArranged).toHaveBeenCalledOnce())
       expect(lastArrangeRequest()).toMatchObject({

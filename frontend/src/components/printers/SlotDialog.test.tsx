@@ -1034,6 +1034,8 @@ it('says when no spool is linked and opens the spool picker', async () => {
   const { user, dialog } = await open('AMS-A slot 3')
   const linked = within(dialog).getByRole('region', { name: 'Linked spool' })
   expect(within(linked).getByText('No spool is linked to this slot.')).toBeInTheDocument()
+  // The spool way shows its search once the remembered picker choice is read.
+  await within(dialog).findByRole('searchbox', { name: 'Find a spool' })
   await user.click(within(dialog).getByRole('radio', { name: 'Choose a preset' }))
   await user.click(within(linked).getByRole('button', { name: 'Link a spool' }))
   await waitFor(() => expect(within(dialog).getByRole('searchbox', { name: 'Find a spool' })).toHaveFocus())

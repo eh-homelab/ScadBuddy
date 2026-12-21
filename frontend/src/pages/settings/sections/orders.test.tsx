@@ -130,7 +130,10 @@ describe('Orders, money rules (#5281)', () => {
     expect(mockSettings().orders_tax_shipping).toBe(true)
 
     const policy = await within(orders).findByRole('region', { name: 'Deposit policy' })
-    await user.click(within(policy).getByRole('button', { name: 'Add rule' }))
+    // Add rule is off until the policy's settings read lands.
+    const addRule = within(policy).getByRole('button', { name: 'Add rule' })
+    await waitFor(() => expect(addRule).toBeEnabled())
+    await user.click(addRule)
     // A design request has no estimate: a percent of it is zero, so the note says so.
     expect(within(policy).getByText('A design request has no estimate, so a percent counts it as zero: use a fixed amount')).toBeInTheDocument()
     await choose(user, within(policy).getByRole('combobox', { name: 'Rule 1 criterion' }), 'Total above')
@@ -164,7 +167,10 @@ describe('Orders, money rules (#5281)', () => {
     const { user } = renderSettingsSection(<Orders />, { route: '/settings/printing' })
     await seeded()
     const policy = await within(region('Orders')).findByRole('region', { name: 'Deposit policy' })
-    await user.click(within(policy).getByRole('button', { name: 'Add rule' }))
+    // Add rule is off until the policy's settings read lands.
+    const addRule = within(policy).getByRole('button', { name: 'Add rule' })
+    await waitFor(() => expect(addRule).toBeEnabled())
+    await user.click(addRule)
     await user.click(within(policy).getByRole('button', { name: 'Save deposit policy' }))
     expect(await within(policy).findByRole('alert')).toHaveTextContent('Rule 1: enter a fixed amount, such as 20.00.')
     expect(mockSettings().orders_deposit_policy).toEqual([])

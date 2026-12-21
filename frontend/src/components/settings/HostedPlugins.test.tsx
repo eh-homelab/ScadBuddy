@@ -85,7 +85,7 @@ describe('HostedPluginsPanel', () => {
     const { user } = renderPage(<HostedPluginsPanel />)
     const editor = await createPlugin(user, 'wave-helper')
     expect(within(editor).getByText('Not published yet')).toBeInTheDocument()
-    expect(within(editor).getByText('The draft is empty. Add a skill to start.')).toBeInTheDocument()
+    expect(await within(editor).findByText('The draft is empty. Add a skill to start.')).toBeInTheDocument()
 
     const text = await addSkill(user, editor, 'wave')
     expect((text as HTMLTextAreaElement).value).toContain('name: wave')
@@ -205,7 +205,7 @@ describe('HostedPluginsPanel', () => {
     await user.click(await within(editor).findByRole('button', { name: 'Offer version 1' }))
     await within(editor).findByText('Version 1 is installed and waits for your approval.')
 
-    await user.click(within(editor).getByRole('button', { name: 'skills/print-notes/SKILL.md' }))
+    await user.click(await within(editor).findByRole('button', { name: 'skills/print-notes/SKILL.md' }))
     const text = await within(editor).findByLabelText('Edit skills/print-notes/SKILL.md')
     await user.type(text, 'Keep it short.')
     await user.click(within(editor).getByRole('button', { name: 'Save' }))
@@ -287,7 +287,7 @@ describe('HostedPluginsPanel', () => {
     emitRealtime('plugin_packages.changed', ['plugin-packages'], { name: 'print-notes' })
     await arrived
 
-    await user.click(within(editor).getByRole('button', { name: 'skills/print-notes/SKILL.md' }))
+    await user.click(await within(editor).findByRole('button', { name: 'skills/print-notes/SKILL.md' }))
     await user.type(await within(editor).findByLabelText('Edit skills/print-notes/SKILL.md'), 'Keep it short.')
     await user.click(within(editor).getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(within(editor).getByRole('button', { name: 'Publish version 2' })).toBeEnabled())
@@ -433,7 +433,7 @@ describe('HostedPluginsPanel', () => {
     const { user } = renderPage(<HostedPluginsPanel />)
     await createPlugin(user, 'wave-helper')
     let editor = await openPlugin(user, 'print-notes')
-    await user.click(within(editor).getByRole('button', { name: 'skills/print-notes/SKILL.md' }))
+    await user.click(await within(editor).findByRole('button', { name: 'skills/print-notes/SKILL.md' }))
     await user.type(await within(editor).findByLabelText('Edit skills/print-notes/SKILL.md'), 'Keep it short.')
 
     // The editor's own Close asks; Stay keeps the edit.
@@ -477,7 +477,7 @@ describe('HostedPluginsPanel', () => {
     const editor = await openPlugin(user, 'print-notes')
     expect(screen.getByRole('status', { name: 'leave holds' })).toHaveTextContent(/^;$/)
     expect(unload()).toBe(false)
-    await user.click(within(editor).getByRole('button', { name: 'skills/print-notes/SKILL.md' }))
+    await user.click(await within(editor).findByRole('button', { name: 'skills/print-notes/SKILL.md' }))
     await user.type(await within(editor).findByLabelText('Edit skills/print-notes/SKILL.md'), 'Keep it short.')
     // Held by its own words; the dirty sections (the reload's, the agent's) stay empty.
     expect(screen.getByRole('status', { name: 'leave holds' })).toHaveTextContent("print-notes's skills/print-notes/SKILL.md;")
@@ -505,7 +505,7 @@ describe('HostedPluginsPanel', () => {
     const editor = await openPlugin(user, 'print-notes')
     const paths = ['skills/print-notes/SKILL.md', ...extra]
     for (const path of paths) {
-      await user.click(within(editor).getByRole('button', { name: path }))
+      await user.click(await within(editor).findByRole('button', { name: path }))
       await user.type(await within(editor).findByLabelText(`Edit ${path}`), 'more')
     }
     expect(screen.getByRole('status', { name: 'leave holds' })).toHaveTextContent(/^print-notes's 4 files$/)
@@ -580,7 +580,7 @@ describe('HostedPluginsPanel', () => {
     const assistant = within(editor).getByRole('region', { name: 'Assistant' })
     expect(await within(assistant).findByText(/Offered version 1\./)).toBeInTheDocument()
 
-    await user.click(within(editor).getByRole('button', { name: 'skills/print-notes/SKILL.md' }))
+    await user.click(await within(editor).findByRole('button', { name: 'skills/print-notes/SKILL.md' }))
     await user.type(await within(editor).findByLabelText('Edit skills/print-notes/SKILL.md'), 'More.')
     await user.click(within(editor).getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(within(editor).getByRole('button', { name: 'Publish version 2' })).toBeEnabled())
@@ -598,7 +598,10 @@ describe('HostedPluginsPanel', () => {
     await waitFor(() => expect(within(editor).getByRole('button', { name: 'Publish version 2' })).toBeEnabled())
     await user.click(within(editor).getByRole('button', { name: 'Publish version 2' }))
     await within(editor).findByText('Published version 2.')
-    await user.click(within(editor).getByRole('checkbox', { name: 'Executable' }))
+    // The notice shows before the publish's draft read lands, and the box stays disabled until it does.
+    const executable = within(editor).getByRole('checkbox', { name: 'Executable' })
+    await waitFor(() => expect(executable).toBeEnabled())
+    await user.click(executable)
     await waitFor(() => expect(within(editor).queryByText('Published version 2.')).not.toBeInTheDocument())
   })
 

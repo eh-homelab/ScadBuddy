@@ -1075,6 +1075,8 @@ describe('AiCredentialSection (#1000, #1093)', () => {
     )
     renderPage(<AiCredentialSection />)
     expect(await screen.findByRole('alert')).toHaveTextContent('the AI database is unreachable')
+    // The agent's first answer leaves `checking` and is no change: wait for it first.
+    await act(() => recheckAiAvailability())
     server.use(
       http.get('/api/v1/ai/status', () =>
         HttpResponse.json({ available: false, state: 'disabled', ai: 'disabled', reason: 'no credential' }),

@@ -36,6 +36,22 @@ function finished(principal: string, over: Partial<Activity> = {}): Activity {
   }
 }
 
+/**
+ * Runs `start` (a signal), then waits until the bell's activity read it set off has started
+ * and every one of its pages has answered, so what the page shows next comes from that read.
+ */
+function activityReads() {
+  const list = vi.spyOn(api, 'listActivity')
+  return async (start: () => Promise<void>) => {
+    const before = list.mock.calls.length
+    await start()
+    await waitFor(() => expect(list.mock.calls.length).toBeGreaterThan(before))
+    await act(async () => {
+      await Promise.allSettled(list.mock.results.slice(before).map((result) => result.value))
+    })
+  }
+}
+
 describe('ActivityBell', () => {
   beforeEach(() => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
@@ -170,6 +186,7 @@ describe('ActivityBell', () => {
   describe('keeps the toasts few (#3189)', () => {
     async function bell() {
       const live = fakeRealtime()
+      const read = activityReads()
       renderPage(
         <>
           <ActivityBell />
@@ -179,20 +196,19 @@ describe('ActivityBell', () => {
       await waitFor(() => expect(live.following()).toContain('activity'))
       return async (rows: Activity[]) => {
         seedActivity(rows)
-        await live.signal('activity', 'activity.changed', { activity_id: rows[0]!.id, principal: 'browser' })
-        await act(async () => {
-          await vi.advanceTimersByTimeAsync(800)
-        })
+        await read(() => live.signal('activity', 'activity.changed', { activity_id: rows[0]!.id, principal: 'browser' }))
       }
     }
     const toasts = () => within(screen.getByTestId('toasts'))
 
     it('merges rows of one title and status into one toast with a count', async () => {
       const finish = await bell()
-      await finish([finished('browser', { id: 'r:1' }), finished('browser', { id: 'r:2' })])
+      // A row keeps its end once set, so a read again gives the same rows.
+      const first = [finished('browser', { id: 'r:1' }), finished('browser', { id: 'r:2' })]
+      await finish(first)
       expect(toasts().getAllByRole('link')).toHaveLength(1)
       expect(toasts().getByRole('link', { name: /Render box: succeeded/ })).toHaveTextContent('×2')
-      await finish([finished('browser', { id: 'r:1' }), finished('browser', { id: 'r:2' }), finished('browser', { id: 'r:3' })])
+      await finish([...first, finished('browser', { id: 'r:3' })])
       expect(toasts().getAllByRole('link')).toHaveLength(1)
       expect(toasts().getByRole('link', { name: /Render box: succeeded/ })).toHaveTextContent('×3')
       expect(screen.getByTestId('activity-bell-count')).toHaveTextContent('3')
@@ -253,6 +269,29 @@ describe('ActivityBell', () => {
       ])
       expect(toasts().getAllByRole('link').map((link) => link.textContent)).toEqual([expect.stringMatching(/Render lid: succeeded/)])
       expect(screen.getByTestId('activity-bell-count')).toHaveTextContent('3')
+    })
+
+    it("toasts a flow run's end once, from the run's own row, and none of its steps (#11115)", async () => {
+      const finish = await bell()
+      await finish([
+        finished('browser', { id: 'render:step', parent_id: 'flow_run:run-1', flow_run: 'run-1' }),
+        finished('browser', { id: 'operation:step', title: 'Save output', parent_id: 'flow_run:run-1', flow_run: 'run-1' }),
+        finished('browser', { id: 'flow_run:run-1', kind: 'flow_run', title: 'Flow swap', status: 'failed', subject: 'flow:run-1' }),
+      ])
+      expect(toasts().getAllByRole('link').map((link) => link.textContent)).toEqual([expect.stringMatching(/Flow swap: failed/)])
+      expect(screen.getByTestId('activity-bell-count')).toHaveTextContent('3')
+    })
+
+    it('toasts a reset flow run again when it ends again under the same id (#11115 review)', async () => {
+      const finish = await bell()
+      const run = { id: 'flow_run:run-1', kind: 'flow_run', title: 'Flow swap', subject: 'flow:run-1' }
+      await finish([finished('browser', { ...run, status: 'failed' })])
+      expect(toasts().getAllByRole('link').map((link) => link.textContent)).toEqual([expect.stringMatching(/Flow swap: failed/)])
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000)
+      })
+      await finish([finished('browser', { ...run, status: 'succeeded' })])
+      expect(toasts().getAllByRole('link').map((link) => link.textContent)).toContainEqual(expect.stringMatching(/Flow swap: succeeded/))
     })
   })
 
@@ -420,16 +459,17 @@ describe('ActivityBell', () => {
 
   it('adds a merged row to a hovered toast and keeps it until the pointer leaves', async () => {
     const live = fakeRealtime()
+    const read = activityReads()
     const { user } = mount()
     await waitFor(() => expect(live.following()).toContain('activity'))
-    seedActivity([finished('browser', { id: 'r:1' })])
+    const first = finished('browser', { id: 'r:1' })
+    seedActivity([first])
     await live.signal('activity', 'activity.changed', { principal: 'browser' })
     const shown = await screen.findByRole('link', { name: /Render box: succeeded/ })
     await user.hover(shown)
 
-    seedActivity([finished('browser', { id: 'r:1' }), finished('browser', { id: 'r:2' })])
-    await live.signal('activity', 'activity.changed', { principal: 'browser' })
-    await advance(800)
+    seedActivity([first, finished('browser', { id: 'r:2' })])
+    await read(() => live.signal('activity', 'activity.changed', { principal: 'browser' }))
     expect(screen.getByRole('link', { name: /Render box: succeeded/ })).toHaveTextContent('×2')
     await advance(7000)
     expect(screen.getByRole('link', { name: /Render box: succeeded/ })).toHaveTextContent('×2')
@@ -446,6 +486,7 @@ describe('ActivityBell', () => {
       const done = ['A', 'B', 'C'].map((name) => finished('browser', { id: `r:${name}`, title: `Render ${name}` }))
       const failure = finished('browser', { id: 'r:f', title: 'Print box', status: 'failed' })
       const live = fakeRealtime()
+      const read = activityReads()
       const view = mount()
       await waitFor(() => expect(live.following()).toContain('activity'))
       seedActivity(done)
@@ -453,8 +494,7 @@ describe('ActivityBell', () => {
       await waitFor(() => expect(within(screen.getByTestId('toasts')).getAllByRole('link')).toHaveLength(3))
       const fail = async () => {
         seedActivity([...done, failure])
-        await live.signal('activity', 'activity.changed', { principal: 'browser' })
-        await advance(800)
+        await read(() => live.signal('activity', 'activity.changed', { principal: 'browser' }))
         return within(screen.getByTestId('toasts'))
       }
       return { fail, user: view.user }

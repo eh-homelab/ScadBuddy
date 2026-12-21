@@ -179,8 +179,9 @@ export function ActivityBell() {
       .sort((a, b) => finishedAt(b) - finishedAt(a))
     const announce: Activity[] = []
     for (const row of fresh) {
-      if (toasted.current.has(row.id)) continue
-      toasted.current.add(row.id)
+      const key = `${row.id}@${row.finished_at}`
+      if (toasted.current.has(key)) continue
+      toasted.current.add(key)
       // Rows that finished before this page loaded are counted, not announced.
       if (finishedAt(row) >= mounted) announce.push(row)
     }

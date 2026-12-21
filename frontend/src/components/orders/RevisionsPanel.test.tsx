@@ -1,9 +1,11 @@
 import { screen, waitFor, within } from '@testing-library/react'
+import { http, HttpResponse } from 'msw'
 import { Route, Routes } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../../api/client'
 import { resetMockState } from '../../mocks/handlers'
-import { ITEM_APPROVED, ITEM_DRAFT, QUOTE_ACCEPTED, ORDER_ACCEPTED, ORDER_DRAFT, revisionsOf, state } from '../../mocks/features/orders/state'
+import { ITEM_APPROVED, ITEM_DRAFT, PROBLEMS, QUOTE_ACCEPTED, ORDER_ACCEPTED, ORDER_DRAFT, revisionsOf, state } from '../../mocks/features/orders/state'
+import { server } from '../../mocks/server'
 import { OrderPage } from '../../pages/OrderPage'
 import { choose } from '../../test/select'
 import { renderPage } from '../../test/utils'
@@ -116,7 +118,8 @@ describe('RevisionsPanel (#5280)', () => {
     await user.click(screen.getByRole('button', { name: 'Add revision (same design)' }))
     await waitFor(() => expect(revisionsOf(ITEM_DRAFT)).toHaveLength(2))
     expect(revisionsOf(ITEM_DRAFT)[1]).toMatchObject({ number: 2, note: 'thinner' })
-    expect((await screen.findAllByTestId('revision')).map((r) => r.dataset.number)).toEqual(['2', '1'])
+    // The list shows revision 1 until the page's read after the add lands.
+    await waitFor(() => expect(screen.getAllByTestId('revision').map((r) => r.dataset.number)).toEqual(['2', '1']))
   })
 
   it('sets the approval while the order is open, and not after', async () => {
@@ -162,8 +165,16 @@ describe('RevisionsPanel (#5280)', () => {
     const { user } = render(ORDER_ACCEPTED, ITEM_APPROVED)
     await user.click(await screen.findByRole('button', { name: 'New revision' }))
     await user.click(screen.getByRole('button', { name: 'Add revision (same design)' }))
-    // Held behind the page's back: the save is refused.
-    state.orders.find((o) => o.id === ORDER_ACCEPTED)!.on_hold = true
+    // Held behind the page's back: the save is refused. The refusal is the route's answer, not a
+    // hold in the mock's state, which a read of the page still out would show.
+    server.use(
+      http.post('/api/v1/orders/:id/items/:itemId/revisions/after-acceptance', () =>
+        HttpResponse.json(
+          { type: `${PROBLEMS}order_on_hold`, title: 'Conflict', status: 409, detail: 'order ORD-2026-2 is on hold' },
+          { status: 409, headers: { 'Content-Type': 'application/problem+json' } },
+        ),
+      ),
+    )
     await user.click(screen.getByRole('button', { name: 'Change the accepted item' }))
     await waitFor(() => expect(screen.getAllByRole('alert').map((a) => a.textContent).join('|')).toMatch(/on hold/))
     expect(screen.queryByRole('alert', { name: 'Confirm the change' })).toBeNull()

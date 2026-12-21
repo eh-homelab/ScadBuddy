@@ -1461,9 +1461,9 @@ describe('stacks (#9561)', () => {
   it('keeps Happening flat while Happened is grouped', async () => {
     render('/history?group=file')
     const happening = await screen.findByRole('list', { name: 'Happening' })
-    await waitFor(() => expect(within(happening).getAllByRole('listitem').length).toBeGreaterThan(0))
+    // Print 37 is listed once the read that holds it has answered.
+    await waitFor(() => expect(happening.querySelector('[data-print="37"]')).not.toBeNull())
     expect(happening.querySelector('[data-group]')).toBeNull()
-    expect(happening.querySelector('[data-print="37"]')).not.toBeNull()
     await waitFor(async () => expect(await stacks()).toHaveLength(3))
   })
 

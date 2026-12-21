@@ -27,6 +27,17 @@ function pinToday() {
 /** Adds `text` at the end of the query box (#9487). */
 const search = (user: UserEvent, text: string) => addToQueryBox(user, 'Search orders', text)
 
+/**
+ * Waits until the list lists every order of `shown` and none of `gone`. The table is empty while
+ * a read is out, so an order gone from it says nothing until the read's rows are there too.
+ */
+async function listed(shown: string[], gone: string[]) {
+  await waitFor(() => {
+    for (const id of gone) expect(screen.queryByTestId(`order-row-${id}`)).toBeNull()
+    for (const id of shown) expect(screen.getByTestId(`order-row-${id}`)).toBeInTheDocument()
+  })
+}
+
 function Location() {
   const location = useLocation()
   return <output data-testid="location">{`${location.pathname}${location.search}`}</output>
@@ -99,15 +110,13 @@ describe('OrdersPage (#4249)', () => {
     await screen.findByRole('table', { name: 'Orders' })
     await search(user, 'status:draft ')
     expect(screen.getByTestId('location')).toHaveTextContent('/orders?status=draft')
-    await waitFor(() => expect(screen.getByTestId(`order-row-${ORDER_DRAFT}`)).toBeInTheDocument())
-    expect(screen.queryByTestId(`order-row-${ORDER_ACCEPTED}`)).toBeNull()
+    await listed([ORDER_DRAFT], [ORDER_ACCEPTED])
     // The customer's values are the customers, by name.
     await search(user, 'customer:')
     await user.click(await screen.findByRole('option', { name: /Bob Builder/ }))
     expect(screen.getByTestId('location')).toHaveTextContent('status=draft&customer=c1a00000-0000-4000-8000-000000000002')
     // Bob's one draft is the storefront request with his own models (#6133).
-    await waitFor(() => expect(screen.queryByTestId(`order-row-${ORDER_DRAFT}`)).toBeNull())
-    expect(screen.getByTestId(`order-row-${ORDER_MODELS}`)).toBeInTheDocument()
+    await listed([ORDER_MODELS], [ORDER_DRAFT])
     // #6334: statuses are several at once, in the list's order.
     await search(user, 'status:accepted ')
     expect(screen.getByTestId('location')).toHaveTextContent('status=draft%2Caccepted&customer=')
@@ -254,8 +263,7 @@ describe('OrdersPage (#4249)', () => {
     expect(screen.getByTestId(`order-row-${ORDER_DRAFT}`)).toBeInTheDocument()
     await search(user, 'is:purchase_pending ')
     expect(screen.getByTestId('location')).toHaveTextContent('/orders?purchase_pending=1')
-    await waitFor(() => expect(screen.queryByTestId(`order-row-${ORDER_DRAFT}`)).toBeNull())
-    expect(screen.getByTestId(`order-row-${ORDER_MODELS}`)).toBeInTheDocument()
+    await listed([ORDER_MODELS], [ORDER_DRAFT])
     await search(user, 'is:own_model is:import_stuck ')
     expect(screen.getByTestId('location')).toHaveTextContent('/orders?own_model=1&purchase_pending=1&import_stuck=1')
     expect(await screen.findByTestId(`order-row-${ORDER_MODELS}`)).toBeInTheDocument()
@@ -415,13 +423,10 @@ describe('OrdersPage views and memory (#6334)', () => {
     expect(screen.getByTestId('location')).toHaveTextContent('/orders?status=draft%2Caccepted%2Cready')
     expect(screen.getByTestId('order-view-needs_action')).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByTestId('order-view-rule')).toHaveTextContent('the next step is yours')
-    await waitFor(() => expect(screen.queryByTestId(`order-row-${ORDER_CLOSED}`)).toBeNull())
-    expect(screen.getByTestId(`order-row-${ORDER_DRAFT}`)).toBeInTheDocument()
-    expect(screen.getByTestId(`order-row-${ORDER_ACCEPTED}`)).toBeInTheDocument()
+    await listed([ORDER_DRAFT, ORDER_ACCEPTED], [ORDER_CLOSED])
 
     await user.click(screen.getByTestId('order-view-closed'))
-    await waitFor(() => expect(screen.queryByTestId(`order-row-${ORDER_DRAFT}`)).toBeNull())
-    expect(screen.getByTestId(`order-row-${ORDER_CLOSED}`)).toBeInTheDocument()
+    await listed([ORDER_CLOSED], [ORDER_DRAFT])
 
     await user.click(screen.getByRole('button', { name: 'Show all' }))
     expect(screen.getByTestId('location')).toHaveTextContent(/\/orders$/)
@@ -434,8 +439,7 @@ describe('OrdersPage views and memory (#6334)', () => {
     await screen.findByTestId(`order-row-${ORDER_DRAFT}`)
     await user.click(screen.getByTestId('order-view-owing'))
     expect(screen.getByTestId('location')).toHaveTextContent('/orders?owing=1')
-    await waitFor(() => expect(screen.queryByTestId(`order-row-${ORDER_DRAFT}`)).toBeNull())
-    expect(screen.getByTestId(`order-row-${ORDER_ACCEPTED}`)).toBeInTheDocument()
+    await listed([ORDER_ACCEPTED], [ORDER_DRAFT])
   })
 
   it('hides orders closed more than N days ago, shows them on asking, and remembers N', async () => {
@@ -539,7 +543,7 @@ describe('OrdersPage margin (#5327)', () => {
     await search(user, 'margin:')
     await user.click(await screen.findByRole('option', { name: /Loss or thin/ }))
     expect(screen.getByTestId('location')).toHaveTextContent('/orders?margin=loss_thin')
-    await waitFor(() => expect(screen.queryByTestId(`order-row-${ORDER_DRAFT}`)).toBeNull())
+    await listed([ORDER_ACCEPTED], [ORDER_DRAFT])
     const row = screen.getByTestId(`order-row-${ORDER_ACCEPTED}`)
     expect(row.className).toContain('text-destructive')
     const costs = await api.orderCosts(ORDER_ACCEPTED)

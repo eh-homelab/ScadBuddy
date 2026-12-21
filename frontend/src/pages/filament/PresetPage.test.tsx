@@ -1527,7 +1527,7 @@ describe('the preset page', () => {
       await user.click(within(form).getByRole('button', { name: 'Save edit' }))
       expect(await screen.findByText('Saved as v2. Sent to Bambuddy.')).toBeInTheDocument()
       expect(rowOf(processTable(), 'outer_wall_speed')).toHaveTextContent('100')
-      const versions = screen.getByRole('list', { name: 'Keys changed in v2' })
+      const versions = await screen.findByRole('list', { name: 'Keys changed in v2' })
       expect(await within(versions).findByText('process_overrides.outer_wall_speed')).toBeInTheDocument()
       expect(within(versions).queryByText('process_overrides')).not.toBeInTheDocument()
       const compare = screen.getByRole('table', { name: 'Changed keys, v1 to v2' })
