@@ -257,7 +257,7 @@ function changed(next: SpoolTypeCreate, was: SpoolTypeCreate | string): SpoolTyp
 
 /** `now` with each field that still holds `sent`'s value taken from `fresh`, as `fetched` does for the presets and K values. */
 function rebased(now: Draft, sent: Draft, fresh: Draft): Draft {
-  const keys = Object.keys(fresh) as (keyof Draft)[]
+  const keys = [...new Set([...Object.keys(now), ...Object.keys(fresh)])] as (keyof Draft)[]
   return Object.fromEntries(keys.map((key) => [key, JSON.stringify(now[key]) === JSON.stringify(sent[key]) ? fresh[key] : now[key]])) as unknown as Draft
 }
 
