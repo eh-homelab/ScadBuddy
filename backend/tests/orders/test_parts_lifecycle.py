@@ -411,11 +411,13 @@ def test_an_item_fulfilled_before_the_migration_unfulfils_to_zero(
     try:
         with pool.connection() as conn:
             migrate(conn, MIGRATIONS[: _index("parts_to_items")])
-            # Every quote's write and accept names a later file's columns (#9091,
-            # `order_quote_requote_link`); they are dropped again before that file runs.
+            # Every quote's write and accept names later files' columns (#9091,
+            # `order_quote_requote_link`; #9090, `order_quote_requote_price`); they are
+            # dropped again before those files run.
             conn.execute(
                 "ALTER TABLE order_item_quotes ADD COLUMN requotes_quote_id text,"
-                " ADD COLUMN library_file_id bigint"
+                " ADD COLUMN library_file_id bigint, ADD COLUMN price_policy text,"
+                " ADD COLUMN absorbed_minor bigint"
             )
         # The old schema has no `customers.merged_into` (#8701): the customer rows read none.
         monkeypatch.setattr(
@@ -494,7 +496,8 @@ def test_an_item_fulfilled_before_the_migration_unfulfils_to_zero(
             )
             conn.execute(
                 "ALTER TABLE order_item_quotes DROP COLUMN requotes_quote_id,"
-                " DROP COLUMN library_file_id"
+                " DROP COLUMN library_file_id, DROP COLUMN price_policy,"
+                " DROP COLUMN absorbed_minor"
             )
             migrate(conn)
         monkeypatch.undo()
