@@ -10,6 +10,7 @@ import { PrintPicker } from '../components/PrintPicker'
 import { PrintAttachments } from '../components/prints/PrintAttachments'
 import { RecordingVideo } from '../components/recordings/PrintVideo'
 import { useArchiveRecording } from '../components/recordings/useArchiveRecording'
+import { PrintConditions } from '../components/recordings/PrintConditions'
 import { ParamsTable, PrintFiles } from '../components/prints/PrintFiles'
 import { HISTORY_PATH, libraryPrintsPath, printerLabel } from '../components/prints/prints'
 import { PrintStatus } from '../components/prints/PrintStatus'
@@ -290,14 +291,22 @@ function PrintView({ print, reload }: { print: PrintDetail; reload: () => void }
   )
 }
 
-/** #7329 — ScadBuddy's own camera video of the print, when a print recording is linked to it. */
+/**
+ * #7329 — ScadBuddy's own camera video of the print, and (#9261) the print's conditions, when
+ * a print recording is linked to it.
+ */
 function CameraVideoSection({ archiveId }: { archiveId: number }) {
   const recording = useArchiveRecording(archiveId)
   if (!recording) return null
   return (
-    <Section title="Camera video">
-      <RecordingVideo recording={recording} />
-    </Section>
+    <>
+      <Section title="Camera video">
+        <RecordingVideo recording={recording} />
+      </Section>
+      <Section title="Conditions">
+        <PrintConditions recordingId={recording.id} />
+      </Section>
+    </>
   )
 }
 

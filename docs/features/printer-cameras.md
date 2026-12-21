@@ -432,6 +432,37 @@ Its video is the camera footage of its time range; no bytes are copied.
   `[video_from, video_to]`; before, `[started_at - lead, coalesce(ended_at, infinity) +
   tail]`, with the lead and tail of the settings below.
 
+## Print conditions
+
+A print's conditions (#9261) are the printer's heaters at its start and end and each AMS
+unit's humidity and temperature around it, kept per recording in
+`print_recording_conditions` (`20261221T2048Z_print_recording_conditions.sql`). A recording
+is kept, while the print runs that `print_runs` names are pruned, so the conditions hang off
+the recording.
+
+- **Heaters.** The report that opens a recording writes its `start_heaters`, and the report
+  that ends it writes its `end_heaters` (`camera/recordings.py` `heaters_of`, in
+  `advance_on`'s transaction): the bed and the chamber as the report shows them,
+  `{"temp", "target"}` in °C, the target null while a heater is off. A heater the report
+  does not show is left out. A replaced job ends with the heaters of the report that
+  replaced it. A recording made before this has a row with no heaters.
+- **AMS readings.** Once a recording has ended, core's pass (`printrecordings`
+  `RunConditions`, a goroutine of core's start, every 30 s, rows taken
+  `FOR UPDATE SKIP LOCKED`) keeps the readings of the printer's AMS sensors
+  (`filament_location_sensors` of source `ams`, archived ones too) from the lead before the start to
+  the end, grouped by unit, in `ams`. The lead is the setting
+  `print_conditions_lead_seconds` (24 hours by default, 7 days at most). For each humidity
+  and temperature: the value at the start (the newest reading at or before it), the minimum
+  and maximum over the print, the mean weighted by how long each value held, and the points,
+  at most `MaxPoints` of them (more are averaged over spans of time). Every AMS unit of the
+  printer is listed; which units fed the print is not worked out.
+- **Read.** `GET /api/v1/prints/recordings/{id}/conditions` (Go, area `print-recordings`):
+  the heaters, `ams` (null until the pass kept it) and `ams_pending`; 404
+  `recording_not_found` for a deleted recording.
+- **The page.** The print page's "Conditions" section (`components/recordings/PrintConditions.tsx`)
+  shows the heaters at the start and end and each unit's range, mean and value at the
+  start, with its readings over time folded under "Readings over time".
+
 ## Playback and rewind
 
 - **The playlists** (Go, `internal/printrecordings` `Playlist`). Each is an HLS media
@@ -750,6 +781,8 @@ footage. A flow task's `camera` block shows it, and the task's push shows it as 
   (`20261214T0900Z_print_recordings.sql`, #7329); the timelapse's run and file columns
   (`20261214T1531Z_print_recording_timelapse.sql`, #7331); `camera_stills`, a pointer per
   segment's still and never its bytes (`20261214T2343Z_camera_stills.sql`, #9925).
+- `print_recording_conditions`, one row per recording (`20261221T2048Z_print_recording_conditions.sql`,
+  #9261; "Print conditions").
 - Events: `camera.feed` (a feed state changed, `core/events.py` `CameraFeedEvent`) and
   `camera.reconnect` (the browser's Reconnect, `CameraReconnectEvent`; the relay's follower
   replaces that printer's path, `api/crud_camera.py` `CAMERA_KINDS`). The browser also gets

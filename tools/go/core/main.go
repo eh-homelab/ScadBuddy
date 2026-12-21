@@ -369,6 +369,9 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	}
 	// The history subscriber (#6949): every replica runs it, and one at a time applies.
 	go history.Run(ctx, pool, history.Options{})
+	// The print conditions pass (#9261): every replica runs it, and a row one holds the
+	// others skip.
+	go printrecordings.RunConditions(ctx, pool, printrecordings.ConditionsOptions{})
 	if libraryStarter != nil {
 		// The price book subscriber (#9301): it runs the import through the library run's
 		// workflow, so it needs Temporal and that worker. Every replica that runs the

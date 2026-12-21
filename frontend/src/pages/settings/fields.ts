@@ -199,6 +199,13 @@ export const RUNTIME_FIELDS: readonly FieldSpec[] = [
     section: 'printing',
     kind: 'count',
   },
+  // #9261 — how far before a print its kept AMS humidity and temperature reach.
+  {
+    name: 'print_conditions_lead_seconds',
+    section: 'printing',
+    kind: 'seconds',
+    advanced: true,
+  },
   // #7333 — how long footage no print uses, and a print's video, are kept; empty keeps all.
   {
     name: 'camera_footage_retention_seconds',
