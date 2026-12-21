@@ -13,6 +13,7 @@ export const STATUSES = [
   { value: 'completed', label: 'Completed' },
   { value: 'failed', label: 'Failed' },
   { value: 'cancelled', label: 'Cancelled' },
+  { value: 'archived', label: 'Archived' },
 ]
 
 /** The statuses a list with no `status:` token leaves out. */
@@ -52,9 +53,11 @@ export function statusShown(status: string | null | undefined, asked: readonly s
 }
 
 const EXTENSION = /\.(?:gcode\.3mf|3mf|gcode)$/i
-/** Bambu Studio's plate suffix (`_Plate 1`), a written one (`, plate 2`) and ScadBuddy's
- * upload name's (`-p1`). */
-const PLATE = /(?:[\s_,-]*plate[\s_-]*|[-_]p)(\d+)$/i
+/** Bambu Studio's plate suffix (`_Plate 1`), a written one (`, plate 2`), and the `-p1` of
+ * ScadBuddy's names: a LAN print's upload (`scadbuddy-<run>-p1`, then `-c2` for a copy and
+ * `-2` for a start sent again) and a mesh model's plate file (`<stem>-p1`). A name of a
+ * person's own that ends in `-p20` reads as plate 20 too; `_p20` does not. */
+const PLATE = /(?:[\s_,-]*plate[\s_-]*(\d+)|-p(\d+)(?:-c\d+)?(?:-\d+)?)$/i
 /** The counter Bambuddy adds to a file sent again under a name it holds: `Keychain(2)`. */
 const COPY = /\s*\(\d+\)$/
 
@@ -68,7 +71,7 @@ export function jobName(printName: string): { name: string; plate: number | null
   let plate: number | null = null
   const suffix = PLATE.exec(name)
   if (suffix && suffix.index > 0) {
-    plate = Number(suffix[1])
+    plate = Number(suffix[1] ?? suffix[2])
     name = name.slice(0, suffix.index)
   }
   while (COPY.test(name)) name = name.replace(COPY, '')
@@ -90,9 +93,9 @@ export function plateOf(archive: ArchiveOutcome): number | null {
 }
 
 /**
- * Which job an archive is an attempt of. The listing carries no library file id, file
- * hash or file name, so the key is the print name as `jobName` reads it, with the plate
- * (plate 1 when none is known). The printer is not part of it: an archived copy has no
+ * Which job an archive is an attempt of. The listing carries no output id, library file
+ * id, file hash or file name, so the key is the print name as `jobName` reads it, with the
+ * plate (plate 1 when none is known): two files of one name and plate fold into one job. The printer is not part of it: an archived copy has no
  * printer, and a reprint on another printer is the same job.
  */
 export function attemptKey(archive: ArchiveOutcome): string {

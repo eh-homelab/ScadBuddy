@@ -64,7 +64,8 @@ print). There it starts at "Any time", and either side may be open.
 The past prints picker (`components/orders/PastPrintsPicker.tsx`, #10950: Add order item,
 Import print and Open a mesh) lives in dialogs, so it keeps its box and range in the
 component, not in the URL. With no `status:` token it hides failed and cancelled prints;
-`status:any` shows every status. `printer:` and `project:` take an id or a name and go to
+`status:any` shows every status, and `status:archived` Bambuddy's archived copies. A range
+that ends now still shows an archive made after it was picked. `printer:` and `project:` take an id or a name and go to
 `GET /farm/archives`, as does the range, by day; the free text matches the name. Attempts of
 one job are one row (`pastPrintGroups.ts` `attemptKey`).
 

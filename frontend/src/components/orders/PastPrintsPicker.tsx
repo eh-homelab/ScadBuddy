@@ -114,7 +114,8 @@ export function PastPrintsPicker({
   const { groups, hidden } = useMemo(() => {
     const q = query.free.trim().toLocaleLowerCase()
     const from = sides.from?.getTime() ?? -Infinity
-    const to = sides.to?.getTime() ?? Infinity
+    // A range that ends now keeps ending now: an archive made after the pick still shows.
+    const to = range.to === 'now' ? Infinity : (sides.to?.getTime() ?? Infinity)
     const kept = (page ?? []).filter((a) => {
       if (unlinkedOnly && a.scadbuddy_print === true) return false
       const at = Date.parse(a.created_at ?? '')
@@ -124,7 +125,7 @@ export function PastPrintsPicker({
     const shown = kept.filter((a) => statusShown(a.status, query.statuses))
     const hidden = query.statuses.length === 0 ? kept.filter((a) => HIDDEN_BY_DEFAULT.has(a.status ?? '')).length : 0
     return { groups: groupAttempts(shown), hidden }
-  }, [page, query.free, query.statuses, sides, unlinkedOnly])
+  }, [page, query.free, query.statuses, range.to, sides, unlinkedOnly])
 
   const printerName = (id: number | null | undefined) => printerChoices.find((p) => p.id === id)?.name ?? (id ? `Printer ${id}` : 'No printer')
   const filtered = text.trim() !== '' || range.from !== '' || range.to !== ''

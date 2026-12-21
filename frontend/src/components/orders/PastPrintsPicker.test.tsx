@@ -86,6 +86,20 @@ describe('PastPrintsPicker', () => {
     await waitFor(() => expect(topRows(list)).toEqual(['past-1', 'past-2', 'past-3']))
   })
 
+  it('keeps a range that ends now open: an archive made after the pick still shows (#11116)', async () => {
+    let rows = [archive(1, { print_name: 'Clip', created_at: new Date(Date.now() - 60_000).toISOString() })]
+    server.use(http.get('/api/v1/farm/archives', () => HttpResponse.json(rows)))
+    const { user } = render()
+    const list = await screen.findByRole('list', { name: 'Past prints' })
+    expect(topRows(list)).toEqual(['past-1'])
+    await user.click(screen.getByRole('button', { name: 'Any time' }))
+    await user.click(screen.getByRole('button', { name: 'Last 7 days' }))
+    // An archive made a minute after the range was picked, read by the next list read.
+    rows = [archive(2, { print_name: 'Hook', created_at: new Date(Date.now() + 60_000).toISOString() }), ...rows]
+    await addToQueryBox(user, 'Search past prints', 'printer:1 ')
+    await waitFor(() => expect(topRows(list)).toEqual(['past-2', 'past-1']))
+  })
+
   it("sends a printer: token to the route, and matches free text to the name", async () => {
     const listed = vi.spyOn(api, 'listFarmArchives')
     const { user } = render()
