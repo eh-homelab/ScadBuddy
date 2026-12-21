@@ -471,9 +471,13 @@ describe('assistant panel', () => {
     const hidden = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
     const focus = vi.spyOn(window, 'focus').mockImplementation(() => {})
     try {
+      // A running session and a done summary, which notify nothing, name the button once both of
+      // the first reads have answered; what they list is taken as already seen.
+      setRunningSessions(1)
+      setPendingAnswers(0, 0, 1)
       renderShell()
-      await screen.findByRole('button', { name: 'Assistant' })
-      setPendingAnswers(0, 1)
+      await screen.findByRole('button', { name: 'Assistant, working, 1 summary' })
+      setPendingAnswers(0, 1, 1)
       act(() => {
         window.dispatchEvent(new Event('focus'))
       })
