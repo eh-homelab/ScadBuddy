@@ -44,6 +44,7 @@ from scadbuddy.workflows.commands import AlreadyClosedError
 from scadbuddy.workflows.print_models import (
     LAN_SEQUENCE_WORKFLOW,
     PLATE_CLEARED_SIGNAL,
+    SUPPORTS_CONFIRMED_SIGNAL,
     AcceptAnswer,
     SourceSpec,
     lan_sequence_id,
@@ -709,6 +710,7 @@ def test_the_printers_card_names_the_runs_controls(
         "waiting_for_trays": False,
         "queue_place": None,
         "clear_said": False,
+        "awaiting_supports": False,
     }
     assert card["awaiting_plate_clear"] is True
 
@@ -1154,3 +1156,97 @@ def test_two_passes_at_once_record_a_gone_run_stopped_once(
     stopped = printing_api.SEQUENCE_GONE_STOP.model_dump()
     assert client.get(f"/api/v1/print/runs/{gone}").json()["result"]["lan_stopped"] == stopped
     assert announced == [gone]
+
+
+#: A run held for a confirmation of its supports (#10167): nothing started.
+HELD = PrintRunResult(
+    library_file_id=41, copies=1, path="native", lan_waiting=[1], lan_awaiting_supports=True
+)
+
+
+def test_supports_confirmed_signals_the_sequence(
+    client: TestClient, workflow_reaper: WorkflowReaper, sequences: list[Any]
+) -> None:
+    """#10167: the confirmation is the sequence's signal, with no argument when it names
+    no block."""
+    run_id = _run(client, workflow_reaper, HELD)
+    handle = _sequence(workflow_reaper, run_id, sequences)
+
+    response = client.post(f"/api/v1/print/runs/{run_id}/supports-confirmed")
+
+    assert response.status_code == 202, response.text
+    assert response.json()["id"] == run_id
+    [signal] = _signals(workflow_reaper, handle)
+    assert signal.signal_name == SUPPORTS_CONFIRMED_SIGNAL
+    assert list(signal.input.payloads) == []
+
+
+def test_supports_confirmed_for_the_open_block_names_it(
+    client: TestClient, workflow_reaper: WorkflowReaper, sequences: list[Any]
+) -> None:
+    result = HELD.model_copy(update={"blocks": [_clear_block("r:1", reason="supports")]})
+    run_id = _run(client, workflow_reaper, result)
+    handle = _sequence(workflow_reaper, run_id, sequences)
+
+    response = client.post(
+        f"/api/v1/print/runs/{run_id}/supports-confirmed", json={"block_id": "r:1"}
+    )
+
+    assert response.status_code == 202, response.text
+    [signal] = _signals(workflow_reaper, handle)
+    assert [p.data for p in signal.input.payloads] == [b'"r:1"']
+
+
+@pytest.mark.parametrize(
+    "blocks",
+    [
+        [_clear_block("r:1", ended=True, reason="supports")],
+        [_clear_block("r:1")],
+        [_clear_block("r:2", reason="supports")],
+        [],
+    ],
+    ids=["ended", "other-reason", "other-id", "no-blocks"],
+)
+def test_supports_confirmed_for_a_block_that_is_not_open_is_a_409_with_no_signal(
+    client: TestClient,
+    workflow_reaper: WorkflowReaper,
+    sequences: list[Any],
+    blocks: list[Block],
+) -> None:
+    run_id = _run(client, workflow_reaper, HELD.model_copy(update={"blocks": blocks}))
+    handle = _sequence(workflow_reaper, run_id, sequences)
+
+    response = client.post(
+        f"/api/v1/print/runs/{run_id}/supports-confirmed", json={"block_id": "r:1"}
+    )
+
+    assert response.status_code == 409, response.text
+    assert response.json()["code"] == printing_api.BLOCK_ENDED
+    assert _signals(workflow_reaper, handle) == []
+
+
+def test_supports_confirmed_while_not_waiting_for_it_is_a_409(
+    client: TestClient, workflow_reaper: WorkflowReaper, sequences: list[Any]
+) -> None:
+    run_id = _run(client, workflow_reaper, WAITING.model_copy(update={"lan_awaiting_clear": True}))
+    handle = _sequence(workflow_reaper, run_id, sequences)
+
+    response = client.post(f"/api/v1/print/runs/{run_id}/supports-confirmed")
+
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"] == printing_api.NOT_AWAITING_SUPPORTS
+    assert _signals(workflow_reaper, handle) == []
+
+
+def test_supports_confirmed_to_a_gone_sequence_records_the_rest_stopped(
+    client: TestClient, workflow_reaper: WorkflowReaper
+) -> None:
+    run_id = _run(client, workflow_reaper, HELD)
+
+    response = client.post(f"/api/v1/print/runs/{run_id}/supports-confirmed")
+
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"] == printing_api.SEQUENCE_GONE
+    run = client.get(f"/api/v1/print/runs/{run_id}").json()
+    assert run["result"]["lan_stopped"] is not None
+    assert run["result"]["lan_awaiting_supports"] is False

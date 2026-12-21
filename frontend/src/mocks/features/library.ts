@@ -640,6 +640,7 @@ function startLibraryRun(fileId: number, body: PrintRunRequest): PrintRun {
     bambuddy_url: `${mockSettings().bambuddy_url}/queue`,
     lan_awaiting_clear: false,
     lan_clear_said: false,
+    lan_awaiting_supports: false,
   } satisfies PrintRunResult
   // #742: a 202 with a run, like an output's; this one has already finished.
   const now = new Date().toISOString()

@@ -69,7 +69,8 @@ class CopyProgress(BaseModel):
 class LanRunControl(BaseModel):
     """A native run's prints still to start (#4541), and what a person can do about
     them: stop the rest (``POST /print/runs/{run_id}/stop``, #4942), and, while the run
-    waits for it (#4939), say the plate is clear (``POST …/plate-cleared``)."""
+    waits for it (#4939), say the plate is clear (``POST …/plate-cleared``), or that it
+    may print without supports (#10167, ``POST …/supports-confirmed``)."""
 
     run_id: str
     #: How many prints the run has still to start.
@@ -101,6 +102,10 @@ class LanRunControl(BaseModel):
     #: The plate was said clear and the run starts its next print (#9155,
     #: ``PrintRunResult.lan_clear_said``): no clear is offered again.
     clear_said: bool = False
+    #: The run waits for someone to say it may print without the supports its slicer
+    #: warned of (#10167, ``PrintRunResult.lan_awaiting_supports``):
+    #: ``POST …/supports-confirmed``.
+    awaiting_supports: bool = False
 
 
 class PrintProgress(BaseModel):

@@ -712,6 +712,7 @@ class PrintRunStore:
                     "lan_stopped": stopped,
                     "lan_awaiting_clear": False,
                     "lan_awaiting_spools": [],
+                    "lan_awaiting_supports": False,
                 }
             value = result.model_copy(update=update)
             updated = conn.execute(

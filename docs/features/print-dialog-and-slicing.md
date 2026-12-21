@@ -76,7 +76,17 @@ bed (`analyzers/builtin.py` `_bed_gaps`), because the model is placed by its low
 point. The slicer's own warning of a sliced plate (`FilamentWarning` kind `slicer`), and
 ScadBuddy's prepare warning of it (kind `filament-parts-skipped`, `bambuddy/filaments.py`
 `PREPARE_WARNING_KINDS`, #10167), are advisory and have the tone of the checks' Warning badge (`lib/analyzers.ts`
-`ADVISORY_WARNING_TEXT`), in the slice summary and in a run's warnings. The slice
+`ADVISORY_WARNING_TEXT`), in the slice summary and in a run's warnings. One slicer
+warning holds a run over the LAN (#10167): Bambu Studio says an object needs supports
+only while supports are off (`PrintObject.cpp`, cited at `bambuddy/filaments.py`
+`SUPPORTS_NEEDED`), and a run whose slice says so sends nothing to the printer. It
+succeeds with nothing started (`PrintRunResult.lan_awaiting_supports`) and its
+`PrintLanSequence` waits in a block of reason `supports` until a person says it may print
+without them: `POST /print/runs/{id}/supports-confirmed` (the `supports_confirmed`
+signal, behind `workflows/printing.py` `SUPPORT_CONFIRM_PATCH`), the controls' "Print
+without supports" (`components/print/LanRunControls.tsx`) or the agent's
+`confirm_print_without_supports`. Then it reads the printer and its trays as a run does
+and starts; a stop ends the wait, and so does `LAN_WAIT_BOUND`. The slice
 summary says that the slice waits for the mesh repair
 (`components/print/PreviewPane.tsx` `SLICE_REPAIR_WAIT_TEXT`) only while that is so
 (#10287, `lib/sliceRepairWait.ts` `sliceWaitsForRepair`): the print repairs the mesh, the

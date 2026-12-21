@@ -245,6 +245,7 @@ from scadbuddy.workflows.print_models import (
     ACCEPTED_UPDATE,
     PLATE_CLEARED_SIGNAL,
     PRINT_RUN_WORKFLOW,
+    SUPPORTS_CONFIRMED_SIGNAL,
     AcceptAnswer,
     PrintRunInput,
     SourceSpec,
@@ -1412,6 +1413,7 @@ NOTHING_WAITING = (
     "This run has no prints still to start: it started every one, or they were stopped."
 )
 NOT_AWAITING_CLEAR = "This run is not waiting for the plate to be cleared."
+NOT_AWAITING_SUPPORTS = "This run is not waiting to be told it may print without supports."
 #: The `code` of the 409 for a plate-clear naming a block that is not open or not a
 #: plate-clear wait (#9889).
 BLOCK_ENDED = "block_ended"
@@ -1437,7 +1439,7 @@ LAN_CONTROL_RESPONSES: dict[int | str, dict[str, Any]] = {
     status.HTTP_404_NOT_FOUND: {"description": "There is no such run."},
     status.HTTP_409_CONFLICT: {
         "description": f"Nothing to act on: {NOTHING_WAITING} {NOT_AWAITING_CLEAR}"
-        f" {PRINTER_PRINTING} {SEQUENCE_GONE}"
+        f" {NOT_AWAITING_SUPPORTS} {PRINTER_PRINTING} {SEQUENCE_GONE}"
     },
     status.HTTP_503_SERVICE_UNAVAILABLE: {
         "description": f"{TEMPORAL_DOWN_DETAIL} Nothing was sent; send it again."
@@ -1665,6 +1667,68 @@ async def post_plate_cleared(
         logger.warning("the said clear is unrecorded; the run answers as it was read")
         said = None
     return await _shown(runs, said or run)
+
+
+class SupportsConfirmedIn(BaseModel):
+    """What a confirmation says about its wait: ``block_id`` the ``supports`` block it
+    answers (``PrintRunResult.blocks``); ``null`` answers the run's wait, whichever block
+    holds it."""
+
+    block_id: str | None = None
+
+
+@router.post(
+    "/runs/{run_id}/supports-confirmed",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_model=PrintRun,
+    responses=LAN_CONTROL_RESPONSES,
+    summary="Say a native run may print without the supports its slicer warned of",
+)
+async def post_supports_confirmed(
+    run_id: RunIdPath,
+    runs: PrintRunsDep,
+    body: Annotated[SupportsConfirmedIn | None, Body()] = None,
+) -> PrintRun:
+    """When the slicer warns that an object of a native run needs supports the print has
+    off (#10167: Bambu Studio's support necessity warning, `filaments.needs_supports`),
+    the run sends nothing to the printer. Its result says it waits
+    (``lan_awaiting_supports``) until someone says it may print without them. This says
+    so, and the run reads the printer and starts its first print. To print with supports
+    instead, stop the run and print again with supports on. Answers **202** with the run
+    as read: the run records the answer at once, so a read soon after shows no wait. 409
+    when the run does not wait for this, or when its sequence is no longer running (the
+    run then records its prints still to start as stopped).
+
+    With ``block_id`` the answer is for that wait only: 409 with ``code``
+    ``block_ended``, and no signal, unless the run's stored open block has that id and
+    waits for this answer."""
+    run = await _waiting_run(runs, run_id)
+    assert run.result is not None  # `_waiting_run` answers a run with a result
+    block_id = body.block_id if body is not None else None
+    if block_id is not None:
+        block = run.result.open_block()
+        if (
+            block is None
+            or block.block_id != block_id
+            or block.reason != "supports"
+            or not run.result.lan_awaiting_supports
+        ):
+            raise ApiError(status.HTTP_409_CONFLICT, BLOCK_ENDED_DETAIL, code=BLOCK_ENDED)
+    if not run.result.lan_awaiting_supports:
+        raise ApiError(status.HTTP_409_CONFLICT, NOT_AWAITING_SUPPORTS)
+    gone = await _to_sequence(
+        runs,
+        run_id,
+        lambda handle: (
+            handle.signal(SUPPORTS_CONFIRMED_SIGNAL)
+            if block_id is None
+            else handle.signal(SUPPORTS_CONFIRMED_SIGNAL, block_id)
+        ),
+        ask_first=False,
+    )
+    if gone is not None:
+        raise ApiError(status.HTTP_409_CONFLICT, SEQUENCE_GONE)
+    return await _shown(runs, run)
 
 
 @router.post(

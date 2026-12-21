@@ -228,7 +228,7 @@ def busy_with(
     return None
 
 
-BlockReason = Literal["plate_clear", "spools", "trays", "printer_busy", "other"]
+BlockReason = Literal["plate_clear", "spools", "trays", "printer_busy", "supports", "other"]
 BlockEnd = Literal["answered", "printer", "stopped", "other"]
 
 

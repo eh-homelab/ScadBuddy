@@ -14,7 +14,7 @@ import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { cn } from '@/lib/utils'
 
-type Sent = 'stop' | 'clear'
+type Sent = 'stop' | 'clear' | 'supports'
 
 /**
  * #8683 — where an awaited spool is now and where it must go, as the run's reason says it
@@ -45,6 +45,9 @@ function awaitedWhere(spool: AwaitedSpool): string | null {
  *
  * #8842 — while the printer's trays cannot be read (`waiting_for_trays`), no spool is
  * known to be missing: it says the trays are read again, as the run's reason does.
+ *
+ * #10167 — a run whose slice said an object needs supports sent nothing to the printer
+ * (`awaiting_supports`): "Print without supports" lets it go on as it is.
  */
 export function LanRunControls({
   control,
@@ -57,7 +60,7 @@ export function LanRunControls({
 }) {
   const printer = printerName ?? 'the printer'
   // Keyed by the state it was sent for, so the next wait offers its buttons again.
-  const state = `${control.run_id}:${control.waiting}:${control.awaiting_clear}`
+  const state = `${control.run_id}:${control.waiting}:${control.awaiting_clear}:${control.awaiting_supports ?? false}`
   const [sent, setSent] = useState<{ state: string; what: Sent } | null>(null)
   const [busy, setBusy] = useState<Sent | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -69,6 +72,7 @@ export function LanRunControls({
     setError(null)
     try {
       if (what === 'stop') await api.stopPrintRun(control.run_id)
+      else if (what === 'supports') await api.confirmPrintWithoutSupports(control.run_id)
       else await api.confirmPlateClear(control.run_id)
       setSent({ state, what })
       setConfirming(false)
@@ -100,7 +104,9 @@ export function LanRunControls({
         </div>
       ) : (
       <p>
-        {control.clear_said
+        {control.awaiting_supports
+          ? `Nothing was sent to ${printer}: the slicer warned that this print needs supports, and supports are off. Print it without them, or stop it and print again with supports on. ${waiting} still to start.`
+          : control.clear_said
           ? `The plate of ${printer} was said clear. ${waiting} still to start.`
           : control.waiting_for_trays
           ? `Waiting to read the trays of ${printer}: ScadBuddy reads them again shortly. ${waiting} still to start.`
@@ -116,6 +122,12 @@ export function LanRunControls({
       </p>
       )}
       <div className="flex flex-wrap gap-2">
+        {control.awaiting_supports && (
+          <Button size="sm" disabled={busy !== null || done !== null} onClick={() => void send('supports')}>
+            {busy === 'supports' && <Spinner />}
+            Print without supports
+          </Button>
+        )}
         {control.awaiting_clear && (
           <Button size="sm" disabled={busy !== null || done !== null} onClick={() => void send('clear')}>
             {busy === 'clear' && <Spinner />}
@@ -128,6 +140,7 @@ export function LanRunControls({
       </div>
       {done === 'stop' && <p>Stopping the prints still to start…</p>}
       {(done === 'clear' || control.clear_said) && <p>Starting the next print…</p>}
+      {done === 'supports' && <p>{`Reading ${printer}, then starting the print…`}</p>}
       {error && !confirming && (
         <p role="alert" className="text-destructive">
           {error}

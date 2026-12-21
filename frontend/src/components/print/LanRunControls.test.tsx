@@ -8,7 +8,7 @@ import { LanRunControls } from './LanRunControls'
 
 const RUN = 'fedcba9876543210fedcba9876543210'
 
-function posted(action: 'stop' | 'plate-cleared', status = 202) {
+function posted(action: 'stop' | 'plate-cleared' | 'supports-confirmed', status = 202) {
   const calls: string[] = []
   server.use(
     http.post(`/api/v1/print/runs/:id/${action}`, ({ params }) => {
@@ -22,7 +22,7 @@ function posted(action: 'stop' | 'plate-cleared', status = 202) {
 }
 
 function controls(control: Partial<LanRunControl> = {}) {
-  render(<LanRunControls control={{ run_id: RUN, waiting: 2, awaiting_clear: false, queued: false, queued_for_print: false, printer_idle: false, awaiting_spools: [], waiting_for_trays: false, clear_said: false, ...control }} printerName="H2C" />)
+  render(<LanRunControls control={{ run_id: RUN, waiting: 2, awaiting_clear: false, queued: false, queued_for_print: false, printer_idle: false, awaiting_spools: [], waiting_for_trays: false, clear_said: false, awaiting_supports: false, ...control }} printerName="H2C" />)
 }
 
 describe('LanRunControls (#4942, #4939)', () => {
@@ -74,6 +74,19 @@ describe('LanRunControls (#4942, #4939)', () => {
     const strip = screen.getByTestId('lan-run-controls')
     expect(strip).toHaveTextContent('The plate of H2C was said clear. 1 print still to start.')
     expect(strip).not.toHaveTextContent('Queued until')
+  })
+
+  it('lets a run held for its supports print without them (#10167)', async () => {
+    const calls = posted('supports-confirmed')
+    controls({ waiting: 1, awaiting_supports: true })
+    const user = userEvent.setup()
+    const strip = screen.getByTestId('lan-run-controls')
+    expect(strip).toHaveTextContent('the slicer warned that this print needs supports')
+    expect(screen.queryByRole('button', { name: /Plate is clear/ })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Print without supports' }))
+    await waitFor(() => expect(calls).toEqual([RUN]))
+    expect(await screen.findByText('Reading H2C, then starting the print…')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Print without supports' })).toBeDisabled()
   })
 
   it('says why the backend refused', async () => {
