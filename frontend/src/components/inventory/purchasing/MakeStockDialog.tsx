@@ -1,4 +1,5 @@
 import { useEffect, useId, useState } from 'react'
+import type { Spool } from '../../../api/filament'
 import { getNewLineCandidates, setInvoiceLineKind, type Adoptable, type InvoiceLine } from '../../../api/purchasing'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -6,10 +7,13 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import type { ItemKind } from '../../../pages/inventory/api'
-import type { LineItem } from './invoiceLines'
+import { fillable, type LineItem } from './invoiceLines'
 import { ItemPicker } from './ItemPicker'
 import { message } from './priceFormat'
+import { SpoolMatchPicker } from './SpoolMatchPicker'
 import { StockAdoptPicker } from './StockAdoptPicker'
+
+const NONE_TAKEN: ReadonlySet<string> = new Set()
 
 /** Today in the browser's own zone, as a date input reads it. */
 function today(): string {
@@ -19,8 +23,9 @@ function today(): string {
 
 /**
  * A confirmed expense line made stock or asset (#9291): its item, the stock it adopts (what was
- * received by hand before, from the candidates a confirm offers) and the day it came. The line
- * keeps its cost, which becomes the cost of what it receives or adopts.
+ * received by hand before, from the candidates a confirm offers: for a filament item the spools
+ * `SpoolMatchPicker` offers, #11185) and the day it came. The line keeps its cost, which becomes
+ * the cost of what it receives or adopts.
  */
 export function MakeStockDialog({
   open,
@@ -29,6 +34,7 @@ export function MakeStockDialog({
   line,
   items,
   kinds,
+  spools,
   money,
   onDone,
 }: {
@@ -38,6 +44,8 @@ export function MakeStockDialog({
   line: Pick<InvoiceLine, 'id' | 'position' | 'description' | 'sku' | 'colour_code' | 'item_id' | 'allocated_cost' | 'received_units' | 'billed_units'>
   items: readonly LineItem[]
   kinds: readonly Pick<ItemKind, 'id' | 'name'>[]
+  /** Every spool, archived ones too: a filament item adopts from those on no invoice line. */
+  spools: Spool[]
   money: (amount: string) => string
   onDone?: () => void
 }) {
@@ -53,9 +61,10 @@ export function MakeStockDialog({
   const named = line.item_id ? items.find((one) => one.id === line.item_id) : undefined
   const filament = items.find((one) => one.id === itemId)?.tracking === 'filament'
 
-  // The stock of the chosen item that no invoice line has, as a confirm's candidates list it.
+  // The stock of the chosen item that no invoice line has, as a confirm's candidates list it. A
+  // filament item adopts spools instead.
   useEffect(() => {
-    if (!open || !itemId) return
+    if (!open || !itemId || filament) return
     let live = true
     getNewLineCandidates(invoiceId, [{ description: line.description, sku: line.sku, colour_code: line.colour_code, item_id: itemId }]).then(
       (found) => live && setRows((found[0]?.adopt ?? []).filter((row) => row.item_id === itemId)),
@@ -64,7 +73,7 @@ export function MakeStockDialog({
     return () => {
       live = false
     }
-  }, [open, invoiceId, itemId, line.description, line.sku, line.colour_code])
+  }, [open, invoiceId, itemId, filament, line.description, line.sku, line.colour_code])
 
   async function submit() {
     setBusy(true)
@@ -117,11 +126,15 @@ export function MakeStockDialog({
                 }}
               />
             )}
-            {itemId && !filament && (
+            {itemId && (
               <>
                 <span className="text-muted-foreground">Adopts</span>
                 <div>
-                  <StockAdoptPicker line={line.position} rows={rows} max={max} value={adopt} onChange={setAdopt} />
+                  {filament ? (
+                    <SpoolMatchPicker line={line.position} candidates={fillable(spools, itemId, NONE_TAKEN)} quantity={Math.max(1, Math.floor(max))} value={adopt} money={money} onChange={setAdopt} />
+                  ) : (
+                    <StockAdoptPicker line={line.position} rows={rows} max={max} value={adopt} onChange={setAdopt} />
+                  )}
                 </div>
               </>
             )}

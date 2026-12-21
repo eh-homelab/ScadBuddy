@@ -497,6 +497,7 @@ function KindAction({
   line,
   items,
   kinds,
+  spools,
   money,
   onChanged,
 }: {
@@ -504,6 +505,7 @@ function KindAction({
   line: InvoiceLine
   items: readonly LineItem[]
   kinds: readonly Pick<ItemKind, 'id' | 'name'>[]
+  spools: Spool[]
   money: (amount: string) => string
   onChanged?: () => void
 }) {
@@ -545,7 +547,7 @@ function KindAction({
           {error}
         </span>
       )}
-      {making && <MakeStockDialog open={making} onOpenChange={setMaking} invoiceId={invoiceId} line={line} items={items} kinds={kinds} money={money} onDone={onChanged} />}
+      {making && <MakeStockDialog open={making} onOpenChange={setMaking} invoiceId={invoiceId} line={line} items={items} kinds={kinds} spools={spools} money={money} onDone={onChanged} />}
     </div>
   )
 }
@@ -599,7 +601,7 @@ function Frozen({ lines, items, kinds = [], spools, spoolsCurrent = false, money
                     <span className="text-muted-foreground">No item</span>
                   )}
                   <span className="block text-[12px] text-muted-foreground">{KIND_TITLES[line.kind]}</span>
-                  {invoiceId && <KindAction invoiceId={invoiceId} line={line} items={items} kinds={kinds} money={money} onChanged={onKindChanged} />}
+                  {invoiceId && <KindAction invoiceId={invoiceId} line={line} items={items} kinds={kinds} spools={spools} money={money} onChanged={onKindChanged} />}
                 </td>
                 <td className={`${TD} text-right tabular-nums`}>
                   {line.quantity} × {countText(line.pack_size)} = {countText(line.billed_units)}
