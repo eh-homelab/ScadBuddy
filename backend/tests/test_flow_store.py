@@ -1138,7 +1138,8 @@ async def test_an_open_run_whose_row_cannot_be_built_counts_once(
     jobs: JobProjection, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#11159 review: an open run stays in the repair's window, so a row that cannot be
-    built is logged and counted at its first pass only, and restored once it builds."""
+    built is logged and counted at its first pass only, and restored once it builds.
+    #11205: once it builds it leaves the set, so a later failure is counted again."""
     metrics = Metrics()
     index = ActivityIndex(jobs.pool, events=None, metrics=metrics)
     await started(FlowStore(jobs.pool), "r1")
@@ -1155,6 +1156,12 @@ async def test_an_open_run_whose_row_cannot_be_built_counts_once(
     monkeypatch.setattr(flow_activity, "row_of", real)
     assert await index.repair(3600) == 1
     assert (await _run_row(index))[0] == "running"
+    assert index._unbuildable["workflow_runs"] == set()
+    with jobs.pool.connection() as conn:
+        conn.execute("DELETE FROM activity WHERE id = 'flow_run:r1'")
+    monkeypatch.setattr(flow_activity, "row_of", broken)
+    assert await index.repair(3600) == 0
+    assert metrics.registry.get_sample_value(failures) == 2
 
 
 async def test_the_repair_forgets_a_row_it_could_not_build_once_the_row_is_gone(
