@@ -32,7 +32,7 @@ Sources, relative to the root of
 - Offers and prices: `offer_list`, `offer_upsert`, `price_list`, `price_add`, `price_delete`,
   `price_sheet`.
 - Invoices: `invoice_list`, `invoice_get`, `invoice_candidates`, `invoice_upsert`,
-  `invoice_confirm`, `invoice_amend`, `invoice_line_links_set`, `invoice_delete`,
+  `invoice_confirm`, `invoice_amend`, `invoice_line_links_set`, `invoice_line_kind_set`, `invoice_delete`,
   `invoice_review`, `invoice_receive_owed` (the units of a back-ordered line that have come; a
   line's `owed_units` is what is billed and not yet received; it needs the person's approval,
   receives at most `owed_units` (409 `more_than_owed` otherwise) and costs each unit as the confirm

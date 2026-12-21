@@ -645,6 +645,39 @@ const generic: Tool[] = [
   }),
 
   defineTool({
+    name: 'invoice_line_kind_set',
+    label: "Set an invoice line's kind",
+    description:
+      "Change a confirmed invoice line's kind (#9290): `personal` for a private purchase on the receipt, or `expense` to " +
+      'make a personal line a business expense again. The line keeps its amounts, item and offer, and no other line or ' +
+      'stock changes; a personal line is out of spend, the purchasing metrics and the supplier stats, and still in the ' +
+      "invoice's total. Answers the invoice. A line of that kind already answers the invoice with no change. 409 " +
+      '`invoice_not_confirmed` for a draft (its lines take any kind in invoice_upsert), `line_made_stock` for a stock or ' +
+      'asset line, `line_linked` for a line with links (remove them with invoice_line_links_set first); 404 ' +
+      '`invoice_not_found` or `invoice_line_not_found`. Only what the person says. Writes ScadBuddy only.',
+    input: z.object({
+      invoice_id: invoiceId,
+      line_id: lineId,
+      kind: z.enum(['personal', 'expense']).describe("The line's new kind"),
+    }),
+    risk: 'write',
+    source: SOURCE,
+    routes: ['POST /api/v1/inventory/invoices/{invoice_id}/lines/{line_id}/kind'],
+    summarize: ({ invoice_id, line_id, kind }) => `Mark line ${line_id} of invoice ${invoice_id} ${kind === 'personal' ? 'personal' : 'a business expense'}`,
+    handler: async ({ invoice_id, line_id, kind }, { backend, callKey }) =>
+      json(
+        await wrote(
+          backend.POST('/api/v1/inventory/invoices/{invoice_id}/lines/{line_id}/kind', {
+            params: { path: { invoice_id, line_id } },
+            body: { kind },
+            ...keyed(callKey, 'kind'),
+          }),
+          `mark line ${line_id} of invoice ${invoice_id} ${kind}`,
+        ),
+      ),
+  }),
+
+  defineTool({
     name: 'invoice_delete',
     label: 'Delete an invoice draft',
     description: 'Delete a draft invoice and its lines. 409 `invoice_confirmed` for a confirmed invoice. Only when the user asks. Writes ScadBuddy only.',

@@ -242,7 +242,8 @@ or `{"kind": "expense"}` and an `Idempotency-Key` (`inventory.InvoiceLineKind`,
 changes. A line with links is refused (409 `line_linked`, with `links`), a stock or asset line
 too (409 `line_made_stock`, with `kind`), and a draft (409 `invoice_not_confirmed`: a draft's
 line kind changes in its lines). The invoice page offers "Mark as personal" and "Mark as
-business expense" on such a line.
+business expense" on such a line, and the assistant's `invoice_line_kind_set` makes the same
+change.
 
 **Candidates.** `GET /inventory/invoices/{id}/candidates` lists, per line, the items it could
 be (by offer SKU, `mpn`, name or colour code) and the stock it could adopt. A special type may
