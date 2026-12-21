@@ -12,7 +12,9 @@ import pytest
 from psycopg import Connection
 
 from scadbuddy.activity.index import ActivityIndex
-from scadbuddy.core.events import Event, FlowRunEvent, TaskChanged
+from scadbuddy.core.events import ActivityEvent, Event, FlowRunEvent, TaskChanged
+from scadbuddy.core.metrics import Metrics
+from scadbuddy.flows import activity as flow_activity
 from scadbuddy.flows import store as flow_store
 from scadbuddy.flows.models import RESULT_MAX, Decision
 from scadbuddy.flows.states import FlowStates
@@ -1130,10 +1132,35 @@ async def test_a_long_open_run_whose_row_was_lost_is_repaired(jobs: JobProjectio
     assert (await _run_row(index))[0] == "running"
 
 
+async def test_an_open_run_whose_row_cannot_be_built_counts_once(
+    jobs: JobProjection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#11159 review: an open run stays in the repair's window, so a row that cannot be
+    built is logged and counted at its first pass only, and restored once it builds."""
+    metrics = Metrics()
+    index = ActivityIndex(jobs.pool, events=None, metrics=metrics)
+    await started(FlowStore(jobs.pool), "r1")
+    real = flow_activity.row_of
+
+    def broken(run: Any) -> Any:
+        raise ValueError("no row")
+
+    monkeypatch.setattr(flow_activity, "row_of", broken)
+    assert await index.repair(3600) == 0
+    assert await index.repair(3600) == 0
+    failures = "scadbuddy_activity_write_failures_total"
+    assert metrics.registry.get_sample_value(failures) == 1
+    monkeypatch.setattr(flow_activity, "row_of", real)
+    assert await index.repair(3600) == 1
+    assert (await _run_row(index))[0] == "running"
+
+
 async def test_forgetting_a_run_deletes_its_activity_row(jobs: JobProjection) -> None:
-    """#11117 review: a forgotten run leaves no row, and its steps name no parent."""
+    """#11117 review: a forgotten run leaves no row, and its steps name no parent. Each
+    row that changed is published, so an open Activity list reads again (#11159 review)."""
     index = ActivityIndex(jobs.pool, events=None)
-    store = FlowStore(jobs.pool, activity=index)
+    events = Events()
+    store = FlowStore(jobs.pool, events=events, activity=index)
     await started(store, "r1")
     await index.attribute(
         "operation:step", principal="p", session=None, via_tool=None, flow_run="r1"
@@ -1148,3 +1175,6 @@ async def test_forgetting_a_run_deletes_its_activity_row(jobs: JobProjection) ->
     with jobs.pool.connection() as conn:
         rows = conn.execute("SELECT id, parent_id FROM activity ORDER BY id").fetchall()
     assert [(r["id"], r["parent_id"]) for r in rows] == [("operation:step", None)]
+    assert {
+        (e.activity_id, e.principal) for e in events.published if isinstance(e, ActivityEvent)
+    } == {("flow_run:r1", "browser"), ("operation:step", "p")}
