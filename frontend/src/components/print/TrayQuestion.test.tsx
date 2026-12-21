@@ -63,6 +63,12 @@ describe('TrayQuestion (#2164)', () => {
       'H2C is not linked over the LAN, so ScadBuddy did not configure the tray.',
     ],
     [
+      'skipped with no detail',
+      { outcome: 'skipped' },
+      'The spool is recorded, but its tray was not set up.',
+      "ScadBuddy did not send the spool's settings to the printer.",
+    ],
+    [
       'unconfirmed',
       { outcome: 'unconfirmed' },
       'The spool is recorded. The printer did not confirm its tray settings.',
@@ -408,6 +414,19 @@ describe('TrayQuestion on the native path', () => {
       await typeCode(user, 'S-4')
       expect(await screen.findByRole('alert')).toHaveTextContent('S-4 is in a tray already. Pick a spool that no tray holds.')
       expect(screen.queryByRole('button', { name: /^Link/ })).toBeNull()
+    })
+
+    it("says what the slot configure came to after a spool named by \"Find another spool\" is restored and recorded (#11029)", async () => {
+      vi.spyOn(api, 'assignTraySpool').mockResolvedValue({ spool_id: 19, printer_id: 1, ams_id: 3, tray_id: 3, configure: { outcome: 'unconfirmed' } })
+      clearToasts()
+      const onAssigned = vi.fn()
+      const { user } = renderPage(<TrayQuestion printerId={1} tray={tray} spools={[black, empty]} onAssigned={onAssigned} onDecline={vi.fn()} />)
+      await user.click(screen.getByRole('button', { name: 'Find another spool' }))
+      await typeCode(user, 'S-19')
+      await user.click(await screen.findByRole('button', { name: 'Link S-19' }))
+      await waitFor(() => expect(onAssigned).toHaveBeenCalled())
+      expect((await getSpool(spoolId(19))).archived_at).toBeNull()
+      expect(getToasts()).toMatchObject([{ title: 'The spool is recorded. The printer did not confirm its tray settings.', detail: 'Check the tray on the printer.' }])
     })
 
     it("restores an archived spool before Bambuddy's path records it, and a candidate pick replaces it", async () => {
