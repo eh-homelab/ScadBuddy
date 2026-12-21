@@ -100,6 +100,27 @@ describe('PastPrintsPicker', () => {
     await waitFor(() => expect(topRows(list)).toEqual(['past-2', 'past-1']))
   })
 
+  it('cuts a range that ends at the end of today there: a print after it stays out (#11121)', async () => {
+    const today = new Date()
+    today.setHours(0, 0, 1, 0)
+    const tomorrow = new Date()
+    tomorrow.setHours(24, 60, 0, 0)
+    server.use(
+      http.get('/api/v1/farm/archives', () =>
+        HttpResponse.json([
+          archive(2, { print_name: 'Hook', created_at: tomorrow.toISOString() }),
+          archive(1, { print_name: 'Clip', created_at: today.toISOString() }),
+        ]),
+      ),
+    )
+    const { user } = render()
+    const list = await screen.findByRole('list', { name: 'Past prints' })
+    await waitFor(() => expect(topRows(list)).toEqual(['past-2', 'past-1']))
+    await user.click(screen.getByRole('button', { name: 'Any time' }))
+    await user.click(screen.getByRole('button', { name: 'Today' }))
+    await waitFor(() => expect(topRows(list)).toEqual(['past-1']))
+  })
+
   it("sends a printer: token to the route, and matches free text to the name", async () => {
     const listed = vi.spyOn(api, 'listFarmArchives')
     const { user } = render()

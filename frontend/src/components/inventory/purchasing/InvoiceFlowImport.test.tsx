@@ -215,11 +215,10 @@ describe('InvoiceFlowImport', () => {
     // The confirm task, answered where tasks are answered (the run page, the station, the phone).
     const task = (await api.listTasks({})).find((one) => one.title === 'Confirm invoice US-452318')!
     await api.answerTask(task.id, { confirm: true })
-    // The run's state is read on focus (and on its realtime topic).
-    await waitFor(() => {
-      window.dispatchEvent(new Event('focus'))
-      expect(onChanged).toHaveBeenCalled()
-    })
+    // The run's state is read on focus (and on its realtime topic). One focus: each focus starts
+    // a new read, and only the newest read's answer lands.
+    window.dispatchEvent(new Event('focus'))
+    await waitFor(() => expect(onChanged).toHaveBeenCalled())
     expect((await getInvoice(draft.id)).status).toBe('confirmed')
     expect(screen.queryByText('The import waits for you')).not.toBeInTheDocument()
   })
@@ -760,10 +759,9 @@ describe('InvoiceFlowImport: Receive by RFID (#8778)', () => {
     expect(await screen.findByText('Receive by RFID waits for you')).toBeInTheDocument()
     const task = (await api.listTasks({})).find((one) => one.title === 'Confirm invoice US-452318')!
     await api.answerTask(task.id, { confirm: true })
-    await waitFor(() => {
-      window.dispatchEvent(new Event('focus'))
-      expect(screen.getByRole('status', { name: 'What Receive by RFID did' })).toBeInTheDocument()
-    })
+    // One focus: each focus starts a new read, and only the newest read's answer lands.
+    window.dispatchEvent(new Event('focus'))
+    expect(await screen.findByRole('status', { name: 'What Receive by RFID did' })).toBeInTheDocument()
     expect(screen.getByRole('list', { name: 'Tags not on a spool' })).toHaveTextContent('its line made no spool for it')
     expect(screen.getByRole('link', { name: 'Print labels' })).toHaveAttribute('href', expect.stringMatching(/^\/filament\/labels\?ids=/))
     expect((await getInvoice(draft.id)).status).toBe('confirmed')

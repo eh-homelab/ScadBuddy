@@ -423,6 +423,13 @@ export class ApiError extends Error {
 export const SETTINGS_SHARE_MS = 5_000
 /** The `GET /settings` in flight, shared by every caller until it answers (#1039). */
 let settingsInFlight: { read: Promise<Settings>; started: number; scope: ReadScope } | undefined
+/**
+ * Drops the shared `GET /settings`. A test that ends under fake timers with the read held
+ * by a mocked delay leaves it unanswered for good, and the next test's callers would join it.
+ */
+export function forgetSharedSettingsReadForTests(): void {
+  settingsInFlight = undefined
+}
 /** The most `GET /models` answers in one read (`api/models.py` `MAX_PAGE_LIMIT`). */
 export const MODELS_PAGE_LIMIT = 500
 /** #5596 — the most `subject`s one `GET /activity` takes (`activity/index.py` `MAX_SUBJECTS`). */

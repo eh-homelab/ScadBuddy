@@ -186,7 +186,8 @@ describe('IdentifyPlace (#7168)', () => {
     await waitFor(() => expect(within(list).getAllByRole('radio')).toHaveLength(1))
     expect(identified(onIdentified)).toHaveLength(0)
     await user.click(within(list).getByRole('radio', { name: /^L-3\b/ }))
-    expect(identified(onIdentified)).toHaveLength(1)
+    // The pick names the place once the place is read.
+    await waitFor(() => expect(identified(onIdentified)).toHaveLength(1))
     expect(identified(onIdentified)[0]).toMatchObject({ id: L.DRY_BOX })
   })
 

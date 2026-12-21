@@ -507,7 +507,7 @@ describe('ModelLibrariesButton, live (#269)', () => {
         <ModelLibrariesButton slug="name-keychain" name="Name Keychain" />,
       )
       const dialog = await openDialog(user)
-      const includes = within(dialog).getByRole('region', { name: 'Includes' })
+      const includes = await within(dialog).findByRole('region', { name: 'Includes' })
       expect(
         await within(includes).findByText('Every include and use resolves.'),
       ).toBeInTheDocument()
@@ -614,7 +614,7 @@ describe('ModelLibrariesButton, live (#269)', () => {
         <ModelLibrariesButton slug="name-keychain" name="Name Keychain" />,
       )
       const dialog = await openDialog(user)
-      const includes = within(dialog).getByRole('region', { name: 'Includes' })
+      const includes = await within(dialog).findByRole('region', { name: 'Includes' })
       expect(
         await within(includes).findByText(/Not on the volume yet: BOSL2\./),
       ).toBeInTheDocument()
@@ -743,7 +743,7 @@ describe('ModelLibrariesButton, live (#269)', () => {
         <ModelLibrariesButton slug="name-keychain" name="Name Keychain" />,
       )
       const dialog = await openDialog(user)
-      const includes = within(dialog).getByRole('region', { name: 'Includes' })
+      const includes = await within(dialog).findByRole('region', { name: 'Includes' })
       const include = await within(includes).findByRole('listitem', { name: '<BOSL2/std.scad>' })
       expect(within(includes).queryByText('Checking again')).not.toBeInTheDocument()
 
@@ -768,7 +768,7 @@ describe('ModelLibrariesButton, live (#269)', () => {
         <ModelLibrariesButton slug="name-keychain" name="Name Keychain" />,
       )
       const dialog = await openDialog(user)
-      const includes = within(dialog).getByRole('region', { name: 'Includes' })
+      const includes = await within(dialog).findByRole('region', { name: 'Includes' })
       expect(await within(includes).findByRole('alert')).toHaveTextContent(
         /Could not check the includes/,
       )

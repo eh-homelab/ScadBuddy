@@ -41,6 +41,9 @@ function seed() {
   addTask({ id: 'other', title: 'Elsewhere job', place: 'L-3' })
 }
 
+/** The scan's answer: its alert is always on the page, empty until a scan is looked up. */
+const says = (text: string) => waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(text))
+
 const station = () => renderPage(<StationPage />, { route: `/station/${L.SHELF_A}`, path: '/station/:place?' })
 
 beforeEach(() => {
@@ -69,6 +72,7 @@ describe('the station page', () => {
     const scan = await screen.findByRole('textbox', { name: 'Scan a code' })
     await waitFor(() => expect(scan).toHaveFocus())
     expect(realtime.following()).toContain('tasks:L-2')
+    await screen.findByRole('region', { name: 'Second job' })
     setTask('st-2', { state: 'answered' })
     await realtime.signal('tasks:L-2', 'task.changed')
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Second job' })).toBeNull())
@@ -101,7 +105,7 @@ describe('the station page', () => {
     const { user } = station()
     const scan = await screen.findByRole('textbox', { name: 'Scan a code' })
     await user.type(scan, 'NOPE-1{Enter}')
-    expect(await screen.findByRole('alert')).toHaveTextContent('No code NOPE-1')
+    await says('No code NOPE-1')
   })
 
   it("names a label's code, not its whole text, when no thing has it (#8550)", async () => {
@@ -109,13 +113,13 @@ describe('the station page', () => {
     const { user } = station()
     const scan = await screen.findByRole('textbox', { name: 'Scan a code' })
     await user.type(scan, 'https://sb.example.com/x/s-099{Enter}')
-    expect(await screen.findByRole('alert')).toHaveTextContent('No code S-99 is known.')
+    await says('No code S-99 is known.')
     await user.clear(scan)
     await user.type(scan, 'scadbuddy:spool:00000000-0000-4000-8000-00000000ffff{Enter}')
-    expect(await screen.findByRole('alert')).toHaveTextContent('This label names no spool or place.')
+    await says('This label names no spool or place.')
     await user.clear(scan)
     await user.type(scan, 'https://sb.example.com/datasheet{Enter}')
-    expect(await screen.findByRole('alert')).toHaveTextContent('This label names no spool or place.')
+    await says('This label names no spool or place.')
   })
 
   it('matches a code the schema wrote in lower case', async () => {
@@ -288,7 +292,7 @@ describe('the station page', () => {
     })
     const { user } = station()
     await user.type(await screen.findByRole('textbox', { name: 'Scan a code' }), 'S-1{Enter}')
-    expect(await screen.findByRole('alert')).toHaveTextContent('No task here waits for S-1')
+    await says('No task here waits for S-1')
   })
 
   it('lets the person pick when several tasks wait for a code', async () => {

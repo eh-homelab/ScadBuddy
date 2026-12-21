@@ -56,7 +56,9 @@ async function show(change: Partial<UnknownSpoolTray> = {}, kind?: SeededTrayKin
 async function byCode(dialog: HTMLElement, code: string) {
   await userEvent.click(within(dialog).getByRole('radio', { name: 'Scan a label, barcode or tag' }))
   await userEvent.type(within(dialog).getByLabelText('Spool code'), `${code}{Enter}`)
-  await within(dialog).findByText(/^Link spool links|is archived\. Link spool/)
+  // Wait for the line to name the code's spool: an earlier pick's line can be on screen meanwhile.
+  const spool = /S-\d+$/.exec(code)![0]
+  await waitFor(() => expect(within(dialog).getByRole('status', { name: 'What happens' })).toHaveTextContent(new RegExp(`\\b${spool}\\b`)))
 }
 
 /** Opens "Pick by hand" and gives the list of every spool once it has rows. */
@@ -462,7 +464,7 @@ describe('UnknownSpoolDialog (#7143)', () => {
       const list = await byHand(dialog)
       await userEvent.click(within(dialog).getByRole('switch', { name: 'Show archived' }))
       await userEvent.click(await within(list).findByRole('radio', { name: /S-19\b/ }))
-      expect(within(dialog).getByText(/is archived\./)).toHaveTextContent('S-19 is archived. Link spool restores it, then links it to this tray.')
+      expect(await within(dialog).findByText(/is archived\./)).toHaveTextContent('S-19 is archived. Link spool restores it, then links it to this tray.')
       await userEvent.type(within(dialog).getByLabelText('Weight on the scale (g)'), '500')
       await userEvent.click(within(dialog).getByRole('button', { name: 'Link spool' }))
       await waitFor(() => expect(onResolved).toHaveBeenCalledTimes(1))
@@ -480,6 +482,8 @@ describe('UnknownSpoolDialog (#7143)', () => {
       const list = await byHand(dialog)
       await userEvent.click(within(dialog).getByRole('switch', { name: 'Show archived' }))
       await userEvent.click(await within(list).findByRole('radio', { name: /S-19\b/ }))
+      // The pick names its spool once the spool is read.
+      await within(dialog).findByText(/is archived\./)
       await userEvent.type(within(dialog).getByLabelText('Weight on the scale (g)'), '500')
       await userEvent.click(within(dialog).getByRole('button', { name: 'Link spool' }))
       expect(await within(dialog).findByRole('alert')).toHaveTextContent('ScadBuddy could not restore the spool: spool_ids: not valid')

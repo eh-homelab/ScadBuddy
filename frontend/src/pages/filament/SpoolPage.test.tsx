@@ -556,7 +556,8 @@ describe('the spool page', () => {
     const table = screen.getByRole('table', { name: 'Slicer presets' })
     await user.click(within(table).getByRole('button', { name: 'Override' }))
     await user.click(screen.getByRole('button', { name: 'Add preset' }))
-    expect(within(table).getByRole('button', { name: 'Reset preset 1 to type' })).toBeInTheDocument()
+    // The row's actions show once the spool's type is read.
+    expect(await within(table).findByRole('button', { name: 'Reset preset 1 to type' })).toBeInTheDocument()
     expect(within(table).queryByRole('button', { name: /Reset preset 2/ })).toBeNull()
     expect(within(table).getByRole('button', { name: /^Remove preset/ })).toBeInTheDocument()
   })
@@ -657,7 +658,7 @@ describe('the spool page', () => {
     expect(screen.getByRole('link', { name: 'Copy' })).toHaveAttribute('href', `/filament/spools/new?copy=${spoolId(6)}`)
     await user.click(screen.getByRole('link', { name: 'Copy' }))
     expect(await screen.findByRole('heading', { level: 1, name: 'New spool' })).toBeInTheDocument()
-    expect(await screen.findByLabelText('Colour name')).toHaveValue('Teal')
+    await waitFor(() => expect(screen.getByLabelText('Colour name')).toHaveValue('Teal'))
     expect(screen.getByLabelText('Grams left')).toHaveValue('')
     expect(screen.getByText(/stay with it/)).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Save spool' }))

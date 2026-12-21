@@ -394,6 +394,8 @@ describe('useAttention', () => {
       await new Promise((resolve) => setTimeout(resolve, 20))
     })
     expect(result.current.waiting).toBeNull()
+    // The read's slot frees once the sessions list answers too.
+    await waitFor(() => expect(result.current.running).not.toBeNull())
     server.resetHandlers()
     act(() => result.current.refresh())
     await waitFor(() => expect(result.current.waiting).toBe(0))
@@ -422,6 +424,8 @@ describe('useAttention', () => {
 
     act(() => answer?.())
     await waitFor(() => expect(result.current.waiting).toBe(1))
+    // The read's slot frees once the sessions list answers too.
+    await waitFor(() => expect(result.current.running).not.toBeNull())
     act(() => result.current.refresh())
     await waitFor(() => expect(calls).toBe(2))
     act(() => answer?.())

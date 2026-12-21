@@ -188,7 +188,8 @@ it('drops an older page that lands after a refresh replaced the view (#9541)', a
   await waitFor(() => expect(within(shown).getAllByRole('listitem').at(-1)).toHaveTextContent(`Burst ${MESSAGES_PAGE + 1}.`))
 
   release()
-  await new Promise((resolve) => setTimeout(resolve, 50))
+  // The button is named again once the older read has landed.
+  const older = await screen.findByRole('button', { name: 'Show older messages' })
   const items = within(screen.getByRole('list', { name: 'Messages in agent-fleet, oldest first' })).getAllByRole('listitem')
   expect(items).toHaveLength(MESSAGES_PAGE)
   expect(items[0]).toHaveTextContent('Burst 2.')
@@ -202,7 +203,7 @@ it('drops an older page that lands after a refresh replaced the view (#9541)', a
       return undefined
     }),
   )
-  await user.click(screen.getByRole('button', { name: 'Show older messages' }))
+  await user.click(older)
   await waitFor(() => expect(within(screen.getByRole('list', { name: 'Messages in agent-fleet, oldest first' })).getAllByRole('listitem')).toHaveLength(2 * MESSAGES_PAGE))
   expect(befores).toEqual([String(burst[1]!.seq)])
   const paged = within(screen.getByRole('list', { name: 'Messages in agent-fleet, oldest first' })).getAllByRole('listitem')

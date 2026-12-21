@@ -1,4 +1,4 @@
-import { screen, within } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
 import { renderPage } from '../../test/utils'
@@ -19,7 +19,11 @@ describe('AccessTokens', () => {
     expect(within(list).queryByText(/sbpat_/)).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Done' }))
     expect(screen.queryByLabelText('New token')).not.toBeInTheDocument()
-    await user.click(within(list).getByRole('button', { name: 'Revoke' }))
+    // The first list read can show the new token before the create's own read lands, and
+    // Revoke stays disabled until it does.
+    const revoke = within(list).getByRole('button', { name: 'Revoke' })
+    await waitFor(() => expect(revoke).toBeEnabled())
+    await user.click(revoke)
     expect(await within(list).findByText('revoked')).toBeInTheDocument()
   })
 

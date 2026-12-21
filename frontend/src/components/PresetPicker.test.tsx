@@ -742,9 +742,10 @@ describe('PresetPicker', () => {
     )
     const onApply = vi.fn()
     const { user } = renderPage(<Harness onApply={onApply} />)
+    // The list's first read, answered after the save, would replace the list the save added to.
+    const select = await picker()
     await savePresetNamed(user, 'Lid')
     await waitFor(() => expect(saved).toEqual({ name: 'Lid', inputs: { params: {}, tab: 'lid' }, description: '', tags: [] }))
-    const select = await picker()
     // Away by way of another preset and back: the harness's values follow each pick.
     await selectOption(user, select, 'Tiny')
     await selectOption(user, select, 'Lid')
