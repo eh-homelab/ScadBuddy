@@ -24,6 +24,7 @@ import trimesh
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from psycopg.types.json import Jsonb
 
 from scadbuddy.activity.index import ActivityIndex
 from scadbuddy.api import library_print
@@ -1156,6 +1157,62 @@ def test_a_second_print_of_the_same_choices_queues_scadbuddys_own_slice(
         }
     ]
     assert not [w for w in first.json()["warnings"] if w["kind"] == "slice-reused"]
+
+
+@respx.mock
+def test_a_second_print_that_queues_a_native_slice_reports_that_slices_warnings(
+    client: TestClient, app: FastAPI
+) -> None:
+    """#11233: the slice a reprint queues came from a native slice whose row kept the
+    slicer's warnings; the run's result says the slice was reused, then gives those
+    warnings for the plate."""
+    configure(client)
+    one_color(89)
+    upload = flow_copy_routes()
+    library_file(89)
+    run_routes()
+    slice_routes(sliced_id=77)
+    queue_route()
+    slice_kept()
+    request = {**body(), "filament_plan": {"slots": [{"slot_id": 1, "spool_id": 9}]}}
+    first = run_library(client, 89, json={**request, "request_id": "first"})
+    assert first.status_code == 200, first.text
+    copy_kept(upload)
+    said = ["It seems object part.stl has floating regions.", "Large overhangs."]
+    state: AppState = getattr(app.state, STATE_ATTR)
+    with state.uploads._pool.connection() as conn:
+        marked = conn.execute(
+            "UPDATE output_bambuddy_slices SET sliced_blob_key = 'blob-77'"
+            " WHERE sliced_library_file_id = 77"
+        )
+        assert marked.rowcount == 1
+        conn.execute(
+            "INSERT INTO native_slices (workflow_id, subject, library_file_id, plate_id,"
+            " preset_key, status, sliced_blob_key, warnings, finished_at)"
+            " SELECT 'slice-77', output_id, source_library_file_id, 1, preset_key,"
+            " 'completed', sliced_blob_key, %s, now()"
+            " FROM output_bambuddy_slices WHERE sliced_library_file_id = 77",
+            (Jsonb(said),),
+        )
+
+    second = run_library(client, 89, json={**request, "request_id": "second"})
+
+    assert second.status_code == 200, second.text
+    assert second.json()["slice_job_id"] is None
+    told = [
+        (w["kind"], w["message"])
+        for w in second.json()["warnings"]
+        if w["kind"] in {"slice-reused", "slicer"}
+    ]
+    assert told == [
+        (
+            "slice-reused",
+            "Plate 1 queues ScadBuddy's earlier slice of the same choices;"
+            " nothing was sliced again.",
+        ),
+        ("slicer", said[0]),
+        ("slicer", said[1]),
+    ]
 
 
 @respx.mock
