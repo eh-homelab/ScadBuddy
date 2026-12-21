@@ -1,5 +1,5 @@
 import { event, type Owner, type ServerEvent } from '../sessions/protocol.js'
-import type { WorkspaceFiles } from '../workspace/store.js'
+import { WorkspaceError, type WorkspaceFiles } from '../workspace/store.js'
 import type { AttachmentRef, Attachments, AttachmentView, ResolvedAttachment } from './store.js'
 import type { UserImage } from '../sessions/images.js'
 
@@ -31,13 +31,30 @@ export function withAttachmentNote(context: string | undefined, attached: readon
   return context ? `${note}\n\n${context}` : note
 }
 
-/** `withAttachmentNote` when `store` writes the files (`AttachmentsWithFiles`), else `context` as it is. */
+/** `withAttachmentNote` when `store` writes the files (`Attachments.writeFiles`), else `context` as it is. */
 export function attachmentContext(
   store: Attachments | undefined,
   context: string | undefined,
   attached: readonly ResolvedAttachment[] | undefined,
 ): string | undefined {
-  return store instanceof AttachmentsWithFiles ? withAttachmentNote(context, attached) : context
+  return store?.writeFiles ? withAttachmentNote(context, attached) : context
+}
+
+/**
+ * `store.writeFiles` before a send to a session that exists, so the turn's first file tool
+ * finds the files; a failure is logged, and `claim` tries the writes again.
+ */
+export async function writeBeforeSend(
+  store: Attachments | undefined,
+  sessionId: string,
+  owner: Owner,
+  attached: readonly ResolvedAttachment[] | undefined,
+  log: (message: string) => void,
+): Promise<void> {
+  if (!store?.writeFiles || !attached?.length) return
+  await store.writeFiles(sessionId, owner, attached).catch((err: unknown) => {
+    log(`session ${sessionId}: could not write its attachments before the send: ${reason(err)}`)
+  })
 }
 
 /** Hands a session's committed events to its followers (`EventLog.committed`), as the panel's upload does. */
@@ -45,9 +62,11 @@ export type CommittedEvents = (sessionId: string, events: readonly ServerEvent[]
 
 /**
  * The staged attachments, whose `claim` also writes each image to the session's workspace
- * (`attachmentPath`), each write with its `workspace.file` event, so the panel's Files list
- * reads again. The two run apart: a refused write keeps the blob copy, and a failed claim still
- * writes the files. Either failure rejects the claim, naming what failed.
+ * (`attachmentPath`, `writeFiles`), each write with its `workspace.file` event, so the panel's
+ * Files list reads again. The two run apart: a refused write keeps the blob copy, and a failed
+ * claim still writes the files. Either failure rejects the claim, naming what failed. A write
+ * never replaces a file at its path: an image written before (`writeBeforeSend`, or an earlier
+ * message), or a file the model changed there, stays as it is.
  */
 export class AttachmentsWithFiles implements Attachments {
   readonly #inner: Attachments
@@ -69,15 +88,25 @@ export class AttachmentsWithFiles implements Attachments {
 
   async claim(sessionId: string, owner: Owner, attachments: readonly ResolvedAttachment[]): Promise<void> {
     if (attachments.length === 0) return
+    const [claimed, written] = await Promise.allSettled([this.#inner.claim(sessionId, owner, attachments), this.writeFiles(sessionId, owner, attachments)])
+    const failed = [
+      ...(claimed.status === 'rejected' ? [`the blobs: ${reason(claimed.reason)}`] : []),
+      ...(written.status === 'rejected' ? [reason(written.reason)] : []),
+    ]
+    if (failed.length) throw new Error(`attachments not all moved: ${failed.join('; ')}`)
+  }
+
+  async writeFiles(sessionId: string, owner: Owner, attachments: readonly ResolvedAttachment[]): Promise<void> {
     const ws = { kind: 'session' as const, sessionId }
     const committed = this.#committed
     const files = [...byPath(attachments)]
-    const [claimed, ...written] = await Promise.allSettled([
-      this.#inner.claim(sessionId, owner, attachments),
-      ...files.map(([path, a]) =>
+    const written = await Promise.allSettled(
+      files.map(([path, a]) =>
         this.#files.write(ws, path, a.blob.bytes, {
           mediaType: a.blob.mediaType,
           source: { kind: 'attachment', attachment: a.id },
+          // "Must not exist yet": a file at the path stays (a conflict, which is no failure here).
+          expectedSha256: null,
           ...(committed
             ? {
                 log: {
@@ -90,12 +119,11 @@ export class AttachmentsWithFiles implements Attachments {
             : {}),
         }),
       ),
-    ])
-    const failed = [
-      ...(claimed?.status === 'rejected' ? [`the blobs: ${reason(claimed.reason)}`] : []),
-      ...written.flatMap((w, i) => (w.status === 'rejected' ? [`${files[i]![0]}: ${reason(w.reason)}`] : [])),
-    ]
-    if (failed.length) throw new Error(`attachments not all moved: ${failed.join('; ')}`)
+    )
+    const failed = written.flatMap((w, i) =>
+      w.status === 'rejected' && !(w.reason instanceof WorkspaceError && w.reason.code === 'conflict') ? [`${files[i]![0]}: ${reason(w.reason)}`] : [],
+    )
+    if (failed.length) throw new Error(failed.join('; '))
   }
 
   remove(owner: Owner, id: string): Promise<boolean> {

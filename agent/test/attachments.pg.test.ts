@@ -443,6 +443,32 @@ describe.skipIf((skip !== undefined) || AGENT_SESSIONS_SKIP !== '')(`attachments
         expect(await m.blob(session.id, NAME, browser)).toMatchObject({ mediaType: 'image/png' })
         expect(await db.sql`SELECT 1 FROM ai_attachments WHERE id = ${attached!.id}`).toHaveLength(0)
       })
+
+      it('writes the files when the blob claim fails, and the claim names the blobs', async () => {
+        const files = new SessionFiles(db.sql)
+        const { session } = await m.start(browser, { origin: 'chat' })
+        const attached = await store.resolve(browser, [{ kind: 'attachment', id: (await store.put(browser, image)).id }])
+        const failing: typeof store = Object.assign(Object.create(store) as typeof store, { claim: () => Promise.reject(new Error('the blob store is down')) })
+        await expect(new AttachmentsWithFiles(failing, files).claim(session.id, browser, attached)).rejects.toThrow('the blobs: the blob store is down')
+        expect((await files.read({ kind: 'session', sessionId: session.id }, attachmentPath(NAME)))?.sha256).toBe(sha(PNG))
+      })
+
+      it('keeps a file already at the path: an image attached again neither replaces it nor logs it again', async () => {
+        const files = new SessionFiles(db.sql)
+        const { session } = await m.start(browser, { origin: 'chat' })
+        const ws = { kind: 'session' as const, sessionId: session.id }
+        const edited = Buffer.from('the model changed this')
+        await files.write(ws, attachmentPath(NAME), edited)
+        const logged: ServerEvent[] = []
+        const withFiles = new AttachmentsWithFiles(store, files, (id, events) => {
+          if (id === session.id) logged.push(...events)
+        })
+        const attached = await store.resolve(browser, [{ kind: 'attachment', id: (await store.put(browser, image)).id }])
+        await withFiles.writeFiles(session.id, browser, attached)
+        await withFiles.claim(session.id, browser, attached)
+        expect(Buffer.from((await files.read(ws, attachmentPath(NAME)))!.bytes).equals(edited)).toBe(true)
+        expect(logged).toEqual([])
+      })
     })
   })
 })

@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { ownerOf } from '../approvals/mcp.js'
 import { ApprovalError, type ApprovalRecord } from '../approvals/service.js'
 import type { Principal } from '../auth/principal.js'
-import { attachmentContext } from '../attachments/files.js'
+import { attachmentContext, writeBeforeSend } from '../attachments/files.js'
 import { approvalView, type ApprovalView, BROWSER_USER } from '../routes/approvals.js'
 import { parseRequestId } from '../gate/ids.js'
 import { pendingInput, type PendingInputEntry, RespondError, respond, sessionPendingInput } from '../routes/pendingInput.js'
@@ -536,6 +536,7 @@ export const sessionTools: Tool[] = [
       const bare = await withoutBackground(ctx, sessions)
       const tagScans = tagScanRefs(tag_scans)
       const noted = attachmentContext(ctx.attachments, undefined, resolved?.attached)
+      await writeBeforeSend(ctx.attachments, session_id, owner, resolved?.attached, (m) => console.error(`sessions_send: ${m}`))
       const turn = await refusals(() =>
         sessions.send(session_id, owner, text, {
           tiers: ctx.principal.tiers,

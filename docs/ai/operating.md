@@ -2088,7 +2088,9 @@ files ([`agent/src/workspace/store.ts`](../../agent/src/workspace/store.ts), too
   `{file_max_bytes, workspace_max_bytes}` (1 MiB to 100 MiB a file, 1 MiB to 2 GiB a
   workspace, the file cap no larger; both in one transaction, each a `settings` audit row;
   [`agent/src/routes/workspaceSettings.ts`](../../agent/src/routes/workspaceSettings.ts)).
-  Each is read at every write. Size the database for them.
+  Each is read at every write. Size the database for them. The images attached to a
+  session's messages are workspace files at `attachments/<sha256>.<ext>` (#8360), so they
+  count against these caps too.
 - A file and a directory never share a name. A write of `notes` while `notes/a.txt` exists, or
   of `notes/a.txt` while the file `notes` exists, is refused `conflict`, because a session's
   working directory cannot hold both. In an older workspace that holds both, a placement leaves
