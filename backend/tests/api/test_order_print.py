@@ -1087,7 +1087,8 @@ def test_an_accepted_item_prints_and_updates_its_quote_in_one_step(
     assert taken["total_minor"] == agreed["total_minor"]
     assert taken["absorbed_minor"] == new["total_minor"] - agreed["total_minor"]
     assert taken["price_policy"] == "absorb"
-    assert bambuddy.get(f"/api/v1/orders/{shop.order['id']}").json()["totals"]["total_minor"] == total
+    order = bambuddy.get(f"/api/v1/orders/{shop.order['id']}").json()
+    assert order["totals"]["total_minor"] == total
 
 
 @pytest.mark.parametrize(

@@ -27,8 +27,8 @@ from scadbuddy.orders.quote import (
 )
 from scadbuddy.orders.revisions import RevisionAnswerInput
 from scadbuddy.orders.store import OrderStore
-from scadbuddy.orders.totals import item_price
 from scadbuddy.orders.storefront.customers import customer_actor
+from scadbuddy.orders.totals import item_price
 from scadbuddy.store.refs import BlobRefs
 from tests.conftest import PgPool
 from tests.orders.storefront.test_customer_actor import storefront_order
