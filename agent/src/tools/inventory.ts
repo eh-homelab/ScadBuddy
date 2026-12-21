@@ -356,7 +356,7 @@ export const inventoryTools = [
           'add an inventory item',
         )
       } else {
-        if (fields.kind_id !== undefined) throw new ToolError("an item's kind does not change: leave `kind_id` out of an edit")
+        if (fields.kind_id !== undefined) throw new ToolError("an item's kind does not change in an edit: leave `kind_id` out and move it with inventory_item_change_kind")
         const path = { params: { path: { item_id } } }
         if (empty(fields)) {
           if (properties === undefined) throw new ToolError('nothing to change: give `fields` or `properties`')
@@ -406,7 +406,8 @@ export const inventoryTools = [
     description:
       'Move an item to another kind in place: it keeps its id, number, lots, units, moves, offers, invoice links and ' +
       "properties. The new kind must count the same way (its tracking and uom, else 422 `kind_counting_differs`) and have " +
-      'the same special type (else 422 `kind_special_differs`). 422 `missing_required_properties` when the item lacks a ' +
+      'the same special type (else 422 `kind_special_differs`) and the same nature, role and billing (else 422 ' +
+      '`kind_class_differs`). 422 `missing_required_properties` when the item lacks a ' +
       'property the new kind requires (set it first with inventory_item_upsert); 409 `item_exists` when an unarchived ' +
       'item of the new kind has its name; 409 `kind_archived`. A move to its own kind writes nothing. Writes ScadBuddy only.' +
       INVENTORY_UI_PATH_NOTE,

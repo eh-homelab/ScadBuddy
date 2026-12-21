@@ -706,7 +706,9 @@ func (s *Items) Update(ctx context.Context, tx pgx.Tx, id string, p wire.Invento
 // units, moves, offers, invoice links and properties stay. It is refused as
 // item_not_found, kind_not_found, kind_archived, item_exists (an unarchived item of the
 // new kind has its name), 422 kind_counting_differs (the kinds' tracking or uom differ),
-// kind_special_differs (the kinds' special types differ), class_open, steps_invalid, or
+// kind_special_differs (the kinds' special types differ), kind_class_differs (the kinds'
+// nature, role or billing differ: the stock handlers are chosen by the class, so a lot,
+// unit or move the item has would come under another handler), class_open, steps_invalid, or
 // missing_required_properties (the item's properties against the new kind's schema). A move to the kind the item has writes nothing. It publishes one
 // handler_config.changed per step whose resolved handler or parameters changed.
 func (s *Items) ChangeKind(ctx context.Context, tx pgx.Tx, id, kindID string, by Actor) (wire.Item, error) {
@@ -750,11 +752,15 @@ func (s *Items) ChangeKind(ctx context.Context, tx pgx.Tx, id, kindID string, by
 		return wire.Item{}, err
 	}
 	oldChain, chain := set.chain(cur.KindID), set.chain(kindID)
-	_, oldSpecial, _ := oldChain.Class()
-	_, special, _ := chain.Class()
+	oldCls, oldSpecial, _ := oldChain.Class()
+	cls, special, _ := chain.Class()
 	if oldSpecial != special {
 		return wire.Item{}, &Refused{Status: 422, Code: "kind_special_differs",
 			Detail: fmt.Sprintf("the item's kind has the special type %q; the kind %s has %q", oldSpecial, kindID, special)}
+	}
+	if oldCls != cls {
+		return wire.Item{}, &Refused{Status: 422, Code: "kind_class_differs",
+			Detail: fmt.Sprintf("the item's kind is %s; the kind %s is %s", classText(oldCls), kindID, classText(cls))}
 	}
 	res, err := s.resolve(chain, cur.Steps)
 	if err != nil {
@@ -775,6 +781,14 @@ func (s *Items) ChangeKind(ctx context.Context, tx pgx.Tx, id, kindID string, by
 		return wire.Item{}, err
 	}
 	return s.Get(ctx, tx, id)
+}
+
+// classText names a class's nature, role and billing, the keys a kind change keeps.
+func classText(c model.Class) string {
+	if c.Nature == "service" {
+		return "a service billed " + c.Billing
+	}
+	return c.Nature + " " + c.Role
 }
 
 // sendsNothing is whether the patch sends no field: every field absent, and no properties.

@@ -482,6 +482,7 @@ class ItemKindChange(BaseModel):
         "The item keeps its id, number, lots, units, moves, offers, invoice links and "
         "properties. 422 `kind_counting_differs` when the new kind's tracking or unit "
         "differs, `kind_special_differs` when its special type differs, "
+        "`kind_class_differs` when its nature, role or billing differs, "
         "`missing_required_properties` when the item lacks a property the new kind needs. "
         "A move to the item's own kind writes nothing."
     ),
@@ -490,7 +491,8 @@ class ItemKindChange(BaseModel):
         (409, "`kind_archived` or `item_exists`"),
         (
             422,
-            "`kind_counting_differs`, `kind_special_differs`, `class_open`, `steps_invalid`, "
+            "`kind_counting_differs`, `kind_special_differs`, `kind_class_differs`, "
+            "`class_open`, `steps_invalid`, "
             "`missing_required_properties` or `bad_input`",
         ),
     ),
