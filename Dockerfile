@@ -387,7 +387,7 @@ CMD ["node", "dist/sandbox/main.js"]
 # DL3026: Microsoft publishes this image on mcr.microsoft.com, not Docker Hub or GHCR;
 # it is pinned here by digest, and CI's hosted runners pull it directly.
 # hadolint ignore=DL3026
-FROM mcr.microsoft.com/playwright/mcp:v0.0.87@sha256:34a09f5634672531a7955a6a9ae5a4934aa014ec7afc91606c91a8c060d30c14 AS playwright-mcp
+FROM mcr.microsoft.com/playwright/mcp:v0.0.88@sha256:e2b408bd18452f9fcdbdda0d00c8377c430aaa6525cdc647e06557e4ec240fd3 AS playwright-mcp
 
 # Root while installing, so node (1000) cannot change the server's files.
 USER 0
