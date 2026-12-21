@@ -63,7 +63,7 @@ def refresh_subscriber_metrics(state: AppState) -> None:
         state.metrics.event_subscriber_stopped_seq.labels(row["name"]).set(row["stopped_seq"])
 
 
-#: Seconds a local store walk answers the scraper for.
+#: Seconds a store usage read (the content store's aggregate or the local walk) answers the scraper for.
 STORE_USAGE_MAX_AGE = 60.0
 #: Seconds a walk of the piece cache answers the scraper for (#6354): it is a walk of
 #: the shared NFS volume in the API, 13 s or more.

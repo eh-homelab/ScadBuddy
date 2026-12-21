@@ -195,6 +195,10 @@ def store_usage(bundle: StoreBundle, config: Config, *, max_age: float = 0) -> S
         if not bundle.usage_lock.acquire(blocking=last is None):
             assert last is not None
             return last[1]
+        last = bundle.last_usage
+        if last is not None and monotonic() - last[0] < max_age:
+            bundle.usage_lock.release()
+            return last[1]
     else:
         bundle.usage_lock.acquire()
     try:
