@@ -80,7 +80,7 @@ jobs:
       # load, so a profile left loaded would still confine mosquitto.
       - name: Install mosquitto
         run: |
-          .github/scripts/apt-install.sh --no-install-recommends mosquitto
+          bash "$GITHUB_WORKSPACE/.github/scripts/apt-install.sh" --no-install-recommends mosquitto
           if [ -f /etc/apparmor.d/mosquitto ]; then
             sudo ln -sf /etc/apparmor.d/mosquitto /etc/apparmor.d/disable/mosquitto
             if [ "$(cat /sys/module/apparmor/parameters/enabled 2>/dev/null)" != Y ]; then
