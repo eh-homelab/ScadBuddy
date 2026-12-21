@@ -15,7 +15,10 @@ import (
 // -- reads -----------------------------------------------------------------------------
 
 // The columns of a lot, a unit and a move as the wire reads them: decimals as plain text
-// (trim_scale, as Python's format(value.normalize(), "f")).
+// (trim_scale, as Python's format(value.normalize(), "f")). A unit's number is read
+// through to_jsonb, so a core that starts before the API's migration
+// 20261221T1640Z_unit_numbers (no number column) reads 0 and the code "" for a unit no
+// spool names.
 const (
 	lotColumns = `id::text, item_id::text, location_id::text, trim_scale(received_qty)::text,
 	trim_scale(on_hand)::text, trim_scale(unit_cost_minor)::text, cost_unknown, cost_currency,
@@ -24,8 +27,10 @@ const (
 	unitColumns = `id::text, item_id::text, serial, name, location_id::text, status, installed_in_unit_id::text,
 	trim_scale(cost_minor)::text, cost_unknown, origin, invoice_line_id::text, production_run_id::text,
 	in_service_at, retired_at, trim_scale(life_hours)::text, life_months::bigint, printer_id::text,
-	location_ref_id::text, received_at, created_by, steps, starts_at, ends_at, number,
-	coalesce((SELECT 'S-' || s.number FROM filament_spools s WHERE s.unit_id = stock_units.id), 'U-' || number)`
+	location_ref_id::text, received_at, created_by, steps, starts_at, ends_at,
+	coalesce((to_jsonb(stock_units) ->> 'number')::bigint, 0),
+	coalesce((SELECT 'S-' || s.number FROM filament_spools s WHERE s.unit_id = stock_units.id),
+		'U-' || (to_jsonb(stock_units) ->> 'number'), '')`
 	moveColumns = `id::text, at, item_id::text, lot_id::text, unit_id::text, kind, trim_scale(qty)::text,
 	trim_scale(unit_cost_minor)::text, trim_scale(amount_minor)::text, cost_unknown, needs_review,
 	reverses_move_id::text, reason, order_id, order_item_id, production_run_id::text, print_run_id,
