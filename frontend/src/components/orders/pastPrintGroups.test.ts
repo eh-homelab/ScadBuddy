@@ -13,6 +13,13 @@ describe('pastPrintGroups', () => {
     expect(jobName('name-keychain')).toEqual({ name: 'Name keychain', plate: null })
     expect(jobName('benchy.gcode.3mf')).toEqual({ name: 'benchy', plate: null })
     expect(jobName('Modular Spool & Silica Insert')).toEqual({ name: 'Modular Spool & Silica Insert', plate: null })
+    // ScadBuddy's own names (#11116): a LAN upload, its copy and a start sent again, and a
+    // mesh model's plate file. `-p20` at the end of a person's name reads as a plate; `_p20` does not.
+    expect(jobName('scadbuddy-0a1b2c3d-p2')).toEqual({ name: 'Scadbuddy 0a1b2c3d', plate: 2 })
+    expect(jobName('scadbuddy-0a1b2c3d-p2-c3-2.3mf')).toEqual({ name: 'Scadbuddy 0a1b2c3d', plate: 2 })
+    expect(jobName('lamp-shade-p1.3mf')).toEqual({ name: 'Lamp shade', plate: 1 })
+    expect(jobName('gear_p20')).toEqual({ name: 'Gear p20', plate: null })
+    expect(jobName('gear-p20')).toEqual({ name: 'gear', plate: 20 })
   })
 
   it('keys attempts by job and plate, not by printer', () => {
@@ -42,6 +49,12 @@ describe('pastPrintGroups', () => {
     expect(statusShown('failed', [])).toBe(false)
     expect(statusShown('cancelled', ['any'])).toBe(true)
     expect(statusShown(null, [])).toBe(true)
+    // Bambuddy's archived copy is a status of its own (#11116): asked for by name, and shown
+    // with no status: token, but not by status:completed.
+    expect(readPastQuery('status:archived', printers, []).statuses).toEqual(['archived'])
+    expect(statusShown('archived', ['archived'])).toBe(true)
+    expect(statusShown('archived', [])).toBe(true)
+    expect(statusShown('archived', ['completed'])).toBe(false)
   })
 
   it('takes no value the keys do not offer: a half-typed status, an unlisted id', () => {

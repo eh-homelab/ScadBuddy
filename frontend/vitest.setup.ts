@@ -19,6 +19,7 @@ import { forgetRecentForTests } from './src/components/library/libraryPick'
 import { FakeIntersectionObserver, resetIntersections } from './src/test/intersection'
 import { resending } from './src/test/resend'
 import { sharedInFlight } from './src/test/inFlight'
+import { waitOutHistoryTraversal } from './src/test/historyTasks'
 
 // A find*/waitFor re-runs its query on every DOM change, and by default each miss
 // builds its error with prettyDOM of the whole document: on a page of ~1000 elements
@@ -71,23 +72,18 @@ beforeAll(() => {
   mswFetch = intercepted
   globalThis.fetch = resending(intercepted, report)
 })
-/** The tasks jsdom chains for one `history.back()`, the last of which fires its popstate. */
-const HISTORY_TASKS = 2
 afterEach(async () => {
   // Unmounted here, before the ticks below, rather than in Testing Library's own hook,
   // which runs after this one: a page left dirty (Settings, useLeaveGuard) takes its
   // history sentinel off with `history.back()` as it unmounts, and so does a page that
-  // a save made clean during the test. jsdom's `traverseByDelta` queues a task with
-  // `setImmediate`, and that task queues the one that fires the popstate, so one tick is
-  // not enough. Waited for here, it cannot reach the next test's page as a Back pressed
-  // there (#3671, #11106). Under fake timers jsdom's traversal waits on them too, so there
-  // is nothing to wait for.
+  // a save made clean during the test. Waited for here, its popstate cannot reach the next
+  // test's page as a Back pressed there (#3671, #11106). Under fake timers jsdom's
+  // traversal waits on them too, so there is nothing to wait for.
   cleanup()
   // The toast stack is module state; an approval's toast (#4813) would outlive its test.
   clearToasts()
   if (!vi.isFakeTimers()) {
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    for (let task = 0; task < HISTORY_TASKS; task++) await new Promise((resolve) => setImmediate(resolve))
+    await waitOutHistoryTraversal()
   }
   // #9169 — the spool picker's queue sends a save only once the read ahead of it ends, which
   // can be after the in-flight wait below has seen nothing in flight; that save then wrote
