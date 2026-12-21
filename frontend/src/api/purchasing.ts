@@ -136,13 +136,18 @@ export const patchInvoice = (id: string, body: InvoicePatch) => write<InvoiceDet
 /** The whole list of a draft's lines, in order. */
 export const putInvoiceLines = (id: string, lines: InvoiceLineIn[]) => write<InvoiceDetail>(`${BASE}/invoices/${seg(id)}/lines`, json('PUT', { lines }))
 
+export type LineKindIn = Schemas['LineKindInput']
+
 /**
- * A confirmed expense line becomes personal, or a personal line an expense again (#9290). The
- * line keeps its amounts; 409 `line_linked` for a line with links, `line_made_stock` for a stock
- * or asset line.
+ * A confirmed line's new kind. An expense line becomes personal, or a personal line an expense
+ * again (#9290): the line keeps its amounts. An expense line becomes stock or asset of the
+ * `item_id` it names (#9291): it receives its stock, or adopts the `adopt_ids` given, on
+ * `received_at` (today when absent), at its own cost. 409 `line_linked` for a line with links,
+ * `line_made_stock` for a stock or asset line made personal, `line_not_expense` for any line
+ * but an expense one made stock.
  */
-export const setInvoiceLineKind = (id: string, lineId: string, kind: 'personal' | 'expense') =>
-  write<InvoiceDetail>(`${BASE}/invoices/${seg(id)}/lines/${seg(lineId)}/kind`, json('POST', { kind }))
+export const setInvoiceLineKind = (id: string, lineId: string, body: LineKindIn) =>
+  write<InvoiceDetail>(`${BASE}/invoices/${seg(id)}/lines/${seg(lineId)}/kind`, json('POST', body))
 
 /** A draft only. */
 export const deleteInvoice = (id: string) => write<void>(`${BASE}/invoices/${seg(id)}`, { method: 'DELETE' })

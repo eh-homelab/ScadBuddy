@@ -583,7 +583,7 @@ export function InvoicePage() {
                 onCommit={commit}
               />
             ) : (
-              <InvoiceLinesTable editable={false} lines={invoice.lines} supplierId={invoice.supplier_id} invoiceId={invoice.id} items={items} spools={spools} spoolsCurrent={spoolsCurrent} money={format} onLinksChanged={reload} onKindChanged={reload} />
+              <InvoiceLinesTable editable={false} lines={invoice.lines} supplierId={invoice.supplier_id} invoiceId={invoice.id} items={items} spools={spools} spoolsCurrent={spoolsCurrent} money={format} onLinksChanged={reload} onKindChanged={reload} kinds={kinds} />
             )}
           </section>
           <InvoiceTotals

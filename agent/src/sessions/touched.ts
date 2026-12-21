@@ -874,7 +874,8 @@ export const TOUCHES_NOTHING: ReadonlySet<string> = new Set([
   'invoice_confirm',
   'invoice_amend',
   'invoice_line_links_set',
-  // #9290: a line's kind is the invoice's own row, no recorded resource kind.
+  // #9290: a line's kind is the invoice's own row, no recorded resource kind; the lots, units
+  // and spools a line made stock receives or adopts (#9291) are each in their own record.
   'invoice_line_kind_set',
   // #8774: an import claim writes the invoice's `import_run_id` only.
   'invoice_import_claim',
