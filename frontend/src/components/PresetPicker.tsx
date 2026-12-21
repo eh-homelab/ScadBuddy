@@ -205,6 +205,11 @@ export function PresetPicker({
 }: Props) {
   const presetsState = useAsync(() => api.listPresets(slug), [slug])
   const presets = presetsState.data ?? []
+  /**
+   * The first read of the list is out. A preset saved now would be added to a list
+   * that read then replaces, so Save as waits for it.
+   */
+  const listing = presetsState.loading
   const shipped = presets.filter((preset) => preset.origin === 'template')
   const saved = presets.filter((preset) => preset.origin === 'mine')
 
@@ -696,7 +701,9 @@ export function PresetPicker({
    * sends `name.trim()` (JS's trim), which the server then cleans.
    */
   const normalisedName = normalisePresetText(name.trim())
-  const statusText = modified ? `Changed from ${selected?.name ?? ''}` : (notice?.text ?? '')
+  const statusText = modified
+    ? `Changed from ${selected?.name ?? ''}`
+    : (notice?.text ?? (listing ? 'Loading the presets…' : ''))
 
   return (
     <div data-testid="preset-picker" className="flex flex-col gap-2 border-b px-3 py-2.5">
@@ -779,7 +786,7 @@ export function PresetPicker({
               Update
             </Button>
           )}
-          <Button type="button" variant="outline" size="sm" onClick={openSaveAs} disabled={busy || pinned}>
+          <Button type="button" variant="outline" size="sm" onClick={openSaveAs} disabled={busy || pinned || listing}>
             Save as preset…
           </Button>
           {selected && (
