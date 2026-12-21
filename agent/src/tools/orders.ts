@@ -2242,7 +2242,15 @@ export const orderTools: Tool[] = [
       'Over the LAN the print files under no project, and `options` sets the calibrations too ' +
       "(see `path` on print_output). A quote sliced over the LAN is sliced again when printed with `path: \"bambuddy\"`; " +
       'quote with that `path` to print the quote\'s own slice. A test print of a revision is refused with ' +
-      "`deposit_unpaid` while the order's deposit is set and neither paid nor waived (#5281). Outward: it prints.",
+      "`deposit_unpaid` while the order's deposit is set and neither paid nor waived (#5281). " +
+      'Print and update the quote in one step (#9090): to print an accepted item with other settings, quote it ' +
+      'again with them (order_item_quote `slice`, which records a quote that `requotes_quote_id` the accepted one), ' +
+      'then send that quote\'s id as `quote_id` with the same setup: the print accepts it first, with ' +
+      '`price_policy`, and prints its own slice. `absorb` keeps the agreed price on the item (the new quote\'s ' +
+      'cost is booked, `absorbed_minor` the difference); `update_charge` charges the new price. Omitted, the ' +
+      "shop's stored `order_requote_price` applies (get_settings). Neither tells the customer: after " +
+      '`update_charge`, order_notify_customer drafts the notice. Refused `quote_stale` when the quote is not a ' +
+      'settings re-quote of the accepted one at the current design. Outward: it prints.',
     input: z.object({
       order_id: orderId,
       item_id: itemId,
@@ -2280,6 +2288,17 @@ export const orderTools: Tool[] = [
         'Any Bambu Studio filament settings per slot (#9179), as {"<slot_id>": {key: value}}. Omit to print with the ' +
           "accepted quote's (order_item_quote's `slice.filament_settings`); others are refused `requote_needed`: quote with them first",
       ),
+      quote_id: ID.optional().describe(
+        "#9090: an unaccepted slice quote of the item's accepted quote with other settings (order_item_quote " +
+          '`slice`): accept it with `price_policy`, then print it. Send the setup it was quoted with',
+      ),
+      price_policy: z
+        .enum(['absorb', 'update_charge'])
+        .optional()
+        .describe(
+          "With `quote_id`: `absorb` keeps the agreed price, `update_charge` charges the new quote's. Omit for the " +
+            'stored `order_requote_price`',
+        ),
       test_revision_id: ID.optional().describe(
         "Print this design revision of the item as a test instead (order_item_revision_add makes one): an attempt of " +
           'purpose `test` that counts for nothing. It needs no accepted quote, but does need a slice quote of that revision (else `requote_needed`)',
@@ -2289,17 +2308,40 @@ export const orderTools: Tool[] = [
     routes: [
       'POST /api/v1/orders/{order_id}/items/{item_id}/print',
       'POST /api/v1/orders/{order_id}/items/{item_id}/revisions/{revision_id}/test-print',
+      'POST /api/v1/orders/{order_id}/items/{item_id}/quotes/{quote_id}/print',
     ],
-    summarize: ({ order_id, item_id, printer, printer_id, test_revision_id, path, part_settings, ...setup }) =>
+    summarize: ({ order_id, item_id, printer, printer_id, test_revision_id, quote_id, price_policy, path, part_settings, ...setup }) =>
       `Print ${test_revision_id ? `a test of revision ${test_revision_id} of ` : ''}item ${item_id} of order ${order_id}` +
+      (quote_id
+        ? `, accepting its new quote ${quote_id} first (${
+            price_policy === 'absorb'
+              ? 'keeping the agreed price'
+              : price_policy === 'update_charge'
+                ? 'charging the new price; the customer is not told'
+                : "priced as the shop's setting says"
+          })`
+        : '') +
       (printer ? ` on printer ${printer}` : printer_id !== undefined ? ` on Bambuddy printer ${printer_id}` : '') +
       (path === 'bambuddy' ? " through Bambuddy's queue" : path === 'native' ? ' over the LAN' : '') +
       partSettingsPhrase(part_settings) +
       setupPhrase(setup) +
       // #4673: no choices of its own is the quote's whole setup.
       (setup.choices === undefined ? " with its slice quote's print setup (refused when the quote records none)" : ''),
-    handler: async ({ order_id, item_id, test_revision_id, ...request }, ctx) =>
-      json(
+    handler: async ({ order_id, item_id, test_revision_id, quote_id, price_policy, ...request }, ctx) => {
+      if (quote_id !== undefined && test_revision_id !== undefined) throw new ToolError('send quote_id or test_revision_id, not both')
+      if (price_policy !== undefined && quote_id === undefined) throw new ToolError('price_policy goes with quote_id')
+      if (quote_id !== undefined) {
+        return json(
+          await command(ctx, `print item ${item_id} and update its quote`, (headers) =>
+            ctx.backend.POST('/api/v1/orders/{order_id}/items/{item_id}/quotes/{quote_id}/print', {
+              params: { path: { order_id, item_id, quote_id } },
+              body: { ...request, ...(price_policy ? { price_policy } : {}) } as never,
+              headers,
+            }),
+          ),
+        )
+      }
+      return json(
         test_revision_id !== undefined
           ? await command(ctx, `test print revision ${test_revision_id}`, (headers) =>
               ctx.backend.POST('/api/v1/orders/{order_id}/items/{item_id}/revisions/{revision_id}/test-print', {
@@ -2315,7 +2357,8 @@ export const orderTools: Tool[] = [
                 headers,
               }),
             ),
-      ),
+      )
+    },
   }),
   defineTool({
     name: 'order_attempt_archives',
