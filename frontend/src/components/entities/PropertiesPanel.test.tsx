@@ -498,8 +498,11 @@ describe('PropertiesPanel (#7026)', () => {
 
       await waitFor(() => expect(screen.queryByRole('form', { name: 'Keys of spool_type' })).toBeNull())
       expect(entityMock.schemas.spool_type!.properties).toEqual({ ...(before.properties as object), shore_hardness: { type: 'number', description: 'Shore A' } })
-      await user.type(screen.getByLabelText('New property key'), 'shore_hardness')
-      await waitFor(() => expect(screen.getByRole('combobox', { name: 'New property type' })).toHaveTextContent('Number'))
+      const key = screen.getByLabelText<HTMLInputElement>('New property key')
+      // The key's suggestions name it once the kind's keys are read again.
+      await waitFor(() => expect([...(key.list?.options ?? [])].map((option) => option.value)).toContain('shore_hardness'))
+      await user.type(key, 'shore_hardness')
+      expect(screen.getByRole('combobox', { name: 'New property type' })).toHaveTextContent('Number')
     })
 
     it("keeps a removed key's stored values", async () => {

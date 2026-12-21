@@ -2,7 +2,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { HttpResponse, delay, http } from 'msw'
 import type { ReactNode } from 'react'
 import { Route, Routes, useLocation } from 'react-router'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { api } from '../api/client'
 import type { BoundingBox, ChoicesView, Job, Plate } from '../api/types'
 import { choicesView } from '../mocks/choices'
@@ -1953,6 +1953,26 @@ describe('CustomizePage, project file (#317)', () => {
     return screen.getByTestId('customize-project-select')
   }
 
+  /** How many reads of the model's remembered projects have started, and been answered. */
+  function rememberedReads(): { started: number; answered: number } {
+    const reads = { started: 0, answered: 0 }
+    const matches = (request: Request) =>
+      request.method === 'GET' && new URL(request.url).pathname === '/api/v1/print/models/name-keychain/projects'
+    const start = ({ request }: { request: Request }) => {
+      if (matches(request)) reads.started += 1
+    }
+    const answer = ({ request }: { request: Request }) => {
+      if (matches(request)) reads.answered += 1
+    }
+    server.events.on('request:start', start)
+    server.events.on('response:mocked', answer)
+    onTestFinished(() => {
+      server.events.removeListener('request:start', start)
+      server.events.removeListener('response:mocked', answer)
+    })
+    return reads
+  }
+
   async function generate(user: ReturnType<typeof render>['user']) {
     await firstRender()
     await waitFor(() => expect(screen.getByTestId('generate')).toBeEnabled())
@@ -2105,7 +2125,10 @@ describe('CustomizePage, project file (#317)', () => {
 
   it('shares one choice with the print dialog', async () => {
     withLastProject(null)
+    const reads = rememberedReads()
     const { user } = render()
+    // The picker opens on '' before that read too, and its answer moves the picker.
+    await waitFor(() => expect(reads.answered).toBeGreaterThan(0))
     await waitFor(() => expect(pickerValue(pagePicker())).toBe(''))
     await chooseProject(user, pagePicker(), 2)
     await generate(user)
@@ -2298,13 +2321,17 @@ describe('CustomizePage, project file (#317)', () => {
 
   it('reads the remembered project again when another tab files the model', async () => {
     withLastProject(2)
+    const reads = rememberedReads()
     const { user } = render()
     await waitFor(() => expect(pickerValue(pagePicker())).toBe('2'))
     setMockRemembered({ modelProjects: { 'name-keychain': { project_id: 1 } } })
+    const before = reads.started
+    // Emits until the page reads again: each read a signal starts drops the one in flight.
     await waitFor(() => {
-      emitRealtime('settings.changed', ['settings'], { section: 'model_project' })
-      expect(pickerValue(pagePicker())).toBe('1')
+      if (reads.started === before) emitRealtime('settings.changed', ['settings'], { section: 'model_project' })
+      expect(reads.started).toBeGreaterThan(before)
     })
+    await waitFor(() => expect(pickerValue(pagePicker())).toBe('1'))
     // The question is asked against the project now remembered, not the one read first.
     await chooseProject(user, pagePicker(), 2)
     await firstRender()

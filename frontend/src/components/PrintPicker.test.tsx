@@ -218,6 +218,16 @@ describe('PrintPicker · 3D preview (#1723)', () => {
   })
 })
 
+/**
+ * Presses Print once it is enabled. It stays disabled until the dialog's reads have
+ * answered, the project default's among them (#3651): a press before then does nothing.
+ */
+async function pressPrint(user?: { click: (element: Element) => Promise<void> }) {
+  await waitFor(() => expect(screen.getByTestId('run-print')).toBeEnabled())
+  if (user) await user.click(screen.getByTestId('run-print'))
+  else fireEvent.click(screen.getByTestId('run-print'))
+}
+
 /** #768 — the options, project and copies are Advanced steps; #6885 — Advanced groups the nozzle, quality and plate steps into sections. */
 async function showAdvanced() {
   fireEvent.click(screen.getByRole('switch', { name: 'Advanced' }))
@@ -292,7 +302,7 @@ describe('PrintPicker', () => {
     expect(screen.queryByTestId('project-select')).toBeNull()
     expect(screen.queryByText('Options')).toBeNull()
     expect(screen.getByTestId('print-checks')).toBeInTheDocument()
-    expect(screen.getByTestId('run-print')).toBeEnabled()
+    await waitFor(() => expect(screen.getByTestId('run-print')).toBeEnabled())
     expect(screen.queryByTestId('run-pipeline')).toBeNull()
     expect(screen.queryByText(/pipeline/i)).toBeNull()
   })
@@ -325,7 +335,7 @@ describe('PrintPicker', () => {
     await loaded()
     await showAdvanced()
     fireEvent.click(screen.getByRole('radio', { name: /0\.2 mm/i }))
-    fireEvent.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint()
     await waitFor(() => expect(run).toHaveBeenCalled())
     const [, body] = run.mock.calls[0]!
     expect(body.choices).toMatchObject({ nozzles: [{ size: '0.2' }, { size: '0.2' }], tier: 'standard' })
@@ -367,7 +377,7 @@ describe('PrintPicker', () => {
     await loaded()
     await showAdvanced()
     fireEvent.click(screen.getByRole('radio', { name: /0\.2 mm/i }))
-    fireEvent.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint()
     expect(await screen.findByText(/no slicer preset for a 0\.2 mm nozzle/)).toBeInTheDocument()
     // Still open, and Print waits for a change rather than repeating the same refusal.
     expect(screen.getByRole('dialog', { name: 'Print' })).toBeInTheDocument()
@@ -392,7 +402,7 @@ describe('PrintPicker', () => {
     // `printer` goes out once the registry has answered (#4340 review M4).
     await waitFor(() => expect(registry.answered).toBeGreaterThan(0))
 
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await screen.findByTestId('queued-items')
 
     expect(bodies).toHaveLength(1)
@@ -444,7 +454,7 @@ describe('PrintPicker', () => {
     const override = screen.getByLabelText('Filament preset for slot 1')
     expect((await optionNames(user, override)).filter((name) => /0\.2 nozzle/.test(name))).toEqual([])
     await pick(user, override, 'cloud:GFSB00_22')
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await screen.findByTestId('queued-items')
 
     expect(bodies[0]).toMatchObject({
@@ -464,7 +474,7 @@ describe('PrintPicker', () => {
     await user.click(screen.getByRole('switch', { name: /advanced/i }))
     await pick(user, screen.getByLabelText('Filament preset for slot 1'), 'cloud:GFSB00_22')
     await user.click(screen.getByRole('radio', { name: /0\.2 mm/i }))
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await screen.findByTestId('queued-items')
 
     expect(bodies[0]).toMatchObject({ choices: { filament_overrides: {} } })
@@ -485,7 +495,7 @@ describe('PrintPicker', () => {
     rerender(<PrintPicker open source={{ kind: 'output', output: second }} onClose={vi.fn()} onRan={vi.fn()} />)
     await loaded()
 
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await screen.findByTestId('queued-items')
 
     const body = bodies[0] as { choices: { filament_overrides: Record<string, unknown> } }
@@ -592,8 +602,7 @@ describe('PrintPicker', () => {
     await loaded()
     expect(screen.getByTestId('mesh-repair')).toHaveAttribute('aria-checked', 'false')
     await waitFor(() => expect(forSecond(slices).length).toBeGreaterThan(0), { timeout: 5000 })
-    await waitFor(() => expect(screen.getByTestId('run-print')).toBeEnabled())
-    await user.click(screen.getByTestId('run-print'))
+    await pressPrint(user)
     await waitFor(() => expect(forSecond(runs)).toHaveLength(1))
     const sent = [...forSecond(checks), ...forSecond(slices), ...forSecond(runs)]
     for (const body of sent) {
@@ -676,7 +685,7 @@ describe('PrintPicker', () => {
     const { user } = renderPicker({ onRan })
     await loaded()
     await showAdvanced()
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
 
     const warnings = await screen.findByTestId('run-warnings')
     expect(warnings).toHaveTextContent('No 0.6 mm nozzle is installed')
@@ -863,7 +872,7 @@ describe('PrintPicker', () => {
     // The new output is checked again first; Print is disabled until it is, and a click
     // on it then does nothing (seen under load: the run was never sent).
     await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled())
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     // The run itself, not the queued items it later shows: under load the slice and
     // queue that follow can outlast a find (#3960).
     await waitFor(() => expect(bodies).toHaveLength(1))
@@ -907,7 +916,7 @@ describe('PrintPicker', () => {
     const spool = Number(other.value)
     expect(spool).toBeGreaterThan(700)
     await user.click(other)
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await waitFor(() => expect(bodies).toHaveLength(1))
     expect(bodies[0]).toMatchObject({
       filament_plan: { slots: expect.arrayContaining([{ slot_id: 1, spool_id: spool }]), ids: 'sb' },
@@ -957,7 +966,7 @@ describe('PrintPicker', () => {
     await user.type(screen.getByLabelText('Spool code'), 'S-19{Enter}')
     await user.click(await screen.findByRole('button', { name: 'Restore and use' }))
     await waitFor(() => expect(within(screen.getByTestId('filament-slot-2')).getByTestId('spool-19')).toBeChecked())
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await waitFor(() => expect(bodies).toHaveLength(1))
     expect(bodies[0]).toMatchObject({
       filament_plan: { slots: expect.arrayContaining([{ slot_id: 1, spool_id: Number(slot1) }, { slot_id: 2, spool_id: 19 }]) },
@@ -1494,7 +1503,7 @@ describe('PrintPicker · Advanced and refusals (fix round 1)', () => {
     await user.click(screen.getByRole('switch', { name: /advanced/i }))
     expect(screen.getByTestId('print-summary-nozzle')).toHaveTextContent('0.4 mm High Flow')
 
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await screen.findByTestId('queued-items')
     expect(bodies[0]).toMatchObject({
       choices: {
@@ -1517,11 +1526,11 @@ describe('PrintPicker · Advanced and refusals (fix round 1)', () => {
     const { user } = renderPicker()
     await loaded()
 
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     expect(await screen.findByRole('alert')).toHaveTextContent('Bambuddy refused the API key.')
     expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled()
 
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await screen.findByTestId('queued-items')
     expect(run).toHaveBeenCalledTimes(2)
     // #470: each press is its own print, so the server does not answer the second with
@@ -1544,7 +1553,7 @@ describe('PrintPicker · Advanced and refusals (fix round 1)', () => {
     const { user } = renderPicker()
     await loaded()
 
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent('Plate 2 failed to slice after plate 1 was queued.')
     expect(alert).toHaveTextContent(
@@ -1567,7 +1576,7 @@ describe('PrintPicker · Advanced and refusals (fix round 1)', () => {
     const { user } = renderPicker()
     await loaded()
 
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent('could not reach Bambuddy to slice the plate: ReadTimeout')
     expect(alert).not.toHaveTextContent('may still have been queued')
@@ -1583,7 +1592,7 @@ describe('PrintPicker · Advanced and refusals (fix round 1)', () => {
     const { user } = renderPicker()
     await loaded()
 
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent(detail)
     expect(alert).not.toHaveTextContent('may still have been queued')
@@ -1626,7 +1635,7 @@ describe('PrintPicker · A run that got no answer (#470)', () => {
     const onRan = vi.fn()
     const { user } = renderPicker({ onRan })
     await loaded()
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
 
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent('The server took too long to answer (HTTP 504).')
@@ -1652,7 +1661,7 @@ describe('PrintPicker · A run that got no answer (#470)', () => {
     runAnswers(() => HttpResponse.error())
     const { user } = renderPicker()
     await loaded()
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
 
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent(
@@ -1678,7 +1687,7 @@ describe('PrintPicker · A run that got no answer (#470)', () => {
     const onRan = vi.fn()
     const { user } = renderPicker({ onRan })
     await loaded()
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
 
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent('could not reach Bambuddy to queue the print: ReadTimeout')
@@ -1701,7 +1710,7 @@ describe('PrintPicker · A run that got no answer (#470)', () => {
       />,
     )
     await loaded()
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await screen.findByRole('button', { name: "Open Bambuddy's queue" })
 
     await user.click(screen.getByRole('button', { name: 'Close' }))
@@ -1738,7 +1747,7 @@ describe('PrintPicker · A run that got no answer (#470)', () => {
     const onRan = vi.fn()
     const { user } = renderPicker({ onClose, onRan })
     await loaded()
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await waitFor(() => expect(calls).toBe(1))
 
     // Escape while the print waits on a slow proxy: the dialog keeps it.
@@ -1761,7 +1770,7 @@ describe('PrintPicker · A run that got no answer (#470)', () => {
     runAnswers(() => new HttpResponse('timeout', { status: 504 }))
     const { user } = renderPicker()
     await loaded()
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await user.click(await screen.findByRole('button', { name: "Open Bambuddy's queue" }))
     expect(opened).toHaveBeenCalledWith(
       'https://bambuddy.example/queue',
@@ -1776,7 +1785,7 @@ describe('PrintPicker · A run that got no answer (#470)', () => {
     const { user } = renderPicker()
     await loaded()
     expect(urls).toHaveLength(0)
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await screen.findByRole('button', { name: "Open Bambuddy's queue" })
     expect(urls).toHaveLength(1)
   })
@@ -1793,7 +1802,7 @@ describe('PrintPicker · A run that got no answer (#470)', () => {
     runAnswers(() => new HttpResponse('timeout', { status: 504 }))
     const { user } = renderPicker()
     await loaded()
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     expect(await screen.findByRole('alert')).toHaveTextContent('may still have been queued')
     const retry = await screen.findByRole('button', { name: "Find Bambuddy's queue" })
     expect(screen.queryByRole('button', { name: "Open Bambuddy's queue" })).toBeNull()
@@ -1819,7 +1828,7 @@ describe('PrintPicker · A run that got no answer (#470)', () => {
     )
     const { user } = renderPicker()
     await loaded()
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
 
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent('Bambuddy answered 500 when asked to queue the print')
@@ -1831,7 +1840,7 @@ describe('PrintPicker · A run that got no answer (#470)', () => {
     runAnswers(() => new HttpResponse('no healthy upstream', { status: 503 }))
     const { user } = renderPicker()
     await loaded()
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
 
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent('The server is not answering right now (HTTP 503).')
@@ -1871,7 +1880,7 @@ describe('PrintPicker · Printer', () => {
 
     await pick(user, screen.getByLabelText('Printer'), '2')
     await waitFor(() => expect(screen.getByLabelText('Printer')).toHaveTextContent('3DP-77A-114'))
-    await user.click(await screen.findByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await screen.findByTestId('queued-items')
 
     const body = bodies[0] as { printer?: unknown; printer_id?: unknown }
@@ -1898,7 +1907,7 @@ describe('PrintPicker · Printer', () => {
       expect(registry.answered).toBeGreaterThan(before)
     })
 
-    await user.click(await screen.findByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await screen.findByTestId('queued-items')
     expect(bodies[0]).toMatchObject({ printer: garage.id, printer_id: 2 })
   })
@@ -1918,7 +1927,7 @@ describe('PrintPicker · Printer', () => {
       expect(registry.answered).toBeGreaterThan(before)
     })
 
-    await user.click(await screen.findByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await screen.findByTestId('queued-items')
     expect(bodies[0]).toMatchObject({ printer: linked.id, printer_id: 1 })
   })
@@ -2119,7 +2128,7 @@ describe('PrintPicker · "Apply filament process values" (#9992)', () => {
     await user.click(within(slot).getByTestId('change-slot-2'))
     await user.click(within(slot).getByTestId('spool-22'))
     await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled())
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await waitFor(() => expect(remembered.bodies).toHaveLength(1))
     expect(remembered.bodies[0]).not.toHaveProperty('filament_process_values')
   })
@@ -2269,7 +2278,7 @@ describe('PrintPicker · "Apply filament process values" (#9992)', () => {
     await waitFor(() => expect(checks.bodies.at(-1)).toMatchObject({ repair_mesh: true }))
     expect(await screen.findByTestId('mesh-repair-report')).toHaveTextContent('2 loose pieces removed')
     await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled())
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await screen.findByTestId('queued-items')
     await waitFor(() => expect(remembered.bodies).toHaveLength(1))
 
@@ -2574,7 +2583,7 @@ describe('PrintPicker · "Apply filament process values" (#9992)', () => {
     await user.click(within(slot).getByTestId('change-slot-2'))
     await user.click(within(slot).getByTestId('spool-22'))
     await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled())
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await screen.findByTestId('queued-items')
     await waitFor(() => expect(remembered.bodies).toHaveLength(1))
 
@@ -2596,7 +2605,7 @@ describe('PrintPicker · "Apply filament process values" (#9992)', () => {
     expect(filamentSwitch()).toHaveAttribute('aria-checked', 'false')
     await waitFor(() => expect(checks.bodies.at(-1)).toMatchObject({ filament_process_values: false }))
     await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled())
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await screen.findByTestId('queued-items')
     await waitFor(() => expect(remembered.bodies).toHaveLength(1))
 
@@ -2618,7 +2627,7 @@ describe('PrintPicker · "Apply filament process values" (#9992)', () => {
     await loaded()
     await waitFor(() => expect(filamentSwitch()).toHaveAttribute('aria-checked', 'false'))
     await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled())
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await waitFor(() => expect(runs.bodies).toHaveLength(1))
     expect(runs.bodies[0]).toMatchObject({ filament_process_values: false })
   })
@@ -2640,7 +2649,7 @@ describe('PrintPicker · "Apply filament process values" (#9992)', () => {
     expect(screen.getByText(FILAMENT_VALUES_OFF_TEXT)).toBeInTheDocument()
 
     await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled())
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await waitFor(() => expect(runs.bodies).toHaveLength(1))
     for (const body of checks.bodies) expect(body).not.toHaveProperty('filament_process_values')
     expect(runs.bodies[0]).not.toHaveProperty('filament_process_values')
@@ -2777,7 +2786,7 @@ describe('PrintPicker · Plate type', () => {
 
     expect(screen.getByLabelText('Plate')).toHaveTextContent('Textured PEI Plate')
     await pick(user, screen.getByLabelText('Plate'), 'Engineering Plate')
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await screen.findByTestId('queued-items')
     await waitFor(() => expect(bodies).toHaveLength(1))
 
@@ -2799,7 +2808,7 @@ describe('PrintPicker · Simple-mode plate type (#768)', () => {
     await loaded()
 
     expect(screen.queryByLabelText('Plate')).toBeNull()
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await screen.findByTestId('queued-items')
     expect(bodies[0]).toMatchObject({ choices: { bed_type: 'Engineering Plate' } })
   })
@@ -2820,7 +2829,7 @@ describe('PrintPicker · Copies', () => {
     const { user } = renderPicker()
     await loaded()
 
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await screen.findByTestId('queued-items')
     expect(bodies[0]).not.toHaveProperty('copies')
   })
@@ -2832,7 +2841,7 @@ describe('PrintPicker · Copies', () => {
     await showAdvanced()
 
     await user.type(screen.getByLabelText('Copies'), '2')
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
 
     expect(await screen.findByTestId('queued-items')).toHaveTextContent('2 copies')
     expect(bodies[0]).toMatchObject({ copies: 2 })
@@ -2892,7 +2901,7 @@ describe('PrintPicker · Options', () => {
 
     await user.click(screen.getByText('Options'))
     await pick(user, await screen.findByLabelText('Timelapse'), 'true')
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await waitFor(() => expect(bodies).toHaveLength(1))
 
     expect(bodies[0]).toMatchObject({ options: { timelapse: true } })
@@ -3284,7 +3293,7 @@ describe('PrintPicker · Filament profiles (#717)', () => {
     expect(within(step).queryByTestId('filament-profile-silk-pla-filament-not-applied')).not.toBeInTheDocument()
 
     await user.click(checkbox)
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await screen.findByTestId('queued-items')
     expect(bodies[0]).not.toHaveProperty('filament_profiles')
   })
@@ -3334,7 +3343,7 @@ describe('PrintPicker · Filament profiles (#717)', () => {
     expect(checkbox).not.toBeChecked()
     expect(checkbox).toBeDisabled()
 
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await screen.findByTestId('queued-items')
     expect(bodies[0]).not.toHaveProperty('filament_profiles')
   })
@@ -3388,7 +3397,7 @@ describe('PrintPicker · Prime tower (#3628)', () => {
     ])
     // Default is on, so No sparse layers is offered, and off.
     expect(screen.getByRole('checkbox', { name: /No sparse layers/ })).not.toBeChecked()
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await waitFor(() => expect(bodies).toHaveLength(1))
     expect(bodies[0]).not.toHaveProperty('prime_tower')
   })
@@ -3401,7 +3410,7 @@ describe('PrintPicker · Prime tower (#3628)', () => {
 
     await user.click(screen.getByRole('checkbox', { name: /No sparse layers/ }))
     expect(screen.getByLabelText('Prime tower')).toHaveTextContent(/^On$/)
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await waitFor(() => expect(bodies).toHaveLength(1))
     expect(bodies[0]?.['prime_tower']).toEqual({ enabled: true, no_sparse_layers: true })
   })
@@ -3416,7 +3425,7 @@ describe('PrintPicker · Prime tower (#3628)', () => {
     await pick(user, screen.getByLabelText('Prime tower'), 'off')
     expect(screen.queryByRole('checkbox', { name: /No sparse layers/ })).not.toBeInTheDocument()
     await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled())
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await waitFor(() => expect(bodies).toHaveLength(1))
     expect(bodies[0]?.['prime_tower']).toEqual({ enabled: false })
   })
@@ -3460,7 +3469,7 @@ describe('PrintPicker · Prime tower (#3628)', () => {
     await pick(user, screen.getByLabelText('Prime tower'), 'off')
     await user.click(screen.getByRole('switch', { name: 'Advanced' }))
     await waitFor(() => expect(screen.queryByLabelText('Prime tower')).not.toBeInTheDocument())
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await waitFor(() => expect(bodies).toHaveLength(1))
     expect(bodies[0]).not.toHaveProperty('prime_tower')
   })
@@ -3530,7 +3539,7 @@ describe('PrintPicker · Supports (#1899)', () => {
       'Tree supports',
       'Normal supports',
     ])
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await waitFor(() => expect(bodies).toHaveLength(1))
     expect(bodies[0]).not.toHaveProperty('supports')
   })
@@ -3544,7 +3553,7 @@ describe('PrintPicker · Supports (#1899)', () => {
     await pick(user, screen.getByLabelText('Support type'), 'tree')
     await user.type(screen.getByLabelText('Threshold angle (°)'), '40')
     await user.click(screen.getByLabelText('On build plate only'))
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await waitFor(() => expect(bodies).toHaveLength(1))
     expect(bodies[0]).toMatchObject({
       supports: { enabled: true, type: 'tree', threshold_angle: 40, on_build_plate_only: true },
@@ -3565,7 +3574,7 @@ describe('PrintPicker · Supports (#1899)', () => {
     expect(screen.getByLabelText('Threshold angle (°)')).toHaveAttribute('aria-invalid', 'true')
     expect(screen.getByText(/A whole number of degrees from 0 to 90/)).toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await waitFor(() => expect(run.answered).toBe(1))
     expect(run.bodies[0]?.['supports']).toEqual({ enabled: true, type: 'normal', on_build_plate_only: false })
   })
@@ -3622,7 +3631,7 @@ describe('PrintPicker · Supports (#1899)', () => {
     fireEvent.change(screen.getByLabelText('Threshold angle (°)'), { target: { value: '1e1' } })
     expect(screen.getByLabelText('Threshold angle (°)')).toHaveAttribute('aria-invalid', 'true')
     await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled())
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await waitFor(() => expect(bodies).toHaveLength(1))
     expect(bodies[0]?.['supports']).not.toHaveProperty('threshold_angle')
   })
@@ -3635,7 +3644,7 @@ describe('PrintPicker · Supports (#1899)', () => {
 
     await pick(user, screen.getByLabelText('Support type'), 'off')
     await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled())
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await waitFor(() => expect(bodies).toHaveLength(1))
     expect(bodies[0]?.['supports']).toEqual({ enabled: false })
   })
@@ -3648,7 +3657,7 @@ describe('PrintPicker · Supports (#1899)', () => {
 
     await pick(user, screen.getByLabelText('Support type'), 'normal')
     expect(screen.getByLabelText('On build plate only')).toBeChecked()
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await waitFor(() => expect(bodies).toHaveLength(1))
     expect(bodies[0]).toMatchObject({ supports: { enabled: true, type: 'normal', on_build_plate_only: true } })
   })
@@ -3687,7 +3696,7 @@ describe('PrintPicker · Supports (#1899)', () => {
 
     await pick(user, screen.getByLabelText('Support type'), 'tree')
     await pick(user, screen.getByLabelText('Support type'), 'default')
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await waitFor(() => expect(bodies).toHaveLength(1))
     expect(bodies[0]).not.toHaveProperty('supports')
   })
@@ -3704,7 +3713,7 @@ describe('PrintPicker · Supports (#1899)', () => {
     await loaded()
     if (!screen.queryByLabelText('Support type')) await showAdvanced()
     expect(screen.getByLabelText('Support type')).toHaveTextContent(/^Default/)
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await waitFor(() => expect(bodies).toHaveLength(1))
     expect(bodies[0]).not.toHaveProperty('supports')
   })
@@ -3719,11 +3728,11 @@ describe('PrintPicker · Supports (#1899)', () => {
     await user.click(screen.getByRole('button', { name: 'Cancel' }))
     await user.click(screen.getByRole('button', { name: 'Reopen' }))
     await loaded()
-    if (!screen.queryByLabelText('Support type')) await showAdvanced()
-    expect(screen.getByLabelText('Support type')).toHaveTextContent(/^Default/)
     // The reopened dialog shows the last read's choices; Print waits for this open's.
     await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled())
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    if (!screen.queryByLabelText('Support type')) await showAdvanced()
+    expect(screen.getByLabelText('Support type')).toHaveTextContent(/^Default/)
+    await pressPrint(user)
     await waitFor(() => expect(bodies).toHaveLength(1))
     expect(bodies[0]).not.toHaveProperty('supports')
   })
@@ -3745,7 +3754,7 @@ describe('PrintPicker · Print sequence (#1862)', () => {
       'By layer',
       'By object',
     ])
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await waitFor(() => expect(bodies).toHaveLength(1))
     expect(bodies[0]).not.toHaveProperty('print_sequence')
   })
@@ -3757,7 +3766,7 @@ describe('PrintPicker · Print sequence (#1862)', () => {
     await showAdvanced()
 
     await pick(user, screen.getByLabelText('Print sequence'), 'by object')
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await waitFor(() => expect(bodies).toHaveLength(1))
     expect(bodies[0]).toMatchObject({ print_sequence: 'by object' })
   })
@@ -3771,7 +3780,7 @@ describe('PrintPicker · Print sequence (#1862)', () => {
     await showAdvanced()
 
     await pick(user, screen.getByLabelText('Print sequence'), 'by layer')
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await waitFor(() => expect(bodies).toHaveLength(1))
     expect(urls[0]).toContain('/print/library/89/run')
     expect(bodies[0]).toMatchObject({ print_sequence: 'by layer' })
@@ -3805,7 +3814,7 @@ describe('PrintPicker · Print sequence (#1862)', () => {
 
     // And the run queues that slice (#2825): Print sends the sequence the last slice had.
     const runs = watch('POST', '/run')
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await waitFor(() => expect(runs.bodies).toHaveLength(1))
     const last = previews.bodies.at(-1) as { print_sequence?: string }
     expect(runs.bodies[0]).toMatchObject({ print_sequence: last.print_sequence })
@@ -3840,7 +3849,7 @@ describe('PrintPicker · Print sequence (#1862)', () => {
     await loaded()
     await showAdvanced()
     expect(screen.getByLabelText('Print sequence')).toHaveTextContent('Default (template or process)')
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await waitFor(() => expect(bodies).toHaveLength(1))
     expect(bodies[0]).not.toHaveProperty('print_sequence')
   })
@@ -3853,7 +3862,7 @@ describe('PrintPicker · Print sequence (#1862)', () => {
     await showAdvanced()
 
     await pick(user, screen.getByLabelText('Print sequence'), 'by object')
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     expect(await screen.findByText(refusal)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /^Print$/ })).toBeDisabled()
 
@@ -3875,7 +3884,7 @@ describe('PrintPicker · Print sequence (#1862)', () => {
     const { user } = renderPicker()
     await loaded()
 
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     expect(await screen.findByTestId('run-warnings')).toHaveTextContent(message)
     expect(screen.getByText('Object conflicts were detected')).toBeInTheDocument()
   })
@@ -3908,7 +3917,7 @@ describe('PrintPicker · Print sequence (#1862)', () => {
     const { user } = renderPicker()
     await loaded()
 
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     expect(await screen.findByTestId('run-warnings')).toHaveTextContent(message)
     expect(screen.getByText('Object conflicts were detected')).toBeInTheDocument()
   })
@@ -3926,7 +3935,7 @@ describe('PrintPicker · Print sequence (#1862)', () => {
     const { user } = renderPicker()
     await loaded()
 
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     const list = await screen.findByTestId('run-warnings')
     expect(within(list).getByText(message)).toHaveClass('text-subtle')
   })
@@ -3937,7 +3946,7 @@ describe('PrintPicker · Print sequence (#1862)', () => {
     await loaded()
     await showAdvanced()
     await pick(user, screen.getByLabelText('Print sequence'), 'by object')
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await waitFor(() =>
       expect(remember).toHaveBeenCalledWith(output.slug, expect.objectContaining({ print_sequence: 'by object' })),
     )
@@ -3949,7 +3958,7 @@ describe('PrintPicker · Print sequence (#1862)', () => {
     await loaded()
     await showAdvanced()
     await pick(user, screen.getByLabelText('Print sequence'), 'by layer')
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await waitFor(() => expect(remember).toHaveBeenCalledWith(89, expect.objectContaining({ print_sequence: 'by layer' })))
   })
 
@@ -3968,7 +3977,7 @@ describe('PrintPicker · Print sequence (#1862)', () => {
     expect(screen.getByRole('switch', { name: /advanced/i })).toHaveAttribute('aria-checked', 'true')
     expect(screen.getByLabelText('Print sequence')).toHaveTextContent('By object')
     await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled())
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await waitFor(() => expect(bodies).toHaveLength(1))
     expect(bodies[0]).toMatchObject({ print_sequence: 'by object' })
   })
@@ -3980,7 +3989,7 @@ describe('PrintPicker · Print sequence (#1862)', () => {
     await showAdvanced()
     await pick(user, screen.getByLabelText('Print sequence'), 'by object')
     await user.click(screen.getByRole('switch', { name: /advanced/i }))
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await waitFor(() => expect(bodies).toHaveLength(1))
     expect(bodies[0]).not.toHaveProperty('print_sequence')
   })
@@ -3999,7 +4008,7 @@ describe('PrintPicker · Print sequence (#1862)', () => {
     expect(screen.getByLabelText('Print sequence')).toHaveTextContent('Default (template or process)')
     // The reopened dialog shows the last read's choices; Print waits for this open's.
     await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled())
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await waitFor(() => expect(bodies).toHaveLength(1))
     expect(bodies[0]).not.toHaveProperty('print_sequence')
   })
@@ -4018,7 +4027,7 @@ describe('PrintPicker · Projects', () => {
     await showAdvanced()
 
     await chooseProject(user, await screen.findByTestId('project-select'), 2)
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
 
     await waitFor(() => expect(bodies).toHaveLength(1))
     expect(bodies[0]).toEqual({ project_id: 2, queue_item_ids: [4471] })
@@ -4043,7 +4052,7 @@ describe('PrintPicker · Projects', () => {
     await showAdvanced()
 
     await chooseProject(user, await screen.findByTestId('project-select'), 2)
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
 
     await waitFor(() => expect(bodies).toHaveLength(1))
     expect(urls[0]).toContain('/print/library/89/project')
@@ -4097,7 +4106,7 @@ describe('PrintPicker · Projects', () => {
     const { user } = renderPicker()
     await loaded()
 
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await waitFor(() => expect(screen.getByTestId('print-progress')).toBeInTheDocument())
     expect(bodies).toEqual([])
   })
@@ -4133,7 +4142,8 @@ describe('PrintPicker · Projects', () => {
     await loaded()
     await showAdvanced()
 
-    const picker = screen.getByTestId('project-select')
+    // The picker shows once the dialog's project list has answered.
+    const picker = await screen.findByTestId('project-select')
     await chooseProject(user, picker, 'new')
     await user.type(screen.getByTestId('new-project-name'), 'Workshop Bins')
 
@@ -4176,7 +4186,7 @@ describe('PrintPicker · Projects', () => {
     await loaded()
     await showAdvanced()
 
-    await chooseProject(user, screen.getByTestId('project-select'), 'new')
+    await chooseProject(user, await screen.findByTestId('project-select'), 'new')
     await user.type(screen.getByTestId('new-project-name'), 'Workshop Bins')
     const release = hold('/api/v1/print/projects')
     await user.click(screen.getByTestId('create-project'))
@@ -4215,8 +4225,7 @@ describe('PrintPicker · Projects', () => {
     expect(screen.queryByTestId('project-select')).toBeNull()
 
     // Print is held until the default (#3651) has seeded the project.
-    await waitFor(() => expect(screen.getByTestId('run-print')).toBeEnabled())
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await waitFor(() => expect(bodies).toHaveLength(1))
     expect(bodies[0]).toMatchObject({ project_id: 2 })
   })
@@ -4245,8 +4254,7 @@ describe('PrintPicker · Projects', () => {
     ).rejects.toThrow()
 
     release()
-    await waitFor(() => expect(screen.getByTestId('run-print')).toBeEnabled())
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await waitFor(() => expect(bodies).toHaveLength(1))
     expect(bodies[0]).toMatchObject({ project_id: 2 })
   })
@@ -4288,7 +4296,7 @@ describe('PrintPicker · Default High Flow (#1895)', () => {
     expect(screen.getByRole('switch', { name: /advanced/i })).toHaveAttribute('aria-checked', 'true')
     expect(screen.getByRole('radio', { name: 'Right High Flow' })).toBeChecked()
     expect(screen.getByRole('radio', { name: 'Left Standard' })).toBeChecked()
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await waitFor(() => expect(bodies).toHaveLength(1))
     expect(bodies[0]).toMatchObject({ choices: { nozzles: RIGHT_HIGH_FLOW } })
   })
@@ -4377,7 +4385,7 @@ describe('PrintPicker · Remembered choices', () => {
 
     // Simple mode shows neither, and sends both (#768).
     expect(screen.getByRole('switch', { name: /advanced/i })).toHaveAttribute('aria-checked', 'false')
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await screen.findByTestId('queued-items')
     expect(bodies[0]).toMatchObject({
       choices: { nozzles: [{ size: '0.2' }, { size: '0.2' }], tier: 'fine', process_name: null },
@@ -4500,6 +4508,8 @@ describe('PrintPicker · Remembered choices', () => {
     await user.click(screen.getByRole('button', { name: 'Reopen' }))
 
     await waitFor(() => expect(screen.getByLabelText('Printer')).toHaveTextContent('3DP-31B-598'))
+    // The reopened dialog shows the last read's choices; Print waits for this open's.
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled())
     expect(screen.getByRole('switch', { name: /advanced/i })).toHaveAttribute('aria-checked', 'false')
     await showAdvanced()
     await waitFor(() => expect(screen.getByRole('radio', { name: /0\.6 mm/ })).toBeChecked())
@@ -4536,7 +4546,7 @@ describe('PrintPicker · Remembered choices', () => {
       screen.getByLabelText('Process'),
       choicesView.tiers!['0.2']!.find((row) => row.tier === 'fine')!.process_name,
     )
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await screen.findByTestId('queued-items')
     await waitFor(() => expect(bodies).toHaveLength(1))
 
@@ -4561,7 +4571,7 @@ describe('PrintPicker · Remembered choices', () => {
     const slot = await screen.findByTestId('filament-slot-2')
     await user.click(within(slot).getByTestId('change-slot-2'))
     await user.click(within(slot).getByTestId('spool-22'))
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await screen.findByTestId('queued-items')
     await waitFor(() => expect(bodies).toHaveLength(1))
 
@@ -4597,7 +4607,7 @@ describe('PrintPicker · Remembered choices', () => {
     expect(colourMatch).toHaveAttribute('aria-checked', 'true')
 
     await user.click(colourMatch)
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await screen.findByTestId('queued-items')
     await waitFor(() => expect(remembered.bodies).toHaveLength(1))
 
@@ -4621,7 +4631,7 @@ describe('PrintPicker · Remembered choices', () => {
       expect(screen.getByRole('switch', { name: /wait for the right colour/i })).toHaveAttribute('aria-checked', 'false'),
     )
     await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled())
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await waitFor(() => expect(bodies).toHaveLength(1))
     expect(bodies[0]).toMatchObject({ filament_plan: { force_colour_match: false } })
   })
@@ -4640,7 +4650,7 @@ describe('PrintPicker · Remembered choices', () => {
     await loaded()
     await user.click(screen.getByTestId('change-slot-2'))
     await user.click(within(screen.getByTestId('filament-slot-2')).getByTestId('spool-22'))
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
 
     expect(await screen.findByTestId('queued-items')).toBeInTheDocument()
     expect(onRan).toHaveBeenCalledTimes(1)
@@ -4814,7 +4824,7 @@ describe('PrintPicker · Plates of a 3MF', () => {
     await user.click(within(plates).getByTestId('plate-1'))
     await waitFor(() => expect(reads.urls.at(-1)).toContain('plate_id=2'))
     expect(screen.getByTestId('plates-summary')).toHaveTextContent('Plate 2 (1 of 2)')
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await screen.findByTestId('queued-items')
 
     expect(bodies[0]).toMatchObject({ plate_id: 2, all_plates: false })
@@ -4846,7 +4856,7 @@ describe('PrintPicker · Plates of a 3MF', () => {
     await waitFor(() =>
       expect(analyses.bodies.at(-1)).toMatchObject({ request: { plate_ids: [1, 3], all_plates: false } }),
     )
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await screen.findByTestId('queued-items')
     expect(bodies[0]).toMatchObject({ plate_id: 1, plate_ids: [1, 3], all_plates: false })
   })
@@ -5014,7 +5024,7 @@ describe('PrintPicker · Plates of a 3MF', () => {
     await loaded()
     await screen.findByTestId('plate-choice')
     await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled())
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await screen.findByTestId('queued-items')
 
     expect(bodies[0]).toMatchObject({ all_plates: true, plate_id: 1 })
@@ -5079,7 +5089,7 @@ describe('PrintPicker · Plates of a 3MF', () => {
     expect(await screen.findByTestId('filament-slot-2')).toBeInTheDocument()
     expect(reads.urls.at(-1)).toContain('all_plates=true')
     await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled())
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await screen.findByTestId('queued-items')
     const slots = (bodies[0]?.filament_plan as { slots: { slot_id: number }[] }).slots
     expect(slots.map((slot) => slot.slot_id).sort()).toEqual([1, 2])
@@ -5199,7 +5209,7 @@ describe('PrintPicker · A library file (#313)', () => {
     expect(screen.queryByRole('option', { name: 'This model' })).toBeNull()
 
     await user.click(screen.getByRole('radio', { name: /0\.2 mm/ }))
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await screen.findByTestId('queued-items')
     expect(run).toHaveBeenCalledWith(
       89,
@@ -5231,9 +5241,10 @@ describe('PrintPicker · A library file (#313)', () => {
     )
     await loaded()
 
-    expect(await screen.findByTestId('print-filed-under')).toHaveTextContent('Filed under: Reagan Keychain')
+    // "project 1" until the project list has answered with its name.
+    await waitFor(() => expect(screen.getByTestId('print-filed-under')).toHaveTextContent('Filed under: Reagan Keychain'))
     expect(asked[0]?.getAll('library_file_id')).toEqual(['89', '67'])
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await screen.findByTestId('queued-items')
     expect(run).toHaveBeenCalledWith(
       89,
@@ -5252,7 +5263,7 @@ describe('PrintPicker · A library file (#313)', () => {
     await user.click(within(list).getByTestId('folder-option-1'))
 
     expect(screen.getByTestId('project-select')).toHaveTextContent('Folder: MakerWorld')
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await screen.findByTestId('queued-items')
     const body = run.mock.calls[0]?.[1]
     expect(body).toMatchObject({ folder_id: 1 })
@@ -5339,7 +5350,7 @@ describe('PrintPicker · A library file (#313)', () => {
     await waitFor(() => expect(screen.queryByTestId('plate-choice')).not.toBeInTheDocument())
     expect(within(screen.getByTestId('filament-slot-2')).getByTestId('spool-27')).toBeChecked()
 
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await screen.findByTestId('queued-items')
     expect(urls).toEqual([expect.stringContaining('/print/library/89/run')])
     // toMatchObject would take `{}` as "any object": the cleared halves are compared exactly.
@@ -5397,8 +5408,7 @@ describe('PrintPicker · rack nozzle (#836)', () => {
     await waitFor(() =>
       expect(checks.bodies.at(-1)).toMatchObject({ rack_position: 2, rack_algorithm: 'newest_first' }),
     )
-    await waitFor(() => expect(screen.getByTestId('run-print')).toBeEnabled())
-    fireEvent.click(screen.getByTestId('run-print'))
+    await pressPrint()
 
     await waitFor(() => expect(runs.bodies.length).toBe(1))
     expect(runs.bodies[0]).toMatchObject({ rack_position: 2, rack_algorithm: 'newest_first' })
@@ -5488,8 +5498,7 @@ describe('PrintPicker · rack nozzle (#836)', () => {
     fireEvent.click(await screen.findByTestId('rack-position-2'))
     await waitFor(() => expect(checks.bodies.at(-1)).toMatchObject({ rack_position: 2 }))
     await waitFor(() => expect(checks.bodies.at(-1)).toMatchObject({ rack_position: null }))
-    await waitFor(() => expect(screen.getByTestId('run-print')).toBeEnabled())
-    fireEvent.click(screen.getByTestId('run-print'))
+    await pressPrint()
 
     await waitFor(() => expect(runs.bodies.length).toBe(1))
     expect(runs.bodies[0]).toMatchObject({ rack_position: null })
@@ -5527,8 +5536,7 @@ describe('PrintPicker · rack nozzle (#836)', () => {
     expect(await screen.findByTestId('rack-algorithm-unsaved')).toHaveTextContent(
       'Not remembered for this printer',
     )
-    await waitFor(() => expect(screen.getByTestId('run-print')).toBeEnabled())
-    fireEvent.click(screen.getByTestId('run-print'))
+    await pressPrint()
     await waitFor(() => expect(runs.bodies.length).toBe(1))
     expect(runs.bodies[0]).toMatchObject({ rack_algorithm: 'oldest_first' })
   })
@@ -5599,8 +5607,7 @@ describe('PrintPicker · rack nozzle (#836)', () => {
     await user.click(screen.getByRole('button', { name: 'Cancel' }))
     await loaded()
     expect(screen.queryByTestId('rack-algorithm-unsaved')).toBeNull()
-    await waitFor(() => expect(screen.getByTestId('run-print')).toBeEnabled())
-    fireEvent.click(screen.getByTestId('run-print'))
+    await pressPrint()
     await waitFor(() => expect(runs.bodies.length).toBe(1))
     expect(runs.bodies[0]).toMatchObject({ rack_algorithm: null })
   })
@@ -5996,8 +6003,7 @@ describe('PrintPicker · rack nozzle (#836)', () => {
     await waitFor(() => expect(checks.bodies.at(-1)).toMatchObject({ rack_position: 2 }))
     fireEvent.click(screen.getByRole('switch', { name: 'Advanced' }))
     await waitFor(() => expect(checks.bodies.at(-1)).toMatchObject({ rack_position: null }))
-    await waitFor(() => expect(screen.getByTestId('run-print')).toBeEnabled())
-    fireEvent.click(screen.getByTestId('run-print'))
+    await pressPrint()
 
     await waitFor(() => expect(runs.bodies.length).toBe(1))
     expect(runs.bodies[0]).toMatchObject({ rack_position: null })
@@ -6121,7 +6127,7 @@ describe('PrintPicker · a sliced library file (#2671)', () => {
     expect(screen.queryByTestId('plate-preview-open')).toBeNull()
     // Bambu Studio's own estimate stands in for a background slice, which it never gets.
     expect(await screen.findByTestId('slice-time')).toHaveTextContent('45')
-    expect(screen.getByTestId('run-print')).toBeEnabled()
+    await waitFor(() => expect(screen.getByTestId('run-print')).toBeEnabled())
     expect(previews.urls).toEqual([])
     // #4433: a sliced file is never sliced again, so the pane offers no Reslice.
     expect(screen.queryByRole('button', { name: 'Reslice' })).toBeNull()
@@ -6159,7 +6165,7 @@ describe('PrintPicker · a sliced library file (#2671)', () => {
     const { user } = renderSliced()
     await loaded()
     expect(screen.getByRole('switch', { name: 'Advanced' })).toHaveAttribute('aria-checked', 'false')
-    await user.click(screen.getByTestId('run-print'))
+    await pressPrint(user)
     await waitFor(() => expect(runs.bodies).toHaveLength(1))
     expect(runs.bodies[0]).not.toHaveProperty('print_sequence')
   })
@@ -6168,7 +6174,7 @@ describe('PrintPicker · a sliced library file (#2671)', () => {
     const runs = watch('POST', '/run', '/api/v1/print/library/')
     const { user } = renderSliced()
     await loaded()
-    await user.click(screen.getByTestId('run-print'))
+    await pressPrint(user)
     await waitFor(() => expect(runs.urls).toHaveLength(1))
     expect(runs.urls[0]).toContain('/print/library/104/run')
     expect((runs.bodies[0]?.filament_plan as { slots: unknown[] }).slots.length).toBeGreaterThan(0)
@@ -6197,7 +6203,7 @@ describe('PrintPicker · a sliced library file (#2671)', () => {
     const { user } = renderSliced()
     await loaded()
     expect(await screen.findByTestId('single-plate')).toHaveTextContent('Lid')
-    await user.click(screen.getByTestId('run-print'))
+    await pressPrint(user)
     await waitFor(() => expect(runs.bodies).toHaveLength(1))
     expect(runs.bodies[0]).toMatchObject({ plate_id: 2, all_plates: false })
   })
@@ -6242,7 +6248,7 @@ describe('PrintPicker · Queue (#2288)', () => {
     await showAdvanced()
     await user.click(screen.getByText('Options'))
     expect(await screen.findByLabelText('Wait for a manual start')).toHaveTextContent(/^On$/)
-    await user.click(screen.getByTestId('run-print'))
+    await pressPrint(user)
     await screen.findByTestId('queued-items')
     expect(bodies[0]).toMatchObject({ options: { manual_start: true } })
   })
@@ -6256,7 +6262,7 @@ describe('PrintPicker · Queue (#2288)', () => {
     await showAdvanced()
     await user.click(screen.getByText('Options'))
     await pick(user, await screen.findByLabelText('Wait for a manual start'), 'false')
-    await user.click(screen.getByTestId('run-print'))
+    await pressPrint(user)
     await screen.findByTestId('queued-items')
     expect(bodies[0]).toMatchObject({ options: { manual_start: false } })
   })
@@ -6306,7 +6312,7 @@ describe('PrintPicker · Queue (#2288)', () => {
     await pick(user, start, 'false')
     await pick(user, start, '')
     expect(start).toHaveTextContent(/^Bambuddy default/)
-    await user.click(screen.getByTestId('run-print'))
+    await pressPrint(user)
     await screen.findByTestId('queued-items')
     expect((bodies[0]?.options as Record<string, unknown> | undefined)?.manual_start ?? null).toBeNull()
   })
@@ -6316,7 +6322,7 @@ describe('PrintPicker · Queue (#2288)', () => {
     const { user } = renderPicker()
     expect(await screen.findByRole('dialog', { name: 'Print' })).toBeInTheDocument()
     await loaded()
-    await user.click(screen.getByTestId('run-print'))
+    await pressPrint(user)
     await screen.findByTestId('queued-items')
     expect(bodies[0]).not.toHaveProperty('options.manual_start')
   })
@@ -6363,7 +6369,7 @@ describe('PrintPicker · the hot path without Bambuddy', () => {
     // The analysis names the row too, so its read stays off Bambuddy (#4629).
     await waitFor(() => expect(analyses.bodies.at(-1)).toMatchObject({ request: pair }))
 
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     expect(await screen.findByTestId('queued-items')).toHaveTextContent('Sliced and sent to H2C over the LAN')
     expect(runs.bodies[0]).toMatchObject(pair)
     expect(runs.bodies[0]).not.toHaveProperty('project_id')
@@ -6422,7 +6428,7 @@ describe('PrintPicker · the hot path without Bambuddy', () => {
     expect(notice).toHaveTextContent("Print puts this print in ScadBuddy's queue. It starts when that print has ended and someone says the plate is clear.")
     expect(notice).not.toHaveTextContent('Bambuddy')
     await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled())
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await waitFor(() => expect(runs.bodies).toHaveLength(1))
   })
 
@@ -6506,7 +6512,7 @@ describe('PrintPicker · the hot path without Bambuddy', () => {
     await loaded()
     await waitFor(() => expect(screen.getByText(/sends it to the printer over the LAN\.$/)).toBeInTheDocument())
     const before = settingsReads
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
 
     const alert = await screen.findByTestId('run-unanswered')
     expect(alert).toHaveTextContent(
@@ -7166,7 +7172,7 @@ describe('PrintPicker · the hot path without Bambuddy', () => {
     for (const body of checks.bodies.filter((body) => body['printer'] === garage.id)) {
       expect(body['printer_id']).toBeNull()
     }
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await waitFor(() => expect(runs.bodies[0]).toMatchObject({ printer: garage.id, printer_id: null }))
   })
 
@@ -7186,7 +7192,7 @@ describe('PrintPicker · the hot path without Bambuddy', () => {
 
     await choose(user, screen.getByRole('combobox', { name: 'Printer' }), new RegExp(`^${choicesView.printers![0]!.name}`))
     await waitFor(() => expect(screen.getByText(/sends it to the printer over the LAN/)).toBeInTheDocument())
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await waitFor(() => expect(runs.bodies).toHaveLength(1))
     // The LAN start sends every calibration, so the choice goes with the run as it is.
     expect(screen.getByRole('combobox', { name: 'Flow calibration' })).toHaveTextContent('On')
@@ -7263,7 +7269,7 @@ describe("PrintPicker · Bambuddy's virtual printers", () => {
     await loaded()
     await choose(user, await screen.findByRole('combobox', { name: 'Printer' }), /^Bambuddy \(H2C\)/)
     await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled())
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
 
     expect(await screen.findByTestId('run-unanswered')).toHaveTextContent(
       'The file may still have reached Bambuddy. Look for it there before printing again, or it may print twice.',
@@ -7322,7 +7328,7 @@ describe('PrintPicker · the registry printer it names', () => {
       expect(screen.queryByRole('combobox', { name: 'Folder' })).not.toBeInTheDocument()
       expect(asked.length).toBeGreaterThan(0)
       expect(asked.filter((entry) => new URL(entry, 'http://x').searchParams.has('native'))).toEqual([])
-      await user.click(screen.getByRole('button', { name: /^Print$/ }))
+      await pressPrint(user)
       expect(await screen.findByTestId('queued-items')).toHaveTextContent('Sliced and queued for')
       expect(runs.bodies[0]).toMatchObject({ project_id: 2, printer: linked.id })
     } finally {
@@ -7339,7 +7345,7 @@ describe('PrintPicker · the registry printer it names', () => {
     // One physical printer, by both of its names: the registry row and its Bambuddy id.
     const pair = { printer: linked.id, printer_id: choicesView.printer_id }
     await waitFor(() => expect(checks.bodies.at(-1)).toMatchObject(pair))
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await waitFor(() => expect(runs.bodies[0]).toMatchObject(pair))
   })
 
@@ -7380,7 +7386,7 @@ describe('PrintPicker · Print again', () => {
     expect(dialog).toHaveTextContent('It opens on what this print chose')
     await loaded()
 
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await screen.findByTestId('queued-items')
 
     expect(bodies[0]).toMatchObject({
@@ -7409,7 +7415,7 @@ describe('PrintPicker · Print again', () => {
     })
     await loaded()
 
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await screen.findByTestId('queued-items')
 
     expect(bodies[0]).toMatchObject({ choices: { bed_type: 'Engineering Plate' } })
@@ -7435,7 +7441,7 @@ describe('PrintPicker · Print again', () => {
     expect(await screen.findByTestId('simple-hand-sides')).toHaveTextContent(
       'This print keeps the nozzle sides chosen before: slot 1 right. Switch on Advanced to change them.',
     )
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await screen.findByTestId('queued-items')
 
     expect(bodies[0]).toMatchObject({ choices: { sides: { '1': 'R' } } })
@@ -7448,7 +7454,7 @@ describe('PrintPicker · Print again', () => {
     await loaded()
     await waitFor(() => expect(registry.answered).toBeGreaterThan(0))
 
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await pressPrint(user)
     await screen.findByTestId('queued-items')
 
     // No profiles recorded: the suggested Silk profile stays on, as a plain Print has it.

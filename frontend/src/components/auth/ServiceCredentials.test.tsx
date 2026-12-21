@@ -9,11 +9,18 @@ import { ServiceCredentials } from './ServiceCredentials'
 
 // #4975 phase 4 — Settings › Access & security › Service credentials, against src/mocks/features/serviceCredentials.ts.
 
+/** A section's button once it is enabled: a suspend or resume holds every button until its list read lands. */
+async function enabledButton(section: HTMLElement, name: string) {
+  const button = await within(section).findByRole('button', { name })
+  await waitFor(() => expect(button).toBeEnabled())
+  return button
+}
+
 describe('ServiceCredentials', () => {
   it('lists each service’s credentials, never a secret', async () => {
     renderPage(<ServiceCredentials />)
     const agent = await screen.findByRole('list', { name: 'Agent credentials' })
-    expect(within(agent).getByText(/last used/)).toBeInTheDocument()
+    expect(await within(agent).findByText(/last used/)).toBeInTheDocument()
     expect(within(screen.getByRole('list', { name: 'Print worker credentials' })).getByText(/never used/)).toBeInTheDocument()
   })
 
@@ -93,9 +100,9 @@ describe('ServiceCredentials', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Suspend' }))
     expect(await within(section).findByText('Suspended')).toBeInTheDocument()
     expect(within(section).getByText(/Its exchanges are refused/)).toBeInTheDocument()
-    expect(within(within(section).getByRole('list')).getByText('revoked')).toBeInTheDocument()
+    expect(await within(within(section).getByRole('list')).findByText('revoked')).toBeInTheDocument()
 
-    await user.click(within(section).getByRole('button', { name: 'Resume' }))
+    await user.click(await enabledButton(section, 'Resume'))
     const resume = await screen.findByRole('alertdialog', { name: 'Resume the print worker?' })
     expect(within(resume).getByText('It gets a new credential at its next exchange.')).toBeInTheDocument()
     await user.click(within(resume).getByRole('button', { name: 'Resume' }))
@@ -119,7 +126,7 @@ describe('ServiceCredentials', () => {
     const section = await screen.findByRole('region', { name: 'Agent' })
     await user.click(await within(section).findByRole('button', { name: 'Suspend' }))
     await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Suspend' }))
-    await user.click(await within(section).findByRole('button', { name: 'Resume' }))
+    await user.click(await enabledButton(section, 'Resume'))
     const resume = await screen.findByRole('alertdialog', { name: 'Resume the agent?' })
     expect(within(resume).getByText('ScadBuddy issues it a new credential now.')).toBeInTheDocument()
     await user.click(within(resume).getByRole('button', { name: 'Resume' }))
@@ -136,6 +143,7 @@ describe('ServiceCredentials', () => {
     await user.click(await within(section).findByRole('button', { name: 'Suspend' }))
     await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Suspend' }))
     expect(await within(section).findByText('Suspended')).toBeInTheDocument()
+    const resumeButton = await enabledButton(section, 'Resume')
 
     let resumes = 0
     server.use(
@@ -147,7 +155,7 @@ describe('ServiceCredentials', () => {
         HttpResponse.json({ type: 'about:blank', title: 'Service Unavailable', status: 503, detail: 'the list is down' }, { status: 503 }),
       ),
     )
-    await user.click(within(section).getByRole('button', { name: 'Resume' }))
+    await user.click(resumeButton)
     const resume = await screen.findByRole('alertdialog', { name: 'Resume the print worker?' })
     await user.click(within(resume).getByRole('button', { name: 'Resume' }))
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())

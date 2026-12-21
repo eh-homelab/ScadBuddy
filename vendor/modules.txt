@@ -134,8 +134,6 @@ github.com/microsoft/kiota-serialization-multipart-go
 # github.com/microsoft/kiota-serialization-text-go v1.1.8
 ## explicit; go 1.26.0
 github.com/microsoft/kiota-serialization-text-go
-# github.com/modelcontextprotocol/go-sdk v1.9.0
-## explicit; go 1.25.0
 # github.com/modelcontextprotocol/go-sdk v1.9.1
 ## explicit; go 1.25.0
 github.com/modelcontextprotocol/go-sdk/auth
@@ -327,7 +325,7 @@ go.opentelemetry.io/proto/slim/otlp/common/v1
 go.opentelemetry.io/proto/slim/otlp/logs/v1
 go.opentelemetry.io/proto/slim/otlp/metrics/v1
 go.opentelemetry.io/proto/slim/otlp/resource/v1
-# go.temporal.io/api v1.64.5
+# go.temporal.io/api v1.64.6
 ## explicit; go 1.25.4
 go.temporal.io/api/activity/v1
 go.temporal.io/api/batch/v1
@@ -407,7 +405,7 @@ go.temporal.io/sdk/contrib/opentelemetry
 # go.yaml.in/yaml/v3 v3.0.6
 ## explicit; go 1.16
 go.yaml.in/yaml/v3
-# golang.org/x/crypto v0.61.0
+# golang.org/x/crypto v0.62.0
 ## explicit; go 1.26.0
 golang.org/x/crypto/blake2b
 golang.org/x/crypto/curve25519
@@ -425,8 +423,6 @@ golang.org/x/image/vp8
 golang.org/x/image/vp8l
 golang.org/x/image/webp
 # golang.org/x/net v0.63.0
-## explicit; go 1.26.0
-# golang.org/x/net v0.64.0
 ## explicit; go 1.26.0
 # golang.org/x/net v0.65.0
 ## explicit; go 1.26.0

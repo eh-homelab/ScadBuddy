@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import { HttpResponse, http } from 'msw'
 import { Route, Routes, useLocation } from 'react-router'
 import { describe, expect, it, vi } from 'vitest'
@@ -188,7 +188,8 @@ describe('UpstreamUpdateButton (#160)', () => {
     expect(screen.queryByRole('button', { name: 'Update available' })).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Update dismissed — review' }))
     const dialog = screen.getByRole('dialog', { name: 'Dismissed update' })
-    expect(dialog).toHaveTextContent('you can still take it')
+    // The description shows once the merge's read has answered.
+    await waitFor(() => expect(dialog).toHaveTextContent('you can still take it'))
     expect(await within(dialog).findByTestId('diff')).toHaveTextContent('+text_size = 16;')
     expect(within(dialog).getByTestId('merge-result')).toHaveTextContent('text_size = 16;')
     // Already dismissed: it can be taken or left, not dismissed again.
