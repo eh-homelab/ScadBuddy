@@ -18,7 +18,7 @@ import { TD, TH } from '../../filament/formClasses'
 import { billedOf, blankLine, countText, fillable, owedOf, receivedGap, receivedOf, receivesNothing, type LineDraft, type LineErrors, type LineItem } from './invoiceLines'
 import { ItemPicker } from './ItemPicker'
 import { LineLinks } from './LineLinks'
-import { MakeStockDialog } from './MakeStockDialog'
+import { MakeStockDialog, type SpoolsRead } from './MakeStockDialog'
 import { NewItemDialog } from './NewItemDialog'
 import { message } from './priceFormat'
 import { SpoolMatchPicker } from './SpoolMatchPicker'
@@ -453,6 +453,10 @@ interface FrozenOnly {
   onKindChanged?: () => void
   /** `spools` was read after the invoice was confirmed, so a spool it lacks is gone. */
   spoolsCurrent?: boolean
+  /** Where the newest read of `spools` is, for "Make it stock" of a filament item. */
+  spoolsRead?: SpoolsRead
+  /** Read `spools` again, after a failed read. */
+  onReadSpools?: () => void
   /** A line's links were saved: read the invoice again. */
   onLinksChanged?: () => void
 }
@@ -488,9 +492,10 @@ function MadeList({ line, spools, spoolsCurrent }: { line: InvoiceLine; spools: 
 }
 
 /**
- * A confirmed expense line's "Mark as personal", and a personal line's "Mark as business
- * expense" (#9290). An expense line with links cannot be personal: the action is off and says
- * so. A stock or asset line made stock, so it has no action.
+ * A confirmed expense line's "Mark as personal" and "Make it stock…" (#9291, MakeStockDialog),
+ * and a personal line's "Mark as business expense" (#9290). An expense line with links cannot be
+ * personal or stock: both actions are off and say so. A stock or asset line made stock, so it
+ * has no action.
  */
 function KindAction({
   invoiceId,
@@ -498,6 +503,8 @@ function KindAction({
   items,
   kinds,
   spools,
+  spoolsRead,
+  onReadSpools,
   money,
   onChanged,
 }: {
@@ -506,6 +513,8 @@ function KindAction({
   items: readonly LineItem[]
   kinds: readonly Pick<ItemKind, 'id' | 'name'>[]
   spools: Spool[]
+  spoolsRead: SpoolsRead
+  onReadSpools?: () => void
   money: (amount: string) => string
   onChanged?: () => void
 }) {
@@ -547,13 +556,13 @@ function KindAction({
           {error}
         </span>
       )}
-      {making && <MakeStockDialog open={making} onOpenChange={setMaking} invoiceId={invoiceId} line={line} items={items} kinds={kinds} spools={spools} money={money} onDone={onChanged} />}
+      {making && <MakeStockDialog open={making} onOpenChange={setMaking} invoiceId={invoiceId} line={line} items={items} kinds={kinds} spools={spools} spoolsRead={spoolsRead} onReadSpools={onReadSpools} money={money} onDone={onChanged} />}
     </div>
   )
 }
 
 /** A confirmed invoice's lines: what was bought, billed and received, what it cost, what it made, and its links. */
-function Frozen({ lines, items, kinds = [], spools, spoolsCurrent = false, money, supplierId, invoiceId, onLinksChanged, onKindChanged }: Shared & FrozenOnly) {
+function Frozen({ lines, items, kinds = [], spools, spoolsCurrent = false, spoolsRead = 'ready', onReadSpools, money, supplierId, invoiceId, onLinksChanged, onKindChanged }: Shared & FrozenOnly) {
   // A link to one line (`inventoryPaths.invoiceLine`) scrolls to it and marks it (#6869).
   const target = useHashTarget(lines.length > 0)
   return (
@@ -601,7 +610,7 @@ function Frozen({ lines, items, kinds = [], spools, spoolsCurrent = false, money
                     <span className="text-muted-foreground">No item</span>
                   )}
                   <span className="block text-[12px] text-muted-foreground">{KIND_TITLES[line.kind]}</span>
-                  {invoiceId && <KindAction invoiceId={invoiceId} line={line} items={items} kinds={kinds} spools={spools} money={money} onChanged={onKindChanged} />}
+                  {invoiceId && <KindAction invoiceId={invoiceId} line={line} items={items} kinds={kinds} spools={spools} spoolsRead={spoolsRead} onReadSpools={onReadSpools} money={money} onChanged={onKindChanged} />}
                 </td>
                 <td className={`${TD} text-right tabular-nums`}>
                   {line.quantity} × {countText(line.pack_size)} = {countText(line.billed_units)}

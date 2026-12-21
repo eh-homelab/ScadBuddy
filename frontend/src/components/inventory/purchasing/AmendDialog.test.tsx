@@ -3,9 +3,12 @@ import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { MemoryRouter } from 'react-router'
 import { describe, expect, it, vi } from 'vitest'
-import type { InvoiceDetail } from '../../../api/purchasing'
+import { confirmInvoice, createInvoice, getInvoice, type InvoiceDetail } from '../../../api/purchasing'
 import { formatCost } from '../../../lib/decimal'
+import { INVENTORY } from '../../../mocks/features/inventorySeed'
+import { SUPPLIER } from '../../../mocks/features/purchasingSeed'
 import { server } from '../../../mocks/server'
+import { choose } from '../../../test/select'
 import { AmendDialog } from './AmendDialog'
 import type { LineItem } from './invoiceLines'
 
@@ -122,6 +125,30 @@ describe('AmendDialog (#9006 K3)', () => {
     expect(await screen.findByRole('heading', { name: 'Invoice amended' })).toBeInTheDocument()
     expect(keys[1]).toBe(keys[0])
     expect(keys[2]).not.toBe(keys[0])
+  })
+
+  it('says why new shipping cannot go on personal lines only (#11208)', async () => {
+    const draft = await createInvoice({ supplier_id: SUPPLIER.AMAZON, invoice_date: '2026-11-16', currency: 'USD', subtotal: '3', total: '3', lines: [{ description: 'Keychain hooks', quantity: 1, unit_price: '3', item_id: INVENTORY.HOOK }] })
+    await confirmInvoice(draft.id)
+    const invoice = await getInvoice(draft.id)
+    const user = userEvent.setup()
+    render(
+      <MemoryRouter>
+        <AmendDialog invoice={invoice} items={[HOOK]} kinds={[]} offers={[]} spools={[]} money={(amount) => formatCost(amount, 'USD', 2)} onAmended={vi.fn()} onClose={() => undefined} />
+      </MemoryRouter>,
+    )
+    for (const [field, value] of [['subtotal', '5'], ['shipping', '4'], ['total', '9']] as const) {
+      await user.clear(screen.getByLabelText(field))
+      await user.type(screen.getByLabelText(field), value)
+    }
+    await user.click(screen.getByRole('button', { name: 'Add line' }))
+    await user.type(screen.getByLabelText('Description, line 1'), 'Gift wrap')
+    await user.type(screen.getByLabelText('Unit price, line 1'), '2')
+    await choose(user, screen.getByRole('combobox', { name: 'Line kind, line 1' }), 'Personal')
+    await user.click(screen.getByRole('button', { name: 'Amend invoice' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Every new line is personal, and a personal line takes no shipping, so the new shipping goes on no line. Add a business line, or re-spread over all lines.',
+    )
   })
 
   it('refuses an amount that is not a number and sends nothing', async () => {

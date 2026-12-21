@@ -265,7 +265,8 @@ code (`invoice_line_refused`, `step_not_applicable`, `wrong_counting`).
 The invoice page offers "Mark as personal" and "Mark as business expense" on such a line, and
 "Make it stock…" on an expense line (`MakeStockDialog`: stock or asset, the item, the stock to
 adopt from the candidates, or for a filament item the spools on no invoice line that
-`SpoolMatchPicker` offers as the confirm does, and the day). The assistant's `invoice_line_kind_set` makes the same
+`SpoolMatchPicker` offers as the confirm does, once the page has read the spools, and the day,
+which the server takes as today in UTC when it is left empty). The assistant's `invoice_line_kind_set` makes the same
 changes; it is an outward tool, so the person approves each call.
 
 **Candidates.** `GET /inventory/invoices/{id}/candidates` lists, per line, the items it could

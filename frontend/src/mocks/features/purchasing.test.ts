@@ -480,6 +480,26 @@ describe('the purchasing mocks (#9006 K3)', () => {
     expect((await refusal(amendInvoice(INVOICE.DRAFT_A, { subtotal: '1', lines: [], respread: false }))).status).toBe(409)
   })
 
+  it('puts the new shipping on the new business lines only, and refuses it when every new line is personal (#11208)', async () => {
+    resetMockState()
+    const before = await getInvoice(INVOICE.CONFIRMED_A)
+    const sum = before.lines.map((line) => Number(line.allocated_cost)).reduce((a, b) => a + b, 0)
+    const body = (lines: NonNullable<Parameters<typeof amendInvoice>[1]['lines']>, added: number) => ({
+      subtotal: (Number(before.subtotal) + added).toFixed(4),
+      tax: before.tax,
+      shipping: (Number(before.shipping) + 5).toFixed(4),
+      total: (sum + added + 5).toFixed(4),
+      lines,
+      respread: false,
+    })
+    const gift = { description: 'Gift wrap', quantity: 1, unit_price: '2', kind: 'personal' as const }
+    const failed = await refusal(amendInvoice(INVOICE.CONFIRMED_A, body([gift], 2)))
+    expect(failed.status).toBe(409)
+    expect(failed.problem).toMatchObject({ code: 'invoice_personal_shipping', shipping: '5.0000' })
+    const amended = await amendInvoice(INVOICE.CONFIRMED_A, body([gift, { description: 'Hooks', quantity: 1, unit_price: '4', item_id: INVENTORY.HOOK }], 6))
+    expect(amended.lines.slice(-2).map((line) => line.allocated_cost)).toEqual(['2.0000', '9.0000'])
+  })
+
   it('amends with "Re-spread over all lines": the confirmed spools take their new cost, listed as changed', async () => {
     resetMockState()
     const before = await getInvoice(INVOICE.CONFIRMED_A)

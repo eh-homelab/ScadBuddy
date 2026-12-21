@@ -1269,11 +1269,29 @@ export const handlers = [
       })
       const held = old.map((line) => line.allocated_cost).reduce(addDecimals, '0')
       const fresh = next.lines.slice(old.length)
-      const left = subDecimals(subDecimals(total, held), fresh.map((line) => line.line_subtotal).reduce(addDecimals, '0'))
-      const shares = spread(max0(left), fresh.map((line) => line.line_subtotal))
+      const left = max0(subDecimals(subDecimals(total, held), fresh.map((line) => line.line_subtotal).reduce(addDecimals, '0')))
+      // The shipping no confirmed line holds goes on the new business lines only, as Go's `spreadNew`.
+      const heldShipping = old.map((line) => subDecimals(line.allocated_cost, line.line_total)).reduce(addDecimals, '0')
+      const shipLeft = max0(subDecimals(shipping, heldShipping))
+      const ship = cmpDecimals(shipLeft, left) < 0 ? shipLeft : left
+      const business = fresh.filter((line) => line.kind !== 'personal')
+      if (business.length === 0 && cmpDecimals(ship, '0') > 0 && old.some((line) => line.kind !== 'personal')) {
+        return problem(
+          409,
+          'invoice_personal_shipping',
+          `${ship} of shipping goes on no line: every new line is personal, and a personal line takes no shipping while the invoice has a business line; add a business line, or amend with respread`,
+          { shipping: ship },
+        )
+      }
+      const taxShares = spread(subDecimals(left, ship), fresh.map((line) => line.line_subtotal))
       fresh.forEach((line, at) => {
-        line.line_total = money(addDecimals(line.line_subtotal, shares[at]!))
+        line.line_total = money(addDecimals(line.line_subtotal, taxShares[at]!))
         line.allocated_cost = line.line_total
+      })
+      const takers = business.length ? business : fresh
+      const shipShares = spread(ship, takers.map((line) => line.line_total))
+      takers.forEach((line, at) => {
+        line.allocated_cost = money(addDecimals(line.line_total, shipShares[at]!))
       })
     }
     const head = headRefusal(next)
