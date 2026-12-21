@@ -34,7 +34,7 @@ from tests.auth.fake_oidc import CLIENT_ID, ISSUER, FakeIssuer
 
 
 def fake_status(client: TestClient) -> dict[str, Any]:
-    found = client.get("/api/v1/payments/providers").json()
+    found: list[dict[str, Any]] = client.get("/api/v1/payments/providers").json()
     return next(s for s in found if s["id"] == "fake")
 
 
@@ -492,7 +492,9 @@ def test_a_background_close_whose_note_fails_is_closed_by_the_next_sweep(
     assert FAKE.cancelled == [balance["provider_ref"]]
 
     def marked() -> dict[str, Any]:
-        found = client.get(f"/api/v1/orders/{order['id']}/payment-requests").json()
+        found: list[dict[str, Any]] = client.get(
+            f"/api/v1/orders/{order['id']}/payment-requests"
+        ).json()
         return next(r for r in found if r["id"] == balance["id"])
 
     assert marked()["close_pending_at"] is not None

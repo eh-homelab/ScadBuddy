@@ -305,7 +305,7 @@ async def test_a_cancelled_close_task_does_not_end_the_wait_for_the_others(
     assert await second is True
     logged = [r for r in caplog.records if r.name == "scadbuddy.store.s3"]
     assert [getattr(r, "close", None) for r in logged] == ["s3-close:replaced"]
-    assert logged[0].exc_info is not None
+    assert logged[0].exc_info
     assert logged[0].exc_info[0] is asyncio.CancelledError
 
 

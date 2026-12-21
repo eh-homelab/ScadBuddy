@@ -1754,7 +1754,7 @@ def test_a_rack_ams_units_label_is_set_and_cleared(client: TestClient) -> None:
     pid = lan_printer(client, with_rack(idle()))
 
     def unit() -> dict[str, Any]:
-        units = client.get(f"/api/v1/printers/{pid}/ams").json()["units"]
+        units: list[dict[str, Any]] = client.get(f"/api/v1/printers/{pid}/ams").json()["units"]
         return next(u for u in units if u["ams_id"] == 32)
 
     filament(client).locations.name_ams_unit(UUID(pid), 32, None)

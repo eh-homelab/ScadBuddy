@@ -997,7 +997,7 @@ async def test_a_capture_read_from_a_venmo_order_names_venmo(
     paypal: PayPalProvider, pp: Any
 ) -> None:
     """The sweep's read names the funding source as the webhook's path does (#4960)."""
-    order = captured_order("COMPLETED") | {"payment_source": {"venmo": {}}}
+    order: dict[str, Any] = captured_order("COMPLETED") | {"payment_source": {"venmo": {}}}
     pp.routes["order"].respond(json=order)
     read = await paypal.read_capture(VENMO_CRED, ORDER)
     assert isinstance(read, ProviderEvent)

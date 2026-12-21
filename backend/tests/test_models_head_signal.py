@@ -299,7 +299,7 @@ async def test_a_cancelled_refresh_retrieves_its_walks_failure(
     settled = [r for r in caplog.records if r.getMessage().startswith("a cancelled models")]
     if fails:
         assert len(settled) == 1
-        assert settled[0].exc_info is not None and isinstance(settled[0].exc_info[1], OSError)
+        assert settled[0].exc_info and isinstance(settled[0].exc_info[1], OSError)
     else:
         assert settled == []
 
