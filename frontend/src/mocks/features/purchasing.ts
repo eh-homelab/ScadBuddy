@@ -218,7 +218,7 @@ function taxPerLine(lines: Line[], tax: string): { taxes: string[]; basis: strin
   const given = lines.map((line) => (line.tax_basis === 'line' ? line.line_tax : null))
   const set = given.filter((value) => value !== null)
   if (set.length && set.length === given.length) return { taxes: set.map(money), basis: 'line' }
-  if (set.length) throw new MoneyError('mixed_line_tax', 'some lines give a tax and others do not')
+  if (set.length) throw new MoneyError('mixed_line_tax', "every line gives a line_tax, or none does and the invoice's tax is spread")
   if (cmpDecimals(tax, '0') > 0) {
     const sum = subtotals.reduce(addDecimals)
     if (cmpDecimals(sum, '0') === 0) throw new MoneyError('invoice_math', 'tax on a receipt whose lines cost nothing')
