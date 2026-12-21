@@ -7,6 +7,7 @@ import { getType } from '../../../api/filament'
 import { confirmInvoice, createInvoice, getInvoice, putLineLinks } from '../../../api/purchasing'
 import { cmpDecimals, formatCost } from '../../../lib/decimal'
 import { spoolId, T } from '../../../mocks/features/filament/seed'
+import { INVENTORY } from '../../../mocks/features/inventorySeed'
 import { INVOICE, PRODUCT, SUPPLIER } from '../../../mocks/features/purchasingSeed'
 import { server } from '../../../mocks/server'
 import { choose } from '../../../test/select'
@@ -375,7 +376,68 @@ describe('the invoice page', () => {
       await heading()
       const lines = await screen.findByRole('table', { name: 'Invoice lines' })
       expect(await within(lines).findByRole('button', { name: 'Mark as personal, line 2' })).toBeDisabled()
-      expect(within(lines).getByText('Remove its links first: a personal line takes none.')).toBeInTheDocument()
+      expect(within(lines).getByRole('button', { name: 'Make it stock, line 2' })).toBeDisabled()
+      expect(within(lines).getByText('Remove its links first: a personal or stock line takes none.')).toBeInTheDocument()
+    })
+  })
+
+  describe('an expense line made stock (#9291)', () => {
+    it('sends the item, the stock it adopts and the day, and shows what the line made', async () => {
+      const draft = await createInvoice({
+        supplier_id: SUPPLIER.AMAZON,
+        invoice_date: '2026-11-16',
+        currency: 'USD',
+        subtotal: '63',
+        total: '63',
+        lines: [
+          { description: 'Keychain hooks', quantity: 1, unit_price: '3', item_id: INVENTORY.HOOK },
+          { description: 'Spare nozzle', quantity: 1, unit_price: '60', kind: 'expense' },
+        ],
+      })
+      const done = await confirmInvoice(draft.id)
+      let body: Record<string, unknown> | null = null
+      server.events.on('request:start', async ({ request }) => {
+        if (request.method === 'POST' && request.url.endsWith('/kind')) body = (await request.clone().json()) as Record<string, unknown>
+      })
+      const { user } = render(done.id)
+      await heading()
+      const lines = await screen.findByRole('table', { name: 'Invoice lines' })
+      expect(within(lines).queryByRole('button', { name: 'Make it stock, line 1' })).not.toBeInTheDocument()
+      await user.click(within(lines).getByRole('button', { name: 'Make it stock, line 2' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Make line 2 stock' })
+      expect(within(dialog).getByRole('button', { name: 'Make it stock' })).toBeDisabled()
+      await user.click(within(dialog).getByRole('combobox', { name: 'Item, line 2' }))
+      await user.type(screen.getByPlaceholderText('Search items'), 'nozzle')
+      await user.click(await screen.findByRole('option', { name: /Hardened steel nozzle/ }))
+      const picker = await within(dialog).findByRole('button', { name: 'Adopts existing stock, line 2' })
+      await waitFor(() => expect(picker).toBeEnabled())
+      await user.click(picker)
+      await user.click(await screen.findByRole('checkbox', { name: 'Unit …000001' }))
+      await user.click(screen.getByRole('button', { name: 'Done' }))
+      const day = within(dialog).getByLabelText('Received on')
+      await user.clear(day)
+      await user.type(day, '2026-11-20')
+      await user.click(within(dialog).getByRole('button', { name: 'Make it stock' }))
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Make line 2 stock' })).not.toBeInTheDocument())
+      expect(body).toEqual({ kind: 'stock', item_id: INVENTORY.NOZZLE, adopt_ids: [INVENTORY.NOZZLE_UNIT], received_at: '2026-11-20' })
+      expect(await within(lines).findByRole('link', { name: /Unit/ })).toBeInTheDocument()
+      expect(within(lines).queryByRole('button', { name: 'Make it stock, line 2' })).not.toBeInTheDocument()
+    })
+
+    it("shows the server's refusal in the form", async () => {
+      const draft = await createInvoice({ supplier_id: SUPPLIER.AMAZON, invoice_date: '2026-11-16', currency: 'USD', subtotal: '60', total: '60', lines: [{ description: 'Spare nozzle', quantity: 1, unit_price: '60', kind: 'expense' }] })
+      const done = await confirmInvoice(draft.id)
+      server.use(http.post('*/api/v1/inventory/invoices/:id/lines/:lineId/kind', () => HttpResponse.json({ code: 'step_not_applicable', detail: 'labour is not received' }, { status: 409, headers: { 'Content-Type': 'application/problem+json' } })))
+      const { user } = render(done.id)
+      await heading()
+      await user.click(await screen.findByRole('button', { name: 'Make it stock, line 1' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Make line 1 stock' })
+      await user.click(within(dialog).getByRole('combobox', { name: 'Item, line 1' }))
+      await user.type(screen.getByPlaceholderText('Search items'), 'nozzle')
+      await user.click(await screen.findByRole('option', { name: /Hardened steel nozzle/ }))
+      await user.click(within(dialog).getByRole('button', { name: 'Make it stock' }))
+      expect(await within(dialog).findByRole('alert')).toBeInTheDocument()
+      expect(screen.getByRole('dialog', { name: 'Make line 1 stock' })).toBeInTheDocument()
     })
   })
 

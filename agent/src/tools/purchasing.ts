@@ -648,31 +648,49 @@ const generic: Tool[] = [
     name: 'invoice_line_kind_set',
     label: "Set an invoice line's kind",
     description:
-      "Change a confirmed invoice line's kind (#9290): `personal` for a private purchase on the receipt, or `expense` to " +
-      'make a personal line a business expense again. The line keeps its amounts, item and offer, and no other line or ' +
-      'stock changes; a personal line is out of spend, the purchasing metrics and the supplier stats, and still in the ' +
-      "invoice's total. Answers the invoice. A line of that kind already answers the invoice with no change. 409 " +
-      '`invoice_not_confirmed` for a draft (its lines take any kind in invoice_upsert), `line_made_stock` for a stock or ' +
-      'asset line, `line_linked` for a line with links (remove them with invoice_line_links_set first); 404 ' +
-      '`invoice_not_found` or `invoice_line_not_found`. Only what the person says. Writes ScadBuddy only.',
+      "Change a confirmed invoice line's kind. `personal` marks a private purchase on the receipt, and `expense` makes a " +
+      'personal line a business expense again (#9290): the line keeps its amounts, item and offer, and no stock changes; a ' +
+      "personal line is out of spend, the purchasing metrics and the supplier stats, and still in the invoice's total. " +
+      '`stock` or `asset` makes an expense line stock of `item_id` (#9291), as a confirm of such a line would: it adopts ' +
+      '`adopt_ids` (lots, units or spools that no invoice line has, made by hand before; invoice_candidates lists them) and ' +
+      "receives the rest of its units new on `received_at` (a date), today when absent; more than a day ahead is 422 " +
+      "`bad_input`. What it receives or adopts takes the line's own cost; no other line's cost and no money moves. A line " +
+      'that already names an item keeps it. Answers the invoice; the line\'s `made` holds what it made or adopted. A line ' +
+      'of that kind already answers the invoice with no change. 409 `invoice_not_confirmed` for a draft (its lines take ' +
+      'any kind in invoice_upsert), `line_linked` for a line with links (remove them with invoice_line_links_set first), ' +
+      '`line_made_stock` for a stock or asset line made personal or expense, `line_not_expense` for a line other than an ' +
+      'expense one made stock or asset, `invoice_line_refused` for an item that is gone or archived or a row it cannot ' +
+      'adopt, and the confirm\'s other item refusals (`step_not_applicable` for an item that is not received, ' +
+      '`wrong_counting`); 404 `invoice_not_found` or `invoice_line_not_found`. Only what the person says. Writes ScadBuddy only.',
     input: z.object({
       invoice_id: invoiceId,
       line_id: lineId,
-      kind: z.enum(['personal', 'expense']).describe("The line's new kind"),
+      kind: z.enum(['personal', 'expense', 'stock', 'asset']).describe("The line's new kind"),
+      item_id: z.guid().optional().describe('The item a stock or asset line receives; required for those kinds, refused for the others'),
+      adopt_ids: z.array(z.guid()).max(1000).optional().describe('For stock or asset: lots, units or spools that no invoice line has, taken instead of new stock'),
+      received_at: day.optional().describe('For stock or asset: the day the stock came; today when absent'),
     }),
-    risk: 'write',
+    risk: 'outward',
     source: SOURCE,
     routes: ['POST /api/v1/inventory/invoices/{invoice_id}/lines/{line_id}/kind'],
-    summarize: ({ invoice_id, line_id, kind }) => `Mark line ${line_id} of invoice ${invoice_id} ${kind === 'personal' ? 'personal' : 'a business expense'}`,
-    handler: async ({ invoice_id, line_id, kind }, { backend, callKey }) =>
+    summarize: ({ invoice_id, line_id, kind, item_id }) =>
+      kind === 'stock' || kind === 'asset'
+        ? `Make line ${line_id} of invoice ${invoice_id} ${kind === 'asset' ? 'an asset' : 'stock'} of item ${item_id ?? '(none)'}`
+        : `Mark line ${line_id} of invoice ${invoice_id} ${kind === 'personal' ? 'personal' : 'a business expense'}`,
+    handler: async ({ invoice_id, line_id, kind, item_id, adopt_ids, received_at }, { backend, callKey }) =>
       json(
         await wrote(
           backend.POST('/api/v1/inventory/invoices/{invoice_id}/lines/{line_id}/kind', {
             params: { path: { invoice_id, line_id } },
-            body: { kind },
+            body: {
+              kind,
+              ...(item_id === undefined ? {} : { item_id }),
+              ...(adopt_ids === undefined ? {} : { adopt_ids }),
+              ...(received_at === undefined ? {} : { received_at }),
+            },
             ...keyed(callKey, 'kind'),
           }),
-          `mark line ${line_id} of invoice ${invoice_id} ${kind}`,
+          `make line ${line_id} of invoice ${invoice_id} ${kind}`,
         ),
       ),
   }),

@@ -416,17 +416,39 @@ describe('the purchasing mocks (#9006 K3)', () => {
         { description: 'Glue', quantity: 1, unit_price: '3', kind: 'expense' as const },
       ]
       const draft = await createInvoice({ ...base, lines })
-      const notYet = await refusal(setInvoiceLineKind(draft.id, draft.lines[1]!.id, 'personal'))
+      const notYet = await refusal(setInvoiceLineKind(draft.id, draft.lines[1]!.id, { kind: 'personal' }))
       expect([notYet.status, notYet.problem.code]).toEqual([409, 'invoice_not_confirmed'])
       const done = await confirmInvoice(draft.id)
       const [stock, glue] = [done.lines[0]!, done.lines[1]!]
-      expect((await setInvoiceLineKind(done.id, glue.id, 'personal')).lines[1]).toMatchObject({ kind: 'personal', allocated_cost: glue.allocated_cost })
-      expect((await setInvoiceLineKind(done.id, glue.id, 'expense')).lines[1]!.kind).toBe('expense')
-      const made = await refusal(setInvoiceLineKind(done.id, stock.id, 'personal'))
+      expect((await setInvoiceLineKind(done.id, glue.id, { kind: 'personal' })).lines[1]).toMatchObject({ kind: 'personal', allocated_cost: glue.allocated_cost })
+      expect((await setInvoiceLineKind(done.id, glue.id, { kind: 'expense' })).lines[1]!.kind).toBe('expense')
+      const made = await refusal(setInvoiceLineKind(done.id, stock.id, { kind: 'personal' }))
       expect([made.status, made.problem.code, made.problem.kind]).toEqual([409, 'line_made_stock', 'stock'])
       await putLineLinks(glue.id, [{ entity: 'printer:3', share: null }])
-      const linked = await refusal(setInvoiceLineKind(done.id, glue.id, 'personal'))
+      const linked = await refusal(setInvoiceLineKind(done.id, glue.id, { kind: 'personal' }))
       expect([linked.status, linked.problem.code, linked.problem.links]).toEqual([409, 'line_linked', 1])
+    })
+
+    // #9291: an expense line made stock adopts stock received by hand, or receives its own.
+    it('makes a confirmed expense line stock: it adopts a unit, or receives a lot, and refuses a stock line', async () => {
+      resetMockState()
+      const base = { supplier_id: SUPPLIER.AMAZON, invoice_date: '2026-11-16', currency: 'USD', subtotal: '63', total: '63' }
+      const lines = [
+        { description: 'Spare nozzle', quantity: 1, unit_price: '60', kind: 'expense' as const },
+        { description: 'Hooks', quantity: 1, unit_price: '3', kind: 'expense' as const },
+      ]
+      const done = await confirmInvoice((await createInvoice({ ...base, lines })).id)
+      const [nozzle, hooks] = [done.lines[0]!, done.lines[1]!]
+      const bare = await refusal(setInvoiceLineKind(done.id, nozzle.id, { kind: 'stock' }))
+      expect(bare.status).toBe(422)
+      const adopted = (await setInvoiceLineKind(done.id, nozzle.id, { kind: 'stock', item_id: INVENTORY.NOZZLE, adopt_ids: [INVENTORY.NOZZLE_UNIT] })).lines[0]!
+      expect(adopted).toMatchObject({ kind: 'stock', item_id: INVENTORY.NOZZLE, adopt_ids: [INVENTORY.NOZZLE_UNIT], allocated_cost: nozzle.allocated_cost })
+      expect(adopted.made.map((one) => one.id)).toEqual([INVENTORY.NOZZLE_UNIT])
+      const again = await refusal(setInvoiceLineKind(done.id, nozzle.id, { kind: 'asset', item_id: INVENTORY.NOZZLE }))
+      expect([again.status, again.problem.code, again.problem.kind]).toEqual([409, 'line_not_expense', 'stock'])
+      const asset = (await setInvoiceLineKind(done.id, hooks.id, { kind: 'asset', item_id: INVENTORY.HOOK, received_at: '2026-11-20' })).lines[1]!
+      expect(asset).toMatchObject({ kind: 'asset', item_id: INVENTORY.HOOK, received_at: '2026-11-20' })
+      expect(asset.made.map((one) => one.kind)).toEqual(['lot'])
     })
   })
 

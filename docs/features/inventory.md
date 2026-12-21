@@ -241,9 +241,25 @@ or `{"kind": "expense"}` and an `Idempotency-Key` (`inventory.InvoiceLineKind`,
 `store/line_kind.go`). The line keeps its amounts, item and offer, and no other line or stock
 changes. A line with links is refused (409 `line_linked`, with `links`), a stock or asset line
 too (409 `line_made_stock`, with `kind`), and a draft (409 `invoice_not_confirmed`: a draft's
-line kind changes in its lines). The invoice page offers "Mark as personal" and "Mark as
-business expense" on such a line, and the assistant's `invoice_line_kind_set` makes the same
-change.
+line kind changes in its lines).
+
+The same route makes a confirmed expense line `stock` or `asset` (#9291). The body names the
+line's `item_id`, and may name `adopt_ids` (lots, units or spools that no invoice line has, as a
+confirm's adopt) and `received_at` (a date, today when absent; more than a day ahead is 422
+`bad_input`). The line then receives or adopts its stock as a confirm of a stock or asset line
+does (`store/confirm.go` `Confirmer.stock`): it is the provenance (`invoice_line_id`) of what it
+adopts or receives, its `allocated_cost` is their cost basis, and an adopted unit, lot or spool
+made by hand takes that cost. No other line's allocation changes and no money moves. A line with
+no price point gets its offer and price point as at confirm. A line that already names an item
+keeps it (another item is 422 `bad_input`). A line with links is 409 `line_linked`, a stock,
+asset or personal line 409 `line_not_expense` (with `kind`), and a draft 409
+`invoice_not_confirmed`; an item or a row the confirm would refuse answers the confirm's own
+code (`invoice_line_refused`, `step_not_applicable`, `wrong_counting`).
+
+The invoice page offers "Mark as personal" and "Mark as business expense" on such a line, and
+"Make it stock…" on an expense line (`MakeStockDialog`: stock or asset, the item, the stock to
+adopt from the candidates, and the day). The assistant's `invoice_line_kind_set` makes the same
+changes; it is an outward tool, so the person approves each call.
 
 **Candidates.** `GET /inventory/invoices/{id}/candidates` lists, per line, the items it could
 be (by offer SKU, `mpn`, name or colour code) and the stock it could adopt. A special type may

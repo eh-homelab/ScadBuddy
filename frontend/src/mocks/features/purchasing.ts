@@ -686,6 +686,43 @@ function zeroCostValues(lines: Line[], given: S['ZeroCostValue'][]): Map<number,
 }
 
 /** `Confirmer.line` for each line: its item, its offer, its stock, and its price point. */
+/** `lineOffer` and the line's price point: the named offer, else the supplier's offer of the item by SKU, else a new one. */
+function linePrice(invoice: Stored, line: Line, item: NonNullable<ReturnType<typeof purchasingItem>>, zero: Map<number, S['ZeroCostValue']> = new Map()) {
+  const sku = line.sku || line.description
+  let offer = line.offer_id ? offerRow(line.offer_id) : offerRows({ supplierId: invoice.supplier_id, itemId: item.id }).find((one) => !one.archived_at && sameName(one.sku, sku))
+  offer ??= newOffer({ supplier_id: invoice.supplier_id, item_id: item.id, type_id: item.tracking === 'filament' ? item.id : null, sku, pack_size: line.pack_size })
+  line.offer_id = offer.id
+  const value = zero.get(line.position)
+  if (value?.type_cost_per_kg != null) setInvoicedTypeCost(item.id, String(value.type_cost_per_kg))
+  const price = value ? money(fromScaled(BigInt(value.offer_value_minor), minorExponent(invoice.currency))) : pricePerPack(line, offer.pack_size)
+  invoicePrice(offer.id, price, invoice.currency, invoice.invoice_date, line.id, invoice.id)
+}
+
+/** `Confirmer.stock`: a stock or asset line's adopted rows take its unit cost, and the rest is received at `at`. */
+function lineReceive(invoice: Stored, line: Line, item: NonNullable<ReturnType<typeof purchasingItem>>, at: string) {
+  const minor = unitCostMinor(line, invoice.currency)
+  const major = unitCost(line) ?? '0'
+  let adopted = 0
+  for (const id of line.adopt_ids) {
+    if (item.tracking === 'filament') {
+      const label = spoolLabelWeight(id) || typeInfo(item.id)?.label_weight_g || 1000
+      updateInvoicedSpool(id, item.id, money(divDecimal(mulDecimal(major, 1000), String(label), UNIT)), line.id)
+      line.spools.push({ unit_id: newId(), spool_id: id })
+    } else adoptStock(id, minor, line.id)
+    adopted += 1
+  }
+  const rest = subDecimals(receivedOf(line), String(adopted))
+  if (cmpDecimals(rest, '0') > 0) {
+    if (item.tracking === 'lot') receiveLineLot(item.id, rest, minor, line.id, at)
+    else if (item.tracking === 'unit') receiveLineUnits(item.id, Number(rest), minor, line.id, at)
+    else if (item.tracking === 'filament') {
+      const label = typeInfo(item.id)?.label_weight_g ?? 1000
+      const made = addInvoicedSpools(item.id, Math.ceil(Number(rest)), money(divDecimal(mulDecimal(major, 1000), String(label), UNIT)), line.id)
+      line.spools.push(...made.map((spool) => ({ unit_id: newId(), spool_id: spool })))
+    }
+  }
+}
+
 function confirmLines(invoice: Stored, lines: Line[], zero: Map<number, S['ZeroCostValue']> = new Map()): string[] {
   const madeTypes = new Map<string, string>()
   const newTypes: string[] = []
@@ -712,38 +749,8 @@ function confirmLines(invoice: Stored, lines: Line[], zero: Map<number, S['ZeroC
     }
     if (!line.item_id) continue
     const item = purchasingItem(line.item_id)!
-    // `lineOffer`: the named offer, else the supplier's offer of the item by SKU, else a new one.
-    const sku = line.sku || line.description
-    let offer = line.offer_id ? offerRow(line.offer_id) : offerRows({ supplierId: invoice.supplier_id, itemId: item.id }).find((one) => !one.archived_at && sameName(one.sku, sku))
-    offer ??= newOffer({ supplier_id: invoice.supplier_id, item_id: item.id, type_id: item.tracking === 'filament' ? item.id : null, sku, pack_size: line.pack_size })
-    line.offer_id = offer.id
-    if (line.kind !== 'expense') {
-      const minor = unitCostMinor(line, invoice.currency)
-      const major = unitCost(line) ?? '0'
-      let adopted = 0
-      for (const id of line.adopt_ids) {
-        if (item.tracking === 'filament') {
-          const label = spoolLabelWeight(id) || typeInfo(item.id)?.label_weight_g || 1000
-          updateInvoicedSpool(id, item.id, money(divDecimal(mulDecimal(major, 1000), String(label), UNIT)), line.id)
-          line.spools.push({ unit_id: newId(), spool_id: id })
-        } else adoptStock(id, minor, line.id)
-        adopted += 1
-      }
-      const rest = subDecimals(receivedOf(line), String(adopted))
-      if (cmpDecimals(rest, '0') > 0) {
-        if (item.tracking === 'lot') receiveLineLot(item.id, rest, minor, line.id, at)
-        else if (item.tracking === 'unit') receiveLineUnits(item.id, Number(rest), minor, line.id, at)
-        else if (item.tracking === 'filament') {
-          const label = typeInfo(item.id)?.label_weight_g ?? 1000
-          const made = addInvoicedSpools(item.id, Math.ceil(Number(rest)), money(divDecimal(mulDecimal(major, 1000), String(label), UNIT)), line.id)
-          line.spools.push(...made.map((spool) => ({ unit_id: newId(), spool_id: spool })))
-        }
-      }
-    }
-    const value = zero.get(line.position)
-    if (value?.type_cost_per_kg != null) setInvoicedTypeCost(item.id, String(value.type_cost_per_kg))
-    const price = value ? money(fromScaled(BigInt(value.offer_value_minor), minorExponent(invoice.currency))) : pricePerPack(line, offer.pack_size)
-    invoicePrice(offer.id, price, invoice.currency, invoice.invoice_date, line.id, invoice.id)
+    linePrice(invoice, line, item, zero)
+    if (line.kind !== 'expense') lineReceive(invoice, line, item, at)
   }
   return newTypes
 }
@@ -1300,20 +1307,43 @@ export const handlers = [
     return HttpResponse.json({ ...detailView(next), new_type_ids: newTypes, changed, allocations })
   }),
   // #9290: a confirmed expense line marked personal, or a personal line made an expense again.
+  // #9291: a confirmed expense line made stock or asset of an item, which receives or adopts its stock.
   http.post(`${BASE}/invoices/:id/lines/:lineId/kind`, async ({ params, request }) => {
     const body = (await request.json()) as Record<string, unknown>
-    const extra = extraKeys(body, ['kind'])
+    const extra = extraKeys(body, ['kind', 'item_id', 'adopt_ids', 'received_at'])
     if (extra) return extra
-    if (body.kind !== 'personal' && body.kind !== 'expense') return fieldProblem("kind: Input should be 'personal' or 'expense'")
+    const kind = body.kind
+    if (kind !== 'personal' && kind !== 'expense' && kind !== 'stock' && kind !== 'asset') return fieldProblem("kind: Input should be 'personal', 'expense', 'stock' or 'asset'")
+    const toStock = kind === 'stock' || kind === 'asset'
+    const adopt = Array.isArray(body.adopt_ids) ? body.adopt_ids.map(String) : []
+    if (toStock && body.item_id == null) return fieldProblem(`a ${kind} line names its item_id`)
+    if (!toStock && (body.item_id != null || adopt.length || body.received_at != null)) return fieldProblem('only a stock or an asset line takes item_id, adopt_ids or received_at')
+    const received = body.received_at == null ? null : String(body.received_at)
+    if (received && Date.parse(`${received}T00:00:00Z`) > Date.now() + 24 * 3600 * 1000) return problem(422, 'bad_input', `received_at is more than a day ahead: ${received}`)
     const row = invoiceOf(String(params.id))
     if (!row) return problem(404, 'invoice_not_found', `no invoice ${String(params.id)}`)
-    if (row.status !== 'confirmed') return problem(409, 'invoice_not_confirmed', "only a confirmed invoice's line is marked here: set a draft's line kind in its lines")
+    if (row.status !== 'confirmed') return problem(409, 'invoice_not_confirmed', "only a confirmed invoice's line changes kind here: set a draft's line kind in its lines")
     const line = row.lines.find((one) => one.id === String(params.lineId))
     if (!line) return problem(404, 'invoice_line_not_found', `no invoice line ${String(params.lineId)}`)
-    if (line.kind !== body.kind) {
+    const linked = () => problem(409, 'line_linked', `the line has links: remove them first, since a ${kind} line takes none`, { links: line.links.length })
+    if (toStock) {
+      if (line.kind !== 'expense') return problem(409, 'line_not_expense', `a ${line.kind} line: only an expense line is made stock or asset`, { kind: line.kind })
+      if (line.links.length) return linked()
+      const itemId = String(body.item_id)
+      if (line.item_id && line.item_id !== itemId) return problem(422, 'bad_input', `line ${line.position} names item ${line.item_id}: a stock or an asset line keeps it`)
+      const item = purchasingItem(itemId)
+      if (!item) return problem(409, 'invoice_line_refused', `line ${line.position}: its item no longer exists`, { position: line.position })
+      if (adopt.length > Number(receivedOf(line))) return problem(409, 'invoice_line_refused', `line ${line.position}: it adopts ${adopt.length} rows but receives ${receivedOf(line)}`, { position: line.position })
+      const day = received ?? now().slice(0, 10)
+      if (!line.offer_id) linePrice(row, line, item)
+      Object.assign(line, { kind, item_id: itemId, adopt_ids: adopt, received_at: day, updated_at: now() })
+      lineReceive(row, line, item, `${day}T12:00:00Z`)
+      return HttpResponse.json(detailView(row))
+    }
+    if (line.kind !== kind) {
       if (line.kind !== 'expense' && line.kind !== 'personal') return problem(409, 'line_made_stock', `a ${line.kind} line made stock: only an expense line is marked personal`, { kind: line.kind })
-      if (line.links.length) return problem(409, 'line_linked', 'the line has links: remove them first, since a personal line takes none', { links: line.links.length })
-      line.kind = body.kind
+      if (line.links.length) return linked()
+      line.kind = kind
       line.updated_at = now()
     }
     return HttpResponse.json(detailView(row))

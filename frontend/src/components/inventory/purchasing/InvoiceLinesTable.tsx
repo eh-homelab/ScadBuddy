@@ -18,6 +18,7 @@ import { TD, TH } from '../../filament/formClasses'
 import { billedOf, blankLine, countText, fillable, owedOf, receivedGap, receivedOf, receivesNothing, type LineDraft, type LineErrors, type LineItem } from './invoiceLines'
 import { ItemPicker } from './ItemPicker'
 import { LineLinks } from './LineLinks'
+import { MakeStockDialog } from './MakeStockDialog'
 import { NewItemDialog } from './NewItemDialog'
 import { message } from './priceFormat'
 import { SpoolMatchPicker } from './SpoolMatchPicker'
@@ -444,8 +445,10 @@ function FilamentAdopt({ line, row, spools, taken, quantity, money, onChange }: 
 interface FrozenOnly {
   lines: InvoiceLine[]
   supplierId?: string
-  /** The invoice's id: with it, an expense line can be marked personal and back (#9290). */
+  /** The invoice's id: with it, an expense line can be marked personal and back (#9290), or made stock (#9291). */
   invoiceId?: string
+  /** The item kinds the "Make it stock" item picker groups by. */
+  kinds?: readonly Pick<ItemKind, 'id' | 'name'>[]
   /** A line's kind changed: read the invoice again. */
   onKindChanged?: () => void
   /** `spools` was read after the invoice was confirmed, so a spool it lacks is gone. */
@@ -489,9 +492,24 @@ function MadeList({ line, spools, spoolsCurrent }: { line: InvoiceLine; spools: 
  * expense" (#9290). An expense line with links cannot be personal: the action is off and says
  * so. A stock or asset line made stock, so it has no action.
  */
-function KindAction({ invoiceId, line, onChanged }: { invoiceId: string; line: Pick<InvoiceLine, 'id' | 'position' | 'kind' | 'links'>; onChanged?: () => void }) {
+function KindAction({
+  invoiceId,
+  line,
+  items,
+  kinds,
+  money,
+  onChanged,
+}: {
+  invoiceId: string
+  line: InvoiceLine
+  items: readonly LineItem[]
+  kinds: readonly Pick<ItemKind, 'id' | 'name'>[]
+  money: (amount: string) => string
+  onChanged?: () => void
+}) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [making, setMaking] = useState(false)
   if (line.kind !== 'expense' && line.kind !== 'personal') return null
   const next = line.kind === 'expense' ? 'personal' : 'expense'
   const linked = line.kind === 'expense' && line.links.length > 0
@@ -500,7 +518,7 @@ function KindAction({ invoiceId, line, onChanged }: { invoiceId: string; line: P
     setBusy(true)
     setError(null)
     try {
-      await setInvoiceLineKind(invoiceId, line.id, next)
+      await setInvoiceLineKind(invoiceId, line.id, { kind: next })
       onChanged?.()
     } catch (failure) {
       setError(message(failure, 'The line was not changed. Try again.'))
@@ -511,21 +529,29 @@ function KindAction({ invoiceId, line, onChanged }: { invoiceId: string; line: P
 
   return (
     <div className="mt-1 flex flex-col items-start gap-0.5 text-[12px]">
-      <button type="button" className="underline underline-offset-4 disabled:text-muted-foreground disabled:no-underline" aria-label={`${next === 'personal' ? 'Mark as personal' : 'Mark as business expense'}, line ${line.position}`} disabled={busy || linked} onClick={() => void mark()}>
-        {next === 'personal' ? 'Mark as personal' : 'Mark as business expense'}
-      </button>
-      {linked && <span className="text-muted-foreground">Remove its links first: a personal line takes none.</span>}
+      <div className="flex flex-wrap gap-x-3">
+        <button type="button" className="underline underline-offset-4 disabled:text-muted-foreground disabled:no-underline" aria-label={`${next === 'personal' ? 'Mark as personal' : 'Mark as business expense'}, line ${line.position}`} disabled={busy || linked} onClick={() => void mark()}>
+          {next === 'personal' ? 'Mark as personal' : 'Mark as business expense'}
+        </button>
+        {line.kind === 'expense' && (
+          <button type="button" className="underline underline-offset-4 disabled:text-muted-foreground disabled:no-underline" aria-label={`Make it stock, line ${line.position}`} disabled={busy || linked} onClick={() => setMaking(true)}>
+            Make it stock…
+          </button>
+        )}
+      </div>
+      {linked && <span className="text-muted-foreground">Remove its links first: a personal or stock line takes none.</span>}
       {error && (
         <span role="alert" className="text-warn">
           {error}
         </span>
       )}
+      {making && <MakeStockDialog open={making} onOpenChange={setMaking} invoiceId={invoiceId} line={line} items={items} kinds={kinds} money={money} onDone={onChanged} />}
     </div>
   )
 }
 
 /** A confirmed invoice's lines: what was bought, billed and received, what it cost, what it made, and its links. */
-function Frozen({ lines, items, spools, spoolsCurrent = false, money, supplierId, invoiceId, onLinksChanged, onKindChanged }: Shared & FrozenOnly) {
+function Frozen({ lines, items, kinds = [], spools, spoolsCurrent = false, money, supplierId, invoiceId, onLinksChanged, onKindChanged }: Shared & FrozenOnly) {
   // A link to one line (`inventoryPaths.invoiceLine`) scrolls to it and marks it (#6869).
   const target = useHashTarget(lines.length > 0)
   return (
@@ -573,7 +599,7 @@ function Frozen({ lines, items, spools, spoolsCurrent = false, money, supplierId
                     <span className="text-muted-foreground">No item</span>
                   )}
                   <span className="block text-[12px] text-muted-foreground">{KIND_TITLES[line.kind]}</span>
-                  {invoiceId && <KindAction invoiceId={invoiceId} line={line} onChanged={onKindChanged} />}
+                  {invoiceId && <KindAction invoiceId={invoiceId} line={line} items={items} kinds={kinds} money={money} onChanged={onKindChanged} />}
                 </td>
                 <td className={`${TD} text-right tabular-nums`}>
                   {line.quantity} × {countText(line.pack_size)} = {countText(line.billed_units)}

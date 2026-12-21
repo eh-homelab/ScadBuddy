@@ -51,7 +51,11 @@ Every line has these fields (K3 plan, Global Constraints, "One line model"):
   used up (a repair, a fee, a service), `asset` for equipment, or `personal` for a private
   purchase on a business receipt. A personal line counts in the invoice's total but not in
   spend or the metrics, takes no shipping, and names no item. A person marks a confirmed
-  expense line personal on the invoice page.
+  expense line personal on the invoice page. A confirmed expense line that was stock after
+  all (a part, a warranty bought with a repair) becomes `stock` or `asset` with
+  `invoice_line_kind_set` and its `item_id`: it receives its units new, or adopts the
+  `adopt_ids` the person names (stock they received by hand; `invoice_candidates` lists it),
+  at the line's own cost. It needs the person's approval, as `invoice_receive_owed` does.
 - `item_id`, an item of any kind, or `proposed_item`, an item the confirm makes. Give
   `offer_id` too when the supplier has an offer of the item (`offer_list` with
   `supplier_id`).
