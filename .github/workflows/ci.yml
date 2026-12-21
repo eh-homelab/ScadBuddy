@@ -3182,7 +3182,7 @@ jobs:
         env:
           LINES: ${{ steps.diff.outputs.changed_lines }}
           # As go-module-ci.yml: a newer runner Go would write a different vendor/.
-          GOTOOLCHAIN: go1.27.4+auto
+          GOTOOLCHAIN: go1.27.5+auto
         run: |
           set -euo pipefail
           git fetch --no-tags --depth=1 origin "$BASE_SHA"
@@ -3218,7 +3218,7 @@ jobs:
         if: ${{ steps.goclient.outputs.state == 'stale' && env.CAN_COMMENT == 'true' }}
         env:
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
-          GOTOOLCHAIN: go1.27.4+auto
+          GOTOOLCHAIN: go1.27.5+auto
         run: |
           set -euo pipefail
           git fetch --no-tags --depth=1 origin "refs/heads/${HEAD_REF}"
@@ -3419,7 +3419,7 @@ jobs:
       - name: Regenerate the Go client and compare
         env:
           # As go-module-ci.yml: a newer runner Go would write a different vendor/.
-          GOTOOLCHAIN: go1.27.4+auto
+          GOTOOLCHAIN: go1.27.5+auto
         run: scripts/generate-go-client.sh --check
 
   summary:
