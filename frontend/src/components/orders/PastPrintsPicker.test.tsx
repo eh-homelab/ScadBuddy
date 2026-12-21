@@ -41,7 +41,10 @@ const archive = (id: number, fields: Partial<ArchiveOutcome>): ArchiveOutcome =>
 // #10950 — the shared past prints picker: attempts grouped, one query box, the name first.
 describe('PastPrintsPicker', () => {
   beforeEach(() => resetMockState())
-  afterEach(() => vi.restoreAllMocks())
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
 
   it("folds a job's archived copy into its print, and picks an older attempt once opened", async () => {
     const { user, onPick } = render()
@@ -101,10 +104,11 @@ describe('PastPrintsPicker', () => {
   })
 
   it('cuts a range that ends at the end of today there: a print after it stays out (#11121)', async () => {
-    const today = new Date()
-    today.setHours(0, 0, 1, 0)
-    const tomorrow = new Date()
-    tomorrow.setHours(24, 60, 0, 0)
+    // One local day for the whole test: "Today" reads the clock at the click.
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 11, 21, 12, 0, 0))
+    const today = new Date(2026, 11, 21, 0, 0, 1)
+    const tomorrow = new Date(2026, 11, 22, 1, 0, 0)
     server.use(
       http.get('/api/v1/farm/archives', () =>
         HttpResponse.json([
