@@ -2782,6 +2782,7 @@ async def test_a_reused_slice_that_needs_supports_holds_the_run(
 
     async def confirm(client: Client, arg: PrintRunInput, fake: NativeFake) -> None:
         seen["queued"] = await _queued(fake)
+        await _block_open(fake, "run-1:1")
         seen["sent_before"] = len(fake_lan.project_files())
         await client.get_workflow_handle(lan_sequence_id("run-1")).signal(
             SUPPORTS_CONFIRMED_SIGNAL, "run-1:1"
@@ -2832,17 +2833,24 @@ async def test_a_confirm_for_another_block_starts_nothing(
     assert run.result is not None and len(run.result.lan) == 1
 
 
+@pytest.mark.parametrize("queue_when_busy", [True, False])
 async def test_a_confirmed_run_waits_while_the_printer_is_busy(
-    client: Client, pg_pool: PgPool, fake_lan: FakeLan, registry_native: str
+    client: Client,
+    pg_pool: PgPool,
+    fake_lan: FakeLan,
+    registry_native: str,
+    queue_when_busy: bool,
 ) -> None:
-    """#10167: the run reads the printer once someone confirms, not before: a printer
-    busy then holds the run as a busy queue does, for the print to end and a clear."""
+    """#10167: the run reads the printer once someone confirms, not before, whatever its
+    plan's `queue_when_busy`: a printer busy then holds the run as a busy queue does, for
+    the print to end and a clear."""
     busy(fake_lan)
     seen: dict[str, Any] = {}
 
     async def confirm_then_free(client: Client, arg: PrintRunInput, fake: NativeFake) -> None:
         queued = await _queued(fake)
         seen["queued"] = queued.lan_queued
+        await _block_open(fake, "run-1:1")  # the sequence runs and waits for the answer
         await client.get_workflow_handle(lan_sequence_id("run-1")).signal(SUPPORTS_CONFIRMED_SIGNAL)
         await _block_open(fake, "run-1:2")
         seen["sent_while_busy"] = len(fake_lan.project_files())
@@ -2857,7 +2865,7 @@ async def test_a_confirmed_run_waits_while_the_printer_is_busy(
             registry_native,
             blobs=Blobs(),
             reports=FakeReports(fake_lan),
-            queue_when_busy=True,
+            queue_when_busy=queue_when_busy,
             slicer_said=[NEEDS_SUPPORTS],
             during=confirm_then_free,
         )

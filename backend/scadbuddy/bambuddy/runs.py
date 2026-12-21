@@ -456,6 +456,15 @@ class PrintRunStore:
         as it is. ``None`` for no such run."""
         return await asyncio.to_thread(self._record_clear_said, run_id, starts)
 
+    async def record_supports_said(self, run_id: str) -> PrintRun | None:
+        """Record that someone said a native run may print without the supports its slicer
+        warned of (#10167), and announce it: every read then shows no wait, before the
+        sequence's next record. The same write ends the run's open ``supports`` block
+        ``answered``, so ``print.unblocked`` goes out with it. A run that no longer waits
+        for that answer (it started, stopped, or no longer waits) is left as it is.
+        ``None`` for no such run."""
+        return await asyncio.to_thread(self._record_supports_said, run_id)
+
     async def running_for(self, output_id: str) -> list[PrintRun]:
         """The output's runs that may still read a slice of it, newest first (#4312
         re-review I-a): those still ``running``, and a succeeded native run with prints
@@ -749,6 +758,41 @@ class PrintRunStore:
             if held is not None and held.reason == "plate_clear":
                 # #9889: the clear ends its wait in this write, so `print.unblocked` goes
                 # out and the wait's tasks close before the sequence's next record.
+                now = conn.execute("SELECT now() AS now").fetchone()
+                assert now is not None
+                ended = held.model_copy(update={"ended_at": now["now"], "how": "answered"})
+                update["blocks"] = [ended if b is held else b for b in result.blocks]
+            value = result.model_copy(update=update)
+            updated = conn.execute(
+                f"UPDATE print_runs SET result = %s WHERE id = %s RETURNING {_COLUMNS}",
+                (Jsonb(value.model_dump(mode="json")), run_id),
+            ).fetchone()
+            assert updated is not None  # the row is locked
+            run = PrintRun.model_validate(updated)
+            self._announce(conn, run, slug, updated, result.blocks)
+            return run
+
+    def _record_supports_said(self, run_id: str) -> PrintRun | None:
+        with self._pool.connection() as conn, conn.transaction():
+            row = conn.execute(
+                f"SELECT {_COLUMNS}, slug FROM print_runs WHERE id = %s FOR UPDATE", (run_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            slug = row.pop("slug") or ""
+            run = PrintRun.model_validate(row)
+            result = run.result
+            if (
+                run.status != "succeeded"
+                or result is None
+                or not result.lan_awaiting_supports
+                or result.lan_stopped is not None
+                or result.lan
+            ):
+                return run
+            update: dict[str, Any] = {"lan_awaiting_supports": False}
+            held = result.open_block()
+            if held is not None and held.reason == "supports":
                 now = conn.execute("SELECT now() AS now").fetchone()
                 assert now is not None
                 ended = held.model_copy(update={"ended_at": now["now"], "how": "answered"})

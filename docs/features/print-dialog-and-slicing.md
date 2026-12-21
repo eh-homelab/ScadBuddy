@@ -85,8 +85,9 @@ succeeds with nothing started (`PrintRunResult.lan_awaiting_supports`) and its
 without them: `POST /print/runs/{id}/supports-confirmed` (the `supports_confirmed`
 signal, behind `workflows/printing.py` `SUPPORT_CONFIRM_PATCH`), the controls' "Print
 without supports" (`components/print/LanRunControls.tsx`) or the agent's
-`confirm_print_without_supports`. Then it reads the printer and its trays as a run does
-and starts; a stop ends the wait, and so does `LAN_WAIT_BOUND`. The slice
+`confirm_print_without_supports`. The answer is recorded at once, so the reply and every
+read show no wait. Then it reads the printer, whatever `lan_queue_when_busy` says, and its
+trays as a run does, and starts; a stop ends the wait, and so does `LAN_WAIT_BOUND`. The slice
 summary says that the slice waits for the mesh repair
 (`components/print/PreviewPane.tsx` `SLICE_REPAIR_WAIT_TEXT`) only while that is so
 (#10287, `lib/sliceRepairWait.ts` `sliceWaitsForRepair`): the print repairs the mesh, the

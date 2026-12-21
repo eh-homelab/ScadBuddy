@@ -1695,8 +1695,8 @@ async def post_supports_confirmed(
     (``lan_awaiting_supports``) until someone says it may print without them. This says
     so, and the run reads the printer and starts its first print. To print with supports
     instead, stop the run and print again with supports on. Answers **202** with the run
-    as read before the signal: it still shows the wait, which the run's sequence clears
-    when it records the answer. 409
+    as recorded: the answer is recorded at once, so it shows no wait and its ``supports``
+    block ended. 409
     when the run does not wait for this, or when its sequence is no longer running (the
     run then records its prints still to start as stopped).
 
@@ -1729,7 +1729,13 @@ async def post_supports_confirmed(
     )
     if gone is not None:
         raise ApiError(status.HTTP_409_CONFLICT, SEQUENCE_GONE)
-    return await _shown(runs, run)
+    try:
+        said = await runs.store.record_supports_said(run_id)
+    except DATABASE_ERRORS:
+        # The sequence has the answer: its next record fixes the row.
+        logger.warning("the supports answer is unrecorded; the run answers as it was read")
+        said = None
+    return await _shown(runs, said or run)
 
 
 @router.post(

@@ -1822,7 +1822,8 @@ class LanSequenceWorkflow(_PlateStarts):
     A run whose slicer warned that an object needs supports the print has off (#10167,
     ``confirm_supports``) has started nothing: before its first start it waits for
     `SUPPORTS_CONFIRMED_SIGNAL` (``lan_awaiting_supports``, a ``supports`` block), then
-    reads the printer as a run planned with ``queue_when_busy`` does."""
+    reads the printer as a run planned with ``queue_when_busy`` does, whatever its plan
+    says."""
 
     #: The run's row as the sequence last recorded it: what it ends with.
     row: PrintRun
@@ -2207,9 +2208,10 @@ class LanSequenceWorkflow(_PlateStarts):
                 if sequence.confirm_supports and not result.lan:
                     # The slicer warned that an object needs supports (#10167): nothing
                     # is read or sent until someone says it may print without them. The
-                    # printer is read then, as a run's start reads it.
+                    # printer is read then, whatever `queue_when_busy` says: the wait may
+                    # have lasted days, and the printer may have started another print.
                     result = await self._wait_supports(input, accepted, result)
-                    if planned.queue_when_busy and workflow.patched(BUSY_PATCH):
+                    if workflow.patched(BUSY_PATCH):
                         queued = await self._lan_check(
                             planned, accepted.run.id, plate_clear=planned.plate_clear
                         )

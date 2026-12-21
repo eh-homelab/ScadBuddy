@@ -1181,6 +1181,42 @@ def test_supports_confirmed_signals_the_sequence(
     assert list(signal.input.payloads) == []
 
 
+def test_supports_confirmed_records_the_answer_at_once(
+    client: TestClient, workflow_reaper: WorkflowReaper, sequences: list[Any]
+) -> None:
+    """#10167: the answer is recorded before the sequence reads the printer, so the reply
+    and a read after it show no wait and the block ended, and a second click is the 409
+    with no second signal."""
+    result = HELD.model_copy(update={"blocks": [_clear_block("r:1", reason="supports")]})
+    run_id = _run(client, workflow_reaper, result)
+    handle = _sequence(workflow_reaper, run_id, sequences)
+
+    response = client.post(f"/api/v1/print/runs/{run_id}/supports-confirmed")
+
+    assert response.status_code == 202, response.text
+    for shown in (
+        response.json()["result"],
+        client.get(f"/api/v1/print/runs/{run_id}").json()["result"],
+    ):
+        assert shown["lan_awaiting_supports"] is False
+        [block] = shown["blocks"]
+        assert block["ended_at"] is not None and block["how"] == "answered"
+    again = client.post(f"/api/v1/print/runs/{run_id}/supports-confirmed")
+    assert again.status_code == 409, again.text
+    assert len(_signals(workflow_reaper, handle)) == 1
+
+
+def test_a_supports_answer_is_recorded_only_while_the_run_waits(
+    client: TestClient, workflow_reaper: WorkflowReaper
+) -> None:
+    store = _state(client).print_runs.store
+    started = HELD.model_copy(update={"lan": [STARTED], "lan_waiting": []})
+    run_id = _run(client, workflow_reaper, started)
+    kept = workflow_reaper.run(store.record_supports_said(run_id))
+    assert kept is not None and kept.result is not None and kept.result.lan_awaiting_supports
+    assert workflow_reaper.run(store.record_supports_said(uuid.uuid4().hex)) is None
+
+
 def test_supports_confirmed_for_the_open_block_names_it(
     client: TestClient, workflow_reaper: WorkflowReaper, sequences: list[Any]
 ) -> None:
