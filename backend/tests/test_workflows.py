@@ -13,7 +13,7 @@ from typing import Any, cast
 import pytest
 from temporalio import activity, workflow
 from temporalio.api.common.v1 import WorkflowExecution
-from temporalio.api.enums.v1 import UpdateWorkflowExecutionLifecycleStage
+from temporalio.api.enums.v1 import EventType, UpdateWorkflowExecutionLifecycleStage
 from temporalio.api.update.v1 import UpdateRef, WaitPolicy
 from temporalio.api.workflowservice.v1 import PollWorkflowExecutionUpdateRequest
 from temporalio.bridge.proto.workflow_activation import WorkflowActivation
@@ -73,6 +73,7 @@ from scadbuddy.workflows.pipelines import RenderPiece, TemplatePipeline, _target
 from scadbuddy.workflows.print_models import ACCEPTED_UPDATE
 from tests.support.pipelines import FakeWorld, fake_output
 from tests.support.renders import start_of, start_render
+from tests.support.temporal import single_batch as with_flag_2
 from tests.support.temporal import temporal_client
 
 pytestmark = [pytest.mark.requires_temporal, pytest.mark.asyncio]
@@ -699,6 +700,128 @@ async def test_a_job_cancelled_while_its_signal_to_the_piece_is_in_flight_is_can
             assert isinstance(raised.value.cause, CancelledError)
             gate.set()
             await ha.result()
+        assert [p.state for p in acts.projections if p.job_id == a.id and p.state][-1] == "done"
+        assert [p.state for p in acts.projections if p.job_id == b.id and p.state][
+            -1
+        ] == "cancelled"
+
+
+async def _events(handle: WorkflowHandle[Any, Any], flag_2: bool) -> list[EventType.ValueType]:
+    """The history's event types, once its workflow tasks are seen to have used workflow
+    logic flag 2 as asked."""
+    history = [e async for e in handle.fetch_history_events()]
+    used = {
+        flag
+        for e in history
+        if e.event_type == EventType.EVENT_TYPE_WORKFLOW_TASK_COMPLETED
+        for flag in e.workflow_task_completed_event_attributes.sdk_metadata.lang_used_flags
+    }
+    assert (2 in used) is flag_2
+    return [e.event_type for e in history]
+
+
+def _no_task_failed(events: list[EventType.ValueType]) -> None:
+    assert EventType.EVENT_TYPE_WORKFLOW_TASK_FAILED not in events
+    assert EventType.EVENT_TYPE_WORKFLOW_TASK_TIMED_OUT not in events
+
+
+@pytest.mark.parametrize("single_batch", [False, True], ids=["flag-2-off", "flag-2-on"])
+async def test_a_job_cancelled_while_it_waits_on_anothers_piece_ends_cancelled(
+    single_batch: bool,
+) -> None:
+    """#7377: the run's cancel reaches the `_piece` task that waits on another job's
+    piece (the template awaits it), so the job ends cancelled while the piece still
+    renders, with its wait's timer cancelled and no workflow task failed. Both values of
+    workflow logic flag 2: a run recorded on temporalio 1.36 has it on."""
+    async with temporal_client() as client:
+        queue = f"t-{uuid.uuid4().hex[:8]}"
+        gate = asyncio.Event()
+        acts = FakeActivities(block_solids=gate)
+        worker = _worker(client, queue, acts)
+        if single_batch:
+            with_flag_2(worker)
+        async with worker:
+            a, b = _job(width=7), _job(width=7)
+            ha = await client.start_workflow(
+                TemplatePipeline.run, start_of(a), id=f"render-{a.id}", task_queue=queue
+            )
+            try:
+                while "render_solids" not in acts.calls:
+                    await asyncio.sleep(0.05)
+                hb = await client.start_workflow(
+                    TemplatePipeline.run, start_of(b), id=f"render-{b.id}", task_queue=queue
+                )
+                await _until_the_piece_is_waited_on(client, 7)
+                await _until_its_signal_is_answered(hb)
+                await hb.cancel()
+                with pytest.raises(WorkflowFailureError) as raised:
+                    await asyncio.wait_for(hb.result(), timeout=30)
+                assert isinstance(raised.value.cause, CancelledError)
+                assert not gate.is_set(), "the job ended only once the piece did"
+            finally:
+                gate.set()
+            await ha.result()
+        events = await _events(hb, single_batch)
+        _no_task_failed(events)
+        assert events.count(EventType.EVENT_TYPE_TIMER_STARTED) == 1
+        assert events.count(EventType.EVENT_TYPE_TIMER_CANCELED) == 1
+        assert events[-1] == EventType.EVENT_TYPE_WORKFLOW_EXECUTION_CANCELED
+        assert acts.calls.count("render_main") == 1
+        assert [p.state for p in acts.projections if p.job_id == a.id and p.state][-1] == "done"
+        assert [p.state for p in acts.projections if p.job_id == b.id and p.state][
+            -1
+        ] == "cancelled"
+
+
+@pytest.mark.parametrize("single_batch", [False, True], ids=["flag-2-off", "flag-2-on"])
+async def test_a_job_whose_cancel_and_piece_outcome_arrive_together_ends_cancelled(
+    single_batch: bool,
+) -> None:
+    """#7377: the cancel and the piece's `piece_finished` reach the waiting job in one
+    workflow task. With workflow logic flag 2 on, `wait_condition` raises the cancel
+    though its condition holds; with it off the wait returns and the template goes on
+    until the cancel reaches it. The job ends cancelled either way, with no workflow task
+    failed. The job's workflow task that starts the wait's timer is held until both have
+    reached the server, so they arrive in its next task."""
+    async with temporal_client() as client:
+        queue = f"t-{uuid.uuid4().hex[:8]}"
+        gate = asyncio.Event()
+        acts = FakeActivities(block_solids=gate)
+        a, b = _job(width=8), _job(width=8)
+        runner = _HoldsItsCommand(f"render-{b.id}", command="start_timer")
+        worker = _worker(client, queue, acts, runner)
+        if single_batch:
+            with_flag_2(worker)
+        async with worker:
+            ha = await client.start_workflow(
+                TemplatePipeline.run, start_of(a), id=f"render-{a.id}", task_queue=queue
+            )
+            try:
+                while "render_solids" not in acts.calls:
+                    await asyncio.sleep(0.05)
+                hb = await client.start_workflow(
+                    TemplatePipeline.run, start_of(b), id=f"render-{b.id}", task_queue=queue
+                )
+                assert await asyncio.to_thread(runner.signalling.wait, 30)
+                await hb.cancel()
+                gate.set()
+                # A's piece told B (its `piece_finished` is on the server) before A ended.
+                await asyncio.wait_for(ha.result(), timeout=30)
+            finally:
+                gate.set()
+                runner.release.set()
+            with pytest.raises(WorkflowFailureError) as raised:
+                await asyncio.wait_for(hb.result(), timeout=30)
+            assert isinstance(raised.value.cause, CancelledError)
+        events = await _events(hb, single_batch)
+        _no_task_failed(events)
+        # Both reached B in the one task after the held one.
+        held = events.index(EventType.EVENT_TYPE_TIMER_STARTED)
+        next_task = events.index(EventType.EVENT_TYPE_WORKFLOW_TASK_STARTED, held)
+        between = events[held:next_task]
+        assert EventType.EVENT_TYPE_WORKFLOW_EXECUTION_CANCEL_REQUESTED in between
+        assert EventType.EVENT_TYPE_WORKFLOW_EXECUTION_SIGNALED in between
+        assert events[-1] == EventType.EVENT_TYPE_WORKFLOW_EXECUTION_CANCELED
         assert [p.state for p in acts.projections if p.job_id == a.id and p.state][-1] == "done"
         assert [p.state for p in acts.projections if p.job_id == b.id and p.state][
             -1
