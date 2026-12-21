@@ -3,7 +3,7 @@ import { Hono } from 'hono'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { AttachmentStore } from './support/sql/attachments.js'
 import { SessionFiles } from './support/sql/sessionFiles.js'
-import { attachmentPath, AttachmentsWithFiles, withAttachmentNote, writeBeforeSend } from '../src/attachments/files.js'
+import { ATTACHMENTS_DIR, attachmentPath, AttachmentsWithFiles, withAttachmentNote, writeBeforeSend } from '../src/attachments/files.js'
 import type { Database } from './support/database.js'
 import { originPolicy } from '../src/http/origins.js'
 import { ATTACHMENTS_PATH, registerAttachmentRoutes } from '../src/routes/attachments.js'
@@ -381,7 +381,8 @@ describe.skipIf((skip !== undefined) || AGENT_SESSIONS_SKIP !== '')(`attachments
           { kind: 'attachment', id: second },
         ])
         const writes: string[] = []
-        const counting: Pick<SessionFiles, 'write'> = {
+        const counting: Pick<SessionFiles, 'write' | 'stat'> = {
+          stat: (ws, path) => files.stat(ws, path),
           write: (ws, path, bytes, options) => {
             writes.push(path)
             return files.write(ws, path, bytes, options)
@@ -436,7 +437,7 @@ describe.skipIf((skip !== undefined) || AGENT_SESSIONS_SKIP !== '')(`attachments
       it('keeps the blob copy when the workspace refuses the file, and the claim names the path', async () => {
         const { session } = await m.start(browser, { origin: 'chat' })
         const [attached] = await store.resolve(browser, [{ kind: 'attachment', id: (await store.put(browser, image)).id }])
-        const refusing = { write: () => Promise.reject(new Error('the workspace is full')) }
+        const refusing = { write: () => Promise.reject(new Error('the workspace is full')), stat: () => Promise.resolve(undefined) }
         await expect(new AttachmentsWithFiles(store, refusing).claim(session.id, browser, [attached!])).rejects.toThrow(
           `${attachmentPath(NAME)}: the workspace is full`,
         )
@@ -461,6 +462,40 @@ describe.skipIf((skip !== undefined) || AGENT_SESSIONS_SKIP !== '')(`attachments
         await writeBeforeSend(new AttachmentsWithFiles(store, files), () => m.maySend(session.id, agentA), session.id, browser, attached, (l) => logged.push(l))
         expect(await files.read({ kind: 'session', sessionId: session.id }, attachmentPath(NAME))).toBeUndefined()
         expect(logged).toEqual([])
+      })
+
+      it('fails a write that a plain file named attachments is in the way of, naming the path (#11236)', async () => {
+        const files = new SessionFiles(db.sql)
+        const { session } = await m.start(browser, { origin: 'chat' })
+        const ws = { kind: 'session' as const, sessionId: session.id }
+        await files.write(ws, ATTACHMENTS_DIR, Buffer.from('a plain file'))
+        const logged: ServerEvent[] = []
+        const withFiles = new AttachmentsWithFiles(store, files, (id, events) => {
+          if (id === session.id) logged.push(...events)
+        })
+        const attached = await store.resolve(browser, [{ kind: 'attachment', id: (await store.put(browser, image)).id }])
+        await expect(withFiles.writeFiles(session.id, browser, attached)).rejects.toThrow(`${attachmentPath(NAME)}: a file or directory is in the way of this path`)
+        expect(await files.read(ws, attachmentPath(NAME))).toBeUndefined()
+        expect(logged).toEqual([])
+      })
+
+      it('keeps the files of a send that sessions_send refuses after maySend, and claims nothing (#11236)', async () => {
+        const files = new SessionFiles(db.sql)
+        const byName = new Map(ALL_TOOLS.map((t) => [t.name, t]))
+        const ctx = {
+          ...services({ sessions: m, attachments: new AttachmentsWithFiles(store, files) }),
+          principal: { kind: 'browser' as const, id: browser.id, tiers: ['read', 'write'] as const },
+          progress: async () => {},
+          signal: new AbortController().signal,
+        }
+        const { session } = await m.start(browser, { origin: 'chat' })
+        const { id } = await store.put(browser, image)
+        const sent = (await runTool(byName.get('sessions_send')!, { session_id: session.id, text: '   ', images: [{ kind: 'attachment', id }] }, ctx)) as {
+          isError?: boolean
+        }
+        expect(sent.isError).toBe(true)
+        expect((await files.read({ kind: 'session', sessionId: session.id }, attachmentPath(NAME)))?.sha256).toBe(sha(PNG))
+        expect(await db.sql`SELECT 1 FROM ai_attachments WHERE id = ${id}`).toHaveLength(1)
       })
 
       it('keeps a file already at the path: an image attached again neither replaces it nor logs it again', async () => {

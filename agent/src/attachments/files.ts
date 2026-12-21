@@ -44,7 +44,10 @@ export function attachmentContext(
  * `store.writeFiles` before a send to a session that exists, so the turn's first file tool
  * finds the files; a failure is logged, and `claim` tries the writes again. It writes only
  * once `maySend` passes, so a principal the send refuses writes nothing; that refusal is
- * left to the send.
+ * left to the send. A refusal that `send` makes after `maySend` (a blank message, a busy
+ * flow call, a restart) keeps the files written (#11236): they are the caller's own images
+ * in a session it may send to, as an upload to its Files would be, within the workspace's
+ * caps, and a send again finds them at their paths and writes no second copy.
  */
 export async function writeBeforeSend(
   store: Attachments | undefined,
@@ -70,13 +73,14 @@ export type CommittedEvents = (sessionId: string, events: readonly ServerEvent[]
  * Files list reads again. The two run apart: a refused write keeps the blob copy, and a failed
  * claim still writes the files. Either failure rejects the claim, naming what failed. A write
  * never replaces a file at its path: an image written before (`writeBeforeSend`, or an earlier
- * message), or a file the model changed there, stays as it is.
+ * message), or a file the model changed there, stays as it is. A conflict with no file at the
+ * path is a file or directory in its way (a plain file named `attachments`), and fails (#11236).
  */
 export class AttachmentsWithFiles implements Attachments {
   readonly #inner: Attachments
-  readonly #files: Pick<WorkspaceFiles, 'write'>
+  readonly #files: Pick<WorkspaceFiles, 'write' | 'stat'>
   readonly #committed: CommittedEvents | undefined
-  constructor(inner: Attachments, files: Pick<WorkspaceFiles, 'write'>, committed?: CommittedEvents) {
+  constructor(inner: Attachments, files: Pick<WorkspaceFiles, 'write' | 'stat'>, committed?: CommittedEvents) {
     this.#inner = inner
     this.#files = files
     this.#committed = committed
@@ -124,10 +128,20 @@ export class AttachmentsWithFiles implements Attachments {
         }),
       ),
     )
-    const failed = written.flatMap((w, i) =>
-      w.status === 'rejected' && !(w.reason instanceof WorkspaceError && w.reason.code === 'conflict') ? [`${files[i]![0]}: ${reason(w.reason)}`] : [],
+    const failed = await Promise.all(
+      written.map(async (w, i) => {
+        if (w.status === 'fulfilled') return undefined
+        const path = files[i]![0]
+        if (!(w.reason instanceof WorkspaceError && w.reason.code === 'conflict')) return `${path}: ${reason(w.reason)}`
+        const there = await this.#files.stat(ws, path).then(
+          (file) => (file ? undefined : 'a file or directory is in the way of this path'),
+          (err: unknown) => `could not read what is at this path: ${reason(err)}`,
+        )
+        return there && `${path}: ${there}`
+      }),
     )
-    if (failed.length) throw new Error(failed.join('; '))
+    const named = failed.filter((f): f is string => f !== undefined)
+    if (named.length) throw new Error(named.join('; '))
   }
 
   remove(owner: Owner, id: string): Promise<boolean> {
