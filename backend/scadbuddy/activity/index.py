@@ -12,7 +12,6 @@ import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from functools import partial
 from typing import Any
 
 from psycopg import Connection, errors, sql
@@ -264,6 +263,9 @@ class ActivityIndex:
         self.pool = pool
         self.events = events
         self.metrics = metrics
+        #: The rows the repair could not build from their source; each is logged and
+        #: counted once per process, and tried again at every pass.
+        self._unbuildable: set[str] = set()
 
     def upsert_in(
         self,
@@ -743,7 +745,8 @@ class ActivityIndex:
         finished: str = "r.finished_at",
     ) -> sql.Composed:
         return sql.SQL(
-            "SELECT {columns} FROM {table} r LEFT JOIN activity a ON a.id = {prefix} || {key}"
+            "SELECT {columns}, {prefix} || {key} AS repair_id"
+            " FROM {table} r LEFT JOIN activity a ON a.id = {prefix} || {key}"
             " WHERE (a.id IS NULL OR a.source = '')"
             " AND ({created} >= now() - make_interval(secs => %(window)s)"
             " OR {finished} >= now() - make_interval(secs => %(window)s))"
@@ -776,10 +779,22 @@ class ActivityIndex:
             # is held to commit, and one transaction over the whole pass would hold every
             # publisher up until its end.
             for row in found:
-                attribution = None if source.attribution is None else source.attribution(row)
-                restored += self.upsert_in(
-                    conn, partial(build, row), attribution=attribution, restore=True
-                )
+                activity_id = row.pop("repair_id")
+                try:
+                    built = build(row)
+                    attribution = None if source.attribution is None else source.attribution(row)
+                except Exception:
+                    # An open source row stays in the window, so it fails at every pass.
+                    if activity_id not in self._unbuildable:
+                        self._unbuildable.add(activity_id)
+                        logger.exception(
+                            "an activity row could not be built for its repair",
+                            extra={"activity_id": activity_id},
+                        )
+                        self._count_failure()
+                    continue
+                self._unbuildable.discard(activity_id)
+                restored += self.upsert_in(conn, built, attribution=attribution, restore=True)
         return restored
 
     async def get(self, activity_id: str) -> ActivityRow | None:
