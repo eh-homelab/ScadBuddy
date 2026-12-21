@@ -7,7 +7,7 @@
 #
 # Tag plus index digest, as the root Dockerfile pins its base. The golang tag is
 # go.work's `toolchain`; tools/go/CLAUDE.md lists the pins that move together.
-FROM --platform=$BUILDPLATFORM golang:1.26.9-bookworm@sha256:d9c68c2c51161e12fd77e4c6320687c9cd86e1af1e3ad6e6cd63ff970641453c AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e AS build
 ARG TARGETOS
 ARG TARGETARCH
 WORKDIR /src

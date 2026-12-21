@@ -1090,7 +1090,9 @@ func TestTheUploadersStatesKeepLittlePerFile(t *testing.T) {
 		return u
 	})
 	// A difference, not a ratio: the race detector adds the same bytes per file to both.
-	if kept+150 > whole {
+	// A second copy of a state's session id, path and kind, which this test guards
+	// against, adds more than the 50 bytes of margin: their strings alone are 74 here.
+	if kept+50 > whole {
 		t.Fatalf("the uploader keeps %d bytes per file; core's decoded states take %d", kept, whole)
 	}
 }

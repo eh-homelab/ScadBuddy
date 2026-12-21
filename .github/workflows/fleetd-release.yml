@@ -48,7 +48,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  GOTOOLCHAIN: go1.26.9+auto
+  GOTOOLCHAIN: go1.27.5+auto
 
 jobs:
   build:
