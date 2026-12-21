@@ -2248,8 +2248,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   an operation's `OperationAuthor` and an inventory operation's actor `run_id`; its `parent_id`
   is then the run's own row, `flow_run:<run id>` (`index.py` `FLOW_RUN_PREFIX`), which a later
   write that names no parent keeps (#11115). That row is the run's: `flows/store.py`
-  `FlowStore._announce` writes it (`flows/activity.py` `row_of`) with each write of the run's
-  row, with `reopen`, so a Reset opens it again. `api/activity.py` serves
+  `FlowStore._index` writes it (`flows/activity.py` `row_of`) with each write of the run's
+  row (from `_announce`, and from the sweep's `_follow_run`), with `reopen`, so a Reset opens it again. `api/activity.py` serves
   `/activity`, `/activity/facets` and `/activity/{id}`, and the realtime `activity` topic;
   both read everything, as the browser does. `/activity` with `subject` repeated (at most
   `MAX_SUBJECTS`, 200) reads each subject's newest `limit` rows in one query

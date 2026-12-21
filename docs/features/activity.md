@@ -91,7 +91,7 @@ the Filament tabs' box with its Scan button is `components/filament/ScanQueryBox
   (`backend/scadbuddy/activity/index.py` `upsert_in`; Go's copy
   `tools/go/core/internal/activity` `upsert`).
 - A flow run's own row (#11115): `flow_run:<run id>`, kind `flow_run`, written by
-  `backend/scadbuddy/flows/store.py` `FlowStore._announce` in the transaction of each write of
+  `backend/scadbuddy/flows/store.py` `FlowStore._index` (from `_announce` and the sweep's `_follow_run`) in the transaction of each write of
   the run's row, from `backend/scadbuddy/flows/activity.py` `row_of`. Its status follows the
   run (`terminated` is `cancelled`), and a Reset opens it again (`upsert_in` `reopen`). It
   names the run's starter (its principal, else `browser`, and an agent's session) and no
