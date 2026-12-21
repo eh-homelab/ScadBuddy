@@ -44,6 +44,8 @@ on:
       - .github/workflows/hot-path-e2e.yml
       # The whole backend (#4766 review): the fakes are tested against its LAN client.
       - backend/**
+      # The fakes job installs mosquitto through it (#11209).
+      - .github/scripts/apt-install.sh
       - "!**/CLAUDE.md"
       - "!**/AGENTS.md"
 
