@@ -202,6 +202,9 @@ sync pushes the spool's other fields but no supplier list.
 Routes: `POST /inventory/offers`, `PATCH /inventory/offers/{id}`, `POST
 .../archive`, `GET/POST /inventory/offers/{id}/prices`, `GET /inventory/items/{id}/offers`
 and `GET /inventory/suppliers/{id}/offers` (`api/inventory.py`).
+The item page's offer row has "Edit" (#8586): the SKU, link, pack size, pack unit and note,
+sent as a `PATCH` of the changed fields only. An emptied link or note is sent as null, which
+clears it.
 
 ### Purchasing
 
@@ -546,6 +549,9 @@ for a unit of a kind under `printer`, or one that already names a printer.
   and checked). A second call writes nothing (`python_stock.py:427` `give_back`).
 - **Count.** `count_item` zeroes the negative lots first. Then it takes the difference FIFO,
   or adds it to the newest lot. No lot keeps an offsetting negative balance (R-P2-15).
+  A lot's own count (`POST /inventory/lots/{id}/adjust`) writes one `adjust` move of the
+  difference at that lot's cost, and none when the count matches; the other lots keep their
+  stock. The item page's lot row has "Count" for it (#8586), with a note that is required.
 - **Re-cost.** `POST /inventory/lots/{id}/recost` ("Re-cost past uses") rewrites the cost
   of every `use`, `return` and `adjust` move of the lot to the lot's cost now. It answers
   each order item whose parts cost changed, with both figures (R-P2-31; `recost_lot`,
