@@ -638,7 +638,9 @@ toolServices.sessions = sessions
 // The panel's image uploads (#1941, attachments/crudStore.ts): the upload route, the
 // chat socket and sessions_send read them; unsent ones expire and are swept. A claimed one is
 // a workspace file too (attachments/files.ts, #8360).
-const attachments = new AttachmentsWithFiles(new CrudAttachmentStore(config.backendUrl, sessionImages, { fetch: crudFetch }), workspace)
+const attachments = new AttachmentsWithFiles(new CrudAttachmentStore(config.backendUrl, sessionImages, { fetch: crudFetch }), workspace, (id, logged, seqs) =>
+  sessions.events.committed(id, logged, seqs),
+)
 toolServices.attachments = attachments
 const stopAttachmentSweep = !role.http
   ? undefined

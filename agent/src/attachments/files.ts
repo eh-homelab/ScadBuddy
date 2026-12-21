@@ -1,4 +1,4 @@
-import type { Owner } from '../sessions/protocol.js'
+import { event, type Owner, type ServerEvent } from '../sessions/protocol.js'
 import type { WorkspaceFiles } from '../workspace/store.js'
 import type { AttachmentRef, Attachments, AttachmentView, ResolvedAttachment } from './store.js'
 import type { UserImage } from '../sessions/images.js'
@@ -16,11 +16,18 @@ export function attachmentPath(name: string): string {
   return `${ATTACHMENTS_DIR}/${name}`
 }
 
+/** Each attachment once by its workspace path: the same image attached twice is one file. */
+function byPath(attached: readonly ResolvedAttachment[]): Map<string, ResolvedAttachment> {
+  return new Map(attached.map((a) => [attachmentPath(a.blob.name), a]))
+}
+
 /** The text the model gets after the message: where the attached images are, then `context`. */
 export function withAttachmentNote(context: string | undefined, attached: readonly ResolvedAttachment[] | undefined): string | undefined {
   if (!attached?.length) return context
-  const paths = attached.map((a) => attachmentPath(a.blob.name)).join(', ')
-  const note = `The images attached to this message are also files of the session's workspace and working directory: ${paths}.`
+  const paths = [...byPath(attached).keys()].join(', ')
+  const note =
+    `The images attached to this message are also written to the session's workspace and working directory: ${paths}. ` +
+    "A path that is not there was refused by the workspace's caps."
   return context ? `${note}\n\n${context}` : note
 }
 
@@ -33,17 +40,23 @@ export function attachmentContext(
   return store instanceof AttachmentsWithFiles ? withAttachmentNote(context, attached) : context
 }
 
+/** Hands a session's committed events to its followers (`EventLog.committed`), as the panel's upload does. */
+export type CommittedEvents = (sessionId: string, events: readonly ServerEvent[], seqs: readonly number[]) => void
+
 /**
  * The staged attachments, whose `claim` also writes each image to the session's workspace
- * (`attachmentPath`). The two run apart: a refused write keeps the blob copy, and a failed
- * claim still writes the files. Either failure rejects the claim, naming what failed.
+ * (`attachmentPath`), each write with its `workspace.file` event, so the panel's Files list
+ * reads again. The two run apart: a refused write keeps the blob copy, and a failed claim still
+ * writes the files. Either failure rejects the claim, naming what failed.
  */
 export class AttachmentsWithFiles implements Attachments {
   readonly #inner: Attachments
   readonly #files: Pick<WorkspaceFiles, 'write'>
-  constructor(inner: Attachments, files: Pick<WorkspaceFiles, 'write'>) {
+  readonly #committed: CommittedEvents | undefined
+  constructor(inner: Attachments, files: Pick<WorkspaceFiles, 'write'>, committed?: CommittedEvents) {
     this.#inner = inner
     this.#files = files
+    this.#committed = committed
   }
 
   put(owner: Owner, image: UserImage): Promise<AttachmentView> {
@@ -57,18 +70,30 @@ export class AttachmentsWithFiles implements Attachments {
   async claim(sessionId: string, owner: Owner, attachments: readonly ResolvedAttachment[]): Promise<void> {
     if (attachments.length === 0) return
     const ws = { kind: 'session' as const, sessionId }
+    const committed = this.#committed
+    const files = [...byPath(attachments)]
     const [claimed, ...written] = await Promise.allSettled([
       this.#inner.claim(sessionId, owner, attachments),
-      ...attachments.map((a) =>
-        this.#files.write(ws, attachmentPath(a.blob.name), a.blob.bytes, {
+      ...files.map(([path, a]) =>
+        this.#files.write(ws, path, a.blob.bytes, {
           mediaType: a.blob.mediaType,
           source: { kind: 'attachment', attachment: a.id },
+          ...(committed
+            ? {
+                log: {
+                  events: (file) => [
+                    event({ type: 'workspace.file', sessionId, path: file.path, change: 'uploaded', by: owner, size: file.size, mediaType: file.mediaType, sha256: file.sha256 }),
+                  ],
+                  committed: (events, seqs) => committed(sessionId, events, seqs),
+                },
+              }
+            : {}),
         }),
       ),
     ])
     const failed = [
       ...(claimed?.status === 'rejected' ? [`the blobs: ${reason(claimed.reason)}`] : []),
-      ...written.flatMap((w, i) => (w.status === 'rejected' ? [`${attachmentPath(attachments[i]!.blob.name)}: ${reason(w.reason)}`] : [])),
+      ...written.flatMap((w, i) => (w.status === 'rejected' ? [`${files[i]![0]}: ${reason(w.reason)}`] : [])),
     ]
     if (failed.length) throw new Error(`attachments not all moved: ${failed.join('; ')}`)
   }

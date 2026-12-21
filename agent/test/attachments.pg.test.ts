@@ -3,7 +3,7 @@ import { Hono } from 'hono'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { AttachmentStore } from './support/sql/attachments.js'
 import { SessionFiles } from './support/sql/sessionFiles.js'
-import { attachmentPath, AttachmentsWithFiles } from '../src/attachments/files.js'
+import { attachmentPath, AttachmentsWithFiles, withAttachmentNote } from '../src/attachments/files.js'
 import type { Database } from './support/database.js'
 import { originPolicy } from '../src/http/origins.js'
 import { ATTACHMENTS_PATH, registerAttachmentRoutes } from '../src/routes/attachments.js'
@@ -366,6 +366,32 @@ describe.skipIf((skip !== undefined) || AGENT_SESSIONS_SKIP !== '')(`attachments
         expect(Buffer.from(file!.bytes).equals(PNG)).toBe(true)
         // The blob copy the transcript reloads by name is kept.
         expect(await m.blob(sessionId, NAME, browser)).toMatchObject({ mediaType: 'image/png' })
+      })
+
+      it('writes one file for an image attached twice, with its workspace.file event, and names its path once', async () => {
+        const files = new SessionFiles(db.sql)
+        const { session } = await m.start(browser, { origin: 'chat' })
+        const first = (await store.put(browser, image)).id
+        const second = (await store.put(browser, image)).id
+        const attached = await store.resolve(browser, [
+          { kind: 'attachment', id: first },
+          { kind: 'attachment', id: second },
+        ])
+        const writes: string[] = []
+        const counting: Pick<SessionFiles, 'write'> = {
+          write: (ws, path, bytes, options) => {
+            writes.push(path)
+            return files.write(ws, path, bytes, options)
+          },
+        }
+        const logged: ServerEvent[] = []
+        await new AttachmentsWithFiles(store, counting, (id, events) => {
+          if (id === session.id) logged.push(...events)
+        }).claim(session.id, browser, attached)
+        expect(writes).toEqual([attachmentPath(NAME)])
+        expect(logged).toMatchObject([{ type: 'workspace.file', path: attachmentPath(NAME), change: 'uploaded', sha256: sha(PNG) }])
+        const note = withAttachmentNote(undefined, attached)!
+        expect(note.split(attachmentPath(NAME))).toHaveLength(2)
       })
 
       it('keeps the blob copy when the workspace refuses the file, and the claim names the path', async () => {
