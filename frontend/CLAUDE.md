@@ -599,11 +599,11 @@ same way, `vite.config.ts`).
   the rest still picked; a Ctrl, Meta, Shift, Alt or non-primary click leaves the selection as it is. Once every
   place has loaded (`Loaded.complete`), a kept id no loaded place holds leaves the selection. The tab's links to the labels page pass its `location.search` as the history state `back`, which
   `LabelsPage` `locationsBack` returns to. Tests `LocationsTab.labels.test.tsx`. The labels page also takes `?locations=<id>,<id>`
-  (`CodeLabel`; a place that cannot be read is named and the rest are drawn; `?types=`, `?items=` and `?kinds=` draw spool type, item and kind labels the same way, #7169;
+  (`CodeLabel`; a place that cannot be read is named and the rest are drawn; `?types=`, `?items=`, `?kinds=` and `?units=` draw spool type, item, kind and unit labels the same way, #7169, #8419; a spool's unit is named as unread, since its spool has the label;
   `labelSheet.ts` `httpsOrigin`, `labelBase` and `locationPayload`: the QR of every code label is
   `<base>/x/<code>`, and a payload over 84 bytes is refused with an alert). The printer mode and the
   code-label mode each draw at most `MAX_LABELS` (100) labels, as spool labels do, and none past it
-  (#7081); the code-label mode counts `?locations=`, `?types=`, `?items=` and `?kinds=` together.
+  (#7081); the code-label mode counts `?locations=`, `?types=`, `?items=`, `?kinds=` and `?units=` together.
   The spool and type pages' section "Files, links and properties" (on the spool page, anchor `#files-and-links`) holds
   `components/entities/PropertiesPanel.tsx` (#7026), which lists only the keys the form above it does not show: the spool and type pages and a catalog row's edit form pass `hideKeys={definedKeys(schema)}` (#8227), and the item page passes it while it edits; `lib/filamentSearch.ts` `propertyTexts` makes
   search match property values.
@@ -728,7 +728,7 @@ same way, `vite.config.ts`).
   `POST /tags/reads`, which opens what the tag names: the spool that holds it (`KnownTag`), the
   thing a typed code or `scadbuddy:spool:<id>` text in its records names (`next` `open_code`,
   `resolved` in the `/codes/{code}` shape; `components/filament/scan/CodeCard.tsx`, with
-  `lib/resolvedCode.ts` for the label "Place L-4" / "Spool S-142" / "Type T-4" / "Item I-7" / "Kind K-3" and the target page; a kind opens `inventoryPaths.kind`), or the
+  `lib/resolvedCode.ts` for the label "Place L-4" / "Spool S-142" / "Type T-4" / "Item I-7" / "Kind K-3" / "Unit U-2" and the target page; a kind opens `inventoryPaths.kind`, a unit `inventoryPaths.unit`), or the
   New tag card. Every reader on the page (Web NFC, `ScanCode`'s camera or photo, `UseMyPhone`)
   hands its read to one router (#9825, `components/filament/scan/scanRouter.ts`
   `useScanRouterState`, over `lib/scanOutcome.ts` `hitOfTagRead`, `hitOfCodeScan` and
