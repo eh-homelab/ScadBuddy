@@ -159,11 +159,18 @@ it('under StrictMode, cancels nothing until the real unmount, then cancels its c
 
 it('cancels a call that starts after it unmounted, and ignores a failed cancel', async () => {
   let answer: () => void = () => {}
+  // The text shows before the start reaches the mock; `answer` is set only once it has.
+  let reached: () => void = () => {}
+  const started = new Promise<void>((resolve) => (reached = resolve))
   const cancels: string[] = []
   server.use(
     http.post(
       '*/api/v1/devices/:id/calls',
-      () => new Promise<Response>((resolve) => (answer = () => resolve(HttpResponse.json({ call_id: 'c9' }, { status: 202 })))),
+      () =>
+        new Promise<Response>((resolve) => {
+          answer = () => resolve(HttpResponse.json({ call_id: 'c9' }, { status: 202 }))
+          reached()
+        }),
     ),
     http.post('*/api/v1/devices/calls/:id/cancel', ({ params }) => {
       cancels.push(String(params.id))
@@ -172,6 +179,7 @@ it('cancels a call that starts after it unmounted, and ignores a failed cancel',
   )
   const { unmount } = render(<DeviceCall deviceId={PHONE.id} method="nfc.read" />)
   await screen.findByText('Asking the phone…')
+  await started
   unmount()
   answer()
   await waitFor(() => expect(cancels).toEqual(['c9']))
