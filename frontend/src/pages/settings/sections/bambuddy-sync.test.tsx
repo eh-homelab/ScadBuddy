@@ -561,7 +561,10 @@ describe('Filament sync (#6265)', () => {
     const { user } = renderSettingsSection(<FilamentSync />, { route: '/settings/bambuddy/filament-sync' })
     await seeded()
     const filament = region('Filament sync')
-    await user.click(await within(filament).findByRole('switch', { name: 'RFID override mode' }))
+    const override = await within(filament).findByRole('switch', { name: 'RFID override mode' })
+    // The switch is off until the RFID status is read.
+    await waitFor(() => expect(override).toBeEnabled())
+    await user.click(override)
     await waitFor(() => expect(sent).toEqual({ enabled: true }))
     expect(await within(filament).findByText('Bambuddy no longer adds unknown RFID spools')).toBeInTheDocument()
     expect(within(filament).getByRole('switch', { name: 'RFID override mode' })).toBeChecked()
@@ -698,7 +701,10 @@ describe('the sync pass history (#6905)', () => {
     expect(rows[3]).toHaveTextContent('Skipped: nothing was set to go to Bambuddy.')
     expect(within(region('Filament sync')).getByText('Every pass, failed ones too, kept for 30 days.')).toBeInTheDocument()
 
-    await user.click(within(region('Filament sync')).getByRole('button', { name: 'Show older passes' }))
+    const showOlder = within(region('Filament sync')).getByRole('button', { name: 'Show older passes' })
+    // The button is off while the list is read again for the status's last pass.
+    await waitFor(() => expect(showOlder).toBeEnabled())
+    await user.click(showOlder)
     await waitFor(() => expect(within(list).getAllByRole('listitem')).toHaveLength(14))
     expect(within(region('Filament sync')).queryByRole('button', { name: 'Show older passes' })).not.toBeInTheDocument()
   })
@@ -757,6 +763,8 @@ describe('the sync pass history (#6905)', () => {
       await seeded()
       await passes()
       const showOlder = () => within(region('Filament sync')).getByRole('button', { name: 'Show older passes' })
+      // The button is off while the list is read again for the status's last pass.
+      await waitFor(() => expect(showOlder()).toBeEnabled())
       await user.click(showOlder())
       expect(showOlder()).toBeDisabled()
       await user.click(within(region('Filament sync')).getByRole('button', { name: 'Sync now' }))

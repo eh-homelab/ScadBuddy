@@ -223,8 +223,8 @@ describe('the label template (#7157)', () => {
     const ids = Array.from({ length: 22 }, (_, i) => `s${i}`).join(',')
     renderPage(<LabelsPage />, { route: `/filament/labels?ids=${ids}` })
     await waitFor(() => expect(screen.getAllByTestId('print-label')).toHaveLength(22))
-    // 21 a sheet: two pages.
-    expect(document.querySelectorAll('#label-print-root > [data-sheet-page]')).toHaveLength(2)
+    // 21 a sheet: two pages, once the label templates are read.
+    await waitFor(() => expect(document.querySelectorAll('#label-print-root > [data-sheet-page]')).toHaveLength(2))
     expect(screen.queryByRole('radio', { name: 'Sheet' })).toBeNull()
     expect(document.querySelector('style')?.textContent).toContain('size: 210mm 297mm')
   })
