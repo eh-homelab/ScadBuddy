@@ -488,7 +488,7 @@ export class ChatConnection {
           }
           // Before the turn starts, so its first browser_* call already finds this tab.
           this.pairTab(id)
-          await writeBeforeSend(this.attachments, id, this.principal, attached, (m) => this.log(`chat: ${m}`))
+          await writeBeforeSend(this.attachments, () => this.sessions.maySend(id, this.principal), id, this.principal, attached, (m) => this.log(`chat: ${m}`))
           // While a turn runs, the message waits in the session's queue (#6386): its `session.queue` event says so.
           await otelContext.with(parent, () => this.sessions.send(id, this.principal, message.text, { context: noted, ...images, ...tagScans, queue: true }))
           await this.claim(id, attached)

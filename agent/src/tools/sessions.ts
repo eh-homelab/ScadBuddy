@@ -536,7 +536,7 @@ export const sessionTools: Tool[] = [
       const bare = await withoutBackground(ctx, sessions)
       const tagScans = tagScanRefs(tag_scans)
       const noted = attachmentContext(ctx.attachments, undefined, resolved?.attached)
-      await writeBeforeSend(ctx.attachments, session_id, owner, resolved?.attached, (m) => console.error(`sessions_send: ${m}`))
+      await writeBeforeSend(ctx.attachments, () => sessions.maySend(session_id, owner), session_id, owner, resolved?.attached, (m) => console.error(`sessions_send: ${m}`))
       const turn = await refusals(() =>
         sessions.send(session_id, owner, text, {
           tiers: ctx.principal.tiers,

@@ -3,7 +3,7 @@ import { Hono } from 'hono'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { AttachmentStore } from './support/sql/attachments.js'
 import { SessionFiles } from './support/sql/sessionFiles.js'
-import { attachmentPath, AttachmentsWithFiles, withAttachmentNote } from '../src/attachments/files.js'
+import { attachmentPath, AttachmentsWithFiles, withAttachmentNote, writeBeforeSend } from '../src/attachments/files.js'
 import type { Database } from './support/database.js'
 import { originPolicy } from '../src/http/origins.js'
 import { ATTACHMENTS_PATH, registerAttachmentRoutes } from '../src/routes/attachments.js'
@@ -451,6 +451,16 @@ describe.skipIf((skip !== undefined) || AGENT_SESSIONS_SKIP !== '')(`attachments
         const failing: typeof store = Object.assign(Object.create(store) as typeof store, { claim: () => Promise.reject(new Error('the blob store is down')) })
         await expect(new AttachmentsWithFiles(failing, files).claim(session.id, browser, attached)).rejects.toThrow('the blobs: the blob store is down')
         expect((await files.read({ kind: 'session', sessionId: session.id }, attachmentPath(NAME)))?.sha256).toBe(sha(PNG))
+      })
+
+      it('writes nothing before a send that the session refuses its caller', async () => {
+        const files = new SessionFiles(db.sql)
+        const { session } = await m.start(browser, { origin: 'chat' })
+        const attached = await store.resolve(browser, [{ kind: 'attachment', id: (await store.put(browser, image)).id }])
+        const logged: string[] = []
+        await writeBeforeSend(new AttachmentsWithFiles(store, files), () => m.maySend(session.id, agentA), session.id, browser, attached, (l) => logged.push(l))
+        expect(await files.read({ kind: 'session', sessionId: session.id }, attachmentPath(NAME))).toBeUndefined()
+        expect(logged).toEqual([])
       })
 
       it('keeps a file already at the path: an image attached again neither replaces it nor logs it again', async () => {

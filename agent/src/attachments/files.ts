@@ -42,16 +42,20 @@ export function attachmentContext(
 
 /**
  * `store.writeFiles` before a send to a session that exists, so the turn's first file tool
- * finds the files; a failure is logged, and `claim` tries the writes again.
+ * finds the files; a failure is logged, and `claim` tries the writes again. It writes only
+ * once `maySend` passes, so a principal the send refuses writes nothing; that refusal is
+ * left to the send.
  */
 export async function writeBeforeSend(
   store: Attachments | undefined,
+  maySend: () => Promise<void>,
   sessionId: string,
   owner: Owner,
   attached: readonly ResolvedAttachment[] | undefined,
   log: (message: string) => void,
 ): Promise<void> {
   if (!store?.writeFiles || !attached?.length) return
+  if (!(await maySend().then(() => true, () => false))) return
   await store.writeFiles(sessionId, owner, attached).catch((err: unknown) => {
     log(`session ${sessionId}: could not write its attachments before the send: ${reason(err)}`)
   })
