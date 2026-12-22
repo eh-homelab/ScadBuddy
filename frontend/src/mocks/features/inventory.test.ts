@@ -209,6 +209,17 @@ describe('inventory mock', () => {
     expect(statuses.find((s) => s.id === 'returned')?.label).toBe('Returned to supplier')
   })
 
+  it("answers a status-less label to an unknown or system kind as Go does: 404, then 409 (#11347)", async () => {
+    expect(await refusal(inventoryApi.patchMoveKind('no-such-kind', { unit_status_label: 'On loan' }))).toEqual({
+      status: 404,
+      type: `${INVENTORY_PROBLEM}move_kind_not_found`,
+    })
+    expect(await refusal(inventoryApi.patchMoveKind('sell', { unit_status_label: 'On loan' }))).toEqual({
+      status: 409,
+      type: `${INVENTORY_PROBLEM}move_kind_system`,
+    })
+  })
+
   it('normalizes a seeded offer pack too', () => {
     expect(seedOffer({ item_id: INVENTORY.HOOK, supplier_id: SUPPLIER.AMAZON, sku: 'X', pack_size: '10.50' }).pack_size).toBe('10.5')
   })
