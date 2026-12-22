@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/credshape"
 )
 
 // MaxValueRunes is the longest string value or log line answered; a longer one is cut.
@@ -43,28 +45,45 @@ type rule struct {
 	with string
 }
 
-// rules are applied in order. Each keeps what names the secret and replaces only its value.
+// secretValue is a value named by a key that holds a secret word, with any prefix or suffix
+// (db_password, x-api-key, set-cookie), as key=value, "key": "value" (its quotes escaped or
+// not) or a header line; an auth scheme before the value (Authorization: Bearer …) is kept.
+var secretValue = regexp.MustCompile(`(?i)(\b[A-Za-z0-9_.-]*(?:password|passwd|pwd|secret|token|api[_-]?key|` +
+	`access[_-]?(?:key|code)|authorization|cookie|credential|signature|private[_-]?key)[A-Za-z0-9_.-]*` +
+	`(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?(?:(?:bearer|basic|token)\s+)?)([^\s"'\\&,;(){}\[\]<>]+)`)
+
+// tokenCount is a key that counts tokens (input_tokens, max_tokens, token_count): its number
+// is not a secret.
+var tokenCount = regexp.MustCompile(`(?i)tokens|token_count`)
+
+var digits = regexp.MustCompile(`^[0-9]+$`)
+
+// rules are applied after secretValue, in order. Each keeps what names the secret and replaces
+// only its value. credshape's shapes (provider keys by their prefixes) are applied after them.
 var rules = []rule{
-	// A secret named by its key, as key=value, "key": "value" or a header line. An auth scheme
-	// before the value (Authorization: Bearer …) is kept.
-	{regexp.MustCompile(`(?i)\b((?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?(?:key|code)|` +
-		`authorization|cookie|credential|signature|private[_-]?key)s?` + `["']?\s*[:=]\s*["']?(?:(?:bearer|basic)\s+)?)[^\s"'&,;}]+`), "${1}" + Redacted},
-	{regexp.MustCompile(`(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]+`), "$1 " + Redacted},
-	{regexp.MustCompile(`\b(sb(?:svc|pat|mcp|dev)_)[A-Za-z0-9_-]+`), "${1}" + Redacted},
+	{regexp.MustCompile(`(?i)\b(bearer)\s+[A-Za-z0-9._~+/=-]{8,}`), "$1 " + Redacted},
+	{regexp.MustCompile(`\b(sb(?:svc|pat|mcp|dev)_)[A-Za-z0-9_.-]+`), "${1}" + Redacted},
 	{regexp.MustCompile(`\bsk-ant-[A-Za-z0-9_-]+`), "sk-ant-" + Redacted},
-	{regexp.MustCompile(`\b(gh[pousr]_|github_pat_)[A-Za-z0-9_]{16,}`), "${1}" + Redacted},
 	{regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*`), Redacted},
 	{regexp.MustCompile(`(__Host-scadbuddy_[a-z_]+=)[^;\s"',]+`), "${1}" + Redacted},
-	{regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://)[^/\s:@]+:[^/\s@]+@`), "${1}" + Redacted + "@"},
+	// Any userinfo of a URL: user:password, :password, or a token alone.
+	{regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://)[^/\s@]+@`), "${1}" + Redacted + "@"},
 	{regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}`), "[email]"},
 }
 
 // Redact replaces the secrets and email addresses in s, then cuts it to MaxValueRunes.
 func Redact(s string) string {
+	s = secretValue.ReplaceAllStringFunc(s, func(m string) string {
+		sub := secretValue.FindStringSubmatch(m)
+		if digits.MatchString(sub[2]) && tokenCount.MatchString(sub[1]) {
+			return m
+		}
+		return sub[1] + Redacted
+	})
 	for _, r := range rules {
 		s = r.re.ReplaceAllString(s, r.with)
 	}
-	return cut(s)
+	return cut(credshape.Redact(s))
 }
 
 func cut(s string) string {

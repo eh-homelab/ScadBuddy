@@ -160,6 +160,11 @@ func traceQuery(q url.Values) (string, []httpx.Issue) {
 	for _, a := range attrs {
 		key, value, ok := strings.Cut(a, "=")
 		m := attributeKey.FindStringSubmatch(key)
+		if ok && m != nil && SecretKey(m[2]) {
+			// A match on a secret's value would tell whether a guess is right.
+			issues = append(issues, issue("attribute", "an attribute whose key names a secret cannot be searched"))
+			continue
+		}
 		if !ok || m == nil || len([]rune(value)) > TextMax {
 			issues = append(issues, issue("attribute", "an attribute filter is key=value, the key letters, digits, _ . and -, with an optional span. or resource. before it"))
 			continue

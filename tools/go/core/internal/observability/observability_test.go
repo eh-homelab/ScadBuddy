@@ -113,6 +113,8 @@ func TestATraceSearchRefusesWhatItCannotBuild(t *testing.T) {
 		"?since=yesterday",
 		"?since=2026-12-21T13:00:00Z",
 		"?name=" + strings.Repeat("a", TextMax+1),
+		"?attribute=http.request.header.authorization=Bearer%20x",
+		"?attribute=span.db.password=x",
 	} {
 		if rec := serve(t, r, "/api/v1/observability/traces"+path); rec.Code != http.StatusUnprocessableEntity {
 			t.Errorf("%s: %d %s", path, rec.Code, rec.Body)
@@ -180,8 +182,8 @@ func TestALogSearchIsBuiltFromFiltersAndKeptInsideScadBuddy(t *testing.T) {
 	loki, u := newStore(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"data":{"result":[
 			{"stream":{"service_name":"bambuddy"},"values":[["3000","not ours"]]},
-			{"stream":{"service_name":"scadbuddy-core","detected_level":"ERROR","trace_id":"d305","k8s_pod_name":"p1"},"values":[["1000","old"],["4000","Authorization: Bearer eyJhbGciOi.eyJzdWIiOi.c2ln"]]},
-			{"stream":{"service_name":"scadbuddy","detected_level":"info","pod":"p2"},"values":[["2000","set __Host-scadbuddy_session=abc; path=/"]]}]}}`))
+			{"stream":{"service_name":"scadbuddy-core","detected_level":"ERROR","trace_id":"d305","k8s_pod_name":"p1"},"values":[["1000","say \"hi\" old"],["4000","say \"hi\" Authorization: Bearer eyJhbGciOi.eyJzdWIiOi.c2ln"],["5000","x token=say \"hi\""]]},
+			{"stream":{"service_name":"scadbuddy","detected_level":"info","pod":"p2"},"values":[["2000","say \"hi\" set __Host-scadbuddy_session=abc; path=/"]]}]}}`))
 	})
 	r := &Reader{Settings: Settings{Loki: u, LokiTenant: "fake"}}
 	rec := serve(t, r, "/api/v1/observability/logs?service=scadbuddy-core&contains=say%20%22hi%22&level=Warning&trace_id=D305&limit=2&since=2026-12-21T11:00:00Z&until=2026-12-21T11:30:00Z")
@@ -199,10 +201,10 @@ func TestALogSearchIsBuiltFromFiltersAndKeptInsideScadBuddy(t *testing.T) {
 	if len(got.Lines) != 2 || !got.More {
 		t.Fatalf("%+v", got)
 	}
-	if l := got.Lines[0]; l.Service != "scadbuddy-core" || l.Level != "ERROR" || l.Line != "Authorization: Bearer "+Redacted || l.TraceID != "d305" || l.Pod != "p1" {
+	if l := got.Lines[0]; l.Service != "scadbuddy-core" || l.Level != "ERROR" || l.Line != `say "hi" Authorization: Bearer `+Redacted || l.TraceID != "d305" || l.Pod != "p1" {
 		t.Fatalf("newest %+v", l)
 	}
-	if l := got.Lines[1]; l.Line != "set __Host-scadbuddy_session="+Redacted+"; path=/" || l.Pod != "p2" {
+	if l := got.Lines[1]; l.Line != `say "hi" set __Host-scadbuddy_session=`+Redacted+"; path=/" || l.Pod != "p2" {
 		t.Fatalf("next %+v", l)
 	}
 }
@@ -246,11 +248,19 @@ func TestRedact(t *testing.T) {
 		"api_key=abc&x=1":                             "api_key=" + Redacted + "&x=1",
 		"input_tokens=1200 max_tokens=5":              "input_tokens=1200 max_tokens=5",
 		"key sk-ant-api03-abcDEF_12":                  "key sk-ant-" + Redacted,
-		"push ghp_" + strings.Repeat("a", 36) + " ok": "push ghp_" + Redacted + " ok",
+		"push ghp_" + strings.Repeat("a", 36) + " ok": "push " + Redacted + " ok",
+		"sbsvc_0123456789abcdef.AbC-_x":               "sbsvc_" + Redacted,
+		`{\"db_password\": \"hunter2\"}`:              `{\"db_password\": \"` + Redacted + `\"}`,
+		"x-api-key: k1 access_code=12345678":          "x-api-key: " + Redacted + " access_code=" + Redacted,
+		`"completion_tokens": 30`:                     `"completion_tokens": 30`,
+		userinfo("redis", "", "pw") + "cache:6379":    "redis://" + Redacted + "@cache:6379",
+		"https://tok@github.com/x":                    "https://" + Redacted + "@github.com/x",
+		"key AK" + "IAABCDEFGHIJKLMNOP here":          "key " + Redacted + " here",
+		"a basic setup":                               "a basic setup",
 		"sbpat_xyz and sbmcp_q-1":                     "sbpat_" + Redacted + " and sbmcp_" + Redacted,
 		"mail someone@example.com now":                "mail [email] now",
 		userinfo("amqp", "guest", "guest") + "mq":     "amqp://" + Redacted + "@mq",
-		"plain text": "plain text",
+		"plain text":                                  "plain text",
 	} {
 		if got := Redact(in); got != want {
 			t.Errorf("Redact(%q) = %q, want %q", in, got, want)
@@ -268,5 +278,16 @@ func TestRedact(t *testing.T) {
 		if SecretKey(key) != secret {
 			t.Errorf("SecretKey(%q) = %v", key, !secret)
 		}
+	}
+}
+
+func TestALogSearchDoesNotMatchWhatRedactionHides(t *testing.T) {
+	_, u := newStore(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"data":{"result":[{"stream":{"service_name":"scadbuddy-core"},"values":[["1000","login password=hunter2"]]}]}}`))
+	})
+	r := &Reader{Settings: Settings{Loki: u}}
+	got := decode[LogSearch](t, serve(t, r, "/api/v1/observability/logs?contains=hunter&limit=1"))
+	if len(got.Lines) != 0 || got.More {
+		t.Fatalf("a guess at a redacted secret is answered: %+v", got)
 	}
 }

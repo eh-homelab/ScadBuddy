@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/httpx"
@@ -415,12 +416,19 @@ func (r *Reader) searchLogs(w http.ResponseWriter, req *http.Request) {
 			continue
 		}
 		for _, v := range s.Values {
+			line := Redact(v[1])
+			// A line that holds contains only before redaction is left out, so a search cannot
+			// tell whether a guessed secret is in a line.
+			if contains := q.Get("contains"); contains != "" && !strings.Contains(line, contains) {
+				continue
+			}
 			out.Lines = append(out.Lines, LogLine{Time: unixNano(v[0]), Service: service,
-				Level: firstOf(s.Stream, "detected_level", "level", "severity_text"), Line: Redact(v[1]),
+				Level: firstOf(s.Stream, "detected_level", "level", "severity_text"), Line: line,
 				TraceID: s.Stream["trace_id"], SpanID: s.Stream["span_id"], Pod: firstOf(s.Stream, "k8s_pod_name", "pod")})
 		}
 	}
 	sort.SliceStable(out.Lines, func(i, j int) bool { return out.Lines[i].Time.After(out.Lines[j].Time) })
+	// Counted after the lines left out above, so more says nothing of them either.
 	out.More = len(out.Lines) >= limit
 	if len(out.Lines) > limit {
 		out.Lines = out.Lines[:limit]
