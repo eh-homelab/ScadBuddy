@@ -191,8 +191,8 @@ export const observabilityTools = [
     label: 'Query a metric',
     description:
       "Reads one of ScadBuddy's metrics by filters; core builds the PromQL and answers it as `query`. `labels` " +
-      "filter series, each `key=value`, `key!=value`, `key=~regex` or `key!~regex` (judged on the values as " +
-      'metric_list answers them). `fn` applies over `range` (5m by default, at most 1h): `rate` or `increase` for a ' +
+      "filter series, each `key=value`, `key!=value`, `key=~regex` or `key!~regex` (judged on each value with " +
+      'its secrets redacted, as metric_list shows them, but whole). `fn` applies over `range` (5m by default, at most 1h): `rate` or `increase` for a ' +
       'counter, `avg_over_time`, `max_over_time`, `min_over_time` or `delta` for a gauge, and `quantile` (with ' +
       "`quantile` 0 to 1) for a histogram's `_bucket` metric, such as p95 latency. `agg` (sum, avg, max, min, count) " +
       'joins the series, grouped `by` labels. By default it answers each series over the window, points at most ' +

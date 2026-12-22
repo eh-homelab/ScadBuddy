@@ -166,15 +166,34 @@ func noSearch(store string) *httpx.Problem {
 // other answer but 200 is a 502 that names the store and its status, never its body.
 func (r *Reader) get(ctx context.Context, store string, base *url.URL, path string, query url.Values,
 	header http.Header, out any) (notFound bool, p *httpx.Problem) {
+	return r.ask(ctx, http.MethodGet, store, base, path, query, header, out)
+}
+
+// postForm is get with query sent as a form body, for a query too long for a URL.
+func (r *Reader) postForm(ctx context.Context, store string, base *url.URL, path string, query url.Values,
+	header http.Header, out any) (notFound bool, p *httpx.Problem) {
+	return r.ask(ctx, http.MethodPost, store, base, path, query, header, out)
+}
+
+func (r *Reader) ask(ctx context.Context, method, store string, base *url.URL, path string, query url.Values,
+	header http.Header, out any) (notFound bool, p *httpx.Problem) {
 	u := *base
 	u.Path = strings.TrimRight(u.Path, "/") + path
-	u.RawQuery = query.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	var body io.Reader
+	if method == http.MethodGet {
+		u.RawQuery = query.Encode()
+	} else {
+		body = strings.NewReader(query.Encode())
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), body)
 	if err != nil {
 		return false, &httpx.Problem{Status: http.StatusInternalServerError, Detail: "the " + store + " request could not be built"}
 	}
 	for k, v := range header {
 		req.Header[k] = v
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
 	req.Header.Set("Accept", "application/json")
 	res, err := r.client().Do(req)
