@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from time import monotonic
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, overload
 
 from pydantic import BaseModel
 
@@ -182,19 +182,27 @@ def _saved_or(saved: int | None, own: int) -> int:
     return own if saved is None else saved
 
 
-def store_usage(bundle: StoreBundle, config: Config, *, max_age: float = 0) -> StoreUsage:
+@overload
+def store_usage(bundle: StoreBundle, config: Config) -> StoreUsage: ...
+
+
+@overload
+def store_usage(bundle: StoreBundle, config: Config, *, max_age: float) -> StoreUsage | None: ...
+
+
+def store_usage(bundle: StoreBundle, config: Config, *, max_age: float = 0) -> StoreUsage | None:
     """The store's totals: an aggregate over every index row for a content store, a walk
     of the tree for the local backend. A caller that asks often (the `/metrics` scrape)
     passes `max_age` to reuse a read that recent. A process runs one read at a time; a
-    caller with `max_age` that finds a read in progress gets the last value, so slow reads
-    do not pile up behind the scraper's retries."""
+    caller with `max_age` that finds a read in progress gets the last value at once, or
+    None when no read has finished, so a slow read does not hold a thread per scrape. A
+    caller without `max_age` waits its turn and reads."""
     if max_age:
         last = bundle.last_usage
         if last is not None and monotonic() - last[0] < max_age:
             return last[1]
-        if not bundle.usage_lock.acquire(blocking=last is None):
-            assert last is not None
-            return last[1]
+        if not bundle.usage_lock.acquire(blocking=False):
+            return None if last is None else last[1]
         last = bundle.last_usage
         if last is not None and monotonic() - last[0] < max_age:
             bundle.usage_lock.release()

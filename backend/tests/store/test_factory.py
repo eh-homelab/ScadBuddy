@@ -21,7 +21,13 @@ from scadbuddy.store.backends import build_backend
 from scadbuddy.store.bambuddy import RenderSettingsSource
 from scadbuddy.store.cache import CachedBlobStore
 from scadbuddy.store.content import StoreUsage
-from scadbuddy.store.factory import RECOVER_LOCAL_SQL, build_store, store_health, store_usage
+from scadbuddy.store.factory import (
+    RECOVER_LOCAL_SQL,
+    StoreBundle,
+    build_store,
+    store_health,
+    store_usage,
+)
 from scadbuddy.store.index import BlobIndex, Pool
 from scadbuddy.store.local import LocalBlobStore
 from scadbuddy.store.s3 import S3ContentBackend
@@ -90,6 +96,13 @@ async def test_local_is_phase_one_exactly(tmp_path: Path, pool: Pool) -> None:
     await bundle.aclose()
 
 
+def _scraped(bundle: StoreBundle, config: Config) -> StoreUsage:
+    """The usage a scrape gets once a read has finished."""
+    usage = store_usage(bundle, config, max_age=60)
+    assert usage is not None
+    return usage
+
+
 async def test_the_local_walk_is_reused_within_max_age_for_the_scraper(
     tmp_path: Path, pool: Pool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -98,13 +111,13 @@ async def test_the_local_walk_is_reused_within_max_age_for_the_scraper(
     now = [1000.0]
     monkeypatch.setattr(factory, "monotonic", lambda: now[0])
     (bundle.blobs.dir_for("a") / "m").write_bytes(b"12345")
-    assert store_usage(bundle, config, max_age=60).count == 1
+    assert _scraped(bundle, config).count == 1
     (bundle.blobs.dir_for("b") / "m").write_bytes(b"1")
     now[0] += 59
-    assert store_usage(bundle, config, max_age=60).count == 1  # the last walk
+    assert _scraped(bundle, config).count == 1  # the last walk
     assert store_usage(bundle, config).count == 2  # no max age: walked now
     now[0] += 61
-    assert store_usage(bundle, config, max_age=60).bytes == 6
+    assert _scraped(bundle, config).bytes == 6
     await bundle.aclose()
 
 
@@ -137,12 +150,12 @@ async def test_a_content_stores_read_is_reused_within_max_age_for_the_scraper(
     monkeypatch.setattr(bundle, "content", content)
     now = [1000.0]
     monkeypatch.setattr(factory, "monotonic", lambda: now[0])
-    assert store_usage(bundle, config, max_age=60).count == 1
+    assert _scraped(bundle, config).count == 1
     now[0] += 59
-    assert store_usage(bundle, config, max_age=60).count == 1  # the last read
+    assert _scraped(bundle, config).count == 1  # the last read
     assert store_usage(bundle, config).count == 2  # no max age: read now
     now[0] += 61
-    assert store_usage(bundle, config, max_age=60).count == 3
+    assert _scraped(bundle, config).count == 3
     assert content.reads == 3
     await bundle.aclose()
 
@@ -169,11 +182,38 @@ async def test_a_scrape_during_a_read_gets_the_last_value_and_starts_no_read(
     first = threading.Thread(target=store_usage, args=(bundle, config), kwargs={"max_age": 60})
     first.start()
     assert reading.wait(10)
-    assert store_usage(bundle, config, max_age=60).count == 0  # the last value, at once
+    assert _scraped(bundle, config).count == 0  # the last value, at once
     assert reads[0] == 1
     release.set()
     first.join(10)
-    assert store_usage(bundle, config, max_age=60).count == 1  # the finished read
+    assert _scraped(bundle, config).count == 1  # the finished read
+    assert reads[0] == 1
+    await bundle.aclose()
+
+
+async def test_a_scrape_during_the_first_read_gets_no_value_and_starts_no_read(
+    tmp_path: Path, pool: Pool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A scrape that waits for the first read holds an executor thread until it ends."""
+    config, bundle = _build(tmp_path, pool, "local", RenderStoreSettings())
+    reading, release = threading.Event(), threading.Event()
+    reads = [0]
+
+    def slow_read(_bundle: object, _config: Config) -> StoreUsage:
+        reads[0] += 1
+        reading.set()
+        assert release.wait(10)
+        return _usage(reads[0])
+
+    monkeypatch.setattr(factory, "_read_usage", slow_read)
+    first = threading.Thread(target=store_usage, args=(bundle, config), kwargs={"max_age": 60})
+    first.start()
+    assert reading.wait(10)
+    assert store_usage(bundle, config, max_age=60) is None  # at once: the read is still held
+    assert reads[0] == 1
+    release.set()
+    first.join(10)
+    assert _scraped(bundle, config).count == 1  # the finished read
     assert reads[0] == 1
     await bundle.aclose()
 
