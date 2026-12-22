@@ -819,6 +819,13 @@ func TestStockIsReturnedAndReplaced(t *testing.T) {
 		"details": map[string]any{"to": "Sam"}}); got["unit"].(map[string]any)["status"] != "lent" {
 		t.Fatalf("%v", got)
 	}
+	// One unit named twice in other cases is refused, so it cannot be replaced twice in one move.
+	f.refused("inventory.ItemMove", 422, "bad_input", p("item_id", nozzle), map[string]any{"kind": "replaced",
+		"replaces_unit_ids": []string{strings.ToUpper(other), other}})
+	// Set back in stock by its status, the lent unit keeps its unreversed move but is not replaced.
+	f.call("inventory.UnitStatus", 200, p("unit_id", other), map[string]any{"status": "in_stock"})
+	f.refused("inventory.ItemMove", 409, "not_replaceable", p("item_id", nozzle), map[string]any{"kind": "replaced",
+		"replaces_unit_ids": []string{other}})
 	if got := f.call("inventory.MoveKindUpdate", 200, p("move_kind_id", "lent"), map[string]any{"label": "Loaned"}); got["label"] != "Loaned" {
 		t.Fatalf("%v", got)
 	}

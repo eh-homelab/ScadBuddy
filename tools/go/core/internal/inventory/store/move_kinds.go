@@ -701,18 +701,21 @@ func inUnits(ctx context.Context, tx pgx.Tx, item wire.Item, k wire.MoveKind, in
 		if len(in.ReplacesUnitIDs) == 0 || len(in.ReplacesUnitIDs) > 100 {
 			return wire.MoveInResult{}, badInput("replaces_unit_ids names 1 to 100 units")
 		}
-		for i, raw := range in.ReplacesUnitIDs {
+		seen := make([]string, 0, len(in.ReplacesUnitIDs))
+		for _, raw := range in.ReplacesUnitIDs {
 			id := strings.ToLower(raw)
 			if !uuidText.MatchString(id) {
 				return wire.MoveInResult{}, unitNotFound(raw)
 			}
-			if slices.Contains(in.ReplacesUnitIDs[:i], id) {
+			if slices.Contains(seen, id) {
 				return wire.MoveInResult{}, badInput("replaces_unit_ids names each unit once: %s", id)
 			}
+			seen = append(seen, id)
 			r := replacedUnit{id: &id}
 			var owner, costText, status string
 			err := tx.QueryRow(ctx, `SELECT item_id::text, name, cost_minor::text, cost_unknown, location_id::text, status
-				FROM stock_units WHERE id = $1::uuid FOR UPDATE`, id).Scan(&owner, &r.name, &costText, &r.unknown, &r.place, &status)
+				FROM stock_units WHERE id = $1::uuid FOR UPDATE`, id).Scan(&owner, &r.name, &costText, &r.unknown, &r.place,
+				&status)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return wire.MoveInResult{}, unitNotFound(id)
 			}
@@ -733,9 +736,9 @@ func inUnits(ctx context.Context, tx pgx.Tx, item wire.Item, k wire.MoveKind, in
 				return wire.MoveInResult{}, moveKindRefused("not_replaceable",
 					"the unit did not leave with a move of a configured kind: "+id)
 			}
-			if status == "in_stock" {
-				return wire.MoveInResult{}, moveKindRefused("not_replaceable",
-					"the unit is in stock again: "+id)
+			// A unit set back in stock by its status keeps the move it left with, unreversed.
+			if slices.Contains(stayInStock, status) {
+				return wire.MoveInResult{}, moveKindRefused("not_replaceable", "the unit is in stock again: "+id)
 			}
 			r.cost = numeric(costText)
 			news = append(news, r)
