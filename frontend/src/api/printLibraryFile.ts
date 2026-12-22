@@ -22,7 +22,10 @@ export interface PrintLibraryFile {
   library_file: PrintLinkedFile | null
   /** The library file the print's own record names; null for a print of an output or a model. */
   recorded_library_file_id: number | null
-  /** Whether a PUT may link the recorded file: native, not in the trash, not a print run's copy. */
+  /**
+   * Whether a PUT may link the recorded file: native, not in the trash, not a print run's copy,
+   * while the library is native.
+   */
   recorded_linkable: boolean
   /** Whether the library is ScadBuddy's own: only then does a PUT link a file. */
   native: boolean

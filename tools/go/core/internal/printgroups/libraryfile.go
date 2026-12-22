@@ -71,7 +71,8 @@ type PrintLibraryFile struct {
 	// backend/scadbuddy/bambuddy/print_links.py _OWNER_ORDER), null for a print of an output or a model.
 	RecordedLibraryFileID *int64 `json:"recorded_library_file_id"`
 	// RecordedLinkable says whether a PUT may link RecordedLibraryFileID: a native file, not in
-	// the trash, that is not the copy one print run laid out (print_subject).
+	// the trash, that is not the copy one print run laid out (print_subject), while the
+	// library is native (Native).
 	RecordedLinkable bool `json:"recorded_linkable"`
 	// Native says whether the library is ScadBuddy's own (library_backend native): only then
 	// does a PUT link a file. A link made before stays readable and removable either way.
@@ -123,6 +124,7 @@ func (g *PrintGroups) getLibraryFile(r *http.Request) (any, error) {
 		return nil, err
 	}
 	out.Native, err = librarysearch.IsNative(r.Context(), g.Pool)
+	out.RecordedLinkable = out.RecordedLinkable && out.Native
 	return out, err
 }
 
@@ -220,6 +222,7 @@ func (g *PrintGroups) putLibraryFile(r *http.Request) (any, error) {
 		return nil, err
 	}
 	out.Native, err = librarysearch.IsNative(ctx, g.Pool)
+	out.RecordedLinkable = out.RecordedLinkable && out.Native
 	return out, err
 }
 
@@ -281,33 +284,15 @@ func recordedFile(subject string) (int64, bool) {
 // actorOf is orders/actor.py current_actor: the agent its author headers name, when the
 // caller is the agent's service credential (auth/authorship_rule.py: the agent's headers
 // stand, whoever they name), else the browser, with the signed-in person's principal when
-// there is one. A header from any other caller names no author. A malformed header from
-// the agent is a 400, as core/authorship.py author_from refuses it.
+// there is one. Headers from any other caller name no author.
 func actorOf(r *http.Request) (Actor, error) {
+	author, err := authorHeaders(r)
+	if err != nil {
+		return Actor{}, err
+	}
 	c := auth.CallerOf(r.Context())
-	if c.Kind == auth.KindService && c.Service != nil && c.Service.Caller == "agent" {
-		if author := r.Header.Get("X-ScadBuddy-Agent-Author"); author != "" {
-			if !authorPattern.MatchString(author) {
-				return Actor{}, httpx.WithReason(http.StatusBadRequest,
-					"X-ScadBuddy-Agent-Author must be 1 to 300 printable characters, no spaces", "invalid_author")
-			}
-			a := Actor{Kind: "agent", Principal: &author}
-			for _, h := range []struct {
-				name string
-				to   **string
-			}{{"X-ScadBuddy-Agent-Author-Session", &a.Session}, {"X-ScadBuddy-Flow-Run", &a.RunID}} {
-				v := r.Header.Get(h.name)
-				if v == "" {
-					continue
-				}
-				if !sessionPattern.MatchString(v) {
-					return Actor{}, httpx.WithReason(http.StatusBadRequest,
-						h.name+" must be 1 to 64 of A-Z, a-z, 0-9, _ and -", "invalid_author")
-				}
-				*h.to = &v
-			}
-			return a, nil
-		}
+	if author != nil && c.Kind == auth.KindService && c.Service != nil && c.Service.Caller == "agent" {
+		return *author, nil
 	}
 	a := Actor{Kind: "browser"}
 	if (c.Kind == auth.KindPerson || c.Kind == auth.KindToken) && c.Principal != "" {
@@ -315,4 +300,51 @@ func actorOf(r *http.Request) (Actor, error) {
 		a.Principal = &principal
 	}
 	return a, nil
+}
+
+// authorHeaders is core/authorship.py author_from, read before the caller is: nil when the
+// request names neither an author nor a session (a tool alone labels nothing), else the
+// agent they name. A malformed header, an empty one included, is a 400 from any caller.
+func authorHeaders(r *http.Request) (*Actor, error) {
+	_, hasAuthor := header(r, "X-ScadBuddy-Agent-Author")
+	_, hasSession := header(r, "X-ScadBuddy-Agent-Author-Session")
+	if !hasAuthor && !hasSession {
+		return nil, nil
+	}
+	const printable = " must be 1 to 300 printable characters, no spaces"
+	const word = " must be 1 to 64 of A-Z, a-z, 0-9, _ and -"
+	a := Actor{Kind: "agent"}
+	for _, h := range []struct {
+		name    string
+		pattern *regexp.Regexp
+		rule    string
+		to      **string
+	}{
+		{"X-ScadBuddy-Agent-Author", authorPattern, printable, &a.Principal},
+		{"X-ScadBuddy-Agent-Tool", authorPattern, printable, nil},
+		{"X-ScadBuddy-Agent-Author-Session", sessionPattern, word, &a.Session},
+		{"X-ScadBuddy-Flow-Run", sessionPattern, word, &a.RunID},
+	} {
+		v, ok := header(r, h.name)
+		if !ok {
+			continue
+		}
+		if !h.pattern.MatchString(v) {
+			return nil, httpx.WithReason(http.StatusBadRequest, h.name+h.rule, "invalid_author")
+		}
+		if h.to != nil {
+			*h.to = &v
+		}
+	}
+	return &a, nil
+}
+
+// header is a request header's first value, and whether the request sent it at all: a sent
+// empty value is there, as Starlette's headers.get gives "" for it.
+func header(r *http.Request, name string) (string, bool) {
+	v := r.Header.Values(name)
+	if len(v) == 0 {
+		return "", false
+	}
+	return v[0], true
 }

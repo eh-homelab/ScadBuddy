@@ -33,7 +33,9 @@ A print's page has a **Source file** section (#9603,
 of ScadBuddy's own library it was printed from, changes the file or removes the link, through
 the library file picker. The file's details then list the print ("Source of Print #N"). Only
 a native file that is not a print's own copy can be linked. The link does not change the
-print's own record (`library_file_id`); the record's file is offered as the suggestion. The
+print's own record (`library_file_id`); the record's file is offered as the suggestion when a
+link can take it (the answer's `recorded_linkable`: a native file, not in the trash, that is
+not a print run's copy, while the library is native). The
 agent's tool for it is `set_print_library_file`. Where core does not serve the area
 `print-library-file`, the section is left out, and so it is on Bambuddy's library while no file
 is linked (the answer's `native`).
