@@ -46,6 +46,15 @@ type Service struct {
 	Server                    func(ctx context.Context) (*url.URL, error)
 	HTTP                      *http.Client
 	ListTimeout, PrintTimeout time.Duration
+	// Now is the clock of the conditions route; nil is time.Now.
+	Now func() time.Time
+}
+
+func (s *Service) now() time.Time {
+	if s.Now == nil {
+		return time.Now()
+	}
+	return s.Now()
 }
 
 // New is the Service over the pool, its requests traced as peer "cups". The list

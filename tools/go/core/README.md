@@ -1598,16 +1598,18 @@ of `SCADBUDDY_TEMPORAL_TASK_QUEUE_LABEL_PRINTING` and starts the workflow
 `Every` it runs the activity `label_print.poll_conditions`: a `CUPS-Get-Printers` and
 a `Get-Jobs` (`which-jobs` `not-completed`) on the stored server, then `ReplaceConditions`. It
 continues as new after `PollsPerRun` polls. A failed read is tried again with a backoff and no
-limit of attempts (`pollOptions`) and writes nothing, so the stored set stays. The conditions of a
-queue, by `Conditions`:
+limit of attempts (`pollOptions`) and keeps the stored set, except the conditions no poll saw
+within `StaleAfter`, which it deletes (`DropStale`). The route lists only the conditions a poll
+saw within `StaleAfter`, so a server that stops answering, or is no longer polled, leaves none
+behind. The conditions of a queue, by `Conditions`:
 
 | Kind | When | `detail` | `since` |
 |---|---|---|---|
 | `queue_stopped` | `printer-state` is stopped | `printer-state-message` | the first poll that saw it |
 | `queue_not_accepting` | `printer-is-accepting-jobs` is false | empty | as above |
-| `paused`, `media_empty`, `media_needed`, `cover_open`, `door_open` | the reason (`paused`, `media-empty`, …) with the suffix `-error` or none | empty | as above |
+| `paused`, `media_empty`, `media_needed`, `cover_open`, `door_open` | the reason (`paused`, `media-empty`, …) with the suffix `-error` or none; `paused` only on a queue that is not stopped, as CUPS adds it to every queue it stops | empty | as above |
 | `printer_error` | any other reason with the suffix `-error` | the reasons, sorted, joined by `, ` | as above |
-| `job_waiting` | a job not completed, made at least the stored `filament_label_job_wait_minutes` (`DefaultWait` when unset) ago | the oldest such job's id | that job's creation |
+| `job_waiting` | a job not completed and not `pending-held`, made at least the stored `filament_label_job_wait_minutes` (`DefaultWait` when unset) ago | the oldest such job's id | that job's creation |
 
 A reason with `-report` or `-warning` is no condition (RFC 8011 section 5.4.12). The table
 `label_print_conditions` holds the set, one row per server, queue and kind; its triggers publish

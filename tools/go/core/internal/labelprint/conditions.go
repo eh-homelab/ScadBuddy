@@ -3,6 +3,7 @@ package labelprint
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -91,9 +92,13 @@ func splitReason(reason string) (keyword, severity string) {
 
 // Conditions are the conditions of the queues and jobs at now, sorted by queue and kind. A
 // reason counts only with the suffix -error or with none; -report and -warning are left out,
-// and so is 'none'. A reason with no suffix that is not one of reasonKinds is left out too. A
-// job counts when it was made at least wait before now; the oldest such job of each queue is
-// its job_waiting condition.
+// and so is 'none'. A reason with no suffix that is not one of reasonKinds is left out too.
+// 'paused' is left out of a stopped queue: CUPS adds it to every queue it stops, and stops
+// every queue it pauses (cupsdSetPrinterState and cupsdSetPrinterReasons), so the
+// queue_stopped condition says it. A job counts when it was made at least wait before now and
+// is not pending-held, which a person or a hold-until time held on purpose; the oldest such
+// job of each queue is its job_waiting condition.
+// https://github.com/OpenPrinting/cups/blob/b98dd778b13bda6afae5773d926f3e103ec95b8e/scheduler/printers.c#L2749
 func Conditions(queues []Queue, jobs []WaitingJob, now time.Time, wait time.Duration) []Condition {
 	var out []Condition
 	for _, q := range queues {
@@ -111,6 +116,9 @@ func Conditions(queues []Queue, jobs []WaitingJob, now time.Time, wait time.Dura
 				continue
 			}
 			kind, known := reasonKinds[keyword]
+			if kind == KindPaused && q.State == "stopped" {
+				continue
+			}
 			switch {
 			case known && !seen[kind]:
 				seen[kind] = true
@@ -126,7 +134,7 @@ func Conditions(queues []Queue, jobs []WaitingJob, now time.Time, wait time.Dura
 	}
 	oldest := map[string]WaitingJob{}
 	for _, j := range jobs {
-		if j.Created.IsZero() || now.Sub(j.Created) < wait {
+		if j.Created.IsZero() || now.Sub(j.Created) < wait || j.State == "pending-held" {
 			continue
 		}
 		if o, ok := oldest[j.Queue]; !ok || j.Created.Before(o.Created) || (j.Created.Equal(o.Created) && j.ID < o.ID) {
@@ -231,10 +239,17 @@ func ReplaceConditions(ctx context.Context, pool *pgxpool.Pool, server string, n
 	return changed, tx.Commit(ctx)
 }
 
-// ListConditions are the open conditions of every server, the oldest first.
-func ListConditions(ctx context.Context, pool *pgxpool.Pool) ([]Condition, error) {
+// StaleAfter is how long a stored condition counts after the last poll that saw it. A poll
+// writes each condition's updated_at every Every while CUPS answers, so a row older than this
+// is of a server that no longer answers or is no longer polled.
+const StaleAfter = 10 * Every
+
+// ListConditions are the open conditions of every server at now, the oldest first: those a
+// poll saw within StaleAfter.
+func ListConditions(ctx context.Context, pool *pgxpool.Pool, now time.Time) ([]Condition, error) {
 	rows, err := pool.Query(ctx, `SELECT queue, kind, detail, since FROM label_print_conditions
-		ORDER BY since, queue, kind, server`)
+		WHERE updated_at >= $1
+		ORDER BY since, queue, kind, server`, now.UTC().Add(-StaleAfter))
 	if err != nil {
 		return nil, err
 	}
@@ -274,9 +289,16 @@ func (s *Service) jobWait(ctx context.Context) (time.Duration, error) {
 
 // Poll reads the server's queues and unfinished jobs, and makes their conditions the stored
 // set of server (the row key of the server in the stored setting, StoredServer). It says how
-// many conditions there are and whether the set changed. A failed read writes nothing, so the
-// stored set stays as it was.
-func (s *Service) Poll(ctx context.Context, server string, now time.Time) (int, bool, error) {
+// many conditions there are and whether the set changed. A failed read keeps the stored set,
+// but deletes the conditions of server that no poll saw within StaleAfter (DropStale).
+func (s *Service) Poll(ctx context.Context, server string, now time.Time) (n int, changed bool, err error) {
+	defer func() {
+		if err != nil && !errors.Is(err, errReplace) {
+			if _, dropErr := DropStale(ctx, s.Pool, server, now); dropErr != nil {
+				err = errors.Join(err, dropErr)
+			}
+		}
+	}()
 	c, err := s.client(ctx)
 	if err != nil {
 		return 0, false, err
@@ -295,12 +317,26 @@ func (s *Service) Poll(ctx context.Context, server string, now time.Time) (int, 
 		return 0, false, err
 	}
 	conds := Conditions(queues, jobs, now, wait)
-	changed, err := ReplaceConditions(ctx, s.Pool, server, now, conds)
-	return len(conds), changed, err
+	changed, err = ReplaceConditions(ctx, s.Pool, server, now, conds)
+	if err != nil {
+		return 0, false, fmt.Errorf("%w: %w", errReplace, err)
+	}
+	return len(conds), changed, nil
+}
+
+// errReplace marks a failed write of the set, after which Poll drops nothing.
+var errReplace = errors.New("the stored conditions")
+
+// DropStale deletes the conditions of server that no poll saw within StaleAfter of now, and
+// says whether it deleted any. The table's triggers publish needs_you.changed for them.
+func DropStale(ctx context.Context, pool *pgxpool.Pool, server string, now time.Time) (bool, error) {
+	tag, err := pool.Exec(ctx, `DELETE FROM label_print_conditions WHERE server = $1 AND updated_at < $2`,
+		server, now.UTC().Add(-StaleAfter))
+	return tag.RowsAffected() > 0, err
 }
 
 func (s *Service) serveConditions(w http.ResponseWriter, r *http.Request) {
-	conds, err := ListConditions(r.Context(), s.Pool)
+	conds, err := ListConditions(r.Context(), s.Pool, s.now())
 	if err != nil {
 		fail(w, r, err)
 		return
