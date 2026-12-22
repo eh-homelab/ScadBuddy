@@ -98,12 +98,16 @@ PACKED: Final = "packed.zip"
 
 async def _on_thread[T](call: Callable[..., T], *args: object) -> T:
     """``call(*args)`` on a thread. A cancel waits for the thread to end before it goes on,
-    so the scratch folder the thread writes in is removed only after it."""
+    so the scratch folder the thread writes in is removed only after it. The cancel then
+    reads the thread's exception, so asyncio logs no "Task exception was never retrieved"
+    for it."""
     work = asyncio.ensure_future(asyncio.to_thread(call, *args))
     try:
         return await asyncio.shield(work)
     except asyncio.CancelledError:
         await asyncio.wait({work})
+        if not work.cancelled():
+            work.exception()
         raise
 
 
