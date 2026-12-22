@@ -267,6 +267,12 @@ def test_an_amend_landed_only_when_its_lines_hold_its_positions() -> None:
     assert _in_monty("amend_landed(stored, lines, 5)", stored=others, lines=lines) is False
     short = [_stored(5, "A", "1.00")]
     assert _in_monty("amend_landed(stored, lines, 5)", stored=short, lines=lines) is False
+    # The same items at another amount are another amend's, and a stored amount's four places
+    # match the amend's two.
+    priced = [_stored(5, "A", "1.0000"), _stored(6, None, "3.00", "Gift")]
+    assert _in_monty("amend_landed(stored, lines, 5)", stored=priced, lines=lines) is False
+    held4 = [_stored(5, "A", "1.0000"), _stored(6, None, "2.0000", "Gift")]
+    assert _in_monty("amend_landed(stored, lines, 5)", stored=held4, lines=lines) is True
 
 
 def test_an_entry_keeps_a_short_reason() -> None:
