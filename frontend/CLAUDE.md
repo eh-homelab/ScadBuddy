@@ -483,14 +483,14 @@ same way, `vite.config.ts`).
   output's print dialog, the model's remembered "Repair the mesh" and the notice's dismissal.
   A finding's places open on the plate's model from the panel (#10230,
   `components/print/PlaceViewDialog.tsx`, `lib/meshPlace.ts`; the report's `mesh_frame`).
+  Mocks: `mocks/features/renderChecks.ts` `seedMeshCheck`, or `"1"` under `sessionStorage`
+  `MESH_CHECK_SEED_KEY`; e2e `e2e/mesh-check.spec.ts`.
 - Label printers (#9037): `lib/labelConditions.ts` `useLabelConditions` reads
   `GET /label-printing/conditions` (Go core; a 404 is none) on the realtime topic
   `needs-you:label_printers`, and each condition is the kind `label-printer` (source
   `label-printers`, key `label-printer:<queue>:<kind>`, with the job id for `job_waiting`). The
   row has no button. Mocks: `mocks/features/labelPrinting.ts` `seedLabelCondition` and
   `clearLabelConditions`; the list is empty by default.
-  Mocks: `mocks/features/renderChecks.ts` `seedMeshCheck`, or `"1"` under `sessionStorage`
-  `MESH_CHECK_SEED_KEY`; e2e `e2e/mesh-check.spec.ts`.
 - Dry boxes and the home return (#7167): a dry box is a dry-storage place of capacity 1 (the
   "Dry box" switch in the place editor, `components/filament/LocationEditor.tsx`, shown only for a dry-storage kind, sets
   capacity 1; a 422 `box_has_many` shows its text). `lib/homeReturns.ts` `useHomeReturns` reads

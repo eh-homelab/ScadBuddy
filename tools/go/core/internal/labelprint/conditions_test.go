@@ -108,6 +108,7 @@ func TestConditionsOfQueuesAndJobs(t *testing.T) {
 			StateReasons: []string{"none", "media-needed-warning", "door-open-report", "marker-supply-low-warning"}},
 		{Name: "C", State: "stopped", Accepting: true,
 			StateReasons: []string{"spool-area-full-error", "fuser-over-temp-error", "media-jam", "media-needed-error", "door-open"}},
+		{Name: "D", State: "idle", Accepting: true, StateReasons: []string{"paused"}},
 	}
 	jobs := []WaitingJob{
 		{Queue: "B", ID: 9, Created: pollNow.Add(-20 * time.Minute)},
@@ -115,12 +116,13 @@ func TestConditionsOfQueuesAndJobs(t *testing.T) {
 		{Queue: "B", ID: 10, Created: pollNow.Add(-9 * time.Minute)},
 		{Queue: "C", ID: 11, Created: pollNow.Add(-5 * time.Minute)},
 		{Queue: "C", ID: 12},
+		{Queue: "D", ID: 13, State: "pending-held", Created: pollNow.Add(-time.Hour)},
+		{Queue: "D", ID: 14, State: "processing-stopped", Created: pollNow.Add(-15 * time.Minute)},
 	}
 	got := Conditions(queues, jobs, pollNow, 10*time.Minute)
 	want := []Condition{
 		{Queue: "A", Kind: KindCoverOpen, Since: pollNow},
 		{Queue: "A", Kind: KindMediaEmpty, Since: pollNow},
-		{Queue: "A", Kind: KindPaused, Since: pollNow},
 		{Queue: "A", Kind: KindQueueNotAccepting, Since: pollNow},
 		{Queue: "A", Kind: KindQueueStopped, Detail: "Out of labels", Since: pollNow},
 		{Queue: "B", Kind: KindJobWaiting, Detail: "8", Since: pollNow.Add(-30 * time.Minute)},
@@ -128,6 +130,8 @@ func TestConditionsOfQueuesAndJobs(t *testing.T) {
 		{Queue: "C", Kind: KindMediaNeeded, Since: pollNow},
 		{Queue: "C", Kind: KindPrinterError, Detail: "fuser-over-temp, spool-area-full", Since: pollNow},
 		{Queue: "C", Kind: KindQueueStopped, Since: pollNow},
+		{Queue: "D", Kind: KindJobWaiting, Detail: "14", Since: pollNow.Add(-15 * time.Minute)},
+		{Queue: "D", Kind: KindPaused, Since: pollNow},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("conditions\n%+v\nwant\n%+v", got, want)
@@ -253,7 +257,7 @@ func TestPollStoresTheConditionsAndAFailedReadKeepsThem(t *testing.T) {
 	s := savedService(t, f, nil)
 	ctx := context.Background()
 	n, changed, err := s.Poll(ctx, StoredServer, pollNow)
-	if err != nil || n != 3 || !changed {
+	if err != nil || n != 2 || !changed {
 		t.Fatalf("poll: %d %v %v", n, changed, err)
 	}
 	kinds := func() []string {
@@ -263,7 +267,7 @@ func TestPollStoresTheConditionsAndAFailedReadKeepsThem(t *testing.T) {
 		}
 		return out
 	}
-	if got := kinds(); !reflect.DeepEqual(got, []string{KindJobWaiting, KindPaused, KindQueueStopped}) {
+	if got := kinds(); !reflect.DeepEqual(got, []string{KindJobWaiting, KindQueueStopped}) {
 		t.Fatalf("stored %v", got)
 	}
 	for _, fail := range []func(){
@@ -274,7 +278,7 @@ func TestPollStoresTheConditionsAndAFailedReadKeepsThem(t *testing.T) {
 		if _, _, err := s.Poll(ctx, StoredServer, pollNow.Add(time.Minute)); err == nil {
 			t.Fatal("a refused read polled")
 		}
-		if got := kinds(); !reflect.DeepEqual(got, []string{KindJobWaiting, KindPaused, KindQueueStopped}) {
+		if got := kinds(); !reflect.DeepEqual(got, []string{KindJobWaiting, KindQueueStopped}) {
 			t.Fatalf("a failed read changed the set: %v", got)
 		}
 	}
@@ -286,6 +290,51 @@ func TestPollStoresTheConditionsAndAFailedReadKeepsThem(t *testing.T) {
 	}
 	if got := kinds(); len(got) != 0 {
 		t.Fatalf("cleared conditions stay: %v", got)
+	}
+}
+
+func TestAFailedPollDropsTheConditionsNoPollSawWithinStaleAfter(t *testing.T) {
+	f := newFakeCUPS(t, []fakeQueue{{Name: "Zebra", State: 5}})
+	s := savedService(t, f, nil)
+	s.Now = func() time.Time { return pollNow.Add(StaleAfter) }
+	ctx := context.Background()
+	if _, _, err := s.Poll(ctx, StoredServer, pollNow); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReplaceConditions(ctx, s.Pool, "other", pollNow.Add(-time.Minute),
+		[]Condition{{Queue: "Yak", Kind: KindPaused}}); err != nil {
+		t.Fatal(err)
+	}
+	listed := func() []string {
+		conds, err := ListConditions(ctx, s.Pool, s.now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, c := range conds {
+			out = append(out, c.Queue+"/"+c.Kind)
+		}
+		return out
+	}
+	// The other server's row is past StaleAfter at Now, so the route lists it no more.
+	if got := listed(); !slices.Equal(got, []string{"Zebra/queue_stopped"}) {
+		t.Fatalf("listed %v", got)
+	}
+	f.setListStatus(0x0500)
+	if _, _, err := s.Poll(ctx, StoredServer, pollNow.Add(StaleAfter)); err == nil {
+		t.Fatal("a refused read polled")
+	}
+	if got := storedConditions(t, s.Pool, StoredServer); len(got) != 1 {
+		t.Fatalf("a failed poll within StaleAfter dropped %v", got)
+	}
+	if _, _, err := s.Poll(ctx, StoredServer, pollNow.Add(StaleAfter+time.Second)); err == nil {
+		t.Fatal("a refused read polled")
+	}
+	if got := storedConditions(t, s.Pool, StoredServer); len(got) != 0 {
+		t.Fatalf("a failed poll past StaleAfter kept %v", got)
+	}
+	if got := storedConditions(t, s.Pool, "other"); len(got) != 1 {
+		t.Fatalf("a poll of one server dropped another's: %v", got)
 	}
 }
 
@@ -325,6 +374,7 @@ func TestPollReadsTheStoredWait(t *testing.T) {
 func TestConditionsRouteListsTheOldestFirst(t *testing.T) {
 	f := newFakeCUPS(t, nil)
 	s := savedService(t, f, nil)
+	s.Now = func() time.Time { return pollNow }
 	base := serveRoutes(t, s)
 	if got := call(t, base, "GET", conditionsPath, nil); got.status != 200 || strings.TrimSpace(got.raw) != `{"conditions":[]}` {
 		t.Fatalf("empty: %d %s", got.status, got.raw)

@@ -1693,11 +1693,11 @@ person, one item for each queue and kind:
 |---|---|
 | "Label queue Q is stopped" | the queue is stopped; the row gives CUPS's message |
 | "Label queue Q is not taking jobs" | the queue refuses new jobs |
-| "Label printer on Q is paused" | the printer is paused |
+| "Label printer on Q is paused" | the printer is paused, and the queue is not stopped |
 | "Label printer on Q is out of labels" | the labels ran out, or the printer asks for other labels |
 | "The label printer's cover is open" | the cover or door is open |
 | "Label printer on Q reports …" | any other error reason, named |
-| "Job J on Q has waited T min" | a job has not printed after the wait |
+| "Job J on Q has waited T min" | a job has not printed after the wait, and no one held it |
 
 The wait is Settings, Filament, "Label job wait (minutes)" (`filament_label_job_wait_minutes`,
 1 to 1440; empty is 10). An item has no button: ScadBuddy sends no command to the printer or
@@ -1706,7 +1706,9 @@ new one, and a hidden tab notifies the OS, as for the other kinds.
 
 Go core polls the CUPS server of "Label print server" on Temporal while the area
 `label-printing` is on, and keeps the open conditions in `label_print_conditions`. A poll that
-cannot read CUPS keeps the last conditions. The kinds, the RFC 8011 attributes it reads and the
+cannot read CUPS keeps the last conditions until no poll has seen them for
+`tools/go/core/internal/labelprint/conditions.go` `StaleAfter`, then drops them, and the list
+shows none older than that. The kinds, the RFC 8011 attributes it reads and the
 poll's timing are in `tools/go/core/README.md`, "Label printing". The frontend reads
 `GET /api/v1/label-printing/conditions` again on each `needs_you.changed` of source
 `label_printers` (`frontend/src/lib/labelConditions.ts`, kind `label-printer` in
