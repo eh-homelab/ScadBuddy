@@ -264,6 +264,20 @@ func TestAStoreThatIsUnsetOrRefusesSaysSo(t *testing.T) {
 	}
 }
 
+func TestASearchRouteThatAnswers404IsARefusalNotAnEmptyResult(t *testing.T) {
+	_, u := newStore(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) })
+	r := &Reader{Settings: Settings{Tempo: u, Loki: u}}
+	for _, path := range []string{"/api/v1/observability/traces", "/api/v1/observability/logs"} {
+		if rec := serve(t, r, path); rec.Code != http.StatusBadGateway || reason(t, rec) != "observability-refused" {
+			t.Errorf("%s: %d %s", path, rec.Code, rec.Body)
+		}
+	}
+	// A trace read's 404 stays "no such trace".
+	if rec := serve(t, r, "/api/v1/observability/traces/1"); rec.Code != http.StatusNotFound || reason(t, rec) != "trace_not_found" {
+		t.Errorf("trace: %d %s", rec.Code, rec.Body)
+	}
+}
+
 func TestFromEnvKeepsOnlyPlainBaseURLs(t *testing.T) {
 	env := map[string]string{
 		"SCADBUDDY_OBSERVABILITY_TEMPO_URL":   "http://tempo.tempo.svc:3200/",

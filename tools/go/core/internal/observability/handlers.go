@@ -162,13 +162,16 @@ func (r *Reader) searchTraces(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	var got tempoSearch
-	_, p := r.get(req.Context(), "trace", r.Settings.Tempo, "/api/search", url.Values{
+	missing, p := r.get(req.Context(), "trace", r.Settings.Tempo, "/api/search", url.Values{
 		"q":     {query},
 		"start": {strconv.FormatInt(win.since.Unix(), 10)},
 		"end":   {strconv.FormatInt(win.until.Unix()+1, 10)},
 		"limit": {strconv.Itoa(limit)},
 		"spss":  {strconv.Itoa(SpansPerTraceMax)},
 	}, nil, &got)
+	if missing {
+		p = noSearch("trace")
+	}
 	if p != nil {
 		httpx.WriteProblem(w, req, p)
 		return
@@ -398,13 +401,16 @@ func (r *Reader) searchLogs(w http.ResponseWriter, req *http.Request) {
 		header.Set("X-Scope-OrgID", r.Settings.LokiTenant)
 	}
 	var got lokiAnswer
-	_, p := r.get(req.Context(), "log", r.Settings.Loki, "/loki/api/v1/query_range", url.Values{
+	missing, p := r.get(req.Context(), "log", r.Settings.Loki, "/loki/api/v1/query_range", url.Values{
 		"query":     {query},
 		"start":     {strconv.FormatInt(win.since.UnixNano(), 10)},
 		"end":       {strconv.FormatInt(win.until.UnixNano(), 10)},
 		"limit":     {strconv.Itoa(limit)},
 		"direction": {"backward"},
 	}, header, &got)
+	if missing {
+		p = noSearch("log")
+	}
 	if p != nil {
 		httpx.WriteProblem(w, req, p)
 		return
