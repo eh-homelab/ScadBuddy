@@ -42,7 +42,8 @@ class Association(BaseModel):
     library_file_id: int
     library_file_name: str
     relation: Relation
-    #: ``model:<slug>`` or ``library:<id>``.
+    #: ``model:<slug>``, ``library:<id>``, or ``archive:<archive id>``: a print the file is
+    #: the ``source_of`` (#9603), which only Go core's area ``print-library-file`` writes.
     target: str
     #: The model's or the target file's name, when it could be read.
     target_name: str | None = None

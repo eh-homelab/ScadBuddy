@@ -103,17 +103,22 @@ def _mesh_source_in(raw: dict[str, Any] | None) -> int | None:
     return file_id if isinstance(file_id, int) and is_native_id(file_id) else None
 
 
+def _slug_of(target: str) -> str | None:
+    """The model a target names; ``None`` for a file or a print (``archive:<id>``, #9603)."""
+    return PrintSubject.parse(target).slug if target.startswith("model:") else None
+
+
 def _named(found: list[Association], catalogue: Catalogue) -> list[Association]:
     """``found`` with each model target named, every model's ``model.json`` read once."""
     wanted = [
         slug
         for item in found
-        if item.target_name is None and (slug := PrintSubject.parse(item.target).slug) is not None
+        if item.target_name is None and (slug := _slug_of(item.target)) is not None
     ]
     raws = catalogue.raw_metas(list(dict.fromkeys(wanted))) if wanted else {}
     named = []
     for item in found:
-        slug = PrintSubject.parse(item.target).slug
+        slug = _slug_of(item.target)
         if slug is not None and item.target_name is None:
             item = item.model_copy(update={"target_name": _name_in(raws[slug], slug)})
         named.append(item)
@@ -237,8 +242,10 @@ async def get_file_associations(
     then those of other files naming it as their target, and the implied ones (``id``
     null, ``implied_by`` set): a model made from it is listed as the file being the
     ``source_of`` it, and the model of the output the file is a copy of as ``output_of``.
-    A file in the trash, or one the library does not have, is a 404; an association with
-    a file in the trash is left out. On Bambuddy's library the list is empty for a Bambuddy
+    A print linked to the file (#9603, Go core's area ``print-library-file``) is one of
+    its own: the file is the ``source_of`` ``archive:<archive id>``. A file in the trash,
+    or one the library does not have, is a 404; an association with a file in the trash is
+    left out. On Bambuddy's library the list is empty for a Bambuddy
     file's id; an id in ScadBuddy's own range is a 404 there, as every file route's is."""
     native = await _native(library)
     if native is None:

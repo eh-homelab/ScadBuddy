@@ -155,7 +155,7 @@ func search(r *http.Request, pool *pgxpool.Pool) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	native, err := isNative(ctx, pool)
+	native, err := IsNative(ctx, pool)
 	if err != nil {
 		return nil, err
 	}
@@ -303,10 +303,10 @@ func isDecimal(s string) bool {
 	return s != "" && !strings.HasSuffix(s, ".")
 }
 
-// isNative reads the stored library_backend as print_library/component.py does: the
+// IsNative reads the stored library_backend as print_library/component.py does: the
 // settings row, else SCADBUDDY_LIBRARY_BACKEND, else bambuddy. It reads the row on each
 // request, where Python keeps what it read until it restarts.
-func isNative(ctx context.Context, pool *pgxpool.Pool) (bool, error) {
+func IsNative(ctx context.Context, pool *pgxpool.Pool) (bool, error) {
 	var backend *string
 	err := pool.QueryRow(ctx, `SELECT value #>> '{}' FROM settings WHERE name = 'library_backend'`).Scan(&backend)
 	if errors.Is(err, pgx.ErrNoRows) {

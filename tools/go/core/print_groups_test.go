@@ -85,3 +85,35 @@ func TestThePrintsListAreaServesTheFlatList(t *testing.T) {
 		}
 	}
 }
+
+// Area print-library-file (#9603) serves a print's library file link; without the area the
+// path goes on to Python, which has no such route.
+func TestThePrintLibraryFileAreaServesTheLink(t *testing.T) {
+	pool := testdb.New(t)
+	if _, err := pool.Exec(t.Context(), `INSERT INTO print_links (subject, archive_id, matched_by)
+		VALUES ('library:1000000001', 5, 'import')`); err != nil {
+		t.Fatal(err)
+	}
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
+	get := func(areas string) (int, map[string]any) {
+		router, err := newRouter(pool, next, nil, areas, "", nil, nil, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/prints/5/library-file", nil)
+		req.Header.Set(auth.RequestHeader, "1")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		out := map[string]any{}
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return rec.Code, out
+	}
+	if status, body := get("print-library-file"); status != 200 || body["recorded_library_file_id"] != float64(1000000001) {
+		t.Fatalf("with the area: %d %v", status, body)
+	}
+	for _, areas := range []string{"", "prints-list", "print-groups"} {
+		if status, _ := get(areas); status != http.StatusTeapot {
+			t.Errorf("areas %q: %d, not Python's", areas, status)
+		}
+	}
+}
