@@ -195,13 +195,17 @@ type Blobs struct {
 	slotsOnce sync.Once
 	slots     chan struct{}
 
-	// usageMu guards the puts room let through since the snapshot it last read (seenCount,
-	// seenBytes), which that snapshot does not hold (#11193). A snapshot with other numbers
-	// is newer and holds the puts committed before it was measured, so it takes over the
-	// count (store/content.py `ContentStore._unmeasured`).
+	// usageMu guards the puts room let through since the newest snapshot it read (seenAt,
+	// seenCount, seenBytes), which that snapshot does not hold (#11193). A snapshot measured
+	// later holds the puts committed before it was measured, so it takes over the count; one
+	// measured at that time or before leaves the snapshot and the count as they are
+	// (store/content.py `ContentStore._unmeasured`).
 	usageMu                          sync.Mutex
+	seenAt                           time.Time
 	seenCount, seenBytes             int64
 	unmeasuredCount, unmeasuredBytes int64
+	// readUsage, when set, replaces room's read of usage on backendS3.
+	readUsage func(ctx context.Context, maxAge time.Duration) (count, total int64, measuredAt time.Time, err error)
 	// layoutSpools are the slots of keepLayout's spooled bodies (layoutSlots).
 	layoutOnce   sync.Once
 	layoutSpools chan struct{}
@@ -378,24 +382,27 @@ func (b *Blobs) room(ctx context.Context, store *Store, size int64) error {
 	if store.MaxCount <= 0 && store.MaxTotalBytes <= 0 {
 		return nil
 	}
-	count, total, err := usage(ctx, b.Pool, backendS3, roomMaxAge)
+	// The snapshot is read before the lock, so a put that read an older one can take the
+	// lock after a put that read a newer one: the newer snapshot decides then, with the
+	// count kept against it.
+	count, total, measuredAt, err := b.usageOf(ctx, roomMaxAge)
 	if err != nil {
 		return err
 	}
 	b.usageMu.Lock()
 	defer b.usageMu.Unlock()
-	if count != b.seenCount || total != b.seenBytes {
-		b.seenCount, b.seenBytes = count, total
+	if measuredAt.After(b.seenAt) {
+		b.seenAt, b.seenCount, b.seenBytes = measuredAt, count, total
 		b.unmeasuredCount, b.unmeasuredBytes = 0, 0
 	}
-	if !nearOf(store, count+b.unmeasuredCount, total+b.unmeasuredBytes, size) {
+	if !nearOf(store, b.seenCount+b.unmeasuredCount, b.seenBytes+b.unmeasuredBytes, size) {
 		b.unmeasuredCount, b.unmeasuredBytes = b.unmeasuredCount+1, b.unmeasuredBytes+size
 		return nil
 	}
-	if count, total, err = usage(ctx, b.Pool, backendS3, 0); err != nil {
+	if count, total, measuredAt, err = b.usageOf(ctx, 0); err != nil {
 		return err
 	}
-	b.seenCount, b.seenBytes = count, total
+	b.seenAt, b.seenCount, b.seenBytes = measuredAt, count, total
 	b.unmeasuredCount, b.unmeasuredBytes = 0, 0
 	if store.MaxCount > 0 && count+1 > store.MaxCount {
 		return refused(http.StatusInsufficientStorage, "store_full",
@@ -407,6 +414,14 @@ func (b *Blobs) room(ctx context.Context, store *Store, size int64) error {
 	}
 	b.unmeasuredCount, b.unmeasuredBytes = 1, size
 	return nil
+}
+
+// usageOf is usage on backendS3, or readUsage when it is set.
+func (b *Blobs) usageOf(ctx context.Context, maxAge time.Duration) (count, total int64, measuredAt time.Time, err error) {
+	if b.readUsage != nil {
+		return b.readUsage(ctx, maxAge)
+	}
+	return usage(ctx, b.Pool, backendS3, maxAge)
 }
 
 // nearOf is whether a put of size, at count blobs and total bytes, comes within nearCap

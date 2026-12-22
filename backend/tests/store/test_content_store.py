@@ -38,7 +38,7 @@ from scadbuddy.store.content import (
 )
 from scadbuddy.store.content_models import blob_digest
 from scadbuddy.store.download_cache import DownloadCache
-from scadbuddy.store.index import BlobIndex, Pool
+from scadbuddy.store.index import BlobIndex, Pool, UsageSnapshot
 from scadbuddy.store.local import LocalContentBackend
 from scadbuddy.store.refs import BlobRefs
 from tests.support.store import local_content, object_id, overwrite_object, render_key
@@ -284,6 +284,39 @@ async def test_a_newer_snapshot_takes_over_the_puts_it_holds(
     for n in range(8):
         await store.put("asset", f"then {n}".encode(), name=f"b{n}", scope=SCOPE)
     assert len(measured) == 2  # 6 + 8 is far from 19; 6 + 6 + 8 would not be
+
+
+async def test_an_older_snapshot_read_first_keeps_the_newer_ones_count(
+    tmp_path: Path, pool: Pool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#11332: each put reads its snapshot before it takes the lock, so a put that read an
+    older snapshot can take the lock after a put that read a newer one. The newer snapshot
+    and the puts counted against it stay: the next put adds them, and comes near the cap."""
+    store = local_content(tmp_path / "remote", pool, max_count=20)
+    at = datetime(2026, 12, 22, tzinfo=UTC)
+    older: UsageSnapshot = (10, 10, {}, at)
+    newer: UsageSnapshot = (17, 17, {}, at + timedelta(seconds=1))
+    reads: list[UsageSnapshot] = []
+    exact: list[float] = []
+
+    def usage(backend: str, *, max_age: float = 0) -> UsageSnapshot:
+        if max_age == 0:
+            exact.append(max_age)
+            return newer
+        if not reads:
+            reads.append(older)
+            # The put that read the older snapshot has not taken the lock yet: another
+            # put reads the newer one and counts itself first.
+            store._require_room(1)
+            return older
+        reads.append(newer)
+        return newer
+
+    monkeypatch.setattr(store.index, "usage", usage)
+    store._require_room(1)
+    assert reads == [older, newer] and not exact
+    store._require_room(1)  # 17 and the 2 puts counted against it: 20 is past 19
+    assert exact == [0]
 
 
 async def test_a_put_with_no_cap_reads_no_usage(

@@ -477,6 +477,7 @@ class IndexUsage(BaseModel):
     count: int
     bytes: int
     by_kind: dict[str, int]
+    measured_at: datetime
 
 
 def _index(state: AppState) -> BlobIndex:
@@ -738,10 +739,10 @@ async def index_usage(
 ) -> IndexUsage:
     """R13: the distinct objects on ``backend`` and their bytes, in all and per kind, at
     most ``max_age`` seconds old; 0 measures now (`BlobIndex.usage`, #11193)."""
-    count, total, by_kind = await asyncio.to_thread(
+    count, total, by_kind, measured_at = await asyncio.to_thread(
         partial(_index(state).usage, backend, max_age=max_age)
     )
-    return IndexUsage(count=count, bytes=total, by_kind=by_kind)
+    return IndexUsage(count=count, bytes=total, by_kind=by_kind, measured_at=measured_at)
 
 
 @router.get("/blob-index/stats", name="crud_render_index_stats")

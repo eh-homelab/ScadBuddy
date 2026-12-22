@@ -308,11 +308,14 @@ async def test_the_usage_route_answers_a_snapshot_unless_asked_for_now(
     """#11193: a worker's put far from the caps reads the API's snapshot; 0 measures now."""
     sql = BlobIndex(pool)
     sql.put(K, _ref("a"), slug="demo", meta={})
-    assert await asyncio.to_thread(index.usage, "bambuddy") == (1, 4, {"piece": 4})
+    first = await asyncio.to_thread(index.usage, "bambuddy")
+    assert first[:3] == (1, 4, {"piece": 4})
     sql.put(K2, _ref("b"), slug="demo", meta={})
     kept = await asyncio.to_thread(partial(index.usage, "bambuddy", max_age=60))
-    assert kept == (1, 4, {"piece": 4})
-    assert await asyncio.to_thread(index.usage, "bambuddy") == (2, 8, {"piece": 8})
+    assert kept == first  # the snapshot, with the time it was measured
+    now = await asyncio.to_thread(index.usage, "bambuddy")
+    assert now[:3] == (2, 8, {"piece": 8})
+    assert now[3] > first[3]
 
 
 async def test_the_reads_answer_as_the_sql_index(index: RemoteBlobIndex, pool: Pool) -> None:
@@ -327,7 +330,7 @@ async def test_the_reads_answer_as_the_sql_index(index: RemoteBlobIndex, pool: P
     assert not await asyncio.to_thread(index.shares_backend_id, "bambuddy", "id-b")
     assert await asyncio.to_thread(index.recorded, "s3", "id-b")
     assert not await asyncio.to_thread(index.recorded, "s3", "id-a")
-    assert await asyncio.to_thread(index.usage, "bambuddy") == sql.usage("bambuddy")
+    assert (await asyncio.to_thread(index.usage, "bambuddy"))[:3] == sql.usage("bambuddy")[:3]
     for kinds, slug, backend in (
         (["piece"], None, None),
         (["piece"], None, "s3"),

@@ -1133,7 +1133,7 @@ func TestANewerSnapshotTakesOverThePutsItHolds(t *testing.T) {
 		}
 	}
 	// Another process measures: 6 of 20.
-	if _, _, err := usage(ctx, h.pool, backendS3, 0); err != nil {
+	if _, _, _, err := usage(ctx, h.pool, backendS3, 0); err != nil {
 		t.Fatal(err)
 	}
 	var first time.Time
@@ -1151,6 +1151,54 @@ func TestANewerSnapshotTakesOverThePutsItHolds(t *testing.T) {
 	}
 	if !at.Equal(first) {
 		t.Fatal("6 + 8 is far from 19, but the puts were counted again and the backend measured")
+	}
+}
+
+// #11332: each put reads its snapshot before it takes usageMu, so a put that read an older
+// snapshot can take the lock after a put that read a newer one. The newer snapshot and the
+// puts counted against it stay: the next put adds them, and comes near the cap.
+func TestAnOlderSnapshotReadFirstKeepsTheNewerOnesCount(t *testing.T) {
+	ctx := context.Background()
+	store := &Store{MaxCount: 20}
+	at := time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC)
+	type snapshot struct {
+		count int64
+		at    time.Time
+	}
+	older, newer := snapshot{10, at}, snapshot{17, at.Add(time.Second)}
+	var reads []snapshot
+	exact := 0
+	b := &Blobs{}
+	b.readUsage = func(ctx context.Context, maxAge time.Duration) (int64, int64, time.Time, error) {
+		read := newer
+		switch {
+		case maxAge == 0:
+			exact++
+		case len(reads) == 0:
+			read = older
+			reads = append(reads, read)
+			// The put that read the older snapshot has not taken the lock yet: another put
+			// reads the newer one and counts itself first.
+			if err := b.room(ctx, store, 1); err != nil {
+				t.Fatal(err)
+			}
+		default:
+			reads = append(reads, read)
+		}
+		return read.count, read.count, read.at, nil
+	}
+	if err := b.room(ctx, store, 1); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(reads, []snapshot{older, newer}) || exact != 0 {
+		t.Fatalf("reads %v, exact reads %d", reads, exact)
+	}
+	// 17 and the 2 puts counted against it: 20 is past 19.
+	if err := b.room(ctx, store, 1); err != nil {
+		t.Fatal(err)
+	}
+	if exact != 1 {
+		t.Fatalf("the next put read the backend exactly %d times, want 1: the count against the newer snapshot was lost", exact)
 	}
 }
 
@@ -1174,7 +1222,7 @@ func TestAReaderWithNoSnapshotTakesTheOneItWaitedFor(t *testing.T) {
 	}
 	read := make(chan answer, 1)
 	go func() {
-		count, total, err := usage(ctx, h.pool, "s3", time.Minute)
+		count, total, _, err := usage(ctx, h.pool, "s3", time.Minute)
 		read <- answer{count, total, err}
 	}()
 	for waiting := false; !waiting; time.Sleep(10 * time.Millisecond) {
