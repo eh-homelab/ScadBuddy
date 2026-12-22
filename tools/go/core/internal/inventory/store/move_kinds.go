@@ -536,8 +536,8 @@ type replacedLot struct {
 // own) gives its cost and place, so a like-for-like swap keeps the stock's value; else
 // unit_cost_minor, in the shop currency, or a cost unknown. Only stock that left with an out
 // move of a configured kind is replaced, and only once: 409 not_replaceable (more of the lot
-// than left and is not replaced yet, or a unit that did not leave) or already_replaced (a
-// unit). Other refusals: item_not_found, lot_not_found, unit_not_found, location_not_found,
+// than left and is not replaced yet, or a unit that did not leave or is in stock again) or
+// already_replaced (a unit). Other refusals: item_not_found, lot_not_found, unit_not_found, location_not_found,
 // bad_quantity, bad_input, bad_move_details and recordable's.
 func RecordInMove(ctx context.Context, tx pgx.Tx, itemID string, in wire.MoveIn, by json.RawMessage) (wire.MoveInResult, error) {
 	if err := checkMoveText(in.Note); err != nil {
@@ -711,6 +711,14 @@ func inUnits(ctx context.Context, tx pgx.Tx, item wire.Item, k wire.MoveKind, in
 				return wire.MoveInResult{}, badInput("replaces_unit_ids names each unit once: %s", id)
 			}
 			seen = append(seen, id)
+		}
+		// The units are locked in id order, so two replaces that name them in other orders
+		// wait for each other and do not deadlock.
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM stock_units WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE`,
+			slices.Sorted(slices.Values(seen))); err != nil {
+			return wire.MoveInResult{}, err
+		}
+		for _, id := range seen {
 			r := replacedUnit{id: &id}
 			var owner, costText, status string
 			err := tx.QueryRow(ctx, `SELECT item_id::text, name, cost_minor::text, cost_unknown, location_id::text, status

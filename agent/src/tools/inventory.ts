@@ -713,7 +713,10 @@ export const inventoryTools = [
           tracking: z.array(z.enum(['lot', 'unit'])).min(1).max(2).optional(),
           kind_ids: z.array(kindId).min(1).max(50).nullable().optional(),
           fields: z.record(z.string(), z.unknown()).optional().describe("A JSON Schema of a move's `details`"),
-          unit_status: kindId.optional(),
+          unit_status: kindId
+            .nullable()
+            .optional()
+            .describe('null drops the unit status, which an `out` kind that tracks units refuses'),
           unit_status_label: z.string().min(1).max(100).refine(noNul, 'no U+0000').optional(),
         })
         .default({}),
@@ -767,7 +770,7 @@ export const inventoryTools = [
       "`replaces_unit_ids`. Stock it replaces (`replaces_lot_id`, `replaces_unit_ids`, the item's own) gives the new " +
       "stock its cost and place, so a like-for-like swap keeps the stock's value; else `unit_cost_minor` in the shop's " +
       'currency, or a cost unknown. Only stock that left with an `out` move of a configured kind is replaced, and ' +
-      'only once: 409 `not_replaceable` (more of the lot than is left to replace, or a unit that did not leave), ' +
+      'only once: 409 `not_replaceable` (more of the lot than is left to replace, or a unit that did not leave or is in stock again), ' +
       '`already_replaced` (a unit replaced before). A returned-and-replaced pack is a `returned` move of what went back, then a ' +
       '`replaced` move that names it. `details` must fit the kind\'s `fields` (422 `bad_move_details`). `at` (ISO 8601 ' +
       'with a time zone) back-dates it, never before the stock\'s last move. 409 `move_kind_archived`, ' +

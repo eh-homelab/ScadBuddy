@@ -614,7 +614,7 @@ for a unit of a kind under `printer`, or one that already names a printer.
   reversal names counts for neither). `at` back-dates a move, never before the stock's
   last move. The refusals: 409 `move_kind_system`, `move_kind_archived`, `wrong_effect`,
   `move_kind_not_applicable`, `unit_not_in_stock`, `not_replaceable` (more of the lot than is
-  left to replace, or a unit that did not leave), `already_replaced` (a unit); 422 `bad_move_details`
+  left to replace, or a unit that did not leave or is in stock again), `already_replaced` (a unit); 422 `bad_move_details`
   (`store/move_kinds.go`).
 - **The open lock and the lock order.** Two callers that both find no lot must not both open
   one. Every lot insert (`receive_in`, `_open_lots`) first takes a transaction advisory lock
