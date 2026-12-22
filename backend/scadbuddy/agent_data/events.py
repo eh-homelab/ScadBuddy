@@ -95,6 +95,21 @@ _CHAIN = (
 )
 
 
+#: One page of a session's log. The LIMIT in the LATERAL keeps it a scan of its own for each
+#: chain row, on the primary key (session_id, seq): the planner cannot make it a hash join over
+#: the whole table, whatever it expects of the chain. ``bound`` is null only for the session
+#: itself, whose events are not cut.
+_READ = (
+    _CHAIN + " SELECT e.seq, e.event, c.depth FROM chain c"
+    " CROSS JOIN LATERAL ("
+    " SELECT l.seq, l.event FROM ai_session_events l WHERE l.session_id = c.id"
+    " AND l.seq > %(after)s AND l.seq <= COALESCE(c.bound, 9223372036854775807)"
+    " AND (c.depth = 0 OR l.event::jsonb->>'type' = ANY(%(types)s))"
+    " ORDER BY l.seq LIMIT %(limit)s) e"
+    " ORDER BY e.seq LIMIT %(limit)s"
+)
+
+
 def read(
     conn: Connection[Any], session_id: str, after_seq: int, limit: int
 ) -> list[dict[str, Any]]:
@@ -102,13 +117,7 @@ def read(
     its chain: ``{seq, event, inherited}``, the event's JSON text as it was logged (an inherited
     one the agent re-addresses to the session, as ``chainRows`` does)."""
     rows = conn.execute(
-        (
-            _CHAIN + " SELECT e.seq, e.event, c.depth FROM chain c"
-            " JOIN ai_session_events e ON e.session_id = c.id WHERE e.seq > %(after)s"
-            " AND (c.depth = 0 OR (c.depth > 0 AND e.seq <= c.bound"
-            " AND e.event::jsonb->>'type' = ANY(%(types)s)))"
-            " ORDER BY e.seq LIMIT %(limit)s"
-        ).encode(),
+        _READ.encode(),
         {"session": session_id, "after": after_seq, "limit": limit, "types": FORK_EVENT_TYPES},
     ).fetchall()
     return [{"seq": int(r["seq"]), "event": r["event"], "inherited": r["depth"] > 0} for r in rows]
