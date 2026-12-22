@@ -589,14 +589,18 @@ are in the order the printer uses them; on older firmware (`filam_bak`) they are
 and back each other up. A group listed for both nozzles shows once; one listed for one nozzle
 names it. The groups come from Go core's area `printer-refill`
 (`GET /api/v1/printers/{id}/refill`, `tools/go/core/README.md` "Printer auto-refill groups"),
-which decodes the printer's stored LAN report as Bambu Studio does and sends no command. The
-assistant reads the same with `printer_refill_get`. Measured on prod on 2026-12-22 with
+which decodes the printer's stored LAN report as Bambu Studio does. When that report shows
+auto-refill (the read's `supported`), the card's On/Off is a switch: it asks first, then sends
+Bambu Studio's `print_option` command over the LAN link through core's
+`PUT /api/v1/printers/{id}/refill` (`tools/go/core/README.md` "The switch"), says a refusal's
+text, and reads the report again a few seconds later, since the printer does not confirm the
+command. Only the user may press it. The assistant reads the groups with `printer_refill_get`
+and sends the switch with `printer_refill_set`, approved first. Measured on prod on 2026-12-22 with
 read-only SQL on `printer_reports.report`: the H2C 3DP-31B-598 reports `filam_bak` `[12288]` on
 each extruder: AMS 3's slot ids 0 and 1, which hold the same PLA, with auto-refill on; the H3C 3DP-32X-898
 reports an empty `RefillInfo`. The deploy step: the cluster config in eh-homelab/clusters must
-add `printer-refill` to `SCADBUDDY_CORE_AREAS`; until then the card shows no groups. Turning
-auto-refill on or off, editing the groups and charging a print's filament to the spools that
-fed it are later parts of #9452.
+add `printer-refill` to `SCADBUDDY_CORE_AREAS`; until then the card shows no groups. Editing
+the groups and charging a print's filament to the spools that fed it are later parts of #9452.
 
 A swatch opens the slot dialog (`frontend/src/components/printers/SlotDialog.tsx`). Its top is
 the linked spool (`frontend/src/components/printers/LinkedSpoolCard.tsx`, #9920): the spool's
