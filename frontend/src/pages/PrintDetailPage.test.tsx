@@ -15,6 +15,7 @@ import { outputs, prints, versionIds } from '../mocks/fixtures'
 import { PLATE_DOCUMENT, setPlateDocumentsServed } from '../mocks/features/plateDocuments'
 import type { PlateViewportProps } from '../components/plate/PlateViewport'
 import { partLook } from '../components/plate/plateModel'
+import { mockSettings, setMockSettings } from '../mocks/handlers'
 import { server } from '../mocks/server'
 import { renderPage } from '../test/utils'
 import { PrintDetailPage } from './PrintDetailPage'
@@ -1252,6 +1253,26 @@ describe('the print conditions (#9261)', () => {
     expect(within(amsA).queryByRole('img')).toBeNull()
     await user.click(within(amsA).getByRole('button', { name: 'Readings over time' }))
     expect(within(amsA).getAllByRole('img')).toHaveLength(2)
+  })
+
+  it("links each unit to its Grafana panels over the kept window, once Settings names a Grafana", async () => {
+    setMockSettings({ ...mockSettings(), grafana_url: 'https://grafana.example' })
+    const { user } = render(35)
+    const section = await screen.findByRole('region', { name: 'Conditions' })
+    const amsA = await within(section).findByRole('region', { name: 'AMS-A' })
+    await user.click(within(amsA).getByRole('button', { name: 'Readings over time' }))
+    const link = new URL(within(amsA).getByRole('link', { name: 'AMS-A in Grafana ↗' }).getAttribute('href')!)
+    expect(link.origin + link.pathname).toBe('https://grafana.example/d/scadbuddy-filament')
+    expect(link.searchParams.get('var-printer')).toBe('Spare')
+    expect(link.searchParams.get('var-ams')).toBe('AMS-A')
+    expect(Number(link.searchParams.get('from'))).toBeLessThan(Number(link.searchParams.get('to')))
+  })
+
+  it('shows no Grafana link without a Grafana URL', async () => {
+    const { user } = render(35)
+    const amsA = await within(await screen.findByRole('region', { name: 'Conditions' })).findByRole('region', { name: 'AMS-A' })
+    await user.click(within(amsA).getByRole('button', { name: 'Readings over time' }))
+    expect(within(amsA).queryByRole('link', { name: /Grafana/ })).toBeNull()
   })
 
   it('says the AMS readings come once an open print ends', async () => {

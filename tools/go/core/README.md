@@ -2134,7 +2134,9 @@ A setting telemetry cannot use (such as a malformed endpoint URL) is logged once
   `scadbuddy.events.subscribers` (open, by `transport`: `changes` or `ws`),
   `scadbuddy.events.frames` (by `transport` and `frame`), `scadbuddy.events.resyncs` (by
   `transport` and `reason`: `place`, `gap` or `overflow`) and
-  `scadbuddy.events.listener.reconnects`. `scadbuddy.auth.would_refuse` (by `class` and
+  `scadbuddy.events.listener.reconnects`. The AMS units' `scadbuddy.ams.humidity` (`%`) and
+  `scadbuddy.ams.temperature` (`Cel`), by `printer_id`, `printer`, `ams_id` and `ams`
+  (`internal/printrecordings` `ObserveAMS`, #9261). `scadbuddy.auth.would_refuse` (by `class` and
   `reason`) counts the requests and sockets `observe` serves that `enforce` would refuse
   (the gate's one instrument). With a Temporal address, the Temporal Go SDK's own metrics,
   named with the prefix `temporal_` (`temporal_request`, `temporal_request_latency`,

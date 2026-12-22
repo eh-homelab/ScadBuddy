@@ -234,6 +234,12 @@ export const RUNTIME_FIELDS: readonly FieldSpec[] = [
     section: 'administration',
     kind: 'url',
   },
+  // #9261 — the Grafana a print's conditions link to.
+  {
+    name: 'grafana_url',
+    section: 'administration',
+    kind: 'url',
+  },
   {
     name: 'trace_url_template',
     section: 'administration',

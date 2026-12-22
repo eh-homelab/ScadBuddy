@@ -461,7 +461,17 @@ the recording.
   `recording_not_found` for a deleted recording.
 - **The page.** The print page's "Conditions" section (`components/recordings/PrintConditions.tsx`)
   shows the heaters at the start and end and each unit's range, mean and value at the
-  start, with its readings over time folded under "Readings over time".
+  start, with its readings over time folded under "Readings over time". When Settings ›
+  Administration names a Grafana (`grafana_url`), the fold also links to the unit's panels
+  on the Filament dashboard over the kept time (`lib/grafanaLink.ts` `grafanaAmsUrl`: the
+  dashboard's `printer` and `ams` variables take the printer's and the unit's names).
+- **Grafana.** Core reports each live AMS unit's newest humidity and temperature as the
+  gauges `scadbuddy.ams.humidity` and `scadbuddy.ams.temperature`
+  (`internal/printrecordings` `ObserveAMS`, read from `filament_location_sensors` at each
+  collection; a sensor with no reading in 20 minutes is left out). Prometheus stores them as
+  `scadbuddy_ams_humidity_percent` and `scadbuddy_ams_temperature_celsius`, which the
+  Filament dashboard's "AMS humidity" and "AMS temperature" panels chart
+  (`deploy/grafana/scadbuddy-filament.json`).
 
 ## Playback and rewind
 

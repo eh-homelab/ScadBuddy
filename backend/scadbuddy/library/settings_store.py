@@ -1200,6 +1200,7 @@ class SettingsPatch(BaseModel):
     filament_tag_format: Literal["openspool", "opentag3d"] | None = None
     log_level: str | None = None
     temporal_ui_url: str | None = None
+    grafana_url: str | None = None
     trace_url_template: str | None = None
     hms_search_url_template: str | None = None
 
