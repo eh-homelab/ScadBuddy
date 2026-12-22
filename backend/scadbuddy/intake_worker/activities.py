@@ -35,6 +35,8 @@ import base64
 import binascii
 import hashlib
 import tempfile
+import zipfile
+import zlib
 from pathlib import Path
 from typing import Final
 
@@ -84,6 +86,32 @@ PDF_TEXT_TIMEOUT: Final = 60.0
 #: Core's refusals of the read whose reason is the failure's type; any other is
 #: ``unreadable``.
 _READ_REFUSALS: Final = frozenset({"file_changed", "store_not_s3"})
+
+
+#: The name a piece blob is downloaded under, in the scratch folder, before its entry is read
+#: out to `UPLOAD`.
+PACKED: Final = "packed.zip"
+
+
+def _unpack(packed: Path, entry: str, file: Path) -> None:
+    """Write the entry ``entry`` of the zip ``packed`` to ``file``, at most
+    `MAX_MODEL_FILE_BYTES`, counted as it is read, not from the zip's own header."""
+    try:
+        with zipfile.ZipFile(packed) as archive:
+            info = archive.getinfo(entry)
+            if info.file_size > MAX_MODEL_FILE_BYTES:
+                raise _failure("unreadable", "the invoice's file is past the sandbox's cap")
+            with archive.open(info) as source, file.open("wb") as sink:
+                copied = 0
+                while chunk := source.read(1 << 16):
+                    copied += len(chunk)
+                    if copied > MAX_MODEL_FILE_BYTES:
+                        raise _failure("unreadable", "the invoice's file is past the sandbox's cap")
+                    sink.write(chunk)
+    except KeyError:
+        raise _failure("unreadable", "the invoice's blob holds no such entry") from None
+    except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, ValueError):
+        raise _failure("unreadable", "the invoice's blob is not a readable zip") from None
 
 
 def _failure(kind: str, message: str) -> ApplicationError:
@@ -313,12 +341,16 @@ class IntakeActivities:
         with tempfile.TemporaryDirectory(dir=self._work_dir, prefix="invoice-") as scratch:
             folder = Path(scratch)
             file = folder / UPLOAD
+            blob = file if read.entry is None else folder / PACKED
             try:
-                digest = await _fetch(self._http, read.url, read.size, file, {})
+                digest = await _fetch(self._http, read.url, read.size, blob, {})
             except _SizeMismatchError:
                 raise _failure("file_changed", "the download is not the file's size") from None
             if digest.hex() != ask.sha256:
                 raise _failure("file_changed", "the download does not hash to its SHA-256")
+            if read.entry is not None:
+                _unpack(blob, read.entry, file)
+                blob.unlink()
             try:
                 verdict = await run_check(
                     file,

@@ -5,9 +5,11 @@ verdict and the failure types; and the wire vectors that Go loads too."""
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import traceback
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -53,6 +55,8 @@ class Fake:
         self.refusal: tuple[int, str] | None = None
         #: Answer the read as a missing route: a 404 without the CRUD header.
         self.missing = False
+        #: The answer's zip entry: the blob is a piece that holds the file there.
+        self.entry: str | None = None
         self.reads: list[dict[str, Any]] = []
 
     def crud(self, request: httpx.Request) -> httpx.Response:
@@ -71,6 +75,8 @@ class Fake:
             "sha256": self.sha256,
             "media_type": "application/pdf",
         }
+        if self.entry is not None:
+            body["entry"] = self.entry
         return httpx.Response(200, json=body, headers=HEADER)
 
     def bucket(self, request: httpx.Request) -> httpx.Response:
@@ -147,6 +153,44 @@ async def test_the_activity_reads_the_file_through_the_presigned_url(tmp_path: P
     assert fake.reads == [{"sha256": fake.sha256}]
     assert beats
     assert list((tmp_path / "work").iterdir()) == []  # the scratch folder is gone
+
+
+def piece(entries: dict[str, bytes]) -> bytes:
+    """A zip of ``entries``, as the API's piece blob packs an invoice's file."""
+    packed = io.BytesIO()
+    with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, data in entries.items():
+            archive.writestr(name, data)
+    return packed.getvalue()
+
+
+async def test_a_piece_blob_is_read_through_its_entry(tmp_path: Path) -> None:
+    pages = ["Order BBLUS0000FIXTURE1"]
+    fake = Fake(piece({"file": pdf_with(tmp_path, pages).read_bytes()}))
+    fake.entry = "file"
+    assert (await read_text(fake, tmp_path)).pages == pages
+    assert list((tmp_path / "work").iterdir()) == []
+
+
+async def test_a_piece_blob_without_its_entry_is_unreadable(tmp_path: Path) -> None:
+    fake = Fake(piece({"other": b"%PDF-1.7"}))
+    fake.entry = "file"
+    assert (await failure(fake, tmp_path)).type == "unreadable"
+
+
+async def test_a_piece_blob_that_is_not_a_zip_is_unreadable(tmp_path: Path) -> None:
+    fake = Fake(b"%PDF-1.7 not a zip")
+    fake.entry = "file"
+    assert (await failure(fake, tmp_path)).type == "unreadable"
+
+
+async def test_a_piece_entry_past_the_cap_is_unreadable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = Fake(piece({"file": b"%PDF-1.7" + b" " * 4096}))
+    fake.entry = "file"
+    monkeypatch.setattr(activities_module, "MAX_MODEL_FILE_BYTES", 1024)
+    assert (await failure(fake, tmp_path)).type == "unreadable"
 
 
 async def test_a_download_of_other_bytes_is_file_changed(tmp_path: Path) -> None:

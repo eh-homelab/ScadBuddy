@@ -49,6 +49,10 @@ class InvoiceFileRead(BaseModel):
     size: int = Field(ge=1)
     sha256: str = Field(pattern=SHA256_PATTERN)
     media_type: str
+    #: The zip entry that holds the file when the blob is a piece (the API keeps an invoice's
+    #: file so, `orders/attachments.py` `keep_file`); None when the blob is the file itself.
+    #: The URL, size and SHA-256 are the blob's either way.
+    entry: str | None = Field(default=None, min_length=1, max_length=255)
 
 
 class InvoiceText(BaseModel):

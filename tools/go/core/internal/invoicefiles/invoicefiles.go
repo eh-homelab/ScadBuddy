@@ -4,8 +4,11 @@
 //
 //	POST /api/v1/internal/crud/intake/invoice-files/{invoice_id}/read {sha256}
 //
-// The answer is {url, size, sha256, media_type} (test-fixtures/inventory/invoice-text-wire.json
-// file_read; backend/scadbuddy/intake_worker/invoice_wire.py InvoiceFileRead). The URL is good
+// The answer is {url, size, sha256, media_type, entry} (test-fixtures/inventory/invoice-text-wire.json
+// file_read; backend/scadbuddy/intake_worker/invoice_wire.py InvoiceFileRead). The URL, size
+// and SHA-256 are the blob's: a blob of kind piece (the API's multipart upload keeps an
+// invoice's file so, orders/attachments.py keep_file) is a zip, and entry names the zip
+// entry that holds the file (PieceEntry), which the worker reads out. The URL is good
 // for URLTTL and only for the blob whose SHA-256 the worker named: a file the invoice no
 // longer has is 409 file_changed. Each refusal carries its code in the problem's reason, which
 // the worker maps (intake_worker/activities.py _read_invoice_file). The URL is a bearer
@@ -36,17 +39,22 @@ const (
 	// URLTTL is how long the presigned GET may start.
 	URLTTL  = 5 * time.Minute
 	bodyMax = 1 << 10
+	// PieceEntry is the zip entry of a piece blob that holds the invoice's file
+	// (orders/attachments.py BLOB_FILE).
+	PieceEntry = "file"
 )
 
 var sha256Pattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-// Answer is the read's answer: a presigned GET of the invoice's file, with the size and
-// SHA-256 of its blob.
+// Answer is the read's answer: a presigned GET of the invoice's blob, with the size and
+// SHA-256 of that blob. Entry is the zip entry that holds the file when the blob is a piece,
+// and empty when the blob is the file's own bytes.
 type Answer struct {
 	URL       string `json:"url"`
 	Size      int64  `json:"size"`
 	SHA256    string `json:"sha256"`
 	MediaType string `json:"media_type"`
+	Entry     string `json:"entry,omitempty"`
 }
 
 type files struct {
@@ -105,7 +113,11 @@ func (f *files) read(r *http.Request, p crud.Params) (any, error) {
 	case err != nil:
 		return nil, err
 	}
-	return Answer{URL: url, Size: ref.Size, SHA256: ref.SHA256, MediaType: file.MediaType}, nil
+	answer := Answer{URL: url, Size: ref.Size, SHA256: ref.SHA256, MediaType: file.MediaType}
+	if ref.Kind == "piece" {
+		answer.Entry = PieceEntry
+	}
+	return answer, nil
 }
 
 // notS3Detail says why the store presigns no URL, in words of its own: never the error's
