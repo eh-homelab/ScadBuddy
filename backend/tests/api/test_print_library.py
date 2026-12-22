@@ -32,7 +32,11 @@ from scadbuddy.api.deps import STATE_ATTR, AppState
 from scadbuddy.api.library_print import _kept_as_sent
 from scadbuddy.bambuddy import catalogue, clearance, print_run, print_source
 from scadbuddy.bambuddy.client import BambuddyClient
-from scadbuddy.bambuddy.filaments import MAX_PLATES
+from scadbuddy.bambuddy.filaments import (
+    FILAMENT_PARTS_SKIPPED,
+    MAX_PLATES,
+    PREPARE_WARNING_KINDS,
+)
 from scadbuddy.bambuddy.filaments3mf import SlicedProfile
 from scadbuddy.bambuddy.models import NozzleInfo, Printer, PrinterStatus
 from scadbuddy.bambuddy.print_run import PreparedPlates, PrintRunRequest
@@ -1165,7 +1169,7 @@ def test_a_second_print_that_queues_a_native_slice_reports_that_slices_warnings(
 ) -> None:
     """#11233: the slice a reprint queues came from a native slice whose row kept the
     slicer's warnings; the run's result says the slice was reused, then gives those
-    warnings for the plate."""
+    warnings for the plate, a prepare warning under its own kind (#11261)."""
     configure(client)
     one_color(89)
     upload = flow_copy_routes()
@@ -1178,7 +1182,12 @@ def test_a_second_print_that_queues_a_native_slice_reports_that_slices_warnings(
     first = run_library(client, 89, json={**request, "request_id": "first"})
     assert first.status_code == 200, first.text
     copy_kept(upload)
-    said = ["It seems object part.stl has floating regions.", "Large overhangs."]
+    said = [
+        FILAMENT_PARTS_SKIPPED,
+        "It seems object part.stl has floating regions.",
+        "Large overhangs.",
+    ]
+    skipped = PREPARE_WARNING_KINDS[FILAMENT_PARTS_SKIPPED]
     state: AppState = getattr(app.state, STATE_ATTR)
     with state.uploads._pool.connection() as conn:
         marked = conn.execute(
@@ -1202,7 +1211,7 @@ def test_a_second_print_that_queues_a_native_slice_reports_that_slices_warnings(
     told = [
         (w["kind"], w["message"])
         for w in second.json()["warnings"]
-        if w["kind"] in {"slice-reused", "slicer"}
+        if w["kind"] in {"slice-reused", "slicer", skipped}
     ]
     assert told == [
         (
@@ -1210,8 +1219,9 @@ def test_a_second_print_that_queues_a_native_slice_reports_that_slices_warnings(
             "Plate 1 queues ScadBuddy's earlier slice of the same choices;"
             " nothing was sliced again.",
         ),
-        ("slicer", said[0]),
+        (skipped, FILAMENT_PARTS_SKIPPED),
         ("slicer", said[1]),
+        ("slicer", said[2]),
     ]
 
 
