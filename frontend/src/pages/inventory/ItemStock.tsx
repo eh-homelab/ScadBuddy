@@ -16,6 +16,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { inventoryApi, type Item, type Lot, type Move, type Offer, type RecostResult, type Unit, type SettableStatus, type WriteOptions } from './api'
 import { PlaceSelect, PlacesError } from './PlaceSelect'
 import { StillWorking } from './StillWorking'
+import { InMoveForm, OutMoveForm } from './MoveForms'
+import { kindsFor, useMoveKinds } from './moveKinds'
 import { BoughtOn } from '../../components/inventory/purchasing/BoughtOn'
 import { Money } from '../../components/inventory/purchasing/Money'
 import { useLineInvoices } from '../../components/inventory/purchasing/useLineInvoices'
@@ -94,7 +96,7 @@ function useWrite(onDone: () => void) {
   }
 }
 
-type Open = 'receive' | 'use' | 'count' | null
+type Open = 'receive' | 'use' | 'count' | 'in' | null
 
 /** Reads again in the background each time the page's `version` moves (after every change it makes). */
 function useRefreshOn(version: number, refresh: () => void) {
@@ -144,6 +146,11 @@ export function LotStock({ item, offers, money, moved, version, onChanged }: { i
   // Moves at each open and close of a lot's Count form, so a count that answers after the form
   // was closed and opened again leaves the new form open (#11272).
   const lotCountOpens = useRef(0)
+  const [moving, setMoving] = useState<string | null>(null)
+  const moveKinds = useMoveKinds()
+  const outKinds = kindsFor(moveKinds.kinds, 'out', 'lot', item)
+  const inKinds = kindsFor(moveKinds.kinds, 'in', 'lot', item)
+  const movedLot = moving ? lots.data?.find((lot) => lot.id === moving) : undefined
   // Ends the follow of a re-cost's 202 when the page goes.
   const leaving = useRef(new AbortController())
   useEffect(() => {
@@ -308,6 +315,14 @@ export function LotStock({ item, offers, money, moved, version, onChanged }: { i
               }}>
               Count
             </Button>
+            {outKinds.length > 0 && (
+              <Button size="xs" variant={moving === lot.id ? 'outline' : 'ghost'} aria-label={`Record a move of the lot received on ${dayText(lot.received_at)}`} aria-expanded={moving === lot.id} onClick={() => {
+                  dropLotCount()
+                  setMoving(moving === lot.id ? null : lot.id)
+                }}>
+                Record a move
+              </Button>
+            )}
             {hasUses(lot, moved) && (
               <Button size="xs" variant={costed === lot.id ? 'outline' : 'ghost'} disabled={recosting !== null} aria-busy={recosting === lot.id} onClick={() => void recostLot(lot.id)}>
                 {recosting === lot.id ? 'Re-costing…' : 'Re-cost past uses'}
@@ -327,11 +342,31 @@ export function LotStock({ item, offers, money, moved, version, onChanged }: { i
             {action === 'receive' ? 'Receive' : action === 'use' ? 'Use' : 'Count'}
           </Button>
         ))}
+        {inKinds.length > 0 && (
+          <Button size="sm" variant="outline" aria-expanded={open === 'in'} onClick={() => openForm(open === 'in' ? null : 'in')}>
+            Bring in
+          </Button>
+        )}
       </div>
       {offers && !priced && money.currency && <p className="text-[13px] text-muted-foreground">No supplier offer gives a price in {money.currency ?? 'the shop currency'}: enter what a lot cost when you receive it, or leave it empty and set the cost later.</p>}
       {open === 'receive' && <ReceiveLotForm item={item} offer={priced} money={money} places={places.data ?? []} onDone={done} />}
       {open === 'use' && <UseForm item={item} onDone={done} />}
       {open === 'count' && <CountForm item={item} onDone={done} />}
+      {open === 'in' && <InMoveForm item={item} tracking="lot" kinds={inKinds} lots={lots.data ?? []} units={[]} money={money} places={places.data ?? []} onDone={done} onCancel={() => setOpen(null)} />}
+      {movedLot && (
+        <OutMoveForm
+          key={movedLot.id}
+          target={{ lot: movedLot }}
+          item={item}
+          kinds={outKinds}
+          onCancel={() => setMoving(null)}
+          onDone={() => {
+            setMoving(null)
+            dropLotCount()
+            onChanged()
+          }}
+        />
+      )}
       {countedLot && (
         <LotCountForm
           key={countedLot.id}
@@ -673,6 +708,8 @@ export function UnitStock({ item, money, version, onChanged }: { item: Item; mon
   const places = usePlaces()
   const [error, setError] = useState<string | null>(null)
   const [receiving, setReceiving] = useState(false)
+  const [bringing, setBringing] = useState(false)
+  const inKinds = kindsFor(useMoveKinds().kinds, 'in', 'unit', item)
 
   const rows = units.data ?? []
   const columns: Column<Unit>[] = [
@@ -713,7 +750,28 @@ export function UnitStock({ item, money, version, onChanged }: { item: Item; mon
         <Button size="sm" aria-expanded={receiving} onClick={() => setReceiving((open) => !open)}>
           Receive
         </Button>
+        {inKinds.length > 0 && (
+          <Button size="sm" variant="outline" aria-expanded={bringing} onClick={() => setBringing((open) => !open)}>
+            Bring in
+          </Button>
+        )}
       </div>
+      {bringing && (
+        <InMoveForm
+          item={item}
+          tracking="unit"
+          kinds={inKinds}
+          lots={[]}
+          units={rows}
+          money={money}
+          places={places.data ?? []}
+          onCancel={() => setBringing(false)}
+          onDone={() => {
+            setBringing(false)
+            onChanged()
+          }}
+        />
+      )}
       {receiving && (
         <ReceiveUnitsForm
           item={item}

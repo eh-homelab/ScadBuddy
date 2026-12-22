@@ -42,6 +42,7 @@ const ItemPage = lazyRetry(async () => ({ default: (await import('./pages/invent
 const UnitPage = lazyRetry(async () => ({ default: (await import('./pages/inventory/UnitPage')).UnitPage }))
 const LotPage = lazyRetry(async () => ({ default: (await import('./pages/inventory/LotPage')).LotPage }))
 const KindsPage = lazyRetry(async () => ({ default: (await import('./pages/inventory/KindsPage')).KindsPage }))
+const MoveKindsPage = lazyRetry(async () => ({ default: (await import('./pages/inventory/MoveKindsPage')).MoveKindsPage }))
 const FlowPage = lazyRetry(async () => ({ default: (await import('./pages/FlowPage')).FlowPage }))
 const HistoryPage = lazyRetry(async () => ({ default: (await import('./pages/HistoryPage')).HistoryPage }))
 const LibraryPage = lazyRetry(async () => ({ default: (await import('./pages/LibraryPage')).LibraryPage }))
@@ -175,6 +176,7 @@ export function App() {
         {/* #7067 — the Inventory area; a lot opens its item's page at the lot's row. */}
         <Route path="inventory" element={<InventoryPage />} />
         <Route path="inventory/kinds" element={<KindsPage />} />
+        <Route path="inventory/move-kinds" element={<MoveKindsPage />} />
         <Route path="inventory/invoices" element={<PurchasingPage tab="invoices" />} />
         <Route path="inventory/invoices/:id" element={<InvoicePage />} />
         <Route path="inventory/suppliers" element={<PurchasingPage tab="suppliers" />} />

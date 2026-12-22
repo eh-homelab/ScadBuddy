@@ -103,6 +103,9 @@ export function InventoryPage() {
             <Button asChild variant="outline" size="sm">
               <Link to={inventoryPaths.kinds}>Kinds</Link>
             </Button>
+            <Button asChild variant="outline" size="sm">
+              <Link to={inventoryPaths.moveKinds}>Kinds of move</Link>
+            </Button>
             <Button size="sm" onClick={() => setAdding((open) => !open)} aria-expanded={adding}>
               <PlusIcon /> New item
             </Button>

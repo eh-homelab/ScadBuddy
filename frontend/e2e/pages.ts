@@ -102,6 +102,8 @@ export const PAGES = [
   // The Inventory area (#7067), with the mock's seeded items (src/mocks/features/inventorySeed.ts).
   '/inventory',
   '/inventory/kinds',
+  // The kinds of stock move (#7925), with the mock's built-in kinds (src/mocks/features/inventory.ts).
+  '/inventory/move-kinds',
   `/inventory/items/${INVENTORY.HOOK}`,
   `/inventory/units/${INVENTORY.NOZZLE_UNIT}`,
   // A lot opens its item's page, which names the tab.

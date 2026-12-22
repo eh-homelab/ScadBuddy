@@ -15,11 +15,13 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { inventoryApi, type SettableStatus, type Unit } from './api'
+import { inventoryApi, type Item, type SettableStatus, type Unit } from './api'
 import { dayStart, dayText, dayValue, isSettable, lifeText, minorShown, SETTABLE_STATUSES, STATUS_LABELS, statusText } from './format'
 import { PlaceSelect, PlacesError } from './PlaceSelect'
 import { placeName, usePlaces, type Place } from './places'
 import { StillWorking } from './StillWorking'
+import { OutMoveForm } from './MoveForms'
+import { kindsFor, useMoveKinds } from './moveKinds'
 import { activityHref, failed, usePress } from './usePress'
 import { BoughtOn } from '../../components/inventory/purchasing/BoughtOn'
 import { useLineInvoices } from '../../components/inventory/purchasing/useLineInvoices'
@@ -169,6 +171,7 @@ export function UnitPage() {
           printers={printerUnit ? (printers.data ?? []) : null}
           onChanged={(next) => unit.setData(next, { supersede: true })} />
         <StatusForm unit={shown} onChanged={(next) => unit.setData(next, { supersede: true })} />
+        {item.data && shown.status === 'in_stock' && <RecordMove unit={shown} item={item.data} onDone={unit.refresh} />}
       </div>
       <section aria-label="Files, links and properties" className="mt-8 flex flex-col gap-2">
         <h2 className="text-sm font-semibold tracking-tight">Files, links and properties</h2>
@@ -370,6 +373,31 @@ function Shell({ itemId, children }: { itemId: string | null; children: ReactNod
         </Link>
         {children}
       </div>
+    </div>
+  )
+}
+
+/** #7925 — "Record a move": the unit leaves stock by a kind added on the Kinds of move page, or a return to the supplier. */
+function RecordMove({ unit, item, onDone }: { unit: Unit; item: Item; onDone: () => void }) {
+  const kinds = kindsFor(useMoveKinds().kinds, 'out', 'unit', item)
+  const [open, setOpen] = useState(false)
+  if (kinds.length === 0) return null
+  return open ? (
+    <OutMoveForm
+      target={{ unit }}
+      item={item}
+      kinds={kinds}
+      onCancel={() => setOpen(false)}
+      onDone={() => {
+        setOpen(false)
+        onDone()
+      }}
+    />
+  ) : (
+    <div>
+      <Button size="sm" variant="outline" onClick={() => setOpen(true)}>
+        Record a move
+      </Button>
     </div>
   )
 }

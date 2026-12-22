@@ -597,6 +597,25 @@ describe('ItemPage: a lot count and an offer edit (#8586)', () => {
     expect(screen.queryByText(/went from 200 to 180 on hand/)).toBeNull()
   })
 
+  it("drops a lot count's line when a move of the lot or a bring-in opens (#7925)", async () => {
+    const { user } = render(INVENTORY.HOOK)
+    await countLot(user, '180')
+    expect(await screen.findByText(/went from 200 to 180 on hand/)).toBeInTheDocument()
+    const row = screen.getByTestId(`lot-row-${INVENTORY.HOOK_LOT}`)
+    await user.click(await within(row).findByRole('button', { name: /^Record a move of the lot/ }))
+    expect(screen.queryByText(/went from 200 to 180 on hand/)).toBeNull()
+
+    await user.click(within(row).getByRole('button', { name: /^Record a move of the lot/ }))
+    await user.click(within(row).getByRole('button', { name: /^Count the lot received on/ }))
+    const form = screen.getByRole('form', { name: /^Count the lot received on/ })
+    await user.type(within(form).getByLabelText(/^Count of this lot/), '170')
+    await user.type(within(form).getByLabelText('Why it changed'), 'Shelf count')
+    await user.click(within(form).getByRole('button', { name: 'Save count' }))
+    expect(await screen.findByText(/went from 180 to 170 on hand/)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Bring in' }))
+    expect(screen.queryByText(/went from 180 to 170 on hand/)).toBeNull()
+  })
+
   it("drops a lot count's line when a lot's cost is edited (#11260)", async () => {
     const { user } = render(INVENTORY.HOOK)
     await countLot(user, '180')

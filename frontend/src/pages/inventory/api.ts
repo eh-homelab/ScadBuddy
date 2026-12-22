@@ -41,6 +41,16 @@ export type SettableStatus = UnitStatusInput['status']
 export type UseInput = Schemas['UseInput']
 export type CountInput = Schemas['CountInput']
 export type Move = Schemas['Move']
+/** #7925 — a kind of stock move; a `system` kind is one only the code writes. */
+export type StockMoveKind = Schemas['StockMoveKind']
+export type UnitStatusKind = Schemas['UnitStatusKind']
+export type MoveKindList = Schemas['MoveKindList']
+export type MoveKindInput = Schemas['MoveKindInput']
+export type MoveKindPatch = Schemas['MoveKindPatch']
+export type MoveOut = Schemas['MoveOut']
+export type MoveIn = Schemas['MoveIn']
+export type MoveOutResult = Schemas['MoveOutResult']
+export type MoveInResult = Schemas['MoveInResult']
 export type RecostResult = Schemas['RecostResult']
 export type Tracking = ItemKind['tracking']
 
@@ -137,6 +147,20 @@ export const inventoryApi = {
   receiveUnits: (itemId: string, body: ReceiveUnits, o?: WriteOptions) => write<{ units: Unit[] }>(`${BASE}/items/${seg(itemId)}/units`, json('POST', body), o).then((b) => b.units),
   patchUnit: (id: string, body: UnitPatch, o?: WriteOptions) => write<Unit>(`${BASE}/units/${seg(id)}`, json('PATCH', body), o),
   setUnitStatus: (id: string, body: UnitStatusInput, o?: WriteOptions) => write<Unit>(`${BASE}/units/${seg(id)}/status`, json('POST', body), o),
+
+  /** #7925 — the kinds of move, with the unit statuses they give. */
+  moveKinds: (archived = false) => request<MoveKindList>(`${BASE}/move-kinds${query({ archived })}`),
+  createMoveKind: (body: MoveKindInput, o?: WriteOptions) => write<StockMoveKind>(`${BASE}/move-kinds`, json('POST', body), o),
+  /** Only what is sent changes; a kind's id and effect never change. */
+  patchMoveKind: (id: string, body: MoveKindPatch, o?: WriteOptions) => write<StockMoveKind>(`${BASE}/move-kinds/${seg(id)}`, json('PATCH', body), o),
+  archiveMoveKind: (id: string, o?: WriteOptions) => write<StockMoveKind>(`${BASE}/move-kinds/${seg(id)}/archive`, post, o),
+  restoreMoveKind: (id: string, o?: WriteOptions) => write<StockMoveKind>(`${BASE}/move-kinds/${seg(id)}/restore`, post, o),
+  /** An out move on a lot: `qty` of it, or all it has on hand when absent. */
+  lotMove: (lotId: string, body: MoveOut, o?: WriteOptions) => write<MoveOutResult>(`${BASE}/lots/${seg(lotId)}/moves`, json('POST', body), o),
+  /** An out move on a unit in stock: it leaves stock and takes the kind's status. */
+  unitMove: (unitId: string, body: MoveOut, o?: WriteOptions) => write<MoveOutResult>(`${BASE}/units/${seg(unitId)}/moves`, json('POST', body), o),
+  /** An in move on an item: a lot, or units; stock it replaces gives its cost and place. */
+  itemMove: (itemId: string, body: MoveIn, o?: WriteOptions) => write<MoveInResult>(`${BASE}/items/${seg(itemId)}/moves`, json('POST', body), o),
 
   moves: (filter: { item_id?: string; lot_id?: string; unit_id?: string; limit?: number }) => request<{ moves: Move[] }>(`${BASE}/moves${query(filter)}`).then((body) => body.moves),
 }

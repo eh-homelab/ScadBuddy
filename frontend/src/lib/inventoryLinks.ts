@@ -49,6 +49,8 @@ export const inventoryPaths = {
   /** The items of a kind and of its descendants (the list's `kind` filter). */
   kind: (kindId: string) => `${BASE}?${new URLSearchParams({ kind: kindId }).toString()}`,
   kinds: `${BASE}/kinds`,
+  /** #7925 — the kinds of stock move people record. */
+  moveKinds: `${BASE}/move-kinds`,
   item,
   unit: (id: string) => at(`${BASE}/units`, id),
   /** A lot's own path: the router sends it to its item's page, at the lot's row. */
