@@ -68,7 +68,7 @@ type PrintLibraryFile struct {
 	// the trash.
 	LibraryFile *LinkedFile `json:"library_file"`
 	// RecordedLibraryFileID is the library file the print's own link names (its owner by
-	// print_links._OWNER_ORDER), null for a print of an output or a model.
+	// backend/scadbuddy/bambuddy/print_links.py _OWNER_ORDER), null for a print of an output or a model.
 	RecordedLibraryFileID *int64 `json:"recorded_library_file_id"`
 }
 
@@ -211,7 +211,7 @@ func (g *PrintGroups) putLibraryFile(r *http.Request) (any, error) {
 func readLibraryFile(ctx context.Context, tx pgx.Tx, archive int64) (PrintLibraryFile, error) {
 	out := PrintLibraryFile{ArchiveID: archive}
 	var subject string
-	// The owner's subject, by print_links._OWNER_ORDER after the archive.
+	// The owner's subject, by print_links.py _OWNER_ORDER after the archive.
 	err := tx.QueryRow(ctx, `SELECT subject FROM print_links WHERE archive_id = $1
 		ORDER BY (matched_by = 'import'), (subject LIKE 'library:%'), first_seen, subject, queue_item_id LIMIT 1`,
 		archive).Scan(&subject)

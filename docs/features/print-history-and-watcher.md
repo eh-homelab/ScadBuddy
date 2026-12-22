@@ -28,6 +28,15 @@ The stacks come from core's Go routes `GET /api/v1/print-groups` and
 answers 404, History stays flat and hides Group by once a grouped read has answered 404. See README
 ["The print watcher"](../../README.md#the-print-watcher-4699).
 
+A print's page has a **Source file** section (#9603,
+`frontend/src/components/prints/PrintSourceFile.tsx`): a person links the print to the file
+of ScadBuddy's own library it was printed from, changes the file or removes the link, through
+the library file picker. The file's details then list the print ("Source of Print #N"). Only
+a native file that is not a print's own copy can be linked. The link does not change the
+print's own record (`library_file_id`); the record's file is offered as the suggestion. The
+agent's tool for it is `set_print_library_file`. Where core does not serve the area
+`print-library-file`, the section is left out.
+
 A printing row (a printer's working or paused job) has a Camera | Model switch under its
 picture when its printer's camera can be shown (`frontend/src/components/prints/JobMedia.tsx`, #9561). It starts on the choice
 stored in `localStorage` under `scadbuddy.prints.jobView`, which is Model until one is
@@ -80,6 +89,16 @@ The watcher is a housekeeping sweep (`housekeeping_auto_import_prints`) that lin
 models; a LAN job start nudges it at once. LAN-only printers' jobs come from
 `printer_reports` through the `LanAutoImport` workflow.
 
+The source file link (#9603) is a row of `library_file_associations`: the file is the
+`source_of` the target `archive:<archive id>`, at most one per print (a partial unique
+index). Core's area `print-library-file` (`tools/go/core/internal/printgroups/libraryfile.go`)
+serves `GET` and `PUT /api/v1/prints/{archive_id}/library-file`; a PUT of
+`{"library_file_id": null}` removes the link, and one of another file replaces it. The
+refusals and the body are in [core's README, "Print library file"](../../tools/go/core/README.md#print-library-file-9603).
+A trigger on `print_links` removes the link when the print's last `print_links` row goes.
+The file's associations list (Python's `GET /print/library/{id}/associations`) shows the
+link, and its `DELETE` removes it.
+
 Stacks (#9561): core's area `print-groups` groups the history by the same file or by
 template family, with each group's counts, and lists one group's copies. It reads only
 ScadBuddy's own records (`print_links`, `print_sends`, `print_runs`, `print_outcomes`,
@@ -98,7 +117,10 @@ is null, or the status `unknown`. What a copy is, and what is unknown, is in
   `backend/scadbuddy/api/print_imports.py:92`, `backend/scadbuddy/api/print_attachments.py:49`,
   `backend/scadbuddy/api/farm.py:31`; stacks: `GET /api/v1/print-groups` and
   `…/{key}/copies` in `tools/go/core/internal/printgroups` (Go only); the flat list's Go
-  copy: `tools/go/core/internal/printgroups/prints.go`.
+  copy: `tools/go/core/internal/printgroups/prints.go`; the source file link:
+  `tools/go/core/internal/printgroups/libraryfile.go`, typed by hand in
+  `frontend/src/api/printLibraryFile.ts` and `agent/src/api/printLibraryFile.ts`, and the
+  agent's `set_print_library_file` in `agent/src/tools/print.ts`.
 - Watcher: `backend/scadbuddy/print_watch/sweep.py`, `nudge.py`, `lan.py:298`;
   `backend/scadbuddy/workflows/lan_auto_import.py:80`.
 
@@ -106,7 +128,9 @@ is null, or the status `unknown`. What a copy is, and what is unknown, is in
 
 - Tables: `print_runs`, `print_outcomes`, `print_imports`, `print_auto_imports`,
   `print_auto_import_failures`, `print_lan_imports`, `lan_print_archives`,
-  `print_attachments`, `print_reprints`, `output_last_prints`.
+  `print_attachments`, `print_reprints`, `output_last_prints`, and
+  `library_file_associations` for a print's source file (migration
+  `20261222T1452Z_print_library_file_link.sql`).
 - Settings: `print_auto_import`, `print_auto_import_sources`,
   `print_auto_import_skip_printers`.
 
@@ -114,9 +138,14 @@ is null, or the status `unknown`. What a copy is, and what is unknown, is in
 
 - Backend: `backend/tests/test_print_watch*.py`, `backend/tests/api/test_print_progress.py`,
   `backend/tests/api/test_print_history.py`.
-- Go: `tools/go/core/internal/printgroups/*_test.go`, `tools/go/core/print_groups_test.go`.
+- Go: `tools/go/core/internal/printgroups/*_test.go` (the source file link:
+  `libraryfile_test.go`), `tools/go/core/print_groups_test.go`.
 - Unit: `frontend/src/components/prints/JobMedia.test.tsx`, `frontend/src/lib/useOnScreen.test.ts`,
-  `frontend/src/pages/PrintsPage.test.tsx`.
+  `frontend/src/pages/PrintsPage.test.tsx`, `frontend/src/pages/PrintDetailPage.test.tsx`
+  ("the print's source file"), `frontend/src/components/library/RelatedAssociations.test.tsx`.
+- Agent: `agent/test/libraryAssociations.test.ts` ("a print's library file").
+- Backend: `backend/tests/api/test_library_associations.py`
+  (`test_a_print_linked_to_the_file_is_listed_and_removed`).
 - e2e: `frontend/e2e/print-history.spec.ts`, `print-detail.spec.ts`,
   `import-print.spec.ts`, `output-rename.spec.ts`.
 

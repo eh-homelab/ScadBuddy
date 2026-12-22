@@ -46,7 +46,7 @@ serve the area, 404 with no reason; clients then use Python's name-only
 Project ranking waits for projects.
 
 The dialogs that take a library file (Import print, Open a mesh as a model, Add order item, a
-storefront listing's file, a flow's library field, Associate) choose it with one picker (#7337,
+storefront listing's file, a flow's library field, Associate, a print's source file) choose it with one picker (#7337,
 `frontend/src/components/library/LibraryFilePicker.tsx`). It lists the caller's suggestions, the
 files chosen before in this browser and the ranked search's best matches, with the matched words
 marked in the name, folders, model and tags. `type:3mf`, `type:stl`, `type:sliced`, `printed` and
