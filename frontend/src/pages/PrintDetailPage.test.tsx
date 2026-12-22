@@ -13,6 +13,8 @@ import { recolourParts } from '../lib/partOpacity'
 import { previewOpacity } from '../lib/rgba'
 import { outputs, prints, versionIds } from '../mocks/fixtures'
 import { PLATE_DOCUMENT, setPlateDocumentsServed } from '../mocks/features/plateDocuments'
+import { setPrintLibraryFileServed } from '../mocks/features/associations'
+import { addMockLibraryFile } from '../mocks/features/library'
 import type { PlateViewportProps } from '../components/plate/PlateViewport'
 import { partLook } from '../components/plate/plateModel'
 import { mockSettings, setMockSettings } from '../mocks/handlers'
@@ -1372,5 +1374,98 @@ describe('the print conditions (#9261)', () => {
     render(36)
     await screen.findByRole('region', { name: 'Outcome' })
     expect(screen.queryByRole('region', { name: 'Conditions' })).toBeNull()
+  })
+})
+
+describe("the print's source file (#9603)", () => {
+  const BRACKET = 1_000_000_701
+  const BRACKET_V2 = 1_000_000_702
+
+  async function linkFile(user: ReturnType<typeof render>['user'], name: string, typed: string) {
+    const dialog = await screen.findByRole('dialog', { name: 'Link a library file' })
+    await user.type(within(dialog).getByLabelText('Library file'), typed)
+    await user.click(await within(dialog).findByRole('option', { name }))
+    await user.click(within(dialog).getByRole('button', { name: 'Link file' }))
+  }
+
+  it('links the print to a library file, changes the file and removes the link', async () => {
+    addMockLibraryFile('wall-bracket.3mf', null, BRACKET)
+    addMockLibraryFile('wall-bracket-v2.3mf', null, BRACKET_V2)
+    const { user } = render(36)
+    const section = await screen.findByRole('region', { name: 'Source file' })
+    expect(section).toHaveTextContent('No library file is linked.')
+
+    await user.click(within(section).getByRole('button', { name: 'Link a file…' }))
+    await linkFile(user, 'wall-bracket.3mf', 'wall-bracket.3')
+    const linked = await within(section).findByRole('link', { name: 'wall-bracket.3mf' })
+    expect(linked).toHaveAttribute('href', `/library?details=${BRACKET}`)
+    expect(section).toHaveTextContent('Printed from wall-bracket.3mf')
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+    await user.click(within(section).getByRole('button', { name: 'Change…' }))
+    await linkFile(user, 'wall-bracket-v2.3mf', 'v2')
+    expect(await within(section).findByRole('link', { name: 'wall-bracket-v2.3mf' })).toHaveAttribute(
+      'href',
+      `/library?details=${BRACKET_V2}`,
+    )
+    // One link per print: the change replaced the first file's.
+    const read = await (await fetch('/api/v1/prints/36/library-file')).json()
+    expect(read.library_file.id).toBe(BRACKET_V2)
+
+    await user.click(within(section).getByRole('button', { name: 'Remove link' }))
+    expect(await within(section).findByText(/No library file is linked/)).toBeInTheDocument()
+    expect(within(section).queryByRole('link')).toBeNull()
+  })
+
+  it("lists only ScadBuddy's own files that are not a print's copy", async () => {
+    addMockLibraryFile('wall-bracket.3mf', null, BRACKET)
+    // 9000: below the native id base, as a Bambuddy library file's id is.
+    addMockLibraryFile('wall-bracket-bambuddy.3mf', null)
+    const { user } = render(36)
+    const section = await screen.findByRole('region', { name: 'Source file' })
+    await user.click(within(section).getByRole('button', { name: 'Link a file…' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Link a library file' })
+    await user.type(within(dialog).getByLabelText('Library file'), 'wall-bracket')
+    expect(await within(dialog).findByRole('option', { name: 'wall-bracket.3mf' })).toBeInTheDocument()
+    expect(within(dialog).queryByRole('option', { name: 'wall-bracket-bambuddy.3mf' })).toBeNull()
+  })
+
+  it('says why a link was refused, in the dialog', async () => {
+    addMockLibraryFile('wall-bracket.3mf', null, BRACKET)
+    server.use(
+      http.put('/api/v1/prints/:archiveId/library-file', () =>
+        HttpResponse.json(
+          { type: 'about:blank', title: 'Unprocessable Content', status: 422, detail: 'the file is in the trash', reason: 'library_file_not_found' },
+          { status: 422, headers: { 'Content-Type': 'application/problem+json' } },
+        ),
+      ),
+    )
+    const { user } = render(36)
+    const section = await screen.findByRole('region', { name: 'Source file' })
+    await user.click(within(section).getByRole('button', { name: 'Link a file…' }))
+    await linkFile(user, 'wall-bracket.3mf', 'wall-bracket')
+    const dialog = screen.getByRole('dialog', { name: 'Link a library file' })
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('the file is in the trash')
+    expect(section).toHaveTextContent('No library file is linked.')
+  })
+
+  it('leaves the section out where the server does not serve the link', async () => {
+    setPrintLibraryFileServed(false)
+    const answered = new Promise<void>((resolve) => {
+      const heard = ({ request }: { request: Request }) => {
+        if (!request.url.endsWith('/prints/36/library-file')) return
+        server.events.removeListener('response:mocked', heard)
+        resolve()
+      }
+      server.events.on('response:mocked', heard)
+    })
+    render(36)
+    await screen.findByRole('region', { name: 'Outcome' })
+    await answered
+    // The answer lands on the page after its promise settles.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    })
+    expect(screen.queryByRole('region', { name: 'Source file' })).toBeNull()
   })
 })

@@ -26,8 +26,9 @@ export type AssociationSubject = { kind: 'library'; id: number } | { kind: 'mode
 
 /** The other end of an association, as the subject's page sees it. */
 export interface OtherEnd {
-  kind: 'library' | 'model'
-  /** The file id, or the model's slug. */
+  /** A `print` is the print a person linked to the file, the target `archive:<archive id>` (#9603). */
+  kind: 'library' | 'model' | 'print'
+  /** The file id, the model's slug, or the print's archive id. */
   id: string
   name: string
 }
@@ -42,7 +43,8 @@ export function seenFrom(subject: AssociationSubject, item: Association): { word
   const words = RELATION_WORDS[item.relation]
   if (fromFile) {
     const [kind, id] = splitTarget(item.target)
-    return { words: words.fromFile, other: { kind, id, name: item.target_name ?? id } }
+    const name = item.target_name ?? (kind === 'print' ? `Print #${id}` : id)
+    return { words: words.fromFile, other: { kind, id, name } }
   }
   return {
     words: words.fromTarget,
@@ -50,9 +52,10 @@ export function seenFrom(subject: AssociationSubject, item: Association): { word
   }
 }
 
-function splitTarget(target: string): ['library' | 'model', string] {
+function splitTarget(target: string): [OtherEnd['kind'], string] {
   const at = target.indexOf(':')
-  return [target.slice(0, at) === 'model' ? 'model' : 'library', target.slice(at + 1)]
+  const prefix = target.slice(0, at)
+  return [prefix === 'model' ? 'model' : prefix === 'archive' ? 'print' : 'library', target.slice(at + 1)]
 }
 
 /** Why an implied association is listed, in words, said from the subject's page. */
