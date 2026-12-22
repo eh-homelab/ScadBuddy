@@ -3,6 +3,7 @@ from __future__ import annotations
 import dataclasses
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, NoReturn, cast
 
@@ -10,12 +11,15 @@ import pytest
 from fastapi.testclient import TestClient
 
 from scadbuddy import main
+from scadbuddy.api import store as api_store
 from scadbuddy.api.deps import STATE_ATTR
+from scadbuddy.core.config import Config
 from scadbuddy.core.settings import Settings
 from scadbuddy.library.outputs import OutputStoreUnusableError
 from scadbuddy.library.settings_store import StoreNotReadyError
-from scadbuddy.store.content import ContentStore
-from scadbuddy.store.factory import StoreBundle, build_store
+from scadbuddy.store import factory
+from scadbuddy.store.content import ContentStore, StoreUsage
+from scadbuddy.store.factory import StoreBundle, build_store, store_usage
 from scadbuddy.store.index import BlobIndex, Pool
 from scadbuddy.store.local import LocalContentBackend
 
@@ -24,6 +28,47 @@ def test_store_usage_reports_the_local_backend(client: TestClient) -> None:
     body = client.get("/api/v1/store/usage").json()
     assert body["backend"] == "local"
     assert {"count", "bytes", "max_count", "max_total_bytes", "by_kind"} <= set(body)
+
+
+def test_store_usage_waits_for_the_first_walk_and_answers_its_value(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#11395: there is no value until the first walk ends, so the route waits for it."""
+    state = getattr(client.app.state, STATE_ATTR)  # type: ignore[attr-defined]
+    walking, no_value, release = threading.Event(), threading.Event(), threading.Event()
+    walks = [0]
+
+    def slow_walk(_bundle: object, _config: Config) -> StoreUsage:
+        walks[0] += 1
+        walking.set()
+        assert release.wait(10)
+        return StoreUsage(
+            backend="local", count=walks[0], bytes=0, max_count=0, max_total_bytes=0, by_kind={}
+        )
+
+    def watched(bundle: StoreBundle, config: Config, *, max_age: float) -> StoreUsage | None:
+        usage = store_usage(bundle, config, max_age=max_age)
+        if usage is None:
+            no_value.set()
+        return usage
+
+    monkeypatch.setattr(state.store, "last_usage", None)
+    monkeypatch.setattr(factory, "_walk_usage", slow_walk)
+    monkeypatch.setattr(api_store, "store_usage", watched)
+    with ThreadPoolExecutor(2) as threads:
+        try:
+            first = threads.submit(store_usage, state.store, state.config, max_age=60)
+            assert walking.wait(10)
+            answer = threads.submit(client.get, "/api/v1/store/usage")
+            assert no_value.wait(10)
+            assert not answer.done()
+        finally:
+            release.set()
+        first.result(10)
+        response = answer.result(10)
+    assert response.status_code == 200, response.text
+    assert response.json()["count"] == 1  # the first walk's value
+    assert walks[0] == 1
 
 
 def test_healthz_says_where_blobs_live(client: TestClient) -> None:
