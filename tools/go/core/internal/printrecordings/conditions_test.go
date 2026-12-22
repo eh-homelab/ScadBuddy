@@ -1,6 +1,7 @@
 package printrecordings
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -192,11 +193,12 @@ func TestDownsampleAveragesSpansOfTime(t *testing.T) {
 	}
 }
 
-func TestARecordingWhoseKeepFailsHoldsBackNoneAfterIt(t *testing.T) {
-	pool := seed(t)
+// seedFailing makes the other printer's recording end first, with one NaN reading, which
+// JSON cannot hold, so its keep fails on every pass; first and done end after it. All three
+// are owed their conditions.
+func seedFailing(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
 	seedSensors(t, pool)
-	// The other printer's recording ends first, and its one reading is NaN, which JSON
-	// cannot hold: its keep fails on every pass.
 	exec(t, pool, `UPDATE print_recordings SET started_at = '2026-11-30T10:00:00Z', ended_at = '2026-11-30T11:00:00Z',
 		end_state = 'FINISH' WHERE id = $1`, open)
 	exec(t, pool, `INSERT INTO filament_locations (id, name, kind_id, printer_id, ams_id)
@@ -208,6 +210,11 @@ func TestARecordingWhoseKeepFailsHoldsBackNoneAfterIt(t *testing.T) {
 	exec(t, pool, `INSERT INTO filament_sensor_readings (sensor_id, at, value)
 		VALUES ('30000000-0000-4000-8000-000000000009', '2026-11-30T10:30:00Z', 'NaN')`)
 	exec(t, pool, `INSERT INTO print_recording_conditions (recording_id) VALUES ($1), ($2), ($3)`, open, first, done)
+}
+
+func TestARecordingWhoseKeepFailsHoldsBackNoneAfterIt(t *testing.T) {
+	pool := seed(t)
+	seedFailing(t, pool)
 
 	for pass := range 2 {
 		kept, err := KeepConditions(t.Context(), pool, 20, time.Now())
@@ -222,6 +229,29 @@ func TestARecordingWhoseKeepFailsHoldsBackNoneAfterIt(t *testing.T) {
 	call(t, pool, "/api/v1/prints/recordings/"+done+"/conditions", &c)
 	if c.AMS == nil || c.AMSPending {
 		t.Fatalf("the recording after the failing one: %+v", c)
+	}
+}
+
+// A batch of 1, so the failing recording fills the first page: the pass reads on past it.
+func TestMoreFailingRecordingsThanTheBatchHoldBackNone(t *testing.T) {
+	pool := seed(t)
+	seedFailing(t, pool)
+	for pass, want := range []int{1, 1, 0} {
+		kept, err := KeepConditions(t.Context(), pool, 1, time.Now())
+		var failures KeepFailures
+		if !errors.As(err, &failures) || !strings.Contains(err.Error(), open) {
+			t.Fatalf("pass %d: the failing recording is not named: %v", pass, err)
+		}
+		if kept != want {
+			t.Fatalf("pass %d kept %d, want %d", pass, kept, want)
+		}
+	}
+	for _, id := range []string{first, done} {
+		var c Conditions
+		call(t, pool, "/api/v1/prints/recordings/"+id+"/conditions", &c)
+		if c.AMS == nil || c.AMSPending {
+			t.Fatalf("recording %s after the failing one: %+v", id, c)
+		}
 	}
 }
 

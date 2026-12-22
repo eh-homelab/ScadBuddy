@@ -151,8 +151,12 @@ func RunConditions(ctx context.Context, pool *pgxpool.Pool, o ConditionsOptions)
 	for {
 		kept, err := KeepConditions(ctx, pool, o.Batch, time.Now())
 		var pg *pgconn.PgError
+		var failures KeepFailures
 		switch {
 		case err == nil || ctx.Err() != nil:
+			waiting = false
+		case errors.As(err, &failures):
+			// KeepConditions logged each failure.
 			waiting = false
 		case errors.As(err, &pg) && pg.Code == "42P01":
 			if !waiting {
@@ -162,7 +166,8 @@ func RunConditions(ctx context.Context, pool *pgxpool.Pool, o ConditionsOptions)
 		default:
 			slog.ErrorContext(ctx, "the print conditions pass failed", "error", err.Error())
 		}
-		if err == nil && kept >= o.Batch {
+		// A full pass reads on at once, failures or not: they are passed over (KeepConditions).
+		if ctx.Err() == nil && kept >= o.Batch {
 			continue
 		}
 		select {
@@ -175,37 +180,77 @@ func RunConditions(ctx context.Context, pool *pgxpool.Pool, o ConditionsOptions)
 
 // KeepConditions keeps the AMS readings of at most batch ended recordings owed them, oldest
 // end first, each in a transaction of its own, and says how many it kept. now is when they
-// were kept. A recording whose keep fails is logged and passed over, so it holds back none
-// after it; the failures come back joined once the batch is done.
+// were kept. A recording whose keep fails is logged and passed over: the pass reads the owed
+// recordings after it, a page of batch at a time, until it has kept batch or none is left, so
+// failing recordings hold back none after them. The failures come back as one KeepFailures.
 func KeepConditions(ctx context.Context, pool *pgxpool.Pool, batch int, now time.Time) (int, error) {
-	rows, err := pool.Query(ctx, `SELECT c.recording_id::text
-		FROM print_recording_conditions c JOIN print_recordings r ON r.id = c.recording_id
-		WHERE c.ams IS NULL AND r.ended_at IS NOT NULL
-		ORDER BY r.ended_at, c.recording_id LIMIT $1`, batch)
-	if err != nil {
-		return 0, err
-	}
-	owed, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return 0, err
-	}
 	kept := 0
 	var failed []error
-	for _, id := range owed {
-		if ctx.Err() != nil {
-			return kept, ctx.Err()
-		}
-		done, err := keepOne(ctx, pool, id, now)
+	var after *owedRecording
+	for kept < batch {
+		page, err := owedPage(ctx, pool, after, batch)
 		if err != nil {
-			slog.ErrorContext(ctx, "a print recording's conditions could not be kept", "recording_id", id, "error", err.Error())
-			failed = append(failed, fmt.Errorf("recording %s: %w", id, err))
-			continue
+			return kept, errors.Join(append(failed, err)...)
 		}
-		if done {
-			kept++
+		for _, o := range page {
+			if ctx.Err() != nil {
+				return kept, ctx.Err()
+			}
+			done, err := keepOne(ctx, pool, o.id, now)
+			if err != nil {
+				slog.ErrorContext(ctx, "a print recording's conditions could not be kept", "recording_id", o.id, "error", err.Error())
+				failed = append(failed, fmt.Errorf("recording %s: %w", o.id, err))
+				continue
+			}
+			if done {
+				kept++
+				if kept >= batch {
+					break
+				}
+			}
 		}
+		if len(page) < batch {
+			break
+		}
+		after = &page[len(page)-1]
 	}
-	return kept, errors.Join(failed...)
+	if len(failed) > 0 {
+		return kept, KeepFailures{errs: failed}
+	}
+	return kept, nil
+}
+
+// KeepFailures is the recordings whose keep failed in one pass; each was logged when it failed.
+type KeepFailures struct{ errs []error }
+
+func (k KeepFailures) Error() string   { return errors.Join(k.errs...).Error() }
+func (k KeepFailures) Unwrap() []error { return k.errs }
+
+type owedRecording struct {
+	id    string
+	ended time.Time
+}
+
+// owedPage reads at most n ended recordings owed their conditions, oldest end first, after
+// the one named (none: from the start).
+func owedPage(ctx context.Context, pool *pgxpool.Pool, after *owedRecording, n int) ([]owedRecording, error) {
+	var end *time.Time
+	var id *string
+	if after != nil {
+		end, id = &after.ended, &after.id
+	}
+	rows, err := pool.Query(ctx, `SELECT c.recording_id::text, r.ended_at
+		FROM print_recording_conditions c JOIN print_recordings r ON r.id = c.recording_id
+		WHERE c.ams IS NULL AND r.ended_at IS NOT NULL
+			AND ($2::timestamptz IS NULL OR (r.ended_at, c.recording_id) > ($2::timestamptz, $3::uuid))
+		ORDER BY r.ended_at, c.recording_id LIMIT $1`, n, end, id)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (owedRecording, error) {
+		var o owedRecording
+		return o, row.Scan(&o.id, &o.ended)
+	})
 }
 
 // keepOne keeps one recording's AMS readings, unless another replica holds its row or has
