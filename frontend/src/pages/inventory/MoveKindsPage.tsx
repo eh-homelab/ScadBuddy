@@ -230,7 +230,7 @@ function KindForm({ kind, itemKinds, statuses, onDone, onCancel }: { kind?: Stoc
               <SelectContent position="popper">
                 <SelectItem value={NEW_STATUS}>A new status</SelectItem>
                 {statuses
-                  .filter((one) => one.id !== 'in_stock')
+                  .filter((one) => one.id !== 'in_stock' && one.id !== 'in_service')
                   .map((one) => (
                     <SelectItem key={one.id} value={one.id}>
                       {one.label}

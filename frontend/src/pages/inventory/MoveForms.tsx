@@ -167,7 +167,7 @@ type OutTarget = { lot: Lot; unit?: never } | { unit: Unit; lot?: never }
 
 /**
  * #7925 — an out move of a configured kind on one lot or one unit in stock: a return to the
- * supplier, or a kind added in Settings. A lot gives the quantity (all it has on hand when
+ * supplier, or a kind added on the Kinds of move page. A lot gives the quantity (all it has on hand when
  * empty); a unit leaves stock and takes the kind's status.
  */
 export function OutMoveForm({ target, item, kinds, onDone, onCancel }: { target: OutTarget; item: Item; kinds: StockMoveKind[]; onDone: () => void; onCancel: () => void }) {
@@ -210,8 +210,8 @@ export function OutMoveForm({ target, item, kinds, onDone, onCancel }: { target:
 }
 
 /**
- * #7925 — an in move of a configured kind on an item: a replacement, or a kind added in
- * Settings. A lot item takes a quantity and may name the lot it replaces; a unit item takes a
+ * #7925 — an in move of a configured kind on an item: a replacement, or a kind added on
+ * the Kinds of move page. A lot item takes a quantity and may name the lot it replaces; a unit item takes a
  * count, or the units it replaces (one new unit each). Stock it replaces gives its cost and
  * place; else the cost typed here, or unknown.
  */

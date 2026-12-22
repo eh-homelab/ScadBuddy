@@ -377,7 +377,7 @@ function Shell({ itemId, children }: { itemId: string | null; children: ReactNod
   )
 }
 
-/** #7925 — "Record a move": the unit leaves stock by a kind added in Settings, or a return to the supplier. */
+/** #7925 — "Record a move": the unit leaves stock by a kind added on the Kinds of move page, or a return to the supplier. */
 function RecordMove({ unit, item, onDone }: { unit: Unit; item: Item; onDone: () => void }) {
   const kinds = kindsFor(useMoveKinds().kinds, 'out', 'unit', item)
   const [open, setOpen] = useState(false)
