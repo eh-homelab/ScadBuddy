@@ -165,6 +165,21 @@ describe('the invoice upload', () => {
     expect(seen.filter((one) => PUT.test(one))).toHaveLength(1)
   })
 
+  it('asks for a new upload on Try again after the store refused the PUT with a 4xx', async () => {
+    const seen = watch()
+    server.use(http.put(`${INVOICE_FILE_BUCKET}/:id`, () => new HttpResponse(null, { status: 403 }), { once: true }))
+    const { user, onCreated } = show()
+    await ready()
+    paste([photo()])
+    await screen.findByRole('alert')
+    await user.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1))
+    expect(seen.filter((one) => UPLOADS.test(one))).toHaveLength(2)
+    const puts = seen.filter((one) => PUT.test(one))
+    expect(puts).toHaveLength(2)
+    expect(puts[1]).not.toBe(puts[0])
+  })
+
   it('asks for a new upload on Try again after a commit refused as the wrong bytes', async () => {
     const seen = watch()
     server.use(http.post('*/api/v1/inventory/invoices/:id/file/uploads/:upload/commit', () => HttpResponse.json({ type: 'about:blank', title: 'Refused', status: 422, detail: 'refused', reason: 'upload_mismatch' }, { status: 422, headers: { 'Content-Type': 'application/problem+json' } }), { once: true }))

@@ -287,8 +287,9 @@ changes; it is an outward tool, so the person approves each call.
 **The invoice's file** (#9283). The page sends an invoice's file straight to the blob store,
 as an entity attachment goes. Core's `POST /inventory/invoices/{invoice_id}/file/uploads`
 (`{name, size, sha256, media_type}`: a PDF, or a JPEG, PNG or WebP photo) answers a presigned
-PUT of a staging object. The page PUTs the bytes and sends a failed PUT again on the same URL
-until it expires. `…/file/uploads/{upload_id}/commit` checks the bytes' size and SHA-256, reads
+PUT of a staging object. The page PUTs the bytes and sends a PUT the store did not answer, or
+answered with a 5xx, again on the same URL until it expires; after a 4xx refusal, "Try again" asks
+for a new upload. `…/file/uploads/{upload_id}/commit` checks the bytes' size and SHA-256, reads
 their type from them, and keeps them as the blob `attachment-<sha256>`, in the form the API's
 multipart `POST …/invoices/{id}/file` keeps them. It then runs `inventory.InvoiceSetFile` under
 a key of the upload's own, so a commit sent again records the file once and gets the first

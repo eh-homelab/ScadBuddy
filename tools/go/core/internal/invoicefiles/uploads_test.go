@@ -469,6 +469,59 @@ func TestAnInvoiceFileUploadsThroughAPresignedURL(t *testing.T) {
 			t.Errorf("too large: %d %v", status, v)
 		}
 	})
+
+	t.Run("begin refuses a size past media_upload_max_bytes below FileMax", func(t *testing.T) {
+		u := newUploads(t, c)
+		invoice := u.invoice()
+		const setting = 1 << 20
+		if _, err := u.pool.Exec(context.Background(),
+			`INSERT INTO settings (name, value) VALUES ('media_upload_max_bytes', $1::jsonb)`, `1048576`); err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(pdf)
+		size := func(n int) (int, map[string]any) {
+			return u.post("/api/v1/inventory/invoices/"+invoice+"/file/uploads", map[string]any{
+				"name": "big.pdf", "size": n, "sha256": hex.EncodeToString(sum[:]), "media_type": "application/pdf"})
+		}
+		if status, v := size(setting + 1); status != http.StatusRequestEntityTooLarge || reason(v) != "upload_too_large" {
+			t.Errorf("past the setting: %d %v", status, v)
+		}
+		if status, v := size(setting); status != http.StatusOK {
+			t.Errorf("at the setting: %d %v", status, v)
+		}
+	})
+}
+
+func TestTheFileLimitReadsMediaUploadMaxBytesAsPython(t *testing.T) {
+	for _, c := range []struct {
+		stored string
+		env    string
+		want   int64
+	}{
+		{"", "", FileMax},
+		{"1048576", "", 1 << 20},
+		{"1048576.0", "", 1 << 20},
+		{`" 2048 "`, "", 2048},
+		{"true", "", 1},
+		// Refused rows follow the environment, then the default.
+		{"0", "4096", 4096},
+		{"-1", "", FileMax},
+		{"1.5", "", FileMax},
+		{"null", "", FileMax},
+		{`"1e6"`, "", FileMax},
+		{"", " 8192 ", 8192},
+		{"", "nope", FileMax},
+		{"99999999999999999999", "", FileMax},
+	} {
+		var stored []byte
+		if c.stored != "" {
+			stored = []byte(c.stored)
+		}
+		env := func(string) (string, bool) { return c.env, c.env != "" }
+		if got := fileLimit(context.Background(), stored, env); got != c.want {
+			t.Errorf("stored %q env %q: %d, want %d", c.stored, c.env, got, c.want)
+		}
+	}
 }
 
 func jsonEqual(a, b any) bool {
