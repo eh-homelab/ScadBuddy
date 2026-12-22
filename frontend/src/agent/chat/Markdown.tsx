@@ -9,8 +9,9 @@ import { parseBlocks } from './markdownBlocks'
 
 /**
  * A deliberately small Markdown renderer for assistant replies: paragraphs, `#`–`###`
- * headings, `-`/`*`/`1.` lists, fenced code (a block marked `json`, or unmarked, that parses as a
- * JSON object or array is laid out as `JsonTree` with a Copy button, #886), GFM tables (#820), and inline `code`,
+ * headings, `-`/`*`/`1.` lists, fenced code (a block marked `json` that parses as a JSON object or
+ * array, or an unmarked one that parses as an object or a list of objects, is laid out as `JsonTree`
+ * with a Copy button when laying it out keeps what was written, #886), GFM tables (#820), and inline `code`,
  * **bold**, *italic*, [links](https://…) and ![images](/api/v1/…, data:image/…). The repo has no
  * Markdown renderer to reuse and a full one is a lot of bundle for chat text.
  *
