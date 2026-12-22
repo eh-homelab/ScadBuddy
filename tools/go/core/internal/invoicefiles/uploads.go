@@ -129,7 +129,11 @@ func (w TemporalWrites) SetFile(ctx context.Context, in activities.Input) (store
 	defer cancel()
 	var answer store.Answer
 	if err := handle.Get(waiting, &answer); err != nil {
-		if waiting.Err() != nil && ctx.Err() == nil {
+		// The client can end the poll with a deadline error before waiting's own
+		// timer marks it done; either way the wait ran out, not the caller.
+		var deadline *serviceerror.DeadlineExceeded
+		ranOut := waiting.Err() != nil || errors.As(err, &deadline) || errors.Is(err, context.DeadlineExceeded)
+		if ranOut && ctx.Err() == nil {
 			return store.Answer{}, ErrPending
 		}
 		return store.Answer{}, fmt.Errorf("%s: %w", SetFileActivity, err)
