@@ -6,12 +6,27 @@ import type { PrinterRefill, RefillSlot } from '../../api/printerRefill'
  * the H2C's AMS-A slots 1 and 3 as one fila_backup group of the right nozzle, auto-refill on.
  * `setMockRefill` replaces one printer's answer; `'unserved'` answers as a core that does not
  * serve the area (404 with no `reason`). `refillReads` counts the reads answered.
+ *
+ * The switch, core's `PUT /printers/{id}/refill` `{enabled}`, answers as core does: 428 with no
+ * `Idempotency-Key`, 409 `refill_not_supported` when the answer's `supported` is not true, else
+ * the printer's one unconfirmed reply (it sends none), and the next read shows the new state.
+ * `refillSwitches` lists the bodies it took.
  */
-const state: { answers: Map<string, PrinterRefill | 'unserved'>; reads: number } = { answers: new Map(), reads: 0 }
+const state: { answers: Map<string, PrinterRefill | 'unserved'>; reads: number; switches: { id: string; enabled: boolean }[] } = {
+  answers: new Map(),
+  reads: 0,
+  switches: [],
+}
 
 export function reset(): void {
   state.answers = new Map()
   state.reads = 0
+  state.switches = []
+}
+
+/** The switch's bodies, in the order the mock took them. */
+export function refillSwitches(): { id: string; enabled: boolean }[] {
+  return state.switches
 }
 
 /** How many reads the mock has answered, so a test can wait for one that shows nothing. */
@@ -34,6 +49,7 @@ function seeded(id: string): PrinterRefill {
     format: 'fila_backup',
     enabled: true,
     editable: false,
+    supported: true,
     groups: [
       {
         extruder: 0,
@@ -55,5 +71,21 @@ export const handlers = [
     state.reads += 1
     if (answer === 'unserved') return HttpResponse.json({ detail: 'Not Found' }, { status: 404 })
     return HttpResponse.json(answer)
+  }),
+  http.put('/api/v1/printers/:id/refill', async ({ params, request }) => {
+    const id = String(params['id'])
+    const answer = state.answers.get(id) ?? seeded(id)
+    if (answer === 'unserved') return HttpResponse.json({ detail: 'Not Found' }, { status: 404 })
+    if (!request.headers.get('Idempotency-Key')) {
+      return HttpResponse.json({ detail: 'Send an Idempotency-Key header with this write.' }, { status: 428 })
+    }
+    if (answer.supported !== true) {
+      const detail = `${id}'s stored report shows no auto-refill, so ScadBuddy sends no switch. Nothing was sent.`
+      return HttpResponse.json({ detail, code: 'refill_not_supported', reason: 'refill_not_supported' }, { status: 409 })
+    }
+    const { enabled } = (await request.json()) as { enabled: boolean }
+    state.switches.push({ id, enabled })
+    state.answers.set(id, { ...answer, enabled })
+    return HttpResponse.json({ replies: [{ confirmed: false, reply: null, received_at: null }] })
   }),
 ]

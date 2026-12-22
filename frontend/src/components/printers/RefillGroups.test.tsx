@@ -1,14 +1,15 @@
-import { act, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { HttpResponse, http } from 'msw'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { isUserOnly } from '../../agent/dom'
 import { api } from '../../api/client'
 import type * as refillApi from '../../api/printerRefill'
-import { getPrinterRefill } from '../../api/printerRefill'
+import { getPrinterRefill, refillReread } from '../../api/printerRefill'
 import type { PrinterNow } from '../../api/types'
 import { H2C } from '../../mocks/features/printerAmsSlots'
 import { setLanLinked } from '../../mocks/features/printers'
 import { PRINTERS_NOW } from '../../mocks/features/printersNow'
-import { refillReads, refillSlot, setMockRefill } from '../../mocks/features/printerRefill'
+import { refillReads, refillSlot, refillSwitches, setMockRefill } from '../../mocks/features/printerRefill'
 import { server } from '../../mocks/server'
 import { renderPage } from '../../test/utils'
 import { PrinterCard } from './PrinterCard'
@@ -36,7 +37,7 @@ function card() {
   return renderPage(<PrinterCard card={{ printer, seenAt: 1, stale: null }} onSlot={() => {}} />)
 }
 
-const BASE = { seen_at: '2026-12-22T10:00:00Z', enabled: true, editable: false } as const
+const BASE = { seen_at: '2026-12-22T10:00:00Z', enabled: true, editable: false, supported: true } as const
 const group = (slots: ReturnType<typeof refillSlot>[], extra: { extruder?: number | null; tag?: string | null } = {}) => ({
   extruder: extra.extruder ?? null,
   tag: extra.tag ?? null,
@@ -176,5 +177,82 @@ describe('RefillGroups (#9452)', () => {
     shown.rerender(<RefillGroups printerId={H2C} view={view} />)
     await refillAnswered()
     expect(screen.queryByRole('group', { name: 'Auto-refill' })).toBeNull()
+  })
+})
+
+describe('the auto-refill switch (#9452)', () => {
+  afterEach(() => {
+    refillReread.ms = 4000
+  })
+
+  async function shown() {
+    refillReread.ms = 0
+    card()
+    const refill = await screen.findByRole('group', { name: 'Auto-refill' })
+    return { refill, toggle: within(refill).getByRole('switch', { name: 'Auto-refill' }) }
+  }
+
+  it('asks first, sends the switch, and shows the state the printer reports after it', async () => {
+    const { refill, toggle } = await shown()
+    expect(toggle).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(toggle)
+    expect(refillSwitches()).toEqual([])
+    const ask = within(refill).getByRole('region', { name: `Turn auto-refill off on ${printer.name}?` })
+    fireEvent.click(within(ask).getByRole('button', { name: 'Turn off' }))
+    expect(await within(refill).findByText('Auto-refill is off.')).toBeInTheDocument()
+    expect(refillSwitches()).toEqual([{ id: H2C, enabled: false }])
+    expect(within(refill).getByRole('switch', { name: 'Auto-refill' })).toHaveAttribute('aria-checked', 'false')
+    expect(within(refill).getByText('Off')).toBeInTheDocument()
+  })
+
+  it('sends nothing on Cancel and gives the focus back to the switch', async () => {
+    const { refill, toggle } = await shown()
+    fireEvent.click(toggle)
+    const cancel = within(refill).getByRole('button', { name: 'Cancel' })
+    expect(within(refill).getByRole('button', { name: 'Turn off' })).toHaveFocus()
+    fireEvent.click(cancel)
+    expect(within(refill).queryByRole('region')).toBeNull()
+    expect(toggle).toHaveFocus()
+    expect(refillSwitches()).toEqual([])
+  })
+
+  it('says the refusal core gave', async () => {
+    server.use(
+      http.put('*/api/v1/printers/:id/refill', () =>
+        HttpResponse.json({ detail: 'H2C is not linked over the LAN.', code: 'not_lan_linked', reason: 'not_lan_linked' }, { status: 409 }),
+      ),
+    )
+    const { refill, toggle } = await shown()
+    fireEvent.click(toggle)
+    fireEvent.click(within(refill).getByRole('button', { name: 'Turn off' }))
+    const said = await within(refill).findByText('H2C is not linked over the LAN.')
+    expect(said).toHaveClass('text-warn')
+    expect(within(refill).getByRole('switch', { name: 'Auto-refill' })).toHaveAttribute('aria-checked', 'true')
+  })
+
+  it('warns when the printer still reports the old state', async () => {
+    server.use(http.put('*/api/v1/printers/:id/refill', () => HttpResponse.json({ replies: [{ confirmed: false, reply: null, received_at: null }] })))
+    const { refill, toggle } = await shown()
+    fireEvent.click(toggle)
+    fireEvent.click(within(refill).getByRole('button', { name: 'Turn off' }))
+    expect(await within(refill).findByText(/still reports auto-refill on/)).toHaveClass('text-warn')
+  })
+
+  it('is a switch only when the report shows auto-refill', async () => {
+    for (const supported of [false, null]) {
+      setMockRefill(H2C, { ...BASE, supported, format: 'fila_backup', groups: [group([refillSlot(0, 0), refillSlot(0, 2)], { extruder: 0 })] })
+      const page = card()
+      const refill = await screen.findByRole('group', { name: 'Auto-refill' })
+      expect(within(refill).getByText('On')).toBeInTheDocument()
+      expect(within(refill).queryByRole('switch')).toBeNull()
+      page.unmount()
+    }
+  })
+
+  it('leaves the switch and its confirm to the user', async () => {
+    const { refill, toggle } = await shown()
+    expect(isUserOnly(toggle)).toBe(true)
+    fireEvent.click(toggle)
+    expect(isUserOnly(within(refill).getByRole('button', { name: 'Turn off' }))).toBe(true)
   })
 })
