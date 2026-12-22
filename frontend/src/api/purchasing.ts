@@ -203,6 +203,8 @@ const expired = (upload: InvoiceFileUpload) => Date.parse(upload.expires_at) <= 
 /** A 404 with no reason: the route is not served (core does not run the area), as `librarySearch.ts` reads it. */
 const unserved = (cause: unknown) => cause instanceof ApiError && cause.status === 404 && cause.problem.reason === undefined
 /** No answer, or an answer that says to send the commit again. */
+/** A PUT the store did not answer, or answered with a 5xx: a 4xx refusal fails the same way again. */
+const putAgain = (cause: unknown) => cause instanceof ApiError && (cause.status === 0 || cause.status >= 500)
 const sendAgain = (cause: unknown) =>
   cause instanceof ApiError && (cause.status === 0 || [502, 503, 504, 524].includes(cause.status)) && cause.problem.reason !== 'store_unavailable'
 
@@ -217,6 +219,9 @@ async function putInvoiceFile(upload: InvoiceFileUpload, bytes: ArrayBuffer): Pr
   }
   if (!put.ok) throw new ApiError({ title: 'Upload refused', status: put.status, detail: `The store refused the file (HTTP ${put.status}). Try again.`, reason: 'store_refused' })
 }
+
+/** The commit refusals that the same upload can only answer again. */
+const FRESH_UPLOAD = ['upload_expired', 'upload_not_found', 'upload_mismatch']
 
 /** `attempt`, sent again while it fails and `again` allows, at most `invoiceFileRetry.attempts` times. */
 async function retried<T>(attempt: () => Promise<T>, again: (cause: unknown) => boolean): Promise<T> {
@@ -255,14 +260,14 @@ export async function storeInvoiceFile(id: string, file: File, send: InvoiceFile
     return true
   }
   if ((!send.upload || expired(send.upload)) && !(await begin())) return uploadInvoiceFile(id, file)
-  const put = () => retried(() => putInvoiceFile(send.upload!, bytes), () => !expired(send.upload!))
+  const put = () => retried(() => putInvoiceFile(send.upload!, bytes), (cause) => putAgain(cause) && !expired(send.upload!))
   const commit = () => retried(() => request<FileRef>(`${BASE}/invoices/${seg(id)}/file/uploads/${seg(send.upload!.upload_id)}/commit`, { method: 'POST' }), sendAgain)
   await put()
   try {
     return await commit()
   } catch (cause) {
-    // The upload expired before its commit: the next attempt asks for another.
-    if (cause instanceof ApiError && cause.problem.reason === 'upload_expired') send.upload = undefined
+    // The upload expired, is unknown, or holds other bytes: the next attempt asks for another.
+    if (cause instanceof ApiError && FRESH_UPLOAD.includes(String(cause.problem.reason))) send.upload = undefined
     // The bytes are not the type the file was sent as: the API's multipart route reads the type from the bytes.
     if (cause instanceof ApiError && cause.problem.reason === 'file_not_supported') {
       send.upload = undefined

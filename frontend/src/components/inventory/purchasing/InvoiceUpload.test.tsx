@@ -155,6 +155,39 @@ describe('the invoice upload', () => {
     expect(creates[1]).toBe(creates[0])
   })
 
+  it('does not send a PUT the store refused with a 4xx again', async () => {
+    const seen = watch()
+    server.use(http.put(`${INVOICE_FILE_BUCKET}/:id`, () => new HttpResponse(null, { status: 403 })))
+    show()
+    await ready()
+    paste([photo()])
+    await screen.findByRole('alert')
+    expect(seen.filter((one) => PUT.test(one))).toHaveLength(1)
+  })
+
+  it('asks for a new upload on Try again after a commit refused as the wrong bytes', async () => {
+    const seen = watch()
+    server.use(http.post('*/api/v1/inventory/invoices/:id/file/uploads/:upload/commit', () => HttpResponse.json({ type: 'about:blank', title: 'Refused', status: 422, detail: 'refused', reason: 'upload_mismatch' }, { status: 422, headers: { 'Content-Type': 'application/problem+json' } }), { once: true }))
+    const { user, onCreated } = show()
+    await ready()
+    paste([photo()])
+    await screen.findByRole('alert')
+    await user.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1))
+    expect(seen.filter((one) => UPLOADS.test(one))).toHaveLength(2)
+  })
+
+  it("sends a file whose bytes are not its type to the API's multipart route, which reads the type itself", async () => {
+    const seen = watch()
+    server.use(http.post('*/api/v1/inventory/invoices/:id/file/uploads/:upload/commit', () => HttpResponse.json({ type: 'about:blank', title: 'Refused', status: 415, detail: 'refused', reason: 'file_not_supported' }, { status: 415, headers: { 'Content-Type': 'application/problem+json' } })))
+    answerFileUpload(seen, stored)
+    const { onCreated } = show()
+    await ready()
+    paste([photo()])
+    await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1))
+    expect(seen.at(-1)).toMatch(/^POST \/api\/v1\/inventory\/invoices\/[^/]+\/file$/)
+  })
+
   it("sends the file to the API's multipart route where core does not serve the upload", async () => {
     const seen = watch()
     server.use(http.post('*/api/v1/inventory/invoices/:id/file/uploads', () => HttpResponse.json({ type: 'about:blank', title: 'Not Found', status: 404, detail: 'Not Found' }, { status: 404 })))
