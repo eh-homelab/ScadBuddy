@@ -13,6 +13,13 @@ COPY vendor/ vendor/
 COPY tools/go/ tools/go/
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH GOFLAGS=-mod=vendor \
     go build -trimpath -ldflags="-s -w" -o /out/scadbuddy-core ./tools/go/core
+# No image of a core that cannot start: two PRs that each pass CI can still conflict on main,
+# and net/http's ServeMux panics on such routes (#11390). The grep fails the build when no
+# test of that name ran.
+RUN CGO_ENABLED=0 GOFLAGS=-mod=vendor \
+    go test -trimpath -v -run '^TestEveryAreaStartsTogether$' ./tools/go/core > /tmp/router-test.txt 2>&1 \
+    || { cat /tmp/router-test.txt; exit 1; }; \
+    grep -q '^--- PASS: TestEveryAreaStartsTogether ' /tmp/router-test.txt
 
 FROM debian:bookworm-slim@sha256:7c7b2c966bc9ee8cedfeef67e0e279108992c77681fa595db4a9d65c06ccc587
 RUN apt-get update \
