@@ -92,14 +92,14 @@ describe('moves of a configured kind (#7925)', () => {
     expect(inventoryMock.units.filter((unit) => unit.origin === 'move').map((unit) => unit.cost)).toEqual(['1999'])
   })
 
-  it('takes a unit out of stock by a kind, which gives it the kind\'s status', async () => {
+  it('takes a unit out of stock by a kind, which gives it the kind\'s status, shown by its stored label (#11281)', async () => {
     const { user } = renderUnit(INVENTORY.NOZZLE_UNIT)
     await screen.findByRole('form', { name: 'Unit details' })
     await user.click(await screen.findByRole('button', { name: 'Record a move' }))
     const form = screen.getByRole('form', { name: /^Record a move of U-/ })
     await user.type(within(form).getByLabelText('Note'), 'Cracked tip')
     await user.click(within(form).getByRole('button', { name: 'Record move' }))
-    await waitFor(() => expect(screen.getByTestId('unit-status')).toHaveTextContent('Returned'))
+    await waitFor(() => expect(screen.getByTestId('unit-status')).toHaveTextContent(/^Returned to supplier$/))
     expect(bodyOf('unitMove')).toEqual([{ kind: 'returned', note: 'Cracked tip' }])
     expect(screen.queryByRole('button', { name: 'Record a move' })).toBeNull()
   })

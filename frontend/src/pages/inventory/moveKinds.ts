@@ -1,10 +1,17 @@
+import { useMemo } from 'react'
 import { useAsync } from '../../lib/useAsync'
 import { inventoryApi, type Item, type StockMoveKind } from './api'
 
-/** #7925 — the kinds of move people record (not `system`, not archived), read once per page. */
+const NO_LABELS: ReadonlyMap<string, string> = new Map()
+
+/**
+ * #7925 — the kinds of move people record (not `system`, not archived), read once per page, and
+ * each unit status's stored label by id (#11281).
+ */
 export function useMoveKinds() {
   const read = useAsync(() => inventoryApi.moveKinds(), [])
-  return { kinds: read.data?.kinds.filter((kind) => !kind.system && !kind.archived_at) ?? [] }
+  const statuses = useMemo(() => (read.data ? new Map(read.data.statuses.map((one) => [one.id, one.label])) : NO_LABELS), [read.data])
+  return { kinds: read.data?.kinds.filter((kind) => !kind.system && !kind.archived_at) ?? [], statuses }
 }
 
 /**

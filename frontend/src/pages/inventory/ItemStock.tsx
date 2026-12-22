@@ -709,7 +709,8 @@ export function UnitStock({ item, money, version, onChanged }: { item: Item; mon
   const [error, setError] = useState<string | null>(null)
   const [receiving, setReceiving] = useState(false)
   const [bringing, setBringing] = useState(false)
-  const inKinds = kindsFor(useMoveKinds().kinds, 'in', 'unit', item)
+  const moveKinds = useMoveKinds()
+  const inKinds = kindsFor(moveKinds.kinds, 'in', 'unit', item)
 
   const rows = units.data ?? []
   const columns: Column<Unit>[] = [
@@ -730,6 +731,7 @@ export function UnitStock({ item, money, version, onChanged }: { item: Item; mon
         <UnitStatusCell
           unit={unit}
           label={unitLabel(unit, rows.indexOf(unit))}
+          labels={moveKinds.statuses}
           onChanged={() => {
             setError(null)
             onChanged()
@@ -795,7 +797,7 @@ export function UnitStock({ item, money, version, onChanged }: { item: Item; mon
 }
 
 /** One unit's status select: each row keeps its own write, so one slow change shows in its row. */
-function UnitStatusCell({ unit, label, onChanged, onError }: { unit: Unit; label: string; onChanged: () => void; onError: (message: string) => void }) {
+function UnitStatusCell({ unit, label, labels, onChanged, onError }: { unit: Unit; label: string; labels: ReadonlyMap<string, string>; onChanged: () => void; onError: (message: string) => void }) {
   const { running, press } = usePress()
 
   async function status(next: SettableStatus) {
@@ -812,7 +814,7 @@ function UnitStatusCell({ unit, label, onChanged, onError }: { unit: Unit; label
     <div className="flex flex-col gap-1">
       <Select value={isSettable(unit.status) ? unit.status : ''} onValueChange={(next) => void status(next as SettableStatus)}>
         <SelectTrigger size="sm" aria-label={`Status of ${label}`} className="w-36">
-          <SelectValue placeholder={statusText(unit.status)} />
+          <SelectValue placeholder={statusText(unit.status, labels)} />
         </SelectTrigger>
         <SelectContent position="popper">
           {SETTABLE_STATUSES.map((value) => (
