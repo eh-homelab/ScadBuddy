@@ -1,6 +1,6 @@
 module github.com/eh-homelab/ScadBuddy/tools/go/core
 
-go 1.26.0
+go 1.27.5
 
 require (
 	github.com/eh-homelab/ScadBuddy/tools/go/pgkit v0.0.0-00010101000000-000000000000
