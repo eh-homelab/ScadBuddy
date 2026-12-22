@@ -51,7 +51,8 @@ function nozzleText(nozzle: NozzleView, twoNozzles: boolean): string {
  * Advanced, the printer's other readings fold under the units (`PrinterSensors`).
  *
  * #9452 — under the units, the slots that back each other up when a spool runs out
- * (`RefillGroups`), and whether auto-refill is on.
+ * (`RefillGroups`), and whether auto-refill is on, with a switch for it where the report shows
+ * auto-refill.
  *
  * #10975 — the card leads with the printer's state and job. The camera is a Show camera button in
  * the header, a remembered choice (`cameraShown`), off at first; the printer's recordings are on
