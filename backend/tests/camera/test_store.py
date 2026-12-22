@@ -231,18 +231,39 @@ def test_indexed_until_is_last_end(
     assert camera.lease(pid, "b", "acquire", now).indexed_until == NOW + timedelta(seconds=7.5)
 
 
+def test_indexed_until_is_the_printers_own(
+    camera: CameraStore, printers: PrinterStore, pg_pool: PgPool
+) -> None:
+    """Another printer's segments, later ones included, do not move a printer's end."""
+    empty = make_printer(printers, pg_pool)
+    early = make_printer(printers, pg_pool, serial="01P00A000000002")
+    late = make_printer(printers, pg_pool, serial="01P00A000000003")
+    now = datetime.now(UTC)
+    for pid, start in ((early, NOW), (late, NOW + timedelta(hours=1))):
+        camera.lease(pid, "a", "acquire", now)
+        camera.index(pid, "a", [seg(pid, start)], now)
+    assert camera.lease(empty, "a", "acquire", now).indexed_until is None
+    assert camera.lease(early, "a", "renew", now).indexed_until == NOW + timedelta(seconds=4)
+    assert camera.lease(late, "a", "renew", now).indexed_until == NOW + timedelta(
+        hours=1, seconds=4
+    )
+
+
 def test_indexed_until_reads_only_the_newest_rows(
     camera: CameraStore, printers: PrinterStore, pg_pool: PgPool
 ) -> None:
     """Each lease call answers the index's end without reading the printer's whole index:
-    the same end as the full scan, from the rows of the last minutes only."""
-    from scadbuddy.camera.store import INDEXED_UNTIL
+    the same end as the full scan, from the printer's newest rows only."""
+    from scadbuddy.camera.store import INDEXED_UNTIL, INDEXED_UNTIL_ROWS
 
     pid = make_printer(printers, pg_pool)
     rows = [(pid, NOW + timedelta(seconds=4 * i), 4000, f"camera/{i}.mp4") for i in range(3000)]
     last = NOW + timedelta(seconds=4 * 2999)
-    # A longer segment just before the newest one ends after it.
-    rows.append((pid, last - timedelta(seconds=30), 40_000, "camera/long.mp4"))
+    # A longer segment ends after the newest one, which starts almost 5 minutes later.
+    rows.append((pid, last - timedelta(seconds=290), 300_000, "camera/long.mp4"))
+    # Another printer's segments start at the same times and end later.
+    other = make_printer(printers, pg_pool, serial="01P00A000000002")
+    rows += [(other, start, 60_000, f"other/{key}") for _, start, _, key in rows]
     with pg_pool.connection() as conn:
         with conn.cursor() as cur:
             cur.executemany(
@@ -256,13 +277,12 @@ def test_indexed_until_reads_only_the_newest_rows(
             " FROM camera_segments WHERE printer_id = %s",
             (pid,),
         ).fetchone()
-        with conn.transaction():
-            conn.execute("SET LOCAL enable_seqscan = off")
-            [[plan]] = (
-                conn.execute("EXPLAIN (ANALYZE, FORMAT JSON) SELECT " + INDEXED_UNTIL, {"pid": pid})
-                .fetchall()[0]
-                .values()
-            )
+        # Every plan type is allowed: the planner itself must choose the bounded read.
+        [[plan]] = (
+            conn.execute("EXPLAIN (ANALYZE, FORMAT JSON) SELECT " + INDEXED_UNTIL, {"pid": pid})
+            .fetchall()[0]
+            .values()
+        )
     assert full is not None and full["t"] == last + timedelta(seconds=10)
     assert camera.lease(pid, "a", "acquire", datetime.now(UTC)).indexed_until == full["t"]
 
@@ -274,7 +294,7 @@ def test_indexed_until_reads_only_the_newest_rows(
             here = int(node["Actual Rows"]) + int(node.get("Rows Removed by Filter", 0))
         return here + sum(read(child) for child in node.get("Plans", []))
 
-    assert read(plan["Plan"]) < 200
+    assert read(plan["Plan"]) <= INDEXED_UNTIL_ROWS
 
 
 def test_report_feed_says_changed(

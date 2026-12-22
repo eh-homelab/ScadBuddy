@@ -39,17 +39,26 @@ LEASE_SECONDS = 60
 #: ``INSERT … ON CONFLICT`` whose ``WHERE`` is false still locks the row, and so commits.
 RENEW_BELOW = 45
 
-#: The end of a printer's index. It reads only the rows that start in the 5 minutes before
-#: the newest start (found through ``camera_segments_printer_started``), not the printer's
-#: whole index, on every lease call. The result is the full scan's: MediaMTX cuts a segment
-#: at the first key frame after 4 s (``recordSegmentDuration`` is a minimum,
-#: https://github.com/bluenviron/mediamtx/blob/v1.21.4/mediamtx.yml), so an older segment
-#: that ends after the newest one would have to be more than 5 minutes long.
+#: How many of a printer's newest segments `INDEXED_UNTIL` reads. MediaMTX cuts a segment at
+#: the first key frame after 4 s (``recordSegmentDuration`` is a minimum,
+#: https://github.com/bluenviron/mediamtx/blob/v1.21.4/mediamtx.yml), so one recorder starts
+#: at most 75 full segments in 5 minutes. One recorder at a time indexes a printer, and a new
+#: leader drops the segments that end by the index's end (`recorder.Recorder._handover`), so
+#: the copies of two recorders overlap by little. The limit holds 5 minutes of full segments
+#: from four recorders: room for overlaps and for the short segments of a broken stream.
+INDEXED_UNTIL_ROWS = 300
+
+#: The end of a printer's index: the last end among its newest `INDEXED_UNTIL_ROWS` starts.
+#: The ``ORDER BY … LIMIT`` matches ``camera_segments_printer_started``, so the planner's
+#: cost follows the limit and not its guess of how many rows a time range holds (#11392).
+#: The result is the full scan's unless `INDEXED_UNTIL_ROWS` segments start after a segment
+#: that ends last. With full segments from at most four recorders, that segment would have
+#: to be about 5 minutes long or more.
 INDEXED_UNTIL = (
-    "(SELECT max(started_at + duration_ms * interval '1 millisecond')"
-    " FROM camera_segments WHERE printer_id = %(pid)s AND started_at >="
-    " (SELECT max(started_at) FROM camera_segments WHERE printer_id = %(pid)s)"
-    " - interval '5 minutes')"
+    "(SELECT max(s.started_at + s.duration_ms * interval '1 millisecond')"
+    " FROM (SELECT started_at, duration_ms FROM camera_segments"
+    " WHERE printer_id = %(pid)s ORDER BY started_at DESC"
+    f" LIMIT {INDEXED_UNTIL_ROWS}) s)"
 )
 
 
@@ -227,6 +236,8 @@ class CameraStore:
                     ).fetchone()
                     is not None
                 )
+            # Read again, the index's end too: the write waits for an `index` call that holds
+            # the lease row, and that call's segments are not in the first read.
             current = _lease_row(conn, args)
         return _lease_answer(current, won, args["now"])
 
