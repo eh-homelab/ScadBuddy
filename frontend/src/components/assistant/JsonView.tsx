@@ -44,7 +44,7 @@ export function JsonView({ label, value, testId }: { label: string; value: unkno
           {parsed ? <JsonTree value={parsed.json} /> : shown}
         </pre>
         {parsed && (
-          <pre ref={source} aria-hidden="true" className="sr-only">
+          <pre ref={source} aria-hidden="true" className="sr-only" style={{ whiteSpace: 'pre' }}>
             {shown}
           </pre>
         )}

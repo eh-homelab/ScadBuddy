@@ -203,7 +203,7 @@ function JsonCode({ json }: { json: Json }) {
           <JsonTree value={json} />
         </code>
       </pre>
-      <pre ref={source} aria-hidden="true" className="sr-only">
+      <pre ref={source} aria-hidden="true" className="sr-only" style={{ whiteSpace: 'pre' }}>
         {pretty}
       </pre>
     </div>
