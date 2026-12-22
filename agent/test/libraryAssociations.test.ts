@@ -112,3 +112,62 @@ describe('library file associations (#6395)', () => {
     expect(() => t.parse({ association_id: 'not-a-uuid' })).toThrow()
   })
 })
+
+// #9603 — a print's source library file, through Go core's area print-library-file. It is one
+// of the file's associations, re-settable, so `write` as associate_library_file.
+describe("a print's library file (#9603)", () => {
+  const ANSWER = {
+    archive_id: 373,
+    library_file: {
+      id: FILE,
+      name: 'elfdoha.3mf',
+      association_id: ID,
+      linked_at: '2026-12-22T10:00:00Z',
+      linked_by: { kind: 'agent', principal: 'test', session: null, run_id: null },
+    },
+    recorded_library_file_id: FILE,
+  }
+
+  it('links a print to a file, and null removes the link', async () => {
+    const sent: unknown[] = []
+    server.use(
+      http.put(`${BACKEND}/api/v1/prints/373/library-file`, async ({ request }) => {
+        const body = (await request.json()) as { library_file_id: number | null }
+        sent.push(body)
+        return HttpResponse.json(body.library_file_id === null ? { ...ANSWER, library_file: null } : ANSWER)
+      }),
+    )
+    const t = tool('set_print_library_file')
+    expect(t.risk).toBe('write')
+    expect(t.routes).toEqual([])
+    const link = { archive_id: 373, library_file_id: FILE }
+    expect(firstText(await t.execute(link, ctx()))).toEqual(ANSWER)
+    expect(t.summarize(link)).toBe(`Link print 373 to library file ${FILE}`)
+    const clear = { archive_id: 373, library_file_id: null }
+    expect(firstText(await t.execute(clear, ctx()))).toMatchObject({ library_file: null })
+    expect(t.summarize(clear)).toBe("Remove print 373's library file link")
+    expect(sent).toEqual([{ library_file_id: FILE }, { library_file_id: null }])
+    expect(pinnedOutward('set_print_library_file', link)).toBe(false)
+  })
+
+  it("refuses a Bambuddy file's id or a missing field before anything runs", () => {
+    const t = tool('set_print_library_file')
+    expect(() => t.parse({ archive_id: 373, library_file_id: 6 })).toThrow()
+    expect(() => t.parse({ archive_id: 373 })).toThrow()
+    expect(() => t.parse({ archive_id: 0, library_file_id: FILE })).toThrow()
+  })
+
+  it("names the route's refusal", async () => {
+    server.use(
+      http.put(`${BACKEND}/api/v1/prints/374/library-file`, () =>
+        HttpResponse.json(
+          { status: 404, detail: 'no print of archive 374', reason: 'print_not_found' },
+          { status: 404, headers: { 'content-type': 'application/problem+json' } },
+        ),
+      ),
+    )
+    await expect(
+      tool('set_print_library_file').execute({ archive_id: 374, library_file_id: FILE }, ctx()),
+    ).rejects.toThrow(/HTTP 404/)
+  })
+})

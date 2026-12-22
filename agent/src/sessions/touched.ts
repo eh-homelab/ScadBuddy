@@ -750,6 +750,8 @@ export const TOUCHES_NOTHING: ReadonlySet<string> = new Set([
   // #6395: nor is a library file's association (the file and the model are unchanged).
   'associate_library_file',
   'remove_association',
+  // #9603: a print's library file link is one such association.
+  'set_print_library_file',
   // #3818, #6262: a tray's spool link is no recorded resource kind either (it moves the
   // SB spool to the tray's place, a `moved` ledger event; nothing else changes).
   'link_tray_spool',

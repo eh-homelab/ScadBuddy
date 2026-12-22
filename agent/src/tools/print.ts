@@ -5,6 +5,7 @@ import { ACCEPTING_MS, command, reattach, reattachFollowing, RESPOND_ASYNC } fro
 import { binaryImage } from './binary.js'
 import type { BackendClient } from '../api/backend.js'
 import { librarySearchClient, rankedUnserved } from '../api/librarySearch.js'
+import { printLibraryFileClient } from '../api/printLibraryFile.js'
 import type { components } from '../api/schema.js'
 import { ok } from './call.js'
 import { outputId, slug } from './common.js'
@@ -1990,6 +1991,47 @@ export const printTools: Tool[] = [
       )
       return json({ removed: association_id })
     },
+  }),
+
+  // #9603 — a print's source library file: an association of that file (the file is the
+  // `source_of` the print), re-settable, so `write` as associate_library_file is.
+  defineTool({
+    name: 'set_print_library_file',
+    label: "Set a print's library file",
+    description:
+      "Link a print (`archive_id`, from list_prints or get_print) to the file of ScadBuddy's own library it was " +
+      'printed from, or remove the link with `library_file_id` null. Use it when the print\'s own record names no ' +
+      'file or the wrong one, as for an imported print. Another file replaces the link; the same file again changes ' +
+      "nothing. The print's own record is unchanged: `recorded_library_file_id` in the answer is the file it names. " +
+      "The link is also one of the file's associations (list_associations: `source_of` `archive:<archive id>`). " +
+      '404 `print_not_found`: no print of that archive. 422 `library_file_not_found`: no live native file of that id. ' +
+      '422 `library_file_per_print`: the file is the copy one print run laid out. 409 `library_not_native`: ' +
+      'library_backend is not native. A 404 with no reason: the server does not serve this route yet.',
+    input: z.object({
+      archive_id: z.number().int().min(1).describe("The print's `archive_id`"),
+      library_file_id: z
+        .number()
+        .int()
+        .min(1_000_000_000)
+        .nullable()
+        .describe("A native library file's `id` (list_library, search_library), or null to remove the link"),
+    }),
+    risk: 'write',
+    routes: [],
+    summarize: ({ archive_id, library_file_id }) =>
+      library_file_id === null
+        ? `Remove print ${archive_id}'s library file link`
+        : `Link print ${archive_id} to library file ${library_file_id}`,
+    handler: async ({ archive_id, library_file_id }, { backend }) =>
+      json(
+        await ok(
+          printLibraryFileClient(backend).PUT('/api/v1/prints/{archive_id}/library-file', {
+            params: { path: { archive_id } },
+            body: { library_file_id },
+          }),
+          `set print ${archive_id}'s library file`,
+        ),
+      ),
   }),
 
   // ── write: preferences the print dialog remembers (ScadBuddy-local, re-settable) ──
