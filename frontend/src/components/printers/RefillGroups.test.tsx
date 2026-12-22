@@ -1,12 +1,33 @@
-import { screen, waitFor, within } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { act, screen, waitFor, within } from '@testing-library/react'
+import { HttpResponse, http } from 'msw'
+import { describe, expect, it, vi } from 'vitest'
+import { api } from '../../api/client'
+import type * as refillApi from '../../api/printerRefill'
+import { getPrinterRefill } from '../../api/printerRefill'
 import type { PrinterNow } from '../../api/types'
 import { H2C } from '../../mocks/features/printerAmsSlots'
 import { setLanLinked } from '../../mocks/features/printers'
 import { PRINTERS_NOW } from '../../mocks/features/printersNow'
 import { refillReads, refillSlot, setMockRefill } from '../../mocks/features/printerRefill'
+import { server } from '../../mocks/server'
 import { renderPage } from '../../test/utils'
 import { PrinterCard } from './PrinterCard'
+import { RefillGroups } from './RefillGroups'
+
+// The real read, wrapped so a test can wait for the answer it gave the card.
+vi.mock('../../api/printerRefill', async (original) => {
+  const real = await original<typeof refillApi>()
+  return { ...real, getPrinterRefill: vi.fn(real.getPrinterRefill) }
+})
+
+/** Waits until the card's newest refill read has answered and its render has landed. */
+async function refillAnswered() {
+  await waitFor(() => expect(vi.mocked(getPrinterRefill).mock.results.length).toBeGreaterThan(0))
+  const read = vi.mocked(getPrinterRefill).mock.results.at(-1)!.value as Promise<unknown>
+  await act(async () => {
+    await read.catch(() => null)
+  })
+}
 
 const printer: PrinterNow = { ...PRINTERS_NOW[0]!, id: H2C, activity: 'idle' as const }
 
@@ -87,14 +108,32 @@ describe('RefillGroups (#9452)', () => {
       'unserved' as const,
     ]) {
       setMockRefill(H2C, answer)
-      const before = refillReads()
+      vi.mocked(getPrinterRefill).mockClear()
       const shown = card()
       await screen.findByRole('group', { name: 'AMS-A' })
-      await waitFor(() => expect(refillReads()).toBeGreaterThan(before))
-      // The answer's render follows its read.
-      await new Promise((resolve) => setTimeout(resolve, 20))
+      await refillAnswered()
       expect(screen.queryByRole('group', { name: 'Auto-refill' })).toBeNull()
       shown.unmount()
     }
+  })
+
+  it('reads again when the units change, not for each new view, and keeps the shown groups when a read fails', async () => {
+    setLanLinked(H2C)
+    const view = await api.printerAms(H2C)
+    const shown = renderPage(<RefillGroups printerId={H2C} view={view} />)
+    await screen.findByRole('group', { name: 'Auto-refill' })
+    const reads = refillReads()
+    // A poll hands the card a new view of the same units.
+    shown.rerender(<RefillGroups printerId={H2C} view={{ ...view, units: structuredClone(view.units) }} />)
+    await act(async () => {})
+    expect(refillReads()).toBe(reads)
+
+    server.use(http.get('*/api/v1/printers/:id/refill', () => HttpResponse.json({ detail: 'down' }, { status: 503 })))
+    vi.mocked(getPrinterRefill).mockClear()
+    const changed = { ...view, units: view.units.map((u, i) => (i === 0 ? { ...u, humidity: 99 } : u)) }
+    shown.rerender(<RefillGroups printerId={H2C} view={changed} />)
+    await refillAnswered()
+    expect(vi.mocked(getPrinterRefill)).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('group', { name: 'Auto-refill' })).toBeInTheDocument()
   })
 })
