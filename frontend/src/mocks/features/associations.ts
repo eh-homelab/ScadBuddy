@@ -3,6 +3,7 @@ import type { Association, AssociationRequest } from '../../api/types'
 import { problem } from '../handlers'
 import type { PrintLibraryFile } from '../../api/printLibraryFile'
 import { prints } from '../fixtures'
+import { isNativeFileId } from '../../lib/associations'
 import { libraryFiles, mockLibraryFile } from './library'
 
 /**
@@ -59,8 +60,16 @@ function printLink(archiveId: number): PrintLibraryFile {
         }
       : null,
     recorded_library_file_id: print?.library_file_id ?? null,
+    recorded_linkable: recordedLinkable(print?.library_file_id ?? null),
     native: printLinkNative,
   }
+}
+
+/** Core's `recorded_linkable`: a native file, not in the trash, that is not a print run's copy. */
+function recordedLinkable(fileId: number | null): boolean {
+  if (fileId === null || !isNativeFileId(fileId)) return false
+  const file = mockLibraryFile(fileId)
+  return file !== undefined && !file.per_print
 }
 
 const unserved = () => new HttpResponse(null, { status: 404 })

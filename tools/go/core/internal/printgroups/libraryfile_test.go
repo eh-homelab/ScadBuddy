@@ -86,7 +86,7 @@ func linked(body map[string]any) map[string]any {
 func TestAPersonLinksAPrintToALibraryFile(t *testing.T) {
 	a := newFileApp(t)
 	if code, body := a.call("GET", "/api/v1/prints/373/library-file", ""); code != 200 || body["library_file"] != nil ||
-		body["recorded_library_file_id"] != float64(fileA) || body["native"] != true {
+		body["recorded_library_file_id"] != float64(fileA) || body["native"] != true || body["recorded_linkable"] != true {
 		t.Fatalf("before: %d %v", code, body)
 	}
 	code, body := a.put("373", `{"library_file_id": 1000000001}`)
@@ -213,7 +213,8 @@ func TestAnOutputsPrintIsLinked(t *testing.T) {
 }
 
 // The agent's call names the agent principal and session its author headers give, as
-// orders/actor.py current_actor does; a person's request cannot name one.
+// orders/actor.py current_actor does; a person's or another service's request cannot name
+// one, and a malformed header is refused.
 func TestTheAgentsLinkNamesTheAgent(t *testing.T) {
 	a := newFileApp(t)
 	a.header = http.Header{}
@@ -230,6 +231,33 @@ func TestTheAgentsLinkNamesTheAgent(t *testing.T) {
 	by, _ = linked(body)["linked_by"].(map[string]any)
 	if code != 200 || by["kind"] != "agent" || by["principal"] != "token:p1" || by["session"] != "s-1" || by["run_id"] != nil {
 		t.Errorf("the agent's: %d %v", code, body)
+	}
+	// Another service's headers name no author (auth/authorship_rule.py: only the agent's
+	// stand here).
+	a.put("373", `{"library_file_id": null}`)
+	a.caller = auth.Caller{Kind: auth.KindService, Service: &auth.Service{Caller: "projects"}}
+	code, body = a.put("373", `{"library_file_id": 1000000001}`)
+	by, _ = linked(body)["linked_by"].(map[string]any)
+	if code != 200 || by["kind"] != "browser" || by["principal"] != nil {
+		t.Errorf("another service's: %d %v", code, body)
+	}
+	// A malformed header from the agent is a 400 that writes nothing.
+	a.put("373", `{"library_file_id": null}`)
+	a.caller = auth.Caller{Kind: auth.KindService, Service: &auth.Service{Caller: "agent"}}
+	for name, value := range map[string]string{
+		"X-ScadBuddy-Agent-Author":         "token p1",
+		"X-ScadBuddy-Agent-Author-Session": "s.1",
+		"X-ScadBuddy-Flow-Run":             "run/1",
+	} {
+		a.header = http.Header{}
+		a.header.Set("X-ScadBuddy-Agent-Author", "token:p1")
+		a.header.Set(name, value)
+		if code, body := a.put("373", `{"library_file_id": 1000000001}`); code != 400 || body["reason"] != "invalid_author" {
+			t.Errorf("malformed %s: %d %v", name, code, body)
+		}
+	}
+	if n := a.count(`SELECT count(*) FROM library_file_associations`); n != 0 {
+		t.Errorf("a malformed header wrote %d rows", n)
 	}
 }
 
@@ -263,4 +291,26 @@ func TestTheLinkGoesWithThePrint(t *testing.T) {
 		VALUES ($1, 'archive:6', $2, 'source_of', '{"kind":"browser"}')`, fileA, fileB); err == nil {
 		t.Error("a print target took a target file")
 	}
+}
+
+// The recorded file is linkable only while a PUT would take it: not in the trash, and not
+// the copy one print run laid out, which the page then does not suggest.
+func TestTheRecordedFileIsLinkableOnlyWhenAPutTakesIt(t *testing.T) {
+	a := newFileApp(t)
+	linkable := func(name string, want bool) {
+		t.Helper()
+		code, body := a.call("GET", "/api/v1/prints/373/library-file", "")
+		if code != 200 || body["recorded_library_file_id"] != float64(fileA) || body["recorded_linkable"] != want {
+			t.Errorf("%s: %d %v", name, code, body)
+		}
+	}
+	a.exec(`UPDATE library_files SET print_subject = 'output:o1' WHERE id = $1`, fileA)
+	linkable("a print run's copy", false)
+	if code, body := a.put("373", `{"library_file_id": 1000000001}`); code != 422 || body["reason"] != "library_file_per_print" {
+		t.Errorf("the PUT of a print run's copy: %d %v", code, body)
+	}
+	a.exec(`UPDATE library_files SET print_subject = NULL, deleted_at = now() WHERE id = $1`, fileA)
+	linkable("a trashed file", false)
+	a.exec(`UPDATE library_files SET deleted_at = NULL WHERE id = $1`, fileA)
+	linkable("the live file", true)
 }

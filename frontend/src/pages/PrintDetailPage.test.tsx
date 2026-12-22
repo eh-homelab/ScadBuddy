@@ -1417,6 +1417,30 @@ describe("the print's source file (#9603)", () => {
     expect(within(section).queryByRole('link')).toBeNull()
   })
 
+  it("suggests the print's recorded file only when a link can take it", async () => {
+    const bracket = addMockLibraryFile('wall-bracket.3mf', null, BRACKET)
+    const print = prints.find((one) => one.archive_id === 36)!
+    const before = print.library_file_id
+    print.library_file_id = BRACKET
+    onTestFinished(() => {
+      print.library_file_id = before
+    })
+    bracket.per_print = true
+    const first = render(36)
+    const section = await screen.findByRole('region', { name: 'Source file' })
+    await first.user.click(within(section).getByRole('button', { name: 'Link a file…' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Link a library file' })
+    expect(within(dialog).queryByText('Suggested')).toBeNull()
+    first.unmount()
+
+    bracket.per_print = false
+    const next = render(36)
+    const again = await screen.findByRole('region', { name: 'Source file' })
+    await next.user.click(within(again).getByRole('button', { name: 'Link a file…' }))
+    const offered = await screen.findByRole('dialog', { name: 'Link a library file' })
+    expect(await within(offered).findByText('Suggested')).toBeInTheDocument()
+  })
+
   it("lists only ScadBuddy's own files that are not a print's copy", async () => {
     addMockLibraryFile('wall-bracket.3mf', null, BRACKET)
     // 9000: below the native id base, as a Bambuddy library file's id is.

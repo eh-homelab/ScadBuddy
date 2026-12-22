@@ -34,7 +34,8 @@ function linkedWhen(link: NonNullable<PrintLibraryFile['library_file']>): string
 /**
  * #9603 — the library file a person says the print was printed from: a `source_of`
  * association of the file to `archive:<archive id>`, so the file lists the print too. The
- * print's own record (`library_file_id`) is not changed; it is offered as the suggestion.
+ * print's own record (`library_file_id`) is not changed; it is offered as the suggestion when
+ * core says a link can take it (`recorded_linkable`).
  */
 export function PrintSourceFile({
   print,
@@ -68,7 +69,7 @@ export function PrintSourceFile({
   )
 
   const suggested =
-    recorded !== null && isNativeFileId(recorded) && recorded !== linked?.id
+    recorded !== null && link.recorded_linkable && recorded !== linked?.id
       ? [fromSuggestion({ id: recorded, filename: print.library_file_name ?? `File ${recorded}` })]
       : []
 
