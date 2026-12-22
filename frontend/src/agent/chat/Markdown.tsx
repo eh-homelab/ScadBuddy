@@ -179,7 +179,9 @@ function inline(text: string, base: ImageBase | undefined): ReactNode[] {
 
 /** A fenced block that parses as JSON (#886): pretty-printed, highlighted and folded, with Copy. */
 function JsonCode({ json }: { json: Json }) {
-  const pre = useRef<HTMLPreElement>(null)
+  const pretty = prettyJson(json) ?? ''
+  // The copy fallback selects a node's text, and a folded tree's text is not the JSON: this hidden copy is.
+  const source = useRef<HTMLPreElement>(null)
   const [copied, setCopied] = useState(false)
   return (
     <div className="rounded-[6px] border border-line bg-bg">
@@ -190,16 +192,19 @@ function JsonCode({ json }: { json: Json }) {
           className="h-auto px-0 text-[11px] text-muted-foreground"
           aria-label="Copy JSON"
           onClick={() => {
-            void copyText(prettyJson(json) ?? '', pre.current).then(setCopied)
+            void copyText(pretty, source.current).then(setCopied)
           }}
         >
           {copied ? 'Copied' : 'Copy'}
         </Button>
       </div>
-      <pre ref={pre} className="overflow-x-auto px-2.5 pb-2 font-mono text-[12px] break-words whitespace-pre-wrap">
+      <pre className="overflow-x-auto px-2.5 pb-2 font-mono text-[12px] break-words whitespace-pre-wrap">
         <code data-lang="json">
           <JsonTree value={json} />
         </code>
+      </pre>
+      <pre ref={source} aria-hidden="true" className="sr-only">
+        {pretty}
       </pre>
     </div>
   )

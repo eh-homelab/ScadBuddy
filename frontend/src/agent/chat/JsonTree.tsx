@@ -28,7 +28,10 @@ function node(value: Json, depth: number, name: string | null): ReactNode {
 }
 
 function Folding({ entries, array, depth, name }: { entries: [string | null, Json][]; array: boolean; depth: number; name: string | null }) {
-  const [open, setOpen] = useState(depth === 0 || (depth < FOLD_DEPTH && entries.length <= FOLD_ENTRIES))
+  // Until the person folds or opens it, a container follows its size, so a result that grows past FOLD_ENTRIES
+  // while it streams folds as it would have on its first render.
+  const [chosen, setChosen] = useState<boolean | null>(null)
+  const open = chosen ?? (depth === 0 || (depth < FOLD_DEPTH && entries.length <= FOLD_ENTRIES))
   const n = entries.length
   const count = array ? `${n} ${n === 1 ? 'item' : 'items'}` : `${n} ${n === 1 ? 'key' : 'keys'}`
   const what = name ?? (array ? 'list' : 'object')
@@ -39,7 +42,7 @@ function Folding({ entries, array, depth, name }: { entries: [string | null, Jso
         type="button"
         aria-expanded={open}
         aria-label={`${open ? 'Fold' : 'Open'} ${what}, ${count}`}
-        onClick={() => setOpen((was) => !was)}
+        onClick={() => setChosen(!open)}
         className={`mr-0.5 inline-block w-3 cursor-pointer text-faint hover:text-ink focus-visible:outline-2 focus-visible:outline-ring ${open ? "before:content-['▾']" : "before:content-['▸']"}`}
       />
       {array ? '[' : '{'}

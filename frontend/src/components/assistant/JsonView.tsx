@@ -17,6 +17,8 @@ export function JsonView({ label, value, testId }: { label: string; value: unkno
   const parsed = pretty === undefined ? undefined : parseJson(value)
   const shown = pretty ?? String(value)
   const pre = useRef<HTMLPreElement>(null)
+  // The copy fallback selects a node's text, and a folded tree's text is not the JSON: this hidden copy is.
+  const source = useRef<HTMLPreElement>(null)
   const [copied, setCopied] = useState(false)
   return (
     <div data-testid={testId}>
@@ -28,7 +30,7 @@ export function JsonView({ label, value, testId }: { label: string; value: unkno
           className="ml-auto h-auto px-0 text-[11px] text-muted-foreground"
           aria-label={`Copy ${label.toLowerCase()}`}
           onClick={() => {
-            void copyText(shown, pre.current).then(setCopied)
+            void copyText(shown, parsed ? source.current : pre.current).then(setCopied)
           }}
         >
           {copied ? 'Copied' : 'Copy'}
@@ -41,6 +43,11 @@ export function JsonView({ label, value, testId }: { label: string; value: unkno
         >
           {parsed ? <JsonTree value={parsed.json} /> : shown}
         </pre>
+        {parsed && (
+          <pre ref={source} aria-hidden="true" className="sr-only">
+            {shown}
+          </pre>
+        )}
       </ScrollArea>
     </div>
   )

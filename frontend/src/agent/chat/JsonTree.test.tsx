@@ -1,5 +1,7 @@
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { JsonView } from '../../components/assistant/JsonView'
 import { FOLD_DEPTH, FOLD_ENTRIES, JsonTree } from './JsonTree'
 import { type Json, prettyJson } from './json'
 import { Markdown } from './Markdown'
@@ -23,6 +25,18 @@ describe('JsonTree (#886)', () => {
     expect(container.textContent).toBe(prettyJson(value))
     await user.click(screen.getByRole('button', { name: `Fold rows, ${FOLD_ENTRIES + 1} items` }))
     expect(container.textContent).toContain(`[ … ${FOLD_ENTRIES + 1} items ]`)
+  })
+
+  it('folds a list that grows past FOLD_ENTRIES while it streams, and keeps a fold the person chose', async () => {
+    const user = userEvent.setup()
+    const rows = (n: number) => ({ rows: Array.from({ length: n }, (_, i) => i) })
+    const { container, rerender } = render(<pre><JsonTree value={rows(2)} /></pre>)
+    expect(container.textContent).toBe(prettyJson(rows(2)))
+    rerender(<pre><JsonTree value={rows(FOLD_ENTRIES + 1)} /></pre>)
+    expect(container.textContent).toContain(`[ … ${FOLD_ENTRIES + 1} items ]`)
+    await user.click(screen.getByRole('button', { name: `Open rows, ${FOLD_ENTRIES + 1} items` }))
+    rerender(<pre><JsonTree value={rows(FOLD_ENTRIES + 2)} /></pre>)
+    expect(container.textContent).toBe(prettyJson(rows(FOLD_ENTRIES + 2)))
   })
 
   it('starts a value this deep folded, and never the top one', () => {
@@ -49,5 +63,47 @@ describe('Markdown JSON blocks (#886)', () => {
     const { container } = render(<Markdown text={'```json\n{"cut": "sh\n```\n\n```scad\n[1]\n```\n\n```json\n{"open": 1'} />)
     expect(screen.queryByRole('button', { name: 'Copy JSON' })).toBeNull()
     expect([...container.querySelectorAll('code')].map((c) => c.textContent)).toEqual(['{"cut": "sh', '[1]', '{"open": 1'])
+  })
+})
+
+describe('Copy while a block is folded (#886)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    window.getSelection()?.removeAllRanges()
+  })
+
+  /** A frame that may not write the clipboard (Bambuddy's): `writeText` refuses, and the fallback's selection is kept. */
+  function refuseClipboard(): () => string | undefined {
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText: vi.fn().mockRejectedValue(new DOMException('denied', 'NotAllowedError')) } })
+    let copied: string | undefined
+    Object.defineProperty(document, 'execCommand', {
+      value: vi.fn(() => {
+        copied = window.getSelection()?.getRangeAt(0).toString()
+        return true
+      }),
+      configurable: true,
+    })
+    return () => copied
+  }
+
+  const value = { rows: Array.from({ length: FOLD_ENTRIES + 1 }, (_, i) => i) }
+
+  it("a tool call's result copies the whole JSON through the fallback", async () => {
+    const user = userEvent.setup()
+    const copied = refuseClipboard()
+    render(<JsonView label="Result" value={JSON.stringify(value)} />)
+    expect(screen.getByRole('button', { name: `Open rows, ${FOLD_ENTRIES + 1} items` })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Copy result' }))
+    expect(await screen.findByText('Copied')).toBeInTheDocument()
+    expect(copied()).toBe(prettyJson(value))
+  })
+
+  it("a message's JSON block copies the whole JSON through the fallback", async () => {
+    const user = userEvent.setup()
+    const copied = refuseClipboard()
+    render(<Markdown text={'```json\n' + JSON.stringify(value) + '\n```'} />)
+    await user.click(screen.getByRole('button', { name: 'Copy JSON' }))
+    expect(await screen.findByText('Copied')).toBeInTheDocument()
+    expect(copied()).toBe(prettyJson(value))
   })
 })
