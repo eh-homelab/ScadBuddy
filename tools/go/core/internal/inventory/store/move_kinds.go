@@ -615,6 +615,9 @@ func inLot(ctx context.Context, tx pgx.Tx, item wire.Item, k wire.MoveKind, in w
 		return wire.MoveInResult{}, err
 	}
 	from := replacedLot{cost: new(big.Rat), unknown: true}
+	if err := openLock(ctx, tx, item.ID); err != nil {
+		return wire.MoveInResult{}, err
+	}
 	if in.ReplacesLotID != nil {
 		id := strings.ToLower(*in.ReplacesLotID)
 		if !uuidText.MatchString(id) {
@@ -651,9 +654,6 @@ func inLot(ctx context.Context, tx pgx.Tx, item wire.Item, k wire.MoveKind, in w
 	place := in.LocationID
 	if place == nil {
 		place = from.place
-	}
-	if err := openLock(ctx, tx, item.ID); err != nil {
-		return wire.MoveInResult{}, err
 	}
 	var id string
 	var at time.Time
