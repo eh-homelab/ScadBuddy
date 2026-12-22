@@ -42,6 +42,7 @@ export function UnitPage() {
   const bought = useLineInvoices(lineId ? [lineId] : [])
   const printerUnit = isPrinterUnit(unit.data ?? null, item.data?.kind_path ?? [])
   const printers = useAsync(() => (printerUnit ? api.listPrinters() : Promise.resolve(null)), [printerUnit])
+  const moveKinds = useMoveKinds()
 
   if (!unit.data) {
     const missing = unit.error instanceof ApiError && unit.error.status === 404
@@ -94,7 +95,7 @@ export function UnitPage() {
       <dl className="my-5 grid grid-cols-2 gap-x-6 gap-y-2 text-[13px] sm:grid-cols-4">
         <div>
           <dt className="text-muted-foreground">Status</dt>
-          <dd data-testid="unit-status">{statusText(shown.status)}</dd>
+          <dd data-testid="unit-status">{statusText(shown.status, moveKinds.statuses)}</dd>
         </div>
         <div>
           <dt className="text-muted-foreground">Cost</dt>

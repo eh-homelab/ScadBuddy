@@ -134,8 +134,13 @@ export function idText(id: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1)
 }
 
-/** A unit's status as words (#7925: a configured kind's status reads by its id). */
-export function statusText(status: UnitStatus): string {
+/**
+ * A unit's status as words: its stored label (`useMoveKinds` `statuses`, #11281), else the
+ * built-in label, else its id as words.
+ */
+export function statusText(status: UnitStatus, labels?: ReadonlyMap<string, string>): string {
+  const stored = labels?.get(status)
+  if (stored) return stored
   return Object.hasOwn(STATUS_LABELS, status) ? STATUS_LABELS[status as keyof typeof STATUS_LABELS] : idText(status)
 }
 
