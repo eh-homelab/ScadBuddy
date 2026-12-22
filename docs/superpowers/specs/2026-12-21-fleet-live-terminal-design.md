@@ -20,8 +20,12 @@ sessions from the browser." The owner chose the live relay (approach A in §3).
 - Typing is "Type" on the Context tab: `tmux-send`. Core's `SendTextProblem` refuses every
   control character but a new line and a tab, so there is no Ctrl-C, Esc, arrow key or
   Tab completion, and each send is one queued command with an audit row.
-- Each keystroke through the queue would cost a database commit, and prod commits take 1–2 s
-  (a known issue). The queue cannot carry an interactive terminal.
+- Each keystroke through the queue would cost a database commit, and prod commits wait on
+  their WAL write and flush. Measured 2026-12-22 on prod `scadbuddy-db-1` (PostgreSQL 18.4,
+  read only): 50 samples of `pg_stat_activity` over 12 s caught 64 `COMMIT`s that waited on
+  `WALWrite` or `WalSync`, a median of 0.18 s and at most 1.08 s into the wait when seen
+  (`clock_timestamp() - state_change`), so each one took longer than that. The queue cannot
+  carry an interactive terminal.
 
 ## 3. Approaches
 
