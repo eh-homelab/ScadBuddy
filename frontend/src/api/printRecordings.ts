@@ -229,6 +229,9 @@ export const stillFollow = { intervalMs: 3000, reads: 10 }
  */
 export type PrintHeater = { temp: number | null; target: number | null }
 
+/** An AMS unit's drying at a print's start: the minutes left while it dried, and when a report last showed it drying. */
+export type PrintDrying = { drying_minutes_left: number | null; last_drying_at: string | null }
+
 export type PrintConditionPoint = { at: string; value: number }
 
 /** One AMS unit's humidity or temperature: `at_start`, then min, max and mean over the print. */
@@ -255,6 +258,8 @@ export type PrintConditions = {
   /** By heater name (`bed`, `chamber`); null when the report gave none. */
   start_heaters: Record<string, PrintHeater> | null
   end_heaters: Record<string, PrintHeater> | null
+  /** By AMS id as text; a unit that neither dried nor had dried is left out. Null with no report at the start. */
+  start_drying: Record<string, PrintDrying> | null
   /** Null until core kept the AMS readings; `ams_pending` says it will. */
   ams: { from: string; to: string; units: PrintConditionUnit[] } | null
   ams_pending: boolean
