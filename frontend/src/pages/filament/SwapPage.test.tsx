@@ -529,9 +529,47 @@ describe('SwapPage (#7168)', () => {
       )
       const { user, unmount } = renderPage(<SwapPage />)
       await intoBox(user)
-      unmount()
+      const errors = vi.spyOn(console, 'error')
+      const asked: string[] = []
+      const record = ({ request }: { request: Request }) => void asked.push(`${request.method} ${new URL(request.url).pathname}`)
+      server.events.on('request:start', record)
+      try {
+        unmount()
+        release()
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        // The kinds' own answer is the only request; nothing is moved or read for the left page.
+        expect(asked.filter((one) => one !== 'GET /api/v1/filament/catalog/location-kinds')).toEqual([])
+        expect(errors).not.toHaveBeenCalled()
+      } finally {
+        server.events.removeListener('request:start', record)
+        errors.mockRestore()
+      }
+    })
+
+    it('says it checks the dry boxes while "Change spool" waits for the location kinds (#11307)', async () => {
+      let release!: () => void
+      const held = new Promise<void>((resolve) => (release = resolve))
+      server.use(
+        http.get('/api/v1/filament/catalog/location-kinds', async () => {
+          await held
+          return undefined
+        }),
+      )
+      const { user } = renderPage(<SwapPage />)
+      await chainThroughC(user)
+      server.use(
+        http.post('/api/v1/filament/spools/:id/move', ({ params }) =>
+          String(params.id) === spoolId(6) ? HttpResponse.json({ detail: 'The store is down.' }, { status: 500 }) : undefined,
+        ),
+      )
+      await user.click(await screen.findByRole('button', { name: 'Move' }))
+      await user.click(await screen.findByRole('button', { name: 'Choose another place' }))
+      await user.click(await screen.findByRole('button', { name: 'Change spool' }))
+      expect(await screen.findByRole('heading', { name: 'Checking the dry boxes…' })).toBeInTheDocument()
+      expect(screen.getByRole('status')).toHaveTextContent('Reading which places are dry boxes')
+      expect(screen.queryByRole('button', { name: 'Change spool' })).toBeNull()
       release()
-      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(await screen.findByRole('heading', { name: 'Where does the dry box go?' })).toBeInTheDocument()
     })
 
     it('goes on to the next spool when the location kinds do not answer in time (#11301)', async () => {

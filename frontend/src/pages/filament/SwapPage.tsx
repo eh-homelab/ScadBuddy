@@ -24,6 +24,8 @@ type Phase =
   /** `forId`: a waiting spool whose place the person names now, after its take-out did not go through. */
   | { kind: 'place'; forId?: string }
   | { kind: 'sending' }
+  /** A dry box waits to be placed and the location kinds are not read yet (`nextBox`). */
+  | { kind: 'checking' }
   | { kind: 'stale'; next: Move; said: string }
   | { kind: 'full'; next: Move; occupant: Spool; cycle: boolean }
   | { kind: 'conflict'; next: Move; archives?: string }
@@ -53,6 +55,7 @@ const HEADINGS: Record<Phase['kind'], string> = {
   spool: 'Which spool?',
   place: 'Where does it go?',
   sending: 'Moving…',
+  checking: 'Checking the dry boxes…',
   stale: 'The spool moved meanwhile',
   full: 'The box is full',
   conflict: 'The move did not go through',
@@ -113,14 +116,14 @@ export function SwapPage() {
   useEffect(() => () => session?.stop(), [session])
 
   // A new step moves focus to its heading, so a screen reader reads the step; the first view keeps the page's focus.
-  // "Sending" is only for a moment: the focus stays, and moves to the step that comes after it, the same kind too.
+  // "Sending" and "checking" are only for a moment: the focus stays, and moves to the step that comes after it, the same kind too.
   const heading = useRef<HTMLHeadingElement>(null)
   // Each dry box is a step of its own, so the next box moves the focus too.
   const step = phase.kind === 'box' ? `box:${phase.id}` : phase.kind
   const shown = useRef<string>(step)
   const sent = useRef(false)
   useLayoutEffect(() => {
-    if (step === 'sending') {
+    if (step === 'sending' || step === 'checking') {
       sent.current = true
       return
     }
@@ -156,12 +159,13 @@ export function SwapPage() {
   }
 
   /**
-   * The next dry box to place, else the next spool. While a box waits and the location kinds are not read, the step
-   * shown stays: it is "Moving…" or a step with nothing to do, so no step the person moved on to is replaced.
+   * The next dry box to place, else the next spool. While a box waits and the location kinds are not read, the page
+   * shows the checking step, which has no action, so no step the person moved on to is replaced.
    */
   function nextBox() {
     const dry = dryKinds.current
     if (dry === null && boxes.current.length > 0) {
+      setPhase({ kind: 'checking' })
       void kindsRead.current?.then(nextBox)
       return
     }
@@ -302,7 +306,7 @@ export function SwapPage() {
   const current = chain.current
   // The spool the place step names a place for.
   const subject = phase.kind === 'place' && phase.forId ? (entryOf(chain, phase.forId) ?? current) : current
-  const busy = phase.kind === 'sending'
+  const busy = phase.kind === 'sending' || phase.kind === 'checking'
   // The text that says why the step is shown, read with its heading.
   const described = phase.kind === 'stale' || phase.kind === 'full' || phase.kind === 'conflict' || phase.kind === 'failed'
 
@@ -390,7 +394,12 @@ export function SwapPage() {
             </>
           )}
 
-          {busy && <p role="status" className="text-sm text-muted-foreground">Sending the move…</p>}
+          {phase.kind === 'sending' && <p role="status" className="text-sm text-muted-foreground">Sending the move…</p>}
+          {phase.kind === 'checking' && (
+            <p role="status" className="text-sm text-muted-foreground">
+              Reading which places are dry boxes, to ask where a box goes now.
+            </p>
+          )}
 
           {phase.kind === 'stale' && (
             <div className="flex flex-col gap-3">
