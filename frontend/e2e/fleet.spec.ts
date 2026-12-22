@@ -7,7 +7,7 @@ test.skip(!!process.env.E2E_BASE_URL, 'msw-backed; the real stack is covered by 
 test('the fleet page scrolls with the wheel', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 400 })
   await page.goto('/fleet')
-  await expect(page.getByRole('list', { name: 'Sessions' })).toBeVisible()
+  await expect(page.getByRole('list', { name: 'Sessions', exact: true })).toBeVisible()
   const scroller = page.getByTestId('fleet-page')
   await expect.poll(() => scroller.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true)
   const box = (await scroller.boundingBox())!
