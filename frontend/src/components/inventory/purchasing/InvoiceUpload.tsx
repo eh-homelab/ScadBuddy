@@ -1,9 +1,9 @@
 import { FileUpIcon } from 'lucide-react'
 import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent } from 'react'
 import { Link } from 'react-router'
-import { ApiError } from '../../../api/client'
+import { ApiError, newRequestId } from '../../../api/client'
 import { filamentLinks } from '../../../lib/filamentLinks'
-import { createInvoice, listSuppliers, uploadInvoiceFile, type Supplier } from '../../../api/purchasing'
+import { createInvoice, listSuppliers, storeInvoiceFile, type InvoiceCreate, type InvoiceFileSend, type Supplier } from '../../../api/purchasing'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { acceptableInvoiceFile } from './invoiceLines'
@@ -13,11 +13,25 @@ import { useMoney } from './useMoney'
 
 const ACCEPT = 'application/pdf,image/*'
 
+/** One file's way to a draft: what "Try again" sends again, with the same keys. */
+interface Adding {
+  file: File
+  body: InvoiceCreate
+  /** The create's `Idempotency-Key`: a create whose answer was lost makes one draft. */
+  key: string
+  draftId: string | null
+  send: InvoiceFileSend
+}
+
 /**
  * #6266 — adds an invoice from its file: drop it, pick it or paste a photo. The file makes
- * a draft (today's date, the shop's currency, zeros) and is uploaded to it, then `onCreated`
- * opens the draft to type the receipt in. The client checks the type to save a trip; the
- * server's own sniff is the truth. A failed upload keeps the draft and says so.
+ * a draft (today's date, the shop's currency, zeros) and is uploaded to it
+ * (`storeInvoiceFile`), then `onCreated` opens the draft to type the receipt in. The client
+ * checks the type to save a trip; the server's own sniff is the truth. The draft and its file
+ * are one action (#9283): `onCreated` runs only once the file is stored. A failure offers
+ * "Try again", which sends the same create and the same upload again, so it never makes a
+ * second draft; when the draft was made, it also links to the draft, whose page offers the
+ * upload too.
  */
 export function InvoiceUpload({ onCreated }: { onCreated: (invoiceId: string) => void }) {
   const money = useMoney()
@@ -27,8 +41,10 @@ export function InvoiceUpload({ onCreated }: { onCreated: (invoiceId: string) =>
   const [over, setOver] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [kept, setKept] = useState<string | null>(null)
+  const [retry, setRetry] = useState(false)
   const picker = useRef<HTMLInputElement>(null)
   const working = useRef(false)
+  const adding = useRef<Adding | null>(null)
 
   useEffect(() => {
     let live = true
@@ -53,6 +69,7 @@ export function InvoiceUpload({ onCreated }: { onCreated: (invoiceId: string) =>
     if (!file || working.current) return
     setError(null)
     setKept(null)
+    setRetry(false)
     if (!acceptableInvoiceFile(file)) {
       setError('Choose a PDF or a photo.')
       return
@@ -65,22 +82,39 @@ export function InvoiceUpload({ onCreated }: { onCreated: (invoiceId: string) =>
       setError("ScadBuddy is still reading the shop's currency. Try again in a moment.")
       return
     }
+    rememberSupplier(supplierId)
+    adding.current = {
+      file,
+      body: { supplier_id: supplierId, invoice_date: today(), currency: money.currency, subtotal: '0', shipping: '0', tax: '0', total: '0' },
+      key: newRequestId(),
+      draftId: null,
+      send: {},
+    }
+    await send()
+  }
+
+  /** Makes the draft, unless it was made, then stores its file; `onCreated` once both are done. */
+  async function send() {
+    const job = adding.current
+    if (!job || working.current) return
     working.current = true
     setBusy(true)
-    let draftId: string | null = null
+    setError(null)
+    setRetry(false)
     try {
-      rememberSupplier(supplierId)
-      const draft = await createInvoice({ supplier_id: supplierId, invoice_date: today(), currency: money.currency, subtotal: '0', shipping: '0', tax: '0', total: '0' })
-      draftId = draft.id
-      await uploadInvoiceFile(draft.id, file)
-      onCreated(draft.id)
+      if (!job.draftId) job.draftId = (await createInvoice(job.body, job.key)).id
+      await storeInvoiceFile(job.draftId, job.file, job.send)
+      adding.current = null
+      setKept(null)
+      onCreated(job.draftId)
     } catch (cause) {
       const detail = cause instanceof ApiError ? cause.detail : null
-      if (draftId) {
-        setKept(draftId)
-        setError(`The draft was saved; the file was not.${detail ? ` ${detail}` : ''}`)
+      setRetry(true)
+      if (job.draftId) {
+        setKept(job.draftId)
+        setError(`The draft is saved, but its file is not uploaded yet.${detail ? ` ${detail}` : ''}`)
       } else {
-        setError(detail ?? 'The invoice could not be added. Try again.')
+        setError(detail ?? 'The invoice could not be added.')
       }
     } finally {
       working.current = false
@@ -154,17 +188,24 @@ export function InvoiceUpload({ onCreated }: { onCreated: (invoiceId: string) =>
         />
       </div>
       {error && (
-        <p role="alert" className="text-[13px] text-warn">
-          {error}
-          {kept && (
-            <>
-              {' '}
-              <Link to={filamentLinks.invoice(kept)} className="underline underline-offset-4">
-                Open the draft
-              </Link>
-            </>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <p role="alert" className="text-[13px] text-warn">
+            {error}
+            {kept && (
+              <>
+                {' '}
+                <Link to={filamentLinks.invoice(kept)} className="underline underline-offset-4">
+                  Open the draft
+                </Link>
+              </>
+            )}
+          </p>
+          {retry && (
+            <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void send()}>
+              Try again
+            </Button>
           )}
-        </p>
+        </div>
       )}
     </div>
   )

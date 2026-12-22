@@ -1,7 +1,7 @@
 import { DownloadIcon, ExternalLinkIcon, FileUpIcon } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { ApiError } from '../../../api/client'
-import { getInvoiceFileBlob, invoiceFileUrl, uploadInvoiceFile, type FileRef } from '../../../api/purchasing'
+import { getInvoiceFileBlob, invoiceFileUrl, storeInvoiceFile, type FileRef, type InvoiceFileSend } from '../../../api/purchasing'
 import { Button } from '@/components/ui/button'
 import { AppLink } from '../../AppLink'
 import { acceptableInvoiceFile } from './invoiceLines'
@@ -14,12 +14,16 @@ import { downloadBlob, isEmbedded, NEW_TAB } from '../../../lib/embed'
  * photo in `InvoicePhoto` (zoom and pan), any other file (and a PDF inside Bambuddy's sandboxed frame, which has no PDF viewer) a line that points at Open and
  * Download, "Open" in a new tab and "Download" through `downloadBlob` (the app can run in a sandboxed
  * frame, which drops a plain download). The file can be added or replaced on a confirmed
- * invoice too. `onChanged` runs after an upload.
+ * invoice too, through `storeInvoiceFile`. A draft with no file says its file is still to
+ * upload, and offers the upload in its place (#9283). A failed upload offers "Try again",
+ * which sends the same upload again. `onChanged` runs after an upload.
  */
-export function InvoiceFile({ invoiceId, file, onChanged }: { invoiceId: string; file: FileRef | null | undefined; onChanged: () => void }) {
+export function InvoiceFile({ invoiceId, file, draft = false, onChanged }: { invoiceId: string; file: FileRef | null | undefined; draft?: boolean; onChanged: () => void }) {
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [failed, setFailed] = useState(false)
   const picker = useRef<HTMLInputElement>(null)
+  const sending = useRef<{ file: File; send: InvoiceFileSend } | null>(null)
   const url = invoiceFileUrl(invoiceId)
   const kind = file?.media_type.toLowerCase() ?? ''
   const isImage = kind.startsWith('image/')
@@ -29,17 +33,28 @@ export function InvoiceFile({ invoiceId, file, onChanged }: { invoiceId: string;
 
   async function upload(chosen: File | undefined) {
     if (!chosen) return
+    setFailed(false)
     if (!acceptableInvoiceFile(chosen)) {
       setError('Choose a PDF or a photo.')
       return
     }
+    sending.current = { file: chosen, send: {} }
+    await send()
+  }
+
+  async function send() {
+    const job = sending.current
+    if (!job) return
     setBusy(true)
     setError(null)
+    setFailed(false)
     try {
-      await uploadInvoiceFile(invoiceId, chosen)
+      await storeInvoiceFile(invoiceId, job.file, job.send)
+      sending.current = null
       onChanged()
     } catch (cause) {
-      setError(cause instanceof ApiError ? cause.detail : 'The file could not be uploaded. Try again.')
+      setFailed(true)
+      setError(cause instanceof ApiError ? cause.detail : 'The file could not be uploaded.')
     } finally {
       setBusy(false)
     }
@@ -68,9 +83,12 @@ export function InvoiceFile({ invoiceId, file, onChanged }: { invoiceId: string;
             </p>
           )
         ) : (
-          <div className="flex w-full flex-col items-center justify-center gap-2 p-6 text-center text-[13px] text-muted-foreground">
+          <div className="flex w-full flex-col items-center justify-center gap-3 p-6 text-center text-[13px] text-muted-foreground">
             <FileUpIcon aria-hidden className="size-6" />
-            No file yet. Add the PDF or the photo of the invoice to read it beside the lines.
+            <p>{draft ? "This draft's file is still to upload. Upload the PDF or the photo of the invoice to read it beside the lines." : 'No file yet. Add the PDF or the photo of the invoice to read it beside the lines.'}</p>
+            <Button type="button" variant={draft ? 'default' : 'outline'} size="sm" disabled={busy} onClick={() => picker.current?.click()}>
+              {busy ? 'Uploading…' : draft ? 'Upload the file' : 'Add file'}
+            </Button>
           </div>
         )}
       </div>
@@ -89,9 +107,11 @@ export function InvoiceFile({ invoiceId, file, onChanged }: { invoiceId: string;
             </Button>
           </>
         )}
-        <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => picker.current?.click()}>
-          {file ? 'Replace file' : 'Add file'}
-        </Button>
+        {file && (
+          <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => picker.current?.click()}>
+            Replace file
+          </Button>
+        )}
         <input
           ref={picker}
           type="file"
@@ -107,9 +127,16 @@ export function InvoiceFile({ invoiceId, file, onChanged }: { invoiceId: string;
         {file && <span className="text-[12px] text-muted-foreground">{file.name}</span>}
       </div>
       {error && (
-        <p role="alert" className="text-[13px] text-warn">
-          {error}
-        </p>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <p role="alert" className="text-[13px] text-warn">
+            {error}
+          </p>
+          {failed && (
+            <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void send()}>
+              Try again
+            </Button>
+          )}
+        </div>
       )}
     </div>
   )

@@ -127,8 +127,11 @@ export async function readLineInvoices(lineIds: readonly string[]): Promise<Line
   return new Map(answers.flatMap((answer) => answer.lines.map((line) => [line.line_id, line.invoice] as const)))
 }
 
-/** 409 with `existing_invoice_id` when the supplier has an invoice with the number (`invoiceConflictId`). */
-export const createInvoice = (body: InvoiceCreate) => write<InvoiceDetail>(`${BASE}/invoices`, json('POST', body))
+/**
+ * 409 with `existing_invoice_id` when the supplier has an invoice with the number (`invoiceConflictId`).
+ * `key`: a retry after a failure passes the failed attempt's, so a create whose answer was lost makes one draft.
+ */
+export const createInvoice = (body: InvoiceCreate, key?: string) => write<InvoiceDetail>(`${BASE}/invoices`, json('POST', body), key)
 
 /** A confirmed invoice takes only `note`. */
 export const patchInvoice = (id: string, body: InvoicePatch) => write<InvoiceDetail>(`${BASE}/invoices/${seg(id)}`, json('PATCH', body))
@@ -166,6 +169,102 @@ export function uploadInvoiceFile(id: string, file: File): Promise<FileRef> {
   const body = new FormData()
   body.append('file', file)
   return write<FileRef>(`${BASE}/invoices/${seg(id)}/file`, { method: 'POST', body })
+}
+
+/**
+ * A presigned PUT of an invoice's file to the blob store (#9283), as core's
+ * `POST /inventory/invoices/{id}/file/uploads` answers it (`tools/go/core/internal/invoicefiles`
+ * `uploads.go`). Core's route: the OpenAPI spec does not have it.
+ */
+export interface InvoiceFileUpload {
+  upload_id: string
+  url: string
+  headers: Record<string, string>
+  expires_at: string
+}
+
+/** The types core's upload takes; any other photo goes to the API's multipart route. */
+export const PRESIGNED_INVOICE_TYPES = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp']
+
+/** How often a lost PUT or commit is sent again, and the pause between two sends (a test shortens it). */
+export const invoiceFileRetry = { attempts: 4, intervalMs: 1000 }
+
+/**
+ * What a "Try again" of one file keeps: its upload, so a retry PUTs the bytes to the same URL
+ * and commits the same upload, which core records once.
+ */
+export interface InvoiceFileSend {
+  upload?: InvoiceFileUpload
+}
+
+const hexOf = (digest: ArrayBuffer) => Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('')
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+const expired = (upload: InvoiceFileUpload) => Date.parse(upload.expires_at) <= Date.now()
+/** A 404 with no reason: the route is not served (core does not run the area), as `librarySearch.ts` reads it. */
+const unserved = (cause: unknown) => cause instanceof ApiError && cause.status === 404 && cause.problem.reason === undefined
+/** No answer, or an answer that says to send the commit again. */
+const sendAgain = (cause: unknown) =>
+  cause instanceof ApiError && (cause.status === 0 || [502, 503, 504, 524].includes(cause.status)) && cause.problem.reason !== 'store_unavailable'
+
+/** One PUT of the bytes to the store, with exactly the headers core signed. */
+async function putInvoiceFile(upload: InvoiceFileUpload, bytes: ArrayBuffer): Promise<void> {
+  let put: Response
+  try {
+    // No credentials: the store is another origin, and the URL's signature is the grant.
+    put = await fetch(upload.url, { method: 'PUT', headers: upload.headers, body: bytes, credentials: 'omit' })
+  } catch {
+    throw new ApiError(0, 'The file did not reach the store. Check your connection and try again.')
+  }
+  if (!put.ok) throw new ApiError({ title: 'Upload refused', status: put.status, detail: `The store refused the file (HTTP ${put.status}). Try again.`, reason: 'store_refused' })
+}
+
+/** `attempt`, sent again while it fails and `again` allows, at most `invoiceFileRetry.attempts` times. */
+async function retried<T>(attempt: () => Promise<T>, again: (cause: unknown) => boolean): Promise<T> {
+  for (let tries = 1; ; tries++) {
+    try {
+      return await attempt()
+    } catch (cause) {
+      if (tries >= invoiceFileRetry.attempts || !again(cause)) throw cause
+      await pause(invoiceFileRetry.intervalMs * tries)
+    }
+  }
+}
+
+/**
+ * Keeps an invoice's file (#9283): asks core for a presigned PUT of its name, size, type and
+ * SHA-256, PUTs the bytes to the store, then commits the upload, which reads the type from the
+ * bytes and records the file. A failed PUT is sent again on the same URL until it expires, and
+ * a commit whose answer was lost is sent again: core answers it as it answered the first.
+ * `send` keeps the upload for a later "Try again". Where core does not serve the route (a 404
+ * with no reason), and for a photo type core does not take, the file goes to the API's
+ * multipart route (`uploadInvoiceFile`).
+ */
+export async function storeInvoiceFile(id: string, file: File, send: InvoiceFileSend = {}): Promise<FileRef> {
+  if (!PRESIGNED_INVOICE_TYPES.includes(file.type)) return uploadInvoiceFile(id, file)
+  const bytes = await file.arrayBuffer()
+  const begin = async () => {
+    try {
+      send.upload = await request<InvoiceFileUpload>(`${BASE}/invoices/${seg(id)}/file/uploads`, {
+        method: 'POST',
+        body: JSON.stringify({ name: file.name || 'invoice', size: bytes.byteLength, sha256: hexOf(await crypto.subtle.digest('SHA-256', bytes)), media_type: file.type }),
+      })
+    } catch (cause) {
+      if (unserved(cause)) return false
+      throw cause
+    }
+    return true
+  }
+  if ((!send.upload || expired(send.upload)) && !(await begin())) return uploadInvoiceFile(id, file)
+  const put = () => retried(() => putInvoiceFile(send.upload!, bytes), () => !expired(send.upload!))
+  const commit = () => retried(() => request<FileRef>(`${BASE}/invoices/${seg(id)}/file/uploads/${seg(send.upload!.upload_id)}/commit`, { method: 'POST' }), sendAgain)
+  await put()
+  try {
+    return await commit()
+  } catch (cause) {
+    // The upload expired before its commit: the next attempt asks for another.
+    if (cause instanceof ApiError && cause.problem.reason === 'upload_expired') send.upload = undefined
+    throw cause
+  }
 }
 
 /** The file's address under the API (`API_BASE`), for a link or an `<img>`: no host in it. */
