@@ -459,8 +459,8 @@ The run's `result_value.invoices` has one entry for each listed invoice: `outcom
 `denied` (the amend's approval), `refused` (the amend's refusal, such as 409
 `invoice_not_reconciled`), `failed`, or `unknown`, with a `reason`. A refused amend, or a
 failure of one invoice, ends that invoice's part only. An amend with no answer is not sent
-again: the flow reads the invoice, and the outcome is `amended` when the new lines are there,
-else `unknown`. When the note's write fails, the outcome stays `amended` and the `reason` is
+again: the flow reads the invoice, and the outcome is `amended` when the new lines stand at the
+positions the amend gave them, each with its SKU (else its description), else `unknown`. When the note's write fails, the outcome stays `amended` and the `reason` is
 `note_kept:` with the failure's text; the invoice stays on the list, and a later run skips it
 with `nothing_to_add`.
 

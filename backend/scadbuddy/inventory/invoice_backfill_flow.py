@@ -172,6 +172,20 @@ def missing_lines(stored, proposed):
     return [entry for at, entry in enumerate(proposed) if at not in taken]
 
 
+def amend_landed(stored, lines, first):
+    """Whether `stored` holds `lines` at positions `first` on, in order, each with its key: an
+    amend with no answer counts as applied only then, never when another amend added as many
+    lines."""
+    at = {}
+    for line in stored:
+        at[int(line.get("position") or 0)] = line
+    for offset, line in enumerate(lines):
+        got = at.get(first + offset)
+        if got is None or line_key(got) != line_key(line):
+            return False
+    return True
+
+
 def next_position(lines):
     """The position after the last of `lines`: where an amend puts its first new line."""
     last = 0
@@ -383,7 +397,7 @@ async def amend_once(invoice, fields, lines, zero, first):
             again = data(await tool("invoice_get", {"invoice_id": invoice_id}))
         except Exception:
             return entry(invoice, "unknown", str(err))
-        if next_position(again.get("lines") or []) >= first + len(lines):
+        if amend_landed(again.get("lines") or [], lines, first):
             return entry(invoice, "amended", added=added)
         return entry(invoice, "unknown", str(err))
     if failed is not None:

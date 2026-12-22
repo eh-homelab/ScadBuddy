@@ -259,6 +259,16 @@ def test_the_summary_is_one_table_of_the_new_lines_and_one_confirm_field() -> No
     ]
 
 
+def test_an_amend_landed_only_when_its_lines_hold_its_positions() -> None:
+    lines = [_stored(0, "A", "1.00"), _stored(0, None, "2.00", "Gift")]
+    held = [_stored(4, "OLD", "1.00"), _stored(5, "a ", "1.00"), _stored(6, None, "2.00", "gift")]
+    assert _in_monty("amend_landed(stored, lines, 5)", stored=held, lines=lines) is True
+    others = [_stored(5, "B", "1.00"), _stored(6, None, "2.00", "Gift")]
+    assert _in_monty("amend_landed(stored, lines, 5)", stored=others, lines=lines) is False
+    short = [_stored(5, "A", "1.00")]
+    assert _in_monty("amend_landed(stored, lines, 5)", stored=short, lines=lines) is False
+
+
 def test_an_entry_keeps_a_short_reason() -> None:
     got = _in_monty("entry({'id': 'i', 'number': None}, 'refused', reason)", reason="r" * 400)
     assert got == {

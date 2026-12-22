@@ -426,6 +426,16 @@ def test_an_amend_with_no_answer_that_landed_is_amended_and_not_sent_again() -> 
     assert len(host.args("invoice_amend")) == 1
 
 
+def test_an_amend_with_no_answer_is_unknown_when_other_lines_took_its_positions() -> None:
+    lost = _failure("invoice_amend may have run: the agent replica sent no heartbeat for 30s")
+    other = _invoice(FIRST, 6)
+    for line in other["lines"][4:]:
+        line["sku"] = "OTHER-" + str(line["position"])
+    host = _Host([_invoice(FIRST, 4)], [GIFT, YES], invoice_amend=[lost], invoice_get=[None, other])
+    assert _outcomes(host.run())[0][0] == "unknown"
+    assert len(host.args("invoice_amend")) == 1
+
+
 def test_an_amend_with_no_answer_that_did_not_land_is_unknown() -> None:
     lost = _failure("invoice_amend may have run: the agent replica sent no heartbeat for 30s")
     host = _Host([_invoice(FIRST, 4)], [GIFT, YES], invoice_amend=[lost])
