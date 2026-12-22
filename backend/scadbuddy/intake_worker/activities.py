@@ -39,6 +39,7 @@ import hashlib
 import tempfile
 import zipfile
 import zlib
+from collections.abc import Callable
 from pathlib import Path
 from typing import Final
 
@@ -93,6 +94,17 @@ _READ_REFUSALS: Final = frozenset({"file_changed", "store_not_s3"})
 #: The name a piece blob is downloaded under, in the scratch folder, before its entry is read
 #: out to `UPLOAD`.
 PACKED: Final = "packed.zip"
+
+
+async def _on_thread[T](call: Callable[..., T], *args: object) -> T:
+    """``call(*args)`` on a thread. A cancel waits for the thread to end before it goes on,
+    so the scratch folder the thread writes in is removed only after it."""
+    work = asyncio.ensure_future(asyncio.to_thread(call, *args))
+    try:
+        return await asyncio.shield(work)
+    except asyncio.CancelledError:
+        await asyncio.wait({work})
+        raise
 
 
 def _unpack(packed: Path, entry: str, file: Path) -> None:
@@ -351,8 +363,8 @@ class IntakeActivities:
             if digest.hex() != ask.sha256:
                 raise _failure("file_changed", "the download does not hash to its SHA-256")
             if read.entry is not None:
-                await asyncio.to_thread(_unpack, blob, read.entry, file)
-                await asyncio.to_thread(blob.unlink)
+                await _on_thread(_unpack, blob, read.entry, file)
+                await _on_thread(blob.unlink)
             try:
                 verdict = await run_check(
                     file,

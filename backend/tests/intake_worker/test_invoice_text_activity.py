@@ -4,10 +4,12 @@ verdict and the failure types; and the wire vectors that Go loads too."""
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import io
 import json
 import os
+import threading
 import time
 import traceback
 import zipfile
@@ -198,6 +200,35 @@ async def test_a_piece_unpacks_off_the_event_loop_so_the_activity_keeps_beating(
     fake.entry = "file"
     assert (await read_text(fake, tmp_path, beats=beats)).pages == pages
     assert during and during[0] >= 2
+
+
+async def test_a_cancelled_unpack_ends_before_its_scratch_folder_is_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#11336: a cancel of the activity during the unpack waits for the unpack's thread, so
+    the thread never writes into a scratch folder that was removed under it."""
+    started = threading.Event()
+    release = threading.Event()
+    folder_there: list[bool] = []
+
+    def held_unpack(packed: Path, entry: str, file: Path) -> None:
+        started.set()
+        release.wait(5)
+        folder_there.append(file.parent.is_dir())
+
+    monkeypatch.setattr(activities_module, "_unpack", held_unpack)
+    fake = Fake(piece({"file": pdf_with(tmp_path, ["x"]).read_bytes()}))
+    fake.entry = "file"
+    run = asyncio.ensure_future(read_text(fake, tmp_path))
+    while not started.is_set():
+        await asyncio.sleep(0.01)
+    run.cancel()
+    await asyncio.sleep(0.05)
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await run
+    assert folder_there == [True]
+    assert list((tmp_path / "work").iterdir()) == []
 
 
 async def test_a_piece_blob_without_its_entry_is_unreadable(tmp_path: Path) -> None:
