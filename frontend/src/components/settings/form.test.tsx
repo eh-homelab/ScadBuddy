@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useEffect, useState } from 'react'
 import { describe, expect, it } from 'vitest'
@@ -73,6 +73,41 @@ describe('SuggestInput (#3671)', () => {
     expect(screen.queryByRole('option')).toBeNull()
     await new Promise((resolve) => setTimeout(resolve, 10))
     expect(field).toHaveFocus()
+  })
+
+  it('names the dialog it opens, which holds the listbox (#11266)', async () => {
+    const user = userEvent.setup()
+    render(<Suggest />)
+    const button = screen.getByRole('button', { name: 'Suggested models' })
+    expect(button).toHaveAttribute('aria-haspopup', 'dialog')
+    await user.click(button)
+    const controlled = document.getElementById(button.getAttribute('aria-controls') ?? '')
+    expect(controlled).toHaveAttribute('role', 'dialog')
+    expect(within(controlled!).getByRole('listbox')).toBeInTheDocument()
+  })
+
+  it('gives the focus back to the suggestions button on Escape (#11266)', async () => {
+    const user = userEvent.setup()
+    render(<Suggest />)
+    const button = screen.getByRole('button', { name: 'Suggested models' })
+    await user.click(button)
+    expect(options()).toHaveLength(3)
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('option')).toBeNull()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(button).toHaveFocus()
+  })
+
+  it('gives the focus back to the suggestions button after a pick (#11266)', async () => {
+    const user = userEvent.setup()
+    render(<Suggest />)
+    const button = screen.getByRole('button', { name: 'Suggested models' })
+    await user.click(button)
+    await user.click(screen.getByRole('option', { name: /claude-sonnet/ }))
+    expect(screen.queryByRole('option')).toBeNull()
+    expect(screen.getByRole('combobox', { name: 'Model' })).toHaveValue('claude-sonnet')
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(button).toHaveFocus()
   })
 
   it('says when nothing matches', async () => {
