@@ -1,7 +1,7 @@
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { FOLD_DEPTH, FOLD_ENTRIES, JsonTree } from './JsonTree'
-import { prettyJson } from './json'
+import { type Json, prettyJson } from './json'
 import { Markdown } from './Markdown'
 
 describe('JsonTree (#886)', () => {
@@ -26,7 +26,7 @@ describe('JsonTree (#886)', () => {
   })
 
   it('starts a value this deep folded, and never the top one', () => {
-    let value: Record<string, unknown> = { leaf: 1 }
+    let value: { [key: string]: Json } = { leaf: 1 }
     for (let i = 0; i < FOLD_DEPTH; i++) value = { [`d${FOLD_DEPTH - 1 - i}`]: value }
     const top = Object.fromEntries(Array.from({ length: FOLD_ENTRIES + 1 }, (_, i) => [`k${i}`, i]))
     render(<pre><JsonTree value={{ ...value, ...top }} /></pre>)
