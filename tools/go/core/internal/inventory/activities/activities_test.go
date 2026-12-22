@@ -843,6 +843,24 @@ func TestStockIsReturnedAndReplaced(t *testing.T) {
 		f.refused("inventory.ItemMove", 409, "not_replaceable", p("item_id", nozzle), map[string]any{"kind": "replaced",
 			"replaces_unit_ids": []string{u}})
 	}
+	// A move that kept no status, as one written before MoveStatusMigration, is judged by its
+	// kind's status now: a unit lent then retired is not replaced, and one still lent is.
+	keptNone := func(u string) {
+		t.Helper()
+		if _, err := f.pool.Exec(context.Background(), `UPDATE stock_moves SET unit_status = NULL WHERE unit_id = $1`, u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gone := id(f.call("inventory.ReceiveUnits", 201, p("item_id", nozzle), map[string]any{"count": 1})["units"].([]any)[0].(map[string]any))
+	f.call("inventory.UnitMove", 200, p("unit_id", gone), map[string]any{"kind": "lent", "details": map[string]any{"to": "Sam"}})
+	f.call("inventory.UnitStatus", 200, p("unit_id", gone), map[string]any{"status": "retired"})
+	keptNone(gone)
+	f.refused("inventory.ItemMove", 409, "not_replaceable", p("item_id", nozzle), map[string]any{"kind": "replaced",
+		"replaces_unit_ids": []string{gone}})
+	still := id(f.call("inventory.ReceiveUnits", 201, p("item_id", nozzle), map[string]any{"count": 1})["units"].([]any)[0].(map[string]any))
+	f.call("inventory.UnitMove", 200, p("unit_id", still), map[string]any{"kind": "lent", "details": map[string]any{"to": "Sam"}})
+	keptNone(still)
+	f.call("inventory.ItemMove", 201, p("item_id", nozzle), map[string]any{"kind": "replaced", "replaces_unit_ids": []string{still}})
 	// Lent with a date ahead, a unit is not replaced by a move with no date until then: the replace
 	// would not count as made since it left, so a second one would pass.
 	ahead := id(f.call("inventory.ReceiveUnits", 201, p("item_id", nozzle), map[string]any{"count": 1})["units"].([]any)[0].(map[string]any))
