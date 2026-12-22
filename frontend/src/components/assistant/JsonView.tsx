@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react'
 import { parseJson, prettyJson } from '../../agent/chat/json'
 import { JsonTree } from '../../agent/chat/JsonTree'
-import { copyText } from '../../lib/clipboard'
+import { COPY_LABELS, type CopyState, copyState, copyText } from '../../lib/clipboard'
 import { Button } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
 
@@ -19,7 +19,7 @@ export function JsonView({ label, value, testId }: { label: string; value: unkno
   const pre = useRef<HTMLPreElement>(null)
   // The copy fallback selects a node's text, and a folded tree's text is not the JSON: this hidden copy is.
   const source = useRef<HTMLPreElement>(null)
-  const [copied, setCopied] = useState(false)
+  const [copied, setCopied] = useState<CopyState>('idle')
   return (
     <div data-testid={testId}>
       <div className="flex items-center gap-2">
@@ -30,10 +30,10 @@ export function JsonView({ label, value, testId }: { label: string; value: unkno
           className="ml-auto h-auto px-0 text-[11px] text-muted-foreground"
           aria-label={`Copy ${label.toLowerCase()}`}
           onClick={() => {
-            void copyText(shown, parsed ? source.current : pre.current).then(setCopied)
+            void copyText(shown, parsed ? source.current : pre.current).then((done) => setCopied(copyState(done, parsed !== undefined)))
           }}
         >
-          {copied ? 'Copied' : 'Copy'}
+          {COPY_LABELS[copied]}
         </Button>
       </div>
       <ScrollArea className="mt-1 rounded-md bg-background [&>[data-slot=scroll-area-viewport]]:max-h-72">

@@ -30,6 +30,20 @@ export async function copyText(text: string, node?: HTMLElement | null): Promise
   }
 }
 
+/** What a Copy button last did, and its label for each. */
+export type CopyState = 'idle' | 'copied' | 'failed'
+export const COPY_LABELS: Record<CopyState, string> = { idle: 'Copy', copied: 'Copied', failed: 'Not copied' }
+
+/**
+ * The Copy button's state after `copyText`. When the copy failed and the text it left selected is
+ * a hidden node's (`hidden`), that selection is cleared: the person cannot see it to press Ctrl+C.
+ */
+export function copyState(done: boolean, hidden = true): CopyState {
+  if (done) return 'copied'
+  if (hidden) window.getSelection()?.removeAllRanges()
+  return 'failed'
+}
+
 /** Selects all of `node`'s text, as a user dragging across it would. */
 export function selectContents(node: HTMLElement): void {
   const selection = window.getSelection()

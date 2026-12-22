@@ -1,7 +1,7 @@
 import { type ReactNode, useRef, useState } from 'react'
 import { AppLink } from '../../components/AppLink'
 import { Button } from '@/components/ui/button'
-import { copyText } from '../../lib/clipboard'
+import { COPY_LABELS, type CopyState, copyState, copyText } from '../../lib/clipboard'
 import { type Json, parseJson, prettyJson } from './json'
 import { JsonTree } from './JsonTree'
 import { type ImageBase, safeHttpUrl, safeImageSrc } from '../../lib/safeUrl'
@@ -38,7 +38,7 @@ function blocks(text: string, base: ImageBase | undefined): ReactNode[] {
   return parseBlocks(text).map((block, i) => {
     switch (block.kind) {
       case 'code': {
-        const parsed = block.lang === '' || block.lang.toLowerCase() === 'json' ? parseJson(block.body) : undefined
+        const parsed = block.lang.toLowerCase() === 'json' ? parseJson(block.body) : block.lang === '' ? unmarkedJson(block.body) : undefined
         if (parsed) return <JsonCode key={i} json={parsed.json} />
         return (
           <pre
@@ -177,12 +177,24 @@ function inline(text: string, base: ImageBase | undefined): ReactNode[] {
   return out
 }
 
+/**
+ * An unmarked block's JSON: an object, or a list of objects. A plain list such as `[10, 20, 5]`
+ * is as likely an OpenSCAD vector, so it stays as it was written.
+ */
+function unmarkedJson(body: string): { json: Json } | undefined {
+  const parsed = parseJson(body)
+  if (!parsed || parsed.json === null || typeof parsed.json !== 'object') return undefined
+  if (!Array.isArray(parsed.json)) return parsed
+  const items = parsed.json
+  return items.length > 0 && items.every((item) => item !== null && typeof item === 'object' && !Array.isArray(item)) ? parsed : undefined
+}
+
 /** A fenced block that parses as JSON (#886): pretty-printed, highlighted and folded, with Copy. */
 function JsonCode({ json }: { json: Json }) {
   const pretty = prettyJson(json) ?? ''
   // The copy fallback selects a node's text, and a folded tree's text is not the JSON: this hidden copy is.
   const source = useRef<HTMLPreElement>(null)
-  const [copied, setCopied] = useState(false)
+  const [copied, setCopied] = useState<CopyState>('idle')
   return (
     <div className="rounded-[6px] border border-line bg-bg">
       <div className="flex justify-end px-2.5 pt-1">
@@ -192,10 +204,10 @@ function JsonCode({ json }: { json: Json }) {
           className="h-auto px-0 text-[11px] text-muted-foreground"
           aria-label="Copy JSON"
           onClick={() => {
-            void copyText(pretty, source.current).then(setCopied)
+            void copyText(pretty, source.current).then((done) => setCopied(copyState(done)))
           }}
         >
-          {copied ? 'Copied' : 'Copy'}
+          {COPY_LABELS[copied]}
         </Button>
       </div>
       <pre className="overflow-x-auto px-2.5 pb-2 font-mono text-[12px] break-words whitespace-pre-wrap">

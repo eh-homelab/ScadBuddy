@@ -59,6 +59,15 @@ describe('Markdown JSON blocks (#886)', () => {
     expect(screen.getAllByRole('button', { name: 'Copy JSON' })).toHaveLength(2)
   })
 
+  it('leaves an unmarked list of numbers, an OpenSCAD vector, as it was written', () => {
+    const { container } = render(<Markdown text={'```\n[10, 20, 5]\n```\n\n```\n[[1, 2], [3, 4]]\n```\n\n```json\n[10, 20, 5]\n```'} />)
+    expect([...container.querySelectorAll('code')].map((c) => [c.getAttribute('data-lang'), c.textContent])).toEqual([
+      [null, '[10, 20, 5]'],
+      [null, '[[1, 2], [3, 4]]'],
+      ['json', prettyJson([10, 20, 5])],
+    ])
+  })
+
   it('leaves a block that does not parse, or is not JSON, as it is', () => {
     const { container } = render(<Markdown text={'```json\n{"cut": "sh\n```\n\n```scad\n[1]\n```\n\n```json\n{"open": 1'} />)
     expect(screen.queryByRole('button', { name: 'Copy JSON' })).toBeNull()
@@ -96,6 +105,16 @@ describe('Copy while a block is folded (#886)', () => {
     await user.click(screen.getByRole('button', { name: 'Copy result' }))
     expect(await screen.findByText('Copied')).toBeInTheDocument()
     expect(copied()).toBe(prettyJson(value))
+  })
+
+  it('says a copy failed and leaves no hidden text selected', async () => {
+    const user = userEvent.setup()
+    refuseClipboard()
+    Object.defineProperty(document, 'execCommand', { value: vi.fn(() => false), configurable: true })
+    render(<Markdown text={'```json\n' + JSON.stringify(value) + '\n```'} />)
+    await user.click(screen.getByRole('button', { name: 'Copy JSON' }))
+    expect(await screen.findByText('Not copied')).toBeInTheDocument()
+    expect(window.getSelection()?.rangeCount).toBe(0)
   })
 
   it("a message's JSON block copies the whole JSON through the fallback", async () => {
