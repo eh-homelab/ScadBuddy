@@ -241,3 +241,29 @@ func mustJSON(v any) string {
 	b, _ := json.Marshal(v)
 	return string(b)
 }
+
+// Supported is the report's support_filament_backup when it has one, else whether the report
+// carries refill data.
+func TestSupportedIsTheFlagElseTheRefillData(t *testing.T) {
+	cases := []struct {
+		report string
+		want   bool
+	}{
+		{`{"support_filament_backup": false, "filam_bak": [3]}`, false},
+		{`{"support_filament_backup": true}`, true},
+		{`{"filam_bak": []}`, true},
+		{`{"RefillInfo": []}`, true},
+		{`{"device": {"extruder": {"info": [{"id": 0}, {"id": 1, "filam_bak": [12288]}]}}}`, true},
+		{`{"device": {"extruder": {"info": [{"id": 0}]}}, "cfg": "D0181FDA99"}`, false},
+		{`{"support_filament_backup": "yes"}`, false},
+		{`[]`, false},
+	}
+	for _, c := range cases {
+		if got := Decode([]byte(c.report)).Supported; got != c.want {
+			t.Errorf("%s: %v", c.report, got)
+		}
+	}
+	if !Decode([]byte(h2c)).Supported {
+		t.Error("the H2C's report")
+	}
+}

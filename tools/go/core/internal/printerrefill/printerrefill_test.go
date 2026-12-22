@@ -32,7 +32,7 @@ func seed(t *testing.T) *pgxpool.Pool {
 
 func get(t *testing.T, pool *pgxpool.Pool, printer string) (int, map[string]any) {
 	t.Helper()
-	route := PublicAreas(pool, nil)[Area][0]
+	route := Public(pool, nil, nil)[Area][0]
 	mux := http.NewServeMux()
 	mux.Handle(route.Pattern, route.Handler)
 	rec := httptest.NewRecorder()
@@ -46,7 +46,8 @@ func TestTheH2CsRefillGroupsComeFromItsStoredReport(t *testing.T) {
 	pool := seed(t)
 	code, body := get(t, pool, h2cID)
 	if code != 200 || body["printer_id"] != h2cID || body["format"] != "fila_backup" ||
-		body["enabled"] != true || body["editable"] != false || body["seen_at"] != "2026-12-22T10:00:00Z" {
+		body["enabled"] != true || body["editable"] != false || body["seen_at"] != "2026-12-22T10:00:00Z" ||
+		body["supported"] != true {
 		t.Fatalf("%d %v", code, body)
 	}
 	groups, _ := body["groups"].([]any)
@@ -77,7 +78,7 @@ func TestAPrinterWithNoReportHasNoGroups(t *testing.T) {
 	if code != 200 || !ok || len(groups) != 0 || body["printer_id"] != bareID {
 		t.Fatalf("%d %v", code, body)
 	}
-	for _, key := range []string{"seen_at", "format", "enabled", "editable"} {
+	for _, key := range []string{"seen_at", "format", "enabled", "editable", "supported"} {
 		if v, ok := body[key]; !ok || v != nil {
 			t.Errorf("%s: %v (present %v)", key, v, ok)
 		}

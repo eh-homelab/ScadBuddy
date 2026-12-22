@@ -238,6 +238,9 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	// core's label-printing queue: with the area label-printing and Temporal's address, core
 	// runs that worker and starts the watch.
 	labelPrintingArea := namesArea(areas, labelprint.Area)
+	// The auto-refill switch (#9452) starts Python's LanCommand workflow on the bambuddy
+	// queue: without Temporal's address it answers 503 writes_not_configured.
+	printerRefillArea := namesArea(areas, printerrefill.Area)
 	var presignKey []byte
 	if secret := env("SCADBUDDY_CAMERA_PRESIGN_KEY"); secret != "" {
 		key, err := printrecordings.PresignKey(secret)
@@ -249,7 +252,7 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	var temporal *temporalx.Config
 	if namesArea(areas, "inventory") ||
 		(namesArea(areas, "inventory:read") || libraryAreas || devicesArea || fleetLoginsArea || fleetArea || fleetFilesArea ||
-			invoiceProposalsArea || invoiceFileUploadsArea || printRecordingsArea || labelPrintingArea) &&
+			invoiceProposalsArea || invoiceFileUploadsArea || printRecordingsArea || labelPrintingArea || printerRefillArea) &&
 			env("SCADBUDDY_TEMPORAL_ADDRESS") != "" {
 		c, err := temporalx.FromEnv(env)
 		if err != nil {
@@ -332,6 +335,9 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 			WorkflowQueue: temporal.FilamentPresetsQueue, LibraryQueue: temporal.LibraryQueue,
 		}
 		options = append(options, withFootage(cameraSigner))
+	}
+	if printerRefillArea && temporal != nil {
+		options = append(options, withLanCommands(printerrefill.TemporalLanCommands{Client: temporalClient, Queue: temporal.BambuddyQueue}))
 	}
 	if fleetArea && temporal != nil {
 		options = append(options, withFleetContinues(fleet.TemporalContinues{Client: temporalClient, Queue: temporal.FleetQueue}))
@@ -810,8 +816,9 @@ type publicAreas func(pool *pgxpool.Pool, keys *seal.Keys) map[string][]auth.Pub
 // Area unknown-trays is not among them: its resolve needs the router's Temporal, so newRouter
 // adds its routes itself. Nor is area devices: its task answers go to Python (next).
 // Area print-recordings is not among them either: its playlists sign through the router's
-// Temporal (#7329), so newRouter adds its routes itself.
-var publicPackages = []publicAreas{scan.PublicAreas, customers.PublicAreas, printgroups.PublicAreas, rackusage.PublicAreas, printerrefill.PublicAreas, librarysearch.PublicAreas, usecost.PublicAreas, settingscatalogue.PublicAreas, cameralive.PublicAreas, entityhistory.PublicAreas, observability.PublicAreas}
+// Temporal (#7329), so newRouter adds its routes itself, as it does area printer-refill's,
+// whose switch starts LanCommand on the router's Temporal (#9452).
+var publicPackages = []publicAreas{scan.PublicAreas, customers.PublicAreas, printgroups.PublicAreas, rackusage.PublicAreas, librarysearch.PublicAreas, usecost.PublicAreas, settingscatalogue.PublicAreas, cameralive.PublicAreas, entityhistory.PublicAreas, observability.PublicAreas}
 
 // namedAreas are the areas that newRouter's switch names in a case of their own.
 var namedAreas = []string{
@@ -837,6 +844,7 @@ func areaNames() []string {
 	names = slices.AppendSeq(names, maps.Keys(notify.Areas(nil, keys)))
 	names = slices.AppendSeq(names, maps.Keys(unknowntrays.Public(nil, keys, nil)))
 	names = slices.AppendSeq(names, maps.Keys(printrecordings.Public(nil, keys, nil)))
+	names = slices.AppendSeq(names, maps.Keys(printerrefill.Public(nil, keys, nil)))
 	slices.Sort(names)
 	return slices.Compact(names)
 }
@@ -921,6 +929,8 @@ type routerOptions struct {
 	fleetContinues fleet.ContinueStarter
 	// footage signs camera segments (#7329); none: the playlists answer 503.
 	footage printrecordings.Signer
+	// lanCommands sends the auto-refill switch (#9452); none: the switch answers 503.
+	lanCommands printerrefill.LanCommands
 	// jwksFetch replaces the front door's JWKS read (#9444), for a test.
 	jwksFetch func(ctx context.Context, url string) ([]byte, error)
 }
@@ -931,6 +941,10 @@ func withStreams(s *streams) routerOption { return func(o *routerOptions) { o.st
 
 func withLibraryRuns(s libraryrun.Starter) routerOption {
 	return func(o *routerOptions) { o.libraryRuns = s }
+}
+
+func withLanCommands(c printerrefill.LanCommands) routerOption {
+	return func(o *routerOptions) { o.lanCommands = c }
 }
 
 func withFootage(s printrecordings.Signer) routerOption {
@@ -1024,6 +1038,9 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 		publics[name] = append(publics[name], routes...)
 	}
 	for name, routes := range printrecordings.Public(pool, keys, opts.footage) {
+		publics[name] = append(publics[name], routes...)
+	}
+	for name, routes := range printerrefill.Public(pool, keys, opts.lanCommands) {
 		publics[name] = append(publics[name], routes...)
 	}
 	// mountPublic serves a named area's public routes behind the gate.

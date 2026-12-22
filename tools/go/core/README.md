@@ -110,7 +110,7 @@ prints one line that points here and exits 0.
 | `prints-list` | Public, class `api` (`internal/printgroups/prints.go`, #10002): `GET /api/v1/prints`, the flat History list as Python's `PrintPage`, from the same read as `print-groups`, with no call to Bambuddy ("Print groups"). Python's handler for the path stays; without the area the path goes on to it |
 | `print-library-file` | Public, class `api` (`internal/printgroups/libraryfile.go`, #9603): `GET` and `PUT /api/v1/prints/{archive_id}/library-file`, the native library file a person linked the print to, kept as a `source_of` row of `library_file_associations` ("Print library file"). Python has no handler for the path |
 | `printer-rack-usage` | Public, class `api` (`internal/rackusage`, #10307): `GET /api/v1/printers/{printer_id}/rack-usage`, what each hotend on a registry printer's rack has printed, from ScadBuddy's own stored LAN report, with no call to Bambuddy ("Printer rack usage"). Python has no handler for the path |
-| `printer-refill` | Public, class `api` (`internal/printerrefill`, #9452): `GET /api/v1/printers/{printer_id}/refill`, a registry printer's AMS auto-refill groups and whether auto-refill is on, decoded from ScadBuddy's own stored LAN report as Bambu Studio decodes it, with no call to the printer or to Bambuddy ("Printer auto-refill groups"). It sends no command. Python has no handler for the path |
+| `printer-refill` | Public, class `api` (`internal/printerrefill`, #9452): `GET /api/v1/printers/{printer_id}/refill`, a registry printer's AMS auto-refill groups and whether auto-refill is on, decoded from ScadBuddy's own stored LAN report as Bambu Studio decodes it, with no call to the printer or to Bambuddy; and `PUT` of the same path, `{enabled}`, which turns a LAN-linked printer's auto-refill on or off with Bambu Studio's `print_option` command through Python's `LanCommand` workflow ("Printer auto-refill groups", "The switch"). Python has no handler for the path |
 | `entity-property-history` | Public, class `api` (`internal/entityhistory`, #8206): `GET /api/v1/entities/{ref}/properties/history` (`key`, `limit`) and `GET /api/v1/entity-kinds/{kind}/property-schema/history` (`limit`), an entity's property changes and a kind's property schema changes, newest first, from the tables `internal/history` writes ("Entity property history"). Python's handlers for the paths stay; without the area the paths go on to them |
 | `library-search` | Public, class `api` (`internal/librarysearch`, #7336): `GET /api/v1/library/search`, the native library's files ranked by name, folder path, model and the model's tags, with typo matches by pg_trgm, filters and a cursor ("Library search"). Python has no handler for the path |
 | `filament-use-costs` | Public, class `api` (`internal/usecost`, #10757): `POST /api/v1/filament/use-costs` `{uses: [{spool, grams}]}`, 1 to `UsesMax` uses, each an SB spool's number and a plain decimal of grams, priced by `internal/costing`'s use query: `{currency, minor_exponent, total, unpriced, uses: [{spool, grams, cost_per_kg, cost, source}]}`. A number no spool has is `source` `missing`. The print dialog's footer shows the slice's cost from it. Python has no handler for the path |
@@ -1825,6 +1825,7 @@ printer's `printer_reports` row only. The rules are Bambu Studio's at master com
   "format": "fila_backup",
   "enabled": true,
   "editable": false,
+  "supported": true,
   "groups": [{
     "extruder": 0, "tag": null, "filament_id": "P56e25b4",
     "colours": ["#000080"], "colour_type": "single", "nozzle": null,
@@ -1859,16 +1860,50 @@ printer's `printer_reports` row only. The rules are Bambu Studio's at master com
 - Each slot carries what the report says its tray holds: `material` (`tray_type`), `colour`
   (`tray_color` as `#RRGGBB`, null for a zero alpha) and `tray_info_idx`, null where the
   report lists no such tray.
-- Whether the printer supports auto-refill at all comes from its Studio profile
-  (`support_filament_backup` in `resources/printers/*.json`), not the report, so the answer
-  does not say.
+- `supported` says whether the switch may be sent. Studio reads `support_filament_backup` from
+  the print message merged over the printer's profile (`DeviceManager.cpp` `parse_json`;
+  `resources/printers/*.json`), and core holds no profile, so `supported` is the report's own
+  `support_filament_backup` when it is a bool, else true when the report holds refill data
+  (`filam_bak`, `RefillInfo`, or an extruder's `filam_bak`), else false (`decode.go`
+  `Supported`). A printer whose profile says yes but whose report holds none of these reads
+  false.
 - A printer with no stored report answers 200 with empty `groups` and null `seen_at`,
-  `format`, `enabled` and `editable`. An id that is no UUID is a 422; one the registry does
+  `format`, `enabled`, `editable` and `supported`. An id that is no UUID is a 422; one the registry does
   not hold is 404 `printer_not_found`.
 - The deploy step: the cluster config in eh-homelab/clusters must add `printer-refill` to
   `SCADBUDDY_CORE_AREAS`. Until then the path goes on to Python, which answers 404 with no
   `reason`; the Printers page then shows no groups, and the agent's `printer_refill_get`
   says the area is not served.
+
+### The switch
+
+`PUT /api/v1/printers/{printer_id}/refill` with `{"enabled": bool}` and an `Idempotency-Key`
+turns the printer's auto-refill on or off (`set.go`). The printer does the
+switching; core sends Bambu Studio's `command_ams_switch_filament` message,
+`{"print": {"command": "print_option", "sequence_id": "0", "auto_switch_filament": <bool>}}`
+(Python's activity replaces `sequence_id`), as one write of Python's `LanCommand` workflow on the
+`bambuddy` queue (`SCADBUDDY_TEMPORAL_TASK_QUEUE_BAMBUDDY`), with `LanCommandKind` `refill-set`
+and the workflow id `lan-command-<printer>-refill-set-<sha256(key)[:32]>`, as
+`lan_command.py` `lan_command_id` makes it. `set.go` cites the payload's sources: Bambu Studio,
+Bambuddy v1.3.1 and OpenBambuAPI. Neither Studio nor Bambuddy waits for a reply to it, so a
+reply the printer does not send is `confirmed: false` once the activity's reply wait ends; the
+new state shows in a later report's `cfg` bit 18.
+
+- It answers as the Python command routes do: 200 with the run's `LanCommandOutcome`
+  (`{"replies": [{"confirmed", "reply", "received_at"}]}`), or, past `LAN_ROUTE_WAIT_S`,
+  202 `{"workflow_id"}`, which Python's `GET /api/v1/printers/{printer_id}/commands/{command_id}`
+  reads back (it has no view for this kind, so it answers the outcome as it is).
+- A key sent again joins its first run (`USE_EXISTING`, `REJECT_DUPLICATE`), and skips the
+  `supported` check, so a lost answer is followed and never sent twice.
+- Refusals, each with `code` and `reason`: 428 with no `Idempotency-Key`; 422 for a key of
+  the wrong length, an id that is no UUID, or a body that is not exactly `{enabled: bool}`;
+  404 `printer_not_found`; 409 `not_lan_linked`; 409 `refill_not_supported` when the stored
+  report shows no auto-refill (`supported` not true, nothing sent); 503 `writes_not_configured`
+  with no `SCADBUDDY_TEMPORAL_ADDRESS`. A run's failure is mapped as `lan_command.py` `_problem`
+  maps it: 409 `printer_refused`, `printer_cert_changed` or `not_lan_linked`, 502
+  `printer_no_answer` or `printer_unreachable`, 503 `lan_unavailable`. A run that timed out
+  whole, or was cancelled or terminated, answers each write `confirmed: false`, as Python's
+  `_answer` does.
 
 ## Entity property history (#8206)
 

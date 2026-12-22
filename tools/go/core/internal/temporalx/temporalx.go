@@ -54,6 +54,9 @@ const (
 	// DefaultLabelPrintingQueue is core's own queue of the label printers' conditions poll
 	// (#9037, internal/labelprint).
 	DefaultLabelPrintingQueue = "label-printing"
+	// DefaultBambuddyQueue is core/settings.py temporal_task_queue_bambuddy: the print
+	// worker's queue, which Python's LanCommand workflow runs on (#9452).
+	DefaultBambuddyQueue = "bambuddy"
 )
 
 // Config is where core's Temporal is: SCADBUDDY_TEMPORAL_ADDRESS (host:port, no TLS, as the
@@ -72,6 +75,9 @@ type Config struct {
 	// LabelPrintingQueue is the label printers' conditions poll's queue (#9037),
 	// SCADBUDDY_TEMPORAL_TASK_QUEUE_LABEL_PRINTING.
 	LabelPrintingQueue string
+	// BambuddyQueue is the print worker's queue, SCADBUDDY_TEMPORAL_TASK_QUEUE_BAMBUDDY
+	// (Python's own variable), where a printer's LAN commands run (#9452).
+	BambuddyQueue string
 }
 
 // FromEnv reads the Config. An empty address is an error naming its variable: the start
@@ -90,6 +96,7 @@ func FromEnv(env func(string) string) (Config, error) {
 		CameraQueue:          env("SCADBUDDY_TEMPORAL_TASK_QUEUE_CAMERA"),
 		CameraFootageQueue:   env("SCADBUDDY_TEMPORAL_TASK_QUEUE_CAMERA_FOOTAGE"),
 		LabelPrintingQueue:   env("SCADBUDDY_TEMPORAL_TASK_QUEUE_LABEL_PRINTING"),
+		BambuddyQueue:        env("SCADBUDDY_TEMPORAL_TASK_QUEUE_BAMBUDDY"),
 	}
 	if c.Address == "" {
 		return Config{}, errors.New("SCADBUDDY_TEMPORAL_ADDRESS is required when SCADBUDDY_CORE_AREAS names inventory")
@@ -123,6 +130,9 @@ func FromEnv(env func(string) string) (Config, error) {
 	}
 	if c.LabelPrintingQueue == "" {
 		c.LabelPrintingQueue = DefaultLabelPrintingQueue
+	}
+	if c.BambuddyQueue == "" {
+		c.BambuddyQueue = DefaultBambuddyQueue
 	}
 	return c, nil
 }

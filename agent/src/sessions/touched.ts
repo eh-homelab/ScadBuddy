@@ -772,6 +772,9 @@ export const TOUCHES_NOTHING: ReadonlySet<string> = new Set([
   'printer_slot_preset_clear',
   'printer_ams_label_set',
   'printer_ams_label_clear',
+  // #9452: auto-refill is a setting on the printer, sent over the LAN link: no recorded
+  // resource kind.
+  'printer_refill_set',
   // #7162: a printer's K-profiles live on the printer, and their notes are ScadBuddy's own
   // rows: no recorded resource kind. The reads (printer_kprofiles_get,
   // printer_kprofile_notes_get, printer_command_get) touch nothing by their tier.

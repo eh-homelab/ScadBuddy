@@ -165,6 +165,7 @@ describe("a flow's tool tiers (#2704)", () => {
       'printer_kprofile_batch_set',
       'printer_kprofile_delete',
       'printer_kprofile_set',
+      'printer_refill_set',
       'printer_slot_configure',
       'printer_slot_load',
       'printer_slot_refresh',

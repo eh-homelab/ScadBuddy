@@ -434,7 +434,10 @@ opens every one and seals it again byte for byte).
   - Auto-refill groups (#9452): `printer_refill_get` (`read`, `src/tools/printerRefill.ts`) calls
     Go core's `GET /api/v1/printers/{printer_id}/refill` (`src/api/printerRefill.ts`, types by
     hand), a printer's AMS auto-refill groups decoded from its stored LAN report, and answers them
-    as they came. It sends no command. A 404 with no reason says core does not serve area
+    as they came; it sends no command. `printer_refill_set` (`outward`, keyed) sends core's
+    `PUT` of the same path, `{enabled}`, which turns auto-refill on or off over the LAN link, through
+    `printerCommand` as the slot writes do (a 202 is followed at Python's
+    `GET …/commands/{command_id}`). A 404 with no reason says core does not serve area
     `printer-refill`. Tests: `test/printerRefill.test.ts`.
   - Traces, logs and metrics (#10737): `trace_search`, `trace_get`, `log_search`, `metric_list`
     and `metric_query` (`read`, `src/tools/observability.ts`) call Go core's area `observability`
