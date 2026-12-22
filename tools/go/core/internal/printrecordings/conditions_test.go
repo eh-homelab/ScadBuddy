@@ -1,7 +1,9 @@
 package printrecordings
 
 import (
+	"errors"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -196,5 +198,91 @@ func TestDownsampleAveragesSpansOfTime(t *testing.T) {
 	got := downsample(points, 5)
 	if len(got) != 5 || got[0].Value != 0.5 || got[4].Value != 8.5 || !got[1].At.Equal(start.Add(2*time.Minute)) {
 		t.Fatalf("%+v", got)
+	}
+}
+
+// seedFailing makes the other printer's recording end first, with one NaN reading, which
+// JSON cannot hold, so its keep fails on every pass; first and done end after it. All three
+// are owed their conditions.
+func seedFailing(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	seedSensors(t, pool)
+	exec(t, pool, `UPDATE print_recordings SET started_at = '2026-11-30T10:00:00Z', ended_at = '2026-11-30T11:00:00Z',
+		end_state = 'FINISH' WHERE id = $1`, open)
+	exec(t, pool, `INSERT INTO filament_locations (id, name, kind_id, printer_id, ams_id)
+		SELECT '20000000-0000-4000-8000-000000000009', 'AMS-Z',
+			(SELECT id FROM filament_location_kinds WHERE ams ORDER BY sort_order LIMIT 1), $1, 0`, other)
+	exec(t, pool, `INSERT INTO filament_location_sensors (id, location_id, source, kind, printer_id, ams_id, name, unit)
+		VALUES ('30000000-0000-4000-8000-000000000009', '20000000-0000-4000-8000-000000000009', 'ams', 'humidity', $1, 0,
+			'AMS-Z humidity', '%')`, other)
+	exec(t, pool, `INSERT INTO filament_sensor_readings (sensor_id, at, value)
+		VALUES ('30000000-0000-4000-8000-000000000009', '2026-11-30T10:30:00Z', 'NaN')`)
+	exec(t, pool, `INSERT INTO print_recording_conditions (recording_id) VALUES ($1), ($2), ($3)`, open, first, done)
+}
+
+func TestARecordingWhoseKeepFailsHoldsBackNoneAfterIt(t *testing.T) {
+	pool := seed(t)
+	seedFailing(t, pool)
+
+	for pass := range 2 {
+		kept, err := KeepConditions(t.Context(), pool, 20, time.Now())
+		if err == nil || !strings.Contains(err.Error(), open) {
+			t.Fatalf("pass %d: the failing recording is not named: %v", pass, err)
+		}
+		if want := []int{2, 0}[pass]; kept != want {
+			t.Fatalf("pass %d kept %d, want %d", pass, kept, want)
+		}
+	}
+	var c Conditions
+	call(t, pool, "/api/v1/prints/recordings/"+done+"/conditions", &c)
+	if c.AMS == nil || c.AMSPending {
+		t.Fatalf("the recording after the failing one: %+v", c)
+	}
+}
+
+// A batch of 1, so the failing recording fills the first page: the pass reads on past it.
+func TestMoreFailingRecordingsThanTheBatchHoldBackNone(t *testing.T) {
+	pool := seed(t)
+	seedFailing(t, pool)
+	for pass, want := range []int{1, 1, 0} {
+		kept, err := KeepConditions(t.Context(), pool, 1, time.Now())
+		var failures KeepFailures
+		if !errors.As(err, &failures) || !strings.Contains(err.Error(), open) {
+			t.Fatalf("pass %d: the failing recording is not named: %v", pass, err)
+		}
+		if kept != want {
+			t.Fatalf("pass %d kept %d, want %d", pass, kept, want)
+		}
+	}
+	for _, id := range []string{first, done} {
+		var c Conditions
+		call(t, pool, "/api/v1/prints/recordings/"+id+"/conditions", &c)
+		if c.AMS == nil || c.AMSPending {
+			t.Fatalf("recording %s after the failing one: %+v", id, c)
+		}
+	}
+}
+
+func TestAUnitIsNamedByThePlaceOfItsNewestReading(t *testing.T) {
+	pool := seed(t)
+	seedSensors(t, pool)
+	// AMS-A's place was archived and made again; its temperature sensor hangs off the new
+	// place and has the unit's newest reading, its humidity sensor off the old one.
+	exec(t, pool, `UPDATE filament_locations SET archived_at = now() WHERE id = '20000000-0000-4000-8000-000000000001'`)
+	exec(t, pool, `INSERT INTO filament_locations (id, name, kind_id, printer_id, ams_id)
+		SELECT '20000000-0000-4000-8000-000000000008', 'AMS-A (new)',
+			(SELECT id FROM filament_location_kinds WHERE ams ORDER BY sort_order LIMIT 1), $1, 0`, h2c)
+	exec(t, pool, `UPDATE filament_location_sensors SET location_id = '20000000-0000-4000-8000-000000000008'
+		WHERE id = '30000000-0000-4000-8000-000000000002'`)
+	exec(t, pool, `INSERT INTO filament_sensor_readings (sensor_id, at, value)
+		VALUES ('30000000-0000-4000-8000-000000000002', '2026-12-02T11:50:00Z', 40)`)
+	exec(t, pool, `INSERT INTO print_recording_conditions (recording_id) VALUES ($1)`, done)
+	if _, err := KeepConditions(t.Context(), pool, 20, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	var c Conditions
+	call(t, pool, "/api/v1/prints/recordings/"+done+"/conditions", &c)
+	if name := c.AMS.Units[0].Name; name != "AMS-A (new)" {
+		t.Fatalf("unit 0 is named %q", name)
 	}
 }
