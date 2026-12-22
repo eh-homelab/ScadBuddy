@@ -86,17 +86,17 @@ def visible_pending(conn: Connection[Any], kind: str, principal: str) -> list[di
 
 def list_rows(conn: Connection[Any], session_id: str | None, pending: bool) -> list[dict[str, Any]]:
     """A session's approvals (pending only with ``pending``), or with none every pending MCP
-    prepare. A session's row is no one's to decide here (#7323), so none takes a place under
-    the cap."""
+    prepare. A pending approval is undecided and before its expiry: ``due`` answers the rest.
+    A session's row is no one's to decide here (#7323), so none takes a place under the cap."""
     if session_id is None:
         return conn.execute(
-            f"SELECT {COLUMNS} FROM ai_approvals WHERE decision IS NULL AND session_id IS NULL"
-            " ORDER BY created_at, id LIMIT %s",
+            f"SELECT {COLUMNS} FROM ai_approvals WHERE decision IS NULL AND expires_at > now()"
+            " AND session_id IS NULL ORDER BY created_at, id LIMIT %s",
             (LIST_MAX,),
         ).fetchall()
     if not gate._is_uuid(session_id):
         return []
-    only = " AND decision IS NULL" if pending else ""
+    only = " AND decision IS NULL AND expires_at > now()" if pending else ""
     return conn.execute(
         f"SELECT {COLUMNS} FROM ai_approvals WHERE session_id = %s{only}"
         " ORDER BY created_at, id LIMIT %s",

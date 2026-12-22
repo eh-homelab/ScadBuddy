@@ -315,6 +315,18 @@ describe.skipIf(!TEST_DATABASE_URL)(`approvals in Postgres${TEST_DATABASE_URL ? 
     expect((await m.approvals.get(approval.id, browser)).decision).toBe('expired')
   })
 
+  it('lists no approval past its time, and leaves expiring it to the sweep', async () => {
+    const lapsed = await orphan(agentA)
+    const live = await orphan(agentA, { job: 'other.3mf' })
+    await db.sql`UPDATE ai_approvals SET expires_at = now() - interval '1 second' WHERE id = ${lapsed.approval.id}`
+    for (const who of [browser, agentA]) {
+      expect((await m.approvals.listVisiblePending(who)).map((a) => a.id)).toEqual([live.approval.id])
+    }
+    expect((await m.approvals.get(lapsed.approval.id, browser)).decision).toBeNull()
+    expect(await m.approvals.expireDue()).toBe(1)
+    expect((await m.approvals.get(lapsed.approval.id, browser)).decision).toBe('expired')
+  })
+
   it('lists by visibility: the browser sees all, an agent only its own', async () => {
     const mine = await orphan(agentA)
     const theirs = await orphan(agentB)

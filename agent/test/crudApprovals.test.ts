@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { CrudApprovals } from '../src/approvals/crudApprovals.js'
 import { ApprovalError, ApprovalService } from '../src/approvals/service.js'
+import { LIST_MAX } from '../src/gate/pendingTasks.js'
 import type { EventLog } from '../src/sessions/eventLog.js'
 
 // The classic approvals through the API's CRUD routes (#5299 step 10, area `approvals`), against
@@ -110,6 +111,55 @@ describe('the approvals through the CRUD routes', () => {
     const denied = row({ decision: 'denied', decided_at: '2026-11-15T10:01:00Z' })
     api.answers.push({ approval: row() }, { approval: row() }, { approval: null, logged: [] }, { approval: denied })
     await expect(service(api).decide(ME, AID, true)).rejects.toMatchObject({ code: 'conflict' })
+  })
+
+  it('lists with one read and no sweep, and drops a row past its time that an older API still answers', async () => {
+    const api = new FakeApi()
+    const live = '33333333-3333-4333-8333-333333333333'
+    api.answers.push({ approvals: [row({ due: true }), row({ id: live })] })
+    expect((await service(api).listVisiblePending(ME)).map((a) => a.id)).toEqual([live])
+    expect(api.seen).toEqual([{ path: '/approvals/list', body: { session_id: null, pending: true } }])
+  })
+
+  it('counts a dropped row when it says whether the list was whole', async () => {
+    const api = new FakeApi()
+    const full = Array.from({ length: LIST_MAX }, (_, i) => row({ due: i === 0 }))
+    api.answers.push({ approvals: full }, { approvals: full.slice(1) })
+    const svc = service(api)
+    const cut = await svc.pendingPage(ME)
+    expect(cut.approvals).toHaveLength(LIST_MAX - 1)
+    expect(cut.whole).toBe(false)
+    expect((await svc.pendingPage(ME)).whole).toBe(true)
+  })
+
+  it('refuses to decide an approval past its time, and expires it', async () => {
+    const api = new FakeApi()
+    const due = row({ due: true })
+    const expired = row({ decision: 'expired', decided_at: '2026-11-15T10:10:01Z' })
+    api.answers.push({ approval: due }, { approval: due }, { approval: null, logged: [] }, { approval: due }, { approval: due }, { approval: expired, logged: [] })
+    await expect(service(api).decide(ME, AID, true)).rejects.toMatchObject({ code: 'expired', status: 410 })
+    expect(api.seen.filter((s) => s.path === '/approvals/settle').map((s) => s.body?.decision)).toEqual(['approved', 'expired'])
+  })
+
+  it('expires a due approval on the timer', async () => {
+    // Only the sweeper's own timer: the calls it makes settle on the real clock.
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    try {
+      const api = new FakeApi()
+      const expired = row({ decision: 'expired', decided_at: '2026-11-15T10:10:01Z' })
+      api.answers.push({ ids: [AID] }, { approval: row({ due: true }) }, { approval: expired, logged: [] })
+      const errors: unknown[] = []
+      const stop = service(api).startSweeper(100, { onError: (err) => errors.push(err) })
+      vi.advanceTimersByTime(100)
+      stop()
+      vi.useRealTimers()
+      await vi.waitFor(() => expect(api.seen).toHaveLength(3))
+      expect(errors).toEqual([])
+      expect(api.seen.map((s) => s.path)).toEqual(['/approvals/due', `/approvals/row?id=${AID}`, '/approvals/settle'])
+      expect(api.seen[2]?.body).toMatchObject({ id: AID, decision: 'expired', by: null })
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('never sends a malformed id', async () => {

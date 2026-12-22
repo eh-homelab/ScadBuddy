@@ -103,6 +103,30 @@ func TestThePendingListHoldsMCPPreparesOnly(t *testing.T) {
 	expect(t, ids(listed), []string{prepare})
 }
 
+func TestAnExpiredApprovalIsNotListedAsPending(t *testing.T) {
+	a := pendingAPI(t)
+	session := a.gateSession("running")
+	of := a.post("/approvals/create", newApproval(session, nil))["approval"].(map[string]any)["id"].(string)
+	prepare := a.post("/approvals/create", newApproval(nil, nil))["approval"].(map[string]any)["id"].(string)
+	a.sql(`UPDATE ai_approvals SET expires_at = now() - interval '1 second'`)
+	kept := a.post("/approvals/create", newApproval(nil, nil))["approval"].(map[string]any)["id"].(string)
+	list := func(session any, pending bool) []string {
+		return ids(a.post("/approvals/list", map[string]any{"session_id": session, "pending": pending})["approvals"])
+	}
+	expect(t, list(nil, true), []string{kept})
+	expect(t, len(list(session, true)), 0)
+	// A session's whole history keeps it.
+	expect(t, list(session, false), []string{of})
+	// The list decides nothing: the sweep still finds both.
+	due := a.post("/approvals/due", map[string]any{"limit": 10})["ids"].([]any)
+	expect(t, len(due), 2)
+	for _, id := range due {
+		if id != of && id != prepare {
+			t.Errorf("unexpected due approval %v", id)
+		}
+	}
+}
+
 func TestADecisionIsWrittenOnceWithItsAuditRow(t *testing.T) {
 	a := pendingAPI(t)
 	session := a.gateSession("running")
