@@ -143,12 +143,14 @@ def shown(report: dict[str, Any]) -> tuple[Any, ...]:
 
 def in_order(report: dict[str, Any]) -> tuple[Any, ...]:
     """What a report shows that a newer one must not hide: a write settles a print's end,
-    nudges its start, books its trays and announces its camera, and an HMS code may be gone
-    from the next report."""
+    nudges its start, books its trays and announces its camera, ``task_id`` tells two prints
+    of one name apart, and an HMS code or a print error may be gone from the next report."""
     return (
         report.get("subtask_name"),
         report.get("gcode_state"),
         report.get("gcode_file"),
+        report.get("task_id"),
+        report.get("print_error"),
         report.get("hms"),
         tray_projection(report),
         rtsp_url(report),
