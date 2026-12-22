@@ -54,6 +54,15 @@ describe('RelatedAssociations', () => {
     expect(within(theirs).getByRole('link')).toHaveAttribute('href', `/library?details=${OTHER}`)
   })
 
+  it('lists a print linked to the file as its source, linking to the print (#9603)', async () => {
+    addAssociation({ library_file_id: FILE, library_file_name: 'fixed.3mf', target: 'archive:373', relation: 'source_of' })
+    renderRelated({ kind: 'library', id: FILE })
+    const item = await screen.findByRole('listitem')
+    expect(item).toHaveTextContent('Source of Print #373')
+    expect(within(item).getByRole('link', { name: 'Print #373' })).toHaveAttribute('href', '/history/373')
+    expect(within(item).getByRole('button', { name: 'Remove source of Print #373' })).toBeInTheDocument()
+  })
+
   it('lists an implied association without a remove button, saying why', async () => {
     addAssociation({
       id: null,

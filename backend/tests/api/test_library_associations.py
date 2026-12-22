@@ -183,6 +183,34 @@ def test_remove(
     assert _listed(native_client, f"/api/v1/models/{model}/associations") == []
 
 
+def test_a_print_linked_to_the_file_is_listed_and_removed(
+    native_client: TestClient, files: tuple[NativeFile, NativeFile]
+) -> None:
+    # #9603: Go core's area print-library-file writes the row; the file's list shows it with
+    # the rest, and its remove removes it.
+    fixed, _ = files
+    native = _native(native_client)
+    with native.rows._pool.connection() as conn:
+        conn.execute(
+            "INSERT INTO print_links (subject, archive_id, matched_by) VALUES (%s, 373, 'import')",
+            (f"library:{fixed.id}",),
+        )
+        conn.execute(
+            "INSERT INTO library_file_associations (library_file_id, target, relation, created_by)"
+            " VALUES (%s, 'archive:373', 'source_of', '{\"kind\": \"browser\"}')",
+            (fixed.id,),
+        )
+    [linked] = _listed(native_client, f"/api/v1/print/library/{fixed.id}/associations")
+    assert (linked["target"], linked["relation"], linked["target_name"]) == (
+        "archive:373",
+        "source_of",
+        None,
+    )
+    path = f"/api/v1/print/library/associations/{linked['id']}"
+    assert native_client.delete(path).status_code == 204
+    assert _listed(native_client, f"/api/v1/print/library/{fixed.id}/associations") == []
+
+
 def test_a_trashed_file_hides_its_associations_and_a_restore_shows_them(
     native_client: TestClient, files: tuple[NativeFile, NativeFile], model: str
 ) -> None:

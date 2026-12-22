@@ -2,6 +2,7 @@ import { Fragment, Suspense, lazy, useMemo, useRef, useState, type ReactNode } f
 import { ArrowRightIcon, ChevronRightIcon, ExternalLinkIcon, PackageIcon, PrinterIcon, SlidersHorizontalIcon, TriangleAlertIcon } from 'lucide-react'
 import { Link, useParams } from 'react-router'
 import { api, ApiError } from '../api/client'
+import { getPrintLibraryFile } from '../api/printLibraryFile'
 import type { Job, PrintAgain, PrintDetail, PrinterMedia, PrintRunRequest } from '../api/types'
 import { MediaCarousel } from '../components/media/MediaCarousel'
 import { MediaLightbox } from '../components/media/MediaLightbox'
@@ -13,6 +14,7 @@ import { useArchiveRecording } from '../components/recordings/useArchiveRecordin
 import { PrintConditions } from '../components/recordings/PrintConditions'
 import { ParamsTable, PrintFiles } from '../components/prints/PrintFiles'
 import { HISTORY_PATH, libraryPrintsPath, printerLabel } from '../components/prints/prints'
+import { PrintSourceFile } from '../components/prints/PrintSourceFile'
 import { PrintStatus } from '../components/prints/PrintStatus'
 import { DELETED_STATUS, isUnfinished, statusLabel } from '../components/prints/status'
 import { Hint } from '../components/Hint'
@@ -269,6 +271,7 @@ function PrintView({ print, reload }: { print: PrintDetail; reload: () => void }
               </p>
             </Section>
           )}
+          <SourceFileSection print={print} />
           {print.slicing && <SlicingSection slicing={print.slicing} />}
           {print.record && <RecordSection record={print.record} />}
           <FilesSection print={print} />
@@ -999,6 +1002,25 @@ function ProvenanceSection({ provenance }: { provenance: NonNullable<PrintDetail
       <Card size="sm" className="mt-3 gap-0 py-0">
         <ParamsTable label="Parameters" params={provenance.params} />
       </Card>
+    </Section>
+  )
+}
+
+/** #9603 — the library file a person linked; left out where core does not serve the link (a null read), and on
+ * Bambuddy's library while no file is linked, where none can be. */
+function SourceFileSection({ print }: { print: PrintDetail }) {
+  const read = useAsync(() => getPrintLibraryFile(print.archive_id), [print.archive_id])
+  if (read.data === null || (read.loading && !read.data)) return null
+  if (read.data && !read.data.native && !read.data.library_file) return null
+  return (
+    <Section title="Source file">
+      {read.data ? (
+        <PrintSourceFile print={print} link={read.data} onChanged={(next) => read.setData(next, { supersede: true })} />
+      ) : (
+        <p className="text-[13px] text-muted-foreground">
+          {read.error instanceof ApiError ? read.error.detail : 'Could not read the linked library file.'}
+        </p>
+      )}
     </Section>
   )
 }

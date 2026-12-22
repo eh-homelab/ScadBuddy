@@ -13,6 +13,7 @@ import {
   type OtherEnd,
 } from '../../lib/associations'
 import { modelPath } from '../../lib/deeplink'
+import { printPath } from '../prints/prints'
 import { LIBRARY_ROOT } from '../../lib/libraryPath'
 import { useAsync } from '../../lib/useAsync'
 import { Spinner } from '../ui/spinner'
@@ -43,7 +44,9 @@ function problem(error: unknown, fallback: string): string {
 }
 
 function otherPath(other: OtherEnd): string {
-  return other.kind === 'model' ? modelPath(other.id) : `${LIBRARY_ROOT}?details=${other.id}`
+  if (other.kind === 'model') return modelPath(other.id)
+  if (other.kind === 'print') return printPath(Number(other.id))
+  return `${LIBRARY_ROOT}?details=${other.id}`
 }
 
 /**

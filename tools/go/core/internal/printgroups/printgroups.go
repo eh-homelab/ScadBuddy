@@ -47,11 +47,11 @@ const (
 // modelID is library/slugs.py MODEL_ID_PATTERN.
 var modelID = regexp.MustCompile(`^(builtin:)?[a-z0-9][a-z0-9-]{0,99}$`)
 
-// PublicAreas are the areas' routes, for core's router: the stacks (Area) and the flat
-// list (PrintsArea, prints.go).
+// PublicAreas are the areas' routes, for core's router: the stacks (Area), the flat list
+// (PrintsArea, prints.go) and a print's library file (LibraryFileArea, libraryfile.go).
 func PublicAreas(pool *pgxpool.Pool, _ *seal.Keys) map[string][]auth.Public {
 	g := &PrintGroups{Pool: pool}
-	return map[string][]auth.Public{Area: g.Public(), PrintsArea: {g.printsRoute()}}
+	return map[string][]auth.Public{Area: g.Public(), PrintsArea: {g.printsRoute()}, LibraryFileArea: g.LibraryFileRoutes()}
 }
 
 // PrintGroups serves the routes over the API's database.

@@ -108,6 +108,7 @@ prints one line that points here and exits 0.
 | `customer-merge` | Public, class `api` (`internal/customers`, #8701): `GET /api/v1/customers/{id}/duplicates`, the customers not archived that share an email contact with it, and `POST /api/v1/customers/{id}/merge` `{from_customer_id}`, which moves that customer's orders, contacts, addresses and storefront accounts to `{id}` in one transaction, writes each moved order's `order.customer_set` row, archives it with `merged_into`, and after the commit publishes `order.changed` per moved order. The package comment has the locks. A merge sent again after it ran answers `already_merged`. Python has no handler for either path, so the customer page's merge offer is shown only where core serves the area |
 | `print-groups` | Public, class `api` (`internal/printgroups`, #9561): `GET /api/v1/print-groups?by=file\|family`, the print history grouped into stacks with each group's counts, `GET /api/v1/print-groups/{key}/copies`, one stack's copies, and `GET /api/v1/print-groups/{key}/slot-spools`, the spools a file's prints used by slot (#9876), all from ScadBuddy's own print records with no call to Bambuddy ("Print groups"). Python has no handler for these paths |
 | `prints-list` | Public, class `api` (`internal/printgroups/prints.go`, #10002): `GET /api/v1/prints`, the flat History list as Python's `PrintPage`, from the same read as `print-groups`, with no call to Bambuddy ("Print groups"). Python's handler for the path stays; without the area the path goes on to it |
+| `print-library-file` | Public, class `api` (`internal/printgroups/libraryfile.go`, #9603): `GET` and `PUT /api/v1/prints/{archive_id}/library-file`, the native library file a person linked the print to, kept as a `source_of` row of `library_file_associations` ("Print library file"). Python has no handler for the path |
 | `printer-rack-usage` | Public, class `api` (`internal/rackusage`, #10307): `GET /api/v1/printers/{printer_id}/rack-usage`, what each hotend on a registry printer's rack has printed, from ScadBuddy's own stored LAN report, with no call to Bambuddy ("Printer rack usage"). Python has no handler for the path |
 | `entity-property-history` | Public, class `api` (`internal/entityhistory`, #8206): `GET /api/v1/entities/{ref}/properties/history` (`key`, `limit`) and `GET /api/v1/entity-kinds/{kind}/property-schema/history` (`limit`), an entity's property changes and a kind's property schema changes, newest first, from the tables `internal/history` writes ("Entity property history"). Python's handlers for the paths stay; without the area the paths go on to them |
 | `library-search` | Public, class `api` (`internal/librarysearch`, #7336): `GET /api/v1/library/search`, the native library's files ranked by name, folder path, model and the model's tags, with typo matches by pg_trgm, filters and a cursor ("Library search"). Python has no handler for the path |
@@ -1748,6 +1749,34 @@ Spans: the server span carries `scadbuddy.print_groups.copies`, `…groups` (the
 `…capped`, `…unknown` and `…family_unreadable` (by family); its children are
 `print_groups.read`, `print_groups.enrich` (with an enricher) and `print_groups.group` (the
 list).
+
+## Print library file (#9603)
+
+Area `print-library-file` (`internal/printgroups/libraryfile.go`) answers `GET` and `PUT
+/api/v1/prints/{archive_id}/library-file`. The link is the association
+`(library_file_id, archive:<archive id>, source_of)` of `library_file_associations`, at most
+one per print (the partial unique index `library_file_associations_print_source`); the file's
+associations list in Python shows it and removes it. The answer is `{archive_id,
+library_file, recorded_library_file_id, native}`: `library_file` is `{id, name, association_id,
+linked_at, linked_by}`, or null when no file is linked or the linked file is in the trash.
+`recorded_library_file_id` is the file the print's owning `print_links` row names
+(`library:<id>`), in the owner order of `backend/scadbuddy/bambuddy/print_links.py`
+`_OWNER_ORDER`; null for a print of an output or a model. `native` says whether
+`library_backend` is `native`, the only backend whose files a PUT links; a link made before
+stays readable and removable on another.
+
+The PUT body is `{library_file_id}`, required: a file's id links the print to it, in place of
+any file linked before, and null removes the link. A PUT sent again writes nothing, so the
+link keeps its id, time and author. `linked_by` is the browser's person, or `agent` with
+the principal of `X-ScadBuddy-Agent-Author` (and its session and flow run) when a service
+caller sends that header. Refusals: 422 for a body that is not that shape or a bad
+`archive_id`; 404 `print_not_found` when no `print_links` row names the archive; 409
+`library_not_native` while `library_backend` is not `native`; 422 `library_file_not_found`
+for an id below the native base, a file that does not exist or one in the trash; 422
+`library_file_per_print` for a print run's laid-out copy (`print_subject` set). The write
+locks the print's `print_links` rows first and the file `FOR KEY SHARE`, so a trash and a
+delete of the print's last link wait for it; the migration's trigger on `print_links`
+removes the link when that last row goes.
 
 ## Printer rack usage (#10307)
 

@@ -212,9 +212,12 @@ function searchFiles(query: string, all: boolean, types: readonly string[] = [])
 /** #4703 — the files uploaded through `POST /print/library/files`, newest last; they join the listings. */
 const uploads: LibraryEntry[] = []
 
-/** #8585 — adds a file as an upload does (`reset` removes it), for the MakerWorld import's mock. */
-export function addMockLibraryFile(filename: string, folderId: number | null): LibraryEntry {
-  const added = entry(9000 + uploads.length, filename, '3mf', folderId, { created_at: new Date().toISOString() })
+/**
+ * #8585 — adds a file as an upload does (`reset` removes it), for the MakerWorld import's mock.
+ * `id` gives it a native id (#9603: a print's source file must be one).
+ */
+export function addMockLibraryFile(filename: string, folderId: number | null, id = 9000 + uploads.length): LibraryEntry {
+  const added = entry(id, filename, '3mf', folderId, { created_at: new Date().toISOString() })
   uploads.push(added)
   libraryFiles.push(added)
   return added

@@ -297,7 +297,7 @@ same way, `vite.config.ts`).
   (`setLibrarySearchServed`, `setLibrarySearchNative`).
 - The library file picker (#7337): `components/library/LibraryFilePicker.tsx` chooses a library file
   for Import print, Open a mesh as a model, Add order item, a storefront listing's file, a flow's
-  `library_file` field and Associate; the caller owns the dialog. A combobox on the shadcn `Command` (cmdk:
+  `library_file` field, Associate and a print's source file (`components/prints/PrintSourceFile.tsx`, #9603); the caller owns the dialog. A combobox on the shadcn `Command` (cmdk:
   the arrows move, Enter chooses; `/` focuses it, except inside a dialog the picker is not in) over "Suggested" (the caller's `suggested`), "Recent" (the files chosen
   in any picker, `localStorage` `RECENT_KEY`, which `vitest.setup.ts` clears; a Recent file is read again when chosen, and one
   gone or whose id names another file leaves Recent, `recentStillThere`) and "Best matches" (the
