@@ -18,7 +18,7 @@ from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from psycopg.errors import DeadlockDetected
@@ -33,7 +33,7 @@ from scadbuddy.store.archive import pack_dir
 from scadbuddy.store.cache import CachedBlobStore
 from scadbuddy.store.content import ContentStore
 from scadbuddy.store.content_models import BlobRef, BlobScope, ReuseLostError
-from scadbuddy.store.index import BlobIndex, Pool
+from scadbuddy.store.index import NEVER_MEASURED, BlobIndex, Pool
 from scadbuddy.store.local import LocalBlobStore
 from tests.crud.crud_support import served_render_crud, threaded_render_crud
 from tests.support.store import local_content, overwrite_object, store_pool
@@ -316,6 +316,15 @@ async def test_the_usage_route_answers_a_snapshot_unless_asked_for_now(
     now = await asyncio.to_thread(index.usage, "bambuddy")
     assert now[:3] == (2, 8, {"piece": 8})
     assert now[3] > first[3]
+
+
+def test_a_usage_answer_with_no_time_reads_as_never_measured() -> None:
+    """#11332: an API pod of an older build answers no `measured_at`. The client reads that
+    as `NEVER_MEASURED`, which `ContentStore` judges by the larger figures, not as new."""
+    answer = {"count": 3, "bytes": 12, "by_kind": {"piece": 12}}
+    client = SimpleNamespace(request=lambda *_a, **_k: SimpleNamespace(json=lambda: answer))
+    index = RemoteBlobIndex(cast(CrudSyncClient, client))
+    assert index.usage("bambuddy") == (3, 12, {"piece": 12}, NEVER_MEASURED)
 
 
 async def test_the_reads_answer_as_the_sql_index(index: RemoteBlobIndex, pool: Pool) -> None:
