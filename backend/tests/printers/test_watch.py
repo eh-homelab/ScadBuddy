@@ -59,10 +59,18 @@ async def _settled(rack: RackUsageStore) -> bool:
 
 class Lan:
     """A connection that subscribes (or never does), yields ``deltas``, then stays
-    quiet until cancelled."""
+    quiet until cancelled. With ``handled`` (how many the watch has handled), each
+    delta waits for the one before it, so none is passed over."""
 
-    def __init__(self, *, subscribes: bool, deltas: list[dict[str, Any]] | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        subscribes: bool,
+        deltas: list[dict[str, Any]] | None = None,
+        handled: Callable[[], int] | None = None,
+    ) -> None:
         self.subscribes = subscribes
+        self.handled = handled
         self.deltas = deltas or []
         #: Each report yielded, so a test can name the one that ended a print.
         self.sent: list[LanReport] = []
@@ -75,6 +83,8 @@ class Lan:
         if connected is not None:
             connected.set()
         for delta in self.deltas:
+            while self.handled is not None and self.handled() < len(self.sent):
+                await asyncio.sleep(0.01)
             report = LanReport(serial=SERIAL, received_at=datetime.now(UTC), print=delta)
             self.sent.append(report)
             yield report
@@ -556,7 +566,11 @@ async def _kinds(
     elif stored is not None:
         reports.put(pid, stored, LONG_AGO)
     bus = RecordingBus()
-    lan = Lan(subscribes=True, deltas=deltas)
+
+    def kinds() -> list[str]:
+        return [e.kind for e in bus.events if isinstance(e, PrinterEvent)]
+
+    lan = Lan(subscribes=True, deltas=deltas, handled=lambda: kinds().count("printer.report"))
     watches = WatchActivities(
         printers,
         reports,
@@ -564,9 +578,6 @@ async def _kinds(
         connect=lambda *a: cast(LanPrinter, lan),
         write_every=0,
     )
-
-    def kinds() -> list[str]:
-        return [e.kind for e in bus.events if isinstance(e, PrinterEvent)]
 
     # Every delta moves ``mc_percent``, so each one announces ``printer.report``, in the
     # same call as any ``printer.changed`` it brings.

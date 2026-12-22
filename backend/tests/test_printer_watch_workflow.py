@@ -141,15 +141,16 @@ async def test_watch_writes_reports_and_emits_on_change(
     reports: PrinterReportStore,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    pid = linked(printers)
     lan = FakeLan(
         [
             {"gcode_state": "RUNNING", "mc_percent": 1},
-            {"wifi_signal": "-45dBm"},  # nothing a card shows: written later, not announced
+            {"wifi_signal": "-45dBm"},  # nothing a card shows: not announced
             {"mc_percent": 2},
-        ]
+        ],
+        after_first=lambda: reports.get(pid) is not None,
     )
     lan.install(monkeypatch)
-    pid = linked(printers)
     bus = RecordingBus()
     queue = f"bambuddy-{uuid.uuid4().hex[:8]}"
     watches = WatchActivities(printers, reports, cast(EventBus, bus), write_every=0.0)
