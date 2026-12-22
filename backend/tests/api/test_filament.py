@@ -10,6 +10,7 @@ import time
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 from uuid import UUID, uuid4
 
 import httpx
@@ -1725,19 +1726,29 @@ def test_the_mode_route_answers_busy_while_another_reconcile_holds_the_lock(
 ) -> None:
     configure(client)
     monkeypatch.setattr(rfid_mode, "RFID_MODE_LOCK_WAIT_SECONDS", 0.3)
+    # The lock tries are recorded, not the request's wall time, which a loaded runner stretches.
+    tries: list[tuple[float, bool]] = []
+    lock = rfid_mode._lock
+
+    async def recorded(
+        store: rfid_mode.RfidModeStore, wait: float
+    ) -> psycopg.Connection[Any] | None:
+        conn = await lock(store, wait)
+        tries.append((wait, conn is not None))
+        return conn
+
+    monkeypatch.setattr(rfid_mode, "_lock", recorded)
     holder = psycopg.connect(pg_conninfo, autocommit=True)
     holder.execute("SELECT pg_advisory_lock(hashtextextended(%s, 0))", (rfid_mode.RFID_MODE_LOCK,))
     try:
-        began = time.monotonic()
         busy = client.put(f"{RFID}/override-mode", json={"enabled": True})
-        waited = time.monotonic() - began
     finally:
         holder.close()
 
     assert busy.status_code == 200, busy.text
     assert (busy.json()["state"], busy.json()["detail"]) == ("pending", "busy")
     assert busy.json()["override_mode"] is True  # the row was written
-    assert waited < 3
+    assert tries == [(0.3, False)]  # one wait of the route's setting, which did not get the lock
     assert len(respx.calls) == 0
 
 
