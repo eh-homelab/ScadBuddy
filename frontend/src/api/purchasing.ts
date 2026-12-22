@@ -263,6 +263,11 @@ export async function storeInvoiceFile(id: string, file: File, send: InvoiceFile
   } catch (cause) {
     // The upload expired before its commit: the next attempt asks for another.
     if (cause instanceof ApiError && cause.problem.reason === 'upload_expired') send.upload = undefined
+    // The bytes are not the type the file was sent as: the API's multipart route reads the type from the bytes.
+    if (cause instanceof ApiError && cause.problem.reason === 'file_not_supported') {
+      send.upload = undefined
+      return uploadInvoiceFile(id, file)
+    }
     throw cause
   }
 }

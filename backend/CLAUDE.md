@@ -1359,8 +1359,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   spools of what it `made`; money as 4-place strings), and `api/inventory_purchasing.py` serves
   `/inventory/suppliers`, `/inventory/invoices` and the prices for every item
   (`inventory/purchasing_models.py`). A write takes an `Idempotency-Key`; a product edit
-  that changes fields and the archive state is one `OfferUpdate` (R-K3-16). The invoice file stays this process's blob
-  (`keep_invoice_file`), and Go records its key (`InvoiceSetFile`, read back by `GET
+  that changes fields and the archive state is one `OfferUpdate` (R-K3-16). The invoice file is kept as the blob `attachment-<sha256>` either by this process (`keep_invoice_file`, the multipart route) or by core's area `invoice-file-uploads` (`tools/go/core/internal/invoicefiles` `uploads.go`, a presigned upload, #9283), and Go records its key (`InvoiceSetFile`, read back by `GET
   …/inventory/invoices/{id}/file`). Confirm is Go's `inventory.InvoiceConfirm`; after it the
   API starts a profile fetch for each of its `new_type_ids` but a Bambu Lab type whose
   system filament id has an image preset for a printer to fetch for (`confirm_with_go`; for a confirm that answered 202,
