@@ -7,7 +7,10 @@ more than the tolerance, or a note that starts `Not filament:`). For each invoic
 PDF with `invoice_proposal` (which writes nothing), takes the proposal's lines that no
 confirmed line accounts for (`missing_lines`), asks a person only where a choice exists, as the
 import does, then one confirm task, and sends `invoice_amend` with the new lines and the full
-header. The amend has no `respread`: the confirmed lines keep their `allocated_cost`, and only
+header. After an amend it takes the `Not filament:` mark off the invoice's note with
+`invoice_upsert` (the rest of the note stays), so the review lists it no more; a failure of
+that write leaves the amend as it is and is the entry's `reason`. The amend has no
+`respread`: the confirmed lines keep their `allocated_cost`, and only
 the new lines take the new tax and shipping (the decisions recorded on #9868). `invoice_amend`
 is `outward` and the flow has no grant, so a person approves each amend too. An invoice that
 cannot be amended is skipped with its reason, and the run goes on with the next one.
@@ -131,6 +134,9 @@ TOLERANCE_UNITS = 500
 REASON_MAX = 300
 #: The fields of a new line that `invoice_candidates`' `new_lines` take.
 CANDIDATE_FIELDS = ["description", "sku", "colour_code", "item_id", "proposed_item"]
+#: The start of a note that puts a confirmed invoice on the review's list
+#: (`tools/go/core/internal/inventory/store/amend.go` `InvoicesReview`).
+MARK = "Not filament:"
 
 
 def line_key(line):
@@ -259,7 +265,8 @@ def amend_summary(number, first, lines, proposed, names, zero, fields):
 
 def entry(invoice, outcome, reason=None, added=None):
     """One invoice's part of the run's result. `outcome` is `amended` (with the positions it
-    `added`), `skipped`, `declined` (no on the confirm task), `denied` (the amend's approval),
+    `added`; its `reason` is `note_kept: <text>` when its note kept the review's mark),
+    `skipped`, `declined` (no on the confirm task), `denied` (the amend's approval),
     `refused` (the amend's refusal), `failed` or `unknown` (the amend may have landed: read the
     invoice)."""
     return {
@@ -269,6 +276,15 @@ def entry(invoice, outcome, reason=None, added=None):
         "reason": None if reason is None else str(reason)[:REASON_MAX],
         "added": added or [],
     }
+
+
+def cleared_note(note):
+    """The note without the review's `MARK` at its start and the spaces after it: None when
+    nothing is left, and the note as it is when it does not start with the mark."""
+    if not isinstance(note, str) or not note.startswith(MARK):
+        return note
+    rest = note[len(MARK):].strip()
+    return rest if rest else None
 
 
 def amend_failure(err):
@@ -378,6 +394,21 @@ async def amend_once(invoice, fields, lines, zero, first):
     return entry(invoice, "amended", added=added)
 
 
+async def clear_mark(invoice):
+    """An amended invoice's note without the review's mark (`invoice_upsert`, which takes a
+    confirmed invoice's note), so the review lists it no more. The text of a failed write,
+    else None: the amend stands either way."""
+    note = invoice.get("note")
+    kept = cleared_note(note)
+    if kept == note:
+        return None
+    try:
+        await tool("invoice_upsert", {"invoice_id": invoice["id"], "fields": {"note": kept}})
+    except Exception as err:
+        return str(err)
+    return None
+
+
 async def backfill(invoice_id):
     """One listed invoice: its proposal, the lines it lacks, the questions, one confirm task
     and one amend."""
@@ -428,7 +459,12 @@ async def backfill(invoice_id):
                           people_only=True)
     if not answer.get("confirm"):
         return entry(invoice, "declined")
-    return await amend_once(invoice, fields, lines, zero, first)
+    done = await amend_once(invoice, fields, lines, zero, first)
+    if done["outcome"] == "amended":
+        kept = await clear_mark(invoice)
+        if kept is not None:
+            done["reason"] = ("note_kept: " + kept)[:REASON_MAX]
+    return done
 
 
 async def main():

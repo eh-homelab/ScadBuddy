@@ -449,6 +449,10 @@ invoice, in the list's order:
    full header (the tax on shipping moved into the shipping, as the import's header write
    does) and no `respread`, so the confirmed lines keep their cost. The tool is `outward`
    and the run has no grant, so a person approves each amend too.
+6. **The mark.** After an amend, the flow takes `Not filament:` and the spaces after it off
+   the start of the invoice's note with `invoice_upsert`, which takes a confirmed invoice's
+   note. The rest of the note stays, and a note with nothing left becomes null. The review
+   then lists the invoice only when its header is still off its lines.
 
 The run's `result_value.invoices` has one entry for each listed invoice: `outcome`
 `amended` (with the positions it `added`), `skipped`, `declined` (no on the confirm task),
@@ -456,8 +460,9 @@ The run's `result_value.invoices` has one entry for each listed invoice: `outcom
 `invoice_not_reconciled`), `failed`, or `unknown`, with a `reason`. A refused amend, or a
 failure of one invoice, ends that invoice's part only. An amend with no answer is not sent
 again: the flow reads the invoice, and the outcome is `amended` when the new lines are there,
-else `unknown`. An amend does not change the note, so an invoice whose note starts
-`Not filament:` stays on the list; a later run skips it with `nothing_to_add`.
+else `unknown`. When the note's write fails, the outcome stays `amended` and the `reason` is
+`note_kept:` with the failure's text; the invoice stays on the list, and a later run skips it
+with `nothing_to_add`.
 
 ### Receive by RFID
 

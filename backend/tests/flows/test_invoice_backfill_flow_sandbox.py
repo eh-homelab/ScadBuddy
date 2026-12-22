@@ -122,6 +122,25 @@ def test_excerpt_refuses_a_name_the_source_does_not_define() -> None:
     )
 
 
+def test_the_cleared_note_drops_the_mark_at_its_start_only() -> None:
+    notes = [
+        "Not filament: the refills",
+        "Not filament:",
+        "Not filament:   ",
+        "not filament: lower case",
+        "Paid. Not filament: later",
+        None,
+    ]
+    assert _in_monty("[cleared_note(note) for note in notes]", notes=notes) == [
+        "the refills",
+        None,
+        None,
+        "not filament: lower case",
+        "Paid. Not filament: later",
+        None,
+    ]
+
+
 def test_a_line_is_matched_by_its_sku_else_its_description() -> None:
     keys = _in_monty(
         "[line_key(line) for line in lines]",
