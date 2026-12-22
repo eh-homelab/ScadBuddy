@@ -5,6 +5,7 @@ import { server } from '../mocks/server'
 import type { AwaitedTray, Spool } from '../api/filament'
 import type { TaskQuestion } from '../api/types'
 import type { UnknownSpoolTray } from '../api/unknownTrays'
+import type { LabelCondition } from '../api/labelPrinting'
 import { taskCameraPrinter } from './taskCamera'
 import {
   needsYouItems,
@@ -38,6 +39,43 @@ const tray = (first_seen_at: string): UnknownSpoolTray => ({
 
 const waiting = (id: string, number: number, home_asked_at: string) =>
   ({ id, number, home_location_id: 'box-1', home_asked_at, location_id: null }) as unknown as Spool
+
+describe('needsYouItems: a label printer condition (#9037)', () => {
+  const cond = (kind: LabelCondition['kind'], since: string, detail = ''): LabelCondition => ({ queue: 'Zebra', kind, detail, since })
+  const list = (labels: LabelCondition[], unknown: UnknownSpoolTray[] = []) => needsYouItems([], null, [], unknown, [], [], [], [], [], labels)
+
+  it('lists each condition by its since, from its own source, with one notice', () => {
+    const items = list([cond('paused', '2026-12-22T08:00:00Z'), cond('job_waiting', '2026-12-22T10:00:00Z', '42')], [tray('2026-12-22T09:00:00Z')])
+    expect(items.map((item) => item.key)).toEqual(['label-printer:Zebra:paused', 'unknown_spool:t1', 'label-printer:Zebra:job_waiting:42'])
+    expect(sourceOf(items[0]!)).toBe('label-printers')
+    expect(needsYouNotices([items[0]!])).toEqual([
+      { id: 'label-printer:Zebra:paused', sessionId: null, reason: 'label_printer', message: 'Label printer on Zebra is paused', href: '/activity#needs-you' },
+    ])
+  })
+
+  it('makes a new item for another waiting job on the same queue', () => {
+    const [a] = list([cond('job_waiting', '2026-12-22T08:00:00Z', '41')])
+    const [b] = list([cond('job_waiting', '2026-12-22T08:05:00Z', '42')])
+    expect(a!.key).not.toBe(b!.key)
+  })
+
+  it('toasts a condition that starts once the list has answered, and drops the toast when it clears', () => {
+    for (const one of getToasts()) dismissToast(one.id)
+    const known = new Set<NeedsYouSource>(['label-printers'])
+    const { rerender } = renderHook(({ items }) => useNeedsYouToasts(items, known), {
+      initialProps: { items: [] as readonly NeedsYouItem[] },
+    })
+    rerender({ items: list([cond('media_empty', '2026-12-22T08:00:00Z')]) })
+    expect(getToasts()).toHaveLength(1)
+    expect(getToasts()[0]).toMatchObject({
+      title: 'A label printer needs you',
+      detail: 'Queue Zebra',
+      actions: [{ label: 'Review', href: '/activity#needs-you' }],
+    })
+    rerender({ items: [] })
+    expect(getToasts()).toHaveLength(0)
+  })
+})
 
 describe('needsYouItems: the home return (#7167)', () => {
   it('lists a spool asked about its dry box by home_asked_at, among the others', () => {

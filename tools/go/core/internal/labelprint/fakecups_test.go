@@ -1,11 +1,13 @@
 package labelprint
 
 import (
+	"encoding/binary"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"sync"
 	"testing"
+	"time"
 )
 
 // fakeQueue is one printer the fake CUPS server lists.
@@ -16,6 +18,21 @@ type fakeQueue struct {
 	NotAccepting                             bool
 }
 
+// fakeJob is one unfinished job the fake CUPS server lists. Age is how long ago it was made, on
+// the printer's up-time; NoUpTime leaves out time-at-creation and job-printer-up-time, and At,
+// when set, is its date-time-at-creation.
+type fakeJob struct {
+	ID       int32
+	Queue    string
+	State    int32
+	Age      time.Duration
+	NoUpTime bool
+	At       time.Time
+}
+
+// fakeUpTime is the fake printer's printer-up-time, in seconds.
+const fakeUpTime = 100000
+
 // fakeRequest is one request the fake server decoded.
 type fakeRequest struct {
 	Path        string
@@ -24,7 +41,7 @@ type fakeRequest struct {
 }
 
 // fakeCUPS is an IPP server on httptest. It answers CUPS-Get-Printers with
-// its queues and Print-Job with job 7.
+// its queues, Get-Jobs with its jobs, and Print-Job with job 7.
 type fakeCUPS struct {
 	*httptest.Server
 	URL *url.URL
@@ -37,6 +54,8 @@ type fakeCUPS struct {
 
 	mu           sync.Mutex
 	queues       []fakeQueue
+	jobs         []fakeJob
+	jobsStatus   uint16 // status of every Get-Jobs reply
 	requests     []fakeRequest
 	printStatus  uint16   // status of the next Print-Job reply
 	printMessage string   // its status-message
@@ -70,6 +89,24 @@ func (f *fakeCUPS) setListStatus(status uint16) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.listStatus = status
+}
+
+func (f *fakeCUPS) setQueues(queues ...fakeQueue) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.queues = queues
+}
+
+func (f *fakeCUPS) setJobs(jobs ...fakeJob) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.jobs = jobs
+}
+
+func (f *fakeCUPS) setJobsStatus(status uint16) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.jobsStatus = status
 }
 
 func (f *fakeCUPS) setHang(v bool) {
@@ -111,9 +148,13 @@ func (f *fakeCUPS) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	f.requests = append(f.requests, fakeRequest{Path: r.URL.EscapedPath(), ContentType: r.Header.Get("Content-Type"), Msg: msg})
 	status, message, hang, replyID := f.printStatus, f.printMessage, f.hang, f.replyID
-	if msg.Code == 0x4002 {
+	switch msg.Code {
+	case 0x4002:
 		status = f.listStatus
+	case 0x000A:
+		status = f.jobsStatus
 	}
+	queues, jobs := append([]fakeQueue(nil), f.queues...), append([]fakeJob(nil), f.jobs...)
 	hang = hang || (f.hangPrint && msg.Code == 0x0002)
 	state, reasons := f.jobState, f.jobReasons
 	f.mu.Unlock()
@@ -127,10 +168,11 @@ func (f *fakeCUPS) serve(w http.ResponseWriter, r *http.Request) {
 	if replyID != nil {
 		msg.RequestID = *replyID
 	}
-	f.reply(w, msg, status, message, state, reasons)
+	f.reply(w, msg, status, message, state, reasons, queues, jobs)
 }
 
-func (f *fakeCUPS) reply(w http.ResponseWriter, req Message, status uint16, message string, state int32, reasons []string) {
+func (f *fakeCUPS) reply(w http.ResponseWriter, req Message, status uint16, message string, state int32, reasons []string,
+	queues []fakeQueue, jobs []fakeJob) {
 	if state == 0 {
 		state = 5
 	}
@@ -145,7 +187,7 @@ func (f *fakeCUPS) reply(w http.ResponseWriter, req Message, status uint16, mess
 	switch req.Code {
 	case 0x4002:
 		out.Code = status
-		for _, q := range f.queues {
+		for _, q := range queues {
 			out.Attrs = append(out.Attrs, groupStart(TagPrinter),
 				StrAttr(TagPrinter, "printer-name", TagName, q.Name),
 				StrAttr(TagPrinter, "printer-info", TagText, q.Info),
@@ -156,6 +198,23 @@ func (f *fakeCUPS) reply(w http.ResponseWriter, req Message, status uint16, mess
 				IntAttr(TagPrinter, "printer-is-accepting-jobs", TagBoolean, b2i(!q.NotAccepting)),
 				StrAttr(TagPrinter, "media-default", TagKeyword, q.Media),
 			)
+		}
+	case 0x000A:
+		out.Code = status
+		for _, j := range jobs {
+			out.Attrs = append(out.Attrs, groupStart(TagJob),
+				IntAttr(TagJob, "job-id", TagInteger, j.ID),
+				StrAttr(TagJob, "job-printer-uri", TagURI, "ipp://"+f.URL.Host+"/printers/"+j.Queue),
+				IntAttr(TagJob, "job-state", TagEnum, j.State))
+			if !j.NoUpTime {
+				out.Attrs = append(out.Attrs,
+					IntAttr(TagJob, "time-at-creation", TagInteger, fakeUpTime-int32(j.Age/time.Second)),
+					IntAttr(TagJob, "job-printer-up-time", TagInteger, fakeUpTime))
+			}
+			if !j.At.IsZero() {
+				out.Attrs = append(out.Attrs, Attr{Group: TagJob, Name: "date-time-at-creation", Tag: TagDateTime,
+					Values: [][]byte{dateTime(j.At)}})
+			}
 		}
 	case 0x0002:
 		out.Code = status
@@ -180,4 +239,14 @@ func b2i(b bool) int32 {
 		return 1
 	}
 	return 0
+}
+
+// dateTime is t as RFC 2579's DateAndTime, in UTC.
+func dateTime(t time.Time) []byte {
+	t = t.UTC()
+	v := make([]byte, 11)
+	binary.BigEndian.PutUint16(v, uint16(t.Year()))
+	v[2], v[3], v[4], v[5], v[6] = byte(t.Month()), byte(t.Day()), byte(t.Hour()), byte(t.Minute()), byte(t.Second())
+	v[7], v[8] = byte(t.Nanosecond()/int(100*time.Millisecond)), '+'
+	return v
 }

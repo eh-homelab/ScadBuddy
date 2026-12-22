@@ -19,6 +19,7 @@ import type { WaitingEntry } from '../../agent/attention'
 import { announceNeedsYou, emitRealtime } from '../../mocks/realtime'
 import { addTask, BLOCK_TASK, NOTIFY_TASK, setTask } from '../../mocks/features/tasks'
 import { seedMeshCheck } from '../../mocks/features/renderChecks'
+import { clearLabelConditions, seedLabelCondition } from '../../mocks/features/labelPrinting'
 import { getToasts } from '../../lib/toast'
 
 const items = () => screen.queryAllByTestId('needs-you-item')
@@ -256,6 +257,24 @@ describe('NeedsYouSection (#6399)', () => {
     await waitFor(() => expect(items()).toHaveLength(1))
     await user.click(screen.getByRole('button', { name: 'Answer in the assistant' }))
     expect(openSession).toHaveBeenCalledWith('00000000-0000-4000-8000-000000002000')
+  })
+
+  it('lists a label printer condition with no button, and drops it when the condition clears (#9037)', async () => {
+    renderPage(
+      <NeedsYouHarness>
+        <NeedsYouSection />
+      </NeedsYouHarness>,
+    )
+    await waitFor(() => expect(items()).toHaveLength(2))
+    seedLabelCondition({ kind: 'media_empty' })
+    await waitFor(() => expect(items()).toHaveLength(3))
+    const row = item('Label printer')
+    expect(row).toHaveAttribute('data-kind', 'label-printer')
+    expect(row).toHaveTextContent('Label queue S-EDCDU03-2x1')
+    expect(row).toHaveTextContent('Load a roll of labels.')
+    expect(within(row).queryAllByRole('button')).toEqual([])
+    clearLabelConditions()
+    await waitFor(() => expect(items()).toHaveLength(2))
   })
 
   it('lists a mesh check, shows its findings in a dialog, and drops the row when the notice is dismissed (#10216)', async () => {

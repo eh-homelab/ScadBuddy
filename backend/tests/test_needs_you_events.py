@@ -461,3 +461,39 @@ async def test_a_trigger_write_that_changes_nothing_listed_publishes_nothing(
         with pg_pool.connection() as conn:
             conn.execute(f"UPDATE flow_triggers SET {change} WHERE id = %s", (trigger.id,))
         assert _published(pg_pool, before) == ["flow_grants"], change
+
+
+def test_a_label_condition_publishes_when_it_comes_changes_or_goes(pg_pool: PgPool) -> None:
+    """#9037: Go core's poll replaces the label conditions; a poll that only moves
+    `updated_at` publishes nothing."""
+    key = ("default", "Zebra", "paused")
+    steps = [
+        (
+            "INSERT INTO label_print_conditions (server, queue, kind, since, updated_at)"
+            " VALUES (%s, %s, %s, %s, %s)",
+            (*key, T0, T0),
+            ["label_printers"],
+        ),
+        (
+            "UPDATE label_print_conditions SET updated_at = %s"
+            " WHERE server = %s AND queue = %s AND kind = %s",
+            (T0 + timedelta(minutes=1), *key),
+            [],
+        ),
+        (
+            "UPDATE label_print_conditions SET detail = 'Out of labels'"
+            " WHERE server = %s AND queue = %s AND kind = %s",
+            key,
+            ["label_printers"],
+        ),
+        (
+            "DELETE FROM label_print_conditions WHERE server = %s AND queue = %s AND kind = %s",
+            key,
+            ["label_printers"],
+        ),
+    ]
+    for sql, args, want in steps:
+        before = _newest(pg_pool)
+        with pg_pool.connection() as conn:
+            conn.execute(sql, args)
+        assert _published(pg_pool, before) == want, sql

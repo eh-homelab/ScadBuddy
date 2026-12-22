@@ -34,8 +34,9 @@ const (
 	// MaxBody is the most bytes of a label PDF the print route takes.
 	MaxBody = 8 << 20
 
-	queuesPath = "/api/v1/label-printing/queues"
-	jobsPath   = queuesPath + "/{queue}/jobs"
+	queuesPath     = "/api/v1/label-printing/queues"
+	jobsPath       = queuesPath + "/{queue}/jobs"
+	conditionsPath = "/api/v1/label-printing/conditions"
 )
 
 // Service is the area's routes. Server, when not nil, gives the CUPS server; nil
@@ -58,7 +59,7 @@ func New(pool *pgxpool.Pool, tel *telemetry.Telemetry) *Service {
 	}
 }
 
-// Public are the two routes, class "api". newRouter serves them behind the gate.
+// Public are the area's routes, class "api". newRouter serves them behind the gate.
 func (s *Service) Public() []auth.Public {
 	return []auth.Public{
 		{
@@ -70,6 +71,11 @@ func (s *Service) Public() []auth.Public {
 			Pattern: "POST " + jobsPath,
 			Route:   auth.Route{Class: "api", Template: jobsPath},
 			Handler: http.HandlerFunc(s.servePrint),
+		},
+		{
+			Pattern: "GET " + conditionsPath,
+			Route:   auth.Route{Class: "api", Template: conditionsPath},
+			Handler: http.HandlerFunc(s.serveConditions),
 		},
 	}
 }

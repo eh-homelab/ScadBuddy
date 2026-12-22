@@ -336,6 +336,8 @@ class SettingsView(BaseModel):
     filament_label_server_url: str = DEFAULT_SERVER_URL
     filament_label_queue: str | None = None
     filament_label_job_options: LabelJobOptions = Field(default_factory=LabelJobOptions)
+    #: #9037: minutes a label job may wait before "Needs you" lists it; ``None``: 10.
+    filament_label_job_wait_minutes: int | None = None
     #: The largest media upload (#274), in bytes, which the UI checks a file against
     #: before sending it.
     media_upload_max_bytes: int
@@ -664,6 +666,7 @@ def _view(snapshot: SettingsSnapshot, state: AppState) -> SettingsView:
         filament_label_server_url=stored.filament_label_server_url or DEFAULT_SERVER_URL,
         filament_label_queue=stored.filament_label_queue,
         filament_label_job_options=stored.filament_label_job_options or LabelJobOptions(),
+        filament_label_job_wait_minutes=stored.filament_label_job_wait_minutes,
         orders_deposit_policy=stored.orders_deposit_policy or [],
         storefront_shipping_options=stored.storefront_shipping_options or [],
         storefront_payment_instructions=stored.storefront_payment_instructions,

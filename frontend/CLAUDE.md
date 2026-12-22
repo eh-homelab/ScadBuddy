@@ -483,6 +483,12 @@ same way, `vite.config.ts`).
   output's print dialog, the model's remembered "Repair the mesh" and the notice's dismissal.
   A finding's places open on the plate's model from the panel (#10230,
   `components/print/PlaceViewDialog.tsx`, `lib/meshPlace.ts`; the report's `mesh_frame`).
+- Label printers (#9037): `lib/labelConditions.ts` `useLabelConditions` reads
+  `GET /label-printing/conditions` (Go core; a 404 is none) on the realtime topic
+  `needs-you:label_printers`, and each condition is the kind `label-printer` (source
+  `label-printers`, key `label-printer:<queue>:<kind>`, with the job id for `job_waiting`). The
+  row has no button. Mocks: `mocks/features/labelPrinting.ts` `seedLabelCondition` and
+  `clearLabelConditions`; the list is empty by default.
   Mocks: `mocks/features/renderChecks.ts` `seedMeshCheck`, or `"1"` under `sessionStorage`
   `MESH_CHECK_SEED_KEY`; e2e `e2e/mesh-check.spec.ts`.
 - Dry boxes and the home return (#7167): a dry box is a dry-storage place of capacity 1 (the
@@ -873,9 +879,9 @@ same way, `vite.config.ts`).
   requests with the `sessionStorage` key `scadbuddy.mock.pending-input`
   (`mocks/features/pendingInput.ts`). The sources other than the agent's read on realtime topics,
   not a timer (#9258, `lib/followedRead.ts` `useFollowedRead`): the awaited spools and trays on
-  `print-runs` (each `print.run`); the home returns, the unknown trays, the grants and the mesh checks on
+  `print-runs` (each `print.run`); the home returns, the unknown trays, the grants, the mesh checks and the label printers on
   `needs-you:<list>`, the event `needs_you.changed` that database triggers publish at commit for
-  the writes that change the list (migrations `*_needs_you_*.sql`), and that the API publishes for
+  the writes that change the list (migrations `*_needs_you_*.sql` and `*_label_print_conditions.sql`), and that the API publishes for
   `mesh_checks` (`render_checks/checks.py`); the grants on
   `flows` too; the notify tasks on `tasks`. A hidden tab reads on a signal only while OS notifications are granted (so the
   new item is still notified), and otherwise once when it is shown again; a shown tab reads each

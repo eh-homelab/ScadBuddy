@@ -24,13 +24,14 @@ prints one line that points here and exits 0.
 | `SCADBUDDY_AUTH_MODE` | `off` | Only `enforce` changes a refusal's words |
 | `SCADBUDDY_SECRET_KEY_FILE` | none | The KEK, read as Python reads it. A sealed area (†) does not start without it; a file that is set and cannot be read stops the start |
 | `SCADBUDDY_SECRET_KEY_PREVIOUS_FILE` | none | The KEK before it, during a rotation: what it sealed still opens |
-| `SCADBUDDY_TEMPORAL_ADDRESS` | required with area `inventory` | Temporal's frontend (`host:port`, no TLS, as the Python client). Without it, a start that names `inventory` stops. With only `inventory:read`, it is optional: the operation read then asks Temporal about a stale row, and about an id with no row. With `devices`, it is optional too: without it the device calls' retention does not run. With `fleet-logins`, it is optional too: without it an expired tmux send's text is cleared only by a request. With `fleet`, it is optional too: without it a person's continue answers 503 `continue-unavailable`. With `filament-presets`, it is optional too: without it the reads serve and each write answers 503 `writes_not_configured` ("The preset writes"). With `invoice-proposals`, it is optional too: without it a proposal answers 503 `proposal_not_configured`. With `invoice-file-uploads`, it is optional too: without it the area's routes are not served. Naming the area does not set it: the container needs the variable as well |
+| `SCADBUDDY_TEMPORAL_ADDRESS` | required with area `inventory` | Temporal's frontend (`host:port`, no TLS, as the Python client). Without it, a start that names `inventory` stops. With only `inventory:read`, it is optional: the operation read then asks Temporal about a stale row, and about an id with no row. With `devices`, it is optional too: without it the device calls' retention does not run. With `fleet-logins`, it is optional too: without it an expired tmux send's text is cleared only by a request. With `fleet`, it is optional too: without it a person's continue answers 503 `continue-unavailable`. With `filament-presets`, it is optional too: without it the reads serve and each write answers 503 `writes_not_configured` ("The preset writes"). With `invoice-proposals`, it is optional too: without it a proposal answers 503 `proposal_not_configured`. With `invoice-file-uploads`, it is optional too: without it the area's routes are not served. With `label-printing`, it is optional too: without it the label printers' conditions are not polled ("Label printing"). Naming the area does not set it: the container needs the variable as well |
 | `SCADBUDDY_TEMPORAL_NAMESPACE` | `scadbuddy` | As `core/config.py` `DEFAULT_TEMPORAL_NAMESPACE` |
 | `SCADBUDDY_TEMPORAL_TASK_QUEUE_INVENTORY` | `inventory` | The task queue the inventory worker polls |
 | `SCADBUDDY_TEMPORAL_TASK_QUEUE_FILAMENT_PRESETS` | `filament-presets` | The task queue of the preset writes' workflow, which core's own worker polls when the area `filament-presets`, `unknown-trays`, `plate-documents` or `invoice-proposals` is named and `SCADBUDDY_TEMPORAL_ADDRESS` is set |
 | `SCADBUDDY_TEMPORAL_TASK_QUEUE_DEVICES` | `devices` | The task queue of core's devices worker, which runs the device calls' retention when the area `devices` is named and `SCADBUDDY_TEMPORAL_ADDRESS` is set ("Retention (#8251)") |
 | `SCADBUDDY_TEMPORAL_TASK_QUEUE_FLEET` | `fleet` | The task queue of core's fleet worker, which runs when the area `fleet` or `fleet-logins` is named and `SCADBUDDY_TEMPORAL_ADDRESS` is set: it clears the texts of expired tmux sends every 5 minutes (with `fleet-logins`, #9527) and runs a person's continue (#9633) |
 | `SCADBUDDY_TEMPORAL_TASK_QUEUE_CAMERA_FOOTAGE` | `camera-footage` | The task queue of core's camera-footage worker, which runs the camera footage's retention when the area `print-recordings` is named and `SCADBUDDY_TEMPORAL_ADDRESS` and `SCADBUDDY_CAMERA_PRESIGN_KEY` are set ("Camera footage retention (#7333)") |
+| `SCADBUDDY_TEMPORAL_TASK_QUEUE_LABEL_PRINTING` | `label-printing` | The task queue of core's label-printing worker, which polls the label printers' conditions when the area `label-printing` is named and `SCADBUDDY_TEMPORAL_ADDRESS` is set ("Label printing") |
 | `SCADBUDDY_TEMPORAL_TASK_QUEUE_CUSTOMER_FILES` | `customer-files` | Python's own variable (`core/settings.py` `temporal_task_queue_customer_files`): the intake worker's queue, which an invoice's text read runs on (area `invoice-proposals`) |
 | `SCADBUDDY_TEMPORAL_TASK_QUEUE_LIBRARY` | `library` | Python's own variable (`core/settings.py` `temporal_task_queue_library`): the queue the preset writes' activities run on |
 | `SCADBUDDY_ORDERS_CURRENCY` | `USD` | The shop's currency when the setting `orders_currency` has no row (a lot's cost is in it) |
@@ -1572,6 +1573,7 @@ or none. A bad value is no server (502). A request never names a server.
 |---|---|---|
 | `GET /api/v1/label-printing/queues` | none | `{queues}`, in CUPS's order. A queue is `{name, info, make_and_model, state, state_reasons, state_message, accepting, media, width_mm, height_mm}`; the size comes from `media`, or is null |
 | `POST /api/v1/label-printing/queues/{queue}/jobs?media_type=&darkness=&print_rate=` | the PDF's bytes, at most 8 MiB | 202 `{queue, job_id, job_state, job_state_reasons}` when CUPS accepts the job, not when the label prints. `media_type` is `Saved`, `Thermal` or `Direct`; `darkness` `-1` or `1` to `30`; `print_rate` `Default` or `1` to `12`. A missing value or the default sends no attribute |
+| `GET /api/v1/label-printing/conditions` | none | `{conditions}`, the open conditions of the label queues and printers, oldest first (#9037, below). A condition is `{queue, kind, detail, since}`. Python has no such route |
 
 The queue name must be 1 to 127 of `[A-Za-z0-9_-]` and in the list that CUPS gives, before core
 prints. The list times out after 5 s and the print after 30 s. Core follows no redirect, uses no
@@ -1588,6 +1590,29 @@ the caller's kind, never the document.
 | 502 `label_print_refused` | CUPS answers another error status, to the queue list too; `detail` is its `status-message` (at most 300 characters) and `ipp_status` the status code |
 | 409 `label_queue_unset` | `PrintSaved` only: no queue is saved |
 | 409 `label_options_invalid` | `PrintSaved` only: the saved job options break the rules of the print route's query |
+
+The conditions (#9037; the feature: `docs/features/spools-and-filament.md`, "Label printer
+problems in Needs you"). With the area and `SCADBUDDY_TEMPORAL_ADDRESS`, core runs the worker
+of `SCADBUDDY_TEMPORAL_TASK_QUEUE_LABEL_PRINTING` and starts the workflow
+`label_print.watch_conditions` (id `label-print-conditions-default`, `USE_EXISTING`). Each
+`Every` it runs the activity `label_print.poll_conditions`: a `CUPS-Get-Printers` and
+a `Get-Jobs` (`which-jobs` `not-completed`) on the stored server, then `ReplaceConditions`. It
+continues as new after `PollsPerRun` polls. A failed read is tried again with a backoff and no
+limit of attempts (`pollOptions`) and writes nothing, so the stored set stays. The conditions of a
+queue, by `Conditions`:
+
+| Kind | When | `detail` | `since` |
+|---|---|---|---|
+| `queue_stopped` | `printer-state` is stopped | `printer-state-message` | the first poll that saw it |
+| `queue_not_accepting` | `printer-is-accepting-jobs` is false | empty | as above |
+| `paused`, `media_empty`, `media_needed`, `cover_open`, `door_open` | the reason (`paused`, `media-empty`, …) with the suffix `-error` or none | empty | as above |
+| `printer_error` | any other reason with the suffix `-error` | the reasons, sorted, joined by `, ` | as above |
+| `job_waiting` | a job not completed, made at least the stored `filament_label_job_wait_minutes` (`DefaultWait` when unset) ago | the oldest such job's id | that job's creation |
+
+A reason with `-report` or `-warning` is no condition (RFC 8011 section 5.4.12). The table
+`label_print_conditions` holds the set, one row per server, queue and kind; its triggers publish
+`needs_you.changed` of source `label_printers` when a row comes, goes, or changes its `detail`
+or `since`.
 
 `PrintSaved` (`saved.go`, #10360) is the print of a task's Print label (the device route
 `task-labels` below; the web sends the job itself). It reads the queue the Labels page saves

@@ -5,11 +5,13 @@ import type { FlowGrantRequests, FlowRunGrantRequest, FlowTrigger, RenderCheck, 
 import { type AttentionNotice, type WaitingEntry } from '../agent/attention'
 import type { PairingEntry } from '../agent/linkProtocol'
 import type { AwaitedTray, Spool } from '../api/filament'
+import type { LabelCondition } from '../api/labelPrinting'
 import type { UnknownSpoolTray } from '../api/unknownTrays'
 import { flowNoticeTitle, noticeTitle } from '../agent/attentionNotifications'
 import { flowRunPath } from './flows'
 import { awaitedSpoolTitle, awaitedTrayTitle } from './awaitedSpools'
 import { homeReturnTitle } from './homeReturns'
+import { labelConditionDetail, labelConditionTitle } from './labelConditions'
 import { meshCheckTitle } from './meshChecks'
 import { needsYouTopic, useFollowedRead } from './followedRead'
 import { dismissToast, toast } from './toast'
@@ -35,7 +37,9 @@ import { taskCameraPrinter } from './taskCamera'
  * - the open tasks a flow opened with `notify` (#9889, `GET /api/v1/tasks?notify=true&state=open`),
  *   read again on each `tasks` signal: a task that is answered, cancelled or ended leaves the list;
  * - the saved outputs whose background mesh check found something (#10216,
- *   `GET /api/v1/render-checks`), until the notice is dismissed.
+ *   `GET /api/v1/render-checks`), until the notice is dismissed;
+ * - the label queues and printers whose condition needs a person (#9037,
+ *   `GET /api/v1/label-printing/conditions`), until the condition clears.
  *
  * Who sees what is the routes' own rule: the agent lists to the browser user what it lists, and
  * the grant requests are read as any flow read is. Only a person decides each one.
@@ -51,6 +55,7 @@ export type NeedsYouItem =
   | { kind: 'spool-wait'; key: string; since?: string; tray: AwaitedTray; spool?: undefined }
   | { kind: 'task'; key: string; since: string; task: TaskQuestion }
   | { kind: 'mesh-check'; key: string; since: string; check: RenderCheck }
+  | { kind: 'label-printer'; key: string; since: string; condition: LabelCondition }
 
 /** The Activity page's section, which the bell's "See all" and a notification open. */
 export const NEEDS_YOU_ID = 'needs-you'
@@ -73,6 +78,7 @@ export function needsYouItems(
   trays: readonly AwaitedTray[] = [],
   tasks: readonly TaskQuestion[] = [],
   meshChecks: readonly RenderCheck[] = [],
+  labels: readonly LabelCondition[] = [],
 ): NeedsYouItem[] {
   const items: NeedsYouItem[] = [
     ...waiting.map((entry, i): NeedsYouItem => ({
@@ -116,6 +122,15 @@ export function needsYouItems(
     ...meshChecks.map(
       (check): NeedsYouItem => ({ kind: 'mesh-check', key: `mesh-check:${check.sha256}`, since: check.checked_at ?? check.created_at, check }),
     ),
+    ...labels.map(
+      (condition): NeedsYouItem => ({
+        kind: 'label-printer',
+        // A job that waits is a new item for each job; the other kinds are one per queue.
+        key: `label-printer:${condition.queue}:${condition.kind}${condition.kind === 'job_waiting' ? `:${condition.detail}` : ''}`,
+        since: condition.since,
+        condition,
+      }),
+    ),
   ]
   const at = (item: NeedsYouItem) => (item.since ? Date.parse(item.since) : Number.POSITIVE_INFINITY)
   return items.sort((a, b) => at(a) - at(b))
@@ -150,6 +165,8 @@ export function needsYouNotices(items: readonly NeedsYouItem[], stills?: Readonl
       out.push({ id: item.key, sessionId: null, reason: 'task', message: item.task.title, href: taskPath(item.task), ...(image ? { image } : {}) })
     } else if (item.kind === 'mesh-check') {
       out.push({ id: item.key, sessionId: null, reason: 'mesh_check', message: meshCheckTitle(item.check), href: NEEDS_YOU_PATH })
+    } else if (item.kind === 'label-printer') {
+      out.push({ id: item.key, sessionId: null, reason: 'label_printer', message: labelConditionTitle(item.condition), href: NEEDS_YOU_PATH })
     }
   }
   return out
@@ -196,6 +213,7 @@ function toastTitle(item: NeedsYouItem): string {
   if (item.kind === 'spool-wait') return noticeTitle('spool_wait')
   if (item.kind === 'task') return noticeTitle('task')
   if (item.kind === 'mesh-check') return noticeTitle('mesh_check')
+  if (item.kind === 'label-printer') return noticeTitle('label_printer')
   const { entry } = item
   const reason = entry.kind === 'approval' ? 'approval' : (entry.reason ?? 'question')
   return entry.run ? flowNoticeTitle(entry.run.name, reason) : noticeTitle(reason)
@@ -219,6 +237,8 @@ function toastDetail(item: NeedsYouItem): string {
       return item.task.title
     case 'mesh-check':
       return meshCheckTitle(item.check)
+    case 'label-printer':
+      return labelConditionDetail(item.condition)
     case 'agent':
       return item.entry.run ? `Flow run ${item.entry.run.name}` : item.entry.tool
   }
@@ -228,7 +248,17 @@ function toastDetail(item: NeedsYouItem): string {
 export const NEEDS_YOU_TOAST_MS = 30_000
 
 /** Where an item is read from; each answers on its own, so the list is built from those that have. */
-export type NeedsYouSource = 'agent' | 'grants' | 'pairings' | 'filament' | 'homes' | 'awaited' | 'awaited-trays' | 'tasks' | 'mesh-checks'
+export type NeedsYouSource =
+  | 'agent'
+  | 'grants'
+  | 'pairings'
+  | 'filament'
+  | 'homes'
+  | 'awaited'
+  | 'awaited-trays'
+  | 'tasks'
+  | 'mesh-checks'
+  | 'label-printers'
 
 export const sourceOf = (item: NeedsYouItem): NeedsYouSource =>
   item.kind === 'agent'
@@ -237,6 +267,8 @@ export const sourceOf = (item: NeedsYouItem): NeedsYouSource =>
       ? 'tasks'
       : item.kind === 'mesh-check'
         ? 'mesh-checks'
+      : item.kind === 'label-printer'
+        ? 'label-printers'
       : item.kind === 'pairing'
         ? 'pairings'
         : item.kind === 'unknown_spool'

@@ -11,12 +11,14 @@ AGENT = {"X-ScadBuddy-Agent-Author": "token:p1", "X-ScadBuddy-Agent-Author-Sessi
 SETTINGS = "/api/v1/settings"
 SERVER = "filament_label_server_url"
 DEFAULT_SERVER = "http://cups.cups.svc:8631"
+WAIT = "filament_label_job_wait_minutes"
 
 
 def test_the_defaults(client: TestClient) -> None:
     view = client.get(SETTINGS).json()
     assert view[SERVER] == DEFAULT_SERVER
     assert view["filament_label_queue"] is None
+    assert view[WAIT] is None
     assert view["filament_label_job_options"] == {
         "media_type": "Saved",
         "darkness": -1,
@@ -64,7 +66,18 @@ def test_an_agent_may_pick_the_queue_and_options(client: TestClient) -> None:
         {"filament_label_queue": ""},
         {"filament_label_queue": "a" * 128},
         {"filament_label_queue": "q/../x"},
+        {WAIT: 0},
+        {WAIT: 1441},
+        {WAIT: 2.5},
     ],
 )
 def test_bad_values_are_a_422(client: TestClient, body: dict[str, object]) -> None:
     assert client.put(SETTINGS, json=body).status_code == 422
+
+
+def test_the_job_wait_is_stored_and_reset(client: TestClient) -> None:
+    """#9037: Go core's poll reads it by name; ``null`` is its default, 10 minutes."""
+    assert client.put(SETTINGS, json={WAIT: 25}, headers=AGENT).status_code == 200
+    assert client.get(SETTINGS).json()[WAIT] == 25
+    assert client.put(SETTINGS, json={WAIT: None}).status_code == 200
+    assert client.get(SETTINGS).json()[WAIT] is None

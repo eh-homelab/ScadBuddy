@@ -1369,6 +1369,8 @@ export const settings: Settings = {
   filament_label_server_url: 'http://cups.cups.svc:8631',
   filament_label_queue: null,
   filament_label_job_options: { media_type: 'Saved', darkness: -1, print_rate: 'Default' },
+  // #9037 — how long a label job waits before Needs you shows it; stored only, null is 10 minutes.
+  filament_label_job_wait_minutes: null,
   activity_ttl_seconds: null,
   activity_repair_window_seconds: null,
   service_credential_retention_days: null,

@@ -47,6 +47,43 @@ export const DEFAULT_JOB_OPTIONS: LabelJobOptions = { media_type: 'Saved', darkn
 
 const BASE = '/label-printing/queues'
 
+/** #9037 — a condition of a label queue or its printer that a person must act on. */
+export type LabelConditionKind =
+  | 'queue_stopped'
+  | 'queue_not_accepting'
+  | 'paused'
+  | 'media_empty'
+  | 'media_needed'
+  | 'cover_open'
+  | 'door_open'
+  | 'printer_error'
+  | 'job_waiting'
+
+/**
+ * One open condition, as core's poll last read it from CUPS. `detail` is CUPS's message for a
+ * stopped queue, the reasons of a `printer_error`, the job id of a `job_waiting`, else empty.
+ * `since` is when it began: a waiting job's creation, else the first poll that saw it.
+ */
+export interface LabelCondition {
+  queue: string
+  kind: LabelConditionKind
+  detail: string
+  since: string
+}
+
+/**
+ * The open conditions, the oldest first (`GET /label-printing/conditions`). A 404 is none: the
+ * area is not served.
+ */
+export async function labelConditions(): Promise<LabelCondition[]> {
+  try {
+    return (await request<{ conditions: LabelCondition[] }>('/label-printing/conditions')).conditions
+  } catch (cause) {
+    if (cause instanceof ApiError && cause.status === 404) return []
+    throw cause
+  }
+}
+
 export async function labelQueues(): Promise<LabelQueue[]> {
   return (await request<{ queues: LabelQueue[] }>(BASE)).queues
 }
