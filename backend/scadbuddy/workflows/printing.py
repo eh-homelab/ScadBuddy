@@ -471,6 +471,11 @@ SPOOL_WAIT_PATCH = "print-lan-spool-wait"
 #: ``PrintLanSequence`` starts the first print once `SUPPORTS_CONFIRMED_SIGNAL` comes. A
 #: run recorded before it replays on the path it took.
 SUPPORT_CONFIRM_PATCH = "print-lan-support-confirm"
+#: ``workflow.patched`` id of a supports answer that comes before the sequence's wait
+#: begins (#11246): the sequence opens no ``supports`` block and writes no wait, and
+#: records the run once with ``lan_awaiting_supports`` off. A sequence recorded before it
+#: opened the block and ended it at once.
+SUPPORT_EARLY_PATCH = "print-lan-support-confirm-early"
 #: ``workflow.patched`` id of a run handed to a Bambuddy virtual printer (#9494):
 #: ``lan_hand_over`` for each plate copy in place of ``lan_upload`` and ``lan_print``.
 #: Only a run planned with ``virtual`` asks, and no recorded run was.
@@ -1920,7 +1925,13 @@ class LanSequenceWorkflow(_PlateStarts):
     ) -> PrintRunResult:
         """Until someone says the run may print without the supports its slicer warned of
         (#10167, `SUPPORTS_CONFIRMED_SIGNAL`), within `LAN_WAIT_BOUND`. The result it
-        returns says no such wait, and is recorded, with its ``supports`` block ended."""
+        returns says no such wait, and is recorded, with its ``supports`` block ended. An
+        answer that came before the wait began (`SUPPORT_EARLY_PATCH`) opens no block."""
+        if self.supports_confirmed and workflow.patched(SUPPORT_EARLY_PATCH):
+            result = result.model_copy(update={"lan_awaiting_supports": False})
+            self.row = await self._lan_update(input, accepted, result)
+            self._stop_if_cancelled()
+            return result
         result = result.model_copy(update={"lan_awaiting_supports": True})
         if self.blocks:
             result = self._open_block(

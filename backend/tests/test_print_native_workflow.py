@@ -75,6 +75,7 @@ from scadbuddy.rack.usage import PickedHotend
 from scadbuddy.workflows.follow import FollowPrint, follow_queue
 from scadbuddy.workflows.print_models import (
     LAN_PRINT_ACTIVITY,
+    LAN_SEQUENCE_WORKFLOW,
     LAN_UNSURE,
     PLATE_CLEARED_SIGNAL,
     PLATE_CLEARS_QUERY,
@@ -84,6 +85,7 @@ from scadbuddy.workflows.print_models import (
     SUPPORTS_CONFIRMED_SIGNAL,
     FinishInput,
     LanPrintInput,
+    LanSequenceInput,
     LanUpdateInput,
     LanUploaded,
     NativeSliced,
@@ -2798,6 +2800,52 @@ async def test_a_slice_that_needs_supports_holds_the_run_until_someone_confirms(
     assert _ends(run) == [("run-1:1", "supports", "answered")]
     assert FilamentWarning(kind="slicer", plate_id=1, message=NEEDS_SUPPORTS) in result.warnings
     await _record_lan(client, "lan_supports_confirmed", seen["key"], "run-1")
+
+
+async def test_a_supports_answer_before_the_wait_opens_no_block(
+    client: Client, pg_pool: PgPool, fake_lan: FakeLan, registry_native: str
+) -> None:
+    """#11246: an answer the sequence has before its wait begins (the route records it
+    while the sequence has not run yet) opens no ``supports`` block, writes no wait and
+    sends no ``print.blocked``. A second sequence is started with the run's own input and
+    the answer in its first workflow task (signal-with-start); the run's own sequence is
+    then stopped."""
+    seen: dict[str, Any] = {}
+
+    async def answer_first(client: Client, arg: PrintRunInput, fake: NativeFake) -> None:
+        await _block_open(fake, "run-1:1")
+        own = client.get_workflow_handle(lan_sequence_id("run-1"))
+        started = (await own.fetch_history()).events[0].workflow_execution_started_event_attributes
+        [sequence] = await client.data_converter.decode(started.input.payloads, [LanSequenceInput])
+        before = len(fake.updates)
+        early = await client.start_workflow(
+            LAN_SEQUENCE_WORKFLOW,
+            sequence,
+            id=f"{lan_sequence_id('run-1')}-early",
+            task_queue=started.task_queue.name,
+            start_signal=SUPPORTS_CONFIRMED_SIGNAL,
+            result_type=PrintRun,
+        )
+        seen["run"] = await early.result()
+        seen["updates"] = fake.updates[before:]
+        await own.cancel()
+
+    async with asyncio.timeout(BLOCK_TEST_BOUND):
+        await _run(
+            client,
+            pg_pool,
+            registry_native,
+            blobs=Blobs(),
+            reports=FakeReports(fake_lan),
+            slicer_said=[NEEDS_SUPPORTS],
+            during=answer_first,
+        )
+    updates: list[PrintRunResult] = seen["updates"]
+    assert updates and not any(update.lan_awaiting_supports for update in updates)
+    assert not any(block.reason == "supports" for update in updates for block in update.blocks)
+    result = seen["run"].result
+    assert result is not None and not result.lan_awaiting_supports
+    assert [start.subtask_name for start in result.lan] == ["scadbuddy-run-1-p1"]
 
 
 async def test_a_reused_slice_that_needs_supports_holds_the_run(

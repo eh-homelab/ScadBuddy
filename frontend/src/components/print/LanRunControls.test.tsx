@@ -89,6 +89,21 @@ describe('LanRunControls (#4942, #4939)', () => {
     expect(screen.getByRole('button', { name: 'Print without supports' })).toBeDisabled()
   })
 
+  it('keeps saying the print starts once the supports wait has ended, until it starts (#11246)', async () => {
+    posted('supports-confirmed')
+    const base: LanRunControl = { run_id: RUN, waiting: 1, awaiting_clear: false, queued: false, queued_for_print: false, printer_idle: false, awaiting_spools: [], waiting_for_trays: false, clear_said: false, awaiting_supports: true }
+    const { rerender } = render(<LanRunControls control={base} printerName="H2C" />)
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Print without supports' }))
+    expect(await screen.findByText('Reading H2C, then starting the print…')).toBeInTheDocument()
+    rerender(<LanRunControls control={{ ...base, awaiting_supports: false }} printerName="H2C" />)
+    expect(screen.getByText('Reading H2C, then starting the print…')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Stop the rest' })).toBeEnabled()
+    rerender(<LanRunControls control={{ ...base, awaiting_supports: false, queued: true, queued_for_print: true }} printerName="H2C" />)
+    expect(screen.queryByText('Reading H2C, then starting the print…')).not.toBeInTheDocument()
+    rerender(<LanRunControls control={{ ...base, awaiting_supports: false, waiting: 0 }} printerName="H2C" />)
+    expect(screen.queryByText('Reading H2C, then starting the print…')).not.toBeInTheDocument()
+  })
+
   it('says why the backend refused', async () => {
     posted('stop', 409)
     controls()
