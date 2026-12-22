@@ -596,7 +596,7 @@ each extruder: AMS 3's slot ids 0 and 1, which hold the same PLA, with auto-refi
 reports an empty `RefillInfo`. The deploy step: the cluster config in eh-homelab/clusters must
 add `printer-refill` to `SCADBUDDY_CORE_AREAS`; until then the card shows no groups. Turning
 auto-refill on or off, editing the groups and charging a print's filament to the spools that
-fed it are not built yet (#9452).
+fed it are later parts of #9452.
 
 A swatch opens the slot dialog (`frontend/src/components/printers/SlotDialog.tsx`). Its top is
 the linked spool (`frontend/src/components/printers/LinkedSpoolCard.tsx`, #9920): the spool's
