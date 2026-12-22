@@ -874,6 +874,7 @@ func TestStockIsReturnedAndReplaced(t *testing.T) {
 	// A built-in status's own label sent again changes nothing, on a patch and a create.
 	f.call("inventory.MoveKindUpdate", 200, p("move_kind_id", "lent"), map[string]any{"unit_status": "retired",
 		"unit_status_label": "Retired"})
+	f.call("inventory.MoveKindUpdate", 200, p("move_kind_id", "lent"), map[string]any{"unit_status": "lent"})
 	f.call("inventory.MoveKindCreate", 201, nil, map[string]any{"id": "retire_unit", "label": "Retire", "effect": "out",
 		"tracking": []string{"unit"}, "unit_status": "retired", "unit_status_label": "Retired"})
 	f.refused("inventory.MoveKindCreate", 422, "bad_input", nil, map[string]any{"id": "retire_twice", "label": "Retire",
