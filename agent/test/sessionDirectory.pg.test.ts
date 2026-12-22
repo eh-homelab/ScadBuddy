@@ -324,6 +324,30 @@ describe.skipIf(skip !== undefined)(`a session's working directory${skip ? ` (sk
     dirs.done(turn)
   })
 
+  it("a pull keeps the older copy a placement left while a Monitor runs, and the first pull after it removes it (#11274)", async () => {
+    const id = await session()
+    const { dirs, turn } = await staleTurn(id)
+    const release = dirs.hold(id)
+    await files.delete(ws(id), 'a.txt')
+    expect(await dirs.pull(turn)).toEqual({ written: [], removed: [], conflicts: [] })
+    expect(await readFile(path.join(turn.dir, 'a.txt'), 'utf8')).toBe('old')
+    release()
+    expect(await dirs.pull(turn)).toEqual({ written: [], removed: ['a.txt'], conflicts: [] })
+    expect(existsSync(path.join(turn.dir, 'a.txt'))).toBe(false)
+    dirs.done(turn)
+  })
+
+  it("a turn that edited the older copy a placement left gets a deleted conflict when the record deletes the file, and keeps its edit (#11274)", async () => {
+    const id = await session()
+    const { dirs, turn } = await staleTurn(id)
+    await writeFile(path.join(turn.dir, 'a.txt'), 'the turn edited a')
+    await files.delete(ws(id), 'a.txt')
+    expect(await dirs.pull(turn)).toEqual({ written: [], removed: [], conflicts: ['a.txt'] })
+    expect(await readFile(path.join(turn.dir, 'a.txt'), 'utf8')).toBe('the turn edited a')
+    expect((await dirs.pull(turn)).conflicts).toEqual([])
+    dirs.done(turn)
+  })
+
   it('a pull names a conflict once while neither copy changes, and again when one does (#8360)', async () => {
     const id = await session()
     const dirs = new SessionDirectory(files, await root())
