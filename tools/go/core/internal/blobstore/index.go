@@ -118,7 +118,7 @@ const usageWorkMem = "64MB"
 // store_usage (store/index.py `BlobIndex.usage`, #11193). With maxAge 0 it measures now,
 // after any measurement another process runs. With maxAge it answers a snapshot that
 // recent; an older one is measured again under a try-lock, and while another process holds
-// it the last snapshot answers.
+// it the last snapshot answers. With no store_usage table yet (noTable) every call measures.
 func usage(ctx context.Context, pool *pgxpool.Pool, backend string, maxAge time.Duration) (count, total int64, err error) {
 	lock := usageLock + ":" + backend
 	if maxAge > 0 {
@@ -126,7 +126,7 @@ func usage(ctx context.Context, pool *pgxpool.Pool, backend string, maxAge time.
 		err = pool.QueryRow(ctx, `SELECT count, bytes, extract(epoch FROM now() - measured_at)::float8
  FROM store_usage WHERE backend = $1`, backend).Scan(&count, &total, &age)
 		kept := err == nil
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) && !noTable(err) {
 			return 0, 0, err
 		}
 		if kept && age <= maxAge.Seconds() {
@@ -182,9 +182,23 @@ func measureUsage(ctx context.Context, tx pgx.Tx, backend string) (count, total 
 	if err := rows.Err(); err != nil {
 		return 0, 0, err
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO store_usage (backend, count, bytes, by_kind, measured_at)
+	// In a savepoint: without the table the measurement still answers.
+	err = pgx.BeginFunc(ctx, tx, func(keep pgx.Tx) error {
+		_, err := keep.Exec(ctx, `INSERT INTO store_usage (backend, count, bytes, by_kind, measured_at)
  VALUES ($1, $2, $3, $4, now()) ON CONFLICT (backend) DO UPDATE SET count = EXCLUDED.count,
  bytes = EXCLUDED.bytes, by_kind = EXCLUDED.by_kind, measured_at = EXCLUDED.measured_at`,
-		backend, count, total, byKind)
+			backend, count, total, byKind)
+		return err
+	})
+	if noTable(err) {
+		err = nil
+	}
 	return count, total, err
+}
+
+// noTable is whether err says a table does not exist: core can serve before the API has
+// applied the migration that makes store_usage, and then each usage is measured.
+func noTable(err error) bool {
+	var pg *pgconn.PgError
+	return errors.As(err, &pg) && pg.Code == "42P01"
 }
