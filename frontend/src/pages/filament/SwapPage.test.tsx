@@ -529,21 +529,38 @@ describe('SwapPage (#7168)', () => {
       )
       const { user, unmount } = renderPage(<SwapPage />)
       await intoBox(user)
-      const errors = vi.spyOn(console, 'error')
       const asked: string[] = []
       const record = ({ request }: { request: Request }) => void asked.push(`${request.method} ${new URL(request.url).pathname}`)
+      // A wait that does not end on a left page queues the same callback on the read again and again, in microtasks
+      // that never let a timer run, so the run would hang. Past a bound the queue is refused, which ends the loop.
+      // Promise.prototype.then is replaced by hand: vi.spyOn's wrapper calls then itself.
+      const then = Promise.prototype.then
+      const queued = new Map<unknown, number>()
+      let looped = false
       server.events.on('request:start', record)
+      Promise.prototype.then = function (this: Promise<unknown>, ...args: Parameters<Promise<unknown>['then']>) {
+        const [done] = args
+        if (typeof done === 'function') {
+          const times = (queued.get(done) ?? 0) + 1
+          queued.set(done, times)
+          if (times > 50) {
+            looped = true
+            throw new Error('a callback waits on the same promise again and again')
+          }
+        }
+        return then.apply(this, args)
+      } as typeof then
       try {
         unmount()
         release()
         await new Promise((resolve) => setTimeout(resolve, 0))
-        // The kinds' own answer is the only request; nothing is moved or read for the left page.
-        expect(asked.filter((one) => one !== 'GET /api/v1/filament/catalog/location-kinds')).toEqual([])
-        expect(errors).not.toHaveBeenCalled()
       } finally {
+        Promise.prototype.then = then
         server.events.removeListener('request:start', record)
-        errors.mockRestore()
       }
+      expect(looped).toBe(false)
+      // Nothing is moved or read for the left page.
+      expect(asked).toEqual([])
     })
 
     it('says it checks the dry boxes while "Change spool" waits for the location kinds (#11307)', async () => {
