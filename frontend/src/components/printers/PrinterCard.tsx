@@ -11,6 +11,7 @@ import { canShowCamera, PrinterCamera } from './PrinterCamera'
 import { PrinterLiveState } from './PrinterLiveState'
 import { DryingBadge, DryingNote, PrinterSensors, UnitClimate } from './PrinterSensors'
 import { SIDE, isDrying } from './units'
+import { RefillGroups } from './RefillGroups'
 import { SlotSwatch } from './SlotSwatch'
 import { usePrinterAms, type PrinterAms } from './usePrinterAms'
 import { Said } from '../settings/usePrinterCommand'
@@ -48,6 +49,9 @@ function nozzleText(nozzle: NozzleView, twoNozzles: boolean): string {
  * #9252 — each unit's heading also shows its humidity and temperature, and a drying unit is
  * outlined with a badge and a note under its heading, since it refuses slot settings (#9245). With
  * Advanced, the printer's other readings fold under the units (`PrinterSensors`).
+ *
+ * #9452 — under the units, the slots that back each other up when a spool runs out
+ * (`RefillGroups`), and whether auto-refill is on.
  *
  * #10975 — the card leads with the printer's state and job. The camera is a Show camera button in
  * the header, a remembered choice (`cameraShown`), off at first; the printer's recordings are on
@@ -230,6 +234,7 @@ export function PrinterCard({
           })}
         </div>
       )}
+      {view && <RefillGroups printerId={printer.id} view={view} />}
       {view && advanced && <PrinterSensors view={view} />}
         </div>
       </div>

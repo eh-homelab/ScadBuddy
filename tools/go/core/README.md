@@ -110,6 +110,7 @@ prints one line that points here and exits 0.
 | `prints-list` | Public, class `api` (`internal/printgroups/prints.go`, #10002): `GET /api/v1/prints`, the flat History list as Python's `PrintPage`, from the same read as `print-groups`, with no call to Bambuddy ("Print groups"). Python's handler for the path stays; without the area the path goes on to it |
 | `print-library-file` | Public, class `api` (`internal/printgroups/libraryfile.go`, #9603): `GET` and `PUT /api/v1/prints/{archive_id}/library-file`, the native library file a person linked the print to, kept as a `source_of` row of `library_file_associations` ("Print library file"). Python has no handler for the path |
 | `printer-rack-usage` | Public, class `api` (`internal/rackusage`, #10307): `GET /api/v1/printers/{printer_id}/rack-usage`, what each hotend on a registry printer's rack has printed, from ScadBuddy's own stored LAN report, with no call to Bambuddy ("Printer rack usage"). Python has no handler for the path |
+| `printer-refill` | Public, class `api` (`internal/printerrefill`, #9452): `GET /api/v1/printers/{printer_id}/refill`, a registry printer's AMS auto-refill groups and whether auto-refill is on, decoded from ScadBuddy's own stored LAN report as Bambu Studio decodes it, with no call to the printer or to Bambuddy ("Printer auto-refill groups"). It sends no command. Python has no handler for the path |
 | `entity-property-history` | Public, class `api` (`internal/entityhistory`, #8206): `GET /api/v1/entities/{ref}/properties/history` (`key`, `limit`) and `GET /api/v1/entity-kinds/{kind}/property-schema/history` (`limit`), an entity's property changes and a kind's property schema changes, newest first, from the tables `internal/history` writes ("Entity property history"). Python's handlers for the paths stay; without the area the paths go on to them |
 | `library-search` | Public, class `api` (`internal/librarysearch`, #7336): `GET /api/v1/library/search`, the native library's files ranked by name, folder path, model and the model's tags, with typo matches by pg_trgm, filters and a cursor ("Library search"). Python has no handler for the path |
 | `filament-use-costs` | Public, class `api` (`internal/usecost`, #10757): `POST /api/v1/filament/use-costs` `{uses: [{spool, grams}]}`, 1 to `UsesMax` uses, each an SB spool's number and a plain decimal of grams, priced by `internal/costing`'s use query: `{currency, minor_exponent, total, unpriced, uses: [{spool, grams, cost_per_kg, cost, source}]}`. A number no spool has is `source` `missing`. The print dialog's footer shows the slice's cost from it. Python has no handler for the path |
@@ -1805,6 +1806,65 @@ Bambuddy's status, and stays.
   filament profiles.
 - A printer with no stored report, or whose report has no rack id, lists no hotends. An id
   that is no UUID is a 422; one the registry does not hold is 404 `printer_not_found`.
+
+## Printer auto-refill groups (#9452)
+
+Area `printer-refill` (`internal/printerrefill`) answers `GET
+/api/v1/printers/{printer_id}/refill`, keyed by the registry printer's UUID, from the
+printer's `printer_reports` row only. The rules are Bambu Studio's at master commit
+`9d78c04efd9d0bb9354c1b7ee547a291c5d9f50e`, each cited in `decode.go`.
+
+```json
+{
+  "printer_id": "…",
+  "seen_at": "2026-12-22T10:00:00Z",
+  "format": "fila_backup",
+  "enabled": true,
+  "editable": false,
+  "groups": [{
+    "extruder": 0, "tag": null, "filament_id": "P56e25b4",
+    "colours": ["#000080"], "colour_type": "single", "nozzle": null,
+    "slots": [
+      {"ams_id": 3, "slot_id": 0, "created": null, "material": "PLA", "colour": "#000080", "tray_info_idx": "P56e25b4"},
+      {"ams_id": 3, "slot_id": 1, "created": null, "material": "PLA", "colour": "#000080", "tray_info_idx": "P56e25b4"}
+    ]
+  }]
+}
+```
+
+- `format` is `refill_info` when bit 25 of the report's `fun2` (a hex string of any length,
+  `DevUtil::get_flag_bits_no_border`) is set, else `fila_backup`, Studio's default, also with
+  no `fun2`. `editable` is `fun2` bit 26 on a `refill_info` printer (Studio's
+  `IsSupportManualEdit`). `enabled` is bit 18 of `cfg`, null when `cfg` is missing or not a hex
+  number.
+- `fila_backup`: each int of an extruder's `filam_bak` (`device.extruder.info[]`, or the
+  report's own `filam_bak` as extruder 0 when that list is missing) is one group, a 32-bit
+  mask over slot indexes (`ResolveAutoRefillGroups`). A slot's index is `sGetRefillIndexMap`'s
+  (`RefillIndexMap`), over the units the report lists and their type, bits 0-3 of the unit's
+  `info`: an AMS HT is `ams_id - 128 + 16`, a mixed AMS lite `24 + slot`, an AMS-3H or AMS-3P
+  `28 + slot`, any other unit `ams_id * 4 + slot`. The slots are in index order. A group's
+  `filament_id`, `colours` and `colour_type` are its first listed slot's tray's, as
+  `GetGroupsByFilaBackup` takes them; `tag` and `nozzle` are null.
+- `refill_info`: each object of the report's `RefillInfo` array is one group
+  (`ParseRefillInfo`): `tag`, `chain_fila` as `filament_id`, `color.col` as `colours`,
+  `color.ctype` as `colour_type` (`gradient`, `multi`, `single`), `nozzle.dia` over 100 as
+  `nozzle.diameter` in mm and `nozzle.vol` as `nozzle.flow` (`standard`, `high_flow`,
+  `tpu_high_flow`, `tpu_2_85`, `e3d_high_flow`), and `spool[]` in the order of use, each
+  `pos` = `(ams_id << 8) | slot_id`, with `ext` 0 as `created` `auto` and 1 as `manual`.
+  `extruder` is null: Studio sets no extruder on these groups.
+- Each slot carries what the report says its tray holds: `material` (`tray_type`), `colour`
+  (`tray_color` as `#RRGGBB`, null for a zero alpha) and `tray_info_idx`, null where the
+  report lists no such tray.
+- Whether the printer supports auto-refill at all comes from its Studio profile
+  (`support_filament_backup` in `resources/printers/*.json`), not the report, so the answer
+  does not say.
+- A printer with no stored report answers 200 with empty `groups` and null `seen_at`,
+  `format`, `enabled` and `editable`. An id that is no UUID is a 422; one the registry does
+  not hold is 404 `printer_not_found`.
+- The deploy step: the cluster config in eh-homelab/clusters must add `printer-refill` to
+  `SCADBUDDY_CORE_AREAS`. Until then the path goes on to Python, which answers 404 with no
+  `reason`; the Printers page then shows no groups, and the agent's `printer_refill_get`
+  says the area is not served.
 
 ## Entity property history (#8206)
 

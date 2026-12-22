@@ -48,6 +48,7 @@ import { templateTools } from './templates.js'
 import { toolCallTools } from './toolCalls.js'
 import { printerKProfileTools } from './printerKProfiles.js'
 import { printerSlotTools } from './printerSlots.js'
+import { printerRefillTools } from './printerRefill.js'
 import { traySpoolTools } from './traySpools.js'
 import { workspaceTools } from './workspace.js'
 
@@ -86,6 +87,7 @@ export const ALL_TOOLS: readonly Tool[] = [
   ...analyzerTools,
   ...traySpoolTools,
   ...printerSlotTools,
+  ...printerRefillTools,
   ...printerKProfileTools,
   ...filamentTools,
   ...processPresetTools,
