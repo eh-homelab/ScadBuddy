@@ -214,9 +214,11 @@ func TestAnOutputsPrintIsLinked(t *testing.T) {
 
 // The agent's call names the agent principal and session its author headers give, as
 // orders/actor.py current_actor does; a person's or another service's request cannot name
-// one, and a malformed header is refused.
+// one, and a malformed header is refused from any caller, as core/authorship.py author_from
+// refuses it before the caller is read.
 func TestTheAgentsLinkNamesTheAgent(t *testing.T) {
 	a := newFileApp(t)
+	person := a.caller
 	a.header = http.Header{}
 	a.header.Set("X-ScadBuddy-Agent-Author", "token:p1")
 	a.header.Set("X-ScadBuddy-Agent-Author-Session", "s-1")
@@ -241,23 +243,49 @@ func TestTheAgentsLinkNamesTheAgent(t *testing.T) {
 	if code != 200 || by["kind"] != "browser" || by["principal"] != nil {
 		t.Errorf("another service's: %d %v", code, body)
 	}
-	// A malformed header from the agent is a 400 that writes nothing.
+	// A malformed header, an empty one included, is a 400 that writes nothing, from any
+	// caller.
 	a.put("373", `{"library_file_id": null}`)
-	a.caller = auth.Caller{Kind: auth.KindService, Service: &auth.Service{Caller: "agent"}}
-	for name, value := range map[string]string{
-		"X-ScadBuddy-Agent-Author":         "token p1",
-		"X-ScadBuddy-Agent-Author-Session": "s.1",
-		"X-ScadBuddy-Flow-Run":             "run/1",
-	} {
-		a.header = http.Header{}
-		a.header.Set("X-ScadBuddy-Agent-Author", "token:p1")
-		a.header.Set(name, value)
-		if code, body := a.put("373", `{"library_file_id": 1000000001}`); code != 400 || body["reason"] != "invalid_author" {
-			t.Errorf("malformed %s: %d %v", name, code, body)
+	callers := map[string]auth.Caller{
+		"a person":        person,
+		"the agent":       {Kind: auth.KindService, Service: &auth.Service{Caller: "agent"}},
+		"another service": {Kind: auth.KindService, Service: &auth.Service{Caller: "projects"}},
+	}
+	for who, caller := range callers {
+		a.caller = caller
+		for name, value := range map[string]string{
+			"X-ScadBuddy-Agent-Author":         "token p1",
+			"X-ScadBuddy-Agent-Tool":           "a tool",
+			"X-ScadBuddy-Agent-Author-Session": "s.1",
+			"X-ScadBuddy-Flow-Run":             "",
+		} {
+			a.header = http.Header{}
+			a.header.Set("X-ScadBuddy-Agent-Author", "token:p1")
+			a.header.Set(name, value)
+			if code, body := a.put("373", `{"library_file_id": 1000000001}`); code != 400 || body["reason"] != "invalid_author" {
+				t.Errorf("%s, malformed %s: %d %v", who, name, code, body)
+			}
 		}
 	}
 	if n := a.count(`SELECT count(*) FROM library_file_associations`); n != 0 {
 		t.Errorf("a malformed header wrote %d rows", n)
+	}
+	// A tool alone labels nothing, so it is not read; a session alone names the agent.
+	a.caller = callers["the agent"]
+	a.header = http.Header{}
+	a.header.Set("X-ScadBuddy-Agent-Tool", "a tool")
+	code, body = a.put("373", `{"library_file_id": 1000000001}`)
+	by, _ = linked(body)["linked_by"].(map[string]any)
+	if code != 200 || by["kind"] != "browser" {
+		t.Errorf("a tool alone: %d %v", code, body)
+	}
+	a.put("373", `{"library_file_id": null}`)
+	a.header = http.Header{}
+	a.header.Set("X-ScadBuddy-Agent-Author-Session", "s-2")
+	code, body = a.put("373", `{"library_file_id": 1000000001}`)
+	by, _ = linked(body)["linked_by"].(map[string]any)
+	if code != 200 || by["kind"] != "agent" || by["principal"] != nil || by["session"] != "s-2" {
+		t.Errorf("a session alone: %d %v", code, body)
 	}
 }
 
@@ -313,4 +341,8 @@ func TestTheRecordedFileIsLinkableOnlyWhenAPutTakesIt(t *testing.T) {
 	linkable("a trashed file", false)
 	a.exec(`UPDATE library_files SET deleted_at = NULL WHERE id = $1`, fileA)
 	linkable("the live file", true)
+	// On another backend a PUT links nothing (409 library_not_native), so the file is not
+	// offered.
+	a.exec(`UPDATE settings SET value = '"bambuddy"' WHERE name = 'library_backend'`)
+	linkable("another backend", false)
 }

@@ -65,9 +65,9 @@ function printLink(archiveId: number): PrintLibraryFile {
   }
 }
 
-/** Core's `recorded_linkable`: a native file, not in the trash, that is not a print run's copy. */
+/** Core's `recorded_linkable`: a native file, not in the trash, that is not a print run's copy, while the library is native. */
 function recordedLinkable(fileId: number | null): boolean {
-  if (fileId === null || !isNativeFileId(fileId)) return false
+  if (!printLinkNative || fileId === null || !isNativeFileId(fileId)) return false
   const file = mockLibraryFile(fileId)
   return file !== undefined && !file.per_print
 }

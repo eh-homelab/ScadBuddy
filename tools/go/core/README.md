@@ -1762,7 +1762,8 @@ linked_at, linked_by}`, or null when no file is linked or the linked file is in 
 `recorded_library_file_id` is the file the print's owning `print_links` row names
 (`library:<id>`), in the owner order of `backend/scadbuddy/bambuddy/print_links.py`
 `_OWNER_ORDER`; null for a print of an output or a model. `recorded_linkable` says whether a
-PUT may link that file (native, not in the trash, not the copy one print run laid out); the
+PUT may link that file (native, not in the trash, not the copy one print run laid out, while
+`library_backend` is `native`); the
 page offers it as the suggestion only then. `native` says whether
 `library_backend` is `native`, the only backend whose files a PUT links; a link made before
 stays readable and removable on another.
@@ -1772,8 +1773,9 @@ any file linked before, and null removes the link. A PUT sent again writes nothi
 link keeps its id, time and author. `linked_by` is the browser's person, or `agent` with
 the principal of `X-ScadBuddy-Agent-Author` (and its session and flow run) when the agent's
 service credential sends that header (`auth/authorship_rule.py`: the agent's headers stand);
-from any other caller the headers name no author. A malformed header from the agent is a 400
-`invalid_author`. Refusals: 422 for a body that is not that shape or a bad
+from any other caller the headers name no author. A malformed header, an empty one included,
+is a 400 `invalid_author` from any caller, as `core/authorship.py` `author_from` refuses it
+before the caller is read; a tool header alone names no author and is not read. Refusals: 422 for a body that is not that shape or a bad
 `archive_id`; 404 `print_not_found` when no `print_links` row names the archive; 409
 `library_not_native` while `library_backend` is not `native`; 422 `library_file_not_found`
 for an id below the native base, a file that does not exist or one in the trash; 422
