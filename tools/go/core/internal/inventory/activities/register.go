@@ -49,6 +49,14 @@ func byName(a *Activities) map[string]any {
 		"inventory.Recost":         a.Recost,
 		"inventory.Repoint":        a.Repoint,
 
+		"inventory.MoveKindCreate":  a.MoveKindCreate,
+		"inventory.MoveKindUpdate":  a.MoveKindUpdate,
+		"inventory.MoveKindArchive": a.MoveKindArchive,
+		"inventory.MoveKindRestore": a.MoveKindRestore,
+		"inventory.LotMove":         a.LotMove,
+		"inventory.UnitMove":        a.UnitMove,
+		"inventory.ItemMove":        a.ItemMove,
+
 		"inventory.SupplierCreate":       a.SupplierCreate,
 		"inventory.SupplierUpdate":       a.SupplierUpdate,
 		"inventory.SupplierLinkBambuddy": a.SupplierLinkBambuddy,

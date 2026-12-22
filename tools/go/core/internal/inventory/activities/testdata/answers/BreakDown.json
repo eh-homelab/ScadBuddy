@@ -36,6 +36,7 @@
       "amount_minor": "-490",
       "at": "2026-11-26T12:00:00Z",
       "cost_unknown": false,
+      "details": {},
       "entity_id": null,
       "id": "00000000-0000-4000-8000-000000000004",
       "item_id": "00000000-0000-4000-8000-000000000005",
@@ -48,6 +49,8 @@
       "production_run_id": null,
       "qty": "-1",
       "reason": "",
+      "replaces_lot_id": null,
+      "replaces_unit_id": null,
       "reverses_move_id": null,
       "unit_cost_minor": "490",
       "unit_id": null
@@ -62,6 +65,7 @@
       "amount_minor": "490",
       "at": "2026-11-26T12:00:00Z",
       "cost_unknown": false,
+      "details": {},
       "entity_id": null,
       "id": "00000000-0000-4000-8000-000000000006",
       "item_id": "00000000-0000-4000-8000-000000000002",
@@ -74,6 +78,8 @@
       "production_run_id": null,
       "qty": "49",
       "reason": "",
+      "replaces_lot_id": null,
+      "replaces_unit_id": null,
       "reverses_move_id": null,
       "unit_cost_minor": "10",
       "unit_id": null

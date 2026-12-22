@@ -52,6 +52,108 @@ type Move struct {
 	PrintRunID      *string         `json:"print_run_id"`
 	EntityID        *string         `json:"entity_id"`
 	Actor           json.RawMessage `json:"actor"`
+	// Details are the move's values of its kind's fields, and ReplacesLotID or
+	// ReplacesUnitID the stock an in move replaces (#7925).
+	Details        json.RawMessage `json:"details"`
+	ReplacesLotID  *string         `json:"replaces_lot_id"`
+	ReplacesUnitID *string         `json:"replaces_unit_id"`
+}
+
+// MoveKind is models.py MoveKind: a kind of stock move, configured at runtime (#7925). A
+// system kind is one the code writes; any other is recorded through the move routes.
+type MoveKind struct {
+	ID         string          `json:"id"`
+	Label      string          `json:"label"`
+	Effect     *string         `json:"effect"`
+	Tracking   []string        `json:"tracking"`
+	KindIDs    []string        `json:"kind_ids"`
+	Fields     json.RawMessage `json:"fields"`
+	UnitStatus *string         `json:"unit_status"`
+	Builtin    bool            `json:"builtin"`
+	System     bool            `json:"system"`
+	ArchivedAt *time.Time      `json:"archived_at"`
+	CreatedAt  time.Time       `json:"created_at"`
+	UpdatedAt  time.Time       `json:"updated_at"`
+}
+
+// UnitStatusKind is models.py UnitStatusKind: a status a unit can take.
+type UnitStatusKind struct {
+	ID      string `json:"id"`
+	Label   string `json:"label"`
+	Builtin bool   `json:"builtin"`
+}
+
+// MoveKindList is models.py MoveKindList: the move kinds and the unit statuses.
+type MoveKindList struct {
+	Kinds    []MoveKind       `json:"kinds"`
+	Statuses []UnitStatusKind `json:"statuses"`
+}
+
+// MoveKindInput is models.py MoveKindInput. UnitStatus names the status an out move gives a
+// unit; a status that does not exist yet is made, labelled UnitStatusLabel (the kind's
+// label when absent).
+type MoveKindInput struct {
+	ID              string          `json:"id"`
+	Label           string          `json:"label"`
+	Effect          string          `json:"effect"`
+	Tracking        []string        `json:"tracking,omitempty"`
+	KindIDs         []string        `json:"kind_ids,omitempty"`
+	Fields          json.RawMessage `json:"fields,omitempty"`
+	UnitStatus      *string         `json:"unit_status,omitempty"`
+	UnitStatusLabel *string         `json:"unit_status_label,omitempty"`
+}
+
+// MoveKindPatch is models.py MoveKindPatch: an absent field keeps its value; kind_ids null
+// makes the kind apply to every item kind.
+type MoveKindPatch struct {
+	Label           *string         `json:"label,omitempty"`
+	Tracking        []string        `json:"tracking,omitempty"`
+	KindIDs         Opt[[]string]   `json:"kind_ids,omitzero"`
+	Fields          json.RawMessage `json:"fields,omitempty"`
+	UnitStatus      *string         `json:"unit_status,omitempty"`
+	UnitStatusLabel *string         `json:"unit_status_label,omitempty"`
+}
+
+// MoveOut is models.py MoveOut: an out move of a configured kind on a lot (Qty, all of
+// the lot when absent) or a unit (no Qty).
+type MoveOut struct {
+	Kind    string          `json:"kind"`
+	Qty     *Decimal        `json:"qty,omitempty"`
+	At      *time.Time      `json:"at,omitempty"`
+	Note    string          `json:"note,omitempty"`
+	Details json.RawMessage `json:"details,omitempty"`
+}
+
+// MoveIn is models.py MoveIn: an in move of a configured kind on an item, which makes a
+// new lot (Qty) or new units (Count, or one per ReplacesUnitIDs). Replaced stock gives its
+// cost; else UnitCostMinor, or unknown.
+type MoveIn struct {
+	Kind            string          `json:"kind"`
+	Qty             *Decimal        `json:"qty,omitempty"`
+	Count           *int            `json:"count,omitempty"`
+	UnitCostMinor   *Decimal        `json:"unit_cost_minor,omitempty"`
+	LocationID      *string         `json:"location_id,omitempty"`
+	At              *time.Time      `json:"at,omitempty"`
+	Note            string          `json:"note,omitempty"`
+	Details         json.RawMessage `json:"details,omitempty"`
+	ReplacesLotID   *string         `json:"replaces_lot_id,omitempty"`
+	ReplacesUnitIDs []string        `json:"replaces_unit_ids,omitempty"`
+}
+
+// MoveInResult is models.py MoveInResult: the lot or the units an in move made, and its
+// moves.
+type MoveInResult struct {
+	Lot   *Lot   `json:"lot"`
+	Units []Unit `json:"units"`
+	Moves []Move `json:"moves"`
+}
+
+// MoveOutResult is models.py MoveOutResult: the lot or the unit after an out move, and the
+// move.
+type MoveOutResult struct {
+	Lot  *Lot  `json:"lot"`
+	Unit *Unit `json:"unit"`
+	Move Move  `json:"move"`
 }
 
 // ReceiveLot is models.py ReceiveLot: the cost is unit_cost_minor or total_cost_minor (for

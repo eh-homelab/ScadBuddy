@@ -119,9 +119,25 @@ export function arrivedAt(day: string, now = new Date()): { received_at?: string
   return at ? { received_at: at } : {}
 }
 
-export const STATUS_LABELS: Record<UnitStatus, string> = { in_stock: 'In stock', in_service: 'In service', retired: 'Retired', scrapped: 'Scrapped', sold: 'Sold', ended: 'Ended' }
+export const STATUS_LABELS: Record<SettableStatus | 'ended', string> = { in_stock: 'In stock', in_service: 'In service', retired: 'Retired', scrapped: 'Scrapped', sold: 'Sold', ended: 'Ended' }
 /** The statuses a person can choose, as `STATUS_LABELS` orders them. */
-export const SETTABLE_STATUSES = (Object.keys(STATUS_LABELS) as UnitStatus[]).filter((status): status is SettableStatus => status !== 'ended')
+export const SETTABLE_STATUSES = (Object.keys(STATUS_LABELS) as (keyof typeof STATUS_LABELS)[]).filter((status): status is SettableStatus => status !== 'ended')
+
+/** Whether a unit's status is one a person can choose (a move of a configured kind sets others, #7925). */
+export function isSettable(status: UnitStatus): status is SettableStatus {
+  return (SETTABLE_STATUSES as string[]).includes(status)
+}
+
+/** An id such as `returned` or `lent_out` as words, for a status or a kind of move the page has no label for. */
+export function idText(id: string): string {
+  const words = id.replace(/_/g, ' ')
+  return words.charAt(0).toUpperCase() + words.slice(1)
+}
+
+/** A unit's status as words (#7925: a configured kind's status reads by its id). */
+export function statusText(status: UnitStatus): string {
+  return Object.hasOwn(STATUS_LABELS, status) ? STATUS_LABELS[status as keyof typeof STATUS_LABELS] : idText(status)
+}
 
 /** The newest offer price in the shop's currency: what "Receive" prefills from (Ruling 4). */
 export function pricedOffer(offers: Offer[], currency: string | null): Offer | undefined {

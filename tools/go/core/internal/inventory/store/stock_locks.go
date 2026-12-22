@@ -129,6 +129,19 @@ type move struct {
 	OrderID, OrderItemID, EntityID *string
 	At                             *time.Time
 	By                             json.RawMessage
+	// Details are a configured kind's field values (#7925), and ReplacesLot or
+	// ReplacesUnit the stock an in move replaces.
+	Details                   json.RawMessage
+	ReplacesLot, ReplacesUnit *string
+}
+
+// details is raw as a jsonb argument, or nil (the column's default) when it is empty.
+func details(raw json.RawMessage) *string {
+	if len(raw) == 0 {
+		return nil
+	}
+	s := string(raw)
+	return &s
 }
 
 func (m move) write(ctx context.Context, tx pgx.Tx) (wire.Move, error) {
@@ -136,13 +149,21 @@ func (m move) write(ctx context.Context, tx pgx.Tx) (wire.Move, error) {
 	if err != nil {
 		return wire.Move{}, err
 	}
+	args := []any{m.At, m.Item, m.Lot, m.Unit, m.Kind, arg(m.Qty), arg(m.Cost), arg(amt), m.Unknown, m.Review,
+		m.Reverses, m.Reason, m.OrderID, m.OrderItemID, m.EntityID, string(m.By)}
+	// A move of a kind the code writes names none of #7925's columns, so a core that starts
+	// before the API has applied MoveKindsMigration still writes it.
+	columns, values, returning := "", "", baseMoveColumns+`, '{}'::jsonb, NULL::text, NULL::text`
+	if len(m.Details) > 0 || m.ReplacesLot != nil || m.ReplacesUnit != nil {
+		columns, values, returning = ", details, replaces_lot_id, replaces_unit_id",
+			", coalesce($17::jsonb, '{}'), $18::uuid, $19::uuid", moveColumns
+		args = append(args, details(m.Details), m.ReplacesLot, m.ReplacesUnit)
+	}
 	out, err := scanMove(tx.QueryRow(ctx, `INSERT INTO stock_moves (at, item_id, lot_id, unit_id, kind, qty,
 		unit_cost_minor, amount_minor, cost_unknown, needs_review, reverses_move_id, reason, order_id, order_item_id,
-		entity_id, actor) VALUES (coalesce($1::timestamptz, clock_timestamp()), $2::uuid, $3::uuid, $4::uuid, $5,
-		$6::numeric, $7::numeric, $8::numeric, $9, $10, $11::uuid, $12, $13, $14, $15::uuid, $16::jsonb)
-		RETURNING `+moveColumns,
-		m.At, m.Item, m.Lot, m.Unit, m.Kind, arg(m.Qty), arg(m.Cost), arg(amt), m.Unknown, m.Review, m.Reverses,
-		m.Reason, m.OrderID, m.OrderItemID, m.EntityID, string(m.By)))
+		entity_id, actor`+columns+`) VALUES (coalesce($1::timestamptz, clock_timestamp()), $2::uuid, $3::uuid, $4::uuid,
+		$5, $6::numeric, $7::numeric, $8::numeric, $9, $10, $11::uuid, $12, $13, $14, $15::uuid, $16::jsonb`+values+`)
+		RETURNING `+returning, args...))
 	if err != nil {
 		return wire.Move{}, err
 	}

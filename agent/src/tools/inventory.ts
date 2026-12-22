@@ -650,7 +650,8 @@ export const inventoryTools = [
     label: 'List stock moves',
     description:
       'Stock moves matching every filter given, newest first, up to `limit` (50 when absent, at most 1000): `receive`, ' +
-      '`use`, `return`, `adjust`, `sell`, `retire`, `scrap`, ... `qty` below 0 takes stock. Each holds its cost when it ' +
+      '`use`, `return`, `adjust`, `sell`, `retire`, `scrap`, and the kinds inventory_move_kind_list lists (`returned`, ' +
+      "`replaced`, ...), with their `details` and the stock they replace. `qty` below 0 takes stock. Each holds its cost when it " +
       'was written (`unit_cost_minor`, `amount_minor`), a snapshot; `cost_unknown` when that cost was unknown, ' +
       '`needs_review` for a take past the stock on hand. `order_item_id` gives the parts an order item took and gave back.' +
       INVENTORY_UI_PATH_NOTE,
@@ -665,6 +666,157 @@ export const inventoryTools = [
     source: SOURCE,
     routes: ['GET /api/v1/inventory/moves'],
     handler: async (query, { backend }) => answer(await ok(backend.GET('/api/v1/inventory/moves', { params: { query } }), 'list the stock moves')),
+  }),
+  defineTool({
+    name: 'inventory_move_kind_list',
+    label: 'List the kinds of stock move',
+    description:
+      'The kinds of stock move, and the statuses a unit can take. A `system` kind is one ScadBuddy writes itself ' +
+      '(`receive`, `use`, `return`, `adjust`, `sell`, `retire`, `scrap`, ...), never recorded by hand. Any other kind is ' +
+      'recorded with inventory_move_record: `effect` `out` takes stock (from a lot, or a unit in stock, which takes the ' +
+      "kind's `unit_status`), `in` brings new stock. `tracking` says whether it applies to lots, units or both; " +
+      "`kind_ids` limits it to those item kinds and their descendants (null: every kind). `fields` is a JSON Schema of " +
+      "a move's `details`. Built in: `returned` (out: stock goes back to its supplier) and `replaced` (in: a " +
+      "replacement arrives). With `archived`, archived kinds too. With `move_kind_id`, that kind only." +
+      INVENTORY_UI_PATH_NOTE,
+    input: z.object({ move_kind_id: kindId.optional().describe('One kind of move: `returned`, ...'), archived: z.boolean().default(false) }),
+    risk: 'read',
+    source: SOURCE,
+    routes: ['GET /api/v1/inventory/move-kinds', 'GET /api/v1/inventory/move-kinds/{move_kind_id}'],
+    handler: async ({ move_kind_id, archived }, { backend }) => {
+      if (move_kind_id !== undefined) {
+        return answer(await ok(backend.GET('/api/v1/inventory/move-kinds/{move_kind_id}', { params: { path: { move_kind_id } } }), `read the kind of move ${move_kind_id}`))
+      }
+      return answer(await ok(backend.GET('/api/v1/inventory/move-kinds', { params: { query: { archived } } }), 'list the kinds of stock move'))
+    },
+  }),
+  defineTool({
+    name: 'inventory_move_kind_upsert',
+    label: 'Add or edit a kind of stock move',
+    description:
+      'Add a kind of stock move (`create: true`, with `label` and `effect`), or edit one: only the `fields` given ' +
+      "change; a kind's id and effect never change, and `kind_ids: null` makes it apply to every item kind. An `out` " +
+      'kind that tracks units names the `unit_status` a unit takes; a status that does not exist yet is made, labelled ' +
+      "`unit_status_label` (the kind's label when absent); a kind that tracks no units, and an `in` kind, take none " +
+      "(422 `bad_input`). `fields` is a JSON Schema of a move's `details`, in the " +
+      'subset entity_property_schema_set lists (422 `bad_property_schema` outside it). `archived: true` archives it, ' +
+      '`false` restores it. 409 `move_kind_exists` for an id in use, `move_kind_system` for a kind ScadBuddy writes ' +
+      'itself. Only what the user says. Writes ScadBuddy only.' +
+      INVENTORY_UI_PATH_NOTE,
+    input: z.object({
+      move_kind_id: kindId.describe('The kind of move: `returned`, `lent_out`, ... `^[a-z][a-z0-9_]{0,39}$`'),
+      create: z.boolean().default(false).describe('Add the kind `move_kind_id`'),
+      fields: z
+        .object({
+          label: z.string().min(1).max(100).refine(noNul, 'no U+0000').optional(),
+          effect: z.enum(['in', 'out']).optional().describe('Only when it is added'),
+          tracking: z.array(z.enum(['lot', 'unit'])).min(1).max(2).optional(),
+          kind_ids: z.array(kindId).min(1).max(50).nullable().optional(),
+          fields: z.record(z.string(), z.unknown()).optional().describe("A JSON Schema of a move's `details`"),
+          unit_status: kindId.optional(),
+          unit_status_label: z.string().min(1).max(100).refine(noNul, 'no U+0000').optional(),
+        })
+        .default({}),
+      archived: z.boolean().optional(),
+    }),
+    risk: 'write',
+    source: SOURCE,
+    routes: [
+      'POST /api/v1/inventory/move-kinds',
+      'PATCH /api/v1/inventory/move-kinds/{move_kind_id}',
+      'POST /api/v1/inventory/move-kinds/{move_kind_id}/archive',
+      'POST /api/v1/inventory/move-kinds/{move_kind_id}/restore',
+    ],
+    summarize: ({ move_kind_id, create, archived }) =>
+      `${create ? 'Add' : 'Edit'} the kind of stock move ${move_kind_id}${archived === true ? ' and archive it' : archived === false ? ' and restore it' : ''}`,
+    handler: async ({ move_kind_id, create, fields, archived }, { backend, callKey }) => {
+      const path = { params: { path: { move_kind_id } } }
+      let row: unknown
+      if (create) {
+        const { label, effect, ...rest } = fields
+        if (label === undefined || effect === undefined) throw new ToolError('a new kind of move needs `label` and `effect`')
+        if (archived === false) throw new ToolError('a new kind is not archived: leave out `archived: false`')
+        const body = { ...changes(rest), id: move_kind_id, label, effect, kind_ids: rest.kind_ids ?? undefined }
+        row = await wrote(backend.POST('/api/v1/inventory/move-kinds', { body, ...keyed(callKey, 'add') }), `add the kind of move ${move_kind_id}`)
+      } else {
+        if (fields.effect !== undefined) throw new ToolError("a kind's effect never changes: leave out `effect`")
+        const { effect: _effect, ...rest } = fields
+        if (!empty(rest)) {
+          row = await wrote(
+            backend.PATCH('/api/v1/inventory/move-kinds/{move_kind_id}', { ...path, body: changes(rest), ...keyed(callKey, 'edit') }),
+            `edit the kind of move ${move_kind_id}`,
+          )
+        } else if (archived === undefined) {
+          throw new ToolError('nothing to change: give `fields`, `archived` or `create`')
+        }
+      }
+      if (isRunning(row)) return answer(row)
+      if (archived === true) row = await wrote(backend.POST('/api/v1/inventory/move-kinds/{move_kind_id}/archive', { ...path, ...keyed(callKey, 'archive') }), `archive the kind of move ${move_kind_id}`)
+      if (archived === false) row = await wrote(backend.POST('/api/v1/inventory/move-kinds/{move_kind_id}/restore', { ...path, ...keyed(callKey, 'restore') }), `restore the kind of move ${move_kind_id}`)
+      return answer(row)
+    },
+  }),
+  defineTool({
+    name: 'inventory_move_record',
+    label: 'Record a stock move of a configured kind',
+    description:
+      'Record a move of a kind inventory_move_kind_list lists (not a `system` one). An `out` kind takes stock: with ' +
+      "`lot_id`, `qty` of the lot (all it has on hand when absent) at the lot's cost; with `unit_id`, the unit (-1 at " +
+      "its cost), which takes the kind's status (409 `unit_not_in_stock` for a unit out of stock). An `in` kind brings " +
+      'stock to `item_id`: a new lot of `qty`, `count` new units (one when absent), or one unit per ' +
+      "`replaces_unit_ids`. Stock it replaces (`replaces_lot_id`, `replaces_unit_ids`, the item's own) gives the new " +
+      "stock its cost and place, so a like-for-like swap keeps the stock's value; else `unit_cost_minor` in the shop's " +
+      'currency, or a cost unknown. A returned-and-replaced pack is a `returned` move of what went back, then a ' +
+      '`replaced` move that names it. `details` must fit the kind\'s `fields` (422 `bad_move_details`). `at` (ISO 8601 ' +
+      'with a time zone) back-dates it, never before the stock\'s last move. 409 `move_kind_archived`, ' +
+      '`move_kind_not_applicable` (its tracking or item kinds), `wrong_effect` (an `in` kind on a lot or unit, or an ' +
+      '`out` kind on an item). Only what the user says. Writes ScadBuddy only.' +
+      INVENTORY_UI_PATH_NOTE,
+    input: z.object({
+      kind: kindId.describe('The kind of move, as inventory_move_kind_list gives it: `returned`, `replaced`, ...'),
+      lot_id: lotId.optional().describe('An `out` move: the lot it takes from'),
+      unit_id: unitId.optional().describe('An `out` move: the unit it takes'),
+      item_id: itemId.optional().describe('An `in` move: the item it brings stock to'),
+      qty: positive.optional(),
+      count: z.number().int().min(1).max(100).optional().describe('An `in` move on a unit item: how many units'),
+      unit_cost_minor: decimal.optional().describe("An `in` move: the cost in minor units of the shop's currency"),
+      location_id: locationId.optional(),
+      replaces_lot_id: lotId.optional(),
+      replaces_unit_ids: z.array(unitId).min(1).max(100).optional(),
+      details: z.record(z.string(), z.unknown()).optional().describe("Fits the kind's `fields`"),
+      note: note.optional(),
+      at: z.iso.datetime({ offset: true }).optional(),
+    }),
+    risk: 'write',
+    source: SOURCE,
+    routes: ['POST /api/v1/inventory/lots/{lot_id}/moves', 'POST /api/v1/inventory/units/{unit_id}/moves', 'POST /api/v1/inventory/items/{item_id}/moves'],
+    summarize: ({ kind, lot_id, unit_id, item_id }) =>
+      `Record a ${kind} move of ${lot_id ? `lot ${lot_id}` : unit_id ? `unit ${unit_id}` : `inventory item ${item_id}`}`,
+    handler: async ({ kind, lot_id, unit_id, item_id, qty, count, unit_cost_minor, location_id, replaces_lot_id, replaces_unit_ids, details, note, at }, { backend, callKey }) => {
+      const common = changes({ kind, at, note, details })
+      const target = oneOf({ lot_id, unit_id, item_id })
+      const inOnly = { count, unit_cost_minor, location_id, replaces_lot_id, replaces_unit_ids }
+      if (target !== 'item_id' && !empty(inOnly)) {
+        throw new ToolError('`count`, `unit_cost_minor`, `location_id` and what it replaces are for an `in` move on `item_id`')
+      }
+      if (target === 'unit_id' && qty !== undefined) throw new ToolError('a move of a unit takes no `qty`')
+      if (target === 'lot_id') {
+        return answer(
+          await wrote(backend.POST('/api/v1/inventory/lots/{lot_id}/moves', { params: { path: { lot_id: lot_id! } }, body: { ...common, kind, ...changes({ qty }) }, ...keyed(callKey, 'move') }), `record a ${kind} move of lot ${lot_id}`),
+        )
+      }
+      if (target === 'unit_id') {
+        return answer(
+          await wrote(backend.POST('/api/v1/inventory/units/{unit_id}/moves', { params: { path: { unit_id: unit_id! } }, body: { ...common, kind }, ...keyed(callKey, 'move') }), `record a ${kind} move of unit ${unit_id}`),
+        )
+      }
+      return answer(
+        await wrote(
+          backend.POST('/api/v1/inventory/items/{item_id}/moves', { params: { path: { item_id: item_id! } }, body: { ...common, kind, ...changes({ qty, ...inOnly }) }, ...keyed(callKey, 'move') }),
+          `record a ${kind} move of item ${item_id}`,
+        ),
+      )
+    },
   }),
   defineTool({
     name: 'inventory_move_use',

@@ -510,7 +510,8 @@ kg. A cost of 10^8 or more is 422 `cost_too_high`. `/api/v1/filament/metrics/pur
 A **lot** (`stock_lots`) is a batch of a `lot` item: a received quantity, an `on_hand` that
 the moves derive, a unit cost, a cost currency and an origin. `on_hand` may go below zero
 (spec §6.6). A **unit** (`stock_units`) is one thing of a `unit` item: a serial, a status
-(`in_stock`, `in_service`, `retired`, `scrapped`, `sold`), a cost and a service life.
+(a row of `stock_unit_statuses`: `in_stock`, `in_service`, `retired`, `scrapped`, `sold`,
+`ended`, `returned`, and any an out move kind adds), a cost and a service life.
 Install, value over life and printers as units are phase 4 (#7069); the columns exist.
 
 Since #6949 K1 (Task 16) Python writes no stock row. scadbuddy-core (Go) writes every lot,
@@ -588,6 +589,29 @@ for a unit of a kind under `printer`, or one that already names a printer.
   counted 409 `step_not_applicable`; more than the lot holds is 422
   `bad_quantity`, and an empty lot is 409 `lot_empty` (`store/break_down.go`). A unit source
   is not broken down.
+- **Kinds of move (#7925).** A move's `kind` is a row of `stock_move_kinds`
+  (`GET /inventory/move-kinds`, with every status a unit can take, `stock_unit_statuses`).
+  A `system` kind is one the code writes (`receive`, `use`, `return`, `adjust`, `produce`,
+  `transfer`, `sell`, `retire`, `scrap`, `break_down`). The others are recorded through the
+  move routes, and two are built in: `returned` (out: stock goes back to its supplier; a unit
+  takes the status `returned`) and `replaced` (in: a replacement arrives). People add more
+  (`POST /inventory/move-kinds`, `PATCH`, `…/archive`, `…/restore`; activities
+  `inventory.MoveKindCreate` to `…MoveKindRestore`): an `effect` `in` or `out`, a `tracking`
+  (`lot`, `unit` or both), the item kinds it applies to (`kind_ids`, with their
+  descendants), the `unit_status` an out kind that tracks units gives a unit (a new status
+  is made; any other kind takes none), and
+  `fields`, a JSON Schema of a move's `details` in the subset an item kind's
+  `attribute_schema` takes. `POST /inventory/lots/{id}/moves` (`inventory.LotMove`) takes
+  `qty` of a lot out (all of it when absent) at the lot's cost; `POST
+  /inventory/units/{id}/moves` (`inventory.UnitMove`) takes a unit in stock out (-1 at its
+  cost) and gives it the kind's status; `POST /inventory/items/{id}/moves`
+  (`inventory.ItemMove`) brings a new lot or new units in, of origin `move`. Stock an in move
+  replaces (`replaces_lot_id`, `replaces_unit_ids`, the item's own) gives the new stock its
+  cost and place, so a like-for-like swap keeps the stock's value; the move names it in
+  `replaces_lot_id` or `replaces_unit_id`. `at` back-dates a move, never before the stock's
+  last move. The refusals: 409 `move_kind_system`, `move_kind_archived`, `wrong_effect`,
+  `move_kind_not_applicable`, `unit_not_in_stock`; 422 `bad_move_details`
+  (`store/move_kinds.go`).
 - **The open lock and the lock order.** Two callers that both find no lot must not both open
   one. Every lot insert (`receive_in`, `_open_lots`) first takes a transaction advisory lock
   on the item (`_open_lock`, `python_stock.py:666`). `lock_items` takes, for each item in
@@ -601,8 +625,9 @@ for a unit of a kind under `printer`, or one that already names a printer.
   An `each` item takes whole numbers only.
 
 Routes: `GET/POST /inventory/items/{id}/lots`, `GET/PATCH /inventory/lots/{id}`, `POST
-.../adjust`, `POST .../recost`, `POST .../break-down`, `POST /inventory/items/{id}/use`, `.../count`, the same for
-units with `POST /inventory/units/{id}/status`, and `GET /inventory/moves`
+.../adjust`, `POST .../recost`, `POST .../break-down`, `POST .../moves`, `POST /inventory/items/{id}/use`, `.../count`, `.../moves`, the same for
+units with `POST /inventory/units/{id}/status` and `.../moves`, `GET /inventory/moves`, and the kinds of move under
+`/inventory/move-kinds`
 (`api/inventory_stock.py`).
 
 ### Unknown and foreign costs
@@ -702,7 +727,7 @@ including `inventory_lot_recost` (Ruling 8). None reaches Bambuddy.
 | Purchasing reads | `purchasing_metrics`, `cost_per_unit` |
 | Lots | `inventory_lot_receive`, `inventory_lot_update`, `inventory_lot_recost`, `inventory_lot_break_down` |
 | Units | `inventory_unit_receive`, `inventory_term_receive`, `inventory_unit_update`, `inventory_unit_status` |
-| Moves | `inventory_move_list`, `inventory_move_use`, `inventory_move_count` |
+| Moves | `inventory_move_list`, `inventory_move_use`, `inventory_move_count`, `inventory_move_record`, `inventory_move_kind_list`, `inventory_move_kind_upsert` |
 | Operations | `inventory_operation_get` (reads a write that answered 202 "still working") |
 
 `invoice_confirm`, `invoice_amend` and `invoice_receive_owed` are `outward`: they make stock and
