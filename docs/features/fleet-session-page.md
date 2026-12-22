@@ -47,7 +47,12 @@ these tabs:
   offline.
 
 Above the tabs, the page shows where the session ran (each host's machine, directory, branch and
-head) and the `owner/repo#N` references it named, each linked to GitHub.
+head) and the `owner/repo#N` references it named, each linked to GitHub. For a machine where the
+session ended, it also shows whether the session is archived there and offers "Archive" or
+"Unarchive" ([#11414](https://github.com/eh-homelab/ScadBuddy/issues/11414)). The Fleet page's
+section "Ended sessions" lists the ended sessions of the person's machines with the same button,
+the ones not archived and the archived ones apart. The mark is ScadBuddy's own, per machine: it
+stops and deletes nothing, and it does not archive the session on claude.ai.
 
 ## How it works
 

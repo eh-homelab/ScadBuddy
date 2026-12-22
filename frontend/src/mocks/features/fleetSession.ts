@@ -3,6 +3,7 @@ import type { EditAt, SessionEvent, SessionFile, SessionHost, SessionRef, Sessio
 import { fleetSessionTopic } from '../../api/fleetSession'
 import { emitRealtime } from '../realtime'
 import { FLEET_SESSIONS, LAPTOP } from './fleet'
+import { archivedAt, hasEnded } from './fleetArchive'
 
 /**
  * #9414 — core's session page reads (`tools/go/core/internal/fleet/session.go`): the events of
@@ -74,6 +75,7 @@ const HOSTS: SessionHost[] = [
     credential_id: 'cred-home',
     credential: { id: 'cred-home', name: 'Home Max', kind: 'claude_login', last4: '7d1e' },
     live: true,
+    archived_at: null,
     first_seen: at(0),
     last_seen: at(9),
     rotations: [
@@ -203,7 +205,7 @@ export const handlers = [
     if (params.sessionId !== FLEET_SESSION_ID) return notFound()
     const left = pending
     pending = Math.max(0, pending - 1)
-    return HttpResponse.json({ session_id: FLEET_SESSION_ID, touches: left > 0 ? touches.slice(0, 1) : touches, more: false, refs: REFS, hosts: inTmux ? HOSTS : HOSTS.map((host) => ({ ...host, tmux_pane: null })), pending_chunks: left })
+    return HttpResponse.json({ session_id: FLEET_SESSION_ID, touches: left > 0 ? touches.slice(0, 1) : touches, more: false, refs: REFS, hosts: HOSTS.map((host) => ({ ...host, tmux_pane: inTmux ? host.tmux_pane : null, live: !hasEnded(FLEET_SESSION_ID, host.machine_id), archived_at: archivedAt(FLEET_SESSION_ID, host.machine_id) })), pending_chunks: left })
   }),
   http.get(`${base}/touches/edits`, ({ params, request }) => {
     if (params.sessionId !== FLEET_SESSION_ID) return notFound()

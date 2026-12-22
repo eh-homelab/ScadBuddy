@@ -4,6 +4,8 @@ import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 import { ApiError } from '../api/client'
 import { refusedForGood } from '../api/fleetTmux'
 import { resetRealtime } from '../lib/realtime'
+import { LAPTOP } from '../mocks/features/fleet'
+import { endFleetSession, endedSession } from '../mocks/features/fleetArchive'
 import { FLEET_SESSION_ID, addFleetSessionEdit, appendFleetSessionEvents, growFleetSessionFile, notInTmux, setPendingChunks } from '../mocks/features/fleetSession'
 import { notAPerson, paneCaptureViews, paneCaptures, putInTmux, refuseTmux, setFleetTmux, setPaneCapture, tmuxCommands } from '../mocks/features/fleetTmux'
 import { server } from '../mocks/server'
@@ -411,3 +413,21 @@ it('says when fleetd has not answered for a while', async () => {
   expect(await screen.findByText(/has not answered for 31 seconds: fleetd may be offline/, undefined, { timeout: 5_000 })).toBeInTheDocument()
   now.mockRestore()
 }, 15_000)
+
+it('archives a session that ended, and unarchives it (#11414)', async () => {
+  endFleetSession(endedSession(FLEET_SESSION_ID))
+  const { user } = open()
+  const name = `session ${FLEET_SESSION_ID.slice(0, 8)} on ${LAPTOP.hostname}`
+  await user.click(await screen.findByRole('button', { name: `Archive ${name}` }))
+  const back = await screen.findByRole('button', { name: `Unarchive ${name}` })
+  expect(screen.getByText(/^, archived /)).toBeInTheDocument()
+  await user.click(back)
+  expect(await screen.findByRole('button', { name: `Archive ${name}` })).toBeInTheDocument()
+  expect(screen.queryByText(/^, archived /)).not.toBeInTheDocument()
+})
+
+it('offers no archive while the session runs (#11414)', async () => {
+  open()
+  expect(await screen.findByText(', live')).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: /^(Una|A)rchive session/ })).not.toBeInTheDocument()
+})

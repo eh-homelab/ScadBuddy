@@ -4,9 +4,11 @@ import { expect, it, onTestFinished, vi } from 'vitest'
 import type { FleetRotation, FleetSession } from '../api/fleet'
 import { sendFleetText, spawnFleetSession } from '../api/fleetTmux'
 import { BUILDER, FLEET_ROTATIONS, FLEET_SESSIONS, LAPTOP, failNextContinue, reset as resetFleet, setFleetAbsent, setFleetRotations, setFleetSessions, setRotationsAbsent } from '../mocks/features/fleet'
+import { endFleetSession, endedSession, refuseEndedSessions, runAgain } from '../mocks/features/fleetArchive'
 import { ranFleetRescan, refuseFleetRescans } from '../mocks/features/fleetRescans'
 import { addKnownDir, ranTmuxCommand, refuseTmux, setFleetTmux, tmuxCommands } from '../mocks/features/fleetTmux'
 import { server } from '../mocks/server'
+import { ENDED_PAGE } from '../components/fleet/EndedSessions'
 import { renderPage } from '../test/utils'
 import { FLEET_POLL_MS, FleetPage, ROTATIONS_PAGE, SESSIONS_PAGE } from './FleetPage'
 
@@ -966,4 +968,69 @@ it('shows what fleetd did with /remote-control after a rotation (#9413)', async 
   const chips = await screen.findByRole('list', { name: 'Remote Control' })
   expect(within(chips).getByText(/Remote Control typed/)).toHaveTextContent('3c9bebac Remote Control typed')
   expect(within(chips).getByText(/Not in tmux/)).toHaveTextContent('c8b24e1d Not in tmux')
+})
+
+const endedRegion = async () => screen.findByRole('region', { name: 'Ended sessions' })
+
+it('archives an ended session and unarchives it from the archived list (#11414)', async () => {
+  const { user } = renderPage(<FleetPage />)
+  const region = await endedRegion()
+  const open = await within(region).findByRole('list', { name: 'Ended sessions, not archived' })
+  expect(rows(open).map(heading)).toEqual(['e1a7c0delabel-print', 'b0b5ca1e'])
+  const first = rows(open)[0]!
+  expect(within(first).getByText('Printed the large labels; the last plate still waits.')).toBeInTheDocument()
+  expect(within(first).getByRole('link', { name: 'e1a7c0de' })).toHaveAttribute('href', '/fleet/sessions/e1a7c0de-1111-4000-8000-000000000001')
+
+  await user.click(within(first).getByRole('button', { name: `Archive session e1a7c0de on ${LAPTOP.hostname}` }))
+  expect(await within(region).findByText('Session e1a7c0de is archived.')).toBeInTheDocument()
+  expect(rows(open).map(heading)).toEqual(['b0b5ca1e'])
+
+  await user.click(within(region).getByRole('tab', { name: 'Archived' }))
+  const archived = await within(region).findByRole('list', { name: 'Archived sessions' })
+  expect(rows(archived).map(heading)).toEqual(['e1a7c0delabel-print', '0ddba115dns-cleanup'])
+  await user.click(within(archived).getByRole('button', { name: `Unarchive session e1a7c0de on ${LAPTOP.hostname}` }))
+  expect(await within(region).findByText('Session e1a7c0de is no longer archived.')).toBeInTheDocument()
+  expect(rows(archived).map(heading)).toEqual(['0ddba115dns-cleanup'])
+})
+
+it('lists the ended sessions of the machine picked, and says when none is left (#11414)', async () => {
+  const { user } = renderPage(<FleetPage />)
+  const region = await endedRegion()
+  await within(region).findByText('e1a7c0de')
+  await user.click(screen.getByRole('button', { name: new RegExp(`^${BUILDER.hostname}`) }))
+  await waitFor(() => expect(within(region).queryByText('e1a7c0de')).not.toBeInTheDocument())
+  await user.click(await within(region).findByRole('button', { name: `Archive session b0b5ca1e on ${BUILDER.hostname}` }))
+  expect(await within(region).findByText('No ended session is left to archive.')).toBeInTheDocument()
+})
+
+it('says why core refused to archive a session that runs again, and keeps its row (#11414)', async () => {
+  const { user } = renderPage(<FleetPage />)
+  const region = await endedRegion()
+  const button = await within(region).findByRole('button', { name: `Archive session e1a7c0de on ${LAPTOP.hostname}` })
+  runAgain('e1a7c0de-1111-4000-8000-000000000001')
+  await user.click(button)
+  expect(await within(region).findByRole('alert')).toHaveTextContent('the session still runs on that machine')
+  expect(within(region).getByText('e1a7c0de')).toBeInTheDocument()
+})
+
+it('shows more ended sessions on demand (#11414)', async () => {
+  for (let i = 0; i < ENDED_PAGE; i++) endFleetSession(endedSession(`f${String(i).padStart(7, '0')}-0000-4000-8000-000000000000`))
+  const { user } = renderPage(<FleetPage />)
+  const region = await endedRegion()
+  const list = await within(region).findByRole('list', { name: 'Ended sessions, not archived' })
+  expect(rows(list)).toHaveLength(ENDED_PAGE)
+  await user.click(within(region).getByRole('button', { name: 'Show more ended sessions' }))
+  await waitFor(() => expect(rows(list)).toHaveLength(ENDED_PAGE + 2))
+  expect(within(region).queryByRole('button', { name: 'Show more ended sessions' })).not.toBeInTheDocument()
+})
+
+it('asks a caller that is no person to sign in for the ended sessions, and shows no section where core has no route (#11414)', async () => {
+  refuseEndedSessions(403)
+  const view = renderPage(<FleetPage />)
+  expect(await within(await endedRegion()).findByText(/^Sign in to ScadBuddy yourself/)).toBeInTheDocument()
+  view.unmount()
+  refuseEndedSessions(404)
+  renderPage(<FleetPage />)
+  await sessionList()
+  await waitFor(() => expect(screen.queryByRole('region', { name: 'Ended sessions' })).not.toBeInTheDocument())
 })

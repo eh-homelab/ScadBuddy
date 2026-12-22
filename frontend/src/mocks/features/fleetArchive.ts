@@ -1,0 +1,94 @@
+import { HttpResponse, http } from 'msw'
+import type { EndedSession } from '../../api/fleetArchive'
+import { BUILDER, LAPTOP } from './fleet'
+
+/**
+ * #11414 — core's ended sessions and archive mark (`tools/go/core/internal/fleet/files.go`). It
+ * starts with two ended sessions not archived and one archived. `endFleetSession(row)` adds one,
+ * and the touches read of `fleetSession.ts` then says that session ended there. `runAgain` makes an
+ * ended session run again, so core refuses its archive (409 `session-live`).
+ * `refuseEndedSessions(status)` answers the read 403 `not_a_person`, or 404 as a core without it.
+ */
+
+const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString()
+
+export const endedSession = (session_id: string, over: Partial<EndedSession> = {}): EndedSession => ({
+  session_id,
+  machine_id: LAPTOP.id,
+  hostname: LAPTOP.hostname,
+  name: null,
+  summary: null,
+  cwd: '/home/elan/repos/eh-homelab/ScadBuddy',
+  git_branch: 'main',
+  last_seen: ago(180),
+  archived_at: null,
+  ...over,
+})
+
+const seed = (): EndedSession[] => [
+  endedSession('e1a7c0de-1111-4000-8000-000000000001', {
+    name: 'label-print',
+    summary: 'Printed the large labels; the last plate still waits.',
+    git_branch: 'fix/large-labels',
+  }),
+  endedSession('b0b5ca1e-2222-4000-8000-000000000002', { machine_id: BUILDER.id, hostname: BUILDER.hostname, last_seen: ago(26 * 60) }),
+  endedSession('0ddba115-3333-4000-8000-000000000003', { name: 'dns-cleanup', last_seen: ago(4 * 24 * 60), archived_at: ago(60) }),
+]
+
+let ended: EndedSession[] = []
+let running = new Set<string>()
+let refused: 403 | 404 | undefined
+
+export function reset() {
+  ended = seed()
+  running = new Set()
+  refused = undefined
+}
+reset()
+
+const find = (session: string, machine: string) => ended.find((row) => row.session_id === session && row.machine_id === machine)
+
+export function endFleetSession(row: EndedSession) {
+  ended = [row, ...ended]
+}
+
+export function runAgain(session: string) {
+  running.add(session)
+}
+
+export function refuseEndedSessions(status: 403 | 404) {
+  refused = status
+}
+
+export const hasEnded = (session: string, machine: string) => find(session, machine) !== undefined && !running.has(session)
+export const archivedAt = (session: string, machine: string) => find(session, machine)?.archived_at ?? null
+
+const problem = (status: number, detail: string, reason: string) =>
+  HttpResponse.json({ status, detail, reason }, { status, headers: { 'Content-Type': 'application/problem+json' } })
+
+export const handlers = [
+  http.get('/api/v1/fleet/ended-sessions', ({ request }) => {
+    if (refused === 403) return problem(403, 'only a person signed in themselves may do this', 'not_a_person')
+    if (refused === 404) return HttpResponse.json({ detail: 'Not Found' }, { status: 404 })
+    const query = new URL(request.url).searchParams
+    const archived = query.get('archived') === 'true'
+    const limit = Number(query.get('limit') ?? 50)
+    const machine = query.get('machine_id')
+    const rows = ended
+      .filter((row) => !running.has(row.session_id) && (row.archived_at !== null) === archived && (!machine || row.machine_id === machine))
+      .sort((a, b) => (b.archived_at ?? b.last_seen).localeCompare(a.archived_at ?? a.last_seen))
+    return HttpResponse.json({ sessions: rows.slice(0, limit), more: rows.length > limit })
+  }),
+
+  http.put('/api/v1/fleet/machines/:machineId/sessions/:sessionId/archived', async ({ params, request }) => {
+    const { archived } = (await request.json()) as { archived: boolean }
+    const session = String(params.sessionId)
+    const machine = String(params.machineId)
+    const row = find(session, machine)
+    if (!row) return problem(404, 'no session you may archive has that id on that machine', 'unknown-session')
+    if (archived && running.has(session)) return problem(409, 'the session still runs on that machine: end it first', 'session-live')
+    const archived_at = archived ? (row.archived_at ?? new Date().toISOString()) : null
+    ended = ended.map((other) => (other === row ? { ...row, archived_at } : other))
+    return HttpResponse.json({ session_id: session, machine_id: machine, archived, archived_at })
+  }),
+]
