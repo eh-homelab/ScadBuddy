@@ -271,6 +271,10 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	if err := pgxtrace.ObservePool(tel.Meter(), pool, serviceName); err != nil {
 		return err
 	}
+	// The AMS units' humidity and temperature gauges (#9261), read at each collection.
+	if err := printrecordings.ObserveAMS(tel.Meter(), pool); err != nil {
+		return err
+	}
 
 	keys, err := seal.LoadKeys(env)
 	if err != nil {

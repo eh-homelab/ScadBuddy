@@ -1246,6 +1246,7 @@ export const settingsDefaults = {
   event_log_retention_rows: 0,
   log_level: 'INFO',
   temporal_ui_url: null,
+  grafana_url: null,
   trace_url_template: null,
   hms_search_url_template: 'https://www.bing.com/search?q={code}+bambu+lab+hms',
 } as const satisfies Partial<Settings>
