@@ -60,6 +60,7 @@ DEFAULTS: dict[str, object] = {
     "media_upload_max_bytes": 1024**3,
     "last_project_id": None,
     "temporal_ui_url": None,
+    "grafana_url": None,
     "trace_url_template": None,
     "has_render_api_key": False,
     "store_backend": "local",
@@ -650,6 +651,20 @@ def test_a_temporal_ui_url_that_is_not_http_is_a_422(client: TestClient) -> None
     response = client.put("/api/v1/settings", json={"temporal_ui_url": "javascript:alert(1)"})
     assert response.status_code == 422
     assert response.json()["errors"][0]["loc"] == ["body", "temporal_ui_url"]
+
+
+def test_the_grafana_url_round_trips_and_refuses_what_is_not_http(
+    client: TestClient, settings: Settings
+) -> None:
+    """#9261: a print's conditions link to Grafana, so only an http(s) URL is one."""
+    body = client.put("/api/v1/settings", json={"grafana_url": "https://grafana.lan"}).json()
+    assert body["grafana_url"] == "https://grafana.lan"
+    assert body["sources"]["grafana_url"] == "stored"
+    assert read_stored(settings.database_url)["grafana_url"] == "https://grafana.lan"
+    refused = client.put("/api/v1/settings", json={"grafana_url": "javascript:alert(1)"})
+    assert refused.status_code == 422
+    assert refused.json()["errors"][0]["loc"] == ["body", "grafana_url"]
+    assert client.put("/api/v1/settings", json={"grafana_url": None}).json()["grafana_url"] is None
 
 
 def test_the_trace_url_template_round_trips(client: TestClient, settings: Settings) -> None:

@@ -87,6 +87,7 @@ const NULLABLE = new Set([
   'default_plate',
   'google_fonts_api_key',
   'temporal_ui_url',
+  'grafana_url',
   'trace_url_template',
   'hms_search_url_template',
   'filament_default_cost_per_kg',
@@ -408,7 +409,7 @@ function putSettings(body: Record<string, unknown>) {
     if (name === 'filament_label_base_url' && typeof value === 'string' && !/^https:\/\/[^/?#]+$/.test(value)) {
       return refused(name, `Value error, SCADBUDDY_FILAMENT_LABEL_BASE_URL must be an https:// origin with no path, not '${value}'`)
     }
-    if (name === 'temporal_ui_url' && typeof value === 'string' && !/^https?:\/\//.test(value)) {
+    if ((name === 'temporal_ui_url' || name === 'grafana_url') && typeof value === 'string' && !/^https?:\/\//.test(value)) {
       return refused(name, `Value error, ${envName(name)} must be an http(s) URL, not '${value}'`)
     }
     if (name === 'trace_url_template' && typeof value === 'string') {

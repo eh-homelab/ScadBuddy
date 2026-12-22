@@ -29,6 +29,8 @@
 #     or a module constant, its labels `labels=` (the camera edge's viewers gauge, #7330)
 #     (prometheus_client's exposition names), so a `_total` on a
 #     gauge or a bare counter is an error, not an empty panel
+#   - or one of scadbuddy-core's AMS gauges (#9261), which this lint lists with
+#     its labels, since Go declares them
 #   - every `temporal_*` series is one of the Temporal SDK's that this lint lists
 #     with its labels (#3788, #9385): the SDK declares them in its Rust core
 #   - every `http_server_*` series is one of scadbuddy-core's OpenTelemetry HTTP server
@@ -251,6 +253,11 @@ exposed+=$'\n'$(
 exposed+=$'\n'$(
   sdk_histogram http_server_request_duration_seconds http_request_method http_response_status_code http_route error_type url_scheme
 )
+# scadbuddy-core's AMS gauges (#9261, internal/printrecordings ObserveAMS), pushed the same
+# way. Their units `%` and `Cel` give the suffixes `_percent` and `_celsius` (the unit map of
+# https://github.com/prometheus/otlptranslator/blob/main/unit_namer.go).
+exposed+=$'\n'"scadbuddy_ams_humidity_percent printer_id printer ams_id ams"
+exposed+=$'\n'"scadbuddy_ams_temperature_celsius printer_id printer ams_id ams"
 series_labels() { # series -> its declared labels on one line; fails when undeclared
   awk -v s="$1" '$1 == s { $1 = ""; print; found = 1 } END { exit !found }' <<< "$exposed"
 }

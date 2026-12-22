@@ -627,6 +627,12 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             "Temporal UI URL",
             "The Temporal web UI, where render workflows can be inspected. Empty shows no link.",
         ),
+        "grafana_url": SettingDoc(
+            "Grafana URL",
+            "The Grafana that holds ScadBuddy's dashboards, for example https://grafana.lan. A"
+            " print's conditions link to its AMS readings on the Filament dashboard there."
+            " Empty shows no link.",
+        ),
         "trace_url_template": SettingDoc(
             "Trace URL",
             "A link to one trace, with {trace_id} where the trace id goes, for example a"

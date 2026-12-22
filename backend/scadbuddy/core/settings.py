@@ -800,6 +800,9 @@ class Settings(BaseSettings):
     # SCADBUDDY_TEMPORAL_UI_URL: the Temporal web UI, which Settings > System > Administration
     # links to (#668). Empty (the default) shows no link.
     temporal_ui_url: str | None = None
+    # SCADBUDDY_GRAFANA_URL: the Grafana that holds deploy/grafana's dashboards, which a
+    # print page's conditions link to (#9261). Empty (the default) shows no link.
+    grafana_url: str | None = None
     # SCADBUDDY_TRACE_URL_TEMPLATE: a link to one trace, with {trace_id} where the trace
     # id goes. Empty (the default) shows no link.
     trace_url_template: str | None = None
@@ -892,9 +895,9 @@ class Settings(BaseSettings):
             raise ValueError(f"SCADBUDDY_AGENT_INTERNAL_URL must be an http(s) URL, not {value!r}")
         return value
 
-    @field_validator("temporal_ui_url")
+    @field_validator("temporal_ui_url", "grafana_url")
     @classmethod
-    def _temporal_ui_url_is_http(cls, value: str | None) -> str | None:
+    def _ui_url_is_http(cls, value: str | None, info: ValidationInfo) -> str | None:
         # It becomes a link on the Settings page, so only an http(s) URL is one.
         if value is None or not value.strip():
             return None
@@ -905,7 +908,8 @@ class Settings(BaseSettings):
             or not parts.netloc
             or any(char.isspace() for char in value)
         ):
-            raise ValueError(f"SCADBUDDY_TEMPORAL_UI_URL must be an http(s) URL, not {value!r}")
+            name = f"SCADBUDDY_{(info.field_name or '').upper()}"
+            raise ValueError(f"{name} must be an http(s) URL, not {value!r}")
         return value
 
     @field_validator("trace_url_template")
@@ -1450,6 +1454,7 @@ APPLIES: Final[Mapping[str, Applies]] = MappingProxyType(
         "public_url": "live",
         # Read from the store by every GET /settings.
         "temporal_ui_url": "live",
+        "grafana_url": "live",
         "trace_url_template": "live",
         "hms_search_url_template": "live",
         "default_plate": "live",
