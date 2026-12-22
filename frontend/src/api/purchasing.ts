@@ -186,6 +186,9 @@ export interface InvoiceFileUpload {
 /** The types core's upload takes; any other photo goes to the API's multipart route. */
 export const PRESIGNED_INVOICE_TYPES = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp']
 
+/** The most bytes core's upload takes (`invoicefiles` `FileMax`); a larger file goes to the API's multipart route. */
+export const PRESIGNED_INVOICE_MAX = 32 * 1024 * 1024
+
 /** How often a lost PUT or commit is sent again, and the pause between two sends (a test shortens it). */
 export const invoiceFileRetry = { attempts: 4, intervalMs: 1000 }
 
@@ -245,7 +248,7 @@ async function retried<T>(attempt: () => Promise<T>, again: (cause: unknown) => 
  * multipart route (`uploadInvoiceFile`).
  */
 export async function storeInvoiceFile(id: string, file: File, send: InvoiceFileSend = {}): Promise<FileRef> {
-  if (!PRESIGNED_INVOICE_TYPES.includes(file.type)) return uploadInvoiceFile(id, file)
+  if (!PRESIGNED_INVOICE_TYPES.includes(file.type) || file.size > PRESIGNED_INVOICE_MAX) return uploadInvoiceFile(id, file)
   const bytes = await file.arrayBuffer()
   const begin = async () => {
     try {
