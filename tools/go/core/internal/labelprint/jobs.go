@@ -36,8 +36,8 @@ func (c *Client) now() time.Time {
 // NotCompleted lists the server's jobs that are not completed, of every queue, with one
 // Get-Jobs (operation 0x000A) whose "which-jobs" is 'not-completed': pending, pending-held,
 // processing and processing-stopped (RFC 8011 section 4.2.6.1). Its target is the server's
-// root, which CUPS reads as every queue (CUPS's IPP implementation,
-// https://www.cups.org/doc/spec-ipp.html).
+// root, which CUPS reads as every queue: `get_jobs` takes a resource of "/" or "/jobs" as no
+// printer (https://github.com/OpenPrinting/cups/blob/b98dd778b13bda6afae5773d926f3e103ec95b8e/scheduler/ipp.c#L6981).
 //
 // A job's age is its "job-printer-up-time" less its "time-at-creation": both count the
 // printer's up-time in seconds (RFC 8011 section 5.4.29), so the server's clock does not

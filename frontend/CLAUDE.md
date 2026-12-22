@@ -881,7 +881,7 @@ same way, `vite.config.ts`).
   not a timer (#9258, `lib/followedRead.ts` `useFollowedRead`): the awaited spools and trays on
   `print-runs` (each `print.run`); the home returns, the unknown trays, the grants, the mesh checks and the label printers on
   `needs-you:<list>`, the event `needs_you.changed` that database triggers publish at commit for
-  the writes that change the list (migrations `*_needs_you_*.sql`), and that the API publishes for
+  the writes that change the list (migrations `*_needs_you_*.sql` and `*_label_print_conditions.sql`), and that the API publishes for
   `mesh_checks` (`render_checks/checks.py`); the grants on
   `flows` too; the notify tasks on `tasks`. A hidden tab reads on a signal only while OS notifications are granted (so the
   new item is still notified), and otherwise once when it is shown again; a shown tab reads each
