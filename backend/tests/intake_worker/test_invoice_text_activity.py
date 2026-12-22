@@ -185,10 +185,11 @@ async def test_a_piece_unpacks_off_the_event_loop_so_the_activity_keeps_beating(
     unpack = activities_module._unpack
 
     def slow_unpack(packed: Path, entry: str, file: Path) -> None:
+        start = len(beats)
         deadline = time.monotonic() + 5
-        while len(beats) < 3 and time.monotonic() < deadline:
+        while len(beats) < start + 2 and time.monotonic() < deadline:
             time.sleep(0.01)
-        during.append(len(beats))
+        during.append(len(beats) - start)
         unpack(packed, entry, file)
 
     monkeypatch.setattr(activities_module, "_unpack", slow_unpack)
@@ -196,7 +197,7 @@ async def test_a_piece_unpacks_off_the_event_loop_so_the_activity_keeps_beating(
     fake = Fake(piece({"file": pdf_with(tmp_path, pages).read_bytes()}))
     fake.entry = "file"
     assert (await read_text(fake, tmp_path, beats=beats)).pages == pages
-    assert during == [3]
+    assert during and during[0] >= 2
 
 
 async def test_a_piece_blob_without_its_entry_is_unreadable(tmp_path: Path) -> None:
