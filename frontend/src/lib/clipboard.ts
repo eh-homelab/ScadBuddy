@@ -22,11 +22,37 @@ export async function copyText(text: string, node?: HTMLElement | null): Promise
     // Refused by the permissions policy or the browser; fall through.
   }
   if (!node) return false
+  return copySelected(node)
+}
+
+/** Selects `node`'s text and copies it with `document.execCommand('copy')`. */
+function copySelected(node: HTMLElement): boolean {
   selectContents(node)
   try {
     return typeof document.execCommand === 'function' && document.execCommand('copy')
   } catch {
     return false
+  }
+}
+
+/**
+ * Copies `text` as `copyText` does, but the fallback selects a hidden copy of `text` that is put
+ * in `host` only while it runs: text shown folded or laid out is not the text to copy, and a copy
+ * kept in the page would match the browser's find-in-page where no one can see it.
+ */
+export async function copyHiddenText(text: string, host: HTMLElement | null): Promise<boolean> {
+  if (await copyText(text)) return true
+  if (!host) return false
+  const node = document.createElement('pre')
+  node.className = 'sr-only'
+  node.setAttribute('aria-hidden', 'true')
+  node.style.whiteSpace = 'pre'
+  node.textContent = text
+  host.append(node)
+  try {
+    return copySelected(node)
+  } finally {
+    node.remove()
   }
 }
 

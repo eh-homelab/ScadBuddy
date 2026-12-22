@@ -1,7 +1,7 @@
 import { type ReactNode, useRef, useState } from 'react'
 import { AppLink } from '../../components/AppLink'
 import { Button } from '@/components/ui/button'
-import { COPY_LABELS, type CopyState, copyState, copyText } from '../../lib/clipboard'
+import { COPY_LABELS, type CopyState, copyHiddenText, copyState } from '../../lib/clipboard'
 import { type Json, parseJson, prettyJson } from './json'
 import { JsonTree } from './JsonTree'
 import { type ImageBase, safeHttpUrl, safeImageSrc } from '../../lib/safeUrl'
@@ -38,7 +38,7 @@ function blocks(text: string, base: ImageBase | undefined): ReactNode[] {
   return parseBlocks(text).map((block, i) => {
     switch (block.kind) {
       case 'code': {
-        const parsed = block.lang.toLowerCase() === 'json' ? parseJson(block.body) : block.lang === '' ? unmarkedJson(block.body) : undefined
+        const parsed = block.lang.toLowerCase() === 'json' ? faithfulJson(block.body) : block.lang === '' ? unmarkedJson(block.body) : undefined
         if (parsed) return <JsonCode key={i} json={parsed.json} />
         return (
           <pre
@@ -178,11 +178,42 @@ function inline(text: string, base: ImageBase | undefined): ReactNode[] {
 }
 
 /**
+ * A block's JSON, only when laying it out again keeps what was written: the text, less the space
+ * between tokens, is the parsed value's `JSON.stringify`. An integer past 2^53, `1.0`, `1e2`, an
+ * escaped character, a duplicate key or a key that reads as an index would change, so such a block
+ * is shown as written.
+ */
+function faithfulJson(body: string): { json: Json } | undefined {
+  const parsed = parseJson(body)
+  return parsed && withoutSpace(body) === JSON.stringify(parsed.json) ? parsed : undefined
+}
+
+/** JSON text with the space between its tokens taken out; a string's own space is kept. */
+function withoutSpace(text: string): string {
+  let out = ''
+  let inString = false
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]
+    if (inString) {
+      out += c
+      if (c === '\\') out += text[++i] ?? ''
+      else if (c === '"') inString = false
+    } else if (c === '"') {
+      inString = true
+      out += c
+    } else if (c !== ' ' && c !== '\t' && c !== '\n' && c !== '\r') {
+      out += c
+    }
+  }
+  return out
+}
+
+/**
  * An unmarked block's JSON: an object, or a list of objects. A plain list such as `[10, 20, 5]`
  * is as likely an OpenSCAD vector, so it stays as it was written.
  */
 function unmarkedJson(body: string): { json: Json } | undefined {
-  const parsed = parseJson(body)
+  const parsed = faithfulJson(body)
   if (!parsed || parsed.json === null || typeof parsed.json !== 'object') return undefined
   if (!Array.isArray(parsed.json)) return parsed
   const items = parsed.json
@@ -192,11 +223,10 @@ function unmarkedJson(body: string): { json: Json } | undefined {
 /** A fenced block that parses as JSON (#886): pretty-printed, highlighted and folded, with Copy. */
 function JsonCode({ json }: { json: Json }) {
   const pretty = prettyJson(json) ?? ''
-  // The copy fallback selects a node's text, and a folded tree's text is not the JSON: this hidden copy is.
-  const source = useRef<HTMLPreElement>(null)
+  const box = useRef<HTMLDivElement>(null)
   const [copied, setCopied] = useState<CopyState>('idle')
   return (
-    <div className="rounded-[6px] border border-line bg-bg">
+    <div ref={box} className="rounded-[6px] border border-line bg-bg">
       <div className="flex justify-end px-2.5 pt-1">
         <Button
           type="button"
@@ -205,7 +235,7 @@ function JsonCode({ json }: { json: Json }) {
           className="h-auto px-0 text-[11px] text-muted-foreground"
           aria-label="Copy JSON"
           onClick={() => {
-            void copyText(pretty, source.current).then((done) => setCopied(copyState(done)))
+            void copyHiddenText(pretty, box.current).then((done) => setCopied(copyState(done)))
           }}
         >
           {COPY_LABELS[copied]}
@@ -215,9 +245,6 @@ function JsonCode({ json }: { json: Json }) {
         <code data-lang="json">
           <JsonTree value={json} />
         </code>
-      </pre>
-      <pre ref={source} aria-hidden="true" className="sr-only" style={{ whiteSpace: 'pre' }}>
-        {pretty}
       </pre>
     </div>
   )

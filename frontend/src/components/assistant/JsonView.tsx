@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react'
 import { parseJson, prettyJson } from '../../agent/chat/json'
 import { JsonTree } from '../../agent/chat/JsonTree'
-import { COPY_LABELS, type CopyState, copyState, copyText } from '../../lib/clipboard'
+import { COPY_LABELS, type CopyState, copyHiddenText, copyState, copyText } from '../../lib/clipboard'
 import { Button } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
 
@@ -17,8 +17,6 @@ export function JsonView({ label, value, testId }: { label: string; value: unkno
   const parsed = pretty === undefined ? undefined : parseJson(value)
   const shown = pretty ?? String(value)
   const pre = useRef<HTMLPreElement>(null)
-  // The copy fallback selects a node's text, and a folded tree's text is not the JSON: this hidden copy is.
-  const source = useRef<HTMLPreElement>(null)
   const [copied, setCopied] = useState<CopyState>('idle')
   return (
     <div data-testid={testId}>
@@ -28,9 +26,12 @@ export function JsonView({ label, value, testId }: { label: string; value: unkno
           variant="link"
           size="xs"
           className="ml-auto h-auto px-0 text-[11px] text-muted-foreground"
+          type="button"
           aria-label={`Copy ${label.toLowerCase()}`}
           onClick={() => {
-            void copyText(shown, parsed ? source.current : pre.current).then((done) => setCopied(copyState(done, parsed !== undefined)))
+            // A folded tree's text is not the JSON, so the fallback copies a hidden copy of it.
+            const copy = parsed ? copyHiddenText(shown, pre.current?.parentElement ?? null) : copyText(shown, pre.current)
+            void copy.then((done) => setCopied(copyState(done, parsed !== undefined)))
           }}
         >
           {COPY_LABELS[copied]}
@@ -43,11 +44,6 @@ export function JsonView({ label, value, testId }: { label: string; value: unkno
         >
           {parsed ? <JsonTree value={parsed.json} /> : shown}
         </pre>
-        {parsed && (
-          <pre ref={source} aria-hidden="true" className="sr-only" style={{ whiteSpace: 'pre' }}>
-            {shown}
-          </pre>
-        )}
       </ScrollArea>
     </div>
   )

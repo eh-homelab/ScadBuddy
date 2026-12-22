@@ -68,6 +68,24 @@ describe('Markdown JSON blocks (#886)', () => {
     ])
   })
 
+  it('leaves a block as written when laying it out again would change it', () => {
+    const text = '{"id": 12345678901234567890, "width": 1.0}'
+    render(<Markdown text={'```json\n' + text + '\n```'} />)
+    expect(screen.getByText(text)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Copy JSON' })).not.toBeInTheDocument()
+  })
+
+  it('does not submit the form a block sits in when Copy JSON is pressed', async () => {
+    const user = userEvent.setup()
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText: vi.fn().mockResolvedValue(undefined) } })
+    const submit = vi.fn((e: { preventDefault: () => void }) => e.preventDefault())
+    render(<form onSubmit={submit}><Markdown text={'```json\n{"a": 1}\n```'} /></form>)
+    await user.click(screen.getByRole('button', { name: 'Copy JSON' }))
+    expect(await screen.findByText('Copied')).toBeInTheDocument()
+    expect(submit).not.toHaveBeenCalled()
+    vi.unstubAllGlobals()
+  })
+
   it('leaves a block that does not parse, or is not JSON, as it is', () => {
     const { container } = render(<Markdown text={'```json\n{"cut": "sh\n```\n\n```scad\n[1]\n```\n\n```json\n{"open": 1'} />)
     expect(screen.queryByRole('button', { name: 'Copy JSON' })).toBeNull()
@@ -115,6 +133,21 @@ describe('Copy while a block is folded (#886)', () => {
     await user.click(screen.getByRole('button', { name: 'Copy JSON' }))
     expect(await screen.findByText('Not copied')).toBeInTheDocument()
     expect(window.getSelection()?.rangeCount).toBe(0)
+  })
+
+  it('keeps no hidden copy of the JSON in the page, for find-in-page to match', async () => {
+    const user = userEvent.setup()
+    refuseClipboard()
+    const { container } = render(
+      <>
+        <Markdown text={'```json\n' + JSON.stringify(value) + '\n```'} />
+        <JsonView label="Result" value={JSON.stringify(value)} />
+      </>,
+    )
+    expect(container.querySelector('.sr-only')).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Copy JSON' }))
+    expect(await screen.findByText('Copied')).toBeInTheDocument()
+    expect(container.querySelector('.sr-only')).toBeNull()
   })
 
   it("a message's JSON block copies the whole JSON through the fallback", async () => {
