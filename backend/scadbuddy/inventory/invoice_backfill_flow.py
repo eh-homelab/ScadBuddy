@@ -174,15 +174,19 @@ def missing_lines(stored, proposed):
 
 
 def amend_landed(stored, lines, first):
-    """Whether `stored` holds `lines` at positions `first` on, in order, each with its key: an
-    amend with no answer counts as applied only then, never when another amend added as many
-    lines."""
+    """Whether `stored` holds `lines` at positions `first` on, in order, each with its key and
+    its subtotal (as `missing_lines` compares them): an amend with no answer counts as applied
+    only then, never when another amend added as many lines, or the same items at other
+    amounts."""
     at = {}
     for line in stored:
         at[int(line.get("position") or 0)] = line
     for offset, line in enumerate(lines):
         got = at.get(first + offset)
         if got is None or line_key(got) != line_key(line):
+            return False
+        held = money_units(got.get("line_subtotal") or "0", 4)
+        if held != money_units(line.get("line_subtotal") or "0", 4):
             return False
     return True
 
