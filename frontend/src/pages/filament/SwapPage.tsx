@@ -92,19 +92,15 @@ export function SwapPage() {
   const boxes = useRef<string[]>([])
 
   useEffect(() => {
-    let live = true
     kindsRead.current = listCatalog('location-kinds').then(
       (kinds) => {
-        if (live) dryKinds.current = new Set(kinds.filter((kind) => kind.dry_storage).map((kind) => kind.id))
+        dryKinds.current = new Set(kinds.filter((kind) => kind.dry_storage).map((kind) => kind.id))
       },
       // With no kinds, no move is known as one into a dry box, and the swap ends as it did.
       () => {
-        if (live) dryKinds.current = new Set()
+        dryKinds.current = new Set()
       },
     )
-    return () => {
-      live = false
-    }
   }, [])
 
   useEffect(() => () => session?.stop(), [session])
