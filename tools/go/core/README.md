@@ -1601,7 +1601,8 @@ continues as new after `PollsPerRun` polls. A failed read is tried again with a 
 limit of attempts (`pollOptions`) and keeps the stored set, except the conditions no poll saw
 within `StaleAfter`, which it deletes (`DropStale`). The route lists only the conditions a poll
 saw within `StaleAfter`, so a server that stops answering, or is no longer polled, leaves none
-behind. Only a poll's delete publishes `needs_you.changed`: with no poll running (Temporal down,
+behind. A row that ages past `StaleAfter` publishes `needs_you.changed` when a poll deletes it
+(`DropStale`): with no poll running (Temporal down,
 or the area off, when the route answers 404), a page that is open keeps such a condition until
 it reads the list again. The conditions of a queue, by `Conditions`:
 
