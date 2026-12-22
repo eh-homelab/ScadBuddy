@@ -1,0 +1,77 @@
+package observability
+
+import (
+	"regexp"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+)
+
+// MaxValueRunes is the longest string value or log line answered; a longer one is cut.
+const MaxValueRunes = 2000
+
+// Redacted stands in for a secret.
+const Redacted = "[redacted]"
+
+// secretWords are the words of an attribute key whose value is never answered.
+var secretWords = map[string]bool{
+	"authorization": true, "cookie": true, "token": true, "secret": true, "password": true,
+	"passwd": true, "apikey": true, "credential": true, "credentials": true, "signature": true,
+}
+
+// secretPairs are the two-word runs of an attribute key whose value is never answered.
+var secretPairs = map[[2]string]bool{
+	{"api", "key"}: true, {"access", "key"}: true, {"access", "code"}: true, {"private", "key"}: true,
+}
+
+// SecretKey says whether an attribute key names a secret: one of its words, split at every
+// character that is not a letter or digit, is in secretWords, or two in a row are in secretPairs.
+func SecretKey(key string) bool {
+	words := strings.FieldsFunc(strings.ToLower(key), func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9')
+	})
+	for i, w := range words {
+		if secretWords[w] || i > 0 && secretPairs[[2]string{words[i-1], w}] {
+			return true
+		}
+	}
+	return false
+}
+
+type rule struct {
+	re   *regexp.Regexp
+	with string
+}
+
+// rules are applied in order. Each keeps what names the secret and replaces only its value.
+var rules = []rule{
+	// A secret named by its key, as key=value, "key": "value" or a header line. An auth scheme
+	// before the value (Authorization: Bearer …) is kept.
+	{regexp.MustCompile(`(?i)\b((?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?(?:key|code)|` +
+		`authorization|cookie|credential|signature|private[_-]?key)s?` + `["']?\s*[:=]\s*["']?(?:(?:bearer|basic)\s+)?)[^\s"'&,;}]+`), "${1}" + Redacted},
+	{regexp.MustCompile(`(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]+`), "$1 " + Redacted},
+	{regexp.MustCompile(`\b(sb(?:svc|pat|mcp|dev)_)[A-Za-z0-9_-]+`), "${1}" + Redacted},
+	{regexp.MustCompile(`\bsk-ant-[A-Za-z0-9_-]+`), "sk-ant-" + Redacted},
+	{regexp.MustCompile(`\b(gh[pousr]_|github_pat_)[A-Za-z0-9_]{16,}`), "${1}" + Redacted},
+	{regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*`), Redacted},
+	{regexp.MustCompile(`(__Host-scadbuddy_[a-z_]+=)[^;\s"',]+`), "${1}" + Redacted},
+	{regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://)[^/\s:@]+:[^/\s@]+@`), "${1}" + Redacted + "@"},
+	{regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}`), "[email]"},
+}
+
+// Redact replaces the secrets and email addresses in s, then cuts it to MaxValueRunes.
+func Redact(s string) string {
+	for _, r := range rules {
+		s = r.re.ReplaceAllString(s, r.with)
+	}
+	return cut(s)
+}
+
+func cut(s string) string {
+	n := utf8.RuneCountInString(s)
+	if n <= MaxValueRunes {
+		return s
+	}
+	runes := []rune(s)
+	return string(runes[:MaxValueRunes]) + "…[" + strconv.Itoa(n-MaxValueRunes) + " more characters]"
+}

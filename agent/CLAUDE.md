@@ -431,6 +431,11 @@ opens every one and seals it again byte for byte).
     by hand), Bambu Studio's option definitions at the pinned release, and answers them as they
     came. A 404 with no reason says core does not serve area `settings-catalogue`. Tests:
     `test/slicerSettings.test.ts`.
+  - Traces and logs (#10737): `trace_search`, `trace_get` and `log_search` (`read`,
+    `src/tools/observability.ts`) call Go core's area `observability` (`src/api/observability.ts`,
+    types by hand): ScadBuddy's own spans from Tempo and lines from Loki, by filters only (core
+    builds the TraceQL and LogQL, keeps them to the `scadbuddy…` services and redacts secrets). A
+    404 with no reason says core does not serve the area. Tests: `test/observability.test.ts`.
   - Unknown spools (#7143): `filament_unknown_trays` (read: the loaded trays no spool holds, with
     ranked candidates and `made_from_tags`) and `filament_unknown_tray_resolve` (write, linked as a
     `spool`; it takes `seen_at` as listed and the user's own choice, never a candidate the agent picks)
