@@ -286,3 +286,36 @@ func TestAUnitIsNamedByThePlaceOfItsNewestReading(t *testing.T) {
 		t.Fatalf("unit 0 is named %q", name)
 	}
 }
+
+func TestAUnitWhoseSensorsReadAtOneTimeIsNamedByItsLiveSensor(t *testing.T) {
+	pool := seed(t)
+	seedSensors(t, pool)
+	// AMS-A's humidity sensor was archived with its place and made again on the new place,
+	// and both have a reading at the unit's newest time (#11304).
+	exec(t, pool, `UPDATE filament_locations SET archived_at = now() WHERE id = '20000000-0000-4000-8000-000000000001'`)
+	exec(t, pool, `UPDATE filament_location_sensors SET archived_at = now() WHERE id = '30000000-0000-4000-8000-000000000001'`)
+	exec(t, pool, `INSERT INTO filament_locations (id, name, kind_id, printer_id, ams_id)
+		SELECT '20000000-0000-4000-8000-000000000008', 'AMS-A (new)',
+			(SELECT id FROM filament_location_kinds WHERE ams ORDER BY sort_order LIMIT 1), $1, 0`, h2c)
+	exec(t, pool, `INSERT INTO filament_sensor_readings (sensor_id, at, value)
+		VALUES ('30000000-0000-4000-8000-000000000001', '2026-12-02T11:50:00Z', 41)`)
+	// One live sensor sorts before the archived one by id, the other after it.
+	for _, sensor := range []string{"30000000-0000-4000-8000-000000000000", "30000000-0000-4000-8000-000000000009"} {
+		exec(t, pool, `INSERT INTO filament_location_sensors (id, location_id, source, kind, printer_id, ams_id, name, unit)
+			VALUES ($2, '20000000-0000-4000-8000-000000000008', 'ams', 'humidity', $1, 0, 'AMS-A humidity', '%')`, h2c, sensor)
+		exec(t, pool, `INSERT INTO filament_sensor_readings (sensor_id, at, value) VALUES
+			($1, '2026-12-02T11:50:00Z', 40)`, sensor)
+		exec(t, pool, `DELETE FROM print_recording_conditions WHERE recording_id = $1`, done)
+		exec(t, pool, `INSERT INTO print_recording_conditions (recording_id) VALUES ($1)`, done)
+		if _, err := KeepConditions(t.Context(), pool, 20, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		var c Conditions
+		call(t, pool, "/api/v1/prints/recordings/"+done+"/conditions", &c)
+		if name := c.AMS.Units[0].Name; name != "AMS-A (new)" {
+			t.Fatalf("with the live sensor %s, unit 0 is named %q", sensor, name)
+		}
+		exec(t, pool, `DELETE FROM filament_sensor_readings WHERE sensor_id = $1`, sensor)
+		exec(t, pool, `DELETE FROM filament_location_sensors WHERE id = $1`, sensor)
+	}
+}
