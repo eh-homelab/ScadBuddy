@@ -39,6 +39,15 @@ describe('JsonTree (#886)', () => {
     expect(container.textContent).toBe(prettyJson(rows(FOLD_ENTRIES + 2)))
   })
 
+  it('drops a chosen fold when a list turns into an object (#11317)', async () => {
+    const user = userEvent.setup()
+    const { container, rerender } = render(<pre><JsonTree value={{ x: [1, 2] }} /></pre>)
+    await user.click(screen.getByRole('button', { name: 'Fold x, 2 items' }))
+    expect(container.textContent).toContain('[ … 2 items ]')
+    rerender(<pre><JsonTree value={{ x: { a: 1 } }} /></pre>)
+    expect(container.textContent).toBe(prettyJson({ x: { a: 1 } }))
+  })
+
   it('starts a value this deep folded, and never the top one', () => {
     let value: { [key: string]: Json } = { leaf: 1 }
     for (let i = 0; i < FOLD_DEPTH; i++) value = { [`d${FOLD_DEPTH - 1 - i}`]: value }

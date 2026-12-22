@@ -24,7 +24,8 @@ function node(value: Json, depth: number, name: string | null): ReactNode {
   const array = Array.isArray(value)
   const entries: [string | null, Json][] = array ? value.map((v) => [null, v]) : Object.entries(value)
   if (entries.length === 0) return array ? '[]' : '{}'
-  return <Folding entries={entries} array={array} depth={depth} name={name} />
+  // Keyed by kind, so a value that turns from a list into an object (or back) drops the fold the person chose.
+  return <Folding key={array ? 'array' : 'object'} entries={entries} array={array} depth={depth} name={name} />
 }
 
 function Folding({ entries, array, depth, name }: { entries: [string | null, Json][]; array: boolean; depth: number; name: string | null }) {
