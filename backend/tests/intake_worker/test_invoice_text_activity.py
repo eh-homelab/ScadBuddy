@@ -5,6 +5,7 @@ verdict and the failure types; and the wire vectors that Go loads too."""
 from __future__ import annotations
 
 import asyncio
+import gc
 import hashlib
 import io
 import json
@@ -229,6 +230,40 @@ async def test_a_cancelled_unpack_ends_before_its_scratch_folder_is_removed(
         await run
     assert folder_there == [True]
     assert list((tmp_path / "work").iterdir()) == []
+
+
+async def test_a_cancelled_unpack_that_fails_logs_no_unretrieved_exception(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#11360: an unpack that fails after the activity was cancelled has its exception read,
+    so asyncio logs no "Task exception was never retrieved" for its thread."""
+    started = threading.Event()
+    release = threading.Event()
+    handled: list[str] = []
+    asyncio.get_running_loop().set_exception_handler(
+        lambda _loop, context: handled.append(str(context["message"]))
+    )
+
+    def failing_unpack(packed: Path, entry: str, file: Path) -> None:
+        started.set()
+        release.wait(5)
+        raise ValueError("an unreadable zip")
+
+    monkeypatch.setattr(activities_module, "_unpack", failing_unpack)
+    fake = Fake(piece({"file": pdf_with(tmp_path, ["x"]).read_bytes()}))
+    fake.entry = "file"
+    run = asyncio.ensure_future(read_text(fake, tmp_path))
+    while not started.is_set():
+        await asyncio.sleep(0.01)
+    run.cancel()
+    await asyncio.sleep(0.05)
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await run
+    del run
+    gc.collect()
+    await asyncio.sleep(0)
+    assert handled == []
 
 
 async def test_a_piece_blob_without_its_entry_is_unreadable(tmp_path: Path) -> None:
