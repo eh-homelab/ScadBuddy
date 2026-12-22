@@ -1248,8 +1248,10 @@ describe('the print conditions (#9261)', () => {
     const amsA = within(section).getByRole('region', { name: 'AMS-A' })
     expect(amsA).toHaveTextContent(/Humidity18–21 %, mean [\d.]+ %, \d+ % at the start/)
     expect(amsA).toHaveTextContent(/Temperature26–28 °C/)
+    expect(amsA).toHaveTextContent('DryingDried 5 h before the start')
     const ht = within(section).getByRole('region', { name: 'AMS-HT' })
     expect(within(ht).queryByText('Temperature')).toBeNull()
+    expect(ht).toHaveTextContent('DryingDrying at the start, 40 min left')
     expect(within(amsA).queryByRole('img')).toBeNull()
     await user.click(within(amsA).getByRole('button', { name: 'Readings over time' }))
     expect(within(amsA).getAllByRole('img')).toHaveLength(2)
@@ -1275,6 +1277,34 @@ describe('the print conditions (#9261)', () => {
     expect(within(amsA).queryByRole('link', { name: /Grafana/ })).toBeNull()
   })
 
+  it('says how long before the start a unit dried, and nothing for a unit that never dried', async () => {
+    server.use(
+      http.get('/api/v1/prints/recordings/:id/conditions', ({ params }) =>
+        HttpResponse.json({
+          recording_id: String(params.id),
+          started_at: '2026-12-21T10:00:00Z',
+          ended_at: '2026-12-21T12:00:00Z',
+          start_heaters: null,
+          end_heaters: null,
+          start_drying: { '0': { drying_minutes_left: null, last_drying_at: '2026-12-18T09:00:00Z' } },
+          ams: {
+            from: '2026-12-20T10:00:00Z',
+            to: '2026-12-21T12:00:00Z',
+            units: [
+              { ams_id: 0, name: 'AMS-A', humidity: null, temperature: null },
+              { ams_id: 1, name: 'AMS-B', humidity: null, temperature: null },
+            ],
+          },
+          ams_pending: false,
+        }),
+      ),
+    )
+    render(35)
+    const section = await screen.findByRole('region', { name: 'Conditions' })
+    expect(await within(section).findByRole('region', { name: 'AMS-A' })).toHaveTextContent('DryingDried 3 days before the start')
+    expect(within(within(section).getByRole('region', { name: 'AMS-B' })).queryByText('Drying')).toBeNull()
+  })
+
   it('says the AMS readings come once an open print ends', async () => {
     server.use(
       http.get('/api/v1/prints/recordings/:id/conditions', ({ params }) =>
@@ -1284,6 +1314,7 @@ describe('the print conditions (#9261)', () => {
           ended_at: null,
           start_heaters: { bed: { temp: 60, target: 60 } },
           end_heaters: null,
+          start_drying: null,
           ams: null,
           ams_pending: true,
         }),

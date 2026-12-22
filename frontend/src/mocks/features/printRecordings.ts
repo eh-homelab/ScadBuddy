@@ -189,6 +189,10 @@ export function conditionsOf(rec: PrintRecording): PrintConditions {
     started_at: rec.started_at,
     ended_at: rec.ended_at,
     start_heaters: heaters,
+    start_drying: heaters && {
+      '0': { drying_minutes_left: null, last_drying_at: iso(start - 5 * HOUR) },
+      '128': { drying_minutes_left: 40, last_drying_at: rec.started_at },
+    },
   }
   if (rec.ended_at === null) return { ...base, end_heaters: null, ams: null, ams_pending: true }
   const end = Date.parse(rec.ended_at)

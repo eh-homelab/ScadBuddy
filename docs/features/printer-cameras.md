@@ -446,6 +446,13 @@ the recording.
   `{"temp", "target"}` in °C, the target null while a heater is off. A heater the report
   does not show is left out. A replaced job ends with the heaters of the report that
   replaced it. A recording made before this has a row with no heaters.
+- **Drying.** Each report write keeps, per AMS unit, the last time the report gave minutes of
+  drying left (`ams_unit_drying`, `20261222T0033Z_ams_unit_drying.sql`; `camera/recordings.py`
+  `note_drying_on`, at most once a minute per unit, so the time is within a minute). The
+  report that opens a recording writes `start_drying` (`start_drying_on`): for each unit of
+  that report, by its AMS id, the minutes of drying left (null when it does not dry) and that
+  last drying time; a unit that does not dry and never dried is left out. A printer merge keeps
+  the later time of a unit both printers have (`printers/store.py` `_repoint_ams_drying`).
 - **AMS readings.** Once a recording has ended, core's pass (`printrecordings`
   `RunConditions`, a goroutine of core's start, every 30 s, rows taken
   `FOR UPDATE SKIP LOCKED`) keeps the readings of the printer's AMS sensors
@@ -457,11 +464,12 @@ the recording.
   at most `MaxPoints` of them (more are averaged over spans of time). Every AMS unit of the
   printer is listed; which units fed the print is not worked out.
 - **Read.** `GET /api/v1/prints/recordings/{id}/conditions` (Go, area `print-recordings`):
-  the heaters, `ams` (null until the pass kept it) and `ams_pending`; 404
+  the heaters, `start_drying`, `ams` (null until the pass kept it) and `ams_pending`; 404
   `recording_not_found` for a deleted recording.
 - **The page.** The print page's "Conditions" section (`components/recordings/PrintConditions.tsx`)
   shows the heaters at the start and end and each unit's range, mean and value at the
-  start, with its readings over time folded under "Readings over time". When Settings ›
+  start, and whether it dried at the start or how long before it last dried ("Dried 5 h
+  before the start"), with its readings over time folded under "Readings over time". When Settings ›
   Administration names a Grafana (`grafana_url`), the fold also links to the unit's panels
   on the Filament dashboard over the kept time (`lib/grafanaLink.ts` `grafanaAmsUrl`: the
   dashboard's `printer` and `ams` variables take the printer's and the unit's names).
@@ -792,7 +800,8 @@ footage. A flow task's `camera` block shows it, and the task's push shows it as 
   (`20261214T1531Z_print_recording_timelapse.sql`, #7331); `camera_stills`, a pointer per
   segment's still and never its bytes (`20261214T2343Z_camera_stills.sql`, #9925).
 - `print_recording_conditions`, one row per recording (`20261221T2048Z_print_recording_conditions.sql`,
-  #9261; "Print conditions").
+  #9261; "Print conditions"); its `start_drying` and `ams_unit_drying`, each AMS unit's last
+  drying time (`20261222T0033Z_ams_unit_drying.sql`).
 - Events: `camera.feed` (a feed state changed, `core/events.py` `CameraFeedEvent`) and
   `camera.reconnect` (the browser's Reconnect, `CameraReconnectEvent`; the relay's follower
   replaces that printer's path, `api/crud_camera.py` `CAMERA_KINDS`). The browser also gets
