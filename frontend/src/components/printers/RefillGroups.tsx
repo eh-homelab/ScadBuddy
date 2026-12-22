@@ -57,12 +57,15 @@ function shownGroups(groups: RefillGroup[], view: AmsView): Shown[] {
  * #9452 — a printer's AMS auto-refill groups under its slots: which slots take over from each
  * other when a spool runs out (in the order of use on `refill_info` firmware), and whether
  * auto-refill is on. Read from Go core's `GET /printers/{id}/refill` each time the card's AMS
- * view changes. Nothing shows while it loads, when core does not serve the area, when the read
- * fails, or when no group has two slots. It sends no printer command.
+ * units change (`unitsKey`), not on every new view object a poll hands the card. Nothing shows
+ * while it loads, when core does not serve the area, when the first read fails, or when no
+ * group has two slots; a later failed read keeps the last answer shown. It sends no printer
+ * command.
  */
 export function RefillGroups({ printerId, view }: { printerId: string; view: AmsView }) {
   const [refill, setRefill] = useState<{ id: string; answer: PrinterRefill } | null>(null)
   const headingId = useId()
+  const unitsKey = JSON.stringify(view.units)
   useEffect(() => {
     const abort = new AbortController()
     getPrinterRefill(printerId, abort.signal)
@@ -70,10 +73,10 @@ export function RefillGroups({ printerId, view }: { printerId: string; view: Ams
         if (!abort.signal.aborted) setRefill(answer ? { id: printerId, answer } : null)
       })
       .catch(() => {
-        if (!abort.signal.aborted) setRefill(null)
+        if (!abort.signal.aborted) setRefill((last) => (last?.id === printerId ? last : null))
       })
     return () => abort.abort()
-  }, [printerId, view])
+  }, [printerId, unitsKey])
 
   const answer = refill?.id === printerId ? refill.answer : null
   if (!answer) return null

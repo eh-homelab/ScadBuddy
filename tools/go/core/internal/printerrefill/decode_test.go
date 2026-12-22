@@ -173,6 +173,31 @@ func TestARefillInfoGroupIsReadAsStudioParsesIt(t *testing.T) {
 	}
 }
 
+// A spool on an external holder is a virtual tray: Studio's ams id 255 (the main extruder's)
+// or 254 (the deputy's), slot 0, read from vir_slot, or from older firmware's one vt_tray.
+func TestARefillInfoSlotOnAVirtualTrayTakesItsTray(t *testing.T) {
+	got := Decode([]byte(`{"fun2": "2000000", "RefillInfo": [
+		{"tag": "g1", "spool": [{"pos": 65280, "ext": 0}, {"pos": 65024, "ext": 1}]}
+	], "vir_slot": [
+		{"id": 255, "tray_type": "PETG", "tray_color": "00FF00FF", "tray_info_idx": "GFG00"},
+		{"id": 254, "tray_type": "PLA", "tray_color": "0000FFFF"}
+	]}`))
+	want := []Slot{
+		{AmsID: 255, SlotID: 0, Created: ptr("auto"), Material: ptr("PETG"), Colour: ptr("#00FF00"), TrayInfoIdx: ptr("GFG00")},
+		{AmsID: 254, SlotID: 0, Created: ptr("manual"), Material: ptr("PLA"), Colour: ptr("#0000FF")},
+	}
+	if len(got.Groups) != 1 || !reflect.DeepEqual(got.Groups[0].Slots, want) {
+		t.Errorf("vir_slot: %s", mustJSON(got.Groups))
+	}
+	old := Decode([]byte(`{"fun2": "2000000", "RefillInfo": [{"spool": [{"pos": 65280}]}],
+		"vt_tray": {"id": 255, "tray_type": "TPU", "tray_color": "FFFFFFFF"}}`))
+	if len(old.Groups) != 1 || !reflect.DeepEqual(old.Groups[0].Slots, []Slot{
+		{AmsID: 255, SlotID: 0, Material: ptr("TPU"), Colour: ptr("#FFFFFF")},
+	}) {
+		t.Errorf("vt_tray: %s", mustJSON(old.Groups))
+	}
+}
+
 func TestOddReportsDecodeWithNoGroups(t *testing.T) {
 	for _, raw := range []string{`null`, `[]`, `"x"`, `{}`, `{"device": 3, "ams": "x", "fun2": 7}`, `{"fun2": "2000000", "RefillInfo": {"tag": "x"}}`} {
 		got := Decode([]byte(raw))
