@@ -73,6 +73,24 @@ describe('MoveKindsPage (#7925)', () => {
     expect(sent).not.toHaveProperty('unit_status_label')
   })
 
+  it('shows an archived item kind the kind names, so it can be unticked (#11297)', async () => {
+    inventoryMock.moveKinds.find((kind) => kind.id === 'returned')!.kind_ids = ['nozzle', 'hotend']
+    inventoryMock.kinds.find((kind) => kind.id === 'nozzle')!.archived_at = '2026-12-01T00:00:00Z'
+    inventoryMock.kinds.find((kind) => kind.id === 'belt')!.archived_at = '2026-12-01T00:00:00Z'
+    const { user } = renderPage(<MoveKindsPage />)
+    await kindList()
+    await user.click(screen.getByRole('button', { name: 'Edit Returned to supplier' }))
+    const form = screen.getByRole('form', { name: 'Edit Returned to supplier' })
+    const archived = await within(form).findByRole('checkbox', { name: 'Nozzle (archived)' })
+    expect(archived).toBeChecked()
+    // An archived kind the kind does not name is not offered.
+    expect(within(form).queryByRole('checkbox', { name: /^Belt/ })).toBeNull()
+    await user.click(archived)
+    await user.click(within(form).getByRole('button', { name: 'Save kind of move' }))
+    await waitFor(() => expect(bodyOf('patchMoveKind')).toHaveLength(1))
+    expect(bodyOf('patchMoveKind')[0]).toMatchObject({ kind_ids: ['hotend'] })
+  })
+
   it('archives a kind, hides it, and restores it from the archived list', async () => {
     const { user } = renderPage(<MoveKindsPage />)
     await kindList()

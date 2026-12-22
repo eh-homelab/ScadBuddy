@@ -1305,6 +1305,33 @@ describe('the print conditions (#9261)', () => {
     expect(within(within(section).getByRole('region', { name: 'AMS-B' })).queryByText('Drying')).toBeNull()
   })
 
+  it('says a unit was drying at the start when it last dried after the start, with no time left known (#11298)', async () => {
+    server.use(
+      http.get('/api/v1/prints/recordings/:id/conditions', ({ params }) =>
+        HttpResponse.json({
+          recording_id: String(params.id),
+          started_at: '2026-12-21T10:00:00Z',
+          ended_at: '2026-12-21T12:00:00Z',
+          start_heaters: null,
+          end_heaters: null,
+          // The recording opened late: the unit's last drying is at the start.
+          start_drying: { '0': { drying_minutes_left: null, last_drying_at: '2026-12-21T10:00:00Z' } },
+          ams: {
+            from: '2026-12-20T10:00:00Z',
+            to: '2026-12-21T12:00:00Z',
+            units: [{ ams_id: 0, name: 'AMS-A', humidity: null, temperature: null }],
+          },
+          ams_pending: false,
+        }),
+      ),
+    )
+    render(35)
+    const section = await screen.findByRole('region', { name: 'Conditions' })
+    const amsA = await within(section).findByRole('region', { name: 'AMS-A' })
+    expect(amsA).toHaveTextContent(/DryingDrying at the start$/)
+    expect(amsA).not.toHaveTextContent(/min left|before the start/)
+  })
+
   it('says the AMS readings come once an open print ends', async () => {
     server.use(
       http.get('/api/v1/prints/recordings/:id/conditions', ({ params }) =>

@@ -315,7 +315,8 @@ export function LotStock({ item, offers, money, moved, version, onChanged }: { i
               }}>
               Count
             </Button>
-            {outKinds.length > 0 && (
+            {/* Core refuses a move out of a lot with nothing on hand (`lot_empty`). */}
+            {outKinds.length > 0 && Number(dec(lot.on_hand)) > 0 && (
               <Button size="xs" variant={moving === lot.id ? 'outline' : 'ghost'} aria-label={`Record a move of the lot received on ${dayText(lot.received_at)}`} aria-expanded={moving === lot.id} onClick={() => {
                   dropLotCount()
                   setMoving(moving === lot.id ? null : lot.id)

@@ -32,7 +32,7 @@ const trackingText = (tracking: Track[]) => tracking.map((one) => TRACK_LABELS[o
 export function MoveKindsPage() {
   const [showArchived, setShowArchived] = useState(false)
   const list = useAsync(() => inventoryApi.moveKinds(showArchived), [showArchived])
-  const itemKinds = useAsync(() => inventoryApi.kinds(), [])
+  const itemKinds = useAsync(() => inventoryApi.kinds(true), [])
   const [adding, setAdding] = useState(false)
   const [editing, setEditing] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -41,7 +41,8 @@ export function MoveKindsPage() {
   const recorded = kinds.filter((kind) => !kind.system)
   const system = kinds.filter((kind) => kind.system)
   const statuses = list.data?.statuses ?? []
-  const counted = (itemKinds.data ?? []).filter((kind) => !kind.archived_at && (kind.tracking === 'lot' || kind.tracking === 'unit'))
+  // Archived ones too: a kind of move that names one shows it, so it can be unticked (`KindForm`).
+  const counted = (itemKinds.data ?? []).filter((kind) => kind.tracking === 'lot' || kind.tracking === 'unit')
 
   async function archive(kind: StockMoveKind) {
     setError(null)
@@ -252,12 +253,17 @@ function KindForm({ kind, itemKinds, statuses, onDone, onCancel }: { kind?: Stoc
         <legend className="mb-1 font-medium">Item kinds</legend>
         <p className="text-muted-foreground">None ticked: every kind. A kind takes in the kinds under it.</p>
         <div className="flex max-h-40 flex-wrap gap-x-4 gap-y-1 overflow-y-auto">
-          {itemKinds.map((one) => (
-            <label key={one.id} className="flex items-center gap-2">
-              <Checkbox checked={kindIds.includes(one.id)} aria-label={one.name} onCheckedChange={(on) => setKindIds((was) => toggle(was, one.id, on === true))} />
-              {one.name}
-            </label>
-          ))}
+          {itemKinds
+            .filter((one) => !one.archived_at || kind?.kind_ids?.includes(one.id))
+            .map((one) => {
+              const name = one.archived_at ? `${one.name} (archived)` : one.name
+              return (
+                <label key={one.id} className="flex items-center gap-2">
+                  <Checkbox checked={kindIds.includes(one.id)} aria-label={name} onCheckedChange={(on) => setKindIds((was) => toggle(was, one.id, on === true))} />
+                  {name}
+                </label>
+              )
+            })}
         </div>
       </fieldset>
       <fieldset className="flex flex-col gap-2">

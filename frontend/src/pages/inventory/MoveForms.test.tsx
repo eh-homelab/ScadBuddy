@@ -2,7 +2,7 @@ import { screen, waitFor, within } from '@testing-library/react'
 import { Route, Routes } from 'react-router'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { resetMockState } from '../../mocks/handlers'
-import { INVENTORY, inventoryMock, seedUnit } from '../../mocks/features/inventory'
+import { INVENTORY, inventoryMock, seedLot, seedUnit } from '../../mocks/features/inventory'
 import { SUPPLIER } from '../../mocks/features/purchasingSeed'
 import { renderPage } from '../../test/utils'
 import { choose } from '../../test/select'
@@ -35,6 +35,13 @@ const lotRows = () => within(screen.getByRole('table', { name: 'Lots' })).getAll
 
 describe('moves of a configured kind (#7925)', () => {
   beforeEach(() => resetMockState())
+
+  it('offers no move out of a lot with nothing on hand (#11297)', async () => {
+    seedLot(INVENTORY.HOOK, 0, 10)
+    renderItem(INVENTORY.HOOK)
+    await waitFor(() => expect(lotRows()).toHaveLength(3))
+    expect(await screen.findAllByRole('button', { name: /^Record a move of the lot received on/ })).toHaveLength(1)
+  })
 
   it('returns part of a lot to its supplier, with the kind\'s details', async () => {
     const { user } = renderItem(INVENTORY.HOOK)
