@@ -1,6 +1,6 @@
 """The parts the camera relay, recorder and live edge share as processes: the local hook
-server that MediaMTX's commands call, ``/healthz``, ``/readyz`` and ``/metrics``, and
-``main``. No camera process has a Temporal client: each exports its traces only."""
+server that MediaMTX's commands call, ``/healthz`` and ``/readyz``, and ``main``, which
+exports the process's traces and metrics. No camera process has a Temporal client."""
 
 from __future__ import annotations
 
@@ -13,12 +13,13 @@ from contextlib import suppress
 from typing import Final, Protocol
 
 import httpx
-from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import ValidationError
 
 from scadbuddy.camera.mediamtx import MediaMtx
 from scadbuddy.camera.settings import CameraRefusal
+from scadbuddy.core.instruments import REGISTRY
 from scadbuddy.core.logging import configure_logging
+from scadbuddy.core.metrics_push import pushing
 from scadbuddy.core.tracing import configure_tracing
 from scadbuddy.intake_worker.hardening import forbid_dumping
 
@@ -110,7 +111,7 @@ async def _alive(check: Check) -> bool:
 
 
 async def serve_health(port: int, alive: Check, ready: Check | None = None) -> asyncio.Server:
-    """``GET /metrics``: the process's metrics. ``GET /readyz``: 200 when ``ready`` (else
+    """``GET /readyz``: 200 when ``ready`` (else
     ``alive``) answers true within `CHECK_BUDGET`, else 503, for a readiness probe. Any other
     request: the same for ``alive``, so a liveness probe restarts a stuck pod. On every
     address."""
@@ -118,23 +119,15 @@ async def serve_health(port: int, alive: Check, ready: Check | None = None) -> a
     async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         with suppress(Exception):
             line = await asyncio.wait_for(reader.readline(), 5)
-            status = b"200 OK"
             target = line.split(b" ")[1:2]
-            if target == [b"/metrics"]:
-                # In a thread: a collector may call MediaMTX at scrape time (the edge's
-                # viewers), and the probes must not wait on it.
-                body = await asyncio.to_thread(generate_latest)
-                kind = CONTENT_TYPE_LATEST.encode()
-            elif await _alive(ready if target == [b"/readyz"] and ready is not None else alive):
-                body, kind = b"ok", b"text/plain"
+            if await _alive(ready if target == [b"/readyz"] and ready is not None else alive):
+                status, body = b"200 OK", b"ok"
             else:
-                status, body, kind = b"503 Service Unavailable", b"unhealthy", b"text/plain"
+                status, body = b"503 Service Unavailable", b"unhealthy"
             writer.write(
                 b"HTTP/1.1 "
                 + status
-                + b"\r\nContent-Type: "
-                + kind
-                + b"\r\nContent-Length: "
+                + b"\r\nContent-Type: text/plain\r\nContent-Length: "
                 + str(len(body)).encode()
                 + b"\r\nConnection: close\r\n\r\n"
                 + body
@@ -193,7 +186,8 @@ def main_with[S: ProcessSettings](
         loop = asyncio.get_running_loop()
         for signum in (signal.SIGTERM, signal.SIGINT):
             loop.add_signal_handler(signum, stop.set)
-        await run(settings, stop)
+        async with pushing(service_name, REGISTRY):
+            await run(settings, stop)
 
     try:
         asyncio.run(_main())

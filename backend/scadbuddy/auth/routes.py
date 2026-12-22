@@ -112,8 +112,8 @@ _TOKEN_CLASS = {"fleet": FLEET_ROTATOR_CLASS, "transcripts": TRANSCRIPTS_CLASS}
 #: The header every cookie-authenticated request carries (§5.3 layer 3).
 REQUEST_HEADER = "x-scadbuddy-request"
 
-#: Anyone: probes, Prometheus, the routes that sign a person in, and a payment webhook.
-PUBLIC_MODULES = frozenset({"scadbuddy.api.health", "scadbuddy.api.metrics"})
+#: Anyone: probes, the routes that sign a person in, and a payment webhook.
+PUBLIC_MODULES = frozenset({"scadbuddy.api.health"})
 PUBLIC_ENDPOINTS = frozenset(
     {
         "scadbuddy.api.auth.get_session",

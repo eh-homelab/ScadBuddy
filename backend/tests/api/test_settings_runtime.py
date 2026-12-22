@@ -158,7 +158,7 @@ def test_a_live_field_applies_at_once(client: TestClient) -> None:
     assert state.catalogue.duplicate_staging_max_age == 60
     assert state.fonts.catalogue_ttl == 10
     assert logging.getLogger().level == logging.DEBUG
-    assert state.metrics.queue_max._value.get() == 7
+    assert state.metrics.queue_max.labels().value == 7
 
 
 def test_a_new_google_fonts_key_swaps_the_client_and_refetches(client: TestClient) -> None:

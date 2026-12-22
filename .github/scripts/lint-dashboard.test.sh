@@ -70,6 +70,7 @@ run() {
 }
 
 f=deploy/grafana/scadbuddy.json
+a=deploy/grafana/scadbuddy-api.json
 k=deploy/grafana/kustomization.yaml
 # overview_only: drop every dashboard but the overview (and its ConfigMaps), for the
 # cases below that assert on the overview's agent panels alone.
@@ -116,9 +117,10 @@ check 'a PromQL target on the Tempo datasource fails' \
 
 good
 # shellcheck disable=SC2016 # a literal ${DS_TEMPO}, for jq
-edit '(.templating.list[] | select(.name == "namespace") | .datasource.uid) = "${DS_TEMPO}"'
+jq '(.templating.list[] | select(.name == "route") | .datasource.uid) = "${DS_TEMPO}"' "$r/$a" > "$r/$a.new"
+mv "$r/$a.new" "$r/$a"
 check 'a query variable on the Tempo datasource fails' \
-  "1:$f: variable namespace: must use \${DS_PROMETHEUS}, not \"\${DS_TEMPO}\"" \
+  "1:$a: variable route: must use \${DS_PROMETHEUS}, not \"\${DS_TEMPO}\"" \
   "$(run)"
 
 good
@@ -159,13 +161,13 @@ check 'a camera series renamed in its module fails the dashboard that reads it (
 
 good
 sed -i 's/"scadbuddy_camera_viewers"/"scadbuddy_camera_viewerz"/' "$r/backend/scadbuddy/camera/edge.py"
-check 'a GaugeMetricFamily series named by a constant is read, so a rename fails the dashboard (#7330)' \
+check 'an ObservedGauge series is read, so a rename fails the dashboard (#7330)' \
   "1:deploy/grafana/scadbuddy-printing.json: scadbuddy_camera_viewers is not a metric backend/scadbuddy/core/metrics.py or backend/scadbuddy/camera/ declares, nor a Temporal SDK or scadbuddy-core series this lint lists" \
   "$(run | cut -d'|' -f1)"
 
 good
-sed -i 's/labels=\["printer"\]/labels=["pod"]/' "$r/backend/scadbuddy/camera/edge.py"
-check 'a GaugeMetricFamily labels= list is read: a label it does not declare fails (#7330)' \
+sed -i 's/^    \["printer"\],$/    ["pod"],/' "$r/backend/scadbuddy/camera/edge.py"
+check 'an ObservedGauge label list is read: a label it does not declare fails (#7330)' \
   "1" "$(run | grep -c 'by (printer): "printer" is not a label of the series the query reads')"
 
 good
@@ -216,8 +218,14 @@ check 'a legend label the metric does not declare fails' \
   "$(run)"
 
 good
-edit '(.panels[] | select(.id == 6) | .targets[0].expr) |= sub("by \\(le, stage\\)"; "without (stage, namespace)")'
-check 'without() labels the metric declares, and a scrape label, pass' '0:' "$(run)"
+edit '(.panels[] | select(.id == 6) | .targets[0].expr) |= sub("by \\(le, stage\\)"; "without (stage, instance)")'
+check 'without() labels the metric declares, and a label of the push, pass' '0:' "$(run)"
+
+good
+edit '(.panels[] | select(.id == 6) | .targets[0].expr) = "sum(rate(scadbuddy_render_stage_seconds_bucket{le=\"10.0\"}[5m]))"'
+check 'a whole bucket bound written with a fraction fails' \
+  "1:$f: le=\"10.0\" matches no bucket: write a whole bound with no fraction" \
+  "$(run | grep 'matches no bucket' || true)"
 
 good
 edit '(.panels[] | select(.id == 2) | .targets[0].expr) = "sum by (le) (scadbuddy_render_queue_depth)"'
@@ -249,7 +257,7 @@ check 'tuple and labelnames= labels are read' '0:' "$(run)"
 # No declaration found, or no span literal, is a problem the lint names, not a
 # grep failing under pipefail that ends it silently (#1211).
 good
-printf 'from prometheus_client import Gauge\nRenderStage = Literal["render"]\n' > "$m"
+printf 'from scadbuddy.core.instruments import Gauge\nRenderStage = Literal["render"]\n' > "$m"
 out="$("$script" "$r" 2>&1)" && status=0 || status=$?
 check 'a metrics.py with no declarations is named as a problem' \
   '1:yes' "$status:$(grep -qxF 'backend/scadbuddy/core/metrics.py: no scadbuddy_* metric declarations found' <<< "$out" && echo yes || echo no)"
@@ -408,7 +416,6 @@ check 'a ConfigMap outside cattle-dashboards fails' \
   "$(run)"
 
 # Every dashboard in deploy/grafana is linted, not only the overview (#2289).
-a=deploy/grafana/scadbuddy-api.json
 good
 jq '.uid = "scadbuddy-http"' "$r/$a" > "$r/$a.new" && mv "$r/$a.new" "$r/$a"
 check 'a dashboard whose uid is not its file name fails' \

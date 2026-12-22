@@ -49,30 +49,13 @@
         "options": []
       },
       {
-        "name": "namespace",
-        "label": "Namespace",
-        "type": "query",
-        "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-        "definition": "label_values(scadbuddy_build_info, namespace)",
-        "query": {
-          "query": "label_values(scadbuddy_build_info, namespace)",
-          "refId": "namespace"
-        },
-        "current": { "text": "bambuddy", "value": "bambuddy" },
-        "includeAll": false,
-        "hide": 0,
-        "refresh": 2,
-        "regex": "",
-        "options": []
-      },
-      {
         "name": "route",
         "label": "Route",
         "type": "query",
         "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-        "definition": "label_values(scadbuddy_http_requests_total{namespace=\"$namespace\"}, route)",
+        "definition": "label_values(scadbuddy_http_requests_total, route)",
         "query": {
-          "query": "label_values(scadbuddy_http_requests_total{namespace=\"$namespace\"}, route)",
+          "query": "label_values(scadbuddy_http_requests_total, route)",
           "refId": "route"
         },
         "includeAll": false,
@@ -105,7 +88,8 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "sum(rate(scadbuddy_http_requests_total{namespace=\"$namespace\", route!=\"other\"}[$__rate_interval]))",
+          "expr": "sum(rate(scadbuddy_http_requests_total{route!=\"other\"}[$__rate_interval]))",
+          "interval": "1m",
           "legendFormat": "",
           "instant": true,
           "range": false
@@ -139,7 +123,7 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "sum(increase(scadbuddy_http_requests_total{namespace=\"$namespace\", route!=\"other\", status=~\"5..\"}[$__range])) / sum(increase(scadbuddy_http_requests_total{namespace=\"$namespace\", route!=\"other\"}[$__range]))",
+          "expr": "sum(increase(scadbuddy_http_requests_total{route!=\"other\", status=~\"5..\"}[$__range])) / sum(increase(scadbuddy_http_requests_total{route!=\"other\"}[$__range]))",
           "legendFormat": "",
           "instant": true,
           "range": false
@@ -173,7 +157,7 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "sum(increase(scadbuddy_http_request_duration_seconds_sum{namespace=\"$namespace\", route!=\"other\"}[$__range])) / sum(increase(scadbuddy_http_request_duration_seconds_count{namespace=\"$namespace\", route!=\"other\"}[$__range]))",
+          "expr": "sum(increase(scadbuddy_http_request_duration_seconds_sum{route!=\"other\"}[$__range])) / sum(increase(scadbuddy_http_request_duration_seconds_count{route!=\"other\"}[$__range]))",
           "legendFormat": "",
           "instant": true,
           "range": false
@@ -207,7 +191,7 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "1 - sum(increase(scadbuddy_http_request_duration_seconds_bucket{namespace=\"$namespace\", route!=\"other\", le=\"1.0\"}[$__range])) / sum(increase(scadbuddy_http_request_duration_seconds_count{namespace=\"$namespace\", route!=\"other\"}[$__range]))",
+          "expr": "1 - sum(increase(scadbuddy_http_request_duration_seconds_bucket{route!=\"other\", le=\"1\"}[$__range])) / sum(increase(scadbuddy_http_request_duration_seconds_count{route!=\"other\"}[$__range]))",
           "legendFormat": "",
           "instant": true,
           "range": false
@@ -241,7 +225,7 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "1 - sum(increase(scadbuddy_http_request_duration_seconds_bucket{namespace=\"$namespace\", route!=\"other\", le=\"5.0\"}[$__range])) / sum(increase(scadbuddy_http_request_duration_seconds_count{namespace=\"$namespace\", route!=\"other\"}[$__range]))",
+          "expr": "1 - sum(increase(scadbuddy_http_request_duration_seconds_bucket{route!=\"other\", le=\"5\"}[$__range])) / sum(increase(scadbuddy_http_request_duration_seconds_count{route!=\"other\"}[$__range]))",
           "legendFormat": "",
           "instant": true,
           "range": false
@@ -275,7 +259,7 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "sum(increase(scadbuddy_http_request_duration_seconds_count{namespace=\"$namespace\", route!=\"other\"}[$__range])) - sum(increase(scadbuddy_http_request_duration_seconds_bucket{namespace=\"$namespace\", route!=\"other\", le=\"10.0\"}[$__range]))",
+          "expr": "sum(increase(scadbuddy_http_request_duration_seconds_count{route!=\"other\"}[$__range])) - sum(increase(scadbuddy_http_request_duration_seconds_bucket{route!=\"other\", le=\"10\"}[$__range]))",
           "legendFormat": "",
           "instant": true,
           "range": false
@@ -339,7 +323,7 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "sum by (method, route) (increase(scadbuddy_http_request_duration_seconds_sum{namespace=\"$namespace\", route!=\"other\"}[$__range])) / sum by (method, route) (increase(scadbuddy_http_request_duration_seconds_count{namespace=\"$namespace\", route!=\"other\"}[$__range]))",
+          "expr": "sum by (method, route) (increase(scadbuddy_http_request_duration_seconds_sum{route!=\"other\"}[$__range])) / sum by (method, route) (increase(scadbuddy_http_request_duration_seconds_count{route!=\"other\"}[$__range]))",
           "legendFormat": "mean",
           "instant": true,
           "range": false,
@@ -348,7 +332,7 @@
         {
           "refId": "B",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "histogram_quantile(0.95, sum by (le, method, route) (increase(scadbuddy_http_request_duration_seconds_bucket{namespace=\"$namespace\", route!=\"other\"}[$__range])))",
+          "expr": "histogram_quantile(0.95, sum by (le, method, route) (increase(scadbuddy_http_request_duration_seconds_bucket{route!=\"other\"}[$__range])))",
           "legendFormat": "p95",
           "instant": true,
           "range": false,
@@ -357,7 +341,7 @@
         {
           "refId": "C",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "histogram_quantile(0.99, sum by (le, method, route) (increase(scadbuddy_http_request_duration_seconds_bucket{namespace=\"$namespace\", route!=\"other\"}[$__range])))",
+          "expr": "histogram_quantile(0.99, sum by (le, method, route) (increase(scadbuddy_http_request_duration_seconds_bucket{route!=\"other\"}[$__range])))",
           "legendFormat": "p99",
           "instant": true,
           "range": false,
@@ -366,7 +350,7 @@
         {
           "refId": "D",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "sum by (method, route) (increase(scadbuddy_http_request_duration_seconds_count{namespace=\"$namespace\", route!=\"other\"}[$__range]))",
+          "expr": "sum by (method, route) (increase(scadbuddy_http_request_duration_seconds_count{route!=\"other\"}[$__range]))",
           "legendFormat": "requests",
           "instant": true,
           "range": false,
@@ -375,7 +359,7 @@
         {
           "refId": "E",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "1 - sum by (method, route) (increase(scadbuddy_http_request_duration_seconds_bucket{namespace=\"$namespace\", route!=\"other\", le=\"5.0\"}[$__range])) / sum by (method, route) (increase(scadbuddy_http_request_duration_seconds_count{namespace=\"$namespace\", route!=\"other\"}[$__range]))",
+          "expr": "1 - sum by (method, route) (increase(scadbuddy_http_request_duration_seconds_bucket{route!=\"other\", le=\"5\"}[$__range])) / sum by (method, route) (increase(scadbuddy_http_request_duration_seconds_count{route!=\"other\"}[$__range]))",
           "legendFormat": "over 5 s",
           "instant": true,
           "range": false,
@@ -384,7 +368,7 @@
         {
           "refId": "F",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "1 - sum by (method, route) (increase(scadbuddy_http_request_duration_seconds_bucket{namespace=\"$namespace\", route!=\"other\", le=\"10.0\"}[$__range])) / sum by (method, route) (increase(scadbuddy_http_request_duration_seconds_count{namespace=\"$namespace\", route!=\"other\"}[$__range]))",
+          "expr": "1 - sum by (method, route) (increase(scadbuddy_http_request_duration_seconds_bucket{route!=\"other\", le=\"10\"}[$__range])) / sum by (method, route) (increase(scadbuddy_http_request_duration_seconds_count{route!=\"other\"}[$__range]))",
           "legendFormat": "over 10 s",
           "instant": true,
           "range": false,
@@ -422,7 +406,8 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "topk(10, sum by (method, route) (rate(scadbuddy_http_request_duration_seconds_sum{namespace=\"$namespace\", route!=\"other\"}[$__rate_interval])) / sum by (method, route) (rate(scadbuddy_http_request_duration_seconds_count{namespace=\"$namespace\", route!=\"other\"}[$__rate_interval])))",
+          "expr": "topk(10, sum by (method, route) (rate(scadbuddy_http_request_duration_seconds_sum{route!=\"other\"}[$__rate_interval])) / sum by (method, route) (rate(scadbuddy_http_request_duration_seconds_count{route!=\"other\"}[$__rate_interval])))",
+          "interval": "1m",
           "legendFormat": "{{method}} {{route}}"
         }
       ]
@@ -439,7 +424,8 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "topk(10, histogram_quantile(0.95, sum by (le, method, route) (rate(scadbuddy_http_request_duration_seconds_bucket{namespace=\"$namespace\", route!=\"other\"}[$__rate_interval]))))",
+          "expr": "topk(10, histogram_quantile(0.95, sum by (le, method, route) (rate(scadbuddy_http_request_duration_seconds_bucket{route!=\"other\"}[$__rate_interval]))))",
+          "interval": "1m",
           "legendFormat": "{{method}} {{route}}"
         }
       ]
@@ -456,7 +442,8 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "topk(10, histogram_quantile(0.99, sum by (le, method, route) (rate(scadbuddy_http_request_duration_seconds_bucket{namespace=\"$namespace\", route!=\"other\"}[$__rate_interval]))))",
+          "expr": "topk(10, histogram_quantile(0.99, sum by (le, method, route) (rate(scadbuddy_http_request_duration_seconds_bucket{route!=\"other\"}[$__rate_interval]))))",
+          "interval": "1m",
           "legendFormat": "{{method}} {{route}}"
         }
       ]
@@ -473,19 +460,22 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "histogram_quantile(0.5, sum by (le, namespace) (rate(scadbuddy_http_request_duration_seconds_bucket{namespace=\"$namespace\", route!=\"other\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(scadbuddy_http_request_duration_seconds_bucket{route!=\"other\"}[$__rate_interval])))",
+          "interval": "1m",
           "legendFormat": "p50"
         },
         {
           "refId": "B",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "histogram_quantile(0.95, sum by (le, namespace) (rate(scadbuddy_http_request_duration_seconds_bucket{namespace=\"$namespace\", route!=\"other\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(scadbuddy_http_request_duration_seconds_bucket{route!=\"other\"}[$__rate_interval])))",
+          "interval": "1m",
           "legendFormat": "p95"
         },
         {
           "refId": "C",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "histogram_quantile(0.99, sum by (le, namespace) (rate(scadbuddy_http_request_duration_seconds_bucket{namespace=\"$namespace\", route!=\"other\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(scadbuddy_http_request_duration_seconds_bucket{route!=\"other\"}[$__rate_interval])))",
+          "interval": "1m",
           "legendFormat": "p99"
         }
       ]
@@ -502,7 +492,8 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "topk(10, sum by (method, route) (rate(scadbuddy_http_requests_total{namespace=\"$namespace\", route!=\"other\"}[$__rate_interval])))",
+          "expr": "topk(10, sum by (method, route) (rate(scadbuddy_http_requests_total{route!=\"other\"}[$__rate_interval])))",
+          "interval": "1m",
           "legendFormat": "{{method}} {{route}}"
         }
       ]
@@ -519,7 +510,8 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "sum by (status) (rate(scadbuddy_http_requests_total{namespace=\"$namespace\", route!=\"other\"}[$__rate_interval]))",
+          "expr": "sum by (status) (rate(scadbuddy_http_requests_total{route!=\"other\"}[$__rate_interval]))",
+          "interval": "1m",
           "legendFormat": "{{status}}"
         }
       ]
@@ -544,7 +536,8 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "sum by (method, route) (rate(scadbuddy_http_request_duration_seconds_sum{namespace=\"$namespace\", route!=\"other\", route=~\"(/api/v1)?(/models|/prints|/models/{slug}/outputs|/prints/{archive_id}/photos/{filename}|/prints/{archive_id}/thumbnail|/models/{slug}/media/{item_id}/thumbnail)\"}[$__rate_interval])) / sum by (method, route) (rate(scadbuddy_http_request_duration_seconds_count{namespace=\"$namespace\", route!=\"other\", route=~\"(/api/v1)?(/models|/prints|/models/{slug}/outputs|/prints/{archive_id}/photos/{filename}|/prints/{archive_id}/thumbnail|/models/{slug}/media/{item_id}/thumbnail)\"}[$__rate_interval]))",
+          "expr": "sum by (method, route) (rate(scadbuddy_http_request_duration_seconds_sum{route!=\"other\", route=~\"(/api/v1)?(/models|/prints|/models/{slug}/outputs|/prints/{archive_id}/photos/{filename}|/prints/{archive_id}/thumbnail|/models/{slug}/media/{item_id}/thumbnail)\"}[$__rate_interval])) / sum by (method, route) (rate(scadbuddy_http_request_duration_seconds_count{route!=\"other\", route=~\"(/api/v1)?(/models|/prints|/models/{slug}/outputs|/prints/{archive_id}/photos/{filename}|/prints/{archive_id}/thumbnail|/models/{slug}/media/{item_id}/thumbnail)\"}[$__rate_interval]))",
+          "interval": "1m",
           "legendFormat": "{{method}} {{route}}"
         }
       ]
@@ -564,7 +557,8 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "1 - sum by (method, route) (rate(scadbuddy_http_request_duration_seconds_bucket{namespace=\"$namespace\", route!=\"other\", route=~\"(/api/v1)?(/models|/prints|/models/{slug}/outputs|/prints/{archive_id}/photos/{filename}|/prints/{archive_id}/thumbnail|/models/{slug}/media/{item_id}/thumbnail)\", le=\"5.0\"}[$__rate_interval])) / sum by (method, route) (rate(scadbuddy_http_request_duration_seconds_count{namespace=\"$namespace\", route!=\"other\", route=~\"(/api/v1)?(/models|/prints|/models/{slug}/outputs|/prints/{archive_id}/photos/{filename}|/prints/{archive_id}/thumbnail|/models/{slug}/media/{item_id}/thumbnail)\"}[$__rate_interval]))",
+          "expr": "1 - sum by (method, route) (rate(scadbuddy_http_request_duration_seconds_bucket{route!=\"other\", route=~\"(/api/v1)?(/models|/prints|/models/{slug}/outputs|/prints/{archive_id}/photos/{filename}|/prints/{archive_id}/thumbnail|/models/{slug}/media/{item_id}/thumbnail)\", le=\"5\"}[$__rate_interval])) / sum by (method, route) (rate(scadbuddy_http_request_duration_seconds_count{route!=\"other\", route=~\"(/api/v1)?(/models|/prints|/models/{slug}/outputs|/prints/{archive_id}/photos/{filename}|/prints/{archive_id}/thumbnail|/models/{slug}/media/{item_id}/thumbnail)\"}[$__rate_interval]))",
+          "interval": "1m",
           "legendFormat": "{{method}} {{route}}"
         }
       ]
@@ -709,7 +703,8 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "sum by (route, status) (rate(scadbuddy_http_requests_total{namespace=\"$namespace\", route!=\"other\", status=~\"5..\"}[$__rate_interval]))",
+          "expr": "sum by (route, status) (rate(scadbuddy_http_requests_total{route!=\"other\", status=~\"5..\"}[$__rate_interval]))",
+          "interval": "1m",
           "legendFormat": "{{status}} {{route}}"
         }
       ]
@@ -726,7 +721,8 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "sum by (route, status) (rate(scadbuddy_http_requests_total{namespace=\"$namespace\", route!=\"other\", status=~\"4..\"}[$__rate_interval]))",
+          "expr": "sum by (route, status) (rate(scadbuddy_http_requests_total{route!=\"other\", status=~\"4..\"}[$__rate_interval]))",
+          "interval": "1m",
           "legendFormat": "{{status}} {{route}}"
         }
       ]
@@ -831,7 +827,8 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "sum by (class, reason) (rate(scadbuddy_auth_would_refuse_total{namespace=\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum by (class, reason) (rate(scadbuddy_auth_would_refuse_total[$__rate_interval]))",
+          "interval": "1m",
           "legendFormat": "{{class}} {{reason}}"
         }
       ]
@@ -859,13 +856,13 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "max by (subscriber) (scadbuddy_event_subscriber_lag_events{namespace=\"$namespace\"})",
+          "expr": "max by (subscriber) (scadbuddy_event_subscriber_lag_events)",
           "legendFormat": "{{subscriber}} events"
         },
         {
           "refId": "B",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "max by (subscriber) (scadbuddy_event_subscriber_lag_seconds{namespace=\"$namespace\"})",
+          "expr": "max by (subscriber) (scadbuddy_event_subscriber_lag_seconds)",
           "legendFormat": "{{subscriber}} seconds"
         }
       ]
@@ -890,7 +887,8 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "sum(rate(http_server_request_duration_seconds_count{job=\"scadbuddy-core\"}[$__rate_interval]) * on (job, instance) group_left () max by (job, instance) (target_info{k8s_namespace_name=\"$namespace\", job=\"scadbuddy-core\"}))",
+          "expr": "sum(rate(http_server_request_duration_seconds_count{job=\"scadbuddy-core\"}[$__rate_interval]))",
+          "interval": "1m",
           "legendFormat": "",
           "instant": true,
           "range": false
@@ -910,7 +908,7 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "sum(increase(http_server_request_duration_seconds_count{job=\"scadbuddy-core\", http_response_status_code=~\"5..\"}[$__range]) * on (job, instance) group_left () max by (job, instance) (target_info{k8s_namespace_name=\"$namespace\", job=\"scadbuddy-core\"})) / sum(increase(http_server_request_duration_seconds_count{job=\"scadbuddy-core\"}[$__range]) * on (job, instance) group_left () max by (job, instance) (target_info{k8s_namespace_name=\"$namespace\", job=\"scadbuddy-core\"}))",
+          "expr": "sum(increase(http_server_request_duration_seconds_count{job=\"scadbuddy-core\", http_response_status_code=~\"5..\"}[$__range])) / sum(increase(http_server_request_duration_seconds_count{job=\"scadbuddy-core\"}[$__range]))",
           "legendFormat": "",
           "instant": true,
           "range": false
@@ -930,7 +928,7 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "histogram_quantile(0.95, sum by (le) (increase(http_server_request_duration_seconds_bucket{job=\"scadbuddy-core\", http_response_status_code!=\"101\"}[$__range]) * on (job, instance) group_left () max by (job, instance) (target_info{k8s_namespace_name=\"$namespace\", job=\"scadbuddy-core\"})))",
+          "expr": "histogram_quantile(0.95, sum by (le) (increase(http_server_request_duration_seconds_bucket{job=\"scadbuddy-core\", http_response_status_code!=\"101\"}[$__range])))",
           "legendFormat": "",
           "instant": true,
           "range": false
@@ -950,7 +948,7 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "histogram_quantile(0.99, sum by (le) (increase(http_server_request_duration_seconds_bucket{job=\"scadbuddy-core\", http_response_status_code!=\"101\"}[$__range]) * on (job, instance) group_left () max by (job, instance) (target_info{k8s_namespace_name=\"$namespace\", job=\"scadbuddy-core\"})))",
+          "expr": "histogram_quantile(0.99, sum by (le) (increase(http_server_request_duration_seconds_bucket{job=\"scadbuddy-core\", http_response_status_code!=\"101\"}[$__range])))",
           "legendFormat": "",
           "instant": true,
           "range": false
@@ -970,7 +968,8 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "topk(10, sum by (http_request_method, http_route) (rate(http_server_request_duration_seconds_count{job=\"scadbuddy-core\"}[$__rate_interval]) * on (job, instance) group_left () max by (job, instance) (target_info{k8s_namespace_name=\"$namespace\", job=\"scadbuddy-core\"})))",
+          "expr": "topk(10, sum by (http_request_method, http_route) (rate(http_server_request_duration_seconds_count{job=\"scadbuddy-core\"}[$__rate_interval])))",
+          "interval": "1m",
           "legendFormat": "{{http_request_method}} {{http_route}}"
         }
       ]
@@ -987,7 +986,8 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "topk(10, histogram_quantile(0.95, sum by (le, http_request_method, http_route) (rate(http_server_request_duration_seconds_bucket{job=\"scadbuddy-core\", http_response_status_code!=\"101\"}[$__rate_interval]) * on (job, instance) group_left () max by (job, instance) (target_info{k8s_namespace_name=\"$namespace\", job=\"scadbuddy-core\"}))))",
+          "expr": "topk(10, histogram_quantile(0.95, sum by (le, http_request_method, http_route) (rate(http_server_request_duration_seconds_bucket{job=\"scadbuddy-core\", http_response_status_code!=\"101\"}[$__rate_interval]))))",
+          "interval": "1m",
           "legendFormat": "{{http_request_method}} {{http_route}}"
         }
       ]
@@ -1004,7 +1004,8 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "sum by (http_route, http_response_status_code) (rate(http_server_request_duration_seconds_count{job=\"scadbuddy-core\", http_response_status_code=~\"[45]..\"}[$__rate_interval]) * on (job, instance) group_left () max by (job, instance) (target_info{k8s_namespace_name=\"$namespace\", job=\"scadbuddy-core\"}))",
+          "expr": "sum by (http_route, http_response_status_code) (rate(http_server_request_duration_seconds_count{job=\"scadbuddy-core\", http_response_status_code=~\"[45]..\"}[$__rate_interval]))",
+          "interval": "1m",
           "legendFormat": "{{http_response_status_code}} {{http_route}}"
         }
       ]

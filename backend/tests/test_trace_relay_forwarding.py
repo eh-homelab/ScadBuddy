@@ -22,6 +22,7 @@ from scadbuddy.telemetry.forwarder import (
 )
 from scadbuddy.telemetry.payload import MAX_PREPARED_BYTES
 from tests.support import waits
+from tests.support.metrics import sample_value
 
 ENDPOINT = "http://collector.test:4318"
 TARGET: tuple[str, dict[str, str]] = (ENDPOINT + "/v1/traces", {})
@@ -31,9 +32,7 @@ type Handler = Callable[[httpx.Request], Coroutine[None, None, httpx.Response]]
 
 
 def outcome(metrics: Metrics, name: str) -> float:
-    value = metrics.registry.get_sample_value(
-        "scadbuddy_trace_relay_batches_total", {"outcome": name}
-    )
+    value = sample_value(metrics.registry, "scadbuddy_trace_relay_batches_total", {"outcome": name})
     assert value is not None
     return value
 

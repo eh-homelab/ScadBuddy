@@ -1344,7 +1344,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `metrics_models.py` (plain `BaseModel`s), `metrics_store.py` (`MetricsStore`: the spool history,
   forecast and inventory reads, on a `MetricsSettings` callable; the purchasing metrics are
   Go's, `store/purchasing_metrics.go`) and
-  `metrics_export.py` (the Prometheus gauges from one snapshot, at most every 60 s per process;
+  `metrics_export.py` (the filament gauges from one snapshot, at most every 60 s per process;
   labels are catalog names, 20 values at most, the rest `other`, null `none`, so a rename starts
   a new series). Routes: `GET /filament/spools/{id}/history`, `/filament/forecast`,
   `/filament/metrics`, `/filament/metrics/purchasing` and `/filament/metrics/material-numbers` (#7152, by type code, case folded; ranges over 1096 days are a 422); `GET /filament/cost-per-kg` (#7152) is the cost calculator, a read in the shop's currency; since #9006 K3 both `metrics/purchasing` and `cost-per-kg` forward to Go (`/inventory/metrics/purchasing`, `/inventory/cost-per-unit` with `uom=g`) through `filament/purchasing_projection.py`.
@@ -1443,8 +1443,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   (the block).
 - `backend/scadbuddy/profile_fetch/` — the 3DFP profile-fetch worker and its browser service
   (#6625, #6780, plan `docs/superpowers/plans/2026-11-18-profile-fetch-worker.md`): `python -m
-  scadbuddy.profile_fetch` (`worker.py`) polls the queue `profile-fetch`, serves `/healthz` and
-  `/metrics` on 9090, holds the CRUD credential and runs no browser; it refuses `FORBIDDEN_ENV`
+  scadbuddy.profile_fetch` (`worker.py`) polls the queue `profile-fetch`, serves `/healthz`
+  on 9090, holds the CRUD credential and runs no browser; it refuses `FORBIDDEN_ENV`
   and the 3DFP login (`settings.py`) and imports no Postgres code and no Playwright (neither
   `psycopg` nor `playwright` is in `sys.modules`, #6815). `python -m scadbuddy.profile_fetch.browser` (`browser.py`) is the browser
   service, a pod of its own with no route to Temporal or the API: it holds the 3DFP login and
@@ -1502,18 +1502,17 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   standby reads the leader's paths through one regex path), `python -m scadbuddy.camera.edge` (`edge.py`, CRUD caller `camera`, the
   service account `scadbuddy-camera-edge`: one on-demand path per recorded printer from the
   relay with the relay read secret, WebRTC and LL-HLS for the API's proxy only, behind the edge
-  read user `MTX_AUTHINTERNALUSERS_0_*`; the collector `ViewersCollector` reads MediaMTX's path
-  list at each scrape into `scadbuddy_camera_viewers`, a `GaugeMetricFamily` that
-  `lint-dashboard.sh` reads too; `EdgeSettings`) and
+  read user `MTX_AUTHINTERNALUSERS_0_*`; `Viewers` reads MediaMTX's path
+  list at each push into `scadbuddy_camera_viewers`, an `ObservedGauge`; `EdgeSettings`) and
   `python -m scadbuddy.camera.recorder` (`recorder.py`, CRUD caller `camera`, three pods: leases,
   upload before index, handover from a standby's buffer, the disk cap, the clock check
   against the API's `Date` header: uvicorn refreshes it once a second, so a sample is Date + 1 s
   against the middle of the call, ±1 s plus latency; the smallest of the last three samples more
   than 2 s off refuses the start with exit 2 (three samples at start), and later fails
-  `/healthz` and puts an `error` on its feed reports). Both register `scadbuddy_camera_*`
-  metrics on prometheus_client's own registry, which `lint-dashboard.sh` reads.
-  `process.py` holds the hook server MediaMTX's `curl` hooks call (127.0.0.1:9091), `/healthz`,
-  `/readyz` and `/metrics` on 9090, and `main_with` (a `CameraRefusal` from `run` exits 2). `/healthz`
+  `/healthz` and puts an `error` on its feed reports). Both declare `scadbuddy_camera_*`
+  metrics on `core/instruments.py` `REGISTRY`, which `lint-dashboard.sh` reads.
+  `process.py` holds the hook server MediaMTX's `curl` hooks call (127.0.0.1:9091), `/healthz` and
+  `/readyz` on 9090, and `main_with` (a `CameraRefusal` from `run` exits 2). `/healthz`
   (`healthy`) answers 503 when MediaMTX's control API does not answer within 3 s, when its
   runtime list lacks a path the controller put (`wanted()`: a MediaMTX-only restart), when the
   change follower has stopped, or (recorder) when the clock is off. Before the follower
@@ -1770,8 +1769,13 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
 
   `python -m scadbuddy.store.verify_bambuddy` re-measures §6.3; it has not yet been
   run against a live Bambuddy (`tests/bambuddy/recordings/README.md`).
+- `backend/scadbuddy/core/instruments.py`, `metrics.py`, `metrics_push.py` — the metrics.
+  `instruments.py` has `Counter`, `Gauge`, `ObservedGauge`, `Histogram` and `Registry` on the
+  OpenTelemetry SDK, `metrics.py` declares the API's and the workers' series, and
+  `metrics_push.py` `pushing` refreshes and sends them over OTLP while a process runs. No
+  process serves `/metrics`. A test reads a registry with `tests/support/metrics.py`.
 - `backend/scadbuddy/worker.py` — `python -m scadbuddy.worker`: the render worker,
-  `/healthz` and `/metrics` on 9090; makes its build current at start and drains its
+  `/healthz` on 9090; makes its build current at start and drains its
   pinned workflows on SIGTERM. No database and no KEK (#5298, `NoDatabaseSettings`): it
   waits for its CRUD areas (`RENDER_CRUD_AREAS`), gets its credential from
   `exchange_source`, and refuses the local store (`LocalStoreRefusedError`, plan D11). `run_inprocess_worker` is the API's
@@ -3472,8 +3476,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   its cap, the verdict validated by `parse_verdict`, the PNG signature and `IHDR` checked).
   The sandbox fails closed: it runs the launcher with `--strict` (a refused step is exit
   126, no parse) and exits 3 at start when its probe is refused (`probe_isolation`); the
-  worker counts failed calls, `scadbuddy_intake_sandbox_failed_total` by `reason`, on its
-  `/metrics`. One tenant per pod: the worker and the sandbox each run one check at a time,
+  worker counts failed calls, `scadbuddy_intake_sandbox_failed_total` by `reason`.
+  One tenant per pod: the worker and the sandbox each run one check at a time,
   fixed (a second request is 503, which the worker tries again for up to `BUSY_WAIT`), and
   the sandbox kills any process of an earlier check before the next (it is the child
   subreaper; one that survives makes it exit 4); scale with replicas. Each check gets a

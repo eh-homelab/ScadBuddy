@@ -32,8 +32,8 @@ raises `SourceError`, which names the fields only, never their values; a MediaMT
 raises `MediaMtxError`, which names the path and the status only. `ChangeFollower` logs these.
 
 The relay has no database secret and refuses to start with one
-(`settings.RelaySettings.check_environment`). ``/healthz``, ``/readyz`` (`Relay.ready`) and
-``/metrics`` on `process.HEALTH_PORT`.
+(`settings.RelaySettings.check_environment`). ``/healthz`` and ``/readyz``
+(`Relay.ready`) are on `process.HEALTH_PORT`.
 """
 
 from __future__ import annotations
@@ -49,7 +49,6 @@ from typing import Any, Final, Literal
 from urllib.parse import quote
 
 import httpx
-from prometheus_client import Counter, Gauge
 from pydantic import BaseModel, SecretStr, TypeAdapter, ValidationError
 
 from scadbuddy.auth.service_auth import ServiceAuth, exchange_source
@@ -69,6 +68,7 @@ from scadbuddy.camera.process import (
     serve_local,
 )
 from scadbuddy.camera.settings import RelaySettings
+from scadbuddy.core.instruments import Counter, Gauge
 from scadbuddy.crud.client import (
     CrudClient,
     CrudRefusedError,

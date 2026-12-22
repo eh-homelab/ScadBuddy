@@ -25,11 +25,11 @@ from collections.abc import Awaitable, Callable
 from typing import Final
 from urllib.parse import quote, urlencode
 
-from prometheus_client import Counter
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from scadbuddy.core.heartbeat import heartbeating
+from scadbuddy.core.instruments import Counter
 from scadbuddy.crud.client import CrudClient, CrudRefusedError, activity_key
 from scadbuddy.crud.wire import PREFIX
 from scadbuddy.profile_fetch.steps import Kind, Site, SiteError, SiteHolder

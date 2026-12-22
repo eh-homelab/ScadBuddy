@@ -13,6 +13,7 @@ import zipfile
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -85,6 +86,7 @@ from scadbuddy.workflows.models import (
 from scadbuddy.workflows.pipeline_activities import PipelineActivities
 from tests.conftest import PgPool, write_openscad_3mf
 from tests.support.activities import REVISION, demo_paths, piece_request, worker_deps
+from tests.support.metrics import sample_value
 from tests.support.renders import render_to_end
 from tests.support.store import local_content, store_pool
 from tests.support.temporal import temporal_client
@@ -740,12 +742,9 @@ async def test_project_running_records_the_queue_wait_once(
 
     registry = metrics.registry
     assert (
-        registry.get_sample_value("scadbuddy_render_queue_wait_seconds_count", {"kind": "render"})
-        == 1
+        sample_value(registry, "scadbuddy_render_queue_wait_seconds_count", {"kind": "render"}) == 1
     )
-    waited = registry.get_sample_value(
-        "scadbuddy_render_queue_wait_seconds_sum", {"kind": "render"}
-    )
+    waited = sample_value(registry, "scadbuddy_render_queue_wait_seconds_sum", {"kind": "render"})
     assert waited is not None and 29 <= waited < 120
 
 
@@ -767,7 +766,7 @@ async def test_a_retried_project_is_counted_and_a_long_failing_one_logged(
         return env
 
     await at(1).run(acts.project, write)
-    sample = metrics.registry.get_sample_value
+    sample = partial(sample_value, metrics.registry)
     assert sample("scadbuddy_render_project_retries_total") == 0
     await at(2).run(acts.project, write)
     assert sample("scadbuddy_render_project_retries_total") == 1
@@ -797,7 +796,7 @@ async def test_an_arranges_wait_and_settling_are_counted_as_arrange(
     settled = started.model_copy(update={"state": "done", "finished_at": datetime.now(UTC)})
     activities_module._observe_settled(metrics, settled)
 
-    sample = metrics.registry.get_sample_value
+    sample = partial(sample_value, metrics.registry)
     assert sample("scadbuddy_render_queue_wait_seconds_count", {"kind": "arrange"}) == 1
     assert sample("scadbuddy_render_queue_wait_seconds_count", {"kind": "render"}) == 0
     done = {"kind": "arrange", "outcome": "done"}

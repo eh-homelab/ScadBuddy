@@ -192,10 +192,10 @@ def store_usage(bundle: StoreBundle, config: Config, *, max_age: float) -> Store
 
 def store_usage(bundle: StoreBundle, config: Config, *, max_age: float = 0) -> StoreUsage | None:
     """The store's totals: an aggregate over every index row for a content store, a walk
-    of the tree for the local backend. A caller that asks often (the `/metrics` scrape)
+    of the tree for the local backend. A caller that asks often (the metrics push)
     passes `max_age` to reuse a read that recent. A process runs one read at a time; a
     caller with `max_age` that finds a read in progress gets the last value at once, or
-    None when no read has finished, so a slow read does not hold a thread per scrape. A
+    None when no read has finished, so a slow read does not hold a thread per push. A
     caller without `max_age` waits its turn and reads."""
     if max_age:
         last = bundle.last_usage

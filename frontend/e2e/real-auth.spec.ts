@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { expect, test, type APIRequestContext, type BrowserContext, type Frame, type FrameLocator, type Page } from '@playwright/test'
+import { expect, test, type BrowserContext, type Frame, type FrameLocator, type Page } from '@playwright/test'
 
 /**
  * #4975 phase 7 (spec 2026-11-01 §11): the login against a real stack, in Chromium, Firefox
@@ -124,13 +124,12 @@ test.describe('the login on a real stack', () => {
     }
   })
 
-  test('observe serves a signed-out call and counts it', async ({ playwright, baseURL }) => {
+  // `e2e-stack/auth.sh` then checks that the app logged the refusal `enforce` would give.
+  test('observe serves a signed-out call', async ({ playwright, baseURL }) => {
     const anonymous = await playwright.request.newContext({ baseURL, ignoreHTTPSErrors: true })
     try {
-      const before = await refused(anonymous)
       const models = await anonymous.get('/api/v1/models')
       expect(models.status()).toBe(200)
-      await expect.poll(() => refused(anonymous), { timeout: 10_000 }).toBeGreaterThan(before)
     } finally {
       await anonymous.dispose()
     }
@@ -226,12 +225,3 @@ test.describe('enforce on a real stack (#4975 phase 8)', () => {
     }
   })
 })
-
-/** The sum of `scadbuddy_auth_would_refuse_total` over every label. */
-async function refused(request: APIRequestContext): Promise<number> {
-  const text = await (await request.get('/metrics')).text()
-  return text
-    .split('\n')
-    .filter((line) => line.startsWith('scadbuddy_auth_would_refuse_total'))
-    .reduce((sum, line) => sum + Number(line.split(' ').at(-1)), 0)
-}

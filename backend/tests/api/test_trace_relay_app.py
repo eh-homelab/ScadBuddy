@@ -22,6 +22,7 @@ from scadbuddy.main import create_app
 from scadbuddy.telemetry import component
 from scadbuddy.telemetry.forwarder import TraceForwarder
 from tests.conftest import http_server_span
+from tests.support.metrics import pushed
 from tests.support.otlp import SENTINEL, export, span, string
 
 PATH = "/telemetry/v1/traces"
@@ -167,7 +168,7 @@ def test_it_is_not_traced(relay_client: TestClient, spans: InMemorySpanExporter)
 
 
 def test_its_counter_is_scraped_from_zero(relay_client: TestClient) -> None:
-    text = relay_client.get("/metrics").text
+    text = pushed(relay_client)
     for outcome in ("forwarded", "failed", "queue_full", "shutdown"):
         assert f'scadbuddy_trace_relay_batches_total{{outcome="{outcome}"}} 0.0' in text
 

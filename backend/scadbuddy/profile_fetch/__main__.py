@@ -11,7 +11,9 @@ from collections.abc import Sequence
 
 from pydantic import ValidationError
 
+from scadbuddy.core.instruments import REGISTRY
 from scadbuddy.core.logging import configure_logging
+from scadbuddy.core.metrics_push import pushing
 from scadbuddy.core.tracing import configure_tracing
 from scadbuddy.intake_worker.hardening import forbid_dumping
 from scadbuddy.profile_fetch.settings import (
@@ -27,7 +29,8 @@ logger = logging.getLogger(__name__)
 async def _main(settings: ProfileFetchSettings) -> None:
     stop = asyncio.Event()
     install_stop(stop)
-    await run(settings, stop=stop)
+    async with pushing(SERVICE_NAME, REGISTRY):
+        await run(settings, stop=stop)
 
 
 def main(argv: Sequence[str] | None = None) -> int:

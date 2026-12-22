@@ -35,6 +35,7 @@ from scadbuddy.telemetry.forwarder import TraceForwarder
 from scadbuddy.telemetry.payload import OriginCheck, RouteMatcher
 from scadbuddy.telemetry.routes import route_matcher
 from tests.conftest import UNUSED_DATABASE_URL, UNUSED_TEMPORAL_ADDRESS
+from tests.support.metrics import sample_value
 from tests.support.otlp import SENTINEL, export, span, string
 
 PATH = "/telemetry/v1/traces"
@@ -113,8 +114,8 @@ def frontend(tmp_path: Path) -> Path:
 
 
 def outcome(relay: TraceRelay, name: str) -> float:
-    value = relay.forwarder.metrics.registry.get_sample_value(
-        "scadbuddy_trace_relay_batches_total", {"outcome": name}
+    value = sample_value(
+        relay.forwarder.metrics.registry, "scadbuddy_trace_relay_batches_total", {"outcome": name}
     )
     assert value is not None
     return value

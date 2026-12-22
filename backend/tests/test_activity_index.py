@@ -24,6 +24,7 @@ from scadbuddy.core.pg_events import PgNotifyEventBus
 from scadbuddy.core.pg_listener import PgListener
 from scadbuddy.core.tracing import current_traceparent, span
 from tests.conftest import PgPool
+from tests.support.metrics import sample_value
 
 
 def test_activity_event_round_trips_and_routes() -> None:
@@ -257,7 +258,7 @@ def test_upsert_failure_does_not_abort_source(pg_pool: PgPool) -> None:
         index.upsert_in(conn, lambda: dict[str, ActivityRow]()["missing"])  # a mapping that raises
         conn.execute("INSERT INTO src VALUES (2)")
         assert conn.execute("SELECT count(*) AS n FROM src").fetchone() == {"n": 2}
-    assert metrics.registry.get_sample_value("scadbuddy_activity_write_failures_total") == 2
+    assert sample_value(metrics.registry, "scadbuddy_activity_write_failures_total") == 2
 
 
 @pytest.mark.requires_postgres
@@ -321,10 +322,8 @@ def test_writers_of_one_activity_row_never_deadlock_on_the_event_log(
 
     assert not thread.is_alive(), "the other writer is still waiting"
     assert other_wrote == [True]
-    assert metrics.registry.get_sample_value("scadbuddy_activity_write_failures_total") == 0
-    dropped = metrics.registry.get_sample_value(
-        "scadbuddy_events_dropped_total", {"reason": "error"}
-    )
+    assert sample_value(metrics.registry, "scadbuddy_activity_write_failures_total") == 0
+    dropped = sample_value(metrics.registry, "scadbuddy_events_dropped_total", {"reason": "error"})
     assert not dropped
 
 

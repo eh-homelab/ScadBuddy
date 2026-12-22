@@ -41,9 +41,9 @@ logger = logging.getLogger(__name__)
 TRACER_NAME: Final = "scadbuddy"
 #: Never traced (spec §6): set in code so no deployment can drop it.
 #: Regexes searched against the full ``scheme://host/path`` URL, so each is anchored on
-#: both ends: an unanchored ``/metrics`` would also drop ``/api/v1/models/metrics-x``.
+#: both ends: an unanchored ``/healthz`` would also drop ``/api/v1/models/healthz-x``.
 EXCLUDED_URLS: Final = ",".join(
-    f"^[a-z]+://[^/]+{path}$" for path in ("/healthz", "/metrics", "/telemetry/v1/traces")
+    f"^[a-z]+://[^/]+{path}$" for path in ("/healthz", "/telemetry/v1/traces")
 )
 _PROPAGATOR: Final = TraceContextTextMapPropagator()
 

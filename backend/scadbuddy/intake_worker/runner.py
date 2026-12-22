@@ -47,7 +47,7 @@ status 200, the echoed id, `VERDICT_BYTES_HEADER` an integer within its cap, no
 ``Content-Encoding``, the body counted while it is read and stopped past
 `MAX_ANSWER_BYTES` (`MAX_TEXT_VERDICT_BYTES` for ``pdf_text``), the verdict validated
 (`parse_verdict`) and the preview a PNG with a valid ``IHDR`` (`check_png`). Each failed
-call is counted in `SANDBOX_FAILED` by reason, on the worker's ``/metrics``.
+call is counted in `SANDBOX_FAILED` by reason.
 
 In local mode, what the child wrote is read as untrusted too (`read_output`): opened with
 ``O_NOFOLLOW`` through the descriptor of the scratch folder, so a symlink is refused;
@@ -76,9 +76,9 @@ from pathlib import Path
 from typing import Any, Final, Literal, NoReturn, get_args
 
 import httpx
-from prometheus_client import Counter
 from pydantic import ValidationError
 
+from scadbuddy.core.instruments import Counter
 from scadbuddy.intake_worker import confine
 from scadbuddy.intake_worker.child import PREVIEW, UPLOAD, VERDICT
 from scadbuddy.intake_worker.pdf_text import MAX_PDF_PAGES, MAX_TEXT_BYTES, PDF_REFUSALS

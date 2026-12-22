@@ -11,6 +11,7 @@ from scadbuddy.core.config import Config
 from scadbuddy.core.metrics import Metrics
 from scadbuddy.render.jobs import timed_stage
 from scadbuddy.render.runner import OpenSCADError, run_openscad
+from tests.support.metrics import sample_value
 
 SENTINEL = "SECRET LINE"
 
@@ -22,8 +23,8 @@ def test_a_timed_stage_is_a_span_and_still_timed(spans: InMemorySpanExporter) ->
     with timed_stage(None)("thumbnail"):
         pass
     assert [s.name for s in spans.get_finished_spans()] == ["render.render", "render.thumbnail"]
-    timed = metrics.registry.get_sample_value(
-        "scadbuddy_render_stage_seconds_count", {"stage": "render"}
+    timed = sample_value(
+        metrics.registry, "scadbuddy_render_stage_seconds_count", {"stage": "render"}
     )
     assert timed == 1
 

@@ -7,6 +7,7 @@ import logging
 import uuid
 from collections.abc import Iterator
 from datetime import timedelta
+from functools import partial
 from typing import Any, cast
 
 import psycopg
@@ -23,6 +24,7 @@ from scadbuddy.render.projection import JobProjection
 from scadbuddy.workflows import client as client_module
 from scadbuddy.workflows.client import reconcile_lost_operations
 from scadbuddy.workflows.problems import operation_lost
+from tests.support.metrics import sample_value
 from tests.support.temporal import DownClient, temporal_client
 
 pytestmark = pytest.mark.requires_postgres
@@ -121,7 +123,7 @@ async def test_finish_counts_and_times_each_operation_once_by_kind_and_outcome(
     metrics = Metrics()
     metrics.operation_kinds(["reprint"])
     store = OperationStore(jobs.pool, metrics=metrics)
-    sample = metrics.registry.get_sample_value
+    sample = partial(sample_value, metrics.registry)
 
     def finished(outcome: str) -> float | None:
         return sample(

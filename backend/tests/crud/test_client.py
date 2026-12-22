@@ -19,11 +19,11 @@ from typing import Any
 import httpx
 import pytest
 from opentelemetry import baggage, context, propagate, trace
-from prometheus_client import CollectorRegistry
 from temporalio import activity
 from temporalio.testing import ActivityEnvironment
 
 from scadbuddy.auth.service_credentials import ExchangeReader, ServiceAuth
+from scadbuddy.core.instruments import Registry
 from scadbuddy.core.metrics import Metrics
 from scadbuddy.core.tracing import configure_tracing
 from scadbuddy.crud.client import (
@@ -38,6 +38,7 @@ from scadbuddy.crud.client import (
 )
 from scadbuddy.crud.wire import NOT_CONFIGURED
 from tests.crud.crud_support import FakeClock
+from tests.support.metrics import sample_value
 
 HEADER = {"X-ScadBuddy-Crud": "1"}
 PATH = "/api/v1/internal/crud/render/jobs/abc"
@@ -98,7 +99,8 @@ def make(
 
 
 def count(metrics: Metrics, outcome: str) -> float:
-    value = metrics.registry.get_sample_value(
+    value = sample_value(
+        metrics.registry,
         "scadbuddy_crud_client_seconds_count",
         {"caller": "render", "area": "jobs", "outcome": outcome},
     )
@@ -115,7 +117,7 @@ async def test_ok_carries_the_credential() -> None:
 
 async def test_a_404_without_the_header_retries_then_is_unavailable() -> None:
     script = Script(httpx.Response(404, text="no"))
-    metrics = Metrics(CollectorRegistry())
+    metrics = Metrics(Registry())
     client, _ = make(script, metrics)
     with pytest.raises(CrudUnavailableError):
         await client.request("GET", PATH)
@@ -131,7 +133,7 @@ async def test_a_route_missing_then_found_succeeds() -> None:
 
 async def test_a_404_with_the_header_is_refused_with_its_problem() -> None:
     script = Script(problem(404, reason="gone"))
-    metrics = Metrics(CollectorRegistry())
+    metrics = Metrics(Registry())
     client, _ = make(script, metrics)
     with pytest.raises(CrudRefusedError) as raised:
         await client.request("GET", PATH)
@@ -143,7 +145,7 @@ async def test_a_404_with_the_header_is_refused_with_its_problem() -> None:
 
 async def test_a_403_out_of_scope_refreshes_once_and_retries() -> None:
     script = Script(problem(403, reason="out_of_scope"), ok())
-    metrics = Metrics(CollectorRegistry())
+    metrics = Metrics(Registry())
     client, source = make(script, metrics)
     response = await client.request("GET", PATH)
     assert response.status_code == 200
@@ -182,7 +184,7 @@ async def test_a_401_is_retried_with_the_new_credential() -> None:
 
 async def test_5xx_and_connect_errors_retry_with_the_same_key() -> None:
     script = Script(problem(503), httpx.ConnectError("refused"), httpx.ReadTimeout("slow"), ok())
-    metrics = Metrics(CollectorRegistry())
+    metrics = Metrics(Registry())
     client, _ = make(script, metrics, budget=5.0)
     response = await client.request("POST", PATH, json={"a": 1}, idempotency_key="k-1")
     assert response.status_code == 200
@@ -393,7 +395,7 @@ def test_the_sync_client_retries_alike() -> None:
 
 
 def test_the_sync_client_counts_each_outcome() -> None:
-    metrics = Metrics(CollectorRegistry())
+    metrics = Metrics(Registry())
     client = CrudSyncClient(
         "http://api",
         "render",
@@ -905,7 +907,7 @@ async def test_a_refusal_carries_its_retry_after() -> None:
 async def test_the_storefront_counts_its_areas_and_waits_on_its_own_routes() -> None:
     """#5282: the storefront's routes are under `/internal/crud/storefront/`."""
     script = Script(httpx.Response(200, json={"areas": ["listings"]}, headers=HEADER), ok())
-    metrics = Metrics(CollectorRegistry())
+    metrics = Metrics(Registry())
     client = CrudClient(
         "http://api",
         "storefront",
@@ -920,7 +922,8 @@ async def test_the_storefront_counts_its_areas_and_waits_on_its_own_routes() -> 
         "/api/v1/internal/crud/storefront/areas",
         "/api/v1/internal/crud/storefront/listings",
     ]
-    sample = metrics.registry.get_sample_value(
+    sample = sample_value(
+        metrics.registry,
         "scadbuddy_crud_client_seconds_count",
         {"caller": "storefront", "area": "listings", "outcome": "ok"},
     )
@@ -950,7 +953,7 @@ async def test_a_stream_is_counted_once_its_body_is_relayed(
 ) -> None:
     """Review of #5758: a stream's outcome is known only after its body: ``ok`` once it was
     read to the end, ``relay_failed`` when it broke or was closed before."""
-    metrics = Metrics(CollectorRegistry())
+    metrics = Metrics(Registry())
     client, _ = make(Script(httpx.Response(200, headers=HEADER, stream=_Body(fail))), metrics)
     opened = await client.stream("GET", PATH)
     assert count(metrics, "ok") == 0

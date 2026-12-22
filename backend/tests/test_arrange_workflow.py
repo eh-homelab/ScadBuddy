@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import uuid
+from functools import partial
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -21,6 +22,7 @@ from scadbuddy.render.projection import workflow_id_for_key
 from scadbuddy.render.submit import RenderService
 from scadbuddy.workflows.models import ArrangeInputs, PackItem, PlateSize, RenderAnswer, RenderStart
 from scadbuddy.workflows.pipelines import TemplatePipeline
+from tests.support.metrics import sample_value
 from tests.support.pipelines import FakeWorld
 from tests.support.temporal import temporal_client
 from tests.test_arrange_packing import part
@@ -150,7 +152,7 @@ async def test_an_identical_arrange_coalesces(
     assert first.id == second.id != third.id
     assert first.kind == "arrange"
     # Counted as arranges, not renders (final review M4).
-    sample = svc.metrics.registry.get_sample_value
+    sample = partial(sample_value, svc.metrics.registry)
     assert sample("scadbuddy_render_jobs_submitted_total", {"kind": "arrange"}) == 2
     assert sample("scadbuddy_render_jobs_coalesced_total", {"kind": "arrange"}) == 1
     assert sample("scadbuddy_render_jobs_submitted_total", {"kind": "render"}) == 0

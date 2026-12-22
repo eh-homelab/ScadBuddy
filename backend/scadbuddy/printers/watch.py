@@ -56,12 +56,12 @@ from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Any, Literal, cast
 
-from prometheus_client import Counter
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from scadbuddy.camera.models import rtsp_url
 from scadbuddy.core.events import EventBus, PrinterEvent, emit
+from scadbuddy.core.instruments import Counter
 from scadbuddy.crud.client import CrudRefusedError, CrudUnavailableError
 from scadbuddy.printers.lan import KEEPALIVE, LanPrinter
 from scadbuddy.printers.lan_models import LanReport

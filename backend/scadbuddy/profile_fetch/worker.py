@@ -15,10 +15,10 @@ worker's step may run on any browser, one step at a time on each (#8712). It doe
 not sign in at start: the browser service does, and the first export asks it to again when it
 has no signed-in browser. It imports no database code (`tests/profile_fetch/test_worker.py`).
 It is not versioned (no worker deployment), so a change to the workflow goes behind
-`workflow.patched`. ``/healthz`` on `HEALTH_PORT` answers 200 while it runs, and
-``/metrics`` there its metrics (`activities.EXPORTS`). It exports its traces and the Temporal
-SDK's metrics over OTLP as `SERVICE_NAME` (`core/tracing.py`, `workflows/sdk_metrics.py`); the
-browser service exports neither.
+`workflow.patched`. ``/healthz`` on `HEALTH_PORT` answers 200 while it runs. It exports its
+traces, its metrics (`activities.EXPORTS`) and the Temporal SDK's over OTLP as `SERVICE_NAME`
+(`core/tracing.py`, `core/metrics_push.py`, `workflows/sdk_metrics.py`); the browser service
+exports none.
 """
 
 from __future__ import annotations
@@ -30,7 +30,6 @@ from collections.abc import Callable
 from contextlib import AsyncExitStack, suppress
 from typing import Any, Final
 
-from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from temporalio.client import Client
 from temporalio.contrib.opentelemetry import TracingInterceptor
 from temporalio.contrib.pydantic import pydantic_data_converter
@@ -57,22 +56,12 @@ SERVICE_NAME: Final = "scadbuddy-profile-fetch"
 
 
 async def _healthz(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-    """``GET /metrics`` is answered with the process's metrics (`activities.EXPORTS` among
-    them); any other request 200: the process runs and its loop turns. As the intake
-    worker's, whose own metrics this process does not import."""
+    """Any request answers 200: the process runs and its loop turns."""
     with suppress(Exception):
-        line = await asyncio.wait_for(reader.readline(), 5)
-        if line.split(b" ")[1:2] == [b"/metrics"]:
-            body, kind = generate_latest(), CONTENT_TYPE_LATEST.encode()
-        else:
-            body, kind = b"ok", b"text/plain"
+        await asyncio.wait_for(reader.readline(), 5)
         writer.write(
-            b"HTTP/1.1 200 OK\r\nContent-Type: "
-            + kind
-            + b"\r\nContent-Length: "
-            + str(len(body)).encode()
-            + b"\r\nConnection: close\r\n\r\n"
-            + body
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n"
+            b"Connection: close\r\n\r\nok"
         )
         await writer.drain()
     writer.close()

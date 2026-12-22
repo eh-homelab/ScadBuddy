@@ -137,10 +137,10 @@ def test_a_failing_ingest_is_counted_not_lost(client: TestClient) -> None:
     state = getattr(client.app.state, STATE_ATTR)  # type: ignore[attr-defined]
     index = state.components.get(ACTIVITY).index
     index.ingest_agent_operation = AsyncMock(side_effect=RuntimeError("boom"))
-    before = index.metrics.activity_write_failures._value.get()
+    before = index.metrics.activity_write_failures.labels().value
     state.events.publish(AgentOperationEvent(operation_id="x2"))
     deadline = time.monotonic() + 5
-    while index.metrics.activity_write_failures._value.get() == before:
+    while index.metrics.activity_write_failures.labels().value == before:
         assert time.monotonic() < deadline
         time.sleep(0.05)
 

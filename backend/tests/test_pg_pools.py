@@ -11,7 +11,6 @@ import ast
 import asyncio
 import contextlib
 import gc
-import re
 import time
 import uuid
 from collections import Counter
@@ -19,7 +18,6 @@ from pathlib import Path
 
 import psycopg
 import pytest
-from prometheus_client.parser import text_string_to_metric_families
 
 import scadbuddy
 from scadbuddy.api.deps import build_state
@@ -28,6 +26,7 @@ from scadbuddy.core.pg_listener import PgListener
 from scadbuddy.core.pg_pool import IDLE_SECONDS, pools, row_pool
 from scadbuddy.core.settings import Settings
 from tests.conftest import UNUSED_TEMPORAL_ADDRESS
+from tests.support.metrics import sample_value
 
 #: What an API process may hold beyond ``SCADBUDDY_DATABASE_POOL_SIZE``: its pools by
 #: name, at their most. README "Running it" says the same.
@@ -175,20 +174,11 @@ def test_the_metrics_sum_each_pool() -> None:
     name = f"scadbuddy-test-{uuid.uuid4().hex[:8]}"
     first = row_pool(url, name=name, max_size=2)
     second = row_pool(url, name=name, max_size=3)
-    families = {
-        family.name: family
-        for family in text_string_to_metric_families(Metrics().exposition().decode())
-    }
-    most = {
-        s.labels["pool"]: s.value for s in families["scadbuddy_db_pool_max_connections"].samples
-    }
-    now = {s.labels["pool"]: s.value for s in families["scadbuddy_db_pool_connections"].samples}
-    waiting = {
-        s.labels["pool"]: s.value for s in families["scadbuddy_db_pool_requests_waiting"].samples
-    }
-    assert most[name] == 5 and now[name] == 0 and waiting[name] == 0
+    registry = Metrics().registry
+    assert sample_value(registry, "scadbuddy_db_pool_max_connections", {"pool": name}) == 5
+    assert sample_value(registry, "scadbuddy_db_pool_connections", {"pool": name}) == 0
+    assert sample_value(registry, "scadbuddy_db_pool_requests_waiting", {"pool": name}) == 0
     first.open()
     first.close()  # closed for good: it no longer counts
-    exposed = Metrics().exposition().decode()
-    assert re.search(rf'scadbuddy_db_pool_max_connections{{pool="{name}"}} 3\.0', exposed)
+    assert sample_value(registry, "scadbuddy_db_pool_max_connections", {"pool": name}) == 3
     second.close()

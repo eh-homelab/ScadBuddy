@@ -64,29 +64,6 @@
         "options": []
       },
       {
-        "name": "namespace",
-        "label": "Namespace",
-        "type": "query",
-        "datasource": {
-          "type": "prometheus",
-          "uid": "${DS_PROMETHEUS}"
-        },
-        "definition": "label_values(scadbuddy_build_info, namespace)",
-        "query": {
-          "query": "label_values(scadbuddy_build_info, namespace)",
-          "refId": "namespace"
-        },
-        "current": {
-          "text": "bambuddy",
-          "value": "bambuddy"
-        },
-        "includeAll": false,
-        "hide": 0,
-        "refresh": 2,
-        "regex": "",
-        "options": []
-      },
-      {
         "name": "printer",
         "label": "Printer",
         "type": "query",
@@ -180,7 +157,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "sum(max by (material, brand, location_kind) (scadbuddy_filament_stock_grams{namespace=\"$namespace\"})) / 1000",
+          "expr": "sum(max by (material, brand, location_kind) (scadbuddy_filament_stock_grams)) / 1000",
           "legendFormat": "",
           "instant": true,
           "range": false
@@ -236,7 +213,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "sum by (currency) (max by (material, currency) (scadbuddy_filament_stock_value{namespace=\"$namespace\"}))",
+          "expr": "sum by (currency) (max by (material, currency) (scadbuddy_filament_stock_value))",
           "legendFormat": "{{currency}}",
           "instant": true,
           "range": false
@@ -295,7 +272,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "sum(max by (material) (scadbuddy_filament_low_stock_spools{namespace=\"$namespace\"}))",
+          "expr": "sum(max by (material) (scadbuddy_filament_low_stock_spools))",
           "legendFormat": "",
           "instant": true,
           "range": false
@@ -354,7 +331,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "sum(max by (material) (scadbuddy_filament_reorder_types{namespace=\"$namespace\"}))",
+          "expr": "sum(max by (material) (scadbuddy_filament_reorder_types))",
           "legendFormat": "",
           "instant": true,
           "range": false
@@ -413,7 +390,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "min(scadbuddy_filament_metrics_up{namespace=\"$namespace\"})",
+          "expr": "min(scadbuddy_filament_metrics_up)",
           "legendFormat": "",
           "instant": true,
           "range": false
@@ -469,7 +446,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "sum by (material) (max by (material, brand, location_kind) (scadbuddy_filament_stock_grams{namespace=\"$namespace\"}))",
+          "expr": "sum by (material) (max by (material, brand, location_kind) (scadbuddy_filament_stock_grams))",
           "legendFormat": "{{material}}",
           "instant": true,
           "range": false
@@ -535,7 +512,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "max by (material) (scadbuddy_filament_days_of_stock{namespace=\"$namespace\"})",
+          "expr": "max by (material) (scadbuddy_filament_days_of_stock)",
           "legendFormat": "{{material}}",
           "instant": true,
           "range": false
@@ -581,7 +558,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "sum by (material) (delta((max by (material, outcome) (scadbuddy_filament_used_grams{namespace=\"$namespace\"}))[1d:5m]))",
+          "expr": "sum by (material) (delta((max by (material, outcome) (scadbuddy_filament_used_grams))[1d:5m]))",
           "legendFormat": "{{material}}"
         }
       ]
@@ -615,7 +592,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "sum(delta((max by (material, outcome) (scadbuddy_filament_used_grams{namespace=\"$namespace\", outcome=~\"failed|cancelled\"}))[1d:5m])) / sum(delta((max by (material, outcome) (scadbuddy_filament_used_grams{namespace=\"$namespace\"}))[1d:5m]))",
+          "expr": "sum(delta((max by (material, outcome) (scadbuddy_filament_used_grams{outcome=~\"failed|cancelled\"}))[1d:5m])) / sum(delta((max by (material, outcome) (scadbuddy_filament_used_grams))[1d:5m]))",
           "legendFormat": "waste"
         }
       ]
@@ -648,7 +625,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "max by (printer, ams) (scadbuddy_ams_humidity_percent{job=\"scadbuddy-core\", printer=~\"$printer\", ams=~\"$ams\"} * on (job, instance) group_left () max by (job, instance) (target_info{k8s_namespace_name=\"$namespace\", job=\"scadbuddy-core\"}))",
+          "expr": "max by (printer, ams) (scadbuddy_ams_humidity_percent{job=\"scadbuddy-core\", printer=~\"$printer\", ams=~\"$ams\"})",
           "legendFormat": "{{printer}} {{ams}}"
         }
       ]
@@ -681,7 +658,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "max by (printer, ams) (scadbuddy_ams_temperature_celsius{job=\"scadbuddy-core\", printer=~\"$printer\", ams=~\"$ams\"} * on (job, instance) group_left () max by (job, instance) (target_info{k8s_namespace_name=\"$namespace\", job=\"scadbuddy-core\"}))",
+          "expr": "max by (printer, ams) (scadbuddy_ams_temperature_celsius{job=\"scadbuddy-core\", printer=~\"$printer\", ams=~\"$ams\"})",
           "legendFormat": "{{printer}} {{ams}}"
         }
       ]

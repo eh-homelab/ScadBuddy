@@ -3,15 +3,15 @@ and set on the API's registry."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Mapping
 from decimal import Decimal
 
 import pytest
-from prometheus_client.core import GaugeMetricFamily
 
-from scadbuddy.core.metrics import FILAMENT_SERIES, FilamentCollector, Metrics
+from scadbuddy.core.metrics import FILAMENT_SERIES, Metrics
 from scadbuddy.filament import metrics_export
 from scadbuddy.filament.metrics_models import Snapshot
+from tests.support.metrics import exposition, samples
 
 
 def _snapshot(**over: object) -> Snapshot:
@@ -32,10 +32,9 @@ def _snapshot(**over: object) -> Snapshot:
 def _samples(metrics: Metrics, name: str) -> dict[tuple[tuple[str, str], ...], float]:
     """Each sample of gauge ``name`` by its sorted labels."""
     found: dict[tuple[tuple[str, str], ...], float] = {}
-    for family in metrics.registry.collect():
-        for sample in family.samples:
-            if sample.name == name:
-                found[tuple(sorted(sample.labels.items()))] = sample.value
+    for found_name, labels, value in samples(metrics.registry):
+        if found_name == name:
+            found[tuple(sorted(labels.items()))] = value
     return found
 
 
@@ -112,7 +111,7 @@ def test_export_clears_a_gone_material() -> None:
         reorder={"PLA": 0, "PETG": 1},
     )
     metrics_export.export(metrics, both)
-    text = metrics.exposition().decode()
+    text = exposition(metrics.registry)
     assert 'material="PETG"' in text
     pla = _snapshot(
         stock=[("PLA", "Bambu", "Shelf", 1, 900.0, Decimal("20"))],
@@ -123,7 +122,7 @@ def test_export_clears_a_gone_material() -> None:
         reorder={"PLA": 0},
     )
     metrics_export.export(metrics, pla)
-    text = metrics.exposition().decode()
+    text = exposition(metrics.registry)
     assert 'material="PETG"' not in text
     assert 'scadbuddy_filament_used_grams{material="PLA",outcome="completed"} 100.0' in text
 
@@ -149,8 +148,7 @@ def _before_and_after() -> tuple[Snapshot, Snapshot]:
 
 
 def _all(metrics: Metrics) -> dict[str, dict[tuple[tuple[str, str], ...], float]]:
-    names = {f.name for f in metrics.filament.collect()}
-    return {n: _samples(metrics, n) for n in sorted(names)}
+    return {name: _samples(metrics, name) for name, _, _ in FILAMENT_SERIES}
 
 
 def test_a_failed_export_keeps_the_whole_previous_snapshot(
@@ -160,67 +158,19 @@ def test_a_failed_export_keeps_the_whole_previous_snapshot(
     old, new = _before_and_after()
     metrics_export.export(metrics, old)
     before = _all(metrics)
-    assert len(before) == len(FILAMENT_SERIES)
+    assert all(
+        before[name] for name in before if name != "scadbuddy_filament_non_print_waste_grams"
+    )
 
-    # The last family built raises: nothing of the new snapshot may show.
-    monkeypatch.setattr(metrics_export, "GaugeMetricFamily", _fail_on_last(len(FILAMENT_SERIES)))
+    # A label fails while the new series are built: none of them may show.
+    def fail(value: str | None, kept: frozenset[str | None]) -> str:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(metrics_export, "label", fail)
     with pytest.raises(RuntimeError):
         metrics_export.export(metrics, new)
     assert _all(metrics) == before
-    assert 'material="PLA"' not in metrics.exposition().decode()
-
-
-def _fail_on_last(count: int) -> Callable[..., object]:
-    real = GaugeMetricFamily
-    made: list[object] = []
-
-    def make(*args: object, **kwargs: object) -> object:
-        if len(made) == count - 1:
-            raise RuntimeError("boom")
-        made.append(object())
-        return real(*args, **kwargs)  # type: ignore[arg-type]
-
-    return make
-
-
-def test_a_collect_during_an_export_sees_the_old_snapshot(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    metrics = Metrics()
-    old, new = _before_and_after()
-    metrics_export.export(metrics, old)
-    before = _all(metrics)
-    seen: list[dict[str, dict[tuple[tuple[str, str], ...], float]]] = []
-    real = GaugeMetricFamily
-    made: list[object] = []
-
-    def make(*args: object, **kwargs: object) -> object:
-        # The export is part-built here; a scrape now reads the registry.
-        made.append(object())
-        if len(made) == 4:
-            seen.append(_all(metrics))
-        return real(*args, **kwargs)  # type: ignore[arg-type]
-
-    monkeypatch.setattr(metrics_export, "GaugeMetricFamily", make)
-    metrics_export.export(metrics, new)
-    assert seen == [before]
-    after = _all(metrics)
-    assert after != before
-    assert all(dict(k)["material"] == "PLA" for v in after.values() for k in v)
-
-
-def test_a_collect_keeps_one_snapshot_across_a_swap() -> None:
-    metrics = Metrics()
-    old, new = _before_and_after()
-    metrics_export.export(metrics, old)
-    scrape = metrics.filament.collect()
-    first = next(scrape)
-    metrics_export.export(metrics, new)
-    rest = list(scrape)
-    assert {f.name for f in [first, *rest]} == {f.name for f in metrics.filament.collect()}
-    for family in [first, *rest]:
-        for sample in family.samples:
-            assert "PLA" not in sample.labels.values()
+    assert 'material="PLA"' not in exposition(metrics.registry)
 
 
 def test_days_of_stock_of_folded_materials_is_the_soonest() -> None:
@@ -237,7 +187,7 @@ def test_days_of_stock_of_folded_materials_is_the_soonest() -> None:
 
 
 def test_worker_roles_do_not_export_filament() -> None:
-    assert "scadbuddy_filament_" not in Metrics(role="print").exposition().decode()
+    assert "scadbuddy_filament_" not in exposition(Metrics(role="print").registry)
 
 
 def test_a_real_value_named_like_a_fold_label_never_shares_its_series() -> None:
@@ -252,15 +202,10 @@ def test_a_real_value_named_like_a_fold_label_never_shares_its_series() -> None:
     assert _brand_values(metrics, "scadbuddy_filament_stock_grams") == {"other*", "none"}
 
 
-def test_a_fresh_collector_exposes_every_series_before_the_first_snapshot() -> None:
-    """Empty families keep `# HELP` and `# TYPE` in the exposition (#6785)."""
-    families = list(FilamentCollector().collect())
-    assert [f.name for f in families] == [n for n, _, _ in FILAMENT_SERIES]
-    assert all(not f.samples for f in families)
-
-
-def test_every_series_row_has_an_export_entry() -> None:
-    """A new `FILAMENT_SERIES` row exports an empty family until it has data (#6785)."""
+def test_every_series_row_has_an_export_entry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A `FILAMENT_SERIES` row that `export` does not fill would never have a value (#6785)."""
+    kept: list[Mapping[str, object]] = []
     metrics = Metrics()
+    monkeypatch.setattr(metrics.filament, "swap", kept.append)
     metrics_export.export(metrics, _snapshot())
-    assert [f.name for f in metrics.filament.collect()] == [n for n, _, _ in FILAMENT_SERIES]
+    assert list(kept[0]) == [name for name, _, _ in FILAMENT_SERIES]

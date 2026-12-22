@@ -47,23 +47,6 @@
         "refresh": 1,
         "regex": "",
         "options": []
-      },
-      {
-        "name": "namespace",
-        "label": "Namespace",
-        "type": "query",
-        "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-        "definition": "label_values(scadbuddy_build_info, namespace)",
-        "query": {
-          "query": "label_values(scadbuddy_build_info, namespace)",
-          "refId": "namespace"
-        },
-        "current": { "text": "bambuddy", "value": "bambuddy" },
-        "includeAll": false,
-        "hide": 0,
-        "refresh": 2,
-        "regex": "",
-        "options": []
       }
     ]
   },
@@ -88,7 +71,8 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "topk(10, sum by (method, route) (rate(scadbuddy_http_request_duration_seconds_sum{namespace=\"$namespace\", route!=\"other\", route=~\"(/api/v1)?/(print|prints|farm)(/.*)?\"}[$__rate_interval])) / sum by (method, route) (rate(scadbuddy_http_request_duration_seconds_count{namespace=\"$namespace\", route!=\"other\", route=~\"(/api/v1)?/(print|prints|farm)(/.*)?\"}[$__rate_interval])))",
+          "expr": "topk(10, sum by (method, route) (rate(scadbuddy_http_request_duration_seconds_sum{route!=\"other\", route=~\"(/api/v1)?/(print|prints|farm)(/.*)?\"}[$__rate_interval])) / sum by (method, route) (rate(scadbuddy_http_request_duration_seconds_count{route!=\"other\", route=~\"(/api/v1)?/(print|prints|farm)(/.*)?\"}[$__rate_interval])))",
+          "interval": "1m",
           "legendFormat": "{{method}} {{route}}"
         }
       ]
@@ -105,7 +89,8 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "sum by (route, status) (rate(scadbuddy_http_requests_total{namespace=\"$namespace\", route!=\"other\", route=~\"(/api/v1)?/(print|prints|farm)(/.*)?\", status=~\"[45]..\"}[$__rate_interval]))",
+          "expr": "sum by (route, status) (rate(scadbuddy_http_requests_total{route!=\"other\", route=~\"(/api/v1)?/(print|prints|farm)(/.*)?\", status=~\"[45]..\"}[$__rate_interval]))",
+          "interval": "1m",
           "legendFormat": "{{status}} {{route}}"
         }
       ]
@@ -122,7 +107,7 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "max(scadbuddy_print_follows_running{namespace=\"$namespace\"})",
+          "expr": "max(scadbuddy_print_follows_running)",
           "legendFormat": "following"
         }
       ]
@@ -275,7 +260,8 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "sum by (op, outcome) (rate(scadbuddy_store_operations_total{namespace=\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum by (op, outcome) (rate(scadbuddy_store_operations_total[$__rate_interval]))",
+          "interval": "1m",
           "legendFormat": "{{op}} {{outcome}}"
         }
       ]
@@ -295,7 +281,8 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "sum(rate(scadbuddy_worker_cache_total{namespace=\"$namespace\", result=\"hit\"}[$__rate_interval])) / sum(rate(scadbuddy_worker_cache_total{namespace=\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum(rate(scadbuddy_worker_cache_total{result=\"hit\"}[$__rate_interval])) / sum(rate(scadbuddy_worker_cache_total[$__rate_interval]))",
+          "interval": "1m",
           "legendFormat": "hit ratio"
         }
       ]
@@ -312,13 +299,13 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "max(scadbuddy_store_blobs{namespace=\"$namespace\"})",
+          "expr": "max(scadbuddy_store_blobs)",
           "legendFormat": "objects"
         },
         {
           "refId": "B",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "max(scadbuddy_store_max_blobs{namespace=\"$namespace\"}) > 0",
+          "expr": "max(scadbuddy_store_max_blobs) > 0",
           "legendFormat": "max objects"
         }
       ]
@@ -335,13 +322,13 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "sum by (kind) (scadbuddy_store_bytes{namespace=\"$namespace\"})",
+          "expr": "sum by (kind) (scadbuddy_store_bytes)",
           "legendFormat": "{{kind}}"
         },
         {
           "refId": "B",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "max(scadbuddy_store_max_bytes{namespace=\"$namespace\"}) > 0",
+          "expr": "max(scadbuddy_store_max_bytes) > 0",
           "legendFormat": "max"
         }
       ]
@@ -358,14 +345,14 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "max by (pod) (scadbuddy_worker_cache_bytes{namespace=\"$namespace\"})",
-          "legendFormat": "cache {{pod}}"
+          "expr": "max by (instance) (scadbuddy_worker_cache_bytes)",
+          "legendFormat": "cache {{instance}}"
         },
         {
           "refId": "B",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "max by (pod) (scadbuddy_render_data_bytes{namespace=\"$namespace\"})",
-          "legendFormat": "data dir {{pod}}"
+          "expr": "max by (instance) (scadbuddy_render_data_bytes)",
+          "legendFormat": "data dir {{instance}}"
         }
       ]
     },
@@ -389,13 +376,13 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "max(scadbuddy_assets_stored{namespace=\"$namespace\"})",
+          "expr": "max(scadbuddy_assets_stored)",
           "legendFormat": "files"
         },
         {
           "refId": "B",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "max(scadbuddy_assets_max_count{namespace=\"$namespace\"}) > 0",
+          "expr": "max(scadbuddy_assets_max_count) > 0",
           "legendFormat": "max files"
         }
       ]
@@ -412,13 +399,13 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "max(scadbuddy_assets_bytes{namespace=\"$namespace\"})",
+          "expr": "max(scadbuddy_assets_bytes)",
           "legendFormat": "bytes"
         },
         {
           "refId": "B",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "max(scadbuddy_assets_max_bytes{namespace=\"$namespace\"}) > 0",
+          "expr": "max(scadbuddy_assets_max_bytes) > 0",
           "legendFormat": "max"
         }
       ]
@@ -435,13 +422,15 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "sum(increase(scadbuddy_assets_rejected_total{namespace=\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum(increase(scadbuddy_assets_rejected_total[$__rate_interval]))",
+          "interval": "1m",
           "legendFormat": "refused"
         },
         {
           "refId": "B",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "sum(increase(scadbuddy_assets_swept_total{namespace=\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum(increase(scadbuddy_assets_swept_total[$__rate_interval]))",
+          "interval": "1m",
           "legendFormat": "swept"
         }
       ]
@@ -466,19 +455,22 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "histogram_quantile(0.5, sum by (le) (rate(scadbuddy_native_slice_seconds_bucket{namespace=\"$namespace\", outcome=\"completed\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(scadbuddy_native_slice_seconds_bucket{outcome=\"completed\"}[$__rate_interval])))",
+          "interval": "1m",
           "legendFormat": "p50 completed"
         },
         {
           "refId": "B",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(scadbuddy_native_slice_seconds_bucket{namespace=\"$namespace\", outcome=\"completed\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(scadbuddy_native_slice_seconds_bucket{outcome=\"completed\"}[$__rate_interval])))",
+          "interval": "1m",
           "legendFormat": "p95 completed"
         },
         {
           "refId": "C",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(scadbuddy_native_slice_seconds_bucket{namespace=\"$namespace\", outcome=\"failed\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(scadbuddy_native_slice_seconds_bucket{outcome=\"failed\"}[$__rate_interval])))",
+          "interval": "1m",
           "legendFormat": "p95 failed"
         }
       ]
@@ -495,7 +487,8 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "sum by (outcome) (increase(scadbuddy_native_slice_seconds_count{namespace=\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum by (outcome) (increase(scadbuddy_native_slice_seconds_count[$__rate_interval]))",
+          "interval": "1m",
           "legendFormat": "{{outcome}}"
         }
       ]
@@ -520,19 +513,22 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "histogram_quantile(0.5, sum by (le, kind) (rate(scadbuddy_operation_duration_seconds_bucket{namespace=\"$namespace\", kind=~\"assign_tray_spool|attach_project|bambuddy_vp_create|bambuddy_vp_delete|bambuddy_vp_update|create_project|output_inbox_delete|preview_slice|project_file|register_sidebar|send|timelapse_pull\", outcome=\"succeeded\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.5, sum by (le, kind) (rate(scadbuddy_operation_duration_seconds_bucket{kind=~\"assign_tray_spool|attach_project|bambuddy_vp_create|bambuddy_vp_delete|bambuddy_vp_update|create_project|output_inbox_delete|preview_slice|project_file|register_sidebar|send|timelapse_pull\", outcome=\"succeeded\"}[$__rate_interval])))",
+          "interval": "1m",
           "legendFormat": "p50 {{kind}}"
         },
         {
           "refId": "B",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "histogram_quantile(0.95, sum by (le, kind) (rate(scadbuddy_operation_duration_seconds_bucket{namespace=\"$namespace\", kind=~\"assign_tray_spool|attach_project|bambuddy_vp_create|bambuddy_vp_delete|bambuddy_vp_update|create_project|output_inbox_delete|preview_slice|project_file|register_sidebar|send|timelapse_pull\", outcome=\"succeeded\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (le, kind) (rate(scadbuddy_operation_duration_seconds_bucket{kind=~\"assign_tray_spool|attach_project|bambuddy_vp_create|bambuddy_vp_delete|bambuddy_vp_update|create_project|output_inbox_delete|preview_slice|project_file|register_sidebar|send|timelapse_pull\", outcome=\"succeeded\"}[$__rate_interval])))",
+          "interval": "1m",
           "legendFormat": "p95 {{kind}}"
         },
         {
           "refId": "C",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "histogram_quantile(0.95, sum by (le, kind) (rate(scadbuddy_operation_duration_seconds_bucket{namespace=\"$namespace\", kind=~\"assign_tray_spool|attach_project|bambuddy_vp_create|bambuddy_vp_delete|bambuddy_vp_update|create_project|output_inbox_delete|preview_slice|project_file|register_sidebar|send|timelapse_pull\", outcome=\"failed\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (le, kind) (rate(scadbuddy_operation_duration_seconds_bucket{kind=~\"assign_tray_spool|attach_project|bambuddy_vp_create|bambuddy_vp_delete|bambuddy_vp_update|create_project|output_inbox_delete|preview_slice|project_file|register_sidebar|send|timelapse_pull\", outcome=\"failed\"}[$__rate_interval])))",
+          "interval": "1m",
           "legendFormat": "p95 failed {{kind}}"
         }
       ]
@@ -549,7 +545,8 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "sum by (kind, outcome) (increase(scadbuddy_operations_finished_total{namespace=\"$namespace\", kind=~\"assign_tray_spool|attach_project|bambuddy_vp_create|bambuddy_vp_delete|bambuddy_vp_update|create_project|output_inbox_delete|preview_slice|project_file|register_sidebar|send|timelapse_pull\"}[$__rate_interval]))",
+          "expr": "sum by (kind, outcome) (increase(scadbuddy_operations_finished_total{kind=~\"assign_tray_spool|attach_project|bambuddy_vp_create|bambuddy_vp_delete|bambuddy_vp_update|create_project|output_inbox_delete|preview_slice|project_file|register_sidebar|send|timelapse_pull\"}[$__rate_interval]))",
+          "interval": "1m",
           "legendFormat": "{{kind}} {{outcome}}"
         }
       ]
@@ -566,7 +563,8 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "sum by (kind) (increase(scadbuddy_operations_deferred_total{namespace=\"$namespace\", kind=~\"assign_tray_spool|attach_project|bambuddy_vp_create|bambuddy_vp_delete|bambuddy_vp_update|create_project|output_inbox_delete|preview_slice|project_file|register_sidebar|send|timelapse_pull\"}[$__rate_interval]))",
+          "expr": "sum by (kind) (increase(scadbuddy_operations_deferred_total{kind=~\"assign_tray_spool|attach_project|bambuddy_vp_create|bambuddy_vp_delete|bambuddy_vp_update|create_project|output_inbox_delete|preview_slice|project_file|register_sidebar|send|timelapse_pull\"}[$__rate_interval]))",
+          "interval": "1m",
           "legendFormat": "{{kind}}"
         }
       ]
@@ -591,7 +589,8 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "sum by (printer) (rate(scadbuddy_camera_segments_indexed_total{namespace=\"$namespace\"}[$__rate_interval])) * 60",
+          "expr": "sum by (printer) (rate(scadbuddy_camera_segments_indexed_total[$__rate_interval])) * 60",
+          "interval": "1m",
           "legendFormat": "{{printer}}"
         }
       ]
@@ -608,7 +607,7 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "max by (printer) (scadbuddy_camera_upload_lag_seconds{namespace=\"$namespace\"} * on (namespace, pod, printer) (scadbuddy_camera_leader{namespace=\"$namespace\"} == 1))",
+          "expr": "max by (printer) (scadbuddy_camera_upload_lag_seconds * on (job, instance, printer) (scadbuddy_camera_leader == 1))",
           "legendFormat": "{{printer}}"
         }
       ]
@@ -625,8 +624,8 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "sum by (printer, pod) (scadbuddy_camera_backlog_bytes{namespace=\"$namespace\"})",
-          "legendFormat": "{{printer}} {{pod}}"
+          "expr": "sum by (printer, instance) (scadbuddy_camera_backlog_bytes)",
+          "legendFormat": "{{printer}} {{instance}}"
         }
       ]
     },
@@ -642,7 +641,7 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "max by (printer, recorder) (scadbuddy_camera_leader{namespace=\"$namespace\"})",
+          "expr": "max by (printer, recorder) (scadbuddy_camera_leader)",
           "legendFormat": "{{printer}} {{recorder}}"
         }
       ]
@@ -659,7 +658,7 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "max by (printer) (scadbuddy_camera_relay_pulling{namespace=\"$namespace\"})",
+          "expr": "max by (printer) (scadbuddy_camera_relay_pulling)",
           "legendFormat": "{{printer}}"
         }
       ]
@@ -676,13 +675,15 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "sum by (printer) (increase(scadbuddy_camera_relay_reconnects_total{namespace=\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum by (printer) (increase(scadbuddy_camera_relay_reconnects_total[$__rate_interval]))",
+          "interval": "1m",
           "legendFormat": "{{printer}}"
         },
         {
           "refId": "B",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "sum by (printer) (increase(scadbuddy_camera_relay_silent_restarts_total{namespace=\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum by (printer) (increase(scadbuddy_camera_relay_silent_restarts_total[$__rate_interval]))",
+          "interval": "1m",
           "legendFormat": "{{printer}} silent"
         }
       ]
@@ -699,8 +700,8 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "max by (printer, pod) (scadbuddy_camera_last_segment_age_seconds{namespace=\"$namespace\"})",
-          "legendFormat": "{{printer}} {{pod}}"
+          "expr": "max by (printer, instance) (scadbuddy_camera_last_segment_age_seconds)",
+          "legendFormat": "{{printer}} {{instance}}"
         }
       ]
     },
@@ -708,7 +709,7 @@
       "id": 38,
       "type": "timeseries",
       "title": "Live viewers",
-      "description": "MediaMTX readers of the printer's live path on the camera edge, by printer, summed over the edge pods (each reports its own; one pod serves a printer, #8713), read at each scrape. WebRTC counts one reader per session. HLS counts one reader for the whole muxer, however many browsers watch, so this is not a count of people. A reader stays about 40 s after the last HLS request (measured 2026-11-25, MediaMTX v1.21.4, hlsMuxerCloseAfter 10s).",
+      "description": "MediaMTX readers of the printer's live path on the camera edge, by printer, summed over the edge pods (each reports its own; one pod serves a printer, #8713), read at each push. WebRTC counts one reader per session. HLS counts one reader for the whole muxer, however many browsers watch, so this is not a count of people. A reader stays about 40 s after the last HLS request (measured 2026-11-25, MediaMTX v1.21.4, hlsMuxerCloseAfter 10s).",
       "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
       "gridPos": { "x": 0, "y": 87, "w": 8, "h": 8 },
       "fieldConfig": { "defaults": { "min": 0 }, "overrides": [] },
@@ -716,7 +717,7 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "sum by (printer) (scadbuddy_camera_viewers{namespace=\"$namespace\"})",
+          "expr": "sum by (printer) (scadbuddy_camera_viewers)",
           "legendFormat": "{{printer}}"
         }
       ]
@@ -733,7 +734,8 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "sum by (printer) (increase(scadbuddy_camera_stall_releases_total{namespace=\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum by (printer) (increase(scadbuddy_camera_stall_releases_total[$__rate_interval]))",
+          "interval": "1m",
           "legendFormat": "{{printer}}"
         }
       ]

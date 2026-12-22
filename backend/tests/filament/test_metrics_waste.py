@@ -14,6 +14,7 @@ from scadbuddy.filament.metrics_models import Snapshot
 from scadbuddy.filament.spools import FilamentSpoolStore
 from tests.conftest import PgPool
 from tests.filament.test_metrics_store import _bb_end, _event, _spool, _store, _type
+from tests.support.metrics import exposition
 
 pytestmark = pytest.mark.requires_postgres
 
@@ -90,7 +91,7 @@ def test_export_has_a_separate_column() -> None:
     }  # fmt: skip
     metrics = Metrics()
     metrics_export.export(metrics, Snapshot.model_validate(body))
-    text = metrics.exposition().decode()
+    text = exposition(metrics.registry)
     assert 'scadbuddy_filament_non_print_waste_grams{material="PLA"} 50.0' in text
     assert 'scadbuddy_filament_used_grams{material="PLA",outcome="failed"} 5.0' in text
     assert 'outcome="non_print_waste"' not in text
