@@ -345,8 +345,17 @@ func readFilters(q url.Values) ([]labelFilter, []httpx.Issue) {
 	return out, issues
 }
 
-// matches says whether a label value, as answered (labelValue), passes the filter's positive
-// form (= or =~).
+// filterValue is v as a filter judges it: labelValue before the cut to MaxValueRunes, so a
+// value past the cut is judged whole.
+func filterValue(key, v string) string {
+	if SecretKey(key) {
+		return Redacted
+	}
+	return redact(v)
+}
+
+// matches says whether a label value, as a filter judges it (filterValue), passes the filter's
+// positive form (= or =~).
 func (f labelFilter) matches(shown string) bool {
 	if f.re == nil {
 		return shown == f.value
@@ -374,14 +383,14 @@ func (r *Reader) resolve(req *http.Request, f labelFilter, name, service string,
 	}
 	if len(values.Data) > LabelScanMax {
 		return "", false, httpx.Invalid(issue("label", fmt.Sprintf(
-			"%s has more than %d values in the window: name a service, another filter or a shorter window", f.key, LabelScanMax)))
+			"%s has more than %d values in the window: name a service or a shorter window", f.key, LabelScanMax)))
 	}
 	var passed []string
 	if f.matches("") {
 		passed = append(passed, "")
 	}
 	for _, v := range values.Data {
-		if v != "" && f.matches(labelValue(f.key, v)) {
+		if v != "" && f.matches(filterValue(f.key, v)) {
 			passed = append(passed, regexp.QuoteMeta(v))
 		}
 	}
@@ -457,7 +466,12 @@ func metricQuery(name, service string, matchers []string, q url.Values) (string,
 		if agg != "" && agg != "sum" {
 			issues = append(issues, issue("agg", "a quantile sums its buckets: agg is sum or none"))
 		}
-		group := append([]string{"le"}, by...)
+		group := []string{"le"}
+		for _, b := range by {
+			if b != "le" {
+				group = append(group, b)
+			}
+		}
 		return fmt.Sprintf("histogram_quantile(%s, sum by (%s) (rate(%s%s)))",
 			strconv.FormatFloat(phi, 'g', -1, 64), strings.Join(group, ", "), expr, window), issues
 	default:
@@ -614,7 +628,8 @@ func (r *Reader) queryMetric(w http.ResponseWriter, req *http.Request) {
 	if instant {
 		path, params = "/api/v1/query", url.Values{"query": {query}, "time": {strconv.FormatInt(win.until.Unix(), 10)}}
 	}
-	missing, p := r.get(req.Context(), "metric", r.Settings.Prometheus, path, params, r.promHeader(), &got)
+	// A resolved filter can name many values, so the query goes as a form body, not in the URL.
+	missing, p := r.postForm(req.Context(), "metric", r.Settings.Prometheus, path, params, r.promHeader(), &got)
 	if missing {
 		p = noSearch("metric")
 	}

@@ -15,6 +15,10 @@ import (
 func prometheus(t *testing.T, answers map[string]string) (*store, *url.URL) {
 	t.Helper()
 	return newStore(t, func(w http.ResponseWriter, r *http.Request) {
+		// The form is read here, while the body is open, so a test reads it from r.Form.
+		if err := r.ParseForm(); err != nil {
+			t.Errorf("form: %v", err)
+		}
 		body, ok := answers[r.URL.Path]
 		if !ok {
 			t.Errorf("asked %s", r.URL.Path)
@@ -110,7 +114,10 @@ func TestAMetricQueryIsBuiltFromFilters(t *testing.T) {
 	if ranged == nil {
 		t.Fatal("no query")
 	}
-	q := ranged.URL.Query()
+	if ranged.Method != http.MethodPost || ranged.URL.RawQuery != "" {
+		t.Fatalf("the query went as %s ?%s, not a form", ranged.Method, ranged.URL.RawQuery)
+	}
+	q := ranged.PostForm
 	want := `sum by (http_route) (rate(http_server_request_duration_count{job=~"^scadbuddy.*$", job="scadbuddy-core", ` +
 		`http_route=~"^(?:/api/v1/jobs|/api/v1/prints)$", http_response_status_code!~"^(?:200)$"}[600s]))`
 	if q.Get("query") != want || q.Get("step") != "30" || q.Get("start") != "1797850800" || q.Get("end") != "1797854400" {
@@ -172,7 +179,7 @@ func TestALabelFilterIsJudgedOnRedactedValues(t *testing.T) {
 	var asked string
 	for _, req := range prom.reqs {
 		if req.URL.Path == "/api/v1/query_range" {
-			asked = req.URL.Query().Get("query")
+			asked = req.PostForm.Get("query")
 		}
 	}
 	if !strings.Contains(asked, `url=~"^(?:https://x/\\?X-Amz-Signature=deadbeef)$"`) {
@@ -256,4 +263,57 @@ func TestAStepKeepsARangeToPointsMax(t *testing.T) {
 			t.Errorf("%s: step %d, want %d", span, got, want)
 		}
 	}
+}
+
+// A negative filter whose positive form passes no value keeps every series: no matcher is sent.
+func TestANegativeFilterThatPassesNoValueKeepsEverySeries(t *testing.T) {
+	prom, u := prometheus(t, map[string]string{
+		"/api/v1/label/state/values": `{"status":"success","data":["done","failed"]}`,
+		"/api/v1/query_range":        `{"status":"success","data":{"resultType":"matrix","result":[]}}`,
+	})
+	r := &Reader{Settings: Settings{Prometheus: u}}
+	rec := serve(t, r, "/api/v1/observability/metrics/scadbuddy_jobs/query?label=state%21%3Dqueued")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	for _, req := range prom.reqs {
+		if req.URL.Path == "/api/v1/query_range" {
+			if got := req.PostForm.Get("query"); got != `scadbuddy_jobs{job=~"^scadbuddy.*$"}` {
+				t.Fatalf("the store was asked %s", got)
+			}
+			return
+		}
+	}
+	t.Fatal("no query")
+}
+
+// A quantile grouped by le groups by it once.
+func TestAQuantileByLeGroupsByItOnce(t *testing.T) {
+	got, issues := metricQuery("m_bucket", "", nil, url.Values{"fn": {"quantile"}, "quantile": {"0.5"}, "by": {"le", "job"}})
+	if len(issues) != 0 || got != `histogram_quantile(0.5, sum by (le, job) (rate(m_bucket{job=~"^scadbuddy.*$"}[300s])))` {
+		t.Fatalf("%s %v", got, issues)
+	}
+}
+
+// A value past MaxValueRunes is judged whole, not as cut for the answer.
+func TestAFilterJudgesALongValueWhole(t *testing.T) {
+	long := strings.Repeat("a", MaxValueRunes) + "tail"
+	prom, u := prometheus(t, map[string]string{
+		"/api/v1/label/msg/values": `{"status":"success","data":["` + long + `"]}`,
+		"/api/v1/query_range":      `{"status":"success","data":{"resultType":"matrix","result":[]}}`,
+	})
+	r := &Reader{Settings: Settings{Prometheus: u}}
+	rec := serve(t, r, "/api/v1/observability/metrics/scadbuddy_jobs/query?label=msg%3D~.*tail")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	for _, req := range prom.reqs {
+		if req.URL.Path == "/api/v1/query_range" {
+			if !strings.Contains(req.PostForm.Get("query"), "tail)$") {
+				t.Fatalf("the long value was not passed: %.80s", req.PostForm.Get("query"))
+			}
+			return
+		}
+	}
+	t.Fatal("no query: the filter passed no value")
 }
