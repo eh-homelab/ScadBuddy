@@ -40,6 +40,8 @@ from scadbuddy.inventory.component import InventoryDep
 from scadbuddy.inventory.core_client import operation_key, passed_through
 from scadbuddy.inventory.models import (
     AdjustInput,
+    BreakDown,
+    BreakDownInput,
     CountInput,
     Lot,
     LotPatch,
@@ -203,6 +205,44 @@ async def adjust_lot(
         inventory,
         "LotAdjust",
         Lot,
+        key=idempotency_key,
+        subject=f"lot:{lot_id}",
+        params={"lot_id": str(lot_id)},
+        body=body,
+    )
+
+
+@router.post(
+    "/inventory/lots/{lot_id}/break-down",
+    response_model=BreakDown,
+    summary="Break a lot down into its contents",
+    description=(
+        "Takes `qty` of the lot (all it has on hand when absent) out of stock with a "
+        "`break_down` move, and receives a new lot of each content with a `break_down` move "
+        "of its own: a kit bought as one line becomes its parts. Each new lot has origin "
+        "`break_down`, names the lot it came from (`source_lot_id`) and keeps its place, "
+        "received date and currency. The cost given up (`qty` times the lot's unit cost) is "
+        "shared by the contents' `cost_share`, given on every content or on none, or by "
+        "their quantities when none is given; a "
+        "lot of unknown cost gives contents of unknown cost. A new lot names no invoice "
+        "line, so the source lot stays the line's stock."
+    ),
+    responses=write_codes(
+        (404, "`lot_not_found` or `item_not_found` (a content)"),
+        (409, f"`lot_empty`, {_ITEM_CODES}"),
+        (422, "`bad_quantity` (`qty` past the lot's on hand too) or `bad_input`"),
+    ),
+)
+async def break_down_lot(
+    lot_id: UUID,
+    body: BreakDownInput,
+    inventory: InventoryDep,
+    idempotency_key: IdempotencyKey = None,
+) -> JSONResponse:
+    return await forward(
+        inventory,
+        "BreakDown",
+        BreakDown,
         key=idempotency_key,
         subject=f"lot:{lot_id}",
         params={"lot_id": str(lot_id)},

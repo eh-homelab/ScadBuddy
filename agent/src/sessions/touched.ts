@@ -352,9 +352,11 @@ export const EXTRACTORS: Readonly<Record<string, Extractor>> = {
   inventory_kind_upsert: () => [],
   inventory_item_upsert: () => [],
   inventory_item_archive: () => [],
+  inventory_item_change_kind: () => [],
   inventory_lot_receive: () => [],
   inventory_lot_update: () => [],
   inventory_lot_recost: () => [],
+  inventory_lot_break_down: () => [],
   inventory_unit_receive: () => [],
   inventory_term_receive: () => [],
   inventory_unit_update: () => [],
@@ -521,6 +523,7 @@ export const EXTRACTORS: Readonly<Record<string, Extractor>> = {
   // later is the run's own.
   stop_print_run: runTouched,
   confirm_plate_clear: runTouched,
+  confirm_print_without_supports: runTouched,
   // Libraries and fonts.
   pin_library: pinned,
   pin_library_from_url: pinned,
@@ -874,7 +877,8 @@ export const TOUCHES_NOTHING: ReadonlySet<string> = new Set([
   'invoice_confirm',
   'invoice_amend',
   'invoice_line_links_set',
-  // #9290: a line's kind is the invoice's own row, no recorded resource kind.
+  // #9290: a line's kind is the invoice's own row, no recorded resource kind; the lots, units
+  // and spools a line made stock receives or adopts (#9291) are each in their own record.
   'invoice_line_kind_set',
   // #8774: an import claim writes the invoice's `import_run_id` only.
   'invoice_import_claim',

@@ -28,7 +28,7 @@ import { event } from './protocol.js'
 import { scrubForLog } from './sdkEvents.js'
 import { CoreTurn, type TallyInput, tallyTurn, type TurnCoreDeps, type TurnGates, type TurnTally } from './turnCore.js'
 import type { WarmEntry } from './warm.js'
-import { type Placement, type SessionDirectory, watchCaps } from '../workspace/directory.js'
+import { type Placement, type Pull, type SessionDirectory, watchCaps } from '../workspace/directory.js'
 import type { TurnRows } from './turnRows.js'
 import { type CallEnd, type DanglingCall, danglingCalls, resultsEntry, toolResultBlock } from './restartedCalls.js'
 
@@ -242,7 +242,7 @@ export type TurnHostDeps = {
    * Step 9.5): placed before the turn runs, written back at its end. Absent, the directory is
    * the process's own, unsynced.
    */
-  directory?: Pick<SessionDirectory, 'place' | 'writeBack' | 'done' | 'usage'>
+  directory?: Pick<SessionDirectory, 'place' | 'writeBack' | 'pull' | 'done' | 'usage'>
   /** Tests only: how often a running turn checks its directory against the workspace cap (directory.ts DIR_CHECK_MS). */
   dirCheckMs?: number
   /** Tests only: how long one check's walk may take (directory.ts DIR_WALK_TIMEOUT_MS). */
@@ -550,6 +550,8 @@ export class TurnHost {
       // Once a shutdown cut the turn, the error results Claude Code gives the calls it stopped are not
       // shown: they say the user refused them. The restarted placement shows each call's own (#7874).
       drops: (e) => e.type === 'tool.result' && !e.ok && cutBy() === 'shutdown',
+      // The workspace's changes during the turn, into its directory before a file tool or a command (#8360).
+      pull: () => (placed && !fenced() ? this.#pull(placed) : Promise.resolve(undefined)),
       signal: controller.signal,
       interrupt: () => controller.abort(new Error('the turn was interrupted')),
       gates: (ctx) =>
@@ -741,6 +743,16 @@ export class TurnHost {
       return await directory.place(id)
     } catch (err) {
       console.error(`session ${id}: its working directory could not be placed, so this turn's changes there are not kept: ${describe(err)}`)
+      return undefined
+    }
+  }
+
+  /** The workspace's changes since the last sync, brought into the directory; undefined, and logged, when that fails. */
+  async #pull(placed: Placement): Promise<Pull | undefined> {
+    try {
+      return await this.#deps.directory!.pull(placed)
+    } catch (err) {
+      console.error(`session ${placed.sessionId}: its workspace's changes could not be brought into its working directory: ${describe(err)}`)
       return undefined
     }
   }

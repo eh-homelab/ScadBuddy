@@ -702,6 +702,99 @@ func (s *Items) Update(ctx context.Context, tx pgx.Tx, id string, p wire.Invento
 	return s.Get(ctx, tx, id)
 }
 
+// ChangeKind moves the item to the kind kindID in place (#9289): its id, number, lots,
+// units, moves, offers, invoice links and properties stay. It is refused as
+// item_not_found, kind_not_found, kind_archived, item_exists (an unarchived item of the
+// new kind has its name), 422 kind_counting_differs (the kinds' tracking or uom differ),
+// kind_special_differs (the kinds' special types differ), kind_class_differs (the kinds'
+// nature, role or billing differ: the stock handlers are chosen by the class, so a lot,
+// unit or move the item has would come under another handler), class_open, steps_invalid, or
+// missing_required_properties (the item's properties against the new kind's schema). A move to the kind the item has writes nothing. It publishes one
+// handler_config.changed per step whose resolved handler or parameters changed.
+func (s *Items) ChangeKind(ctx context.Context, tx pgx.Tx, id, kindID string, by Actor) (wire.Item, error) {
+	if !uuidText.MatchString(id) {
+		return wire.Item{}, itemNotFound(id)
+	}
+	var lock string
+	err := tx.QueryRow(ctx, `SELECT id::text FROM items WHERE id = $1::uuid FOR UPDATE`, id).Scan(&lock)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return wire.Item{}, itemNotFound(id)
+	}
+	if err != nil {
+		return wire.Item{}, err
+	}
+	cur, err := s.Get(ctx, tx, id)
+	if err != nil {
+		return wire.Item{}, err
+	}
+	if cur.KindID == kindID {
+		return cur, nil
+	}
+	var archived *time.Time
+	var tracking, uom string
+	err = tx.QueryRow(ctx, `SELECT archived_at, tracking, uom FROM item_kinds WHERE id = $1 FOR SHARE`, kindID).
+		Scan(&archived, &tracking, &uom)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return wire.Item{}, notFound(kindID)
+	}
+	if err != nil {
+		return wire.Item{}, err
+	}
+	if archived != nil {
+		return wire.Item{}, kindArchived(kindID)
+	}
+	if tracking != cur.Tracking || uom != cur.UOM {
+		return wire.Item{}, &Refused{Status: 422, Code: "kind_counting_differs",
+			Detail: fmt.Sprintf("the item counts by %s in %s; the kind %s counts by %s in %s", cur.Tracking, cur.UOM, kindID, tracking, uom)}
+	}
+	set, err := loadKinds(ctx, tx)
+	if err != nil {
+		return wire.Item{}, err
+	}
+	oldChain, chain := set.chain(cur.KindID), set.chain(kindID)
+	oldCls, oldSpecial, _ := oldChain.Class()
+	cls, special, _ := chain.Class()
+	if oldSpecial != special {
+		return wire.Item{}, &Refused{Status: 422, Code: "kind_special_differs",
+			Detail: fmt.Sprintf("the item's kind has the special type %q; the kind %s has %q", oldSpecial, kindID, special)}
+	}
+	// An open class is refused class_open by resolve below, as an item save is (#11265).
+	if cls.Complete() && oldCls != cls {
+		return wire.Item{}, &Refused{Status: 422, Code: "kind_class_differs",
+			Detail: fmt.Sprintf("the item's kind is %s; the kind %s is %s", classText(oldCls), kindID, classText(cls))}
+	}
+	res, err := s.resolve(chain, cur.Steps)
+	if err != nil {
+		return wire.Item{}, err
+	}
+	old, _, _ := s.Cat.Resolve(oldChain, cur.Steps, nil)
+	_, err = tx.Exec(ctx, `UPDATE items SET kind_id = $2, updated_at = now() WHERE id = $1::uuid`, id, kindID)
+	if isUnique(err) {
+		return wire.Item{}, itemExists(cur.Name)
+	}
+	if err != nil {
+		return wire.Item{}, err
+	}
+	if err := publishConfig(ctx, tx, "item:"+id, old.Steps, res.Steps, by); err != nil {
+		return wire.Item{}, err
+	}
+	if err := checkItem(ctx, tx, s.Cat, set, id); err != nil {
+		return wire.Item{}, err
+	}
+	return s.Get(ctx, tx, id)
+}
+
+// classText names a class's nature, role and billing, the keys a kind change keeps.
+func classText(c model.Class) string {
+	if !c.Complete() {
+		return "an open class"
+	}
+	if c.Nature == "service" {
+		return "a service billed " + c.Billing
+	}
+	return c.Nature + " " + c.Role
+}
+
 // sendsNothing is whether the patch sends no field: every field absent, and no properties.
 func sendsNothing(p wire.InventoryItemPatch) bool {
 	return p.Name == nil && p.Manufacturer == nil && p.CompatibleWith == nil && p.LowStock == nil &&

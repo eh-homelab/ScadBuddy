@@ -277,10 +277,13 @@ export function ActionBar({
     setPairShown(pickKey)
     setPickedFor(null)
   }
-  const pickedHere = pairShown === pickKey && pickedFor === pickKey
-  if (preselectKey !== null && preselectKey !== preselected) {
+  // A pick whose project the list no longer names gives way to `opensOn`, even when `opensOn` did not move.
+  const pickGone = projectId !== null && stillListed(projectId) === null
+  const pickedHere = pairShown === pickKey && pickedFor === pickKey && !pickGone
+  if (preselectKey !== null && (preselectKey !== preselected || pickGone)) {
     setPreselected(preselectKey)
     if (!pickedHere) {
+      setPickedFor(null)
       setProjectId(opensOn)
       setFolderId(null)
     }

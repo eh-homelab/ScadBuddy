@@ -130,8 +130,12 @@ parent's keys; its own subschema for a key wins (`inventory/kinds.py:1-5`).
 Each kind has a `number` from the sequence `item_kinds_number_seq`
 (`20261126T0218Z_inventory_class.sql`, step 1a). Its code is `K-<number>`, which
 `GET /api/v1/codes/{code}` resolves (`codes/resolve.py` `PREFIXES`). An item has its own
-code, `I-<number>` (#7169), which the same route resolves. A kind's number is never
-reused. The kinds that existed before that migration keep their text ids and got numbers
+code, `I-<number>` (#7169), which the same route resolves. A unit has the code
+`U-<number>` (#8419; `stock_units.number`, from `stock_unit_numbers_seq`), and the route
+gives its name (its own, else its item's, then its serial) and marks it archived once it is
+retired, scrapped, sold or ended. A spool's unit has no unit code: the unit's read answers the
+spool's `S-<number>` as its `code`, and its `U-<number>` resolves to nothing. A lot has no
+code. A kind's number is never reused. The kinds that existed before that migration keep their text ids and got numbers
 in `created_at`, then `id` order. A kind made without an id, and a model kind that Go makes
 for a new `compatible_with` code, get the id `k<number>`. The seeded kinds keep their text
 ids. An id of `k` and digits must be `'k' || number` (`item_kinds_made_id_check`), so a person
@@ -172,6 +176,14 @@ low stock, compatible printer (`compatible`), `has_offer` and `cost_unknown`. It
 `cursor_stale`), and answers `total`, how many items the filters select with `after` aside,
 read in the page's snapshot (#11028, #11035).
 
+An item moves to another kind in place with `POST /inventory/items/{item_id}/kind` (the
+activity `inventory.ItemKindChange`, `store/items.go` `ChangeKind`, #9289). It keeps its id,
+number, lots, units, moves, offers, invoice links and properties. The new kind must have the
+same tracking and uom (422 `kind_counting_differs`), the same special type (422
+`kind_special_differs`) and the same nature, role and billing (422 `kind_class_differs`: the
+stock handlers are chosen by the class), and the item must meet its schema (422
+`missing_required_properties`). Its steps are resolved over the new kind's chain.
+
 An item's attributes are entity properties, files and links (`entities/`): the item, lot and
 unit are entity kinds (`entities/registry.py`). `part` is not (R-P2-18).
 A unit's change to `sold` is 409 `not_saleable` when its item is not for sale: the item's
@@ -190,7 +202,8 @@ It has a date and a source (`invoice` with its invoice line, or `manual`). A man
 comes from `inventory.PriceAdd`; an invoice confirm writes an `invoice` point for each line
 with an offer (`tools/go/core/internal/inventory/store/confirm.go`). The newest by date, then
 by when it was written, then by id, in any currency, is the offer's price
-(`tools/go/core/internal/costing/prices.go` `NewestPrices`; #9301). Its price per unit and per
+(`tools/go/core/internal/costing/prices.go` `NewestPrices`; #9301); a personal line's point is
+never one (see "A personal line"). Its price per unit and per
 kg are worked out exactly and rounded once, to four places, half to even (`costing.PerUnit`,
 `costing.PerKg`). Python reads the newest points through `inventory.Cost` with `offers`
 (`backend/scadbuddy/inventory/pricer.py`): the spool page's suppliers and the price per kg
@@ -201,6 +214,9 @@ sync pushes the spool's other fields but no supplier list.
 Routes: `POST /inventory/offers`, `PATCH /inventory/offers/{id}`, `POST
 .../archive`, `GET/POST /inventory/offers/{id}/prices`, `GET /inventory/items/{id}/offers`
 and `GET /inventory/suppliers/{id}/offers` (`api/inventory.py`).
+The item page's offer row has "Edit" (#8586): the SKU, link, pack size, pack unit and note,
+sent as a `PATCH` of the changed fields only. An emptied link or note is sent as null, which
+clears it.
 
 ### Purchasing
 
@@ -227,12 +243,17 @@ remainder (`internal/inventory/money`).
 `personal`. It counts in the invoice's total, so the invoice still reconciles. It keeps the tax
 it is charged (its own line tax, or its share of the receipt-wide tax), and it takes no
 shipping: the shipping goes onto the other lines only, or is shared among the lines when every
-line is personal (`store/invoice_lines.go` `allocate`). It names no item, offer or proposed
+line is personal (`store/invoice_lines.go` `allocate`). An amend without `respread` whose new
+lines are all personal is refused when the invoice has a business line and the amend leaves
+shipping that no confirmed line holds (409 `invoice_personal_shipping`, with `shipping`,
+`store/amend.go` `spreadNew`); a respread puts that shipping on the business lines. It names no item, offer or proposed
 item, adopts nothing and owes nothing (422 `bad_input`). The confirm makes nothing of it: no
 stock, no item, no offer and no price point. It takes no links (409 `line_personal`) and has no
 candidates. The purchasing metrics leave it out: spend is the invoice's total less its personal
 lines' `allocated_cost`, the spend by kind skips it, and the price series skip a price point of
-a personal line. A supplier's stats leave it out of `spend`. The receiving matcher and the
+a personal line. Such a point (an expense line marked personal keeps its own) sets no offer's
+price: an offer's newest price, its and its item's price history, a supplier's price sheet and
+costing's newest price leave it out (`costing.NotPersonal`). A supplier's stats leave it out of `spend`. The receiving matcher and the
 invoice import's receive skip it, as they skip an expense line.
 
 A confirmed invoice's expense line becomes personal, and a personal line an expense again,
@@ -241,9 +262,27 @@ or `{"kind": "expense"}` and an `Idempotency-Key` (`inventory.InvoiceLineKind`,
 `store/line_kind.go`). The line keeps its amounts, item and offer, and no other line or stock
 changes. A line with links is refused (409 `line_linked`, with `links`), a stock or asset line
 too (409 `line_made_stock`, with `kind`), and a draft (409 `invoice_not_confirmed`: a draft's
-line kind changes in its lines). The invoice page offers "Mark as personal" and "Mark as
-business expense" on such a line, and the assistant's `invoice_line_kind_set` makes the same
-change.
+line kind changes in its lines).
+
+The same route makes a confirmed expense line `stock` or `asset` (#9291). The body names the
+line's `item_id`, and may name `adopt_ids` (lots, units or spools that no invoice line has, as a
+confirm's adopt) and `received_at` (a date, today when absent; more than a day ahead is 422
+`bad_input`). The line then receives or adopts its stock as a confirm of a stock or asset line
+does (`store/confirm.go` `Confirmer.stock`): it is the provenance (`invoice_line_id`) of what it
+adopts or receives, its `allocated_cost` is their cost basis, and an adopted unit, lot or spool
+made by hand takes that cost. No other line's allocation changes and no money moves. A line with
+no price point gets its offer and price point as at confirm. A line that already names an item
+keeps it (another item is 422 `bad_input`). A line with links is 409 `line_linked`, a stock,
+asset or personal line 409 `line_not_expense` (with `kind`), and a draft 409
+`invoice_not_confirmed`; an item or a row the confirm would refuse answers the confirm's own
+code (`invoice_line_refused`, `step_not_applicable`, `wrong_counting`).
+
+The invoice page offers "Mark as personal" and "Mark as business expense" on such a line, and
+"Make it stock…" on an expense line (`MakeStockDialog`: stock or asset, the item, the stock to
+adopt from the candidates, or for a filament item the spools on no invoice line that
+`SpoolMatchPicker` offers as the confirm does, once the page has read the spools, and the day,
+which the server takes as today in UTC when it is left empty). The assistant's `invoice_line_kind_set` makes the same
+changes; it is an outward tool, so the person approves each call.
 
 **Candidates.** `GET /inventory/invoices/{id}/candidates` lists, per line, the items it could
 be (by offer SKU, `mpn`, name or colour code) and the stock it could adopt. A special type may
@@ -486,8 +525,9 @@ keeps `estimate_unit_cost` and `PartsMoved`. The line numbers below are in that 
 they name another.
 
 A **move** (`stock_moves`) is the only thing that changes stock. Its `qty` is signed. Its
-kinds are `receive`, `use`, `return`, `adjust`, `produce`, `transfer`, `sell`, `retire` and
-`scrap`; phase 2 writes the first four and the unit ones. A move holds a lot or a unit, never
+kinds are `receive`, `use`, `return`, `adjust`, `produce`, `transfer`, `sell`, `retire`,
+`scrap` and `break_down`; phase 2 writes the first four and the unit ones, and a break down
+(#9288) writes `break_down`. A move holds a lot or a unit, never
 both (`stock_moves_one_holder`).
 
 A lot's or unit's `received_at` is the day it came (#7915). A lot receive and a unit receive
@@ -522,11 +562,32 @@ for a unit of a kind under `printer`, or one that already names a printer.
   and checked). A second call writes nothing (`python_stock.py:427` `give_back`).
 - **Count.** `count_item` zeroes the negative lots first. Then it takes the difference FIFO,
   or adds it to the newest lot. No lot keeps an offsetting negative balance (R-P2-15).
+  A lot's own count (`POST /inventory/lots/{id}/adjust`) writes one `adjust` move of the
+  difference at that lot's cost, and none when the count matches; the other lots keep their
+  stock. The item page's lot row has "Count" for it (#8586), with a note that is required.
 - **Re-cost.** `POST /inventory/lots/{id}/recost` ("Re-cost past uses") rewrites the cost
   of every `use`, `return` and `adjust` move of the lot to the lot's cost now. It answers
   each order item whose parts cost changed, with both figures (R-P2-31; `recost_lot`,
   `python_stock.py:305`). It is tier `write` (Ruling 8). The orders layer audits it as
   `item.parts_recosted`.
+- **Break down (#9288).** `POST /inventory/lots/{id}/break-down` ("Break a lot down into its
+  contents", activity `inventory.BreakDown`) turns a lot of a kit into lots of what it holds.
+  The body names each content's `item_id` and `qty`, and optionally a `cost_share` on every
+  content; with no share, each content weighs by its quantity, and a share on some contents
+  only is 422 `bad_input`. `qty` is the part of the lot to break down
+  (the whole lot when omitted). The source leaves stock as one `break_down` move at its own
+  cost. Each content gets a new lot of origin `break_down` with a `break_down` move in, at
+  its share of that cost, in the source's currency, with the source's receive date. Each unit
+  cost has six places; the content of least quantity with a share above 0 takes what the
+  others' rounding leaves, so the moves net to zero when that rest over its quantity has at
+  most six places. A new
+  lot names its source in `source_lot_id` and carries no `invoice_line_id`, so the invoice
+  line's stock reads stay on the source lot; a lot read answers the source's line as
+  `source_invoice_line_id`. A content that is the source's item, a duplicate, or one counted
+  in units is refused 422 `bad_input` or 409 `wrong_counting`, and one whose class is not
+  counted 409 `step_not_applicable`; more than the lot holds is 422
+  `bad_quantity`, and an empty lot is 409 `lot_empty` (`store/break_down.go`). A unit source
+  is not broken down.
 - **The open lock and the lock order.** Two callers that both find no lot must not both open
   one. Every lot insert (`receive_in`, `_open_lots`) first takes a transaction advisory lock
   on the item (`_open_lock`, `python_stock.py:666`). `lock_items` takes, for each item in
@@ -540,7 +601,7 @@ for a unit of a kind under `printer`, or one that already names a printer.
   An `each` item takes whole numbers only.
 
 Routes: `GET/POST /inventory/items/{id}/lots`, `GET/PATCH /inventory/lots/{id}`, `POST
-.../adjust`, `POST .../recost`, `POST /inventory/items/{id}/use`, `.../count`, the same for
+.../adjust`, `POST .../recost`, `POST .../break-down`, `POST /inventory/items/{id}/use`, `.../count`, the same for
 units with `POST /inventory/units/{id}/status`, and `GET /inventory/moves`
 (`api/inventory_stock.py`).
 
@@ -633,13 +694,13 @@ including `inventory_lot_recost` (Ruling 8). None reaches Bambuddy.
 | Family | Tools |
 |---|---|
 | Kinds | `inventory_kind_list`, `inventory_kind_upsert` |
-| Items | `inventory_item_list`, `inventory_item_get`, `inventory_item_upsert`, `inventory_item_archive` |
+| Items | `inventory_item_list`, `inventory_item_get`, `inventory_item_upsert`, `inventory_item_archive`, `inventory_item_change_kind` |
 | Suppliers | `supplier_list`, `supplier_upsert`, `supplier_stats` |
 | Offers and prices | `offer_list`, `offer_upsert`, `price_list`, `price_add`, `price_delete`, `price_sheet` |
 | Invoices | `invoice_list`, `invoice_get`, `invoice_candidates`, `invoice_upsert`, `invoice_confirm`, `invoice_amend`, `invoice_receive_owed`, `invoice_line_links_set`, `invoice_delete`, `invoice_review`, `invoice_proposal`, `invoice_import_claim` |
 | Shopping list | `shopping_list`, `shopping_add`, `shopping_update`, `shopping_remove` |
 | Purchasing reads | `purchasing_metrics`, `cost_per_unit` |
-| Lots | `inventory_lot_receive`, `inventory_lot_update`, `inventory_lot_recost` |
+| Lots | `inventory_lot_receive`, `inventory_lot_update`, `inventory_lot_recost`, `inventory_lot_break_down` |
 | Units | `inventory_unit_receive`, `inventory_term_receive`, `inventory_unit_update`, `inventory_unit_status` |
 | Moves | `inventory_move_list`, `inventory_move_use`, `inventory_move_count` |
 | Operations | `inventory_operation_get` (reads a write that answered 202 "still working") |
@@ -674,7 +735,8 @@ The sidebar entry is **Inventory**. The routes are in `frontend/src/App.tsx:149-
   moves table), and the Files, links and properties panel.
 - An item's page shows its code, `I-<number>`, and has a "Print label" link. Each row of the
   kind tree has one too. Both open the label page with the item or kind chosen (#7169), as a
-  saved spool type's page does for its type.
+  saved spool type's page does for its type. A unit's page shows its code and has a "Print
+  label" link to `?units=<id>`; a spool's unit has neither link nor unit label (#8419).
 - `/inventory/units/:id` (`UnitPage`) and `/inventory/lots/:id` (`LotPage`): a lot's path
   opens its item's page at the lot's row, where its cost, "Re-cost past uses" and its
   result show.

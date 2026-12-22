@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { ownerOf } from '../approvals/mcp.js'
 import { ApprovalError, type ApprovalRecord } from '../approvals/service.js'
 import type { Principal } from '../auth/principal.js'
+import { attachmentContext, writeBeforeSend } from '../attachments/files.js'
 import { approvalView, type ApprovalView, BROWSER_USER } from '../routes/approvals.js'
 import { parseRequestId } from '../gate/ids.js'
 import { pendingInput, type PendingInputEntry, RespondError, respond, sessionPendingInput } from '../routes/pendingInput.js'
@@ -456,6 +457,8 @@ export const sessionTools: Tool[] = [
       const attachments = ctx.attachments ? { store: ctx.attachments, owner } : undefined
       const resolved = images ? await resolveSendImages(images, ctx.backend, attachments, ctx.flowImages) : undefined
       const bare = await withoutBackground(ctx, sessions)
+      // Where the attachments are in the workspace (attachments/files.ts, #8360).
+      const noted = attachmentContext(ctx.attachments, undefined, resolved?.attached)
       const { session, turn } = await refusals(() =>
         sessions.start(ownerOf(ctx.principal), {
           origin: originOf(ctx.principal),
@@ -464,6 +467,7 @@ export const sessionTools: Tool[] = [
           ...(scope === undefined ? {} : { scope }),
           ...(prompt === undefined ? {} : { prompt, tiers: ctx.principal.tiers }),
           ...(resolved ? { images: resolved.images } : {}),
+          ...(noted ? { context: noted } : {}),
           ...(tagScans ? { tagScans } : {}),
           // A flow run's call (#2481): its turn is the run's, so the run's grant may cover it.
           ...(prompt !== undefined && ctx.flowTurn ? { flow: ctx.flowTurn } : {}),
@@ -531,10 +535,14 @@ export const sessionTools: Tool[] = [
       const resolved = images ? await resolveSendImages(images, ctx.backend, attachments, ctx.flowImages) : undefined
       const bare = await withoutBackground(ctx, sessions)
       const tagScans = tagScanRefs(tag_scans)
+      const noted = attachmentContext(ctx.attachments, undefined, resolved?.attached)
+      // A refusal `send` makes after `maySend` keeps these files (`writeBeforeSend`, #11236).
+      await writeBeforeSend(ctx.attachments, () => sessions.maySend(session_id, owner), session_id, owner, resolved?.attached, (m) => console.error(`sessions_send: ${m}`))
       const turn = await refusals(() =>
         sessions.send(session_id, owner, text, {
           tiers: ctx.principal.tiers,
           ...(resolved ? { images: resolved.images } : {}),
+          ...(noted ? { context: noted } : {}),
           ...(tagScans ? { tagScans } : {}),
           ...(ctx.flowTurn ? { flow: ctx.flowTurn } : {}),
           // From a flow run, or a session with none (#5870): this turn gets no background built-in.

@@ -14,7 +14,7 @@ import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { cn } from '@/lib/utils'
 
-type Sent = 'stop' | 'clear'
+type Sent = 'stop' | 'clear' | 'supports'
 
 /**
  * #8683 — where an awaited spool is now and where it must go, as the run's reason says it
@@ -45,6 +45,12 @@ function awaitedWhere(spool: AwaitedSpool): string | null {
  *
  * #8842 — while the printer's trays cannot be read (`waiting_for_trays`), no spool is
  * known to be missing: it says the trays are read again, as the run's reason does.
+ *
+ * #10167 — a run whose slice said an object needs supports sent nothing to the printer
+ * (`awaiting_supports`): "Print without supports" lets it go on as it is.
+ *
+ * #11246 — once said, the wait ends at the next read, but the first print has not started:
+ * the strip says it starts until `waiting` moves, unless the run then waits for something else.
  */
 export function LanRunControls({
   control,
@@ -57,8 +63,10 @@ export function LanRunControls({
 }) {
   const printer = printerName ?? 'the printer'
   // Keyed by the state it was sent for, so the next wait offers its buttons again.
-  const state = `${control.run_id}:${control.waiting}:${control.awaiting_clear}`
-  const [sent, setSent] = useState<{ state: string; what: Sent } | null>(null)
+  const state = `${control.run_id}:${control.waiting}:${control.awaiting_clear}:${control.awaiting_supports ?? false}`
+  // The supports answer's line is keyed without the wait it ended (#11246).
+  const start = `${control.run_id}:${control.waiting}`
+  const [sent, setSent] = useState<{ state: string; start: string; what: Sent } | null>(null)
   const [busy, setBusy] = useState<Sent | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [confirming, setConfirming] = useState(false)
@@ -69,8 +77,9 @@ export function LanRunControls({
     setError(null)
     try {
       if (what === 'stop') await api.stopPrintRun(control.run_id)
+      else if (what === 'supports') await api.confirmPrintWithoutSupports(control.run_id)
       else await api.confirmPlateClear(control.run_id)
-      setSent({ state, what })
+      setSent({ state, start, what })
       setConfirming(false)
     } catch (err) {
       setError(err instanceof ApiError ? err.detail : err instanceof Error ? err.message : String(err))
@@ -81,6 +90,15 @@ export function LanRunControls({
 
   const waiting = control.waiting === 1 ? '1 print' : `${control.waiting} prints`
   const spools = control.awaiting_spools ?? []
+  const starting =
+    done === 'supports' ||
+    (sent?.what === 'supports' &&
+      sent.start === start &&
+      !control.awaiting_supports &&
+      !control.queued &&
+      !control.awaiting_clear &&
+      !control.waiting_for_trays &&
+      spools.length === 0)
   return (
     <div data-testid="lan-run-controls" className={cn('space-y-1.5 text-[12.5px] text-muted-foreground', className)}>
       {spools.length > 0 ? (
@@ -100,7 +118,9 @@ export function LanRunControls({
         </div>
       ) : (
       <p>
-        {control.clear_said
+        {control.awaiting_supports
+          ? `Nothing was sent to ${printer}: the slicer warned that this print needs supports, and supports are off. Print it without them, or stop it and print again with supports on. ${waiting} still to start.`
+          : control.clear_said
           ? `The plate of ${printer} was said clear. ${waiting} still to start.`
           : control.waiting_for_trays
           ? `Waiting to read the trays of ${printer}: ScadBuddy reads them again shortly. ${waiting} still to start.`
@@ -116,6 +136,12 @@ export function LanRunControls({
       </p>
       )}
       <div className="flex flex-wrap gap-2">
+        {control.awaiting_supports && (
+          <Button size="sm" disabled={busy !== null || done !== null} onClick={() => void send('supports')}>
+            {busy === 'supports' && <Spinner />}
+            Print without supports
+          </Button>
+        )}
         {control.awaiting_clear && (
           <Button size="sm" disabled={busy !== null || done !== null} onClick={() => void send('clear')}>
             {busy === 'clear' && <Spinner />}
@@ -128,6 +154,7 @@ export function LanRunControls({
       </div>
       {done === 'stop' && <p>Stopping the prints still to start…</p>}
       {(done === 'clear' || control.clear_said) && <p>Starting the next print…</p>}
+      {starting && <p>{`Reading ${printer}, then starting the print…`}</p>}
       {error && !confirming && (
         <p role="alert" className="text-destructive">
           {error}

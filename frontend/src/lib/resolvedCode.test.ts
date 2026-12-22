@@ -23,3 +23,10 @@ describe('resolved codes (#7169)', () => {
     expect(codeTarget(resolved('item', 'b', 'I-9'))).toBe(inventoryPaths.item('b'))
   })
 })
+
+describe('a unit code (#8419)', () => {
+  it('names the unit and opens its page', () => {
+    expect(codeLabel(resolved('unit', 'u', 'U-2'))).toBe('Unit U-2')
+    expect(codeTarget(resolved('unit', 'u', 'U-2'))).toBe(inventoryPaths.unit('u'))
+  })
+})

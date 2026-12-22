@@ -10,6 +10,7 @@ import { CrudPushStore } from './notify/pushStore.js'
 import { ChannelStore, CrudChannelRows } from './notify/channels.js'
 import { PendingChanges } from './gate/changes.js'
 import { CrudAttachmentStore } from './attachments/crudStore.js'
+import { AttachmentsWithFiles } from './attachments/files.js'
 import { ATTACHMENT_SWEEP_MS } from './attachments/store.js'
 import { serve, upgradeWebSocket } from '@hono/node-server'
 import { WebSocketServer } from 'ws'
@@ -635,8 +636,11 @@ resolveTabWaits(tabs, sessions)
 // The `sessions_*` tools (#300) act on the same manager, over /mcp and in-process.
 toolServices.sessions = sessions
 // The panel's image uploads (#1941, attachments/crudStore.ts): the upload route, the
-// chat socket and sessions_send read them; unsent ones expire and are swept.
-const attachments = new CrudAttachmentStore(config.backendUrl, sessionImages, { fetch: crudFetch })
+// chat socket and sessions_send read them; unsent ones expire and are swept. A claimed one is
+// a workspace file too (attachments/files.ts, #8360).
+const attachments = new AttachmentsWithFiles(new CrudAttachmentStore(config.backendUrl, sessionImages, { fetch: crudFetch }), workspace, (id, logged, seqs) =>
+  sessions.events.committed(id, logged, seqs),
+)
 toolServices.attachments = attachments
 const stopAttachmentSweep = !role.http
   ? undefined

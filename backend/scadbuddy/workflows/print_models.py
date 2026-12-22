@@ -55,6 +55,10 @@ PLATE_CLEARED_SIGNAL = "plate_cleared"
 BLOCKS_PATCH = "print-lan-blocks"
 #: The query of how many plate-cleared signals a LAN sequence counted (#9889).
 PLATE_CLEARS_QUERY = "plate_clears"
+#: The signal that says a LAN run may print without the supports its slicer warned of
+#: (#10167, ``LanSequenceInput.confirm_supports``). An optional argument names the block
+#: it answers, as `PLATE_CLEARED_SIGNAL`'s second does.
+SUPPORTS_CONFIRMED_SIGNAL = "supports_confirmed"
 
 
 #: The Update the route waits on: the record, or the refusal (§5.1).
@@ -538,6 +542,10 @@ class LanSequenceInput(BaseModel):
     #: its plan chose (#8683, the plan's ``force_colour_match``). ``False`` in a
     #: sequence from before it.
     spool_wait: bool = False
+    #: The slicer warned that an object needs supports the print has off (#10167): the
+    #: run started nothing, and the first start waits for `SUPPORTS_CONFIRMED_SIGNAL`.
+    #: ``False`` in a sequence from before it.
+    confirm_supports: bool = False
     #: The copies a run handed to a queue virtual printer (#9500): the sequence starts
     #: none, and follows each once the target starts it (``starts`` is empty). Empty in
     #: a sequence from before it.

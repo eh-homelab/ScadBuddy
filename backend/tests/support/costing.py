@@ -81,10 +81,10 @@ class GoRule:
     places). A type query (``type_ids``) is the plain mean of its unarchived types' costs
     above 0, else ``default``. Called, it is a `SpoolPrices` for a store read; `newest` is
     a `NewestPrices` (Go's ``costing.NewestPrices``: the newest point by date, then by when
-    it was written, then by id descending, in any currency; per unit and per kg rounded once
-    to 4 places, half to even). `install_go_rule` puts it behind an app's `InventoryCore`.
-    ``calls`` keeps each call's queries and ``offer_calls`` each `newest` call's offers;
-    with ``down`` each call fails as Go out of reach does."""
+    it was written, then by id descending, in any currency, skipping a personal line's point;
+    per unit and per kg rounded once to 4 places, half to even). `install_go_rule` puts it
+    behind an app's `InventoryCore`. ``calls`` keeps each call's queries and ``offer_calls``
+    each `newest` call's offers; with ``down`` each call fails as Go out of reach does."""
 
     def __init__(self, pool: Any, default: Decimal | None = None, *, down: bool = False) -> None:
         self.pool = pool
@@ -109,7 +109,8 @@ class GoRule:
                 " pp.on_date, pp.source, o.pack_size, t.label_weight_g"
                 " FROM offer_price_points pp JOIN supplier_offers o ON o.id = pp.offer_id"
                 " LEFT JOIN filament_spool_types t ON t.item_id = o.item_id"
-                " WHERE pp.offer_id = ANY(%s)"
+                " LEFT JOIN invoice_lines il ON il.id = pp.invoice_line_id"
+                " WHERE pp.offer_id = ANY(%s) AND il.kind IS DISTINCT FROM 'personal'"
                 " ORDER BY pp.offer_id, pp.on_date DESC, pp.created_at DESC, pp.id DESC",
                 (list(offer_ids),),
             ).fetchall()

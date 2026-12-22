@@ -15,14 +15,19 @@ import { IANA_ZONE_NAMES } from './ianaZoneNames.js'
 //     not retried with an `api_retry`: this is the only sign of them.
 //   - the `result`, with `is_error` and `api_error_status`.
 //
-// A 400 that is not a billing refusal is sent twice more (2.1.314), on the
-// same credential, in case a beta was what the endpoint refused: first without
-// the `thinking-token-count` beta, then without the `thinking-display-updates`
-// beta too (its bundle: "retry:thinking-token-count-unclaimed",
-// "retry:thinking-display-unclaimed"). Measured through a gateway, as the fake
-// is configured: at most twice per query, and the messages above are exactly
-// as before, so nothing here sees it. A refused request is not billed, so it
-// costs two more requests, not money. 2.1.287 (#1540) made only the second.
+// A 400 that is not a billing refusal is sent twice more (2.1.352), on the
+// same credential: first as it was, then with its optional API features off
+// (the `thinking-token-count`, `thinking-display-updates` and
+// `context-management` betas, the `thinking.display` and `context_management`
+// fields), which stay off for the rest of the process. Its bundle logs "[betas]
+// HTTP 400 or 422 that no handler took; sending the same request once more." and
+// then "answered it with optional betas off"; the Claude Code changelog for
+// 2.1.347 (https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md):
+// "Claude Code retries once, then turns off optional API features until
+// `/clear`". Measured through a gateway, as the fake is configured
+// (test/fallback.e2e.test.ts): at most twice per query, and the messages above
+// are exactly as before, so nothing here sees it. A refused request is not
+// billed, so it costs two more requests, not money.
 //
 // Neither carries the response headers. A 429 with `retry-after: 60` is
 // reported as `api_retry` with `retry_delay_ms: 60000`, but one with

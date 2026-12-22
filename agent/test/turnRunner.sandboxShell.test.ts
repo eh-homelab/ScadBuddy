@@ -1,4 +1,8 @@
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { describe, expect, it } from 'vitest'
+import type { TurnContext } from '../src/sessions/turnSlot.js'
 import { type AccessRow, BUILTIN_SOURCES } from '../src/access/model.js'
 import { MONITOR_SHELL_OFF } from '../src/access/live.js'
 import { OWN_PLUGIN_DIR } from '../src/harness/ownPlugin.js'
@@ -17,13 +21,15 @@ function packages(namingBash: boolean): Omit<PackagesForRun, 'release'> {
   return { paths: [], allowedPaths: loaded.map((p) => p.dir), builtinTools: namingBash ? ['Bash'] : [], loaded, problems: [] }
 }
 
-async function build(options: { access?: AccessRow[]; namingBash?: boolean; sandboxed?: boolean; background?: boolean } = {}) {
+async function build(
+  options: { access?: AccessRow[]; namingBash?: boolean; sandboxed?: boolean; background?: boolean; sandbox?: { acquire: () => Promise<never> } } = {},
+) {
   const rig = await turnRunnerForTest({
     ownPlugin: OWN_PLUGIN_DIR,
     packages: packages(options.namingBash ?? false),
     access: options.access ?? [],
     ...(options.background ? { background: true } : {}),
-    ...(options.sandboxed === false ? {} : { sandbox }),
+    ...(options.sandboxed === false ? {} : { sandbox: options.sandbox ?? sandbox }),
   })
   const turn = await rig.runner.assemble(rig.session, rig.principal)
   turn.release()
@@ -66,6 +72,33 @@ describe("a turn's Bash and PowerShell in the session's sandbox (#5864)", () => 
     const turn = await build({ background: true, access: [row('Bash', 'off')] })
     expect(turn.run.systemPromptAppend).toContain("its `command` source needs Bash, which is off here")
     expect(await turn.run.live!.access('mcp__builtin__Monitor', { description: 'x', command: 'tail -f x' })).toEqual({ off: MONITOR_SHELL_OFF })
+  })
+
+  it("pulls the turn's workspace before the sandboxed Bash asks for the pod (#8360)", async () => {
+    const order: string[] = []
+    const turn = await build({
+      sandbox: {
+        acquire: () => {
+          order.push('acquire')
+          return Promise.reject(new Error('no pod in this test'))
+        },
+      },
+    })
+    // A workspace_write during the turn: the slot's pull is what brings it into the session directory.
+    turn.slot.set({
+      pull: async () => {
+        order.push('pull')
+        return { written: ['sync-test.txt'], removed: [], conflicts: [] }
+      },
+      http: { signal: AbortSignal.timeout(10_000) },
+    } as unknown as TurnContext)
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair()
+    await (turn.run.mcpServers!.builtin as { instance: McpServer }).instance.connect(serverSide)
+    const client = new Client({ name: 'turn-sandbox-test', version: '0' })
+    await client.connect(clientSide)
+    await client.callTool({ name: 'Bash', arguments: { command: 'cat sync-test.txt' } })
+    expect(order).toEqual(['pull', 'acquire'])
+    await client.close()
   })
 
   it('without a sandbox nothing changes', async () => {

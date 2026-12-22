@@ -237,8 +237,12 @@ type InventoryItemPatch struct {
 // service term's starts_at and ends_at. Status is in_stock, in_service, retired, scrapped,
 // sold or ended.
 type Unit struct {
-	ID                string          `json:"id"`
-	ItemID            string          `json:"item_id"`
+	ID     string `json:"id"`
+	ItemID string `json:"item_id"`
+	// Number is the unit's number from stock_unit_numbers_seq; Code is its short code
+	// U-<number>, or its spool's S-<number> when a spool names the unit (#8419).
+	Number            int64           `json:"number"`
+	Code              string          `json:"code"`
 	Serial            *string         `json:"serial"`
 	Name              string          `json:"name"`
 	LocationID        *string         `json:"location_id"`

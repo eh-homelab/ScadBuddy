@@ -83,15 +83,15 @@ function betas(request: RecordedRequest): string[] {
 
 /**
  * Whether a request carried the `thinking-display-updates` beta. Claude Code
- * 2.1.314 re-sends a request a gateway refused with a 400 without it, after a
- * first re-send without the token-count beta (`tokenCount`;
- * src/harness/credentialErrors.ts), which is how the last re-send is told apart.
+ * 2.1.352 re-sends a request a gateway refused with a 400 once as it was, then
+ * with its optional betas off, this one among them
+ * (src/harness/credentialErrors.ts), which is how the last re-send is told apart.
  */
 export function displayUpdates(request: RecordedRequest): boolean {
   return betas(request).includes('thinking-display-updates-2026-08-18')
 }
 
-/** Whether a request carried the `thinking-token-count` beta, which Claude Code 2.1.314's first re-send of a 400 drops. */
+/** Whether a request carried the `thinking-token-count` beta, which Claude Code 2.1.352's last re-send of a 400 drops with the other optional betas. */
 export function tokenCount(request: RecordedRequest): boolean {
   return betas(request).includes('thinking-token-count-2026-05-13')
 }

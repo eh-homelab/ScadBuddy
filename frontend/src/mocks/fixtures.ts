@@ -1101,6 +1101,7 @@ export const printedRun: PrintRun = {
     rack_picks: [],
     lan_awaiting_clear: false,
     lan_clear_said: false,
+    lan_awaiting_supports: false,
     process_overrides: { layer_height: '0.16', sparse_infill_density: '20%', enable_support: '0' },
     filament_settings: { '1': { nozzle_temperature: ['220'] } },
     part_settings: { '1': { wall_loops: 3 } },
@@ -1212,6 +1213,7 @@ export const settingsDefaults = {
   camera_print_lead_seconds: 30,
   camera_print_tail_seconds: 60,
   camera_timelapse_fps: 30,
+  print_conditions_lead_seconds: 86400,
   // #7333 — how long unused footage and print videos are kept; null keeps them all.
   camera_footage_retention_seconds: 604800,
   camera_print_video_retention_seconds: null,

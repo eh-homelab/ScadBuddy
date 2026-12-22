@@ -255,6 +255,24 @@ func (a *Activities) ItemRestore(ctx context.Context, in Input) (store.Answer, e
 	})
 }
 
+// ItemKindChange is POST /inventory/items/{item_id}/kind: Item, moved in place to the
+// body's kind_id (#9289).
+func (a *Activities) ItemKindChange(ctx context.Context, in Input) (store.Answer, error) {
+	return a.write(ctx, "inventory.ItemKindChange", in, func(tx pgx.Tx, by store.Actor) (int, any, error) {
+		var body struct {
+			KindID string `json:"kind_id"`
+		}
+		if err := decode(in.Body, &body); err != nil {
+			return 0, nil, err
+		}
+		if body.KindID == "" {
+			return 0, nil, &store.Refused{Status: http.StatusUnprocessableEntity, Code: "bad_input", Detail: "kind_id is at least 1 character"}
+		}
+		it, err := a.Items.ChangeKind(ctx, tx, in.Params["item_id"], body.KindID, by)
+		return answer(http.StatusOK, it, err)
+	})
+}
+
 // -- stock -------------------------------------------------------------------------------
 
 // ReceiveLot is POST /inventory/items/{item_id}/lots: 201 Lot, its cost in the shop's
@@ -344,6 +362,19 @@ func (a *Activities) LotAdjust(ctx context.Context, in Input) (store.Answer, err
 		}
 		l, _, err := store.Lot(ctx, tx, lotID)
 		return answer(http.StatusOK, l, err)
+	})
+}
+
+// BreakDown is POST /inventory/lots/{lot_id}/break-down: BreakDown, the lot's qty broken
+// down into a lot of each content (#9288).
+func (a *Activities) BreakDown(ctx context.Context, in Input) (store.Answer, error) {
+	return a.write(ctx, "inventory.BreakDown", in, func(tx pgx.Tx, by store.Actor) (int, any, error) {
+		var body wire.BreakDownInput
+		if err := decode(in.Body, &body); err != nil {
+			return 0, nil, err
+		}
+		out, err := store.BreakDown(ctx, tx, in.Params["lot_id"], body, by)
+		return answer(http.StatusOK, out, err)
 	})
 }
 

@@ -4,7 +4,7 @@ import type { components } from '../../api/schema'
 import { mockSettings } from '../handlers'
 import { itemKeysInUse, marksOf, rowPropertiesRefusal, saveRowProperties, schemaProblem } from './entities'
 import { filamentItemRows, locationExists, mockTypes, typeInfo } from './filament'
-import { seedPurchasingOffers, supplierById } from './purchasing'
+import { personalLineIds, seedPurchasingOffers, supplierById } from './purchasing'
 import { SUPPLIER } from './purchasingSeed'
 import { INVENTORY } from './inventorySeed'
 import { BROWSER, fieldProblem, now, problem, PROBLEMS as ORDER_PROBLEMS, state as orders } from './orders/state'
@@ -450,6 +450,15 @@ export const itemByNumber = (number: number): MockItem | undefined => {
   return inventoryMock.items.find((i) => i.number === number)
 }
 
+/** #8419 — the unit a U-<number> code names (`codes/resolve.py`), with its label name, or undefined. */
+export const unitByNumber = (number: number): { id: string; code: string; name: string; archived: boolean } | undefined => {
+  ready()
+  const unit = inventoryMock.units.find((u) => u.number === number)
+  if (!unit) return undefined
+  const named = unit.name.trim() || inventoryMock.items.find((i) => i.id === unit.item_id)?.name
+  return { id: unit.id, code: unit.code, name: [named, unit.serial].filter(Boolean).join(' '), archived: ['retired', 'scrapped', 'sold', 'ended'].includes(unit.status) }
+}
+
 /** The kind a K-<number> code names (`codes/resolve.py`), or undefined. */
 export const kindByNumber = (number: number): MockKind | undefined => {
   ready()
@@ -489,8 +498,14 @@ function round4(a: string, b: string): string {
   return fromScaled(negative ? -q : q, 4)
 }
 
+/** The offer's price points but a personal line's, as Go's `costing.NotPersonal` keeps them. */
+function pricePointsOf(offerId: string): MockPrice[] {
+  const personal = personalLineIds()
+  return inventoryMock.prices.filter((p) => p.offer_id === offerId && !(p.invoice_line_id && personal.has(p.invoice_line_id)))
+}
+
 function latestPrice(offerId: string): S['OfferPricePoint'] | null {
-  const newest = inventoryMock.prices.filter((p) => p.offer_id === offerId).sort(newestFirst)[0]
+  const newest = pricePointsOf(offerId).sort(newestFirst)[0]
   return newest ? answerPrice(newest) : null
 }
 
@@ -720,9 +735,13 @@ function openLot(itemId: string, qty: string, unitCost: string, unknown: boolean
 }
 
 function newUnit(itemId: string, cost: string, unknown: boolean, fields: Partial<MockUnit> = {}): MockUnit {
+  // #8419: `stock_unit_numbers_seq`; no mock spool is a unit, so every code is U-<number>.
+  const number = nextNumber(inventoryMock.units)
   const unit: MockUnit = {
     id: id(),
     item_id: itemId,
+    number,
+    code: `U-${number}`,
     serial: null,
     name: '',
     location_id: null,
@@ -965,12 +984,9 @@ export function newOffer(fields: Partial<MockOffer> & { item_id: string; supplie
   return inventoryMock.offers.find((o) => o.id === made.id)!
 }
 
-/** An offer's price points, newest first. */
+/** An offer's price points, newest first, but a personal line's. */
 export function offerPrices(offerId: string): S['OfferPricePoint'][] {
-  return inventoryMock.prices
-    .filter((p) => p.offer_id === offerId)
-    .sort(newestFirst)
-    .map(answerPrice)
+  return pricePointsOf(offerId).sort(newestFirst).map(answerPrice)
 }
 
 /** Every price point, oldest first (Go's `costing.OldestFirst`), for the metrics. */
@@ -1284,14 +1300,31 @@ export const handlers = [
       return answerOffer(offer)
     }),
   ),
+  // #8586 — Go's `UpdateOffer`: only what is sent changes; `url` or `note` null or blank clears it.
+  http.patch(`${B}/offers/:id`, async ({ request, params: p }) => {
+    const input = await body<S['OfferPatch']>(request, 'patchOffer')
+    return answer(request, () => {
+      const offer = inventoryMock.offers.find((o) => o.id === p.id)
+      if (!offer) throw new Refused(404, 'offer_not_found', `no offer '${String(p.id)}'`)
+      const sku = input.sku?.trim()
+      if (input.sku != null && !sku) throw new FieldRefused('sku', 'Value error, a sku is not blank')
+      if (sku && inventoryMock.offers.some((o) => o.id !== offer.id && !o.archived_at && o.supplier_id === offer.supplier_id && o.item_id === offer.item_id && o.sku.toUpperCase() === sku.toUpperCase())) {
+        throw new Refused(409, 'offer_exists', 'the item already has an unarchived offer with that SKU at the supplier')
+      }
+      if (sku) offer.sku = sku
+      if ('url' in input) offer.url = input.url?.trim() || null
+      if (input.pack_size != null) offer.pack_size = dec(String(input.pack_size))
+      if (input.pack_uom != null) offer.pack_uom = input.pack_uom.trim()
+      if ('note' in input) offer.note = input.note?.trim() ? input.note : null
+      offer.updated_at = now()
+      return answerOffer(offer)
+    })
+  }),
   http.get(`${B}/offers/:id/prices`, ({ request, params: p }) =>
     answer(request, () => {
       if (!inventoryMock.offers.some((o) => o.id === p.id)) throw new Refused(404, 'offer_not_found', `no offer '${String(p.id)}'`)
       return {
-        prices: inventoryMock.prices
-          .filter((x) => x.offer_id === p.id)
-          .sort(newestFirst)
-          .map(answerPrice),
+        prices: offerPrices(String(p.id)),
       }
     }),
   ),
@@ -1331,6 +1364,18 @@ export const handlers = [
     })
   }),
   http.post(`${B}/lots/:id/recost`, ({ request, params: p }) => answer(request, () => recost(String(p.id)))),
+  // #8586 — Go's `AdjustLot`: one `adjust` move of the difference at the lot's cost, none when it matches.
+  http.post(`${B}/lots/:id/adjust`, async ({ request, params: p }) => {
+    const input = await body<S['AdjustInput']>(request, 'adjustLot')
+    return answer(request, () => {
+      const lot = findLot(String(p.id))
+      const item = counted(lot.item_id, 'lot')
+      if (!input.note?.trim()) throw new FieldRefused('note', 'Value error, a note is not blank')
+      const diff = dec(subDecimals(quantity(item, input.on_hand, 'on_hand', true), lotOnHand(lot.id)))
+      if (cmpDecimals(diff, '0') !== 0) move({ item_id: lot.item_id, lot_id: lot.id, kind: 'adjust', qty: diff, unit_cost: lot.unit_cost, cost_unknown: lot.cost_unknown, reason: input.note.trim() })
+      return answerLot(lot)
+    })
+  }),
   http.post(`${B}/items/:id/use`, async ({ request, params: p }) => {
     const input = await body<S['UseInput']>(request, 'use')
     return answer(request, () => {

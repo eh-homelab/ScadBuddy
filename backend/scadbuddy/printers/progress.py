@@ -204,6 +204,13 @@ WAITING = "Waiting for the printer to finish the print before it."
 #: The next copy, once the printer has ended the one before, while the run waits for
 #: someone to say the plate is clear (#4939, ``lan_require_plate_clear``).
 AWAITING_CLEAR = "Waiting for someone to say the plate of {printer} is clear."
+#: A run's first print while the slicer's warning that an object needs supports waits
+#: for someone (#10167, ``lan_awaiting_supports``): nothing is sent to the printer until
+#: someone says it may print without them.
+AWAITING_SUPPORTS = (
+    "Waiting for someone to say this print may start without supports: the slicer warned"
+    " that it needs them. Nothing was sent to {printer} yet."
+)
 #: The next print once someone said the plate is clear (#9155, ``lan_clear_said``), until
 #: the run records the start.
 STARTING_NEXT = "The plate of {printer} was said clear: ScadBuddy starts this print."
@@ -367,6 +374,7 @@ def lan_control(
         awaiting_spools=known,
         waiting_for_trays=bool(result.lan_awaiting_spools) and not known,
         clear_said=result.lan_clear_said,
+        awaiting_supports=result.lan_awaiting_supports,
     )
 
 
@@ -410,12 +418,14 @@ class LanProgress:
             return None
         started = run.result.lan
         printer = run.printer
-        # A run queued on a busy printer (#6871), or for its spools (#8683), or handed to a
-        # queue virtual printer (#9834), has started nothing yet.
+        # A run queued on a busy printer (#6871), or for its spools (#8683), or for a
+        # confirmation of its supports (#10167), or handed to a queue virtual printer
+        # (#9834), has started nothing yet.
         if not (
             started
             or run.result.lan_queued
             or run.result.lan_awaiting_spools
+            or run.result.lan_awaiting_supports
             or run.result.handed_waiting
         ) or (printer is None):
             return None
@@ -444,7 +454,9 @@ class LanProgress:
         ]
         reasons = [WAITING] * len(result.lan_waiting)
         known = known_awaited(result.lan_awaiting_spools)
-        if reasons and known:
+        if reasons and result.lan_awaiting_supports:
+            reasons[0] = AWAITING_SUPPORTS.format(printer=name or "the printer")
+        elif reasons and known:
             reasons[0] = AWAITING_SPOOLS.format(
                 spools=", ".join(awaited_text(spool) for spool in known),
                 printer=name or "the printer",

@@ -134,3 +134,65 @@ def test_a_type_number_names_its_own_item(pg_pool: PgPool) -> None:
         assert resolve(conn, Code("T", item_number)) is None
         item = resolve(conn, Code("I", type_number))
         assert item is not None and item.kind == "item" and item.id == type_id
+
+
+def _unit(conn: Conn, item_id: UUID, *, status: str = "in_stock") -> tuple[UUID, int]:
+    row = conn.execute(
+        "INSERT INTO stock_units (item_id, serial, status, cost_minor, origin, created_by)"
+        " VALUES (%s, 'SN7', %s, 0, 'manual', '{}') RETURNING id, number",
+        (item_id, status),
+    ).fetchone()
+    assert row is not None
+    return row["id"], row["number"]
+
+
+def test_a_unit_resolves_by_its_number_with_its_item_name_and_serial(pg_pool: PgPool) -> None:
+    """#8419: a unit with no name of its own is named by its item, then its serial."""
+    with pg_pool.connection() as conn:
+        item_id, _ = _item(conn)
+        unit_id, number = _unit(conn, item_id)
+        got = resolve(conn, Code("U", number))
+    assert got is not None
+    assert got.model_dump() == {
+        "kind": "unit",
+        "id": unit_id,
+        "code": f"U-{number}",
+        "name": "Grease SN7",
+        "archived": False,
+    }
+
+
+def test_a_unit_that_left_stock_is_archived(pg_pool: PgPool) -> None:
+    with pg_pool.connection() as conn:
+        item_id, _ = _item(conn)
+        _, number = _unit(conn, item_id, status="scrapped")
+        got = resolve(conn, Code("U", number))
+    assert got is not None and got.archived is True
+
+
+def test_a_unit_whose_service_term_ended_is_archived(pg_pool: PgPool) -> None:
+    """#11244: an ended service term is a unit no longer in use."""
+    with pg_pool.connection() as conn:
+        item_id, _ = _item(conn)
+        _, number = _unit(conn, item_id, status="ended")
+        got = resolve(conn, Code("U", number))
+    assert got is not None and got.archived is True
+
+
+def test_a_spools_unit_has_no_unit_code(pg_pool: PgPool) -> None:
+    """#8419: a spool keeps its `S-` code, so its unit's `U-` code names nothing."""
+    with pg_pool.connection() as conn:
+        type_id, _ = _type(conn, None)
+        spool = conn.execute(
+            "INSERT INTO filament_spools (material_id, type_id)"
+            " SELECT material_id, id FROM filament_spool_types WHERE id = %s RETURNING id",
+            (type_id,),
+        ).fetchone()
+        assert spool is not None
+        row = conn.execute(
+            "SELECT u.number FROM filament_spools s JOIN stock_units u ON u.id = s.unit_id"
+            " WHERE s.id = %s",
+            (spool["id"],),
+        ).fetchone()
+        assert row is not None
+        assert resolve(conn, Code("U", row["number"])) is None

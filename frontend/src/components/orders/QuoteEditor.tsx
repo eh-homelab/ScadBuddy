@@ -348,8 +348,8 @@ export function QuoteEditor({
               {quote.price_policy === 'absorb' && quote.absorbed_minor != null && quote.absorbed_minor !== 0 && (
                 <span className="ml-3 text-xs text-muted-foreground" data-testid="quote-absorbed">
                   {quote.absorbed_minor > 0
-                    ? `The agreed price was kept: the shop absorbs ${formatMoney(quote.absorbed_minor, currency, exponent)} of this quote's price.`
-                    : `The agreed price was kept: ${formatMoney(-quote.absorbed_minor, currency, exponent)} over this quote's price.`}
+                    ? `The agreed price was kept: the shop absorbs ${formatMoney(quote.absorbed_minor, currency, exponent)} of this quote's price. The lines below add up to this quote's price.`
+                    : `The agreed price was kept: ${formatMoney(-quote.absorbed_minor, currency, exponent)} over this quote's price. The lines below add up to this quote's price.`}
                 </span>
               )}
               <SetupFacts orderId={orderId} itemId={itemId} quote={quote} changes={setupChanges(quote, acceptedQuote, item?.revisions ?? [])} />

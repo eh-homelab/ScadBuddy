@@ -8,6 +8,7 @@ import { renderPage } from '../../test/utils'
 import { choose } from '../../test/select'
 import { confirmInvoice, createInvoice } from '../../api/purchasing'
 import { SUPPLIER } from '../../mocks/features/purchasingSeed'
+import { filamentLinks } from '../../lib/filamentLinks'
 import { UnitPage } from './UnitPage'
 import { dayStart, dayText } from './format'
 
@@ -34,6 +35,14 @@ describe('UnitPage (#7067)', () => {
     expect(screen.getByRole('link', { name: 'Hardened steel nozzle 0.4' })).toHaveAttribute('href', `/inventory/items/${INVENTORY.NOZZLE}`)
     expect(screen.getByText('$19.99')).toBeInTheDocument()
     expect(screen.getByRole('region', { name: 'Files, links and properties' })).toBeInTheDocument()
+  })
+
+  it('shows the unit\'s code and links its label (#8419)', async () => {
+    render(INVENTORY.NOZZLE_UNIT)
+    await loaded()
+    const unit = inventoryMock.units.find((one) => one.id === INVENTORY.NOZZLE_UNIT)!
+    expect(screen.getByTitle("The unit's code")).toHaveTextContent(unit.code)
+    expect(screen.getByRole('link', { name: 'Print label' })).toHaveAttribute('href', filamentLinks.unitLabel(INVENTORY.NOZZLE_UNIT))
   })
 
   it('says the invoice line a unit was bought on, with its unit cost (#9006 K3)', async () => {

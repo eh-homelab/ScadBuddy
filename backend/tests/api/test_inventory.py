@@ -284,6 +284,21 @@ def test_an_item_patch_and_its_archive_start_their_activities(client: TestClient
     ]
 
 
+def test_an_item_kind_change_starts_its_activity(client: TestClient, go: Go) -> None:
+    item_id = answer("Item")["id"]
+    go.temporal.answers.append(done(200, answer("ItemUpdate")))
+
+    moved = client.post(f"{API}/items/{item_id}/kind", json={"kind_id": "nfc_tag"}, headers=press())
+
+    assert moved.status_code == 200, moved.text
+    assert (go.start.name, go.start.arg["params"], go.start.arg["body"]) == (
+        "inventory.ItemKindChange",
+        {"item_id": item_id},
+        {"kind_id": "nfc_tag"},
+    )
+    assert client.post(f"{API}/items/{item_id}/kind", json={}, headers=press()).status_code == 422
+
+
 def test_an_item_create_sends_its_properties_with_it(client: TestClient, go: Go) -> None:
     """R-K1-33: the properties go in the activity's body, so Go writes the item and its
     properties in one transaction."""

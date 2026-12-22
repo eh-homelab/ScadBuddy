@@ -78,6 +78,7 @@ describe('tagHolds (#8068)', () => {
     const bound = read({ spool: holder(SPOOL, 3), next: 'open_spool' })
     expect(tagHolds([text(`scadbuddy:spool:${OTHER}`)], sent, bound, { kind: 'spool', id: SPOOL })).toEqual({ kind: 'other_spool', spool: null })
     expect(tagHolds([url5], sent, bound, { kind: 'spool', id: SPOOL })).toEqual({ kind: 'other_spool', spool: 'spool S-5' })
+    expect(tagHolds([text('U-3')], sent, bound, { kind: 'spool', id: SPOOL })).toEqual({ kind: 'other_format', names: 'Unit U-3' })
     expect(tagHolds([text('L-4')], sent, bound, { kind: 'spool', id: SPOOL })).toEqual({ kind: 'other_format', names: 'Place L-4' })
     // The spool's own record on its own tag needs no question.
     expect(tagHolds([text(`scadbuddy:spool:${SPOOL}`)], sent, bound, { kind: 'spool', id: SPOOL })).toBeNull()

@@ -263,9 +263,11 @@ class ActivityIndex:
         self.pool = pool
         self.events = events
         self.metrics = metrics
-        #: The rows the repair could not build from their source; each is logged and
-        #: counted once per process, and tried again at every pass.
-        self._unbuildable: set[str] = set()
+        #: By source table, the rows its last repair pass could not build: each is logged
+        #: and counted when it first fails, and tried again at every pass. A pass keeps
+        #: only the rows it found and could not build, so a row deleted or out of the
+        #: window leaves the set.
+        self._unbuildable: dict[str, set[str]] = {}
 
     def upsert_in(
         self,
@@ -778,6 +780,8 @@ class ActivityIndex:
             # commits on its own. Keep it so: a restore takes the event log's lock, which
             # is held to commit, and one transaction over the whole pass would hold every
             # publisher up until its end.
+            known = self._unbuildable.get(source.table, set())
+            failed: set[str] = set()
             for row in found:
                 activity_id = row.pop("repair_id")
                 try:
@@ -785,16 +789,18 @@ class ActivityIndex:
                     attribution = None if source.attribution is None else source.attribution(row)
                 except Exception:
                     # An open source row stays in the window, so it fails at every pass.
-                    if activity_id not in self._unbuildable:
-                        self._unbuildable.add(activity_id)
+                    failed.add(activity_id)
+                    # A pass that stops early keeps what it knew of the rows it never tried.
+                    self._unbuildable[source.table] = known | failed
+                    if activity_id not in known:
                         logger.exception(
                             "an activity row could not be built for its repair",
                             extra={"activity_id": activity_id},
                         )
                         self._count_failure()
                     continue
-                self._unbuildable.discard(activity_id)
                 restored += self.upsert_in(conn, built, attribution=attribution, restore=True)
+        self._unbuildable[source.table] = failed
         return restored
 
     async def get(self, activity_id: str) -> ActivityRow | None:

@@ -20,6 +20,7 @@ from scadbuddy.entities.problems import bad_property_value, missing_required
 from scadbuddy.entities.properties import MissingRequiredProperties
 from scadbuddy.filament.purchasing_models import FileRef, Supplier
 from scadbuddy.inventory.models import (
+    BreakDown,
     Item,
     ItemKind,
     KindInput,
@@ -60,10 +61,12 @@ OPERATION = ROOT / "tools/go/core/internal/inventory/store/testdata/operation_fa
 
 #: Each recorded answer's public model: the activity's, or the read family's.
 MODELS: dict[str, type[BaseModel]] = {
+    "BreakDown": BreakDown,
     "Count": MoveList,
     "GiveBack": MoveList,
     "ItemArchive": Item,
     "ItemCreate": Item,
+    "ItemKindChange": Item,
     "Item": Item,
     "ItemKind": ItemKind,
     "ItemList": ItemList,

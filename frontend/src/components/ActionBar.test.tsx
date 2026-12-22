@@ -763,6 +763,35 @@ describe('ActionBar destinations on the hot path', () => {
     expect(filed).toHaveBeenCalledWith(outputs[0]!.id, 1)
   })
 
+  it('moves a picked project that a new read of the list drops to the project the picker opens on (#11174)', async () => {
+    onTestFinished(() => {
+      vi.restoreAllMocks()
+    })
+    vi.spyOn(api, 'getModelProjects').mockResolvedValue({ projects: [{ preset_id: null, project_id: 1 }] })
+    const list = api.getProjects
+    let dropped = false
+    vi.spyOn(api, 'getProjects').mockImplementation(async (options) => {
+      const choices = await list(options)
+      return dropped ? { ...choices, projects: choices.projects?.filter((entry) => entry.id !== 2) } : choices
+    })
+    let refresh!: () => void
+    // Settings read again, off the hot path now: the list turns eager and is read again.
+    function Refreshed() {
+      const [settings, setSettings] = useState<PageSettings>(hybrid().settings)
+      refresh = () => setSettings({ data: mockSettings() as Settings, error: undefined })
+      return <GeneratingPage settings={settings} />
+    }
+    const { user } = renderPage(<Refreshed />)
+    const picker = () => screen.getByTestId('customize-project-select')
+    await waitFor(() => expect(pickerValue(picker())).toBe('1'))
+    await chooseProject(user, picker(), 2)
+    expect(pickerValue(picker())).toBe('2')
+    dropped = true
+    act(() => refresh())
+    await waitFor(() => expect(api.getProjects).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(pickerValue(picker())).toBe('1'))
+  })
+
   it("takes the page's Settings read in place of its own", async () => {
     setHotPath(true)
     const read = vi.spyOn(api, 'getSettings')

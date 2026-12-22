@@ -251,6 +251,7 @@ export class TurnRunner {
     'traceHooks',
     'stderr',
     'onSpend',
+    'beforeFileTool',
   ]
 
   /**
@@ -296,6 +297,7 @@ export class TurnRunner {
     traceHooks: 'slot',
     stderr: 'spawn', // a constant sink (fingerprint rule)
     onSpend: 'slot', // the credential gateway's meter, to the slot's turn (gateway/server.ts)
+    beforeFileTool: 'slot', // the turn's pull of its workspace (turnSlot.ts `TurnContext.pull`)
   }
 
   private readonly deps: TurnRunnerDeps
@@ -604,6 +606,7 @@ export class TurnRunner {
             sessionId: id,
             dir: cwd,
             limits: () => files.limits(),
+            pull: () => slot.current?.pull?.() ?? Promise.resolve(undefined),
             get signal() {
               return slot.current?.http?.signal ?? AbortSignal.abort(new Error(NO_TURN))
             },
@@ -856,6 +859,8 @@ export class TurnRunner {
         ...(this.deps.stderr ? { stderr: this.deps.stderr } : {}),
         // What the credential gateway priced, to the turn the process serves (turnCore.ts `runningUsd`).
         onSpend: (usd) => slot.meter(usd),
+        // The workspace's changes during the turn, into its directory before each native file tool (#8360).
+        beforeFileTool: () => slot.current?.pull?.() ?? Promise.resolve(undefined),
       }
       inProcessServers = Object.keys(run.mcpServers ?? {})
       // The gate's own resolver over the run it is given (run.ts buildHarness), so each step shows

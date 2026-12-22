@@ -26,6 +26,7 @@ import { InvoiceFile } from '../../../components/inventory/purchasing/InvoiceFil
 import { InvoiceFlowImport } from '../../../components/inventory/purchasing/InvoiceFlowImport'
 import { InvoiceHeaderForm } from '../../../components/inventory/purchasing/InvoiceHeaderForm'
 import { InvoiceLinesTable } from '../../../components/inventory/purchasing/InvoiceLinesTable'
+import type { SpoolsRead } from '../../../components/inventory/purchasing/MakeStockDialog'
 import { bodyOfLines, confirmCounts, draftOfLine, hasItem, lineErrors, taxBasisOf, type LineDraft, type LineErrors, type LineItem } from '../../../components/inventory/purchasing/invoiceLines'
 import { InvoiceTotals } from '../../../components/inventory/purchasing/InvoiceTotals'
 import { useMoney } from '../../../components/inventory/purchasing/useMoney'
@@ -95,6 +96,8 @@ export function InvoicePage() {
   const [spools, setSpools] = useState<Spool[]>([])
   /** The spool list read after the last confirm; until then a missing spool is unknown, not deleted (R-6869-5). */
   const [spoolsCurrent, setSpoolsCurrent] = useState(false)
+  /** Where the newest spool read is: "Make it stock" offers a filament item's spools only once it is `ready`. */
+  const [spoolsRead, setSpoolsRead] = useState<SpoolsRead>('loading')
   const spoolRead = useRef(0)
   const [suppliers, setSuppliers] = useState<Supplier[]>([])
   const [asking, setAsking] = useState<'confirm' | 'delete' | null>(null)
@@ -193,13 +196,17 @@ export function InvoicePage() {
 
   const readSpools = useCallback(() => {
     const read = ++spoolRead.current
+    setSpoolsRead('loading')
     listSpools({ includeArchived: true }).then(
       (rows) => {
         if (read !== spoolRead.current) return
         setSpools(rows)
         setSpoolsCurrent(true)
+        setSpoolsRead('ready')
       },
-      () => undefined,
+      () => {
+        if (read === spoolRead.current) setSpoolsRead('failed')
+      },
     )
   }, [])
   // A line whose item is past the list's cut still shows its item's name.
@@ -583,7 +590,7 @@ export function InvoicePage() {
                 onCommit={commit}
               />
             ) : (
-              <InvoiceLinesTable editable={false} lines={invoice.lines} supplierId={invoice.supplier_id} invoiceId={invoice.id} items={items} spools={spools} spoolsCurrent={spoolsCurrent} money={format} onLinksChanged={reload} onKindChanged={reload} />
+              <InvoiceLinesTable editable={false} lines={invoice.lines} supplierId={invoice.supplier_id} invoiceId={invoice.id} items={items} spools={spools} spoolsCurrent={spoolsCurrent} spoolsRead={spoolsRead} onReadSpools={readSpools} money={format} onLinksChanged={reload} onKindChanged={reload} kinds={kinds} />
             )}
           </section>
           <InvoiceTotals

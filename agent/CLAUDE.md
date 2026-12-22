@@ -331,7 +331,10 @@ opens every one and seals it again byte for byte).
   process. A session's working directory is `<SCADBUDDY_SESSION_DIR>/<id>/` (see the workspace
   below); a turn whose transcript last ran in another directory (a fork's first) is told so in
   its prompt (`sessions/directoryNote.ts`, #5867). Spans: `agent.turn` (with `scadbuddy.continuation` on a continued placement),
-  `agent.turn.spawn` (`warm.outcome`), `agent.turn.release`, the turn's span of each call with
+  `agent.turn.spawn` (`warm.outcome`), `agent.turn.release`, the session directory's
+  `agent.workspace.fill` and `agent.workspace.pull` (`workspace/directory.ts`) and the sandbox's
+  `agent.sandbox.sync_in` and `agent.sandbox.sync_back` (`sandbox/client.ts`), each with the
+  counts of the files it moved and, for a pull, its conflicts (#8360), the turn's span of each call with
   `scadbuddy.eager` (above), and each ToolCall's
   `agent.tool/<name>` with `scadbuddy.task_queue`, which `deploy/grafana/scadbuddy-agent.json`
   charts; a flow run's call (a `flow-<id>` workflow's ScadBuddy tool or `turn:` activity) has the
@@ -585,8 +588,10 @@ opens every one and seals it again byte for byte).
     `http_request`'s `save_to_workspace` gets the session's from `sessions/manager.ts`.
     Never a file on the pod; a session's working directory, `<SCADBUDDY_SESSION_DIR>/<id>/`
     (each worker's own capped emptyDir, Step 9.5; not the NAS share, whose backup cannot leave
-    the plaintext copies out), is a copy of it that each turn's placement fills and each park
-    and its end write back by sha256 (`src/workspace/directory.ts`). The rows, the bytes and
+    the plaintext copies out), is a copy of it that each turn's placement fills, each file tool
+    and sandbox command pulls into during the turn (`SessionDirectory.pull`, the run's
+    `beforeFileTool` hook and `ShellContext.pull`, #8360), and each park and its end write back
+    by sha256 (`src/workspace/directory.ts`). The rows, the bytes and
     their holds are the API's (area `workspace`, above; backend `agent_data/workspace.py`): the
     bytes (#4789) are a blob of the content store, sealed under a per-file key wrapped under
     the session's data key, held in `blob_refs` as `(ai_session_file, <workspace>/<path>)`
@@ -633,7 +638,9 @@ opens every one and seals it again byte for byte).
     plugin's URL or secret: it gets `http://127.0.0.1:<port>/p/<token>` on the loopback
     forwarder (`src/plugins/forwarder.ts`), which pins the checked address, refuses
     redirects and 401/OAuth discovery, and adds the header (Claude Code's own MCP client
-    follows both with the header). A plugin with no header may be signed in with OAuth
+    follows both with the header). A POST whose every message is an `initialize` or
+    `tools/list` request (`REPEATABLE_METHODS`) is sent once more when its connection fails
+    before any response (#8360); a `tools/call` is not (`test/forwarder.test.ts`). A plugin with no header may be signed in with OAuth
     instead (#780, `src/plugins/oauth.ts`, `oauthStore.ts`, `ai_plugin_oauth`): only
     Settings starts discovery (`POST …/:name/oauth/start`, then the browser's
     `/api/v1/ai/plugin-oauth/authorize` and `/callback`, `routes/pluginOAuth.ts`), the

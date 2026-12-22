@@ -523,7 +523,7 @@ async def test_a_recorded_native_slice_is_reused_without_bambuddy(
     with forbid_bambuddy(spans, BAMBUDDY):
         found = await source.recorded_slice(None, copy_id, "k")
 
-    assert found == sliced_id
+    assert found is not None and found.id == sliced_id
 
 
 async def test_a_native_slices_hash_is_kept_without_bambuddy(

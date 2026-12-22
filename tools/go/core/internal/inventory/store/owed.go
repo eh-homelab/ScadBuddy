@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math/big"
 	"slices"
 	"strings"
 	"time"
@@ -48,8 +47,8 @@ func owedLineNotFound(id string) error {
 // UPDATE (invoice_not_found, invoice_not_confirmed); the line FOR UPDATE
 // (invoice_line_not_found); more_than_owed (with owed_units); the confirm's refusals for
 // the supplier, the currency and the item (itemReceivable); then, as the confirm's line,
-// the adopted rows locked and adopted (Confirmer.adopt) and the rest received
-// (Confirmer.receive) at the line's unit cost, on in.ReceivedAt, else today (UTC); then
+// the adopted rows locked, then adopted and the rest received (Confirmer.stock) at the
+// line's unit cost, on in.ReceivedAt, else today (UTC); then
 // the line owes in.Units less and has received in.Units more, and its adopt_ids name the
 // adopted rows too. It answers the line, whose made holds only what this receive made or
 // adopted. The caller's savepoint (Write) rolls back a refusal, and its key makes a repeat
@@ -70,15 +69,9 @@ func (c Confirmer) ReceiveOwed(ctx context.Context, tx pgx.Tx, invoiceID, lineID
 			return wire.InvoiceLine{}, err
 		}
 	}
-	if len(in.AdoptIDs) > adoptMax {
-		return wire.InvoiceLine{}, badInput("adopt_ids names at most %d rows", adoptMax)
-	}
-	adopt := make([]string, 0, len(in.AdoptIDs))
-	for _, id := range in.AdoptIDs {
-		if !uuidText.MatchString(id) {
-			return wire.InvoiceLine{}, badInput("an adopt_ids entry is not a UUID: %q", id)
-		}
-		adopt = append(adopt, strings.ToLower(id))
+	adopt, err := adoptIDsOf(in.AdoptIDs)
+	if err != nil {
+		return wire.InvoiceLine{}, err
 	}
 	var h confirmHead
 	err = tx.QueryRow(ctx, `SELECT id::text, supplier_id::text, status, currency, invoice_date::text, shipping::text,
@@ -132,11 +125,7 @@ func (c Confirmer) ReceiveOwed(ctx context.Context, tx pgx.Tx, invoiceID, lineID
 	if err := lockAdopted(ctx, tx, []wire.InvoiceLine{part}); err != nil {
 		return wire.InvoiceLine{}, err
 	}
-	adopted, err := c.adopt(ctx, tx, run, part, *l.ItemID, units, unitCost)
-	if err != nil {
-		return wire.InvoiceLine{}, atLine(l.Position, err)
-	}
-	if err := c.receive(ctx, tx, run, part, *l.ItemID, new(big.Rat).Sub(units, adopted), unitCost); err != nil {
+	if err := c.stock(ctx, tx, run, part, *l.ItemID, units, unitCost); err != nil {
 		return wire.InvoiceLine{}, atLine(l.Position, err)
 	}
 	if _, err := tx.Exec(ctx, `UPDATE invoice_lines SET owed_units = owed_units - $2::numeric,
@@ -155,6 +144,22 @@ func (c Confirmer) ReceiveOwed(ctx context.Context, tx pgx.Tx, invoiceID, lineID
 	out := lines[0]
 	out.Made = slices.DeleteFunc(out.Made, func(m wire.Made) bool { return before[m.ID] })
 	return out, nil
+}
+
+// adoptIDsOf is a body's adopt_ids in lower case: bad_input for more than adoptMax or an
+// entry that is not a UUID.
+func adoptIDsOf(ids []string) ([]string, error) {
+	if len(ids) > adoptMax {
+		return nil, badInput("adopt_ids names at most %d rows", adoptMax)
+	}
+	adopt := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if !uuidText.MatchString(id) {
+			return nil, badInput("an adopt_ids entry is not a UUID: %q", id)
+		}
+		adopt = append(adopt, strings.ToLower(id))
+	}
+	return adopt, nil
 }
 
 // madeIDs is the ids of what the line made or adopted so far (its lots and units).

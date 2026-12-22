@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -29,9 +30,9 @@ const amendRefKind = "invoice_amend"
 // amend's idempotency key. In order: the header FOR UPDATE (invoice_not_found,
 // invoice_not_confirmed), the body's checks, the new header, the new lines after the
 // others (each received on the invoice's date unless it gives its own received_at); then
-// the money: without respread the new lines take the tax and shipping that
-// no confirmed line holds (TaxPerLine, Allocate), with respread every line is recomputed
-// (recompute). Then the reconcile (invoice_not_reconciled, with difference), the values of
+// the money: without respread the new lines take the tax and shipping that no confirmed
+// line holds (TaxPerLine, Allocate; invoice_personal_shipping, spreadNew), with respread
+// every line is recomputed (recompute). Then the reconcile (invoice_not_reconciled, with difference), the values of
 // the $0 lines it adds, or changes and that have an offer (zeroCostValues, as the
 // confirm's), the new lines'
 // confirm (Confirmer.line), and with respread each changed line's stock re-costed
@@ -204,7 +205,10 @@ func (Confirmer) receivable(ctx context.Context, tx pgx.Tx, h confirmHead, shop 
 // confirmed lines' taxes do not hold (spread by subtotal, unless every new line gives its
 // own) and the header shipping that the confirmed lines' allocations do not hold (spread
 // by line total over the new lines that are not personal, allocate). The confirmed lines
-// do not change.
+// do not change. When that shipping is more than 0, every new line is personal and a
+// confirmed line is not, no line can take it: a personal line takes no shipping while the
+// invoice has a business line (409 invoice_personal_shipping; a respread puts it on the
+// business lines).
 func spreadNew(ctx context.Context, tx pgx.Tx, old []wire.InvoiceLine, ids []string, rows []lineRow, tax, shipping *big.Rat) error {
 	if len(rows) == 0 {
 		return nil
@@ -229,9 +233,17 @@ func spreadNew(ctx context.Context, tx pgx.Tx, old []wire.InvoiceLine, ids []str
 		return moneyRefusal(err)
 	}
 	totals, personal := make([]*big.Rat, len(rows)), make([]bool, len(rows))
+	allPersonal := true
 	for i, r := range rows {
 		totals[i] = new(big.Rat).Add(subtotals[i], taxes[i])
 		personal[i] = r.kind == personalKind
+		allPersonal = allPersonal && personal[i]
+	}
+	if allPersonal && shipLeft.Sign() > 0 && slices.ContainsFunc(old, func(l wire.InvoiceLine) bool { return l.Kind != personalKind }) {
+		return &Refused{Status: 409, Code: "invoice_personal_shipping",
+			Detail: fmt.Sprintf("%s of shipping goes on no line: every new line is personal, and a personal line takes no shipping "+
+				"while the invoice has a business line; add a business line, or amend with respread", money.String(shipLeft)),
+			Fields: map[string]any{"shipping": money.String(shipLeft)}}
 	}
 	costs, err := allocate(totals, personal, shipLeft)
 	if err != nil {

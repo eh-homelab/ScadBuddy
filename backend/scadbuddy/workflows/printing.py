@@ -49,7 +49,12 @@ from temporalio.exceptions import TimeoutError as TemporalTimeoutError
 with workflow.unsafe.imports_passed_through():
     from scadbuddy.bambuddy.dispatch import QueueOutcome, SliceStarted
     from scadbuddy.bambuddy.extruders import Side
-    from scadbuddy.bambuddy.filaments import FilamentPlan, FilamentWarning, slicer_warnings
+    from scadbuddy.bambuddy.filaments import (
+        FilamentPlan,
+        FilamentWarning,
+        needs_supports,
+        slicer_warnings,
+    )
     from scadbuddy.bambuddy.models import ProcessValue
     from scadbuddy.bambuddy.options import lan_calibrations
     from scadbuddy.bambuddy.print_run import PlannedRun, PlatePlan, PrintRunResult, QueuedPlate
@@ -69,6 +74,7 @@ with workflow.unsafe.imports_passed_through():
     from scadbuddy.printers.progress import (
         AWAITING_CLEAR,
         AWAITING_SPOOLS,
+        AWAITING_SUPPORTS,
         AWAITING_TRAY_READ,
         QUEUED_BUSY,
         QUEUED_PLATE,
@@ -104,6 +110,7 @@ with workflow.unsafe.imports_passed_through():
         SLICE_LOST,
         SLICE_RUN_ACTIVITY,
         SLICED_UPLOAD_ACTIVITY,
+        SUPPORTS_CONFIRMED_SIGNAL,
         AcceptAnswer,
         Accepted,
         Checked,
@@ -235,8 +242,10 @@ _LAN_CANCELLED = LanStopped(
 
 
 #: Where a LAN run's later copies stopped: waiting for a print, waiting for the plate to
-#: be cleared (#4939), starting the next copy, or recording a plate it started.
-LanStep = Literal["wait", "clear", "spools", "start", "record"]
+#: be cleared (#4939), waiting for its spools (#8683), waiting for a person to say it may
+#: print without supports (#10167), starting the next copy, or recording a plate it
+#: started.
+LanStep = Literal["wait", "clear", "spools", "supports", "start", "record"]
 #: A plate ready to start: its plan, sliced file, slice job, preset key and native slice.
 _SlicedPlate = tuple[PlatePlan, int, int | None, str | None, NativeSliced | None]
 
@@ -251,12 +260,17 @@ class _ClearTimeoutError(Exception):
     timeout, so no other step's `TimeoutError` is read as it."""
 
 
+class _SupportsTimeoutError(Exception):
+    """Nobody said the run may print without supports within `LAN_WAIT_BOUND` (#10167):
+    the wait's own timeout, as `_ClearTimeoutError` is the clear gate's."""
+
+
 def _bound_reached(error: BaseException) -> bool:
     """Whether ``error`` is a wait that ran past its bound (#9889): the clear gate's own
     timeout, or a timeout of the activity that waited (`LAN_WAIT_BOUND`)."""
     cause: BaseException | None = error
     while cause is not None:
-        if isinstance(cause, (_ClearTimeoutError, TemporalTimeoutError)):
+        if isinstance(cause, (_ClearTimeoutError, _SupportsTimeoutError, TemporalTimeoutError)):
             return True
         cause = cause.__cause__
     return False
@@ -304,6 +318,12 @@ def _lan_failed(
     ):
         detail = (
             f"No tray of the printer held the spools chosen for plate {next_id} within"
+            f" {LAN_WAIT_BOUND.days} days, so it and the plates after it were not started."
+        )
+        return LanStopped(stage="failed", message=detail)
+    if isinstance(error, _SupportsTimeoutError):
+        detail = (
+            f"Nobody said plate {next_id} may print without supports within"
             f" {LAN_WAIT_BOUND.days} days, so it and the plates after it were not started."
         )
         return LanStopped(stage="failed", message=detail)
@@ -444,6 +464,18 @@ BUSY_PATCH = "print-lan-queue-when-busy"
 #: does, then maps those trays. Only a run whose plan asks waits, and no recorded run's
 #: sequence was told to (``LanSequenceInput.spool_wait``).
 SPOOL_WAIT_PATCH = "print-lan-spool-wait"
+#: ``workflow.patched`` id of a native run that waits for a person when its slicer warns
+#: that an object needs supports the print has off (#10167, `filaments.needs_supports`):
+#: every LAN run takes ``_print_lan``, which slices every plate first and, on such a
+#: warning, succeeds queued with nothing started (``lan_awaiting_supports``); its
+#: ``PrintLanSequence`` starts the first print once `SUPPORTS_CONFIRMED_SIGNAL` comes. A
+#: run recorded before it replays on the path it took.
+SUPPORT_CONFIRM_PATCH = "print-lan-support-confirm"
+#: ``workflow.patched`` id of a supports answer that comes before the sequence's wait
+#: begins (#11246): the sequence opens no ``supports`` block and writes no wait, and
+#: records the run once with ``lan_awaiting_supports`` off. A sequence recorded before it
+#: opened the block and ended it at once.
+SUPPORT_EARLY_PATCH = "print-lan-support-confirm-early"
 #: ``workflow.patched`` id of a run handed to a Bambuddy virtual printer (#9494):
 #: ``lan_hand_over`` for each plate copy in place of ``lan_upload`` and ``lan_print``.
 #: Only a run planned with ``virtual`` asks, and no recorded run was.
@@ -1114,6 +1146,7 @@ class PrintRunWorkflow(_PlateStarts):
             (len(planned.plates) * planned.copies > 1 and workflow.patched(NATIVE_PATCH))
             or (planned.queue_when_busy and workflow.patched(BUSY_PATCH))
             or _waits_for_spools(input, planned)
+            or workflow.patched(SUPPORT_CONFIRM_PATCH)
         ):
             return await self._print_lan(input, accepted, planned)
         outcomes: list[QueueOutcome] = []
@@ -1485,7 +1518,13 @@ class PrintRunWorkflow(_PlateStarts):
         With ``queue_when_busy`` the run first reads the printer (``lan_check``). When it
         is busy (#6871), the run succeeds with nothing started: its result names every
         print in ``lan_waiting`` and the wait in ``lan_queued``, and ``PrintLanSequence``
-        waits for the printer and a cleared plate before the first start."""
+        waits for the printer and a cleared plate before the first start.
+
+        When a slice warns that an object needs supports the print has off (#10167,
+        `SUPPORT_CONFIRM_PATCH`), the run reads neither the printer nor its trays: it
+        succeeds with nothing started (``lan_awaiting_supports``), and
+        ``PrintLanSequence`` waits for someone to say it may print without them, then
+        reads the printer and the trays before the first start."""
         plates: list[tuple[PlatePlan, int, int | None, str | None, NativeSliced | None]] = []
         for plate in planned.plates:
             if plate.sliced_file_id is not None and workflow.patched(SLICED_PATCH):
@@ -1494,8 +1533,14 @@ class PrintRunWorkflow(_PlateStarts):
                 started, sliced = await self._slice(planned, plate, input.subject)
                 plates.append((plate, sliced, *_sliced_by(started)))
         starts = [(entry, copy) for entry in plates for copy in range(1, planned.copies + 1)]
+        # Every plate is sliced, so every warning of the slices is known (#10167): one
+        # that says an object needs supports holds the whole run for a person. The
+        # sequence reads the printer and the trays once that person has answered.
+        confirm = bool(
+            needs_supports([*planned.warnings, *self.slice_warnings])
+        ) and workflow.patched(SUPPORT_CONFIRM_PATCH)
         queued: LanQueued | None = None
-        if planned.queue_when_busy and workflow.patched(BUSY_PATCH):
+        if not confirm and planned.queue_when_busy and workflow.patched(BUSY_PATCH):
             # Read before the upload (#6871, ruling 2), and before the start counts as
             # queueing: a check that fails sent nothing.
             queued = await self._lan_check(
@@ -1504,7 +1549,7 @@ class PrintRunWorkflow(_PlateStarts):
         spool_wait = _waits_for_spools(input, planned)
         mapped: FilamentPlan | None = None
         awaiting: list[AwaitedSpool] = []
-        if queued is None and spool_wait:
+        if queued is None and spool_wait and not confirm:
             # The chosen spools in this printer's trays (#8683): one no tray holds queues
             # the run, which waits for it. Read before the start counts as queueing.
             checked = await self._lan_spools(
@@ -1512,9 +1557,16 @@ class PrintRunWorkflow(_PlateStarts):
             )
             mapped, awaiting = checked.plan, checked.awaiting
         await self._start_enqueue(accepted)
-        if queued is not None or awaiting:
+        if queued is not None or awaiting or confirm:
             return await self._queue_lan(
-                input, accepted, planned, starts, queued, awaiting, spool_wait=spool_wait
+                input,
+                accepted,
+                planned,
+                starts,
+                queued,
+                awaiting,
+                spool_wait=spool_wait,
+                confirm_supports=confirm,
             )
         (plate, sliced, job_id, preset_key, native), _ = starts[0]
         first_plate = plate.plate_id
@@ -1578,8 +1630,8 @@ class PrintRunWorkflow(_PlateStarts):
             # the rest too, so the waiting copies never read as queued for good.
             return await self._lan_stop(input, accepted, row, row.result or result)
         if len(starts) == 1:
-            # One print, taken here through `BUSY_PATCH` or `SPOOL_WAIT_PATCH`: nothing is
-            # left to start.
+            # One print, taken here through `BUSY_PATCH`, `SPOOL_WAIT_PATCH` or
+            # `SUPPORT_CONFIRM_PATCH`: nothing is left to start.
             return row
         later = [
             LanStart(
@@ -1617,9 +1669,11 @@ class PrintRunWorkflow(_PlateStarts):
         awaiting: list[AwaitedSpool],
         *,
         spool_wait: bool,
+        confirm_supports: bool = False,
     ) -> PrintRun:
-        """The printer was busy (#6871, ruling 1), or no tray of it holds a spool the run
-        chose (#8683, ``awaiting``): nothing was uploaded or sent. The run succeeds
+        """The printer was busy (#6871, ruling 1), no tray of it holds a spool the run
+        chose (#8683, ``awaiting``), or the slicer warned that an object needs supports
+        (#10167, ``confirm_supports``): nothing was uploaded or sent. The run succeeds
         queued, every print waiting (``lan_waiting``, with ``lan_queued`` or
         ``lan_awaiting_spools``), and its ``PrintLanSequence`` starts the first once the
         printer is free and someone says the plate is clear, and a tray holds each
@@ -1645,6 +1699,7 @@ class PrintRunWorkflow(_PlateStarts):
                 "lan_waiting": [entry[0].plate_id for entry, _ in starts],
                 "lan_queued": queued,
                 "lan_awaiting_spools": _stamped(awaiting, [], workflow.now()),
+                "lan_awaiting_supports": confirm_supports,
                 "lan_stopped": _LAN_CANCELLED if self.cancel_absorbed else None,
             }
         )
@@ -1682,6 +1737,7 @@ class PrintRunWorkflow(_PlateStarts):
                 result=row.result or result,
                 queued=queued,
                 spool_wait=spool_wait,
+                confirm_supports=confirm_supports,
             ),
         )
 
@@ -1766,7 +1822,13 @@ class LanSequenceWorkflow(_PlateStarts):
     run started meanwhile, as a busy printer's queue does. It starts with each slot
     mapped to the tray that holds its spool, so ``ams_mapping`` gets tray ids only. A run
     queued for its spools alone has started nothing either: its sequence starts every
-    print, as a busy one's does."""
+    print, as a busy one's does.
+
+    A run whose slicer warned that an object needs supports the print has off (#10167,
+    ``confirm_supports``) has started nothing: before its first start it waits for
+    `SUPPORTS_CONFIRMED_SIGNAL` (``lan_awaiting_supports``, a ``supports`` block), then
+    reads the printer as a run planned with ``queue_when_busy`` does, whatever its plan
+    says."""
 
     #: The run's row as the sequence last recorded it: what it ends with.
     row: PrintRun
@@ -1792,6 +1854,9 @@ class LanSequenceWorkflow(_PlateStarts):
         #: The result as the last block opened or ended left it (#9889): the
         #: plate-cleared signal reads its open block.
         self.held: PrintRunResult | None = None
+        #: Someone said the run may print without supports (#10167,
+        #: `SUPPORTS_CONFIRMED_SIGNAL`).
+        self.supports_confirmed = False
 
     @workflow.signal(name=PLATE_CLEARED_SIGNAL)
     def plate_cleared(self, starts: int, block_id: str | None = None) -> None:
@@ -1805,6 +1870,17 @@ class LanSequenceWorkflow(_PlateStarts):
                 return
         self.cleared = max(self.cleared, starts)
         self.clears += 1
+
+    @workflow.signal(name=SUPPORTS_CONFIRMED_SIGNAL)
+    def supports_ok(self, block_id: str | None = None) -> None:
+        """The run may print without the supports its slicer warned of (#10167). One that
+        names a block counts only while that block is the run's open one and waits for
+        this answer."""
+        if block_id is not None:
+            held = self.held.open_block() if self.held is not None else None
+            if held is None or held.block_id != block_id or held.reason != "supports":
+                return
+        self.supports_confirmed = True
 
     @workflow.query(name=PLATE_CLEARS_QUERY)
     def plate_clears(self) -> int:
@@ -1843,6 +1919,40 @@ class LanSequenceWorkflow(_PlateStarts):
         blocks = [ended if block is held else block for block in result.blocks]
         self.held = result.model_copy(update={"blocks": blocks})
         return self.held
+
+    async def _wait_supports(
+        self, input: PrintRunInput, accepted: Accepted, result: PrintRunResult
+    ) -> PrintRunResult:
+        """Until someone says the run may print without the supports its slicer warned of
+        (#10167, `SUPPORTS_CONFIRMED_SIGNAL`), within `LAN_WAIT_BOUND`. The result it
+        returns says no such wait, and is recorded, with its ``supports`` block ended. An
+        answer that came before the wait began (`SUPPORT_EARLY_PATCH`) opens no block."""
+        if self.supports_confirmed and workflow.patched(SUPPORT_EARLY_PATCH):
+            result = result.model_copy(update={"lan_awaiting_supports": False})
+            self.row = await self._lan_update(input, accepted, result)
+            self._stop_if_cancelled()
+            return result
+        result = result.model_copy(update={"lan_awaiting_supports": True})
+        if self.blocks:
+            result = self._open_block(
+                result,
+                "supports",
+                AWAITING_SUPPORTS.format(printer=_PRINTER),
+                len(result.lan_waiting),
+            )
+        self.row = await self._lan_update(input, accepted, result)
+        self._stop_if_cancelled()
+        self.step = "supports"
+        try:
+            await workflow.wait_condition(lambda: self.supports_confirmed, timeout=LAN_WAIT_BOUND)
+        except TimeoutError:
+            raise _SupportsTimeoutError from None
+        result = result.model_copy(update={"lan_awaiting_supports": False})
+        if self.blocks:
+            result = self._close_block(result, "answered")
+        self.row = await self._lan_update(input, accepted, result)
+        self._stop_if_cancelled()
+        return result
 
     def _cleared_since(self, clears: int) -> bool:
         return self.clears > clears
@@ -2106,6 +2216,16 @@ class LanSequenceWorkflow(_PlateStarts):
                 plate_id = plate.plate_id
                 copy = start.copy_number if planned.copies > 1 else None
                 self.step = "wait"
+                if sequence.confirm_supports and not result.lan:
+                    # The slicer warned that an object needs supports (#10167): nothing
+                    # is read or sent until someone says it may print without them. The
+                    # printer is read then, whatever `queue_when_busy` says: the wait may
+                    # have lasted days, and the printer may have started another print.
+                    result = await self._wait_supports(input, accepted, result)
+                    if workflow.patched(BUSY_PATCH):
+                        queued = await self._lan_check(
+                            planned, accepted.run.id, plate_clear=planned.plate_clear
+                        )
                 if queued is not None and not result.lan:
                     # The run's first start, queued on a busy printer (#6871): until the
                     # printer is free and its plate said clear.
@@ -2229,6 +2349,7 @@ class LanSequenceWorkflow(_PlateStarts):
             ApplicationError,
             asyncio.CancelledError,
             _ClearTimeoutError,
+            _SupportsTimeoutError,
         ) as error:
             cancelled = is_cancelled_exception(error)
             if cancelled:
@@ -2267,6 +2388,7 @@ class LanSequenceWorkflow(_PlateStarts):
                         "lan_stopped": stopped,
                         "lan_awaiting_clear": False,
                         "lan_awaiting_spools": [],
+                        "lan_awaiting_supports": False,
                     }
                 ),
             )

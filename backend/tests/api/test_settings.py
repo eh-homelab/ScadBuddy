@@ -85,6 +85,7 @@ DEFAULTS: dict[str, object] = {
     "camera_print_lead_seconds": 30,
     "camera_print_tail_seconds": 60,
     "camera_timelapse_fps": 30,
+    "print_conditions_lead_seconds": 86400,
     "camera_footage_retention_seconds": 604800,
     "camera_print_video_retention_seconds": None,
     "git_remote_url": None,

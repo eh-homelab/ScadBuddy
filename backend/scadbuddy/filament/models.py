@@ -642,7 +642,7 @@ MAX_LABELS = 100
 
 class LabelsRequest(_In):
     """#7157: the labels of these spools, then these places, in the order sent. #7169: then
-    these spool types, items and item kinds."""
+    these spool types, items and item kinds. #8419: then these units."""
 
     spool_ids: list[UUID] = Field(default_factory=list, max_length=MAX_LABELS)
     location_ids: list[UUID] = Field(default_factory=list, max_length=MAX_LABELS)
@@ -652,6 +652,8 @@ class LabelsRequest(_In):
     kind_ids: list[Annotated[str, Field(max_length=40)]] = Field(
         default_factory=list, max_length=MAX_LABELS
     )
+    #: A spool's unit is not one: the spool has its label.
+    unit_ids: list[UUID] = Field(default_factory=list, max_length=MAX_LABELS)
     #: ``None``: the stored setting `filament_label_template`.
     template: LabelTemplateChoice | None = None
     #: A one-label template: one label a page (``roll``) or packed on Letter paper
@@ -672,6 +674,7 @@ class LabelsRequest(_In):
             + len(self.type_ids)
             + len(self.item_ids)
             + len(self.kind_ids)
+            + len(self.unit_ids)
         )
 
     @model_validator(mode="after")

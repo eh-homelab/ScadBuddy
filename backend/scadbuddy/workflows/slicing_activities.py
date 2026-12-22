@@ -25,6 +25,7 @@ from scadbuddy.api.internal_library import LAYOUT_HEADROOM
 from scadbuddy.bambuddy.client import BambuddyClient, client_for
 from scadbuddy.bambuddy.commits import upload_into
 from scadbuddy.bambuddy.errors import is_transient
+from scadbuddy.bambuddy.filaments import FILAMENT_PARTS_SKIPPED
 from scadbuddy.bambuddy.models import LibraryFile
 from scadbuddy.bambuddy.preview import MAX_SLICED_BYTES
 from scadbuddy.bambuddy.print_run import NATIVE_SLICER_UNAVAILABLE, PlannedRun
@@ -92,16 +93,6 @@ COPY_CHANGED = "The copy changed while the slice started: slice again."
 #: put with (`api/internal_library.py` `PUT_ROUTE_LIMIT`, #7499): one past it is no
 #: copy ScadBuddy laid out, and could fill the spool's volume.
 MAX_INPUT_BYTES = MAX_DOWNLOAD_BYTES + LAYOUT_HEADROOM
-#: The slice's warning when the copy's parts cannot take the filament presets' per-part
-#: process values (#9992): a part on the plate is painted, the file has no
-#: ``model_settings.config``, or its parts cannot be written. Its print-wide values still
-#: apply.
-FILAMENT_PARTS_SKIPPED = (
-    "The filament presets' per-part process values were not applied: this file's parts"
-    " are painted or cannot be written."
-)
-
-
 #: What `_refused` names besides the plan's own refusals (Task 13 review M3): a slice
 #: to start again, and what this server lacks.
 AGAIN = 409

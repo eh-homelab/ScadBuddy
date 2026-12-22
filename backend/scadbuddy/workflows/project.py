@@ -11,6 +11,7 @@ task and replays there, so a change must replay
 `tests/fixtures/project_workflow_histories/`, or go behind `workflow.patched()`.
 """
 
+import asyncio
 from datetime import timedelta
 from typing import Any, Literal
 
@@ -49,6 +50,9 @@ _ACTIVITY = timedelta(seconds=8)
 FIRST_STEP_RETRIES = (timedelta(seconds=2), timedelta(seconds=10))
 #: Gates those new tries, so a run recorded before them replays unchanged.
 FIRST_STEP_RETRY_PATCH = "flow-first-step-retry-10346"
+#: Gates the end of `execute`'s wait for the host functions on a workflow cancel
+#: (#7377), so a run recorded before it replays unchanged.
+HOST_WAIT_CANCEL_PATCH = "flow-host-wait-cancel-7377"
 
 
 class RunFlow(BaseModel):
@@ -245,8 +249,22 @@ class ProjectWorkflow:
         # for ever. Not by raising here either: this handler runs in the harness's own
         # task, which turns any Exception into the message's error. The SDK checks a
         # condition in its event loop, outside every task, so one that raises fails the
-        # activation. It adds no command: a run that does not wait replays unchanged.
-        await workflow.wait_condition(lambda: offers_host_functions(start))
+        # activation. The wait adds no command.
+        #
+        # A workflow cancel goes to the run's own task (the harness's turn loop), never to
+        # this one, and ends the run cancelled. Behind `HOST_WAIT_CANCEL_PATCH` the wait
+        # also ends on that cancel without asking for the host functions, so a build
+        # without one takes the cancel, and this task raises `CancelledError` before the
+        # script starts. Without the patch only a build with the function takes the
+        # cancel. Tests: `tests/flows/test_flow_cancel.py`.
+        if workflow.patched(HOST_WAIT_CANCEL_PATCH):
+            await workflow.wait_condition(
+                lambda: workflow.cancellation_reason() is not None or offers_host_functions(start)
+            )
+            if workflow.cancellation_reason() is not None:
+                raise asyncio.CancelledError
+        else:
+            await workflow.wait_condition(lambda: offers_host_functions(start))
         self._upsert("running")
         output = await self._run_script(message.script)
         status: Literal["succeeded", "failed"] = (

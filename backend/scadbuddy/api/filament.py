@@ -3292,8 +3292,9 @@ async def delete_label_sheet(filament: FilamentDep, sheet_id: UUID) -> Response:
     },
     summary="The labels file",
     description=(
-        "The labels of `spool_ids`, then `location_ids`, then `type_ids`, `item_ids` and "
-        "`kind_ids` (1 to 100 in all, each list in the order sent; #7157, #7169), as "
+        "The labels of `spool_ids`, then `location_ids`, then `type_ids`, `item_ids`, "
+        "`kind_ids` and `unit_ids` (1 to 100 in all, each list in the order sent; #7157, "
+        "#7169, #8419; a spool's unit is not a unit here: its spool has the label), as "
         "Bambuddy's `POST /inventory/labels` gives. A spool label prints "
         "`fields` (else the setting `filament_label_output`'s; #7216), one line each, top to "
         "bottom in this order: `number`, `material` (with its subtype), `colour` (its name), "
@@ -3306,8 +3307,9 @@ async def delete_label_sheet(filament: FilamentDep, sheet_id: UUID) -> Response:
         "lines that do not fit the label's height are left off from the bottom; a chosen "
         "number always stays. The default is `number`, `material`, "
         "`colour`, `brand` and `qr`. A place label always prints its code and name with the "
-        "QR code of `<label address>/x/L-<n>`; a spool type's, an item's and a kind's label "
-        "is the place label's shape: its code (`T-<n>`, `I-<n>`, `K-<n>`) and name with the "
+        "QR code of `<label address>/x/L-<n>`; a spool type's, an item's, a kind's and a "
+        "unit's label is the place label's shape: its code (`T-<n>`, `I-<n>`, `K-<n>`, "
+        "`U-<n>`) and name with the "
         "QR `<label address>/x/<code>`. `template` (else the setting "
         "`filament_label_template`) "
         "sets the size; `layout` `roll` is one label a page and `sheet` packs them on Letter "
@@ -3369,6 +3371,7 @@ async def render_labels(
             type_ids=body.type_ids,
             item_ids=body.item_ids,
             kind_ids=body.kind_ids,
+            unit_ids=body.unit_ids,
         )
     except LabelNotFoundError as exc:
         raise ApiError(status.HTTP_404_NOT_FOUND, str(exc)) from None

@@ -20,6 +20,8 @@
       "production_run_id": null,
       "received_at": "2026-11-26T12:00:00Z",
       "received_qty": "10",
+      "source_invoice_line_id": null,
+      "source_lot_id": null,
       "unit_cost_minor": "5"
     },
     {
@@ -42,6 +44,8 @@
       "production_run_id": null,
       "received_at": "2026-11-26T12:00:00Z",
       "received_qty": "10",
+      "source_invoice_line_id": null,
+      "source_lot_id": null,
       "unit_cost_minor": "7"
     }
   ]

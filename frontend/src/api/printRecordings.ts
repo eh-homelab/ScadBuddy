@@ -221,3 +221,51 @@ export function stillUrl(printerId: string, name: string): string {
 
 /** How a page waits for a still the recorders still make: a read each interval, so many times (a test shortens it). */
 export const stillFollow = { intervalMs: 3000, reads: 10 }
+
+/**
+ * #9261 — a print's conditions (`tools/go/core/internal/printrecordings/conditions.go`): the
+ * bed and chamber at the print's start and end, and each AMS unit's humidity and temperature
+ * from a lead before the start to the end.
+ */
+export type PrintHeater = { temp: number | null; target: number | null }
+
+export type PrintConditionPoint = { at: string; value: number }
+
+/** One AMS unit's humidity or temperature: `at_start`, then min, max and mean over the print. */
+export type PrintConditionSeries = {
+  unit: string
+  at_start: number | null
+  min: number | null
+  max: number | null
+  mean: number | null
+  points: PrintConditionPoint[]
+}
+
+export type PrintConditionUnit = {
+  ams_id: number
+  name: string
+  humidity: PrintConditionSeries | null
+  temperature: PrintConditionSeries | null
+}
+
+export type PrintConditions = {
+  recording_id: string
+  started_at: string
+  ended_at: string | null
+  /** By heater name (`bed`, `chamber`); null when the report gave none. */
+  start_heaters: Record<string, PrintHeater> | null
+  end_heaters: Record<string, PrintHeater> | null
+  /** Null until core kept the AMS readings; `ams_pending` says it will. */
+  ams: { from: string; to: string; units: PrintConditionUnit[] } | null
+  ams_pending: boolean
+}
+
+/** The recording's conditions, or null when core does not serve them or the recording is gone. */
+export async function printConditions(recordingId: string): Promise<PrintConditions | null> {
+  try {
+    return await request<PrintConditions>(`/prints/recordings/${seg(recordingId)}/conditions`)
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) return null
+    throw error
+  }
+}

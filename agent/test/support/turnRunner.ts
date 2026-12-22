@@ -221,7 +221,8 @@ export async function turnRunnerForTest(options: TurnRunnerTestOptions = {}) {
         return Promise.resolve([] as number[])
       },
     },
-    files: {} as SessionFiles,
+    // A sandboxed command reads the caps before it asks for the pod; the rig answers no other SessionFiles call.
+    files: { limits: () => Promise.resolve({ fileMaxBytes: 1024 * 1024, workspaceMaxBytes: 4 * 1024 * 1024 }) } as unknown as SessionFiles,
   })
   const seen: { turnId: string; toolUseId: string }[] = []
   const gateCalls = {

@@ -564,7 +564,7 @@ is `classifyFailure()` in
 | Permanent | 401, 403, 402, a billing or credit message | First confirmed: the agent asks the endpoint once more with that credential (`probeCredential()`, a one-token request on `claude-haiku-4-5`, not the turn's model, so a refusal of that model or of a feature the turn used does not confirm itself). Refused again with a 401, a 402, or a 400/403 that names the key, the organisation or billing (`refusesTheKey()`), the credential becomes `disabled`, with the reason in `last_error`, and is not tried again until someone resets it or saves a new secret for it. Answered, the refusal was about the request (a gateway or WAF refusing one body, say), so the turn ends there with no fallback and nothing recorded. With no clear answer it falls back for this call without being marked. |
 | Rate limited | 429 | The credential is `cooling_down` until the time the endpoint names, then usable again on its own. It is recorded at once with the default 60 s and the turn moves on; Claude Code does not pass the response headers on, so the agent asks the endpoint once more with that credential in the background (`probeCredential()`, a one-token request; a refused one is not billed) and replaces that time with what its 429 names (`retry-after`, then the `anthropic-ratelimit-*-reset` headers). A probe that is answered makes it usable again in 1 s; one refused the same way as above (`refusesTheKey()`) disables it instead. Every probe stops with the turn: when the user stops it, the agent does not wait for a probe still running, and records nothing from it. |
 | Transient | 5xx, 529, network errors | Claude Code retries on the same credential, at most twice when there is another to fall back to (`CLAUDE_CODE_MAX_RETRIES`), then the turn moves on for this call only. The credential is not marked. |
-| Not the credential's | 400 (other than billing), a turn or budget limit | No fallback: the next credential would fail the same way. Through a gateway, Claude Code 2.1.314 first sends a refused 400 or 422 twice more on the same credential: once without the `thinking-token-count` beta, then also without its `thinking.display` field (and that field's `anthropic-beta` value), so a gateway that refuses only those still answers the turn, at the cost of two refused requests a turn. |
+| Not the credential's | 400 (other than billing), a turn or budget limit | No fallback: the next credential would fail the same way. Through a gateway, Claude Code 2.1.352 first sends a refused 400 or 422 twice more on the same credential: once as it was, then with its optional API features off (the `thinking-token-count`, `thinking-display-updates` and `context-management` betas, and the `thinking.display` and `context_management` fields) for the rest of the process, so a gateway that refuses only those still answers the turn, at the cost of two refused requests ([changelog, 2.1.347](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md); `credentialErrors.ts`). |
 
 No further attempt starts once the turn's `maxTurns` or budget is used up. A turn that
 fails mid-way (after tool calls ran) resumes the session on the next credential with a
@@ -2017,8 +2017,15 @@ files ([`agent/src/workspace/store.ts`](../../agent/src/workspace/store.ts), too
   command's output between turns or a file whose write-back failed, before it removes
   anything. A file the record cannot take now (`unavailable`) is never removed or
   overwritten: placements, the eviction and the sweep keep it until a write-back succeeds.
-  While a Monitor command runs, nothing in the directory is removed. A panel upload or a `workspace_*` write during the turn wins over the
-  directory's change to the same file, and reaches the directory at the next turn. A turn
+  While a Monitor command runs, nothing in the directory is removed. During the turn, before
+  each of Claude Code's file tools (Read, Glob, Grep, Write, Edit, NotebookEdit) and each
+  sandboxed command or background slot start, the worker pulls what changed in the workspace
+  since the placement or the last pull (`SessionDirectory.pull`, #8360): a panel upload, a
+  `workspace_*` write or a delete reaches a file the turn has not changed (a delete waits for the
+  first pull after the Monitor command ends). Where the turn changed the file too, the directory
+  keeps the turn's copy and the next call names it once, until either copy changes again
+  (`workspace_conflicts` in a command's result, the hook's context for a file tool); the
+  workspace's write still wins at the write-back, and the first pull after it brings it in. A turn
   cut off because another placement took it writes nothing back. A worker that dies
   mid-turn loses only that turn's changes since its last sync.
   - As built, against Q5: Q5 put the directory on the NAS share. It is a capped emptyDir of
@@ -2081,7 +2088,9 @@ files ([`agent/src/workspace/store.ts`](../../agent/src/workspace/store.ts), too
   `{file_max_bytes, workspace_max_bytes}` (1 MiB to 100 MiB a file, 1 MiB to 2 GiB a
   workspace, the file cap no larger; both in one transaction, each a `settings` audit row;
   [`agent/src/routes/workspaceSettings.ts`](../../agent/src/routes/workspaceSettings.ts)).
-  Each is read at every write. Size the database for them.
+  Each is read at every write. Size the database for them. The images attached to a
+  session's messages are workspace files at `attachments/<sha256>.<ext>` (#8360), so they
+  count against these caps too.
 - A file and a directory never share a name. A write of `notes` while `notes/a.txt` exists, or
   of `notes/a.txt` while the file `notes` exists, is refused `conflict`, because a session's
   working directory cannot hold both. In an older workspace that holds both, a placement leaves

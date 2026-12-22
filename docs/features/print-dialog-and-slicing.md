@@ -73,9 +73,21 @@ count, `lib/analyzers.ts` `describeLocation`); the panel lists the first `lib/an
 folds the rest (`components/print/AnalyzerPanel.tsx`, `describePlace`). SB1004's gap
 finding is on the part that starts above the bed and names each part that reaches the
 bed (`analyzers/builtin.py` `_bed_gaps`), because the model is placed by its lowest
-point. The slicer's own warning of a sliced plate (`FilamentWarning` kind `slicer`) is
-advisory and has the tone of the checks' Warning badge (`lib/analyzers.ts`
-`ADVISORY_WARNING_TEXT`), in the slice summary and in a run's warnings. The slice
+point. The slicer's own warning of a sliced plate (`FilamentWarning` kind `slicer`), and
+ScadBuddy's prepare warning of it (kind `filament-parts-skipped`, `bambuddy/filaments.py`
+`PREPARE_WARNING_KINDS`, #10167), are advisory and have the tone of the checks' Warning badge (`lib/analyzers.ts`
+`ADVISORY_WARNING_TEXT`), in the slice summary and in a run's warnings. One slicer
+warning holds a run over the LAN (#10167): Bambu Studio says an object needs supports
+only while supports are off (`PrintObject.cpp`, cited at `bambuddy/filaments.py`
+`SUPPORTS_NEEDED`), and a run whose slice says so sends nothing to the printer. It
+succeeds with nothing started (`PrintRunResult.lan_awaiting_supports`) and its
+`PrintLanSequence` waits in a block of reason `supports` until a person says it may print
+without them: `POST /print/runs/{id}/supports-confirmed` (the `supports_confirmed`
+signal, behind `workflows/printing.py` `SUPPORT_CONFIRM_PATCH`), the controls' "Print
+without supports" (`components/print/LanRunControls.tsx`) or the agent's
+`confirm_print_without_supports`. The answer is recorded at once, so the reply and every
+read show no wait. Then it reads the printer, whatever `lan_queue_when_busy` says, and its
+trays as a run does, and starts; a stop ends the wait, and so does `LAN_WAIT_BOUND`. The slice
 summary says that the slice waits for the mesh repair
 (`components/print/PreviewPane.tsx` `SLICE_REPAIR_WAIT_TEXT`) only while that is so
 (#10287, `lib/sliceRepairWait.ts` `sliceWaitsForRepair`): the print repairs the mesh, the
@@ -184,7 +196,8 @@ request's own `process_overrides` set keeps the filament's value. `per_part` als
 out a key the template's part settings set for the slot. On a copy with a painted part on the plate, with
 no `model_settings.config`, or whose parts cannot be written (`render/bambu3mf.py`
 `takes_part_defaults`), the slice writes no per-part value (`FILAMENT_PARTS_SKIPPED`), so
-the check lists no slot's `per_part` value and lays none.
+the check lists no slot's `per_part` value and lays none, and the dialog and the run show
+it as a `filament-parts-skipped` warning.
 The dialog shows the switch under the spools (`components/print/FilamentValuesSwitch.tsx`),
 shown off and disabled with a note while `ChoicesView.own_process_presets_applied` is
 false (what is remembered stays as it is). Its help sits under its label, as "Wait for the

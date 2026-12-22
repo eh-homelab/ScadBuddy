@@ -144,9 +144,28 @@ WarningKind = Literal[
     # object has no effect, and the slicer changes filament on every layer. Names the plate.
     "by-object-one-object",
     # #10165: what a native slice recorded of a plate: the slicer's own words (floating
-    # regions, large overhangs), after the prepare's own warnings. Names the plate.
+    # regions, large overhangs). Names the plate.
     "slicer",
+    # #10167: ScadBuddy's own prepare could not apply the filament presets' per-part
+    # process values to the plate's parts (`FILAMENT_PARTS_SKIPPED`). Names the plate.
+    "filament-parts-skipped",
 ]
+
+#: The slice's warning when the copy's parts cannot take the filament presets' per-part
+#: process values (#9992): a part on the plate is painted, the file has no
+#: ``model_settings.config``, or its parts cannot be written. Its print-wide values still
+#: apply. The prepare records it in `native_slices.warnings` before the slicer's own text,
+#: and :func:`slicer_warnings` gives it its own kind.
+FILAMENT_PARTS_SKIPPED = (
+    "The filament presets' per-part process values were not applied: this file's parts"
+    " are painted or cannot be written."
+)
+
+#: The kind of each warning ScadBuddy's prepare records of a slice, by its exact text
+#: (#10167): every other text of `native_slices.warnings` is the slicer's own.
+PREPARE_WARNING_KINDS: dict[str, WarningKind] = {
+    FILAMENT_PARTS_SKIPPED: "filament-parts-skipped",
+}
 
 
 class LoadedAt(BaseModel):
@@ -289,12 +308,33 @@ class FilamentWarning(BaseModel):
 
 
 def slicer_warnings(texts: Sequence[str], plate_id: int) -> list[FilamentWarning]:
-    """A sliced plate's warnings (`native_slices.warnings`: the slicer's own text, after
-    the prepare's) as the run's and the dialog's ``slicer`` warnings, each once."""
+    """A sliced plate's warnings (`native_slices.warnings`: the prepare's, then the
+    slicer's own text) as the run's and the dialog's warnings, each once: a prepare
+    warning of :data:`PREPARE_WARNING_KINDS` under its own kind, every other text as a
+    ``slicer`` warning."""
     return [
-        FilamentWarning(kind="slicer", plate_id=plate_id, message=text)
+        FilamentWarning(
+            kind=PREPARE_WARNING_KINDS.get(text, "slicer"), plate_id=plate_id, message=text
+        )
         for text in dict.fromkeys(text.strip() for text in texts)
         if text
+    ]
+
+
+#: The end of Bambu Studio's support necessity warning, which it gives only for an
+#: object it slices with supports off (`generate_support_material`'s
+#: ``if (!has_support() && ...)``,
+#: https://github.com/bambulab/BambuStudio/blob/v02.09.02.62/src/libslic3r/PrintObject.cpp#L1336-L1355).
+SUPPORTS_NEEDED = "Please re-orient the object or enable support generation."
+
+
+def needs_supports(warnings: Sequence[FilamentWarning]) -> list[FilamentWarning]:
+    """The ``slicer`` warnings of ``warnings`` that say an object needs supports the
+    print has off: a native run waits for a person before it starts (#10167)."""
+    return [
+        warning
+        for warning in warnings
+        if warning.kind == "slicer" and warning.message.endswith(SUPPORTS_NEEDED)
     ]
 
 

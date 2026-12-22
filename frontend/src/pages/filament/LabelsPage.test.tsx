@@ -245,7 +245,7 @@ describe('the label template (#7157)', () => {
     await user.click(screen.getByRole('button', { name: 'Download' }))
     await waitFor(() => expect(saved).toHaveLength(1))
     expect(savedName()).toBe('labels.pdf')
-    expect(body).toEqual({ spool_ids: ['a', 'b'], location_ids: [], type_ids: [], item_ids: [], kind_ids: [], template: { template: 'box_40x30' }, layout: 'roll', format: 'pdf', dpi: 300, fields: ['number', 'material', 'colour', 'brand', 'qr'] })
+    expect(body).toEqual({ spool_ids: ['a', 'b'], location_ids: [], type_ids: [], item_ids: [], kind_ids: [], unit_ids: [], template: { template: 'box_40x30' }, layout: 'roll', format: 'pdf', dpi: 300, fields: ['number', 'material', 'colour', 'brand', 'qr'] })
   })
 
   it('says why the PDF was refused', async () => {
@@ -365,6 +365,30 @@ describe('spool type, item and kind labels (#7169)', () => {
     await user.click(screen.getByRole('button', { name: 'Download' }))
     await waitFor(() => expect(bodies).toHaveLength(2))
     expect(bodies[1]).toMatchObject({ kind_ids: ['hardware'], item_ids: [], type_ids: [] })
+  })
+
+  it('draws a unit label from ?units= with its item name and serial, and names a spool\'s unit as unread (#8419)', async () => {
+    server.use(
+      http.get('*/api/v1/inventory/units/:id', ({ params }) =>
+        HttpResponse.json(
+          params.id === 'spool-unit'
+            ? { id: 'spool-unit', item_id: 'x', number: 3, code: 'S-12', name: '', serial: null }
+            : { id: String(params.id), item_id: 'x', number: 2, code: 'U-2', name: '', serial: 'HS-1' },
+        ),
+      ),
+      http.get('*/api/v1/inventory/items/:id', ({ params }) => HttpResponse.json({ id: String(params.id), number: 9, code: 'I-9', name: 'Nozzle' })),
+    )
+    const bodies = captureDownload()
+    const { user } = renderPage(<LabelsPage />, { route: '/filament/labels?units=u,spool-unit' })
+    expect(screen.getByRole('heading', { name: 'Unit labels' })).toBeInTheDocument()
+    await waitFor(() => expect(screen.getAllByTestId('label')).toHaveLength(1))
+    expect(screen.getByTestId('label')).toHaveTextContent('U-2')
+    expect(screen.getByTestId('label')).toHaveTextContent('Nozzle HS-1')
+    expect(screen.getByText(/The label of spool-unit could not be read/)).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Download' })).toBeEnabled())
+    await user.click(screen.getByRole('button', { name: 'Download' }))
+    await waitFor(() => expect(bodies).toHaveLength(1))
+    expect(bodies[0]).toMatchObject({ unit_ids: ['u'], item_ids: [], kind_ids: [] })
   })
 
   it('numbers a new type and a new item one past the highest of both, and the mock label shows it', async () => {

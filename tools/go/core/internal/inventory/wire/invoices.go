@@ -189,10 +189,15 @@ type InvoiceLineInput struct {
 	ReceivedAt    *string       `json:"received_at"`
 }
 
-// LineKindIn is the body of InvoiceLineKind (#9290): the confirmed line's new kind,
-// personal or expense.
+// LineKindIn is the body of InvoiceLineKind (#9290, #9291): the confirmed line's new kind.
+// personal and expense take nothing else. stock and asset name the ItemID the line
+// receives, and may name AdoptIDs (lots, units or spools that no invoice line has, as
+// ReceiveOwedIn's) and ReceivedAt (the day it came, today when absent).
 type LineKindIn struct {
-	Kind string `json:"kind"`
+	Kind       string   `json:"kind"`
+	ItemID     *string  `json:"item_id"`
+	AdoptIDs   []string `json:"adopt_ids"`
+	ReceivedAt *string  `json:"received_at"`
 }
 
 // ReceiveOwedIn is the body of InvoiceReceiveOwed (#8778 Ruling D7): Units of the line's

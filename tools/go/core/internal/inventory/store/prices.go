@@ -70,17 +70,19 @@ func pricePoint(ctx context.Context, q Querier, id string) (wire.PricePoint, err
 	return p, err
 }
 
-// OfferPrices is the offer's price points, newest first: offer_not_found.
+// OfferPrices is the offer's price points, newest first, but a personal line's
+// (costing.NotPersonal): offer_not_found.
 func OfferPrices(ctx context.Context, q Querier, offerID string) ([]wire.PricePoint, error) {
 	if _, err := OfferGet(ctx, q, offerID); err != nil {
 		return nil, err
 	}
-	return collect(ctx, q, scanPricePoint, `SELECT `+priceColumns+priceFrom+` WHERE pp.offer_id = $1::uuid`+priceOrder, offerID)
+	return collect(ctx, q, scanPricePoint, `SELECT `+priceColumns+priceFrom+` WHERE pp.offer_id = $1::uuid AND `+costing.NotPersonal+priceOrder, offerID)
 }
 
 // ItemPrices is every price point of the item's offers, newest first, with the supplier
 // and SKU (filament/suppliers.py type_prices). Points of archived offers and suppliers
-// stay, marked, so the history stays true: item_not_found.
+// stay, marked, so the history stays true; a personal line's point is left out
+// (costing.NotPersonal): item_not_found.
 func ItemPrices(ctx context.Context, q Querier, itemID string) ([]wire.ItemPricePoint, error) {
 	if err := itemThere(ctx, q, itemID); err != nil {
 		return nil, err
@@ -91,7 +93,7 @@ func ItemPrices(ctx context.Context, q Querier, itemID string) ([]wire.ItemPrice
 		p.PricePoint, err = scanPrice(row, &p.SupplierID, &p.SupplierName, &p.SKU, &p.SupplierArchived, &p.OfferArchived)
 		return p, err
 	}, `SELECT `+priceColumns+`, o.supplier_id::text, s.name, o.sku, s.archived_at IS NOT NULL, o.archived_at IS NOT NULL`+
-		priceFrom+` JOIN suppliers s ON s.id = o.supplier_id WHERE o.item_id = $1::uuid`+priceOrder, itemID)
+		priceFrom+` JOIN suppliers s ON s.id = o.supplier_id WHERE o.item_id = $1::uuid AND `+costing.NotPersonal+priceOrder, itemID)
 }
 
 // AddPrice adds a manual price point to the offer, archived or not: offer_not_found. With
@@ -165,7 +167,8 @@ func DeletePrice(ctx context.Context, tx pgx.Tx, id string) (wire.PricePoint, er
 
 // PriceSheet is one row per unarchived offer of the supplier, by spool type code (else
 // item name), then SKU, with the newest and previous price points and the change between
-// them (filament/suppliers.py price_sheet): supplier_not_found.
+// them (filament/suppliers.py price_sheet), with no personal line's point
+// (costing.NotPersonal): supplier_not_found.
 func PriceSheet(ctx context.Context, q Querier, supplierID string) ([]wire.PriceSheetRow, error) {
 	if _, err := SupplierGet(ctx, q, supplierID); err != nil {
 		return nil, err
@@ -183,7 +186,7 @@ func PriceSheet(ctx context.Context, q Querier, supplierID string) ([]wire.Price
 		return nil, err
 	}
 	points, err := collect(ctx, q, scanPricePoint, `SELECT `+priceColumns+priceFrom+
-		` WHERE o.supplier_id = $1::uuid AND o.archived_at IS NULL`+priceOrder, supplierID)
+		` WHERE o.supplier_id = $1::uuid AND o.archived_at IS NULL AND `+costing.NotPersonal+priceOrder, supplierID)
 	if err != nil {
 		return nil, err
 	}
