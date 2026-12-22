@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -136,7 +137,7 @@ func TestAMetricQueryIsBuiltFromFilters(t *testing.T) {
 }
 
 func TestAMetricQueryAnswersPointsAndASummary(t *testing.T) {
-	_, u := prometheus(t, map[string]string{
+	prom, u := prometheus(t, map[string]string{
 		"/api/v1/query_range": `{"status":"success","data":{"resultType":"matrix","result":[
 			{"metric":{"job":"scadbuddy-core"},"values":[[1797850800,"2"],[1797851100,"NaN"],[1797851400,"+Inf"],[1797851700,"4"]]}]}}`,
 		"/api/v1/query": `{"status":"success","data":{"resultType":"vector","result":[{"metric":{},"value":[1797854400,"0.25"]}]}}`,
@@ -152,6 +153,19 @@ func TestAMetricQueryAnswersPointsAndASummary(t *testing.T) {
 	if got.Query != `histogram_quantile(0.95, sum by (le, job) (rate(http_server_request_duration_bucket{job=~"^scadbuddy.*$"}[300s])))` ||
 		!got.Instant || got.StepSeconds != 0 || len(got.Series) != 1 || got.Series[0].Points != nil || *got.Series[0].Last != 0.25 {
 		t.Fatalf("%+v", got)
+	}
+	// The instant query goes as a form too, at the window's end, so a long one fits.
+	var instant *http.Request
+	for _, req := range prom.reqs {
+		if req.URL.Path == "/api/v1/query" {
+			instant = req
+		}
+	}
+	if instant == nil || instant.Method != http.MethodPost || instant.URL.RawQuery != "" {
+		t.Fatalf("the instant query was not a form: %+v", instant)
+	}
+	if instant.PostForm.Get("query") != got.Query || instant.PostForm.Get("time") != strconv.FormatInt(now.Unix(), 10) {
+		t.Fatalf("form %v", instant.PostForm)
 	}
 }
 
