@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { archiveSpool, getLocation, getSpool, moveSpool, upsertLocation } from '../../api/filament'
@@ -6,6 +6,7 @@ import { L, LK, spoolId } from '../../mocks/features/filament/seed'
 import { resetMockState } from '../../mocks/handlers'
 import { server } from '../../mocks/server'
 import { installNdefStub } from '../../test/ndefStub'
+import { KINDS_WAIT_MS } from '../../lib/swapChain'
 import { renderPage } from '../../test/utils'
 import { SwapPage } from './SwapPage'
 
@@ -499,6 +500,80 @@ describe('SwapPage (#7168)', () => {
       const moved = await getLocation(c.id)
       expect(within(logOf()).getByText(`${moved.code} Dry box C → Shelf A`)).toBeInTheDocument()
       expect(moved.parent_id).toBe(L.SHELF_A)
+    })
+
+    it('asks about the box when the move answers before the location kinds do (#11301)', async () => {
+      let release!: () => void
+      const held = new Promise<void>((resolve) => (release = resolve))
+      server.use(
+        http.get('/api/v1/filament/catalog/location-kinds', async () => {
+          await held
+          return undefined
+        }),
+      )
+      const { user } = renderPage(<SwapPage />)
+      await intoBox(user)
+      expect(screen.queryByRole('heading', { name: 'Which spool?' })).toBeNull()
+      release()
+      expect(await screen.findByRole('heading', { name: 'Where does the dry box go?' })).toBeInTheDocument()
+    })
+
+    it('ends a wait for the location kinds when the page is left before they answer (#11301)', async () => {
+      let release!: () => void
+      const held = new Promise<void>((resolve) => (release = resolve))
+      server.use(
+        http.get('/api/v1/filament/catalog/location-kinds', async () => {
+          await held
+          return undefined
+        }),
+      )
+      const { user, unmount } = renderPage(<SwapPage />)
+      await intoBox(user)
+      unmount()
+      release()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+
+    it('goes on to the next spool when the location kinds do not answer in time (#11301)', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      try {
+        server.use(http.get('/api/v1/filament/catalog/location-kinds', () => new Promise<never>(() => {})))
+        const { user } = renderPage(<SwapPage />, { userEventOptions: { advanceTimers: vi.advanceTimersByTime } })
+        await intoBox(user)
+        expect(screen.queryByRole('heading', { name: 'Which spool?' })).toBeNull()
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(KINDS_WAIT_MS)
+        })
+        expect(await screen.findByRole('heading', { name: 'Which spool?' })).toBeInTheDocument()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('"Change spool" with no box filled does not wait for the location kinds (#11301)', async () => {
+      server.use(http.get('/api/v1/filament/catalog/location-kinds', () => new Promise<never>(() => {})))
+      const { user } = renderPage(<SwapPage />)
+      await pickSpool(user, 'S-6')
+      await user.click(await screen.findByRole('button', { name: 'Change spool' }))
+      expect(await screen.findByRole('heading', { name: 'Which spool?' })).toBeInTheDocument()
+    })
+
+    it('shows the notice the chain ended with on the box step only (#11301)', async () => {
+      const c = await box('Dry box C')
+      server.use(http.post('/api/v1/filament/spools/:id/move', () => HttpResponse.error(), { once: true }))
+      const { user } = renderPage(<SwapPage />)
+      await pickSpool(user, 'S-6')
+      await pickPlace(user, 'Dry box C')
+      await user.click(await screen.findByRole('button', { name: 'Move' }))
+      await screen.findByRole('alert')
+      // The first move went through; only its answer was lost.
+      await moveSpool(spoolId(6), c.id)
+      await user.click(screen.getByRole('button', { name: 'Try again' }))
+      await screen.findByRole('heading', { name: 'Where does the dry box go?' })
+      expect(screen.getByText('S-6 is already in Dry box C.')).toBeInTheDocument()
+      await user.click(screen.getByRole('button', { name: 'Skip' }))
+      await screen.findByRole('heading', { name: 'Which spool?' })
+      expect(screen.queryByText('S-6 is already in Dry box C.')).toBeNull()
     })
 
     it('"Skip" leaves the box where it is and asks for the next spool', async () => {

@@ -10,7 +10,7 @@ import { WritePlaceTag } from '../../components/filament/WritePlaceTag'
 import { WriteTag } from '../../components/filament/scan/WriteTag'
 import { openExternal } from '../../lib/embed'
 import { spoolCode } from '../../lib/homeReturns'
-import { afterMove, isWaiting, moveFirst, nameTarget, reread, takeOutFirst, type Chain, type Held, type Next, type Waiting } from '../../lib/swapChain'
+import { KINDS_WAIT_MS, afterMove, isWaiting, moveFirst, nameTarget, reread, takeOutFirst, type Chain, type Held, type Next, type Waiting } from '../../lib/swapChain'
 import { NfcSession, nfcSupport } from '../../lib/webNfc'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
@@ -84,22 +84,30 @@ export function SwapPage() {
   const addName = (id: string, name: string) => setNames((known) => (known.get(id) === name ? known : new Map(known).set(id, name)))
   // #11263: the places named this visit, and the kinds that are dry storage, so a move into a dry box is known.
   const placesSeen = useRef(new Map<string, LocationDetail>())
-  const dryKinds = useRef<ReadonlySet<string>>(new Set())
-  // The dry boxes a spool went into since the chain began, in order; each is offered a new place once the chain ends.
+  // Null until the read answers; a move can answer first, so the box steps wait for it (`nextBox`).
+  const dryKinds = useRef<ReadonlySet<string> | null>(null)
+  const kindsRead = useRef<Promise<void> | null>(null)
+  // The places of one spool a spool went into since the chain began, in order; each one of a dry-storage kind is
+  // offered a new place once the chain ends.
   const boxes = useRef<string[]>([])
 
   useEffect(() => {
-    let live = true
-    listCatalog('location-kinds').then(
+    const read = listCatalog('location-kinds').then(
       (kinds) => {
-        if (live) dryKinds.current = new Set(kinds.filter((kind) => kind.dry_storage).map((kind) => kind.id))
+        dryKinds.current = new Set(kinds.filter((kind) => kind.dry_storage).map((kind) => kind.id))
       },
       // With no kinds, no move is known as one into a dry box, and the swap ends as it did.
-      () => undefined,
+      () => {
+        dryKinds.current ??= new Set()
+      },
     )
-    return () => {
-      live = false
-    }
+    // A read that does not answer in time is no kinds too, so a box step never holds the swap; a later answer still counts.
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const late = new Promise<void>((resolve) => (timer = setTimeout(resolve, KINDS_WAIT_MS)))
+    kindsRead.current = Promise.race([read, late]).then(() => {
+      dryKinds.current ??= new Set()
+    })
+    return () => clearTimeout(timer)
   }, [])
 
   useEffect(() => () => session?.stop(), [session])
@@ -141,16 +149,31 @@ export function SwapPage() {
     }
   }
 
-  /** A move went into `target`: a dry box (a dry-storage place of capacity 1, #7167) waits for its new place. */
+  /** A move went into `target`: a place of one spool waits; `nextBox` asks a new place for it if it is a dry box (#7167). */
   function movedInto(target: string | null) {
     const there = target === null ? undefined : placesSeen.current.get(target)
-    if (there && there.capacity === 1 && dryKinds.current.has(there.kind_id) && !boxes.current.includes(there.id)) boxes.current.push(there.id)
+    if (there && there.capacity === 1 && !boxes.current.includes(there.id)) boxes.current.push(there.id)
   }
 
-  /** The next dry box to place, else the next spool. */
+  /**
+   * The next dry box to place, else the next spool. While a box waits and the location kinds are not read, the step
+   * shown stays: it is "Moving…" or a step with nothing to do, so no step the person moved on to is replaced.
+   */
   function nextBox() {
-    const id = boxes.current.shift()
+    const dry = dryKinds.current
+    if (dry === null && boxes.current.length > 0) {
+      void kindsRead.current?.then(nextBox)
+      return
+    }
+    let id = boxes.current.shift()
+    while (id !== undefined && !dry?.has(placesSeen.current.get(id)?.kind_id ?? '')) id = boxes.current.shift()
     setPhase(id === undefined ? { kind: 'spool' } : { kind: 'box', id })
+  }
+
+  /** Leaves a box step: the notice the chain ended with was for the first step after it. */
+  function leaveBox() {
+    setNotice(null)
+    nextBox()
   }
 
   async function send(next: Move, archives?: string, said?: string) {
@@ -321,9 +344,9 @@ export function SwapPage() {
               nfc={nfc}
               onMoved={(text) => {
                 note(text)
-                nextBox()
+                leaveBox()
               }}
-              onSkip={nextBox}
+              onSkip={leaveBox}
             />
           )}
 
