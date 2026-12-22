@@ -35,10 +35,11 @@ var (
 	attributeKey = regexp.MustCompile(`^(?:(span|resource)\.)?([A-Za-z_][A-Za-z0-9_.-]{0,99})$`)
 	// hexID is a trace id as Tempo's search writes it: hex, its leading zeros sometimes dropped.
 	hexID = regexp.MustCompile(`^[0-9a-fA-F]{1,32}$`)
-	// levels are the detected_level values Loki gives a line.
+	// levels are the spellings of each level a service may write, which Loki keeps as written
+	// (Python's logging writes WARNING and CRITICAL, Go's slog WARN and ERROR).
 	levels = map[string]string{
-		"trace": "trace", "debug": "debug", "info": "info", "warn": "warn", "warning": "warn",
-		"error": "error", "critical": "critical", "fatal": "critical",
+		"trace": "trace", "debug": "debug", "info": "info", "warn": "warn|warning", "warning": "warn|warning",
+		"error": "error", "critical": "critical|fatal", "fatal": "critical|fatal",
 	}
 )
 
@@ -134,7 +135,9 @@ func traceQuery(q url.Values) (string, []httpx.Issue) {
 	}
 	name, is := readText(q, "name")
 	issues = append(issues, is...)
-	if name != "" {
+	if name != "" && secretShaped(name) {
+		issues = append(issues, issue("name", "a name that holds a secret cannot be searched"))
+	} else if name != "" {
 		conds = append(conds, "name = "+strconv.Quote(name))
 	}
 	switch q.Get("status") {
@@ -169,11 +172,34 @@ func traceQuery(q url.Values) (string, []httpx.Issue) {
 			issues = append(issues, issue("attribute", "an attribute filter is key=value, the key letters, digits, _ . and -, with an optional span. or resource. before it"))
 			continue
 		}
-		// With no scope, TraceQL's .key matches a span's or its resource's attribute.
-		conds = append(conds, m[1]+"."+m[2]+" = "+strconv.Quote(value))
+		if secretShaped(value) {
+			issues = append(issues, issue("attribute", "an attribute value that holds a secret cannot be searched"))
+			continue
+		}
+		conds = append(conds, attributeCond(m[1], m[2], value))
 	}
 	// select adds each matching span's name, which a search answer leaves out otherwise.
 	return "{ " + strings.Join(conds, " && ") + " } | select(name)", issues
+}
+
+// secretShaped is whether redaction changes s: a match on it would tell whether a guessed secret
+// is right, though the answer shows it redacted.
+func secretShaped(s string) bool { return redact(s) != s }
+
+// attributeCond is the TraceQL of attribute key = value in scope (span, resource, or either when
+// empty). TraceQL's lexer reads a - in a bare name as minus, so a key that holds one is quoted
+// (`span."key"`; the key is letters, digits, _ . and - only, so it needs no escape). With no
+// scope, TraceQL's .key matches a span's or its resource's attribute; a quoted name takes a
+// scope, so it is asked of both.
+func attributeCond(scope, key, value string) string {
+	v := strconv.Quote(value)
+	if !strings.Contains(key, "-") {
+		return scope + "." + key + " = " + v
+	}
+	if scope != "" {
+		return scope + `."` + key + `" = ` + v
+	}
+	return `(span."` + key + `" = ` + v + ` || resource."` + key + `" = ` + v + `)`
 }
 
 // logQuery is the LogQL of a log search. Strings are Go-quoted, as LogQL reads them.
@@ -197,7 +223,7 @@ func logQuery(q url.Values) (string, []httpx.Issue) {
 			issues = append(issues, issue("level", "level is trace, debug, info, warn, error or critical"))
 		} else {
 			// Loki keeps the level as the service wrote it: ERROR from one, error from another.
-			query += " | detected_level=~" + strconv.Quote("(?i)^"+level+"$")
+			query += " | detected_level=~" + strconv.Quote("(?i)^(?:"+level+")$")
 		}
 	}
 	if s := q.Get("trace_id"); s != "" {

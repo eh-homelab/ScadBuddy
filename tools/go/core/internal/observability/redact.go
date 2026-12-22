@@ -72,7 +72,10 @@ var rules = []rule{
 }
 
 // Redact replaces the secrets and email addresses in s, then cuts it to MaxValueRunes.
-func Redact(s string) string {
+func Redact(s string) string { return cut(redact(s)) }
+
+// redact replaces the secrets and email addresses in s, and cuts nothing.
+func redact(s string) string {
 	s = secretValue.ReplaceAllStringFunc(s, func(m string) string {
 		sub := secretValue.FindStringSubmatch(m)
 		if digits.MatchString(sub[2]) && tokenCount.MatchString(sub[1]) {
@@ -83,7 +86,7 @@ func Redact(s string) string {
 	for _, r := range rules {
 		s = r.re.ReplaceAllString(s, r.with)
 	}
-	return cut(credshape.Redact(s))
+	return credshape.Redact(s)
 }
 
 func cut(s string) string {

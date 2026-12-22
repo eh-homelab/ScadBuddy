@@ -416,14 +416,14 @@ func (r *Reader) searchLogs(w http.ResponseWriter, req *http.Request) {
 			continue
 		}
 		for _, v := range s.Values {
-			line := Redact(v[1])
+			full := redact(v[1])
 			// A line that holds contains only before redaction is left out, so a search cannot
-			// tell whether a guessed secret is in a line.
-			if contains := q.Get("contains"); contains != "" && !strings.Contains(line, contains) {
+			// tell whether a guessed secret is in a line. The whole line is searched, not its cut.
+			if contains := q.Get("contains"); contains != "" && !strings.Contains(full, contains) {
 				continue
 			}
 			out.Lines = append(out.Lines, LogLine{Time: unixNano(v[0]), Service: service,
-				Level: firstOf(s.Stream, "detected_level", "level", "severity_text"), Line: line,
+				Level: firstOf(s.Stream, "detected_level", "level", "severity_text"), Line: cut(full),
 				TraceID: s.Stream["trace_id"], SpanID: s.Stream["span_id"], Pod: firstOf(s.Stream, "k8s_pod_name", "pod")})
 		}
 	}

@@ -1,7 +1,9 @@
 package observability
 
 import (
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -115,10 +117,43 @@ func TestATraceSearchRefusesWhatItCannotBuild(t *testing.T) {
 		"?name=" + strings.Repeat("a", TextMax+1),
 		"?attribute=http.request.header.authorization=Bearer%20x",
 		"?attribute=span.db.password=x",
+		"?attribute=url.full=https%3A%2F%2Fx%2F%3Ftoken%3Dabc",
+		"?name=Bearer%20abcdefghij",
+		"?" + strings.Repeat("attribute=a=1&", AttributesMax) + "attribute=a=1",
 	} {
 		if rec := serve(t, r, "/api/v1/observability/traces"+path); rec.Code != http.StatusUnprocessableEntity {
 			t.Errorf("%s: %d %s", path, rec.Code, rec.Body)
 		}
+	}
+}
+
+func TestATraceSearchQuotesAKeyThatHoldsADash(t *testing.T) {
+	tempo, u := newStore(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"traces":[]}`)) })
+	r := &Reader{Settings: Settings{Tempo: u}}
+	rec := serve(t, r, "/api/v1/observability/traces?attribute=span.http.request.header.x-request-id=a&attribute=x-y=b")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	want := `{ resource.service.name =~ "^scadbuddy.*$" && span."http.request.header.x-request-id" = "a"` +
+		` && (span."x-y" = "b" || resource."x-y" = "b") } | select(name)`
+	if got := tempo.reqs[0].URL.Query().Get("q"); got != want {
+		t.Fatalf("asked Tempo %s", got)
+	}
+}
+
+func TestATraceCountsTheSpansPastSpansMax(t *testing.T) {
+	var spans []string
+	for i := range SpansMax + 3 {
+		spans = append(spans, fmt.Sprintf(`{"spanId":"%s","name":"s","startTimeUnixNano":"%d","endTimeUnixNano":"%d"}`,
+			base64.StdEncoding.EncodeToString([]byte{byte(i >> 8), byte(i)}), 1000+i, 2000+i))
+	}
+	_, u := newStore(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"trace":{"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"scadbuddy"}}]},` +
+			`"scopeSpans":[{"spans":[` + strings.Join(spans, ",") + `]}]}]}}`))
+	})
+	got := decode[Trace](t, serve(t, &Reader{Settings: Settings{Tempo: u}}, "/api/v1/observability/traces/abc"))
+	if len(got.Spans) != SpansMax || got.Cut != 3 || got.Spans[SpansMax-1].Start.UnixNano() != int64(1000+SpansMax-1) {
+		t.Fatalf("%d spans, cut %d", len(got.Spans), got.Cut)
 	}
 }
 
@@ -192,7 +227,7 @@ func TestALogSearchIsBuiltFromFiltersAndKeptInsideScadBuddy(t *testing.T) {
 	}
 	req := loki.reqs[0]
 	q := req.URL.Query()
-	want := `{service_name=~"^scadbuddy.*$", service_name="scadbuddy-core"} |= "say \"hi\"" | detected_level=~"(?i)^warn$" | trace_id="0000000000000000000000000000d305"`
+	want := `{service_name=~"^scadbuddy.*$", service_name="scadbuddy-core"} |= "say \"hi\"" | detected_level=~"(?i)^(?:warn|warning)$" | trace_id="0000000000000000000000000000d305"`
 	if req.URL.Path != "/loki/api/v1/query_range" || q.Get("query") != want || q.Get("limit") != "2" || q.Get("direction") != "backward" ||
 		q.Get("start") != "1797850800000000000" || q.Get("end") != "1797852600000000000" || req.Header.Get("X-Scope-OrgID") != "fake" {
 		t.Fatalf("asked Loki %s %v %v", req.URL.Path, q, req.Header)
@@ -278,6 +313,17 @@ func TestRedact(t *testing.T) {
 		if SecretKey(key) != secret {
 			t.Errorf("SecretKey(%q) = %v", key, !secret)
 		}
+	}
+}
+
+func TestALogSearchFindsTextPastTheCut(t *testing.T) {
+	long := strings.Repeat("a", MaxValueRunes+100) + " psycopg.OperationalError"
+	_, u := newStore(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"data":{"result":[{"stream":{"service_name":"scadbuddy"},"values":[["1000","` + long + `"]]}]}}`))
+	})
+	got := decode[LogSearch](t, serve(t, &Reader{Settings: Settings{Loki: u}}, "/api/v1/observability/logs?contains=psycopg.OperationalError"))
+	if len(got.Lines) != 1 || got.Lines[0].Line != Redact(long) {
+		t.Fatalf("a match past the cut is left out: %d lines", len(got.Lines))
 	}
 }
 
