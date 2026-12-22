@@ -49,6 +49,7 @@ from scadbuddy.core.gitrepo import (
     RECORD_SEPARATOR,
     GitError,
     GitRepo,
+    GitTimeoutError,
     RepoCoordinator,
     RevisionNotFoundError,
     is_control,
@@ -562,12 +563,15 @@ class FlowHistory(GitRepo):
     def details_at(self, name: str, commit: str) -> StoredDetails:
         """:meth:`details` as committed at ``commit``, which must be HEAD for a deleted
         flow: never the working tree, which a details write changes before its
-        commit."""
+        commit. A git call that times out raises :class:`GitTimeoutError`: it says nothing
+        about the flow, so it is not "no details"."""
         try:
             if self._files_at(commit, name):
                 raw = self.show(commit, details_path(name))
             else:
                 raw = self._details_when_deleted(name)
+        except GitTimeoutError:
+            raise
         except (GitError, RevisionNotFoundError):
             return StoredDetails()
         return _parse_details(raw)
