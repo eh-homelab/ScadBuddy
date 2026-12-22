@@ -431,6 +431,11 @@ opens every one and seals it again byte for byte).
     by hand), Bambu Studio's option definitions at the pinned release, and answers them as they
     came. A 404 with no reason says core does not serve area `settings-catalogue`. Tests:
     `test/slicerSettings.test.ts`.
+  - Auto-refill groups (#9452): `printer_refill_get` (`read`, `src/tools/printerRefill.ts`) calls
+    Go core's `GET /api/v1/printers/{printer_id}/refill` (`src/api/printerRefill.ts`, types by
+    hand), a printer's AMS auto-refill groups decoded from its stored LAN report, and answers them
+    as they came. It sends no command. A 404 with no reason says core does not serve area
+    `printer-refill`. Tests: `test/printerRefill.test.ts`.
   - Traces, logs and metrics (#10737): `trace_search`, `trace_get`, `log_search`, `metric_list`
     and `metric_query` (`read`, `src/tools/observability.ts`) call Go core's area `observability`
     (`src/api/observability.ts`, types by hand): ScadBuddy's own spans from Tempo, lines from Loki
