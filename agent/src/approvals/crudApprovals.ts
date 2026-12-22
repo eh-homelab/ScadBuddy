@@ -65,7 +65,7 @@ export type SettleCall = {
 /** The approvals' routes, as ApprovalService calls them. */
 export interface ApprovalRoutes {
   row(id: string): Promise<ApprovalRow | undefined>
-  /** Every pending approval, oldest first. */
+  /** Every pending MCP prepare, oldest first. An older API also answers those past their time (`due`). */
   pending(): Promise<ApprovalRow[]>
   prepared(who: Pick<Owner, 'kind' | 'id'>): Promise<ApprovalRow[]>
   due(tried: readonly string[], limit: number): Promise<string[]>

@@ -1,5 +1,6 @@
 import { createHmac, randomUUID } from 'node:crypto'
 import type { Tier } from '../auth/principal.js'
+import { LIST_MAX } from '../gate/pendingTasks.js'
 import type { RiskTier } from '../harness/permissions.js'
 import { isUuid } from '../harness/stateDirs.js'
 import { redact } from '../secrets.js'
@@ -50,9 +51,11 @@ import type { ApprovalRoutes, NewApprovalRow } from './crudApprovals.js'
 // window is the ai_settings key `approval_expiry_seconds` (default below),
 // read when the approval is created; an approval, once approved, is usable
 // until `usable_until`, the same window counted from the decision. Due rows
-// are expired by `expireDue()` (main.ts runs it periodically, and list/decide
-// run it first). An MCP prepare past its principal's bound is CANCELLED
-// (`createPrepared`).
+// are expired by `expireDue()`, which main.ts runs periodically (`startSweeper`).
+// Refusing a late one does not wait for that sweep: a list leaves a due row out (`pendingPage`),
+// the API's settle refuses to approve or deny one, and `decide` and `confirm_action`
+// expire the one they were given. An MCP prepare past its principal's bound is
+// CANCELLED (`createPrepared`).
 //
 // MCP PREPARE / CONFIRM (#251's tools, wired in approvals/mcp.ts): an outward
 // tool called over /mcp is not run but `create()`d with no session and no
@@ -393,12 +396,21 @@ export class ApprovalService {
    * session's rows are left out (see WHO ASKS).
    */
   async listVisiblePending(principal: Owner): Promise<ApprovalRecord[]> {
-    await this.expireDue()
+    return (await this.pendingPage(principal)).approvals
+  }
+
+  /**
+   * `listVisiblePending`'s approvals, and whether the read was whole: the routes answer at most
+   * `LIST_MAX` rows. A row past its time is left out, by the database's clock (`due`): an API
+   * whose /approvals/list still answers one is not trusted to have dropped it. `whole` counts the
+   * rows as answered, so a row left out here never makes a cut list look whole.
+   */
+  async pendingPage(principal: Owner): Promise<{ approvals: ApprovalRecord[]; whole: boolean }> {
     const everything = principal.kind === 'browser' || (await this.hasGrant(principal))
     // Both routes leave session rows out (`session_id IS NULL` in Go's /approvals/list and
     // /approvals/prepared), so no filter is needed here.
     const rows = everything ? await this.deps.routes.pending() : await this.deps.routes.prepared(principal)
-    return rows.map(record)
+    return { approvals: rows.filter((row) => !row.due).map(record), whole: rows.length < LIST_MAX }
   }
 
   private async hasGrant(principal: Owner): Promise<boolean> {

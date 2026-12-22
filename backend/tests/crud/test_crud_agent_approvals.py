@@ -144,6 +144,25 @@ def test_the_pending_list_holds_mcp_prepares_only(agent: Agent, tables: PgPool) 
     assert [a["id"] for a in listed] == [prepare["id"]]
 
 
+def test_an_expired_approval_is_not_listed_as_pending(agent: Agent, tables: PgPool) -> None:
+    session = _session(tables)
+    of = agent.post("/approvals/create", _new(session))["approval"]["id"]
+    prepare = agent.post("/approvals/create", _new(None))["approval"]["id"]
+    _sql(tables, "UPDATE ai_approvals SET expires_at = now() - interval '1 second'")
+    kept = agent.post("/approvals/create", _new(None))["approval"]["id"]
+
+    def listed(session_id: str | None, pending: bool) -> list[str]:
+        body = {"session_id": session_id, "pending": pending}
+        return [a["id"] for a in agent.post("/approvals/list", body)["approvals"]]
+
+    assert listed(None, True) == [kept]
+    assert listed(session, True) == []
+    # A session's whole history keeps it.
+    assert listed(session, False) == [of]
+    # The list decides nothing: the sweep still finds both.
+    assert set(agent.post("/approvals/due", {"limit": 10})["ids"]) == {of, prepare}
+
+
 def test_a_decision_is_written_once_with_its_audit_row(agent: Agent, tables: PgPool) -> None:
     session = _session(tables)
     approval = agent.post("/approvals/create", _new(session))["approval"]

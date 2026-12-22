@@ -1,5 +1,5 @@
 import { pendingInput, respondFromTask } from './routes/pendingInput.js'
-import { CrudPendingTasks, LIST_MAX, PASS_INTERVAL_MS, PendingTasks, wakesPass } from './gate/pendingTasks.js'
+import { CrudPendingTasks, PASS_INTERVAL_MS, PendingTasks, wakesPass } from './gate/pendingTasks.js'
 import { approvalEntry } from './gate/projection.js'
 import { BROWSER_USER } from './routes/approvals.js'
 import { SETTING_TOOL_IMAGE_INLINE_MAX, toolImageInlineMax } from './tools/imageLimits.js'
@@ -1210,8 +1210,8 @@ const pendingTasks = role.http
   ? new PendingTasks(new CrudPendingTasks(crudTarget), {
       entries: () => pendingRoutes.withRecords(),
       approvals: async () => {
-        const rows = await sessions.approvals.listVisiblePending(BROWSER_USER)
-        return { entries: rows.map(approvalEntry), whole: rows.length < LIST_MAX }
+        const { approvals, whole } = await sessions.approvals.pendingPage(BROWSER_USER)
+        return { entries: approvals.map(approvalEntry), whole }
       },
       session: (id) => sessions.projection.session(id),
       respond: (who, requestId, body) => respondFromTask(sessions, who, requestId, body),
