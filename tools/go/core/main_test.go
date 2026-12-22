@@ -570,7 +570,7 @@ func TestAreaNamesNeedNoPool(t *testing.T) {
 	if !slices.IsSorted(names) || len(slices.Compact(slices.Clone(names))) != len(names) {
 		t.Fatalf("not sorted, or a name twice: %v", names)
 	}
-	for _, name := range append(slices.Clone(namedAreas), "transcripts", "settings:read", "printer-rack-usage", "entity-property-history") {
+	for _, name := range append(slices.Clone(namedAreas), "transcripts", "settings:read", "printer-rack-usage", "printer-refill", "entity-property-history") {
 		if !slices.Contains(names, name) {
 			t.Errorf("%s is not listed", name)
 		}
