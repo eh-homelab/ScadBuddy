@@ -194,7 +194,8 @@ export const invoiceFileRetry = { attempts: 4, intervalMs: 1000 }
 
 /**
  * What a "Try again" of one file keeps: its upload, so a retry PUTs the bytes to the same URL
- * and commits the same upload, which core records once.
+ * and commits the same upload, which core records once. A refusal that the same upload can only
+ * answer again (a 4xx PUT, or a commit refused as expired, unknown or other bytes) drops it.
  */
 export interface InvoiceFileSend {
   upload?: InvoiceFileUpload
@@ -241,8 +242,9 @@ async function retried<T>(attempt: () => Promise<T>, again: (cause: unknown) => 
 /**
  * Keeps an invoice's file (#9283): asks core for a presigned PUT of its name, size, type and
  * SHA-256, PUTs the bytes to the store, then commits the upload, which reads the type from the
- * bytes and records the file. A failed PUT is sent again on the same URL until it expires, and
- * a commit whose answer was lost is sent again: core answers it as it answered the first.
+ * bytes and records the file. A PUT the store did not answer, or answered with a 5xx, is sent
+ * again on the same URL until it expires; after a 4xx refusal the next attempt asks for another
+ * upload. A commit whose answer was lost is sent again: core answers it as it answered the first.
  * `send` keeps the upload for a later "Try again". Where core does not serve the route (a 404
  * with no reason), and for a photo type core does not take, the file goes to the API's
  * multipart route (`uploadInvoiceFile`).
@@ -265,7 +267,13 @@ export async function storeInvoiceFile(id: string, file: File, send: InvoiceFile
   if ((!send.upload || expired(send.upload)) && !(await begin())) return uploadInvoiceFile(id, file)
   const put = () => retried(() => putInvoiceFile(send.upload!, bytes), (cause) => putAgain(cause) && !expired(send.upload!))
   const commit = () => retried(() => request<FileRef>(`${BASE}/invoices/${seg(id)}/file/uploads/${seg(send.upload!.upload_id)}/commit`, { method: 'POST' }), sendAgain)
-  await put()
+  try {
+    await put()
+  } catch (cause) {
+    // The store refused the PUT with a 4xx: the same signed URL is refused again, so the next attempt asks for another.
+    if (cause instanceof ApiError && cause.problem.reason === 'store_refused' && !putAgain(cause)) send.upload = undefined
+    throw cause
+  }
   try {
     return await commit()
   } catch (cause) {

@@ -17,18 +17,24 @@ package invoicefiles
 // once and answers what the first did. The answer is the FileRef {name, media_type, size}.
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"math"
 	"net/http"
+	"os"
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
@@ -242,8 +248,86 @@ func refusal(err error) error {
 	return err
 }
 
+// mediaUploadSetting is core/settings.py's media_upload_max_bytes, the most bytes the API's
+// multipart routes take (api/limits.py BodySizeGate), an invoice's file among them.
+const mediaUploadSetting = "media_upload_max_bytes"
+
+// readFileLimit is fileLimit over the setting's row, read at each begin: Settings can change
+// it while core runs.
+func (u *Uploads) readFileLimit(ctx context.Context) (int64, error) {
+	var stored []byte
+	err := u.Pool.QueryRow(ctx, `SELECT value FROM settings WHERE name = $1`, mediaUploadSetting).Scan(&stored)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return 0, err
+	}
+	lookupEnv := os.LookupEnv
+	if u.Blobs != nil && u.Blobs.LookupEnv != nil {
+		lookupEnv = u.Blobs.LookupEnv
+	}
+	return fileLimit(ctx, stored, lookupEnv), nil
+}
+
+// fileLimit is the most bytes begin takes: FileMax, or media_upload_max_bytes when that is
+// lower. The setting resolves as backend/scadbuddy/library/settings_store.py does: its stored
+// row (nil when there is none) when core/settings.py check_value takes it, else
+// SCADBUDDY_MEDIA_UPLOAD_MAX_BYTES, else the default, core/config.py
+// DEFAULT_MEDIA_UPLOAD_MAX_BYTES (1 GiB), which is above FileMax.
+func fileLimit(ctx context.Context, stored []byte, lookupEnv func(string) (string, bool)) int64 {
+	limit := int64(FileMax)
+	if stored != nil {
+		decoder := json.NewDecoder(bytes.NewReader(stored))
+		decoder.UseNumber()
+		var v any
+		if decoder.Decode(&v) == nil {
+			if n, ok := positiveInt(v); ok {
+				return min(limit, n)
+			}
+		}
+		slog.WarnContext(ctx, "ignoring a stored setting this version refuses", "setting", mediaUploadSetting)
+	}
+	if v, ok := lookupEnv("SCADBUDDY_" + strings.ToUpper(mediaUploadSetting)); ok {
+		if n, ok := positiveInt(v); ok {
+			return min(limit, n)
+		}
+		// Python's API does not start with it.
+		slog.WarnContext(ctx, "ignoring an environment setting the API refuses", "setting", mediaUploadSetting)
+	}
+	return limit
+}
+
+// positiveInt is pydantic's lax int above 0 (core/settings.py `gt=0`): a JSON integer, a
+// whole float, a string of an integer with space around it, or true. One past int64 is
+// math.MaxInt64, as far past FileMax as Python's integer.
+func positiveInt(v any) (int64, bool) {
+	var n int64
+	switch v := v.(type) {
+	case bool:
+		if v {
+			n = 1
+		}
+	case json.Number:
+		if i, ok := parseInt(v.String()); ok {
+			n = i
+		} else if f, err := v.Float64(); err == nil && f == math.Trunc(f) {
+			n = int64(min(f, math.MaxInt64))
+		}
+	case string:
+		n, _ = parseInt(strings.TrimSpace(v))
+	}
+	return n, n > 0
+}
+
+// parseInt is s as a base-10 integer; one past int64 is math.MaxInt64 or math.MinInt64.
+func parseInt(s string) (int64, bool) {
+	n, err := strconv.ParseInt(s, 10, 64)
+	if errors.Is(err, strconv.ErrRange) {
+		return n, true
+	}
+	return n, err == nil
+}
+
 // begin answers a presigned PUT of the invoice's file: {name, size, sha256, media_type}, the
-// type one of MediaTypes, at most FileMax bytes. An invoice that is not there is a 404
+// type one of MediaTypes, at most fileLimit bytes. An invoice that is not there is a 404
 // invoice_not_found before any upload is signed.
 func (u *Uploads) begin(r *http.Request) (any, error) {
 	ctx := r.Context()
@@ -264,6 +348,17 @@ func (u *Uploads) begin(r *http.Request) (any, error) {
 		return nil, notSupported("an invoice's file is a PDF, or a JPEG, PNG or WebP photo")
 	case size == 0:
 		return nil, httpx.WithReason(http.StatusUnprocessableEntity, "the file is empty", "file_empty")
+	}
+	limit, err := u.readFileLimit(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if size > limit {
+		detail := fmt.Sprintf("the file is %d bytes; an invoice's file is at most %d", size, limit)
+		if limit < FileMax {
+			detail += " (media_upload_max_bytes in Settings)"
+		}
+		return nil, httpx.WithReason(http.StatusRequestEntityTooLarge, detail, "upload_too_large")
 	}
 	if _, err := store.InvoiceFileGet(ctx, u.Pool, id); err != nil {
 		var refused *problem.Refused
