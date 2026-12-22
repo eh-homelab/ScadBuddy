@@ -336,7 +336,8 @@ lines. With `respread`, every line is allocated again, and the answer lists each
 spool whose unit cost changed, for "Re-cost past uses". An amend that does not reconcile is
 refused. `GET /inventory/invoices/review` lists the confirmed invoices to complete: a header
 off its lines by more than the tolerance, or a note that starts `Not filament:`. The
-back-fill flow over that list is not built (#9868).
+built-in flow `invoice-backfill` amends the invoices on that list
+([Back-fill with the flow](#back-fill-with-the-flow)).
 
 **Links** (`inventory.LineLinkSet`, `store/line_links.go`; `PUT
 /inventory/invoice-lines/{id}/links`). A line links to any entity, each link with a share of
@@ -421,6 +422,42 @@ since takes the new preset, and an empty key gets it. A key offered before the s
 the filament (#10641) counts as offered for every filament until the sweep finds it holding the
 preset of the type's current filament; it then records that filament, so a later change
 replaces that preset too (#10655).
+
+### Back-fill with the flow
+
+The built-in flow `invoice-backfill` (#9868,
+`backend/scadbuddy/inventory/invoice_backfill_flow.py`) completes the confirmed invoices that
+`invoice_review` lists. It takes no inputs. For each
+invoice, in the list's order:
+
+1. **The read.** The flow reads the PDF with `invoice_proposal`. Go's proposal route reads a
+   confirmed invoice as it reads a draft, and writes nothing.
+2. **The new lines.** Each confirmed line takes one line of the PDF with the same SKU (else
+   the same description), the line of its subtotal first (`missing_lines`). The PDF's other
+   lines are the new lines. They go after the invoice's last line.
+3. **The checks.** The flow skips the invoice, with its reason, when no parser reads the PDF
+   (the proposal's `reason`), when the PDF names another supplier (`supplier_mismatch`), when
+   it adds no line (`nothing_to_add`), when it is in another currency (`currency_mismatch`),
+   or when the confirmed lines and the new lines are off the PDF's subtotal by more than the
+   tolerance (`lines_do_not_match`).
+4. **The questions.** The flow asks a person what the import asks of the new lines: a colour
+   the table lacks, an item that a line matches more than once, a part line that matches no
+   item, the stock a line adopts, and the values of a line that costs 0. It reads the
+   candidates with `invoice_candidates`' `new_lines`. Then it shows one confirm task with the
+   new lines and the full header. Every question but the colour's is for people only.
+5. **The amend.** After a yes, the flow calls `invoice_amend` once, with the new lines, the
+   full header (the tax on shipping moved into the shipping, as the import's header write
+   does) and no `respread`, so the confirmed lines keep their cost. The tool is `outward`
+   and the run has no grant, so a person approves each amend too.
+
+The run's `result_value.invoices` has one entry for each listed invoice: `outcome`
+`amended` (with the positions it `added`), `skipped`, `declined` (no on the confirm task),
+`denied` (the amend's approval), `refused` (the amend's refusal, such as 409
+`invoice_not_reconciled`), `failed`, or `unknown`, with a `reason`. A refused amend, or a
+failure of one invoice, ends that invoice's part only. An amend with no answer is not sent
+again: the flow reads the invoice, and the outcome is `amended` when the new lines are there,
+else `unknown`. An amend does not change the note, so an invoice whose note starts
+`Not filament:` stays on the list; a later run skips it with `nothing_to_add`.
 
 ### Receive by RFID
 
@@ -761,7 +798,7 @@ costs, so a person approves each call. The built-in invoice import flow's grant
 and the invoice import's first message (`agent/src/filament/invoiceImportPrompt.ts`) use these
 tools for lines of any kind.
 
-`invoice_proposal` is `read`: it asks Go's proposal route what a draft's PDF says and writes nothing
+`invoice_proposal` is `read`: it asks Go's proposal route what an invoice's PDF says and writes nothing
 ([Import with the flow](#import-with-the-flow)). `invoice_import_claim` is `write`: it runs
 only inside a flow run, takes the run's id from the call (never from its input) and sets the
 draft's `import_run_id` to it. While another run or a live assistant session holds the import,
@@ -821,6 +858,7 @@ The mock is `frontend/src/mocks/features/inventory.ts`.
   `routes`, `modeldata`), `internal/temporalx`, `internal/history`.
 - Agent: `agent/src/tools/inventory.ts`, `inventoryLinks.ts`, `purchasing.ts`.
 - Invoice import: `backend/scadbuddy/inventory/invoice_import_flow.py`, `tools/go/core/internal/invoiceparse`, `internal/invoiceproposal`, `internal/invoicefiles`.
+- Invoice back-fill: `backend/scadbuddy/inventory/invoice_backfill_flow.py`.
 - Frontend: `frontend/src/pages/inventory/`, `frontend/src/lib/inventoryLinks.ts`.
 
 ## Data

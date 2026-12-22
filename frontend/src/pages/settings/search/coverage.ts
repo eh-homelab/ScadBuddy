@@ -32,6 +32,7 @@ const BOOTSTRAP = [
   'download_cache_max_bytes',
   'download_cache_private',
   'frontend_dir',
+  'invoice_backfill_flow',
   'invoice_import_flow',
   'openscad',
   'openscad_lsp',

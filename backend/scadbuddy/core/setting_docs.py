@@ -411,6 +411,11 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             "On, the API registers the built-in invoice-import flow at start when it has no"
             " version, or updates an unedited older built-in version.",
         ),
+        "invoice_backfill_flow": SettingDoc(
+            "Register the built-in invoice-backfill flow",
+            "On, the API registers the built-in invoice-backfill flow at start when it has no"
+            " version, or updates an unedited older built-in version.",
+        ),
         "plate_clear_flow": SettingDoc(
             "Register the built-in plate-clear flow",
             "On, the API registers the built-in plate-clear flow at start when it has no"

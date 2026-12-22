@@ -510,19 +510,19 @@ func TestARunThatDidNotAnswerIs503(t *testing.T) {
 	}
 }
 
-// TestAConfirmedInvoiceIs409: a confirmed invoice is 409 invoice_confirmed (the code
-// routes/problems.go Codes gives it, Ruling T4-3) and reads no text; an
-// invoice that does not exist is 404 invoice_not_found.
-func TestAConfirmedInvoiceIs409(t *testing.T) {
+// TestAConfirmedInvoiceIsProposedToo: a confirmed invoice's PDF is read as a draft's is, for
+// the back-fill flow's amend (#9868); an invoice that does not exist is 404
+// invoice_not_found.
+func TestAConfirmedInvoiceIsProposedToo(t *testing.T) {
 	src, texts := draft(), &starter{pages: fixturePages(t)}
 	src.status = "confirmed"
-	var p map[string]any
-	rec := propose(t, &Proposer{Source: src, Texts: texts, Colours: fixtureColours()}, invoiceID, "", &p)
-	if rec.Code != 409 || p["code"] != "invoice_confirmed" || len(texts.writes) != 0 {
-		t.Errorf("%d %s, %d reads", rec.Code, rec.Body, len(texts.writes))
+	a := proposed(t, &Proposer{Source: src, Texts: texts, Colours: fixtureColours()}, "")
+	if a.Outcome != "read" || len(a.Lines) != len(fixtureGolden(t).Lines) || len(texts.writes) != 1 {
+		t.Errorf("answer %+v, %d reads", a, len(texts.writes))
 	}
+	var p map[string]any
 	for _, id := range []string{"ab740000-0000-4000-8000-000000000002", "not-a-uuid"} {
-		rec = propose(t, &Proposer{Source: draft(), Texts: texts, Colours: fixtureColours()}, id, "", &p)
+		rec := propose(t, &Proposer{Source: draft(), Texts: texts, Colours: fixtureColours()}, id, "", &p)
 		if rec.Code != 404 || p["code"] != "invoice_not_found" {
 			t.Errorf("%s: %d %s", id, rec.Code, rec.Body)
 		}

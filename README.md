@@ -295,6 +295,9 @@ on shutdown.
   `SCADBUDDY_INVOICE_IMPORT_FLOW` (default `true`: at start the API registers the
   built-in `invoice-import` flow (#8774) by the same rule, with no triggers to move;
   `false` registers nothing; read from the environment only);
+  `SCADBUDDY_INVOICE_BACKFILL_FLOW` (default `true`: at start the API registers the
+  built-in `invoice-backfill` flow (#9868) by the same rule, with no triggers to move;
+  `false` registers nothing; read from the environment only);
   `SCADBUDDY_PLATE_CLEAR_FLOW` (default `true`: at start the API registers the built-in
   `plate-clear` flow (#9889) by the same rule; `false` registers nothing; read from the
   environment only);
