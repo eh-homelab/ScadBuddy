@@ -2,7 +2,8 @@
 2026-11-25 Task 2, R-7276-8).
 
 The API starts it on the ``bambuddy`` queue and waits (`execute_lan_commands`): the
-K-profile and AMS slot routes and the RFID override reconcile. A route waits at most
+K-profile and AMS slot routes and the RFID override reconcile. Go core's auto-refill switch
+starts it the same way (#9452, `tools/go/core/internal/printerrefill` `set.go`). A route waits at most
 `LAN_ROUTE_WAIT_S` and then answers 202 with the run's workflow id, which
 `read_lan_commands` reads back (P27). It runs ``lan_command``
 (`printers/print_activities.py` `LanActivities`) once per command, in order, each tried
@@ -93,10 +94,13 @@ LanCommandKind = Literal[
     "slot-unload",
     "rfid-slot",
     "tray-configure",
+    "refill-set",
 ]
 """The route that runs a LAN command, the middle part of its workflow id (P63): each
-K-profile route, each AMS slot route, the RFID override reconcile and the print dialog's
-tray answer (`printers/tray_configure.py`) has one. Each holds
+K-profile route, each AMS slot route, the RFID override reconcile, the print dialog's
+tray answer (`printers/tray_configure.py`) and Go core's auto-refill switch
+(``refill-set``, `tools/go/core/internal/printerrefill` `set.go`, #9452, which starts this
+workflow over core's own Temporal client) has one. Each holds
 only ``[A-Za-z0-9_+-]``, which the agent's ``COMMAND_ID`` takes."""
 
 KEY_HASH_CHARS = 32

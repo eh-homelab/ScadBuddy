@@ -41,7 +41,9 @@ type Decoded struct {
 	Format   string
 	Enabled  *bool
 	Editable bool
-	Groups   []Group
+	// Supported is whether the printer has auto-refill (Supported).
+	Supported bool
+	Groups    []Group
 }
 
 // Group is one refill group: slots holding the same filament, which the printer feeds from
@@ -107,6 +109,7 @@ func Decode(raw []byte) Decoded {
 			out.Enabled = &on
 		}
 	}
+	out.Supported = Supported(report)
 	units, trays := amsUnits(report)
 	if out.Format == FormatRefillInfo {
 		out.Groups = refillInfoGroups(report["RefillInfo"], trays)
@@ -119,6 +122,33 @@ func Decode(raw []byte) Decoded {
 		}
 	}
 	return out
+}
+
+// Supported is whether the report says the printer has auto-refill. Studio reads
+// is_support_filament_backup from the print object's support_filament_backup
+// (DeviceManager.cpp MachineObject::parse_json), which it fills from the printer's profile
+// (resources/printers/<model>.json "print") as well as the report. Core holds no copy of the
+// profiles, so a report without that key counts as supporting auto-refill when it carries refill
+// data: device.extruder.info entries with a filam_bak, a filam_bak of its own, or RefillInfo.
+func Supported(report map[string]json.RawMessage) bool {
+	var flag *bool
+	if json.Unmarshal(report["support_filament_backup"], &flag) == nil && flag != nil {
+		return *flag
+	}
+	if _, ok := report["filam_bak"]; ok {
+		return true
+	}
+	if _, ok := report["RefillInfo"]; ok {
+		return true
+	}
+	var info []json.RawMessage
+	_ = json.Unmarshal(object(object(report["device"])["extruder"])["info"], &info)
+	for _, item := range info {
+		if _, ok := object(item)["filam_bak"]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 // Unit is one AMS unit of the report: its id, its type and the slots it lists.

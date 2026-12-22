@@ -1,8 +1,9 @@
 // Package printerrefill is area printer-refill (#9452): a registry printer's AMS auto-refill
 // groups (Bambu Studio's "filament backup"), the slots that hold the same filament and take
-// over from each other when one runs out, and whether auto-refill is on. It reads only
+// over from each other when one runs out, and whether auto-refill is on. The read takes only
 // ScadBuddy's own stored LAN report (printer_reports.report), with no call to the printer or
-// to Bambuddy, and decodes it as Bambu Studio does (decode.go). It sends no command.
+// to Bambuddy, and decodes it as Bambu Studio does (decode.go). The switch (set.go) sends the
+// printer Studio's command over ScadBuddy's LAN link, through Python's LanCommand workflow.
 package printerrefill
 
 import (
@@ -29,17 +30,22 @@ const (
 	readTimeout = 15 * time.Second
 )
 
-// PublicAreas is the area's route, for core's router.
-func PublicAreas(pool *pgxpool.Pool, _ *seal.Keys) map[string][]auth.Public {
+// Public is the area's routes, for core's router: the read, and the switch over commands
+// (nil: the switch answers 503 writes_not_configured).
+func Public(pool *pgxpool.Pool, _ *seal.Keys, commands LanCommands) map[string][]auth.Public {
 	return map[string][]auth.Public{Area: {{
 		Pattern: "GET " + path,
 		Route:   auth.Route{Class: "api", Template: path},
 		Handler: crud.Serve(func(r *http.Request) (any, error) { return read(r, pool) }, 0),
+	}, {
+		Pattern: "PUT " + path,
+		Route:   auth.Route{Class: "api", Template: path},
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { set(w, r, pool, commands) }),
 	}}}
 }
 
-// PrinterRefill is the route's answer. With no stored report, seen_at, format, enabled and
-// editable are null and groups is empty.
+// PrinterRefill is the read's answer. With no stored report, seen_at, format, enabled,
+// editable and supported are null and groups is empty.
 type PrinterRefill struct {
 	PrinterID string     `json:"printer_id"`
 	SeenAt    *time.Time `json:"seen_at"`
@@ -48,8 +54,11 @@ type PrinterRefill struct {
 	// Enabled is cfg bit 18; null when the report's cfg is missing or not a hex number.
 	Enabled *bool `json:"enabled"`
 	// Editable is true when the printer lets its RefillInfo groups be changed (fun2 bit 26).
-	Editable *bool   `json:"editable"`
-	Groups   []Group `json:"groups"`
+	Editable *bool `json:"editable"`
+	// Supported is whether the printer has auto-refill (Supported): the switch is sent only
+	// when it is true.
+	Supported *bool   `json:"supported"`
+	Groups    []Group `json:"groups"`
 }
 
 // readError hides a read's cause from the log and keeps it for errors.As.
@@ -80,6 +89,7 @@ func read(r *http.Request, pool *pgxpool.Pool) (any, error) {
 	decoded := Decode(report)
 	at := seenAt.UTC()
 	out.SeenAt, out.Format, out.Enabled, out.Editable, out.Groups = &at, &decoded.Format, decoded.Enabled, &decoded.Editable, decoded.Groups
+	out.Supported = &decoded.Supported
 	return out, nil
 }
 
