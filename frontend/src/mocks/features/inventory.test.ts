@@ -200,6 +200,15 @@ describe('inventory mock', () => {
     expect((await inventoryApi.setUnitStatus(unit!.id, { status: 'sold' })).status).toBe('sold')
   })
 
+  it("refuses a move kind's unit_status_label with no unit_status as Go does, and keeps the status's label (#11281)", async () => {
+    const badInput = { status: 422, type: `${INVENTORY_PROBLEM}bad_input` }
+    expect(await refusal(inventoryApi.patchMoveKind('returned', { unit_status_label: 'On loan' }))).toEqual(badInput)
+    expect(await refusal(inventoryApi.patchMoveKind('returned', { tracking: ['unit'], unit_status_label: 'On loan' }))).toEqual(badInput)
+    expect(await refusal(inventoryApi.patchMoveKind('returned', { unit_status: null, unit_status_label: 'On loan' }))).toEqual(badInput)
+    const { statuses } = await inventoryApi.moveKinds()
+    expect(statuses.find((s) => s.id === 'returned')?.label).toBe('Returned to supplier')
+  })
+
   it('normalizes a seeded offer pack too', () => {
     expect(seedOffer({ item_id: INVENTORY.HOOK, supplier_id: SUPPLIER.AMAZON, sku: 'X', pack_size: '10.50' }).pack_size).toBe('10.5')
   })

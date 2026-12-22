@@ -67,6 +67,19 @@ describe('MoveKindsPage (#7925)', () => {
     expect(row(await kindList(), 'Sold')).toHaveTextContent('a unit becomes Sold')
   })
 
+  it('refuses a typed status of a unit in stock, and sends nothing', async () => {
+    const { user } = renderPage(<MoveKindsPage />)
+    await kindList()
+    await user.click(screen.getByRole('button', { name: 'Add kind of move' }))
+    const form = screen.getByRole('form', { name: 'Add a kind of move' })
+    await user.type(within(form).getByLabelText('Name'), 'Back on the shelf')
+    await user.type(within(form).getByLabelText('New status'), 'In stock')
+    expect(within(form).queryByText(/which exists/)).toBeNull()
+    await user.click(within(form).getByRole('button', { name: 'Add kind of move' }))
+    expect(await within(form).findByText('A unit that leaves stock is not in stock or in service. Name another status.')).toBeInTheDocument()
+    expect(bodyOf('createMoveKind')).toEqual([])
+  })
+
   it('edits a kind without its effect, and gives it a status it already has', async () => {
     const { user } = renderPage(<MoveKindsPage />)
     await kindList()

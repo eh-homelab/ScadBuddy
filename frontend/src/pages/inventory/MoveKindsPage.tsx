@@ -20,6 +20,8 @@ type Track = 'lot' | 'unit'
 const EFFECT_LABELS: Record<Effect, string> = { out: 'Takes stock out', in: 'Brings stock in' }
 const TRACK_LABELS: Record<Track, string> = { lot: 'Lots', unit: 'Units' }
 const NEW_STATUS = '__new'
+/** The statuses of a unit still in stock, which an out kind never gives. */
+const IN_STOCK_STATUSES = ['in_stock', 'in_service']
 
 const trackingText = (tracking: Track[]) => tracking.map((one) => TRACK_LABELS[one].toLowerCase()).join(' and ')
 
@@ -150,7 +152,7 @@ function KindForm({ kind, itemKinds, statuses, onDone, onCancel }: { kind?: Stoc
   const newId = idFrom(label)
   const typedStatus = asksStatus && status === NEW_STATUS ? idFrom(statusLabel || label) : ''
   // A typed status whose id a status has already is that status, kept as it is labelled.
-  const existingStatus = statuses.find((one) => one.id === typedStatus)
+  const existingStatus = statuses.find((one) => one.id === typedStatus && !IN_STOCK_STATUSES.includes(one.id))
 
   function toggle<T>(list: T[], one: T, on: boolean): T[] {
     return on ? [...list, one] : list.filter((x) => x !== one)
@@ -164,6 +166,7 @@ function KindForm({ kind, itemKinds, statuses, onDone, onCancel }: { kind?: Stoc
     if (namedTwice(rows)) return setError('Each detail is named once.')
     const unitStatus = asksStatus ? (status === NEW_STATUS ? idFrom(statusLabel || label) : status) : undefined
     if (asksStatus && !unitStatus) return setError('Name the status a unit takes.')
+    if (unitStatus && IN_STOCK_STATUSES.includes(unitStatus)) return setError('A unit that leaves stock is not in stock or in service. Name another status.')
     const shared = {
       label: label.trim(),
       tracking,
@@ -234,7 +237,7 @@ function KindForm({ kind, itemKinds, statuses, onDone, onCancel }: { kind?: Stoc
               <SelectContent position="popper">
                 <SelectItem value={NEW_STATUS}>A new status</SelectItem>
                 {statuses
-                  .filter((one) => one.id !== 'in_stock' && one.id !== 'in_service')
+                  .filter((one) => !IN_STOCK_STATUSES.includes(one.id))
                   .map((one) => (
                     <SelectItem key={one.id} value={one.id}>
                       {one.label}

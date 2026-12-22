@@ -862,6 +862,8 @@ func TestStockIsReturnedAndReplaced(t *testing.T) {
 	f.refused("inventory.MoveKindUpdate", 409, "move_kind_system", p("move_kind_id", "use"), map[string]any{"label": "Taken"})
 	// A status label needs its status (#11281): it is never dropped without a word.
 	f.refused("inventory.MoveKindUpdate", 422, "bad_input", p("move_kind_id", "lent"), map[string]any{"unit_status_label": "On loan"})
+	f.refused("inventory.MoveKindUpdate", 422, "bad_input", p("move_kind_id", "lent"), map[string]any{"unit_status": nil,
+		"unit_status_label": "On loan"})
 	// A label sent for a status that exists renames it; a builtin status keeps its label.
 	f.call("inventory.MoveKindUpdate", 200, p("move_kind_id", "lent"), map[string]any{"unit_status": "lent", "unit_status_label": "On loan"})
 	statuses := f.read("/move-kinds", 200)["statuses"].([]any)
