@@ -52,6 +52,9 @@ async def test_a_scrape_during_the_first_store_read_skips_only_the_usage_gauges(
     """The piece cache's size does not depend on the store's usage."""
     metrics = Metrics()
     metrics.store_blobs.set(7)
+    metrics.store_bytes.labels("render").set(11)
+    metrics.store_max_blobs.set(13)
+    metrics.store_max_bytes.set(17)
     (tmp_path / "piece").mkdir()
     (tmp_path / "piece" / "m").write_bytes(b"12345")
     content = cast(ContentStore, SimpleNamespace(name="local"))
@@ -62,6 +65,9 @@ async def test_a_scrape_during_the_first_store_read_skips_only_the_usage_gauges(
     await refresh_store_metrics(state)
     text = metrics.exposition().decode()
     assert "scadbuddy_store_blobs 7.0" in text
+    assert 'scadbuddy_store_bytes{kind="render"} 11.0' in text
+    assert "scadbuddy_store_max_blobs 13.0" in text
+    assert "scadbuddy_store_max_bytes 17.0" in text
     assert "scadbuddy_worker_cache_bytes 5.0" in text
 
 
