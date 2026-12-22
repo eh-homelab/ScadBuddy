@@ -4,7 +4,6 @@ migration between its backends (spec 2026-10-16 §4.3)."""
 from __future__ import annotations
 
 import asyncio
-from functools import partial
 
 from fastapi import APIRouter, HTTPException, status
 from fastapi.exceptions import RequestValidationError
@@ -13,7 +12,7 @@ from temporalio.client import WorkflowExecutionStatus
 from temporalio.common import WorkflowIDConflictPolicy, WorkflowIDReusePolicy
 from temporalio.service import RPCError
 
-from scadbuddy.api.deps import StateDep
+from scadbuddy.api.deps import AppState, StateDep
 from scadbuddy.core.config import StoreBackend
 from scadbuddy.library.settings_store import StoreNotReadyError, load_render_store_settings
 from scadbuddy.operations.component import OperationsDep
@@ -43,9 +42,18 @@ class StoreMigrationStarted(BaseModel):
     description="What the store holds against SCADBUDDY_STORE_MAX_TOTAL_BYTES / _MAX_COUNT.",
 )
 async def get_store_usage(state: StateDep) -> StoreUsage:
-    return await asyncio.to_thread(
-        partial(store_usage, state.store, state.config, max_age=USAGE_MAX_AGE)
-    )
+    return await asyncio.to_thread(_usage, state)
+
+
+def _usage(state: AppState) -> StoreUsage:
+    """The store's totals, from a thread. While a local store's first walk runs there is no
+    value yet: wait for that walk, then ask again, which answers what it kept, or walks
+    here when it failed. Call `store_usage` directly: `functools.partial` hides from mypy
+    that the answer can be None."""
+    while (usage := store_usage(state.store, state.config, max_age=USAGE_MAX_AGE)) is None:
+        with state.store.usage_lock:
+            pass
+    return usage
 
 
 @router.post(
