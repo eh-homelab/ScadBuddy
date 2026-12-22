@@ -1009,6 +1009,10 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 	}
 	gate := auth.NewGate(resolver, mode, meter)
 	public := http.NewServeMux()
+	// overlapped holds the routes of area print-library-file: ServeMux refuses
+	// /prints/{archive_id}/library-file beside /prints/recordings/{recording_id}, because
+	// neither is more specific. publicFront asks it after public.
+	overlapped := http.NewServeMux()
 	served := false
 	publics := map[string][]auth.Public{}
 	for _, p := range publicPackages {
@@ -1024,8 +1028,12 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 	}
 	// mountPublic serves a named area's public routes behind the gate.
 	mountPublic := func(name string) {
+		mux := public
+		if name == printgroups.LibraryFileArea {
+			mux = overlapped
+		}
 		for _, p := range publics[name] {
-			public.Handle(p.Pattern, gate.Wrap(p.Route, p.Handler))
+			mux.Handle(p.Pattern, gate.Wrap(p.Route, p.Handler))
 			served = true
 		}
 	}
@@ -1381,7 +1389,7 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 	}
 	var handler http.Handler = router
 	if served {
-		handler = &publicFront{mux: public, next: router}
+		handler = &publicFront{muxes: []*http.ServeMux{public, overlapped}, next: router}
 	}
 	if socket {
 		// The browser's socket is no CRUD route: it stands in front of the router.
@@ -1414,17 +1422,20 @@ func scanCodes(ctx context.Context, body []byte) ([]string, string) {
 
 // publicFront serves a request from the public routes only where its path is canonical and
 // one of them matches it, method included; every other request, a path the mux would answer
-// with its own redirect among them, goes on to next unchanged.
+// with its own redirect among them, goes on to next unchanged. The first mux with a match
+// serves.
 type publicFront struct {
-	mux  *http.ServeMux
-	next http.Handler
+	muxes []*http.ServeMux
+	next  http.Handler
 }
 
 func (f *publicFront) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if p := r.URL.Path; p == canonical(p) {
-		if _, pattern := f.mux.Handler(r); pattern != "" {
-			f.mux.ServeHTTP(w, r)
-			return
+		for _, mux := range f.muxes {
+			if _, pattern := mux.Handler(r); pattern != "" {
+				mux.ServeHTTP(w, r)
+				return
+			}
 		}
 	}
 	f.next.ServeHTTP(w, r)

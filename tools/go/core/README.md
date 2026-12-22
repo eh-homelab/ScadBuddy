@@ -1754,7 +1754,9 @@ list).
 ## Print library file (#9603)
 
 Area `print-library-file` (`internal/printgroups/libraryfile.go`) answers `GET` and `PUT
-/api/v1/prints/{archive_id}/library-file`. The link is the association
+/api/v1/prints/{archive_id}/library-file`. `newRouter` keeps these routes in a `ServeMux` that it asks
+after the one of the other public routes, because `ServeMux` refuses their pattern beside
+`/api/v1/prints/recordings/{recording_id}`. The link is the association
 `(library_file_id, archive:<archive id>, source_of)` of `library_file_associations`, at most
 one per print (the partial unique index `library_file_associations_print_source`); the file's
 associations list in Python shows it and removes it. The answer is `{archive_id,
