@@ -22,7 +22,8 @@ PDF's text layer for core:
 1. asks core for a presigned GET of the invoice's file by its SHA-256
    (``POST …/intake/invoice-files/{id}/read``, area ``invoice-files``) with a short budget
    (`READ_BUDGET`);
-2. downloads it to its scratch disk, counting bytes and hashing them;
+2. downloads it to its scratch disk, counting bytes and hashing them, and when core names an
+   ``entry`` (the blob is a piece), writes that zip entry to `UPLOAD` (`_unpack`, on a thread);
 3. reads its text in a child process (`runner.py` kind ``pdf_text``, `pdf_text.py`).
 
 Every way it fails for good is a non-retryable `ApplicationError` whose ``type`` is one of
@@ -31,6 +32,7 @@ Every way it fails for good is a non-retryable `ApplicationError` whose ``type``
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import hashlib
@@ -349,8 +351,8 @@ class IntakeActivities:
             if digest.hex() != ask.sha256:
                 raise _failure("file_changed", "the download does not hash to its SHA-256")
             if read.entry is not None:
-                _unpack(blob, read.entry, file)
-                blob.unlink()
+                await asyncio.to_thread(_unpack, blob, read.entry, file)
+                await asyncio.to_thread(blob.unlink)
             try:
                 verdict = await run_check(
                     file,

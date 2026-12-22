@@ -8,6 +8,7 @@ import hashlib
 import io
 import json
 import os
+import time
 import traceback
 import zipfile
 from pathlib import Path
@@ -21,6 +22,7 @@ from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 
 from scadbuddy.auth.service_auth import ServiceAuth
+from scadbuddy.core import heartbeat as heartbeat_module
 from scadbuddy.crud.client import CrudClient
 from scadbuddy.intake_worker import activities as activities_module
 from scadbuddy.intake_worker import runner, sandbox
@@ -170,6 +172,31 @@ async def test_a_piece_blob_is_read_through_its_entry(tmp_path: Path) -> None:
     fake.entry = "file"
     assert (await read_text(fake, tmp_path)).pages == pages
     assert list((tmp_path / "work").iterdir()) == []
+
+
+async def test_a_piece_unpacks_off_the_event_loop_so_the_activity_keeps_beating(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#11336: the unpack runs on a thread, so the heartbeat goes on while it inflates.
+    The unpack waits for beats past the first; on the event loop none could come."""
+    monkeypatch.setattr(heartbeat_module, "HEARTBEAT_EVERY", 0.01)
+    beats: list[object] = []
+    during: list[int] = []
+    unpack = activities_module._unpack
+
+    def slow_unpack(packed: Path, entry: str, file: Path) -> None:
+        deadline = time.monotonic() + 5
+        while len(beats) < 3 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        during.append(len(beats))
+        unpack(packed, entry, file)
+
+    monkeypatch.setattr(activities_module, "_unpack", slow_unpack)
+    pages = ["Order BBLUS0000FIXTURE1"]
+    fake = Fake(piece({"file": pdf_with(tmp_path, pages).read_bytes()}))
+    fake.entry = "file"
+    assert (await read_text(fake, tmp_path, beats=beats)).pages == pages
+    assert during == [3]
 
 
 async def test_a_piece_blob_without_its_entry_is_unreadable(tmp_path: Path) -> None:

@@ -40,8 +40,8 @@ class InvoiceTextAsk(BaseModel):
 
 
 class InvoiceFileRead(BaseModel):
-    """Core's answer to the read: a presigned GET of the invoice's file. The URL's query
-    carries its signature: never log it."""
+    """Core's answer to the read: a presigned GET of the invoice's blob (the file itself, or a
+    piece that holds it at ``entry``). The URL's query carries its signature: never log it."""
 
     model_config = ConfigDict(extra="forbid")
 
