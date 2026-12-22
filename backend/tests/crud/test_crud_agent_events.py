@@ -269,6 +269,55 @@ def test_a_fork_reads_its_parents_conversation_through_the_cut(
     assert agent.get(f"/sessions/{grand}/events/last-seq") == {"seq": 2}
 
 
+def test_a_page_of_a_log_is_a_slice_of_it_across_the_fork_edges(
+    agent: Agent, tables: PgPool
+) -> None:
+    def status(sid: str) -> dict[str, Any]:
+        return {"type": "session.status", "sessionId": sid, "status": "idle"}
+
+    def fork(of: str, cut: int) -> str:
+        sid = _session(tables, parent=of)
+        started = {"type": "session.started", "sessionId": sid}
+        body = {"parent_id": of, "cut": cut, "started": [json.dumps(started)]}
+        agent.post(f"/sessions/{sid}/fork-log", {**body, "then": [json.dumps(status(sid))]})
+        return sid
+
+    parent = _session(tables)
+    agent.append(parent, [{"type": "session.started", "sessionId": parent}])  # 1
+    agent.append(parent, [_turn(parent, str(uuid.uuid4()), "a"), _delta(parent, "b")])  # 2, 3
+    agent.append(parent, [status(parent)])  # 4
+    child = fork(parent, 4)  # its own 1 and 5
+    agent.append(child, [_delta(child, "c")])  # 6
+    # Past the child's cut, under the grandchild's: neither reads them.
+    agent.append(parent, [_delta(parent, "late"), _delta(parent, "later")])  # 5, 6
+    grand = fork(child, 6)  # its own 1 and 7
+    logs = {
+        parent: [(seq, False, parent) for seq in range(1, 7)],
+        child: [
+            (1, False, child),
+            (2, True, parent),
+            (3, True, parent),
+            (5, False, child),
+            (6, False, child),
+        ],
+        grand: [
+            (1, False, grand),
+            (2, True, parent),
+            (3, True, parent),
+            (6, True, child),
+            (7, False, grand),
+        ],
+    }
+    for sid, whole in logs.items():
+        for after in range(8):
+            for limit in range(1, 7):
+                rows = agent.get(f"/sessions/{sid}/events", after=after, limit=limit)["events"]
+                page = [
+                    (r["seq"], r["inherited"], json.loads(r["event"])["sessionId"]) for r in rows
+                ]
+                assert page == [e for e in whole if e[0] > after][:limit], (after, limit)
+
+
 def test_a_fork_log_after_its_parent_was_forgotten_is_refused(agent: Agent, tables: PgPool) -> None:
     parent = _session(tables)
     child = _session(tables, parent=parent)

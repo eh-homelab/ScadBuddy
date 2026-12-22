@@ -371,6 +371,64 @@ func TestAForkReadsItsParentsConversationThroughTheCut(t *testing.T) {
 	expect(t, a.ok("GET", "/sessions/"+grand+"/events/last-seq", "").raw, `{"seq":2}`)
 }
 
+func TestAPageOfALogIsASliceOfItAcrossTheForkEdges(t *testing.T) {
+	a := all(t)
+	status := `{"type":"session.status"}`
+	fork := func(of string, cut int) string {
+		child := a.session(map[string]any{"parent": of})
+		a.ok("POST", "/sessions/"+child+"/fork-log", object("parent_id", of, "cut", cut,
+			"started", []string{`{"type":"session.started"}`}, "then", []string{status}))
+		return child
+	}
+	type row struct {
+		seq       int
+		inherited bool
+		event     string
+	}
+	started, turn := `{"type":"session.started"}`, userTurn(uuid(), "a")
+	parent := a.session(nil)
+	a.append(parent, started, turn, delta("b"), status)
+	child := fork(parent, 4)
+	a.append(child, delta("c"))
+	// Past the child's cut, under the grandchild's: neither reads them.
+	a.append(parent, delta("late"), delta("later"))
+	grand := fork(child, 6)
+	for name, log := range map[string]struct {
+		session string
+		whole   []row
+	}{
+		"a plain session": {parent, []row{
+			{1, false, started}, {2, false, turn}, {3, false, delta("b")}, {4, false, status},
+			{5, false, delta("late")}, {6, false, delta("later")},
+		}},
+		"a fork": {child, []row{
+			{1, false, started}, {2, true, turn}, {3, true, delta("b")}, {5, false, status},
+			{6, false, delta("c")},
+		}},
+		"a fork of a fork": {grand, []row{
+			{1, false, started}, {2, true, turn}, {3, true, delta("b")}, {6, true, delta("c")},
+			{7, false, status},
+		}},
+	} {
+		for after := range 8 {
+			for limit := 1; limit < 7; limit++ {
+				want := []any{}
+				for _, r := range log.whole {
+					if r.seq > after && len(want) < limit {
+						want = append(want, map[string]any{
+							"seq": float64(r.seq), "event": r.event, "inherited": r.inherited,
+						})
+					}
+				}
+				path := fmt.Sprintf("/sessions/%s/events?after=%d&limit=%d", log.session, after, limit)
+				if got := a.ok("GET", path, "").body["events"]; !reflect.DeepEqual(got, want) {
+					t.Errorf("%s after %d limit %d: got %v, want %v", name, after, limit, got, want)
+				}
+			}
+		}
+	}
+}
+
 func TestAForkLogWaitsForAForgetOfTheParentAndIsThenRefused(t *testing.T) {
 	a := all(t)
 	parent := a.session(nil)

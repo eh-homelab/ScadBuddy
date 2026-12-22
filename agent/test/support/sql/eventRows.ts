@@ -12,7 +12,7 @@ import {
 import type { ServerEvent } from '../../../src/sessions/protocol.js'
 import { payloadKeyLock } from './payloadKeys.js'
 
-// `EventRows` straight on the test database, the statements the API's routes run (backend
+// `EventRows` straight on the test database, with the answers of the API's routes (backend
 // agent_data/events.py), for tests with no API (#5299).
 
 /**

@@ -178,6 +178,18 @@ const chain = `WITH RECURSIVE chain (id, parent, cut, bound, depth) AS (
    SELECT s.id, s.fork_parent_id, s.fork_event_cut, LEAST(c.bound, c.cut), c.depth + 1
    FROM ai_sessions s JOIN chain c ON s.id = c.parent WHERE c.cut IS NOT NULL)`
 
+// readLog is one page of a session's log. The LIMIT in the LATERAL keeps it a scan of its own
+// for each chain row, on the primary key (session_id, seq): the planner cannot make it a hash
+// join over the whole table, whatever it expects of the chain. bound is null only for the
+// session itself, whose events are not cut.
+const readLog = chain + ` SELECT e.seq, e.event, c.depth > 0 FROM chain c
+   CROSS JOIN LATERAL (
+     SELECT l.seq, l.event FROM ai_session_events l WHERE l.session_id = c.id
+     AND l.seq > $2 AND l.seq <= COALESCE(c.bound, 9223372036854775807)
+     AND (c.depth = 0 OR l.event::jsonb->>'type' = ANY($3::text[]))
+     ORDER BY l.seq LIMIT $4) e
+   ORDER BY e.seq LIMIT $4`
+
 type logged struct {
 	Seq int64 `json:"seq"`
 	// Event is the event's JSON text as it was logged.
@@ -202,13 +214,7 @@ func (l *Log) read(r *http.Request, p crud.Params) (any, error) {
 	if !given {
 		limit = readMax
 	}
-	rows, err := l.Pool.Query(r.Context(),
-		chain+` SELECT e.seq, e.event, c.depth > 0 FROM chain c
-		 JOIN ai_session_events e ON e.session_id = c.id WHERE e.seq > $2
-		 AND (c.depth = 0 OR (c.depth > 0 AND e.seq <= c.bound
-		 AND e.event::jsonb->>'type' = ANY($3::text[])))
-		 ORDER BY e.seq LIMIT $4`,
-		session, after, forkEventTypes, limit)
+	rows, err := l.Pool.Query(r.Context(), readLog, session, after, forkEventTypes, limit)
 	if err != nil {
 		return nil, err
 	}
