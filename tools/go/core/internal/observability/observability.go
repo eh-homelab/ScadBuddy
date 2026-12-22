@@ -141,6 +141,12 @@ func unset(store string) *httpx.Problem {
 	return problem(http.StatusServiceUnavailable, "No "+store+" store is set up for this server.", "observability-unset")
 }
 
+// noSearch is a 404 from a store's search route: its URL names no such store (a wrong path
+// prefix, say), so the answer is a refusal, never an empty result.
+func noSearch(store string) *httpx.Problem {
+	return problem(http.StatusBadGateway, "The "+store+" store has no search route at its URL.", "observability-refused")
+}
+
 // get asks base+path with query and decodes the JSON answer into out. A 404 is notFound; any
 // other answer but 200 is a 502 that names the store and its status, never its body.
 func (r *Reader) get(ctx context.Context, store string, base *url.URL, path string, query url.Values,
