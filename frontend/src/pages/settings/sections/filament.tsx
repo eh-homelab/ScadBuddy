@@ -9,7 +9,7 @@ import { docOf } from '../fields'
 import { FieldBadge, RuntimeRows, SavedSection } from '../formParts'
 import type { GroupId } from '../registry'
 import { useBackendSettings, type BackendSettings } from '../useBackendSettings'
-import { FETCH_NOZZLES, fieldsOf, nozzlesValue } from '../values'
+import { FETCH_NOZZLES, LABEL_JOB_WAIT, fieldsOf, nozzlesValue } from '../values'
 
 export const id = 'filament'
 export const group: GroupId = 'filament'
@@ -34,6 +34,33 @@ function LabelServerRow({ form }: { form: BackendSettings }) {
         value={form.value('filament_label_server_url')}
         onChange={(event) => form.setField('filament_label_server_url', event.target.value)}
         className="sb-num"
+      />
+    </FieldRow>
+  )
+}
+
+/**
+ * #9037 — how many minutes a label job waits in CUPS before "Needs you" shows it. A stored
+ * choice with no env seed; empty is Go core's default.
+ */
+function LabelJobWaitRow({ form }: { form: BackendSettings }) {
+  return (
+    <FieldRow
+      id="setting-filament_label_job_wait_minutes"
+      {...docOf(form.settings, 'filament_label_job_wait_minutes')}
+      error={form.errors.filament_label_job_wait_minutes}
+    >
+      <Input
+        id="setting-filament_label_job_wait_minutes"
+        type="number"
+        min={LABEL_JOB_WAIT.min}
+        max={LABEL_JOB_WAIT.max}
+        step={1}
+        inputMode="numeric"
+        placeholder={String(LABEL_JOB_WAIT.default)}
+        value={form.value('filament_label_job_wait_minutes')}
+        onChange={(event) => form.setField('filament_label_job_wait_minutes', event.target.value)}
+        className="sb-num max-w-32"
       />
     </FieldRow>
   )
@@ -146,6 +173,7 @@ export function Component() {
     >
       <RuntimeRows form={form} section="filament" />
       <LabelServerRow form={form} />
+      <LabelJobWaitRow form={form} />
       <FetchNozzlesRow form={form} />
       <AutoShoppingRow form={form} />
       <AutoArchiveRow form={form} />

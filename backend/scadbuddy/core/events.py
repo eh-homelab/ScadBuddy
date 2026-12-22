@@ -500,9 +500,12 @@ class AnalyzerDecisionEvent(BaseEvent):
 #: A "Needs you" list (#9258): the flow grants waiting for a decision (`GET
 #: /flow-grant-requests`), the spools whose home dry box waits for an answer (`GET
 #: /filament/spools?awaiting_home=true`), the unknown trays (`GET /filament/unknown-trays`),
-#: and the saved outputs whose background mesh check found something (`GET /render-checks`,
-#: #10216).
-NeedsYouSource = Literal["flow_grants", "home_returns", "unknown_trays", "mesh_checks"]
+#: the saved outputs whose background mesh check found something (`GET /render-checks`,
+#: #10216), and the label queues and printers whose condition needs a person (Go core's
+#: `GET /api/v1/label-printing/conditions`, #9037).
+NeedsYouSource = Literal[
+    "flow_grants", "home_returns", "unknown_trays", "mesh_checks", "label_printers"
+]
 
 
 class NeedsYouChanged(BaseEvent):

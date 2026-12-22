@@ -65,6 +65,9 @@ export function noticeTitle(reason: string): string {
     // #10216 — a saved output's background mesh check found something.
     case 'mesh_check':
       return 'A mesh check found something'
+    // #9037 — a label queue or printer has a condition a person must act on.
+    case 'label_printer':
+      return 'A label printer needs you'
     default:
       return 'The assistant needs you'
   }

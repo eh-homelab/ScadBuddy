@@ -32,6 +32,10 @@ the ZPL. `ci.yml`'s `cups-image` job runs core's client against this image
 and `na_index-4x6_4x6in` for `w288h432` (measured 2026-11-27 with `TestLiveCUPS` on a
 local arm64 build of the `cups` stage).
 
+Core also polls these queues and their jobs, and "Needs you" lists a stopped or paused queue,
+a printer out of labels or with its cover open, and a job that waits too long
+([docs/features/spools-and-filament.md](../../docs/features/spools-and-filament.md#label-printer-problems-in-needs-you-9037)).
+
 ## Label sizes
 
 One queue per label size, and a job prints only on its own labels. The `zebra` backend

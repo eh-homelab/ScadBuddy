@@ -10,6 +10,7 @@ import { actorText, flowRunPath } from '../../lib/flows'
 import { timeAgo } from '../../lib/format'
 import { awaitedSpoolTitle, trayWaitPlace } from '../../lib/awaitedSpools'
 import { homeReturnTitle, spoolCode } from '../../lib/homeReturns'
+import { labelConditionAsk } from '../../lib/labelConditions'
 import { meshCheckCounts, meshCheckName } from '../../lib/meshChecks'
 import { NEEDS_YOU_ID, NeedsYouContext, REVIEW_PARAM, reviewPath, runName, taskPath, type NeedsYouItem } from '../../lib/needsYou'
 import { traceAction } from '../../lib/traceAction'
@@ -51,6 +52,8 @@ function kindLabel(item: NeedsYouItem): string {
       return 'Flow task'
     case 'mesh-check':
       return 'Mesh check'
+    case 'label-printer':
+      return 'Label printer'
     case 'agent': {
       const { entry } = item
       if (entry.run) {
@@ -88,6 +91,8 @@ function sourceText(item: NeedsYouItem): string {
       return item.task.title
     case 'mesh-check':
       return meshCheckName(item.check)
+    case 'label-printer':
+      return `Label queue ${item.condition.queue}`
     case 'agent': {
       const { entry } = item
       if (entry.run) return `Flow run ${entry.run.name}${entry.tool ? `, ${entry.tool}` : ''}`
@@ -120,6 +125,8 @@ function askText(item: NeedsYouItem): string {
       return "A flow run waits for your answer. Open the task to answer it on the run's page."
     case 'mesh-check':
       return `ScadBuddy checked this output's mesh after it was saved and found ${meshCheckCounts(item.check) || 'something'}. No print is held.`
+    case 'label-printer':
+      return labelConditionAsk(item.condition)
     case 'pairing':
       return 'It could see this tab and change it as you can. Type the code it gave you in the pairing prompt on this page.'
   }

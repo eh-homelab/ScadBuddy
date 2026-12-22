@@ -1,5 +1,6 @@
 import { HttpResponse, http } from 'msw'
-import { type LabelQueue, ZEBRA_ZPL } from '../../api/labelPrinting'
+import { type LabelCondition, type LabelQueue, ZEBRA_ZPL } from '../../api/labelPrinting'
+import { announceNeedsYou } from '../realtime'
 
 /**
  * #7170 — core's label-printing routes (`tools/go/core/internal/labelprint`): the cluster's CUPS
@@ -7,6 +8,10 @@ import { type LabelQueue, ZEBRA_ZPL } from '../../api/labelPrinting'
  * `media-needed`, the zebra backend's message, `deploy/cups/README.md`). A job answers 202 for a
  * listed queue, 422 `label_queue_unknown` for another name and 415 `label_not_pdf` for a body that
  * is not a PDF, and 422 `label_option_invalid` for an option outside the PPD's lists.
+ *
+ * #9037 — `GET /label-printing/conditions` lists the conditions core's poll stored, the oldest
+ * first. The list is empty until a test asks for one (`seedLabelCondition`): a condition adds one
+ * to every "Needs you" count, which other tests pin.
  */
 
 const BASE = '/api/v1/label-printing/queues'
@@ -40,10 +45,26 @@ const seed = (): LabelQueue[] => [
 
 let queues = seed()
 let nextJob = 101
+let conditions: LabelCondition[] = []
 
 export function reset() {
   queues = seed()
   nextJob = 101
+  conditions = []
+}
+
+/** Adds a condition (a paused 2 x 1 in queue unless `over` says otherwise) and announces the list. */
+export function seedLabelCondition(over: Partial<LabelCondition> = {}): LabelCondition {
+  const condition: LabelCondition = { queue: 'S-EDCDU03-2x1', kind: 'paused', detail: '', since: '2026-12-22T09:00:00.000000Z', ...over }
+  conditions = [...conditions, condition].sort((a, b) => Date.parse(a.since) - Date.parse(b.since))
+  announceNeedsYou('label_printers')
+  return condition
+}
+
+/** Takes every condition away, as a poll that finds the queues well, and announces the list. */
+export function clearLabelConditions() {
+  conditions = []
+  announceNeedsYou('label_printers')
 }
 
 /** Takes a queue off the mock server, as when CUPS loses it: a job sent to it is `label_queue_unknown`. */
@@ -71,6 +92,7 @@ const problem = (status: number, detail: string, reason: string) =>
 
 export const handlers = [
   http.get(BASE, () => HttpResponse.json({ queues })),
+  http.get('/api/v1/label-printing/conditions', () => HttpResponse.json({ conditions })),
   http.post(`${BASE}/:queue/jobs`, async ({ params, request }) => {
     const body = new Uint8Array(await request.arrayBuffer())
     if (new TextDecoder().decode(body.slice(0, 5)) !== '%PDF-') return problem(415, 'The body is not a PDF.', 'label_not_pdf')

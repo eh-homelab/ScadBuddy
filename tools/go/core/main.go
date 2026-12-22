@@ -233,6 +233,10 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	// activity on the recorders' camera queue, sealed under SCADBUDDY_CAMERA_PRESIGN_KEY:
 	// without Temporal's address or that key they answer 503.
 	printRecordingsArea := namesArea(areas, printrecordings.Area)
+	// The label printers' conditions (#9037) are polled from CUPS by a Temporal workflow on
+	// core's label-printing queue: with the area label-printing and Temporal's address, core
+	// runs that worker and starts the watch.
+	labelPrintingArea := namesArea(areas, labelprint.Area)
 	var presignKey []byte
 	if secret := env("SCADBUDDY_CAMERA_PRESIGN_KEY"); secret != "" {
 		key, err := printrecordings.PresignKey(secret)
@@ -244,7 +248,7 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	var temporal *temporalx.Config
 	if namesArea(areas, "inventory") ||
 		(namesArea(areas, "inventory:read") || libraryAreas || devicesArea || fleetLoginsArea || fleetArea || fleetFilesArea ||
-			invoiceProposalsArea || invoiceFileUploadsArea || printRecordingsArea) &&
+			invoiceProposalsArea || invoiceFileUploadsArea || printRecordingsArea || labelPrintingArea) &&
 			env("SCADBUDDY_TEMPORAL_ADDRESS") != "" {
 		c, err := temporalx.FromEnv(env)
 		if err != nil {
@@ -471,6 +475,31 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	} else if devicesArea {
 		slog.Warn("SCADBUDDY_TEMPORAL_ADDRESS is unset: the device calls' retention does not run, " +
 			"so their uploads stay held")
+	}
+	if labelPrintingArea && temporal != nil {
+		watched := labelprint.New(pool, tel)
+		slog.Info("the label printers' conditions are polled", "every", labelprint.Every.String(),
+			"queue", temporal.LabelPrintingQueue)
+		stopWorkers = append(stopWorkers, startWorker(ctx, "label-printing", health, func() worker.Worker {
+			w := worker.New(temporalClient, temporal.LabelPrintingQueue, worker.Options{})
+			labelprint.RegisterWatch(w, watched)
+			return w
+		}))
+		// As the devices Schedule's keeper: the drain waits for it.
+		started := make(chan struct{})
+		go func() {
+			defer close(started)
+			labelprint.KeepWatch(ctx, temporalClient, temporal.LabelPrintingQueue, 30*time.Second)
+		}()
+		stopWorkers = append(stopWorkers, func(drain context.Context) {
+			select {
+			case <-started:
+			case <-drain.Done():
+			}
+		})
+	} else if labelPrintingArea {
+		slog.Warn("SCADBUDDY_TEMPORAL_ADDRESS is unset: the label printers' conditions are not polled, " +
+			"so Needs you lists none")
 	}
 	// The fleet worker registers every workflow of the queue whichever fleet area is named,
 	// so a workflow task never lands on a replica that lacks its type.

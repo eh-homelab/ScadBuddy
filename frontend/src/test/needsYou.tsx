@@ -4,6 +4,7 @@ import { NeedsYouContext, needsYouItems, notListed, useGrantRequests, useNotifyT
 import { useAwaitedSpools } from '../lib/awaitedSpools'
 import { useHomeReturns } from '../lib/homeReturns'
 import { useMeshChecks } from '../lib/meshChecks'
+import { useLabelConditions } from '../lib/labelConditions'
 import { useUnknownSpools } from '../lib/unknownSpools'
 import { useHomeReturnDialog } from '../components/filament/useHomeReturnDialog'
 import { useMeshCheckDialog } from '../components/print/useMeshCheckDialog'
@@ -11,7 +12,8 @@ import { useUnknownSpoolDialog } from '../components/filament/useUnknownSpoolDia
 
 /**
  * #6399 — the shell's "Needs you" read, as `AppShell` builds it, over the msw mocks: the agent's
- * pending input, the flow grant requests, the unknown trays and the home returns (#7167). For
+ * pending input, the flow grant requests, the unknown trays, the home returns (#7167) and the
+ * label printers' conditions (#9037), among the rest. For
  * tests of the bell and the Activity section.
  */
 export function NeedsYouHarness({ children, openSession = null }: { children: ReactNode; openSession?: NeedsYou['openSession'] }) {
@@ -22,6 +24,7 @@ export function NeedsYouHarness({ children, openSession = null }: { children: Re
   const { spools: awaited, trays: awaitedTrays, refresh: refreshAwaited } = useAwaitedSpools()
   const { tasks, refresh: refreshTasks } = useNotifyTasks()
   const { checks, refresh: refreshChecks } = useMeshChecks()
+  const { conditions: labels, refresh: refreshLabels } = useLabelConditions()
   const counts = attention.counts
   const refreshAttention = attention.refresh
   const refresh = useCallback(() => {
@@ -32,14 +35,26 @@ export function NeedsYouHarness({ children, openSession = null }: { children: Re
     refreshAwaited()
     refreshTasks()
     refreshChecks()
-  }, [refreshAttention, refreshGrants, refreshUnknown, refreshHomes, refreshAwaited, refreshTasks, refreshChecks])
+    refreshLabels()
+  }, [refreshAttention, refreshGrants, refreshUnknown, refreshHomes, refreshAwaited, refreshTasks, refreshChecks, refreshLabels])
   // From whichever read has answered, as `AppShell` builds it.
   const items = useMemo(
     () =>
-      counts || grants || unknown || homes || awaited || awaitedTrays || tasks || checks
-        ? needsYouItems(counts?.waiting ?? [], grants, [], unknown?.trays, homes ?? [], awaited ?? [], awaitedTrays ?? [], tasks ?? [], checks ?? [])
+      counts || grants || unknown || homes || awaited || awaitedTrays || tasks || checks || labels
+        ? needsYouItems(
+            counts?.waiting ?? [],
+            grants,
+            [],
+            unknown?.trays,
+            homes ?? [],
+            awaited ?? [],
+            awaitedTrays ?? [],
+            tasks ?? [],
+            checks ?? [],
+            labels ?? [],
+          )
         : null,
-    [counts, grants, unknown, homes, awaited, awaitedTrays, tasks, checks],
+    [counts, grants, unknown, homes, awaited, awaitedTrays, tasks, checks, labels],
   )
   const { open: answerSpool, dialog } = useUnknownSpoolDialog(items, refresh)
   const { open: answerHome, dialog: homeDialog } = useHomeReturnDialog(refresh)

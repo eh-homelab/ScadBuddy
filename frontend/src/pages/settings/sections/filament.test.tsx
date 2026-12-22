@@ -193,6 +193,26 @@ describe('Filament (#6262)', () => {
     expect(within(filament).getByRole('switch', { name: /Archive a spool the scale finds empty/ })).not.toBeChecked()
   })
 
+  it('saves the label job wait, refuses 0, and empty is the default (#9037)', async () => {
+    const { user } = renderSettingsSection(<Filament />, { route: '/settings/filament/filament' })
+    await seeded()
+    const field = () => within(region('Filament')).getByLabelText('Label job wait (minutes)')
+    expect(field()).toHaveValue(null)
+    expect(field()).toHaveAttribute('placeholder', '10')
+    await enter(user, field(), '0')
+    await user.click(within(region('Filament')).getByRole('button', { name: 'Save Filament' }))
+    expect(await within(region('Filament')).findByText('Enter 1 to 1440 minutes, or leave it empty for 10.')).toBeInTheDocument()
+    expect(mockSettings().filament_label_job_wait_minutes).toBeNull()
+    await user.clear(field())
+    await enter(user, field(), '25')
+    await user.click(within(region('Filament')).getByRole('button', { name: 'Save Filament' }))
+    await waitFor(() => expect(mockSettings().filament_label_job_wait_minutes).toBe(25))
+    expect(await within(region('Filament')).findByText(/^Saved at /)).toBeInTheDocument()
+    await user.clear(field())
+    await user.click(within(region('Filament')).getByRole('button', { name: 'Save Filament' }))
+    await waitFor(() => expect(mockSettings().filament_label_job_wait_minutes).toBeNull())
+  })
+
   it('saves the drying defaults, refuses a temperature out of range, and empty offers none (#7156)', async () => {
     const { user } = renderSettingsSection(<Filament />, { route: '/settings/filament/filament' })
     await seeded()

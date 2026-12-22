@@ -136,16 +136,21 @@ export const HAND_LAID: Partial<Record<SectionId, readonly FieldName[]>> = {
   // #6868 — and whether an empty spool adds its type to the shopping list (stored only).
   // #7170 — and the CUPS server the Labels page prints to (stored only, a person's session saves it).
   // #9437 — and whether a scale reading that leaves a spool finished archives it (stored only).
+  // #9037 — and how long a label job waits before Needs you shows it (stored only).
   filament: [
     'profile_fetch_nozzles',
     'filament_shopping_auto_add_empty',
     'filament_auto_archive_empty',
     'filament_label_server_url',
+    'filament_label_job_wait_minutes',
   ],
 }
 
 /** #7156 — the drying defaults' bounds (`core/settings.py`): empty offers none. */
 export const DRYING = { tempMin: 1, tempMax: 150, hoursMin: 0.1, hoursMax: 999.9 }
+
+/** #9037 — `filament_label_job_wait_minutes` (`settings_store.py`): empty is Go core's default, 10 minutes. */
+export const LABEL_JOB_WAIT = { min: 1, max: 1440, default: 10 }
 
 /** #6905 — `filament_sync_pass_ttl_days`: empty is the default, 30 days. */
 export const SYNC_PASS_TTL = { min: 1, max: 3650, default: 30 }
@@ -422,6 +427,14 @@ export function toPatchValue(name: FieldName, raw: string, settings: Settings): 
     if (items.length === 0) return null
     if (items.length === 1 && items[0] === FETCH_NOWHERE) return []
     return items
+  }
+  if (name === 'filament_label_job_wait_minutes') {
+    if (raw.trim() === '') return null
+    const minutes = Number(raw)
+    if (!Number.isInteger(minutes) || minutes < LABEL_JOB_WAIT.min || minutes > LABEL_JOB_WAIT.max) {
+      return { problem: `Enter ${LABEL_JOB_WAIT.min} to ${LABEL_JOB_WAIT.max} minutes, or leave it empty for ${LABEL_JOB_WAIT.default}.` } satisfies Problem
+    }
+    return minutes
   }
   if (name === 'filament_sync_pass_ttl_days') {
     if (raw.trim() === '') return null

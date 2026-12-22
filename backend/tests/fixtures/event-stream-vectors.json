@@ -750,7 +750,8 @@
           "flow_grants",
           "home_returns",
           "unknown_trays",
-          "mesh_checks"
+          "mesh_checks",
+          "label_printers"
         ],
         "required": true
       }

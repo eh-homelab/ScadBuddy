@@ -74,11 +74,13 @@ func ValidQueue(name string) bool { return queueName.MatchString(name) }
 
 // Client talks IPP to a CUPS server. Base may carry a path prefix. A nil HTTP
 // means a client that ignores the proxy environment variables. A zero
-// ListTimeout is 5 s and a zero PrintTimeout is 30 s.
+// ListTimeout is 5 s and a zero PrintTimeout is 30 s. Now is the clock NotCompleted reads a
+// job's time on; nil is time.Now.
 type Client struct {
 	Base                      *url.URL
 	HTTP                      *http.Client
 	ListTimeout, PrintTimeout time.Duration
+	Now                       func() time.Time
 }
 
 func (c *Client) listTimeout() time.Duration {

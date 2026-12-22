@@ -699,6 +699,9 @@ class StoredSettings(BambuddyIds):
     filament_label_server_url: str | None = None
     filament_label_queue: str | None = None
     filament_label_job_options: LabelJobOptions | None = None
+    #: #9037: how many minutes a label job may wait before "Needs you" lists it. ``None``:
+    #: 10. Stored only: Go's `internal/labelprint` reads it by name at each poll.
+    filament_label_job_wait_minutes: int | None = None
 
     # -- the shop's money rules (#5281), stored only: no environment seeds them --------
     #: The deposit policy's rules; ``None`` asks no deposit.
@@ -1123,6 +1126,9 @@ class SettingsPatch(BaseModel):
     filament_label_server_url: str | None = None
     filament_label_queue: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,127}$")
     filament_label_job_options: LabelJobOptions | None = None
+    #: #9037: minutes a label job may wait before "Needs you" lists it, 1 to a day;
+    #: ``null`` puts back the default, 10.
+    filament_label_job_wait_minutes: int | None = Field(default=None, ge=1, le=1440)
     #: #8704: the spool picker's style and way in; ``null`` forgets them.
     spool_picker: SpoolPickerChoice | None = None
 

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"math"
+	"time"
 )
 
 // Tag is an IPP delimiter or value tag.
@@ -21,6 +22,7 @@ const (
 	TagInteger   Tag = 0x21
 	TagBoolean   Tag = 0x22
 	TagEnum      Tag = 0x23
+	TagDateTime  Tag = 0x31
 	TagText      Tag = 0x41
 	TagName      Tag = 0x42
 	TagKeyword   Tag = 0x44
@@ -279,6 +281,35 @@ func (m Message) Int(group Tag, name string) (int32, bool) {
 		}
 	}
 	return 0, false
+}
+
+// DateTime returns the first dateTime value of the named attribute: eleven octets, the
+// DateAndTime of RFC 2579 (RFC 8010 section 3.9). A value of another length, or with
+// fields out of range, gives none.
+// https://www.rfc-editor.org/rfc/rfc2579 (DateAndTime)
+func (m Message) DateTime(group Tag, name string) (time.Time, bool) {
+	for _, a := range m.Attrs {
+		if a.Group != group || a.Name != name || a.collection() || a.Tag != TagDateTime || len(a.Values) == 0 {
+			continue
+		}
+		v := a.Values[0]
+		if len(v) != 11 || (v[8] != '+' && v[8] != '-') {
+			return time.Time{}, false
+		}
+		year := int(binary.BigEndian.Uint16(v[0:2]))
+		month, day, hour, minute, second, deci := int(v[2]), int(v[3]), int(v[4]), int(v[5]), int(v[6]), int(v[7])
+		if month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 60 || deci > 9 ||
+			v[9] > 13 || v[10] > 59 {
+			return time.Time{}, false
+		}
+		offset := int(v[9])*3600 + int(v[10])*60
+		if v[8] == '-' {
+			offset = -offset
+		}
+		zone := time.FixedZone("", offset)
+		return time.Date(year, time.Month(month), day, hour, minute, second, deci*int(time.Second/10), zone), true
+	}
+	return time.Time{}, false
 }
 
 // Groups returns one slice per group of the tag, in stream order. A group

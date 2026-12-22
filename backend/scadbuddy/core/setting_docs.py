@@ -785,6 +785,13 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             " queue. Printer default leaves the printer's own setting. The Labels page saves"
             " the last choice.",
         ),
+        "filament_label_job_wait_minutes": SettingDoc(
+            "Label job wait (minutes)",
+            "How long a label job may wait in a CUPS queue before Needs you lists it, 1 to"
+            " 1440 minutes. Empty is 10 minutes. Needs you also lists a stopped or paused"
+            " queue, a queue that takes no jobs, and a printer that is out of labels or has its"
+            " cover open.",
+        ),
         "filament_shopping_auto_add_empty": SettingDoc(
             "Add empty spools to the shopping list",
             "On, a spool whose filament reaches 0 g, or that is archived, adds its type to the"
