@@ -592,8 +592,8 @@ class WorkerViewIndex:
         worker = kinds is not None and set(kinds) <= crud_render.READ_KINDS
         return (self.remote if worker else self.sql).stats(kinds, slug, backend=backend)
 
-    def usage(self, backend: str) -> tuple[int, int, dict[str, int]]:
-        return self.remote.usage(backend)
+    def usage(self, backend: str, *, max_age: float = 0) -> tuple[int, int, dict[str, int]]:
+        return self.remote.usage(backend, max_age=max_age)
 
 
 @contextmanager

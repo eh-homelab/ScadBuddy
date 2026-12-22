@@ -4,6 +4,7 @@ migration between its backends (spec 2026-10-16 §4.3)."""
 from __future__ import annotations
 
 import asyncio
+from functools import partial
 
 from fastapi import APIRouter, HTTPException, status
 from fastapi.exceptions import RequestValidationError
@@ -17,7 +18,7 @@ from scadbuddy.core.config import StoreBackend
 from scadbuddy.library.settings_store import StoreNotReadyError, load_render_store_settings
 from scadbuddy.operations.component import OperationsDep
 from scadbuddy.store import migrate
-from scadbuddy.store.content import StoreUsage
+from scadbuddy.store.content import USAGE_MAX_AGE, StoreUsage
 from scadbuddy.store.factory import store_usage
 from scadbuddy.store.index import BlobIndex
 from scadbuddy.workflows.commands import execution_gone
@@ -42,7 +43,9 @@ class StoreMigrationStarted(BaseModel):
     description="What the store holds against SCADBUDDY_STORE_MAX_TOTAL_BYTES / _MAX_COUNT.",
 )
 async def get_store_usage(state: StateDep) -> StoreUsage:
-    return await asyncio.to_thread(store_usage, state.store, state.config)
+    return await asyncio.to_thread(
+        partial(store_usage, state.store, state.config, max_age=USAGE_MAX_AGE)
+    )
 
 
 @router.post(

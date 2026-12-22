@@ -555,8 +555,8 @@ class RemoteBlobIndex:
         )
         return [BlobStat.model_validate(row) for row in body]
 
-    def usage(self, backend: str) -> tuple[int, int, dict[str, int]]:
-        body = self._read("/usage", backend=backend)
+    def usage(self, backend: str, *, max_age: float = 0) -> tuple[int, int, dict[str, int]]:
+        body = self._read("/usage", backend=backend, max_age=max_age)
         return int(body["count"]), int(body["bytes"]), dict(body["by_kind"])
 
 

@@ -1080,3 +1080,79 @@ func TestOnlyTheS3StoreTakesUploads(t *testing.T) {
 		t.Fatal(status, got)
 	}
 }
+
+// #11193: far from the caps a put reads the snapshot in store_usage, with this process's
+// own puts since it last measured; near one it measures store_blobs now.
+func TestRoomReadsTheSnapshotFarFromTheCaps(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	measured := func() time.Time {
+		t.Helper()
+		var at time.Time
+		if err := h.pool.QueryRow(ctx, `SELECT measured_at FROM store_usage WHERE backend = 's3'`).Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
+	far := &Store{MaxCount: 100}
+	if err := h.blobs.room(ctx, far, 1); err != nil {
+		t.Fatal(err)
+	}
+	first := measured()
+	if _, err := h.pool.Exec(ctx, `INSERT INTO store_blobs
+ (key, sha256, kind, backend, backend_id, size) VALUES ('k', 's', 'piece', 's3', 't/piece/s', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.blobs.room(ctx, far, 1); err != nil || !measured().Equal(first) {
+		t.Fatalf("far: %v, measured again: %v", err, !measured().Equal(first))
+	}
+	// The snapshot holds 0 blobs and this process let 2 through: near a cap of 3, so the
+	// put measures the 1 row now and is let through.
+	if err := h.blobs.room(ctx, &Store{MaxCount: 3}, 1); err != nil || measured().Equal(first) {
+		t.Fatalf("near: %v, measured again: %v", err, !measured().Equal(first))
+	}
+	if status, reason := reasonOf(h.blobs.room(ctx, &Store{MaxCount: 1}, 1)); status != http.StatusInsufficientStorage || reason != "store_full" {
+		t.Fatalf("at the cap: %d %s", status, reason)
+	}
+}
+
+// #11193: with no snapshot yet, a reader waits for the first measurement and answers from
+// it, rather than measuring in turn.
+func TestAReaderWithNoSnapshotTakesTheOneItWaitedFor(t *testing.T) {
+	h := newHarness(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	tx, err := h.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, usageLock+":s3"); err != nil {
+		t.Fatal(err)
+	}
+	type answer struct {
+		count, total int64
+		err          error
+	}
+	read := make(chan answer, 1)
+	go func() {
+		count, total, err := usage(ctx, h.pool, "s3", time.Minute)
+		read <- answer{count, total, err}
+	}()
+	for waiting := false; !waiting; time.Sleep(10 * time.Millisecond) {
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory'
+ AND NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO store_usage (backend, count, bytes, by_kind, measured_at)
+ VALUES ('s3', 7, 70, '{"piece": 70}', now())`); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-read; got.err != nil || got.count != 7 || got.total != 70 {
+		t.Fatalf("got %+v, want the snapshot's 7 blobs and 70 bytes", got)
+	}
+}

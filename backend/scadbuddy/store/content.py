@@ -15,6 +15,7 @@ import hashlib
 import json
 import logging
 import tempfile
+import threading
 import time
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, aclosing, asynccontextmanager, nullcontext
@@ -81,6 +82,19 @@ def template_title(model_dir: Path, fallback: str) -> str:
     return name.strip() if isinstance(name, str) and name.strip() else fallback
 
 
+#: Seconds a reader of the store's usage (the usage route, the metrics push) takes a snapshot
+#: for (#11193).
+USAGE_MAX_AGE = 60.0
+#: Seconds a put's cap check takes a snapshot for, far from both caps (#11193).
+ROOM_MAX_AGE = 60.0
+#: The share of a cap past which a put's check measures the backend now (#11193). The caps
+#: are checked, not reserved: each writing process counts its own puts since it last
+#: measured, so within one `ROOM_MAX_AGE` each other writing process can add up to the gap
+#: between the snapshot and this share of a cap, and together they can take the store past
+#: a cap.
+NEAR_CAP = 0.95
+
+
 class ContentStore:
     def __init__(
         self,
@@ -113,6 +127,11 @@ class ContentStore:
         self.max_total_bytes = max_total_bytes
         self.max_count = max_count
         self.metrics = metrics
+        #: The puts this process let through since it last measured the backend now: a
+        #: snapshot taken before them does not hold them (#11193). Other processes' puts
+        #: are left to `NEAR_CAP`'s margin.
+        self._unmeasured = (0, 0)
+        self._unmeasured_lock = threading.Lock()
 
     @property
     def name(self) -> str:
@@ -122,11 +141,12 @@ class ContentStore:
         if self.metrics is not None:
             self.metrics.store_ops.labels(op, outcome).inc()
 
-    def usage(self) -> StoreUsage:
-        """Synchronous, unlike the rest of the class: a Postgres aggregate over every
-        row of the backend. Call it from a thread (`_require_room` runs in one; the
-        usage route and the metrics refresh call `store_usage` in one)."""
-        count, total, by_kind = self.index.usage(self.name)
+    def usage(self, *, max_age: float = USAGE_MAX_AGE) -> StoreUsage:
+        """Synchronous, unlike the rest of the class: it may measure the backend in
+        Postgres. Call it from a thread (`_require_room` runs in one; the usage route and
+        the metrics refresh call `store_usage` in one). ``max_age`` is as
+        `BlobIndex.usage` takes it."""
+        count, total, by_kind = self.index.usage(self.name, max_age=max_age)
         return StoreUsage(
             backend=self.name,
             count=count,
@@ -136,11 +156,32 @@ class ContentStore:
             by_kind=by_kind,
         )
 
+    def _near_cap(self, count: int, total: int, size: int) -> bool:
+        return bool(
+            (self.max_count and count + 1 > self.max_count * NEAR_CAP)
+            or (self.max_total_bytes and total + size > self.max_total_bytes * NEAR_CAP)
+        )
+
     def _require_room(self, size: int) -> None:
         if not (self.max_count or self.max_total_bytes):
             # No cap to check, so no aggregate over every row of the backend (#8110).
             return
-        usage = self.usage()
+        # A snapshot up to ROOM_MAX_AGE old, with this process's puts since its last
+        # measurement, decides a put far from both caps; near one, the backend is
+        # measured now (#11193).
+        usage = self.usage(max_age=ROOM_MAX_AGE)
+        with self._unmeasured_lock:
+            count, total = self._unmeasured
+            if not self._near_cap(usage.count + count, usage.bytes + total, size):
+                self._unmeasured = (count + 1, total + size)
+                return
+        with self._unmeasured_lock:
+            usage = self.usage(max_age=0)
+            self._unmeasured = (0, 0)
+            self._check_room(usage, size)
+            self._unmeasured = (1, size)
+
+    def _check_room(self, usage: StoreUsage, size: int) -> None:
         if self.max_count and usage.count + 1 > self.max_count:
             raise StoreFullError(
                 f"the store holds {usage.count} blobs, the most SCADBUDDY_STORE_MAX_COUNT"

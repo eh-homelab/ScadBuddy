@@ -96,28 +96,28 @@ async def test_local_is_phase_one_exactly(tmp_path: Path, pool: Pool) -> None:
     await bundle.aclose()
 
 
-def _scraped(bundle: StoreBundle, config: Config) -> StoreUsage:
-    """The usage a scrape gets once a read has finished."""
+def _pushed(bundle: StoreBundle, config: Config) -> StoreUsage:
+    """The usage a push gets once a read has finished."""
     usage = store_usage(bundle, config, max_age=60)
     assert usage is not None
     return usage
 
 
-async def test_the_local_walk_is_reused_within_max_age_for_the_scraper(
+async def test_the_local_walk_is_reused_within_max_age_for_the_push(
     tmp_path: Path, pool: Pool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`/metrics` passes a max age, so a scrape does not walk the whole local store."""
+    """The metrics push passes a max age, so it does not walk the whole local store."""
     config, bundle = _build(tmp_path, pool, "local", RenderStoreSettings())
     now = [1000.0]
     monkeypatch.setattr(factory, "monotonic", lambda: now[0])
     (bundle.blobs.dir_for("a") / "m").write_bytes(b"12345")
-    assert _scraped(bundle, config).count == 1
+    assert _pushed(bundle, config).count == 1
     (bundle.blobs.dir_for("b") / "m").write_bytes(b"1")
     now[0] += 59
-    assert _scraped(bundle, config).count == 1  # the last walk
+    assert _pushed(bundle, config).count == 1  # the last walk
     assert store_usage(bundle, config).count == 2  # no max age: walked now
     now[0] += 61
-    assert _scraped(bundle, config).bytes == 6
+    assert _pushed(bundle, config).bytes == 6
     await bundle.aclose()
 
 
@@ -127,43 +127,37 @@ def _usage(count: int) -> StoreUsage:
     )
 
 
-class _CountedUsage:
-    """A content store's `usage`, counting the aggregates it runs."""
+class _SnapshotUsage:
+    """A content store's `usage`, keeping each max age it is asked for."""
 
     def __init__(self) -> None:
-        self.reads = 0
+        self.asked: list[float] = []
 
-    def usage(self) -> StoreUsage:
-        self.reads += 1
-        return _usage(self.reads)
+    def usage(self, *, max_age: float) -> StoreUsage:
+        self.asked.append(max_age)
+        return _usage(1)
 
     async def aclose(self) -> None:
         pass
 
 
-async def test_a_content_stores_read_is_reused_within_max_age_for_the_scraper(
+async def test_a_content_store_gets_the_pushs_max_age(
     tmp_path: Path, pool: Pool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Each `/metrics` scrape ran the whole-table aggregate, whatever its max age."""
+    """Each metrics read ran the whole-table aggregate, whatever its max age."""
     config, bundle = _build(tmp_path, pool, "local", RenderStoreSettings())
-    content = _CountedUsage()
+    content = _SnapshotUsage()
     monkeypatch.setattr(bundle, "content", content)
-    now = [1000.0]
-    monkeypatch.setattr(factory, "monotonic", lambda: now[0])
-    assert _scraped(bundle, config).count == 1
-    now[0] += 59
-    assert _scraped(bundle, config).count == 1  # the last read
-    assert store_usage(bundle, config).count == 2  # no max age: read now
-    now[0] += 61
-    assert _scraped(bundle, config).count == 3
-    assert content.reads == 3
+    store_usage(bundle, config, max_age=60)
+    store_usage(bundle, config)
+    assert content.asked == [60, 0]
     await bundle.aclose()
 
 
-async def test_a_scrape_during_a_read_gets_the_last_value_and_starts_no_read(
+async def test_a_push_during_a_read_gets_the_last_value_and_starts_no_read(
     tmp_path: Path, pool: Pool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Slow reads piled up one per scrape until they held every pooled connection."""
+    """Slow reads piled up one per push until they held every pooled connection."""
     config, bundle = _build(tmp_path, pool, "local", RenderStoreSettings())
     reading, release = threading.Event(), threading.Event()
     reads = [0]
@@ -178,23 +172,23 @@ async def test_a_scrape_during_a_read_gets_the_last_value_and_starts_no_read(
     monkeypatch.setattr(factory, "monotonic", lambda: now[0])
     bundle.last_usage = (now[0], _usage(0))
     now[0] += 61  # the last value is stale
-    monkeypatch.setattr(factory, "_read_usage", slow_read)
+    monkeypatch.setattr(factory, "_walk_usage", slow_read)
     first = threading.Thread(target=store_usage, args=(bundle, config), kwargs={"max_age": 60})
     first.start()
     assert reading.wait(10)
-    assert _scraped(bundle, config).count == 0  # the last value, at once
+    assert _pushed(bundle, config).count == 0  # the last value, at once
     assert reads[0] == 1
     release.set()
     first.join(10)
-    assert _scraped(bundle, config).count == 1  # the finished read
+    assert _pushed(bundle, config).count == 1  # the finished read
     assert reads[0] == 1
     await bundle.aclose()
 
 
-async def test_a_scrape_during_the_first_read_gets_no_value_and_starts_no_read(
+async def test_a_push_during_the_first_read_gets_no_value_and_starts_no_read(
     tmp_path: Path, pool: Pool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A scrape that waits for the first read holds an executor thread until it ends."""
+    """A push that waits for the first read holds an executor thread until it ends."""
     config, bundle = _build(tmp_path, pool, "local", RenderStoreSettings())
     reading, release = threading.Event(), threading.Event()
     reads = [0]
@@ -205,7 +199,7 @@ async def test_a_scrape_during_the_first_read_gets_no_value_and_starts_no_read(
         assert release.wait(10)
         return _usage(reads[0])
 
-    monkeypatch.setattr(factory, "_read_usage", slow_read)
+    monkeypatch.setattr(factory, "_walk_usage", slow_read)
     first = threading.Thread(target=store_usage, args=(bundle, config), kwargs={"max_age": 60})
     first.start()
     assert reading.wait(10)
@@ -213,7 +207,7 @@ async def test_a_scrape_during_the_first_read_gets_no_value_and_starts_no_read(
     assert reads[0] == 1
     release.set()
     first.join(10)
-    assert _scraped(bundle, config).count == 1  # the finished read
+    assert _pushed(bundle, config).count == 1  # the finished read
     assert reads[0] == 1
     await bundle.aclose()
 

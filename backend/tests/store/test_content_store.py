@@ -20,6 +20,7 @@ from psycopg import Connection
 from psycopg.errors import DeadlockDetected
 
 from scadbuddy.store import content as content_module
+from scadbuddy.store import index as index_module
 from scadbuddy.store import local as local_module
 from scadbuddy.store import s3 as s3_module
 from scadbuddy.store.content import (
@@ -168,6 +169,105 @@ async def test_put_refuses_past_the_byte_cap_except_a_re_put(tmp_path: Path, poo
     await store.put("asset", b"abc", name="1 again", scope=SCOPE)
 
 
+def _measures(store: ContentStore, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Each backend `store.index` measures: the aggregate over `store_blobs` (#11193)."""
+    measured: list[str] = []
+    measure = index_module._measure_usage
+
+    def counting(conn: Any, backend: str) -> Any:
+        measured.append(backend)
+        return measure(conn, backend)
+
+    monkeypatch.setattr(index_module, "_measure_usage", counting)
+    return measured
+
+
+async def test_readers_share_one_snapshot_of_the_usage(
+    tmp_path: Path, pool: Pool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#11193: on prod 57 copies of the aggregate ran at once, each 36 s, one per put
+    and push. A reader takes a snapshot up to its age; 0 measures now."""
+    store = local_content(tmp_path / "remote", pool)
+    measured = _measures(store, monkeypatch)
+    await store.put("piece", b"<svg/>", name="a.svg", scope=SCOPE, key=render_key("a"))
+    first = store.usage()
+    assert (first.count, first.bytes) == (1, 6)
+    await store.put("piece", b"<svg2/>", name="b.svg", scope=SCOPE, key=render_key("b"))
+    assert store.usage().count == 1  # the snapshot, a minute at most
+    assert len(measured) == 1
+    assert store.usage(max_age=0).count == 2
+    assert store.usage().count == 2  # the exact read kept a new snapshot
+    assert len(measured) == 2
+
+
+async def test_a_reader_takes_the_last_snapshot_while_another_measures(
+    tmp_path: Path, pool: Pool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#11193: one process measures a backend at a time; the rest answer the snapshot
+    they have, however old, and never queue behind it."""
+    store = local_content(tmp_path / "remote", pool)
+    await store.put("piece", b"<svg/>", name="a.svg", scope=SCOPE, key=render_key("a"))
+    assert store.usage(max_age=0).count == 1
+    await store.put("piece", b"<svg2/>", name="b.svg", scope=SCOPE, key=render_key("b"))
+    measured = _measures(store, monkeypatch)
+    with pool.connection() as other, other.transaction():
+        other.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+            (f"{index_module.USAGE_LOCK}:{store.name}",),
+        )
+        assert store.usage(max_age=0.001).count == 1
+    assert measured == []
+    assert store.usage(max_age=0.001).count == 2
+
+
+async def test_a_reader_with_no_snapshot_takes_the_one_it_waited_for(
+    tmp_path: Path, pool: Pool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#11193: with no snapshot yet (the first deploy), readers queue behind the first
+    measurement. Each then answers from it rather than measuring in turn."""
+    store = local_content(tmp_path / "remote", pool)
+    measured = _measures(store, monkeypatch)
+    with pool.connection() as other, other.transaction():
+        other.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+            (f"{index_module.USAGE_LOCK}:{store.name}",),
+        )
+        reader = asyncio.create_task(asyncio.to_thread(store.usage, max_age=60))
+        async with asyncio.timeout(10):
+            while not other.execute(
+                "SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"
+                " AND pg_backend_pid() = ANY(pg_blocking_pids(pid))"
+            ).fetchone():
+                await asyncio.sleep(0.01)
+        other.execute(
+            "INSERT INTO store_usage (backend, count, bytes, by_kind, measured_at)"
+            " VALUES (%s, 7, 70, '{\"piece\": 70}', now())",
+            (store.name,),
+        )
+    assert (await reader).count == 7
+    assert measured == []
+
+
+async def test_a_put_far_from_the_caps_reads_the_snapshot(
+    tmp_path: Path, pool: Pool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#11193: far from both caps a put measures nothing while the snapshot is younger
+    than `ROOM_MAX_AGE`; near one it measures the backend now, so a cap still holds."""
+    store = local_content(tmp_path / "remote", pool, max_count=100)
+    measured = _measures(store, monkeypatch)
+    for n in range(3):
+        await store.put("asset", f"far {n}".encode(), name=f"f{n}", scope=SCOPE)
+    assert len(measured) == 1
+    assert store.usage(max_age=0).count == 3
+    assert len(measured) == 2
+    near = local_content(tmp_path / "remote", pool, max_count=4)
+    await near.put("asset", b"near", name="near", scope=SCOPE)
+    assert len(measured) == 3  # the snapshot holds 3 of 4: near, so measured now
+    with pytest.raises(StoreFullError):
+        await near.put("asset", b"past", name="past", scope=SCOPE)
+    assert len(measured) == 4
+
+
 async def test_a_put_with_no_cap_reads_no_usage(
     tmp_path: Path, pool: Pool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -184,9 +284,11 @@ async def test_a_put_with_no_cap_reads_no_usage(
         calls: list[str] = []
         counted = store.index.usage
 
-        def usage(backend: str, counted: Any = counted, calls: list[str] = calls) -> Any:
+        def usage(
+            backend: str, *, max_age: float = 0, counted: Any = counted, calls: list[str] = calls
+        ) -> Any:
             calls.append(backend)
-            return counted(backend)
+            return counted(backend, max_age=max_age)
 
         monkeypatch.setattr(store.index, "usage", usage)
         await store.put("asset", f"{caps}".encode(), name=f"n{caps}", scope=SCOPE)

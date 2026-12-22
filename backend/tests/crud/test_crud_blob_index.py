@@ -15,6 +15,7 @@ import uuid
 from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -299,6 +300,19 @@ async def test_mark_merges_meta_into_the_stale_rows_only_and_touch_unmarks_none(
 
 
 # -- the reads (R13, R16) ------------------------------------------------------
+
+
+async def test_the_usage_route_answers_a_snapshot_unless_asked_for_now(
+    index: RemoteBlobIndex, pool: Pool
+) -> None:
+    """#11193: a worker's put far from the caps reads the API's snapshot; 0 measures now."""
+    sql = BlobIndex(pool)
+    sql.put(K, _ref("a"), slug="demo", meta={})
+    assert await asyncio.to_thread(index.usage, "bambuddy") == (1, 4, {"piece": 4})
+    sql.put(K2, _ref("b"), slug="demo", meta={})
+    kept = await asyncio.to_thread(partial(index.usage, "bambuddy", max_age=60))
+    assert kept == (1, 4, {"piece": 4})
+    assert await asyncio.to_thread(index.usage, "bambuddy") == (2, 8, {"piece": 8})
 
 
 async def test_the_reads_answer_as_the_sql_index(index: RemoteBlobIndex, pool: Pool) -> None:

@@ -3,9 +3,11 @@ package blobstore
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // The S3 backend's name in store_blobs.backend (store/s3.py `S3ContentBackend.backend`).
@@ -104,12 +106,123 @@ func index(ctx context.Context, tx pgx.Tx, key string, ref Ref) (*Ref, error) {
 	return before, err
 }
 
-// usage is the distinct objects on backend and their bytes (store/index.py `usage`).
-func usage(ctx context.Context, q interface {
-	QueryRow(context.Context, string, ...any) pgx.Row
-}, backend string) (count, total int64, err error) {
-	err = q.QueryRow(ctx, `SELECT count(*), coalesce(sum(size), 0)::bigint FROM (
- SELECT DISTINCT ON (backend_id) backend_id, size FROM store_blobs WHERE backend = $1) AS objects`,
-		backend).Scan(&count, &total)
+// usageLock, with the backend's name after it, is the advisory lock one usage measurement
+// holds at a time (store/index.py `USAGE_LOCK`, #11193).
+const usageLock = "scadbuddy:store_usage"
+
+// usageWorkMem is the memory one measurement may sort and hash in before it spills to
+// disk (store/index.py `USAGE_WORK_MEM`).
+const usageWorkMem = "64MB"
+
+// usage is the distinct objects on backend and their bytes, from the snapshot in
+// store_usage (store/index.py `BlobIndex.usage`, #11193). With maxAge 0 it measures now,
+// after any measurement another process runs. With maxAge it answers a snapshot that
+// recent; an older one is measured again under a try-lock, and while another process holds
+// it the last snapshot answers. With no snapshot yet it waits for that process and answers
+// what it kept. With no store_usage table yet (noTable) every call measures.
+func usage(ctx context.Context, pool *pgxpool.Pool, backend string, maxAge time.Duration) (count, total int64, err error) {
+	lock := usageLock + ":" + backend
+	if maxAge > 0 {
+		var kept bool
+		var age time.Duration
+		if count, total, age, kept, err = keptUsage(ctx, pool, backend); err != nil {
+			return 0, 0, err
+		}
+		if kept && age <= maxAge {
+			return count, total, nil
+		}
+		measured := false
+		err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+			var held bool
+			if err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0))`, lock).Scan(&held); err != nil || !held {
+				return err
+			}
+			measured = true
+			count, total, err = measureUsage(ctx, tx, backend)
+			return err
+		})
+		if err != nil || measured || kept {
+			return count, total, err
+		}
+	}
+	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, lock); err != nil {
+			return err
+		}
+		if maxAge > 0 {
+			// There was no snapshot above, so one here was kept during the wait: it answers
+			// whatever its age, or every waiter would measure in turn.
+			var kept bool
+			if count, total, _, kept, err = keptUsage(ctx, tx, backend); err != nil || kept {
+				return err
+			}
+		}
+		count, total, err = measureUsage(ctx, tx, backend)
+		return err
+	})
 	return count, total, err
+}
+
+// keptUsage is the backend's snapshot in store_usage and its age, if there is one
+// (store/index.py `_kept_usage`). It reads in a transaction of its own, a savepoint in a
+// caller's: a missing table must not abort that one.
+func keptUsage(ctx context.Context, db interface {
+	Begin(context.Context) (pgx.Tx, error)
+}, backend string) (count, total int64, age time.Duration, kept bool, err error) {
+	var seconds float64
+	err = pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT count, bytes, extract(epoch FROM now() - measured_at)::float8
+ FROM store_usage WHERE backend = $1`, backend).Scan(&count, &total, &seconds)
+	})
+	if errors.Is(err, pgx.ErrNoRows) || noTable(err) {
+		return 0, 0, 0, false, nil
+	}
+	return count, total, time.Duration(seconds * float64(time.Second)), err == nil, err
+}
+
+// measureUsage aggregates backend's rows of store_blobs and keeps the result in store_usage
+// (store/index.py `_measure_usage`).
+func measureUsage(ctx context.Context, tx pgx.Tx, backend string) (count, total int64, err error) {
+	if _, err := tx.Exec(ctx, `SELECT set_config('work_mem', $1, true)`, usageWorkMem); err != nil {
+		return 0, 0, err
+	}
+	rows, err := tx.Query(ctx, `SELECT kind, count(*), coalesce(sum(size), 0)::bigint FROM (
+ SELECT backend_id, min(kind) AS kind, max(size) AS size FROM store_blobs
+ WHERE backend = $1 GROUP BY backend_id) AS objects GROUP BY kind`, backend)
+	if err != nil {
+		return 0, 0, err
+	}
+	byKind := map[string]int64{}
+	for rows.Next() {
+		var kind string
+		var n, b int64
+		if err := rows.Scan(&kind, &n, &b); err != nil {
+			rows.Close()
+			return 0, 0, err
+		}
+		count, total, byKind[kind] = count+n, total+b, b
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, 0, err
+	}
+	// In a savepoint: without the table the measurement still answers.
+	err = pgx.BeginFunc(ctx, tx, func(keep pgx.Tx) error {
+		_, err := keep.Exec(ctx, `INSERT INTO store_usage (backend, count, bytes, by_kind, measured_at)
+ VALUES ($1, $2, $3, $4, now()) ON CONFLICT (backend) DO UPDATE SET count = EXCLUDED.count,
+ bytes = EXCLUDED.bytes, by_kind = EXCLUDED.by_kind, measured_at = EXCLUDED.measured_at`,
+			backend, count, total, byKind)
+		return err
+	})
+	if noTable(err) {
+		err = nil
+	}
+	return count, total, err
+}
+
+// noTable is whether err says a table does not exist: core can serve before the API has
+// applied the migration that makes store_usage, and then each usage is measured.
+func noTable(err error) bool {
+	var pg *pgconn.PgError
+	return errors.As(err, &pg) && pg.Code == "42P01"
 }

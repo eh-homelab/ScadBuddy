@@ -52,9 +52,9 @@ class StoreBundle:
     remote: RemoteBackend | None = None
     #: #2788: whole Bambuddy downloads by sha256, when this process keeps them.
     downloads: DownloadCache | None = None
-    #: The last usage read, `(monotonic time, usage)`, for `store_usage`'s max age.
+    #: The local store's last walk, `(monotonic time, usage)`, for `store_usage`'s max age.
     last_usage: tuple[float, StoreUsage] | None = field(default=None, repr=False)
-    #: Held while `store_usage` reads, so a process runs one read at a time.
+    #: Held while `store_usage` walks, so a process runs one walk at a time.
     usage_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     async def aclose(self) -> None:
@@ -191,12 +191,13 @@ def store_usage(bundle: StoreBundle, config: Config, *, max_age: float) -> Store
 
 
 def store_usage(bundle: StoreBundle, config: Config, *, max_age: float = 0) -> StoreUsage | None:
-    """The store's totals: an aggregate over every index row for a content store, a walk
-    of the tree for the local backend. A caller that asks often (the metrics push)
-    passes `max_age` to reuse a read that recent. A process runs one read at a time; a
-    caller with `max_age` that finds a read in progress gets the last value at once, or
-    None when no read has finished, so a slow read does not hold a thread per push. A
-    caller without `max_age` waits its turn and reads."""
+    """The store's totals, at most ``max_age`` seconds old; 0 measures now. A content
+    store answers from the snapshot `BlobIndex.usage` keeps (#11193). The local backend's
+    are a walk of its tree, one at a time per process: a caller with ``max_age`` that finds
+    a walk in progress gets the last value at once, or None when no walk has finished
+    (#11188). A caller without ``max_age`` waits its turn and walks."""
+    if bundle.content is not None:
+        return bundle.content.usage(max_age=max_age)
     if max_age:
         last = bundle.last_usage
         if last is not None and monotonic() - last[0] < max_age:
@@ -210,16 +211,14 @@ def store_usage(bundle: StoreBundle, config: Config, *, max_age: float = 0) -> S
     else:
         bundle.usage_lock.acquire()
     try:
-        usage = _read_usage(bundle, config)
+        usage = _walk_usage(bundle, config)
         bundle.last_usage = (monotonic(), usage)
         return usage
     finally:
         bundle.usage_lock.release()
 
 
-def _read_usage(bundle: StoreBundle, config: Config) -> StoreUsage:
-    if bundle.content is not None:
-        return bundle.content.usage()
+def _walk_usage(bundle: StoreBundle, config: Config) -> StoreUsage:
     blobs = bundle.blobs
     assert isinstance(blobs, LocalBlobStore)
     keys = blobs.keys()  # a list of blob keys, not a dict view
