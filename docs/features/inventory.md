@@ -284,6 +284,20 @@ adopt from the candidates, or for a filament item the spools on no invoice line 
 which the server takes as today in UTC when it is left empty). The assistant's `invoice_line_kind_set` makes the same
 changes; it is an outward tool, so the person approves each call.
 
+**The invoice's file** (#9283). The page sends an invoice's file straight to the blob store,
+as an entity attachment goes. Core's `POST /inventory/invoices/{invoice_id}/file/uploads`
+(`{name, size, sha256, media_type}`: a PDF, or a JPEG, PNG or WebP photo) answers a presigned
+PUT of a staging object. The page PUTs the bytes and sends a failed PUT again on the same URL
+until it expires. `…/file/uploads/{upload_id}/commit` checks the bytes' size and SHA-256, reads
+their type from them, and keeps them as the blob `attachment-<sha256>`, in the form the API's
+multipart `POST …/invoices/{id}/file` keeps them. It then runs `inventory.InvoiceSetFile` under
+a key of the upload's own, so a commit sent again records the file once and gets the first
+answer. The draft and its file are one action: the Invoices tab opens the draft only once its
+file is stored, and "Try again" sends the same create and the same upload. A draft with no file
+says on its page that the file is still to upload, and offers the upload. Where core does not
+serve the route (a 404 with no reason), and for another photo type, the page sends the file to
+the multipart route.
+
 **Candidates.** `GET /inventory/invoices/{id}/candidates` lists, per line, the items it could
 be (by offer SKU, `mpn`, name or colour code) and the stock it could adopt. A special type may
 register an adopt matcher: `filament_spool`'s finds spools by material and colour (R-K3-13).

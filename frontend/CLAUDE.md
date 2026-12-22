@@ -631,7 +631,10 @@ same way, `vite.config.ts`).
   "Bought on" (`BoughtOn`). The Invoices tab (`InvoicesTab`,
   `components/inventory/purchasing/invoicesQuery.ts`: status and supplier in the address, "Remember my
   view", the last supplier) starts a draft from a dropped, chosen or pasted file
-  (`InvoiceUpload`), and `/inventory/invoices/:id` (`InvoicePage`) is the file beside the typed
+  (`InvoiceUpload`; the file goes through `api/purchasing.ts` `storeInvoiceFile`, a presigned PUT
+  to the store and core's commit, #9283: the draft opens only once its file is stored, and "Try
+  again" sends the same create key and the same upload; `docs/features/inventory.md` "The
+  invoice's file"), and `/inventory/invoices/:id` (`InvoicePage`) is the file beside the typed
   receipt (`InvoiceFile`: a PDF in a same-origin `<iframe>`, never an `<object>`, which the page
   CSP's `object-src 'none'` blocks, and inside Bambuddy's sandboxed frame (`isEmbedded()`) a "Use Open
   or Download" line instead, since Chromium shows no PDF viewer there; a photo in `InvoicePhoto`, zoomed 1x to 8x by the wheel, the
@@ -640,9 +643,11 @@ same way, `vite.config.ts`).
   "New item"), its offer, packs and pack size (billed units), and the units received, with the free or
   short gap. Confirm waits for an item, named or proposed, on every line but an expense or a personal one, the shop's currency and `reconciles`.
   A confirmed invoice keeps only its note, its file, each line's links and an expense or personal line's kind ("Mark as personal" / "Mark as business expense", #9290); "Amend" (`AmendDialog`)
-  changes its amounts and adds lines. A unit test
-  that uploads a file answers the `/file` part itself (jsdom's `FormData` does not reach msw;
-  `InvoiceUpload.test.tsx`). The Shopping list tab (`ShoppingListTab`) adds any item or a
+  changes its amounts and adds lines. A draft with no file says its file is still to upload
+  and offers it (`InvoiceFile` `draft`). A unit test whose file goes to the multipart route
+  (a GIF, or core's route not served) answers the `/file` part itself (jsdom's `FormData` does
+  not reach msw; `InvoiceUpload.test.tsx`); the presigned path goes through the mock's
+  `INVOICE_FILE_BUCKET`. The Shopping list tab (`ShoppingListTab`) adds any item or a
   typed text, in packs, marks an item an empty spool added "Auto" with its note linked to that spool (#6868; the switch
   is Settings › Filament's `filament_shopping_auto_add_empty`), marks it purchased (it sorts below the pending ones) or removes it, and confirms "Clear
   purchased" and "Clear all"; the last quantity is remembered (`QUANTITY_KEY`). The Types tab's row

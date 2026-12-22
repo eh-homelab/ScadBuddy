@@ -563,7 +563,7 @@ export function InvoicePage() {
             </Button>
           </CollapsibleTrigger>
           <CollapsibleContent forceMount className="lg:data-[state=closed]:block">
-            <InvoiceFile invoiceId={invoice.id} file={invoice.file} onChanged={reload} />
+            <InvoiceFile invoiceId={invoice.id} file={invoice.file} draft={draft} onChanged={reload} />
           </CollapsibleContent>
         </Collapsible>
         <div className="flex min-w-0 flex-col gap-6">

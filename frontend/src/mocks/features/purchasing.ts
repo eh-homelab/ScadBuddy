@@ -94,13 +94,29 @@ const minorExponent = (currency: string) => (['JPY', 'KRW', 'VND'].includes(curr
 
 // -- the state -----------------------------------------------------------------------------
 
+/** An invoice file's upload, as core's begin signed it, and the bytes the store took for it. */
+interface FileUpload {
+  invoiceId: string
+  name: string
+  size: number
+  sha256: string
+  type: string
+  put: ArrayBuffer | null
+  committed: S['FileRef'] | null
+}
+
+/** Where the mock store takes an invoice file's PUT (#9283). */
+export const INVOICE_FILE_BUCKET = '/mock-bucket/invoice-file-staging'
+
 function build() {
   const input = seedInput()
   const suppliers: Supplier[] = input.suppliers.map((row) => ({ ...row, archived_at: null, created_at: '2026-08-01T09:00:00Z', updated_at: '2026-08-01T09:00:00Z' }))
   const invoices: Stored[] = input.invoices.map((row) => stored(row))
   const shopping: ShopRow[] = input.shopping.map((row, at) => ({ ...row, created_at: `2026-11-1${at}T10:00:00Z`, updated_at: `2026-11-1${at}T10:00:00Z` }))
   // #8774: the invoice-import runs that hold their invoice and have not ended.
-  return { suppliers, invoices, shopping, seeding: false, importRuns: new Set<string>() }
+  // #9283: the invoice files' presigned uploads, by upload id.
+  const fileUploads = new Map<string, FileUpload>()
+  return { suppliers, invoices, shopping, seeding: false, importRuns: new Set<string>(), fileUploads }
 }
 
 /**
@@ -1391,6 +1407,46 @@ export const handlers = [
     if (type !== 'application/pdf' && !type.startsWith('image/')) return fieldProblem("an invoice's file is a PDF or a photo")
     row.file = { name: part[1] || 'invoice', media_type: type, size: new TextEncoder().encode(part[3]!).length }
     row.updated_at = now()
+    return HttpResponse.json(row.file)
+  }),
+  // core's begin (`internal/invoicefiles` `uploads.go`): the type is declared, and the store signs the size and SHA-256 in.
+  http.post(`${BASE}/invoices/:id/file/uploads`, async ({ params, request }) => {
+    const body = (await request.json()) as { name?: string; size?: number; sha256?: string; media_type?: string }
+    if (!invoiceOf(String(params.id))) return problem(404, 'invoice_not_found', `no invoice ${String(params.id)}`, { reason: 'invoice_not_found' })
+    const type = body.media_type ?? ''
+    if (!['application/pdf', 'image/jpeg', 'image/png', 'image/webp'].includes(type)) return problem(415, 'file_not_supported', "an invoice's file is a PDF, or a JPEG, PNG or WebP photo", { reason: 'file_not_supported' })
+    if (!body.size) return problem(422, 'file_empty', 'the file is empty', { reason: 'file_empty' })
+    if (body.size > 32 << 20) return problem(413, 'upload_too_large', 'the file is larger than 32 MiB', { reason: 'upload_too_large' })
+    const id = newId()
+    state.fileUploads.set(id, { invoiceId: String(params.id), name: body.name || 'file', size: body.size, sha256: body.sha256 ?? '', type, put: null, committed: null })
+    return HttpResponse.json({
+      upload_id: id,
+      url: `${INVOICE_FILE_BUCKET}/${id}?X-Amz-Signature=mock`,
+      headers: { 'Content-Type': type, 'x-amz-acl': 'private' },
+      expires_at: new Date(Date.now() + 15 * 60_000).toISOString(),
+    })
+  }),
+  // The store: a PUT whose size, type or SHA-256 is not what core signed is refused, as S3 refuses it.
+  http.put(`${INVOICE_FILE_BUCKET}/:id`, async ({ params, request }) => {
+    const upload = state.fileUploads.get(String(params.id))
+    if (!upload) return new HttpResponse(null, { status: 403 })
+    const bytes = await request.arrayBuffer()
+    const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), (b) => b.toString(16).padStart(2, '0')).join('')
+    if (bytes.byteLength !== upload.size || request.headers.get('Content-Type') !== upload.type || digest !== upload.sha256) return new HttpResponse(null, { status: 400 })
+    upload.put = bytes
+    return new HttpResponse(null, { status: 200 })
+  }),
+  // core's commit: a commit sent again answers what the first did. The mock reads no bytes, so it keeps the declared type.
+  http.post(`${BASE}/invoices/:id/file/uploads/:upload/commit`, ({ params }) => {
+    const upload = state.fileUploads.get(String(params.upload))
+    if (!upload || upload.invoiceId !== String(params.id)) return problem(404, 'upload_not_found', 'no such upload', { reason: 'upload_not_found' })
+    if (upload.committed) return HttpResponse.json(upload.committed)
+    if (!upload.put) return problem(409, 'upload_not_received', 'nothing was uploaded for this upload', { reason: 'upload_not_received' })
+    const row = invoiceOf(upload.invoiceId)
+    if (!row) return problem(404, 'invoice_not_found', `no invoice ${upload.invoiceId}`, { reason: 'invoice_not_found' })
+    row.file = { name: upload.name, media_type: upload.type, size: upload.size }
+    row.updated_at = now()
+    upload.committed = row.file
     return HttpResponse.json(row.file)
   }),
   http.get(`${BASE}/invoices/:id/file`, ({ params }) => {

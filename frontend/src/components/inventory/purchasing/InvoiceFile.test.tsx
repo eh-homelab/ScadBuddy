@@ -1,7 +1,10 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { HttpResponse, http } from 'msw'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { invoiceFileUrl } from '../../../api/purchasing'
+import { invoiceFileRetry, invoiceFileUrl } from '../../../api/purchasing'
+import { INVOICE } from '../../../mocks/features/purchasingSeed'
+import { server } from '../../../mocks/server'
 import type * as embed from '../../../lib/embed'
 import { isEmbedded } from '../../../lib/embed'
 import { InvoiceFile } from './InvoiceFile'
@@ -125,5 +128,34 @@ describe('the invoice file preview (#6889)', () => {
     fireEvent.pointerUp(viewport, { pointerId: 1, pointerType: 'mouse' })
     // x: (75 * 2.5 - 400) / 2 < 0, so none; y: (300 * 2.5 - 300) / 2 = 225.
     expect(offsetOf()).toEqual([0, 225])
+  })
+})
+
+describe('an invoice file upload (#9283)', () => {
+  const retry = { ...invoiceFileRetry }
+  afterEach(() => Object.assign(invoiceFileRetry, retry))
+
+  it('offers Try again after a commit with no answer, and sends the same upload again', async () => {
+    invoiceFileRetry.intervalMs = 0
+    const begins: string[] = []
+    const commits: string[] = []
+    server.events.on('request:start', ({ request }) => {
+      const path = new URL(request.url).pathname
+      if (request.method === 'POST' && path.endsWith('/file/uploads')) begins.push(path)
+      if (request.method === 'POST' && path.endsWith('/commit')) commits.push(path)
+    })
+    server.use(http.post('*/api/v1/inventory/invoices/:id/file/uploads/:upload/commit', () => new HttpResponse(null, { status: 502 })))
+    const onChanged = vi.fn()
+    const user = userEvent.setup()
+    render(<InvoiceFile invoiceId={INVOICE.DRAFT_B} file={null} draft onChanged={onChanged} />)
+    await user.upload(screen.getByLabelText('Choose an invoice file'), new File(['%PDF-1.4 x'], 'bill.pdf', { type: 'application/pdf' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('The server is not answering right now (HTTP 502).')
+    expect(onChanged).not.toHaveBeenCalled()
+    server.resetHandlers()
+    await user.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1))
+    expect(begins).toHaveLength(1)
+    expect(new Set(commits).size).toBe(1)
+    expect(commits.length).toBe(invoiceFileRetry.attempts + 1)
   })
 })

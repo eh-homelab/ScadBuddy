@@ -67,6 +67,18 @@ describe('the invoice page', () => {
     expect(screen.getByRole('button', { name: 'Download' })).toBeInTheDocument()
   })
 
+  it("says a draft's file is still to upload, and uploads it from there", async () => {
+    const { user } = render(INVOICE.DRAFT_B)
+    await heading()
+    expect(await screen.findByText(/This draft's file is still to upload/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Replace file' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Upload the file' }))
+    await user.upload(screen.getByLabelText('Choose an invoice file'), new File(['%PDF-1.4 bill'], 'bill.pdf', { type: 'application/pdf' }))
+    expect(await screen.findByTitle('Invoice PDF, bill.pdf')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Replace file' })).toBeInTheDocument()
+    expect((await getInvoice(INVOICE.DRAFT_B)).file).toEqual({ name: 'bill.pdf', media_type: 'application/pdf', size: 13 })
+  })
+
   it('disables Confirm with the reason until every line names an item', async () => {
     const draft = await withUntypedLine()
     const { user } = render(draft.id)
@@ -864,8 +876,6 @@ describe('the invoice page', () => {
       return { gate, release }
     }
     const pdf = () => new File(['%PDF-1.4 x'], 'again.pdf', { type: 'application/pdf' })
-    // jsdom's FormData does not go through Node's fetch, so the mock's multipart parser cannot read it: answer the upload here.
-    const uploadAnswered = () => server.use(http.post('*/api/v1/inventory/invoices/:id/file', () => HttpResponse.json({ name: 'again.pdf', media_type: 'application/pdf', size: 10 })))
 
     it('keeps an offer picked while a supplier move is refused, and restores the other lines', async () => {
       const { gate, release } = held()
@@ -897,7 +907,6 @@ describe('the invoice page', () => {
           await gate
         }),
       )
-      uploadAnswered()
       const seen = requests()
       const { user } = render(INVOICE.DRAFT_A)
       await heading()
@@ -906,7 +915,7 @@ describe('the invoice page', () => {
       await waitFor(() => expect(putStarted).toBe(true))
       const getsBefore = seen.filter((one) => one === `GET /api/v1/inventory/invoices/${INVOICE.DRAFT_A}`).length
       await user.upload(screen.getByLabelText('Choose an invoice file'), pdf())
-      await waitFor(() => expect(seen.some((one) => one === `POST /api/v1/inventory/invoices/${INVOICE.DRAFT_A}/file`)).toBe(true))
+      await waitFor(() => expect(seen.some((one) => one.startsWith(`POST /api/v1/inventory/invoices/${INVOICE.DRAFT_A}/file/uploads/`) && one.endsWith('/commit'))).toBe(true))
       await new Promise((resolve) => setTimeout(resolve, 50))
       expect(seen.filter((one) => one === `GET /api/v1/inventory/invoices/${INVOICE.DRAFT_A}`)).toHaveLength(getsBefore)
       release()
@@ -914,7 +923,6 @@ describe('the invoice page', () => {
     })
 
     it('keeps each row\'s server cost, by line, when the invoice is read again beside an unsent new row', async () => {
-      uploadAnswered()
       const { user } = render(INVOICE.DRAFT_A)
       await heading()
       const lines = await screen.findByRole('table', { name: 'Invoice lines' })

@@ -225,6 +225,10 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	// An invoice's proposal (#8774) runs the intake worker's text read through the library
 	// run's workflow: without Temporal's address it answers 503 proposal_not_configured.
 	invoiceProposalsArea := namesArea(areas, invoiceproposal.Area)
+	// An invoice file's upload (#9283) records the file with the inventory's activity
+	// inventory.InvoiceSetFile: without Temporal's address its routes are not served, and the
+	// page uploads through the API's multipart route.
+	invoiceFileUploadsArea := namesArea(areas, invoicefiles.UploadsArea)
 	// The print recordings' playlists (#7329) sign their segments through a standalone
 	// activity on the recorders' camera queue, sealed under SCADBUDDY_CAMERA_PRESIGN_KEY:
 	// without Temporal's address or that key they answer 503.
@@ -240,7 +244,7 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	var temporal *temporalx.Config
 	if namesArea(areas, "inventory") ||
 		(namesArea(areas, "inventory:read") || libraryAreas || devicesArea || fleetLoginsArea || fleetArea || fleetFilesArea ||
-			invoiceProposalsArea || printRecordingsArea) &&
+			invoiceProposalsArea || invoiceFileUploadsArea || printRecordingsArea) &&
 			env("SCADBUDDY_TEMPORAL_ADDRESS") != "" {
 		c, err := temporalx.FromEnv(env)
 		if err != nil {
@@ -305,6 +309,11 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 		// The same workflow on core's worker, its one activity on the intake worker's queue.
 		options = append(options, withInvoiceTexts(libraryrun.TemporalStarter{
 			Client: temporalClient, Queue: temporal.FilamentPresetsQueue, LibraryQueue: temporal.CustomerFilesQueue,
+		}))
+	}
+	if invoiceFileUploadsArea && temporal != nil {
+		options = append(options, withInvoiceFileWrites(invoicefiles.TemporalWrites{
+			Client: temporalClient, Queue: temporal.InventoryQueue,
 		}))
 	}
 	// A print's timelapse (#7331) runs core's workflow PrintTimelapse on the library-run
@@ -777,7 +786,7 @@ var publicPackages = []publicAreas{scan.PublicAreas, customers.PublicAreas, prin
 // namedAreas are the areas that newRouter's switch names in a case of their own.
 var namedAreas = []string{
 	"session-events:read", "session-events", "session-turns:read", "session-turns", "fleet",
-	secrets.FleetLoginsArea, fleet.FilesArea, blobstore.Area, invoicefiles.Area, invoiceproposal.Area,
+	secrets.FleetLoginsArea, fleet.FilesArea, blobstore.Area, invoicefiles.Area, invoicefiles.UploadsArea, invoiceproposal.Area,
 	tagreads.Area, filamentpresets.Area, labelprint.Area, packages.MirrorArea, "workspace", "changes", "ws",
 	devices.Area, receiving.Area, unknowntrays.Area, unknowntrays.Read, platedocs.Area,
 }
@@ -874,7 +883,10 @@ type routerOptions struct {
 	libraryRuns libraryrun.Starter
 	// invoiceTexts starts an invoice's text read (#8774); none: the proposal answers 503.
 	invoiceTexts libraryrun.Starter
-	fleetProxy   []auth.Public
+	// invoiceFileWrites records an uploaded invoice file (#9283); none: the uploads' routes
+	// are not served.
+	invoiceFileWrites invoicefiles.Writes
+	fleetProxy        []auth.Public
 	// fleetContinues starts a person's continue (#9633); none: the route answers 503.
 	fleetContinues fleet.ContinueStarter
 	// footage signs camera segments (#7329); none: the playlists answer 503.
@@ -897,6 +909,10 @@ func withFootage(s printrecordings.Signer) routerOption {
 
 func withInvoiceTexts(s libraryrun.Starter) routerOption {
 	return func(o *routerOptions) { o.invoiceTexts = s }
+}
+
+func withInvoiceFileWrites(w invoicefiles.Writes) routerOption {
+	return func(o *routerOptions) { o.invoiceFileWrites = w }
 }
 
 func withJWKSFetch(fetch func(ctx context.Context, url string) ([]byte, error)) routerOption {
@@ -1133,6 +1149,22 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 				return nil, fmt.Errorf("SCADBUDDY_CORE_AREAS names %q, which needs %s", name, seal.Variable)
 			}
 			router.Add(invoicefiles.Caller, invoicefiles.Routes(pool, blobstore.New(pool, keys, lookupEnv, tel))...)
+		case invoicefiles.UploadsArea:
+			// An invoice file's presigned upload and its commit (#9283), over the blob store in
+			// process, whose S3 secret is sealed under the KEK. Without Temporal the routes stay
+			// Python's 404, and the page sends the file to the API's multipart route.
+			if keys == nil {
+				return nil, fmt.Errorf("SCADBUDDY_CORE_AREAS names %q, which needs %s", name, seal.Variable)
+			}
+			if opts.invoiceFileWrites == nil {
+				slog.Warn("area " + invoicefiles.UploadsArea + " needs SCADBUDDY_TEMPORAL_ADDRESS; its routes are not served")
+				break
+			}
+			uploads := &invoicefiles.Uploads{Pool: pool, Blobs: blobstore.New(pool, keys, lookupEnv, tel), Writes: opts.invoiceFileWrites}
+			for _, route := range uploads.Public() {
+				public.Handle(route.Pattern, gate.Wrap(route.Route, route.Handler))
+				served = true
+			}
 		case invoiceproposal.Area:
 			// An invoice's proposal (#8774) reads the file's blob row through the blob store,
 			// whose S3 secret is sealed under the KEK, and asks Python's colour route through
