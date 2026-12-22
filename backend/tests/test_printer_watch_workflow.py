@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
@@ -55,10 +55,14 @@ class RecordingBus:
 
 class FakeLan:
     """`LanPrinter.reports` over a list of deltas, merged as the real one merges; it
-    then holds the connection open until cancelled."""
+    then holds the connection open until cancelled. With ``after_first``, the deltas past
+    the first wait until it holds."""
 
-    def __init__(self, deltas: list[dict[str, Any]]) -> None:
+    def __init__(
+        self, deltas: list[dict[str, Any]], *, after_first: Callable[[], bool] | None = None
+    ) -> None:
         self.deltas = deltas
+        self.after_first = after_first
         self.connects = 0
         self.hosts: list[str] = []
 
@@ -73,7 +77,9 @@ class FakeLan:
                 connected.set()
             fake.hosts.append(printer.host)
             merged: dict[str, Any] = {}
-            for delta in fake.deltas:
+            for index, delta in enumerate(fake.deltas):
+                if index and fake.after_first is not None:
+                    await _until(fake.after_first)
                 merged = {**merged, **delta}
                 yield LanReport(serial=printer.serial, received_at=datetime.now(UTC), print=merged)
             await asyncio.Event().wait()
@@ -178,9 +184,12 @@ async def test_reports_are_throttled_but_changes_are_not(
     reports: PrinterReportStore,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    lan = FakeLan([{"mc_percent": 1}, {"wifi_signal": "a"}, {"wifi_signal": "b"}])
-    lan.install(monkeypatch)
     pid = linked(printers)
+    lan = FakeLan(
+        [{"mc_percent": 1}, {"wifi_signal": "a"}, {"wifi_signal": "b"}],
+        after_first=lambda: reports.get(pid) is not None,
+    )
+    lan.install(monkeypatch)
     queue = f"bambuddy-{uuid.uuid4().hex[:8]}"
     watches = WatchActivities(printers, reports, cast(EventBus, RecordingBus()), write_every=3600.0)
     async with serving(client, queue, watches):
