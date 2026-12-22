@@ -62,7 +62,8 @@ def refresh_subscriber_metrics(state: AppState) -> None:
         state.metrics.event_subscriber_stopped_seq.labels(row["name"]).set(row["stopped_seq"])
 
 
-#: Seconds a local store walk answers the push for.
+#: Seconds a store usage read (the content store's aggregate or the local walk) answers
+#: the push for.
 STORE_USAGE_MAX_AGE = 60.0
 #: Seconds a walk of the piece cache answers the push for (#6354): it is a walk of
 #: the shared NFS volume in the API, 13 s or more.
@@ -70,7 +71,7 @@ CACHE_BYTES_MAX_AGE = 300.0
 
 
 async def refresh_store_metrics(state: AppState) -> None:
-    # A short push interval would otherwise walk the whole local store each time.
+    # A short push interval would otherwise read the whole store's usage each time.
     usage = await asyncio.to_thread(
         store_usage, state.store, state.config, max_age=STORE_USAGE_MAX_AGE
     )

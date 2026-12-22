@@ -39,8 +39,6 @@ const (
 var (
 	// kindID is models.py KIND_ID.
 	kindID = regexp.MustCompile(`^[a-z][a-z0-9_]{0,39}$`)
-	// unitStatus is the statuses a unit list filters by (phase 2's, and K1's ended).
-	unitStatus = regexp.MustCompile(`^(in_stock|in_service|retired|scrapped|sold|ended)$`)
 	// noNUL is api/inventory.py NO_NUL.
 	noNUL = regexp.MustCompile(`^[^\x00]*$`)
 )
@@ -63,6 +61,8 @@ func Reads(pool *pgxpool.Pool, temporal store.Temporal) []crud.Route {
 		{Method: "GET", Path: "/lots/{lot_id}", Handle: wrap(r.lot)},
 		{Method: "GET", Path: "/units/{unit_id}", Handle: wrap(r.unit)},
 		{Method: "GET", Path: "/moves", Handle: wrap(r.moveList)},
+		{Method: "GET", Path: "/move-kinds", Handle: wrap(r.moveKindList)},
+		{Method: "GET", Path: "/move-kinds/{move_kind_id}", Handle: wrap(r.moveKind)},
 	}, slices.Concat(purchasingRoutes(r), invoiceRoutes(r), shoppingRoutes(r))...)
 }
 
@@ -320,7 +320,7 @@ func (s *reads) unitList(r *http.Request, p crud.Params) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	status, err := queryText(r, "status", 20, unitStatus)
+	status, err := queryText(r, "status", 40, kindID)
 	if err != nil {
 		return nil, err
 	}
@@ -377,6 +377,24 @@ func (s *reads) unit(r *http.Request, p crud.Params) (any, error) {
 
 type moveList struct {
 	Moves []wire.Move `json:"moves"`
+}
+
+// moveKindList is GET /move-kinds (#7925): the kinds of stock move, the archived ones too
+// with archived=true, and the unit statuses.
+func (s *reads) moveKindList(r *http.Request, _ crud.Params) (any, error) {
+	archived, err := crud.QueryBool(r, "archived")
+	if err != nil {
+		return nil, err
+	}
+	return store.MoveKinds(r.Context(), s.pool, archived)
+}
+
+func (s *reads) moveKind(r *http.Request, p crud.Params) (any, error) {
+	id, err := p.Match("move_kind_id", kindID)
+	if err != nil {
+		return nil, err
+	}
+	return store.ReadMoveKind(r.Context(), s.pool, id)
 }
 
 func (s *reads) moveList(r *http.Request, _ crud.Params) (any, error) {

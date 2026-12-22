@@ -25,7 +25,7 @@ runtime (``api/components.py``).
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Query, status
+from fastapi import APIRouter, Path, Query, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
@@ -39,6 +39,7 @@ from scadbuddy.api.inventory import (
 from scadbuddy.inventory.component import InventoryDep
 from scadbuddy.inventory.core_client import operation_key, passed_through
 from scadbuddy.inventory.models import (
+    KIND_ID,
     AdjustInput,
     BreakDown,
     BreakDownInput,
@@ -46,9 +47,17 @@ from scadbuddy.inventory.models import (
     Lot,
     LotPatch,
     Move,
+    MoveIn,
+    MoveInResult,
+    MoveKindInput,
+    MoveKindList,
+    MoveKindPatch,
+    MoveOut,
+    MoveOutResult,
     ReceiveLot,
     ReceiveUnits,
     RecostResult,
+    StockMoveKind,
     TermInput,
     Unit,
     UnitPatch,
@@ -79,6 +88,16 @@ class UnitList(BaseModel):
 
 class MoveList(BaseModel):
     moves: list[Move]
+
+
+MoveKindId = Annotated[
+    str, Path(pattern=KIND_ID, description="A kind of stock move's id, such as `returned`")
+]
+_RECORD_CODES = (
+    "`move_kind_system` (a kind the code writes), `move_kind_archived`, `wrong_effect` (an in "
+    "kind on an out route, or the reverse), `move_kind_not_applicable` (its tracking or item "
+    "kinds)"
+)
 
 
 def _item(item_id: UUID) -> dict[str, str]:
@@ -369,7 +388,7 @@ async def list_units(
     inventory: InventoryDep,
     status_: Annotated[
         str | None,
-        Query(alias="status", pattern="^(in_stock|in_service|retired|scrapped|sold|ended)$"),
+        Query(alias="status", pattern=KIND_ID),
     ] = None,
 ) -> UnitList:
     read = await inventory.core.read(f"/items/{item_id}/units", params={"status": status_})
@@ -565,3 +584,240 @@ async def list_moves(
         "limit": limit,
     }
     return MoveList.model_validate(await inventory.core.read("/moves", params=params))
+
+
+# -- kinds of move (#7925) ---------------------------------------------------------------
+
+
+@router.get(
+    "/inventory/move-kinds",
+    response_model=MoveKindList,
+    summary="Kinds of stock move",
+    description=(
+        "Every kind of stock move by id, with `archived` the archived ones too, and every "
+        "status a unit can take. A `system` kind is one the code writes (`receive`, `use`, a "
+        "count's `adjust`...); the rest are recorded through the move routes. `returned` "
+        "(out: stock goes back to its supplier) and `replaced` (in: a replacement arrives) "
+        "are built in."
+    ),
+    responses=codes(_UNAVAILABLE),
+)
+async def list_move_kinds(inventory: InventoryDep, archived: bool = False) -> MoveKindList:
+    return MoveKindList.model_validate(
+        await inventory.core.read("/move-kinds", params={"archived": archived})
+    )
+
+
+@router.get(
+    "/inventory/move-kinds/{move_kind_id}",
+    response_model=StockMoveKind,
+    summary="A kind of stock move",
+    responses=codes((404, "`move_kind_not_found`"), _UNAVAILABLE),
+)
+async def get_move_kind(move_kind_id: MoveKindId, inventory: InventoryDep) -> StockMoveKind:
+    return StockMoveKind.model_validate(await inventory.core.read(f"/move-kinds/{move_kind_id}"))
+
+
+@router.post(
+    "/inventory/move-kinds",
+    response_model=StockMoveKind,
+    status_code=status.HTTP_201_CREATED,
+    summary="Add a kind of stock move",
+    description=(
+        "`effect` `out` takes stock, `in` brings it; `tracking` (lot, unit or both; both "
+        "when absent) says what it is recorded on; `kind_ids` limits it to those item kinds "
+        "and their descendants. An out kind that tracks units names the `unit_status` a unit "
+        "takes, made with `unit_status_label` when it is new. `fields` is a JSON Schema of a "
+        "move's `details`, in the subset an item kind's `attribute_schema` takes."
+    ),
+    responses=write_codes(
+        (404, "`kind_not_found` (`kind_ids`)"),
+        (409, "`move_kind_exists`"),
+        (422, "`bad_property_schema` or `bad_input`"),
+    ),
+)
+async def create_move_kind(
+    body: MoveKindInput, inventory: InventoryDep, idempotency_key: IdempotencyKey = None
+) -> JSONResponse:
+    return await forward(
+        inventory,
+        "MoveKindCreate",
+        StockMoveKind,
+        key=idempotency_key,
+        subject=f"move_kind:{body.id}",
+        body=body,
+    )
+
+
+@router.patch(
+    "/inventory/move-kinds/{move_kind_id}",
+    response_model=StockMoveKind,
+    summary="Edit a kind of stock move",
+    description=(
+        "Only what is sent changes; `kind_ids` null makes the kind apply to every item kind. "
+        "A kind's id and effect never change, and a `system` kind is not edited."
+    ),
+    responses=write_codes(
+        (404, "`move_kind_not_found` or `kind_not_found`"),
+        (409, "`move_kind_system`"),
+        (422, "`bad_property_schema` or `bad_input`"),
+    ),
+)
+async def patch_move_kind(
+    move_kind_id: MoveKindId,
+    body: MoveKindPatch,
+    inventory: InventoryDep,
+    idempotency_key: IdempotencyKey = None,
+) -> JSONResponse:
+    return await forward(
+        inventory,
+        "MoveKindUpdate",
+        StockMoveKind,
+        key=idempotency_key,
+        subject=f"move_kind:{move_kind_id}",
+        params={"move_kind_id": move_kind_id},
+        body=body,
+    )
+
+
+async def _archive_move_kind(
+    name: str, move_kind_id: str, inventory: InventoryDep, key: str | None
+) -> JSONResponse:
+    return await forward(
+        inventory,
+        name,
+        StockMoveKind,
+        key=key,
+        subject=f"move_kind:{move_kind_id}",
+        params={"move_kind_id": move_kind_id},
+    )
+
+
+@router.post(
+    "/inventory/move-kinds/{move_kind_id}/archive",
+    response_model=StockMoveKind,
+    summary="Archive a kind of stock move",
+    description="Its moves stay; it takes no new one. A `system` kind is not archived.",
+    responses=write_codes((404, "`move_kind_not_found`"), (409, "`move_kind_system`")),
+)
+async def archive_move_kind(
+    move_kind_id: MoveKindId, inventory: InventoryDep, idempotency_key: IdempotencyKey = None
+) -> JSONResponse:
+    return await _archive_move_kind("MoveKindArchive", move_kind_id, inventory, idempotency_key)
+
+
+@router.post(
+    "/inventory/move-kinds/{move_kind_id}/restore",
+    response_model=StockMoveKind,
+    summary="Restore an archived kind of stock move",
+    responses=write_codes((404, "`move_kind_not_found`"), (409, "`move_kind_system`")),
+)
+async def restore_move_kind(
+    move_kind_id: MoveKindId, inventory: InventoryDep, idempotency_key: IdempotencyKey = None
+) -> JSONResponse:
+    return await _archive_move_kind("MoveKindRestore", move_kind_id, inventory, idempotency_key)
+
+
+@router.post(
+    "/inventory/lots/{lot_id}/moves",
+    response_model=MoveOutResult,
+    summary="Record an out move of a lot",
+    description=(
+        "A move of an `out` kind (`returned`, or one people added) that takes `qty` of the "
+        "lot (all it has on hand when absent) at the lot's cost. `at` back-dates it, never "
+        "before the lot's last move; `details` are the kind's fields."
+    ),
+    responses=write_codes(
+        (404, "`lot_not_found` or `move_kind_not_found`"),
+        (409, f"`lot_empty`, {_RECORD_CODES} or {_ITEM_CODES}"),
+        (422, "`bad_quantity`, `bad_move_details` or `bad_input`"),
+    ),
+)
+async def record_lot_move(
+    lot_id: UUID,
+    body: MoveOut,
+    inventory: InventoryDep,
+    idempotency_key: IdempotencyKey = None,
+) -> JSONResponse:
+    return await forward(
+        inventory,
+        "LotMove",
+        MoveOutResult,
+        key=idempotency_key,
+        subject=f"lot:{lot_id}",
+        params={"lot_id": str(lot_id)},
+        body=body,
+    )
+
+
+@router.post(
+    "/inventory/units/{unit_id}/moves",
+    response_model=MoveOutResult,
+    summary="Record an out move of a unit",
+    description=(
+        "A move of an `out` kind that takes the unit, in stock, out of stock (-1 at its "
+        "cost) and gives it the kind's `unit_status` (`returned` for `returned`). It takes "
+        "no `qty`. `at` back-dates it, never before the unit's last move. The unit comes "
+        "back in stock through `POST /inventory/units/{unit_id}/status`."
+    ),
+    responses=write_codes(
+        (404, "`unit_not_found` or `move_kind_not_found`"),
+        (409, f"`unit_not_in_stock`, `unit_installed`, {_RECORD_CODES} or {_ITEM_CODES}"),
+        (422, "`bad_move_details` or `bad_input`"),
+    ),
+)
+async def record_unit_move(
+    unit_id: UUID,
+    body: MoveOut,
+    inventory: InventoryDep,
+    idempotency_key: IdempotencyKey = None,
+) -> JSONResponse:
+    return await forward(
+        inventory,
+        "UnitMove",
+        MoveOutResult,
+        key=idempotency_key,
+        subject=f"unit:{unit_id}",
+        params={"unit_id": str(unit_id)},
+        body=body,
+    )
+
+
+@router.post(
+    "/inventory/items/{item_id}/moves",
+    response_model=MoveInResult,
+    status_code=status.HTTP_201_CREATED,
+    summary="Bring stock in with a move of a configured kind",
+    description=(
+        "A move of an `in` kind (`replaced`, or one people added). An item counted in lots "
+        "gets a new lot of `qty`; one counted in units gets `count` new units (one when "
+        "absent), or one per `replaces_unit_ids`. The new stock has origin `move`. Stock it "
+        "replaces (the item's own: `replaces_lot_id`, `replaces_unit_ids`) gives its cost "
+        "and place, so a like-for-like swap keeps the stock's value; else `unit_cost_minor`, "
+        "in the shop currency, or a cost unknown. `at` back-dates it, at most a day ahead."
+    ),
+    responses=write_codes(
+        (
+            404,
+            "`item_not_found`, `lot_not_found`, `unit_not_found`, `location_not_found` or "
+            "`move_kind_not_found`",
+        ),
+        (409, f"{_RECORD_CODES} or {_ITEM_CODES}"),
+        (422, "`bad_quantity`, `bad_move_details` or `bad_input`"),
+    ),
+)
+async def record_item_move(
+    item_id: UUID,
+    body: MoveIn,
+    inventory: InventoryDep,
+    idempotency_key: IdempotencyKey = None,
+) -> JSONResponse:
+    return await forward(
+        inventory,
+        "ItemMove",
+        MoveInResult,
+        key=idempotency_key,
+        subject=f"item:{item_id}",
+        params=_item(item_id),
+        body=body,
+    )

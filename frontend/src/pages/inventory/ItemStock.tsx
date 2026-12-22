@@ -21,7 +21,7 @@ import { Money } from '../../components/inventory/purchasing/Money'
 import { useLineInvoices } from '../../components/inventory/purchasing/useLineInvoices'
 import { activityHref, failed, usePress } from './usePress'
 import { placeName, usePlaces, type Place } from './places'
-import { arrivedAt, dayStart, dayText, dayValue, dec, foreignCostShown, majorToMinor, minorShown, minorToMajor, packCost, pricedOffer, qtyText, SETTABLE_STATUSES, STATUS_LABELS, unitLabel, valueText } from './format'
+import { arrivedAt, dayStart, dayText, dayValue, dec, foreignCostShown, majorToMinor, minorShown, minorToMajor, packCost, pricedOffer, qtyText, idText, isSettable, SETTABLE_STATUSES, STATUS_LABELS, statusText, unitLabel, valueText } from './format'
 
 
 /** A typed unit cost may keep four places past the currency's own. */
@@ -743,9 +743,9 @@ function UnitStatusCell({ unit, label, onChanged, onError }: { unit: Unit; label
 
   return (
     <div className="flex flex-col gap-1">
-      <Select value={unit.status} onValueChange={(next) => void status(next as SettableStatus)}>
+      <Select value={isSettable(unit.status) ? unit.status : ''} onValueChange={(next) => void status(next as SettableStatus)}>
         <SelectTrigger size="sm" aria-label={`Status of ${label}`} className="w-36">
-          <SelectValue />
+          <SelectValue placeholder={statusText(unit.status)} />
         </SelectTrigger>
         <SelectContent position="popper">
           {SETTABLE_STATUSES.map((value) => (
@@ -810,9 +810,11 @@ function ReceiveUnitsForm({ item, money, places, onDone }: { item: Item; money: 
 const LOT_NOTES: Partial<Record<Lot['origin'], string>> = {
   adjustment: 'Opened by a count or a shortfall',
   break_down: 'From a broken-down lot',
+  move: 'Brought in by a move',
 }
 
-const MOVE_LABELS: Record<Move['kind'], string> = {
+/** The built-in kinds' labels; a kind people added reads by its id (#7925). */
+const MOVE_LABELS: Record<string, string> = {
   receive: 'Received',
   use: 'Used',
   return: 'Returned',
@@ -823,6 +825,8 @@ const MOVE_LABELS: Record<Move['kind'], string> = {
   retire: 'Retired',
   scrap: 'Scrapped',
   break_down: 'Broken down',
+  returned: 'Returned to supplier',
+  replaced: 'Replacement received',
 }
 
 /** The item's newest stock moves, each with the cost it was written at (a snapshot, D14). */
@@ -834,7 +838,7 @@ export function MovesTable({ moves, uom, money }: { moves: Move[]; uom: string; 
       header: 'Move',
       cell: (m) => (
         <span className="flex flex-wrap items-center gap-1">
-          {MOVE_LABELS[m.kind]}
+          {MOVE_LABELS[m.kind] ?? idText(m.kind)}
           {m.needs_review && <Badge variant="destructive">Check</Badge>}
         </span>
       ),

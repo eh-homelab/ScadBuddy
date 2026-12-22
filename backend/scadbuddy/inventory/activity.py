@@ -32,6 +32,13 @@ LABELS: dict[str, str] = {
     "GiveBack": "Give parts back",
     "Recost": "Re-cost a lot",
     "Repoint": "Move stock to a merged entity",
+    "MoveKindCreate": "Add a kind of stock move",
+    "MoveKindUpdate": "Edit a kind of stock move",
+    "MoveKindArchive": "Archive a kind of stock move",
+    "MoveKindRestore": "Restore a kind of stock move",
+    "LotMove": "Record a move of a lot",
+    "UnitMove": "Record a move of a unit",
+    "ItemMove": "Bring stock in",
 }
 
 #: Each subject's page (`frontend/src/lib/inventoryLinks.ts`): a lot's sends its item's.
