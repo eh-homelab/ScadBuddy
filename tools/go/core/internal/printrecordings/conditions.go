@@ -145,7 +145,7 @@ func getConditions(r *http.Request, pool *pgxpool.Pool) (any, error) {
 type ConditionsOptions struct {
 	// Batch is the most recordings one pass keeps; 20 when 0.
 	Batch int
-	// Poll is how long RunConditions waits after a short pass or an error; 30 s when 0.
+	// Poll is how long RunConditions waits after a short pass; 30 s when 0.
 	Poll time.Duration
 }
 
@@ -333,7 +333,7 @@ func readAMS(ctx context.Context, tx pgx.Tx, printer string, start, end time.Tim
 				WHERE sensor_id = s.id AND at >= $2 AND at <= $3)) r
 		WHERE s.source = 'ams' AND s.printer_id = $1::uuid
 			AND (s.archived_at IS NULL OR s.archived_at >= $2)
-		ORDER BY s.ams_id, s.kind, r.at`, printer, from, end)
+		ORDER BY s.ams_id, s.kind, r.at, s.archived_at IS NULL, s.id`, printer, from, end)
 	if err != nil {
 		return AMS{}, err
 	}
@@ -387,6 +387,8 @@ func readAMS(ctx context.Context, tx pgx.Tx, printer string, start, end time.Tim
 		u := Unit{AmsID: id}
 		// The unit's name is the place of its newest reading, humidity's on a tie: a unit's
 		// sensors can hang off different places (an archived place and its replacement).
+		// Of one kind's readings at the same time, a live sensor's comes last (the ORDER BY), so
+		// its place names the unit.
 		var namedAt time.Time
 		for _, f := range []struct {
 			kind string
