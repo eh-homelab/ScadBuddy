@@ -720,7 +720,8 @@ _KindIDs = list[Annotated[str, Field(pattern=KIND_ID)]]
 class MoveKindInput(BaseModel):
     """A new kind of move. An `out` kind that tracks units names the `unit_status` a unit
     takes; a status that does not exist yet is made, labelled `unit_status_label` (the
-    kind's label when absent)."""
+    kind's label when absent). A label for a status that exists renames it; a built-in
+    status keeps its label (`bad_input`)."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -742,7 +743,9 @@ class MoveKindInput(BaseModel):
 class MoveKindPatch(BaseModel):
     """A kind's change: an absent field keeps its value; `kind_ids` null makes the kind
     apply to every item kind; `unit_status` null drops its unit status, which an out kind
-    that tracks units refuses (`bad_input`). A kind's id and effect never change."""
+    that tracks units refuses (`bad_input`). `unit_status_label` needs `unit_status`
+    (`bad_input`) and renames that status as on a create. A kind's id and effect never
+    change."""
 
     model_config = ConfigDict(extra="forbid")
 

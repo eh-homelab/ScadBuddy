@@ -131,8 +131,9 @@ func checkKindIDs(ctx context.Context, tx pgx.Tx, ids []string) error {
 	return nil
 }
 
-// unitStatus makes sure the status id exists, made with label when it does not, and
-// refuses a status a unit keeps in stock with.
+// unitStatus makes sure the status id exists, made with label (else fallback) when it does
+// not, and refuses a status a unit keeps in stock with. A label given for a status that
+// exists renames it; a builtin status keeps its label (bad_input).
 func unitStatus(ctx context.Context, tx pgx.Tx, id string, label *string, fallback string) error {
 	if !slugText.MatchString(id) {
 		return badInput("a unit status is a slug, ^[a-z][a-z0-9_]{0,39}$, not %q", id)
@@ -140,16 +141,31 @@ func unitStatus(ctx context.Context, tx pgx.Tx, id string, label *string, fallba
 	if slices.Contains(stayInStock, id) {
 		return badInput("a unit that leaves stock cannot take the status %s", id)
 	}
-	name := fallback
-	if label != nil {
-		if err := checkLabel(*label); err != nil {
-			return err
-		}
-		name = *label
+	if label == nil {
+		_, err := tx.Exec(ctx, `INSERT INTO stock_unit_statuses (id, label) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING`,
+			id, fallback)
+		return err
 	}
-	_, err := tx.Exec(ctx, `INSERT INTO stock_unit_statuses (id, label) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING`,
-		id, name)
-	return err
+	if err := checkLabel(*label); err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, `INSERT INTO stock_unit_statuses (id, label) VALUES ($1, $2)
+		ON CONFLICT (id) DO UPDATE SET label = EXCLUDED.label WHERE NOT stock_unit_statuses.builtin`, id, *label)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() > 0 {
+		return nil
+	}
+	// A built-in status: its own label sent again changes nothing.
+	var stored string
+	if err := tx.QueryRow(ctx, `SELECT label FROM stock_unit_statuses WHERE id = $1`, id).Scan(&stored); err != nil {
+		return err
+	}
+	if stored == *label {
+		return nil
+	}
+	return badInput("the unit status %s is built in; its label is not changed", id)
 }
 
 // noUnitStatus is the refusal of a unit status on a kind that tracks no units.
@@ -179,6 +195,9 @@ func noJSON(raw json.RawMessage) bool {
 // CreateMoveKind is POST /inventory/move-kinds: a kind people record. Refusals: bad_input,
 // bad_property_schema (fields), kind_not_found (kind_ids), move_kind_exists.
 func CreateMoveKind(ctx context.Context, tx pgx.Tx, in wire.MoveKindInput) (wire.MoveKind, error) {
+	if in.UnitStatusLabel != nil && in.UnitStatus == nil {
+		return wire.MoveKind{}, badInput("unit_status_label labels the unit_status the kind names; name it too")
+	}
 	if !slugText.MatchString(in.ID) {
 		return wire.MoveKind{}, badInput("a move kind's id is a slug, ^[a-z][a-z0-9_]{0,39}$, not %q", in.ID)
 	}
@@ -259,6 +278,9 @@ func UpdateMoveKind(ctx context.Context, tx pgx.Tx, id string, patch wire.MoveKi
 			return wire.MoveKind{}, err
 		}
 		k.Fields = patch.Fields
+	}
+	if patch.UnitStatusLabel != nil && patch.UnitStatus.Value == nil {
+		return wire.MoveKind{}, badInput("unit_status_label labels the unit_status the patch names; name it too")
 	}
 	if patch.UnitStatus.Value != nil && !slices.Contains(k.Tracking, "unit") {
 		return wire.MoveKind{}, badInput(noUnitStatus)

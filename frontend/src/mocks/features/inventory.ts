@@ -1543,6 +1543,7 @@ export const handlers = [
   http.patch(`${B}/move-kinds/:id`, async ({ request, params: p }) => {
     const input = await body<S['MoveKindPatch']>(request, 'patchMoveKind')
     return answer(request, () => {
+      if (input.unit_status_label != null && input.unit_status == null) throw new Refused(422, 'bad_input', 'unit_status_label labels the unit_status the patch names; name it too')
       const kind = editableMoveKind(String(p.id))
       if (input.label != null) kind.label = input.label
       if (input.tracking != null) kind.tracking = input.tracking
@@ -1653,14 +1654,23 @@ function editableMoveKind(kindId: string): S['StockMoveKind'] {
   return kind
 }
 
-/** The status an out kind that tracks units gives, made from its label when it is new. */
+/**
+ * The status an out kind that tracks units gives, as Go's `store/move_kinds.go` `unitStatus`
+ * answers: a label makes a new status or renames one that exists, and a built-in status keeps
+ * its own label.
+ */
 function kindStatus(kind: S['StockMoveKind'], status: string | null | undefined, label: string | null | undefined): string | null {
+  if (label != null && !status) throw new Refused(422, 'bad_input', 'unit_status_label labels the unit_status the kind names; name it too')
   if (kind.effect !== 'out' || !kind.tracking.includes('unit')) return null
   if (!status) throw new Refused(422, 'bad_input', 'an out kind that tracks units names the unit_status a unit takes')
   if (status === 'in_stock' || status === 'in_service') throw new Refused(422, 'bad_input', `a unit that leaves stock is not ${status}`)
-  if (!inventoryMock.unitStatuses.some((s) => s.id === status)) {
+  const known = inventoryMock.unitStatuses.find((s) => s.id === status)
+  if (!known) {
     if (!label) throw new Refused(422, 'bad_input', `a new unit status needs unit_status_label: ${status}`)
     inventoryMock.unitStatuses.push({ id: status, label, builtin: false })
+  } else if (label != null && label !== known.label) {
+    if (known.builtin) throw new Refused(422, 'bad_input', `the unit status ${status} is built in; its label is not changed`)
+    known.label = label
   }
   return status
 }

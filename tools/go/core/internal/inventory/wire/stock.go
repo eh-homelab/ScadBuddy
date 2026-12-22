@@ -105,7 +105,8 @@ type MoveKindInput struct {
 
 // MoveKindPatch is models.py MoveKindPatch: an absent field keeps its value; kind_ids null
 // makes the kind apply to every item kind; unit_status null drops the kind's unit status,
-// which an out kind that tracks units refuses (bad_input).
+// which an out kind that tracks units refuses (bad_input). UnitStatusLabel needs
+// UnitStatus, and renames that status when it exists and is not builtin.
 type MoveKindPatch struct {
 	Label           *string         `json:"label,omitempty"`
 	Tracking        []string        `json:"tracking,omitempty"`
