@@ -13,7 +13,7 @@ import (
 
 // TestTheLabelConditionsArePolledOnTemporal starts a Temporal dev server, a fake CUPS server
 // and core with the area label-printing (#9037): core starts the watch, and its worker stores
-// the conditions of a paused queue.
+// the condition of a stopped queue, which CUPS also says is paused.
 func TestTheLabelConditionsArePolledOnTemporal(t *testing.T) {
 	cli := temporalCLI(t)
 	setWorkerRetry(t, 100*time.Millisecond)
@@ -55,8 +55,8 @@ func TestTheLabelConditionsArePolledOnTemporal(t *testing.T) {
 		"SCADBUDDY_TEMPORAL_TASK_QUEUE_LABEL_PRINTING": "label-printing-test",
 	})
 
-	waitForNone(t, pool, `SELECT CASE WHEN count(*) = 2 THEN 0 ELSE 1 END FROM label_print_conditions
-		WHERE server = 'default' AND queue = 'Zebra' AND kind IN ('paused', 'queue_stopped')`)
+	waitForNone(t, pool, `SELECT CASE WHEN array_agg(kind ORDER BY kind) = ARRAY['queue_stopped'] THEN 0 ELSE 1 END
+		FROM label_print_conditions WHERE server = 'default' AND queue = 'Zebra'`)
 	d, err := c.DescribeWorkflowExecution(ctx, labelprint.WatchID(labelprint.StoredServer), "")
 	if err != nil {
 		t.Fatal(err)
