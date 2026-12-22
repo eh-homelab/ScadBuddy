@@ -710,9 +710,9 @@ func inUnits(ctx context.Context, tx pgx.Tx, item wire.Item, k wire.MoveKind, in
 				return wire.MoveInResult{}, badInput("replaces_unit_ids names each unit once: %s", id)
 			}
 			r := replacedUnit{id: &id}
-			var owner, costText string
-			err := tx.QueryRow(ctx, `SELECT item_id::text, name, cost_minor::text, cost_unknown, location_id::text
-				FROM stock_units WHERE id = $1::uuid FOR UPDATE`, id).Scan(&owner, &r.name, &costText, &r.unknown, &r.place)
+			var owner, costText, status string
+			err := tx.QueryRow(ctx, `SELECT item_id::text, name, cost_minor::text, cost_unknown, location_id::text, status
+				FROM stock_units WHERE id = $1::uuid FOR UPDATE`, id).Scan(&owner, &r.name, &costText, &r.unknown, &r.place, &status)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return wire.MoveInResult{}, unitNotFound(id)
 			}
@@ -732,6 +732,10 @@ func inUnits(ctx context.Context, tx pgx.Tx, item wire.Item, k wire.MoveKind, in
 			if !left {
 				return wire.MoveInResult{}, moveKindRefused("not_replaceable",
 					"the unit did not leave with a move of a configured kind: "+id)
+			}
+			if status == "in_stock" {
+				return wire.MoveInResult{}, moveKindRefused("not_replaceable",
+					"the unit is in stock again: "+id)
 			}
 			r.cost = numeric(costText)
 			news = append(news, r)
