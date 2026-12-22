@@ -130,10 +130,51 @@ describe('RefillGroups (#9452)', () => {
 
     server.use(http.get('*/api/v1/printers/:id/refill', () => HttpResponse.json({ detail: 'down' }, { status: 503 })))
     vi.mocked(getPrinterRefill).mockClear()
-    const changed = { ...view, units: view.units.map((u, i) => (i === 0 ? { ...u, humidity: 99 } : u)) }
+    const changed = { ...view, units: view.units.map((u, i) => (i === 0 ? { ...u, slots: u.slots.map((s, j) => (j === 1 ? { ...s, material: 'ASA-CF' } : s)) } : u)) }
     shown.rerender(<RefillGroups printerId={H2C} view={changed} />)
     await refillAnswered()
     expect(vi.mocked(getPrinterRefill)).toHaveBeenCalledTimes(1)
     expect(screen.getByRole('group', { name: 'Auto-refill' })).toBeInTheDocument()
+  })
+
+  it('reads nothing when only the sensors or a slot’s remain move, and once when a slot’s material changes', async () => {
+    setLanLinked(H2C)
+    const view = await api.printerAms(H2C)
+    const shown = renderPage(<RefillGroups printerId={H2C} view={view} />)
+    await screen.findByRole('group', { name: 'Auto-refill' })
+    const reads = refillReads()
+    const sensed = {
+      ...view,
+      units: view.units.map((u) => ({ ...u, humidity: 7, humidity_level: 1, temp: 41.5, slots: u.slots.map((s) => ({ ...s, remain: 3 })) })),
+    }
+    shown.rerender(<RefillGroups printerId={H2C} view={sensed} />)
+    await act(async () => {})
+    expect(refillReads()).toBe(reads)
+
+    vi.mocked(getPrinterRefill).mockClear()
+    const refilled = { ...sensed, units: sensed.units.map((u, i) => (i === 0 ? { ...u, slots: u.slots.map((s, j) => (j === 0 ? { ...s, material: 'ASA-CF' } : s)) } : u)) }
+    shown.rerender(<RefillGroups printerId={H2C} view={refilled} />)
+    await refillAnswered()
+    expect(vi.mocked(getPrinterRefill)).toHaveBeenCalledTimes(1)
+    expect(refillReads()).toBe(reads + 1)
+  })
+
+  it('keeps no groups of the last printer when a read fails after the printer changed', async () => {
+    setLanLinked(H2C)
+    const view = await api.printerAms(H2C)
+    const other = '0b5f2a1e-0000-4000-8000-00000000abcd'
+    const shown = renderPage(<RefillGroups printerId={H2C} view={view} />)
+    await screen.findByRole('group', { name: 'Auto-refill' })
+
+    server.use(http.get('*/api/v1/printers/:id/refill', () => HttpResponse.json({ detail: 'down' }, { status: 503 })))
+    vi.mocked(getPrinterRefill).mockClear()
+    shown.rerender(<RefillGroups printerId={other} view={view} />)
+    await refillAnswered()
+    expect(screen.queryByRole('group', { name: 'Auto-refill' })).toBeNull()
+    // Back on the first printer, whose read fails too: its groups were dropped with the change.
+    vi.mocked(getPrinterRefill).mockClear()
+    shown.rerender(<RefillGroups printerId={H2C} view={view} />)
+    await refillAnswered()
+    expect(screen.queryByRole('group', { name: 'Auto-refill' })).toBeNull()
   })
 })

@@ -27,6 +27,21 @@ function chipOf(slot: RefillSlot, view: AmsView): Chip {
   }
 }
 
+/**
+ * What of the units a printer's refill groups follow: each unit's id, and each slot's id, its
+ * fill (`filled`, `material`, `colour`, `preset_id`, the tray's filament id) and whether it is
+ * loaded. A unit's sensors and a slot's `remain` move on every poll and change no group, so they
+ * are left out.
+ */
+function unitsKey(view: AmsView): string {
+  return JSON.stringify(
+    view.units.map((unit) => [
+      unit.ams_id,
+      unit.slots.map((slot) => [slot.tray_id, slot.filled, slot.material, slot.colour, slot.preset_id, slot.loaded]),
+    ]),
+  )
+}
+
 interface Shown {
   key: string
   chips: Chip[]
@@ -56,16 +71,16 @@ function shownGroups(groups: RefillGroup[], view: AmsView): Shown[] {
 /**
  * #9452 — a printer's AMS auto-refill groups under its slots: which slots take over from each
  * other when a spool runs out (in the order of use on `refill_info` firmware), and whether
- * auto-refill is on. Read from Go core's `GET /printers/{id}/refill` each time the card's AMS
- * units change (`unitsKey`), not on every new view object a poll hands the card. Nothing shows
- * while it loads, when core does not serve the area, when the first read fails, or when no
- * group has two slots; a later failed read keeps the last answer shown. It sends no printer
- * command.
+ * auto-refill is on. Read from Go core's `GET /printers/{id}/refill` each time a field of the
+ * card's AMS units that the groups follow changes (`unitsKey`), not on every new view a poll
+ * hands the card. Nothing shows while it loads, when core does not serve the area, when the
+ * first read for this printer fails, or when no group has two slots; a later failed read for
+ * the same printer keeps the last answer shown. It sends no printer command.
  */
 export function RefillGroups({ printerId, view }: { printerId: string; view: AmsView }) {
   const [refill, setRefill] = useState<{ id: string; answer: PrinterRefill } | null>(null)
   const headingId = useId()
-  const unitsKey = JSON.stringify(view.units)
+  const units = unitsKey(view)
   useEffect(() => {
     const abort = new AbortController()
     getPrinterRefill(printerId, abort.signal)
@@ -76,7 +91,7 @@ export function RefillGroups({ printerId, view }: { printerId: string; view: Ams
         if (!abort.signal.aborted) setRefill((last) => (last?.id === printerId ? last : null))
       })
     return () => abort.abort()
-  }, [printerId, unitsKey])
+  }, [printerId, units])
 
   const answer = refill?.id === printerId ? refill.answer : null
   if (!answer) return null

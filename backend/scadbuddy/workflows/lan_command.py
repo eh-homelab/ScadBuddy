@@ -3,8 +3,8 @@
 
 The API starts it on the ``bambuddy`` queue and waits (`execute_lan_commands`): the
 K-profile and AMS slot routes and the RFID override reconcile. Go core's auto-refill switch
-starts it the same way (#9452, `tools/go/core/internal/printerrefill` `set.go`). A route waits at most
-`LAN_ROUTE_WAIT_S` and then answers 202 with the run's workflow id, which
+starts it the same way (#9452, `tools/go/core/internal/printerrefill` `set.go`). A route
+waits at most `LAN_ROUTE_WAIT_S` and then answers 202 with the run's workflow id, which
 `read_lan_commands` reads back (P27). It runs ``lan_command``
 (`printers/print_activities.py` `LanActivities`) once per command, in order, each tried
 once, and the first failure ends the run with it. The workflow id is
