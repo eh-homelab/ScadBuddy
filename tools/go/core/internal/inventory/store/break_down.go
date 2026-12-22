@@ -179,7 +179,9 @@ func restTaker(parts, shares []*big.Rat) int {
 
 // shareOut is each content's unit cost of total: its share of total over its quantity, in six
 // places, but the rest taker's, which is what the others' amounts leave of total's, over its
-// quantity.
+// quantity. A content whose amount would pass what the ones before it left (a tiny total over
+// many contents, each rounded up) takes the highest cost whose amount fits, so the rest is
+// never below 0.
 func shareOut(total *big.Rat, parts, shares []*big.Rat, weights *big.Rat, rest int) ([]*big.Rat, error) {
 	left, err := amount(big.NewRat(1, 1), total)
 	if err != nil {
@@ -197,13 +199,24 @@ func shareOut(total *big.Rat, parts, shares []*big.Rat, weights *big.Rat, rest i
 		if err != nil {
 			return nil, err
 		}
+		if a.Cmp(left) > 0 {
+			costs[i] = floorSix(new(big.Rat).Quo(left, parts[i]))
+			for a, _ = amount(parts[i], costs[i]); a.Cmp(left) > 0; a, _ = amount(parts[i], costs[i]) {
+				costs[i].Sub(costs[i], millionth)
+			}
+		}
 		left.Sub(left, a)
-	}
-	if left.Sign() < 0 {
-		left.SetInt64(0)
 	}
 	costs[rest] = six(left.Quo(left, parts[rest]))
 	return costs, nil
+}
+
+var millionth = big.NewRat(1, 1_000_000)
+
+// floorSix is r, at least 0, rounded down to six places.
+func floorSix(r *big.Rat) *big.Rat {
+	n := new(big.Int).Mul(r.Num(), big.NewInt(1_000_000))
+	return new(big.Rat).SetFrac(n.Quo(n, r.Denom()), big.NewInt(1_000_000))
 }
 
 // checkBreakDown checks the input's shape: 1 to breakDownContentsMax contents, each with an

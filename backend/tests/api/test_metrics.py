@@ -13,11 +13,14 @@ from fastapi.testclient import TestClient
 from scadbuddy.api import metrics as api_metrics
 from scadbuddy.api.deps import STATE_ATTR, AppState
 from scadbuddy.api.limits import MAX_TEXT_BODY_BYTES
-from scadbuddy.api.metrics import refresh_asset_metrics
+from scadbuddy.api.metrics import refresh_asset_metrics, refresh_store_metrics
 from scadbuddy.core.metrics import Metrics
 from scadbuddy.filament.component import FILAMENT
 from scadbuddy.filament.metrics_models import Snapshot
 from scadbuddy.library.assets import AssetStore
+from scadbuddy.store.cache import CachedBlobStore
+from scadbuddy.store.content import ContentStore
+from scadbuddy.store.local import LocalBlobStore
 from tests.api.conftest import wait_for_job
 from tests.conftest import PgPool
 from tests.support.costing import install_go_rule
@@ -42,6 +45,25 @@ def test_an_upload_store_outage_keeps_the_last_gauges(
     refresh_asset_metrics(state)
     assert "scadbuddy_assets_stored 7.0" in exposition(metrics.registry)
     assert "could not read the upload store's usage" in caplog.text
+
+
+async def test_a_push_during_the_first_store_read_skips_only_the_usage_gauges(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The piece cache's size does not depend on the store's usage."""
+    metrics = Metrics()
+    metrics.store_blobs.set(7)
+    (tmp_path / "piece").mkdir()
+    (tmp_path / "piece" / "m").write_bytes(b"12345")
+    content = cast(ContentStore, SimpleNamespace(name="local"))
+    blobs = CachedBlobStore(LocalBlobStore(tmp_path), content, max_bytes=1 << 30, min_age=0)
+    monkeypatch.setattr(api_metrics, "store_usage", lambda *_, **__: None)
+    store = SimpleNamespace(blobs=blobs)
+    state = cast(AppState, SimpleNamespace(store=store, config=None, metrics=metrics))
+    await refresh_store_metrics(state)
+    text = exposition(metrics.registry)
+    assert "scadbuddy_store_blobs 7.0" in text
+    assert "scadbuddy_worker_cache_bytes 5.0" in text
 
 
 def test_the_push_carries_the_build_and_the_queue(client: TestClient) -> None:
