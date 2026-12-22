@@ -50,7 +50,8 @@ type PollResult struct {
 }
 
 // pollOptions try a failed read again with a backoff and no limit of attempts: a CUPS server
-// that does not answer keeps the stored set as it was until it answers.
+// that does not answer keeps the stored set until no poll has seen a condition for StaleAfter,
+// when Poll drops it (DropStale).
 var pollOptions = workflow.ActivityOptions{
 	StartToCloseTimeout: 30 * time.Second,
 	RetryPolicy: &temporal.RetryPolicy{
@@ -86,7 +87,7 @@ func Watch(ctx workflow.Context, in WatchInput) error {
 func (s *Service) Activity(ctx context.Context, in PollInput) (PollResult, error) {
 	n, changed, err := s.Poll(ctx, in.Server, time.Now())
 	if err != nil {
-		slog.WarnContext(ctx, "the label printers' conditions could not be read; the stored set stays",
+		slog.WarnContext(ctx, "the label printers' conditions could not be read; the stored set stays, less the conditions older than StaleAfter",
 			"server", in.Server, "error", err)
 		return PollResult{}, err
 	}
