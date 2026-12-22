@@ -1543,6 +1543,7 @@ export const handlers = [
   http.patch(`${B}/move-kinds/:id`, async ({ request, params: p }) => {
     const input = await body<S['MoveKindPatch']>(request, 'patchMoveKind')
     return answer(request, () => {
+      if (input.unit_status_label != null && input.unit_status == null) throw new Refused(422, 'bad_input', 'unit_status_label labels the unit_status the patch names; name it too')
       const kind = editableMoveKind(String(p.id))
       if (input.label != null) kind.label = input.label
       if (input.tracking != null) kind.tracking = input.tracking
