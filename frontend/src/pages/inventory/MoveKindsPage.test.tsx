@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { resetMockState } from '../../mocks/handlers'
 import { inventoryMock } from '../../mocks/features/inventory'
 import { renderPage } from '../../test/utils'
-import { choose } from '../../test/select'
+import { choose, optionsOf } from '../../test/select'
 import { MoveKindsPage } from './MoveKindsPage'
 import { idFrom } from './moveKinds'
 
@@ -58,7 +58,13 @@ describe('MoveKindsPage (#7925)', () => {
     await user.click(screen.getByRole('button', { name: 'Edit Returned to supplier' }))
     const form = screen.getByRole('form', { name: 'Edit Returned to supplier' })
     expect(within(form).queryByRole('combobox', { name: 'It' })).toBeNull()
-    await choose(user, within(form).getByRole('combobox', { name: 'A unit becomes' }), 'Scrapped')
+    const becomes = within(form).getByRole('combobox', { name: 'A unit becomes' })
+    // Core refuses a status that keeps a unit in stock as an out kind's.
+    const offered = await optionsOf(user, becomes)
+    expect(offered).toContain('Scrapped')
+    expect(offered).not.toContain('In stock')
+    expect(offered).not.toContain('In service')
+    await choose(user, becomes, 'Scrapped')
     await user.click(within(form).getByRole('button', { name: 'Save kind of move' }))
     await waitFor(() => expect(bodyOf('patchMoveKind')).toHaveLength(1))
     const sent = bodyOf('patchMoveKind')[0] as Record<string, unknown>

@@ -137,9 +137,11 @@ function CommonFields({ id, draft, kinds, dayLabel }: { id: string; draft: Retur
 /** A kind's detail that names a supplier by id (`returned`'s), picked from the suppliers. */
 const SUPPLIER_KEY = 'supplier_id'
 
+/** The schema with the supplier left out of its properties and its required keys: the select below asks for it. */
 function withoutSupplier(schema: Record<string, unknown>): Record<string, unknown> {
   const { [SUPPLIER_KEY]: _, ...rest } = propertiesOf(schema)
-  return { ...schema, properties: rest }
+  const required = Array.isArray(schema.required) ? schema.required.filter((key) => key !== SUPPLIER_KEY) : undefined
+  return { ...schema, properties: rest, ...(required ? { required } : {}) }
 }
 
 function SupplierSelect({ id, value, onChange }: { id: string; value: string | undefined; onChange: (id: string | undefined) => void }) {
