@@ -451,7 +451,9 @@ invoice, in the list's order:
    and the run has no grant, so a person approves each amend too.
 6. **The mark.** After an amend, the flow takes `Not filament:` and the spaces after it off
    the start of the invoice's note with `invoice_upsert`, which takes a confirmed invoice's
-   note. The rest of the note stays, and a note with nothing left becomes null. The review
+   note. It reads the note again just before that write, so an edit made while a person
+   answered the questions is kept. The rest of the note stays, and a note with nothing left
+   becomes null. The review
    then lists the invoice only when its header is still off its lines.
 
 The run's `result_value.invoices` has one entry for each listed invoice: `outcome`
@@ -460,7 +462,8 @@ The run's `result_value.invoices` has one entry for each listed invoice: `outcom
 `invoice_not_reconciled`), `failed`, or `unknown`, with a `reason`. A refused amend, or a
 failure of one invoice, ends that invoice's part only. An amend with no answer is not sent
 again: the flow reads the invoice, and the outcome is `amended` when the new lines stand at the
-positions the amend gave them, each with its SKU (else its description), else `unknown`. When the note's write fails, the outcome stays `amended` and the `reason` is
+positions the amend gave them, each with its SKU (else its description), else `unknown`.
+When the note's read or write fails, the outcome stays `amended` and the `reason` is
 `note_kept:` with the failure's text; the invoice stays on the list, and a later run skips it
 with `nothing_to_add`.
 

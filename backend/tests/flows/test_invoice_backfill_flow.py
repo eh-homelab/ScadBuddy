@@ -336,8 +336,12 @@ def test_an_amended_invoices_note_loses_the_mark_and_keeps_the_rest() -> None:
     host = _Host([_invoice(FIRST, 4)], [GIFT, YES])
     assert _outcomes(host.run()) == [("amended", None)]
     assert host.args("invoice_upsert") == [{"invoice_id": FIRST, "fields": {"note": "the refills"}}]
-    # The note's write comes after the amend.
-    assert [name for name, _ in host.calls][-2:] == ["invoice_amend", "invoice_upsert"]
+    # The note is read again after the amend, then written.
+    assert [name for name, _ in host.calls][-3:] == [
+        "invoice_amend",
+        "invoice_get",
+        "invoice_upsert",
+    ]
 
 
 def test_a_note_that_is_only_the_mark_becomes_null() -> None:
@@ -379,6 +383,23 @@ def test_a_failed_note_write_leaves_the_amend_and_says_so() -> None:
     ]
     assert result["invoices"][0]["added"] == [5, 6]
     assert len(host.args("invoice_amend")) == 2
+
+
+def test_the_mark_is_cleared_from_the_note_as_it_stands_after_the_wait() -> None:
+    edited = {**_invoice(FIRST, 4), "note": "Not filament: the refills, and a hub"}
+    host = _Host([_invoice(FIRST, 4)], [GIFT, YES], invoice_get=[None, edited])
+    assert _outcomes(host.run()) == [("amended", None)]
+    [upsert] = host.args("invoice_upsert")
+    assert upsert["fields"] == {"note": "the refills, and a hub"}
+
+
+def test_a_failed_read_before_the_note_write_leaves_the_amend_and_says_so() -> None:
+    lost = _failure("read invoice x failed (HTTP 500)")
+    host = _Host([_invoice(FIRST, 4)], [GIFT, YES], invoice_get=[None, lost])
+    assert _outcomes(host.run()) == [
+        ("amended", "note_kept: ToolFailedError: read invoice x failed (HTTP 500)")
+    ]
+    assert host.args("invoice_upsert") == []
 
 
 def test_a_refused_amend_is_recorded_and_the_next_invoice_goes_on() -> None:

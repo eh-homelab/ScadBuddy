@@ -8,11 +8,12 @@ PDF with `invoice_proposal` (which writes nothing), takes the proposal's lines t
 confirmed line accounts for (`missing_lines`), asks a person only where a choice exists, as the
 import does, then one confirm task, and sends `invoice_amend` with the new lines and the full
 header. After an amend it takes the `Not filament:` mark off the invoice's note with
-`invoice_upsert` (the rest of the note stays), so the review lists it no more; a failure of
-that write leaves the amend as it is and is the entry's `reason`. The amend has no
-`respread`: the confirmed lines keep their `allocated_cost`, and only
-the new lines take the new tax and shipping (the decisions recorded on #9868). `invoice_amend`
-is `outward` and the flow has no grant, so a person approves each amend too. An invoice that
+`invoice_upsert` (the rest of the note stays), so the review no longer lists it for its note;
+the note is read again just before that write, so an edit made while a person answered is kept.
+A failure of that read or write leaves the amend as it is and is the entry's `reason`. The
+amend has no `respread`: the confirmed lines keep their `allocated_cost`, and only the new
+lines take the new tax and shipping (the decisions recorded on #9868). `invoice_amend` is
+`outward` and the flow has no grant, so a person approves each amend too. An invoice that
 cannot be amended is skipped with its reason, and the run goes on with the next one.
 
 The script reuses the import's constants and pure functions (`SHARED`, taken from
@@ -410,13 +411,15 @@ async def amend_once(invoice, fields, lines, zero, first):
 
 async def clear_mark(invoice):
     """An amended invoice's note without the review's mark (`invoice_upsert`, which takes a
-    confirmed invoice's note), so the review lists it no more. The text of a failed write,
-    else None: the amend stands either way."""
-    note = invoice.get("note")
-    kept = cleared_note(note)
-    if kept == note:
-        return None
+    confirmed invoice's note), so the review no longer lists it for its note. The note is read
+    again first, as the amend may follow a long wait on a person. The text of a failed read or
+    write, else None: the amend stands either way."""
     try:
+        now = data(await tool("invoice_get", {"invoice_id": invoice["id"]}))
+        note = now.get("note")
+        kept = cleared_note(note)
+        if kept == note:
+            return None
         await tool("invoice_upsert", {"invoice_id": invoice["id"], "fields": {"note": kept}})
     except Exception as err:
         return str(err)
