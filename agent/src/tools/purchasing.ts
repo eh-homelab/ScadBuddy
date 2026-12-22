@@ -727,13 +727,13 @@ const generic: Tool[] = [
     name: 'invoice_proposal',
     label: "Read what an invoice's PDF says",
     description:
-      "What a draft invoice's PDF says, as lines a draft takes, read by ScadBuddy's parser for its supplier: " +
+      "What an invoice's PDF says, as lines a draft or an invoice_amend takes, read by ScadBuddy's parser for its supplier: " +
       '`{outcome, reason, detail, parser, supplier_name, header, lines}`. `outcome` is `read`, or `unread` with a ' +
       '`reason` (`no_text` for a scan with no text, `no_parser`, `does_not_add_up`, `unsupported`, `not_a_pdf`, ' +
       '`invoice_file_not_found`, ...) and a `detail`; then the assistant imports it instead. `header` has `shipping_tax`, ' +
       "the tax on shipping, which no line prints. Each line has its `variant_id`, `refill`, its `colour` and `line`, the " +
       "line as invoice_upsert's `lines` take it, a filament line with its proposed spool type. `colours` gives a colour " +
-      "code's name and colours in place of Bambu Studio's table. 409 `invoice_confirmed`; 503 `proposal_pending` (the " +
+      "code's name and colours in place of Bambu Studio's table. 503 `proposal_pending` (the " +
       'read may still run: ask again), `proposal_not_configured` or `colour_table_missing`. Writes nothing.',
     input: z.object({
       invoice_id: invoiceId,

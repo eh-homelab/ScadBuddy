@@ -56,6 +56,10 @@ exists. `order-fulfilment` and `plate-clear` move their triggers this way.
   ([Import with the flow](inventory.md#import-with-the-flow)). With the input `receive` it
   receives a delivery by its Bambu tags
   ([Receive by RFID](inventory.md#receive-by-rfid), #8778).
+- `invoice-backfill` (`backend/scadbuddy/inventory/invoice_backfill_flow.py`, #9868),
+  switched by `SCADBUDDY_INVOICE_BACKFILL_FLOW`. It amends each confirmed invoice that the
+  review lists with the lines its PDF has and the invoice lacks
+  ([Back-fill with the flow](inventory.md#back-fill-with-the-flow)).
 - `plate-clear` (`backend/scadbuddy/printers/plate_clear_flow.py`, #9889), switched by
   `SCADBUDDY_PLATE_CLEAR_FLOW`. It asks a person to
   clear a printer's plate ([Blocked prints](#blocked-prints-9889)).

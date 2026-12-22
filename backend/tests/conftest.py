@@ -852,6 +852,8 @@ def settings(data_dir: Path, seed_dir: Path, fake_openscad: str, pg_conninfo: st
         orders_builtin_flow=False,
         # Off for the same reason; `tests/flows/test_invoice_import_flow.py` registers it.
         invoice_import_flow=False,
+        # Off for the same reason; `tests/flows/test_invoice_backfill_flow.py` registers it.
+        invoice_backfill_flow=False,
         # Off for the same reason; `tests/flows/test_plate_clear_flow.py` registers it.
         plate_clear_flow=False,
         camera_builtin_flows=False,

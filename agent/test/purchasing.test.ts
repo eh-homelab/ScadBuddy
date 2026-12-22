@@ -527,9 +527,8 @@ describe('invoice proposal and import claim (#8774)', () => {
     // The code the flow script reads from `(HTTP <status>, <code>)`, so the page can say why.
     expect(off.message).toContain('(HTTP 404, proposal_unserved)')
     expect(off.problem).toBe('proposal_unserved')
-    // Core's own refusals carry their code (Ruling T4-3): a confirmed invoice, a read still running, no invoice.
+    // Core's own refusals carry their code (Ruling T4-3): a read still running, no invoice.
     for (const [status, code] of [
-      [409, 'invoice_confirmed'],
       [503, 'proposal_pending'],
       [404, 'invoice_not_found'],
     ] as const) {

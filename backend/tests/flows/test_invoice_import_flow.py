@@ -144,7 +144,10 @@ async def test_the_inventory_component_registers_it_beside_the_start(
 
     monkeypatch.setattr(component, "ensure_builtin", ensure)
     inventory = SimpleNamespace(
-        app=None, flows="defs" if switch else None, core=SimpleNamespace(aclose=aclose)
+        app=None,
+        flows="defs" if switch else None,
+        builtins=(INVOICE_IMPORT_FLOW,) if switch else (),
+        core=SimpleNamespace(aclose=aclose),
     )
     async with component._run(cast(component.InventoryComponent, inventory)):
         await asyncio.sleep(0)
@@ -161,6 +164,7 @@ def test_build_hands_over_the_flows_only_with_the_setting(
         core_crud_url="http://core.invalid",
         temporal_task_queue_inventory="inventory",
         invoice_import_flow=switch,
+        invoice_backfill_flow=False,
     )
     core = SimpleNamespace(settings=settings, render=SimpleNamespace(client=None))
     definitions = object()

@@ -473,7 +473,12 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   checked by `test_the_stored_script_drops_only_docstrings_and_comments` in that file; it had
   little room left on 2026-12-05 (`len(SCRIPT.encode())` against the cap), so a change that
   adds to the flow may need to strip more or move code out of the script.
-  `docs/features/inventory.md` "Receive by RFID" says what it does), `agent_reads.py` (the
+  `docs/features/inventory.md` "Receive by RFID" says what it does; the invoice back-fill's
+  script is `inventory/invoice_backfill_flow.py`, #9868, whose `SOURCE` takes the import's
+  constants and pure functions by name, `SHARED`, from the import's `SOURCE`, so a rename
+  there fails the back-fill's import, and its pure functions run in Monty in
+  `tests/flows/test_invoice_backfill_flow_sandbox.py`; `docs/features/inventory.md`
+  "Back-fill with the flow"), `agent_reads.py` (the
   agent's questions about the flow tables, read only, for `api/crud_agent.py` area `flows`,
   #5299 D7: the queries the agent ran over SQL, of which the agent's tests keep a copy,
   `agent/test/support/sqlFlowRunReads.ts`; the API revokes the agent's grants on

@@ -22,10 +22,11 @@ from scadbuddy.auth.component import AUTH
 from scadbuddy.auth.service_credentials import InProcessProvider, ServiceAuth
 from scadbuddy.core.components import Component, Components, Core, Key
 from scadbuddy.core.events import Event, InventoryOperationEvent
-from scadbuddy.flows.builtin import ensure_builtin
+from scadbuddy.flows.builtin import BuiltinFlow, ensure_builtin
 from scadbuddy.flows.component import FLOWS
 from scadbuddy.flows.definitions import FlowDefinitions
 from scadbuddy.inventory.core_client import InventoryCore
+from scadbuddy.inventory.invoice_backfill_flow import INVOICE_BACKFILL_FLOW
 from scadbuddy.inventory.invoice_import_flow import INVOICE_IMPORT_FLOW
 from scadbuddy.rows.component import ROWS
 
@@ -40,6 +41,7 @@ class InventoryComponent:
         core: InventoryCore,
         app: Core | None = None,
         flows: FlowDefinitions | None = None,
+        builtins: tuple[BuiltinFlow, ...] = (),
     ) -> None:
         self.pool = pool
         #: Go's inventory and purchasing: reads over its CRUD routes, writes as its
@@ -48,9 +50,11 @@ class InventoryComponent:
         #: The app it was built for: `_run` hears its bus and starts a confirm's profile
         #: fetches on it (`confirm_fetches.py`).
         self.app = app
-        #: Where `_run` registers the built-in `invoice-import` flow (#8774); None leaves
-        #: it unregistered.
+        #: Where `_run` registers ``builtins``; None registers none.
         self.flows = flows
+        #: The built-in flows `_run` registers: `invoice-import` (#8774) and
+        #: `invoice-backfill` (#9868), each while its setting is on.
+        self.builtins = builtins
 
     def opened(self) -> ConnectionPool[Connection[DictRow]]:
         """The shared pool, opened on first use (an open pool ignores it)."""
@@ -74,11 +78,20 @@ def _build(core: Core, components: Components) -> InventoryComponent:
     )
     # Flows is built first, so it runs first: its repository is ready when this one starts.
     flows = components.get(FLOWS).definitions
+    builtins = tuple(
+        flow
+        for flow, on in (
+            (INVOICE_IMPORT_FLOW, settings.invoice_import_flow),
+            (INVOICE_BACKFILL_FLOW, settings.invoice_backfill_flow),
+        )
+        if on
+    )
     return InventoryComponent(
         components.get(ROWS).pool,
         inventory,
         core,
-        flows if settings.invoice_import_flow else None,
+        flows if builtins else None,
+        builtins,
     )
 
 
@@ -87,17 +100,22 @@ async def _run(component: InventoryComponent) -> AsyncIterator[None]:
     """Hear each ``inventory_operation.changed`` while the app runs, for the profile fetches
     of a confirm that ended after its route answered 202 (`confirm_fetches.py`). The bus
     calls listeners on its own thread, so hop onto the loop, as `activity/component.py`
-    does. With ``flows``, register the built-in `invoice-import` flow beside the start, as
-    `orders/component.py` registers its own, so a slow flows repository delays nothing."""
+    does. With ``flows``, register each of ``builtins`` beside the start, one after the
+    other, as `orders/component.py` registers its own, so a slow flows repository delays
+    nothing."""
     from scadbuddy.inventory.confirm_fetches import after_operation
 
     loop = asyncio.get_running_loop()
     registering: asyncio.Task[bool] | None = None
-    if component.flows is not None:
-        registering = asyncio.create_task(
-            ensure_builtin(component.flows, INVOICE_IMPORT_FLOW),
-            name="register built-in invoice-import flow",
-        )
+    definitions = component.flows
+    if definitions is not None:
+
+        async def register() -> bool:
+            for flow in component.builtins:
+                await ensure_builtin(definitions, flow)
+            return True
+
+        registering = asyncio.create_task(register(), name="register built-in inventory flows")
     pending: set[asyncio.Task[None]] = set()
     app = component.app
 

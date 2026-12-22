@@ -1,5 +1,6 @@
 // Package invoiceproposal is core's invoice proposal (#8774, area invoice-proposals): what an
-// invoice's PDF says, as lines a draft can take, without writing anything.
+// invoice's PDF says, as lines a draft or an amend can take, without writing anything. A
+// confirmed invoice is read as a draft is, for the back-fill flow's amend (#9868).
 //
 //	POST /api/v1/inventory/invoices/{invoice_id}/proposal {colours?: {"<code>": {name, rgba}}}
 //
@@ -94,9 +95,6 @@ const (
 	reasonNotAPDF = "not_a_pdf"
 	pdfMediaType  = "application/pdf"
 )
-
-// statusConfirmed is a confirmed invoice's status (wire.Invoice.Status).
-const statusConfirmed = "confirmed"
 
 // reasonOf is the reason of a failure type.
 func reasonOf(failureType string) string {
@@ -226,12 +224,10 @@ func (p *Proposer) Public() []auth.Public {
 // The route's own problem codes.
 const (
 	codeInvoiceNotFound = "invoice_not_found"
-	// codeConfirmed is the inventory's code for a confirmed invoice (routes/problems.go Codes).
-	codeConfirmed     = "invoice_confirmed"
-	codeBadInput      = "bad_input"
-	codePending       = "proposal_pending"
-	codeNotConfigured = "proposal_not_configured"
-	codeColourTable   = "colour_table_missing"
+	codeBadInput        = "bad_input"
+	codePending         = "proposal_pending"
+	codeNotConfigured   = "proposal_not_configured"
+	codeColourTable     = "colour_table_missing"
 )
 
 var problems = map[string]struct {
@@ -239,7 +235,6 @@ var problems = map[string]struct {
 	detail string
 }{
 	codeInvoiceNotFound: {http.StatusNotFound, "That invoice does not exist."},
-	codeConfirmed:       {http.StatusConflict, "That invoice is confirmed: a proposal is for a draft."},
 	codeBadInput:        {http.StatusUnprocessableEntity, "The body is not a proposal's body."},
 	codePending:         {http.StatusServiceUnavailable, "The invoice's text read did not answer in time, and it may still run. Ask again: the new request joins it."},
 	codeNotConfigured:   {http.StatusServiceUnavailable, "The invoice proposal needs Temporal, and this server has no address for it."},
@@ -274,13 +269,8 @@ func (p *Proposer) propose(w http.ResponseWriter, r *http.Request) {
 		writeCode(w, r, codeBadInput, bad)
 		return
 	}
-	invoice, err := p.Source.Invoice(ctx, id)
-	if err != nil {
+	if _, err := p.Source.Invoice(ctx, id); err != nil {
 		p.failed(w, r, err)
-		return
-	}
-	if invoice.Status == statusConfirmed {
-		writeCode(w, r, codeConfirmed, "")
 		return
 	}
 	file, err := p.Source.File(ctx, id)
