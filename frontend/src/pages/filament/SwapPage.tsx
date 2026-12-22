@@ -10,7 +10,7 @@ import { WritePlaceTag } from '../../components/filament/WritePlaceTag'
 import { WriteTag } from '../../components/filament/scan/WriteTag'
 import { openExternal } from '../../lib/embed'
 import { spoolCode } from '../../lib/homeReturns'
-import { afterMove, isWaiting, moveFirst, nameTarget, reread, takeOutFirst, type Chain, type Held, type Next, type Waiting } from '../../lib/swapChain'
+import { KINDS_WAIT_MS, afterMove, isWaiting, moveFirst, nameTarget, reread, takeOutFirst, type Chain, type Held, type Next, type Waiting } from '../../lib/swapChain'
 import { NfcSession, nfcSupport } from '../../lib/webNfc'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
@@ -92,15 +92,22 @@ export function SwapPage() {
   const boxes = useRef<string[]>([])
 
   useEffect(() => {
-    kindsRead.current = listCatalog('location-kinds').then(
+    const read = listCatalog('location-kinds').then(
       (kinds) => {
         dryKinds.current = new Set(kinds.filter((kind) => kind.dry_storage).map((kind) => kind.id))
       },
       // With no kinds, no move is known as one into a dry box, and the swap ends as it did.
       () => {
-        dryKinds.current = new Set()
+        dryKinds.current ??= new Set()
       },
     )
+    // A read that does not answer in time is no kinds too, so a box step never holds the swap; a later answer still counts.
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const late = new Promise<void>((resolve) => (timer = setTimeout(resolve, KINDS_WAIT_MS)))
+    kindsRead.current = Promise.race([read, late]).then(() => {
+      dryKinds.current ??= new Set()
+    })
+    return () => clearTimeout(timer)
   }, [])
 
   useEffect(() => () => session?.stop(), [session])
@@ -148,15 +155,18 @@ export function SwapPage() {
     if (there && there.capacity === 1 && !boxes.current.includes(there.id)) boxes.current.push(there.id)
   }
 
-  /** The next dry box to place, else the next spool. Until the location kinds are read, the step shown stays. */
+  /**
+   * The next dry box to place, else the next spool. While a box waits and the location kinds are not read, the step
+   * shown stays: it is "Moving…" or a step with nothing to do, so no step the person moved on to is replaced.
+   */
   function nextBox() {
     const dry = dryKinds.current
-    if (dry === null) {
+    if (dry === null && boxes.current.length > 0) {
       void kindsRead.current?.then(nextBox)
       return
     }
     let id = boxes.current.shift()
-    while (id !== undefined && !dry.has(placesSeen.current.get(id)?.kind_id ?? '')) id = boxes.current.shift()
+    while (id !== undefined && !dry?.has(placesSeen.current.get(id)?.kind_id ?? '')) id = boxes.current.shift()
     setPhase(id === undefined ? { kind: 'spool' } : { kind: 'box', id })
   }
 

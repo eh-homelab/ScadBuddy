@@ -4,6 +4,9 @@
  */
 import type { Spool } from '../api/filament'
 
+/** How long the swap wizard waits for the location kinds before it reads no place as a dry box (#11301). */
+export const KINDS_WAIT_MS = 10_000
+
 /** The spool and the place it was read in (`null`: in no place). */
 export interface Held { spool: Spool; readIn: string | null }
 /** A spool that waits for its target to be empty. */
