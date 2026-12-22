@@ -199,6 +199,7 @@ function JsonCode({ json }: { json: Json }) {
     <div className="rounded-[6px] border border-line bg-bg">
       <div className="flex justify-end px-2.5 pt-1">
         <Button
+          type="button"
           variant="link"
           size="xs"
           className="h-auto px-0 text-[11px] text-muted-foreground"
