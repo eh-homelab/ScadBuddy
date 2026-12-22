@@ -339,10 +339,15 @@ func TestAnotherMachineWritesNoFileOfASessionItDoesNotHave(t *testing.T) {
 func TestTheArchiveMarkIsThePersons(t *testing.T) {
 	f := newFilesAPI(t)
 	path := filesBase + "/machines/" + machineID + "/sessions/" + f.session + "/archived"
+	// A session that still runs is not archived.
 	got := f.do("PUT", path, `{"archived": true}`, cookie(f.cookie))
+	expect(t, got.status, 409)
+	expect(t, got.body["reason"], "session-live")
+	expect(t, f.rotator("PUT", onMachine+f.session, endedBody).status, 200)
+	got = f.do("PUT", path, `{"archived": true}`, cookie(f.cookie))
 	expect(t, got.status, 200)
 	expect(t, got.body["archived"], true)
-	// fleetd's session PUT keeps it, and fleetd cannot set or clear it.
+	// A session PUT keeps it, and a machine's token does not reach the person's route.
 	expect(t, f.rotator("PUT", onMachine+f.session, sessionBody()).status, 200)
 	expect(t, f.count(`SELECT count(*) FROM fleet_session_hosts WHERE archived_at IS NOT NULL`), 1)
 	expect(t, f.do("PUT", path, `{"archived": false}`, bearer(f.fleetToken)).status, 403)
@@ -353,6 +358,55 @@ func TestTheArchiveMarkIsThePersons(t *testing.T) {
 	got = f.do("PUT", path, `{"archived": false}`, cookie(f.cookie))
 	expect(t, got.body["archived"], false)
 	expect(t, f.count(`SELECT count(*) FROM fleet_session_hosts WHERE archived_at IS NOT NULL`), 0)
+}
+
+// endedBody is the row fleetd sends of a session whose process has ended.
+const endedBody = `{"config_dir": "/home/elan/.claude", "live": false}`
+
+func TestAMachineArchivesItsOwnSessions(t *testing.T) {
+	f := newFilesAPI(t)
+	path := onMachine + f.session + "/archived"
+	marked := func(want int) {
+		t.Helper()
+		expect(t, f.count(`SELECT count(*) FROM fleet_session_hosts WHERE archived_at IS NOT NULL AND archived_by = $1`, alice), want)
+	}
+
+	// Refused while the session runs, and clearing a mark that is not there is no failure.
+	got := f.rotator("PUT", path, `{"archived": true}`)
+	expect(t, got.status, 409)
+	expect(t, got.body["reason"], "session-live")
+	expect(t, f.rotator("PUT", path, `{"archived": false}`).status, 200)
+	marked(0)
+
+	// Ended: archived for the token's person, and a second archive keeps the first time.
+	expect(t, f.rotator("PUT", onMachine+f.session, endedBody).status, 200)
+	first := f.rotator("PUT", path, `{"archived": true}`)
+	expect(t, first.status, 200)
+	expect(t, first.body["archived"], true)
+	expect(t, f.rotator("PUT", path, `{"archived": true}`).body["archived_at"], first.body["archived_at"])
+	marked(1)
+
+	// Another machine's token reaches neither this machine's row nor, on its own, this session.
+	other := "6" + machineID[1:]
+	token, _ := accessToken(f.api, "fleet")
+	expect(t, f.do("PUT", rotatorBase+"/machines/"+other, machineBody(), bearer(token)).status, 200)
+	got = f.do("PUT", rotatorBase+path, `{"archived": false}`, bearer(token))
+	expect(t, got.status, 403)
+	expect(t, got.body["reason"], "machine-of-another-proof")
+	got = f.do("PUT", rotatorBase+"/machines/"+other+"/sessions/"+f.session+"/archived", `{"archived": false}`, bearer(token))
+	expect(t, got.status, 404)
+	expect(t, got.body["reason"], "unknown-session")
+	marked(1)
+
+	// The session runs again: it keeps the mark until someone clears it, running or not.
+	expect(t, f.rotator("PUT", onMachine+f.session, sessionBody()).status, 200)
+	marked(1)
+	got = f.rotator("PUT", path, `{"archived": false}`)
+	expect(t, got.status, 200)
+	expect(t, got.body["archived"], false)
+	expect(t, got.body["archived_at"], nil)
+	expect(t, f.count(`SELECT count(*) FROM fleet_session_hosts WHERE archived_at IS NOT NULL OR archived_by IS NOT NULL`), 0)
+	expect(t, f.rotator("PUT", path, `{"archived": "yes"}`).status, 422)
 }
 
 func TestSessionFileUploadsAreOffUntilTheSettingIsOn(t *testing.T) {
