@@ -12,7 +12,6 @@ from typing import Any, cast
 
 import httpx
 import pytest
-from prometheus_client import REGISTRY
 
 from scadbuddy.api.crud_camera import MAX_SEGMENTS
 from scadbuddy.auth.service_credentials import ServiceAuth
@@ -31,6 +30,7 @@ from scadbuddy.camera.recorder import (
 )
 from scadbuddy.camera.settings import CameraRefusal, RecorderSettings
 from scadbuddy.camera.uploads import LocalSegment, Uploader, UploadError, object_key
+from scadbuddy.core.instruments import REGISTRY
 from scadbuddy.crud.client import CrudClient
 from tests.camera.support import (
     KEY_ID,
@@ -42,6 +42,7 @@ from tests.camera.support import (
     until,
     write_segment,
 )
+from tests.support.metrics import sample_value
 from tests.support.store import moto_s3
 
 BASE = "/api/v1/internal/crud/camera"
@@ -681,14 +682,14 @@ async def test_renew_failure_past_the_lease_drops_leadership(
     rig = Rig(tmp_path, api)
     await rig.recorder.reconcile_all()
     await rig.recorder.tick(P1)
-    assert LEADER.labels(P1, "rec-a")._value.get() == 1
+    assert LEADER.labels(P1, "rec-a").value == 1
     api.down = True
     rig.clock.now += LEASE.total_seconds() - LEAD_MARGIN - 1
     await rig.recorder.renew(P1)
-    assert LEADER.labels(P1, "rec-a")._value.get() == 1
+    assert LEADER.labels(P1, "rec-a").value == 1
     rig.clock.now += 1
     await rig.recorder.renew(P1)
-    assert LEADER.labels(P1, "rec-a")._value.get() == 0
+    assert LEADER.labels(P1, "rec-a").value == 0
     # The bucket is up, but a recorder that does not lead uploads nothing.
     api.down = False
     api.leases[P1] = ("rec-b", api.now + LEASE)
@@ -714,14 +715,14 @@ async def test_a_leader_leads_through_a_down_api_until_its_lease_runs_low(
     rig = Rig(tmp_path, api)
     await rig.recorder.reconcile_all()
     await rig.recorder.tick(P1)
-    assert LEADER.labels(P1, "rec-a")._value.get() == 1
+    assert LEADER.labels(P1, "rec-a").value == 1
     api.down = True
     rig.clock.now += leads_for - 1
     await rig.recorder.renew(P1)
-    assert LEADER.labels(P1, "rec-a")._value.get() == 1
+    assert LEADER.labels(P1, "rec-a").value == 1
     rig.clock.now += 1
     await rig.recorder.renew(P1)
-    assert LEADER.labels(P1, "rec-a")._value.get() == 0
+    assert LEADER.labels(P1, "rec-a").value == 0
 
 
 async def test_renewal_cadence_holds_while_a_put_is_slow(
@@ -762,7 +763,7 @@ async def test_renewal_cadence_holds_while_a_put_is_slow(
                 await rig.recorder.renew(P1)
             assert renewals("lease renew rec-a") - before == n
             assert api.leases[P1] == ("rec-a", api.now + LEASE)
-            assert LEADER.labels(P1, "rec-a")._value.get() == 1
+            assert LEADER.labels(P1, "rec-a").value == 1
         # The put still hangs.
         assert not upload.done()
         assert not slow.is_set()
@@ -953,11 +954,11 @@ async def test_last_segment_age(tmp_path: Path, api: FakeCamera) -> None:
     rig.clock.now += 30
     await rig.recorder.tick(P1)
     age = {"printer": P1}
-    assert REGISTRY.get_sample_value("scadbuddy_camera_last_segment_age_seconds", age) == 30
+    assert sample_value(REGISTRY, "scadbuddy_camera_last_segment_age_seconds", age) == 30
     api.printers = []
     await rig.recorder.reconcile_all()
     await rig.recorder.flushed()
-    assert REGISTRY.get_sample_value("scadbuddy_camera_last_segment_age_seconds", age) is None
+    assert sample_value(REGISTRY, "scadbuddy_camera_last_segment_age_seconds", age) is None
     await rig.recorder.aclose()
 
 
@@ -1063,11 +1064,11 @@ async def test_a_404_on_the_lease_ends_leadership_at_once(
     rig = Rig(tmp_path, api)
     await rig.recorder.reconcile_all()
     await rig.recorder.tick(P1)
-    assert LEADER.labels(P1, "rec-a")._value.get() == 1
+    assert LEADER.labels(P1, "rec-a").value == 1
     api.gone.add(P1)
     await rig.segment(0)
     await rig.recorder.tick(P1)
-    assert LEADER.labels(P1, "rec-a")._value.get() == 0
+    assert LEADER.labels(P1, "rec-a").value == 0
     assert api.bucket.objects == {}
     assert rig.files() == [name(0)]
     await rig.recorder.aclose()
@@ -1086,7 +1087,7 @@ async def test_a_former_leader_drops_its_feed_state(tmp_path: Path, api: FakeCam
     api.leases[P1] = ("rec-b", api.now + LEASE)
     rig.clock.now += LEASE.total_seconds()
     await rig.recorder.renew(P1)
-    assert LEADER.labels(P1, "rec-a")._value.get() == 0
+    assert LEADER.labels(P1, "rec-a").value == 0
     assert rig.recorder._feed.desired(P1) is None
     api.feed_down = False
     await asyncio.wait_for(rig.recorder.flushed(), 1)
@@ -1143,8 +1144,7 @@ async def test_a_stalled_leader_gives_up_its_lease(tmp_path: Path, api: FakeCame
     assert P1 not in api.leases
     assert api.events.count("lease release rec-a") == 1
     assert (
-        REGISTRY.get_sample_value("scadbuddy_camera_leader", {"printer": P1, "recorder": "rec-a"})
-        == 0
+        sample_value(REGISTRY, "scadbuddy_camera_leader", {"printer": P1, "recorder": "rec-a"}) == 0
     )
     # It does not take the lease straight back: the standby gets it first.
     rig.clock.now += 5
@@ -1613,7 +1613,7 @@ async def test_a_stall_release_is_counted(tmp_path: Path, api: FakeCamera) -> No
     """Each stall release adds one to ``scadbuddy_camera_stall_releases_total``, so two
     recorders that both cannot index and hand the lease back and forth show it (#7998)."""
     labels = {"printer": P1}
-    before = REGISTRY.get_sample_value("scadbuddy_camera_stall_releases_total", labels) or 0
+    before = sample_value(REGISTRY, "scadbuddy_camera_stall_releases_total", labels) or 0
     rig = Rig(tmp_path, api)
     await rig.recorder.reconcile_all()
     await rig.segment(0)
@@ -1625,6 +1625,6 @@ async def test_a_stall_release_is_counted(tmp_path: Path, api: FakeCamera) -> No
         rig.clock.now += 5
         await rig.recorder.tick(P1)
     assert P1 not in api.leases
-    after = REGISTRY.get_sample_value("scadbuddy_camera_stall_releases_total", labels)
+    after = sample_value(REGISTRY, "scadbuddy_camera_stall_releases_total", labels)
     assert after == before + 1
     await rig.recorder.aclose()

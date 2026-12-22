@@ -32,6 +32,7 @@ from scadbuddy.store.content import StoreFullError
 from scadbuddy.worker import worker_deps_from_state
 from tests.api.conftest import wait_for_job
 from tests.conftest import MODEL_SLUG
+from tests.support.metrics import pushed
 from tests.support.operations import press
 from tests.support.row_outputs import app_outputs
 from tests.support.saved_outputs import stored_bytes
@@ -390,7 +391,7 @@ def test_an_upload_past_the_cap_is_a_problem_naming_the_setting(
     assert problem["usage"]["max_count"] == 1
     # The stored content again is never refused, however full the store is.
     assert _upload(capped_client, _svg(1), "again.svg")["id"] == first["id"]
-    assert "scadbuddy_assets_rejected_total 1.0" in capped_client.get("/metrics").text
+    assert "scadbuddy_assets_rejected_total 1.0" in pushed(capped_client)
 
 
 def test_usage_is_reported_by_the_api_and_the_metrics(client: TestClient) -> None:
@@ -404,7 +405,7 @@ def test_usage_is_reported_by_the_api_and_the_metrics(client: TestClient) -> Non
         "max_count": 10_000,
         "max_total_bytes": 1_000_000_000,
     }
-    text = client.get("/metrics").text
+    text = pushed(client)
     assert "scadbuddy_assets_stored 1.0" in text
     assert f"scadbuddy_assets_bytes {float(size)}" in text
     assert "scadbuddy_assets_max_count 10000.0" in text
@@ -452,7 +453,7 @@ def test_the_sweep_keeps_what_outputs_presets_and_jobs_use(
     for asset_id in (in_output, in_preset, in_job):
         assert client.get(f"/api/v1/models/{MODEL_SLUG}/assets/{asset_id}").status_code == 200
     assert client.get(f"/api/v1/models/{MODEL_SLUG}/assets/{unused}").status_code == 404
-    assert "scadbuddy_assets_swept_total 1.0" in client.get("/metrics").text
+    assert "scadbuddy_assets_swept_total 1.0" in pushed(client)
 
 
 def test_the_sweep_keeps_what_inputs_ui_state_names(
@@ -761,7 +762,7 @@ def test_the_apis_lifespan_watches_its_event_loop(client: TestClient) -> None:
     deadline = time.monotonic() + 5
     count = 0.0
     while time.monotonic() < deadline and count == 0.0:
-        text = client.get("/metrics").text
+        text = pushed(client)
         counts = [
             float(line.split()[-1])
             for line in text.splitlines()

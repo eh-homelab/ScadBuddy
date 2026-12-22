@@ -13,6 +13,7 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Any, Literal, NoReturn
 from unittest import mock
 
@@ -113,6 +114,7 @@ from scadbuddy.workflows.pipelines import (
     TemplatePipeline,
 )
 from tests.crud.crud_support import FixedToken, served_render_jobs
+from tests.support.metrics import sample_value
 from tests.support.pipelines import FakeWorld
 from tests.support.renders import legacy_row, namespace_not_found
 from tests.support.temporal import single_batch as with_flag_2
@@ -178,22 +180,22 @@ RENDER = {"kind": "render"}
 
 
 def _sample(metrics: Metrics, name: str, labels: dict[str, str] | None = None) -> float:
-    return metrics.registry.get_sample_value(name, labels) or 0.0
+    return sample_value(metrics.registry, name, labels) or 0.0
 
 
 def _settle_failed(metrics: Metrics, settle_pass: str) -> float:
     sample = "scadbuddy_render_settle_failed_total"
-    return metrics.registry.get_sample_value(sample, {"pass": settle_pass}) or 0.0
+    return sample_value(metrics.registry, sample, {"pass": settle_pass}) or 0.0
 
 
 def _settle_errors(metrics: Metrics, settle_pass: str) -> float:
     sample = "scadbuddy_render_settle_errors_total"
-    return metrics.registry.get_sample_value(sample, {"pass": settle_pass}) or 0.0
+    return sample_value(metrics.registry, sample, {"pass": settle_pass}) or 0.0
 
 
 def _failed_jobs(metrics: Metrics) -> float:
     sample = "scadbuddy_render_jobs_finished_total"
-    return metrics.registry.get_sample_value(sample, {"kind": "render", "outcome": "failed"}) or 0.0
+    return sample_value(metrics.registry, sample, {"kind": "render", "outcome": "failed"}) or 0.0
 
 
 def _w() -> int:
@@ -676,8 +678,10 @@ async def test_a_submit_is_answered_within_one_bound(
     await service.aclose()
 
     assert (
-        service.metrics.registry.get_sample_value(
-            counted, {"operation": "start_workflow"} if not exists else {"kind": "render"}
+        sample_value(
+            service.metrics.registry,
+            counted,
+            {"operation": "start_workflow"} if not exists else {"kind": "render"},
         )
         == 1
     )
@@ -1322,7 +1326,7 @@ def test_an_arrange_the_api_settles_is_counted_as_arrange(
     for outcome in ("superseded", "failed"):
         service._settled(arrange, outcome)
 
-    sample = service.metrics.registry.get_sample_value
+    sample = partial(sample_value, service.metrics.registry)
     for outcome in ("superseded", "failed"):
         labels = {"kind": "arrange", "outcome": outcome}
         assert sample("scadbuddy_render_jobs_finished_total", labels) == 1
@@ -1354,7 +1358,7 @@ async def test_superseding_an_arrange_through_submit_counts_it_as_arrange(
     dropped = await asyncio.to_thread(projection.read, arrange.id)
     assert dropped is not None
     assert dropped.state == "cancelled" and dropped.error == SUPERSEDED_ERROR
-    sample = service.metrics.registry.get_sample_value
+    sample = partial(sample_value, service.metrics.registry)
     superseded = {"kind": "arrange", "outcome": "superseded"}
     assert sample("scadbuddy_render_jobs_finished_total", superseded) == 1
     assert sample("scadbuddy_render_job_latency_seconds_count", superseded) == 1
@@ -1384,7 +1388,7 @@ async def test_an_arrange_the_reconciler_fails_is_counted_as_arrange(
     assert failed == [orphan.id]
     stored = await asyncio.to_thread(projection.read, orphan.id)
     assert (stored.state, stored.error) == ("failed", CLOSED_ERROR)
-    sample = service.metrics.registry.get_sample_value
+    sample = partial(sample_value, service.metrics.registry)
     as_arrange = {"kind": "arrange", "outcome": "failed"}
     assert sample("scadbuddy_render_jobs_finished_total", as_arrange) == 1
     assert sample("scadbuddy_render_job_latency_seconds_count", as_arrange) == 1
@@ -1457,8 +1461,10 @@ async def test_a_legacy_cancel_that_fails_is_a_warning_and_the_supersede_still_s
     assert _saw_foreign_warning(caplog)
     assert warned and getattr(warned[0], "job_id", None) == old.id
     assert (
-        service.metrics.registry.get_sample_value(
-            "scadbuddy_render_store_errors_total", {"operation": "cancel_workflow"}
+        sample_value(
+            service.metrics.registry,
+            "scadbuddy_render_store_errors_total",
+            {"operation": "cancel_workflow"},
         )
         == 1
     )
@@ -1503,8 +1509,10 @@ async def test_a_legacy_cancel_of_a_workflow_that_never_started_is_not_an_error(
             await service.submit(SLUG, {"width": _w()}, supersedes=old.id)
         await service.aclose()
 
-    assert not service.metrics.registry.get_sample_value(
-        "scadbuddy_render_store_errors_total", {"operation": "cancel_workflow"}
+    assert not sample_value(
+        service.metrics.registry,
+        "scadbuddy_render_store_errors_total",
+        {"operation": "cancel_workflow"},
     )
 
 
@@ -2772,8 +2780,10 @@ async def test_a_render_start_that_fails_counts_as_a_start_workflow_error(
             await service.submit(SLUG, {"width": _w()})
         await service.aclose()
 
-    errors = service.metrics.registry.get_sample_value(
-        "scadbuddy_render_store_errors_total", {"operation": "start_workflow"}
+    errors = sample_value(
+        service.metrics.registry,
+        "scadbuddy_render_store_errors_total",
+        {"operation": "start_workflow"},
     )
     assert errors == 1
 
@@ -2797,7 +2807,7 @@ async def test_a_start_still_accepting_counts_as_pending_not_as_an_error(
             await service.submit(SLUG, {"width": _w()})
         await service.aclose()
 
-    sample = service.metrics.registry.get_sample_value
+    sample = partial(sample_value, service.metrics.registry)
     assert sample("scadbuddy_render_store_errors_total", {"operation": "start_workflow"}) == 0
     assert sample("scadbuddy_render_accept_pending_total", RENDER) == 1
 
@@ -3181,7 +3191,7 @@ async def test_a_follow_that_finds_the_queue_full_is_not_counted(
         service = make_service(client, "unused")
         with pytest.raises(QueueFullError):
             await service.follow("render-x", "k", supersedes=None)
-        sample = service.metrics.registry.get_sample_value
+        sample = partial(sample_value, service.metrics.registry)
         rejected = [
             sample("scadbuddy_render_jobs_rejected_total", {"kind": k})
             for k in ("render", "arrange")

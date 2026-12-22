@@ -1,5 +1,5 @@
 """`python -m scadbuddy.worker`: the render worker (spec 2026-09-27 §3.5). The same image
-as the API, run as its own Deployment; it serves `/healthz` and `/metrics` on 9090."""
+as the API, run as its own Deployment; it serves `/healthz` on 9090."""
 
 from __future__ import annotations
 
@@ -24,10 +24,9 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import httpx
 import uvicorn
-from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import JSONResponse
 from starlette.routing import Route
 from temporalio.client import Client
 from temporalio.service import RPCError
@@ -59,6 +58,7 @@ from scadbuddy.core.config import ACTIVITY_TIMEOUT_MARGIN, INSTALL_CONCURRENCY, 
 from scadbuddy.core.logging import configure_logging
 from scadbuddy.core.loop_watch import LoopWatch
 from scadbuddy.core.metrics import Metrics, MetricsRole
+from scadbuddy.core.metrics_push import pushing
 from scadbuddy.core.paths import DataPaths
 from scadbuddy.core.settings import NoDatabaseSettings, Settings
 from scadbuddy.core.tracing import configure_tracing
@@ -853,9 +853,9 @@ def _allocated_bytes(root: Path) -> int:
     return total
 
 
-#: Seconds one walk of the data directory answers the scraper for (#2020). The walk
-#: covers libraries, fonts and the piece cache, so a 15-30 s scrape would otherwise
-#: walk all of it each time; the API keeps its store walk as long (`STORE_USAGE_MAX_AGE`).
+#: Seconds one walk of the data directory answers the push for (#2020). The walk
+#: covers libraries, fonts and the piece cache, so a short push interval would
+#: otherwise walk all of it each time; the API keeps its store walk as long (`STORE_USAGE_MAX_AGE`).
 #: The gauge feeds an eviction alert that fires over minutes, so a minute stale is fine.
 DATA_USAGE_MAX_AGE = 60.0
 
@@ -895,9 +895,11 @@ def _health_app(
     metrics: Metrics,
     store: StoreBundle | None,
     task_queue: str,
+    service_name: str,
     ready: asyncio.Event | None = None,
 ) -> Starlette:
-    """``store`` is the render worker's; the print worker holds none (#1060).
+    """The worker's health server, which also pushes its metrics as ``service_name`` while it
+    runs. ``store`` is the render worker's; the print worker holds none (#1060).
 
     ``/readyz`` (#4146) answers 503 until ``ready`` is set: for a rolling update's
     readiness probe, so the old pod is stopped only once the queue routes to this build.
@@ -922,25 +924,29 @@ def _health_app(
             )
         return JSONResponse(_body())
 
-    async def exposition(_: Request) -> Response:
+    async def refresh() -> None:
         if store is not None:
             try:
                 await _refresh_store_metrics(metrics, store, data)
             except Exception:
-                # Like the API's: keep the last values, never fail the scrape.
+                # Like the API's: keep the last values, and push the rest.
                 logger.exception("could not read the store's gauges")
-        return Response(generate_latest(metrics.registry), media_type=CONTENT_TYPE_LATEST)
+
+    @contextlib.asynccontextmanager
+    async def lifespan(_: Starlette) -> AsyncIterator[None]:
+        async with pushing(service_name, metrics.registry, refresh):
+            yield
 
     return Starlette(
         routes=[
             Route("/healthz", healthz),
             Route("/readyz", readyz),
-            Route("/metrics", exposition),
-        ]
+        ],
+        lifespan=lifespan,
     )
 
 
-#: Where a worker serves /healthz and /metrics: a port to bind, or a socket already
+#: Where a worker serves /healthz: a port to bind, or a socket already
 #: bound (#3807: a test holds its port from picking it to serving, so nothing else on
 #: the runner can take it in between).
 HealthListen = int | socket.socket
@@ -964,9 +970,10 @@ def _health_server(
     store: StoreBundle | None,
     listen: HealthListen,
     task_queue: str,
+    service_name: str,
     ready: asyncio.Event | None = None,
 ) -> _HealthServer:
-    app = _health_app(settings, metrics, store, task_queue, ready)
+    app = _health_app(settings, metrics, store, task_queue, service_name, ready)
     if isinstance(listen, socket.socket):
         config = uvicorn.Config(app, log_config=None, access_log=False)
         return _HealthServer(config, listen)
@@ -1232,6 +1239,7 @@ async def _serve_polling(
             store,
             health_port,
             settings.temporal_task_queue_render,
+            SERVICE_NAMES["render"],
             routed,
         )
         if health_port is not None
@@ -1643,7 +1651,15 @@ async def run_print_worker(
         ]
         routed = asyncio.Event()
         server = (
-            _health_server(settings, deps.metrics, None, health_port, queue, routed)
+            _health_server(
+                settings,
+                deps.metrics,
+                None,
+                health_port,
+                queue,
+                SERVICE_NAMES["bambuddy"],
+                routed,
+            )
             if health_port is not None
             else None
         )
@@ -1776,7 +1792,15 @@ async def run_projects_worker(
         )
         routed = asyncio.Event()
         server = (
-            _health_server(settings, metrics, None, health_port, queue, routed)
+            _health_server(
+                settings,
+                metrics,
+                None,
+                health_port,
+                queue,
+                SERVICE_NAMES["projects"],
+                routed,
+            )
             if health_port is not None
             else None
         )

@@ -38,7 +38,6 @@ from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Literal, Protocol
 
-from prometheus_client import Gauge
 from pydantic import BaseModel
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
@@ -47,6 +46,7 @@ from scadbuddy.bambuddy.output_reader import OutputReader
 from scadbuddy.bambuddy.progress import PrintProgress, ProgressObserver
 from scadbuddy.bambuddy.subject import PrintSubject, library_slug
 from scadbuddy.core.events import EventBus, PrintEvent, emit
+from scadbuddy.core.instruments import Gauge
 from scadbuddy.core.problems import ApiError
 from scadbuddy.library.outputs import OutputMeta, OutputNotFoundError
 

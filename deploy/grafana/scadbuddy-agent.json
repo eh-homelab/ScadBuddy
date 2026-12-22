@@ -47,23 +47,6 @@
         "refresh": 1,
         "regex": "",
         "options": []
-      },
-      {
-        "name": "namespace",
-        "label": "Namespace",
-        "type": "query",
-        "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-        "definition": "label_values(scadbuddy_build_info, namespace)",
-        "query": {
-          "query": "label_values(scadbuddy_build_info, namespace)",
-          "refId": "namespace"
-        },
-        "current": { "text": "bambuddy", "value": "bambuddy" },
-        "includeAll": false,
-        "hide": 0,
-        "refresh": 2,
-        "regex": "",
-        "options": []
       }
     ]
   },

@@ -181,7 +181,7 @@ def _saved_or(saved: int | None, own: int) -> int:
 
 def store_usage(bundle: StoreBundle, config: Config, *, max_age: float = 0) -> StoreUsage:
     """The store's totals. The local backend's are a walk of its tree, so a caller that
-    asks often (the `/metrics` scrape) passes `max_age` to reuse a walk that recent."""
+    asks often (the metrics refresh) passes `max_age` to reuse a walk that recent."""
     if bundle.content is not None:
         return bundle.content.usage()
     now = monotonic()

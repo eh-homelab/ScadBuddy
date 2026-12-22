@@ -78,6 +78,7 @@ from scadbuddy.workflows.housekeeping import ATTEMPT_MEDIA_TIMEOUT
 from tests.conftest import PgPool
 from tests.orders.test_lifecycle import BY, Shop
 from tests.orders.test_printing import SUBJECT, run_row, settle, started
+from tests.support.metrics import sample_value
 from tests.support.store import local_content
 
 pytestmark = pytest.mark.requires_postgres
@@ -2455,7 +2456,7 @@ async def test_the_housekeeping_sweep_counts_the_starts_it_asked_for(
     await main._import_attempt_media_logged(state)  # type: ignore[arg-type]
     await main._import_attempt_media_logged(state)  # type: ignore[arg-type]
 
-    assert metrics.registry.get_sample_value("scadbuddy_attempt_media_sweep_starts_total") == 6
+    assert sample_value(metrics.registry, "scadbuddy_attempt_media_sweep_starts_total") == 6
 
 
 async def test_without_bambuddy_the_sweep_starts_nothing(shop: Shop) -> None:

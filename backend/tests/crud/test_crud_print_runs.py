@@ -508,7 +508,7 @@ async def test_an_outage_drops_each_event_after_a_short_budget() -> None:
     finally:
         await events.aclose()
         await client.aclose()
-    assert metrics.events_dropped.labels("error")._value.get() == 3
+    assert metrics.events_dropped.labels("error").value == 3
     # Each post was retried, and its retries ended inside its own short budget, not the
     # client's: a back-off never sleeps past the budget's end (`crud/client.py`, the
     # ``remaining`` cap), and each 503 answers at once on the fake clock.

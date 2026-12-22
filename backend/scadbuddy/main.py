@@ -57,7 +57,6 @@ from scadbuddy.api import (
     library_print,
     media,
     mesh_models,
-    metrics,
     models,
     order_attachments,
     outputs,
@@ -81,6 +80,7 @@ from scadbuddy.api.limits import (
     BodySizeGate,
     RouteLimit,
 )
+from scadbuddy.api.metrics import refresh_metrics
 from scadbuddy.api.print_batch_activities import print_batch_activities
 from scadbuddy.api.printing import end_gone_sequences
 from scadbuddy.api.realtime import EventCursor
@@ -112,6 +112,7 @@ from scadbuddy.core.logging import configure_logging
 from scadbuddy.core.loop_watch import LoopWatch
 from scadbuddy.core.memory import share_one_arena
 from scadbuddy.core.metrics import HttpMetrics
+from scadbuddy.core.metrics_push import pushing
 from scadbuddy.core.paths import BUILTIN_DIR, MODEL_META_NAME
 from scadbuddy.core.pg_events import PgNotifyEventBus
 from scadbuddy.core.problems import ApiError, install_problem_handlers
@@ -353,7 +354,7 @@ DESCRIPTION = "Self-hosted OpenSCAD customizer for Bambuddy."
 
 #: The `scadbuddy.api` modules whose router sits at the root rather than under
 #: :data:`API_PREFIX`.
-ROOT_ROUTE_MODULES = frozenset({"health", "metrics", "telemetry"})
+ROOT_ROUTE_MODULES = frozenset({"health", "telemetry"})
 
 
 def _api_router() -> APIRouter:
@@ -3191,7 +3192,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 "openscad_version": state.openscad_version,
             },
         )
-        yield
+        async with pushing(
+            "scadbuddy-api", state.metrics.registry, partial(refresh_metrics, state)
+        ):
+            yield
     finally:
         # First: no worker's CRUD call starts on stores closing below.
         await crud_listener.stop(app)  # never raises: the rest of the shutdown runs
@@ -3380,7 +3384,6 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
     app.add_middleware(HttpMetrics, metrics=state.metrics)
 
     app.include_router(health.router)
-    app.include_router(metrics.router)
     # The browser trace relay: at the root like the two above, before the SPA's mount.
     app.include_router(telemetry.router)
     # The prefix is given here, not to the router: with none, FastAPI (0.165) builds every

@@ -73,6 +73,7 @@ from tests.bambuddy.test_part_settings import without_model_settings
 from tests.slicing.conftest import PROFILES
 from tests.slicing.test_own_presets import SILK, MemoryOwn
 from tests.support.fake_slicer import INTERNAL, SLICED, FakeSlicer, fake_slicer_worker
+from tests.support.metrics import exposition
 from tests.support.part_settings import model_settings, part_values, two_colours
 
 pytestmark = [pytest.mark.requires_postgres, pytest.mark.requires_temporal]
@@ -289,7 +290,7 @@ def test_a_slice_completes_and_holds_its_blob(slice_client: TestClient, slicer: 
 def _slice_seconds(client: TestClient) -> dict[str, float]:
     """``scadbuddy_native_slice_seconds_count`` by outcome, from the API's scrape."""
     found: dict[str, float] = {}
-    for line in _state(client).metrics.exposition().decode().splitlines():
+    for line in exposition(_state(client).metrics.registry).splitlines():
         if line.startswith("scadbuddy_native_slice_seconds_count{"):
             labels, value = line.rsplit(" ", 1)
             found[labels.split('outcome="', 1)[1].split('"', 1)[0]] = float(value)

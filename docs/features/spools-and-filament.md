@@ -1072,7 +1072,7 @@ The metrics keep this waste apart from the print waste (#7167). `wasted_g` stays
 the failed and cancelled plates. Each `non_print_waste` event adds its `data.waste_g`, raw, to
 one other figure: `non_print_waste_g` on a spool's metrics, and on the inventory metrics a
 total with rows by material and type (no printer: the waste has none) by the event's UTC day
-in the range. No gram is in both figures, and no rate counts it. The Prometheus export has its
+in the range. No gram is in both figures, and no rate counts it. The metrics export has its
 own series, `scadbuddy_filament_non_print_waste_grams`, by material. The reader is
 `ledger.waste_events` in `backend/scadbuddy/filament/ledger.py`. The sums are in
 `metrics.py` (`spool_metrics`), `metrics_store.py` (`inventory`, `snapshot`) and

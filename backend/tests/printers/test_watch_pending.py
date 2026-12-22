@@ -16,10 +16,10 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 import pytest
-from prometheus_client import CollectorRegistry, Counter
 from temporalio.testing import ActivityEnvironment
 
 from scadbuddy.core.events import Event
+from scadbuddy.core.instruments import Counter, Registry
 from scadbuddy.crud.client import CrudRefusedError, CrudUnavailableError
 from scadbuddy.printers import watch as watch_module
 from scadbuddy.printers.lan import LanPrinter
@@ -319,7 +319,7 @@ async def test_an_owed_report_refused_on_its_resend_is_given_up(
     """A resend refused with a 4xx other than 429 would be refused again: the report is
     given up, logged and counted, never sent again, and the quiet tick touches."""
     log: list[Any] = []
-    failed = Counter("refused_resend", "refused_resend", registry=CollectorRegistry())
+    failed = Counter("refused_resend", "refused_resend", registry=Registry())
     lost = CrudUnavailableError("no answer", "transport")
     refused = CrudRefusedError(422, {"type": "x", "reason": "bad"})
     watches, store = _watch(log, [lost, refused, None], failed=failed)
@@ -330,7 +330,7 @@ async def test_an_owed_report_refused_on_its_resend_is_given_up(
     (given_up,) = [r for r in caplog.records if r.getMessage() == WATCH_OWED_GIVEN_UP]
     assert given_up.given_up is True  # type: ignore[attr-defined]
     # The lost answer, the refusal, and the giving up.
-    assert failed._value.get() == 3
+    assert failed.labels().value == 3
 
 
 async def test_an_owed_report_resent_through_a_503_settles_and_nudges_once() -> None:
@@ -384,7 +384,7 @@ async def test_an_owed_report_is_given_up_after_its_resends(
     """Re-review D1(b): after `OWED_RESENDS` lost answers the report is given up, logged
     and counted, then written under a new key, and the touch runs again."""
     log: list[Any] = []
-    failed = Counter("given_up", "given_up", registry=CollectorRegistry())
+    failed = Counter("given_up", "given_up", registry=Registry())
     lost = [CrudUnavailableError("no answer", "transport") for _ in range(OWED_RESENDS + 1)]
     watches, store = _watch(log, [*lost, None], failed=failed)
     with caplog.at_level(logging.WARNING):
@@ -396,7 +396,7 @@ async def test_an_owed_report_is_given_up_after_its_resends(
     (given_up,) = [r for r in caplog.records if r.getMessage() == WATCH_OWED_GIVEN_UP]
     assert given_up.given_up is True  # type: ignore[attr-defined]
     # Each lost answer, and the giving up.
-    assert failed._value.get() == OWED_RESENDS + 2
+    assert failed.labels().value == OWED_RESENDS + 2
 
 
 @pytest.mark.parametrize(

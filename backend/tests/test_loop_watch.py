@@ -13,10 +13,11 @@ import pytest
 from scadbuddy.core import loop_watch
 from scadbuddy.core.loop_watch import LoopWatch
 from scadbuddy.core.metrics import Metrics
+from tests.support.metrics import sample_value
 
 
 def _sample(metrics: Metrics, name: str) -> float:
-    value = metrics.registry.get_sample_value(name)
+    value = sample_value(metrics.registry, name)
     return value or 0.0
 
 

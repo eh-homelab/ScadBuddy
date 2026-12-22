@@ -18,7 +18,6 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
 
-from prometheus_client import Counter
 from psycopg import Connection
 from psycopg.rows import DictRow
 from psycopg_pool import ConnectionPool
@@ -31,6 +30,7 @@ from scadbuddy.bambuddy.models import ArchiveDetail, FilamentRequirement, Printe
 from scadbuddy.bambuddy.print_links import PrintLink, PrintLinkStore
 from scadbuddy.bambuddy.progress import PrintProgress
 from scadbuddy.bambuddy.subject import PrintSubject
+from scadbuddy.core.instruments import Counter
 from scadbuddy.core.pg_pool import row_pool
 from scadbuddy.library.settings_store import StoredSettings
 from scadbuddy.rack.rank import Usage, rack_serials

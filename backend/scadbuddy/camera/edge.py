@@ -18,9 +18,9 @@ of what it put (MediaMTX lists a source with its password redacted), and puts ea
 
 The read password never reaches a log: a MediaMTX failure raises `MediaMtxError`, which names
 the path and the status only. The edge has no database secret and refuses to start with one
-(`settings.EdgeSettings.check_environment`). ``/healthz``, ``/readyz`` (`Edge.ready`) and
-``/metrics`` on `process.HEALTH_PORT`; ``scadbuddy_camera_viewers`` comes from MediaMTX's
-runtime list at each scrape (`ViewersCollector`).
+(`settings.EdgeSettings.check_environment`). ``/healthz`` and ``/readyz`` (`Edge.ready`) are
+on `process.HEALTH_PORT`; ``scadbuddy_camera_viewers`` comes from MediaMTX's runtime list at
+each push (`Viewers`).
 """
 
 from __future__ import annotations
@@ -28,14 +28,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import sys
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from typing import Any, Final
 from urllib.parse import quote
 
 import httpx
-from prometheus_client import REGISTRY
-from prometheus_client.core import GaugeMetricFamily
-from prometheus_client.registry import Collector
 from pydantic import TypeAdapter, ValidationError
 
 from scadbuddy.auth.service_auth import ServiceAuth, exchange_source
@@ -44,6 +41,7 @@ from scadbuddy.camera.mediamtx import PAGE, MediaMtx, MediaMtxError, relay_sourc
 from scadbuddy.camera.models import CameraSource
 from scadbuddy.camera.process import HEALTH_PORT, healthy, main_with, serve_health
 from scadbuddy.camera.settings import EdgeSettings
+from scadbuddy.core.instruments import Labels, ObservedGauge
 from scadbuddy.crud.client import CrudClient, CrudRefusedError, wait_for_areas
 
 logger = logging.getLogger(__name__)
@@ -52,12 +50,13 @@ BASE: Final = "/api/v1/internal/crud/camera"
 AREAS: Final = frozenset({"printers", "changes"})
 #: How long MediaMTX keeps the relay pull after the path's last reader leaves.
 CLOSE_AFTER: Final = "10s"
-VIEWERS: Final = "scadbuddy_camera_viewers"
-VIEWERS_HELP: Final = (
-    "MediaMTX readers of the printer's edge path: one per WebRTC session; HLS counts one muxer."
+VIEWERS: Final = ObservedGauge(
+    "scadbuddy_camera_viewers",
+    "MediaMTX readers of the printer's edge path: one per WebRTC session; HLS counts one muxer.",
+    ["printer"],
 )
-#: How long one scrape may wait for MediaMTX's runtime list.
-SCRAPE_TIMEOUT: Final = 2.0
+#: How long one push may wait for MediaMTX's runtime list.
+VIEWERS_TIMEOUT: Final = 2.0
 _SOURCES = TypeAdapter(list[CameraSource])
 
 
@@ -154,11 +153,10 @@ class Edge:
             await self._put(printer_id, printer_id in await self._existing())
 
 
-class ViewersCollector(Collector):
+class Viewers:
     """``scadbuddy_camera_viewers{printer}``: each path's ``readers`` in MediaMTX's runtime
-    list (``GET /v3/paths/list``), read at scrape time. Nothing when MediaMTX does not
-    answer. `process.serve_health` scrapes in a thread, so this blocking call holds up no
-    probe."""
+    list (``GET /v3/paths/list``), read at each push. Nothing when MediaMTX does not
+    answer. The push collects in a thread, so this blocking call holds up no probe."""
 
     def __init__(
         self,
@@ -169,26 +167,19 @@ class ViewersCollector(Collector):
         self._base_url = base_url.rstrip("/")
         self._transport = transport
 
-    def describe(self) -> Iterator[GaugeMetricFamily]:
-        yield GaugeMetricFamily(VIEWERS, VIEWERS_HELP, labels=["printer"])
-
-    def collect(self) -> Iterator[GaugeMetricFamily]:
-        family = GaugeMetricFamily(VIEWERS, VIEWERS_HELP, labels=["printer"])
+    def read(self) -> dict[Labels, float]:
         try:
-            counts = self._readers()
+            return {(name,): count for name, count in sorted(self._readers().items())}
         except (httpx.HTTPError, ValueError, KeyError, TypeError) as error:
             logger.warning(
                 "camera edge: MediaMTX did not list its readers (%s)", type(error).__name__
             )
-            counts = {}
-        for name, count in sorted(counts.items()):
-            family.add_metric([name], count)
-        yield family
+            return {}
 
     def _readers(self) -> dict[str, int]:
         found: dict[str, int] = {}
         with httpx.Client(
-            base_url=self._base_url, timeout=SCRAPE_TIMEOUT, transport=self._transport
+            base_url=self._base_url, timeout=VIEWERS_TIMEOUT, transport=self._transport
         ) as http:
             page = 0
             while True:
@@ -208,8 +199,8 @@ async def run(settings: EdgeSettings, stop: asyncio.Event | None = None) -> None
     crud = CrudClient(settings.api_internal_url, "camera", auth)
     mtx = MediaMtx(settings.camera_mediamtx_api_url)
     edge = Edge(crud, mtx, settings)
-    viewers = ViewersCollector(settings.camera_mediamtx_api_url)
-    REGISTRY.register(viewers)
+    viewers = Viewers(settings.camera_mediamtx_api_url)
+    VIEWERS.read = viewers.read
     follower: asyncio.Task[None] | None = None
 
     async def alive() -> bool:
@@ -241,7 +232,7 @@ async def run(settings: EdgeSettings, stop: asyncio.Event | None = None) -> None
             follower.cancel()
             await asyncio.gather(follower, return_exceptions=True)
         health.close()
-        REGISTRY.unregister(viewers)
+        VIEWERS.read = None
         await mtx.aclose()
         await crud.aclose()
 

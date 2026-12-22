@@ -52,6 +52,7 @@ from scadbuddy.core.settings import Settings
 from tests.auth.front_door_vectors import LIVE as FRONT_DOOR_LIVE
 from tests.auth.front_door_vectors import front_door_vectors, vector_front_door
 from tests.conftest import UNUSED_DATABASE_URL, UNUSED_TEMPORAL_ADDRESS, PgPool
+from tests.support.metrics import samples
 
 pytestmark = pytest.mark.requires_postgres
 
@@ -561,12 +562,11 @@ def _caller_vectors(pool: PgPool) -> list[dict[str, Any]]:
 
 
 def _samples(metrics: Metrics) -> dict[tuple[str, str], float]:
-    out = {}
-    for family in metrics.auth_would_refuse.collect():
-        for sample in family.samples:
-            if sample.name.endswith("_total"):
-                out[(sample.labels["class"], sample.labels["reason"])] = sample.value
-    return out
+    return {
+        (labels["class"], labels["reason"]): value
+        for name, labels, value in samples(metrics.registry)
+        if name == metrics.auth_would_refuse.name
+    }
 
 
 def _mode_vectors(pool: PgPool, monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
@@ -753,10 +753,7 @@ def _mode_settings(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
 
 def _metric() -> dict[str, Any]:
     counter = Metrics().auth_would_refuse
-    counter.labels("api", "signed_out").inc()
-    (family,) = counter.collect()
-    (sample,) = [s for s in family.samples if s.name.endswith("_total")]
-    return {"name": sample.name, "labels": sorted(sample.labels)}
+    return {"name": counter.name, "labels": sorted(counter.labelnames)}
 
 
 def _dump(doc: dict[str, Any]) -> str:

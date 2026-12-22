@@ -6,12 +6,11 @@ from typing import Any
 
 import httpx
 import pytest
-from prometheus_client import CollectorRegistry
 from pydantic import SecretStr
 
 from scadbuddy.auth.service_credentials import ServiceAuth
 from scadbuddy.camera import edge as edge_module
-from scadbuddy.camera.edge import BASE, Edge, ViewersCollector
+from scadbuddy.camera.edge import BASE, Edge, Viewers
 from scadbuddy.camera.follow import ChangeFollower
 from scadbuddy.camera.settings import EdgeSettings
 from scadbuddy.crud.client import CrudClient
@@ -182,16 +181,13 @@ def test_viewers_gauge_reads_readers() -> None:
         ]
         return httpx.Response(200, json={"pageCount": 1, "items": items})
 
-    registry = CollectorRegistry()
-    registry.register(ViewersCollector("http://mtx", transport=httpx.MockTransport(answer)))
-    assert registry.get_sample_value("scadbuddy_camera_viewers", {"printer": "p1"}) == 2
-    assert registry.get_sample_value("scadbuddy_camera_viewers", {"printer": "p2"}) == 0
+    viewers = Viewers("http://mtx", transport=httpx.MockTransport(answer))
+    assert viewers.read() == {("p1",): 2, ("p2",): 0}
 
 
 def test_viewers_gauge_is_empty_when_mediamtx_does_not_answer() -> None:
     def refuse(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("refused", request=request)
 
-    registry = CollectorRegistry()
-    registry.register(ViewersCollector("http://mtx", transport=httpx.MockTransport(refuse)))
-    assert registry.get_sample_value("scadbuddy_camera_viewers", {"printer": "p1"}) is None
+    viewers = Viewers("http://mtx", transport=httpx.MockTransport(refuse))
+    assert viewers.read() == {}

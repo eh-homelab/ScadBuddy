@@ -16,6 +16,7 @@ from temporalio.client import Client
 from temporalio.contrib.opentelemetry import TracingInterceptor
 
 from scadbuddy.auth.service_auth import ServiceAuth
+from scadbuddy.core.instruments import REGISTRY
 from scadbuddy.crud.client import CrudClient
 from scadbuddy.profile_fetch import __main__ as entry
 from scadbuddy.profile_fetch import worker
@@ -24,6 +25,7 @@ from scadbuddy.profile_fetch.settings import ProfileFetchSettings
 from scadbuddy.profile_fetch.steps import SiteHolder
 from scadbuddy.profile_fetch.worker import _healthz, run
 from tests.crud.test_client import Source
+from tests.support.metrics import exposition
 
 BACKEND = Path(__file__).resolve().parents[2]
 HEADER = {"X-ScadBuddy-Crud": "1"}
@@ -261,9 +263,8 @@ def test_metrics_count_the_exports() -> None:
     from scadbuddy.profile_fetch.activities import EXPORTS
 
     EXPORTS.labels(outcome="exported")
-    answer = _get(b"/metrics")
-    assert answer.startswith(b"HTTP/1.1 200 OK")
-    assert b'scadbuddy_profile_fetch_exports_total{outcome="exported"}' in answer
+    text = exposition(REGISTRY)
+    assert 'scadbuddy_profile_fetch_exports_total{outcome="exported"}' in text
 
 
 def _get(path: bytes) -> bytes:

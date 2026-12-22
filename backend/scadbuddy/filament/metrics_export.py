@@ -1,5 +1,5 @@
-"""The filament series (#6269 plan Decisions 3-5): `MetricsStore.snapshot()` exported by
-one collector on the API's registry, each label folded to its 20 largest values plus
+"""The filament series (#6269 plan Decisions 3-5): `MetricsStore.snapshot()` exported on
+the API's registry, each label folded to its 20 largest values plus
 ``other`` and ``none``.
 
 A label is ranked once and that ranking serves every gauge that has it: brands and
@@ -11,11 +11,9 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping
-from typing import Any
 
-from prometheus_client.core import GaugeMetricFamily, Metric
-
-from scadbuddy.core.metrics import FILAMENT_SERIES, Metrics
+from scadbuddy.core.instruments import Labels
+from scadbuddy.core.metrics import Metrics
 from scadbuddy.filament.metrics_models import Snapshot
 
 #: Values of one label kept by name; the rest are summed as ``other``.
@@ -50,10 +48,9 @@ def _totals(pairs: Iterable[tuple[str | None, float]]) -> dict[str | None, float
 
 
 def export(metrics: Metrics, snapshot: Snapshot) -> None:
-    """Build every filament family from ``snapshot``, then swap the collector's one
-    reference to them (#6785): a failure keeps the previous snapshot whole, and a scrape
-    sees the old snapshot or the new one, never a mix. `filament_metrics_up` is the
-    caller's."""
+    """Build every filament series from ``snapshot``, then swap them in at once
+    (`FilamentSeries`, #6785): a failure keeps the previous snapshot whole.
+    `filament_metrics_up` is the caller's."""
     stock = snapshot.stock
     materials = fold(
         _totals(
@@ -68,8 +65,8 @@ def export(metrics: Metrics, snapshot: Snapshot) -> None:
     def mat(value: str | None) -> str:
         return label(value, materials)
 
-    grams: dict[tuple[str, str, str], float] = defaultdict(float)
-    spools: dict[tuple[str, str, str], float] = defaultdict(float)
+    grams: dict[Labels, float] = defaultdict(float)
+    spools: dict[Labels, float] = defaultdict(float)
     value: dict[str, float] = defaultdict(float)
     for material, brand, kind, count, row_grams, row_value in stock:
         key = (mat(material), label(brand, brands), label(kind, kinds))
@@ -77,7 +74,7 @@ def export(metrics: Metrics, snapshot: Snapshot) -> None:
         spools[key] += count
         if row_value is not None:
             value[mat(material)] += float(row_value)
-    used: dict[tuple[str, str], float] = defaultdict(float)
+    used: dict[Labels, float] = defaultdict(float)
     for (material, outcome), row_grams in snapshot.used.items():
         used[(mat(material), outcome)] += row_grams
     non_print = _by_material(snapshot.non_print_waste.items(), mat)
@@ -88,7 +85,8 @@ def export(metrics: Metrics, snapshot: Snapshot) -> None:
     for material, found in snapshot.days_of_stock.items():
         days[mat(material)] = min(found, days.get(mat(material), found))
 
-    wanted: dict[str, Mapping[Any, float]] = {
+    # The one write, once everything in it is built.
+    values: dict[str, Mapping[Labels, float]] = {
         "scadbuddy_filament_stock_grams": grams,
         "scadbuddy_filament_stock_spools": spools,
         "scadbuddy_filament_stock_value": {(k, snapshot.currency): v for k, v in value.items()},
@@ -99,14 +97,7 @@ def export(metrics: Metrics, snapshot: Snapshot) -> None:
         "scadbuddy_filament_low_stock_spools": {(k,): v for k, v in low.items()},
         "scadbuddy_filament_reorder_types": {(k,): v for k, v in reorder.items()},
     }
-    families: list[Metric] = []
-    for name, documentation, labelnames in FILAMENT_SERIES:
-        family = GaugeMetricFamily(name, documentation, labels=labelnames)
-        for labels, amount in wanted.get(name, {}).items():
-            family.add_metric([str(p) for p in labels], amount)
-        families.append(family)
-    # The one write: everything above is built, so a failure never reaches the collector.
-    metrics.filament.swap(families)
+    metrics.filament.swap(values)
 
 
 def _by_material(

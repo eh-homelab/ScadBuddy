@@ -9,7 +9,6 @@ from typing import Any
 
 import httpx
 import pytest
-from prometheus_client import REGISTRY
 from pydantic import SecretStr
 
 from scadbuddy.auth.service_credentials import ServiceAuth
@@ -29,10 +28,12 @@ from scadbuddy.camera.relay import (
     is_outage,
     leader_source,
 )
+from scadbuddy.core.instruments import REGISTRY
 from scadbuddy.crud.client import CrudClient, CrudRefusedError, CrudUnavailableError
 from scadbuddy.crud.wire import DATABASE_UNAVAILABLE
 from tests.camera.support import FakeMtx, Token
 from tests.camera.test_relay import CRUD, FakeApi, source
+from tests.support.metrics import sample_value
 
 P1 = "5d0c8f1e-0000-4000-8000-0000000071aa"
 P2 = "5d0c8f1e-0000-4000-8000-0000000071bb"
@@ -130,7 +131,7 @@ async def ride_an_outage(api: LeaseApi, lease: Leadership, now: list[float]) -> 
 
 
 def series(name: str, **labels: str) -> float | None:
-    return REGISTRY.get_sample_value(name, labels)
+    return sample_value(REGISTRY, name, labels)
 
 
 def test_the_leader_source_reads_every_path_of_the_leader() -> None:

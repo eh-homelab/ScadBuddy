@@ -22,13 +22,10 @@
 #     unsupported target kind, since the checks below would not see it
 #   - every `scadbuddy_*` series a query reads is one backend/scadbuddy/core/
 #     metrics.py exposes, or a camera process module (backend/scadbuddy/camera/
-#     *.py, #7328: those processes register on prometheus_client's own registry,
-#     not core/metrics.py's), by its constructor: a Gauge as its name, a Counter as
-#     `<name>_total`, a Histogram as `<name>_bucket`/`_sum`/`_count`, an Info as
-#     `<name>_info`, a custom collector's GaugeMetricFamily as its name, its name a literal
-#     or a module constant, its labels `labels=` (the camera edge's viewers gauge, #7330)
-#     (prometheus_client's exposition names), so a `_total` on a
-#     gauge or a bare counter is an error, not an empty panel
+#     *.py, #7328), by its constructor of backend/scadbuddy/core/instruments.py: a
+#     Gauge or an ObservedGauge as its name, a Counter as `<name>_total`, a Histogram
+#     as `<name>_bucket`/`_sum`/`_count`, so a `_total` on a gauge or a bare counter
+#     is an error, not an empty panel
 #   - every `temporal_*` series is one of the Temporal SDK's that this lint lists
 #     with its labels (#3788, #9385): the SDK declares them in its Rust core
 #   - every `http_server_*` series is one of scadbuddy-core's OpenTelemetry HTTP server
@@ -36,8 +33,7 @@
 #     out of this lint's reach
 #   - every label a PromQL target's `by (...)`/`without (...)` or `{{label}}` legend
 #     names is one a series in that query declares in its constructor's label list
-#     (`le` comes with a `_bucket`), or one the scrape adds (namespace, pod,
-#     instance, job)
+#     (`le` comes with a `_bucket`), or one the push's resource gives (instance, job)
 #   - every TraceQL query names exactly one ScadBuddy `resource.service.name`
 #     (spec §3; a query spanning services is rejected, so each span name is
 #     checked against the service that says it), and every span `name="…"` in
@@ -138,11 +134,8 @@ suffixes = {
     "Gauge": lambda n: [n],
     "Counter": lambda n: [n.removesuffix("_total") + "_total"],
     "Histogram": lambda n: [n + "_bucket le", n + "_sum", n + "_count"],
-    "Summary": lambda n: [n + "_sum", n + "_count"],
-    "Info": lambda n: [n.removesuffix("_info") + "_info"],
-    # A custom collector's family (the camera edge's viewers gauge, #7330): its name
-    # may be a module constant, and its labels are `labels=` (or the 4th argument).
-    "GaugeMetricFamily": lambda n: [n],
+    # A gauge read as it is collected (the camera edge's viewers, #7330).
+    "ObservedGauge": lambda n: [n],
 }
 def declarations(tree):
     consts = {}  # module-level NAME = "literal", for a family named by a constant
@@ -195,12 +188,8 @@ def declarations(tree):
             name = ast.Constant(consts[name.id])
         if not (isinstance(name, ast.Constant) and str(name.value).startswith("scadbuddy_")):
             continue
-        if kind == "GaugeMetricFamily":
-            labels = call.args[3] if len(call.args) > 3 else None
-            labels = next((k.value for k in call.keywords if k.arg == "labels"), labels)
-        else:
-            labels = call.args[2] if len(call.args) > 2 else None
-            labels = next((k.value for k in call.keywords if k.arg == "labelnames"), labels)
+        labels = call.args[2] if len(call.args) > 2 else None
+        labels = next((k.value for k in call.keywords if k.arg == "labelnames"), labels)
         names = []
         if isinstance(labels, (ast.List, ast.Tuple)):
             names = [e.value for e in labels.elts if isinstance(e, ast.Constant)]
@@ -232,8 +221,7 @@ exposed=$(grep -v -e '^MALFORMED_ROW ' -e '^NO_CORE_DECLARATIONS$' <<< "$exposed
 # lint's reach, so the ones a dashboard may read are listed here with the labels
 # they reach Prometheus with: the unit `s` gives the `_seconds` suffix (Prometheus's
 # OTLP translation_strategy UnderscoreEscapingWithSuffixes), and the attributes are
-# the ones temporalio 1.37 sends. Their `namespace` is the Temporal namespace; the
-# pod's namespace is on `target_info` (`k8s_namespace_name`), joined by job and instance.
+# the ones temporalio 1.37 sends. Their `namespace` is the Temporal namespace.
 sdk_histogram() { # name labels... -> its exposition lines
   local name=$1; shift
   printf '%s\n' "${name}_bucket $* le" "${name}_sum $*" "${name}_count $*"
@@ -246,8 +234,7 @@ exposed+=$'\n'$(
 # scadbuddy-core's HTTP server series (#8208), which core pushes over OTLP
 # (tools/go/telemetry): otelhttp's `http.server.request.duration`, with the attributes
 # core sends, as Prometheus stores them (read on prod 2026-12-20: `count by (__name__)
-# ({job="scadbuddy-core"})` and the labels of its series). Their pod's namespace is on
-# `target_info` (`k8s_namespace_name`), joined by job and instance, as for the SDK's.
+# ({job="scadbuddy-core"})` and the labels of its series).
 exposed+=$'\n'$(
   sdk_histogram http_server_request_duration_seconds http_request_method http_response_status_code http_route error_type url_scheme
 )
@@ -381,12 +368,21 @@ lint_dashboard() { # repo-relative path of one dashboard
   done < <(jq -r "$panels"' [panels | .targets[]? | .expr // empty] + [.templating.list[]? | .query | objects | .query // empty] | .[]' "$dash" \
     | grep -oE '(scadbuddy|temporal|http_server)_[a-z0-9_]+' | sort -u)
 
+  # Prometheus stores a pushed histogram's whole bounds with no fraction (`le="10"`, read
+  # on prod 2026-12-21: `count by (le) (http_server_request_duration_seconds_bucket)`), so
+  # `le="10.0"` matches nothing.
+  while IFS= read -r bound; do
+    [ -n "$bound" ] || continue
+    problem "$rel" "$bound matches no bucket: write a whole bound with no fraction"
+  done < <(jq -r "$panels"' panels | .targets[]? | .expr // empty' "$dash" \
+    | grep -oE 'le="[0-9]+\.0+"' | sort -u)
+
   # The labels a target's by()/without() grouping and {{label}} legend name must
   # be ones a series in its query declares (`le` comes with a _bucket), or ones
-  # Prometheus adds when it scrapes (namespace, pod, instance, job): a misspelt
+  # Prometheus names after the push's resource (job, instance): a misspelt
   # label would collapse the panel into one unlabelled series without an error.
   while IFS=$'\t' read -r where expr legend; do
-    allowed=" namespace pod instance job "
+    allowed=" instance job "
     while read -r series; do
       [ -n "$series" ] || continue
       allowed+="$(series_labels "$series" || true) "

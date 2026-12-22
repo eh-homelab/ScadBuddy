@@ -1,8 +1,8 @@
 """``POST /telemetry/v1/traces``: the browser's spans, relayed to the collector
 (spec 2026-10-01 §5.2).
 
-A transport, not a versioned operation: mounted at the root beside ``/healthz`` and
-``/metrics`` (``main.ROOT_ROUTE_MODULES``) and left out of the OpenAPI schema, so
+A transport, not a versioned operation: mounted at the root beside ``/healthz``
+(``main.ROOT_ROUTE_MODULES``) and left out of the OpenAPI schema, so
 nothing ``_api_router()`` attaches applies to it, and it needs no agent tool and no
 ``coverage.ts`` entry. Same origin as the page, so it works inside Bambuddy's iframe.
 

@@ -25,6 +25,7 @@ from scadbuddy.auth.service_credentials import (
 )
 from scadbuddy.core.settings import Settings
 from scadbuddy.main import _grant_and_rotate_at_start, _rotate_service_credentials
+from tests.support.metrics import sample_value
 
 PUBLIC = "https://scadbuddy.test"
 
@@ -46,8 +47,8 @@ def client(app: FastAPI) -> Iterator[TestClient]:
 
 def _count(app: FastAPI, route_cls: str, reason: str) -> float:
     registry = getattr(app.state, STATE_ATTR).metrics.registry
-    value = registry.get_sample_value(
-        "scadbuddy_auth_would_refuse_total", {"class": route_cls, "reason": reason}
+    value = sample_value(
+        registry, "scadbuddy_auth_would_refuse_total", {"class": route_cls, "reason": reason}
     )
     return value or 0.0
 

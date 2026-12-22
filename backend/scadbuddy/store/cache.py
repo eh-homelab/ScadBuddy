@@ -284,9 +284,10 @@ class CachedBlobStore:
         total, or None before the first (#6354). In the API the cache was on the shared
         `/data` NFS volume (its default, unless `SCADBUDDY_BLOB_CACHE_DIR` moves it,
         #7318), where one walk took 13 s (19,340 files, 2026-11-15): the
-        `/metrics` scrape, every 30 s from each of two Prometheus replicas with a 10 s
-        timeout, started one each time, and on a slow node they piled up until the
-        default executor had no thread for `/healthz` and liveness killed the pod."""
+        metrics
+        scrape of that time, every 30 s from each of two Prometheus replicas, started one
+        each time, and on a slow node they piled up until the default executor had no thread
+        for `/healthz` and liveness killed the pod."""
         walked = self._walked
         if walked is not None and max_age and time.monotonic() - walked[0] < max_age:
             return walked[1]

@@ -158,7 +158,7 @@ flowchart LR
   `127.0.0.1:9997`, and MediaMTX's hooks run `curl` against the controller's hook server on
   `127.0.0.1:9091` (`camera/process.py` `HOOK_PORT`), so both containers must share the pod's
   network. The recorder's two containers also share `/segments`, an `emptyDir`.
-- **Health.** Each controller answers `/healthz` and `/metrics` on port 9090
+- **Health.** Each controller answers `/healthz` and `/readyz` on port 9090
   (`camera/process.py` `serve_health`, `healthy`). `/healthz` answers 503 when:
   - MediaMTX's control API does not answer within 3 s (`CHECK_BUDGET`);
   - MediaMTX's runtime list (`GET /v3/paths/list`) lacks a path the controller has put
@@ -803,8 +803,8 @@ footage. A flow task's `camera` block shows it, and the task's push shows it as 
   `scadbuddy_camera_upload_lag_seconds`, `scadbuddy_camera_backlog_bytes`,
   `scadbuddy_camera_leader`, `scadbuddy_camera_last_segment_age_seconds` and
   `scadbuddy_camera_stall_releases_total`. All are per printer. The edge (`camera/edge.py`
-  `ViewersCollector`) sets `scadbuddy_camera_viewers`, read from MediaMTX's path list at
-  each scrape. The "Cameras" row of `deploy/grafana/scadbuddy-printing.json` shows them
+  `Viewers`) sets `scadbuddy_camera_viewers`, read from MediaMTX's path list at
+  each push. The "Cameras" row of `deploy/grafana/scadbuddy-printing.json` shows them
   all but the stall releases. Core's sweep counts `scadbuddy.camera.footage.deleted.objects`,
   `….deleted.bytes`, `….released.timelapses`, `….orphans.found`, `….orphans.deleted` and
   `….orphans.deleted.bytes`.
