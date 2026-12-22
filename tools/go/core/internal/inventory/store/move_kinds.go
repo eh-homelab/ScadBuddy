@@ -187,6 +187,9 @@ func noJSON(raw json.RawMessage) bool {
 // CreateMoveKind is POST /inventory/move-kinds: a kind people record. Refusals: bad_input,
 // bad_property_schema (fields), kind_not_found (kind_ids), move_kind_exists.
 func CreateMoveKind(ctx context.Context, tx pgx.Tx, in wire.MoveKindInput) (wire.MoveKind, error) {
+	if in.UnitStatusLabel != nil && in.UnitStatus == nil {
+		return wire.MoveKind{}, badInput("unit_status_label labels the unit_status the kind names; name it too")
+	}
 	if !slugText.MatchString(in.ID) {
 		return wire.MoveKind{}, badInput("a move kind's id is a slug, ^[a-z][a-z0-9_]{0,39}$, not %q", in.ID)
 	}

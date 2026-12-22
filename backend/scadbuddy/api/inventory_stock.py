@@ -627,7 +627,9 @@ async def get_move_kind(move_kind_id: MoveKindId, inventory: InventoryDep) -> St
         "`effect` `out` takes stock, `in` brings it; `tracking` (lot, unit or both; both "
         "when absent) says what it is recorded on; `kind_ids` limits it to those item kinds "
         "and their descendants. An out kind that tracks units names the `unit_status` a unit "
-        "takes, made with `unit_status_label` when it is new. `fields` is a JSON Schema of a "
+        "takes, made with `unit_status_label` when it is new; a label for a status that "
+        "exists renames it, and a built-in status keeps its label (`bad_input`). "
+        "`fields` is a JSON Schema of a "
         "move's `details`, in the subset an item kind's `attribute_schema` takes."
     ),
     responses=write_codes(
@@ -657,6 +659,8 @@ async def create_move_kind(
         "Only what is sent changes; `kind_ids` null makes the kind apply to every item kind; "
         "`unit_status` null drops its unit status, which an out kind that tracks units "
         "refuses (`bad_input`). "
+        "`unit_status_label` needs `unit_status` (`bad_input`) and renames that status as "
+        "on a create. "
         "A kind's id and effect never change, and a `system` kind is not edited."
     ),
     responses=write_codes(
