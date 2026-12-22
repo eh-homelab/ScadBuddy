@@ -73,6 +73,7 @@ from scadbuddy.render.projection import PROJECT_POOL_TIMEOUT
 from scadbuddy.store.bambuddy import StoreSettingsSource
 from scadbuddy.store.content_models import BlobRef, BlobStat, ReuseLostError
 from scadbuddy.store.geometry import GeometryRow
+from scadbuddy.store.index import NEVER_MEASURED, UsageSnapshot
 
 logger = logging.getLogger(__name__)
 
@@ -555,9 +556,13 @@ class RemoteBlobIndex:
         )
         return [BlobStat.model_validate(row) for row in body]
 
-    def usage(self, backend: str, *, max_age: float = 0) -> tuple[int, int, dict[str, int]]:
+    def usage(self, backend: str, *, max_age: float = 0) -> UsageSnapshot:
         body = self._read("/usage", backend=backend, max_age=max_age)
-        return int(body["count"]), int(body["bytes"]), dict(body["by_kind"])
+        # An API pod of an older build sends no time: `ContentStore` keeps its count and
+        # takes the larger of this snapshot's figures and the ones it holds.
+        at = body.get("measured_at")
+        measured_at = datetime.fromisoformat(at) if at else NEVER_MEASURED
+        return int(body["count"]), int(body["bytes"]), dict(body["by_kind"]), measured_at
 
 
 class RemoteAssetRows:

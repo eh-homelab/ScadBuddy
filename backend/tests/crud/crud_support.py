@@ -121,7 +121,7 @@ from scadbuddy.slicing.store import NativeSliceStore
 from scadbuddy.store import BlobRefs
 from scadbuddy.store.content import ContentStore
 from scadbuddy.store.content_models import BlobRef, BlobStat
-from scadbuddy.store.index import BlobIndex, Pool
+from scadbuddy.store.index import BlobIndex, Pool, UsageSnapshot
 from scadbuddy.tasks.component import TASKS
 from scadbuddy.tasks.store import TaskStore
 from scadbuddy.worker import PRINT_CRUD_AREAS
@@ -592,7 +592,7 @@ class WorkerViewIndex:
         worker = kinds is not None and set(kinds) <= crud_render.READ_KINDS
         return (self.remote if worker else self.sql).stats(kinds, slug, backend=backend)
 
-    def usage(self, backend: str, *, max_age: float = 0) -> tuple[int, int, dict[str, int]]:
+    def usage(self, backend: str, *, max_age: float = 0) -> UsageSnapshot:
         return self.remote.usage(backend, max_age=max_age)
 
 
