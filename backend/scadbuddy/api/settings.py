@@ -399,6 +399,8 @@ class SettingsView(BaseModel):
     log_level: str
     #: The Temporal web UI, which Settings > System > Administration links to (#668).
     temporal_ui_url: str | None = None
+    #: The Grafana that a print's conditions link to (#9261).
+    grafana_url: str | None = None
     #: A link to one trace, with {trace_id} where the id goes (the Activity page).
     trace_url_template: str | None = None
     #: A web search for one HMS code, with {code} or {short} where the code goes (#9457).

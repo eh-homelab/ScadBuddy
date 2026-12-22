@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"math/big"
 	"testing"
 
@@ -103,6 +104,12 @@ func TestTheBreakDownMovesNetToZero(t *testing.T) {
 			t.Fatalf("lot %d cost %s, want %s", i, got.Lots[i].UnitCostMinor, want)
 		}
 	}
+	netsToZero(t, got)
+}
+
+// netsToZero fails unless the break down's moves add up to 0.
+func netsToZero(t *testing.T, got wire.BreakDown) {
+	t.Helper()
 	sum := new(big.Rat)
 	for _, m := range got.Moves {
 		v, ok := new(big.Rat).SetString(m.AmountMinor)
@@ -114,6 +121,59 @@ func TestTheBreakDownMovesNetToZero(t *testing.T) {
 	if sum.Sign() != 0 {
 		t.Fatalf("the moves net to %s", sum.FloatString(6))
 	}
+}
+
+func TestTheRestTakerIsTheContentOfLeastQuantityWithAShare(t *testing.T) {
+	pool, s := testdb.New(t), itemStore()
+	kit := must(createItem(t, pool, s, wire.ItemInput{KindID: "general_consumable", Name: "Kit"}))
+	item := func(name string) string {
+		return must(createItem(t, pool, s, wire.ItemInput{KindID: "general_consumable", Name: name})).ID
+	}
+	costs := func(got wire.BreakDown) []string {
+		var out []string
+		for _, l := range got.Lots {
+			out = append(out, l.UnitCostMinor)
+		}
+		return out
+	}
+	a, b, c := item("A"), item("B"), item("C")
+
+	// The least quantity is not first: B, of 1, takes what A's and C's rounding leaves.
+	got := must(breakDown(t, pool, kitLot(t, pool, kit.ID, "1", "100"), wire.BreakDownInput{Contents: []wire.BreakDownContent{
+		{ItemID: a, Qty: "3"}, {ItemID: b, Qty: "1"}, {ItemID: c, Qty: "2"},
+	}}))
+	if want := []string{"16.666667", "16.666665", "16.666667"}; fmt.Sprint(costs(got)) != fmt.Sprint(want) {
+		t.Fatalf("costs %v, want %v", costs(got), want)
+	}
+	netsToZero(t, got)
+
+	// A content whose share is 0 takes no rest, though it is first and of least quantity.
+	got = must(breakDown(t, pool, kitLot(t, pool, kit.ID, "1", "100"), wire.BreakDownInput{Contents: []wire.BreakDownContent{
+		{ItemID: a, Qty: "1", CostShare: dec("0")}, {ItemID: b, Qty: "1", CostShare: dec("1")}, {ItemID: c, Qty: "3", CostShare: dec("1")},
+	}}))
+	if want := []string{"0", "49.999999", "16.666667"}; fmt.Sprint(costs(got)) != fmt.Sprint(want) {
+		t.Fatalf("costs %v, want %v", costs(got), want)
+	}
+	netsToZero(t, got)
+}
+
+func TestATinyCostOverManyContentsStillNetsToZero(t *testing.T) {
+	pool, s := testdb.New(t), itemStore()
+	kit := must(createItem(t, pool, s, wire.ItemInput{KindID: "general_consumable", Name: "Kit"}))
+	var contents []wire.BreakDownContent
+	for _, name := range []string{"A", "B", "C", "D"} {
+		it := must(createItem(t, pool, s, wire.ItemInput{KindID: "general_consumable", Name: name}))
+		contents = append(contents, wire.BreakDownContent{ItemID: it.ID, Qty: "1"})
+	}
+	// 0.000002 in four shares of 0.0000005, each rounded up to 0.000001: the last of the others
+	// gets what is left, 0, and so does the rest taker.
+	got := must(breakDown(t, pool, kitLot(t, pool, kit.ID, "1", "0.000002"), wire.BreakDownInput{Contents: contents}))
+	for i, want := range []string{"0", "0.000001", "0.000001", "0"} {
+		if got.Lots[i].UnitCostMinor != want {
+			t.Fatalf("lot %d cost %s, want %s", i, got.Lots[i].UnitCostMinor, want)
+		}
+	}
+	netsToZero(t, got)
 }
 
 func TestABreakDownIsRefused(t *testing.T) {

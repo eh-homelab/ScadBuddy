@@ -1,7 +1,7 @@
 {
   "uid": "scadbuddy-filament",
   "title": "ScadBuddy / Filament",
-  "description": "The filament inventory (#6269): stock, use, waste and the reorder forecast, from the API's snapshot, read at most once a minute.",
+  "description": "The filament inventory (#6269): stock, use, waste and the reorder forecast, from the API's snapshot, read at most once a minute; and each AMS unit's humidity and temperature, from scadbuddy-core.",
   "tags": [
     "scadbuddy"
   ],
@@ -81,6 +81,56 @@
           "value": "bambuddy"
         },
         "includeAll": false,
+        "hide": 0,
+        "refresh": 2,
+        "regex": "",
+        "options": []
+      },
+      {
+        "name": "printer",
+        "label": "Printer",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${DS_PROMETHEUS}"
+        },
+        "definition": "label_values(scadbuddy_ams_humidity_percent{job=\"scadbuddy-core\"}, printer)",
+        "query": {
+          "query": "label_values(scadbuddy_ams_humidity_percent{job=\"scadbuddy-core\"}, printer)",
+          "refId": "printer"
+        },
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*",
+        "hide": 0,
+        "refresh": 2,
+        "regex": "",
+        "options": []
+      },
+      {
+        "name": "ams",
+        "label": "AMS unit",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${DS_PROMETHEUS}"
+        },
+        "definition": "label_values(scadbuddy_ams_humidity_percent{job=\"scadbuddy-core\", printer=~\"$printer\"}, ams)",
+        "query": {
+          "query": "label_values(scadbuddy_ams_humidity_percent{job=\"scadbuddy-core\", printer=~\"$printer\"}, ams)",
+          "refId": "ams"
+        },
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*",
         "hide": 0,
         "refresh": 2,
         "regex": "",
@@ -567,6 +617,72 @@
           },
           "expr": "sum(delta((max by (material, outcome) (scadbuddy_filament_used_grams{namespace=\"$namespace\", outcome=~\"failed|cancelled\"}))[1d:5m])) / sum(delta((max by (material, outcome) (scadbuddy_filament_used_grams{namespace=\"$namespace\"}))[1d:5m]))",
           "legendFormat": "waste"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "AMS humidity",
+      "description": "Each AMS unit's newest relative humidity, as scadbuddy-core reads it from the printer's reports. A unit with no reading in 20 minutes shows a gap.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 20,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "max by (printer, ams) (scadbuddy_ams_humidity_percent{job=\"scadbuddy-core\", printer=~\"$printer\", ams=~\"$ams\"} * on (job, instance) group_left () max by (job, instance) (target_info{k8s_namespace_name=\"$namespace\", job=\"scadbuddy-core\"}))",
+          "legendFormat": "{{printer}} {{ams}}"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "AMS temperature",
+      "description": "Each AMS unit's newest temperature, as scadbuddy-core reads it from the printer's reports. A drying cycle shows as a rise.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 20,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "celsius"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "max by (printer, ams) (scadbuddy_ams_temperature_celsius{job=\"scadbuddy-core\", printer=~\"$printer\", ams=~\"$ams\"} * on (job, instance) group_left () max by (job, instance) (target_info{k8s_namespace_name=\"$namespace\", job=\"scadbuddy-core\"}))",
+          "legendFormat": "{{printer}} {{ams}}"
         }
       ]
     }

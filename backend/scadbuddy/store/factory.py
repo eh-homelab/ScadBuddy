@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from time import monotonic
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, overload
 
 from pydantic import BaseModel
 
@@ -182,20 +182,28 @@ def _saved_or(saved: int | None, own: int) -> int:
     return own if saved is None else saved
 
 
-def store_usage(bundle: StoreBundle, config: Config, *, max_age: float = 0) -> StoreUsage:
+@overload
+def store_usage(bundle: StoreBundle, config: Config) -> StoreUsage: ...
+
+
+@overload
+def store_usage(bundle: StoreBundle, config: Config, *, max_age: float) -> StoreUsage | None: ...
+
+
+def store_usage(bundle: StoreBundle, config: Config, *, max_age: float = 0) -> StoreUsage | None:
     """The store's totals, at most ``max_age`` seconds old; 0 measures now. A content
     store answers from the snapshot `BlobIndex.usage` keeps (#11193). The local backend's
     are a walk of its tree, one at a time per process: a caller with ``max_age`` that finds
-    a walk in progress gets the last value (#11188)."""
+    a walk in progress gets the last value at once, or None when no walk has finished
+    (#11188). A caller without ``max_age`` waits its turn and walks."""
     if bundle.content is not None:
         return bundle.content.usage(max_age=max_age)
     if max_age:
         last = bundle.last_usage
         if last is not None and monotonic() - last[0] < max_age:
             return last[1]
-        if not bundle.usage_lock.acquire(blocking=last is None):
-            assert last is not None
-            return last[1]
+        if not bundle.usage_lock.acquire(blocking=False):
+            return None if last is None else last[1]
         last = bundle.last_usage
         if last is not None and monotonic() - last[0] < max_age:
             bundle.usage_lock.release()

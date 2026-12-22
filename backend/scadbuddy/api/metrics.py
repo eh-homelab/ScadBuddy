@@ -77,11 +77,12 @@ async def refresh_store_metrics(state: AppState) -> None:
     usage = await asyncio.to_thread(
         store_usage, state.store, state.config, max_age=STORE_USAGE_MAX_AGE
     )
-    state.metrics.store_blobs.set(usage.count)
-    for kind, size in usage.by_kind.items():
-        state.metrics.store_bytes.labels(kind).set(size)
-    state.metrics.store_max_blobs.set(usage.max_count)
-    state.metrics.store_max_bytes.set(usage.max_total_bytes)
+    if usage is not None:  # None: the process's first read is still in progress
+        state.metrics.store_blobs.set(usage.count)
+        for kind, size in usage.by_kind.items():
+            state.metrics.store_bytes.labels(kind).set(size)
+        state.metrics.store_max_blobs.set(usage.max_count)
+        state.metrics.store_max_bytes.set(usage.max_total_bytes)
     if isinstance(state.store.blobs, CachedBlobStore):
         cached = await asyncio.to_thread(
             state.store.blobs.cached_bytes, max_age=CACHE_BYTES_MAX_AGE

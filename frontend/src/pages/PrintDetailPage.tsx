@@ -304,7 +304,7 @@ function CameraVideoSection({ archiveId }: { archiveId: number }) {
         <RecordingVideo recording={recording} />
       </Section>
       <Section title="Conditions">
-        <PrintConditions recordingId={recording.id} />
+        <PrintConditions recordingId={recording.id} printerName={recording.printer_name} />
       </Section>
     </>
   )

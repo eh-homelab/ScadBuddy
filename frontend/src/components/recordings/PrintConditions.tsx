@@ -8,6 +8,9 @@ import {
   type PrintHeater,
 } from '../../api/printRecordings'
 import { LineChart } from '../filament/charts/LineChart'
+import { api } from '../../api/client'
+import { grafanaAmsUrl } from '../../lib/grafanaLink'
+import { useAsync } from '../../lib/useAsync'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 
@@ -20,9 +23,11 @@ const HEATERS: [string, string][] = [
 /**
  * #9261 — a print's conditions: the bed and chamber at its start and end, and each AMS unit's
  * humidity and temperature during the print. The readings over time are folded under each
- * unit. The AMS readings are kept once the print has ended, so an open print says so.
+ * unit, with a link to the unit's Grafana panels over the same time when Settings names a
+ * Grafana. The AMS readings are kept once the print has ended, so an open print says so.
  */
-export function PrintConditions({ recordingId }: { recordingId: string }) {
+export function PrintConditions({ recordingId, printerName }: { recordingId: string; printerName: string }) {
+  const settings = useAsync(() => api.getSettings(), []).data
   // null: core does not serve the conditions, or the recording is gone; 'failed': the read failed.
   const [conditions, setConditions] = useState<Conditions | null | 'failed' | undefined>(undefined)
   useEffect(() => {
@@ -77,7 +82,18 @@ export function PrintConditions({ recordingId }: { recordingId: string }) {
         conditions.ams.units.length > 0 ? (
           <div className="space-y-3">
             {conditions.ams.units.map((unit) => (
-              <UnitConditions key={unit.ams_id} unit={unit} startedAt={conditions.started_at} endedAt={conditions.ams!.to} />
+              <UnitConditions
+                key={unit.ams_id}
+                unit={unit}
+                startedAt={conditions.started_at}
+                endedAt={conditions.ams!.to}
+                grafana={grafanaAmsUrl(settings, {
+                  printer: printerName,
+                  ams: unit.name,
+                  from: conditions.ams!.from,
+                  to: conditions.ams!.to,
+                })}
+              />
             ))}
           </div>
         ) : (
@@ -94,7 +110,17 @@ export function PrintConditions({ recordingId }: { recordingId: string }) {
   )
 }
 
-function UnitConditions({ unit, startedAt, endedAt }: { unit: PrintConditionUnit; startedAt: string; endedAt: string }) {
+function UnitConditions({
+  unit,
+  startedAt,
+  endedAt,
+  grafana,
+}: {
+  unit: PrintConditionUnit
+  startedAt: string
+  endedAt: string
+  grafana: string | null
+}) {
   const pairs: [string, PrintConditionSeries | null][] = [
     ['Humidity', unit.humidity],
     ['Temperature', unit.temperature],
@@ -132,6 +158,11 @@ function UnitConditions({ unit, startedAt, endedAt }: { unit: PrintConditionUnit
                 step
               />
             ))}
+            {grafana && (
+              <a href={grafana} target="_blank" rel="noreferrer" className="text-[12px] text-primary hover:underline">
+                {unit.name} in Grafana ↗
+              </a>
+            )}
           </CollapsibleContent>
         </Collapsible>
       )}
