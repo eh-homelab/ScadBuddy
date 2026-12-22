@@ -117,7 +117,9 @@ func TestAMetricQueryIsBuiltFromFilters(t *testing.T) {
 		t.Fatalf("asked %v", q)
 	}
 	got := decode[MetricQueryAnswer](t, rec)
-	if got.Query != want || got.StepSeconds != 30 || got.CutSeries != 1 || len(got.Series) != 1 {
+	shown := `sum by (http_route) (rate(http_server_request_duration_count{job=~"^scadbuddy.*$", job="scadbuddy-core", ` +
+		`http_route=~"/api/.*", http_response_status_code!="200"}[600s]))`
+	if got.Query != shown || got.StepSeconds != 30 || got.CutSeries != 1 || len(got.Series) != 1 {
 		t.Fatalf("%+v", got)
 	}
 	s := got.Series[0]
@@ -164,10 +166,21 @@ func TestALabelFilterIsJudgedOnRedactedValues(t *testing.T) {
 	})
 	r = &Reader{Settings: Settings{Prometheus: u}}
 	rec = serve(t, r, "/api/v1/observability/metrics/scadbuddy_jobs/query?label=url%3D~.*"+url.QueryEscape(regexp.QuoteMeta(Redacted)))
-	if rec.Code != http.StatusOK || !strings.Contains(decode[MetricQueryAnswer](t, rec).Query, `url=~"^(?:https://x/\\?X-Amz-Signature=deadbeef)$"`) {
+	if rec.Code != http.StatusOK {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
 	}
-	_ = prom
+	var asked string
+	for _, req := range prom.reqs {
+		if req.URL.Path == "/api/v1/query_range" {
+			asked = req.URL.Query().Get("query")
+		}
+	}
+	if !strings.Contains(asked, `url=~"^(?:https://x/\\?X-Amz-Signature=deadbeef)$"`) {
+		t.Fatalf("the store was asked %s", asked)
+	}
+	if strings.Contains(rec.Body.String(), "deadbeef") || !strings.Contains(decode[MetricQueryAnswer](t, rec).Query, `url=~".*`) {
+		t.Fatalf("the answer shows the raw value: %s", rec.Body)
+	}
 }
 
 func TestAMetricQueryRefusesWhatItCannotBuild(t *testing.T) {

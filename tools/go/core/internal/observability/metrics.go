@@ -497,6 +497,9 @@ type Series struct {
 
 // MetricQueryAnswer is the answer of GET /api/v1/observability/metrics/{name}/query.
 type MetricQueryAnswer struct {
+	// Query is the PromQL with the caller's own label filters. The store is asked the same
+	// query with each filter resolved to the raw values it passed (Reader.resolve), which the
+	// answer never shows.
 	Query   string    `json:"query"`
 	Instant bool      `json:"instant"`
 	Since   time.Time `json:"since"`
@@ -588,7 +591,12 @@ func (r *Reader) queryMetric(w http.ResponseWriter, req *http.Request) {
 		matchers = append(matchers, m)
 	}
 	query, _ := metricQuery(name, service, matchers, q)
-	out := MetricQueryAnswer{Query: query, Instant: instant, Since: win.since.UTC(), Until: win.until.UTC(), Series: []Series{}}
+	shown := make([]string, 0, len(filters))
+	for _, f := range filters {
+		shown = append(shown, f.key+f.op+strconv.Quote(f.value))
+	}
+	shownQuery, _ := metricQuery(name, service, shown, q)
+	out := MetricQueryAnswer{Query: shownQuery, Instant: instant, Since: win.since.UTC(), Until: win.until.UTC(), Series: []Series{}}
 	if !instant {
 		out.StepSeconds = int64(step / time.Second)
 	}
