@@ -1373,6 +1373,27 @@ RUN apt-get update \
     && ffmpeg -hide_banner -version
 COPY --from=mediamtx /usr/local/bin/mediamtx /usr/local/bin/mediamtx
 ENV SCADBUDDY_TEST_MEDIA_REQUIRED=1
+
+# Bambu Studio's CLI (#10227): tests/api/test_printer_export.py
+# `test_bambu_studio_slices_every_plate_of_an_export` slices "Download for printer"
+# exports with it where SCADBUDDY_TEST_BAMBU_STUDIO names it, which ci.yml's
+# `backend-pytest` sets to /opt/bambu-studio/AppRun. The same CLI and runtime libraries
+# as the `slicer` stage, which says why each library is there. The AppImage needs
+# GLIBC_2.38; this base is Debian trixie, whose glibc is 2.41
+# (https://packages.debian.org/trixie/libc6). Upstream publishes the CLI for amd64 only
+# (`slicer-dist`), so the check below runs it on amd64 only; on another architecture the
+# files are copied and never run.
+# hadolint ignore=DL3008
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+         libgl1 libgtk-3-0t64 libwebkit2gtk-4.1-0 libgstreamer1.0-0 \
+         libgstreamer-plugins-base1.0-0 libegl1 \
+    && rm -rf /var/lib/apt/lists/*
+COPY --link --from=slicer-dist /opt/bambu-studio /opt/bambu-studio
+RUN [ "$TARGETARCH" != amd64 ] \
+    || { count="$(HOME=/tmp /opt/bambu-studio/AppRun --help 2>&1 | grep -c -- '--slice')" \
+         && echo "AppRun --help names --slice on ${count} line(s)" \
+         && test "$count" -ge 1; }
 # The MediaMTX configs the camera e2e runs (tests/camera/test_e2e_mediamtx.py `DEPLOY`).
 COPY deploy/camera /app/deploy/camera
 
