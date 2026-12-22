@@ -654,7 +654,9 @@ async def create_move_kind(
     response_model=StockMoveKind,
     summary="Edit a kind of stock move",
     description=(
-        "Only what is sent changes; `kind_ids` null makes the kind apply to every item kind. "
+        "Only what is sent changes; `kind_ids` null makes the kind apply to every item kind; "
+        "`unit_status` null drops its unit status, which an out kind that tracks units "
+        "refuses (`bad_input`). "
         "A kind's id and effect never change, and a `system` kind is not edited."
     ),
     responses=write_codes(
@@ -794,7 +796,8 @@ async def record_unit_move(
         "absent), or one per `replaces_unit_ids`. The new stock has origin `move`. Stock it "
         "replaces (the item's own: `replaces_lot_id`, `replaces_unit_ids`) gives its cost "
         "and place, so a like-for-like swap keeps the stock's value; else `unit_cost_minor`, "
-        "in the shop currency, or a cost unknown. `at` back-dates it, at most a day ahead."
+        "in the shop currency, or a cost unknown. Only stock that left with an out move of a "
+        "configured kind is replaced, and only once. `at` back-dates it, at most a day ahead."
     ),
     responses=write_codes(
         (
@@ -802,7 +805,12 @@ async def record_unit_move(
             "`item_not_found`, `lot_not_found`, `unit_not_found`, `location_not_found` or "
             "`move_kind_not_found`",
         ),
-        (409, f"{_RECORD_CODES} or {_ITEM_CODES}"),
+        (
+            409,
+            f"{_RECORD_CODES}, {_ITEM_CODES}, `not_replaceable` (more of the lot than is "
+            "left to replace, or a unit whose newest move is not an out move of a "
+            "configured kind) or `already_replaced` (a unit replaced since it last left)",
+        ),
         (422, "`bad_quantity`, `bad_move_details` or `bad_input`"),
     ),
 )

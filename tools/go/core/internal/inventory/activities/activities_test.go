@@ -27,6 +27,7 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/routes"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/store"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/wire"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/testdb"
 )
 
@@ -748,6 +749,15 @@ func TestStockIsReturnedAndReplaced(t *testing.T) {
 		in["moves"].([]any)[0].(map[string]any)["replaces_lot_id"] != id(lot) {
 		t.Fatalf("%v", in)
 	}
+	// Only stock that left is replaced, and only once.
+	f.refused("inventory.ItemMove", 409, "not_replaceable", p("item_id", tape), map[string]any{"kind": "replaced", "qty": "1",
+		"replaces_lot_id": id(lot)})
+	f.refused("inventory.ItemMove", 409, "not_replaceable", p("item_id", tape), map[string]any{"kind": "replaced", "qty": "1",
+		"replaces_lot_id": id(back)})
+	f.call("inventory.LotMove", 200, p("lot_id", id(lot)), map[string]any{"kind": "returned", "qty": "3"})
+	f.refused("inventory.ItemMove", 409, "not_replaceable", p("item_id", tape), map[string]any{"kind": "replaced", "qty": "4",
+		"replaces_lot_id": id(lot)})
+	f.call("inventory.ItemMove", 201, p("item_id", tape), map[string]any{"kind": "replaced", "qty": "3", "replaces_lot_id": id(lot)})
 	f.refused("inventory.LotMove", 422, "bad_quantity", p("lot_id", id(lot)), map[string]any{"kind": "returned", "qty": "9"})
 	f.refused("inventory.LotMove", 422, "bad_move_details", p("lot_id", id(lot)), map[string]any{"kind": "returned",
 		"details": map[string]any{"outcome": "store credit"}})
@@ -782,6 +792,10 @@ func TestStockIsReturnedAndReplaced(t *testing.T) {
 		swap["moves"].([]any)[0].(map[string]any)["replaces_unit_id"] != unit {
 		t.Fatalf("%v", swap)
 	}
+	f.refused("inventory.ItemMove", 409, "already_replaced", p("item_id", nozzle), map[string]any{"kind": "replaced",
+		"replaces_unit_ids": []string{unit}})
+	f.refused("inventory.ItemMove", 409, "not_replaceable", p("item_id", nozzle), map[string]any{"kind": "replaced",
+		"replaces_unit_ids": []string{id(nu)}})
 
 	// A kind made at runtime, with a status of its own; edited, then archived.
 	made := f.call("inventory.MoveKindCreate", 201, nil, map[string]any{"id": "lent", "label": "Lent out", "effect": "out",
@@ -806,6 +820,35 @@ func TestStockIsReturnedAndReplaced(t *testing.T) {
 		"details": map[string]any{"to": "Sam"}}); got["unit"].(map[string]any)["status"] != "lent" {
 		t.Fatalf("%v", got)
 	}
+	// One unit named twice in other cases is refused, so it cannot be replaced twice in one move.
+	f.refused("inventory.ItemMove", 422, "bad_input", p("item_id", nozzle), map[string]any{"kind": "replaced",
+		"replaces_unit_ids": []string{strings.ToUpper(other), other}})
+	// Set back in stock by its status, the lent unit keeps its unreversed move but is not replaced.
+	f.call("inventory.UnitStatus", 200, p("unit_id", other), map[string]any{"status": "in_stock"})
+	f.refused("inventory.ItemMove", 409, "not_replaceable", p("item_id", nozzle), map[string]any{"kind": "replaced",
+		"replaces_unit_ids": []string{other}})
+	// Lent, back in stock, then retired: its last move out is the system's retire, so it is not replaced.
+	third := id(f.call("inventory.ReceiveUnits", 201, p("item_id", nozzle), map[string]any{"count": 1})["units"].([]any)[0].(map[string]any))
+	f.call("inventory.UnitMove", 200, p("unit_id", third), map[string]any{"kind": "lent", "details": map[string]any{"to": "Sam"}})
+	f.call("inventory.UnitStatus", 200, p("unit_id", third), map[string]any{"status": "in_stock"})
+	f.call("inventory.UnitStatus", 200, p("unit_id", third), map[string]any{"status": "retired"})
+	f.refused("inventory.ItemMove", 409, "not_replaceable", p("item_id", nozzle), map[string]any{"kind": "replaced",
+		"replaces_unit_ids": []string{third}})
+	// Lent with a date ahead, a unit is not replaced by a move with no date until then: the replace
+	// would not count as made since it left, so a second one would pass.
+	ahead := id(f.call("inventory.ReceiveUnits", 201, p("item_id", nozzle), map[string]any{"count": 1})["units"].([]any)[0].(map[string]any))
+	f.call("inventory.UnitMove", 200, p("unit_id", ahead), map[string]any{"kind": "lent", "details": map[string]any{"to": "Sam"},
+		"at": time.Now().Add(2 * time.Hour).UTC().Format(time.RFC3339)})
+	f.refused("inventory.ItemMove", 422, "bad_input", p("item_id", nozzle), map[string]any{"kind": "replaced",
+		"replaces_unit_ids": []string{ahead}})
+	// A replaced unit that comes back and leaves again is replaced again, by a move dated after it left.
+	f.call("inventory.UnitStatus", 200, p("unit_id", unit), map[string]any{"status": "in_stock"})
+	f.call("inventory.UnitMove", 200, p("unit_id", unit), map[string]any{"kind": "returned"})
+	f.refused("inventory.ItemMove", 422, "bad_input", p("item_id", nozzle), map[string]any{"kind": "replaced",
+		"replaces_unit_ids": []string{unit}, "at": "2026-12-10T10:00:00Z"})
+	f.call("inventory.ItemMove", 201, p("item_id", nozzle), map[string]any{"kind": "replaced", "replaces_unit_ids": []string{unit}})
+	f.refused("inventory.ItemMove", 409, "already_replaced", p("item_id", nozzle), map[string]any{"kind": "replaced",
+		"replaces_unit_ids": []string{unit}})
 	if got := f.call("inventory.MoveKindUpdate", 200, p("move_kind_id", "lent"), map[string]any{"label": "Loaned"}); got["label"] != "Loaned" {
 		t.Fatalf("%v", got)
 	}
@@ -815,6 +858,7 @@ func TestStockIsReturnedAndReplaced(t *testing.T) {
 	}
 	f.refused("inventory.MoveKindUpdate", 422, "bad_input", p("move_kind_id", "lent"), map[string]any{"tracking": []string{"lot"},
 		"unit_status": "lent"})
+	f.refused("inventory.MoveKindUpdate", 422, "bad_input", p("move_kind_id", "lent"), map[string]any{"unit_status": nil})
 	f.refused("inventory.MoveKindUpdate", 409, "move_kind_system", p("move_kind_id", "use"), map[string]any{"label": "Taken"})
 	if got := f.call("inventory.MoveKindArchive", 200, p("move_kind_id", "lent"), nil); got["archived_at"] == nil {
 		t.Fatalf("%v", got)
@@ -828,6 +872,48 @@ func TestStockIsReturnedAndReplaced(t *testing.T) {
 	}
 	if got := f.read("/move-kinds/lent", 200); got["label"] != "Loaned" {
 		t.Fatalf("%v", got)
+	}
+}
+
+// Two replaces of one unit at once: the second waits on the unit's lock, then reads the
+// first one's move and is refused already_replaced.
+func TestOneUnitIsReplacedOnceByTwoReplacesAtOnce(t *testing.T) {
+	f := newFixture(t)
+	nozzle := item(f, "nozzle", "0.4 brass")
+	unit := id(f.call("inventory.ReceiveUnits", 201, p("item_id", nozzle), map[string]any{"count": 1})["units"].([]any)[0].(map[string]any))
+	f.call("inventory.UnitMove", 200, p("unit_id", unit), map[string]any{"kind": "returned"})
+	ctx := context.Background()
+	in := wire.MoveIn{Kind: "replaced", ReplacesUnitIDs: []string{unit}}
+	first, err := f.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = first.Rollback(ctx) }()
+	if _, err := store.RecordInMove(ctx, first, nozzle, in, json.RawMessage(browser)); err != nil {
+		t.Fatal(err)
+	}
+	second := make(chan error, 1)
+	go func() {
+		tx, err := f.pool.Begin(ctx)
+		if err != nil {
+			second <- err
+			return
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		_, err = store.RecordInMove(ctx, tx, nozzle, in, json.RawMessage(browser))
+		second <- err
+	}()
+	select {
+	case err := <-second:
+		t.Fatalf("the second replace did not wait for the first: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if err := first.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var refused *store.Refused
+	if err := <-second; !errors.As(err, &refused) || refused.Code != "already_replaced" {
+		t.Fatalf("the second replace: %v", err)
 	}
 }
 
@@ -1079,4 +1165,30 @@ func countRows(t *testing.T, f *fixture, sql string) int {
 		t.Fatal(err)
 	}
 	return n
+}
+
+// A core that starts before the API has applied store.MoveKindsMigration (no details or
+// replaces columns, no kinds table) still writes and reads the moves the code writes; once
+// it is applied, a move of a configured kind is recorded (#7925).
+func TestMovesBeforeTheMoveKindsMigration(t *testing.T) {
+	pool, rest := testdb.Migrated(t, store.MoveKindsMigration)
+	env := (&testsuite.WorkflowTestSuite{}).NewTestActivityEnvironment()
+	Register(env, New(pool, "USD"))
+	f := &fixture{t: t, pool: pool, env: env, answers: map[string]json.RawMessage{}}
+	bolt := item(f, "hardware", "M3 bolt")
+	lot := f.call("inventory.ReceiveLot", 201, p("item_id", bolt), map[string]any{"qty": "10", "unit_cost_minor": "5"})
+	f.call("inventory.Take", 200, p("item_id", bolt), map[string]any{"qty": "3"})
+	ms := movesOf(f.read("/moves?item_id="+bolt, 200))
+	if len(ms) != 2 {
+		t.Fatalf("%v", ms)
+	}
+	for _, m := range ms {
+		if len(m["details"].(map[string]any)) != 0 || m["replaces_lot_id"] != nil || m["replaces_unit_id"] != nil {
+			t.Fatalf("%v", m)
+		}
+	}
+	rest()
+	if got := f.call("inventory.LotMove", 200, p("lot_id", id(lot)), map[string]any{"kind": "returned", "qty": "2"}); got["lot"].(map[string]any)["on_hand"] != "5" {
+		t.Fatalf("%v", got)
+	}
 }

@@ -741,7 +741,8 @@ class MoveKindInput(BaseModel):
 
 class MoveKindPatch(BaseModel):
     """A kind's change: an absent field keeps its value; `kind_ids` null makes the kind
-    apply to every item kind. A kind's id and effect never change."""
+    apply to every item kind; `unit_status` null drops its unit status, which an out kind
+    that tracks units refuses (`bad_input`). A kind's id and effect never change."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -769,8 +770,9 @@ class MoveOut(BaseModel):
 class MoveIn(BaseModel):
     """An in move of a configured kind on an item: a new lot of `qty`, or `count` new units
     (one when absent), or one unit per `replaces_unit_ids`. Stock it replaces (the item's
-    own) gives its cost and place; else `unit_cost_minor`, in the shop currency, or a cost
-    unknown. `at` back-dates it (its received date)."""
+    own, which left with an out move of a configured kind and is not replaced yet) gives its
+    cost and place; else `unit_cost_minor`, in the shop currency, or a cost unknown. `at`
+    back-dates it (its received date)."""
 
     model_config = ConfigDict(extra="forbid")
 
