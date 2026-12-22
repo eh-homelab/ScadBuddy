@@ -268,6 +268,24 @@ async def test_a_put_far_from_the_caps_reads_the_snapshot(
     assert len(measured) == 4
 
 
+async def test_a_newer_snapshot_takes_over_the_puts_it_holds(
+    tmp_path: Path, pool: Pool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#11193: a snapshot that another process measured holds this process's earlier
+    puts, so they are not counted again on top of it: a store far from its cap measures
+    nothing now."""
+    store = local_content(tmp_path / "remote", pool, max_count=20)
+    measured = _measures(store, monkeypatch)
+    for n in range(6):
+        await store.put("asset", f"first {n}".encode(), name=f"a{n}", scope=SCOPE)
+    assert len(measured) == 1
+    store.index.usage(store.name, max_age=0)  # another process measures: 6 of 20
+    assert len(measured) == 2
+    for n in range(8):
+        await store.put("asset", f"then {n}".encode(), name=f"b{n}", scope=SCOPE)
+    assert len(measured) == 2  # 6 + 8 is far from 19; 6 + 6 + 8 would not be
+
+
 async def test_a_put_with_no_cap_reads_no_usage(
     tmp_path: Path, pool: Pool, monkeypatch: pytest.MonkeyPatch
 ) -> None:

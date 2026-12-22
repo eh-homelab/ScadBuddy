@@ -88,8 +88,8 @@ USAGE_MAX_AGE = 60.0
 #: Seconds a put's cap check takes a snapshot for, far from both caps (#11193).
 ROOM_MAX_AGE = 60.0
 #: The share of a cap past which a put's check measures the backend now (#11193). The caps
-#: are checked, not reserved: each writing process counts its own puts since it last
-#: measured, so within one `ROOM_MAX_AGE` each other writing process can add up to the gap
+#: are checked, not reserved: each writing process counts its own puts since the snapshot
+#: it last read, so within one `ROOM_MAX_AGE` each other writing process can add up to the gap
 #: between the snapshot and this share of a cap, and together they can take the store past
 #: a cap.
 NEAR_CAP = 0.95
@@ -127,10 +127,12 @@ class ContentStore:
         self.max_total_bytes = max_total_bytes
         self.max_count = max_count
         self.metrics = metrics
-        #: The puts this process let through since it last measured the backend now: a
-        #: snapshot taken before them does not hold them (#11193). Other processes' puts
-        #: are left to `NEAR_CAP`'s margin.
-        self._unmeasured = (0, 0)
+        #: The puts this process let through since the snapshot it last read: the count
+        #: and bytes of that snapshot, then the puts' count and bytes (#11193). A snapshot
+        #: with other numbers is newer and holds the puts committed before it was measured,
+        #: so it takes over the count. Other processes' puts, and this one's still in
+        #: flight while another measures, are left to `NEAR_CAP`'s margin.
+        self._unmeasured = (0, 0, 0, 0)
         self._unmeasured_lock = threading.Lock()
 
     @property
@@ -166,20 +168,22 @@ class ContentStore:
         if not (self.max_count or self.max_total_bytes):
             # No cap to check, so no aggregate over every row of the backend (#8110).
             return
-        # A snapshot up to ROOM_MAX_AGE old, with this process's puts since its last
-        # measurement, decides a put far from both caps; near one, the backend is
+        # A snapshot up to ROOM_MAX_AGE old, with the puts of this process that
+        # it does not hold, decides a put far from both caps; near one, the backend is
         # measured now (#11193).
         usage = self.usage(max_age=ROOM_MAX_AGE)
         with self._unmeasured_lock:
-            count, total = self._unmeasured
+            seen_count, seen_bytes, count, total = self._unmeasured
+            if (usage.count, usage.bytes) != (seen_count, seen_bytes):
+                count, total = 0, 0
             if not self._near_cap(usage.count + count, usage.bytes + total, size):
-                self._unmeasured = (count + 1, total + size)
+                self._unmeasured = (usage.count, usage.bytes, count + 1, total + size)
                 return
         with self._unmeasured_lock:
             usage = self.usage(max_age=0)
-            self._unmeasured = (0, 0)
+            self._unmeasured = (usage.count, usage.bytes, 0, 0)
             self._check_room(usage, size)
-            self._unmeasured = (1, size)
+            self._unmeasured = (usage.count, usage.bytes, 1, size)
 
     def _check_room(self, usage: StoreUsage, size: int) -> None:
         if self.max_count and usage.count + 1 > self.max_count:
