@@ -538,6 +538,9 @@ describe('SwapPage (#7168)', () => {
       const queued = new Map<unknown, number>()
       let looped = false
       server.events.on('request:start', record)
+      // The spy is made before the patch and restored after it, so its wrapper is not counted.
+      const errors = vi.spyOn(console, 'error')
+      let logged: unknown[][] | undefined
       Promise.prototype.then = function (this: Promise<unknown>, ...args: Parameters<Promise<unknown>['then']>) {
         const [done] = args
         if (typeof done === 'function') {
@@ -557,8 +560,11 @@ describe('SwapPage (#7168)', () => {
       } finally {
         Promise.prototype.then = then
         server.events.removeListener('request:start', record)
+        logged = [...errors.mock.calls]
+        errors.mockRestore()
       }
       expect(looped).toBe(false)
+      expect(logged).toEqual([])
       // Nothing is moved or read for the left page.
       expect(asked).toEqual([])
     })
