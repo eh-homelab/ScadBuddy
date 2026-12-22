@@ -205,6 +205,8 @@ class _Host:
             return {"candidates": []}
         if name == "invoice_amend":
             return {**self.invoices[args["invoice_id"]], "changed": [], "new_type_ids": []}
+        if name == "invoice_upsert":
+            return {**self.invoices[args["invoice_id"]], **args["fields"]}
         raise AssertionError(f"unexpected tool {name}")
 
     async def prompt(
@@ -326,6 +328,57 @@ def test_no_on_the_confirm_task_sends_no_amend() -> None:
     host = _Host([_invoice(FIRST, 4)], [GIFT, {"confirm": False}])
     assert _outcomes(host.run()) == [("declined", None)]
     assert host.args("invoice_amend") == []
+
+
+def test_an_amended_invoices_note_loses_the_mark_and_keeps_the_rest() -> None:
+    """#11358: the review lists an invoice whose note starts `Not filament:`, so the amend
+    takes the mark off, and the rest of the note stays."""
+    host = _Host([_invoice(FIRST, 4)], [GIFT, YES])
+    assert _outcomes(host.run()) == [("amended", None)]
+    assert host.args("invoice_upsert") == [{"invoice_id": FIRST, "fields": {"note": "the refills"}}]
+    # The note's write comes after the amend.
+    assert [name for name, _ in host.calls][-2:] == ["invoice_amend", "invoice_upsert"]
+
+
+def test_a_note_that_is_only_the_mark_becomes_null() -> None:
+    invoice = {**_invoice(FIRST, 4), "note": "Not filament:  "}
+    host = _Host([invoice], [GIFT, YES])
+    host.run()
+    assert host.args("invoice_upsert") == [{"invoice_id": FIRST, "fields": {"note": None}}]
+
+
+def test_a_note_without_the_mark_is_left_alone() -> None:
+    """An invoice the review lists for its header keeps its note as it is."""
+    invoice = {**_invoice(FIRST, 4), "note": "paid by card; Not filament: no"}
+    host = _Host([invoice, {**_invoice(SECOND, 4), "note": None}], [GIFT, YES, GIFT, YES])
+    assert _outcomes(host.run()) == [("amended", None), ("amended", None)]
+    assert host.args("invoice_upsert") == []
+
+
+def test_an_invoice_that_is_not_amended_keeps_its_mark() -> None:
+    lost = _failure("invoice_amend may have run: the agent replica sent no heartbeat for 30s")
+    host = _Host(
+        [_invoice(FIRST, 6), _invoice(SECOND, 4), _invoice(FIRST[:-1] + "3", 4)],
+        [GIFT, {"confirm": False}, GIFT, YES],
+        invoice_amend=[lost],
+    )
+    outcomes = [entry["outcome"] for entry in host.run()["invoices"]]
+    assert outcomes == ["skipped", "declined", "unknown"]
+    assert host.args("invoice_upsert") == []
+
+
+def test_a_failed_note_write_leaves_the_amend_and_says_so() -> None:
+    kept = _failure("edit invoice x failed (HTTP 500)")
+    host = _Host(
+        [_invoice(FIRST, 4), _invoice(SECOND, 4)], [GIFT, YES, GIFT, YES], invoice_upsert=[kept]
+    )
+    result = host.run()
+    assert _outcomes(result) == [
+        ("amended", "note_kept: ToolFailedError: edit invoice x failed (HTTP 500)"),
+        ("amended", None),
+    ]
+    assert result["invoices"][0]["added"] == [5, 6]
+    assert len(host.args("invoice_amend")) == 2
 
 
 def test_a_refused_amend_is_recorded_and_the_next_invoice_goes_on() -> None:
