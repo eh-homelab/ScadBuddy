@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getInvoice, invoiceFileRetry, PRESIGNED_INVOICE_MAX } from '../../../api/purchasing'
 import { INVOICE_FILE_BUCKET } from '../../../mocks/features/purchasing'
 import { SUPPLIER } from '../../../mocks/features/purchasingSeed'
+import { setMockUploadLimit } from '../../../mocks/handlers'
 import { server } from '../../../mocks/server'
 import { InvoiceUpload } from './InvoiceUpload'
 import { lastSupplier } from './invoicesQuery'
@@ -190,6 +191,16 @@ describe('the invoice upload', () => {
     await user.click(screen.getByRole('button', { name: 'Try again' }))
     await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1))
     expect(seen.filter((one) => UPLOADS.test(one))).toHaveLength(2)
+  })
+
+  it('says the file is over the upload limit in Settings when core refuses it as too large', async () => {
+    setMockUploadLimit(2)
+    const seen = watch()
+    show()
+    await ready()
+    paste([photo()])
+    expect(await screen.findByRole('alert')).toHaveTextContent("an invoice's file is at most 2 (media_upload_max_bytes in Settings)")
+    expect(seen.filter((one) => PUT.test(one))).toHaveLength(0)
   })
 
   it("sends a file whose bytes are not its type to the API's multipart route, which reads the type itself", async () => {

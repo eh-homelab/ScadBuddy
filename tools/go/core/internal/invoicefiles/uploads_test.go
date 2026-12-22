@@ -512,6 +512,8 @@ func TestTheFileLimitReadsMediaUploadMaxBytesAsPython(t *testing.T) {
 		{"", " 8192 ", 8192},
 		{"", "nope", FileMax},
 		{"99999999999999999999", "", FileMax},
+		{"1e19", "4096", FileMax},
+		{"-1e19", "4096", 4096},
 	} {
 		var stored []byte
 		if c.stored != "" {
