@@ -604,6 +604,11 @@ func TestEveryAreaNameStarts(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
+	// Every area at once, as a deployment can name them: two areas' routes that Go's ServeMux
+	// refuses side by side must not stop the start.
+	if _, err := newRouter(pool, nil, keys, strings.Join(areaNames(), ","), "", callerPackages, nil, nil, nil); err != nil {
+		t.Errorf("every area: %v", err)
+	}
 	_, err = newRouter(pool, nil, keys, "no-such-area", "", callerPackages, nil, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "which this build does not have") {
 		t.Errorf("no-such-area: %v", err)
@@ -897,4 +902,37 @@ func TestABadSettingStopsTheStart(t *testing.T) {
 			t.Errorf("%s=%q: %v", name, value, err)
 		}
 	}
+}
+
+// A pattern that ServeMux refuses beside one mounted before it is served from a later layer;
+// a path both match goes to the earlier one, and a pattern mounted twice still panics.
+func TestConflictingPublicPatternsBothServe(t *testing.T) {
+	m := &layeredMux{}
+	answer := func(name string) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(name)) })
+	}
+	m.Handle("GET /api/v1/prints/recordings/{recording_id}", answer("recording"))
+	m.Handle("GET /api/v1/prints/{archive_id}/library-file", answer("library-file"))
+	if len(m.layers) != 2 {
+		t.Fatalf("%d layers", len(m.layers))
+	}
+	front := &publicFront{mux: m, next: answer("python")}
+	for path, want := range map[string]string{
+		"/api/v1/prints/recordings/r1":           "recording",
+		"/api/v1/prints/373/library-file":        "library-file",
+		"/api/v1/prints/recordings/library-file": "recording",
+		"/api/v1/prints/373/files":               "python",
+	} {
+		w := httptest.NewRecorder()
+		front.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		if w.Body.String() != want {
+			t.Errorf("%s: %q, want %q", path, w.Body.String(), want)
+		}
+	}
+	defer func() {
+		if recover() == nil {
+			t.Error("a pattern mounted twice was taken")
+		}
+	}()
+	m.Handle("GET /api/v1/prints/{archive_id}/library-file", answer("again"))
 }

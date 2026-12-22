@@ -1008,7 +1008,7 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 		router.Cursor = opts.stream.hub.Live
 	}
 	gate := auth.NewGate(resolver, mode, meter)
-	public := http.NewServeMux()
+	public := &layeredMux{}
 	served := false
 	publics := map[string][]auth.Public{}
 	for _, p := range publicPackages {
@@ -1416,18 +1416,70 @@ func scanCodes(ctx context.Context, body []byte) ([]string, string) {
 // one of them matches it, method included; every other request, a path the mux would answer
 // with its own redirect among them, goes on to next unchanged.
 type publicFront struct {
-	mux  *http.ServeMux
+	mux  *layeredMux
 	next http.Handler
 }
 
 func (f *publicFront) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if p := r.URL.Path; p == canonical(p) {
-		if _, pattern := f.mux.Handler(r); pattern != "" {
-			f.mux.ServeHTTP(w, r)
+		if layer := f.mux.match(r); layer != nil {
+			layer.ServeHTTP(w, r)
 			return
 		}
 	}
 	f.next.ServeHTTP(w, r)
+}
+
+// layeredMux is the public areas' routes in ServeMux layers. Go's ServeMux refuses two
+// patterns that both match a path when neither is more specific, such as
+// GET /api/v1/prints/{archive_id}/library-file beside GET /api/v1/prints/recordings/{recording_id};
+// a pattern that conflicts with one mounted before it goes into a later layer, and the first
+// layer with a pattern for a request serves it. A pattern mounted twice still panics.
+type layeredMux struct {
+	layers  []*http.ServeMux
+	mounted map[string]bool
+}
+
+// Handle mounts pattern in the first layer that takes it, or in a new one.
+func (m *layeredMux) Handle(pattern string, h http.Handler) {
+	if m.mounted[pattern] {
+		panic(fmt.Sprintf("http: pattern %q is mounted twice", pattern))
+	}
+	if m.mounted == nil {
+		m.mounted = map[string]bool{}
+	}
+	m.mounted[pattern] = true
+	for _, layer := range m.layers {
+		if takes(layer, pattern, h) {
+			return
+		}
+	}
+	// A new layer refuses only a pattern that is not valid, and that panic goes on.
+	layer := http.NewServeMux()
+	layer.Handle(pattern, h)
+	m.layers = append(m.layers, layer)
+}
+
+// takes mounts pattern on layer unless ServeMux refuses it. ServeMux checks a pattern before it
+// adds it, so a refused pattern leaves the layer as it was.
+func takes(layer *http.ServeMux, pattern string, h http.Handler) (ok bool) {
+	defer func() {
+		if recover() != nil {
+			ok = false
+		}
+	}()
+	layer.Handle(pattern, h)
+	return true
+}
+
+// match is the first layer with a pattern for r, nil when none has one.
+func (m *layeredMux) match(r *http.Request) *http.ServeMux {
+	for _, layer := range m.layers {
+		if _, pattern := layer.Handler(r); pattern != "" {
+			return layer
+		}
+	}
+	return nil
 }
 
 // canonical is p as net/http's mux cleans it: path.Clean, keeping a trailing slash.
