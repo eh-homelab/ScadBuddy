@@ -270,6 +270,20 @@ func TestTheAgentsLinkNamesTheAgent(t *testing.T) {
 	if n := a.count(`SELECT count(*) FROM library_file_associations`); n != 0 {
 		t.Errorf("a malformed header wrote %d rows", n)
 	}
+	// The headers are read before the route's own checks: a bad body, a print no row names
+	// and a GET are each a 400 too.
+	a.caller = person
+	a.header = http.Header{}
+	a.header.Set("X-ScadBuddy-Agent-Author", "token p1")
+	for name, call := range map[string]func() (int, map[string]any){
+		"a bad body":    func() (int, map[string]any) { return a.put("373", `{"library_file_id": "x"}`) },
+		"another print": func() (int, map[string]any) { return a.put("999999", `{"library_file_id": 1000000001}`) },
+		"a GET":         func() (int, map[string]any) { return a.call("GET", "/api/v1/prints/373/library-file", "") },
+	} {
+		if code, body := call(); code != 400 || body["reason"] != "invalid_author" {
+			t.Errorf("%s with a malformed header: %d %v", name, code, body)
+		}
+	}
 	// A tool alone labels nothing, so it is not read; a session alone names the agent.
 	a.caller = callers["the agent"]
 	a.header = http.Header{}

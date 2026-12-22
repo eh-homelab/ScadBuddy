@@ -108,8 +108,13 @@ func noFile(id int64) error {
 
 func target(archive int64) string { return "archive:" + strconv.FormatInt(archive, 10) }
 
-// GET: the print's linked file. A print that no print_links row names is a 404.
+// GET: the print's linked file. A print that no print_links row names is a 404. Malformed
+// author headers are a 400 first, as Python's AgentAuthorship middleware refuses them before
+// any route runs.
 func (g *PrintGroups) getLibraryFile(r *http.Request) (any, error) {
+	if _, err := authorHeaders(r); err != nil {
+		return nil, err
+	}
 	archive, err := archiveOf(r)
 	if err != nil {
 		return nil, err
@@ -130,8 +135,13 @@ func (g *PrintGroups) getLibraryFile(r *http.Request) (any, error) {
 
 // PUT {library_file_id}: links the print to that file, in place of any file linked before; a
 // null library_file_id removes the link. Sent again, it answers the same and writes nothing:
-// the link keeps its id, its time and who made it.
+// the link keeps its id, its time and who made it. The author headers are read first, as
+// the GET reads them.
 func (g *PrintGroups) putLibraryFile(r *http.Request) (any, error) {
+	by, err := actorOf(r)
+	if err != nil {
+		return nil, err
+	}
 	archive, err := archiveOf(r)
 	if err != nil {
 		return nil, err
@@ -160,10 +170,6 @@ func (g *PrintGroups) putLibraryFile(r *http.Request) (any, error) {
 		if *file < nativeIDBase {
 			return nil, noFile(*file)
 		}
-	}
-	by, err := actorOf(r)
-	if err != nil {
-		return nil, err
 	}
 	var out PrintLibraryFile
 	err = pgx.BeginFunc(ctx, g.Pool, func(tx pgx.Tx) error {
