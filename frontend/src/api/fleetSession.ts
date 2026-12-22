@@ -116,6 +116,8 @@ export interface SessionHost {
   /** The login by its non-secret columns; null for none, a removed one or an agent-only one. */
   credential: FleetCredential | null
   live: boolean
+  /** ScadBuddy's archive mark on this machine's row (#11414); null when not archived. */
+  archived_at: string | null
   first_seen: string
   last_seen: string
   /** The latest rotations of `config_dir` on this machine, the latest first. */

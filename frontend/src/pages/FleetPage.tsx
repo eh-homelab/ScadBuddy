@@ -31,6 +31,7 @@ import { ContinueDialog, type ContinueAsk } from '../components/fleet/ContinueDi
 import { SessionSummary } from '../components/fleet/SessionSummary'
 import { RescanControl } from '../components/fleet/RescanControl'
 import { FleetChat } from '../components/fleet/FleetChat'
+import { EndedSessions } from '../components/fleet/EndedSessions'
 import { readFleetRescans, type FleetRescan } from '../api/fleetRescan'
 import type { FleetTmux, RemoteControlResult, TmuxCommand } from '../api/fleetTmux'
 import { NewSessionControl, RemoteControlChips, SendControl } from '../components/fleet/TmuxControls'
@@ -62,7 +63,8 @@ export const FLEET_POLL_MS = 30_000
  * "Type" (`TmuxControls`), and a rotation shows what fleetd did with `/remote-control`. A continue
  * shows only where a session is live, because the fleet tells no session that is not live. Each
  * session's summary shows on its row, and its person edits or clears it there (`SessionSummary`,
- * #8613). The Chat (`FleetChat`, #9465) shows fleet chat's channels and their messages. Every
+ * #8613). Under them, `EndedSessions` (#11414) lists the ended ones, from core, with "Archive" and
+ * "Unarchive". The Chat (`FleetChat`, #9465) shows fleet chat's channels and their messages. Every
  * text from the fleet is rendered as text.
  */
 export function FleetPage() {
@@ -139,6 +141,7 @@ export function FleetPage() {
                 loadingMore={fleet.sessionsBusy}
                 onContinue={setAsk}
                 onSummary={fleet.patchSummary}
+                readAt={fleet.readAt}
                 rescans={fleet.rescans}
                 onRescan={fleet.setRescan}
                 tmux={fleet.tmux}
@@ -232,6 +235,7 @@ function SessionsArea({
   loadingMore,
   onContinue,
   onSummary,
+  readAt,
   rescans,
   onRescan,
   tmux,
@@ -245,6 +249,7 @@ function SessionsArea({
   loadingMore: boolean
   onContinue: (ask: ContinueAsk) => void
   onSummary: (saved: SavedSummary) => void
+  readAt: number | undefined
   rescans: ReadonlyMap<string, FleetRescan>
   onRescan: (rescan: FleetRescan) => void
   tmux: FleetTmux | undefined
@@ -338,6 +343,8 @@ function SessionsArea({
             <p className="text-xs text-muted-foreground">These are the {FLEET_MAX_PAGE} most recently seen sessions; the fleet holds more.</p>
           ))}
       </section>
+
+      <EndedSessions machineId={chosen} readAt={readAt} />
     </>
   )
 }

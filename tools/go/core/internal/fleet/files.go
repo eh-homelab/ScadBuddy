@@ -192,8 +192,8 @@ func (f *Files) Writes() []crud.Route {
 	}
 }
 
-// Public are the read routes (class fleet.transcripts), the archive mark and the grants
-// (class person).
+// Public are the read routes (class fleet.transcripts), and the archive mark, the ended sessions
+// and the grants (class person).
 func (f *Files) Public() []auth.Public {
 	read := func(pattern string, h http.Handler) auth.Public {
 		path := strings.TrimPrefix(pattern, "GET ")
@@ -212,6 +212,7 @@ func (f *Files) Public() []auth.Public {
 		read("GET /api/v1/fleet/sessions/{session_id}/touches", crud.Serve(f.touches, 0)),
 		read("GET /api/v1/fleet/sessions/{session_id}/touches/edits", crud.Serve(f.edits, 0)),
 		person("PUT", "/api/v1/fleet/machines/{machine_id}/sessions/{session_id}/archived", f.archive),
+		person("GET", "/api/v1/fleet/ended-sessions", f.ended),
 		person("GET", "/api/v1/fleet/transcript-grants", f.grants),
 		person("PUT", "/api/v1/fleet/transcript-grants/{caller}", f.grant),
 		person("DELETE", "/api/v1/fleet/transcript-grants/{caller}", f.revoke),
@@ -1158,6 +1159,81 @@ func (f *Files) archive(r *http.Request) (any, error) {
 		}
 		return nil
 	})
+}
+
+const (
+	endedDefault = 50
+	endedMax     = 200
+)
+
+// endedSession is an ended session on one of the person's machines. A session that ended on two
+// machines is two rows, because each has its own archive mark.
+type endedSession struct {
+	SessionID  string     `json:"session_id"`
+	MachineID  string     `json:"machine_id"`
+	Hostname   string     `json:"hostname"`
+	Name       *string    `json:"name"`
+	Summary    *string    `json:"summary"`
+	Cwd        *string    `json:"cwd"`
+	GitBranch  *string    `json:"git_branch"`
+	LastSeen   crud.Time  `json:"last_seen"`
+	ArchivedAt *crud.Time `json:"archived_at"`
+}
+
+// ended is up to `limit` ended sessions of the person's machines (the ones `archive` takes), and
+// whether more wait: with ?archived=true the archived ones, the latest archived first, else the
+// others, the most recently seen first. `machine_id` keeps one machine's (#11414).
+func (f *Files) ended(r *http.Request) (any, error) {
+	principal, err := person(r.Context())
+	if err != nil {
+		return nil, err
+	}
+	limit, err := intParam(r, "limit", endedDefault, 1, endedMax)
+	if err != nil {
+		return nil, err
+	}
+	archived, err := queryBool(r, "archived")
+	if err != nil {
+		return nil, err
+	}
+	machineID := r.URL.Query().Get("machine_id")
+	if machineID != "" && !machinePattern.MatchString(machineID) {
+		return nil, httpx.Invalid(httpx.Issue{Loc: []string{"query", "machine_id"}, Msg: "Input should be a fleet machine's id"})
+	}
+	rows, err := f.Pool.Query(r.Context(), `SELECT h.session_id::text, h.machine_id, m.hostname, h.name, o.summary,
+			h.cwd, h.git_branch, h.last_seen, h.archived_at
+		FROM fleet_session_hosts h
+		JOIN fleet_session_owners o ON o.session_id = h.session_id
+		JOIN fleet_machines m ON m.id = h.machine_id
+		JOIN personal_access_tokens k ON k.id = m.token_id
+		WHERE NOT h.live AND k.principal = $1 AND (h.archived_at IS NOT NULL) = $2
+			AND ($3::text = '' OR h.machine_id = $3)
+		ORDER BY h.archived_at DESC NULLS LAST, h.last_seen DESC, h.session_id, h.machine_id
+		LIMIT $4`, principal, archived, machineID, limit+1)
+	if err != nil {
+		return nil, err
+	}
+	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (endedSession, error) {
+		var (
+			s    endedSession
+			seen time.Time
+			at   *time.Time
+		)
+		err := row.Scan(&s.SessionID, &s.MachineID, &s.Hostname, &s.Name, &s.Summary, &s.Cwd, &s.GitBranch, &seen, &at)
+		s.LastSeen, s.ArchivedAt = crud.Time(seen), crud.TimeOf(at)
+		return s, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	more := int64(len(list)) > limit
+	if more {
+		list = list[:limit]
+	}
+	if list == nil {
+		list = []endedSession{}
+	}
+	return map[string]any{"sessions": list, "more": more}, nil
 }
 
 // archiveOwn is archive for the machine's own fleetd (`fleetd archive` and `fleetd unarchive`,

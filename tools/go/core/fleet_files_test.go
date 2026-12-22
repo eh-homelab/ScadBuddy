@@ -409,6 +409,73 @@ func TestAMachineArchivesItsOwnSessions(t *testing.T) {
 	expect(t, f.rotator("PUT", path, `{"archived": "yes"}`).status, 422)
 }
 
+func TestAPersonListsTheEndedSessionsOfTheirMachines(t *testing.T) {
+	f := newFilesAPI(t)
+	const base = filesBase + "/ended-sessions"
+	list := func(query, as string) []string {
+		t.Helper()
+		got := f.do("GET", base+query, "", cookie(as))
+		expect(t, got.status, 200)
+		ids := []string{}
+		for _, row := range got.body["sessions"].([]any) {
+			ids = append(ids, row.(map[string]any)["session_id"].(string))
+		}
+		return ids
+	}
+	// The fixture's session runs, so it is not listed.
+	expect(t, len(list("", f.cookie)), 0)
+
+	older, newer := uuid(), uuid()
+	for _, id := range []string{older, newer} {
+		expect(t, f.rotator("PUT", onMachine+id, sessionBody("pid", 7, "name", "n-"+id[:4])).status, 200)
+		expect(t, f.rotator("PUT", onMachine+id, endedBody).status, 200)
+	}
+	f.sql(`UPDATE fleet_session_hosts SET last_seen = now() - interval '2 hours' WHERE session_id = $1`, older)
+	f.sql(`UPDATE fleet_session_owners SET summary = 'the older one' WHERE session_id = $1`, older)
+	expect(t, strings.Join(list("", f.cookie), " "), newer+" "+older)
+	got := f.do("GET", base+"?limit=1", "", cookie(f.cookie))
+	expect(t, got.body["more"], true)
+	row := got.body["sessions"].([]any)[0].(map[string]any)
+	expect(t, row["session_id"], newer)
+	expect(t, row["machine_id"], machineID)
+	expect(t, row["hostname"], "devbox")
+	expect(t, row["name"], "n-"+newer[:4])
+	expect(t, row["cwd"], "/home/elan/repos/ScadBuddy")
+	expect(t, row["archived_at"], nil)
+
+	// An archived one moves to the archived list, and back.
+	archive := func(value string) {
+		t.Helper()
+		expect(t, f.do("PUT", filesBase+"/machines/"+machineID+"/sessions/"+older+"/archived", `{"archived": `+value+`}`, cookie(f.cookie)).status, 200)
+	}
+	archive("true")
+	expect(t, strings.Join(list("", f.cookie), " "), newer)
+	expect(t, strings.Join(list("?archived=true", f.cookie), " "), older)
+	got = f.do("GET", base+"?archived=true", "", cookie(f.cookie))
+	row = got.body["sessions"].([]any)[0].(map[string]any)
+	expect(t, row["summary"], "the older one")
+	expect(t, row["archived_at"] != nil, true)
+	expect(t, got.body["more"], false)
+	touches := f.do("GET", filesBase+"/sessions/"+older+"/touches", "", cookie(f.cookie))
+	expect(t, touches.body["hosts"].([]any)[0].(map[string]any)["archived_at"], row["archived_at"])
+	archive("false")
+	expect(t, len(list("?archived=true", f.cookie)), 0)
+
+	// One machine's only; another person sees none; a fleet token is no person.
+	other := "6" + machineID[1:]
+	expect(t, len(list("?machine_id="+machineID, f.cookie)), 2)
+	expect(t, len(list("?machine_id="+other, f.cookie)), 0)
+	expect(t, len(list("", signIn(f.api, "user:https://idp.example#bob"))), 0)
+	expect(t, f.do("GET", base, "", bearer(f.fleetToken)).status, 403)
+	for _, bad := range []string{"?limit=0", "?limit=201", "?archived=maybe", "?machine_id=nope"} {
+		expect(t, f.do("GET", base+bad, "", cookie(f.cookie)).status, 422)
+	}
+
+	// A session that runs again leaves the list.
+	expect(t, f.rotator("PUT", onMachine+newer, sessionBody("pid", 7)).status, 200)
+	expect(t, strings.Join(list("", f.cookie), " "), older)
+}
+
 func TestSessionFileUploadsAreOffUntilTheSettingIsOn(t *testing.T) {
 	f := newFilesAPI(t)
 	f.sql(`DELETE FROM settings WHERE name = 'fleet_session_files_upload'`)

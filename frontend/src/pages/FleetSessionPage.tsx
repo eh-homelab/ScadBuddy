@@ -3,6 +3,8 @@ import { Link, useParams } from 'react-router'
 import { ArrowLeftIcon } from 'lucide-react'
 import { ApiError } from '../api/client'
 import { fleetSessionTopic, readSessionFiles, readSessionTouches, type SessionFile, type SessionHost, type TouchesPage } from '../api/fleetSession'
+import type { ArchiveMark } from '../api/fleetArchive'
+import { ArchiveControl } from '../components/fleet/ArchiveControl'
 import { SessionContext } from '../components/fleet/session/SessionContext'
 import { SessionFiles } from '../components/fleet/session/SessionFiles'
 import { SessionMessages } from '../components/fleet/session/SessionMessages'
@@ -78,7 +80,7 @@ export function FleetSessionPage() {
             <h1 className="text-lg font-semibold tracking-tight">Session {id.slice(0, 8)}</h1>
             <span className="truncate font-mono text-xs text-muted-foreground">{id}</span>
           </div>
-          {touches.page?.hosts.map((host) => <HostLine key={host.machine_id} host={host} />)}
+          {touches.page?.hosts.map((host) => <HostLine key={host.machine_id} sessionId={id} host={host} onArchived={touches.setArchived} />)}
           {touches.page && touches.page.refs.length > 0 && (
             <ul aria-label="Issues and pull requests it named" className="flex flex-wrap gap-1.5 text-sm">
               {touches.page.refs.map((ref) => (
@@ -169,40 +171,50 @@ export function FleetSessionPage() {
   )
 }
 
-/** Where the session ran: the machine, its directory, branch and head. */
-function HostLine({ host }: { host: SessionHost }) {
+/** Where the session ran: the machine, its directory, branch and head, and, once it ended there, "Archive" or "Unarchive" (#11414). */
+function HostLine({ sessionId, host, onArchived }: { sessionId: string; host: SessionHost; onArchived: (mark: ArchiveMark) => void }) {
   return (
-    <dl aria-label={`On ${host.hostname}`} className="flex flex-wrap gap-x-5 gap-y-1 text-sm">
-      <div className="flex gap-1.5">
-        <dt className="text-muted-foreground">Machine</dt>
-        <dd>
-          {host.hostname}
-          <span className="text-muted-foreground" title={formatFullTime(Date.parse(host.last_seen))}>
-            {host.live ? ', live' : `, seen ${timeAgo(host.last_seen)}`}
-          </span>
-        </dd>
-      </div>
-      {host.cwd && (
-        <div className="flex min-w-0 gap-1.5">
-          <dt className="text-muted-foreground">Path</dt>
-          <dd className="font-mono text-[0.8125rem] break-all">{host.cwd}</dd>
-        </div>
-      )}
-      {host.git_branch && (
-        <div className="flex min-w-0 gap-1.5">
-          <dt className="text-muted-foreground">Branch</dt>
-          <dd className="font-mono text-[0.8125rem] break-all">{host.git_branch}</dd>
-        </div>
-      )}
-      {host.git_head && (
+    <div className="flex flex-wrap items-start justify-between gap-x-4">
+      <dl aria-label={`On ${host.hostname}`} className="flex flex-wrap gap-x-5 gap-y-1 text-sm">
         <div className="flex gap-1.5">
-          <dt className="text-muted-foreground">Head</dt>
-          <dd className="font-mono text-[0.8125rem]" title={host.git_head}>
-            {host.git_head.slice(0, 9)}
+          <dt className="text-muted-foreground">Machine</dt>
+          <dd>
+            {host.hostname}
+            <span className="text-muted-foreground" title={formatFullTime(Date.parse(host.last_seen))}>
+              {host.live ? ', live' : `, seen ${timeAgo(host.last_seen)}`}
+            </span>
+            {host.archived_at && (
+              <span className="text-muted-foreground" title={formatFullTime(Date.parse(host.archived_at))}>
+                , archived {timeAgo(host.archived_at)}
+              </span>
+            )}
           </dd>
         </div>
+        {host.cwd && (
+          <div className="flex min-w-0 gap-1.5">
+            <dt className="text-muted-foreground">Path</dt>
+            <dd className="font-mono text-[0.8125rem] break-all">{host.cwd}</dd>
+          </div>
+        )}
+        {host.git_branch && (
+          <div className="flex min-w-0 gap-1.5">
+            <dt className="text-muted-foreground">Branch</dt>
+            <dd className="font-mono text-[0.8125rem] break-all">{host.git_branch}</dd>
+          </div>
+        )}
+        {host.git_head && (
+          <div className="flex gap-1.5">
+            <dt className="text-muted-foreground">Head</dt>
+            <dd className="font-mono text-[0.8125rem]" title={host.git_head}>
+              {host.git_head.slice(0, 9)}
+            </dd>
+          </div>
+        )}
+      </dl>
+      {(!host.live || host.archived_at) && (
+        <ArchiveControl sessionId={sessionId} machineId={host.machine_id} hostname={host.hostname} archived={host.archived_at !== null} onChanged={onArchived} />
       )}
-    </dl>
+    </div>
   )
 }
 
@@ -232,7 +244,13 @@ function useTouches(sessionId: string, signal: number) {
     const timer = setTimeout(() => setRecount((n) => n + 1), TOUCHES_RECOUNT_MS)
     return () => clearTimeout(timer)
   }, [counting, page, error])
-  return { page, error }
+  // A changed mark shows at once; a read begun before the change is dropped, since it may not have it.
+  const setArchived = useCallback((mark: ArchiveMark) => {
+    latest.current++
+    setPage((shown) => shown && { ...shown, hosts: shown.hosts.map((host) => (host.machine_id === mark.machine_id ? { ...host, archived_at: mark.archived_at } : host)) })
+    setRecount((n) => n + 1)
+  }, [])
+  return { page, error, setArchived }
 }
 
 /** The session's files, read at start and on each signal. */
