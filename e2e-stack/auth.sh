@@ -115,6 +115,14 @@ export SB_AUTH_MODE=observe
 "${compose[@]}" run --rm --user "$(id -u):$(id -g)" playwright \
   ./node_modules/.bin/playwright test e2e/real-auth.spec.ts "${engines[@]}" --output test-results/auth
 
+# The signed-out call that `observe` served is logged as one `enforce` would refuse
+# (backend/scadbuddy/auth/observe.py `WouldRefuse`).
+app_log=$("${compose[@]}" logs --no-color app 2>&1)
+if ! grep -q 'enforce would refuse a api request (signed_out)' <<<"$app_log"; then
+  echo "observe logged no 'enforce would refuse' line for the signed-out call" >&2
+  exit 1
+fi
+
 # #4975 phase 8: the same app in `enforce`, the login saved above. Its start checks the
 # login (spec 2026-11-01 §9.1), so `--wait` failing here is that check refusing.
 export SB_AUTH_MODE=enforce
