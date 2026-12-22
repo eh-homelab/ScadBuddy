@@ -580,6 +580,24 @@ spool's material or colour is not what the printer reports in the slot (`spool_d
 `backend/scadbuddy/filament/inventory.py` `tray_agreement`) the swatch says "Spool does not match
 the slot".
 
+Under the units the card lists the printer's AMS auto-refill groups (#9452, Bambu Studio's
+"filament backup"): the slots that hold the same filament, which the printer switches between
+when a spool runs out, and whether auto-refill is on
+(`frontend/src/components/printers/RefillGroups.tsx`). Each slot is named as the card names its
+unit, with the colour of its swatch. On printers whose firmware reports `RefillInfo` the slots
+are in the order the printer uses them; on older firmware (`filam_bak`) they are in slot order
+and back each other up. A group listed for both nozzles shows once; one listed for one nozzle
+names it. The groups come from Go core's area `printer-refill`
+(`GET /api/v1/printers/{id}/refill`, `tools/go/core/README.md` "Printer auto-refill groups"),
+which decodes the printer's stored LAN report as Bambu Studio does and sends no command. The
+assistant reads the same with `printer_refill_get`. Measured on prod on 2026-12-22 with
+read-only SQL on `printer_reports.report`: the H2C 3DP-31B-598 reports `filam_bak` `[12288]` on
+each extruder: AMS 3's slot ids 0 and 1, which hold the same PLA, with auto-refill on; the H3C 3DP-32X-898
+reports an empty `RefillInfo`. The deploy step: the cluster config in eh-homelab/clusters must
+add `printer-refill` to `SCADBUDDY_CORE_AREAS`; until then the card shows no groups. Turning
+auto-refill on or off, editing the groups and charging a print's filament to the spools that
+fed it are not built yet (#9452).
+
 A swatch opens the slot dialog (`frontend/src/components/printers/SlotDialog.tsx`). Its top is
 the linked spool (`frontend/src/components/printers/LinkedSpoolCard.tsx`, #9920): the spool's
 number, linked to its page, its colour, brand, material and subtype, its grams left and what
