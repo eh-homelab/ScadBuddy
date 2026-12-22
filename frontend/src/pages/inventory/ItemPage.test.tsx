@@ -588,6 +588,33 @@ describe('ItemPage: a lot count and an offer edit (#8586)', () => {
     }
   })
 
+  it("leaves another lot's Count form open that was opened while a lot's count was out (#11290)", async () => {
+    const other = seedLot(INVENTORY.HOOK, 50, 10)
+    const real = inventoryApi.adjustLot
+    let release = () => {}
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    const spy = vi.spyOn(inventoryApi, 'adjustLot').mockImplementation(async (...args) => {
+      await gate
+      return real(...args)
+    })
+    try {
+      const { user } = render(INVENTORY.HOOK)
+      await countLot(user, '180')
+      await waitFor(() => expect(spy).toHaveBeenCalled())
+      const row = screen.getByTestId(`lot-row-${other.id}`)
+      await user.click(within(row).getByRole('button', { name: /^Count the lot received on/ }))
+      const opened = screen.getByRole('form', { name: /^Count the lot/ })
+      await user.type(within(opened).getByLabelText(/^Count of this lot/), '40')
+      release()
+      await waitFor(() => expect(bodyOf('adjustLot')).toEqual([{ on_hand: '180', note: 'Shelf count' }]))
+      await waitFor(() => expect(screen.getByTestId('item-on-hand')).toHaveTextContent('230'))
+      const form = screen.getByRole('form', { name: /^Count the lot/ })
+      expect(within(form).getByLabelText(/^Count of this lot/)).toHaveValue('40')
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
   it("drops a lot count's line when the lot is counted again (#11260)", async () => {
     const { user } = render(INVENTORY.HOOK)
     await countLot(user, '180')
