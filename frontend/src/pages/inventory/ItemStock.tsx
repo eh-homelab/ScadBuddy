@@ -141,6 +141,9 @@ export function LotStock({ item, offers, money, moved, version, onChanged }: { i
   const [lotCount, setLotCount] = useState<LotCounted | null>(null)
   // Moves at each clear of the lot count's summary, so a count that answers after one shows no line (#11260).
   const lotCountClears = useRef(0)
+  // Moves at each open and close of a lot's Count form, so a count that answers after the form
+  // was closed and opened again leaves the new form open (#11272).
+  const lotCountOpens = useRef(0)
   // Ends the follow of a re-cost's 202 when the page goes.
   const leaving = useRef(new AbortController())
   useEffect(() => {
@@ -170,6 +173,11 @@ export function LotStock({ item, offers, money, moved, version, onChanged }: { i
     }
   }
 
+  function showLotCount(lotId: string | null) {
+    lotCountOpens.current += 1
+    setCounting(lotId)
+  }
+
   function dropLotCount() {
     lotCountClears.current += 1
     setLotCount(null)
@@ -188,12 +196,13 @@ export function LotStock({ item, offers, money, moved, version, onChanged }: { i
     setOpen(action)
   }
 
-  // Called as a lot's count is sent: its answer closes that lot's form only, and shows the
-  // summary only when nothing cleared it meanwhile.
-  function startLotCount(lotId: string) {
+  // Called as a lot's count is sent: its answer closes the form it was sent from, unless that
+  // form was closed meanwhile, and shows the summary only when nothing cleared it meanwhile.
+  function startLotCount() {
     const clears = lotCountClears.current
+    const opens = lotCountOpens.current
     return (result: LotCounted) => {
-      setCounting((now) => (now === lotId ? null : now))
+      if (lotCountOpens.current === opens) showLotCount(null)
       if (lotCountClears.current === clears) setLotCount(result)
       onChanged()
     }
@@ -295,7 +304,7 @@ export function LotStock({ item, offers, money, moved, version, onChanged }: { i
             </Button>
             <Button size="xs" variant={counting === lot.id ? 'outline' : 'ghost'} aria-label={`Count the lot received on ${dayText(lot.received_at)}`} aria-expanded={counting === lot.id} onClick={() => {
                 dropLotCount()
-                setCounting(counting === lot.id ? null : lot.id)
+                showLotCount(counting === lot.id ? null : lot.id)
               }}>
               Count
             </Button>
@@ -328,8 +337,8 @@ export function LotStock({ item, offers, money, moved, version, onChanged }: { i
           key={countedLot.id}
           item={item}
           lot={countedLot}
-          onCancel={() => setCounting(null)}
-          onStart={() => startLotCount(countedLot.id)}
+          onCancel={() => showLotCount(null)}
+          onStart={startLotCount}
         />
       )}
       {lotCount && <LotCountSummary result={lotCount} uom={item.uom} />}
