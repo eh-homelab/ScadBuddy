@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math/big"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -133,6 +134,9 @@ type move struct {
 	// ReplacesUnit the stock an in move replaces.
 	Details                   json.RawMessage
 	ReplacesLot, ReplacesUnit *string
+	// UnitStatus is the status a unit's out move of a configured kind gives the unit, kept on
+	// the move for the replace check once the API has applied MoveStatusMigration.
+	UnitStatus *string
 }
 
 // details is raw as a jsonb argument, or nil (the column's default) when it is empty.
@@ -158,6 +162,10 @@ func (m move) write(ctx context.Context, tx pgx.Tx) (wire.Move, error) {
 		columns, values, returning = ", details, replaces_lot_id, replaces_unit_id",
 			", coalesce($17::jsonb, '{}'), $18::uuid, $19::uuid", moveColumns
 		args = append(args, details(m.Details), m.ReplacesLot, m.ReplacesUnit)
+	}
+	if m.UnitStatus != nil {
+		args = append(args, *m.UnitStatus)
+		columns, values = columns+", unit_status", values+", $"+strconv.Itoa(len(args))
 	}
 	out, err := scanMove(tx.QueryRow(ctx, `INSERT INTO stock_moves (at, item_id, lot_id, unit_id, kind, qty,
 		unit_cost_minor, amount_minor, cost_unknown, needs_review, reverses_move_id, reason, order_id, order_item_id,

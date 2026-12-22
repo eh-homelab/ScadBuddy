@@ -629,7 +629,10 @@ for a unit of a kind under `printer`, or one that already names a printer.
   reversal names counts for neither). `at` back-dates a move, never before the stock's
   last move. The refusals: 409 `move_kind_system`, `move_kind_archived`, `wrong_effect`,
   `move_kind_not_applicable`, `unit_not_in_stock`, `not_replaceable` (more of the lot than is
-  left to replace, or a unit whose newest move is not an out move of a configured kind),
+  left to replace, a unit whose newest move is not an out move of a configured kind, or a unit
+  whose status was changed after it left: another status than the one its move gave it, which
+  the move keeps (`stock_moves.unit_status`); for a move that kept none, a built-in status
+  other than the one its kind gives),
   `already_replaced` (a unit replaced since it last left); 422 `bad_move_details`, `bad_input` (a
   replacement dated before the unit left)
   (`store/move_kinds.go`).

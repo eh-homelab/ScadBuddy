@@ -834,6 +834,15 @@ func TestStockIsReturnedAndReplaced(t *testing.T) {
 	f.call("inventory.UnitStatus", 200, p("unit_id", third), map[string]any{"status": "retired"})
 	f.refused("inventory.ItemMove", 409, "not_replaceable", p("item_id", nozzle), map[string]any{"kind": "replaced",
 		"replaces_unit_ids": []string{third}})
+	// Lent, then retired by its status with no move: its newest move is still the lent one, but it
+	// left for good, so it is not replaced (#11327). Scrapped is the same.
+	for _, gone := range []string{"retired", "scrapped"} {
+		u := id(f.call("inventory.ReceiveUnits", 201, p("item_id", nozzle), map[string]any{"count": 1})["units"].([]any)[0].(map[string]any))
+		f.call("inventory.UnitMove", 200, p("unit_id", u), map[string]any{"kind": "lent", "details": map[string]any{"to": "Sam"}})
+		f.call("inventory.UnitStatus", 200, p("unit_id", u), map[string]any{"status": gone})
+		f.refused("inventory.ItemMove", 409, "not_replaceable", p("item_id", nozzle), map[string]any{"kind": "replaced",
+			"replaces_unit_ids": []string{u}})
+	}
 	// Lent with a date ahead, a unit is not replaced by a move with no date until then: the replace
 	// would not count as made since it left, so a second one would pass.
 	ahead := id(f.call("inventory.ReceiveUnits", 201, p("item_id", nozzle), map[string]any{"count": 1})["units"].([]any)[0].(map[string]any))
@@ -879,6 +888,24 @@ func TestStockIsReturnedAndReplaced(t *testing.T) {
 	f.call("inventory.MoveKindUpdate", 200, p("move_kind_id", "lent"), map[string]any{"unit_status": "lent"})
 	f.call("inventory.MoveKindCreate", 201, nil, map[string]any{"id": "retire_unit", "label": "Retire", "effect": "out",
 		"tracking": []string{"unit"}, "unit_status": "retired", "unit_status_label": "Retired"})
+	// A unit that left with that kind is retired by its own move, so it is replaced (#11327).
+	byKind := id(f.call("inventory.ReceiveUnits", 201, p("item_id", nozzle), map[string]any{"count": 1})["units"].([]any)[0].(map[string]any))
+	f.call("inventory.UnitMove", 200, p("unit_id", byKind), map[string]any{"kind": "retire_unit"})
+	f.call("inventory.ItemMove", 201, p("item_id", nozzle), map[string]any{"kind": "replaced", "replaces_unit_ids": []string{byKind}})
+	// The replace reads the status the move gave, not the kind's now: a unit retired by the kind is
+	// replaced after the kind gives another status, and a lent unit retired by its status is not,
+	// though the kind gives retired since.
+	retired := id(f.call("inventory.ReceiveUnits", 201, p("item_id", nozzle), map[string]any{"count": 1})["units"].([]any)[0].(map[string]any))
+	f.call("inventory.UnitMove", 200, p("unit_id", retired), map[string]any{"kind": "retire_unit"})
+	f.call("inventory.MoveKindUpdate", 200, p("move_kind_id", "retire_unit"), map[string]any{"unit_status": "scrapped"})
+	f.call("inventory.ItemMove", 201, p("item_id", nozzle), map[string]any{"kind": "replaced", "replaces_unit_ids": []string{retired}})
+	setRetired := id(f.call("inventory.ReceiveUnits", 201, p("item_id", nozzle), map[string]any{"count": 1})["units"].([]any)[0].(map[string]any))
+	f.call("inventory.UnitMove", 200, p("unit_id", setRetired), map[string]any{"kind": "lent", "details": map[string]any{"to": "Sam"}})
+	f.call("inventory.MoveKindUpdate", 200, p("move_kind_id", "lent"), map[string]any{"unit_status": "retired"})
+	f.call("inventory.UnitStatus", 200, p("unit_id", setRetired), map[string]any{"status": "retired"})
+	f.refused("inventory.ItemMove", 409, "not_replaceable", p("item_id", nozzle), map[string]any{"kind": "replaced",
+		"replaces_unit_ids": []string{setRetired}})
+	f.call("inventory.MoveKindUpdate", 200, p("move_kind_id", "lent"), map[string]any{"unit_status": "lent"})
 	f.refused("inventory.MoveKindCreate", 422, "bad_input", nil, map[string]any{"id": "retire_twice", "label": "Retire",
 		"effect": "out", "tracking": []string{"unit"}, "unit_status": "retired", "unit_status_label": "Gone"})
 	// A create renames a status that exists, and refuses a label with no status.
