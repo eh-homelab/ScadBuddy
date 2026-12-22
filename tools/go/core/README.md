@@ -1757,19 +1757,23 @@ Area `print-library-file` (`internal/printgroups/libraryfile.go`) answers `GET` 
 `(library_file_id, archive:<archive id>, source_of)` of `library_file_associations`, at most
 one per print (the partial unique index `library_file_associations_print_source`); the file's
 associations list in Python shows it and removes it. The answer is `{archive_id,
-library_file, recorded_library_file_id, native}`: `library_file` is `{id, name, association_id,
+library_file, recorded_library_file_id, recorded_linkable, native}`: `library_file` is `{id, name, association_id,
 linked_at, linked_by}`, or null when no file is linked or the linked file is in the trash.
 `recorded_library_file_id` is the file the print's owning `print_links` row names
 (`library:<id>`), in the owner order of `backend/scadbuddy/bambuddy/print_links.py`
-`_OWNER_ORDER`; null for a print of an output or a model. `native` says whether
+`_OWNER_ORDER`; null for a print of an output or a model. `recorded_linkable` says whether a
+PUT may link that file (native, not in the trash, not the copy one print run laid out); the
+page offers it as the suggestion only then. `native` says whether
 `library_backend` is `native`, the only backend whose files a PUT links; a link made before
 stays readable and removable on another.
 
 The PUT body is `{library_file_id}`, required: a file's id links the print to it, in place of
 any file linked before, and null removes the link. A PUT sent again writes nothing, so the
 link keeps its id, time and author. `linked_by` is the browser's person, or `agent` with
-the principal of `X-ScadBuddy-Agent-Author` (and its session and flow run) when a service
-caller sends that header. Refusals: 422 for a body that is not that shape or a bad
+the principal of `X-ScadBuddy-Agent-Author` (and its session and flow run) when the agent's
+service credential sends that header (`auth/authorship_rule.py`: the agent's headers stand);
+from any other caller the headers name no author. A malformed header from the agent is a 400
+`invalid_author`. Refusals: 422 for a body that is not that shape or a bad
 `archive_id`; 404 `print_not_found` when no `print_links` row names the archive; 409
 `library_not_native` while `library_backend` is not `native`; 422 `library_file_not_found`
 for an id below the native base, a file that does not exist or one in the trash; 422

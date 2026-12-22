@@ -70,6 +70,9 @@ type PrintLibraryFile struct {
 	// RecordedLibraryFileID is the library file the print's own link names (its owner by
 	// backend/scadbuddy/bambuddy/print_links.py _OWNER_ORDER), null for a print of an output or a model.
 	RecordedLibraryFileID *int64 `json:"recorded_library_file_id"`
+	// RecordedLinkable says whether a PUT may link RecordedLibraryFileID: a native file, not in
+	// the trash, that is not the copy one print run laid out (print_subject).
+	RecordedLinkable bool `json:"recorded_linkable"`
 	// Native says whether the library is ScadBuddy's own (library_backend native): only then
 	// does a PUT link a file. A link made before stays readable and removable either way.
 	Native bool `json:"native"`
@@ -156,7 +159,10 @@ func (g *PrintGroups) putLibraryFile(r *http.Request) (any, error) {
 			return nil, noFile(*file)
 		}
 	}
-	by := actorOf(r)
+	by, err := actorOf(r)
+	if err != nil {
+		return nil, err
+	}
 	var out PrintLibraryFile
 	err = pgx.BeginFunc(ctx, g.Pool, func(tx pgx.Tx) error {
 		// The print's links, locked so that a delete of the last one (which takes the link
@@ -234,6 +240,13 @@ func readLibraryFile(ctx context.Context, tx pgx.Tx, archive int64) (PrintLibrar
 	}
 	if id, ok := recordedFile(subject); ok {
 		out.RecordedLibraryFileID = &id
+		if id >= nativeIDBase {
+			err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM library_files
+				WHERE id = $1 AND deleted_at IS NULL AND print_subject IS NULL)`, id).Scan(&out.RecordedLinkable)
+			if err != nil {
+				return out, err
+			}
+		}
 	}
 	var f LinkedFile
 	var by []byte
@@ -265,21 +278,35 @@ func recordedFile(subject string) (int64, bool) {
 	return id, err == nil
 }
 
-// actorOf is orders/actor.py current_actor: the agent a service's author headers name, else
-// the browser, with the signed-in person's principal when there is one. Only a service
-// credential may name an author here.
-func actorOf(r *http.Request) Actor {
+// actorOf is orders/actor.py current_actor: the agent its author headers name, when the
+// caller is the agent's service credential (auth/authorship_rule.py: the agent's headers
+// stand, whoever they name), else the browser, with the signed-in person's principal when
+// there is one. A header from any other caller names no author. A malformed header from
+// the agent is a 400, as core/authorship.py author_from refuses it.
+func actorOf(r *http.Request) (Actor, error) {
 	c := auth.CallerOf(r.Context())
-	if c.Kind == auth.KindService {
-		if author := r.Header.Get("X-ScadBuddy-Agent-Author"); authorPattern.MatchString(author) {
+	if c.Kind == auth.KindService && c.Service != nil && c.Service.Caller == "agent" {
+		if author := r.Header.Get("X-ScadBuddy-Agent-Author"); author != "" {
+			if !authorPattern.MatchString(author) {
+				return Actor{}, httpx.WithReason(http.StatusBadRequest,
+					"X-ScadBuddy-Agent-Author must be 1 to 300 printable characters, no spaces", "invalid_author")
+			}
 			a := Actor{Kind: "agent", Principal: &author}
-			if session := r.Header.Get("X-ScadBuddy-Agent-Author-Session"); sessionPattern.MatchString(session) {
-				a.Session = &session
+			for _, h := range []struct {
+				name string
+				to   **string
+			}{{"X-ScadBuddy-Agent-Author-Session", &a.Session}, {"X-ScadBuddy-Flow-Run", &a.RunID}} {
+				v := r.Header.Get(h.name)
+				if v == "" {
+					continue
+				}
+				if !sessionPattern.MatchString(v) {
+					return Actor{}, httpx.WithReason(http.StatusBadRequest,
+						h.name+" must be 1 to 64 of A-Z, a-z, 0-9, _ and -", "invalid_author")
+				}
+				*h.to = &v
 			}
-			if run := r.Header.Get("X-ScadBuddy-Flow-Run"); sessionPattern.MatchString(run) {
-				a.RunID = &run
-			}
-			return a
+			return a, nil
 		}
 	}
 	a := Actor{Kind: "browser"}
@@ -287,5 +314,5 @@ func actorOf(r *http.Request) Actor {
 		principal := c.Principal
 		a.Principal = &principal
 	}
-	return a
+	return a, nil
 }
