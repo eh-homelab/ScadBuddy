@@ -1046,6 +1046,10 @@ func TestAKindChangeIsRefusedAcrossCountingSpecialClassOrName(t *testing.T) {
 	wrench := must(createItem(t, pool, s, wire.ItemInput{KindID: "hand_tool_11243", Name: "Wrench"}))
 	refusal(t, change(wrench.ID, "cartridge_11243"), 422, "kind_class_differs")
 
+	// #11265: a kind whose class is open is refused as an item save is, not as another class.
+	must(createKind(t, pool, k, wire.KindInput{ID: "open_11265", Name: "Open", Nature: ptr("physical"), Counting: ptr("unit")}))
+	refusal(t, change(wrench.ID, "open_11265"), 422, "class_open")
+
 	must(createItem(t, pool, s, wire.ItemInput{KindID: "ams_part", Name: "m3 NUT"}))
 	refusal(t, change(nut.ID, "ams_part"), 409, "item_exists")
 
