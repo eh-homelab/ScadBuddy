@@ -763,7 +763,8 @@ class BlobIndex:
         snapshot in ``store_usage`` (#11193). With ``max_age`` 0 it measures now, after any
         measurement another process runs (`USAGE_LOCK`), so two never run at once. With
         ``max_age`` it answers a snapshot that recent; an older one is measured again under
-        a try-lock, and while another process holds it the last snapshot answers."""
+        a try-lock, and while another process holds it the last snapshot answers. With no
+        snapshot yet it waits for that process and answers what it kept."""
         lock = f"{USAGE_LOCK}:{backend}"
         with self._pool.connection() as conn:
             if max_age > 0:
@@ -781,6 +782,12 @@ class BlobIndex:
                     return kept[0]
             with conn.transaction():
                 conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (lock,))
+                if max_age > 0:
+                    # There was no snapshot above, so one here was kept during the wait: it
+                    # answers whatever its age, or every waiter would measure in turn.
+                    kept = _kept_usage(conn, backend)
+                    if kept is not None:
+                        return kept[0]
                 return _measure_usage(conn, backend)
 
 

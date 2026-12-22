@@ -220,6 +220,34 @@ async def test_a_reader_takes_the_last_snapshot_while_another_measures(
     assert store.usage(max_age=0.001).count == 2
 
 
+async def test_a_reader_with_no_snapshot_takes_the_one_it_waited_for(
+    tmp_path: Path, pool: Pool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#11193: with no snapshot yet (the first deploy), readers queue behind the first
+    measurement. Each then answers from it rather than measuring in turn."""
+    store = local_content(tmp_path / "remote", pool)
+    measured = _measures(store, monkeypatch)
+    with pool.connection() as other, other.transaction():
+        other.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+            (f"{index_module.USAGE_LOCK}:{store.name}",),
+        )
+        reader = asyncio.create_task(asyncio.to_thread(store.usage, max_age=60))
+        async with asyncio.timeout(10):
+            while not other.execute(
+                "SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"
+                " AND pg_backend_pid() = ANY(pg_blocking_pids(pid))"
+            ).fetchone():
+                await asyncio.sleep(0.01)
+        other.execute(
+            "INSERT INTO store_usage (backend, count, bytes, by_kind, measured_at)"
+            " VALUES (%s, 7, 70, '{\"piece\": 70}', now())",
+            (store.name,),
+        )
+    assert (await reader).count == 7
+    assert measured == []
+
+
 async def test_a_put_far_from_the_caps_reads_the_snapshot(
     tmp_path: Path, pool: Pool, monkeypatch: pytest.MonkeyPatch
 ) -> None:

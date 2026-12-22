@@ -1115,3 +1115,44 @@ func TestRoomReadsTheSnapshotFarFromTheCaps(t *testing.T) {
 		t.Fatalf("at the cap: %d %s", status, reason)
 	}
 }
+
+// #11193: with no snapshot yet, a reader waits for the first measurement and answers from
+// it, rather than measuring in turn.
+func TestAReaderWithNoSnapshotTakesTheOneItWaitedFor(t *testing.T) {
+	h := newHarness(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	tx, err := h.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, usageLock+":s3"); err != nil {
+		t.Fatal(err)
+	}
+	type answer struct {
+		count, total int64
+		err          error
+	}
+	read := make(chan answer, 1)
+	go func() {
+		count, total, err := usage(ctx, h.pool, "s3", time.Minute)
+		read <- answer{count, total, err}
+	}()
+	for waiting := false; !waiting; time.Sleep(10 * time.Millisecond) {
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory'
+ AND NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO store_usage (backend, count, bytes, by_kind, measured_at)
+ VALUES ('s3', 7, 70, '{"piece": 70}', now())`); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-read; got.err != nil || got.count != 7 || got.total != 70 {
+		t.Fatalf("got %+v, want the snapshot's 7 blobs and 70 bytes", got)
+	}
+}

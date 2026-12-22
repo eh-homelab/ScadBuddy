@@ -118,18 +118,17 @@ const usageWorkMem = "64MB"
 // store_usage (store/index.py `BlobIndex.usage`, #11193). With maxAge 0 it measures now,
 // after any measurement another process runs. With maxAge it answers a snapshot that
 // recent; an older one is measured again under a try-lock, and while another process holds
-// it the last snapshot answers. With no store_usage table yet (noTable) every call measures.
+// it the last snapshot answers. With no snapshot yet it waits for that process and answers
+// what it kept. With no store_usage table yet (noTable) every call measures.
 func usage(ctx context.Context, pool *pgxpool.Pool, backend string, maxAge time.Duration) (count, total int64, err error) {
 	lock := usageLock + ":" + backend
 	if maxAge > 0 {
-		var age float64
-		err = pool.QueryRow(ctx, `SELECT count, bytes, extract(epoch FROM now() - measured_at)::float8
- FROM store_usage WHERE backend = $1`, backend).Scan(&count, &total, &age)
-		kept := err == nil
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) && !noTable(err) {
+		var kept bool
+		var age time.Duration
+		if count, total, age, kept, err = keptUsage(ctx, pool, backend); err != nil {
 			return 0, 0, err
 		}
-		if kept && age <= maxAge.Seconds() {
+		if kept && age <= maxAge {
 			return count, total, nil
 		}
 		measured := false
@@ -150,10 +149,35 @@ func usage(ctx context.Context, pool *pgxpool.Pool, backend string, maxAge time.
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, lock); err != nil {
 			return err
 		}
+		if maxAge > 0 {
+			// There was no snapshot above, so one here was kept during the wait: it answers
+			// whatever its age, or every waiter would measure in turn.
+			var kept bool
+			if count, total, _, kept, err = keptUsage(ctx, tx, backend); err != nil || kept {
+				return err
+			}
+		}
 		count, total, err = measureUsage(ctx, tx, backend)
 		return err
 	})
 	return count, total, err
+}
+
+// keptUsage is the backend's snapshot in store_usage and its age, if there is one
+// (store/index.py `_kept_usage`). It reads in a transaction of its own, a savepoint in a
+// caller's: a missing table must not abort that one.
+func keptUsage(ctx context.Context, db interface {
+	Begin(context.Context) (pgx.Tx, error)
+}, backend string) (count, total int64, age time.Duration, kept bool, err error) {
+	var seconds float64
+	err = pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT count, bytes, extract(epoch FROM now() - measured_at)::float8
+ FROM store_usage WHERE backend = $1`, backend).Scan(&count, &total, &seconds)
+	})
+	if errors.Is(err, pgx.ErrNoRows) || noTable(err) {
+		return 0, 0, 0, false, nil
+	}
+	return count, total, time.Duration(seconds * float64(time.Second)), err == nil, err
 }
 
 // measureUsage aggregates backend's rows of store_blobs and keeps the result in store_usage
