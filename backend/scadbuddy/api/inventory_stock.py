@@ -387,7 +387,7 @@ async def list_units(
     inventory: InventoryDep,
     status_: Annotated[
         str | None,
-        Query(alias="status", pattern="^(in_stock|in_service|retired|scrapped|sold|ended)$"),
+        Query(alias="status", pattern=KIND_ID),
     ] = None,
 ) -> UnitList:
     read = await inventory.core.read(f"/items/{item_id}/units", params={"status": status_})

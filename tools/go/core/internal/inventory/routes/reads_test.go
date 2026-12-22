@@ -122,7 +122,7 @@ func TestAQueryOrAPathOutOfShapeIsA422WithItsLoc(t *testing.T) {
 		"/invoice-lines/invoices?ids=nope":     "query.ids.0",
 		"/invoice-lines/invoices?" + strings.Repeat("ids=0b7f6a4e-5d3c-4b2a-9e1f-123456789abc&", LineInvoicesMax+1): "query.ids",
 		"/items/0b7f6a4e-5d3c-4b2a-9e1f-123456789abc/estimate":                                                      "query.qty",
-		"/items/0b7f6a4e-5d3c-4b2a-9e1f-123456789abc/units?status=lost":                                             "query.status",
+		"/items/0b7f6a4e-5d3c-4b2a-9e1f-123456789abc/units?status=Lost":                                             "query.status",
 	} {
 		status, body := get(t, pool, path)
 		if status != 422 {
@@ -139,15 +139,18 @@ func TestAMissingEntityIsItsProblem(t *testing.T) {
 	pool := testdb.New(t)
 	missing := "0B7F6A4E5D3C4B2A9E1F123456789ABC" // any case, no hyphens: Python's UUID reads it
 	for path, code := range map[string]string{
-		"/items/" + missing:                     "item_not_found",
-		"/items/" + missing + "/lots":           "item_not_found",
-		"/items/" + missing + "/units":          "item_not_found",
-		"/items/" + missing + "/estimate?qty=1": "item_not_found",
-		"/lots/" + missing:                      "lot_not_found",
-		"/units/" + missing:                     "unit_not_found",
-		"/kinds/nope_kind":                      "kind_not_found",
-		"/kinds/nope_kind/schema":               "kind_not_found",
-		"/operations/one?id=browser::k":         "operation_not_found",
+		"/items/" + missing:            "item_not_found",
+		"/items/" + missing + "/lots":  "item_not_found",
+		"/items/" + missing + "/units": "item_not_found",
+		// Any status id passes the filter: a configured one, up to 40 characters.
+		"/items/" + missing + "/units?status=returned":                   "item_not_found",
+		"/items/" + missing + "/units?status=" + strings.Repeat("s", 40): "item_not_found",
+		"/items/" + missing + "/estimate?qty=1":                          "item_not_found",
+		"/lots/" + missing:                                               "lot_not_found",
+		"/units/" + missing:                                              "unit_not_found",
+		"/kinds/nope_kind":                                               "kind_not_found",
+		"/kinds/nope_kind/schema":                                        "kind_not_found",
+		"/operations/one?id=browser::k":                                  "operation_not_found",
 	} {
 		status, body := get(t, pool, path)
 		if status != 404 || body["code"] != code || body["type"] != "https://scadbuddy.dev/problems/inventory/"+code {

@@ -189,7 +189,10 @@ def test_unit_reads_go_to_go(client: TestClient, go: Go) -> None:
     assert listed.json() == answer("UnitList")
     assert dict(go.seen[0].url.params) == {"status": "in_stock"}
     assert client.get(f"{API}/units/{UNIT}").json() == answer("Unit")
-    assert client.get(f"{API}/items/{ITEM}/units", params={"status": "lost"}).status_code == 422
+    # A status is a row of stock_unit_statuses: any kind id passes, a configured one included.
+    client.get(f"{API}/items/{ITEM}/units", params={"status": "returned"})
+    assert dict(go.seen[-1].url.params) == {"status": "returned"}
+    assert client.get(f"{API}/items/{ITEM}/units", params={"status": "Lost"}).status_code == 422
 
 
 def test_unit_writes_start_their_activities(client: TestClient, go: Go) -> None:

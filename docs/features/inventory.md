@@ -509,7 +509,8 @@ kg. A cost of 10^8 or more is 422 `cost_too_high`. `/api/v1/filament/metrics/pur
 A **lot** (`stock_lots`) is a batch of a `lot` item: a received quantity, an `on_hand` that
 the moves derive, a unit cost, a cost currency and an origin. `on_hand` may go below zero
 (spec §6.6). A **unit** (`stock_units`) is one thing of a `unit` item: a serial, a status
-(`in_stock`, `in_service`, `retired`, `scrapped`, `sold`), a cost and a service life.
+(a row of `stock_unit_statuses`: `in_stock`, `in_service`, `retired`, `scrapped`, `sold`,
+`ended`, `returned`, and any an out move kind adds), a cost and a service life.
 Install, value over life and printers as units are phase 4 (#7069); the columns exist.
 
 Since #6949 K1 (Task 16) Python writes no stock row. scadbuddy-core (Go) writes every lot,
@@ -590,7 +591,8 @@ for a unit of a kind under `printer`, or one that already names a printer.
   (`POST /inventory/move-kinds`, `PATCH`, `…/archive`, `…/restore`; activities
   `inventory.MoveKindCreate` to `…MoveKindRestore`): an `effect` `in` or `out`, a `tracking`
   (`lot`, `unit` or both), the item kinds it applies to (`kind_ids`, with their
-  descendants), the `unit_status` an out kind gives a unit (a new status is made), and
+  descendants), the `unit_status` an out kind that tracks units gives a unit (a new status
+  is made; any other kind takes none), and
   `fields`, a JSON Schema of a move's `details` in the subset an item kind's
   `attribute_schema` takes. `POST /inventory/lots/{id}/moves` (`inventory.LotMove`) takes
   `qty` of a lot out (all of it when absent) at the lot's cost; `POST

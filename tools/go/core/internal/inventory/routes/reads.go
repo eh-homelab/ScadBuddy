@@ -39,8 +39,6 @@ const (
 var (
 	// kindID is models.py KIND_ID.
 	kindID = regexp.MustCompile(`^[a-z][a-z0-9_]{0,39}$`)
-	// unitStatus is the statuses a unit list filters by (phase 2's, and K1's ended).
-	unitStatus = regexp.MustCompile(`^(in_stock|in_service|retired|scrapped|sold|ended)$`)
 	// noNUL is api/inventory.py NO_NUL.
 	noNUL = regexp.MustCompile(`^[^\x00]*$`)
 )
@@ -322,7 +320,7 @@ func (s *reads) unitList(r *http.Request, p crud.Params) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	status, err := queryText(r, "status", 20, unitStatus)
+	status, err := queryText(r, "status", 40, kindID)
 	if err != nil {
 		return nil, err
 	}

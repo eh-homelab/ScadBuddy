@@ -753,6 +753,11 @@ func TestStockIsReturnedAndReplaced(t *testing.T) {
 		"details": map[string]any{"outcome": "store credit"}})
 	f.refused("inventory.LotMove", 422, "bad_move_details", p("lot_id", id(lot)), map[string]any{"kind": "returned",
 		"details": map[string]any{"colour": "red"}})
+	// The built-in kind's schema: an outcome it does not list, and a supplier that is no uuid.
+	f.refused("inventory.LotMove", 422, "bad_move_details", p("lot_id", id(lot)), map[string]any{"kind": "returned",
+		"details": map[string]any{"outcome": "other"}})
+	f.refused("inventory.LotMove", 422, "bad_move_details", p("lot_id", id(lot)), map[string]any{"kind": "returned",
+		"details": map[string]any{"supplier_id": "not-a-uuid"}})
 	f.refused("inventory.LotMove", 409, "wrong_effect", p("lot_id", id(lot)), map[string]any{"kind": "replaced"})
 	f.refused("inventory.LotMove", 409, "move_kind_system", p("lot_id", id(lot)), map[string]any{"kind": "scrap"})
 	f.refused("inventory.LotMove", 404, "move_kind_not_found", p("lot_id", id(lot)), map[string]any{"kind": "lost"})
@@ -789,6 +794,11 @@ func TestStockIsReturnedAndReplaced(t *testing.T) {
 	f.refused("inventory.MoveKindCreate", 409, "move_kind_exists", nil, map[string]any{"id": "lent", "label": "Lent",
 		"effect": "out", "tracking": []string{"lot"}})
 	f.refused("inventory.MoveKindCreate", 422, "bad_input", nil, map[string]any{"id": "gone", "label": "Gone", "effect": "out"})
+	// A unit status on a kind that tracks no units is refused, an in kind's and an out kind's alike.
+	for _, effect := range []string{"in", "out"} {
+		f.refused("inventory.MoveKindCreate", 422, "bad_input", nil, map[string]any{"id": "lots_" + effect, "label": "Lots",
+			"effect": effect, "tracking": []string{"lot"}, "unit_status": "returned"})
+	}
 	f.refused("inventory.LotMove", 409, "move_kind_not_applicable", p("lot_id", id(lot)), map[string]any{"kind": "lent"})
 	other := id(f.call("inventory.ReceiveUnits", 201, p("item_id", nozzle), map[string]any{"count": 1})["units"].([]any)[0].(map[string]any))
 	f.refused("inventory.UnitMove", 422, "bad_move_details", p("unit_id", other), map[string]any{"kind": "lent"})
@@ -799,6 +809,12 @@ func TestStockIsReturnedAndReplaced(t *testing.T) {
 	if got := f.call("inventory.MoveKindUpdate", 200, p("move_kind_id", "lent"), map[string]any{"label": "Loaned"}); got["label"] != "Loaned" {
 		t.Fatalf("%v", got)
 	}
+	// fields null keeps the kind's fields, as a create with none does.
+	if got := f.call("inventory.MoveKindUpdate", 200, p("move_kind_id", "lent"), map[string]any{"fields": nil}); !strings.Contains(fmt.Sprint(got["fields"]), "to") {
+		t.Fatalf("%v", got)
+	}
+	f.refused("inventory.MoveKindUpdate", 422, "bad_input", p("move_kind_id", "lent"), map[string]any{"tracking": []string{"lot"},
+		"unit_status": "lent"})
 	f.refused("inventory.MoveKindUpdate", 409, "move_kind_system", p("move_kind_id", "use"), map[string]any{"label": "Taken"})
 	if got := f.call("inventory.MoveKindArchive", 200, p("move_kind_id", "lent"), nil); got["archived_at"] == nil {
 		t.Fatalf("%v", got)

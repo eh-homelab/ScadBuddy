@@ -694,7 +694,8 @@ export const inventoryTools = [
       'Add a kind of stock move (`create: true`, with `label` and `effect`), or edit one: only the `fields` given ' +
       "change; a kind's id and effect never change, and `kind_ids: null` makes it apply to every item kind. An `out` " +
       'kind that tracks units names the `unit_status` a unit takes; a status that does not exist yet is made, labelled ' +
-      "`unit_status_label` (the kind's label when absent). `fields` is a JSON Schema of a move's `details`, in the " +
+      "`unit_status_label` (the kind's label when absent); a kind that tracks no units, and an `in` kind, take none " +
+      "(422 `bad_input`). `fields` is a JSON Schema of a move's `details`, in the " +
       'subset entity_property_schema_set lists (422 `bad_property_schema` outside it). `archived: true` archives it, ' +
       '`false` restores it. 409 `move_kind_exists` for an id in use, `move_kind_system` for a kind ScadBuddy writes ' +
       'itself. Only what the user says. Writes ScadBuddy only.' +

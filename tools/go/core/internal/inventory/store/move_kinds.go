@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -150,8 +151,15 @@ func unitStatus(ctx context.Context, tx pgx.Tx, id string, label *string, fallba
 	return err
 }
 
-// checkUnitStatus refuses an out kind that tracks units with no unit status.
+// noUnitStatus is the refusal of a unit status on a kind that tracks no units.
+const noUnitStatus = "a kind that tracks no units gives no unit status"
+
+// checkUnitStatus refuses an out kind that tracks units with no unit status, and a unit
+// status on a kind that tracks no units or is an in kind.
 func checkUnitStatus(effect string, tracking []string, status *string) error {
+	if status != nil && !slices.Contains(tracking, "unit") {
+		return badInput(noUnitStatus)
+	}
 	if effect == "out" && slices.Contains(tracking, "unit") && status == nil {
 		return badInput("an out kind that tracks units names the unit_status a unit takes")
 	}
@@ -159,6 +167,12 @@ func checkUnitStatus(effect string, tracking []string, status *string) error {
 		return badInput("an in kind gives no unit status: its units are in stock")
 	}
 	return nil
+}
+
+// noJSON is whether a JSON value was left out or sent as null: either keeps the default.
+func noJSON(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null"))
 }
 
 // CreateMoveKind is POST /inventory/move-kinds: a kind people record. Refusals: bad_input,
@@ -184,7 +198,7 @@ func CreateMoveKind(ctx context.Context, tx pgx.Tx, in wire.MoveKindInput) (wire
 		return wire.MoveKind{}, err
 	}
 	fields := in.Fields
-	if len(fields) == 0 {
+	if noJSON(fields) {
 		fields = json.RawMessage(`{"type": "object"}`)
 	}
 	if err := checkSchema(fields, nil); err != nil {
@@ -193,18 +207,14 @@ func CreateMoveKind(ctx context.Context, tx pgx.Tx, in wire.MoveKindInput) (wire
 	if err := checkKindIDs(ctx, tx, in.KindIDs); err != nil {
 		return wire.MoveKind{}, err
 	}
-	if in.UnitStatus != nil && slices.Contains(tracking, "unit") {
+	if in.UnitStatus != nil {
 		if err := unitStatus(ctx, tx, *in.UnitStatus, in.UnitStatusLabel, in.Label); err != nil {
 			return wire.MoveKind{}, err
 		}
 	}
-	status := in.UnitStatus
-	if !slices.Contains(tracking, "unit") {
-		status = nil
-	}
 	k, err := scanMoveKind(tx.QueryRow(ctx, `INSERT INTO stock_move_kinds (id, label, effect, tracking, kind_ids, fields,
 		unit_status) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7) ON CONFLICT (id) DO NOTHING RETURNING `+moveKindColumns,
-		in.ID, in.Label, in.Effect, tracking, in.KindIDs, string(fields), status))
+		in.ID, in.Label, in.Effect, tracking, in.KindIDs, string(fields), in.UnitStatus))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return wire.MoveKind{}, moveKindRefused("move_kind_exists", "a move kind has that id: "+in.ID)
 	}
@@ -243,15 +253,19 @@ func UpdateMoveKind(ctx context.Context, tx pgx.Tx, id string, patch wire.MoveKi
 		}
 		k.KindIDs = ids
 	}
-	if len(patch.Fields) > 0 {
+	if !noJSON(patch.Fields) {
 		if err := checkSchema(patch.Fields, nil); err != nil {
 			return wire.MoveKind{}, err
 		}
 		k.Fields = patch.Fields
 	}
+	if patch.UnitStatus != nil && !slices.Contains(k.Tracking, "unit") {
+		return wire.MoveKind{}, badInput(noUnitStatus)
+	}
 	if patch.UnitStatus != nil {
 		k.UnitStatus = patch.UnitStatus
 	}
+	// A kind whose tracking no longer names units keeps no unit status.
 	if !slices.Contains(k.Tracking, "unit") {
 		k.UnitStatus = nil
 	}
@@ -319,7 +333,7 @@ func recordable(ctx context.Context, tx pgx.Tx, id, effect, counting string, pat
 }
 
 // moveDetails checks a move's details against its kind's fields: an object of the keys the
-// fields define, each value fitting its key, the required ones present. Anything else is
+// fields define, each value fitting its key (a format uuid key a uuid), the required ones present. Anything else is
 // 422 bad_move_details. It answers the details as they are stored.
 func moveDetails(k wire.MoveKind, raw json.RawMessage) (json.RawMessage, error) {
 	refuse := func(detail string) error {
@@ -365,6 +379,12 @@ func moveDetails(k wire.MoveKind, raw json.RawMessage) (json.RawMessage, error) 
 	}
 	if len(invalid) > 0 {
 		return nil, refuse("the field " + invalid[0].Key + " " + invalid[0].Reason)
+	}
+	// The property checks read format as an annotation; a move's detail checks a uuid.
+	for _, key := range sortedKeys(values) {
+		if s, ok := values[key].(string); ok && subs[key]["format"] == "uuid" && !uuidText.MatchString(s) {
+			return nil, refuse("the field " + key + " is a uuid")
+		}
 	}
 	for key, v := range values {
 		if v == nil {
