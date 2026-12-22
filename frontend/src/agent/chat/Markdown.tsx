@@ -1,11 +1,16 @@
-import type { ReactNode } from 'react'
+import { type ReactNode, useRef, useState } from 'react'
 import { AppLink } from '../../components/AppLink'
+import { Button } from '@/components/ui/button'
+import { COPY_LABELS, type CopyState, copyHiddenText, copyState } from '../../lib/clipboard'
+import { type Json, parseJson, prettyJson } from './json'
+import { JsonTree } from './JsonTree'
 import { type ImageBase, safeHttpUrl, safeImageSrc } from '../../lib/safeUrl'
 import { parseBlocks } from './markdownBlocks'
 
 /**
  * A deliberately small Markdown renderer for assistant replies: paragraphs, `#`–`###`
- * headings, `-`/`*`/`1.` lists, fenced code, GFM tables (#820), and inline `code`,
+ * headings, `-`/`*`/`1.` lists, fenced code (a block marked `json`, or unmarked, that parses as a
+ * JSON object or array is laid out as `JsonTree` with a Copy button, #886), GFM tables (#820), and inline `code`,
  * **bold**, *italic*, [links](https://…) and ![images](/api/v1/…, data:image/…). The repo has no
  * Markdown renderer to reuse and a full one is a lot of bundle for chat text.
  *
@@ -32,7 +37,9 @@ export function Markdown({ text, base }: { text: string; base?: ImageBase }) {
 function blocks(text: string, base: ImageBase | undefined): ReactNode[] {
   return parseBlocks(text).map((block, i) => {
     switch (block.kind) {
-      case 'code':
+      case 'code': {
+        const parsed = block.lang.toLowerCase() === 'json' ? faithfulJson(block.body) : block.lang === '' ? unmarkedJson(block.body) : undefined
+        if (parsed) return <JsonCode key={i} json={parsed.json} />
         return (
           <pre
             key={i}
@@ -41,6 +48,7 @@ function blocks(text: string, base: ImageBase | undefined): ReactNode[] {
             <code data-lang={block.lang || undefined}>{block.body}</code>
           </pre>
         )
+      }
       case 'heading': {
         const Tag = (['h3', 'h4', 'h5'] as const)[block.level - 1] ?? 'h5'
         return (
@@ -167,4 +175,77 @@ function inline(text: string, base: ImageBase | undefined): ReactNode[] {
   }
   if (last < text.length) out.push(text.slice(last))
   return out
+}
+
+/**
+ * A block's JSON, only when laying it out again keeps what was written: the text, less the space
+ * between tokens, is the parsed value's `JSON.stringify`. An integer past 2^53, `1.0`, `1e2`, an
+ * escaped character, a duplicate key or a key that reads as an index would change, so such a block
+ * is shown as written.
+ */
+function faithfulJson(body: string): { json: Json } | undefined {
+  const parsed = parseJson(body)
+  return parsed && withoutSpace(body) === JSON.stringify(parsed.json) ? parsed : undefined
+}
+
+/** JSON text with the space between its tokens taken out; a string's own space is kept. */
+function withoutSpace(text: string): string {
+  let out = ''
+  let inString = false
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]
+    if (inString) {
+      out += c
+      if (c === '\\') out += text[++i] ?? ''
+      else if (c === '"') inString = false
+    } else if (c === '"') {
+      inString = true
+      out += c
+    } else if (c !== ' ' && c !== '\t' && c !== '\n' && c !== '\r') {
+      out += c
+    }
+  }
+  return out
+}
+
+/**
+ * An unmarked block's JSON: an object, or a list of objects. A plain list such as `[10, 20, 5]`
+ * is as likely an OpenSCAD vector, so it stays as it was written.
+ */
+function unmarkedJson(body: string): { json: Json } | undefined {
+  const parsed = faithfulJson(body)
+  if (!parsed || parsed.json === null || typeof parsed.json !== 'object') return undefined
+  if (!Array.isArray(parsed.json)) return parsed
+  const items = parsed.json
+  return items.length > 0 && items.every((item) => item !== null && typeof item === 'object' && !Array.isArray(item)) ? parsed : undefined
+}
+
+/** A fenced block that parses as JSON (#886): pretty-printed, highlighted and folded, with Copy. */
+function JsonCode({ json }: { json: Json }) {
+  const pretty = prettyJson(json) ?? ''
+  const box = useRef<HTMLDivElement>(null)
+  const [copied, setCopied] = useState<CopyState>('idle')
+  return (
+    <div ref={box} className="rounded-[6px] border border-line bg-bg">
+      <div className="flex justify-end px-2.5 pt-1">
+        <Button
+          type="button"
+          variant="link"
+          size="xs"
+          className="h-auto px-0 text-[11px] text-muted-foreground"
+          aria-label="Copy JSON"
+          onClick={() => {
+            void copyHiddenText(pretty, box.current).then((done) => setCopied(copyState(done)))
+          }}
+        >
+          {COPY_LABELS[copied]}
+        </Button>
+      </div>
+      <pre className="overflow-x-auto px-2.5 pb-2 font-mono text-[12px] break-words whitespace-pre-wrap">
+        <code data-lang="json">
+          <JsonTree value={json} />
+        </code>
+      </pre>
+    </div>
+  )
 }

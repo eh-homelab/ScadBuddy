@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 
 // #782/#886 — JSON as the assistant panel shows a call's arguments and raw result
-// (components/assistant/JsonView.tsx).
+// (components/assistant/JsonView.tsx) and Markdown a fenced JSON block (`Markdown.tsx`).
 
 /** The JSON `value` is, pretty-printed; a string is parsed first, and undefined when it is not JSON. */
 export function prettyJson(value: unknown): string | undefined {
@@ -15,9 +15,26 @@ export function prettyJson(value: unknown): string | undefined {
   }
 }
 
+export type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
+
+/** The JSON value `value` is, read as `prettyJson` reads it; undefined when it is not JSON. */
+export function parseJson(value: unknown): { json: Json } | undefined {
+  try {
+    if (typeof value !== 'string') {
+      const text = JSON.stringify(value)
+      return text === undefined ? undefined : { json: JSON.parse(text) as Json }
+    }
+    const trimmed = value.trim()
+    if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return undefined
+    return { json: JSON.parse(trimmed) as Json }
+  } catch {
+    return undefined
+  }
+}
+
 const TOKEN = /("(?:\\.|[^"\\])*")(\s*:)?|\b(?:true|false)\b|\bnull\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g
 
-function tokenClass(match: string, key: boolean): string {
+export function tokenClass(match: string, key: boolean): string {
   if (key) return 'text-primary'
   if (match.startsWith('"')) return 'text-ok'
   if (match === 'null') return 'text-faint'

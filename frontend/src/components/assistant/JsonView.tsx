@@ -1,20 +1,23 @@
 import { useRef, useState } from 'react'
-import { highlightJson, prettyJson } from '../../agent/chat/json'
-import { copyText } from '../../lib/clipboard'
+import { parseJson, prettyJson } from '../../agent/chat/json'
+import { JsonTree } from '../../agent/chat/JsonTree'
+import { COPY_LABELS, type CopyState, copyHiddenText, copyState, copyText } from '../../lib/clipboard'
 import { Button } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
 
 /**
  * #782/#886 — a tool call's arguments or raw result: JSON pretty-printed with 2-space
- * indentation and highlighted by token, with a Copy button. Text that does not parse
- * (a result cut short, plain words) is shown exactly as it is.
+ * indentation, highlighted by token and folded where large (`JsonTree`), with a Copy button
+ * that copies the whole of it. Text that does not parse (a result cut short, plain words) is
+ * shown exactly as it is.
  */
 
 export function JsonView({ label, value, testId }: { label: string; value: unknown; testId?: string }) {
   const pretty = prettyJson(value)
+  const parsed = pretty === undefined ? undefined : parseJson(value)
   const shown = pretty ?? String(value)
   const pre = useRef<HTMLPreElement>(null)
-  const [copied, setCopied] = useState(false)
+  const [copied, setCopied] = useState<CopyState>('idle')
   return (
     <div data-testid={testId}>
       <div className="flex items-center gap-2">
@@ -23,12 +26,15 @@ export function JsonView({ label, value, testId }: { label: string; value: unkno
           variant="link"
           size="xs"
           className="ml-auto h-auto px-0 text-[11px] text-muted-foreground"
+          type="button"
           aria-label={`Copy ${label.toLowerCase()}`}
           onClick={() => {
-            void copyText(shown, pre.current).then(setCopied)
+            // A folded tree's text is not the JSON, so the fallback copies a hidden copy of it.
+            const copy = parsed ? copyHiddenText(shown, pre.current?.parentElement ?? null) : copyText(shown, pre.current)
+            void copy.then((done) => setCopied(copyState(done, parsed !== undefined)))
           }}
         >
-          {copied ? 'Copied' : 'Copy'}
+          {COPY_LABELS[copied]}
         </Button>
       </div>
       <ScrollArea className="mt-1 rounded-md bg-background [&>[data-slot=scroll-area-viewport]]:max-h-72">
@@ -36,7 +42,7 @@ export function JsonView({ label, value, testId }: { label: string; value: unkno
           ref={pre}
           className="px-2 py-1.5 font-mono text-[11px] break-words whitespace-pre-wrap text-muted-foreground"
         >
-          {pretty === undefined ? shown : highlightJson(pretty)}
+          {parsed ? <JsonTree value={parsed.json} /> : shown}
         </pre>
       </ScrollArea>
     </div>
