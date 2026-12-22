@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { archiveSpool, getSpool, moveSpool, upsertLocation } from '../../api/filament'
+import { archiveSpool, getLocation, getSpool, moveSpool, upsertLocation } from '../../api/filament'
 import { L, LK, spoolId } from '../../mocks/features/filament/seed'
 import { resetMockState } from '../../mocks/handlers'
 import { server } from '../../mocks/server'
@@ -308,6 +308,9 @@ describe('SwapPage (#7168)', () => {
     await user.click(confirm)
     await waitFor(() => expect(within(logOf()).getByText('S-9 → Dry box A')).toBeInTheDocument())
     expect(sent.slice(1)).toEqual([{ spool: spoolId(9), body: { location_id: a, if_occupied: 'refuse', expected_location_id: b } }])
+    // S-9 went into Dry box A, so its box's place is asked first (#11263).
+    await screen.findByRole('heading', { name: 'Where does the dry box go?' })
+    await user.click(screen.getByRole('button', { name: 'Skip' }))
     expect(await screen.findByRole('heading', { name: 'Which spool?' })).toBeInTheDocument()
   })
 
@@ -463,6 +466,90 @@ describe('SwapPage (#7168)', () => {
     } finally {
       stub.restore()
     }
+  })
+
+  describe('the dry box’s place (#11263)', () => {
+    /** S-6 into the empty Dry box C, a dry box of one spool in the Workshop. */
+    async function intoBox(user: User) {
+      const c = await box('Dry box C')
+      await pickSpool(user, 'S-6')
+      await pickPlace(user, 'Dry box C')
+      await user.click(await screen.findByRole('button', { name: 'Move' }))
+      await waitFor(() => expect(within(logOf()).getByText('S-6 → Dry box C')).toBeInTheDocument())
+      return c
+    }
+
+    it('after a move into a dry box, shows the box where it is and moves it to the place named', async () => {
+      const sent: Record<string, unknown>[] = []
+      server.use(
+        http.patch('/api/v1/filament/locations/:id', async ({ request }) => {
+          sent.push((await request.clone().json()) as Record<string, unknown>)
+          return undefined
+        }),
+      )
+      const { user } = renderPage(<SwapPage />)
+      const c = await intoBox(user)
+      const heading = await screen.findByRole('heading', { name: 'Where does the dry box go?' })
+      await waitFor(() => expect(document.activeElement).toBe(heading))
+      expect(await screen.findByText('In Workshop')).toBeInTheDocument()
+      await pickPlace(user, 'Shelf A')
+      await user.click(screen.getByRole('button', { name: 'Move the box' }))
+      expect(await screen.findByRole('heading', { name: 'Which spool?' })).toBeInTheDocument()
+      expect(sent).toEqual([{ parent_id: L.SHELF_A }])
+      const moved = await getLocation(c.id)
+      expect(within(logOf()).getByText(`${moved.code} Dry box C → Shelf A`)).toBeInTheDocument()
+      expect(moved.parent_id).toBe(L.SHELF_A)
+    })
+
+    it('"Skip" leaves the box where it is and asks for the next spool', async () => {
+      const sent = vi.fn()
+      server.use(http.patch('/api/v1/filament/locations/:id', () => void sent()))
+      const { user } = renderPage(<SwapPage />)
+      const c = await intoBox(user)
+      await screen.findByRole('heading', { name: 'Where does the dry box go?' })
+      await user.click(screen.getByRole('button', { name: 'Skip' }))
+      expect(await screen.findByRole('heading', { name: 'Which spool?' })).toBeInTheDocument()
+      expect(sent).not.toHaveBeenCalled()
+      expect((await getLocation(c.id)).parent_id).toBe(L.WORKSHOP)
+    })
+
+    it('does not move the box into its own place, and says why', async () => {
+      const { user } = renderPage(<SwapPage />)
+      await intoBox(user)
+      await screen.findByRole('heading', { name: 'Where does the dry box go?' })
+      await pickPlace(user, 'Workshop')
+      expect(await screen.findByText('Dry box C is in Workshop already.')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Move the box' })).toBeDisabled()
+    })
+
+    it('a move into a place that is not a dry box goes on to the next spool', async () => {
+      const { user } = renderPage(<SwapPage />)
+      await pickSpool(user, 'S-3')
+      await pickPlace(user, 'Dry box 1')
+      await user.click(await screen.findByRole('button', { name: 'Move' }))
+      expect(await screen.findByRole('heading', { name: 'Which spool?' })).toBeInTheDocument()
+      expect(screen.queryByRole('heading', { name: 'Where does the dry box go?' })).toBeNull()
+    })
+
+    it('after a chain through two dry boxes, asks for each box in turn', async () => {
+      await seedBoxes()
+      await box('Dry box C')
+      const { user } = renderPage(<SwapPage />)
+      await pickSpool(user, 'S-6')
+      await pickPlace(user, 'Dry box B')
+      await user.click(await screen.findByRole('button', { name: 'Move' }))
+      await user.click(await screen.findByRole('button', { name: 'Move S-9 first' }))
+      await pickPlace(user, 'Dry box C')
+      await user.click(await screen.findByRole('button', { name: 'Move' }))
+      await waitFor(() => expect(within(logOf()).getByText('S-6 → Dry box B')).toBeInTheDocument())
+      // S-9 went into Dry box C first, then S-6 into Dry box B.
+      await screen.findByRole('heading', { name: 'Where does the dry box go?' })
+      expect(await screen.findByText(/^L-\d+ Dry box C$/)).toBeInTheDocument()
+      await user.click(screen.getByRole('button', { name: 'Skip' }))
+      expect(await screen.findByText(/^L-\d+ Dry box B$/)).toBeInTheDocument()
+      await user.click(screen.getByRole('button', { name: 'Skip' }))
+      expect(await screen.findByRole('heading', { name: 'Which spool?' })).toBeInTheDocument()
+    })
   })
 
   it('without Web NFC, says where tags work and keeps the QR and hand ways', () => {
