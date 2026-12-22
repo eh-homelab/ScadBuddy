@@ -808,8 +808,8 @@ async def record_unit_move(
         (
             409,
             f"{_RECORD_CODES}, {_ITEM_CODES}, `not_replaceable` (more of the lot than is "
-            "left to replace, or a unit that did not leave or is in stock again) or "
-            "`already_replaced` (a unit)",
+            "left to replace, or a unit whose newest move is not an out move of a "
+            "configured kind) or `already_replaced` (a unit replaced since it last left)",
         ),
         (422, "`bad_quantity`, `bad_move_details` or `bad_input`"),
     ),

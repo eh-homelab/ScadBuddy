@@ -536,8 +536,9 @@ type replacedLot struct {
 // own) gives its cost and place, so a like-for-like swap keeps the stock's value; else
 // unit_cost_minor, in the shop currency, or a cost unknown. Only stock that left with an out
 // move of a configured kind is replaced, and only once: 409 not_replaceable (more of the lot
-// than left and is not replaced yet, or a unit that did not leave or is in stock again) or
-// already_replaced (a unit). Other refusals: item_not_found, lot_not_found, unit_not_found, location_not_found,
+// than left and is not replaced yet, or a unit whose newest move out is not of a configured
+// kind or that is in stock again) or already_replaced (a unit replaced since it last left; a
+// replace dated before that is bad_input). Other refusals: item_not_found, lot_not_found, unit_not_found, location_not_found,
 // bad_quantity, bad_input, bad_move_details and recordable's.
 func RecordInMove(ctx context.Context, tx pgx.Tx, itemID string, in wire.MoveIn, by json.RawMessage) (wire.MoveInResult, error) {
 	if err := checkMoveText(in.Note); err != nil {
@@ -590,14 +591,20 @@ const replaceableQty = `SELECT (coalesce(sum(-m.qty) FILTER (WHERE m.lot_id = $1
 	WHERE (m.lot_id = $1::uuid OR m.replaces_lot_id = $1::uuid)
 	AND NOT EXISTS (SELECT 1 FROM stock_moves r WHERE r.reverses_move_id = m.id)`
 
-// unitReplaceable says whether unit $1 left with an out move of a configured kind, and
-// whether an in move replaced it already. A move that a reversal names counts for neither.
-const unitReplaceable = `SELECT
-	coalesce(bool_or(m.unit_id = $1::uuid AND k.effect = 'out' AND NOT k.system), false),
-	coalesce(bool_or(m.replaces_unit_id = $1::uuid), false)
+// unitReplaceable judges unit $1 by its newest move (by at, then id), a reversal and the
+// move it names left out: whether that move took the unit out with a configured kind, when
+// it was made, and whether an in move replaced the unit since. A status change writes a move
+// dated now (SetUnitStatus), so a unit set back in stock, or that left again by a system
+// kind, has a newer move than the configured one it first left with.
+const unitReplaceable = `WITH last AS (
+	SELECT m.at, m.qty < 0 AND k.effect = 'out' AND NOT k.system AS configured
 	FROM stock_moves m JOIN stock_move_kinds k ON k.id = m.kind
-	WHERE (m.unit_id = $1::uuid OR m.replaces_unit_id = $1::uuid)
-	AND NOT EXISTS (SELECT 1 FROM stock_moves r WHERE r.reverses_move_id = m.id)`
+	WHERE m.unit_id = $1::uuid AND m.reverses_move_id IS NULL
+	AND NOT EXISTS (SELECT 1 FROM stock_moves r WHERE r.reverses_move_id = m.id)
+	ORDER BY m.at DESC, m.id DESC LIMIT 1)
+	SELECT coalesce((SELECT configured FROM last), false), (SELECT at FROM last),
+	EXISTS (SELECT 1 FROM stock_moves m, last WHERE m.replaces_unit_id = $1::uuid AND m.at >= last.at
+		AND NOT EXISTS (SELECT 1 FROM stock_moves r WHERE r.reverses_move_id = m.id))`
 
 func inLot(ctx context.Context, tx pgx.Tx, item wire.Item, k wire.MoveKind, in wire.MoveIn, given *big.Rat,
 	details json.RawMessage, by json.RawMessage) (wire.MoveInResult, error) {
@@ -734,19 +741,23 @@ func inUnits(ctx context.Context, tx pgx.Tx, item wire.Item, k wire.MoveKind, in
 				return wire.MoveInResult{}, badInput("the unit replaced is another item's: %s", id)
 			}
 			var left, replaced bool
-			if err := tx.QueryRow(ctx, unitReplaceable, id).Scan(&left, &replaced); err != nil {
+			var leftAt *time.Time
+			if err := tx.QueryRow(ctx, unitReplaceable, id).Scan(&left, &leftAt, &replaced); err != nil {
 				return wire.MoveInResult{}, err
 			}
-			if replaced {
-				return wire.MoveInResult{}, moveKindRefused("already_replaced", "a move replaced the unit already: "+id)
+			if slices.Contains(stayInStock, status) {
+				return wire.MoveInResult{}, moveKindRefused("not_replaceable", "the unit is in stock again: "+id)
 			}
 			if !left {
 				return wire.MoveInResult{}, moveKindRefused("not_replaceable",
-					"the unit did not leave with a move of a configured kind: "+id)
+					"the unit's last move out was not of a configured kind: "+id)
 			}
-			// A unit set back in stock by its status keeps the move it left with, unreversed.
-			if slices.Contains(stayInStock, status) {
-				return wire.MoveInResult{}, moveKindRefused("not_replaceable", "the unit is in stock again: "+id)
+			if replaced {
+				return wire.MoveInResult{}, moveKindRefused("already_replaced", "a move replaced the unit since it left: "+id)
+			}
+			// Dated before the unit left, the replace would not count as made since, and the unit could be replaced again.
+			if in.At != nil && in.At.Before(*leftAt) {
+				return wire.MoveInResult{}, badInput("a replacement is dated before the unit it replaces left: %s", id)
 			}
 			r.cost = numeric(costText)
 			news = append(news, r)

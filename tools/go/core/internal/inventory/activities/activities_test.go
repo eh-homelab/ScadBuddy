@@ -27,6 +27,7 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/routes"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/store"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/wire"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/testdb"
 )
 
@@ -826,6 +827,21 @@ func TestStockIsReturnedAndReplaced(t *testing.T) {
 	f.call("inventory.UnitStatus", 200, p("unit_id", other), map[string]any{"status": "in_stock"})
 	f.refused("inventory.ItemMove", 409, "not_replaceable", p("item_id", nozzle), map[string]any{"kind": "replaced",
 		"replaces_unit_ids": []string{other}})
+	// Lent, back in stock, then retired: its last move out is the system's retire, so it is not replaced.
+	third := id(f.call("inventory.ReceiveUnits", 201, p("item_id", nozzle), map[string]any{"count": 1})["units"].([]any)[0].(map[string]any))
+	f.call("inventory.UnitMove", 200, p("unit_id", third), map[string]any{"kind": "lent", "details": map[string]any{"to": "Sam"}})
+	f.call("inventory.UnitStatus", 200, p("unit_id", third), map[string]any{"status": "in_stock"})
+	f.call("inventory.UnitStatus", 200, p("unit_id", third), map[string]any{"status": "retired"})
+	f.refused("inventory.ItemMove", 409, "not_replaceable", p("item_id", nozzle), map[string]any{"kind": "replaced",
+		"replaces_unit_ids": []string{third}})
+	// A replaced unit that comes back and leaves again is replaced again, by a move dated after it left.
+	f.call("inventory.UnitStatus", 200, p("unit_id", unit), map[string]any{"status": "in_stock"})
+	f.call("inventory.UnitMove", 200, p("unit_id", unit), map[string]any{"kind": "returned"})
+	f.refused("inventory.ItemMove", 422, "bad_input", p("item_id", nozzle), map[string]any{"kind": "replaced",
+		"replaces_unit_ids": []string{unit}, "at": "2026-12-10T10:00:00Z"})
+	f.call("inventory.ItemMove", 201, p("item_id", nozzle), map[string]any{"kind": "replaced", "replaces_unit_ids": []string{unit}})
+	f.refused("inventory.ItemMove", 409, "already_replaced", p("item_id", nozzle), map[string]any{"kind": "replaced",
+		"replaces_unit_ids": []string{unit}})
 	if got := f.call("inventory.MoveKindUpdate", 200, p("move_kind_id", "lent"), map[string]any{"label": "Loaned"}); got["label"] != "Loaned" {
 		t.Fatalf("%v", got)
 	}
@@ -849,6 +865,48 @@ func TestStockIsReturnedAndReplaced(t *testing.T) {
 	}
 	if got := f.read("/move-kinds/lent", 200); got["label"] != "Loaned" {
 		t.Fatalf("%v", got)
+	}
+}
+
+// Two replaces of one unit at once: the second waits on the unit's lock, then reads the
+// first one's move and is refused already_replaced.
+func TestOneUnitIsReplacedOnceByTwoReplacesAtOnce(t *testing.T) {
+	f := newFixture(t)
+	nozzle := item(f, "nozzle", "0.4 brass")
+	unit := id(f.call("inventory.ReceiveUnits", 201, p("item_id", nozzle), map[string]any{"count": 1})["units"].([]any)[0].(map[string]any))
+	f.call("inventory.UnitMove", 200, p("unit_id", unit), map[string]any{"kind": "returned"})
+	ctx := context.Background()
+	in := wire.MoveIn{Kind: "replaced", ReplacesUnitIDs: []string{unit}}
+	first, err := f.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = first.Rollback(ctx) }()
+	if _, err := store.RecordInMove(ctx, first, nozzle, in, json.RawMessage(browser)); err != nil {
+		t.Fatal(err)
+	}
+	second := make(chan error, 1)
+	go func() {
+		tx, err := f.pool.Begin(ctx)
+		if err != nil {
+			second <- err
+			return
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		_, err = store.RecordInMove(ctx, tx, nozzle, in, json.RawMessage(browser))
+		second <- err
+	}()
+	select {
+	case err := <-second:
+		t.Fatalf("the second replace did not wait for the first: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if err := first.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var refused *store.Refused
+	if err := <-second; !errors.As(err, &refused) || refused.Code != "already_replaced" {
+		t.Fatalf("the second replace: %v", err)
 	}
 }
 
