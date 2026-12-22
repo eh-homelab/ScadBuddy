@@ -1,8 +1,7 @@
 from __future__ import annotations
 
-from prometheus_client import generate_latest
-
 from scadbuddy.core.metrics import Metrics
+from tests.support.metrics import exposition
 
 
 def test_a_slow_request_lands_in_a_bucket_above_10_s() -> None:
@@ -11,7 +10,7 @@ def test_a_slow_request_lands_in_a_bucket_above_10_s() -> None:
     metrics = Metrics()
     metrics.http_duration.labels("GET", "/api/v1/models").observe(12)
     metrics.http_duration.labels("GET", "/api/v1/models").observe(37)
-    text = generate_latest(metrics.registry).decode()
+    text = exposition(metrics.registry)
 
     def bucket(le: str) -> float:
         line = next(

@@ -55,6 +55,7 @@ from scadbuddy.printers.progress import lan_last_print
 from scadbuddy.rack.usage import PickedHotend, RackUsageStore, lan_settle_hook
 from scadbuddy.render.glb import BoundingBox
 from tests.conftest import PgPool
+from tests.support.metrics import sample_value
 
 OUTPUT = "c" * 32
 NOW = datetime(2026, 9, 28, 12, 0, tzinfo=UTC)
@@ -652,7 +653,7 @@ def test_running_follows_are_counted_and_a_full_worker_is_said(
     env = ActivityEnvironment()
 
     def held() -> float | None:
-        return metrics.registry.get_sample_value("scadbuddy_print_follows_running")
+        return sample_value(metrics.registry, "scadbuddy_print_follows_running")
 
     async def scenario() -> float | None:
         attempt = asyncio.ensure_future(

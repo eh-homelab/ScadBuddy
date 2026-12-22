@@ -85,15 +85,6 @@ async def test_healthz_503_when_the_check_hangs(monkeypatch: pytest.MonkeyPatch)
     assert response.status_code == 503
 
 
-async def test_metrics_answer_whatever_the_check() -> None:
-    async def alive() -> bool:
-        return False
-
-    response = await get("/metrics", alive)
-    assert response.status_code == 200
-    assert "text/plain" in response.headers["content-type"]
-
-
 async def _forever() -> None:
     await asyncio.Event().wait()
 

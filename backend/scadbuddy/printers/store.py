@@ -270,6 +270,20 @@ def _repoint_filament_locations(
     repoint_printer_locations(conn, uuid.UUID(merged), uuid.UUID(into))
 
 
+def _repoint_ams_drying(conn: Connection[DictRow], merged: str, into: str, by: Actor) -> None:
+    """#9261: each unit's last drying time moves; for a unit both printers have, the later
+    one stands."""
+    conn.execute(
+        "INSERT INTO ams_unit_drying (printer_id, ams_id, last_drying_at)"
+        " SELECT %(into)s, ams_id, last_drying_at FROM ams_unit_drying"
+        " WHERE printer_id = %(merged)s"
+        " ON CONFLICT (printer_id, ams_id) DO UPDATE"
+        " SET last_drying_at = GREATEST(ams_unit_drying.last_drying_at, EXCLUDED.last_drying_at)",
+        {"into": into, "merged": merged},
+    )
+    conn.execute("DELETE FROM ams_unit_drying WHERE printer_id = %s", (merged,))
+
+
 def _repoint_filament_sensors(conn: Connection[DictRow], merged: str, into: str, by: Actor) -> None:
     from scadbuddy.filament.sensors import repoint_printer_sensors
 
@@ -620,6 +634,8 @@ PRINTER_REFERENCES: tuple[PrinterReference | RepointHook, ...] = (
     PrinterReference("camera_stills", "printer_id"),
     # #7329: the print recordings, by their start (`_repoint_recordings`).
     PrinterReference("print_recordings", "printer_id", repoint=_repoint_recordings),
+    # #9261: when each AMS unit last dried (`_repoint_ams_drying`).
+    PrinterReference("ams_unit_drying", "printer_id", repoint=_repoint_ams_drying),
     # #5774: ScadBuddy's hour counter; the kept printer's row stays, the gone one's
     # moves only when the kept printer has none.
     PrinterReference("printer_run_hours", "printer", unique=True),

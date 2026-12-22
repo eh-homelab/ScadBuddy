@@ -1,3 +1,6 @@
+"""The API's gauges that are read from a store, not counted: `refresh_metrics` reads them
+before each push (`core/metrics_push.py`)."""
+
 from __future__ import annotations
 
 import asyncio
@@ -6,10 +9,8 @@ import time
 from collections.abc import Callable
 
 import psycopg
-from fastapi import APIRouter, Response
 
-from scadbuddy.api.deps import AppState, StateDep
-from scadbuddy.core.metrics import CONTENT_TYPE_LATEST
+from scadbuddy.api.deps import AppState
 from scadbuddy.filament import metrics_export
 from scadbuddy.filament.component import FILAMENT
 from scadbuddy.inventory.component import INVENTORY
@@ -19,12 +20,10 @@ from scadbuddy.store.factory import store_usage
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(tags=["health"])
-
 
 def refresh_asset_metrics(state: AppState) -> None:
-    """The upload store's usage gauges (#296), read per scrape. A failed read keeps
-    the last values rather than failing the scrape, as the render queue's gauges do
+    """The upload store's usage gauges (#296), read before each push. A failed read
+    keeps the last values, as the render queue's gauges do
     when their store is unavailable."""
     try:
         usage = state.assets.usage()
@@ -49,8 +48,8 @@ _SUBSCRIBER_LAG = (
 
 
 def refresh_subscriber_metrics(state: AppState) -> None:
-    """Each event subscriber's lag (#6949, design §4.8), read per scrape. A failed read
-    keeps the last values, as `refresh_asset_metrics` does."""
+    """Each event subscriber's lag (#6949, design §4.8), read before each push. A failed
+    read keeps the last values, as `refresh_asset_metrics` does."""
     try:
         with state.projection.pool.connection() as conn:
             rows = conn.execute(_SUBSCRIBER_LAG).fetchall()
@@ -63,16 +62,16 @@ def refresh_subscriber_metrics(state: AppState) -> None:
         state.metrics.event_subscriber_stopped_seq.labels(row["name"]).set(row["stopped_seq"])
 
 
-#: Seconds a store usage answers the scraper for: a local store's walk, or a remote
+#: Seconds a store usage answers the push for: a local store's walk, or a remote
 #: store's snapshot (`BlobIndex.usage`, #11193).
 STORE_USAGE_MAX_AGE = 60.0
-#: Seconds a walk of the piece cache answers the scraper for (#6354): it is a walk of
+#: Seconds a walk of the piece cache answers the push for (#6354): it is a walk of
 #: the shared NFS volume in the API, 13 s or more.
 CACHE_BYTES_MAX_AGE = 300.0
 
 
 async def refresh_store_metrics(state: AppState) -> None:
-    # A scrape every 15-30s would otherwise walk the local store, or aggregate every row
+    # A short push interval would otherwise walk the local store, or aggregate every row
     # of a remote one, each time.
     usage = await asyncio.to_thread(
         store_usage, state.store, state.config, max_age=STORE_USAGE_MAX_AGE
@@ -91,7 +90,7 @@ async def refresh_store_metrics(state: AppState) -> None:
             state.metrics.worker_cache_bytes.set(cached)
 
 
-#: Seconds a filament snapshot answers the scraper for (#6269 plan Decision 3).
+#: Seconds a filament snapshot answers the push for (#6269 plan Decision 3).
 FILAMENT_METRICS_MAX_AGE = 60.0
 
 
@@ -99,9 +98,9 @@ async def refresh_filament_metrics(
     state: AppState, *, now: Callable[[], float] = time.monotonic
 ) -> None:
     """The filament series from a snapshot at most every `FILAMENT_METRICS_MAX_AGE`
-    seconds, swapped in whole (`FilamentCollector`, #6785). A try counts as a read,
-    failed or not, so a database that does not answer is asked once a minute, not on
-    every scrape. A failure is logged and sets
+    seconds, swapped in whole (`FilamentSeries`, #6785). A try counts as a read,
+    failed or not, so a database that does not answer is asked once a minute, not at
+    every push. A failure is logged and sets
     ``scadbuddy_filament_metrics_up`` 0; the series keep the whole last good snapshot. The
     stock values are Go's (`filament/values.py`, one call per snapshot); when Go does not
     answer, the snapshot has no stock value and ``scadbuddy_filament_stock_value`` has no
@@ -111,7 +110,6 @@ async def refresh_filament_metrics(
     last = metrics.filament_snapshot_at
     if last is not None and at - last < FILAMENT_METRICS_MAX_AGE:
         return
-    # Set before the read, so a scrape that arrives during it does not read again.
     metrics.filament_snapshot_at = at
     try:
         store = state.components.get(FILAMENT).metrics
@@ -125,19 +123,16 @@ async def refresh_filament_metrics(
     metrics.filament_metrics_up.set(1)
 
 
-# Beside /healthz rather than under /api/v1: it is for the scraper, not the SPA, and
-# its body is Prometheus text rather than anything the generated client could type.
-@router.get("/metrics", include_in_schema=False)
-async def metrics(state: StateDep) -> Response:
-    # The queue gauges are read from the job store per scrape; a failed read is
-    # reported as scadbuddy_render_store_up 0 rather than failing the scrape.
+async def refresh_metrics(state: AppState) -> None:
+    """Bring every gauge that is read on demand up to date, before a push."""
+    # The queue gauges are read from the job store each time; a failed read is
+    # reported as scadbuddy_render_store_up 0 rather than stopping the push.
     await asyncio.to_thread(state.render.refresh_metrics)
     await asyncio.to_thread(refresh_asset_metrics, state)
     await asyncio.to_thread(refresh_subscriber_metrics, state)
     try:
         await refresh_store_metrics(state)
     except Exception:
-        # Like the upload store's gauges: keep the last values, never fail the scrape.
+        # Like the upload store's gauges: keep the last values.
         logger.exception("could not read the blob store's usage")
     await refresh_filament_metrics(state)
-    return Response(state.metrics.exposition(), media_type=CONTENT_TYPE_LATEST)

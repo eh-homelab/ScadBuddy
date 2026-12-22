@@ -7,7 +7,6 @@ from typing import Any
 
 import httpx
 import pytest
-from prometheus_client import REGISTRY
 
 from scadbuddy.auth.service_credentials import ServiceAuth
 from scadbuddy.camera.follow import ChangeFollower
@@ -22,8 +21,10 @@ from scadbuddy.camera.relay import (
     rtsps_source,
     serve_hooks,
 )
+from scadbuddy.core.instruments import REGISTRY
 from scadbuddy.crud.client import CrudClient
 from tests.camera.support import FakeMtx, Token, frame, sse, until
+from tests.support.metrics import sample_value
 
 BASE = "/api/v1/internal/crud/camera-relay"
 FINGERPRINT = "ab" * 32
@@ -383,9 +384,9 @@ async def test_code_never_logged(caplog: pytest.LogCaptureFixture) -> None:
 
 
 def _sample(name: str, printer_id: str) -> float | None:
-    from prometheus_client import REGISTRY
+    from scadbuddy.core.instruments import REGISTRY
 
-    return REGISTRY.get_sample_value(name, {"printer": printer_id})
+    return sample_value(REGISTRY, name, {"printer": printer_id})
 
 
 async def test_reconnects_count_each_ready_after_a_not_ready() -> None:
@@ -542,7 +543,7 @@ async def test_a_ready_pull_with_no_bytes_is_restarted() -> None:
     mtx.ready.update({"p1": True, "p2": True})
     mtx.received.update({"p1": 100, "p2": 100})
     mtx.calls.clear()
-    before = REGISTRY.get_sample_value(SAMPLE, {"printer": "p1"}) or 0.0
+    before = sample_value(REGISTRY, SAMPLE, {"printer": "p1"}) or 0.0
     await subject.check_silence(0.0)
     mtx.received["p2"] += 10
     await subject.check_silence(SILENT_SECONDS - 1)
@@ -552,7 +553,7 @@ async def test_a_ready_pull_with_no_bytes_is_restarted() -> None:
     # p1 is open and sends nothing: the relay dials it afresh. p2 still sends.
     assert restarts(mtx, "p1") == 1
     assert restarts(mtx, "p2") == 0
-    assert REGISTRY.get_sample_value(SAMPLE, {"printer": "p1"}) == before + 1
+    assert sample_value(REGISTRY, SAMPLE, {"printer": "p1"}) == before + 1
     await subject.flushed()
     assert api.states("p1")[-1] == "retrying"
     await subject.aclose()
@@ -785,8 +786,8 @@ async def test_a_stopped_printer_loses_its_silent_series() -> None:
     mtx.received["p1"] = 100
     await subject.check_silence(0.0)
     await subject.check_silence(SILENT_SECONDS)
-    assert REGISTRY.get_sample_value(SAMPLE, {"printer": "p1"}) is not None
+    assert sample_value(REGISTRY, SAMPLE, {"printer": "p1"}) is not None
     api.sources = []
     await subject.reconcile_all()
-    assert REGISTRY.get_sample_value(SAMPLE, {"printer": "p1"}) is None
+    assert sample_value(REGISTRY, SAMPLE, {"printer": "p1"}) is None
     await subject.aclose()

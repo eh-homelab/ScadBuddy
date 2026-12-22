@@ -21,6 +21,7 @@ from scadbuddy.auth.gate import SESSION_COOKIE
 from scadbuddy.auth.service_credentials import TokenReader
 from scadbuddy.core.settings import Settings
 from tests.api.test_customers import create as create_customer
+from tests.support.metrics import sample_value
 
 PUBLIC = "https://scadbuddy.test"
 HEADER = {"X-ScadBuddy-Request": "1"}
@@ -43,8 +44,8 @@ def client(app: FastAPI) -> Iterator[TestClient]:
 
 def _count(app: FastAPI, route_cls: str, reason: str) -> float:
     registry = getattr(app.state, STATE_ATTR).metrics.registry
-    value = registry.get_sample_value(
-        "scadbuddy_auth_would_refuse_total", {"class": route_cls, "reason": reason}
+    value = sample_value(
+        registry, "scadbuddy_auth_would_refuse_total", {"class": route_cls, "reason": reason}
     )
     return value or 0.0
 

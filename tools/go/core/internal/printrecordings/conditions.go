@@ -2,7 +2,8 @@ package printrecordings
 
 // A print recording's conditions (#9261), kept in print_recording_conditions so a later sweep
 // of the sensor readings never takes them. The API's report write keeps the printer's bed
-// and chamber at the job's start and end (camera/recordings.py heaters_of). Once the
+// and chamber at the job's start and end (camera/recordings.py heaters_of), and each AMS
+// unit's drying state at the start (start_drying_on). Once the
 // recording ended, RunConditions keeps each AMS unit's humidity and temperature, from
 // print_conditions_lead_seconds before the start to the end, read from
 // filament_sensor_readings: the readings in that time, the value at the start, and the low,
@@ -41,6 +42,15 @@ const (
 type Heater struct {
 	Temp   *int `json:"temp"`
 	Target *int `json:"target"`
+}
+
+// Drying is an AMS unit's drying state at a print's start.
+type Drying struct {
+	// DryingMinutesLeft is the minutes of drying the report gave; null when it did not dry.
+	DryingMinutesLeft *int `json:"drying_minutes_left"`
+	// LastDryingAt is the last time a report showed it drying, to within a minute; null
+	// when no report did.
+	LastDryingAt *time.Time `json:"last_drying_at"`
 }
 
 // Point is one reading of a series.
@@ -87,6 +97,9 @@ type Conditions struct {
 	EndedAt      *time.Time        `json:"ended_at"`
 	StartHeaters map[string]Heater `json:"start_heaters"`
 	EndHeaters   map[string]Heater `json:"end_heaters"`
+	// StartDrying is each AMS unit's drying state at the start, by its AMS id as text; a
+	// unit that neither dried nor had dried is left out. Null with no report at the start.
+	StartDrying map[string]Drying `json:"start_drying"`
 	// AMS is null until RunConditions kept it; AMSPending says it will.
 	AMS        *AMS `json:"ams"`
 	AMSPending bool `json:"ams_pending"`
@@ -100,13 +113,13 @@ func getConditions(r *http.Request, pool *pgxpool.Pool) (any, error) {
 	ctx, cancel := context.WithTimeout(r.Context(), readTimeout)
 	defer cancel()
 	c := Conditions{RecordingID: id}
-	var start, end, ams []byte
+	var start, end, drying, ams []byte
 	var owed *bool
-	err := pool.QueryRow(ctx, `SELECT r.started_at, r.ended_at, c.start_heaters, c.end_heaters, c.ams,
+	err := pool.QueryRow(ctx, `SELECT r.started_at, r.ended_at, c.start_heaters, c.end_heaters, c.start_drying, c.ams,
 			c.recording_id IS NOT NULL AND c.ams IS NULL
 		FROM print_recordings r LEFT JOIN print_recording_conditions c ON c.recording_id = r.id
 		WHERE r.id = $1::uuid AND r.deleted_at IS NULL`, id).
-		Scan(&c.StartedAt, &c.EndedAt, &start, &end, &ams, &owed)
+		Scan(&c.StartedAt, &c.EndedAt, &start, &end, &drying, &ams, &owed)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, httpx.WithReason(http.StatusNotFound, "no print recording has this id", "recording_not_found")
 	}
@@ -117,7 +130,7 @@ func getConditions(r *http.Request, pool *pgxpool.Pool) (any, error) {
 	for _, f := range []struct {
 		raw []byte
 		to  any
-	}{{start, &c.StartHeaters}, {end, &c.EndHeaters}, {ams, &c.AMS}} {
+	}{{start, &c.StartHeaters}, {end, &c.EndHeaters}, {drying, &c.StartDrying}, {ams, &c.AMS}} {
 		if f.raw != nil {
 			if err := json.Unmarshal(f.raw, f.to); err != nil {
 				return nil, err

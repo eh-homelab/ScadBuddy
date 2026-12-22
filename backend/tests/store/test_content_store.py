@@ -186,7 +186,7 @@ async def test_readers_share_one_snapshot_of_the_usage(
     tmp_path: Path, pool: Pool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#11193: on prod 57 copies of the aggregate ran at once, each 36 s, one per put
-    and scrape. A reader takes a snapshot up to its age; 0 measures now."""
+    and push. A reader takes a snapshot up to its age; 0 measures now."""
     store = local_content(tmp_path / "remote", pool)
     measured = _measures(store, monkeypatch)
     await store.put("piece", b"<svg/>", name="a.svg", scope=SCOPE, key=render_key("a"))

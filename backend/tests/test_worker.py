@@ -23,7 +23,6 @@ import httpx
 import psycopg
 import pytest
 from google.protobuf.timestamp_pb2 import Timestamp
-from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram, Summary
 from temporalio import workflow
 from temporalio.api.common.v1 import Payload
 from temporalio.api.deployment.v1 import (
@@ -59,6 +58,7 @@ from scadbuddy.auth.service_credentials import (
     ServiceCredentialConfigError,
 )
 from scadbuddy.core.config import Config
+from scadbuddy.core.instruments import Counter, Gauge, Histogram, Registry
 from scadbuddy.core.metrics import ROLE_SERIES, Metrics, MetricsRole
 from scadbuddy.core.paths import DataPaths
 from scadbuddy.core.pg_events import PgNotifyEventBus
@@ -129,6 +129,7 @@ from tests.conftest import (
     fake_3mf_openscad,
 )
 from tests.crud.crud_support import FixedToken, served_render_crud, static_render_crud
+from tests.support.metrics import exposition
 from tests.support.render_store import pin_snapshot, s3_store, use_s3_store
 from tests.support.renders import render_to_end, start_of
 from tests.support.temporal import current_address, temporal_client
@@ -139,7 +140,7 @@ async def test_the_health_server_serves_on_the_socket_it_is_handed(
 ) -> None:
     """#3807: on a socket already bound, not a port it binds again later, so nothing
     else can take the port in between."""
-    server = _health_server(settings, Metrics(), None, health_socket, "q")
+    server = _health_server(settings, Metrics(), None, health_socket, "q", "scadbuddy-render")
     serving = asyncio.create_task(server.serve())
     try:
         port = health_socket.getsockname()[1]
@@ -173,14 +174,23 @@ async def _healthy(http: httpx.AsyncClient, worker: asyncio.Task[None]) -> dict[
 @pytest.mark.requires_postgres
 @pytest.mark.requires_temporal
 @pytest.mark.requires_git
-async def test_the_worker_renders_a_job_and_serves_health_and_metrics(
+async def test_the_worker_renders_a_job_and_counts_it(
     settings: Settings,
     paths: DataPaths,
     model: str,
     pg_conninfo: str,
     tmp_path: Path,
     health_socket: socket.socket,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    made: list[Metrics] = []
+
+    def worker_metrics(settings: Settings, role: MetricsRole) -> Metrics:
+        made.append(real_metrics(settings, role))
+        return made[-1]
+
+    real_metrics = worker_module.worker_metrics
+    monkeypatch.setattr(worker_module, "worker_metrics", worker_metrics)
     queue = f"t-{uuid.uuid4().hex[:8]}"
     build_id = f"test-{uuid.uuid4().hex[:8]}"
     cfg = settings.model_copy(
@@ -238,7 +248,7 @@ async def test_the_worker_renders_a_job_and_serves_health_and_metrics(
                     }
 
                     job = await render_to_end(client, queue, job)
-                    metrics = (await http.get("/metrics")).text
+                    metrics = exposition(made[0].registry)
             finally:
                 stop.set()
                 await asyncio.wait_for(worker, timeout=30)
@@ -260,11 +270,8 @@ async def test_the_worker_renders_a_job_and_serves_health_and_metrics(
             )
         }
     assert {"job.running", "job.done"} <= kinds
-    # Observed, not merely declared: the HELP line is there from the first scrape.
     samples = {
-        line.rsplit(" ", 1)[0]: float(line.rsplit(" ", 1)[1])
-        for line in metrics.splitlines()
-        if line and not line.startswith("#")
+        line.rsplit(" ", 1)[0]: float(line.rsplit(" ", 1)[1]) for line in metrics.splitlines()
     }
     assert samples['scadbuddy_render_duration_seconds_count{kind="render",outcome="done"}'] == 1
     assert samples['scadbuddy_render_job_latency_seconds_count{kind="render",outcome="done"}'] == 1
@@ -274,11 +281,8 @@ async def test_the_worker_renders_a_job_and_serves_health_and_metrics(
     # A model with no scene.json (not a mesh model) never runs the paint stage.
     assert samples.get('scadbuddy_render_stage_seconds_count{stage="paint"}', 0) == 0
     assert f'revision="{build_id}"' in metrics
-    # Refreshed per scrape from this process's store: its piece cache holds the piece.
-    assert samples["scadbuddy_worker_cache_bytes"] > 0
     # None of the API's series, whose zeros would fire its alerts (#664).
-    assert "scadbuddy_render_store_up" not in metrics
-    assert not _families(metrics) & API_ONLY
+    assert not _exported(made[0]) & API_ONLY
 
 
 @contextlib.asynccontextmanager
@@ -2192,25 +2196,9 @@ async def test_the_worker_exports_its_cache_size(
     (tmp_path / "scratch" / "left-over").write_bytes(b"x" * 100_000)
     os.link(tmp_path / "scratch" / "left-over", tmp_path / "scratch" / "linked")
     store = StoreBundle("s3", cache, None, None, None, None, cast(RenderSettingsSource, _Source()))
-    app = worker_module._health_app(
-        Settings(
-            data_dir=tmp_path,
-            database_url=UNUSED_DATABASE_URL,
-            temporal_address=UNUSED_TEMPORAL_ADDRESS,
-        ),
-        Metrics(),
-        store,
-        "render",
-    )
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://worker") as http:
-        metrics = (await http.get("/metrics")).text
-    samples = {
-        line.rsplit(" ", 1)[0]: float(line.rsplit(" ", 1)[1])
-        for line in metrics.splitlines()
-        if line and not line.startswith("#")
-    }
-    assert samples["scadbuddy_worker_cache_bytes"] == 5
+    metrics = Metrics()
+    await worker_module._refresh_store_metrics(metrics, store, worker_module._DataUsage(tmp_path))
+    assert metrics.worker_cache_bytes.labels().value == 5
     # The whole data directory, as allocated on disk: the piece cache and the scratch
     # file beside it, which the cache gauge alone would miss (#1785).
     # As du counts it: directories too, and the linked file once.
@@ -2218,17 +2206,16 @@ async def test_the_worker_exports_its_cache_size(
         ["du", "-s", "-B1", str(tmp_path)], capture_output=True, text=True, check=True
     )
     allocated = int(du.stdout.split()[0])
-    assert samples["scadbuddy_render_data_bytes"] == allocated >= 100_000
+    assert metrics.render_data_bytes.labels().value == allocated >= 100_000
 
 
-def _families(exposition: str) -> set[str]:
-    """The metric families an exposition declares, by their ``# TYPE`` lines (a
-    counter's without its ``_total``)."""
-    return {
-        line.split()[2].removesuffix("_total")
-        for line in exposition.splitlines()
-        if line.startswith("# TYPE ")
-    }
+def _exported(metrics: Metrics) -> set[str]:
+    """The names ``metrics`` pushes once each of its instruments has a series (a counter's
+    without its ``_total``)."""
+    for instrument in vars(metrics).values():
+        if isinstance(instrument, Counter | Gauge | Histogram):
+            instrument.labels(*("x" for _ in instrument.labelnames))
+    return {metric.name.removesuffix("_total") for metric in metrics.registry.collect()}
 
 
 #: Series only the API sets (#664): a worker that exported them would show its zeros,
@@ -2253,7 +2240,7 @@ API_ONLY = {
     "scadbuddy_operations_deferred",
 }
 
-#: What each worker sets, so what its /metrics must carry.
+#: What each worker sets, so what it must push.
 WORKER_OWN = {
     "render": {
         "scadbuddy_build_info",
@@ -2299,38 +2286,14 @@ def test_a_worker_exports_its_own_series_and_none_of_the_apis(role: str) -> None
         revision="abc123",
     )
     metrics = worker_module.worker_metrics(settings, cast(MetricsRole, role))
-    exposed = _families(metrics.exposition().decode())
+    assert 'revision="abc123"' in exposition(metrics.registry)
+    exposed = _exported(metrics)
     assert exposed >= WORKER_OWN[role]
     assert not exposed & API_ONLY
-    assert 'revision="abc123"' in metrics.exposition().decode()
     if role != "render":
         assert "scadbuddy_render_stage_seconds" not in exposed
         assert "scadbuddy_worker_cache_bytes" not in exposed
         assert not exposed & API_SINCE_5298
-
-
-async def test_the_render_workers_scrape_carries_no_api_series(tmp_path: Path) -> None:
-    """The scrape itself (#664): the store refresh and the SDK series added to it."""
-    local = LocalBlobStore(tmp_path / "blobs")
-    cache = CachedBlobStore(
-        local, cast(ContentStore, SimpleNamespace(name="s3")), max_bytes=0, min_age=0
-    )
-    store = StoreBundle("s3", cache, None, None, None, None, cast(RenderSettingsSource, _Source()))
-    settings = Settings(
-        data_dir=tmp_path,
-        database_url=UNUSED_DATABASE_URL,
-        temporal_address=UNUSED_TEMPORAL_ADDRESS,
-    )
-    app = worker_module._health_app(
-        settings, worker_module.worker_metrics(settings, "render"), store, "render"
-    )
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://worker") as http:
-        exposition = (await http.get("/metrics")).text
-    exposed = _families(exposition)
-    assert "scadbuddy_render_store_up" not in exposition
-    assert not exposed & API_ONLY
-    assert exposed >= WORKER_OWN["render"]
 
 
 def test_every_role_names_only_metrics_that_exist() -> None:
@@ -2343,21 +2306,18 @@ def test_every_role_names_only_metrics_that_exist() -> None:
             )
 
 
-def test_a_worker_never_exports_a_collector_of_another_type() -> None:
-    """A later `Summary`, `Info` or `Enum` attribute stays off a worker's scrape too (#664)."""
-
-    class WithSummary(Metrics):
-        def __init__(self, registry: CollectorRegistry, role: MetricsRole) -> None:
-            self.extra = Summary("scadbuddy_test_extra_seconds", "Not a role's.", registry=registry)
+def test_a_worker_never_exports_an_instrument_its_role_does_not_name() -> None:
+    class WithExtra(Metrics):
+        def __init__(self, registry: Registry, role: MetricsRole) -> None:
+            self.extra = Gauge("scadbuddy_test_extra", "Not a role's.", registry=registry)
             super().__init__(registry, role=role)
 
     for role in ROLE_SERIES:
-        exposed = _families(WithSummary(CollectorRegistry(), role).exposition().decode())
-        assert "scadbuddy_test_extra_seconds" not in exposed, role
+        assert "scadbuddy_test_extra" not in _exported(WithExtra(Registry(), role)), role
 
 
 def test_the_api_exports_every_series() -> None:
-    exposed = _families(Metrics().exposition().decode())
+    exposed = _exported(Metrics())
     assert exposed >= API_ONLY
     assert exposed >= set().union(*WORKER_OWN.values())
 
@@ -2707,6 +2667,7 @@ async def test_readyz_waits_for_the_queue_to_route_to_the_build(tmp_path: Path) 
         Metrics(),
         None,
         "projects",
+        "scadbuddy-projects",
         ready=ready,
     )
     transport = httpx.ASGITransport(app=app)

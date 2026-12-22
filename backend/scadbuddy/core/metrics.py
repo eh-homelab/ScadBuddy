@@ -1,36 +1,37 @@
-"""Prometheus metrics, served at ``GET /metrics``.
+"""The API's and the workers' metrics, pushed over OTLP (`core/metrics_push.py`).
 
-One registry per app rather than prometheus_client's process-global one: the
-tests build many apps in one process, and a second registration of the same name
-on the global registry raises. Labels are kept to small closed sets (a stage, an
+One registry per app rather than `instruments.REGISTRY`: the tests build many apps in
+one process, and each counts on its own. Labels are kept to small closed sets (a stage, an
 outcome, a route template) -- never a slug, a job id or a raw path.
 """
 
 from __future__ import annotations
 
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
-from typing import Literal, get_args
+from functools import partial
+from typing import TYPE_CHECKING, Literal, get_args
 
-from prometheus_client import (
-    CONTENT_TYPE_LATEST,
-    CollectorRegistry,
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from scadbuddy.core.instruments import (
     Counter,
     Gauge,
     Histogram,
-    generate_latest,
+    Instrument,
+    Labels,
+    ObservedGauge,
+    Registry,
 )
-from prometheus_client.core import GaugeMetricFamily, Metric
-from prometheus_client.metrics import MetricWrapperBase
-from prometheus_client.registry import Collector
-from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+if TYPE_CHECKING:
+    from scadbuddy.core.pg_pool import PoolUse
 
 __all__ = [
-    "CONTENT_TYPE_LATEST",
     "FILAMENT_SERIES",
     "ROLE_SERIES",
-    "FilamentCollector",
+    "FilamentSeries",
     "HttpMetrics",
     "Metrics",
     "MetricsRole",
@@ -51,7 +52,7 @@ RenderStage = Literal[
 ]
 #: How a native slice ended (`native_slices.status`).
 NativeSliceOutcome = Literal["completed", "failed", "cancelled"]
-#: What a `render_jobs` call that failed was doing: the per-scrape read of the
+#: What a `render_jobs` call that failed was doing: the read before each push of the
 #: queue gauges, a render's start (Temporal unavailable, or the start refused or
 #: unstartable; one still accepting is `render_accept_pending`), or releasing or
 #: cancelling a superseded job.
@@ -111,8 +112,8 @@ _WORKER_COMMON = frozenset(
 #: The dashboards pick the workers' operation kinds by name
 #: (`backend/tests/test_dashboard_operation_kinds.py`).
 
-#: The attributes each worker role registers (#664): only what that worker sets, so its
-#: /metrics never carries the API's series as constant zeros (`scadbuddy_render_store_up
+#: The attributes each worker role registers (#664): only what that worker sets, so it
+#: never exports the API's series as constant zeros (`scadbuddy_render_store_up
 #: 0` fires ScadBuddyRenderStoreUnreadable). The API registers every series. When a
 #: worker starts setting a ``metrics.<attribute>``, add the attribute to its role here, or
 #: that worker never exports it.
@@ -145,12 +146,10 @@ ROLE_SERIES: dict[MetricsRole, frozenset[str]] = {
 
 
 class Metrics:
-    def __init__(
-        self, registry: CollectorRegistry | None = None, *, role: MetricsRole = "api"
-    ) -> None:
-        """``role`` other than ``api`` keeps only `ROLE_SERIES`' series in ``registry``;
-        the others stay as attributes, counted but never exported."""
-        self.registry = registry if registry is not None else CollectorRegistry()
+    def __init__(self, registry: Registry | None = None, *, role: MetricsRole = "api") -> None:
+        """``role`` other than ``api`` exports only `ROLE_SERIES`' series; the others stay
+        as attributes, counted but never exported."""
+        self.registry = registry if registry is not None else Registry()
         r = self.registry
 
         self.build_info = Gauge(
@@ -195,7 +194,7 @@ class Metrics:
         )
         self.store_up = Gauge(
             "scadbuddy_render_store_up",
-            "1 when the last per-scrape read of the queue from its job store worked, 0 "
+            "1 when the last read of the queue from its job store worked, 0 "
             "when it failed. While 0, the queue gauges hold their last good values.",
             registry=r,
         )
@@ -264,7 +263,7 @@ class Metrics:
             registry=r,
         )
         # #6949 (design §4.8): each durable subscriber's place in the log (`event_subscribers`;
-        # the history subscriber runs in scadbuddy-core). Read per scrape by the API
+        # the history subscriber runs in scadbuddy-core). Read before each push by the API
         # (`api/metrics.py` `refresh_subscriber_metrics`).
         self.event_subscriber_lag_events = Gauge(
             "scadbuddy_event_subscriber_lag_events",
@@ -534,7 +533,7 @@ class Metrics:
         )
 
         # Uploads for `// file` parameters (#296). The usage gauges are read from the
-        # store per scrape, like the render queue's from the projection.
+        # store before each push, like the render queue's from the projection.
         self.assets_stored = Gauge(
             "scadbuddy_assets_stored",
             "Distinct files stored for `// file` parameters under data/assets/.",
@@ -579,7 +578,7 @@ class Metrics:
         # snapshot at most once a minute (`api/metrics.py` `refresh_filament_metrics`).
         # Labels are catalog names, more than 20 values a label folded into `other`
         # (`filament/metrics_export.py`); a rename starts a new series. The series are not
-        # gauges: `FilamentCollector` swaps a whole snapshot at once (#6785).
+        # gauges: `FilamentSeries` swaps a whole snapshot at once (#6785).
         self.filament_metrics_up = Gauge(
             "scadbuddy_filament_metrics_up",
             "1 when the last filament snapshot read succeeded, 0 when it failed (the"
@@ -588,11 +587,18 @@ class Metrics:
         )
         #: When the last filament snapshot was taken or tried, by the refresh's clock.
         self.filament_snapshot_at: float | None = None
-        #: The other filament series: one collector that answers from the last good
-        #: snapshot (`filament/metrics_export.py`), registered in the API role only.
-        self.filament = FilamentCollector()
+        #: The other filament series, from the last good snapshot
+        #: (`filament/metrics_export.py`), exported in the API role only.
+        self.filament = FilamentSeries()
         if role == "api":
-            r.register(self.filament)
+            for name, documentation, labelnames in FILAMENT_SERIES:
+                ObservedGauge(
+                    name,
+                    documentation,
+                    labelnames,
+                    read=partial(self.filament.read, name),
+                    registry=r,
+                )
         # The templates' rows (#7317): each failed refresh. The API alone writes them.
         self.template_refresh_failures = Counter(
             "scadbuddy_template_refresh_failures_total",
@@ -659,8 +665,8 @@ class Metrics:
             registry=r,
         )
 
-        # Every series a dashboard or alert divides by exists from the first scrape,
-        # at zero, rather than appearing with the first job to reach it.
+        # Every series a dashboard or alert divides by exists from the first push, at zero,
+        # rather than appearing with the first job to reach it.
         # `kind` is the job's (spec 2026-09-27 §7), so Arrange is charted apart (#2294).
         for kind in get_args(RenderKind):
             self.queue_wait.labels(kind)
@@ -683,15 +689,40 @@ class Metrics:
         for outcome in get_args(TraceRelayOutcome):
             self.trace_relay_batches.labels(outcome)
 
-        # Postgres connections (#5226): read from `core/pg_pool.py`'s registry per scrape,
-        # in every role (the loop below drops only the metric wrappers).
-        r.register(_PoolCollector())
+        # Postgres connections (#5226): `core/pg_pool.py`'s pools and the ``LISTEN``
+        # connection, read as they are collected, in every role. ``sum by (instance)`` of
+        # the most is what a pod's pools may take of ``max_connections``; the short-lived
+        # lock and claim connections opened outside any pool come on top (README "Running
+        # it").
+        ObservedGauge(
+            "scadbuddy_db_pool_connections",
+            "Postgres connections this process's pool holds now (in use, idle or"
+            " connecting), by pool; the LISTEN connection is the pool scadbuddy-listener.",
+            ["pool"],
+            read=lambda: _pool_totals(lambda use: use.open),
+            registry=r,
+        )
+        ObservedGauge(
+            "scadbuddy_db_pool_max_connections",
+            "The most Postgres connections this process's pool may hold, by pool.",
+            ["pool"],
+            read=lambda: _pool_totals(lambda use: use.max_size),
+            registry=r,
+        )
+        ObservedGauge(
+            "scadbuddy_db_pool_requests_waiting",
+            "Callers waiting for a connection from this process's pool now, by pool:"
+            " above 0 for long, the pool is too small for its load.",
+            ["pool"],
+            read=lambda: _pool_totals(lambda use: use.waiting),
+            registry=r,
+        )
 
         if role != "api":
             keep = ROLE_SERIES[role]
             for name, value in vars(self).items():
-                if isinstance(value, MetricWrapperBase) and name not in keep:
-                    r.unregister(value)
+                if isinstance(value, Instrument) and name not in keep:
+                    r.hide(value)
 
     def operation_kinds(self, kinds: Iterable[str]) -> None:
         """Make each kind's operation series at zero, as the other labelled series are
@@ -712,11 +743,8 @@ class Metrics:
         finally:
             self.stage_duration.labels(stage).observe(time.perf_counter() - started)
 
-    def exposition(self) -> bytes:
-        return generate_latest(self.registry)
 
-
-#: The filament series (#6785): name, help, labels. `FilamentCollector` exposes them and
+#: The filament series (#6785): name, help, labels. `FilamentSeries` holds them and
 #: `filament/metrics_export.py` fills them; `lint-dashboard.sh` reads this table as the
 #: declared series a dashboard may use.
 FILAMENT_SERIES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
@@ -771,75 +799,29 @@ FILAMENT_SERIES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
 )
 
 
-class FilamentCollector(Collector):
-    """The filament series (#6785): the metric families of the last good snapshot. `swap`
-    replaces the one reference to the whole tuple, so a scrape sees the old snapshot or
-    the new one, never a mix, and a failed export leaves the old one whole."""
+class FilamentSeries:
+    """The filament series' values (#6785): those of the last good snapshot. `swap`
+    replaces the one reference to all of them, and a failed export leaves the old ones
+    whole. The push refreshes, then collects, so it never sends a mix of two snapshots."""
 
     def __init__(self) -> None:
-        # Empty families to start, so `# HELP` and `# TYPE` show before the first snapshot.
-        self._families: tuple[Metric, ...] = tuple(
-            GaugeMetricFamily(n, d, labels=ls) for n, d, ls in FILAMENT_SERIES
-        )
+        self._values: Mapping[str, Mapping[Labels, float]] = {}
 
-    def swap(self, families: Iterable[Metric]) -> None:
-        self._families = tuple(families)
+    def swap(self, values: Mapping[str, Mapping[Labels, float]]) -> None:
+        self._values = values
 
-    def collect(self) -> Iterator[Metric]:
-        # One read of the reference: a swap during the yield changes nothing here.
-        yield from self._families
+    def read(self, name: str) -> Mapping[Labels, float]:
+        return self._values.get(name, {})
 
 
-class _PoolCollector(Collector):
-    """This process's Postgres pools and its ``LISTEN`` connection, by pool name: the
-    connections each holds now, the most it may, and the callers waiting for one.
-    ``sum by (pod)`` of the most is what a pod's pools may take of ``max_connections``;
-    the short-lived lock and claim connections opened outside any pool come on top
-    (README "Running it")."""
+def _pool_totals(count: Callable[[PoolUse], int]) -> dict[Labels, float]:
+    """``count`` of each open pool, summed by pool name."""
+    from scadbuddy.core.pg_pool import pools
 
-    def describe(self) -> list[Metric]:
-        return list(self._families())
-
-    def collect(self) -> Iterator[Metric]:
-        from scadbuddy.core.pg_pool import pools
-
-        open_now, most, waiting = self._families()
-        totals: dict[str, list[int]] = {}
-        for use in pools():
-            total = totals.setdefault(use.name, [0, 0, 0])
-            total[0] += use.open
-            total[1] += use.max_size
-            total[2] += use.waiting
-        for name, (now, top, queued) in sorted(totals.items()):
-            open_now.add_metric([name], now)
-            most.add_metric([name], top)
-            waiting.add_metric([name], queued)
-        yield open_now
-        yield most
-        yield waiting
-
-    @staticmethod
-    def _families() -> tuple[GaugeMetricFamily, GaugeMetricFamily, GaugeMetricFamily]:
-        return (
-            GaugeMetricFamily(
-                "scadbuddy_db_pool_connections",
-                "Postgres connections this process's pool holds now (in use, idle or"
-                " connecting), by pool; the LISTEN connection is the pool"
-                " scadbuddy-listener.",
-                labels=["pool"],
-            ),
-            GaugeMetricFamily(
-                "scadbuddy_db_pool_max_connections",
-                "The most Postgres connections this process's pool may hold, by pool.",
-                labels=["pool"],
-            ),
-            GaugeMetricFamily(
-                "scadbuddy_db_pool_requests_waiting",
-                "Callers waiting for a connection from this process's pool now, by pool:"
-                " above 0 for long, the pool is too small for its load.",
-                labels=["pool"],
-            ),
-        )
+    totals: dict[Labels, float] = {}
+    for use in pools():
+        totals[(use.name,)] = totals.get((use.name,), 0) + count(use)
+    return totals
 
 
 #: Requests that matched no API route: the SPA's static files and 404s. One label

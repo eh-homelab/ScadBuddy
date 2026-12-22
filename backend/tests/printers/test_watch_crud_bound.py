@@ -11,9 +11,9 @@ from datetime import UTC, datetime
 from typing import Any
 
 import httpx
-from prometheus_client import CollectorRegistry, Counter
 
 from scadbuddy.auth.service_auth import ServiceAuth
+from scadbuddy.core.instruments import Counter, Registry
 from scadbuddy.crud.client import CrudClient, CrudSyncClient
 from scadbuddy.crud.guard import CRUD_HEADERS
 from scadbuddy.crud.print import (
@@ -82,7 +82,7 @@ def _clients(api: Api) -> tuple[CrudSyncClient, CrudClient]:
 
 
 def _counter(name: str) -> Counter:
-    return Counter(name, name, registry=CollectorRegistry())
+    return Counter(name, name, registry=Registry())
 
 
 def _report() -> LanReport:
@@ -109,7 +109,7 @@ async def test_a_stalled_api_makes_a_reports_write_give_up_within_the_bound() ->
     finally:
         blocking.close()
         await crud.aclose()
-    assert failed._value.get() == 1
+    assert failed.labels().value == 1
     assert len(api.timeouts) >= 1
     assert set(api.timeouts) == {WATCH_CALL_TIMEOUT}
     assert api.now <= ONE_CALL
@@ -130,7 +130,7 @@ async def test_a_stalled_api_makes_a_touch_give_up_within_the_bound() -> None:
     finally:
         blocking.close()
         await crud.aclose()
-    assert failed._value.get() == 1
+    assert failed.labels().value == 1
     assert set(api.timeouts) == {WATCH_CALL_TIMEOUT}
     assert api.now <= ONE_CALL
 
@@ -158,8 +158,8 @@ async def test_a_stalled_settle_gives_up_within_the_bound_and_the_write_stands()
     finally:
         blocking.close()
         await crud.aclose()
-    assert settle_failed._value.get() == 1
-    assert write_failed._value.get() == 0
+    assert settle_failed.labels().value == 1
+    assert write_failed.labels().value == 0
     assert set(api.timeouts) == {WATCH_CALL_TIMEOUT}
     assert api.now <= ONE_CALL
 
@@ -181,6 +181,6 @@ async def test_a_stalled_api_makes_the_camera_seed_give_up_within_the_bound() ->
     finally:
         blocking.close()
         await crud.aclose()
-    assert failed._value.get() == 1
+    assert failed.labels().value == 1
     assert set(api.timeouts) == {WATCH_CALL_TIMEOUT}
     assert api.now <= ONE_CALL

@@ -787,7 +787,7 @@ ENV HOME=/tmp \
 WORKDIR /tmp
 # Numeric, as the other stages: Kubernetes' runAsNonRoot cannot check a name (DL3066).
 USER 10001:10001
-# The worker's /healthz and /metrics (`profile_fetch.settings.HEALTH_PORT`), and the
+# The worker's /healthz (`profile_fetch.settings.HEALTH_PORT`), and the
 # browser service's RPC and /healthz (`profile_fetch.remote.BROWSER_PORT`).
 EXPOSE 9090 8091
 # Decision 4's `tini -- xvfb-run -a python -m …`, with xvfb-run in the command, so a
@@ -976,7 +976,7 @@ ENTRYPOINT ["/usr/bin/tini", "--"]
 
 FROM camera AS camera-relay
 COPY deploy/camera/mediamtx-relay.yml /etc/mediamtx/mediamtx.yml
-# MediaMTX's RTSP for the recorders; the controller's /healthz and /metrics
+# MediaMTX's RTSP for the recorders; the controller's /healthz
 # (`camera.process.HEALTH_PORT`).
 EXPOSE 8554 9090
 CMD ["python", "-m", "scadbuddy.camera.relay"]
@@ -1000,7 +1000,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && ffmpeg -hide_banner -version
 USER 10001:10001
-# The controller's /healthz and /metrics (`camera.process.HEALTH_PORT`).
+# The controller's /healthz (`camera.process.HEALTH_PORT`).
 EXPOSE 9090
 CMD ["python", "-m", "scadbuddy.camera.recorder"]
 
@@ -1033,7 +1033,7 @@ USER 10001:10001
 COPY --from=camera-mjpeg-build /out/scadbuddy-camera-mjpeg /usr/local/bin/scadbuddy-camera-mjpeg
 # MediaMTX's LL-HLS and WebRTC (WHEP) for the API, WebRTC's ICE over UDP; the MJPEG server
 # for core (`scadbuddy-camera-mjpeg`, its own container in the pod); the controller's
-# /healthz and /metrics (`camera.process.HEALTH_PORT`).
+# /healthz (`camera.process.HEALTH_PORT`).
 EXPOSE 8888 8889 8890 8189/udp 9090
 CMD ["python", "-m", "scadbuddy.camera.edge"]
 
@@ -1438,7 +1438,7 @@ ENTRYPOINT ["/usr/bin/tini", "--"]
 # start without SCADBUDDY_DATABASE_URL (#401) or SCADBUDDY_TEMPORAL_ADDRESS (#546),
 # and importing the module must not.
 # The render worker (#424) is this same image run as `python -m scadbuddy.worker`: it
-# serves /healthz and /metrics on 9090 (probe that, not the HEALTHCHECK below, which
+# serves /healthz on 9090 (probe that, not the HEALTHCHECK below, which
 # is the API's 8080). It holds no database and runs only on a remote store (bambuddy or
 # s3, #5298 plan D11), with a /data of its own (an emptyDir is enough).
 # SIGTERM starts its drain (tini forwards it; no preStop needed): it polls until no

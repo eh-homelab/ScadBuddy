@@ -24,6 +24,7 @@ from scadbuddy.store.local import LocalBlobStore
 from tests.api.conftest import wait_for_job
 from tests.conftest import PgPool
 from tests.support.costing import install_go_rule
+from tests.support.metrics import exposition, pushed, sample_value
 from tests.support.operations import press
 
 
@@ -42,16 +43,19 @@ def test_an_upload_store_outage_keeps_the_last_gauges(
     monkeypatch.setattr(assets, "usage", down)
     state = cast(AppState, SimpleNamespace(assets=assets, metrics=metrics))
     refresh_asset_metrics(state)
-    assert "scadbuddy_assets_stored 7.0" in metrics.exposition().decode()
+    assert "scadbuddy_assets_stored 7.0" in exposition(metrics.registry)
     assert "could not read the upload store's usage" in caplog.text
 
 
-async def test_a_scrape_during_the_first_store_read_skips_only_the_usage_gauges(
+async def test_a_push_during_the_first_store_read_skips_only_the_usage_gauges(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The piece cache's size does not depend on the store's usage."""
     metrics = Metrics()
     metrics.store_blobs.set(7)
+    metrics.store_bytes.labels("render").set(11)
+    metrics.store_max_blobs.set(13)
+    metrics.store_max_bytes.set(17)
     (tmp_path / "piece").mkdir()
     (tmp_path / "piece" / "m").write_bytes(b"12345")
     content = cast(ContentStore, SimpleNamespace(name="local"))
@@ -60,17 +64,23 @@ async def test_a_scrape_during_the_first_store_read_skips_only_the_usage_gauges(
     store = SimpleNamespace(blobs=blobs)
     state = cast(AppState, SimpleNamespace(store=store, config=None, metrics=metrics))
     await refresh_store_metrics(state)
-    text = metrics.exposition().decode()
+    text = exposition(metrics.registry)
     assert "scadbuddy_store_blobs 7.0" in text
+    assert 'scadbuddy_store_bytes{kind="render"} 11.0' in text
+    assert "scadbuddy_store_max_blobs 13.0" in text
+    assert "scadbuddy_store_max_bytes 17.0" in text
     assert "scadbuddy_worker_cache_bytes 5.0" in text
 
 
-def test_metrics_are_served_as_prometheus_text(client: TestClient) -> None:
-    response = client.get("/metrics")
-    assert response.status_code == 200
-    assert response.headers["content-type"].startswith("text/plain")
-    assert 'scadbuddy_build_info{revision="unknown",version="dev"} 1.0' in response.text
-    assert "scadbuddy_render_queue_depth 0.0" in response.text
+def test_the_push_carries_the_build_and_the_queue(client: TestClient) -> None:
+    text = pushed(client)
+    assert 'scadbuddy_build_info{revision="unknown",version="dev"} 1.0' in text
+    assert "scadbuddy_render_queue_depth 0.0" in text
+
+
+def test_the_api_serves_no_metrics(client: TestClient) -> None:
+    """They are pushed (`core/metrics_push.py`): a scrape beside the push counts twice."""
+    assert "scadbuddy_" not in client.get("/metrics").text
 
 
 def test_counters_alerts_read_with_increase_start_at_zero(client: TestClient) -> None:
@@ -78,7 +88,7 @@ def test_counters_alerts_read_with_increase_start_at_zero(client: TestClient) ->
     first sample is already 1, `increase()` sees nothing, so the first 503 (or
     the first store error) after a start would never page. They must be exported
     at 0 before anything happens."""
-    text = client.get("/metrics").text
+    text = pushed(client)
     assert 'scadbuddy_render_jobs_rejected_total{kind="render"} 0.0' in text
     assert 'scadbuddy_render_jobs_rejected_total{kind="arrange"} 0.0' in text
     assert 'scadbuddy_render_store_errors_total{operation="read"} 0.0' in text
@@ -112,14 +122,14 @@ def test_counters_alerts_read_with_increase_start_at_zero(client: TestClient) ->
 
 
 def _metrics_once(client: TestClient, line: str) -> str:
-    """/metrics as soon as it carries ``line``. A job's final state is written
+    """The metrics as soon as they carry ``line``. A job's final state is written
     (store.finish, in a worker thread) a moment BEFORE the worker counts it back on
     the event loop, so a status poll can see the job settled while a scrape taken
     in that instant does not yet count it. Prometheus scrapes are eventually
     consistent anyway; the test waits out the gap instead of racing it."""
     text = ""
     for _ in range(200):
-        text = str(client.get("/metrics").text)
+        text = pushed(client)
         if line in text:
             return text
         time.sleep(0.01)
@@ -140,7 +150,7 @@ def test_http_requests_are_labelled_by_route_template(client: TestClient, model:
     client.get(f"/api/v1/models/{model}")
     client.get("/definitely/not/a/route")
 
-    text = client.get("/metrics").text
+    text = pushed(client)
     # `/models/{slug}` as its router declares it, `/api/v1/…` where routers are flattened.
     assert re.search(
         r'scadbuddy_http_requests_total\{method="GET",route="(/api/v1)?/models/\{slug\}",'
@@ -152,10 +162,6 @@ def test_http_requests_are_labelled_by_route_template(client: TestClient, model:
     assert f'route="/api/v1/models/{model}"' not in text
 
 
-def test_metrics_are_not_in_the_api_schema(client: TestClient) -> None:
-    assert "/metrics" not in client.get("/openapi.json").json()["paths"]
-
-
 def test_a_body_refused_on_its_size_is_counted(client: TestClient) -> None:
     """The gate answers a 413 without calling inward, so the counter must wrap it."""
     refused = client.post(
@@ -165,7 +171,7 @@ def test_a_body_refused_on_its_size_is_counted(client: TestClient) -> None:
     )
     assert refused.status_code == 413
 
-    text = client.get("/metrics").text
+    text = pushed(client)
     assert 'method="POST",route="other",status="413"' in text
 
 
@@ -220,21 +226,20 @@ def filament_scrape(
 STOCK = 'scadbuddy_filament_stock_grams{brand="Bambu",location_kind="Shelf",material="PLA"} 1500.0'
 
 
-def test_a_failed_snapshot_keeps_the_scrape(
+def test_a_failed_snapshot_keeps_the_last_one(
     client: TestClient,
     filament_scrape: tuple[_Clock, _Snapshots],
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     clock, snapshots = filament_scrape
-    first = client.get("/metrics")
-    assert "scadbuddy_filament_metrics_up 1.0" in first.text
-    assert STOCK in first.text
+    first = pushed(client)
+    assert "scadbuddy_filament_metrics_up 1.0" in first
+    assert STOCK in first
     clock.at += 61
     snapshots.fail = True
-    second = client.get("/metrics")
-    assert second.status_code == 200
-    assert "scadbuddy_filament_metrics_up 0.0" in second.text
-    assert STOCK in second.text
+    second = pushed(client)
+    assert "scadbuddy_filament_metrics_up 0.0" in second
+    assert STOCK in second
     assert "could not read the filament metrics" in caplog.text
 
 
@@ -242,12 +247,12 @@ def test_snapshot_is_cached_for_a_minute(
     client: TestClient, filament_scrape: tuple[_Clock, _Snapshots]
 ) -> None:
     clock, snapshots = filament_scrape
-    client.get("/metrics")
+    pushed(client)
     clock.at += 59
-    client.get("/metrics")
+    pushed(client)
     assert snapshots.calls == 1
     clock.at += 2
-    client.get("/metrics")
+    pushed(client)
     assert snapshots.calls == 2
 
 
@@ -275,7 +280,7 @@ def test_the_stock_value_is_gos_and_never_a_wrong_0(
     assert defaults is not None
     monkeypatch.setitem(defaults, "now", clock)
 
-    up = client.get("/metrics").text
+    up = pushed(client)
 
     assert _stock_value(up) == [
         'scadbuddy_filament_stock_value{currency="USD",material="PLA"} 10.0'
@@ -283,7 +288,7 @@ def test_the_stock_value_is_gos_and_never_a_wrong_0(
     assert len(go.calls) == 1
     go.down = True
     clock.at += 61
-    down = client.get("/metrics").text
+    down = pushed(client)
     assert _stock_value(down) == []
     assert "scadbuddy_filament_metrics_up 1.0" in down
     assert "scadbuddy_filament_stock_spools" in down
@@ -310,12 +315,12 @@ def test_subscriber_lag_is_exported(pg_pool: PgPool) -> None:
     api_metrics.refresh_subscriber_metrics(state)
     registry = metrics.registry
     labels = {"subscriber": "history"}
-    assert registry.get_sample_value("scadbuddy_event_subscriber_lag_events", labels) == 3
-    lag = registry.get_sample_value("scadbuddy_event_subscriber_lag_seconds", labels)
+    assert sample_value(registry, "scadbuddy_event_subscriber_lag_events", labels) == 3
+    lag = sample_value(registry, "scadbuddy_event_subscriber_lag_seconds", labels)
     assert lag is not None and lag >= 5
-    assert registry.get_sample_value("scadbuddy_event_subscriber_stopped_seq", labels) == 0
+    assert sample_value(registry, "scadbuddy_event_subscriber_stopped_seq", labels) == 0
     # #8074: the subscriber's row names the event it cannot pass.
     with pg_pool.connection() as conn:
         conn.execute("UPDATE event_subscribers SET stopped_seq = 42 WHERE name = 'history'")
     api_metrics.refresh_subscriber_metrics(state)
-    assert registry.get_sample_value("scadbuddy_event_subscriber_stopped_seq", labels) == 42
+    assert sample_value(registry, "scadbuddy_event_subscriber_stopped_seq", labels) == 42

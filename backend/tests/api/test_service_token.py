@@ -27,6 +27,7 @@ from tests.auth.test_service_token_exchange import (
     signed,
     unsigned,
 )
+from tests.support.metrics import sample_value
 
 PUBLIC = "https://scadbuddy.test"
 # Projected tokens as the fake cluster signs them; JWT_UNKNOWN is signed by a key it
@@ -88,7 +89,7 @@ def _exchange(  # type: ignore[no-untyped-def]
 
 def _count(app: FastAPI, name: str, labels: dict[str, str]) -> float:
     registry = getattr(app.state, STATE_ATTR).metrics.registry
-    return registry.get_sample_value(name, labels) or 0.0
+    return sample_value(registry, name, labels) or 0.0
 
 
 def test_a_pod_token_is_exchanged_for_a_15_minute_credential(

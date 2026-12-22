@@ -1072,7 +1072,7 @@ The metrics keep this waste apart from the print waste (#7167). `wasted_g` stays
 the failed and cancelled plates. Each `non_print_waste` event adds its `data.waste_g`, raw, to
 one other figure: `non_print_waste_g` on a spool's metrics, and on the inventory metrics a
 total with rows by material and type (no printer: the waste has none) by the event's UTC day
-in the range. No gram is in both figures, and no rate counts it. The Prometheus export has its
+in the range. No gram is in both figures, and no rate counts it. The metrics export has its
 own series, `scadbuddy_filament_non_print_waste_grams`, by material. The reader is
 `ledger.waste_events` in `backend/scadbuddy/filament/ledger.py`. The sums are in
 `metrics.py` (`spool_metrics`), `metrics_store.py` (`inventory`, `snapshot`) and
@@ -1436,7 +1436,7 @@ show the draft, ask the person, and only then call `filament_spool_upsert` with 
 phone page that moves spools by hand, one after the other (spec
 `docs/superpowers/specs/2026-11-27-swap-wizard-design.md`; plan
 `docs/superpowers/plans/2026-11-27-swap-wizard.md`). It asks two questions in turn: "Which
-spool?" and "Where does it go?". The person answers each one with a scan or a pick by hand (`IdentifySpool`, `IdentifyPlace`):
+spool?" and "Where does it go?", and a third after a move into a dry box (below). The person answers each one with a scan or a pick by hand (`IdentifySpool`, `IdentifyPlace`):
 for the spool, the phone app, a typed code, the camera, an attached photo or a tag tap (see "The
 dialog's picker"); for the place, a tag tap, a QR code (the camera, or a photo the server reads)
 or a pick by hand.
@@ -1468,6 +1468,15 @@ No step has a default answer. When both are named, "Move" sends one
   moves that spool to no place, then the other moves follow. Each step is its own request, so a
   failure in the middle leaves every spool in a real place or in none; the page shows the moves
   that still wait, and "Clear" drops them.
+- **The dry box's place** (#11263). When a chain of moves ends (its last move done, its last
+  spool archived, or the chain cleared with "Change spool" or "Clear") and a move went into a
+  dry box (a dry-storage place of capacity 1), the page asks "Where does the dry box go?". It
+  shows the box with the place it is in, and the person names the new place as for a spool's
+  place. "Move the box" sends the box's `parent_id` (`PATCH /filament/locations/{id}`, the place
+  editor's write), and the log lists it. "Skip" leaves the box where it is. The page asks once for
+  each box the moves filled, in the order they filled them, then goes back to "Which spool?". It
+  refuses, and says why, the place the box is in, a printer's place and the box itself. When the
+  box cannot be read, "Read again" reads it again.
 - **Tags.** Where Web NFC works, "Write tag" writes a spool's tag (the spool write of the Scan
   mode) or a place's tag (one NDEF `url` record, the place label's URL `<label base>/x/L-<n>`,
   `WritePlaceTag`), on the Swap wizard or on the place's own page, where

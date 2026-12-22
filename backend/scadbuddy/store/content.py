@@ -82,7 +82,7 @@ def template_title(model_dir: Path, fallback: str) -> str:
     return name.strip() if isinstance(name, str) and name.strip() else fallback
 
 
-#: Seconds a reader of the store's usage (the usage route, `/metrics`) takes a snapshot
+#: Seconds a reader of the store's usage (the usage route, the metrics push) takes a snapshot
 #: for (#11193).
 USAGE_MAX_AGE = 60.0
 #: Seconds a put's cap check takes a snapshot for, far from both caps (#11193).
@@ -144,7 +144,8 @@ class ContentStore:
     def usage(self, *, max_age: float = USAGE_MAX_AGE) -> StoreUsage:
         """Synchronous, unlike the rest of the class: it may measure the backend in
         Postgres. Call it from a thread (`_require_room` runs in one; the usage route and
-        `/metrics` call `store_usage` in one). ``max_age`` is as `BlobIndex.usage` takes it."""
+        the metrics refresh call `store_usage` in one). ``max_age`` is as
+        `BlobIndex.usage` takes it."""
         count, total, by_kind = self.index.usage(self.name, max_age=max_age)
         return StoreUsage(
             backend=self.name,

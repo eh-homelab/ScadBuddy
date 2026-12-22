@@ -48,6 +48,7 @@ from scadbuddy.store.content import ContentStore
 from scadbuddy.store.index import Pool
 from scadbuddy.store.local import LocalContentBackend
 from tests.crud.crud_support import FixedToken, threaded_render_crud
+from tests.support.metrics import sample_value
 from tests.support.store import local_content, store_pool
 
 pytestmark = pytest.mark.requires_postgres
@@ -518,4 +519,4 @@ def test_a_prune_batch_whose_last_uses_fail_is_counted(tmp_path: Path) -> None:
     store.root.mkdir(parents=True)
     (store.root / f"{'a' * 64}.svg").write_bytes(b"x")
     assert store.prune_local(grace=0) == []
-    assert metrics.registry.get_sample_value("scadbuddy_render_asset_prune_failures_total") == 1
+    assert sample_value(metrics.registry, "scadbuddy_render_asset_prune_failures_total") == 1

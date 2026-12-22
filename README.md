@@ -526,7 +526,7 @@ on shutdown.
 - `GET /healthz` reports the OpenSCAD version, whether the data directory is
   writable, the build revision, and a `temporal` object (`address`, `namespace`,
   `task_queue`, `worker_inprocess`).
-- `GET /metrics` serves Prometheus metrics: render queue depth and oldest wait
+- The API pushes its metrics over OTLP ("Tracing (#988)" below): render queue depth and oldest wait
   (read from the store in Postgres, so across replicas), wait time and latency
   (`scadbuddy_render_job_latency_seconds`, by `kind` (`render` or `arrange`) and
   outcome), per-stage render time, whether
@@ -581,7 +581,7 @@ It is read by the API and the agent, set the same on both, and never stored in S
 | Mode | What it does |
 |---|---|
 | `off` (the default) | Today's behaviour: nothing is refused. Sign-in works once configured and records the person as the author. |
-| `observe` | Everything is served; what `enforce` would refuse is logged once a minute per class and reason and counted in `scadbuddy_auth_would_refuse_total{class, reason}` on `/metrics`. |
+| `observe` | Everything is served; what `enforce` would refuse is logged once a minute per class and reason and counted in `scadbuddy_auth_would_refuse_total{class, reason}`. |
 | `enforce` | Refused: a request with no live session or credential is `401` (`https://scadbuddy.dev/problems/auth/signed-out`), one whose credential does not cover the route `403` (`…/auth/forbidden`), and a socket without a session is closed before it opens. The page sends a signed-out person to sign in and back to the page they were on; inside Bambuddy's frame it asks for a click, since the sign-in is a popup. A socket whose session is revoked closes with `4401`, and the page asks to sign in again rather than reconnecting. |
 
 The login's configuration:
@@ -1158,7 +1158,7 @@ after the second release's migration has read it.
 
 Renders run on a separate worker. It is the
 **same image** run as `python -m scadbuddy.worker`, and it serves `/healthz`
-(`{"ok": true, "build_id": …, "task_queue": …}`) and `/metrics` on port **9090**.
+(`{"ok": true, "build_id": …, "task_queue": …}`) on port **9090**.
 Probe that port: the image's `HEALTHCHECK` is the API's 8080.
 
 - **A remote store (#5298 plan D11).** The worker holds no database, so it runs only on
@@ -1306,8 +1306,8 @@ operation needs.
 
 **The print worker (#1060)** serves both queues: the **same image** run as
 `python -m scadbuddy.worker --queue bambuddy`, the Deployment `scadbuddy-print` in
-clusters. It serves `/healthz` (`{"ok": true, "build_id": …, "task_queue": …}`) and
-`/metrics` on **9090**, like the render worker.
+clusters. It serves `/healthz` (`{"ok": true, "build_id": …, "task_queue": …}`) on
+**9090**, like the render worker.
 
 - **No volume.** It does not mount `scadbuddy-data` and runs no template code. It reads an
   output's record, its stored `model.3mf` and the names taken from the model's files from
@@ -1687,7 +1687,7 @@ workers restart.
     `SCADBUDDY_WORKER_CACHE_MAX_BYTES`. `scadbuddy_render_data_bytes` is the whole
     data directory as allocated on disk, which is what kubelet holds an emptyDir's
     `sizeLimit` against: alert on that one before eviction (#1785). It is walked at
-    most once a minute (#2020), so it can lag a scrape by that much.
+    most once a minute (#2020), so it can lag a push by that much.
   - Every worker watches its own event loop (#3788), and so does the API (#7245).
     `scadbuddy_event_loop_lag_seconds`
     is how late a no-op posted to it ran. A loop held for over a second counts in
@@ -1700,12 +1700,7 @@ workers restart.
     `kubectl exec <pod> -- sh -c 'kill -USR1 1'` writes every thread's stack to the log.
     The renders dashboard's "Worker event loops" panel charts the render, print and
     projects workers by `job=~"scadbuddy-(render|print|projects)"`. Each `job` is the
-    name of the worker's Service in eh-homelab/clusters
-    ([render](https://github.com/eh-homelab/clusters/blob/2be8f5a75ad5c76c41a1edd1f527bd60f077faa3/applications/scadbuddy/scadbuddy-render.yaml), [print](https://github.com/eh-homelab/clusters/blob/2be8f5a75ad5c76c41a1edd1f527bd60f077faa3/applications/scadbuddy/scadbuddy-print.yaml), [projects](https://github.com/eh-homelab/clusters/blob/2be8f5a75ad5c76c41a1edd1f527bd60f077faa3/applications/scadbuddy/scadbuddy-projects.yaml)),
-    which its ServiceMonitor scrapes with no `jobLabel`
-    ([render](https://github.com/eh-homelab/clusters/blob/2be8f5a75ad5c76c41a1edd1f527bd60f077faa3/clusters/prod/scadbuddy/servicemonitor-render.yaml), [print](https://github.com/eh-homelab/clusters/blob/2be8f5a75ad5c76c41a1edd1f527bd60f077faa3/clusters/prod/scadbuddy/servicemonitor-print.yaml), [projects](https://github.com/eh-homelab/clusters/blob/2be8f5a75ad5c76c41a1edd1f527bd60f077faa3/clusters/prod/scadbuddy/servicemonitor-projects.yaml)),
-    so renaming a Service empties its series. The projects worker's ServiceMonitor
-    arrived in clusters#2504.
+    worker's `service.name` (`worker.py` `SERVICE_NAMES`).
   - Every worker pushes the Temporal SDK's own series over OTLP (#3788, #9385;
     `backend/scadbuddy/workflows/sdk_metrics.py`): `temporal_workflow_task_execution_latency`,
     `temporal_workflow_task_schedule_to_start_latency`,
@@ -1718,11 +1713,9 @@ workers restart.
     nothing, and a variable it cannot use (a malformed URL) is logged once at start and
     leaves the worker without them rather than stopping it. `service.name` is the worker's
     Deployment name and `service.instance.id` its pod's host name, so a series' `job` is the
-    worker and its `instance` the pod; its `namespace` label is the Temporal namespace, and
-    the pod's namespace is on `target_info` (`k8s_namespace_name`, from the collector's
-    k8sattributes). The renders dashboard's "Worker Temporal tasks" panel charts them for
+    worker and its `instance` the pod; its `namespace` label is the Temporal namespace. The renders dashboard's "Worker Temporal tasks" panel charts them for
     the render, print and projects workers. The intake and profile-fetch workers push them
-    too, as `scadbuddy-intake` and `scadbuddy-profile-fetch`. A worker's `/metrics` carries none of them.
+    too, as `scadbuddy-intake` and `scadbuddy-profile-fetch`.
   - Scale the Deployment freely.
 
   **Sweeps.** The API runs the store's sweep on its own `SCADBUDDY_ASSET_SWEEP_INTERVAL`.
@@ -2544,7 +2537,7 @@ holds the manifest (spec §12).
   `RuntimeDefault`. While the sandbox is down, busy or refusing, each check fails and
   the worker counts it in `scadbuddy_intake_sandbox_failed_total` by `reason`
   (`unauthorized`, `busy`, `unreachable`, `timeout`, `transport`, `check-timeout`,
-  `crashed`, `status`, `bad-answer`; `/metrics` on port 9090). Alert on it and on the
+  `crashed`, `status`, `bad-answer`). Alert on it and on the
   sandbox's restarts.
 - **Pods:** `runAsNonRoot` and `readOnlyRootFilesystem` in both, and no ServiceAccount token
   automount in either. The only ServiceAccount token is the projected one the worker's
@@ -2566,7 +2559,7 @@ holds the manifest (spec §12).
 A new spool type with a 3dfilamentprofiles.com (3DFP) id gets a slicer preset for each
 printer model and nozzle. Two Deployments do it (#6780). `scadbuddy-profile-fetch` is the
 worker: `python -m scadbuddy.profile_fetch` polls the Temporal queue `profile-fetch`
-(`SCADBUDDY_TEMPORAL_TASK_QUEUE_PROFILE_FETCH`) and answers `/healthz` and `/metrics` on port
+(`SCADBUDDY_TEMPORAL_TASK_QUEUE_PROFILE_FETCH`) and answers `/healthz` on port
 9090. It runs no browser. `scadbuddy-profile-fetch-browser` is the browser service:
 `python -m scadbuddy.profile_fetch.browser` runs Chromium on the site and answers the
 worker's RPC and `/healthz` on port 8091. The plan is `docs/superpowers/plans/2026-11-18-profile-fetch-worker.md`; the spec is
@@ -2963,7 +2956,7 @@ holds the manifests. Phase 1 added two Deployments, the relay and the recorders.
   three samples. At start it takes three samples; more than 2 s off: it logs the offset and
   exits 2. Later, each lease call adds a sample: while the offset is more than 2 s,
   `/healthz` answers 503 and every feed report carries an `error` that names it.
-- **Metrics.** `/metrics` on each controller's 9090: the relay's
+- **Metrics.** Each controller pushes its own over OTLP: the relay's
   `scadbuddy_camera_relay_pulling` and `scadbuddy_camera_relay_reconnects_total` (the leader's
   only: a standby exports no per-printer series) and `scadbuddy_camera_relay_leading` (1 on
   the relay that holds the lease), the
@@ -2971,25 +2964,22 @@ holds the manifests. Phase 1 added two Deployments, the relay and the recorders.
   `_backlog_bytes`, `_leader` and `_last_segment_age_seconds`, and the edge's
   `scadbuddy_camera_viewers` (MediaMTX readers of each printer's live path: one per WebRTC
   session, one for the whole HLS muxer, so not a count of people) (the "Cameras" row of the
-  printing dashboard). Scrape them as the workers are: a Service per Deployment
-  (`scadbuddy-camera-relay`, `scadbuddy-camera-recorder`, `scadbuddy-camera-edge`) with a ServiceMonitor, as the
-  render worker's `servicemonitor-render.yaml` in eh-homelab/clusters. The dashboard's
-  queries need the scrape's `namespace` and `pod` labels.
+  printing dashboard). `job` is the controller's `service.name` (`scadbuddy-camera-relay`,
+  `scadbuddy-camera-recorder`, `scadbuddy-camera-edge`) and `instance` its pod.
 - **Pod security.** uid 10001, `runAsNonRoot`, `allowPrivilegeEscalation: false`, every
   capability dropped, read-only root file system. Measured 2026-11-24 in Docker
   (`--read-only --cap-drop ALL`): the relay's and the recorders' MediaMTX configs start and the
   control API answers 200. Measured 2026-11-25 in Docker with the same flags, for the edge image:
   uid 10001, the HLS, WebRTC and UDP listeners come up, and the control API answers 200.
-- **Network policies.** The relay: ingress on 8554 from the recorder pods only, and the
-  metrics scrape on 9090; egress to
-  the printers' LAN (RTSPS, port 322 on the H2C, spec §2), the API's CRUD port 8082, and DNS.
-  The recorders: egress to the relay's 8554, the API's 8082, the bucket and DNS; no ingress
-  but the metrics scrape on 9090. Temporal egress is phase 4's. The relay's 8554 also
+- **Network policies.** The relay: ingress on 8554 from the recorder pods only; egress to
+  the printers' LAN (RTSPS, port 322 on the H2C, spec §2), the API's CRUD port 8082, the OTLP collector and DNS.
+  The recorders: egress to the relay's 8554, the API's 8082, the bucket, the
+  collector and DNS; no ingress. Temporal egress is phase 4's. The relay's 8554 also
   admits the edge's pods. The edge: ingress on 8888 and 8889 from the API's pods only, beside
   the edge read password. An HLS session id acts as a bearer key once made: the browser gets
   it in the proxied playlists, and the edge admits a request that names it without the read
-  password, so this policy alone keeps it from being used from other pods. Also 8189/udp from the browsers' networks, and
-  the scrape on 9090; egress to the relay's 8554, the API's 8082 and DNS.
+  password, so this policy alone keeps it from being used from other pods. Also 8189/udp from the browsers' networks;
+  egress to the relay's 8554, the API's 8082, the collector and DNS.
 
 ### Switching continuous deploy off
 
@@ -3069,6 +3059,14 @@ database queries and Bambuddy calls from background loops; it keeps everything t
 starts at a request, a workflow or a named span), and `OTEL_SDK_DISABLED=true`, the kill switch for an SDK
 problem. A Python worker's or edge's `service.name` is its Deployment's name (`scadbuddy-intake`,
 `scadbuddy-profile-fetch`, `scadbuddy-camera-relay` and so on); the API's is `scadbuddy-api`. Design: `docs/superpowers/specs/2026-10-01-distributed-tracing-design.md`.
+
+The API, the render, print and projects workers, the intake and profile-fetch workers and the
+camera processes push their metrics to the same collector
+(`backend/scadbuddy/core/metrics_push.py`), and serve no `/metrics`. The series are the ones
+`core/metrics.py` and each process's module declare with `core/instruments.py`.
+`OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`, `OTEL_METRICS_EXPORTER`, `OTEL_SDK_DISABLED` and
+`OTEL_METRIC_EXPORT_INTERVAL` apply as for the Go services; the protocol is always
+`http/protobuf`. `job` is the process's `service.name` and `instance` its pod.
 
 The agent (the sidecar and the agent-worker) also exports metrics over OTLP/HTTP when
 `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` or `OTEL_EXPORTER_OTLP_ENDPOINT` is set, with the Go

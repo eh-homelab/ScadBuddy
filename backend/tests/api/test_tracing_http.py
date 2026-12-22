@@ -120,7 +120,7 @@ def test_a_server_span_carries_only_known_attributes(
 @pytest.mark.parametrize(
     ("path", "status"),
     # The relay route (spec §5.2) takes only POST: a GET's 405 is not traced either.
-    [("/healthz", 200), ("/metrics", 200), ("/telemetry/v1/traces", 405)],
+    [("/healthz", 200), ("/telemetry/v1/traces", 405)],
 )
 def test_the_infrastructure_paths_are_not_traced(
     client: TestClient, spans: InMemorySpanExporter, path: str, status: int
@@ -132,7 +132,7 @@ def test_the_infrastructure_paths_are_not_traced(
 def test_a_path_that_only_contains_an_excluded_one_is_traced(
     client: TestClient, spans: InMemorySpanExporter
 ) -> None:
-    assert client.get("/api/v1/models/metrics-x").status_code == 404
+    assert client.get("/api/v1/models/healthz-x").status_code == 404
     wait_for_span(spans, http_server_span)
 
 

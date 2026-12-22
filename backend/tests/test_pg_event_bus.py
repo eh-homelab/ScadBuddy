@@ -44,6 +44,7 @@ from scadbuddy.render.jobs import JobResult
 from scadbuddy.render.pg_store import migrate
 from scadbuddy.render.projection import JobProjection
 from tests.conftest import UNUSED_DATABASE_URL, UNUSED_TEMPORAL_ADDRESS
+from tests.support.metrics import sample_value
 from tests.support.recent_runs import assert_hears, record_recent_runs
 from tests.support.waits import until
 
@@ -58,7 +59,7 @@ def _model(slug: str) -> ModelEvent:
 
 
 def _sample(metrics: Metrics, name: str, **labels: str) -> float:
-    value = metrics.registry.get_sample_value(name, labels)
+    value = sample_value(metrics.registry, name, labels)
     return 0.0 if value is None else value
 
 

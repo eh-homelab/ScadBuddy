@@ -19,6 +19,9 @@ recording's end.
 - A recording's start and end keep the printer's bed and chamber as that report shows them
   (`heaters_of`) in ``print_recording_conditions`` (#9261), whose AMS readings core works out
   once the recording ended (`tools/go/core/internal/printrecordings` `conditions.go`).
+- Each report keeps the time at which each AMS unit dries (``ams_unit_drying``,
+  `note_drying_on`); a recording's start keeps each unit's drying state then
+  (`start_drying_on`): the minutes of drying left, and when it last dried.
 
 The footage a recording uses (the retention sweep's rule, phase 5, #7333): a kept recording
 (``deleted_at`` null) covers ``[video_from, video_to]`` once frozen, else
@@ -30,16 +33,17 @@ from __future__ import annotations
 
 import logging
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from psycopg import Connection
 from psycopg.rows import DictRow
 from psycopg.types.json import Jsonb
 
+from scadbuddy.bambuddy.trays import EXTERNAL
 from scadbuddy.core.events import PrintRecordingEnded
 from scadbuddy.core.pg_events import notify_payload, write_event
-from scadbuddy.printers.status import printer_sensors
+from scadbuddy.printers.status import ams_units, printer_sensors
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +57,9 @@ _STATE = re.compile(r"^[A-Z_]{1,32}$")
 #: The longest ``subtask_name`` a recording stores (the table's CHECK). Every comparison
 #: with a stored name bounds the other side to it first.
 SUBTASK_MAX = 500
+
+#: The least time between two drying times kept for one unit (`note_drying_on`).
+DRYING_EVERY = timedelta(minutes=1)
 
 #: The link kinds, and the event field each one's first ref goes in.
 LINK_FIELDS = {"print_run": "run_id", "order_attempt": "order_attempt_id", "archive": "archive_id"}
@@ -142,6 +149,9 @@ def advance_on(
     running = None if running is None else running[:SUBTASK_MAX]
     ended_subtask = None if ended_subtask is None else ended_subtask[:SUBTASK_MAX]
     heaters = heaters_of(report)
+    drying = drying_of(report)
+    if any(left is not None for left in drying.values()):
+        _step(conn, printer_id, "drying", lambda: note_drying_on(conn, printer_id, drying, seen_at))
     if ended_subtask is not None:
 
         def end() -> None:
@@ -163,6 +173,7 @@ def advance_on(
             layer=_layer(report),
             old=old_report,
             heaters=heaters,
+            drying=drying,
         )
 
     _step(conn, printer_id, "start", start)
@@ -185,6 +196,57 @@ def heaters_of(report: dict[str, Any]) -> dict[str, dict[str, int | None]]:
     sensors = printer_sensors(report)
     shown = {"bed": sensors.bed, "chamber": sensors.chamber}
     return {name: heater.model_dump() for name, heater in shown.items() if heater is not None}
+
+
+def drying_of(report: dict[str, Any]) -> dict[int, int | None]:
+    """Each AMS unit of the report (not the external holders), with the minutes of drying
+    its report says are left; ``None`` for a unit that does not dry."""
+    return {
+        unit.id: unit.dry_time if unit.dry_time and unit.dry_time > 0 else None
+        for unit in ams_units(report)
+        if unit.id != EXTERNAL
+    }
+
+
+def note_drying_on(
+    conn: Conn, printer_id: str, drying: dict[int, int | None], seen_at: datetime
+) -> None:
+    """Keep ``seen_at`` as the last drying time of each unit that dries, unless the kept
+    one is less than `DRYING_EVERY` older."""
+    for ams_id, left in drying.items():
+        if left is None:
+            continue
+        conn.execute(
+            "INSERT INTO ams_unit_drying (printer_id, ams_id, last_drying_at) VALUES (%s, %s, %s)"
+            " ON CONFLICT (printer_id, ams_id)"
+            " DO UPDATE SET last_drying_at = EXCLUDED.last_drying_at"
+            " WHERE ams_unit_drying.last_drying_at <= EXCLUDED.last_drying_at - %s",
+            (printer_id, ams_id, seen_at, DRYING_EVERY),
+        )
+
+
+def start_drying_on(
+    conn: Conn, printer_id: str, drying: dict[int, int | None]
+) -> dict[str, dict[str, Any]]:
+    """Each unit of ``drying`` as a recording's start keeps it, by its id as text:
+    ``{"drying_minutes_left", "last_drying_at"}``, a unit with neither left out."""
+    last = {
+        row["ams_id"]: row["last_drying_at"]
+        for row in conn.execute(
+            "SELECT ams_id, last_drying_at FROM ams_unit_drying WHERE printer_id = %s",
+            (printer_id,),
+        ).fetchall()
+    }
+    found: dict[str, dict[str, Any]] = {}
+    for ams_id, left in drying.items():
+        at = last.get(ams_id)
+        if left is None and at is None:
+            continue
+        found[str(ams_id)] = {
+            "drying_minutes_left": left,
+            "last_drying_at": None if at is None else at.isoformat(),
+        }
+    return found
 
 
 def _end(
@@ -233,11 +295,12 @@ def _start(
     layer: int | None,
     old: dict[str, Any] | None,
     heaters: dict[str, Any],
+    drying: dict[int, int | None],
 ) -> None:
     """Open a recording for ``running`` unless the printer has one open, with its conditions
-    row and the report's ``heaters``; then record the report's layer when it is new. An open
-    recording of another job (none should be: the report that moved on ended it) is closed
-    ``REPLACED`` first, with the same ``heaters``."""
+    row: the report's ``heaters`` and its units' ``drying`` (`start_drying_on`); then record
+    the report's layer when it is new. An open recording of another job (none should be: the
+    report that moved on ended it) is closed ``REPLACED`` first, with the same ``heaters``."""
     found = conn.execute(
         "SELECT id::text AS id, subtask_name FROM print_recordings"
         " WHERE printer_id = %s AND ended_at IS NULL",
@@ -263,9 +326,10 @@ def _start(
         opened = found is not None
         if found is not None:
             conn.execute(
-                "INSERT INTO print_recording_conditions (recording_id, start_heaters)"
-                " VALUES (%s, %s) ON CONFLICT DO NOTHING",
-                (found["id"], Jsonb(heaters)),
+                "INSERT INTO print_recording_conditions"
+                " (recording_id, start_heaters, start_drying)"
+                " VALUES (%s, %s, %s) ON CONFLICT DO NOTHING",
+                (found["id"], Jsonb(heaters), Jsonb(start_drying_on(conn, printer_id, drying))),
             )
     if found is None or layer is None:
         return

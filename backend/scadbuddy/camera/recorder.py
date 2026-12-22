@@ -69,7 +69,6 @@ from typing import Any, Final, Literal, Protocol
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 import httpx
-from prometheus_client import Counter, Gauge
 from pydantic import TypeAdapter, ValidationError
 from temporalio.client import Client
 from temporalio.contrib.opentelemetry import TracingInterceptor
@@ -98,6 +97,7 @@ from scadbuddy.camera.process import (
 )
 from scadbuddy.camera.settings import CameraRefusal, RecorderSettings
 from scadbuddy.camera.uploads import LocalSegment, Uploader, UploadError
+from scadbuddy.core.instruments import Counter, Gauge
 from scadbuddy.crud.client import CrudClient, CrudRefusedError, wait_for_areas
 from scadbuddy.workflows.sdk_metrics import worker_runtime
 

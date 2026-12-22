@@ -143,7 +143,7 @@ flowchart LR
   `fleet.continue_target`, one run per target, which core's continue route starts.
 - **History subscriber.** `internal/history` writes the property and parameter history from
   the event stream (row `history` of `event_subscribers`). A payload it cannot store stops
-  its cursor; the row's `stopped_seq` names that event, and the API's scrape exports it as
+  its cursor; the row's `stopped_seq` names that event, and the API exports it as
   `scadbuddy_event_subscriber_stopped_seq` (#8074).
 
 ## Render worker

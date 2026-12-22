@@ -5,6 +5,7 @@ import {
   type PrintConditions as Conditions,
   type PrintConditionSeries,
   type PrintConditionUnit,
+  type PrintDrying,
   type PrintHeater,
 } from '../../api/printRecordings'
 import { LineChart } from '../filament/charts/LineChart'
@@ -22,7 +23,7 @@ const HEATERS: [string, string][] = [
 
 /**
  * #9261 — a print's conditions: the bed and chamber at its start and end, and each AMS unit's
- * humidity and temperature during the print. The readings over time are folded under each
+ * drying at the start and its humidity and temperature during the print. The readings over time are folded under each
  * unit, with a link to the unit's Grafana panels over the same time when Settings names a
  * Grafana. The AMS readings are kept once the print has ended, so an open print says so.
  */
@@ -85,6 +86,7 @@ export function PrintConditions({ recordingId, printerName }: { recordingId: str
               <UnitConditions
                 key={unit.ams_id}
                 unit={unit}
+                drying={conditions.start_drying?.[String(unit.ams_id)]}
                 startedAt={conditions.started_at}
                 endedAt={conditions.ams!.to}
                 grafana={grafanaAmsUrl(settings, {
@@ -112,11 +114,13 @@ export function PrintConditions({ recordingId, printerName }: { recordingId: str
 
 function UnitConditions({
   unit,
+  drying,
   startedAt,
   endedAt,
   grafana,
 }: {
   unit: PrintConditionUnit
+  drying: PrintDrying | undefined
   startedAt: string
   endedAt: string
   grafana: string | null
@@ -126,6 +130,7 @@ function UnitConditions({
     ['Temperature', unit.temperature],
   ]
   const series = pairs.filter((pair): pair is [string, PrintConditionSeries] => pair[1] !== null && pair[1].points.length > 0)
+  const dried = drying && dryingText(drying, startedAt)
   return (
     <section aria-label={unit.name}>
       <h3 className="text-[13px] font-medium">{unit.name}</h3>
@@ -136,6 +141,12 @@ function UnitConditions({
             <dd className="sb-num">{seriesText(one)}</dd>
           </Fragment>
         ))}
+        {dried && (
+          <>
+            <dt className="text-muted-foreground">Drying</dt>
+            <dd className="sb-num">{dried}</dd>
+          </>
+        )}
       </dl>
       {series.length > 0 && (
         <Collapsible className="mt-1">
@@ -178,6 +189,25 @@ const timeText = (at: number) => new Date(at).toLocaleString(undefined, { month:
 function heaterText(heater: PrintHeater | undefined): string {
   if (!heater || heater.temp === null) return '—'
   return heater.target === null ? `${heater.temp} °C` : `${heater.temp} °C (set ${heater.target} °C)`
+}
+
+/**
+ * "Drying at the start, 40 min left", or "Dried 3 h before the start"; null when the unit had
+ * not dried. A last drying time after the start (a recording opened late) reads as during it.
+ */
+function dryingText(drying: PrintDrying, startedAt: string): string | null {
+  if (drying.drying_minutes_left !== null) return `Drying at the start, ${spanText(drying.drying_minutes_left)} left`
+  if (drying.last_drying_at === null) return null
+  const minutes = Math.round((Date.parse(startedAt) - Date.parse(drying.last_drying_at)) / 60_000)
+  return minutes < 1 ? 'Drying at the start' : `Dried ${spanText(minutes)} before the start`
+}
+
+/** "40 min", "3 h", "2 days": the largest whole unit, as a person says it. */
+function spanText(minutes: number): string {
+  if (minutes < 60) return `${minutes} min`
+  const hours = Math.round(minutes / 60)
+  if (hours < 48) return `${hours} h`
+  return `${Math.round(hours / 24)} days`
 }
 
 /** "18–21 %, mean 19.5 %, 18 % at the start": the print's range first, as a person reads it. */

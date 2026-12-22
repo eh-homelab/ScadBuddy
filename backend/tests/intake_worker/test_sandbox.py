@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 
 import pytest
 
+from scadbuddy.core.instruments import REGISTRY
 from scadbuddy.intake_worker import confine, runner, sandbox
 from scadbuddy.intake_worker.child import PREVIEW, UPLOAD, VERDICT
 from scadbuddy.intake_worker.runner import CheckCrashedError, run_check
@@ -27,6 +28,7 @@ from scadbuddy.storefront.wire import MAX_MODEL_FILE_BYTES
 from tests.intake_worker.test_check import box_stl
 from tests.intake_worker.test_pdf_text import pdf_with
 from tests.intake_worker.test_runner import _job, _png, _state, needs_confinement
+from tests.support.metrics import exposition
 from tests.support.waits import until
 
 ID = "ab" * 16
@@ -175,7 +177,7 @@ def _alive_naming(text: str) -> list[int]:
 
 
 def _failed(reason: str) -> float:
-    value: float = runner.SANDBOX_FAILED.labels(reason=reason)._value.get()
+    value: float = runner.SANDBOX_FAILED.labels(reason=reason).value
     return value
 
 
@@ -981,10 +983,8 @@ async def test_an_unreachable_sandbox_fails_the_check(
     assert _failed("unreachable") == before + 1
 
 
-def test_the_failed_counter_is_served_with_every_reason() -> None:
-    from prometheus_client import generate_latest
-
-    metrics = generate_latest().decode()
+def test_the_failed_counter_has_every_reason_from_the_start() -> None:
+    metrics = exposition(REGISTRY)
     for reason in runner.SANDBOX_FAILURE_REASONS:
         assert f'scadbuddy_intake_sandbox_failed_total{{reason="{reason}"}}' in metrics
 

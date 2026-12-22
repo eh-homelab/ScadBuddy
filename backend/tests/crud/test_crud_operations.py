@@ -28,6 +28,7 @@ from scadbuddy.render.projection import JobProjection
 from scadbuddy.workflows.operation_activities import operation_activities
 from scadbuddy.workflows.operation_models import FinishOp, InsertOp, OperationInput
 from tests.crud.crud_support import served_crud
+from tests.support.metrics import sample_value
 
 pytestmark = pytest.mark.requires_postgres
 
@@ -176,8 +177,10 @@ async def test_a_finish_sent_twice_ends_and_counts_once(
     again = await remote.finish("a", error=FAILED)
     assert done.status == again.status == "succeeded"
     assert again.result == {"queue_item_id": 7} and again.error is None
-    finished = metrics.registry.get_sample_value(
-        "scadbuddy_operations_finished_total", {"kind": FLOW, "outcome": "succeeded"}
+    finished = sample_value(
+        metrics.registry,
+        "scadbuddy_operations_finished_total",
+        {"kind": FLOW, "outcome": "succeeded"},
     )
     assert finished == 1
     assert _events(jobs) == ["a", "a"]

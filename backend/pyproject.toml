@@ -14,7 +14,6 @@ dependencies = [
     "manifold3d>=4.0",
     "numpy>=2.1",
     "pillow>=13",
-    "prometheus-client>=0.21",
     "psycopg-pool>=3.2",
     "psycopg>=3.2",
     "pydantic>=2.12",

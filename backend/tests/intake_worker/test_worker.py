@@ -244,12 +244,6 @@ def test_healthz_answers_200() -> None:
     assert _get(b"/healthz").startswith(b"HTTP/1.1 200 OK")
 
 
-def test_metrics_count_the_failed_sandbox_calls() -> None:
-    answer = _get(b"/metrics")
-    assert answer.startswith(b"HTTP/1.1 200 OK")
-    assert b'scadbuddy_intake_sandbox_failed_total{reason="unreachable"}' in answer
-
-
 def _get(path: bytes) -> bytes:
     async def probe() -> bytes:
         server = await asyncio.start_server(_healthz, "127.0.0.1", 0)

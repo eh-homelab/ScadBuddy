@@ -14,7 +14,7 @@ from scadbuddy.camera import recordings
 from scadbuddy.entities.registry import KINDS
 from scadbuddy.printers.models import LanLink, PrinterCreate
 from scadbuddy.printers.reports import PrinterReportStore
-from scadbuddy.printers.store import PrinterStore, _repoint_recordings
+from scadbuddy.printers.store import PrinterStore, _repoint_ams_drying, _repoint_recordings
 from tests.conftest import PgPool
 
 pytestmark = pytest.mark.requires_postgres
@@ -348,3 +348,68 @@ def test_a_replaced_job_ends_with_the_report_that_replaced_it(
     assert replaced is not None and started is not None
     assert (replaced["start_heaters"], replaced["end_heaters"]) == ({}, heaters)
     assert (started["start_heaters"], started["end_heaters"]) == (heaters, None)
+
+
+def _ams(*units: tuple[int, int | None]) -> dict[str, Any]:
+    """An ``ams`` block of units ``(id, dry_time)``, each with a humidity."""
+    return {
+        "ams": {
+            "ams": [
+                {"id": str(ams_id), "humidity_raw": "20", "dry_time": dry} for ams_id, dry in units
+            ]
+        }
+    }
+
+
+def _start_drying(pg_pool: PgPool, recording_id: str) -> Any:
+    with pg_pool.connection() as conn:
+        row = conn.execute(
+            "SELECT start_drying FROM print_recording_conditions WHERE recording_id = %s",
+            (recording_id,),
+        ).fetchone()
+    assert row is not None
+    return row["start_drying"]
+
+
+def _drying(pg_pool: PgPool, pid: str) -> dict[int, datetime]:
+    with pg_pool.connection() as conn:
+        rows = conn.execute(
+            "SELECT ams_id, last_drying_at FROM ams_unit_drying WHERE printer_id = %s", (pid,)
+        ).fetchall()
+    return {row["ams_id"]: row["last_drying_at"] for row in rows}
+
+
+def test_a_recording_keeps_each_units_drying_at_its_start(
+    printers_with_kek: PrinterStore, pg_pool: PgPool
+) -> None:
+    """#9261: a unit that dries keeps the report's time, at most once a minute; a job's start
+    keeps each unit's minutes of drying left and when it last dried. A unit that never dried
+    and does not dry is left out, and so is the external holder."""
+    pid = _linked(printers_with_kek)
+    reports = PrinterReportStore(pg_pool)
+    reports.put(pid, _report("IDLE", job="", **_ams((0, 120), (1, 0))), _at(0))
+    reports.put(pid, _report("IDLE", job="", **_ams((0, 119), (1, 0))), _at(30))
+    assert _drying(pg_pool, pid) == {0: _at(0)}
+    reports.put(pid, _report("IDLE", job="", **_ams((0, 118), (1, 0))), _at(90))
+    reports.put(pid, _report("IDLE", job="", **_ams((0, 0), (1, 0), (128, 45))), _at(100))
+    assert _drying(pg_pool, pid) == {0: _at(90), 128: _at(100)}
+    reports.put(pid, _report("PREPARE", **_ams((0, 0), (1, 0), (128, 40), (255, 9))), _at(150))
+    [started] = _recordings(pg_pool, pid)
+    assert _start_drying(pg_pool, started["id"]) == {
+        "0": {"drying_minutes_left": None, "last_drying_at": _at(90).isoformat()},
+        "128": {"drying_minutes_left": 40, "last_drying_at": _at(100).isoformat()},
+    }
+
+
+def test_a_merge_keeps_the_later_drying_time_of_a_unit(
+    printers_with_kek: PrinterStore, pg_pool: PgPool
+) -> None:
+    gone = _linked(printers_with_kek, "01P00A000000002")
+    kept = _linked(printers_with_kek, "01P00A000000003")
+    reports = PrinterReportStore(pg_pool)
+    reports.put(gone, _report("IDLE", job="", **_ams((0, 30), (1, 30))), _at(50))
+    reports.put(kept, _report("IDLE", job="", **_ams((0, 30))), _at(10))
+    with pg_pool.connection() as conn, conn.transaction():
+        _repoint_ams_drying(conn, gone, kept, None)  # type: ignore[arg-type]
+    assert _drying(pg_pool, kept) == {0: _at(50), 1: _at(50)}
+    assert _drying(pg_pool, gone) == {}

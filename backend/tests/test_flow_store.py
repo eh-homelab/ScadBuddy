@@ -34,6 +34,7 @@ from scadbuddy.workflows.flow_models import (
     ProjectionWrite,
 )
 from tests.flows.flows_support import define
+from tests.support.metrics import sample_value
 
 pytestmark = pytest.mark.requires_postgres
 
@@ -1152,7 +1153,7 @@ async def test_an_open_run_whose_row_cannot_be_built_counts_once(
     assert await index.repair(3600) == 0
     assert await index.repair(3600) == 0
     failures = "scadbuddy_activity_write_failures_total"
-    assert metrics.registry.get_sample_value(failures) == 1
+    assert sample_value(metrics.registry, failures) == 1
     monkeypatch.setattr(flow_activity, "row_of", real)
     assert await index.repair(3600) == 1
     assert (await _run_row(index))[0] == "running"
@@ -1161,7 +1162,7 @@ async def test_an_open_run_whose_row_cannot_be_built_counts_once(
         conn.execute("DELETE FROM activity WHERE id = 'flow_run:r1'")
     monkeypatch.setattr(flow_activity, "row_of", broken)
     assert await index.repair(3600) == 0
-    assert metrics.registry.get_sample_value(failures) == 2
+    assert sample_value(metrics.registry, failures) == 2
 
 
 async def test_the_repair_forgets_a_row_it_could_not_build_once_the_row_is_gone(

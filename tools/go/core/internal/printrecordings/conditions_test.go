@@ -59,8 +59,11 @@ func at(s string) time.Time {
 func TestAnEndedRecordingKeepsEachAMSUnitsReadings(t *testing.T) {
 	pool := seed(t)
 	seedSensors(t, pool)
-	exec(t, pool, `INSERT INTO print_recording_conditions (recording_id, start_heaters, end_heaters)
-		VALUES ($1, '{"bed": {"temp": 31, "target": 65}}', '{"bed": {"temp": 64, "target": null}}'), ($2, NULL, NULL)`, done, open)
+	exec(t, pool, `INSERT INTO print_recording_conditions (recording_id, start_heaters, end_heaters, start_drying)
+		VALUES ($1, '{"bed": {"temp": 31, "target": 65}}', '{"bed": {"temp": 64, "target": null}}',
+			'{"0": {"drying_minutes_left": null, "last_drying_at": "2026-12-01T21:30:00+00:00"},
+			  "128": {"drying_minutes_left": 40, "last_drying_at": "2026-12-02T00:00:00+00:00"}}'),
+			($2, NULL, NULL, NULL)`, done, open)
 
 	var before Conditions
 	if code := call(t, pool, "/api/v1/prints/recordings/"+done+"/conditions", &before); code != http.StatusOK {
@@ -68,6 +71,11 @@ func TestAnEndedRecordingKeepsEachAMSUnitsReadings(t *testing.T) {
 	}
 	if before.AMS != nil || !before.AMSPending || *before.StartHeaters["bed"].Target != 65 || before.EndHeaters["bed"].Target != nil {
 		t.Fatalf("before the pass: %+v", before)
+	}
+	dried, drying := before.StartDrying["0"], before.StartDrying["128"]
+	if len(before.StartDrying) != 2 || dried.DryingMinutesLeft != nil || !dried.LastDryingAt.Equal(at("2026-12-01T21:30:00Z")) ||
+		*drying.DryingMinutesLeft != 40 || !drying.LastDryingAt.Equal(at("2026-12-02T00:00:00Z")) {
+		t.Fatalf("the drying at the start: %+v", before.StartDrying)
 	}
 
 	kept, err := KeepConditions(t.Context(), pool, 20, at("2026-12-03T00:00:00Z"))
@@ -174,7 +182,7 @@ func TestConditionsOfAnUnknownOrDeletedRecording(t *testing.T) {
 	if code := call(t, pool, "/api/v1/prints/recordings/"+first+"/conditions", &c); code != http.StatusOK {
 		t.Fatalf("status %d", code)
 	}
-	if c.AMS != nil || c.AMSPending || c.StartHeaters != nil {
+	if c.AMS != nil || c.AMSPending || c.StartHeaters != nil || c.StartDrying != nil {
 		t.Fatalf("a recording with no conditions row: %+v", c)
 	}
 }

@@ -45,6 +45,7 @@ from scadbuddy.workflows.commands import (
     start_command,
 )
 from tests.api.conftest import follow_operation
+from tests.support.metrics import sample_value
 from tests.support.operations import press
 
 #: Unique per run: the session's Temporal outlives each test's database.
@@ -185,7 +186,7 @@ def follow(client: TestClient, op_id: str, timeout: float = 30) -> dict[str, Any
 
 def _sample(app: FastAPI, name: str, labels: dict[str, str]) -> float:
     state: AppState = getattr(app.state, STATE_ATTR)
-    return state.metrics.registry.get_sample_value(name, labels) or 0.0
+    return sample_value(state.metrics.registry, name, labels) or 0.0
 
 
 def test_a_done_operation_answers_its_result(client: TestClient, app: FastAPI) -> None:
@@ -204,7 +205,7 @@ def test_every_registered_kinds_operation_series_start_at_zero(
 ) -> None:
     """#2295: a closed set of kinds, each there from the first scrape."""
     state: AppState = getattr(app.state, STATE_ATTR)
-    sample = state.metrics.registry.get_sample_value
+    sample = partial(sample_value, state.metrics.registry)
     for outcome in ("succeeded", "failed"):
         labels = {"kind": "output_inbox_delete", "outcome": outcome}
         assert sample("scadbuddy_operations_finished_total", labels) == 0

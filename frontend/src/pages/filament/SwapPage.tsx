@@ -1,7 +1,7 @@
 import { ArrowDownIcon, ExternalLinkIcon, NfcIcon, PackageIcon } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { ApiError } from '../../api/client'
-import { getSpool, moveSpool, staleOf, type LocationDetail, type Spool } from '../../api/filament'
+import { getLocation, getSpool, listCatalog, moveSpool, staleOf, upsertLocation, type LocationDetail, type Spool } from '../../api/filament'
 import { problemCode } from '../../api/filamentPresets'
 import { IdentifyPlace } from '../../components/filament/IdentifyPlace'
 import { IdentifySpool } from '../../components/filament/IdentifySpool'
@@ -28,6 +28,8 @@ type Phase =
   | { kind: 'full'; next: Move; occupant: Spool; cycle: boolean }
   | { kind: 'conflict'; next: Move; archives?: string }
   | { kind: 'failed'; next: Move; said: string; retry: boolean; archives?: string }
+  /** #11263: the dry box of `id` that a spool went into this chain, and where the person puts it now. */
+  | { kind: 'box'; id: string }
 
 const EMPTY: Chain = { current: null, waiting: [] }
 const grams = (value: number) => `${Number(value.toFixed(1))} g`
@@ -55,6 +57,7 @@ const HEADINGS: Record<Phase['kind'], string> = {
   full: 'The box is full',
   conflict: 'The move did not go through',
   failed: 'The move did not go through',
+  box: 'Where does the dry box go?',
 }
 
 /**
@@ -79,24 +82,45 @@ export function SwapPage() {
   // The names of the places this visit has seen, for the ticket and the stack.
   const [names, setNames] = useState<ReadonlyMap<string, string>>(new Map())
   const addName = (id: string, name: string) => setNames((known) => (known.get(id) === name ? known : new Map(known).set(id, name)))
+  // #11263: the places named this visit, and the kinds that are dry storage, so a move into a dry box is known.
+  const placesSeen = useRef(new Map<string, LocationDetail>())
+  const dryKinds = useRef<ReadonlySet<string>>(new Set())
+  // The dry boxes a spool went into since the chain began, in order; each is offered a new place once the chain ends.
+  const boxes = useRef<string[]>([])
+
+  useEffect(() => {
+    let live = true
+    listCatalog('location-kinds').then(
+      (kinds) => {
+        if (live) dryKinds.current = new Set(kinds.filter((kind) => kind.dry_storage).map((kind) => kind.id))
+      },
+      // With no kinds, no move is known as one into a dry box, and the swap ends as it did.
+      () => undefined,
+    )
+    return () => {
+      live = false
+    }
+  }, [])
 
   useEffect(() => () => session?.stop(), [session])
 
   // A new step moves focus to its heading, so a screen reader reads the step; the first view keeps the page's focus.
   // "Sending" is only for a moment: the focus stays, and moves to the step that comes after it, the same kind too.
   const heading = useRef<HTMLHeadingElement>(null)
-  const shown = useRef(phase.kind)
+  // Each dry box is a step of its own, so the next box moves the focus too.
+  const step = phase.kind === 'box' ? `box:${phase.id}` : phase.kind
+  const shown = useRef<string>(step)
   const sent = useRef(false)
   useLayoutEffect(() => {
-    if (phase.kind === 'sending') {
+    if (step === 'sending') {
       sent.current = true
       return
     }
-    if (shown.current === phase.kind && !sent.current) return
-    shown.current = phase.kind
+    if (shown.current === step && !sent.current) return
+    shown.current = step
     sent.current = false
     heading.current?.focus()
-  }, [phase.kind])
+  }, [step])
 
   const setChain = (next: Chain) => {
     chainRef.current = next
@@ -105,15 +129,28 @@ export function SwapPage() {
   const placeName = (id: string | null, fallback?: string | null) => (id === null ? 'no place' : (names.get(id) ?? fallback ?? 'a place'))
   const note = (text: string) => setLog((rows) => [{ key: (logKey.current += 1), text }, ...rows])
 
-  /** The next step; `said` is the notice shown with it. */
+  /** The next step; `said` is the notice shown with it. Once the chain is done, each dry box a spool went into comes first. */
   function toStep(next: Next, said?: string) {
     setPlace(null)
     setWriting(null)
     if (next.kind === 'move') void send(next, undefined, said)
     else {
       if (said) setNotice(said)
-      setPhase({ kind: next.kind === 'done' ? 'spool' : 'place' })
+      if (next.kind === 'done') nextBox()
+      else setPhase({ kind: 'place' })
     }
+  }
+
+  /** A move went into `target`: a dry box (a dry-storage place of capacity 1, #7167) waits for its new place. */
+  function movedInto(target: string | null) {
+    const there = target === null ? undefined : placesSeen.current.get(target)
+    if (there && there.capacity === 1 && dryKinds.current.has(there.kind_id) && !boxes.current.includes(there.id)) boxes.current.push(there.id)
+  }
+
+  /** The next dry box to place, else the next spool. */
+  function nextBox() {
+    const id = boxes.current.shift()
+    setPhase(id === undefined ? { kind: 'spool' } : { kind: 'box', id })
   }
 
   async function send(next: Move, archives?: string, said?: string) {
@@ -131,6 +168,7 @@ export function SwapPage() {
       // The server's name of the place the spool is in now.
       note(`${code} → ${next.target === null ? 'no place' : (moved.names?.location ?? placeName(next.target))}`)
       if (archives) note(`${archives} archived`)
+      movedInto(next.target)
       const after = afterMove(chainRef.current, moved)
       setChain(after.chain)
       toStep(after.next)
@@ -150,6 +188,7 @@ export function SwapPage() {
           const there = next.target === null ? 'no place' : (spool.names?.location ?? placeName(next.target))
           note(`${code} → ${there}`)
           if (archives) note(`${archives} archived`)
+          movedInto(next.target)
           const after = afterMove(chainRef.current, spool)
           setChain(after.chain)
           toStep(after.next, `${code} is already in ${there}.`)
@@ -161,7 +200,7 @@ export function SwapPage() {
           setPlace(null)
           if (!left.current) {
             setNotice(`${code} was archived.`)
-            setPhase({ kind: 'spool' })
+            nextBox()
             return
           }
           // A move goes out only after its target is named, so the spool left current has one; its move waits for the person too.
@@ -209,6 +248,7 @@ export function SwapPage() {
   function placeNamed(named: LocationDetail | null) {
     if (!named) return
     addName(named.id, named.name)
+    placesSeen.current.set(named.id, named)
     setPlace(named)
   }
 
@@ -227,12 +267,13 @@ export function SwapPage() {
     setPhase(isWaiting(chainRef.current, spoolId) ? { kind: 'place', forId: spoolId } : { kind: 'place' })
   }
 
+  /** Drops the chain; a dry box its moves filled is still asked about. */
   function clear() {
     setChain(EMPTY)
     setPlace(null)
     setWriting(null)
     setNotice(null)
-    setPhase({ kind: 'spool' })
+    nextBox()
   }
 
   const current = chain.current
@@ -261,7 +302,7 @@ export function SwapPage() {
         {nfc === 'no_api' && <p className="text-sm text-muted-foreground">Tags need Chrome on Android or the ScadBuddy app.</p>}
 
         <section aria-labelledby="swap-step" className="flex flex-col gap-4 rounded-xl border bg-card p-4 shadow-xs">
-          <Ticket spool={subject?.spool ?? null} readIn={subject ? placeName(subject.readIn, subject.spool.names?.location) : null} place={phase.kind === 'place' ? (place?.name ?? null) : null} />
+          {phase.kind !== 'box' && <Ticket spool={subject?.spool ?? null} readIn={subject ? placeName(subject.readIn, subject.spool.names?.location) : null} place={phase.kind === 'place' ? (place?.name ?? null) : null} />}
           <h2 id="swap-step" ref={heading} tabIndex={-1} aria-describedby={described ? 'swap-said' : undefined} className="text-xl font-semibold tracking-tight text-balance outline-none">
             {HEADINGS[phase.kind]}
           </h2>
@@ -272,6 +313,19 @@ export function SwapPage() {
           )}
 
           {phase.kind === 'spool' && <IdentifySpool nfc={nfc} onIdentified={spoolNamed} />}
+
+          {phase.kind === 'box' && (
+            <BoxStep
+              key={phase.id}
+              id={phase.id}
+              nfc={nfc}
+              onMoved={(text) => {
+                note(text)
+                nextBox()
+              }}
+              onSkip={nextBox}
+            />
+          )}
 
           {phase.kind === 'place' && subject && (
             <>
@@ -402,6 +456,109 @@ export function SwapPage() {
           </ul>
         </section>
       </div>
+    </div>
+  )
+}
+
+/**
+ * #11263 — the dry box a spool just went into, and where it is: the person names its new place
+ * (a tag, a QR code or a pick by hand, as for a spool's place), and "Move the box" sends the box's
+ * `parent_id` (`PATCH /filament/locations/{id}`, the place editor's own write). "Skip" leaves it.
+ */
+function BoxStep({ id, nfc, onMoved, onSkip }: { id: string; nfc: Support; onMoved: (text: string) => void; onSkip: () => void }) {
+  const [box, setBox] = useState<LocationDetail | null>(null)
+  const [readFailed, setReadFailed] = useState<string | null>(null)
+  const [target, setTarget] = useState<LocationDetail | null>(null)
+  const [sending, setSending] = useState(false)
+  const [refused, setRefused] = useState<string | null>(null)
+  const [reads, setReads] = useState(0)
+
+  useEffect(() => {
+    let live = true
+    setReadFailed(null)
+    getLocation(id).then(
+      (read) => live && setBox(read),
+      (cause: unknown) => live && setReadFailed(reasonOf(cause)),
+    )
+    return () => {
+      live = false
+    }
+  }, [id, reads])
+
+  const inside = box?.path.at(-1) ?? null
+  // The place editor offers no printer's place and not the box itself as "Inside" (`parentChoices`);
+  // IdentifyPlace names no archived place (`usable`).
+  const misfit = !target || !box ? null : target.id === box.id ? 'A dry box cannot go inside itself.' : target.printer_id != null ? "A dry box goes on a storage place, not in a printer's place." : target.id === inside?.id ? `${box.name} is in ${target.name} already.` : null
+
+  async function move() {
+    if (!box || !target) return
+    setSending(true)
+    setRefused(null)
+    try {
+      await upsertLocation({ parent_id: target.id }, box.id)
+      onMoved(`${box.code} ${box.name} → ${target.name}`)
+    } catch (cause) {
+      setRefused(reasonOf(cause))
+      setSending(false)
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-col items-stretch gap-1">
+        <div className="flex min-h-14 items-center gap-3 rounded-lg bg-muted px-3 py-2">
+          <PackageIcon aria-hidden="true" className="size-5 shrink-0" />
+          {box ? (
+            <span className="flex min-w-0 flex-col">
+              <span className="text-lg font-semibold tabular-nums">
+                {box.code} {box.name}
+              </span>
+              <span className="truncate text-sm text-muted-foreground">{inside ? `In ${inside.name}` : 'In no place'}</span>
+            </span>
+          ) : (
+            <span className="text-muted-foreground">{readFailed ? 'The dry box' : 'Reading the dry box…'}</span>
+          )}
+        </div>
+        <ArrowDownIcon aria-hidden="true" className="mx-auto size-4 text-muted-foreground" />
+        <div className={cn('flex min-h-14 items-center gap-3 rounded-lg px-3 py-2', target ? 'bg-primary/10' : 'border-2 border-dashed text-muted-foreground')}>
+          <PackageIcon aria-hidden="true" className="size-5 shrink-0" />
+          <span className={target ? 'text-lg font-semibold' : undefined}>{target?.name ?? 'Its new place'}</span>
+        </div>
+      </div>
+      {readFailed && (
+        <div className="flex flex-wrap items-center gap-2">
+          <p role="alert" className="text-warn">
+            Could not read the dry box: {readFailed}
+          </p>
+          <Button type="button" variant="outline" className="h-11" onClick={() => setReads((n) => n + 1)}>
+            Read again
+          </Button>
+        </div>
+      )}
+      {box && !target && <IdentifyPlace nfc={nfc} onIdentified={setTarget} />}
+      {box && target && (
+        <div className="flex flex-col gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-medium tabular-nums">{target.code}</span>
+            <span>{target.name}</span>
+            <Button type="button" variant="link" className="ml-auto h-11 px-0" disabled={sending} onClick={() => setTarget(null)}>
+              Change place
+            </Button>
+          </div>
+          {misfit && <p className="text-warn">{misfit}</p>}
+          {refused && (
+            <p role="alert" className="text-warn">
+              {refused}
+            </p>
+          )}
+          <Button type="button" className="h-12 text-base" disabled={sending || misfit !== null} onClick={() => void move()}>
+            {sending ? 'Moving the box…' : 'Move the box'}
+          </Button>
+        </div>
+      )}
+      <Button type="button" variant="ghost" className="h-11 self-start" disabled={sending} onClick={onSkip}>
+        Skip
+      </Button>
     </div>
   )
 }

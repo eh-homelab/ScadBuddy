@@ -47,23 +47,6 @@
         "refresh": 1,
         "regex": "",
         "options": []
-      },
-      {
-        "name": "namespace",
-        "label": "Namespace",
-        "type": "query",
-        "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-        "definition": "label_values(scadbuddy_build_info, namespace)",
-        "query": {
-          "query": "label_values(scadbuddy_build_info, namespace)",
-          "refId": "namespace"
-        },
-        "current": { "text": "bambuddy", "value": "bambuddy" },
-        "includeAll": false,
-        "hide": 0,
-        "refresh": 2,
-        "regex": "",
-        "options": []
       }
     ]
   },
@@ -102,7 +85,7 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "sum(increase(scadbuddy_http_request_duration_seconds_sum{namespace=\"$namespace\", route!=\"other\"}[$__range])) / sum(increase(scadbuddy_http_request_duration_seconds_count{namespace=\"$namespace\", route!=\"other\"}[$__range]))",
+          "expr": "sum(increase(scadbuddy_http_request_duration_seconds_sum{route!=\"other\"}[$__range])) / sum(increase(scadbuddy_http_request_duration_seconds_count{route!=\"other\"}[$__range]))",
           "legendFormat": "",
           "instant": true,
           "range": false
@@ -136,7 +119,7 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "1 - sum(increase(scadbuddy_http_request_duration_seconds_bucket{namespace=\"$namespace\", route!=\"other\", le=\"5.0\"}[$__range])) / sum(increase(scadbuddy_http_request_duration_seconds_count{namespace=\"$namespace\", route!=\"other\"}[$__range]))",
+          "expr": "1 - sum(increase(scadbuddy_http_request_duration_seconds_bucket{route!=\"other\", le=\"5\"}[$__range])) / sum(increase(scadbuddy_http_request_duration_seconds_count{route!=\"other\"}[$__range]))",
           "legendFormat": "",
           "instant": true,
           "range": false
@@ -170,7 +153,7 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "sum(increase(scadbuddy_http_requests_total{namespace=\"$namespace\", route!=\"other\", status=~\"5..\"}[$__range])) / sum(increase(scadbuddy_http_requests_total{namespace=\"$namespace\", route!=\"other\"}[$__range]))",
+          "expr": "sum(increase(scadbuddy_http_requests_total{route!=\"other\", status=~\"5..\"}[$__range])) / sum(increase(scadbuddy_http_requests_total{route!=\"other\"}[$__range]))",
           "legendFormat": "",
           "instant": true,
           "range": false
@@ -204,7 +187,7 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "sum(increase(scadbuddy_render_accept_pending_total{namespace=\"$namespace\"}[$__range]))",
+          "expr": "sum(increase(scadbuddy_render_accept_pending_total[$__range]))",
           "legendFormat": "",
           "instant": true,
           "range": false
@@ -238,7 +221,7 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "sum(increase(scadbuddy_render_jobs_finished_total{namespace=\"$namespace\", kind=\"render\", outcome=\"failed\"}[$__range]))",
+          "expr": "sum(increase(scadbuddy_render_jobs_finished_total{kind=\"render\", outcome=\"failed\"}[$__range]))",
           "legendFormat": "",
           "instant": true,
           "range": false
@@ -272,7 +255,7 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "sum(increase(scadbuddy_trace_relay_batches_total{namespace=\"$namespace\", outcome!=\"forwarded\"}[$__range]))",
+          "expr": "sum(increase(scadbuddy_trace_relay_batches_total{outcome!=\"forwarded\"}[$__range]))",
           "legendFormat": "",
           "instant": true,
           "range": false
@@ -292,7 +275,7 @@
       "id": 2,
       "type": "timeseries",
       "title": "Queue",
-      "description": "Jobs waiting and running (read from the queue on every scrape, so the max across pods), against SCADBUDDY_RENDER_QUEUE_DEPTH_SLO.",
+      "description": "Jobs waiting and running (read from the queue before every push, so the max across pods), against SCADBUDDY_RENDER_QUEUE_DEPTH_SLO.",
       "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
       "gridPos": { "x": 0, "y": 6, "w": 8, "h": 8 },
       "fieldConfig": { "defaults": { "unit": "short", "min": 0 }, "overrides": [] },
@@ -300,19 +283,19 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "max(scadbuddy_render_queue_depth{namespace=\"$namespace\"})",
+          "expr": "max(scadbuddy_render_queue_depth)",
           "legendFormat": "waiting"
         },
         {
           "refId": "B",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "max(scadbuddy_render_jobs_running{namespace=\"$namespace\"})",
+          "expr": "max(scadbuddy_render_jobs_running)",
           "legendFormat": "running"
         },
         {
           "refId": "C",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "max(scadbuddy_render_queue_depth_slo{namespace=\"$namespace\"}) > 0",
+          "expr": "max(scadbuddy_render_queue_depth_slo) > 0",
           "legendFormat": "depth SLO"
         }
       ]
@@ -321,7 +304,7 @@
       "id": 3,
       "type": "timeseries",
       "title": "Oldest waiting job",
-      "description": "Age of the oldest job still waiting for a worker, read from the queue on every scrape (the max across pods).",
+      "description": "Age of the oldest job still waiting for a worker, read from the queue before every push (the max across pods).",
       "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
       "gridPos": { "x": 8, "y": 6, "w": 8, "h": 8 },
       "fieldConfig": { "defaults": { "unit": "s", "min": 0 }, "overrides": [] },
@@ -329,7 +312,7 @@
         {
           "refId": "C",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "max(scadbuddy_render_queue_oldest_seconds{namespace=\"$namespace\"})",
+          "expr": "max(scadbuddy_render_queue_oldest_seconds)",
           "legendFormat": "oldest waiting"
         }
       ]
@@ -338,7 +321,7 @@
       "id": 4,
       "type": "timeseries",
       "title": "Submit to settled (p95) against the SLO",
-      "description": "What the user waits for, by outcome, against SCADBUDDY_RENDER_LATENCY_SLO. Until the worker's render metrics are scraped (clusters#1596 Phase 5) only API-side outcomes appear (superseded, reconciler-failed; no done or failed), so this is a partial picture, not an empty panel. Renders only (kind=\"render\"): arrange jobs share the queue but are counted apart, in the \"Arrange, backfill and save\" row of ScadBuddy / Renders, Arrange and Temporal (scadbuddy-renders).",
+      "description": "What the user waits for, by outcome, against SCADBUDDY_RENDER_LATENCY_SLO. Renders only (kind=\"render\"): arrange jobs share the queue but are counted apart, in the \"Arrange, backfill and save\" row of ScadBuddy / Renders, Arrange and Temporal (scadbuddy-renders).",
       "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
       "gridPos": { "x": 16, "y": 6, "w": 8, "h": 8 },
       "fieldConfig": { "defaults": { "unit": "s", "min": 0 }, "overrides": [] },
@@ -346,13 +329,14 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "histogram_quantile(0.95, sum by (le, outcome) (rate(scadbuddy_render_job_latency_seconds_bucket{namespace=\"$namespace\", kind=\"render\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (le, outcome) (rate(scadbuddy_render_job_latency_seconds_bucket{kind=\"render\"}[$__rate_interval])))",
+          "interval": "1m",
           "legendFormat": "p95 {{outcome}}"
         },
         {
           "refId": "B",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "max(scadbuddy_render_latency_slo_seconds{namespace=\"$namespace\"}) > 0",
+          "expr": "max(scadbuddy_render_latency_slo_seconds) > 0",
           "legendFormat": "SLO"
         }
       ]
@@ -361,7 +345,7 @@
       "id": 5,
       "type": "timeseries",
       "title": "Outcomes",
-      "description": "Render jobs leaving the queue, by outcome, and submits refused because the queue was full. Until the worker's render metrics are scraped (clusters#1596 Phase 5) only API-side outcomes appear (superseded, reconciler-failed; no done or failed), so this is a partial picture, not an empty panel. The refusals series counts every kind, arrange submits included. The outcome series is renders only (kind=\"render\"): arrange jobs share the queue but are counted apart, in the \"Arrange, backfill and save\" row of ScadBuddy / Renders, Arrange and Temporal (scadbuddy-renders).",
+      "description": "Render jobs leaving the queue, by outcome, and submits refused because the queue was full. The refusals series counts every kind, arrange submits included. The outcome series is renders only (kind=\"render\"): arrange jobs share the queue but are counted apart, in the \"Arrange, backfill and save\" row of ScadBuddy / Renders, Arrange and Temporal (scadbuddy-renders).",
       "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
       "gridPos": { "x": 0, "y": 14, "w": 8, "h": 8 },
       "fieldConfig": { "defaults": { "unit": "ops", "min": 0 }, "overrides": [] },
@@ -369,13 +353,15 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "sum by (outcome) (rate(scadbuddy_render_jobs_finished_total{namespace=\"$namespace\", kind=\"render\"}[$__rate_interval]))",
+          "expr": "sum by (outcome) (rate(scadbuddy_render_jobs_finished_total{kind=\"render\"}[$__rate_interval]))",
+          "interval": "1m",
           "legendFormat": "{{outcome}}"
         },
         {
           "refId": "B",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "sum(rate(scadbuddy_render_jobs_rejected_total{namespace=\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum(rate(scadbuddy_render_jobs_rejected_total[$__rate_interval]))",
+          "interval": "1m",
           "legendFormat": "rejected (queue full)"
         }
       ]
@@ -384,7 +370,7 @@
       "id": 6,
       "type": "timeseries",
       "title": "Stage time (p95)",
-      "description": "Time in each render stage; render.<stage> spans in the traces below carry the same names. Needs the worker's render metrics scraped (clusters#1596 Phase 5).",
+      "description": "Time in each render stage; render.<stage> spans in the traces below carry the same names.",
       "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
       "gridPos": { "x": 8, "y": 14, "w": 8, "h": 8 },
       "fieldConfig": { "defaults": { "unit": "s", "min": 0 }, "overrides": [] },
@@ -392,7 +378,8 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "histogram_quantile(0.95, sum by (le, stage) (rate(scadbuddy_render_stage_seconds_bucket{namespace=\"$namespace\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (le, stage) (rate(scadbuddy_render_stage_seconds_bucket[$__rate_interval])))",
+          "interval": "1m",
           "legendFormat": "{{stage}}"
         }
       ]
@@ -455,7 +442,8 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "sum by (method, route) (rate(scadbuddy_http_requests_total{namespace=\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum by (method, route) (rate(scadbuddy_http_requests_total[$__rate_interval]))",
+          "interval": "1m",
           "legendFormat": "{{method}} {{route}}"
         }
       ]
@@ -471,7 +459,8 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "histogram_quantile(0.95, sum by (le, method, route) (rate(scadbuddy_http_request_duration_seconds_bucket{namespace=\"$namespace\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (le, method, route) (rate(scadbuddy_http_request_duration_seconds_bucket[$__rate_interval])))",
+          "interval": "1m",
           "legendFormat": "{{method}} {{route}}"
         }
       ]
@@ -683,7 +672,8 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "sum by (outcome) (rate(scadbuddy_trace_relay_batches_total{namespace=\"$namespace\"}[$__rate_interval]))",
+          "expr": "sum by (outcome) (rate(scadbuddy_trace_relay_batches_total[$__rate_interval]))",
+          "interval": "1m",
           "legendFormat": "{{outcome}}"
         }
       ]

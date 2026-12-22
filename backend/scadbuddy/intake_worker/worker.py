@@ -7,9 +7,9 @@ credential (`exchange_source`), waits until the CRUD service serves its areas, t
 that core starts (#8774). It imports no database code
 (`tests/intake_worker/test_worker.py`); each file is parsed only in a child process.
 It is not versioned (no worker deployment), so a change to the workflow goes behind
-`workflow.patched`. ``/healthz`` on `HEALTH_PORT` answers 200 while it runs, and ``/metrics``
-there its metrics. It exports its traces and the Temporal SDK's metrics over OTLP as
-`SERVICE_NAME` (`core/tracing.py`, `workflows/sdk_metrics.py`).
+`workflow.patched`. ``/healthz`` on `HEALTH_PORT` answers 200 while it runs. It exports
+its traces, its metrics and the Temporal SDK's over OTLP as `SERVICE_NAME`
+(`core/tracing.py`, `core/metrics_push.py`, `workflows/sdk_metrics.py`).
 """
 
 from __future__ import annotations
@@ -20,7 +20,6 @@ import signal
 from contextlib import suppress
 from typing import Final
 
-from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from temporalio.client import Client
 from temporalio.contrib.opentelemetry import TracingInterceptor
 from temporalio.contrib.pydantic import pydantic_data_converter
@@ -41,22 +40,12 @@ SERVICE_NAME: Final = "scadbuddy-intake"
 
 
 async def _healthz(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-    """``GET /metrics`` is answered with the process's metrics
-    (`runner.SANDBOX_FAILED` among them); any other request 200: the process runs and
-    its loop turns."""
+    """Any request answers 200: the process runs and its loop turns."""
     with suppress(Exception):
-        line = await asyncio.wait_for(reader.readline(), 5)
-        if line.split(b" ")[1:2] == [b"/metrics"]:
-            body, kind = generate_latest(), CONTENT_TYPE_LATEST.encode()
-        else:
-            body, kind = b"ok", b"text/plain"
+        await asyncio.wait_for(reader.readline(), 5)
         writer.write(
-            b"HTTP/1.1 200 OK\r\nContent-Type: "
-            + kind
-            + b"\r\nContent-Length: "
-            + str(len(body)).encode()
-            + b"\r\nConnection: close\r\n\r\n"
-            + body
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n"
+            b"Connection: close\r\n\r\nok"
         )
         await writer.drain()
     writer.close()
