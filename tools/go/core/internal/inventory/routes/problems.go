@@ -42,13 +42,18 @@ import (
 // links' refusal), and a confirmed line's kind change's line_made_stock (409, with kind),
 // line_linked (409, with links) and, for a line made stock or asset (#9291),
 // line_not_expense (409, with kind), and the amend's invoice_personal_shipping (409, with
-// shipping: shipping that only new personal lines could take).
+// shipping: shipping that only new personal lines could take). The move kinds (#7925):
+// move_kind_not_found (404); move_kind_exists, move_kind_system (a kind the code writes),
+// move_kind_archived, move_kind_not_applicable (its tracking or item kinds), wrong_effect
+// (an in kind on an out route, or the reverse) and unit_not_in_stock (409); and
+// bad_move_details (422: details that do not fit the kind's fields).
 var Codes = map[string]int{
 	// 404
 	"kind_not_found": 404, "item_not_found": 404, "lot_not_found": 404, "unit_not_found": 404,
 	"location_not_found": 404, "printer_not_found": 404, "entity_not_found": 404, "operation_not_found": 404,
 	"supplier_not_found": 404, "offer_not_found": 404, "price_not_found": 404,
 	"invoice_not_found": 404, "invoice_file_not_found": 404, "invoice_line_not_found": 404, "shopping_item_not_found": 404,
+	"move_kind_not_found": 404,
 	// 409
 	"kind_exists": 409, "kind_in_use": 409, "kind_archived": 409, "item_exists": 409,
 	"lot_empty": 409, "unit_installed": 409, "not_saleable": 409, "serial_exists": 409,
@@ -61,6 +66,8 @@ var Codes = map[string]int{
 	"spool_refused": 409, "spool_type_refused": 409, "zero_cost_line_needs_value": 409, "more_than_owed": 409,
 	"cursor_stale": 409, "line_personal": 409, "line_made_stock": 409, "line_linked": 409, "line_not_expense": 409,
 	"invoice_personal_shipping": 409,
+	"move_kind_exists":          409, "move_kind_system": 409, "move_kind_archived": 409, "move_kind_not_applicable": 409,
+	"wrong_effect": 409, "unit_not_in_stock": 409,
 	// 422
 	"kind_cycle": 422, "bad_quantity": 422, "bad_property_schema": 422, "bad_entity_ref": 422,
 	"unknown_entity_kind": 422, "steps_invalid": 422, "class_changed": 422, "class_open": 422,
@@ -69,6 +76,7 @@ var Codes = map[string]int{
 	"kind_counting_differs": 422, "kind_special_differs": 422, "kind_class_differs": 422,
 	"bad_invoice_ref": 422, "bad_proposed_item": 422, "mixed_line_tax": 422, "invoice_math": 422,
 	"invoice_out_of_range": 422, "link_consumer_twice": 422, "bad_shopping_ref": 422, "cost_too_high": 422,
+	"bad_move_details": 422,
 	// 500: an activity that Temporal closed without an answer (an operation's error only).
 	"inventory_activity_failed": 500,
 	// 503: a read of an operation with no row that could not ask Temporal

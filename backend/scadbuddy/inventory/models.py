@@ -461,23 +461,19 @@ def _checked_sku(sku: str) -> str:
 # -- stock (§6.4, §6.6) -------------------------------------------------------------------
 
 #: Where a lot or a unit came from (`stock_lots.origin`); `manual` is a receive with no
-#: invoice yet, `break_down` a lot of another lot's contents (#9288).
-Origin = Literal["invoice_line", "production_run", "opening", "adjustment", "manual", "break_down"]
-UnitStatus = Literal["in_stock", "in_service", "retired", "scrapped", "sold"]
-#: A unit's status as it reads: a service term `ended` too (`life.term`, design §4.5).
-UnitState = Literal["in_stock", "in_service", "retired", "scrapped", "sold", "ended"]
-MoveKind = Literal[
-    "receive",
-    "use",
-    "return",
-    "adjust",
-    "produce",
-    "transfer",
-    "sell",
-    "retire",
-    "scrap",
-    "break_down",
+#: invoice yet, `break_down` a lot of another lot's contents (#9288), `move` stock an in move
+#: of a configured kind brought in (#7925).
+Origin = Literal[
+    "invoice_line", "production_run", "opening", "adjustment", "manual", "break_down", "move"
 ]
+UnitStatus = Literal["in_stock", "in_service", "retired", "scrapped", "sold"]
+#: A unit's status as it reads: a row of `stock_unit_statuses` (#7925), such as a service
+#: term's `ended` (`life.term`, design §4.5) or `returned`.
+UnitState = Annotated[str, Field(pattern=KIND_ID)]
+#: A kind of stock move: a row of `stock_move_kinds` (#7925, `GET /inventory/move-kinds`).
+MoveKind = Annotated[str, Field(pattern=KIND_ID)]
+MoveEffect = Literal["in", "out"]
+MoveTracking = Literal["lot", "unit"]
 
 
 class Lot(_Decimals):
@@ -570,6 +566,11 @@ class Move(_Decimals):
     print_run_id: str | None
     entity_id: UUID | None
     actor: Actor
+    #: The values of a configured kind's fields (#7925).
+    details: dict[str, JsonValue] = Field(default_factory=dict)
+    #: The stock an in move replaces, whose cost it took.
+    replaces_lot_id: UUID | None = None
+    replaces_unit_id: UUID | None = None
 
     @field_serializer("qty", "unit_cost_minor", "amount_minor")
     def _decimals(self, value: Decimal) -> str | None:
@@ -676,6 +677,128 @@ class BreakDown(BaseModel):
 
     source: Lot
     lots: list[Lot]
+    moves: list[Move]
+
+
+class StockMoveKind(BaseModel):
+    """A kind of stock move (#7925). A `system` kind is one the code writes (a receive, a
+    use, a count's adjust); any other is recorded through the move routes: `out` takes stock
+    (from a lot, or a unit in stock, which takes `unit_status`), `in` brings new stock (a
+    lot, or units). `fields` is a JSON Schema of a move's `details`. `kind_ids` limits it to
+    those item kinds and their descendants; null is every kind."""
+
+    id: MoveKind
+    label: str
+    effect: MoveEffect | None
+    tracking: list[MoveTracking]
+    kind_ids: list[str] | None
+    fields: dict[str, Any]
+    unit_status: str | None
+    builtin: bool
+    system: bool
+    archived_at: datetime | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class UnitStatusKind(BaseModel):
+    """A status a unit can take (#7925)."""
+
+    id: str
+    label: str
+    builtin: bool
+
+
+class MoveKindList(BaseModel):
+    kinds: list[StockMoveKind]
+    statuses: list[UnitStatusKind]
+
+
+_KindIDs = list[Annotated[str, Field(pattern=KIND_ID)]]
+
+
+class MoveKindInput(BaseModel):
+    """A new kind of move. An `out` kind that tracks units names the `unit_status` a unit
+    takes; a status that does not exist yet is made, labelled `unit_status_label` (the
+    kind's label when absent)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(pattern=KIND_ID)
+    label: Text = Field(min_length=1, max_length=100)
+    effect: MoveEffect
+    tracking: list[MoveTracking] | None = Field(default=None, min_length=1, max_length=2)
+    kind_ids: _KindIDs | None = Field(default=None, min_length=1, max_length=50)
+    fields: dict[str, Any] | None = None
+    unit_status: str | None = Field(default=None, pattern=KIND_ID)
+    unit_status_label: Text | None = Field(default=None, min_length=1, max_length=100)
+
+    @field_validator("label")
+    @classmethod
+    def _label(cls, label: str) -> str:
+        return _stripped(label, "a label")
+
+
+class MoveKindPatch(BaseModel):
+    """A kind's change: an absent field keeps its value; `kind_ids` null makes the kind
+    apply to every item kind. A kind's id and effect never change."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    label: Text | None = Field(default=None, min_length=1, max_length=100)
+    tracking: list[MoveTracking] | None = Field(default=None, min_length=1, max_length=2)
+    kind_ids: _KindIDs | None = Field(default=None, min_length=1, max_length=50)
+    fields: dict[str, Any] | None = None
+    unit_status: str | None = Field(default=None, pattern=KIND_ID)
+    unit_status_label: Text | None = Field(default=None, min_length=1, max_length=100)
+
+
+class MoveOut(BaseModel):
+    """An out move of a configured kind: on a lot, `qty` of it (all it has on hand when
+    absent); on a unit, no `qty`. `at` back-dates it, never before the stock's last move."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: MoveKind
+    qty: Decimal | None = Field(default=None, gt=0, max_digits=20, decimal_places=6)
+    at: AwareDatetime | None = None
+    note: Text = Field(default="", max_length=4000)
+    details: dict[str, JsonValue] | None = None
+
+
+class MoveIn(BaseModel):
+    """An in move of a configured kind on an item: a new lot of `qty`, or `count` new units
+    (one when absent), or one unit per `replaces_unit_ids`. Stock it replaces (the item's
+    own) gives its cost and place; else `unit_cost_minor`, in the shop currency, or a cost
+    unknown. `at` back-dates it (its received date)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: MoveKind
+    qty: Decimal | None = Field(default=None, gt=0, max_digits=20, decimal_places=6)
+    count: int | None = Field(default=None, ge=1, le=100)
+    unit_cost_minor: Decimal | None = Field(default=None, ge=0, max_digits=20, decimal_places=6)
+    location_id: UUID | None = None
+    at: AwareDatetime | None = None
+    note: Text = Field(default="", max_length=4000)
+    details: dict[str, JsonValue] | None = None
+    replaces_lot_id: UUID | None = None
+    replaces_unit_ids: list[UUID] | None = Field(default=None, min_length=1, max_length=100)
+
+
+class MoveOutResult(BaseModel):
+    """An out move's answer: the lot or the unit after it, and the move."""
+
+    lot: Lot | None
+    unit: Unit | None
+    move: Move
+
+
+class MoveInResult(BaseModel):
+    """An in move's answer: the lot or the units it made, and their moves."""
+
+    lot: Lot | None
+    units: list[Unit]
     moves: list[Move]
 
 

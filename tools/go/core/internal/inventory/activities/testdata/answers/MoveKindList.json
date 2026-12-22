@@ -1,0 +1,296 @@
+{
+  "kinds": [
+    {
+      "archived_at": null,
+      "builtin": true,
+      "created_at": "2026-11-26T12:00:00Z",
+      "effect": null,
+      "fields": {
+        "type": "object"
+      },
+      "id": "adjust",
+      "kind_ids": null,
+      "label": "Counted",
+      "system": true,
+      "tracking": [
+        "lot",
+        "unit"
+      ],
+      "unit_status": null,
+      "updated_at": "2026-11-26T12:00:00Z"
+    },
+    {
+      "archived_at": null,
+      "builtin": true,
+      "created_at": "2026-11-26T12:00:00Z",
+      "effect": null,
+      "fields": {
+        "type": "object"
+      },
+      "id": "break_down",
+      "kind_ids": null,
+      "label": "Broken down",
+      "system": true,
+      "tracking": [
+        "lot",
+        "unit"
+      ],
+      "unit_status": null,
+      "updated_at": "2026-11-26T12:00:00Z"
+    },
+    {
+      "archived_at": null,
+      "builtin": true,
+      "created_at": "2026-11-26T12:00:00Z",
+      "effect": null,
+      "fields": {
+        "type": "object"
+      },
+      "id": "produce",
+      "kind_ids": null,
+      "label": "Made",
+      "system": true,
+      "tracking": [
+        "lot",
+        "unit"
+      ],
+      "unit_status": null,
+      "updated_at": "2026-11-26T12:00:00Z"
+    },
+    {
+      "archived_at": null,
+      "builtin": true,
+      "created_at": "2026-11-26T12:00:00Z",
+      "effect": null,
+      "fields": {
+        "type": "object"
+      },
+      "id": "receive",
+      "kind_ids": null,
+      "label": "Received",
+      "system": true,
+      "tracking": [
+        "lot",
+        "unit"
+      ],
+      "unit_status": null,
+      "updated_at": "2026-11-26T12:00:00Z"
+    },
+    {
+      "archived_at": null,
+      "builtin": true,
+      "created_at": "2026-11-26T12:00:00Z",
+      "effect": "in",
+      "fields": {
+        "properties": {
+          "reference": {
+            "maxLength": 200,
+            "title": "Order or RMA number",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "id": "replaced",
+      "kind_ids": null,
+      "label": "Replacement received",
+      "system": false,
+      "tracking": [
+        "lot",
+        "unit"
+      ],
+      "unit_status": null,
+      "updated_at": "2026-11-26T12:00:00Z"
+    },
+    {
+      "archived_at": null,
+      "builtin": true,
+      "created_at": "2026-11-26T12:00:00Z",
+      "effect": null,
+      "fields": {
+        "type": "object"
+      },
+      "id": "retire",
+      "kind_ids": null,
+      "label": "Retired",
+      "system": true,
+      "tracking": [
+        "lot",
+        "unit"
+      ],
+      "unit_status": null,
+      "updated_at": "2026-11-26T12:00:00Z"
+    },
+    {
+      "archived_at": null,
+      "builtin": true,
+      "created_at": "2026-11-26T12:00:00Z",
+      "effect": null,
+      "fields": {
+        "type": "object"
+      },
+      "id": "return",
+      "kind_ids": null,
+      "label": "Returned",
+      "system": true,
+      "tracking": [
+        "lot",
+        "unit"
+      ],
+      "unit_status": null,
+      "updated_at": "2026-11-26T12:00:00Z"
+    },
+    {
+      "archived_at": null,
+      "builtin": true,
+      "created_at": "2026-11-26T12:00:00Z",
+      "effect": "out",
+      "fields": {
+        "properties": {
+          "outcome": {
+            "enum": [
+              "replacement",
+              "refund"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          },
+          "reference": {
+            "maxLength": 200,
+            "title": "Order or RMA number",
+            "type": "string"
+          },
+          "supplier_id": {
+            "format": "uuid",
+            "title": "Supplier",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "id": "returned",
+      "kind_ids": null,
+      "label": "Returned to supplier",
+      "system": false,
+      "tracking": [
+        "lot",
+        "unit"
+      ],
+      "unit_status": "returned",
+      "updated_at": "2026-11-26T12:00:00Z"
+    },
+    {
+      "archived_at": null,
+      "builtin": true,
+      "created_at": "2026-11-26T12:00:00Z",
+      "effect": null,
+      "fields": {
+        "type": "object"
+      },
+      "id": "scrap",
+      "kind_ids": null,
+      "label": "Scrapped",
+      "system": true,
+      "tracking": [
+        "lot",
+        "unit"
+      ],
+      "unit_status": null,
+      "updated_at": "2026-11-26T12:00:00Z"
+    },
+    {
+      "archived_at": null,
+      "builtin": true,
+      "created_at": "2026-11-26T12:00:00Z",
+      "effect": null,
+      "fields": {
+        "type": "object"
+      },
+      "id": "sell",
+      "kind_ids": null,
+      "label": "Sold",
+      "system": true,
+      "tracking": [
+        "lot",
+        "unit"
+      ],
+      "unit_status": null,
+      "updated_at": "2026-11-26T12:00:00Z"
+    },
+    {
+      "archived_at": null,
+      "builtin": true,
+      "created_at": "2026-11-26T12:00:00Z",
+      "effect": null,
+      "fields": {
+        "type": "object"
+      },
+      "id": "transfer",
+      "kind_ids": null,
+      "label": "Moved",
+      "system": true,
+      "tracking": [
+        "lot",
+        "unit"
+      ],
+      "unit_status": null,
+      "updated_at": "2026-11-26T12:00:00Z"
+    },
+    {
+      "archived_at": null,
+      "builtin": true,
+      "created_at": "2026-11-26T12:00:00Z",
+      "effect": null,
+      "fields": {
+        "type": "object"
+      },
+      "id": "use",
+      "kind_ids": null,
+      "label": "Used",
+      "system": true,
+      "tracking": [
+        "lot",
+        "unit"
+      ],
+      "unit_status": null,
+      "updated_at": "2026-11-26T12:00:00Z"
+    }
+  ],
+  "statuses": [
+    {
+      "builtin": true,
+      "id": "ended",
+      "label": "Ended"
+    },
+    {
+      "builtin": true,
+      "id": "in_service",
+      "label": "In service"
+    },
+    {
+      "builtin": true,
+      "id": "in_stock",
+      "label": "In stock"
+    },
+    {
+      "builtin": true,
+      "id": "retired",
+      "label": "Retired"
+    },
+    {
+      "builtin": true,
+      "id": "returned",
+      "label": "Returned to supplier"
+    },
+    {
+      "builtin": true,
+      "id": "scrapped",
+      "label": "Scrapped"
+    },
+    {
+      "builtin": true,
+      "id": "sold",
+      "label": "Sold"
+    }
+  ]
+}

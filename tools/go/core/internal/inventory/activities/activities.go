@@ -378,6 +378,87 @@ func (a *Activities) BreakDown(ctx context.Context, in Input) (store.Answer, err
 	})
 }
 
+// -- move kinds (#7925) ------------------------------------------------------------------
+
+// MoveKindCreate is POST /inventory/move-kinds: 201 MoveKind.
+func (a *Activities) MoveKindCreate(ctx context.Context, in Input) (store.Answer, error) {
+	return a.write(ctx, "inventory.MoveKindCreate", in, func(tx pgx.Tx, _ store.Actor) (int, any, error) {
+		var body wire.MoveKindInput
+		if err := decode(in.Body, &body); err != nil {
+			return 0, nil, err
+		}
+		k, err := store.CreateMoveKind(ctx, tx, body)
+		return answer(http.StatusCreated, k, err)
+	})
+}
+
+// MoveKindUpdate is PATCH /inventory/move-kinds/{move_kind_id}: MoveKind.
+func (a *Activities) MoveKindUpdate(ctx context.Context, in Input) (store.Answer, error) {
+	return a.write(ctx, "inventory.MoveKindUpdate", in, func(tx pgx.Tx, _ store.Actor) (int, any, error) {
+		var patch wire.MoveKindPatch
+		if err := decode(in.Body, &patch); err != nil {
+			return 0, nil, err
+		}
+		k, err := store.UpdateMoveKind(ctx, tx, in.Params["move_kind_id"], patch)
+		return answer(http.StatusOK, k, err)
+	})
+}
+
+// MoveKindArchive is POST /inventory/move-kinds/{move_kind_id}/archive: MoveKind.
+func (a *Activities) MoveKindArchive(ctx context.Context, in Input) (store.Answer, error) {
+	return a.write(ctx, "inventory.MoveKindArchive", in, func(tx pgx.Tx, _ store.Actor) (int, any, error) {
+		k, err := store.ArchiveMoveKind(ctx, tx, in.Params["move_kind_id"], true)
+		return answer(http.StatusOK, k, err)
+	})
+}
+
+// MoveKindRestore is POST /inventory/move-kinds/{move_kind_id}/restore: MoveKind.
+func (a *Activities) MoveKindRestore(ctx context.Context, in Input) (store.Answer, error) {
+	return a.write(ctx, "inventory.MoveKindRestore", in, func(tx pgx.Tx, _ store.Actor) (int, any, error) {
+		k, err := store.ArchiveMoveKind(ctx, tx, in.Params["move_kind_id"], false)
+		return answer(http.StatusOK, k, err)
+	})
+}
+
+// LotMove is POST /inventory/lots/{lot_id}/moves, an out move of a configured kind:
+// MoveOutResult.
+func (a *Activities) LotMove(ctx context.Context, in Input) (store.Answer, error) {
+	return a.write(ctx, "inventory.LotMove", in, func(tx pgx.Tx, by store.Actor) (int, any, error) {
+		var body wire.MoveOut
+		if err := decode(in.Body, &body); err != nil {
+			return 0, nil, err
+		}
+		out, err := store.RecordLotMove(ctx, tx, in.Params["lot_id"], body, by)
+		return answer(http.StatusOK, out, err)
+	})
+}
+
+// UnitMove is POST /inventory/units/{unit_id}/moves, an out move of a configured kind:
+// MoveOutResult.
+func (a *Activities) UnitMove(ctx context.Context, in Input) (store.Answer, error) {
+	return a.write(ctx, "inventory.UnitMove", in, func(tx pgx.Tx, by store.Actor) (int, any, error) {
+		var body wire.MoveOut
+		if err := decode(in.Body, &body); err != nil {
+			return 0, nil, err
+		}
+		out, err := store.RecordUnitMove(ctx, tx, in.Params["unit_id"], body, by)
+		return answer(http.StatusOK, out, err)
+	})
+}
+
+// ItemMove is POST /inventory/items/{item_id}/moves, an in move of a configured kind: 201
+// MoveInResult.
+func (a *Activities) ItemMove(ctx context.Context, in Input) (store.Answer, error) {
+	return a.write(ctx, "inventory.ItemMove", in, func(tx pgx.Tx, by store.Actor) (int, any, error) {
+		var body wire.MoveIn
+		if err := decode(in.Body, &body); err != nil {
+			return 0, nil, err
+		}
+		out, err := store.RecordInMove(ctx, tx, in.Params["item_id"], body, by)
+		return answer(http.StatusCreated, out, err)
+	})
+}
+
 // Take is POST /inventory/items/{item_id}/use, and an order's take (the body names the
 // order and its item): MoveList.
 func (a *Activities) Take(ctx context.Context, in Input) (store.Answer, error) {

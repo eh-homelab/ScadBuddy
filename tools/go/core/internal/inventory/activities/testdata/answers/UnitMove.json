@@ -1,0 +1,66 @@
+{
+  "lot": null,
+  "move": {
+    "actor": {
+      "kind": "browser",
+      "principal": "p1",
+      "run_id": null,
+      "session": null
+    },
+    "amount_minor": "-1800",
+    "at": "2026-11-26T12:00:00Z",
+    "cost_unknown": false,
+    "details": {
+      "outcome": "replacement"
+    },
+    "entity_id": null,
+    "id": "00000000-0000-4000-8000-000000000001",
+    "item_id": "00000000-0000-4000-8000-000000000002",
+    "kind": "returned",
+    "lot_id": null,
+    "needs_review": false,
+    "order_id": null,
+    "order_item_id": null,
+    "print_run_id": null,
+    "production_run_id": null,
+    "qty": "-1",
+    "reason": "",
+    "replaces_lot_id": null,
+    "replaces_unit_id": null,
+    "reverses_move_id": null,
+    "unit_cost_minor": "1800",
+    "unit_id": "00000000-0000-4000-8000-000000000003"
+  },
+  "unit": {
+    "code": "U-1",
+    "cost_minor": "1800",
+    "cost_unknown": false,
+    "created_by": {
+      "kind": "browser",
+      "principal": "p1",
+      "run_id": null,
+      "session": null
+    },
+    "ends_at": null,
+    "id": "00000000-0000-4000-8000-000000000003",
+    "in_service_at": null,
+    "installed_in_unit_id": null,
+    "invoice_line_id": null,
+    "item_id": "00000000-0000-4000-8000-000000000002",
+    "life_hours": null,
+    "life_months": null,
+    "location_id": null,
+    "location_ref_id": null,
+    "name": "",
+    "number": 1,
+    "origin": "manual",
+    "printer_id": null,
+    "production_run_id": null,
+    "received_at": "2026-11-26T12:00:00Z",
+    "retired_at": null,
+    "serial": null,
+    "starts_at": null,
+    "status": "returned",
+    "steps": {}
+  }
+}

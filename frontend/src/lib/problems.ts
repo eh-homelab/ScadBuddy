@@ -64,7 +64,14 @@ const INVENTORY_MESSAGES: Record<string, string> = {
   invoice_line_not_found: 'That invoice line is not there. It may have been removed from its invoice.',
   invoice_file_not_found: 'That invoice has no file. Attach one first.',
   shopping_item_not_found: 'That shopping list entry is not there. It may have been removed.',
+  move_kind_not_found: 'That kind of move is not there. Choose another kind.',
   // 409
+  move_kind_exists: 'A kind of move already has that id. Choose another id.',
+  move_kind_system: 'ScadBuddy writes this kind of move itself. Choose another kind.',
+  move_kind_archived: 'That kind of move is archived. Restore it first.',
+  move_kind_not_applicable: 'That kind of move does not apply to this stock or this item.',
+  wrong_effect: 'That kind of move goes the other way. Choose a kind that takes stock out, or one that brings it in.',
+  unit_not_in_stock: 'That unit is not in stock, so this move cannot take it.',
   kind_exists: 'An item kind already has that id. Choose another id.',
   kind_in_use: 'The kind has items or live child kinds, or it is built in, so it cannot change like that.',
   kind_archived: 'The item kind, or the parent it goes under, is archived. Restore that first.',
@@ -107,6 +114,7 @@ const INVENTORY_MESSAGES: Record<string, string> = {
   more_than_owed: 'That is more units than the line still owes. Receive at most the units it owes.',
   cursor_stale: 'The list changed while you paged through it. Go back to the first page.',
   // 422
+  bad_move_details: "The details do not fit this kind of move's fields. Correct them, then try again.",
   kind_cycle: 'A kind cannot be under itself or under one of its own kinds. Choose another parent.',
   bad_quantity: 'Enter a quantity above 0.',
   bad_property_schema: 'The property keys are not valid.',

@@ -26,9 +26,13 @@ from scadbuddy.inventory.models import (
     KindInput,
     Lot,
     Moved,
+    MoveInResult,
+    MoveKindList,
+    MoveOutResult,
     Offer,
     OfferPricePoint,
     RecostResult,
+    StockMoveKind,
     Unit,
 )
 from scadbuddy.inventory.problems import PROBLEMS as INVENTORY_PROBLEMS
@@ -94,6 +98,14 @@ MODELS: dict[str, type[BaseModel]] = {
     "UnitList": UnitList,
     "UnitStatus": Unit,
     "UnitUpdate": Unit,
+    "MoveKindList": MoveKindList,
+    "MoveKindCreate": StockMoveKind,
+    "MoveKindUpdate": StockMoveKind,
+    "MoveKindArchive": StockMoveKind,
+    "MoveKindRestore": StockMoveKind,
+    "LotMove": MoveOutResult,
+    "UnitMove": MoveOutResult,
+    "ItemMove": MoveInResult,
 }
 
 
