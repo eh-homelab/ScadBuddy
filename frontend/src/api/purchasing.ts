@@ -205,9 +205,9 @@ const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 const expired = (upload: InvoiceFileUpload) => Date.parse(upload.expires_at) <= Date.now()
 /** A 404 with no reason: the route is not served (core does not run the area), as `librarySearch.ts` reads it. */
 const unserved = (cause: unknown) => cause instanceof ApiError && cause.status === 404 && cause.problem.reason === undefined
-/** No answer, or an answer that says to send the commit again. */
 /** A PUT the store did not answer, or answered with a 5xx: a 4xx refusal fails the same way again. */
 const putAgain = (cause: unknown) => cause instanceof ApiError && (cause.status === 0 || cause.status >= 500)
+/** No answer, or an answer that says to send the commit again. */
 const sendAgain = (cause: unknown) =>
   cause instanceof ApiError && (cause.status === 0 || [502, 503, 504, 524].includes(cause.status)) && cause.problem.reason !== 'store_unavailable'
 

@@ -162,6 +162,12 @@ func temporalDevServer(t *testing.T) client.Client {
 
 func newUploads(t *testing.T, c client.Client) *uploads {
 	t.Helper()
+	return newUploadsWith(t, c, nil)
+}
+
+// newUploadsWith is newUploads with set, when not nil, given the area before it serves.
+func newUploadsWith(t *testing.T, c client.Client, set func(*Uploads)) *uploads {
+	t.Helper()
 	pool := testdb.New(t)
 	store := &s3{objects: map[string][]byte{}, puts: map[string]int{}}
 	server := httptest.NewServer(store)
@@ -187,6 +193,9 @@ func newUploads(t *testing.T, c client.Client) *uploads {
 	u := &uploads{t: t, pool: pool, blobs: blobs, store: store,
 		who: auth.Caller{Kind: auth.KindPerson, Principal: "user:test#ada", SessionKind: "login"}}
 	area := &Uploads{Pool: pool, Blobs: blobs, Writes: TemporalWrites{Client: c, Queue: queue}}
+	if set != nil {
+		set(area)
+	}
 	mux := http.NewServeMux()
 	for _, p := range area.Public() {
 		handler := p.Handler
@@ -313,6 +322,23 @@ func TestAnInvoiceFileUploadsThroughAPresignedURL(t *testing.T) {
 		}
 		if n := u.store.staged(); n != 0 {
 			t.Fatalf("%d staging objects are left", n)
+		}
+	})
+
+	t.Run("a commit whose record is not written within its wait is file_pending", func(t *testing.T) {
+		// No worker serves this queue, so the activity never answers.
+		u := newUploadsWith(t, c, func(a *Uploads) {
+			a.Writes = TemporalWrites{Client: c, Queue: "idle-" + strings.ReplaceAll(t.Name(), "/", "-"), Wait: 300 * time.Millisecond}
+		})
+		invoice := u.invoice()
+		upload := u.begun(invoice, "invoice.pdf", pdf, "application/pdf")
+		u.put(upload, pdf)
+		status, problem := u.commit(invoice, upload)
+		if status != http.StatusServiceUnavailable || reason(problem) != "file_pending" {
+			t.Fatalf("commit: %d %v", status, problem)
+		}
+		if key, _, _, _, _ := u.file(invoice); key != nil {
+			t.Fatalf("recorded before the activity answered: %s", *key)
 		}
 	})
 

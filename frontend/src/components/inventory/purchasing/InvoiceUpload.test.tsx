@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { HttpResponse, http } from 'msw'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { getInvoice, invoiceFileRetry } from '../../../api/purchasing'
+import { getInvoice, invoiceFileRetry, PRESIGNED_INVOICE_MAX } from '../../../api/purchasing'
 import { INVOICE_FILE_BUCKET } from '../../../mocks/features/purchasing'
 import { SUPPLIER } from '../../../mocks/features/purchasingSeed'
 import { server } from '../../../mocks/server'
@@ -197,6 +197,18 @@ describe('the invoice upload', () => {
     paste([photo()])
     await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1))
     expect(seen).toEqual(['POST /api/v1/inventory/invoices', expect.stringMatching(UPLOADS), expect.stringMatching(/^POST \/api\/v1\/inventory\/invoices\/[^/]+\/file$/)])
+  })
+
+  it("sends a file larger than core's upload takes to the API's multipart route", async () => {
+    const seen = watch()
+    answerFileUpload(seen, stored)
+    const { onCreated } = show()
+    await ready()
+    const large = photo()
+    Object.defineProperty(large, 'size', { value: PRESIGNED_INVOICE_MAX + 1 })
+    paste([large])
+    await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1))
+    expect(seen).toEqual(['POST /api/v1/inventory/invoices', expect.stringMatching(/^POST \/api\/v1\/inventory\/invoices\/[^/]+\/file$/)])
   })
 
   it("sends a photo type core does not take to the API's multipart route", async () => {

@@ -116,6 +116,9 @@ func (b *Blobs) publishOnce(ctx context.Context, key string, file io.ReadSeeker)
 // published is a commit whose staging object is gone: an earlier commit of the upload
 // published the blob and deleted it. The blob's file is read and checked again, so a commit
 // never takes bytes that check refuses. With no such blob, nothing was uploaded.
+// A commit of bytes the store held before (another upload of the same file) passes here
+// with no PUT, as place takes a content object it finds: the signed size and SHA-256 are
+// the proof of the bytes, and both routes are signed-in back-office routes.
 func (b *Blobs) published(ctx context.Context, done FileUpload, check func(mediaType string, head []byte) error) error {
 	reading, cancel := context.WithTimeout(ctx, reuseWait(done.Size)+readTTL)
 	defer cancel()
