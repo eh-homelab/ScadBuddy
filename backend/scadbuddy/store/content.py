@@ -185,6 +185,10 @@ class ContentStore:
             if measured_at > seen_at:
                 seen_at, seen_count, seen_bytes = measured_at, usage.count, usage.bytes
                 count, total = 0, 0
+            elif measured_at == NEVER_MEASURED:
+                # An untimed snapshot (an API of an older build) cannot be ordered against
+                # the one held: the larger figures stand, so it never hides a fuller store.
+                seen_count, seen_bytes = max(seen_count, usage.count), max(seen_bytes, usage.bytes)
             if not self._near_cap(seen_count + count, seen_bytes + total, size):
                 self._unmeasured = (seen_at, seen_count, seen_bytes, count + 1, total + size)
                 return

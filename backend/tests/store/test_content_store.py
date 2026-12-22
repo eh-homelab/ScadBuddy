@@ -38,7 +38,7 @@ from scadbuddy.store.content import (
 )
 from scadbuddy.store.content_models import blob_digest
 from scadbuddy.store.download_cache import DownloadCache
-from scadbuddy.store.index import BlobIndex, Pool, UsageSnapshot
+from scadbuddy.store.index import NEVER_MEASURED, BlobIndex, Pool, UsageSnapshot
 from scadbuddy.store.local import LocalContentBackend
 from scadbuddy.store.refs import BlobRefs
 from tests.support.store import local_content, object_id, overwrite_object, render_key
@@ -317,6 +317,18 @@ async def test_an_older_snapshot_read_first_keeps_the_newer_ones_count(
     assert reads == [older, newer] and not exact
     store._require_room(1)  # 17 and the 2 puts counted against it: 20 is past 19
     assert exact == [0]
+
+
+async def test_an_untimed_snapshot_of_a_full_store_is_not_read_as_empty(
+    tmp_path: Path, pool: Pool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#11332: an API pod of an older build answers the usage with no time. A fresh store
+    holds no snapshot yet, so that snapshot's figures stand: a full store is full."""
+    store = local_content(tmp_path / "remote", pool, max_count=20)
+    full: UsageSnapshot = (20, 20, {}, NEVER_MEASURED)
+    monkeypatch.setattr(store.index, "usage", lambda backend, *, max_age=0: full)
+    with pytest.raises(StoreFullError):
+        store._require_room(1)
 
 
 async def test_a_put_with_no_cap_reads_no_usage(

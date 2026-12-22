@@ -558,8 +558,8 @@ class RemoteBlobIndex:
 
     def usage(self, backend: str, *, max_age: float = 0) -> UsageSnapshot:
         body = self._read("/usage", backend=backend, max_age=max_age)
-        # An API pod of an older build sends no time: the earliest one is never newer than
-        # a snapshot the store holds, so `ContentStore` keeps its count and measures sooner.
+        # An API pod of an older build sends no time: `ContentStore` keeps its count and
+        # takes the larger of this snapshot's figures and the ones it holds.
         at = body.get("measured_at")
         measured_at = datetime.fromisoformat(at) if at else NEVER_MEASURED
         return int(body["count"]), int(body["bytes"]), dict(body["by_kind"]), measured_at
