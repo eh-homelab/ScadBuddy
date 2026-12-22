@@ -757,11 +757,13 @@ The sidebar entry is **Inventory**. The routes are in `frontend/src/App.tsx:149-
   an editor for a kind's keys.
 - `/inventory/move-kinds` (`MoveKindsPage`, #7925): the kinds of move people record, with add,
   edit, archive and restore. A new kind's id is made from its name (`moveKinds.ts` `idFrom`),
-  and its effect is chosen only then. The details a move asks for are edited with the item
+  and its effect is chosen only then. Its item kinds are ticked from the unarchived lot and
+  unit kinds, plus an archived one the kind already names, marked "(archived)" so it can be
+  unticked. The details a move asks for are edited with the item
   kinds' key table. The kinds ScadBuddy writes are named under the list. The Inventory page
   links it as "Kinds of move".
-- Moves of a configured kind (#7925, `MoveForms.tsx`): a lot row's "Record a move" and a unit
-  page's "Record a move" (a unit in stock) take stock out by an out kind; the Stock section's
+- Moves of a configured kind (#7925, `MoveForms.tsx`): a lot row's "Record a move" (a lot with
+  stock on hand) and a unit page's "Record a move" (a unit in stock) take stock out by an out kind; the Stock section's
   "Bring in" brings a lot or units in by an in kind, for new stock or for the lot or the units
   it replaces (a unit that left stock). Each form offers only the kinds that apply
   (`moveKinds.ts` `kindsFor`: the effect, the tracking and the item kinds) and asks for the
