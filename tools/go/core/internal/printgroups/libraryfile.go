@@ -70,6 +70,9 @@ type PrintLibraryFile struct {
 	// RecordedLibraryFileID is the library file the print's own link names (its owner by
 	// backend/scadbuddy/bambuddy/print_links.py _OWNER_ORDER), null for a print of an output or a model.
 	RecordedLibraryFileID *int64 `json:"recorded_library_file_id"`
+	// Native says whether the library is ScadBuddy's own (library_backend native): only then
+	// does a PUT link a file. A link made before stays readable and removable either way.
+	Native bool `json:"native"`
 }
 
 // LibraryFileRoutes are the area's routes, class api as the prints routes Python serves.
@@ -113,6 +116,10 @@ func (g *PrintGroups) getLibraryFile(r *http.Request) (any, error) {
 		out, err = readLibraryFile(r.Context(), tx, archive)
 		return err
 	})
+	if err != nil {
+		return nil, err
+	}
+	out.Native, err = librarysearch.IsNative(r.Context(), g.Pool)
 	return out, err
 }
 
@@ -203,6 +210,10 @@ func (g *PrintGroups) putLibraryFile(r *http.Request) (any, error) {
 		out, err = readLibraryFile(ctx, tx, archive)
 		return err
 	})
+	if err != nil {
+		return nil, err
+	}
+	out.Native, err = librarysearch.IsNative(ctx, g.Pool)
 	return out, err
 }
 

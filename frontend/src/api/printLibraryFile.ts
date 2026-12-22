@@ -22,6 +22,8 @@ export interface PrintLibraryFile {
   library_file: PrintLinkedFile | null
   /** The library file the print's own record names; null for a print of an output or a model. */
   recorded_library_file_id: number | null
+  /** Whether the library is ScadBuddy's own: only then does a PUT link a file. */
+  native: boolean
 }
 
 const path = (archiveId: number): string => `/prints/${archiveId}/library-file`

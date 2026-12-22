@@ -86,7 +86,7 @@ func linked(body map[string]any) map[string]any {
 func TestAPersonLinksAPrintToALibraryFile(t *testing.T) {
 	a := newFileApp(t)
 	if code, body := a.call("GET", "/api/v1/prints/373/library-file", ""); code != 200 || body["library_file"] != nil ||
-		body["recorded_library_file_id"] != float64(fileA) {
+		body["recorded_library_file_id"] != float64(fileA) || body["native"] != true {
 		t.Fatalf("before: %d %v", code, body)
 	}
 	code, body := a.put("373", `{"library_file_id": 1000000001}`)
@@ -179,6 +179,10 @@ func TestALinkIsRefused(t *testing.T) {
 	}
 	if n := a.count(`SELECT count(*) FROM library_file_associations`); n != 0 {
 		t.Errorf("a refusal wrote %d rows", n)
+	}
+	// The page reads native to leave the section out on Bambuddy's library.
+	if code, body := a.call("GET", "/api/v1/prints/373/library-file", ""); code != 200 || body["native"] != false {
+		t.Errorf("GET on Bambuddy's library: %d %v", code, body)
 	}
 }
 

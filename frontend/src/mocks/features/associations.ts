@@ -16,11 +16,18 @@ const base = '/api/v1'
 let rows: Association[] = []
 let next = 1
 let printLinkServed = true
+let printLinkNative = true
 
 export function reset(): void {
   rows = []
   next = 1
   printLinkServed = true
+  printLinkNative = true
+}
+
+/** #9603 — off: answer `native` false, as core does where `library_backend` is not `native`. */
+export function setPrintLibraryNative(on: boolean): void {
+  printLinkNative = on
 }
 
 /** #9603 — off: answer the print link's routes as a core that does not serve `print-library-file`. */
@@ -52,6 +59,7 @@ function printLink(archiveId: number): PrintLibraryFile {
         }
       : null,
     recorded_library_file_id: print?.library_file_id ?? null,
+    native: printLinkNative,
   }
 }
 

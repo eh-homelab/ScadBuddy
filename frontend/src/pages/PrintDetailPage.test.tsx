@@ -13,7 +13,7 @@ import { recolourParts } from '../lib/partOpacity'
 import { previewOpacity } from '../lib/rgba'
 import { outputs, prints, versionIds } from '../mocks/fixtures'
 import { PLATE_DOCUMENT, setPlateDocumentsServed } from '../mocks/features/plateDocuments'
-import { setPrintLibraryFileServed } from '../mocks/features/associations'
+import { addAssociation, setPrintLibraryFileServed, setPrintLibraryNative } from '../mocks/features/associations'
 import { addMockLibraryFile } from '../mocks/features/library'
 import type { PlateViewportProps } from '../components/plate/PlateViewport'
 import { partLook } from '../components/plate/plateModel'
@@ -1467,5 +1467,31 @@ describe("the print's source file (#9603)", () => {
       await new Promise((resolve) => setTimeout(resolve, 20))
     })
     expect(screen.queryByRole('region', { name: 'Source file' })).toBeNull()
+  })
+
+  it("leaves the section out on Bambuddy's library, unless a file is linked already", async () => {
+    setPrintLibraryNative(false)
+    const answered = new Promise<void>((resolve) => {
+      const heard = ({ request }: { request: Request }) => {
+        if (!request.url.endsWith('/prints/36/library-file')) return
+        server.events.removeListener('response:mocked', heard)
+        resolve()
+      }
+      server.events.on('response:mocked', heard)
+    })
+    const first = render(36)
+    await screen.findByRole('region', { name: 'Outcome' })
+    await answered
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    })
+    expect(screen.queryByRole('region', { name: 'Source file' })).toBeNull()
+    first.unmount()
+
+    addMockLibraryFile('wall-bracket.3mf', null, BRACKET)
+    addAssociation({ library_file_id: BRACKET, target: 'archive:36', relation: 'source_of' })
+    render(36)
+    const section = await screen.findByRole('region', { name: 'Source file' })
+    expect(await within(section).findByText('wall-bracket.3mf')).toBeInTheDocument()
   })
 })

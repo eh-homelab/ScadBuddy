@@ -1754,11 +1754,13 @@ Area `print-library-file` (`internal/printgroups/libraryfile.go`) answers `GET` 
 `(library_file_id, archive:<archive id>, source_of)` of `library_file_associations`, at most
 one per print (the partial unique index `library_file_associations_print_source`); the file's
 associations list in Python shows it and removes it. The answer is `{archive_id,
-library_file, recorded_library_file_id}`: `library_file` is `{id, name, association_id,
+library_file, recorded_library_file_id, native}`: `library_file` is `{id, name, association_id,
 linked_at, linked_by}`, or null when no file is linked or the linked file is in the trash.
 `recorded_library_file_id` is the file the print's owning `print_links` row names
 (`library:<id>`), in the owner order of `backend/scadbuddy/bambuddy/print_links.py`
-`_OWNER_ORDER`; null for a print of an output or a model.
+`_OWNER_ORDER`; null for a print of an output or a model. `native` says whether
+`library_backend` is `native`, the only backend whose files a PUT links; a link made before
+stays readable and removable on another.
 
 The PUT body is `{library_file_id}`, required: a file's id links the print to it, in place of
 any file linked before, and null removes the link. A PUT sent again writes nothing, so the

@@ -1006,10 +1006,12 @@ function ProvenanceSection({ provenance }: { provenance: NonNullable<PrintDetail
   )
 }
 
-/** #9603 — the library file a person linked; left out where core does not serve the link (a null read). */
+/** #9603 — the library file a person linked; left out where core does not serve the link (a null read), and on
+ * Bambuddy's library while no file is linked, where none can be. */
 function SourceFileSection({ print }: { print: PrintDetail }) {
   const read = useAsync(() => getPrintLibraryFile(print.archive_id), [print.archive_id])
   if (read.data === null || (read.loading && !read.data)) return null
+  if (read.data && !read.data.native && !read.data.library_file) return null
   return (
     <Section title="Source file">
       {read.data ? (
