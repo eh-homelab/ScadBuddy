@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -1082,7 +1083,7 @@ func TestOnlyTheS3StoreTakesUploads(t *testing.T) {
 }
 
 // #11193: far from the caps a put reads the snapshot in store_usage, with this process's
-// own puts since it last measured; near one it measures store_blobs now.
+// own puts since that snapshot; near one it measures store_blobs now.
 func TestRoomReadsTheSnapshotFarFromTheCaps(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
@@ -1113,6 +1114,43 @@ func TestRoomReadsTheSnapshotFarFromTheCaps(t *testing.T) {
 	}
 	if status, reason := reasonOf(h.blobs.room(ctx, &Store{MaxCount: 1}, 1)); status != http.StatusInsufficientStorage || reason != "store_full" {
 		t.Fatalf("at the cap: %d %s", status, reason)
+	}
+}
+
+// #11193: a snapshot that another process measured holds this process's earlier puts, so
+// they are not counted again on top of it: a store far from its cap measures nothing now.
+func TestANewerSnapshotTakesOverThePutsItHolds(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	store := &Store{MaxCount: 20}
+	for n := 0; n < 6; n++ {
+		if err := h.blobs.room(ctx, store, 1); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.pool.Exec(ctx, `INSERT INTO store_blobs (key, sha256, kind, backend, backend_id, size)
+ VALUES ($1, $1, 'piece', 's3', $1, 1)`, "first-"+strconv.Itoa(n)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Another process measures: 6 of 20.
+	if _, _, err := usage(ctx, h.pool, backendS3, 0); err != nil {
+		t.Fatal(err)
+	}
+	var first time.Time
+	if err := h.pool.QueryRow(ctx, `SELECT measured_at FROM store_usage WHERE backend = 's3'`).Scan(&first); err != nil {
+		t.Fatal(err)
+	}
+	for n := 0; n < 8; n++ {
+		if err := h.blobs.room(ctx, store, 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var at time.Time
+	if err := h.pool.QueryRow(ctx, `SELECT measured_at FROM store_usage WHERE backend = 's3'`).Scan(&at); err != nil {
+		t.Fatal(err)
+	}
+	if !at.Equal(first) {
+		t.Fatal("6 + 8 is far from 19, but the puts were counted again and the backend measured")
 	}
 }
 

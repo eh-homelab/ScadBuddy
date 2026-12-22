@@ -195,9 +195,12 @@ type Blobs struct {
 	slotsOnce sync.Once
 	slots     chan struct{}
 
-	// usageMu guards the puts room let through since this process last measured the
-	// backend, which a snapshot taken before them does not hold (#11193).
+	// usageMu guards the puts room let through since the snapshot it last read (seenCount,
+	// seenBytes), which that snapshot does not hold (#11193). A snapshot with other numbers
+	// is newer and holds the puts committed before it was measured, so it takes over the
+	// count (store/content.py `ContentStore._unmeasured`).
 	usageMu                          sync.Mutex
+	seenCount, seenBytes             int64
 	unmeasuredCount, unmeasuredBytes int64
 	// layoutSpools are the slots of keepLayout's spooled bodies (layoutSlots).
 	layoutOnce   sync.Once
@@ -370,7 +373,7 @@ const (
 // room refuses an upload that would take the store past its caps (store/content.py
 // `_require_room`): checked, not reserved. With no cap set it runs no usage aggregate
 // (#8110, #8195). Far from both caps a snapshot decides, with the puts this process let
-// through since it last measured (#11193); near one it measures the backend now.
+// through since that snapshot (#11193); near one it measures the backend now.
 func (b *Blobs) room(ctx context.Context, store *Store, size int64) error {
 	if store.MaxCount <= 0 && store.MaxTotalBytes <= 0 {
 		return nil
@@ -381,6 +384,10 @@ func (b *Blobs) room(ctx context.Context, store *Store, size int64) error {
 	}
 	b.usageMu.Lock()
 	defer b.usageMu.Unlock()
+	if count != b.seenCount || total != b.seenBytes {
+		b.seenCount, b.seenBytes = count, total
+		b.unmeasuredCount, b.unmeasuredBytes = 0, 0
+	}
 	if !nearOf(store, count+b.unmeasuredCount, total+b.unmeasuredBytes, size) {
 		b.unmeasuredCount, b.unmeasuredBytes = b.unmeasuredCount+1, b.unmeasuredBytes+size
 		return nil
@@ -388,6 +395,7 @@ func (b *Blobs) room(ctx context.Context, store *Store, size int64) error {
 	if count, total, err = usage(ctx, b.Pool, backendS3, 0); err != nil {
 		return err
 	}
+	b.seenCount, b.seenBytes = count, total
 	b.unmeasuredCount, b.unmeasuredBytes = 0, 0
 	if store.MaxCount > 0 && count+1 > store.MaxCount {
 		return refused(http.StatusInsufficientStorage, "store_full",
