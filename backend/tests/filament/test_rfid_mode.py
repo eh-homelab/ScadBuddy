@@ -5,8 +5,10 @@ every route and body is the one the recordings name
 from __future__ import annotations
 
 import json
+import math
 import time
 from collections.abc import AsyncIterator, Iterator
+from types import SimpleNamespace
 
 import httpx
 import psycopg
@@ -17,6 +19,7 @@ from psycopg.types.json import Jsonb
 from scadbuddy.bambuddy.client import BambuddyClient, BambuddyConfig
 from scadbuddy.bambuddy.errors import UNAVAILABLE_PROBLEM
 from scadbuddy.core.settings import FilamentSync
+from scadbuddy.filament import rfid_mode
 from scadbuddy.filament.rfid_mode import (
     BUSY,
     NO_BAMBUDDY,
@@ -555,3 +558,70 @@ async def test_reconcile_now_reaches_bambuddy_for_the_setting_alone(pg_pool: PgP
 
     assert _patches() == [{"auto_add_unknown_rfid": False}]
     assert status.state == "applied"
+
+
+class _FakeClock:
+    """`time.monotonic` and `asyncio.sleep` for `_lock`: a sleep moves the clock on."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+    async def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
+def _lock_tries(
+    monkeypatch: pytest.MonkeyPatch, answers: list[object | None]
+) -> tuple[list[float], _FakeClock]:
+    """Patch `_lock`'s clock, sleep and lock: each try takes the next answer (then
+    None), and records the clock's time."""
+    clock = _FakeClock()
+    tries: list[float] = []
+
+    async def acquire(conninfo: str, name: str) -> object | None:
+        assert name == RFID_MODE_LOCK
+        tries.append(clock.now)
+        return answers.pop(0) if answers else None
+
+    monkeypatch.setattr(rfid_mode, "acquire_lock", acquire)
+    monkeypatch.setattr(rfid_mode, "time", SimpleNamespace(monotonic=clock.monotonic))
+    monkeypatch.setattr(rfid_mode, "asyncio", SimpleNamespace(sleep=clock.sleep))
+    return tries, clock
+
+
+class _Store:
+    conninfo = "dbname=unused"
+
+
+async def test_the_lock_gives_up_once_its_wait_has_passed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#11334: a held lock is tried every `_LOCK_POLL_SECONDS` until ``wait`` has passed,
+    and then `_lock` answers None."""
+    tries, clock = _lock_tries(monkeypatch, [])
+
+    conn = await rfid_mode._lock(_Store(), wait=0.3)  # type: ignore[arg-type]
+
+    assert conn is None
+    assert len(tries) == math.ceil(0.3 / rfid_mode._LOCK_POLL_SECONDS) + 1
+    assert tries == [i * rfid_mode._LOCK_POLL_SECONDS for i in range(len(tries))]
+    assert clock.now >= 0.3
+
+
+async def test_the_lock_with_no_wait_is_tried_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    tries, clock = _lock_tries(monkeypatch, [])
+
+    assert await rfid_mode._lock(_Store(), wait=0.0) is None  # type: ignore[arg-type]
+
+    assert tries == [0.0]
+    assert clock.now == 0.0
+
+
+async def test_the_lock_freed_on_a_later_try_is_taken(monkeypatch: pytest.MonkeyPatch) -> None:
+    held = object()
+    tries, _ = _lock_tries(monkeypatch, [None, held])
+
+    assert await rfid_mode._lock(_Store(), wait=5.0) is held  # type: ignore[arg-type]
+
+    assert tries == [0.0, rfid_mode._LOCK_POLL_SECONDS]
