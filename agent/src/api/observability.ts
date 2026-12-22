@@ -1,7 +1,7 @@
 import type { Client } from 'openapi-fetch'
 import type { BackendClient } from './backend.js'
 
-// #10737: ScadBuddy's own traces and logs. Go core serves them
+// #10737: ScadBuddy's own traces, logs and metrics. Go core serves them
 // (`tools/go/core/internal/observability`, area `observability`), so `pnpm gen:api`, which
 // exports Python's OpenAPI only, has no types for them. These types are written by hand from the
 // routes' JSON (tools/go/core/README.md, area `observability`).
@@ -77,6 +77,64 @@ export interface LogQuery extends Window {
   limit?: number
 }
 
+export interface MetricInfo {
+  name: string
+  type?: string
+  help?: string
+  unit?: string
+}
+
+export interface MetricList extends Window {
+  metrics: MetricInfo[]
+  more: boolean
+}
+
+export interface Metric extends MetricInfo {
+  labels: { name: string; values: string[]; more: boolean }[]
+  series: number
+  sampled: boolean
+  since: string
+  until: string
+}
+
+export interface MetricSeries {
+  labels: Record<string, string>
+  last: number | null
+  min: number | null
+  max: number | null
+  avg: number | null
+  points?: [number, number | null][]
+}
+
+export interface MetricQueryAnswer {
+  query: string
+  instant: boolean
+  since: string
+  until: string
+  step_seconds?: number
+  series: MetricSeries[]
+  cut_series: number
+}
+
+export interface MetricListQuery extends Window {
+  prefix?: string
+  service?: string
+  limit?: number
+}
+
+export interface MetricQuery extends Window {
+  service?: string
+  label?: string[]
+  fn?: 'rate' | 'increase' | 'delta' | 'avg_over_time' | 'max_over_time' | 'min_over_time' | 'quantile'
+  quantile?: number
+  range?: string
+  agg?: 'sum' | 'avg' | 'max' | 'min' | 'count'
+  by?: string[]
+  instant?: boolean
+  step?: string
+  limit?: number
+}
+
 type Problem = { reason?: string; detail?: string; title?: string }
 
 /** A GET's parameters: a search's query, or a read's path. */
@@ -95,6 +153,9 @@ export interface ObservabilityPaths {
   '/api/v1/observability/traces': Get<{ query: TraceQuery; path?: never }, TraceSearch>
   '/api/v1/observability/traces/{trace_id}': Get<{ query?: never; path: { trace_id: string } }, Trace>
   '/api/v1/observability/logs': Get<{ query: LogQuery; path?: never }, LogSearch>
+  '/api/v1/observability/metrics': Get<{ query: MetricListQuery; path?: never }, MetricList>
+  '/api/v1/observability/metrics/{name}': Get<{ query: { service?: string } & Window; path: { name: string } }, Metric>
+  '/api/v1/observability/metrics/{name}/query': Get<{ query: MetricQuery; path: { name: string } }, MetricQueryAnswer>
 }
 
 /** The backend client typed for these routes: the same client, as `settingsCatalogueClient` is. */

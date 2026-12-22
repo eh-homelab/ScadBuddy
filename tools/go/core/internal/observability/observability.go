@@ -1,16 +1,21 @@
 // Package observability is area observability (#10737): read-only searches of ScadBuddy's own
-// traces and logs, from the cluster's Tempo and Loki, for the assistant. Its routes:
+// traces, logs and metrics, from the cluster's Tempo, Loki and Prometheus API (Mimir), for the
+// assistant. Its routes:
 //
-//	GET /api/v1/observability/traces             spans that match filters, by trace
-//	GET /api/v1/observability/traces/{trace_id}  one trace's spans as a tree
-//	GET /api/v1/observability/logs               log lines that match filters
+//	GET /api/v1/observability/traces               spans that match filters, by trace
+//	GET /api/v1/observability/traces/{trace_id}    one trace's spans as a tree
+//	GET /api/v1/observability/logs                 log lines that match filters
+//	GET /api/v1/observability/metrics              metric names, with type and help
+//	GET /api/v1/observability/metrics/{name}       one metric's labels and values seen
+//	GET /api/v1/observability/metrics/{name}/query one metric's series, by filters
 //
-// A caller gives filters, never a query: the TraceQL and the LogQL are built here, so every
-// search stays inside Scope, the services whose name matches it (a span's resource
-// service.name, a log stream's service_name). A trace's spans of other services are left out
-// and counted. Each answer is bounded (the time window, the rows, the spans, a value's length)
-// and says when it was cut. Every attribute value, status message and log line passes Redact
-// before it is answered. Python has no handler for these paths.
+// A caller gives filters, never a query: the TraceQL, the LogQL and the PromQL are built here, so
+// every search stays inside Scope, the services whose name matches it (a span's resource
+// service.name, a log stream's service_name, a series' job). A trace's spans of other services
+// are left out and counted. Each answer is bounded (the time window, the rows, the spans, the
+// series and points, a value's length) and says when it was cut. Every attribute value, status
+// message, log line and label value passes Redact before it is answered. Python has no handler
+// for these paths.
 package observability
 
 import (
@@ -39,9 +44,9 @@ const (
 	// Scope is the services a search may read: ScadBuddy's own, named scadbuddy-…, Temporal's
 	// included (scadbuddy-temporal.frontend …). Tempo and Loki both read it as RE2.
 	Scope = "^scadbuddy.*$"
-	// UpstreamTimeout bounds one Tempo or Loki request.
+	// UpstreamTimeout bounds one store request.
 	UpstreamTimeout = 30 * time.Second
-	// MaxAnswerBytes is the most of Tempo's or Loki's answer that is read.
+	// MaxAnswerBytes is the most of a store's answer that is read.
 	MaxAnswerBytes = 32 << 20
 	// problems is the problem types' prefix.
 	problems = "https://scadbuddy.dev/problems/"
@@ -53,16 +58,23 @@ type Settings struct {
 	Tempo, Loki *url.URL
 	// LokiTenant is sent as X-Scope-OrgID when set.
 	LokiTenant string
+	// Prometheus is the base URL of a Prometheus HTTP API (Mimir's ends in /prometheus); nil when
+	// unset. PrometheusTenant is sent as X-Scope-OrgID when set.
+	Prometheus       *url.URL
+	PrometheusTenant string
 }
 
-// FromEnv reads SCADBUDDY_OBSERVABILITY_TEMPO_URL, SCADBUDDY_OBSERVABILITY_LOKI_URL and
-// SCADBUDDY_OBSERVABILITY_LOKI_TENANT. A URL that is not http(s) with a host and no user,
+// FromEnv reads SCADBUDDY_OBSERVABILITY_TEMPO_URL, SCADBUDDY_OBSERVABILITY_LOKI_URL,
+// SCADBUDDY_OBSERVABILITY_LOKI_TENANT, SCADBUDDY_OBSERVABILITY_PROMETHEUS_URL and
+// SCADBUDDY_OBSERVABILITY_PROMETHEUS_TENANT. A URL that is not http(s) with a host and no user,
 // query or fragment is left out, with a warning.
 func FromEnv(getenv func(string) string) Settings {
 	return Settings{
-		Tempo:      baseURL(getenv("SCADBUDDY_OBSERVABILITY_TEMPO_URL"), "SCADBUDDY_OBSERVABILITY_TEMPO_URL"),
-		Loki:       baseURL(getenv("SCADBUDDY_OBSERVABILITY_LOKI_URL"), "SCADBUDDY_OBSERVABILITY_LOKI_URL"),
-		LokiTenant: strings.TrimSpace(getenv("SCADBUDDY_OBSERVABILITY_LOKI_TENANT")),
+		Tempo:            baseURL(getenv("SCADBUDDY_OBSERVABILITY_TEMPO_URL"), "SCADBUDDY_OBSERVABILITY_TEMPO_URL"),
+		Loki:             baseURL(getenv("SCADBUDDY_OBSERVABILITY_LOKI_URL"), "SCADBUDDY_OBSERVABILITY_LOKI_URL"),
+		LokiTenant:       strings.TrimSpace(getenv("SCADBUDDY_OBSERVABILITY_LOKI_TENANT")),
+		Prometheus:       baseURL(getenv("SCADBUDDY_OBSERVABILITY_PROMETHEUS_URL"), "SCADBUDDY_OBSERVABILITY_PROMETHEUS_URL"),
+		PrometheusTenant: strings.TrimSpace(getenv("SCADBUDDY_OBSERVABILITY_PROMETHEUS_TENANT")),
 	}
 }
 
@@ -104,6 +116,9 @@ func (r *Reader) Routes() []auth.Public {
 		route("GET /api/v1/observability/traces", "/api/v1/observability/traces", r.searchTraces),
 		route("GET /api/v1/observability/traces/{trace_id}", "/api/v1/observability/traces/{trace_id}", r.getTrace),
 		route("GET /api/v1/observability/logs", "/api/v1/observability/logs", r.searchLogs),
+		route("GET /api/v1/observability/metrics", "/api/v1/observability/metrics", r.listMetrics),
+		route("GET /api/v1/observability/metrics/{name}", "/api/v1/observability/metrics/{name}", r.getMetric),
+		route("GET /api/v1/observability/metrics/{name}/query", "/api/v1/observability/metrics/{name}/query", r.queryMetric),
 	}
 }
 

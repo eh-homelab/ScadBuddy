@@ -4,7 +4,7 @@ import type { BackendClient } from '../api/backend.js'
 import { ok } from './call.js'
 import { defineTool, json, ToolError } from './registry.js'
 
-// #10737: ScadBuddy's own traces and logs, read only. Go core serves the routes
+// #10737: ScadBuddy's own traces, logs and metrics, read only. Go core serves the routes
 // (`tools/go/core/internal/observability`); Python does not, so the types are hand-written
 // (`api/observability.ts`) and the tools have `routes: []`. Core builds every query from the
 // filters and keeps it to ScadBuddy's services, and redacts secrets before it answers.
@@ -14,6 +14,11 @@ const TEXT_MAX = 200
 /** core `observability.TraceLimitMax` and `LogLimitMax`. */
 export const TRACE_LIMIT_MAX = 100
 export const LOG_LIMIT_MAX = 1000
+/** core `observability.MetricLimitMax`, `SeriesLimitMax`, `MatchersMax` and `ByMax`. */
+export const METRIC_LIMIT_MAX = 500
+export const SERIES_LIMIT_MAX = 100
+const MATCHERS_MAX = 10
+const BY_MAX = 10
 /** core `observability.AttributesMax`. */
 const ATTRIBUTES_MAX = 10
 
@@ -37,12 +42,18 @@ async function read<T>(
   const { response, error } = await answer
   const reason = typeof error === 'object' && error !== null ? (error as { reason?: unknown }).reason : undefined
   if (response.status === 404 && reason === undefined) {
-    throw new ToolError(`${what} failed (HTTP 404): this server does not serve traces and logs (core area observability)`, 404)
+    throw new ToolError(`${what} failed (HTTP 404): this server does not serve traces, logs and metrics (core area observability)`, 404)
   }
   return ok(answer, what)
 }
 
 const client = (backend: BackendClient) => observabilityClient(backend)
+
+const metricName = z
+  .string()
+  .regex(/^[A-Za-z_:][A-Za-z0-9_:]{0,199}$/)
+  .describe("A metric name as metric_list answers it, such as 'http_server_request_duration_count'")
+const label = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,99}$/)
 
 export const observabilityTools = [
   defineTool({
@@ -132,6 +143,90 @@ export const observabilityTools = [
           'search logs',
           client(backend).GET('/api/v1/observability/logs', {
             params: { query: { service, level, contains, trace_id, since, until, limit } },
+          }),
+        ),
+      ),
+  }),
+  defineTool({
+    name: 'metric_list',
+    label: 'List metrics',
+    description:
+      "Lists ScadBuddy's own metrics (the cluster's Prometheus API) that have series in the window: each name with " +
+      'its type (counter, gauge, histogram), help and unit; `prefix` starts the name, `more` says there are more. ' +
+      'With `name`, reads that one metric instead: its labels and the values seen of each (at most 20 a label, ' +
+      '`more` past them), which metric_query filters and groups by. A histogram has `_bucket`, `_count` and ' +
+      '`_sum` series. Only ScadBuddy services are read; secrets in label values are `[redacted]`.',
+    input: z.object({
+      name: metricName.optional(),
+      prefix: z.string().regex(/^[A-Za-z_:][A-Za-z0-9_:]{0,199}$/).optional().describe("The start of the names, such as 'scadbuddy_'"),
+      service,
+      since,
+      until,
+      limit: z.number().int().min(1).max(METRIC_LIMIT_MAX).optional().describe('At most this many names (100 by default)'),
+    }),
+    risk: 'read',
+    source: "ScadBuddy's metrics, from the cluster's Prometheus API",
+    routes: [],
+    handler: async ({ name, prefix, service, since, until, limit }, { backend }) => {
+      if (name !== undefined) {
+        return json(
+          await read(
+            'read the metric',
+            client(backend).GET('/api/v1/observability/metrics/{name}', {
+              params: { path: { name }, query: { service, since, until } },
+            }),
+          ),
+        )
+      }
+      return json(
+        await read(
+          'list metrics',
+          client(backend).GET('/api/v1/observability/metrics', { params: { query: { prefix, service, since, until, limit } } }),
+        ),
+      )
+    },
+  }),
+  defineTool({
+    name: 'metric_query',
+    label: 'Query a metric',
+    description:
+      "Reads one of ScadBuddy's metrics by filters; core builds the PromQL and answers it as `query`. `labels` " +
+      "filter series, each `key=value`, `key!=value`, `key=~regex` or `key!~regex` (judged on the values as " +
+      'metric_list answers them). `fn` applies over `range` (5m by default, at most 1h): `rate` or `increase` for a ' +
+      'counter, `avg_over_time`, `max_over_time`, `min_over_time` or `delta` for a gauge, and `quantile` (with ' +
+      "`quantile` 0 to 1) for a histogram's `_bucket` metric, such as p95 latency. `agg` (sum, avg, max, min, count) " +
+      'joins the series, grouped `by` labels. By default it answers each series over the window, points at most ' +
+      '120 a series (`step_seconds`; a value that is not finite is null); `instant` answers the value at `until` ' +
+      'only. Each series has `last`, `min`, `max` and `avg`; the largest come first, and `cut_series` counts those ' +
+      'past `limit`. Only ScadBuddy services are read; secrets in label values are `[redacted]`.',
+    input: z.object({
+      name: metricName,
+      service,
+      labels: z
+        .array(z.string().max(TEXT_MAX + 103).regex(/^[A-Za-z_][A-Za-z0-9_]{0,99}(=~|!~|!=|=)/))
+        .max(MATCHERS_MAX)
+        .optional()
+        .describe("Filters such as 'http_response_status_code=~5..' or 'http_route=/api/v1/prints'"),
+      fn: z.enum(['rate', 'increase', 'delta', 'avg_over_time', 'max_over_time', 'min_over_time', 'quantile']).optional(),
+      quantile: z.number().min(0).max(1).optional(),
+      range: z.string().max(10).optional().describe("The window of fn, such as '5m' (1s to 1h)"),
+      agg: z.enum(['sum', 'avg', 'max', 'min', 'count']).optional(),
+      by: z.array(label).max(BY_MAX).optional().describe('Labels agg groups by (a quantile groups by them too)'),
+      instant: z.boolean().optional(),
+      step: z.string().max(10).optional().describe("The time between points, such as '1m'; core makes it longer when the window needs more than 120"),
+      since,
+      until,
+      limit: z.number().int().min(1).max(SERIES_LIMIT_MAX).optional().describe('At most this many series (20 by default)'),
+    }),
+    risk: 'read',
+    source: "ScadBuddy's metrics, from the cluster's Prometheus API",
+    routes: [],
+    handler: async ({ name, labels, ...query }, { backend }) =>
+      json(
+        await read(
+          'query the metric',
+          client(backend).GET('/api/v1/observability/metrics/{name}/query', {
+            params: { path: { name }, query: { ...query, label: labels } },
           }),
         ),
       ),
