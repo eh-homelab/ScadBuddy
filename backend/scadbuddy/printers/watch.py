@@ -3,7 +3,9 @@ MQTT reports into `PrinterReportStore`, for as long as the connection lasts.
 
 Each merged report is written at most every `write_every` seconds, except one that
 changes what a card shows (``gcode_state``, ``mc_percent``, ``layer_num`` or a tray),
-which is written at once and, once written, announced (``printer.report``). While the
+which is written at once and, once written, announced (``printer.report``). A report still
+waiting when a newer one is in is passed over for it (`latest`), so slow writes do not leave
+the watch writing old reports (#11325). While the
 connection is up (the printer took the login and the subscription, and paho's keepalive,
 `lan.KEEPALIVE`, has not given up on it) and quiet, the row's ``seen_at`` is touched
 every `HEARD_EVERY`, stamped with what the link proves (`LINK_PROOF`); a connect
@@ -50,6 +52,7 @@ import logging
 import time
 import traceback
 import uuid
+from collections import deque
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
@@ -63,6 +66,7 @@ from scadbuddy.camera.models import rtsp_url
 from scadbuddy.core.events import EventBus, PrinterEvent, emit
 from scadbuddy.core.instruments import Counter
 from scadbuddy.crud.client import CrudRefusedError, CrudUnavailableError
+from scadbuddy.filament.capture import tray_projection
 from scadbuddy.printers.lan import KEEPALIVE, LanPrinter
 from scadbuddy.printers.lan_models import LanReport
 from scadbuddy.printers.reports import JobStart, PrinterReportStore
@@ -135,6 +139,38 @@ def raised_at(error: BaseException) -> str | None:
 
 def shown(report: dict[str, Any]) -> tuple[Any, ...]:
     return tuple(report.get(name) for name in SHOWN)
+
+
+def in_order(report: dict[str, Any]) -> tuple[Any, ...]:
+    """What a report shows that a newer one must not hide: a write settles a print's end,
+    nudges its start, books its trays and announces its camera, and an HMS code may be gone
+    from the next report."""
+    return (
+        report.get("subtask_name"),
+        report.get("gcode_state"),
+        report.get("gcode_file"),
+        report.get("hms"),
+        tray_projection(report),
+        rtsp_url(report),
+    )
+
+
+#: What the connection's reader hands the watch: a report, the error that ended the
+#: connection, or None when it closed.
+Item = LanReport | BaseException | None
+
+
+def latest(waiting: deque[Item]) -> Item:
+    """The next of ``waiting``, taken off it with each report it passes over: a report gives
+    way to the one after it while both show the same `in_order`."""
+    item = waiting.popleft()
+    while isinstance(item, LanReport) and waiting:
+        newer = waiting[0]
+        if not isinstance(newer, LanReport) or in_order(newer.print) != in_order(item.print):
+            break
+        item = newer
+        waiting.popleft()
+    return item
 
 
 class WatchActivities:
@@ -211,7 +247,9 @@ class WatchActivities:
         #: URL a printer reports, is announced too. Read before any task starts, so a
         #: cancel while it waits leaves none behind.
         camera = await self._stored_camera(printer_id)
-        queue: asyncio.Queue[LanReport | BaseException | None] = asyncio.Queue()
+        queue: asyncio.Queue[Item] = asyncio.Queue()
+        #: What came off ``queue`` and is not handled yet, oldest first.
+        waiting: deque[Item] = deque()
         connected = asyncio.Event()
 
         async def read() -> None:
@@ -292,7 +330,8 @@ class WatchActivities:
             while True:
                 activity.heartbeat()
                 try:
-                    item = await asyncio.wait_for(queue.get(), HEARD_EVERY)
+                    if not waiting:
+                        waiting.append(await asyncio.wait_for(queue.get(), HEARD_EVERY))
                 except TimeoutError:
                     if owed is not None or pending is not None:
                         await flush(None)
@@ -302,6 +341,9 @@ class WatchActivities:
                         )
                         await self._touch(printer_id, proven)
                     continue
+                while not queue.empty():
+                    waiting.append(queue.get_nowait())
+                item = latest(waiting)
                 if item is None:
                     return
                 if isinstance(item, BaseException):
