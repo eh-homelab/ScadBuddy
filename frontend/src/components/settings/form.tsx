@@ -300,7 +300,9 @@ export function SuggestInput({
               ref={button}
               size="icon-xs"
               aria-label={suggestionsLabel}
-              aria-haspopup="listbox"
+              // It controls the popover, a dialog that holds the listbox: cmdk writes its own id on
+              // CommandList over any id given to it, so the listbox cannot be named here.
+              aria-haspopup="dialog"
               aria-expanded={open}
               aria-controls={open ? listId : undefined}
               disabled={props.disabled}
