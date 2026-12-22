@@ -119,11 +119,17 @@ func (h *harness) invoice() string {
 // file gives invoice id a file of body, kept as an attachment blob on backend.
 func (h *harness) file(id string, body []byte, backend string) (key, sha string) {
 	h.t.Helper()
+	return h.fileOfKind(id, body, backend, "attachment")
+}
+
+// fileOfKind gives invoice id a file whose blob is body, of kind, on backend.
+func (h *harness) fileOfKind(id string, body []byte, backend, kind string) (key, sha string) {
+	h.t.Helper()
 	sum := sha256.Sum256(body)
 	sha = hex.EncodeToString(sum[:])
 	key = "attachment-" + sha
 	h.exec(`INSERT INTO store_blobs (key, sha256, kind, backend, backend_id, size)
-		VALUES ($1, $2, 'attachment', $3, $4, $5)`, key, sha, backend, blobstore.ObjectKey("t", "attachment", sha), len(body))
+		VALUES ($1, $2, $3, $4, $5, $6)`, key, sha, kind, backend, blobstore.ObjectKey("t", kind, sha), len(body))
 	h.exec(`UPDATE invoices SET file_key = $2, file_name = 'invoice.pdf', file_media_type = 'application/pdf',
 		file_size = $3 WHERE id = $1::uuid`, id, key, len(body))
 	return key, sha
@@ -204,6 +210,23 @@ func TestAReadPresignsTheInvoicesFile(t *testing.T) {
 	h.exec(`UPDATE invoices SET file_size = 1 WHERE id = $1::uuid`, id)
 	if got := h.read(h.credential(Caller, "crud.intake"), id, map[string]any{"sha256": sha}); got.body["size"] != float64(len(body)) {
 		t.Fatal(got.body)
+	}
+}
+
+// A piece blob, as the API's multipart upload keeps an invoice's file, names the zip entry
+// that holds the file; the file's own bytes name none.
+func TestAPieceBlobNamesTheEntryThatHoldsTheFile(t *testing.T) {
+	h := newHarness(t)
+	id := h.invoice()
+	_, sha := h.fileOfKind(id, []byte("PK a zip of the invoice"), "s3", "piece")
+	got := h.read(h.credential(Caller, "crud.intake"), id, map[string]any{"sha256": sha})
+	if got.status != http.StatusOK || got.body["entry"] != PieceEntry {
+		t.Fatal(got.status, got.body)
+	}
+	_, sha = h.file(id, []byte("%PDF-1.7 an invoice"), "s3")
+	got = h.read(h.credential(Caller, "crud.intake"), id, map[string]any{"sha256": sha})
+	if _, named := got.body["entry"]; got.status != http.StatusOK || named {
+		t.Fatal(got.status, got.body)
 	}
 }
 
