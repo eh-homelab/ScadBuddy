@@ -834,6 +834,13 @@ func TestStockIsReturnedAndReplaced(t *testing.T) {
 	f.call("inventory.UnitStatus", 200, p("unit_id", third), map[string]any{"status": "retired"})
 	f.refused("inventory.ItemMove", 409, "not_replaceable", p("item_id", nozzle), map[string]any{"kind": "replaced",
 		"replaces_unit_ids": []string{third}})
+	// Lent with a date ahead, a unit is not replaced by a move with no date until then: the replace
+	// would not count as made since it left, so a second one would pass.
+	ahead := id(f.call("inventory.ReceiveUnits", 201, p("item_id", nozzle), map[string]any{"count": 1})["units"].([]any)[0].(map[string]any))
+	f.call("inventory.UnitMove", 200, p("unit_id", ahead), map[string]any{"kind": "lent", "details": map[string]any{"to": "Sam"},
+		"at": time.Now().Add(2 * time.Hour).UTC().Format(time.RFC3339)})
+	f.refused("inventory.ItemMove", 422, "bad_input", p("item_id", nozzle), map[string]any{"kind": "replaced",
+		"replaces_unit_ids": []string{ahead}})
 	// A replaced unit that comes back and leaves again is replaced again, by a move dated after it left.
 	f.call("inventory.UnitStatus", 200, p("unit_id", unit), map[string]any{"status": "in_stock"})
 	f.call("inventory.UnitMove", 200, p("unit_id", unit), map[string]any{"kind": "returned"})

@@ -593,7 +593,8 @@ const replaceableQty = `SELECT (coalesce(sum(-m.qty) FILTER (WHERE m.lot_id = $1
 
 // unitReplaceable judges unit $1 by its newest move (by at, then id), a reversal and the
 // move it names left out: whether that move took the unit out with a configured kind, when
-// it was made, and whether an in move replaced the unit since. A status change writes a move
+// it was made, whether an in move replaced the unit since, and whether the replace's date $2
+// (now when it has none) is before that move. A status change writes a move
 // dated now (SetUnitStatus), so a unit set back in stock, or that left again by a system
 // kind, has a newer move than the configured one it first left with.
 const unitReplaceable = `WITH last AS (
@@ -602,7 +603,8 @@ const unitReplaceable = `WITH last AS (
 	WHERE m.unit_id = $1::uuid AND m.reverses_move_id IS NULL
 	AND NOT EXISTS (SELECT 1 FROM stock_moves r WHERE r.reverses_move_id = m.id)
 	ORDER BY m.at DESC, m.id DESC LIMIT 1)
-	SELECT coalesce((SELECT configured FROM last), false), (SELECT at FROM last),
+	SELECT coalesce((SELECT configured FROM last), false),
+	coalesce((SELECT coalesce($2::timestamptz, clock_timestamp()) < at FROM last), false),
 	EXISTS (SELECT 1 FROM stock_moves m, last WHERE m.replaces_unit_id = $1::uuid AND m.at >= last.at
 		AND NOT EXISTS (SELECT 1 FROM stock_moves r WHERE r.reverses_move_id = m.id))`
 
@@ -740,9 +742,8 @@ func inUnits(ctx context.Context, tx pgx.Tx, item wire.Item, k wire.MoveKind, in
 			if owner != item.ID {
 				return wire.MoveInResult{}, badInput("the unit replaced is another item's: %s", id)
 			}
-			var left, replaced bool
-			var leftAt *time.Time
-			if err := tx.QueryRow(ctx, unitReplaceable, id).Scan(&left, &leftAt, &replaced); err != nil {
+			var left, early, replaced bool
+			if err := tx.QueryRow(ctx, unitReplaceable, id, in.At).Scan(&left, &early, &replaced); err != nil {
 				return wire.MoveInResult{}, err
 			}
 			if slices.Contains(stayInStock, status) {
@@ -755,8 +756,9 @@ func inUnits(ctx context.Context, tx pgx.Tx, item wire.Item, k wire.MoveKind, in
 			if replaced {
 				return wire.MoveInResult{}, moveKindRefused("already_replaced", "a move replaced the unit since it left: "+id)
 			}
-			// Dated before the unit left, the replace would not count as made since, and the unit could be replaced again.
-			if in.At != nil && in.At.Before(*leftAt) {
+			// Dated before the unit left (a move out may be dated ahead), the replace would not count as
+			// made since, and the unit could be replaced again.
+			if early {
 				return wire.MoveInResult{}, badInput("a replacement is dated before the unit it replaces left: %s", id)
 			}
 			r.cost = numeric(costText)
