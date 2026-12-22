@@ -200,7 +200,7 @@ export function SwapPage() {
           setPlace(null)
           if (!left.current) {
             setNotice(`${code} was archived.`)
-            setPhase({ kind: 'spool' })
+            nextBox()
             return
           }
           // A move goes out only after its target is named, so the spool left current has one; its move waits for the person too.
