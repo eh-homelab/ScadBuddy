@@ -455,7 +455,14 @@ the recording.
   and temperature: the value at the start (the newest reading at or before it), the minimum
   and maximum over the print, the mean weighted by how long each value held, and the points,
   at most `MaxPoints` of them (more are averaged over spans of time). Every AMS unit of the
-  printer is listed; which units fed the print is not worked out.
+  printer is listed; which units fed the print is not worked out. A unit is named by the
+  place of its newest reading. A recording whose keep fails is logged and passed over, so the
+  recordings after it are still kept; it is tried again at each pass. A printer merge joins
+  two rows that are the same printer: it moves the gone row's recordings
+  (`printers/store.py` `_repoint_recordings`) and its AMS sensors (`filament/sensors.py`
+  `repoint_printer_sensors`) to the kept row. So a moved recording whose readings were not
+  kept yet is read against both rows' sensors, and a unit that both rows reported is one
+  series of both.
 - **Read.** `GET /api/v1/prints/recordings/{id}/conditions` (Go, area `print-recordings`):
   the heaters, `ams` (null until the pass kept it) and `ams_pending`; 404
   `recording_not_found` for a deleted recording.

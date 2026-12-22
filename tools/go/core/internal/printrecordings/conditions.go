@@ -12,6 +12,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
 	"net/http"
@@ -174,7 +175,8 @@ func RunConditions(ctx context.Context, pool *pgxpool.Pool, o ConditionsOptions)
 
 // KeepConditions keeps the AMS readings of at most batch ended recordings owed them, oldest
 // end first, each in a transaction of its own, and says how many it kept. now is when they
-// were kept.
+// were kept. A recording whose keep fails is logged and passed over, so it holds back none
+// after it; the failures come back joined once the batch is done.
 func KeepConditions(ctx context.Context, pool *pgxpool.Pool, batch int, now time.Time) (int, error) {
 	rows, err := pool.Query(ctx, `SELECT c.recording_id::text
 		FROM print_recording_conditions c JOIN print_recordings r ON r.id = c.recording_id
@@ -188,16 +190,22 @@ func KeepConditions(ctx context.Context, pool *pgxpool.Pool, batch int, now time
 		return 0, err
 	}
 	kept := 0
+	var failed []error
 	for _, id := range owed {
+		if ctx.Err() != nil {
+			return kept, ctx.Err()
+		}
 		done, err := keepOne(ctx, pool, id, now)
 		if err != nil {
-			return kept, err
+			slog.ErrorContext(ctx, "a print recording's conditions could not be kept", "recording_id", id, "error", err.Error())
+			failed = append(failed, fmt.Errorf("recording %s: %w", id, err))
+			continue
 		}
 		if done {
 			kept++
 		}
 	}
-	return kept, nil
+	return kept, errors.Join(failed...)
 }
 
 // keepOne keeps one recording's AMS readings, unless another replica holds its row or has
@@ -277,8 +285,10 @@ func readAMS(ctx context.Context, tx pgx.Tx, printer string, start, end time.Tim
 	}
 	type group struct {
 		unit, place string
-		before      *Point
-		points      []Point
+		// placeAt is when the reading whose sensor named place was taken.
+		placeAt time.Time
+		before  *Point
+		points  []Point
 	}
 	groups := map[key]*group{}
 	var units []int
@@ -299,7 +309,7 @@ func readAMS(ctx context.Context, tx pgx.Tx, printer string, start, end time.Tim
 					units = append(units, k.ams)
 				}
 			}
-			g.unit, g.place = unit, place
+			g.unit, g.place, g.placeAt = unit, place, p.At
 			if p.At.Before(from) {
 				if g.before == nil || p.At.After(g.before.At) {
 					g.before = &p
@@ -317,12 +327,21 @@ func readAMS(ctx context.Context, tx pgx.Tx, printer string, start, end time.Tim
 	out := AMS{From: from, To: end, Units: []Unit{}}
 	for _, id := range units {
 		u := Unit{AmsID: id}
-		for kind, to := range map[string]**Series{"humidity": &u.Humidity, "temperature": &u.Temperature} {
+		// The unit's name is the place of its newest reading, humidity's on a tie: a unit's
+		// sensors can hang off different places (an archived place and its replacement).
+		var namedAt time.Time
+		for _, f := range []struct {
+			kind string
+			to   **Series
+		}{{"humidity", &u.Humidity}, {"temperature", &u.Temperature}} {
+			kind, to := f.kind, f.to
 			g := groups[key{id, kind}]
 			if g == nil {
 				continue
 			}
-			u.Name = g.place
+			if u.Name == "" || g.placeAt.After(namedAt) {
+				u.Name, namedAt = g.place, g.placeAt
+			}
 			points := g.points
 			if g.before != nil {
 				points = append([]Point{{At: from, Value: g.before.Value}}, points...)
