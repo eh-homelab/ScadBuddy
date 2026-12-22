@@ -14,6 +14,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from scadbuddy.api.flows import BUILTIN_GRANT_TOOLS, FLOW_NAMESPACE
+from scadbuddy.core.gitrepo import GitTimeoutError
+from scadbuddy.flows.repository import FlowHistory
 from tests.api.conftest import FakeAgentTools
 from tests.api.test_crud_agent_cost import token
 from tests.api.test_customers import create as create_customer
@@ -482,6 +484,22 @@ def test_the_grant_requests_list_a_requested_grant_until_it_is_decided(
     assert client.post(f"/api/v1/workflow-runs/{asked}/grant/decline").status_code == 200
     assert client.get("/api/v1/flow-grant-requests").json()["runs"] == []
     assert client.get(waiting, headers=token(client)).json() == {"requests": []}
+
+
+def test_the_grant_requests_are_listed_without_names_when_git_times_out(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#11393: only the display names need git, so a git that does not answer costs only them."""
+    asked = started(client, "t1", {"grant": grant({"fn": "queue_print"})}, **AGENT)
+
+    def timed_out(_history: FlowHistory) -> str | None:
+        raise GitTimeoutError("git rev-parse timed out")
+
+    monkeypatch.setattr(FlowHistory, "head", timed_out)
+    listed = client.get("/api/v1/flow-grant-requests")
+    assert listed.status_code == 200, listed.text
+    assert [(r["run_id"], r["display_name"]) for r in listed.json()["runs"]] == [(asked, None)]
+    assert listed.json()["runs_total"] == 1
 
 
 def test_the_push_route_lists_only_requests_young_enough_to_push(

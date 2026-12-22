@@ -11,15 +11,18 @@ it at its own position (``flows/reconcile.py``).
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import logging
 import threading
 import uuid
-from typing import Any
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any, Final
 
 import psycopg
 
 from scadbuddy.core.events import EventBus, FlowChanged, emit
-from scadbuddy.core.gitrepo import GitError, RevisionNotFoundError
+from scadbuddy.core.gitrepo import GitError, GitTimeoutError, RevisionNotFoundError
+from scadbuddy.core.tracing import span
 from scadbuddy.flows.models import (
     Definition,
     DefinitionSummary,
@@ -39,6 +42,16 @@ from scadbuddy.flows.states import FlowStates
 from scadbuddy.flows.store import FlowStore
 
 logger = logging.getLogger(__name__)
+
+#: How long a read waits for the flows' display names; past it, it answers without them.
+#: `GitRepo.timeout` alone does not bound that wait: it covers a git process once it
+#: runs, not the opens of the share's directories before it (`revalidate_dirs`), its
+#: start in one of them, or the wait for a thread.
+DISPLAY_NAMES_TIMEOUT: Final = 5.0
+#: The threads that read display names. A read past its bound keeps its thread until the
+#: share answers, so these are its own, not the loop's default executor: a stalled share
+#: holds no more than these.
+DISPLAY_NAMES_THREADS: Final = 4
 
 
 class FlowHistoryUnavailableError(Exception):
@@ -81,6 +94,9 @@ class FlowDefinitions:
         self._names_head: str | None = None
         self._names: dict[str, str | None] = {}
         self._names_lock = threading.Lock()
+        self._names_readers = ThreadPoolExecutor(
+            max_workers=DISPLAY_NAMES_THREADS, thread_name_prefix="flow-names"
+        )
 
     # -- start ------------------------------------------------------------------
 
@@ -287,15 +303,40 @@ class FlowDefinitions:
         )
 
     async def display_names(self, names: set[str]) -> dict[str, str | None]:
-        """Each flow's display name now (#3186), for the runs that name it."""
-        return await asyncio.to_thread(self._display_names, names)
+        """Each flow's display name now (#3186), for the runs that name it. A name that git
+        does not give within `DISPLAY_NAMES_TIMEOUT` is absent (#11393): the caller answers
+        without it."""
+        if not names:
+            return {}
+        with span("flows.display_names", attributes={"scadbuddy.names": len(names)}) as current:
+            # In this context, so the reader's own spans are children of this one.
+            context = contextvars.copy_context()
+            reading = self._names_readers.submit(context.run, self._display_names, names)
+            try:
+                return await asyncio.wait_for(asyncio.wrap_future(reading), DISPLAY_NAMES_TIMEOUT)
+            except TimeoutError:
+                # A read that never got a thread is taken off the queue; a running one goes
+                # on, and what it reads is cached for the next caller.
+                stage = "queued" if reading.cancel() else "reading"
+                current.set_attribute("scadbuddy.timed_out", stage)
+                logger.warning(
+                    "no flow display names within %gs (%s): answering without them",
+                    DISPLAY_NAMES_TIMEOUT,
+                    stage,
+                )
+                return {}
 
     def _display_names(self, names: set[str]) -> dict[str, str | None]:
         """Read at HEAD, not from the tree, so a details write not yet committed (or
         one whose commit fails) is never cached. Without git, or before the first
-        commit, each is read from the tree as before."""
+        commit, each is read from the tree. A git call that times out ends the read: the
+        tree and the other names are on the same share."""
         try:
-            head = self.history.head()
+            with span("flows.display_names.head"):
+                head = self.history.head()
+        except GitTimeoutError:
+            logger.warning("could not read the flows' HEAD for their display names", exc_info=True)
+            return {}
         except GitError:
             head = None
         if head is None:
@@ -304,11 +345,16 @@ class FlowDefinitions:
             if head != self._names_head:
                 self._names_head, self._names = head, {}
             known = {name: self._names[name] for name in names if name in self._names}
-        found = {
-            name: self.history.details_at(name, head).display_name
-            for name in names
-            if name not in known
-        }
+        found: dict[str, str | None] = {}
+        if missing := names - known.keys():
+            try:
+                with span(
+                    "flows.display_names.details", attributes={"scadbuddy.names": len(missing)}
+                ):
+                    for name in missing:
+                        found[name] = self.history.details_at(name, head).display_name
+            except GitTimeoutError:
+                logger.warning("could not read every flow's display name", exc_info=True)
         # details_at reads a deleted flow's details at the HEAD of the moment, not at
         # `head`, so a commit between the two reads can store a value under the old
         # `head`. That is harmless only because the next read that sees the new HEAD

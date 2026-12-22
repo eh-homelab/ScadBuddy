@@ -12,10 +12,17 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from scadbuddy.core.authorship import AGENT_AUTHOR_NAME, AgentAuthor, authored_as
-from scadbuddy.core.gitrepo import LOCK_NAME, GitError, RevisionNotFoundError, git_env
-from scadbuddy.flows.definitions import FlowDefinitions
+from scadbuddy.core.gitrepo import (
+    LOCK_NAME,
+    GitError,
+    GitTimeoutError,
+    RevisionNotFoundError,
+    git_env,
+)
+from scadbuddy.flows.definitions import DISPLAY_NAMES_THREADS, FlowDefinitions
 from scadbuddy.flows.repository import (
     DETAILS_TRAILER,
     DetailsNotSavedError,
@@ -550,6 +557,91 @@ def test_display_names_are_read_at_head_and_cached_until_it_moves(
     history.set_details("swap", display_name="Renamed")
     assert definitions._display_names({"swap"}) == {"swap": "Renamed"}
     assert reads == ["swap"]
+
+
+async def test_no_names_ask_git_nothing(
+    history: FlowHistory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("git was called")
+
+    monkeypatch.setattr(history, "_run", refuse)
+    assert await _definitions(history).display_names(set()) == {}
+
+
+async def test_a_head_read_that_times_out_gives_no_names_and_never_reads_the_tree(
+    history: FlowHistory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    register(history, "swap", ONE)
+    history.set_details("swap", display_name="Nightly swap")
+    definitions = _definitions(history)
+
+    def timed_out(*_args: Any, **_kwargs: Any) -> Any:
+        raise GitTimeoutError("git rev-parse timed out")
+
+    def refuse(_name: str) -> Any:
+        raise AssertionError("the tree was read")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(history, "_run", timed_out)
+        patched.setattr(history, "details", refuse)
+        assert await definitions.display_names({"swap"}) == {}
+    assert await definitions.display_names({"swap"}) == {"swap": "Nightly swap"}
+
+
+async def test_a_name_whose_git_read_times_out_is_not_cached_as_nameless(
+    history: FlowHistory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    register(history, "swap", ONE)
+    history.set_details("swap", display_name="Nightly swap")
+    definitions = _definitions(history)
+    real = history._run
+
+    def run(*args: str, **kwargs: Any) -> Any:
+        if args[0] == "show":
+            raise GitTimeoutError("git show timed out")
+        return real(*args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(history, "_run", run)
+        assert await definitions.display_names({"swap"}) == {}
+    assert await definitions.display_names({"swap"}) == {"swap": "Nightly swap"}
+
+
+async def test_a_stalled_share_is_waited_for_so_long_and_holds_only_the_readers_threads(
+    history: FlowHistory, monkeypatch: pytest.MonkeyPatch, spans: InMemorySpanExporter
+) -> None:
+    """#11393: a stall before git runs is under no git timeout. Each read answers without
+    names, and reads past the last free thread never start."""
+    register(history, "swap", ONE)
+    history.set_details("swap", display_name="Nightly swap")
+    definitions = _definitions(history)
+    answers = threading.Event()
+    stalled: list[None] = []
+    real = history.revalidate
+
+    def revalidate() -> None:
+        stalled.append(None)
+        assert answers.wait(60)
+        real()
+
+    try:
+        with monkeypatch.context() as patched:
+            patched.setattr(history, "revalidate", revalidate)
+            patched.setattr("scadbuddy.flows.definitions.DISPLAY_NAMES_TIMEOUT", 0.2)
+            for _ in range(DISPLAY_NAMES_THREADS + 2):
+                assert await definitions.display_names({"swap"}) == {}
+            assert len(stalled) == DISPLAY_NAMES_THREADS
+    finally:
+        answers.set()
+    stages = [
+        (span.attributes or {}).get("scadbuddy.timed_out")
+        for span in spans.get_finished_spans()
+        if span.name == "flows.display_names"
+    ]
+    assert stages[-2:] == ["queued", "queued"]
+    assert stages[-3] == "reading"
+    assert await definitions.display_names({"swap"}) == {"swap": "Nightly swap"}
 
 
 def test_the_umask_is_read_without_setting_it(

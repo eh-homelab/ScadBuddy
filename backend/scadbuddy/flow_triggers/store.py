@@ -30,6 +30,7 @@ from psycopg_pool import ConnectionPool
 from pydantic import ValidationError
 
 from scadbuddy.bambuddy.runs import PrintRunStore
+from scadbuddy.core.tracing import traced_thread
 from scadbuddy.flow_triggers.models import (
     EventTiming,
     Fire,
@@ -332,7 +333,9 @@ class TriggerStore:
         """#6399: the triggers whose standing grant waits for a person's decision
         (`requested`, not revoked), the newest request first, at most `limit`, and how many
         there are in all."""
-        return await self._call(self._requested_grant_triggers, limit)
+        return await traced_thread(
+            "flow_triggers.requested_grants", self._requested_grant_triggers, limit
+        )
 
     async def requested_grant_ids(
         self, limit: int, newer_than: datetime
