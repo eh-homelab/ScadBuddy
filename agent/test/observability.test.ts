@@ -34,7 +34,7 @@ const SEARCH = { traces: [], query: '{ }', since: '2026-12-21T11:00:00Z', until:
 
 describe('observability tools', () => {
   it('are read tools with no Python route', () => {
-    for (const name of ['trace_search', 'trace_get', 'log_search']) {
+    for (const name of ['trace_search', 'trace_get', 'log_search', 'metric_list', 'metric_query']) {
       expect(tool(name).risk).toBe('read')
       expect(tool(name).routes).toEqual([])
     }
@@ -93,6 +93,55 @@ describe('observability tools', () => {
     expect(Object.fromEntries(asked!)).toEqual({ service: 'scadbuddy-api', level: 'error', contains: 'timed out', trace_id: 'd305', limit: '3' })
   })
 
+  it('metric_list lists names, or reads one metric with name', async () => {
+    const asked: string[] = []
+    const list = { metrics: [{ name: 'scadbuddy_jobs', type: 'gauge' }], since: '', until: '', more: false }
+    const one = { name: 'scadbuddy_jobs', labels: [], series: 1, sampled: false, since: '', until: '' }
+    server.use(
+      http.get(`${ROUTES}/metrics`, ({ request }) => {
+        asked.push(new URL(request.url).search)
+        return HttpResponse.json(list)
+      }),
+      http.get(`${ROUTES}/metrics/scadbuddy_jobs`, ({ request }) => {
+        asked.push(new URL(request.url).search)
+        return HttpResponse.json(one)
+      }),
+    )
+    expect(firstText(await tool('metric_list').execute({ prefix: 'scadbuddy_', limit: 5 }, ctx()))).toEqual(list)
+    expect(firstText(await tool('metric_list').execute({ name: 'scadbuddy_jobs', service: 'scadbuddy-core' }, ctx()))).toEqual(one)
+    expect(asked).toEqual(['?prefix=scadbuddy_&limit=5', '?service=scadbuddy-core'])
+  })
+
+  it('metric_query passes a label and a by once per value', async () => {
+    let asked: URLSearchParams | undefined
+    const answer = { query: 'q', instant: true, since: '', until: '', series: [], cut_series: 0 }
+    server.use(
+      http.get(`${ROUTES}/metrics/http_server_request_duration_bucket/query`, ({ request }) => {
+        asked = new URL(request.url).searchParams
+        return HttpResponse.json(answer)
+      }),
+    )
+    const got = await tool('metric_query').execute(
+      {
+        name: 'http_server_request_duration_bucket',
+        labels: ['http_route=/api/v1/prints', 'http_response_status_code=~5..'],
+        fn: 'quantile',
+        quantile: 0.95,
+        by: ['job', 'http_route'],
+        instant: true,
+      },
+      ctx(),
+    )
+    expect(firstText(got)).toEqual(answer)
+    expect(asked!.getAll('label')).toEqual(['http_route=/api/v1/prints', 'http_response_status_code=~5..'])
+    expect(asked!.getAll('by')).toEqual(['job', 'http_route'])
+    expect(Object.fromEntries([...asked!].filter(([k]) => k !== 'label' && k !== 'by'))).toEqual({
+      fn: 'quantile',
+      quantile: '0.95',
+      instant: 'true',
+    })
+  })
+
   it('says the area is off on a 404 with no reason', async () => {
     server.use(http.get(`${ROUTES}/logs`, () => HttpResponse.json({ detail: 'Not Found' }, { status: 404 })))
     const err = (await tool('log_search').execute({}, ctx()).catch((e: unknown) => e)) as ToolError
@@ -115,5 +164,7 @@ describe('observability tools', () => {
     await expect(async () => tool('trace_search').execute({ service: 'bambuddy' }, ctx())).rejects.toThrow()
     await expect(async () => tool('trace_search').execute({ attributes: ['=x'] }, ctx())).rejects.toThrow()
     await expect(async () => tool('log_search').execute({ limit: 1001 }, ctx())).rejects.toThrow()
+    await expect(async () => tool('metric_query').execute({ name: 'bad-name' }, ctx())).rejects.toThrow()
+    await expect(async () => tool('metric_query').execute({ name: 'm', labels: ['noop'] }, ctx())).rejects.toThrow()
   })
 })

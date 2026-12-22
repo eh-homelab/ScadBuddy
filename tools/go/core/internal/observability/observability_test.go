@@ -17,7 +17,7 @@ var now = time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
 // userinfo is "<scheme>://<user>:<word>@", built in parts so no URL with a password is written out.
 func userinfo(scheme, user, word string) string { return scheme + "://" + user + ":" + word + "@" }
 
-// store is a fake Tempo or Loki: it records each request and answers with answer.
+// store is a fake Tempo, Loki or Prometheus API: it records each request and answers with answer.
 type store struct {
 	srv  *httptest.Server
 	reqs []*http.Request
