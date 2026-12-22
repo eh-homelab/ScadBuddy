@@ -268,6 +268,29 @@ async def test_a_watch_that_fell_behind_passes_over_no_end_tray_or_fault() -> No
     assert await _written_behind(deltas) == deltas
 
 
+def _tray(remain: int) -> dict[str, Any]:
+    tray = {"id": "0", "tray_type": "PLA", "remain": remain}
+    return {"ams": {"ams": [{"id": "0", "tray": [tray]}]}}
+
+
+@pytest.mark.parametrize(
+    ("before", "during"),
+    [
+        ({"print_error": 0}, {"print_error": 50348044}),
+        ({"task_id": "1"}, {"task_id": "2"}),
+        ({"ipcam": {"rtsp_url": "disable"}}, {"ipcam": {"rtsp_url": "rtsps://192.0.2.1/live"}}),
+        (_tray(80), _tray(79)),
+    ],
+    ids=["print_error", "task_id", "camera", "remain"],
+)
+async def test_a_watch_that_fell_behind_writes_a_change_that_is_gone_again(
+    before: dict[str, Any], during: dict[str, Any]
+) -> None:
+    """#11340: a change that the next report no longer shows is written all the same."""
+    deltas = [_progress(1, **before), _progress(2, **during), _progress(3, **before)]
+    assert await _written_behind(deltas) == deltas
+
+
 def test_a_closed_connection_ends_the_watch_after_the_report_before_it() -> None:
     old, new = (
         LanReport(serial="01P00A000000001", received_at=datetime.now(UTC), print=_progress(n))
