@@ -915,7 +915,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   The export also states the printer's own nozzles and AMS units
   (`bambuddy/machine_state.py`); a print's file does not (`tests/api/test_printer_export.py` `test_the_file_a_print_slices_keeps_its_own_nozzle_stats`). With `SCADBUDDY_TEST_BAMBU_STUDIO` naming a Bambu Studio CLI
   (a program that takes its arguments), `tests/api/test_printer_export.py`
-  `test_bambu_studio_slices_every_plate_of_an_export` slices real exports with it.
+  `test_bambu_studio_slices_every_plate_of_an_export` slices real exports with it;
+  `ci.yml`'s `backend-pytest` names the test image's `/opt/bambu-studio/AppRun` (#10227).
   `process_values.py` `applied_to_copy` applies the filament presets' process
   values to a copy; the slice's prepare and that export both call it.
   What a native slice keeps of a file: `--load-settings` (ScadBuddy's process preset)
