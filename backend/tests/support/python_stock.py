@@ -553,7 +553,7 @@ class StockStore:
                         conn,
                         item_id=unit["item_id"],
                         unit_id=unit_id,
-                        kind="return" if now_in else _LEAVES[status],  # type: ignore[arg-type]
+                        kind="return" if now_in else _LEAVES[status],
                         qty=Decimal(1 if now_in else -1),
                         unit_cost=unit["cost_minor"],
                         cost_unknown=unit["cost_unknown"],

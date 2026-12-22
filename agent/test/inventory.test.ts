@@ -91,6 +91,20 @@ describe('inventory tools', () => {
       inventory_move_list: ['read', ['GET /api/v1/inventory/moves']],
       inventory_move_use: ['write', ['POST /api/v1/inventory/items/{item_id}/use']],
       inventory_move_count: ['write', ['POST /api/v1/inventory/items/{item_id}/count', 'POST /api/v1/inventory/lots/{lot_id}/adjust']],
+      inventory_move_kind_list: ['read', ['GET /api/v1/inventory/move-kinds', 'GET /api/v1/inventory/move-kinds/{move_kind_id}']],
+      inventory_move_kind_upsert: [
+        'write',
+        [
+          'POST /api/v1/inventory/move-kinds',
+          'PATCH /api/v1/inventory/move-kinds/{move_kind_id}',
+          'POST /api/v1/inventory/move-kinds/{move_kind_id}/archive',
+          'POST /api/v1/inventory/move-kinds/{move_kind_id}/restore',
+        ],
+      ],
+      inventory_move_record: [
+        'write',
+        ['POST /api/v1/inventory/lots/{lot_id}/moves', 'POST /api/v1/inventory/units/{unit_id}/moves', 'POST /api/v1/inventory/items/{item_id}/moves'],
+      ],
     }
     const names = ALL_TOOLS.filter((t) => t.name.startsWith('inventory_')).map((t) => t.name)
     expect(names.sort()).toEqual(Object.keys(expected).sort())
@@ -434,6 +448,44 @@ describe('inventory tools', () => {
     await runTool(tool('inventory_item_archive'), { item_id: ITEM }, ctx())
     await runTool(tool('inventory_item_archive'), { item_id: ITEM, restore: true }, ctx())
     expect(calls).toEqual(['archive', 'restore'])
+  })
+
+  it('records a move of a configured kind on the lot, the unit or the item it names, with that route\'s body', async () => {
+    const posts: [string, unknown][] = []
+    const keep = (where: string) => async ({ request }: { request: Request }) => (posts.push([where, await request.json()]), HttpResponse.json({ lot: null, unit: null, units: [], moves: [] }))
+    server.use(
+      http.post(`${INV}/lots/${LOT}/moves`, keep('lot')),
+      http.post(`${INV}/units/${UNIT}/moves`, keep('unit')),
+      http.post(`${INV}/items/${ITEM}/moves`, keep('item')),
+    )
+    const details = { reference: 'RMA-1', outcome: 'replacement' }
+    await runTool(tool('inventory_move_record'), { kind: 'returned', lot_id: LOT, qty: '8', details }, ctx())
+    await runTool(tool('inventory_move_record'), { kind: 'returned', unit_id: UNIT, note: 'back to the supplier' }, ctx())
+    await runTool(tool('inventory_move_record'), { kind: 'replaced', item_id: ITEM, replaces_unit_ids: [UNIT], at: '2026-12-01T10:00:00Z' }, ctx())
+    expect(posts).toEqual([
+      ['lot', { kind: 'returned', qty: '8', details }],
+      ['unit', { kind: 'returned', note: 'back to the supplier' }],
+      ['item', { kind: 'replaced', at: '2026-12-01T10:00:00Z', replaces_unit_ids: [UNIT] }],
+    ])
+    for (const input of [
+      { kind: 'returned', unit_id: UNIT, qty: '1' },
+      { kind: 'returned', lot_id: LOT, count: 2 },
+      { kind: 'returned', lot_id: LOT, unit_id: UNIT },
+    ]) {
+      const err = await tool('inventory_move_record').execute(input, ctx()).catch((e: unknown) => e)
+      expect(err, JSON.stringify(input)).toBeInstanceOf(ToolError)
+    }
+    expect(posts).toHaveLength(3)
+  })
+
+  it('adds a kind of move with its id and effect, and never changes an effect', async () => {
+    const bodies: unknown[] = []
+    server.use(http.post(`${INV}/move-kinds`, async ({ request }) => (bodies.push(await request.json()), HttpResponse.json({ id: 'lent_out' }))))
+    const fields = { label: 'Lent out', effect: 'out', tracking: ['unit'], unit_status: 'lent_out' }
+    await runTool(tool('inventory_move_kind_upsert'), { move_kind_id: 'lent_out', create: true, fields }, ctx())
+    expect(bodies).toEqual([{ id: 'lent_out', label: 'Lent out', effect: 'out', tracking: ['unit'], unit_status: 'lent_out' }])
+    const err = await tool('inventory_move_kind_upsert').execute({ move_kind_id: 'lent_out', fields: { effect: 'in' } }, ctx()).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(ToolError)
   })
 
   it("moves an item to another kind with the kind in the body", async () => {

@@ -714,6 +714,123 @@ func TestALotBreaksDown(t *testing.T) {
 		"contents": []any{map[string]any{"item_id": part, "qty": "1"}}})
 }
 
+// sameTime says whether v is a time text of the instant want.
+func sameTime(v any, want string) bool {
+	got, err := time.Parse(time.RFC3339Nano, str(v))
+	w, _ := time.Parse(time.RFC3339, want)
+	return err == nil && got.Equal(w)
+}
+
+// Stock goes back to its supplier and comes back replaced, at the cost it went out at, and
+// a kind of move is made, edited and archived at runtime (#7925).
+func TestStockIsReturnedAndReplaced(t *testing.T) {
+	f := newFixture(t)
+	listed := f.read("/move-kinds", 200)
+	f.keep("MoveKindList", mustJSON(t, listed))
+	if s := fmt.Sprint(listed["kinds"]); !strings.Contains(s, "returned") || !strings.Contains(s, "replaced") {
+		t.Fatalf("%v", listed)
+	}
+
+	// A lot: 2 of 10 go back for a refund, and 2 come back to replace them.
+	tape := item(f, "general_consumable", "Kapton tape")
+	lot := f.call("inventory.ReceiveLot", 201, p("item_id", tape), map[string]any{"qty": "10", "unit_cost_minor": "250"})
+	out := f.call("inventory.LotMove", 200, p("lot_id", id(lot)), map[string]any{"kind": "returned", "qty": "2",
+		"note": "Torn", "details": map[string]any{"reference": "RMA-7", "outcome": "replacement"}})
+	m := out["move"].(map[string]any)
+	if m["kind"] != "returned" || m["qty"] != "-2" || m["unit_cost_minor"] != "250" || out["lot"].(map[string]any)["on_hand"] != "8" ||
+		m["details"].(map[string]any)["reference"] != "RMA-7" {
+		t.Fatalf("%v", out)
+	}
+	in := f.call("inventory.ItemMove", 201, p("item_id", tape), map[string]any{"kind": "replaced", "qty": "2",
+		"replaces_lot_id": id(lot), "details": map[string]any{"reference": "RMA-7"}})
+	back := in["lot"].(map[string]any)
+	if back["origin"] != "move" || back["unit_cost_minor"] != "250" || back["cost_unknown"] != false ||
+		in["moves"].([]any)[0].(map[string]any)["replaces_lot_id"] != id(lot) {
+		t.Fatalf("%v", in)
+	}
+	f.refused("inventory.LotMove", 422, "bad_quantity", p("lot_id", id(lot)), map[string]any{"kind": "returned", "qty": "9"})
+	f.refused("inventory.LotMove", 422, "bad_move_details", p("lot_id", id(lot)), map[string]any{"kind": "returned",
+		"details": map[string]any{"outcome": "store credit"}})
+	f.refused("inventory.LotMove", 422, "bad_move_details", p("lot_id", id(lot)), map[string]any{"kind": "returned",
+		"details": map[string]any{"colour": "red"}})
+	// The built-in kind's schema: an outcome it does not list, and a supplier that is no uuid.
+	f.refused("inventory.LotMove", 422, "bad_move_details", p("lot_id", id(lot)), map[string]any{"kind": "returned",
+		"details": map[string]any{"outcome": "other"}})
+	f.refused("inventory.LotMove", 422, "bad_move_details", p("lot_id", id(lot)), map[string]any{"kind": "returned",
+		"details": map[string]any{"supplier_id": "not-a-uuid"}})
+	f.refused("inventory.LotMove", 409, "wrong_effect", p("lot_id", id(lot)), map[string]any{"kind": "replaced"})
+	f.refused("inventory.LotMove", 409, "move_kind_system", p("lot_id", id(lot)), map[string]any{"kind": "scrap"})
+	f.refused("inventory.LotMove", 404, "move_kind_not_found", p("lot_id", id(lot)), map[string]any{"kind": "lost"})
+	past := "2020-01-01T00:00:00Z"
+	f.refused("inventory.LotMove", 422, "bad_input", p("lot_id", id(lot)), map[string]any{"kind": "returned", "at": past})
+
+	// A unit: it goes back, takes the status returned, and its replacement takes its cost.
+	nozzle := item(f, "nozzle", "0.6 hardened")
+	units := f.call("inventory.ReceiveUnits", 201, p("item_id", nozzle), map[string]any{"count": 1, "cost_minor": "1800",
+		"received_at": "2026-12-01T10:00:00Z"})["units"].([]any)
+	unit := id(units[0].(map[string]any))
+	sent := f.call("inventory.UnitMove", 200, p("unit_id", unit), map[string]any{"kind": "returned",
+		"at": "2026-12-03T10:00:00Z", "details": map[string]any{"outcome": "replacement"}})
+	if sent["unit"].(map[string]any)["status"] != "returned" || !sameTime(sent["move"].(map[string]any)["at"], "2026-12-03T10:00:00Z") {
+		t.Fatalf("%v", sent)
+	}
+	f.refused("inventory.UnitMove", 409, "unit_not_in_stock", p("unit_id", unit), map[string]any{"kind": "returned"})
+	swap := f.call("inventory.ItemMove", 201, p("item_id", nozzle), map[string]any{"kind": "replaced",
+		"replaces_unit_ids": []string{unit}, "at": "2026-12-10T10:00:00Z"})
+	nu := swap["units"].([]any)[0].(map[string]any)
+	if nu["cost_minor"] != "1800" || nu["origin"] != "move" || !sameTime(nu["received_at"], "2026-12-10T10:00:00Z") ||
+		swap["moves"].([]any)[0].(map[string]any)["replaces_unit_id"] != unit {
+		t.Fatalf("%v", swap)
+	}
+
+	// A kind made at runtime, with a status of its own; edited, then archived.
+	made := f.call("inventory.MoveKindCreate", 201, nil, map[string]any{"id": "lent", "label": "Lent out", "effect": "out",
+		"tracking": []string{"unit"}, "unit_status": "lent", "unit_status_label": "Lent",
+		"fields": map[string]any{"type": "object", "properties": map[string]any{"to": map[string]any{"type": "string"}},
+			"required": []string{"to"}}})
+	if made["unit_status"] != "lent" || made["builtin"] != false {
+		t.Fatalf("%v", made)
+	}
+	f.refused("inventory.MoveKindCreate", 409, "move_kind_exists", nil, map[string]any{"id": "lent", "label": "Lent",
+		"effect": "out", "tracking": []string{"lot"}})
+	f.refused("inventory.MoveKindCreate", 422, "bad_input", nil, map[string]any{"id": "gone", "label": "Gone", "effect": "out"})
+	// A unit status on a kind that tracks no units is refused, an in kind's and an out kind's alike.
+	for _, effect := range []string{"in", "out"} {
+		f.refused("inventory.MoveKindCreate", 422, "bad_input", nil, map[string]any{"id": "lots_" + effect, "label": "Lots",
+			"effect": effect, "tracking": []string{"lot"}, "unit_status": "returned"})
+	}
+	f.refused("inventory.LotMove", 409, "move_kind_not_applicable", p("lot_id", id(lot)), map[string]any{"kind": "lent"})
+	other := id(f.call("inventory.ReceiveUnits", 201, p("item_id", nozzle), map[string]any{"count": 1})["units"].([]any)[0].(map[string]any))
+	f.refused("inventory.UnitMove", 422, "bad_move_details", p("unit_id", other), map[string]any{"kind": "lent"})
+	if got := f.call("inventory.UnitMove", 200, p("unit_id", other), map[string]any{"kind": "lent",
+		"details": map[string]any{"to": "Sam"}}); got["unit"].(map[string]any)["status"] != "lent" {
+		t.Fatalf("%v", got)
+	}
+	if got := f.call("inventory.MoveKindUpdate", 200, p("move_kind_id", "lent"), map[string]any{"label": "Loaned"}); got["label"] != "Loaned" {
+		t.Fatalf("%v", got)
+	}
+	// fields null keeps the kind's fields, as a create with none does.
+	if got := f.call("inventory.MoveKindUpdate", 200, p("move_kind_id", "lent"), map[string]any{"fields": nil}); !strings.Contains(fmt.Sprint(got["fields"]), "to") {
+		t.Fatalf("%v", got)
+	}
+	f.refused("inventory.MoveKindUpdate", 422, "bad_input", p("move_kind_id", "lent"), map[string]any{"tracking": []string{"lot"},
+		"unit_status": "lent"})
+	f.refused("inventory.MoveKindUpdate", 409, "move_kind_system", p("move_kind_id", "use"), map[string]any{"label": "Taken"})
+	if got := f.call("inventory.MoveKindArchive", 200, p("move_kind_id", "lent"), nil); got["archived_at"] == nil {
+		t.Fatalf("%v", got)
+	}
+	f.refused("inventory.UnitMove", 409, "move_kind_archived", p("unit_id", other), map[string]any{"kind": "lent"})
+	if got := f.read("/move-kinds", 200); strings.Contains(fmt.Sprint(got["kinds"]), "Loaned") {
+		t.Fatalf("%v", got)
+	}
+	if got := f.call("inventory.MoveKindRestore", 200, p("move_kind_id", "lent"), nil); got["archived_at"] != nil {
+		t.Fatalf("%v", got)
+	}
+	if got := f.read("/move-kinds/lent", 200); got["label"] != "Loaned" {
+		t.Fatalf("%v", got)
+	}
+}
+
 func TestItemRefusals(t *testing.T) {
 	f := newFixture(t)
 	item(f, "hardware", "M3 bolt")
@@ -836,6 +953,7 @@ func TestTheAnswersMatchTheirGoldenFiles(t *testing.T) {
 		func(t *testing.T) *fixture { return golden(t, TestATermIsReceivedAsAUnit) },
 		func(t *testing.T) *fixture { return golden(t, TestALotBreaksDown) },
 		func(t *testing.T) *fixture { return golden(t, TestAnItemsKindChanges) },
+		func(t *testing.T) *fixture { return golden(t, TestStockIsReturnedAndReplaced) },
 	} {
 		for k, v := range run(t).answers {
 			if _, ok := all[k]; !ok {
@@ -844,7 +962,8 @@ func TestTheAnswersMatchTheirGoldenFiles(t *testing.T) {
 		}
 	}
 	want := []string{"ItemKind", "KindList", "Item", "ItemList", "Lot", "LotList", "Unit", "UnitList", "MoveList", "KindSchema", "RecostResult", "ItemCreateMissingProperties", "ItemCreateBadPropertyValue", "KindCreateMadeID"}
-	for _, n := range k1Names {
+	want = append(want, "MoveKindList")
+	for _, n := range slices.Concat(k1Names, moveKindNames) {
 		want = append(want, strings.TrimPrefix(n, "inventory."))
 	}
 	matchGolden(t, filepath.Join("testdata", "answers"), want, all)

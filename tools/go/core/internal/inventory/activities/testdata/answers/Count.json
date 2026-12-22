@@ -10,6 +10,7 @@
       "amount_minor": "-24",
       "at": "2026-11-26T12:00:00Z",
       "cost_unknown": false,
+      "details": {},
       "entity_id": null,
       "id": "00000000-0000-4000-8000-000000000001",
       "item_id": "00000000-0000-4000-8000-000000000002",
@@ -22,6 +23,8 @@
       "production_run_id": null,
       "qty": "-3",
       "reason": "stocktake",
+      "replaces_lot_id": null,
+      "replaces_unit_id": null,
       "reverses_move_id": null,
       "unit_cost_minor": "8",
       "unit_id": null
