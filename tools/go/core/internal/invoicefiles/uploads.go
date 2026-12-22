@@ -313,7 +313,12 @@ func positiveInt(v any) (int64, bool) {
 		if i, ok := parseInt(v.String()); ok {
 			n = i
 		} else if f, err := v.Float64(); err == nil && f == math.Trunc(f) {
-			n = int64(min(f, math.MaxInt64))
+			// float64(math.MaxInt64) is 2^63, one past int64: converted, it would overflow.
+			if f >= math.MaxInt64 {
+				n = math.MaxInt64
+			} else {
+				n = int64(f)
+			}
 		}
 	case string:
 		n, _ = parseInt(strings.TrimSpace(v))

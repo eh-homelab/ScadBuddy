@@ -1,5 +1,6 @@
 import { HttpResponse, http } from 'msw'
 import { newId } from '../newId'
+import { mockSettings } from '../handlers'
 import { LINE_INVOICES_MAX } from '../../api/purchasing'
 import type { components } from '../../api/schema'
 import { addDecimals, cmpDecimals, divDecimal, fromScaled, mulDecimal, mulDecimals, roundDecimal, subDecimals, toScaled } from '../../lib/decimal'
@@ -1416,7 +1417,13 @@ export const handlers = [
     const type = body.media_type ?? ''
     if (!['application/pdf', 'image/jpeg', 'image/png', 'image/webp'].includes(type)) return problem(415, 'file_not_supported', "an invoice's file is a PDF, or a JPEG, PNG or WebP photo", { reason: 'file_not_supported' })
     if (!body.size) return problem(422, 'file_empty', 'the file is empty', { reason: 'file_empty' })
-    if (body.size > 32 << 20) return problem(413, 'upload_too_large', 'the file is larger than 32 MiB', { reason: 'upload_too_large' })
+    // core's cap: the smaller of `FileMax` and the setting media_upload_max_bytes (`fileLimit`).
+    const fileMax = 32 << 20
+    const limit = Math.min(fileMax, mockSettings().media_upload_max_bytes)
+    if (body.size > limit) {
+      const detail = `the file is ${body.size} bytes; an invoice's file is at most ${limit}${limit < fileMax ? ' (media_upload_max_bytes in Settings)' : ''}`
+      return problem(413, 'upload_too_large', detail, { reason: 'upload_too_large' })
+    }
     const id = newId()
     state.fileUploads.set(id, { invoiceId: String(params.id), name: body.name || 'file', size: body.size, sha256: body.sha256 ?? '', type, put: null, committed: null })
     return HttpResponse.json({
