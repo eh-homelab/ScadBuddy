@@ -154,10 +154,18 @@ func unitStatus(ctx context.Context, tx pgx.Tx, id string, label *string, fallba
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() == 0 {
-		return badInput("the unit status %s is built in; its label is not changed", id)
+	if tag.RowsAffected() > 0 {
+		return nil
 	}
-	return nil
+	// A built-in status: its own label sent again changes nothing.
+	var stored string
+	if err := tx.QueryRow(ctx, `SELECT label FROM stock_unit_statuses WHERE id = $1`, id).Scan(&stored); err != nil {
+		return err
+	}
+	if stored == *label {
+		return nil
+	}
+	return badInput("the unit status %s is built in; its label is not changed", id)
 }
 
 // noUnitStatus is the refusal of a unit status on a kind that tracks no units.

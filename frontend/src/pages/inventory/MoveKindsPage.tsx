@@ -148,6 +148,9 @@ function KindForm({ kind, itemKinds, statuses, onDone, onCancel }: { kind?: Stoc
   const [error, setError] = useState<string | null>(null)
   const asksStatus = effect === 'out' && tracking.includes('unit')
   const newId = idFrom(label)
+  const typedStatus = asksStatus && status === NEW_STATUS ? idFrom(statusLabel || label) : ''
+  // A typed status whose id a status has already is that status, kept as it is labelled.
+  const existingStatus = statuses.find((one) => one.id === typedStatus)
 
   function toggle<T>(list: T[], one: T, on: boolean): T[] {
     return on ? [...list, one] : list.filter((x) => x !== one)
@@ -167,7 +170,7 @@ function KindForm({ kind, itemKinds, statuses, onDone, onCancel }: { kind?: Stoc
       kind_ids: kindIds.length ? kindIds : null,
       fields: schemaOf(kind?.fields ?? {}, rows),
       ...(unitStatus ? { unit_status: unitStatus } : {}),
-      ...(asksStatus && status === NEW_STATUS ? { unit_status_label: (statusLabel || label).trim() } : {}),
+      ...(typedStatus && !existingStatus ? { unit_status_label: (statusLabel || label).trim() } : {}),
     }
     setError(null)
     try {
@@ -245,6 +248,7 @@ function KindForm({ kind, itemKinds, statuses, onDone, onCancel }: { kind?: Stoc
           <div className="flex flex-col gap-1">
             <Label htmlFor={`${id}-status-label`}>New status</Label>
             <Input id={`${id}-status-label`} value={statusLabel} placeholder={label} onChange={(e) => setStatusLabel(e.target.value)} className="w-40" />
+            {existingStatus && <p className="text-muted-foreground">A unit becomes the status {existingStatus.label}, which exists.</p>}
           </div>
         )}
       </div>

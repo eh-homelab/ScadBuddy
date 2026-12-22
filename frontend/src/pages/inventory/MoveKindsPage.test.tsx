@@ -52,6 +52,21 @@ describe('MoveKindsPage (#7925)', () => {
     expect(row(await kindList(), 'Lent out')).toHaveTextContent('a unit becomes Lent out')
   })
 
+  it('adds a kind named like a status that exists with that status, and sends no label for it', async () => {
+    const { user } = renderPage(<MoveKindsPage />)
+    await kindList()
+    await user.click(screen.getByRole('button', { name: 'Add kind of move' }))
+    const form = screen.getByRole('form', { name: 'Add a kind of move' })
+    await user.type(within(form).getByLabelText('Name'), 'Sold')
+    expect(within(form).getByText('A unit becomes the status Sold, which exists.')).toBeInTheDocument()
+    await user.click(within(form).getByRole('button', { name: 'Add kind of move' }))
+    await waitFor(() => expect(screen.queryByRole('form', { name: 'Add a kind of move' })).toBeNull())
+    const [sent] = bodyOf('createMoveKind') as Record<string, unknown>[]
+    expect(sent).toMatchObject({ id: 'sold', unit_status: 'sold' })
+    expect(sent).not.toHaveProperty('unit_status_label')
+    expect(row(await kindList(), 'Sold')).toHaveTextContent('a unit becomes Sold')
+  })
+
   it('edits a kind without its effect, and gives it a status it already has', async () => {
     const { user } = renderPage(<MoveKindsPage />)
     await kindList()

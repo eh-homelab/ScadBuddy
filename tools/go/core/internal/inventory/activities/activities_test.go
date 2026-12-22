@@ -871,6 +871,23 @@ func TestStockIsReturnedAndReplaced(t *testing.T) {
 	}
 	f.refused("inventory.MoveKindUpdate", 422, "bad_input", p("move_kind_id", "lent"), map[string]any{"unit_status": "retired",
 		"unit_status_label": "Gone"})
+	// A built-in status's own label sent again changes nothing, on a patch and a create.
+	f.call("inventory.MoveKindUpdate", 200, p("move_kind_id", "lent"), map[string]any{"unit_status": "retired",
+		"unit_status_label": "Retired"})
+	f.call("inventory.MoveKindCreate", 201, nil, map[string]any{"id": "retire_unit", "label": "Retire", "effect": "out",
+		"tracking": []string{"unit"}, "unit_status": "retired", "unit_status_label": "Retired"})
+	f.refused("inventory.MoveKindCreate", 422, "bad_input", nil, map[string]any{"id": "retire_twice", "label": "Retire",
+		"effect": "out", "tracking": []string{"unit"}, "unit_status": "retired", "unit_status_label": "Gone"})
+	// A create renames a status that exists, and refuses a label with no status.
+	f.call("inventory.MoveKindCreate", 201, nil, map[string]any{"id": "loan", "label": "Loan", "effect": "out",
+		"tracking": []string{"unit"}, "unit_status": "lent", "unit_status_label": "Loaned out"})
+	statuses = f.read("/move-kinds", 200)["statuses"].([]any)
+	if i := slices.IndexFunc(statuses, func(s any) bool { return s.(map[string]any)["id"] == "lent" }); i < 0 ||
+		statuses[i].(map[string]any)["label"] != "Loaned out" {
+		t.Fatalf("%v", statuses)
+	}
+	f.refused("inventory.MoveKindCreate", 422, "bad_input", nil, map[string]any{"id": "found", "label": "Found",
+		"effect": "in", "tracking": []string{"lot"}, "unit_status_label": "Found"})
 	if got := f.call("inventory.MoveKindArchive", 200, p("move_kind_id", "lent"), nil); got["archived_at"] == nil {
 		t.Fatalf("%v", got)
 	}
