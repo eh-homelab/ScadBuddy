@@ -1391,7 +1391,9 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 COPY --link --from=slicer-dist /opt/bambu-studio /opt/bambu-studio
 RUN [ "$TARGETARCH" != amd64 ] \
-    || { count="$(HOME=/tmp /opt/bambu-studio/AppRun --help 2>&1 | grep -c -- '--slice')" \
+    || { HOME=/tmp /opt/bambu-studio/AppRun --help > /tmp/bambu-studio-help.txt 2>&1 \
+         && count="$(grep -c -- '--slice' /tmp/bambu-studio-help.txt)" \
+         && rm /tmp/bambu-studio-help.txt \
          && echo "AppRun --help names --slice on ${count} line(s)" \
          && test "$count" -ge 1; }
 # The MediaMTX configs the camera e2e runs (tests/camera/test_e2e_mediamtx.py `DEPLOY`).
