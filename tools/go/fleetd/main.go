@@ -86,6 +86,8 @@ type config struct {
 	NoTmux bool
 	// Pprof is the loopback address that serves net/http/pprof; empty serves nothing.
 	Pprof string
+	// Sessions are the session ids archive and unarchive take.
+	Sessions []string
 }
 
 func defaultConfigDir() string {
@@ -127,6 +129,8 @@ const usage = `fleetd keeps ScadBuddy's fleet session registry up to date for th
 
   fleetd run  [--api <url>] [--token-file <file>] [--config-dir <dir>]... [--interval 10s] [--refresh 5m] [--backfill-rate <bytes/s>] [--backfill-commits <n/min>] [--tmp-root <dir>] [--no-upload] [--otel-endpoint <url>] [--no-telemetry] [--update-interval 15m] [--no-update] [--state-dir <dir>] [--no-rotate] [--no-tmux] [--pprof 127.0.0.1:6061]
   fleetd scan [--config-dir <dir>]...
+  fleetd archive [--api <url>] [--token-file <file>] <session-id>...
+  fleetd unarchive [--api <url>] [--token-file <file>] <session-id>...
   fleetd version
 
 run sends the machine and its live sessions every --interval and on each change in
@@ -146,14 +150,21 @@ run also runs the tmux commands a person asks for on the Fleet page (a new Claud
 in tmux, or text typed into a session's tmux pane), and types /remote-control into a rotated
 dir's tmux sessions while core's settings allow it, unless --no-tmux is given.
 scan prints what run would send, as JSON, and sends nothing.
+archive sets ScadBuddy's archive mark on this machine's sessions, by the session ids scan
+prints, and unarchive clears it. A session that still runs is not archived. The mark is
+ScadBuddy's own: it does not archive the session on claude.ai or in the Claude app.
 `
 
 func newFlagSet(cmd string, cfg *config, dirs *stringList) *flag.FlagSet {
 	set := flag.NewFlagSet("fleetd "+cmd, flag.ContinueOnError)
-	set.Var(dirs, "config-dir", "a Claude Code config dir to watch; repeat for more (default $CLAUDE_CONFIG_DIR, else ~/.claude)")
-	if cmd == "run" {
+	if cmd == "run" || cmd == "scan" {
+		set.Var(dirs, "config-dir", "a Claude Code config dir to watch; repeat for more (default $CLAUDE_CONFIG_DIR, else ~/.claude)")
+	}
+	if cmd != "scan" {
 		set.StringVar(&cfg.API, "api", defaultAPI(), "ScadBuddy's API root, like https://host/api/v1 (default $FLEETD_API, else "+DefaultAPI+")")
 		set.StringVar(&cfg.TokenFile, "token-file", os.Getenv("FLEETD_TOKEN_FILE"), "a file holding a personal access token of scope fleet from ScadBuddy's Settings › Access & security › Tokens, read again for each request (default $FLEETD_TOKEN_FILE)")
+	}
+	if cmd == "run" {
 		set.DurationVar(&cfg.Interval, "interval", defaultInterval, "how often to scan")
 		set.DurationVar(&cfg.Refresh, "refresh", defaultRefresh, "how often to send every live row again, changed or not, except a row core refused with 422, which waits until it changes")
 		set.Int64Var(&cfg.BackfillRate, "backfill-rate", upload.DefaultRate, "bytes a second for uploading ended sessions' files; 0 is no cap (live sessions are never capped)")
@@ -175,7 +186,7 @@ func newFlagSet(cmd string, cfg *config, dirs *stringList) *flag.FlagSet {
 func parse(args []string, stderr io.Writer) (config, error) {
 	var cfg config
 	if len(args) == 0 {
-		return cfg, errors.New("no command: run, scan or version")
+		return cfg, errors.New("no command: run, scan, archive, unarchive or version")
 	}
 	cfg.Command = args[0]
 	switch cfg.Command {
@@ -184,15 +195,18 @@ func parse(args []string, stderr io.Writer) (config, error) {
 		return cfg, flag.ErrHelp
 	case "version":
 		return cfg, nil
-	case "run", "scan":
+	case "run", "scan", "archive", "unarchive":
 	default:
-		return cfg, fmt.Errorf("unknown command %q: run, scan or version", cfg.Command)
+		return cfg, fmt.Errorf("unknown command %q: run, scan, archive, unarchive or version", cfg.Command)
 	}
 	var dirs stringList
 	set := newFlagSet(cfg.Command, &cfg, &dirs)
 	set.SetOutput(stderr)
 	if err := set.Parse(args[1:]); err != nil {
 		return cfg, err
+	}
+	if cfg.Command == "archive" || cfg.Command == "unarchive" {
+		return cfg, checkArchive(&cfg, set.Args())
 	}
 	if set.NArg() > 0 {
 		return cfg, fmt.Errorf("unexpected argument %q", set.Arg(0))
@@ -345,6 +359,8 @@ func realMain(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		return 0
+	case "archive", "unarchive":
+		return archive(cfg, stdout, stderr)
 	}
 	return run(cfg, stderr)
 }

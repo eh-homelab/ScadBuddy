@@ -383,7 +383,10 @@ to a working one. a lease should be optional"):
   (`docs/security/trust-boundaries.md`).
 - ScadBuddy keeps its own archive mark on the row (`archived_at`), which a person sets and
   clears; Claude Code writes none on the machine (`~/.claude` diffed before and after an archive,
-  2026-11-28), and the service neither sends nor reads it.
+  2026-11-28). Since #11410 the machine's own service sets and clears it too, when asked
+  (`fleetd archive` and `fleetd unarchive`), and a session that still runs is not archived. The
+  service's scans neither send nor read it, and it does not archive the session on claude.ai:
+  Claude Code 2.1.356 has no supported way for a machine to do that (#11410 lists what was checked).
 
 ### 6.5 The reset parser
 

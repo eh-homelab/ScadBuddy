@@ -577,7 +577,7 @@ type host struct {
 	Live bool `json:"live"`
 	// ContinuedInSessionID is the session this one continued in (a continued-in entry).
 	ContinuedInSessionID *string `json:"continued_in_session_id"`
-	// ArchivedAt is ScadBuddy's own archive mark, which a person sets; null when not archived.
+	// ArchivedAt is ScadBuddy's own archive mark, which a person or `fleetd archive` sets; null when not archived.
 	ArchivedAt *crud.Time `json:"archived_at"`
 	CreatedAt  wire.Time  `json:"created_at"`
 	UpdatedAt  wire.Time  `json:"updated_at"`

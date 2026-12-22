@@ -963,7 +963,13 @@ A caller of the class `person` (anyone else is 403 `not_a_person`, in every mode
 sets and clears the archive mark, `PUT /api/v1/fleet/machines/{machine_id}/sessions/{session_id}/archived`
 `{archived}` (on a machine of theirs, else 404 `unknown-session`), and manages the grants:
 `GET /api/v1/fleet/transcript-grants`, `PUT` and `DELETE …/transcript-grants/{caller}` (idempotent;
-`fleet-rotator` is 422 `write-only`). fleetd never sends the mark, and nothing it does depends on it.
+`fleet-rotator` is 422 `write-only`). A machine sets and clears the mark of its own sessions
+too (`fleetd archive` and `fleetd unarchive`, #11410):
+`PUT /api/v1/internal/crud/fleet-rotator/machines/{machine_id}/sessions/{session_id}/archived`
+`{archived}`, for the token that registered the machine, with that token's person as `archived_by`.
+Both routes refuse to archive a session that still runs on the machine (409 `session-live`); a
+session that runs again later keeps its mark until it is cleared. The mark is ScadBuddy's alone:
+it does not archive the session on claude.ai. fleetd's scans and uploads never read it.
 The area needs the KEK (the store's S3 secret is sealed) and an `s3` store.
 
 #### The session page's reads (#9414)

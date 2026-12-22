@@ -74,6 +74,30 @@ func TestParse(t *testing.T) {
 	}
 }
 
+func TestParseArchive(t *testing.T) {
+	t.Setenv("FLEETD_API", "")
+	t.Setenv("FLEETD_TOKEN_FILE", "")
+	const one, two = "aaaaaaaa-1111-4111-8111-111111111111", "bbbbbbbb-2222-4222-8222-222222222222"
+	var stderr bytes.Buffer
+	for _, command := range []string{"archive", "unarchive"} {
+		cfg, err := parse([]string{command, "--token-file", "/t", one, two}, &stderr)
+		if err != nil || cfg.API != DefaultAPI || cfg.TokenFile != "/t" || strings.Join(cfg.Sessions, ",") != one+","+two {
+			t.Fatalf("%s: %+v %v", command, cfg, err)
+		}
+		for want, args := range map[string][]string{
+			"needs a session id":  {command, "--token-file", "/t"},
+			"is not a session id": {command, "--token-file", "/t", one, "session_011nd4jzEB5aTP4fmz9bYLnt"},
+			"token file":          {command, one},
+			"must be https":       {command, "--token-file", "/t", "--api", "http://scadbuddy.example.com/api/v1", one},
+			"not defined":         {command, "--token-file", "/t", "--no-rotate", one},
+		} {
+			if _, err := parse(args, &stderr); err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("%v: got %v, want %q", args, err, want)
+			}
+		}
+	}
+}
+
 func TestParseUpdateFlags(t *testing.T) {
 	t.Setenv("FLEETD_UPDATE_INTERVAL", "")
 	var stderr bytes.Buffer

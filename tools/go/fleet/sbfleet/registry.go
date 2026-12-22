@@ -56,7 +56,7 @@ type Session struct {
 // the session of the same process on this machine before a /clear. Live is false for a
 // session whose process has ended (#8612): such a row may have no PID, ProcStart or Cwd,
 // and ContinuedInSessionID names the session that continued it, if one did. ArchivedAt is
-// ScadBuddy's archive mark, which a person sets.
+// ScadBuddy's archive mark, which a person or `fleetd archive` sets.
 type Host struct {
 	PID                  *int64      `json:"pid"`
 	ProcStart            *string     `json:"proc_start"`

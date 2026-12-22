@@ -70,6 +70,8 @@ journalctl --user -u fleetd -f
 ```
 fleetd run  [--api <url>] [--token-file <file>] [--config-dir <dir>]... [--interval 10s] [--refresh 5m] [--backfill-rate <bytes/s>] [--backfill-commits <n/min>] [--tmp-root <dir>] [--no-upload] [--otel-endpoint <url>] [--no-telemetry] [--update-interval 15m] [--no-update] [--state-dir <dir>] [--no-rotate] [--no-tmux] [--pprof 127.0.0.1:6061]
 fleetd scan [--config-dir <dir>]...
+fleetd archive [--api <url>] [--token-file <file>] <session-id>...
+fleetd unarchive [--api <url>] [--token-file <file>] <session-id>...
 fleetd version
 ```
 
@@ -94,6 +96,31 @@ fleetd version
 | `--no-rotate` | Turn the rotation off. fleetd then never leases, shares or adopts a login and never writes `.credentials.json` or `.claude.json`. It still sends credential events. A lease or shared use that an earlier run holds is still written back (and a lease renewed), so the pool keeps the live refresh token. |
 | `--no-tmux` | Type nothing into tmux: no `/remote-control` after a rotation, and every spawn and send a person asks for fails with reason `tmux-off` (see "tmux sessions"). |
 | `--pprof` | Serve Go's pprof profiles at this address (see "Profiling"). Default `$FLEETD_PPROF`; off when empty. The host must be loopback (`127.0.0.1`, `::1` or `localhost`); `run` refuses any other address and exits. |
+
+## Archive and unarchive
+
+(#11410) `fleetd archive` sets ScadBuddy's archive mark (`archived_at` in core's registry) on
+sessions of this machine, and `fleetd unarchive` clears it:
+
+```bash
+fleetd scan | jq -r '.sessions[] | select(.live | not) | .session_id'   # the ended sessions
+fleetd archive --token-file ~/.config/fleetd/token <session-id> <session-id>
+fleetd unarchive --token-file ~/.config/fleetd/token <session-id>
+```
+
+Each prints a line per session, goes on after one that core refuses, and exits 1 when any
+failed. Core refuses to archive a session that still runs (409 `session-live`), so end it first,
+and a session it has no row of on this machine (404 `unknown-session`). Archiving stops nothing
+and deletes nothing, and a session that runs again keeps its mark until `unarchive`. The commands
+use the same token file as `run` and need no running service.
+
+**It does not archive the session on claude.ai or in the Claude app.** A machine has no supported
+way to do that: Claude Code 2.1.356's `claude --help`, `claude remote-control --help` and the
+[Remote Control docs](https://code.claude.com/docs/en/remote-control) name none (read 2026-12-22),
+and [anthropics/claude-code#113026](https://github.com/anthropics/claude-code/issues/113026) asks
+for one. fleetd does not call claude.ai's undocumented endpoints with a login's token. The ids
+differ too: these commands take Claude Code's local session id, a UUID, not the `session_…` id of
+a claude.ai address.
 
 ## What `run` does
 

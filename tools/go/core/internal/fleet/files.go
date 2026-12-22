@@ -187,6 +187,8 @@ func (f *Files) Writes() []crud.Route {
 			Handle: f.begin, MaxBody: filesBodyMax},
 		{Method: "POST", Path: "/machines/{machine_id}/sessions/{session_id}/files/commits",
 			Handle: f.commit, MaxBody: filesBodyMax},
+		{Method: "PUT", Path: "/machines/{machine_id}/sessions/{session_id}/archived",
+			Handle: f.archiveOwn, MaxBody: filesBodyMax},
 	}
 }
 
@@ -1137,13 +1139,49 @@ func person(ctx context.Context) (string, error) {
 }
 
 // archive sets or clears ScadBuddy's archive mark on a session's row on one of the person's
-// machines: {archived: bool}. fleetd never writes it, and a session PUT keeps it.
+// machines: {archived: bool}. A session PUT keeps the mark.
 func (f *Files) archive(r *http.Request) (any, error) {
 	principal, err := person(r.Context())
 	if err != nil {
 		return nil, err
 	}
 	params := crud.Params{"machine_id": r.PathValue("machine_id"), "session_id": r.PathValue("session_id")}
+	return f.setArchived(r, params, principal, func(ctx context.Context, tx pgx.Tx, machineID string) error {
+		var mine bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM fleet_machines m
+				JOIN personal_access_tokens k ON k.id = m.token_id
+				WHERE m.id = $1 AND k.principal = $2)`, machineID, principal).Scan(&mine); err != nil {
+			return err
+		}
+		if !mine {
+			return noSuchHost()
+		}
+		return nil
+	})
+}
+
+// archiveOwn is archive for the machine's own fleetd (`fleetd archive` and `fleetd unarchive`,
+// #11410): it reaches only the rows of the machine the caller registered, and archived_by is
+// the token's person.
+func (f *Files) archiveOwn(r *http.Request, p crud.Params) (any, error) {
+	own, err := ownerOf(r)
+	if err != nil {
+		return nil, err
+	}
+	return f.setArchived(r, p, own.who(), func(ctx context.Context, tx pgx.Tx, machineID string) error {
+		return owns(ctx, tx, machineID, own)
+	})
+}
+
+func noSuchHost() error {
+	return httpx.WithReason(http.StatusNotFound, "none of your machines has that session", "unknown-session")
+}
+
+// setArchived sets or clears the mark for `by`, once `may` lets the caller write the machine's
+// rows. It refuses to archive a session that still runs on the machine (409 session-live): the
+// mark puts away a finished session and stops nothing. Clearing is never refused for that.
+func (f *Files) setArchived(r *http.Request, params crud.Params, by string,
+	may func(context.Context, pgx.Tx, string) error) (any, error) {
 	machineID, err := params.Match("machine_id", machinePattern)
 	if err != nil {
 		return nil, err
@@ -1160,18 +1198,32 @@ func (f *Files) archive(r *http.Request) (any, error) {
 	if err := b.Err(); err != nil {
 		return nil, err
 	}
+	ctx := r.Context()
 	var at *time.Time
-	err = f.Pool.QueryRow(r.Context(), `UPDATE fleet_session_hosts h SET
-			archived_at = CASE WHEN $3 THEN COALESCE(h.archived_at, now()) END,
-			archived_by = CASE WHEN $3 THEN COALESCE(h.archived_by, $4) END,
-			updated_at = now()
-		FROM fleet_machines m
-		WHERE h.session_id = $1 AND h.machine_id = $2 AND m.id = h.machine_id
-			AND EXISTS (SELECT 1 FROM personal_access_tokens k WHERE k.id = m.token_id AND k.principal = $4)
-		RETURNING h.archived_at`, session, machineID, archived, principal).Scan(&at)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, httpx.WithReason(http.StatusNotFound, "none of your machines has that session", "unknown-session")
-	}
+	err = pgx.BeginFunc(ctx, f.Pool, func(tx pgx.Tx) error {
+		if err := may(ctx, tx, machineID); err != nil {
+			return err
+		}
+		var live bool
+		err := tx.QueryRow(ctx, `SELECT live FROM fleet_session_hosts
+			WHERE session_id = $1 AND machine_id = $2 FOR UPDATE`, session, machineID).Scan(&live)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return noSuchHost()
+		}
+		if err != nil {
+			return err
+		}
+		if archived && live {
+			return httpx.WithReason(http.StatusConflict,
+				"that session still runs on that machine: end it first, then archive it", "session-live")
+		}
+		return tx.QueryRow(ctx, `UPDATE fleet_session_hosts h SET
+				archived_at = CASE WHEN $3 THEN COALESCE(h.archived_at, now()) END,
+				archived_by = CASE WHEN $3 THEN COALESCE(h.archived_by, $4) END,
+				updated_at = now()
+			WHERE h.session_id = $1 AND h.machine_id = $2
+			RETURNING h.archived_at`, session, machineID, archived, by).Scan(&at)
+	})
 	if err != nil {
 		return nil, err
 	}
