@@ -1775,8 +1775,8 @@ link keeps its id, time and author. `linked_by` is the browser's person, or `age
 the principal of `X-ScadBuddy-Agent-Author` (and its session and flow run) when the agent's
 service credential sends that header (`auth/authorship_rule.py`: the agent's headers stand);
 from any other caller the headers name no author. A malformed header, an empty one included,
-is a 400 `invalid_author` from any caller, as `core/authorship.py` `author_from` refuses it
-before the caller is read; a tool header alone names no author and is not read. Refusals: 422 for a body that is not that shape or a bad
+is a 400 `invalid_author` from any caller, on the GET and the PUT, before the route's other
+checks, as `core/authorship.py` `author_from` refuses it before any route runs; a tool header alone names no author and is not read. Refusals: 422 for a body that is not that shape or a bad
 `archive_id`; 404 `print_not_found` when no `print_links` row names the archive; 409
 `library_not_native` while `library_backend` is not `native`; 422 `library_file_not_found`
 for an id below the native base, a file that does not exist or one in the trash; 422
