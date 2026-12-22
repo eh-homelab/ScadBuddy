@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+from collections import deque
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
@@ -205,6 +206,77 @@ async def test_an_owed_report_goes_before_a_newer_one() -> None:
     assert (r1, r2, r3) == (FINISH, FINISH, newer)
     assert k1 == k2 != k3
     assert ("settle", "sub-1") in log
+
+
+class SlowFirst(Store):
+    """A store whose first write waits until ``release``."""
+
+    def __init__(self, log: list[Any]) -> None:
+        super().__init__(log, [])
+        self.writing, self.release = threading.Event(), threading.Event()
+
+    def advance(self, *args: Any, **kwargs: Any) -> Advance:
+        if not self.puts:
+            self.writing.set()
+            assert self.release.wait(5)
+        return super().advance(*args, **kwargs)
+
+
+async def _written_behind(deltas: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The reports written when every one of ``deltas`` came in during the first's write."""
+    log: list[Any] = []
+    watches, _ = _watch(log, [])
+    store = SlowFirst(log)
+    watches.reports = cast(PrinterReportStore, store)
+    lan = Lan(deltas)
+
+    def done() -> bool:
+        if store.writing.is_set():
+            store.release.set()
+        return bool(store.puts) and store.puts[-1][0] == deltas[-1]
+
+    try:
+        await _follow_until(watches, lan, done)
+    finally:
+        store.release.set()
+    return [report for report, _ in store.puts]
+
+
+def _progress(percent: int, **more: Any) -> dict[str, Any]:
+    return {"gcode_state": "RUNNING", "subtask_name": "sub-1", "mc_percent": percent, **more}
+
+
+async def test_a_watch_that_fell_behind_writes_the_newest_report() -> None:
+    """#11325: it wrote each waiting report in turn, ever further behind the printer."""
+    deltas = [_progress(n) for n in range(20)]
+    written = await _written_behind(deltas)
+    assert written[-1] == deltas[-1]
+    assert len(written) <= 2
+
+
+async def test_a_watch_that_fell_behind_passes_over_no_end_tray_or_fault() -> None:
+    fault = [{"attr": 1, "code": 2}]
+    trays = {"ams": {"ams": [{"id": "0", "tray": [{"id": "0", "tray_type": "PLA"}]}]}}
+    deltas = [
+        _progress(97),
+        _progress(98, hms=fault),
+        _progress(99),
+        _progress(99, **trays),
+        {**FINISH, **trays},
+        {"gcode_state": "RUNNING", "subtask_name": "sub-2", **trays},
+    ]
+    assert await _written_behind(deltas) == deltas
+
+
+def test_a_closed_connection_ends_the_watch_after_the_report_before_it() -> None:
+    old, new = (
+        LanReport(serial="01P00A000000001", received_at=datetime.now(UTC), print=_progress(n))
+        for n in (1, 2)
+    )
+    lost = ConnectionError("gone")
+    waiting: deque[watch_module.Item] = deque([old, new, lost])
+    assert [watch_module.latest(waiting), watch_module.latest(waiting)] == [new, lost]
+    assert not waiting
 
 
 async def test_a_cancel_passes_through_a_write_and_a_touch() -> None:
