@@ -267,13 +267,13 @@ export function SwapPage() {
     setPhase(isWaiting(chainRef.current, spoolId) ? { kind: 'place', forId: spoolId } : { kind: 'place' })
   }
 
+  /** Drops the chain; a dry box its moves filled is still asked about. */
   function clear() {
-    boxes.current = []
     setChain(EMPTY)
     setPlace(null)
     setWriting(null)
     setNotice(null)
-    setPhase({ kind: 'spool' })
+    nextBox()
   }
 
   const current = chain.current
@@ -471,9 +471,11 @@ function BoxStep({ id, nfc, onMoved, onSkip }: { id: string; nfc: Support; onMov
   const [target, setTarget] = useState<LocationDetail | null>(null)
   const [sending, setSending] = useState(false)
   const [refused, setRefused] = useState<string | null>(null)
+  const [reads, setReads] = useState(0)
 
   useEffect(() => {
     let live = true
+    setReadFailed(null)
     getLocation(id).then(
       (read) => live && setBox(read),
       (cause: unknown) => live && setReadFailed(reasonOf(cause)),
@@ -481,10 +483,11 @@ function BoxStep({ id, nfc, onMoved, onSkip }: { id: string; nfc: Support; onMov
     return () => {
       live = false
     }
-  }, [id])
+  }, [id, reads])
 
   const inside = box?.path.at(-1) ?? null
-  // The place editor offers no printer's place and not the box itself as "Inside" (`parentChoices`).
+  // The place editor offers no printer's place and not the box itself as "Inside" (`parentChoices`);
+  // IdentifyPlace names no archived place (`usable`).
   const misfit = !target || !box ? null : target.id === box.id ? 'A dry box cannot go inside itself.' : target.printer_id != null ? "A dry box goes on a storage place, not in a printer's place." : target.id === inside?.id ? `${box.name} is in ${target.name} already.` : null
 
   async function move() {
@@ -523,9 +526,14 @@ function BoxStep({ id, nfc, onMoved, onSkip }: { id: string; nfc: Support; onMov
         </div>
       </div>
       {readFailed && (
-        <p role="alert" className="text-warn">
-          Could not read the dry box: {readFailed}
-        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          <p role="alert" className="text-warn">
+            Could not read the dry box: {readFailed}
+          </p>
+          <Button type="button" variant="outline" className="h-11" onClick={() => setReads((n) => n + 1)}>
+            Read again
+          </Button>
+        </div>
       )}
       {box && !target && <IdentifyPlace nfc={nfc} onIdentified={setTarget} />}
       {box && target && (

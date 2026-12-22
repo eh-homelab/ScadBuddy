@@ -1468,13 +1468,15 @@ No step has a default answer. When both are named, "Move" sends one
   moves that spool to no place, then the other moves follow. Each step is its own request, so a
   failure in the middle leaves every spool in a real place or in none; the page shows the moves
   that still wait, and "Clear" drops them.
-- **The dry box's place** (#11263). When the last waiting move is done and a move went into a
+- **The dry box's place** (#11263). When a chain of moves ends (its last move done, its last
+  spool archived, or the chain cleared with "Change spool" or "Clear") and a move went into a
   dry box (a dry-storage place of capacity 1), the page asks "Where does the dry box go?". It
   shows the box with the place it is in, and the person names the new place as for a spool's
   place. "Move the box" sends the box's `parent_id` (`PATCH /filament/locations/{id}`, the place
   editor's write), and the log lists it. "Skip" leaves the box where it is. The page asks once for
   each box the moves filled, in the order they filled them, then goes back to "Which spool?". It
-  refuses, and says why, the place the box is in, a printer's place and the box itself.
+  refuses, and says why, the place the box is in, a printer's place and the box itself. When the
+  box cannot be read, "Read again" reads it again.
 - **Tags.** Where Web NFC works, "Write tag" writes a spool's tag (the spool write of the Scan
   mode) or a place's tag (one NDEF `url` record, the place label's URL `<label base>/x/L-<n>`,
   `WritePlaceTag`), on the Swap wizard or on the place's own page, where

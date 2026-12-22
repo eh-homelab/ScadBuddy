@@ -550,6 +550,67 @@ describe('SwapPage (#7168)', () => {
       await user.click(screen.getByRole('button', { name: 'Skip' }))
       expect(await screen.findByRole('heading', { name: 'Which spool?' })).toBeInTheDocument()
     })
+
+    /** S-6 to the full Dry box B, S-9 first into the empty Dry box C; S-6's move is left to the caller's Move. */
+    async function chainThroughC(user: User) {
+      await seedBoxes()
+      await box('Dry box C')
+      await pickSpool(user, 'S-6')
+      await pickPlace(user, 'Dry box B')
+      await user.click(await screen.findByRole('button', { name: 'Move' }))
+      await user.click(await screen.findByRole('button', { name: 'Move S-9 first' }))
+      await pickPlace(user, 'Dry box C')
+    }
+
+    it('asks for a box the chain filled at once when its first spool was archived before its move', async () => {
+      const { user } = renderPage(<SwapPage />)
+      await chainThroughC(user)
+      await archiveSpool(spoolId(6))
+      await user.click(await screen.findByRole('button', { name: 'Move' }))
+      await waitFor(() => expect(within(logOf()).getByText('S-9 → Dry box C')).toBeInTheDocument())
+      await screen.findByRole('heading', { name: 'Where does the dry box go?' })
+      expect(screen.getByText('S-6 was archived.')).toBeInTheDocument()
+      expect(await screen.findByText(/^L-\d+ Dry box C$/)).toBeInTheDocument()
+      await user.click(screen.getByRole('button', { name: 'Skip' }))
+      expect(await screen.findByRole('heading', { name: 'Which spool?' })).toBeInTheDocument()
+    })
+
+    it('"Change spool" after a failed last move still asks for the box the chain filled', async () => {
+      const { user } = renderPage(<SwapPage />)
+      await chainThroughC(user)
+      server.use(
+        http.post('/api/v1/filament/spools/:id/move', ({ params }) =>
+          String(params.id) === spoolId(6) ? HttpResponse.json({ detail: 'The store is down.' }, { status: 500 }) : undefined,
+        ),
+      )
+      await user.click(await screen.findByRole('button', { name: 'Move' }))
+      await waitFor(() => expect(within(logOf()).getByText('S-9 → Dry box C')).toBeInTheDocument())
+      await user.click(await screen.findByRole('button', { name: 'Choose another place' }))
+      await user.click(await screen.findByRole('button', { name: 'Change spool' }))
+      await screen.findByRole('heading', { name: 'Where does the dry box go?' })
+      expect(await screen.findByText(/^L-\d+ Dry box C$/)).toBeInTheDocument()
+    })
+
+    it('reads the box again after a failed read', async () => {
+      let failNext = false
+      server.use(
+        http.post('/api/v1/filament/spools/:id/move', () => {
+          failNext = true
+          return undefined
+        }),
+        http.get('/api/v1/filament/locations/:id', () => {
+          if (!failNext) return undefined
+          failNext = false
+          return HttpResponse.json({ detail: 'The store is down.' }, { status: 500 })
+        }),
+      )
+      const { user } = renderPage(<SwapPage />)
+      await intoBox(user)
+      expect(await screen.findByText(/Could not read the dry box/)).toBeInTheDocument()
+      await user.click(screen.getByRole('button', { name: 'Read again' }))
+      expect(await screen.findByText(/^L-\d+ Dry box C$/)).toBeInTheDocument()
+      expect(screen.queryByText(/Could not read the dry box/)).toBeNull()
+    })
   })
 
   it('without Web NFC, says where tags work and keeps the QR and hand ways', () => {
