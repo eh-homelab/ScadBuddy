@@ -4,7 +4,7 @@ import { settled } from '../../api/client'
 import type { OperationAccepted } from '../../api/types'
 import type { ShopMoney } from '../../components/inventory/purchasing/useMoney'
 import { DataTable, type Column } from '../../components/records/DataTable'
-import { parseDecimal } from '../../lib/decimal'
+import { cmpDecimals, parseDecimal, subDecimals } from '../../lib/decimal'
 import { inventoryAnchors, inventoryPaths } from '../../lib/inventoryLinks'
 import { useAsync } from '../../lib/useAsync'
 import { useHashTarget } from '../../lib/useHashTarget'
@@ -114,7 +114,8 @@ const hasUses = (lot: Lot, moved: ReadonlySet<string>) => moved.has(lot.id) || d
 
 /**
  * #7067 — a lot item's stock: its lots in FIFO order, "Receive", "Use" and "Count", a lot's
- * cost and "Re-cost past uses" (on every lot with uses). A use past the stock on hand goes
+ * cost, its own count (#8586, `POST /inventory/lots/{id}/adjust`) and "Re-cost past uses" (on
+ * every lot with uses). A use past the stock on hand goes
  * below 0 and is flagged for review; stock never blocks (spec §6.6). `offers` is null until
  * they are read (or when the read failed: the page says so). `#lot-<id>` scrolls once the
  * lots have rendered.
@@ -136,6 +137,10 @@ export function LotStock({ item, offers, money, moved, version, onChanged }: { i
   const [recost, setRecost] = useState<RecostResult | null>(null)
   const [recosting, setRecosting] = useState<string | null>(null)
   const [recostRunning, setRecostRunning] = useState<string | null>(null)
+  const [counting, setCounting] = useState<string | null>(null)
+  const [lotCount, setLotCount] = useState<LotCounted | null>(null)
+  // Moves at each clear of the lot count's summary, so a count that answers after one shows no line (#11260).
+  const lotCountClears = useRef(0)
   // Ends the follow of a re-cost's 202 when the page goes.
   const leaving = useRef(new AbortController())
   useEffect(() => {
@@ -144,6 +149,7 @@ export function LotStock({ item, offers, money, moved, version, onChanged }: { i
     return () => controller.abort()
   }, [])
   const priced = offers ? pricedOffer(offers, money.currency) : undefined
+  const countedLot = counting ? lots.data?.find((lot) => lot.id === counting) : undefined
 
   async function recostLot(lotId: string) {
     if (recosting) return
@@ -164,9 +170,33 @@ export function LotStock({ item, offers, money, moved, version, onChanged }: { i
     }
   }
 
+  function dropLotCount() {
+    lotCountClears.current += 1
+    setLotCount(null)
+  }
+
   function done() {
     setOpen(null)
+    dropLotCount()
     onChanged()
+  }
+
+  // A lot count's summary says what that count changed; another stock form opened after it
+  // may change the lot again, so the summary goes (#11241), also when the count answers later (#11260).
+  function openForm(action: Open) {
+    dropLotCount()
+    setOpen(action)
+  }
+
+  // Called as a lot's count is sent: its answer closes that lot's form only, and shows the
+  // summary only when nothing cleared it meanwhile.
+  function startLotCount(lotId: string) {
+    const clears = lotCountClears.current
+    return (result: LotCounted) => {
+      setCounting((now) => (now === lotId ? null : now))
+      if (lotCountClears.current === clears) setLotCount(result)
+      onChanged()
+    }
   }
 
   const columns: Column<Lot>[] = [
@@ -250,15 +280,24 @@ export function LotStock({ item, offers, money, moved, version, onChanged }: { i
           </span>
         ),
     },
-    { key: 'note', header: 'Note', className: 'break-words text-muted-foreground', cell: (lot) => lot.note || (lot.origin === 'adjustment' ? 'Opened by a count or a shortfall' : '') },
+    { key: 'note', header: 'Note', className: 'break-words text-muted-foreground', cell: (lot) => lot.note || LOT_NOTES[lot.origin] || '' },
     {
       key: 'actions',
       header: <span className="sr-only">Actions</span>,
       cell: (lot) =>
         editing === lot.id ? null : (
           <span className="flex flex-wrap gap-1">
-            <Button size="xs" variant="ghost" disabled={!money.currency} onClick={() => setEditing(lot.id)}>
+            <Button size="xs" variant="ghost" disabled={!money.currency} onClick={() => {
+                dropLotCount()
+                setEditing(lot.id)
+              }}>
               Edit cost
+            </Button>
+            <Button size="xs" variant={counting === lot.id ? 'outline' : 'ghost'} aria-label={`Count the lot received on ${dayText(lot.received_at)}`} aria-expanded={counting === lot.id} onClick={() => {
+                dropLotCount()
+                setCounting(counting === lot.id ? null : lot.id)
+              }}>
+              Count
             </Button>
             {hasUses(lot, moved) && (
               <Button size="xs" variant={costed === lot.id ? 'outline' : 'ghost'} disabled={recosting !== null} aria-busy={recosting === lot.id} onClick={() => void recostLot(lot.id)}>
@@ -275,7 +314,7 @@ export function LotStock({ item, offers, money, moved, version, onChanged }: { i
       <div className="flex flex-wrap items-center gap-2">
         <h2 className="mr-auto text-sm font-semibold tracking-tight">Stock</h2>
         {(['receive', 'use', 'count'] as const).map((action) => (
-          <Button key={action} size="sm" variant={action === 'receive' ? 'default' : 'outline'} aria-expanded={open === action} onClick={() => setOpen(open === action ? null : action)}>
+          <Button key={action} size="sm" variant={action === 'receive' ? 'default' : 'outline'} aria-expanded={open === action} onClick={() => openForm(open === action ? null : action)}>
             {action === 'receive' ? 'Receive' : action === 'use' ? 'Use' : 'Count'}
           </Button>
         ))}
@@ -284,6 +323,16 @@ export function LotStock({ item, offers, money, moved, version, onChanged }: { i
       {open === 'receive' && <ReceiveLotForm item={item} offer={priced} money={money} places={places.data ?? []} onDone={done} />}
       {open === 'use' && <UseForm item={item} onDone={done} />}
       {open === 'count' && <CountForm item={item} onDone={done} />}
+      {countedLot && (
+        <LotCountForm
+          key={countedLot.id}
+          item={item}
+          lot={countedLot}
+          onCancel={() => setCounting(null)}
+          onStart={() => startLotCount(countedLot.id)}
+        />
+      )}
+      {lotCount && <LotCountSummary result={lotCount} uom={item.uom} />}
       {costed && !recost && <p className="text-[13px] text-muted-foreground">Past uses keep the cost they were taken at. "Re-cost past uses" gives them this lot's cost now, and changes the parts cost of the orders that used them.</p>}
       {recost && <RecostSummary result={recost} money={money} />}
       {recostRunning && <StillWorking id={recostRunning} />}
@@ -543,6 +592,71 @@ function CountForm({ item, onDone }: { item: Item; onDone: () => void }) {
   )
 }
 
+/** A lot's count as the server answered it: on hand before and after. */
+interface LotCounted {
+  received_at: string
+  before: string
+  after: string
+}
+
+/**
+ * #8586 — one lot's count (`POST /inventory/lots/{id}/adjust`): its on hand becomes the count,
+ * with one `adjust` move of the difference at the lot's cost, and none when the count matches.
+ */
+function LotCountForm({ item, lot, onCancel, onStart }: { item: Item; lot: Lot; onCancel: () => void; onStart: () => (result: LotCounted) => void }) {
+  const id = useId()
+  const [count, setCount] = useState('')
+  const [note, setNote] = useState('')
+  const { busy, running, press } = usePress()
+  const [error, setError] = useState<string | null>(null)
+
+  async function submit() {
+    const parsed = parseDecimal(count)
+    if (parsed === null) return setError('Enter the count of this lot, 0 or more.')
+    if (!note.trim()) return setError('Say why the count changed.')
+    const body = { on_hand: parsed, note: note.trim() }
+    setError(null)
+    const onCounted = onStart()
+    try {
+      const answer = await press((o) => inventoryApi.adjustLot(lot.id, body, o), ['adjustLot', lot.id, body])
+      onCounted({ received_at: lot.received_at, before: dec(lot.on_hand), after: dec(answer.on_hand) })
+    } catch (cause) {
+      setError(failed(cause, 'The count could not be saved. Try again.'))
+    }
+  }
+
+  return (
+    <ActionForm name={`Count the lot received on ${dayText(lot.received_at)}`} onSubmit={() => void submit()} error={error} running={running}>
+      <Field label={`Count of this lot (${qtyText(lot.on_hand, item.uom)} on hand)`} id={`${id}-count`}>
+        <Input id={`${id}-count`} inputMode="decimal" className="w-24" value={count} onChange={(e) => setCount(e.target.value)} />
+      </Field>
+      <Field label="Why it changed" id={`${id}-note`}>
+        <Input id={`${id}-note`} className="w-56" value={note} onChange={(e) => setNote(e.target.value)} />
+      </Field>
+      <Button type="submit" size="sm" disabled={busy}>
+        Save count
+      </Button>
+      <Button type="button" size="sm" variant="ghost" onClick={onCancel}>
+        Cancel
+      </Button>
+      <p className="w-full text-muted-foreground">The difference is one adjust move at this lot's cost. The other lots keep their stock.</p>
+    </ActionForm>
+  )
+}
+
+/** What a lot's count changed: its on hand before and after, and the adjust move. */
+function LotCountSummary({ result, uom }: { result: LotCounted; uom: string }) {
+  const change = subDecimals(result.after, result.before)
+  const sign = cmpDecimals(change, '0')
+  return (
+    <p role="status" className="text-[13px]">
+      {sign === 0
+        ? `The count of the lot received on ${dayText(result.received_at)} matched: ${qtyText(result.before, uom)} on hand, no move.`
+        : `The lot received on ${dayText(result.received_at)} went from ${qtyText(result.before, uom)} to ${qtyText(result.after, uom)} on hand: an adjust move of ${sign > 0 ? '+' : ''}${qtyText(change, uom)}.`}
+    </p>
+  )
+}
+
 /** #7067 — a unit item's stock: one row per unit, with its status; "Receive units". */
 export function UnitStock({ item, money, version, onChanged }: { item: Item; money: ShopMoney; version: number; onChanged: () => void }) {
   const units = useAsync(() => inventoryApi.units(item.id), [item.id])
@@ -692,6 +806,12 @@ function ReceiveUnitsForm({ item, money, places, onDone }: { item: Item; money: 
   )
 }
 
+/** The note a lot with none shows, by where it came from. */
+const LOT_NOTES: Partial<Record<Lot['origin'], string>> = {
+  adjustment: 'Opened by a count or a shortfall',
+  break_down: 'From a broken-down lot',
+}
+
 const MOVE_LABELS: Record<Move['kind'], string> = {
   receive: 'Received',
   use: 'Used',
@@ -702,6 +822,7 @@ const MOVE_LABELS: Record<Move['kind'], string> = {
   sell: 'Sold',
   retire: 'Retired',
   scrap: 'Scrapped',
+  break_down: 'Broken down',
 }
 
 /** The item's newest stock moves, each with the cost it was written at (a snapshot, D14). */

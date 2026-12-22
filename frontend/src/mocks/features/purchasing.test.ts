@@ -416,17 +416,39 @@ describe('the purchasing mocks (#9006 K3)', () => {
         { description: 'Glue', quantity: 1, unit_price: '3', kind: 'expense' as const },
       ]
       const draft = await createInvoice({ ...base, lines })
-      const notYet = await refusal(setInvoiceLineKind(draft.id, draft.lines[1]!.id, 'personal'))
+      const notYet = await refusal(setInvoiceLineKind(draft.id, draft.lines[1]!.id, { kind: 'personal' }))
       expect([notYet.status, notYet.problem.code]).toEqual([409, 'invoice_not_confirmed'])
       const done = await confirmInvoice(draft.id)
       const [stock, glue] = [done.lines[0]!, done.lines[1]!]
-      expect((await setInvoiceLineKind(done.id, glue.id, 'personal')).lines[1]).toMatchObject({ kind: 'personal', allocated_cost: glue.allocated_cost })
-      expect((await setInvoiceLineKind(done.id, glue.id, 'expense')).lines[1]!.kind).toBe('expense')
-      const made = await refusal(setInvoiceLineKind(done.id, stock.id, 'personal'))
+      expect((await setInvoiceLineKind(done.id, glue.id, { kind: 'personal' })).lines[1]).toMatchObject({ kind: 'personal', allocated_cost: glue.allocated_cost })
+      expect((await setInvoiceLineKind(done.id, glue.id, { kind: 'expense' })).lines[1]!.kind).toBe('expense')
+      const made = await refusal(setInvoiceLineKind(done.id, stock.id, { kind: 'personal' }))
       expect([made.status, made.problem.code, made.problem.kind]).toEqual([409, 'line_made_stock', 'stock'])
       await putLineLinks(glue.id, [{ entity: 'printer:3', share: null }])
-      const linked = await refusal(setInvoiceLineKind(done.id, glue.id, 'personal'))
+      const linked = await refusal(setInvoiceLineKind(done.id, glue.id, { kind: 'personal' }))
       expect([linked.status, linked.problem.code, linked.problem.links]).toEqual([409, 'line_linked', 1])
+    })
+
+    // #9291: an expense line made stock adopts stock received by hand, or receives its own.
+    it('makes a confirmed expense line stock: it adopts a unit, or receives a lot, and refuses a stock line', async () => {
+      resetMockState()
+      const base = { supplier_id: SUPPLIER.AMAZON, invoice_date: '2026-11-16', currency: 'USD', subtotal: '63', total: '63' }
+      const lines = [
+        { description: 'Spare nozzle', quantity: 1, unit_price: '60', kind: 'expense' as const },
+        { description: 'Hooks', quantity: 1, unit_price: '3', kind: 'expense' as const },
+      ]
+      const done = await confirmInvoice((await createInvoice({ ...base, lines })).id)
+      const [nozzle, hooks] = [done.lines[0]!, done.lines[1]!]
+      const bare = await refusal(setInvoiceLineKind(done.id, nozzle.id, { kind: 'stock' }))
+      expect(bare.status).toBe(422)
+      const adopted = (await setInvoiceLineKind(done.id, nozzle.id, { kind: 'stock', item_id: INVENTORY.NOZZLE, adopt_ids: [INVENTORY.NOZZLE_UNIT] })).lines[0]!
+      expect(adopted).toMatchObject({ kind: 'stock', item_id: INVENTORY.NOZZLE, adopt_ids: [INVENTORY.NOZZLE_UNIT], allocated_cost: nozzle.allocated_cost })
+      expect(adopted.made.map((one) => one.id)).toEqual([INVENTORY.NOZZLE_UNIT])
+      const again = await refusal(setInvoiceLineKind(done.id, nozzle.id, { kind: 'asset', item_id: INVENTORY.NOZZLE }))
+      expect([again.status, again.problem.code, again.problem.kind]).toEqual([409, 'line_not_expense', 'stock'])
+      const asset = (await setInvoiceLineKind(done.id, hooks.id, { kind: 'asset', item_id: INVENTORY.HOOK, received_at: '2026-11-20' })).lines[1]!
+      expect(asset).toMatchObject({ kind: 'asset', item_id: INVENTORY.HOOK, received_at: '2026-11-20' })
+      expect(asset.made.map((one) => one.kind)).toEqual(['lot'])
     })
   })
 
@@ -456,6 +478,66 @@ describe('the purchasing mocks (#9006 K3)', () => {
     expect(amended.allocations.at(-1)).toMatchObject({ old: null, new: '5.9900' })
     expect(amended.lines.at(-1)!.made[0]!.kind).toBe('lot')
     expect((await refusal(amendInvoice(INVOICE.DRAFT_A, { subtotal: '1', lines: [], respread: false }))).status).toBe(409)
+  })
+
+  it('puts the new shipping on the new business lines only, and refuses it when every new line is personal (#11208)', async () => {
+    resetMockState()
+    const before = await getInvoice(INVOICE.CONFIRMED_A)
+    const sum = before.lines.map((line) => Number(line.allocated_cost)).reduce((a, b) => a + b, 0)
+    const body = (lines: NonNullable<Parameters<typeof amendInvoice>[1]['lines']>, added: number) => ({
+      subtotal: (Number(before.subtotal) + added).toFixed(4),
+      tax: before.tax,
+      shipping: (Number(before.shipping) + 5).toFixed(4),
+      total: (sum + added + 5).toFixed(4),
+      lines,
+      respread: false,
+    })
+    const gift = { description: 'Gift wrap', quantity: 1, unit_price: '2', kind: 'personal' as const }
+    const failed = await refusal(amendInvoice(INVOICE.CONFIRMED_A, body([gift], 2)))
+    expect(failed.status).toBe(409)
+    expect(failed.problem).toMatchObject({ code: 'invoice_personal_shipping', shipping: '5.0000' })
+    const amended = await amendInvoice(INVOICE.CONFIRMED_A, body([gift, { description: 'Hooks', quantity: 1, unit_price: '4', item_id: INVENTORY.HOOK }], 6))
+    expect(amended.lines.slice(-2).map((line) => line.allocated_cost)).toEqual(['2.0000', '9.0000'])
+  })
+
+  it("puts all the new shipping on the new lines when the total grows by less, within the tolerance, as Go's spreadNew", async () => {
+    resetMockState()
+    const before = await getInvoice(INVOICE.CONFIRMED_A)
+    const sum = before.lines.map((line) => Number(line.allocated_cost)).reduce((a, b) => a + b, 0)
+    const amended = await amendInvoice(INVOICE.CONFIRMED_A, {
+      subtotal: (Number(before.subtotal) + 4).toFixed(4),
+      tax: before.tax,
+      shipping: (Number(before.shipping) + 5).toFixed(4),
+      total: (sum + 4 + 4.97).toFixed(4),
+      lines: [{ description: 'Hooks', quantity: 1, unit_price: '4', item_id: INVENTORY.HOOK }],
+      respread: false,
+    })
+    expect(amended.lines.at(-1)!.allocated_cost).toBe('9.0000')
+  })
+
+  it("keeps the tax a new line states, as Go's spreadNew, and leaves the confirmed lines' basis (#11220)", async () => {
+    resetMockState()
+    const before = await getInvoice(INVOICE.CONFIRMED_A)
+    const sum = before.lines.map((line) => Number(line.allocated_cost)).reduce((a, b) => a + b, 0)
+    const body = (lines: NonNullable<Parameters<typeof amendInvoice>[1]['lines']>) => ({
+      subtotal: (Number(before.subtotal) + 8).toFixed(4),
+      tax: (Number(before.tax) + 0.4).toFixed(4),
+      shipping: before.shipping,
+      total: (sum + 8.4).toFixed(4),
+      lines,
+      respread: false,
+    })
+    const hooks = { description: 'Hooks', quantity: 1, unit_price: '4', item_id: INVENTORY.HOOK }
+    const mixed = await refusal(amendInvoice(INVOICE.CONFIRMED_A, body([{ ...hooks, line_tax: '0.1' }, hooks])))
+    expect(mixed.status).toBe(422)
+    expect(mixed.problem).toMatchObject({ code: 'mixed_line_tax' })
+    expect(mixed.detail).toBe("every line gives a line_tax, or none does and the invoice's tax is spread")
+    const amended = await amendInvoice(INVOICE.CONFIRMED_A, body([{ ...hooks, line_tax: '0.1' }, { ...hooks, line_tax: '0.3' }]))
+    expect(amended.lines.slice(-2).map((line) => [line.line_tax, line.tax_basis, line.allocated_cost])).toEqual([
+      ['0.1000', 'line', '4.1000'],
+      ['0.3000', 'line', '4.3000'],
+    ])
+    expect(amended.lines.slice(0, -2).map((line) => line.tax_basis)).toEqual(before.lines.map((line) => line.tax_basis))
   })
 
   it('amends with "Re-spread over all lines": the confirmed spools take their new cost, listed as changed', async () => {

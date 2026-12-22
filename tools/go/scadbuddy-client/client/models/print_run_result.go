@@ -31,6 +31,8 @@ type PrintRunResult struct {
 	lan_awaiting_clear *bool
 	// The lan_awaiting_spools property
 	lan_awaiting_spools []AwaitedSpoolable
+	// The lan_awaiting_supports property
+	lan_awaiting_supports *bool
 	// The lan_clear_said property
 	lan_clear_said *bool
 	// The lan_queued property
@@ -637,6 +639,8 @@ func NewPrintRunResult() *PrintRunResult {
 	m.SetAdditionalData(make(map[string]any))
 	lan_awaiting_clearValue := false
 	m.SetLanAwaitingClear(&lan_awaiting_clearValue)
+	lan_awaiting_supportsValue := false
+	m.SetLanAwaitingSupports(&lan_awaiting_supportsValue)
 	lan_clear_saidValue := false
 	m.SetLanClearSaid(&lan_clear_saidValue)
 	pathValue := BAMBUDDY_PRINTRUNRESULT_PATH
@@ -807,6 +811,16 @@ func (m *PrintRunResult) GetFieldDeserializers() map[string]func(i878a80d2330e89
 				}
 			}
 			m.SetLanAwaitingSpools(res)
+		}
+		return nil
+	}
+	res["lan_awaiting_supports"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetBoolValue()
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetLanAwaitingSupports(val)
 		}
 		return nil
 	}
@@ -1049,6 +1063,12 @@ func (m *PrintRunResult) GetLanAwaitingSpools() []AwaitedSpoolable {
 	return m.lan_awaiting_spools
 }
 
+// GetLanAwaitingSupports gets the lan_awaiting_supports property value. The lan_awaiting_supports property
+// returns a *bool when successful
+func (m *PrintRunResult) GetLanAwaitingSupports() *bool {
+	return m.lan_awaiting_supports
+}
+
 // GetLanClearSaid gets the lan_clear_said property value. The lan_clear_said property
 // returns a *bool when successful
 func (m *PrintRunResult) GetLanClearSaid() *bool {
@@ -1238,6 +1258,12 @@ func (m *PrintRunResult) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a
 		}
 	}
 	{
+		err := writer.WriteBoolValue("lan_awaiting_supports", m.GetLanAwaitingSupports())
+		if err != nil {
+			return err
+		}
+	}
+	{
 		err := writer.WriteBoolValue("lan_clear_said", m.GetLanClearSaid())
 		if err != nil {
 			return err
@@ -1416,6 +1442,11 @@ func (m *PrintRunResult) SetLanAwaitingSpools(value []AwaitedSpoolable) {
 	m.lan_awaiting_spools = value
 }
 
+// SetLanAwaitingSupports sets the lan_awaiting_supports property value. The lan_awaiting_supports property
+func (m *PrintRunResult) SetLanAwaitingSupports(value *bool) {
+	m.lan_awaiting_supports = value
+}
+
 // SetLanClearSaid sets the lan_clear_said property value. The lan_clear_said property
 func (m *PrintRunResult) SetLanClearSaid(value *bool) {
 	m.lan_clear_said = value
@@ -1514,6 +1545,7 @@ type PrintRunResultable interface {
 	GetLan() []LanStartedable
 	GetLanAwaitingClear() *bool
 	GetLanAwaitingSpools() []AwaitedSpoolable
+	GetLanAwaitingSupports() *bool
 	GetLanClearSaid() *bool
 	GetLanQueued() LanQueuedable
 	GetLanStopped() LanStoppedable
@@ -1541,6 +1573,7 @@ type PrintRunResultable interface {
 	SetLan(value []LanStartedable)
 	SetLanAwaitingClear(value *bool)
 	SetLanAwaitingSpools(value []AwaitedSpoolable)
+	SetLanAwaitingSupports(value *bool)
 	SetLanClearSaid(value *bool)
 	SetLanQueued(value LanQueuedable)
 	SetLanStopped(value LanStoppedable)

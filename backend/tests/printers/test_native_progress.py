@@ -28,6 +28,7 @@ from scadbuddy.printers.lan_models import (
 from scadbuddy.printers.progress import (
     AWAITING_CLEAR,
     AWAITING_SPOOLS,
+    AWAITING_SUPPORTS,
     AWAITING_TRAY_READ,
     HANDED_WAITING,
     IDLE_SINCE,
@@ -651,6 +652,7 @@ async def test_a_sequenced_run_names_its_controls() -> None:
         "waiting_for_trays": False,
         "queue_place": None,
         "clear_said": False,
+        "awaiting_supports": False,
     }
     stopped = result.model_copy(
         update={"lan_stopped": LanStopped(stage="cancelled", message="Stopped.")}
@@ -761,6 +763,22 @@ async def test_a_run_waiting_for_its_spools_names_each_and_where_it_is() -> None
     ]
 
 
+async def test_a_run_held_for_its_supports_says_so_and_offers_the_confirm() -> None:
+    """#10167: a run whose slice asked for supports started nothing, says it waits for a
+    person to let it print without them, and names its controls."""
+    result = PrintRunResult(
+        library_file_id=41, copies=1, path="native", lan_waiting=[1], lan_awaiting_supports=True
+    )
+    value = ({"subtask_name": "", "gcode_state": "IDLE"}, at(seconds=10))
+    progress = await _lan(_run(result), value).read("o" * 32)
+    assert progress is not None and progress.lan_run is not None
+    assert progress.lan_run.awaiting_supports and not progress.lan_run.queued
+    assert not progress.lan_run.awaiting_clear
+    assert [copy.waiting_reason for copy in progress.copies_detail] == [
+        AWAITING_SUPPORTS.format(printer="H2C")
+    ]
+
+
 async def test_a_run_whose_trays_could_not_be_read_asks_no_one_to_load_a_spool() -> None:
     """#8683: a spool ``unread`` (the trays' read failed) is not known to be missing, so
     the controls list no spool to load and the reason says the trays are read again."""
@@ -824,6 +842,7 @@ async def test_a_run_queued_on_a_busy_printer_reads_as_queued_with_its_controls(
         "waiting_for_trays": False,
         "queue_place": 1,
         "clear_said": False,
+        "awaiting_supports": False,
     }
     assert asked == [("p1", "r")]
 

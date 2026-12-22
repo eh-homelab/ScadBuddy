@@ -9,8 +9,8 @@
 # No job here is a required check: none is in ci.yml's `CI Summary` needs (plan
 # decision 6). The `stack` job runs weekly and on demand, never on a PR: it builds three
 # images and prints twice. On a PR that touches the `paths` below (e2e-stack/, the
-# backend, this file) only `fakes` runs: the two fakes' own tests and ruff and mypy over
-# them (#4187), a minute's work.
+# backend, .github/scripts/apt-install.sh, this file) only `fakes` runs: the two fakes'
+# own tests and ruff and mypy over them (#4187), a minute's work.
 #
 # #4541: the backend's tests that drive a native run against the fake printer
 # (`tests/test_print_native_workflow.py`, `tests/api/test_hot_path_native.py`, among them
@@ -44,6 +44,8 @@ on:
       - .github/workflows/hot-path-e2e.yml
       # The whole backend (#4766 review): the fakes are tested against its LAN client.
       - backend/**
+      # The fakes job installs mosquitto through it (#11209).
+      - .github/scripts/apt-install.sh
       - "!**/CLAUDE.md"
       - "!**/AGENTS.md"
 
@@ -80,7 +82,7 @@ jobs:
       # load, so a profile left loaded would still confine mosquitto.
       - name: Install mosquitto
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends mosquitto
+          bash "$GITHUB_WORKSPACE/.github/scripts/apt-install.sh" --no-install-recommends mosquitto
           if [ -f /etc/apparmor.d/mosquitto ]; then
             sudo ln -sf /etc/apparmor.d/mosquitto /etc/apparmor.d/disable/mosquitto
             if [ "$(cat /sys/module/apparmor/parameters/enabled 2>/dev/null)" != Y ]; then

@@ -16,12 +16,16 @@ from scadbuddy.codes.parse import Code, format_code
 Conn = Connection[DictRow]
 
 
-Kind = Literal["location", "spool", "item_kind", "spool_type", "item"]
+Kind = Literal["location", "spool", "item_kind", "spool_type", "item", "unit"]
 
 
 class Lookup(NamedTuple):
     table: str
     kind: Kind
+    #: The SQL of "archived"; most tables keep `archived_at`.
+    archived: str = "archived_at IS NOT NULL"
+    #: A condition the row must meet to answer the code, `TRUE` for none.
+    only: str = "TRUE"
 
 
 #: One entry per prefix. A new prefix is a new entry; the SQL below is built from `table`
@@ -32,6 +36,15 @@ PREFIXES: dict[str, Lookup] = {
     "K": Lookup("item_kinds", "item_kind"),
     "T": Lookup("filament_spool_types", "spool_type"),
     "I": Lookup("items", "item"),
+    # A unit has no `archived_at`: one that left stock, or whose service term ended, is
+    # archived. A spool's unit has the spool's code, so U-<number> names it not (#8419).
+    # Go's copy is `tools/go/core/internal/codes/resolve.go` `prefixes`.
+    "U": Lookup(
+        "stock_units",
+        "unit",
+        archived="status IN ('retired', 'scrapped', 'sold', 'ended')",
+        only="NOT EXISTS (SELECT 1 FROM filament_spools s WHERE s.unit_id = stock_units.id)",
+    ),
 }
 
 #: The SQL for each table's name. Spools have no name; a type's name is its code and colour.
@@ -42,6 +55,11 @@ NAME_SQL: dict[str, str] = {
     "item_kinds": "name",
     "filament_spool_types": "concat_ws(' ', code, colour_name)",
     "items": "name",
+    # A unit's name, else its item's, with its serial.
+    "stock_units": (
+        "concat_ws(' ', coalesce(nullif(stock_units.name, ''),"
+        " (SELECT i.name FROM items i WHERE i.id = stock_units.item_id)), stock_units.serial)"
+    ),
 }
 
 
@@ -62,11 +80,11 @@ def resolve(conn: Conn, code: Code) -> Resolved | None:
     lookup = PREFIXES.get(code.prefix)
     if lookup is None:
         return None
-    table, kind = lookup
+    table, kind, archived, only = lookup
     item = "item_id" if kind == "spool_type" else "NULL::uuid"
     row = conn.execute(
-        f"SELECT id, {NAME_SQL[table]} AS name, archived_at, {item} AS item_id"
-        f" FROM {table} WHERE number = %s",
+        f"SELECT id, {NAME_SQL[table]} AS name, {archived} AS archived, {item} AS item_id"
+        f" FROM {table} WHERE number = %s AND {only}",
         (code.number,),
     ).fetchone()
     if row is None:
@@ -76,7 +94,7 @@ def resolve(conn: Conn, code: Code) -> Resolved | None:
         id=row["id"],
         code=format_code(code.prefix, code.number),
         name=row["name"],
-        archived=row["archived_at"] is not None,
+        archived=row["archived"],
         item_id=row["item_id"],
     )
 

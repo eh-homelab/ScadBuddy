@@ -73,6 +73,12 @@ export function useProjectList(
   const seeded = useRef(false)
   /** The newest read: an older one (say, before `native` flipped) lands as nothing. */
   const reads = useRef(0)
+  /**
+   * The projects `add` put in, each with the newest read when it was added. A read that
+   * started before the add cannot list it, so its answer keeps the project; a read that
+   * started after it is the server's word.
+   */
+  const added = useRef<{ project: ProjectView; read: number }[]>([])
   const fetchList = useCallback(async (seed: boolean) => {
     const mine = ++reads.current
     if (seed) setLoading(true)
@@ -80,7 +86,10 @@ export function useProjectList(
     try {
       const next = native ? await api.getProjects({ native: true }) : await api.getProjects()
       if (mine !== reads.current) return
-      setChoices(next)
+      added.current = added.current.filter((entry) => entry.read >= mine)
+      const listed = new Set((next.projects ?? []).map((project) => project.id))
+      const kept = added.current.map((entry) => entry.project).filter((project) => !listed.has(project.id))
+      setChoices(kept.length ? { ...next, projects: [...kept, ...(next.projects ?? [])] } : next)
       // A create while this read was in flight already chose the value (#1045 review).
       if (seed && !seeded.current) report.current?.(next.last_project_id ?? null)
       seeded.current = true
@@ -127,6 +136,7 @@ export function useProjectList(
   const add = useCallback((project: ProjectView) => {
     // The parent chooses the project it made: no later read seeds over it (#1045 review).
     seeded.current = true
+    added.current.push({ project, read: reads.current })
     // The POST answers with the whole view, folder included, so re-listing would only
     // fetch back what is already in hand.
     setChoices((choice) =>

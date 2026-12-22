@@ -111,8 +111,9 @@ class SlicePreview(BaseModel):
     #: ScadBuddy's structured reading of the slice's ``failure`` (#6732): one
     #: ``object-conflict`` for the plate when the slicer refused it with "Object
     #: conflicts were detected" (`prime_tower.object_conflict_warning`). For a completed
-    #: native slice (#10165), ``warnings`` as ``slicer`` warnings that name the plate
-    #: (`filaments.slicer_warnings`).
+    #: native slice (#10165), ``warnings`` as warnings that name the plate: a prepare
+    #: warning under its own kind (`filaments.PREPARE_WARNING_KINDS`), every other text
+    #: as ``slicer`` (`filaments.slicer_warnings`).
     slice_warnings: list[FilamentWarning] = Field(default_factory=list)
     slicer: Literal["bambuddy", "native"] = "bambuddy"
     #: #265: the API process follows this running slice and publishes its next change on

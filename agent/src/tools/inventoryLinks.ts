@@ -67,6 +67,7 @@ const NESTED: Record<string, InventoryKind> = {
 const FOREIGN: Record<string, (id: string) => string> = {
   item_id: inventoryPaths.item,
   lot_id: inventoryPaths.lot,
+  source_lot_id: inventoryPaths.lot,
   unit_id: inventoryPaths.unit,
   installed_in_unit_id: inventoryPaths.unit,
   kind_id: inventoryPaths.kind,

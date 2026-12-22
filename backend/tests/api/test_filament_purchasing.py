@@ -1808,14 +1808,62 @@ def test_a_line_kind_change_needs_a_key_and_forwards_its_line(client: TestClient
     )
 
 
-def test_a_line_kind_change_takes_personal_or_expense_only(client: TestClient, go: Go) -> None:
+def test_a_line_kind_change_to_stock_needs_an_item(client: TestClient, go: Go) -> None:
+    """#9291: a stock or asset change names its item, and only it takes an item, adopted
+    rows or a day: each other body is 422 here and starts nothing."""
     invoice = answer("InvoiceConfirm")
     url = f"{INVENTORY}/invoices/{invoice['id']}/lines/{invoice['lines'][0]['id']}/kind"
 
-    refused = client.post(url, json={"kind": "stock"}, headers=press())
-
-    assert refused.status_code == 422, refused.text
+    for body in (
+        {"kind": "stock"},
+        {"kind": "asset", "adopt_ids": [str(uuid4())]},
+        {"kind": "personal", "item_id": str(uuid4())},
+        {"kind": "expense", "received_at": "2026-12-01"},
+        {"kind": "draft"},
+    ):
+        refused = client.post(url, json=body, headers=press())
+        assert refused.status_code == 422, (body, refused.text)
     assert go.temporal.starts == []
+
+
+def test_a_line_made_stock_forwards_its_item_adopted_rows_and_day(
+    client: TestClient, go: Go
+) -> None:
+    """#9291: an expense line made stock forwards the item, the rows it adopts and the
+    day it came, as the body set them, and answers Go's invoice."""
+    invoice = answer("InvoiceConfirm")
+    line = invoice["lines"][0]
+    url = f"{INVENTORY}/invoices/{invoice['id']}/lines/{line['id']}/kind"
+    item, unit = str(uuid4()), str(uuid4())
+    made = {**invoice, "lines": [{**line, "kind": "stock", "item_id": item}, *invoice["lines"][1:]]}
+    go.temporal.answers.append(done(200, made))
+
+    changed = client.post(
+        url,
+        json={"kind": "stock", "item_id": item, "adopt_ids": [unit], "received_at": "2026-12-01"},
+        headers=press(),
+    )
+
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["lines"][0]["item_id"] == item
+    assert (go.start.name, go.start.arg["body"]) == (
+        "inventory.InvoiceLineKind",
+        {"kind": "stock", "item_id": item, "adopt_ids": [unit], "received_at": "2026-12-01"},
+    )
+
+
+def test_a_stock_line_made_stock_is_gos_409(client: TestClient, go: Go) -> None:
+    invoice = answer("InvoiceConfirm")
+    go.temporal.answers.append(refusal(409, "line_not_expense", kind="stock"))
+
+    refused = client.post(
+        f"{INVENTORY}/invoices/{invoice['id']}/lines/{invoice['lines'][0]['id']}/kind",
+        json={"kind": "asset", "item_id": str(uuid4())},
+        headers=press(),
+    )
+
+    assert refused.status_code == 409, refused.text
+    assert (refused.json()["code"], refused.json()["kind"]) == ("line_not_expense", "stock")
 
 
 def test_a_linked_line_kind_change_is_gos_409(client: TestClient, go: Go) -> None:

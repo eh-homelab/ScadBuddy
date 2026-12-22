@@ -4737,12 +4737,17 @@ describe("a native run's prints still to start (#4942, #4939)", () => {
   }
 
   it('are outward: stopping them and saying the plate is clear each act on the printer', () => {
-    expect([tool('stop_print_run').risk, tool('confirm_plate_clear').risk]).toEqual(['outward', 'outward'])
+    expect([tool('stop_print_run').risk, tool('confirm_plate_clear').risk, tool('confirm_print_without_supports').risk]).toEqual([
+      'outward',
+      'outward',
+      'outward',
+    ])
   })
 
   it.each([
     ['stop_print_run', 'stop'],
     ['confirm_plate_clear', 'plate-cleared'],
+    ['confirm_print_without_supports', 'supports-confirmed'],
   ])('%s posts to the run', async (name, action) => {
     let posted = 0
     server.use(
@@ -4783,6 +4788,28 @@ describe("a native run's prints still to start (#4942, #4939)", () => {
     const result = await runTool({ ...tool('confirm_plate_clear'), gated: false }, { run_id: RUN, block_id: 'r:1' }, ctx())
     expect(result.isError).toBe(true)
     expect(firstText(result)).toContain('(HTTP 409, block_ended)')
+  })
+
+  it('confirm_print_without_supports sends the block id and names a wait that has ended', async () => {
+    const bodies: unknown[] = []
+    server.use(
+      http.post(`${BACKEND}/api/v1/print/runs/${RUN}/supports-confirmed`, async ({ request }) => {
+        const text = await request.text()
+        bodies.push(text === '' ? null : JSON.parse(text))
+        return bodies.length === 1
+          ? HttpResponse.json(run, { status: 202 })
+          : HttpResponse.json(
+              { title: 'Conflict', status: 409, detail: 'That wait has ended, so nothing was sent.', code: 'block_ended' },
+              { status: 409 },
+            )
+      }),
+    )
+    const tool_ = { ...tool('confirm_print_without_supports'), gated: false }
+    expect((await runTool(tool_, { run_id: RUN, block_id: 'r:1' }, ctx())).isError).toBeFalsy()
+    const ended = await runTool(tool_, { run_id: RUN }, ctx())
+    expect(bodies).toEqual([{ block_id: 'r:1' }, null])
+    expect(ended.isError).toBe(true)
+    expect(firstText(ended)).toContain('(HTTP 409, block_ended)')
   })
 
   it('passes the refusal through when nothing waits', async () => {

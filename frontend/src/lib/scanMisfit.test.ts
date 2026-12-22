@@ -28,6 +28,8 @@ describe('misfit', () => {
   it('says which kind it expected', () => {
     expect(misfit(spool, { kinds: ['location'] })).toBe('S-1 is a spool; this field wants a place')
     expect(misfit({ kind: 'spool_type', code: 'T-4' }, { kinds: ['spool'] })).toBe('T-4 is a type; this field wants a spool')
+    expect(misfit({ kind: 'unit', code: 'U-3' }, { kinds: ['spool'] })).toBe('U-3 is a unit; this field wants a spool')
+    expect(misfit(spool, { codes: ['U-3'] })).toBe('S-1 is a spool; this field wants unit U-3')
   })
 })
 

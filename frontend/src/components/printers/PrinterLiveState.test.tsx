@@ -285,7 +285,7 @@ describe('PrinterLiveState', () => {
   })
 
   it("shows a native run's controls on its printer's card, with the plate warning while it waits for a clear", () => {
-    const control = { run_id: 'f'.repeat(32), waiting: 2, awaiting_clear: true, queued: false, queued_for_print: false, printer_idle: false, waiting_for_trays: false, clear_said: false }
+    const control = { run_id: 'f'.repeat(32), waiting: 2, awaiting_clear: true, queued: false, queued_for_print: false, printer_idle: false, waiting_for_trays: false, clear_said: false, awaiting_supports: false }
     const finished = {
       ...IDLE,
       camera_live: false,

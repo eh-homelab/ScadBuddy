@@ -223,9 +223,10 @@ async def test_a_cancel_while_execute_waits_for_its_host_functions_ends_the_run(
     finally:
         await terminate_open_workflows(client, builds.queue)
     await builds.ran_nothing(events)
-    if RECORD and not flag_2:
+    if RECORD:
         history = await client.get_workflow_handle(f"flow-{builds.run_id}").fetch_history()
-        (HISTORIES / "host_wait_cancelled.json").write_text(history.to_json())
+        name = "host_wait_cancelled_flag_2" if flag_2 else "host_wait_cancelled"
+        (HISTORIES / f"{name}.json").write_text(history.to_json())
 
 
 async def test_before_the_patch_a_build_with_the_host_functions_takes_the_cancel(

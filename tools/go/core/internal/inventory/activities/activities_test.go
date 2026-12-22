@@ -699,6 +699,21 @@ func TestAnItemRoundTrips(t *testing.T) {
 	}
 }
 
+// A lot breaks down into lots of its contents (#9288).
+func TestALotBreaksDown(t *testing.T) {
+	f := newFixture(t)
+	kit, part := item(f, "general_consumable", "Laser kit"), item(f, "general_consumable", "Basswood")
+	lot := f.call("inventory.ReceiveLot", 201, p("item_id", kit), map[string]any{"qty": "1", "unit_cost_minor": "490"})
+	got := f.call("inventory.BreakDown", 200, p("lot_id", id(lot)), map[string]any{
+		"contents": []any{map[string]any{"item_id": part, "qty": "49"}}})
+	lots := got["lots"].([]any)
+	if len(lots) != 1 || lots[0].(map[string]any)["unit_cost_minor"] != "10" || got["source"].(map[string]any)["on_hand"] != "0" {
+		t.Fatalf("%v", got)
+	}
+	f.refused("inventory.BreakDown", 409, "lot_empty", p("lot_id", id(lot)), map[string]any{
+		"contents": []any{map[string]any{"item_id": part, "qty": "1"}}})
+}
+
 func TestItemRefusals(t *testing.T) {
 	f := newFixture(t)
 	item(f, "hardware", "M3 bolt")
@@ -709,6 +724,18 @@ func TestItemRefusals(t *testing.T) {
 	f.refused("inventory.ItemArchive", 404, "item_not_found", p("item_id", missing), nil)
 	f.refused("inventory.ItemCreate", 422, "missing_required_properties", nil, map[string]any{"kind_id": "filament", "name": "PLA"})
 	f.refused("inventory.ItemCreate", 404, "kind_not_found", nil, map[string]any{"kind_id": "nope_kind", "name": "X"})
+}
+
+// An item's kind changes in place (#9289): the answer is the item of its new kind.
+func TestAnItemsKindChanges(t *testing.T) {
+	f := newFixture(t)
+	it := item(f, "general_consumable", "NTAG215 stickers")
+	moved := f.call("inventory.ItemKindChange", 200, p("item_id", it), map[string]any{"kind_id": "hardware"})
+	if moved["id"] != it || moved["kind_id"] != "hardware" {
+		t.Fatalf("%v", moved)
+	}
+	f.refused("inventory.ItemKindChange", 422, "kind_counting_differs", p("item_id", it), map[string]any{"kind_id": "nozzle"})
+	f.refused("inventory.ItemKindChange", 422, "bad_input", p("item_id", it), map[string]any{})
 }
 
 // The golden answers: one body per activity and per read family, which layer 5 validates
@@ -807,6 +834,8 @@ func TestTheAnswersMatchTheirGoldenFiles(t *testing.T) {
 		func(t *testing.T) *fixture { return golden(t, TestABadPropertyValueIsAnAnswer) },
 		func(t *testing.T) *fixture { return golden(t, TestAKindWithNoIDIsNumbered) },
 		func(t *testing.T) *fixture { return golden(t, TestATermIsReceivedAsAUnit) },
+		func(t *testing.T) *fixture { return golden(t, TestALotBreaksDown) },
+		func(t *testing.T) *fixture { return golden(t, TestAnItemsKindChanges) },
 	} {
 		for k, v := range run(t).answers {
 			if _, ok := all[k]; !ok {

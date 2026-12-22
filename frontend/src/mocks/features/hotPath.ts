@@ -372,6 +372,7 @@ function startRun(subject: string, outputId: string, body: PrintRunRequest): Htt
     bambuddy_url: null,
     lan_awaiting_clear: false,
     lan_clear_said: false,
+    lan_awaiting_supports: false,
   }
   const run: PrintRun = {
     id: `hot-run-${++state.seq}`,

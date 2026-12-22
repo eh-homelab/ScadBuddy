@@ -67,6 +67,16 @@ describe('the Suppliers tab', () => {
     await waitFor(() => expect(posted).toEqual([{ name: 'Polymaker', website: 'https://polymaker.com' }]))
   })
 
+  it("says a supplier name is taken in ScadBuddy's words, not the server's (#11211 review)", async () => {
+    const { user } = renderPage(<SuppliersTab />)
+    await table()
+    await user.click(screen.getByRole('button', { name: 'Add supplier' }))
+    await user.type(await screen.findByLabelText('Name'), 'Bambu Lab')
+    await user.click(screen.getAllByRole('button', { name: 'Add supplier' }).at(-1)!)
+    expect(await screen.findByText('A supplier already has that name. Choose another name.')).toBeInTheDocument()
+    expect(screen.queryByText('a supplier with that name exists')).toBeNull()
+  })
+
   it('hides an archived supplier until Show archived, and remembers the choice', async () => {
     await patchSupplier(SUPPLIER.AMAZON, { archived: true })
     const first = renderPage(<SuppliersTab />)

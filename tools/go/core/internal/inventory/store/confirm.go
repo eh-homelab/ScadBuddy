@@ -205,11 +205,9 @@ func lockAdopted(ctx context.Context, tx pgx.Tx, lines []wire.InvoiceLine) error
 
 // line confirms one line. A personal line makes nothing: no item, offer, price point,
 // stock or consumer row. Any other line: its item (made from its proposed item,
-// Confirmer.item), its offer (lineOffer), then by kind: a stock or asset line's adopted rows (adopt) and the
-// rest received through the item's receive step (receive); an expense line's consumer
-// rows (WriteConsumers). Then the line's price point, when it has an offer, and its item
-// and offer. A $0 line's price point is the offer value the person gave, and its type
-// takes the cost per kg they gave (setTypeCost); its stock keeps cost 0.
+// Confirmer.item), its offer (lineOffer), then by kind: a stock or asset line's stock
+// (Confirmer.stock); an expense line's consumer rows (WriteConsumers). Then the line's
+// price point (Confirmer.pricePoint), and its item and offer.
 func (c Confirmer) line(ctx context.Context, tx pgx.Tx, run *confirmRun, l wire.InvoiceLine) error {
 	if l.Kind == personalKind {
 		return nil
@@ -242,15 +240,32 @@ func (c Confirmer) line(ctx context.Context, tx pgx.Tx, run *confirmRun, l wire.
 		if err := WriteConsumers(ctx, tx, l, run.by); err != nil {
 			return err
 		}
-	} else {
-		adopted, err := c.adopt(ctx, tx, run, l, itemID, received, unitCost)
-		if err != nil {
-			return err
-		}
-		if err := c.receive(ctx, tx, run, l, itemID, new(big.Rat).Sub(received, adopted), unitCost); err != nil {
-			return err
-		}
+	} else if err := c.stock(ctx, tx, run, l, itemID, received, unitCost); err != nil {
+		return err
 	}
+	if err := c.pricePoint(ctx, tx, run, l, itemID, offerID, billed, offerPack); err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `UPDATE invoice_lines SET item_id = $2::uuid, offer_id = $3::uuid, updated_at = now()
+		WHERE id = $1::uuid`, l.ID, itemID, offerID)
+	return err
+}
+
+// stock is a stock or an asset line's stock: its adopted rows (adopt), then the rest of
+// the received units through the item's receive step (receive), at unitCost. The confirm,
+// a receive of owed units and a confirmed expense line made stock (SetLineKind) take it.
+func (c Confirmer) stock(ctx context.Context, tx pgx.Tx, run *confirmRun, l wire.InvoiceLine, itemID string, received, unitCost *big.Rat) error {
+	adopted, err := c.adopt(ctx, tx, run, l, itemID, received, unitCost)
+	if err != nil {
+		return err
+	}
+	return c.receive(ctx, tx, run, l, itemID, new(big.Rat).Sub(received, adopted), unitCost)
+}
+
+// pricePoint writes the line's invoice price point on its offer: its price for one pack
+// (linePrice). A $0 line's price point is the offer value the person gave, and its type
+// takes the cost per kg they gave (zeroPrice); its stock keeps cost 0.
+func (c Confirmer) pricePoint(ctx context.Context, tx pgx.Tx, run *confirmRun, l wire.InvoiceLine, itemID, offerID string, billed, offerPack *big.Rat) error {
 	price, err := linePrice(l, billed, offerPack)
 	if err != nil {
 		return err
@@ -269,9 +284,7 @@ func (c Confirmer) line(ctx context.Context, tx pgx.Tx, run *confirmRun, l wire.
 		}
 		return err
 	}
-	_, err = tx.Exec(ctx, `UPDATE invoice_lines SET item_id = $2::uuid, offer_id = $3::uuid, updated_at = now()
-		WHERE id = $1::uuid`, l.ID, itemID, offerID)
-	return err
+	return nil
 }
 
 // item is the line's item: the one it names, else the one its proposed item makes (ruling

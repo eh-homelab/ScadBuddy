@@ -35,6 +35,13 @@ const black: SpoolOption = {
 }
 const empty: SpoolOption = { ...black, spool_id: 18, remaining_g: 0, storage_location: null }
 
+async function typeCode(user: ReturnType<typeof renderPage>['user'], code: string) {
+  await user.click(screen.getByRole('radio', { name: 'Scan a label, barcode or tag' }))
+  const field = screen.getByLabelText('Spool code')
+  await user.clear(field)
+  await user.type(field, `${code}{Enter}`)
+}
+
 describe('TrayQuestion (#2164)', () => {
   beforeEach(() => localStorage.clear())
 
@@ -61,6 +68,12 @@ describe('TrayQuestion (#2164)', () => {
       { outcome: 'skipped', code: 'not_lan_linked', detail: 'H2C is not linked over the LAN, so ScadBuddy did not configure the tray.' },
       'The spool is recorded, but its tray was not set up.',
       'H2C is not linked over the LAN, so ScadBuddy did not configure the tray.',
+    ],
+    [
+      'skipped with no detail',
+      { outcome: 'skipped' },
+      'The spool is recorded, but its tray was not set up.',
+      "ScadBuddy did not send the spool's settings to the printer.",
     ],
     [
       'unconfirmed',
@@ -293,13 +306,6 @@ describe('TrayQuestion on the native path', () => {
   describe('Find another spool', () => {
     beforeEach(() => resetMockState())
 
-    async function typeCode(user: ReturnType<typeof renderPage>['user'], code: string) {
-      await user.click(screen.getByRole('radio', { name: 'Scan a label, barcode or tag' }))
-      const field = screen.getByLabelText('Spool code')
-      await user.clear(field)
-      await user.type(field, `${code}{Enter}`)
-    }
-
     it('names a spool with no candidate, and links it by its id', async () => {
       const link = vi.spyOn(api, 'linkTraySpool').mockResolvedValue(placed)
       const onAssigned = vi.fn()
@@ -410,32 +416,6 @@ describe('TrayQuestion on the native path', () => {
       expect(screen.queryByRole('button', { name: /^Link/ })).toBeNull()
     })
 
-    it("restores an archived spool before Bambuddy's path records it, and a candidate pick replaces it", async () => {
-      const assign = vi.spyOn(api, 'assignTraySpool').mockResolvedValue({ spool_id: 19, printer_id: 1, ams_id: 3, tray_id: 3 })
-      // #8840 review: Bambuddy's path leaves ScadBuddy's place alone, so its restore is a plain one.
-      const restores: unknown[] = []
-      const listen = async ({ request }: { request: Request }) => {
-        if (request.url.endsWith('/filament/spools/bulk-restore')) restores.push(await request.clone().json())
-      }
-      server.events.on('request:start', listen)
-      onTestFinished(() => void server.events.removeListener('request:start', listen))
-      const onAssigned = vi.fn()
-      const { user } = renderPage(<TrayQuestion printerId={1} tray={tray} spools={[black, empty]} onAssigned={onAssigned} onDecline={vi.fn()} />)
-      await user.click(screen.getByRole('button', { name: 'Find another spool' }))
-      await typeCode(user, 'S-19')
-      expect(await screen.findByText(/is archived\. Link restores it/)).toBeInTheDocument()
-      // A candidate again: the other spool is no longer the one.
-      await user.click(within(screen.getByRole('radiogroup', { name: 'Spool in AMS-D slot 4' })).getAllByRole('radio')[1]!)
-      expect(screen.getByRole('button', { name: 'Yes, this one' })).toBeInTheDocument()
-      expect(screen.queryByText(/is archived\. Link restores it/)).toBeNull()
-      await user.click(screen.getByRole('button', { name: 'Find another spool' }))
-      await typeCode(user, 'S-19')
-      await user.click(await screen.findByRole('button', { name: 'Link S-19' }))
-      await waitFor(() => expect(onAssigned).toHaveBeenCalled())
-      expect(assign).toHaveBeenCalledWith(1, 3, 3, 19)
-      expect((await getSpool(spoolId(19))).archived_at).toBeNull()
-      expect(restores).toEqual([{ spool_ids: [spoolId(19)] }])
-    })
   })
 
   it('offers no candidate with no SB spool', () => {
@@ -449,5 +429,53 @@ describe('TrayQuestion on the native path', () => {
       />,
     )
     expect(screen.queryByRole('button', { name: /^Yes/ })).not.toBeInTheDocument()
+  })
+})
+
+// #8703's "Find another spool" on Bambuddy's path (`printerId`): the spool is recorded by its SB number.
+describe("TrayQuestion on Bambuddy's path: Find another spool", () => {
+  beforeEach(() => {
+    localStorage.clear()
+    resetMockState()
+  })
+
+  it("says what the slot configure came to after a spool named by \"Find another spool\" is restored and recorded (#11029)", async () => {
+    vi.spyOn(api, 'assignTraySpool').mockResolvedValue({ spool_id: 19, printer_id: 1, ams_id: 3, tray_id: 3, configure: { outcome: 'unconfirmed' } })
+    clearToasts()
+    const onAssigned = vi.fn()
+    const { user } = renderPage(<TrayQuestion printerId={1} tray={tray} spools={[black, empty]} onAssigned={onAssigned} onDecline={vi.fn()} />)
+    await user.click(screen.getByRole('button', { name: 'Find another spool' }))
+    await typeCode(user, 'S-19')
+    await user.click(await screen.findByRole('button', { name: 'Link S-19' }))
+    await waitFor(() => expect(onAssigned).toHaveBeenCalled())
+    expect((await getSpool(spoolId(19))).archived_at).toBeNull()
+    expect(getToasts()).toMatchObject([{ title: 'The spool is recorded. The printer did not confirm its tray settings.', detail: 'Check the tray on the printer.' }])
+  })
+
+  it("restores an archived spool before Bambuddy's path records it, and a candidate pick replaces it", async () => {
+    const assign = vi.spyOn(api, 'assignTraySpool').mockResolvedValue({ spool_id: 19, printer_id: 1, ams_id: 3, tray_id: 3 })
+    // #8840 review: Bambuddy's path leaves ScadBuddy's place alone, so its restore is a plain one.
+    const restores: unknown[] = []
+    const listen = async ({ request }: { request: Request }) => {
+      if (request.url.endsWith('/filament/spools/bulk-restore')) restores.push(await request.clone().json())
+    }
+    server.events.on('request:start', listen)
+    onTestFinished(() => void server.events.removeListener('request:start', listen))
+    const onAssigned = vi.fn()
+    const { user } = renderPage(<TrayQuestion printerId={1} tray={tray} spools={[black, empty]} onAssigned={onAssigned} onDecline={vi.fn()} />)
+    await user.click(screen.getByRole('button', { name: 'Find another spool' }))
+    await typeCode(user, 'S-19')
+    expect(await screen.findByText(/is archived\. Link restores it/)).toBeInTheDocument()
+    // A candidate again: the other spool is no longer the one.
+    await user.click(within(screen.getByRole('radiogroup', { name: 'Spool in AMS-D slot 4' })).getAllByRole('radio')[1]!)
+    expect(screen.getByRole('button', { name: 'Yes, this one' })).toBeInTheDocument()
+    expect(screen.queryByText(/is archived\. Link restores it/)).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Find another spool' }))
+    await typeCode(user, 'S-19')
+    await user.click(await screen.findByRole('button', { name: 'Link S-19' }))
+    await waitFor(() => expect(onAssigned).toHaveBeenCalled())
+    expect(assign).toHaveBeenCalledWith(1, 3, 3, 19)
+    expect((await getSpool(spoolId(19))).archived_at).toBeNull()
+    expect(restores).toEqual([{ spool_ids: [spoolId(19)] }])
   })
 })

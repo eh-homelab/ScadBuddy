@@ -31,7 +31,12 @@ from temporalio.worker.workflow_sandbox import SandboxedWorkflowRunner
 from scadbuddy.bambuddy.dispatch import QueueOutcome
 from scadbuddy.bambuddy.errors import UNAVAILABLE_PROBLEM
 from scadbuddy.bambuddy.extruders import Side
-from scadbuddy.bambuddy.filaments import FilamentPlan, FilamentWarning
+from scadbuddy.bambuddy.filaments import (
+    FILAMENT_PARTS_SKIPPED,
+    SUPPORTS_NEEDED,
+    FilamentPlan,
+    FilamentWarning,
+)
 from scadbuddy.bambuddy.models import RackAlgorithm, SlotChoice, VirtualPrinter, VirtualPrinterCa
 from scadbuddy.bambuddy.nozzle_plan import NozzlePlan, PlannedSlot
 from scadbuddy.bambuddy.options import PrintOptions
@@ -57,6 +62,7 @@ from scadbuddy.printers.print_activities import (
 from scadbuddy.printers.progress import (
     AWAITING_CLEAR,
     AWAITING_SPOOLS,
+    AWAITING_SUPPORTS,
     AWAITING_TRAY_READ,
     QUEUED_BUSY,
     QUEUED_PLATE,
@@ -69,14 +75,17 @@ from scadbuddy.rack.usage import PickedHotend
 from scadbuddy.workflows.follow import FollowPrint, follow_queue
 from scadbuddy.workflows.print_models import (
     LAN_PRINT_ACTIVITY,
+    LAN_SEQUENCE_WORKFLOW,
     LAN_UNSURE,
     PLATE_CLEARED_SIGNAL,
     PLATE_CLEARS_QUERY,
     PRINT_LAN_UPDATE_ACTIVITY,
     SLICE_RUN_ACTIVITY,
     SLICED_UPLOAD_ACTIVITY,
+    SUPPORTS_CONFIRMED_SIGNAL,
     FinishInput,
     LanPrintInput,
+    LanSequenceInput,
     LanUpdateInput,
     LanUploaded,
     NativeSliced,
@@ -281,6 +290,10 @@ class NativeFake(Fake):
         self.sides: dict[int, Side] = {}
         #: The run's own nozzle plan (`PlannedRun.nozzle_plan`), if any.
         self.nozzle_plan: NozzlePlan | None = None
+        #: The earlier slice each plate sends (`PlatePlan.sliced_file_id`), if any (#10167).
+        self.sliced_file_id: int | None = None
+        #: The plan's own warnings (`PlannedRun.warnings`), as a reused slice's are (#11229).
+        self.plan_warnings: list[FilamentWarning] = []
 
     def _run(self, status: str = "running", **fields: object) -> PrintRun:
         return super()._run(status, **fields).model_copy(update={"id": self.run_id})
@@ -302,8 +315,15 @@ class NativeFake(Fake):
             copies=self.copies,
             options=PrintOptions(),
             plates=[
-                PlatePlan(plate_id=plate, plan=PLAN, sides=self.sides) for plate in self.plates
+                PlatePlan(
+                    plate_id=plate,
+                    plan=PLAN,
+                    sides=self.sides,
+                    sliced_file_id=self.sliced_file_id,
+                )
+                for plate in self.plates
             ],
+            warnings=list(self.plan_warnings),
             nozzle_plan=self.nozzle_plan,
             slicer="native" if self.native_slicer else "bambuddy",
             library_queue=self.queue,
@@ -483,6 +503,8 @@ async def _run(
     connect_virtual: ConnectVirtual | None = None,
     settings_store: object | None = None,
     unsandboxed: bool = False,
+    sliced_file_id: int | None = None,
+    plan_warnings: list[FilamentWarning] | None = None,
     after: Callable[[Client, PrintRun], Awaitable[None]] | None = None,
 ) -> tuple[NativeFake, PrintRun]:
     queue = f"print-{uuid.uuid4().hex[:8]}"
@@ -505,6 +527,8 @@ async def _run(
     fake.virtual = virtual
     fake.sides = sides or {}
     fake.nozzle_plan = nozzle_plan
+    fake.sliced_file_id = sliced_file_id
+    fake.plan_warnings = list(plan_warnings or [])
     extra: dict[str, Any] = {} if connect_virtual is None else {"connect_virtual": connect_virtual}
     deps = LanDeps(
         printers=PrinterStore(pg_pool, KEK),
@@ -1367,6 +1391,28 @@ async def test_what_the_slicer_said_of_each_plate_reaches_the_runs_result(
     assert run.result.warnings == [
         FilamentWarning(kind="slicer", plate_id=1, message=floating),
         FilamentWarning(kind="slicer", plate_id=2, message=floating),
+    ]
+
+
+async def test_a_prepare_warning_of_a_slice_reaches_the_runs_result_under_its_own_kind(
+    client: Client, pg_pool: PgPool, fake_lan: FakeLan, registry_native: str
+) -> None:
+    """#11235: a slice whose prepare skipped the filament presets' per-part values goes
+    to ``print_finish`` as ``filament-parts-skipped``; the slicer's own text stays
+    ``slicer``."""
+    floating = "It seems object part.stl has floating regions."
+    _, run = await _run(
+        client,
+        pg_pool,
+        registry_native,
+        blobs=Blobs(),
+        reports=FakeReports(fake_lan),
+        slicer_said=[FILAMENT_PARTS_SKIPPED, floating],
+    )
+    assert run.status == "succeeded" and run.result is not None
+    assert run.result.warnings == [
+        FilamentWarning(kind="filament-parts-skipped", plate_id=1, message=FILAMENT_PARTS_SKIPPED),
+        FilamentWarning(kind="slicer", plate_id=1, message=floating),
     ]
 
 
@@ -2698,3 +2744,258 @@ async def test_a_start_whose_answer_is_lost_every_time_may_have_queued(
     the one that says the print may still be queued."""
     _, run = await _run(client, pg_pool, registry_native, blobs=Blobs(), unsure=3)
     assert run.status == "failed" and run.may_have_queued
+
+
+#: Bambu Studio's support necessity warning (`filaments.SUPPORTS_NEEDED`), as the slicer
+#: says it of an object it slices with supports off.
+NEEDS_SUPPORTS = f"It seems object part.stl has floating regions. {SUPPORTS_NEEDED}"
+
+
+async def test_a_slice_that_needs_supports_holds_the_run_until_someone_confirms(
+    client: Client, pg_pool: PgPool, fake_lan: FakeLan, registry_native: str
+) -> None:
+    """#10167: a slice warned that an object needs supports sends nothing to the printer.
+    The run succeeds with nothing started and waits in a ``supports`` block; once someone
+    says it may print without them, it starts, and the block ends ``answered``."""
+    seen: dict[str, Any] = {}
+
+    async def confirm(client: Client, arg: PrintRunInput, fake: NativeFake) -> None:
+        seen["key"] = arg.key
+        seen["queued"] = await _queued(fake)
+        seen["waiting"] = await _block_open(fake, "run-1:1")
+        seen["sent_before"] = (fake_lan.received()["ftps"], fake_lan.project_files())
+        await client.get_workflow_handle(lan_sequence_id("run-1")).signal(
+            SUPPORTS_CONFIRMED_SIGNAL, "run-1:1"
+        )
+
+    async with asyncio.timeout(BLOCK_TEST_BOUND):
+        _, run = await _run(
+            client,
+            pg_pool,
+            registry_native,
+            blobs=Blobs(),
+            reports=FakeReports(fake_lan),
+            slicer_said=[NEEDS_SUPPORTS],
+            during=confirm,
+        )
+    queued: PrintRunResult = seen["queued"]
+    assert queued.lan == [] and queued.lan_waiting == [1]
+    assert queued.lan_awaiting_supports and queued.lan_queued is None
+    assert seen["sent_before"] == ([], [])
+    [block] = seen["waiting"].blocks
+    assert _facts(block) == {
+        "block_id": "run-1:1",
+        "reason": "supports",
+        "detail": AWAITING_SUPPORTS.format(printer="the printer"),
+        "waiting": 1,
+        "spools": [],
+        "how": None,
+    }
+    result = run.result
+    assert run.status == "succeeded" and result is not None
+    assert result.lan_waiting == [] and result.lan_stopped is None
+    assert not result.lan_awaiting_supports
+    assert [start.subtask_name for start in result.lan] == ["scadbuddy-run-1-p1"]
+    assert len(fake_lan.project_files()) == 1
+    assert _ends(run) == [("run-1:1", "supports", "answered")]
+    assert FilamentWarning(kind="slicer", plate_id=1, message=NEEDS_SUPPORTS) in result.warnings
+    await _record_lan(client, "lan_supports_confirmed", seen["key"], "run-1")
+
+
+async def test_a_supports_answer_before_the_wait_opens_no_block(
+    client: Client, pg_pool: PgPool, fake_lan: FakeLan, registry_native: str
+) -> None:
+    """#11246: an answer the sequence has before its wait begins (the route records it
+    while the sequence has not run yet) opens no ``supports`` block, writes no wait and
+    sends no ``print.blocked``. A second sequence is started with the run's own input and
+    the answer in its first workflow task (signal-with-start); the run's own sequence is
+    then stopped."""
+    seen: dict[str, Any] = {}
+
+    async def answer_first(client: Client, arg: PrintRunInput, fake: NativeFake) -> None:
+        await _block_open(fake, "run-1:1")
+        own = client.get_workflow_handle(lan_sequence_id("run-1"))
+        started = (await own.fetch_history()).events[0].workflow_execution_started_event_attributes
+        [sequence] = await client.data_converter.decode(started.input.payloads, [LanSequenceInput])
+        before = len(fake.updates)
+        early = await client.start_workflow(
+            LAN_SEQUENCE_WORKFLOW,
+            sequence,
+            id=f"{lan_sequence_id('run-1')}-early",
+            task_queue=started.task_queue.name,
+            start_signal=SUPPORTS_CONFIRMED_SIGNAL,
+            result_type=PrintRun,
+        )
+        seen["run"] = await early.result()
+        seen["updates"] = fake.updates[before:]
+        await own.cancel()
+
+    async with asyncio.timeout(BLOCK_TEST_BOUND):
+        await _run(
+            client,
+            pg_pool,
+            registry_native,
+            blobs=Blobs(),
+            reports=FakeReports(fake_lan),
+            slicer_said=[NEEDS_SUPPORTS],
+            during=answer_first,
+        )
+    updates: list[PrintRunResult] = seen["updates"]
+    assert updates and not any(update.lan_awaiting_supports for update in updates)
+    assert not any(block.reason == "supports" for update in updates for block in update.blocks)
+    result = seen["run"].result
+    assert result is not None and not result.lan_awaiting_supports
+    assert [start.subtask_name for start in result.lan] == ["scadbuddy-run-1-p1"]
+
+
+async def test_a_reused_slice_that_needs_supports_holds_the_run(
+    client: Client, pg_pool: PgPool, fake_lan: FakeLan, registry_native: str
+) -> None:
+    """#10167: a plate that sends an earlier slice is not sliced again, and its slicer
+    warnings come on the plan; one that says an object needs supports holds the run too."""
+    seen: dict[str, Any] = {}
+
+    async def confirm(client: Client, arg: PrintRunInput, fake: NativeFake) -> None:
+        seen["queued"] = await _queued(fake)
+        await _block_open(fake, "run-1:1")
+        seen["sent_before"] = len(fake_lan.project_files())
+        await client.get_workflow_handle(lan_sequence_id("run-1")).signal(
+            SUPPORTS_CONFIRMED_SIGNAL, "run-1:1"
+        )
+
+    async with asyncio.timeout(BLOCK_TEST_BOUND):
+        fake, run = await _run(
+            client,
+            pg_pool,
+            registry_native,
+            blobs=Blobs(),
+            reports=FakeReports(fake_lan),
+            sliced_file_id=41,
+            plan_warnings=[FilamentWarning(kind="slicer", plate_id=1, message=NEEDS_SUPPORTS)],
+            during=confirm,
+        )
+    assert not [call for call in fake.calls if call.startswith("slice_run")]
+    assert seen["queued"].lan_awaiting_supports and seen["sent_before"] == 0
+    assert _ends(run) == [("run-1:1", "supports", "answered")]
+
+
+async def test_a_confirm_for_another_block_starts_nothing(
+    client: Client, pg_pool: PgPool, fake_lan: FakeLan, registry_native: str
+) -> None:
+    """#10167: a confirmation that names another block is ignored; one that names none
+    answers the wait."""
+    seen: dict[str, Any] = {}
+
+    async def confirm(client: Client, arg: PrintRunInput, fake: NativeFake) -> None:
+        await _block_open(fake, "run-1:1")
+        sequence = client.get_workflow_handle(lan_sequence_id("run-1"))
+        await sequence.signal(SUPPORTS_CONFIRMED_SIGNAL, "x:9")
+        await _clears(client)  # answered after the signal before it
+        seen["sent"] = len(fake_lan.project_files())
+        await sequence.signal(SUPPORTS_CONFIRMED_SIGNAL)
+
+    async with asyncio.timeout(BLOCK_TEST_BOUND):
+        _, run = await _run(
+            client,
+            pg_pool,
+            registry_native,
+            blobs=Blobs(),
+            reports=FakeReports(fake_lan),
+            slicer_said=[NEEDS_SUPPORTS],
+            during=confirm,
+        )
+    assert seen["sent"] == 0
+    assert run.result is not None and len(run.result.lan) == 1
+
+
+@pytest.mark.parametrize("queue_when_busy", [True, False])
+async def test_a_confirmed_run_waits_while_the_printer_is_busy(
+    client: Client,
+    pg_pool: PgPool,
+    fake_lan: FakeLan,
+    registry_native: str,
+    queue_when_busy: bool,
+) -> None:
+    """#10167: the run reads the printer once someone confirms, not before, whatever its
+    plan's `queue_when_busy`: a printer busy then holds the run as a busy queue does, for
+    the print to end and a clear."""
+    busy(fake_lan)
+    seen: dict[str, Any] = {}
+
+    async def confirm_then_free(client: Client, arg: PrintRunInput, fake: NativeFake) -> None:
+        queued = await _queued(fake)
+        seen["queued"] = queued.lan_queued
+        await _block_open(fake, "run-1:1")  # the sequence runs and waits for the answer
+        await client.get_workflow_handle(lan_sequence_id("run-1")).signal(SUPPORTS_CONFIRMED_SIGNAL)
+        await _block_open(fake, "run-1:2")
+        seen["sent_while_busy"] = len(fake_lan.project_files())
+        fake_lan.printer.state.update(gcode_state="FINISH")
+        await _awaiting_clear(fake)
+        await client.get_workflow_handle(lan_sequence_id("run-1")).signal(PLATE_CLEARED_SIGNAL, 0)
+
+    async with asyncio.timeout(BLOCK_TEST_BOUND):
+        _, run = await _run(
+            client,
+            pg_pool,
+            registry_native,
+            blobs=Blobs(),
+            reports=FakeReports(fake_lan),
+            queue_when_busy=queue_when_busy,
+            slicer_said=[NEEDS_SUPPORTS],
+            during=confirm_then_free,
+        )
+    assert seen["queued"] is None
+    assert seen["sent_while_busy"] == 0
+    assert run.result is not None and len(run.result.lan) == 1
+    assert [(reason, how) for _, reason, how in _ends(run)] == [
+        ("supports", "answered"),
+        ("printer_busy", "printer"),
+        ("plate_clear", "answered"),
+    ]
+
+
+async def test_a_supports_wait_past_its_bound_stops_the_run(
+    client: Client,
+    pg_pool: PgPool,
+    fake_lan: FakeLan,
+    registry_native: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#10167: a wait no one answers within `LAN_WAIT_BOUND` stops the run with its own
+    reason, and its block ends ``other``."""
+    monkeypatch.setattr("scadbuddy.workflows.printing.LAN_WAIT_BOUND", SHORT_WAIT)
+    async with asyncio.timeout(BLOCK_TEST_BOUND):
+        _, run = await _run(
+            client,
+            pg_pool,
+            registry_native,
+            blobs=Blobs(),
+            reports=FakeReports(fake_lan),
+            slicer_said=[NEEDS_SUPPORTS],
+            unsandboxed=True,
+        )
+    result = run.result
+    assert result is not None and result.lan_stopped is not None
+    assert result.lan_stopped.message == (
+        f"Nobody said plate 1 may print without supports within {SHORT_WAIT.days} days,"
+        " so it and the plates after it were not started."
+    )
+    assert not result.lan_awaiting_supports
+    assert fake_lan.project_files() == []
+    assert _ends(run) == [("run-1:1", "supports", "other")]
+
+
+async def test_a_slicer_warning_of_another_kind_holds_nothing(
+    client: Client, pg_pool: PgPool, fake_lan: FakeLan, registry_native: str
+) -> None:
+    """#10167: only the support necessity warning holds the run."""
+    _, run = await _run(
+        client,
+        pg_pool,
+        registry_native,
+        blobs=Blobs(),
+        reports=FakeReports(fake_lan),
+        slicer_said=["Floating regions."],
+    )
+    assert run.result is not None and len(run.result.lan) == 1
+    assert run.result.blocks == []

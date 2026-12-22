@@ -1,4 +1,4 @@
-import { createContext, useContext, useId, useState, type ComponentProps, type ReactElement, type ReactNode } from 'react'
+import { createContext, useContext, useId, useRef, useState, type ComponentProps, type ReactElement, type ReactNode } from 'react'
 import { ChevronsUpDownIcon } from 'lucide-react'
 import { USER_ONLY } from '../../agent/dom'
 import { Button } from '@/components/ui/button'
@@ -7,7 +7,7 @@ import { Command, CommandEmpty, CommandItem, CommandList } from '@/components/ui
 import { Input } from '@/components/ui/input'
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from '@/components/ui/input-group'
 import { Label } from '@/components/ui/label'
-import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
@@ -268,6 +268,17 @@ export function SuggestInput({
   className?: string
 } & ComponentProps<'input'>) {
   const [open, setOpen] = useState(false)
+  const button = useRef<HTMLButtonElement>(null)
+  const listId = useId()
+  // The list was closed by a press or focus outside it: focus stays where that put it.
+  const interactedOutside = useRef(false)
+  function change(next: boolean) {
+    setOpen(next)
+    if (next) {
+      interactedOutside.current = false
+      onOpen?.()
+    }
+  }
   // Narrowed by what is typed, as a `<datalist>` was; a value that is one of them (just
   // picked, or saved) lists them all, so another can be picked.
   const typed = String(props.value ?? '').trim().toLowerCase()
@@ -276,27 +287,44 @@ export function SuggestInput({
       ? suggestions
       : suggestions.filter((suggestion) => suggestion.value.toLowerCase().includes(typed))
   return (
-    <Popover
-      open={open}
-      onOpenChange={(next) => {
-        setOpen(next)
-        if (next) onOpen?.()
-      }}
-    >
+    <Popover open={open} onOpenChange={change}>
       <PopoverAnchor asChild>
         <InputGroup className={className}>
           {/* A combobox: typed into, with a list of suggestions it opens (WAI-ARIA APG). */}
           <InputGroupInput role="combobox" aria-expanded={open} aria-autocomplete="none" {...props} />
           <InputGroupAddon align="inline-end">
-            <PopoverTrigger asChild>
-              <InputGroupButton size="icon-xs" aria-label={suggestionsLabel} disabled={props.disabled}>
-                <ChevronsUpDownIcon />
-              </InputGroupButton>
-            </PopoverTrigger>
+            {/* Not a PopoverTrigger: beside a PopoverAnchor, Radix renders the trigger in another
+                tree once the anchor's effect has run, so the first button would be replaced and a
+                click on it lost (#11257). */}
+            <InputGroupButton
+              ref={button}
+              size="icon-xs"
+              aria-label={suggestionsLabel}
+              aria-haspopup="listbox"
+              aria-expanded={open}
+              aria-controls={open ? listId : undefined}
+              disabled={props.disabled}
+              onClick={() => change(!open)}
+            >
+              <ChevronsUpDownIcon />
+            </InputGroupButton>
           </InputGroupAddon>
         </InputGroup>
       </PopoverAnchor>
-      <PopoverContent align="start" className="w-(--radix-popover-trigger-width) min-w-56 p-0">
+      <PopoverContent
+        id={listId}
+        align="start"
+        className="w-(--radix-popover-trigger-width) min-w-56 p-0"
+        // The button's own click toggles the list; a press on it is not a press outside.
+        onInteractOutside={(event) => {
+          if (event.target instanceof Node && button.current?.contains(event.target)) event.preventDefault()
+          else interactedOutside.current = true
+        }}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault()
+          if (!interactedOutside.current) button.current?.focus()
+        }}
+      >
         <Command label={suggestionsLabel} shouldFilter={false}>
           <CommandList>
             <CommandEmpty>No suggestion matches.</CommandEmpty>

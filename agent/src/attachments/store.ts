@@ -79,6 +79,11 @@ export interface Attachments {
   put(owner: Owner, image: UserImage): Promise<AttachmentView>
   resolve(owner: Owner, refs: readonly AttachmentRef[]): Promise<ResolvedAttachment[]>
   claim(sessionId: string, owner: Owner, attachments: readonly ResolvedAttachment[]): Promise<void>
+  /**
+   * Writes each attachment to the session's workspace (`attachments/files.ts`), when this store
+   * does that; a store without it writes no file, and the model is told of none.
+   */
+  writeFiles?(sessionId: string, owner: Owner, attachments: readonly ResolvedAttachment[]): Promise<void>
   remove(owner: Owner, id: string): Promise<boolean>
   sweep(): Promise<number>
   startSweeper(everyMs: number, options?: { log?: (message: string) => void }): () => void

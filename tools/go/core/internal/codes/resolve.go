@@ -31,16 +31,26 @@ type Resolved struct {
 }
 
 // lookup is one typed code's prefix: its table and kind (codes/resolve.py PREFIXES). A new
-// prefix there is a new entry here too. name is the SQL of the name, "" for none.
-type lookup struct{ table, kind, name string }
+// prefix there is a new entry here too. name is the SQL of the name, "" for none; archived
+// is the SQL of "archived", "" for archived_at IS NOT NULL; only is a condition the row must
+// meet, "" for none.
+type lookup struct{ table, kind, name, archived, only string }
 
 var prefixes = map[string]lookup{
-	"L": {"filament_locations", "location", "name"},
-	"S": {"filament_spools", "spool", ""},
-	"K": {"item_kinds", "item_kind", "name"},
-	"T": {"filament_spool_types", "spool_type", "concat_ws(' ', code, colour_name)"},
-	"I": {"items", "item", "name"},
+	"L": {"filament_locations", "location", "name", "", ""},
+	"S": {"filament_spools", "spool", "", "", ""},
+	"K": {"item_kinds", "item_kind", "name", "", ""},
+	"T": {"filament_spool_types", "spool_type", "concat_ws(' ', code, colour_name)", "", ""},
+	"I": {"items", "item", "name", "", ""},
+	// A unit has no archived_at: one that left stock, or whose service term ended, is
+	// archived. A spool's unit has the spool's code, so U-<number> names it not (#8419).
+	"U": {"stock_units", "unit", unitName, "status IN ('retired', 'scrapped', 'sold', 'ended')",
+		"NOT EXISTS (SELECT 1 FROM filament_spools s WHERE s.unit_id = stock_units.id)"},
 }
+
+// unitName is a unit's name, else its item's, with its serial (codes/resolve.py NAME_SQL).
+const unitName = `concat_ws(' ', coalesce(nullif(stock_units.name, ''),
+	(SELECT i.name FROM items i WHERE i.id = stock_units.item_id)), stock_units.serial)`
 
 // maxNumber is PostgreSQL's integer maximum (codes/parse.py MAX_NUMBER).
 const maxNumber = 1<<31 - 1
@@ -117,17 +127,22 @@ func Resolve(ctx context.Context, q Querier, text string) (*Resolved, error) {
 	if l.kind == "spool_type" {
 		item = "item_id::text"
 	}
-	var archived *time.Time
+	archived, only := "archived_at IS NOT NULL", ""
+	if l.archived != "" {
+		archived = l.archived
+	}
+	if l.only != "" {
+		only = " AND " + l.only
+	}
 	// The table and columns come from prefixes, never from the text.
-	err := q.QueryRow(ctx, "SELECT id::text, "+name+", archived_at, "+item+" FROM "+l.table+" WHERE number = $1",
-		number).Scan(&r.ID, &r.Name, &archived, &r.ItemID)
+	err := q.QueryRow(ctx, "SELECT id::text, "+name+", "+archived+", "+item+" FROM "+l.table+" WHERE number = $1"+only,
+		number).Scan(&r.ID, &r.Name, &r.Archived, &r.ItemID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	r.Archived = archived != nil
 	return &r, nil
 }
 

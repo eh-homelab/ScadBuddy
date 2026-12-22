@@ -686,25 +686,39 @@ async def receive_owed_inventory_invoice_line(
 @router.post(
     "/invoices/{invoice_id}/lines/{line_id}/kind",
     response_model=InventoryInvoice,
-    summary="Mark a confirmed line personal or a business expense",
+    summary="Change a confirmed line's kind",
     description=(
         "A confirmed `expense` line becomes `personal` (#9290), a private purchase on the "
         "receipt, or a `personal` line an `expense` again. The line keeps its amounts, item "
         "and offer, and no other line or stock changes; while it is personal it is out of "
         "spend, the purchasing metrics and the supplier stats, and still in the invoice's "
-        "total. A line of that kind already answers the invoice with no change. A draft's "
-        "lines take any kind in `PUT …/lines`. The answer is the invoice. Needs an "
-        "`Idempotency-Key` (428 without one): the same key and body answer the first "
-        "change again."
+        "total. A line of that kind already answers the invoice with no change. A confirmed "
+        "`expense` line with no links also becomes `stock` or `asset` (#9291), naming its "
+        "`item_id`: it receives or adopts its stock as a confirm would, with the line as the "
+        "stock's provenance and its allocated cost as the stock's cost. `adopt_ids` names "
+        "lots, units or spools that no invoice line has (stock received by hand), which take "
+        "the line and its cost instead of new stock; `received_at` is the day it came, today "
+        "when absent. The line keeps its allocated cost, and no other line's changes. A "
+        "stock or asset line never changes kind. A draft's lines take any kind in "
+        "`PUT …/lines`. The answer is the invoice. Needs an `Idempotency-Key` (428 without "
+        "one): the same key and body answer the first change again."
     ),
     responses=write_codes(
         (404, "`invoice_not_found` or `invoice_line_not_found`"),
         (
             409,
             "`invoice_not_confirmed`, `line_made_stock` (a stock or asset line, with "
-            "`kind`) or `line_linked` (a line with links, with `links`: remove them first)",
+            "`kind`), `line_not_expense` (a line made stock or asset that is not an expense "
+            "line, with `kind`), `line_linked` (a line with links, with `links`: remove them "
+            "first), or the confirm's refusals of the line's item and stock "
+            "(`invoice_line_refused` with `position`, `step_not_applicable`, "
+            "`wrong_counting`, `invoice_supplier_archived`, `invoice_currency`)",
         ),
-        (422, "`bad_input`, or `idempotency-key-reused` for a key sent with another body"),
+        (
+            422,
+            "`bad_input` (a `received_at` more than a day ahead, an item other than the "
+            "one the line names), or `idempotency-key-reused` for a key sent with another body",
+        ),
         (428, "`idempotency-key-required`: no `Idempotency-Key`"),
     ),
 )

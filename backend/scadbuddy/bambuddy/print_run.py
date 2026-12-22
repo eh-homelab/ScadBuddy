@@ -93,6 +93,7 @@ from scadbuddy.bambuddy.filaments import (
     queue_filaments,
     read_inventory,
     sb_plan,
+    slicer_warnings,
 )
 from scadbuddy.bambuddy.filaments3mf import SlicedProfile, diameter, model_key, same_family
 from scadbuddy.bambuddy.hardware import (
@@ -205,7 +206,7 @@ from scadbuddy.bambuddy.trays import (
     unheld_numbers,
     with_trays,
 )
-from scadbuddy.bambuddy.uploads import BambuddyUploadStore
+from scadbuddy.bambuddy.uploads import BambuddyUploadStore, SlicedCopy
 from scadbuddy.core.problems import ApiError
 from scadbuddy.core.tracing import span, traced_thread
 from scadbuddy.crud.client import CrudUnavailableError
@@ -801,6 +802,10 @@ class PrintRunResult(BaseModel):
     #: ``force_colour_match`` is on and no tray of the printer holds each now. Empty once
     #: a tray holds every one, and the run then maps those trays and starts.
     lan_awaiting_spools: list[AwaitedSpool] = Field(default_factory=list)
+    #: The slicer warned that an object needs supports the print has off (#10167,
+    #: `filaments.needs_supports`), so the run started nothing and waits for someone to
+    #: say it may print without them: ``POST /print/runs/{id}/supports-confirmed``.
+    lan_awaiting_supports: bool = False
     #: The slicer settings per filament slot this print was laid out with (#5571,
     #: #5627), as the request set them (``part_settings.normalised``); ``None`` for none.
     #: Only the request's: a template's ``part_print_settings`` (#5626) are not recorded,
@@ -1350,7 +1355,7 @@ class PrintCheck(BaseModel):
     #: The process values of each slot's ScadBuddy filament preset that the slice applies
     #: (#9992), for the plate the check covers; only a slot that has some is listed. On a
     #: copy with a painted part on the plate, the slice writes no per-part value
-    #: (`slicing_activities.FILAMENT_PARTS_SKIPPED`), so each ``per_part`` is empty.
+    #: (`filaments.FILAMENT_PARTS_SKIPPED`), so each ``per_part`` is empty.
     #: The same holds for a copy with no ``model_settings.config`` or one whose parts
     #: cannot be written (`render/bambu3mf.py` `takes_part_defaults`).
     #: ``None`` when the slice applies none: no slot's preset has any, the request turned
@@ -5194,12 +5199,12 @@ async def plan_run(
         except ProfileError as error:
             raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from None
 
-    async def recorded(plan: SlicePlan, plate_id: int) -> int | None:
+    async def recorded(plan: SlicePlan, plate_id: int) -> SlicedCopy | None:
         return await source.recorded_slice(client, library_file_id, await reuse_key(plan, plate_id))
 
     # ScadBuddy's own slice of this copy with these presets, when it has one (#2671):
     # every plate's looked up together, each a few GETs (#2691 review).
-    reused: list[int | None] = (
+    reused: list[SlicedCopy | None] = (
         list(await asyncio.gather(*(recorded(plan, plate_id) for plate_id, _, _, plan in ready)))
         if reuse_slices
         else [None] * len(ready)
@@ -5238,7 +5243,7 @@ async def plan_run(
             PlatePlan(
                 plate_id=plate_id,
                 plan=plan,
-                sliced_file_id=reused,
+                sliced_file_id=None if reused is None else reused.id,
                 filaments=queue_filaments(options, request.filament_plan),
                 spools=_spools_by_slot(options, request.filament_plan),
                 chosen=_chosen_ids(request.filament_plan),
@@ -5265,20 +5270,26 @@ async def plan_run(
 
 
 def _reused_notes(
-    planned: list[tuple[int, FilamentOptions, Resolved, SlicePlan, int | None]],
+    planned: list[tuple[int, FilamentOptions, Resolved, SlicePlan, SlicedCopy | None]],
 ) -> list[FilamentWarning]:
     """Say which plates queue an earlier slice rather than slicing again (#2955): the
     run's ``slice_job_id`` is ``None`` then, which would otherwise read as a slice
-    skipped by mistake."""
-    return [
-        FilamentWarning(
-            kind="slice-reused",
-            message=f"Plate {plate_id} queues ScadBuddy's earlier slice of the same choices;"
-            " nothing was sliced again.",
+    skipped by mistake. Each is followed by that slice's own warnings, as the run that
+    sliced it reported them (``slicer``, #10167), when its native slice row still holds
+    them."""
+    notes: list[FilamentWarning] = []
+    for plate_id, _, _, _, reused in planned:
+        if reused is None:
+            continue
+        notes.append(
+            FilamentWarning(
+                kind="slice-reused",
+                message=f"Plate {plate_id} queues ScadBuddy's earlier slice of the same"
+                " choices; nothing was sliced again.",
+            )
         )
-        for plate_id, _, _, _, reused in planned
-        if reused is not None
-    ]
+        notes += slicer_warnings(reused.warnings or [], plate_id)
+    return notes
 
 
 def _filament_warnings(

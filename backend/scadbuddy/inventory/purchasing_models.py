@@ -285,12 +285,30 @@ class InvoiceLineInput(BaseModel):
 
 
 class LineKindInput(BaseModel):
-    """A confirmed line's new kind (#9290): an expense line becomes `personal`, or a
-    personal line an `expense` again."""
+    """A confirmed line's new kind (#9290, #9291): an expense line becomes `personal`, or a
+    personal line an `expense` again; or an expense line becomes `stock` or `asset`, of the
+    ``item_id`` it names, and receives its stock as a confirm would. ``adopt_ids`` are lots,
+    units or spools that no invoice line has, which the line takes instead of new stock, and
+    ``received_at`` is the day it came, today when absent. Only a stock or an asset change
+    takes those three; scadbuddy-core checks the rest (422 `bad_input`)."""
 
     model_config = ConfigDict(extra="forbid")
 
-    kind: Literal["personal", "expense"]
+    kind: Literal["personal", "expense", "stock", "asset"]
+    item_id: UUID | None = None
+    adopt_ids: Annotated[list[UUID], Field(max_length=1_000)] = Field(default_factory=list)
+    received_at: date | None = None
+
+    @model_validator(mode="after")
+    def _item_for_stock_only(self) -> LineKindInput:
+        if self.kind in ("stock", "asset"):
+            if self.item_id is None:
+                raise ValueError(f"a {self.kind} line names its item_id")
+        elif self.item_id is not None or self.adopt_ids or self.received_at is not None:
+            raise ValueError(
+                "only a stock or an asset line takes item_id, adopt_ids or received_at"
+            )
+        return self
 
 
 class ReceiveOwedInput(BaseModel):

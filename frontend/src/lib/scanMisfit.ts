@@ -1,9 +1,10 @@
 import type { InputField } from './flowInputs'
 
 /** What a person calls each kind a code names (`codes/resolve.py` `PREFIXES`). */
-const KIND_WORD: Record<string, string> = { location: 'place', spool: 'spool', spool_type: 'type', item: 'item', item_kind: 'kind' }
-const PREFIX_KIND: Record<string, string> = { L: 'location', S: 'spool', T: 'spool_type', I: 'item', K: 'item_kind' }
-const article = (word: string) => (/^[aeiou]/i.test(word) ? 'an' : 'a')
+const KIND_WORD: Record<string, string> = { location: 'place', spool: 'spool', spool_type: 'type', item: 'item', item_kind: 'kind', unit: 'unit' }
+const PREFIX_KIND: Record<string, string> = { L: 'location', S: 'spool', T: 'spool_type', I: 'item', K: 'item_kind', U: 'unit' }
+// "a unit", "an item": a word that starts with a u here sounds like "you".
+const article = (word: string) => (/^[aeio]/i.test(word) ? 'an' : 'a')
 const wordOf = (kind: string) => KIND_WORD[kind] ?? kind
 
 /** A code as the server writes it (`codes/parse.py` `parse_code`, then `format_code`): `s03` is `S-3`. Text that is no code stays as it is, upper case. */

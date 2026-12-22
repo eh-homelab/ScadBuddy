@@ -21,6 +21,11 @@ const NewestFirst = "pp.on_date DESC, pp.created_at DESC, pp.id DESC"
 // OldestFirst is NewestFirst reversed.
 const OldestFirst = "pp.on_date, pp.created_at, pp.id"
 
+// NotPersonal keeps the price points that set an offer's price: every point but one of a
+// personal invoice line (#9290), a private purchase. It reads invoice_lines, aliased il,
+// LEFT JOINed on pp.invoice_line_id.
+const NotPersonal = "il.kind IS DISTINCT FROM 'personal'"
+
 // ErrBadOfferID is an offer id that is no UUID.
 var ErrBadOfferID = errors.New("costing: an offer id is no UUID")
 
@@ -71,7 +76,8 @@ type PricePoint struct {
 }
 
 // NewestPrices is the newest price point of each offer, in the order of offerIDs, from one read:
-// nil for an offer with no point, or no such offer. Every id is checked before the read,
+// nil for an offer with no point, or no such offer. A point of a personal line is no
+// offer's price (NotPersonal). Every id is checked before the read,
 // as pydantic reads a UUID (crud.PyUUID): one that is no UUID is ErrBadOfferID.
 func NewestPrices(ctx context.Context, db Querier, offerIDs []string) ([]*PricePoint, error) {
 	ids := make([]string, len(offerIDs))
@@ -91,7 +97,8 @@ func NewestPrices(ctx context.Context, db Querier, offerIDs []string) ([]*PriceP
 		FROM offer_price_points pp
 		JOIN supplier_offers o ON o.id = pp.offer_id
 		LEFT JOIN filament_spool_types t ON t.item_id = o.item_id
-		WHERE pp.offer_id = ANY($1::uuid[])
+		LEFT JOIN invoice_lines il ON il.id = pp.invoice_line_id
+		WHERE pp.offer_id = ANY($1::uuid[]) AND `+NotPersonal+`
 		ORDER BY pp.offer_id, `+NewestFirst, ids)
 	if err != nil {
 		return nil, err

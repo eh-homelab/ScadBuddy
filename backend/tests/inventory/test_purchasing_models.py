@@ -75,11 +75,28 @@ def test_a_personal_line_reads_and_is_sent() -> None:
     assert model.lines[0].kind == "personal"
 
 
-def test_a_line_kind_change_is_personal_or_expense() -> None:
+def test_a_line_kind_change_is_personal_expense_stock_or_asset() -> None:
+    """#9290, #9291: personal and expense take the kind alone; stock and asset name their
+    item, and may name adopted rows and a day."""
     assert LineKindInput.model_validate({"kind": "personal"}).kind == "personal"
     assert LineKindInput.model_validate({"kind": "expense"}).kind == "expense"
-    for kind in ("stock", "asset", ""):
+    item = "0b7f6a4e-5d3c-4b2a-9e1f-123456789abc"
+    stock = LineKindInput.model_validate(
+        {"kind": "asset", "item_id": item, "adopt_ids": [item], "received_at": "2026-12-01"}
+    )
+    assert (str(stock.item_id), len(stock.adopt_ids), str(stock.received_at)) == (
+        item,
+        1,
+        "2026-12-01",
+    )
+    for body in (
+        {"kind": "stock"},
+        {"kind": "asset"},
+        {"kind": ""},
+        {"kind": "personal", "item_id": item},
+        {"kind": "expense", "adopt_ids": [item]},
+        {"kind": "personal", "received_at": "2026-12-01"},
+        {"kind": "personal", "extra": True},
+    ):
         with pytest.raises(ValidationError):
-            LineKindInput.model_validate({"kind": kind})
-    with pytest.raises(ValidationError):
-        LineKindInput.model_validate({"kind": "personal", "extra": True})
+            LineKindInput.model_validate(body)

@@ -176,8 +176,8 @@ interface Loaded {
   failed: string[]
 }
 
-/** What a code label names: #6955 a place, #7169 a spool type, an item or an item kind. */
-type CodeSubject = 'location' | 'spool_type' | 'item' | 'item_kind'
+/** What a code label names: #6955 a place, #7169 a spool type, an item or an item kind, #8419 a unit. */
+type CodeSubject = 'location' | 'spool_type' | 'item' | 'item_kind' | 'unit'
 
 interface PlaceLabel {
   id: string
@@ -241,11 +241,14 @@ export function LabelsPage() {
   const typesParam = params.get('types')?.trim() || null
   const itemsParam = params.get('items')?.trim() || null
   const kindsParam = params.get('kinds')?.trim() || null
+  // #8419 — `?units=`: unit labels, drawn after the kinds.
+  const unitsParam = params.get('units')?.trim() || null
   const placesKey = [
     printersParam ? `printers:${printersParam}` : locationsParam ? `locations:${locationsParam}` : '',
     typesParam ? `types:${typesParam}` : '',
     itemsParam ? `items:${itemsParam}` : '',
     kindsParam ? `kinds:${kindsParam}` : '',
+    unitsParam ? `units:${unitsParam}` : '',
   ]
     .filter(Boolean)
     .join('|')
@@ -529,9 +532,10 @@ export function LabelsPage() {
     const wantedTypes = typesParam ? splitIds(typesParam) : []
     const wantedItems = itemsParam ? splitIds(itemsParam) : []
     const wantedKinds = kindsParam ? splitIds(kindsParam) : []
+    const wantedUnits = unitsParam ? splitIds(unitsParam) : []
     const wantedPrinters = printersParam && printersParam !== 'all' ? splitIds(printersParam) : null
     // Each printer has a label of its own, so more printers than the cap are refused before any place is made.
-    if ((wantedPrinters && wantedPrinters.length > MAX_LABELS) || (!printersParam && wantedPlaces.length + wantedTypes.length + wantedItems.length + wantedKinds.length > MAX_LABELS)) {
+    if ((wantedPrinters && wantedPrinters.length > MAX_LABELS) || (!printersParam && wantedPlaces.length + wantedTypes.length + wantedItems.length + wantedKinds.length + wantedUnits.length > MAX_LABELS)) {
       setPlaces({ ...empty, key: placesKey, base: labelBase(null), tooMany: true })
       return
     }
@@ -555,7 +559,8 @@ export function LabelsPage() {
       readEach(wantedTypes, getType, () => live, pool),
       readEach(wantedItems, inventoryApi.item, () => live, pool),
       kinds ?? Promise.resolve([]),
-    ]).then(([answer, origin, placeRead, typeRead, itemRead, kindList]) => {
+      readEach(wantedUnits, unitForLabel, () => live, pool),
+    ]).then(([answer, origin, placeRead, typeRead, itemRead, kindList, unitRead]) => {
       const rows: { id: string; subject: CodeSubject; code: string; name: string }[] = [
         ...(answer ? answer.labels.map((row) => ({ id: row.location_id, subject: 'location' as const, code: row.code, name: row.name })) : []),
         ...found<Awaited<ReturnType<typeof getLocation>>>(placeRead).map((place) => ({ id: place.id, subject: 'location' as const, code: place.code, name: place.name })),
@@ -567,8 +572,9 @@ export function LabelsPage() {
         })),
         ...found<Awaited<ReturnType<typeof inventoryApi.item>>>(itemRead).map((item) => ({ id: item.id, subject: 'item' as const, code: item.code, name: item.name })),
         ...wantedKinds.flatMap((id) => kindList.filter((kind) => kind.id === id).map((kind) => ({ id: kind.id, subject: 'item_kind' as const, code: kind.code, name: kind.name }))),
+        ...found<Awaited<ReturnType<typeof unitForLabel>>>(unitRead).map((unit) => ({ ...unit, subject: 'unit' as const })),
       ]
-      const failed = [...lost(placeRead), ...lost(typeRead), ...lost(itemRead), ...wantedKinds.filter((id) => !kindList.some((kind) => kind.id === id))]
+      const failed = [...lost(placeRead), ...lost(typeRead), ...lost(itemRead), ...wantedKinds.filter((id) => !kindList.some((kind) => kind.id === id)), ...lost(unitRead)]
       return draw(answer ? answer.base_url : (origin ?? null), rows, { noReport: answer?.no_report, failed })
     }).catch((cause: unknown) =>
       fail(
@@ -582,7 +588,7 @@ export function LabelsPage() {
     return () => {
       live = false
     }
-  }, [placesKey, printersParam, locationsParam, typesParam, itemsParam, kindsParam])
+  }, [placesKey, printersParam, locationsParam, typesParam, itemsParam, kindsParam, unitsParam])
 
   useEffect(() => {
     const wanted = key.split(',').filter(Boolean)
@@ -627,7 +633,9 @@ export function LabelsPage() {
         ? { heading: 'Item labels', back: inventoryPaths.list, backName: 'Inventory' }
         : kindsParam
           ? { heading: 'Kind labels', back: inventoryPaths.kinds, backName: 'Kinds' }
-          : { heading: 'Spool labels', back: filamentLinks.spools, backName: 'Spools' }
+          : unitsParam
+            ? { heading: 'Unit labels', back: inventoryPaths.list, backName: 'Inventory' }
+            : { heading: 'Spool labels', back: filamentLinks.spools, backName: 'Spools' }
   const ready = !placeMode && !tooMany && loaded?.key === key ? loaded : null
   const labels = ready?.labels ?? []
   const readyPlaces = placeMode && places?.key === placesKey ? places : null
@@ -653,6 +661,7 @@ export function LabelsPage() {
     type_ids: idsOf('spool_type'),
     item_ids: idsOf('item'),
     kind_ids: idsOf('item_kind'),
+    unit_ids: idsOf('unit'),
     template: cleanChoice(choice),
     layout,
     format: output.format,
@@ -933,4 +942,17 @@ export function LabelsPage() {
       )}
     </div>
   )
+}
+
+/**
+ * #8419 — a unit's code label: its code and the backend's name, the unit's name, else its
+ * item's, then its serial. A spool's unit answers its spool's code and has no unit label, so it
+ * fails as a read that found nothing.
+ */
+async function unitForLabel(id: string): Promise<{ id: string; code: string; name: string }> {
+  const unit = await inventoryApi.unit(id)
+  if (!unit.code.startsWith('U-')) throw new Error('a spool has the label of its unit')
+  const own = unit.name.trim()
+  const name = own || (await inventoryApi.item(unit.item_id)).name
+  return { id: unit.id, code: unit.code, name: [name, unit.serial].filter(Boolean).join(' ') }
 }

@@ -1,4 +1,5 @@
 {
+  "code": "U-2",
   "cost_minor": "1500",
   "cost_unknown": false,
   "created_by": {
@@ -18,6 +19,7 @@
   "location_id": null,
   "location_ref_id": null,
   "name": "Spare",
+  "number": 2,
   "origin": "manual",
   "printer_id": null,
   "production_run_id": null,

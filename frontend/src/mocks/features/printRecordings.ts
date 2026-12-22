@@ -1,5 +1,5 @@
 import { HttpResponse, http } from 'msw'
-import type { Footage, PrintRecording } from '../../api/printRecordings'
+import type { Footage, PrintConditions, PrintConditionSeries, PrintRecording } from '../../api/printRecordings'
 import { emitRealtime } from '../realtime'
 import { entityMock, seedEntityAttachment } from './entities'
 
@@ -159,6 +159,65 @@ function announce(rec: PrintRecording, kind: string) {
   })
 }
 
+/**
+ * #9261 — a recording's conditions as core answers them: an open recording has its start's
+ * heaters and no AMS readings yet; an ended one has both units' readings from two hours before
+ * its start (the mock's lead) to its end; the backfilled one has no heaters.
+ */
+function series(unit: string, from: number, to: number, start: number, value: (i: number) => number): PrintConditionSeries {
+  const points = []
+  for (let at = from, i = 0; at <= to; at += 15 * 60_000, i++) points.push({ at: iso(at), value: value(i) })
+  const atStart = points.filter((p) => Date.parse(p.at) <= start).at(-1)?.value ?? null
+  const during = points.filter((p) => Date.parse(p.at) > start).map((p) => p.value)
+  const all = atStart === null ? during : [atStart, ...during]
+  const mean = all.length ? Math.round((all.reduce((a, b) => a + b, 0) / all.length) * 10) / 10 : null
+  return {
+    unit,
+    at_start: atStart,
+    min: all.length ? Math.min(...all) : null,
+    max: all.length ? Math.max(...all) : null,
+    mean,
+    points,
+  }
+}
+
+export function conditionsOf(rec: PrintRecording): PrintConditions {
+  const start = Date.parse(rec.started_at)
+  const heaters = rec.source === 'backfill' ? null : { bed: { temp: 55, target: 55 }, chamber: { temp: 31, target: null } }
+  const base = {
+    recording_id: rec.id,
+    started_at: rec.started_at,
+    ended_at: rec.ended_at,
+    start_heaters: heaters,
+  }
+  if (rec.ended_at === null) return { ...base, end_heaters: null, ams: null, ams_pending: true }
+  const end = Date.parse(rec.ended_at)
+  const from = start - 2 * HOUR
+  return {
+    ...base,
+    end_heaters: heaters && { bed: { temp: 54, target: 55 }, chamber: { temp: 34, target: null } },
+    ams: {
+      from: iso(from),
+      to: rec.ended_at,
+      units: [
+        {
+          ams_id: 0,
+          name: 'AMS-A',
+          humidity: series('%', from, end, start, (i) => 18 + (i % 4)),
+          temperature: series('°C', from, end, start, (i) => 26 + (i % 3)),
+        },
+        {
+          ams_id: 128,
+          name: 'AMS-HT',
+          humidity: series('%', from, end, start, (i) => 9 + (i % 2)),
+          temperature: null,
+        },
+      ],
+    },
+    ams_pending: false,
+  }
+}
+
 const base = '/api/v1/prints'
 
 export const handlers = [
@@ -230,6 +289,10 @@ export const handlers = [
       if (!state.holdTimelapses) setTimeout(() => state.recordings === recordings && finishTimelapse(rec.id), 30)
     }
     return HttpResponse.json(rec, { status: 202 })
+  }),
+  http.get(`${base}/recordings/:id/conditions`, ({ params }) => {
+    const rec = find(String(params.id))
+    return rec ? HttpResponse.json(conditionsOf(rec)) : notFound()
   }),
   http.get(`${base}/recordings/:id/index.m3u8`, ({ params }) => (find(String(params.id)) ? unsigned() : notFound())),
   http.get(`${base}/footage/:printer/index.m3u8`, () => unsigned()),

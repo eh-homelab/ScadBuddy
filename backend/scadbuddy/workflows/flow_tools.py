@@ -2021,7 +2021,7 @@ class PrintBlocked(BaseModel):
     #: The registry printer, when the run named one, and its name when the trigger fired.
     printer: str | None = None
     printer_name: str | None = None
-    #: `plate_clear`, `spools`, `trays`, `printer_busy` or `other`.
+    #: `plate_clear`, `spools`, `trays`, `printer_busy`, `supports` or `other`.
     reason: str
     #: The run's own text for the wait.
     detail: str

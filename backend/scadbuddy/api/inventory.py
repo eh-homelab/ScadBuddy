@@ -440,7 +440,8 @@ async def get_item(item_id: UUID, inventory: InventoryDep) -> Item:
         + _PROPERTY_REFUSALS
         + ", and nothing is written. A patch that sends no field is not checked. On an "
         "imported item each field that changes joins `edited_fields`, which a later import "
-        "leaves alone. The kind does not change here."
+        "leaves alone. The kind does not change here: `POST /inventory/items/{item_id}/kind` "
+        "moves it."
     ),
     responses=write_codes(
         (404, "`item_not_found`"),
@@ -466,6 +467,50 @@ async def patch_item(
         subject=f"item:{item_id}",
         params={"item_id": str(item_id)},
         body=_item_body(body),
+    )
+
+
+class ItemKindChange(BaseModel):
+    kind_id: str = Field(min_length=1, max_length=100)
+
+
+@router.post(
+    "/inventory/items/{item_id}/kind",
+    response_model=Item,
+    summary="Move an inventory item to another kind",
+    description=(
+        "The item keeps its id, number, lots, units, moves, offers, invoice links and "
+        "properties. 422 `kind_counting_differs` when the new kind's tracking or unit "
+        "differs, `kind_special_differs` when its special type differs, "
+        "`kind_class_differs` when its nature, role or billing differs, "
+        "`missing_required_properties` when the item lacks a property the new kind needs. "
+        "A move to the item's own kind writes nothing."
+    ),
+    responses=write_codes(
+        (404, "`item_not_found` or `kind_not_found`"),
+        (409, "`kind_archived` or `item_exists`"),
+        (
+            422,
+            "`kind_counting_differs`, `kind_special_differs`, `kind_class_differs`, "
+            "`class_open`, `steps_invalid`, "
+            "`missing_required_properties` or `bad_input`",
+        ),
+    ),
+)
+async def change_item_kind(
+    item_id: UUID,
+    body: ItemKindChange,
+    inventory: InventoryDep,
+    idempotency_key: IdempotencyKey = None,
+) -> JSONResponse:
+    return await forward(
+        inventory,
+        "ItemKindChange",
+        Item,
+        key=idempotency_key,
+        subject=f"item:{item_id}",
+        params={"item_id": str(item_id)},
+        body=body,
     )
 
 

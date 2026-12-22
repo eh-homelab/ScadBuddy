@@ -24,6 +24,7 @@ const PRICE = 'ab760000-0000-4000-8000-000000009004'
 const INVOICE = 'ab770000-0000-4000-8000-000000009005'
 const LINE = 'ab780000-0000-4000-8000-000000009006'
 const SHOP = 'ab790000-0000-4000-8000-000000009007'
+const UNIT = 'ab710000-0000-4000-8000-000000009008'
 
 function tool(name: string): Tool {
   const t = ALL_TOOLS.find((x) => x.name === name)
@@ -694,12 +695,32 @@ describe('owed units (#8778)', () => {
       }),
     )
     const t = tool('invoice_line_kind_set')
-    expect(t.risk).toBe('write')
-    expect(() => t.parse({ invoice_id: INVOICE, line_id: LINE, kind: 'stock' })).toThrow()
+    expect(() => t.parse({ invoice_id: INVOICE, line_id: LINE, kind: 'lost' })).toThrow()
     const input = { invoice_id: INVOICE, line_id: LINE, kind: 'personal' }
     expect(firstText(await t.execute(input, ctx('call:s:4')))).toMatchObject({ id: INVOICE })
     expect(seen[0]?.key).toMatch(/^[0-9a-f]{64}:kind$/)
     expect(seen[0]?.body).toEqual({ kind: 'personal' })
+  })
+
+  it('invoice_line_kind_set makes an expense line stock of an item, adopting stock, on a day (#9291)', async () => {
+    const bodies: unknown[] = []
+    server.use(
+      http.post(`${INV}/invoices/${INVOICE}/lines/${LINE}/kind`, async ({ request }) => {
+        bodies.push(await request.json())
+        return HttpResponse.json({ id: INVOICE, lines: [] })
+      }),
+    )
+    const t = tool('invoice_line_kind_set')
+    // It makes stock, so the person approves it, as invoice_receive_owed.
+    expect(t.risk).toBe('outward')
+    expect(() => t.parse({ invoice_id: INVOICE, line_id: LINE, kind: 'stock', item_id: 'nozzle' })).toThrow()
+    expect(() => t.parse({ invoice_id: INVOICE, line_id: LINE, kind: 'stock', received_at: '20 Nov' })).toThrow()
+    const input = { invoice_id: INVOICE, line_id: LINE, kind: 'stock', item_id: ITEM, adopt_ids: [UNIT], received_at: '2026-11-20' }
+    expect(t.summarize(t.parse(input))).toBe(`Make line ${LINE} of invoice ${INVOICE} stock of item ${ITEM}`)
+    await t.execute(input, ctx('call:s:5'))
+    expect(bodies).toEqual([{ kind: 'stock', item_id: ITEM, adopt_ids: [UNIT], received_at: '2026-11-20' }])
+    await t.execute({ invoice_id: INVOICE, line_id: LINE, kind: 'asset', item_id: ITEM }, ctx('call:s:6'))
+    expect(bodies[1]).toEqual({ kind: 'asset', item_id: ITEM })
   })
 
   it('invoice_upsert takes owed_units on a line', async () => {

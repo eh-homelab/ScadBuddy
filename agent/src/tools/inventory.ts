@@ -101,7 +101,7 @@ const kindFields = z.object({
 })
 
 const itemFields = z.object({
-  kind_id: kindId.optional().describe("The item's kind, only when it is added; it never changes"),
+  kind_id: kindId.optional().describe("The item's kind, only when it is added; inventory_item_change_kind moves it"),
   name: z.string().min(1).max(200).refine(noNul, 'no U+0000').optional(),
   manufacturer: text(200).optional(),
   compatible_with: z.array(z.string().min(1).max(100).refine(noNul, 'no U+0000')).max(100).optional().describe('The printer model codes it fits'),
@@ -317,7 +317,7 @@ export const inventoryTools = [
     label: 'Add or edit an inventory item',
     description:
       'Add an item (no `item_id`; `fields` needs `kind_id` and `name`), or edit one: only the `fields` given change, and ' +
-      '`null` clears `life_hours`, `life_months` or `saleable`. The kind never changes. 409 `item_exists` when an ' +
+      '`null` clears `life_hours`, `life_months` or `saleable`. The kind does not change here (inventory_item_change_kind). 409 `item_exists` when an ' +
       'unarchived item of the kind has the name, in any case; 409 `filament_item_refused` for a `filament` kind. Its ' +
       "attributes (a part number, a thread size) are its `properties`, typed by its kind's merged schema " +
       "(inventory_kind_list with `kind_id`). They go in the same request as the item, so the item and its properties " +
@@ -356,7 +356,7 @@ export const inventoryTools = [
           'add an inventory item',
         )
       } else {
-        if (fields.kind_id !== undefined) throw new ToolError("an item's kind does not change: leave `kind_id` out of an edit")
+        if (fields.kind_id !== undefined) throw new ToolError("an item's kind does not change in an edit: leave `kind_id` out and move it with inventory_item_change_kind")
         const path = { params: { path: { item_id } } }
         if (empty(fields)) {
           if (properties === undefined) throw new ToolError('nothing to change: give `fields` or `properties`')
@@ -397,6 +397,30 @@ export const inventoryTools = [
       const row = restore
         ? await wrote(backend.POST('/api/v1/inventory/items/{item_id}/restore', { ...path, ...keyed(callKey, 'restore') }), `restore inventory item ${item_id}`)
         : await wrote(backend.POST('/api/v1/inventory/items/{item_id}/archive', { ...path, ...keyed(callKey, 'archive') }), `archive inventory item ${item_id}`)
+      return answer(row, 'item')
+    },
+  }),
+  defineTool({
+    name: 'inventory_item_change_kind',
+    label: "Change an inventory item's kind",
+    description:
+      'Move an item to another kind in place: it keeps its id, number, lots, units, moves, offers, invoice links and ' +
+      "properties. The new kind must count the same way (its tracking and uom, else 422 `kind_counting_differs`) and have " +
+      'the same special type (else 422 `kind_special_differs`) and the same nature, role and billing (else 422 ' +
+      '`kind_class_differs`). 422 `missing_required_properties` when the item lacks a ' +
+      'property the new kind requires (set it first with inventory_item_upsert); 409 `item_exists` when an unarchived ' +
+      'item of the new kind has its name; 409 `kind_archived`. A move to its own kind writes nothing. Writes ScadBuddy only.' +
+      INVENTORY_UI_PATH_NOTE,
+    input: z.object({ item_id: itemId, kind_id: kindId }),
+    risk: 'write',
+    source: SOURCE,
+    routes: ['POST /api/v1/inventory/items/{item_id}/kind'],
+    summarize: ({ item_id, kind_id }) => `Move inventory item ${item_id} to kind ${kind_id}`,
+    handler: async ({ item_id, kind_id }, { backend, callKey }) => {
+      const row = await wrote(
+        backend.POST('/api/v1/inventory/items/{item_id}/kind', { params: { path: { item_id } }, body: { kind_id }, ...keyed(callKey, 'kind') }),
+        `move inventory item ${item_id} to kind ${kind_id}`,
+      )
       return answer(row, 'item')
     },
   }),
@@ -473,6 +497,44 @@ export const inventoryTools = [
     summarize: ({ lot_id }) => `Re-cost the past uses of lot ${lot_id}`,
     handler: async ({ lot_id }, { backend }) =>
       answer(await ok(backend.POST('/api/v1/inventory/lots/{lot_id}/recost', { params: { path: { lot_id } } }), `re-cost lot ${lot_id}`)),
+  }),
+  defineTool({
+    name: 'inventory_lot_break_down',
+    label: 'Break a lot down into its contents',
+    description:
+      'A lot broken down into a new lot of each content: a kit bought as one invoice line becomes its parts. `qty` of ' +
+      "the lot (all it has on hand when absent) leaves stock with a `break_down` move, not a `use`; each content's lot " +
+      "has origin `break_down`, names the lot it came from (`source_lot_id`, and the line it was bought on as " +
+      "`source_invoice_line_id`) and keeps the lot's place, received date and currency. The cost given up is shared by " +
+      "each content's `cost_share` (on every content or on none), or by the contents' quantities when none is given. The lot's item and every content " +
+      'are counted in lots. 409 `lot_empty` when the lot has nothing on hand; 422 `bad_quantity` for a `qty` past it. ' +
+      'Writes ScadBuddy only.' +
+      INVENTORY_UI_PATH_NOTE,
+    input: z.object({
+      lot_id: lotId,
+      qty: positive.optional().describe('How much of the lot; all it has on hand when absent'),
+      contents: z
+        .array(
+          z.object({
+            item_id: id('A content item\'s id, counted in lots'),
+            qty: positive,
+            cost_share: decimal
+              .optional()
+              .describe("This content's weight in the cost; its quantity when absent. Give it on every content or on none"),
+          }),
+        )
+        .min(1)
+        .max(50),
+      note: note.optional(),
+    }),
+    risk: 'write',
+    source: SOURCE,
+    routes: ['POST /api/v1/inventory/lots/{lot_id}/break-down'],
+    summarize: ({ lot_id, contents }) => `Break lot ${lot_id} down into ${contents.length === 1 ? 'one content' : `${contents.length} contents`}`,
+    handler: async ({ lot_id, ...body }, { backend, callKey }) => {
+      const out = await wrote(backend.POST('/api/v1/inventory/lots/{lot_id}/break-down', { params: { path: { lot_id } }, body, ...keyed(callKey, 'break-down') }), `break lot ${lot_id} down`)
+      return answer('source' in out ? { ...out, source: withInventoryPaths(out.source, 'lot') } : out)
+    },
   }),
   defineTool({
     name: 'inventory_unit_receive',

@@ -348,6 +348,38 @@ def test_an_item_and_a_kind_get_code_labels(
     ]
 
 
+def test_a_unit_gets_a_code_label_and_a_spools_unit_does_not(
+    client: TestClient, drawn: list[tuple[list[Label], LabelTemplate, Layout]]
+) -> None:
+    """#8419: a unit's label is U-<number> with its item's name and serial; a spool's unit
+    has its spool's label, so its id is not a unit's."""
+    item = _item(client)
+    spool_id = _spool(client, type_id=_type(client)["id"])["id"]
+    with _state(client).refs.pool.connection() as conn:
+        row = conn.execute(
+            "INSERT INTO stock_units (item_id, serial, cost_minor, origin, created_by)"
+            " VALUES (%s, 'SN7', 0, 'manual', '{}') RETURNING id, number",
+            (item["id"],),
+        ).fetchone()
+        assert row is not None
+        spool_unit = conn.execute(
+            "SELECT unit_id FROM filament_spools WHERE id = %s", (spool_id,)
+        ).fetchone()
+    assert spool_unit is not None and spool_unit["unit_id"] is not None
+    assert client.put(SETTINGS, json=BASE).status_code == 200
+    answer = client.post(PDF, json={"unit_ids": [str(row["id"])]})
+    assert answer.status_code == 200, answer.text
+    code = f"U-{row['number']}"
+    assert drawn[-1][0] == [
+        label_pdf.CodeLabel(
+            code=code, name=f"{item['name']} SN7", qr=f"https://sb.example.com/x/{code}"
+        )
+    ]
+    refused = client.post(PDF, json={"unit_ids": [str(spool_unit["unit_id"])]})
+    assert refused.status_code == 404, refused.text
+    assert "no unit" in refused.text
+
+
 def test_an_archived_item_still_gets_its_label(
     client: TestClient, drawn: list[tuple[list[Label], LabelTemplate, Layout]]
 ) -> None:

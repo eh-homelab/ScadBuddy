@@ -1,4 +1,4 @@
-import { ChevronLeftIcon } from 'lucide-react'
+import { ChevronLeftIcon, PrinterIcon } from 'lucide-react'
 import { useId, useState, type FormEvent, type ReactNode } from 'react'
 import { Link, useParams } from 'react-router'
 import { ApiError, api } from '../../api/client'
@@ -61,16 +61,34 @@ export function UnitPage() {
   const name = shown.serial || shown.name || 'Unit'
   return (
     <Shell itemId={shown.item_id}>
-      <h1 className="min-w-0 break-words text-lg font-semibold tracking-tight">{item.data ? `${item.data.name} ${name}` : name}</h1>
-      {item.data && (
-        <p className="text-[13px] text-muted-foreground">
-          A unit of{' '}
-          <Link to={inventoryPaths.item(item.data.id)} className="underline underline-offset-4">
-            {item.data.name}
-          </Link>
-          {shown.name && shown.serial ? `, named ${shown.name}` : ''}
-        </p>
-      )}
+      <header className="flex flex-wrap items-center gap-3">
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="min-w-0 break-words text-lg font-semibold tracking-tight">{item.data ? `${item.data.name} ${name}` : name}</h1>
+            <span className="font-mono text-[12px] text-muted-foreground" title="The unit's code">
+              {shown.code}
+            </span>
+          </div>
+          {item.data && (
+            <p className="text-[13px] text-muted-foreground">
+              A unit of{' '}
+              <Link to={inventoryPaths.item(item.data.id)} className="underline underline-offset-4">
+                {item.data.name}
+              </Link>
+              {shown.name && shown.serial ? `, named ${shown.name}` : ''}
+            </p>
+          )}
+        </div>
+        {/* #8419: a spool's unit has its spool's code and label, so it offers none of its own. */}
+        {shown.code.startsWith('U-') && (
+          <Button asChild size="sm" variant="outline">
+            <Link to={filamentLinks.unitLabel(shown.id)}>
+              <PrinterIcon />
+              Print label
+            </Link>
+          </Button>
+        )}
+      </header>
       <dl className="my-5 grid grid-cols-2 gap-x-6 gap-y-2 text-[13px] sm:grid-cols-4">
         <div>
           <dt className="text-muted-foreground">Status</dt>

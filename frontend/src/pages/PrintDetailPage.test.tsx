@@ -1234,3 +1234,64 @@ describe('the camera video (#7329)', () => {
     expect(screen.queryByRole('region', { name: 'Camera video' })).toBeNull()
   })
 })
+
+describe('the print conditions (#9261)', () => {
+  it('shows the heaters at the start and end and each AMS unit during the print', async () => {
+    const { user } = render(35)
+    const section = await screen.findByRole('region', { name: 'Conditions' })
+    const heaters = await within(section).findByRole('table', { name: 'Heaters' })
+    const bed = within(heaters).getByRole('row', { name: /Bed/ })
+    expect(bed).toHaveTextContent('55 °C (set 55 °C)')
+    expect(bed).toHaveTextContent('54 °C (set 55 °C)')
+    expect(within(heaters).getByRole('row', { name: /Chamber/ })).toHaveTextContent('31 °C34 °C')
+    const amsA = within(section).getByRole('region', { name: 'AMS-A' })
+    expect(amsA).toHaveTextContent(/Humidity18–21 %, mean [\d.]+ %, \d+ % at the start/)
+    expect(amsA).toHaveTextContent(/Temperature26–28 °C/)
+    const ht = within(section).getByRole('region', { name: 'AMS-HT' })
+    expect(within(ht).queryByText('Temperature')).toBeNull()
+    expect(within(amsA).queryByRole('img')).toBeNull()
+    await user.click(within(amsA).getByRole('button', { name: 'Readings over time' }))
+    expect(within(amsA).getAllByRole('img')).toHaveLength(2)
+  })
+
+  it('says the AMS readings come once an open print ends', async () => {
+    server.use(
+      http.get('/api/v1/prints/recordings/:id/conditions', ({ params }) =>
+        HttpResponse.json({
+          recording_id: String(params.id),
+          started_at: '2026-12-21T10:00:00Z',
+          ended_at: null,
+          start_heaters: { bed: { temp: 60, target: 60 } },
+          end_heaters: null,
+          ams: null,
+          ams_pending: true,
+        }),
+      ),
+    )
+    render(35)
+    const section = await screen.findByRole('region', { name: 'Conditions' })
+    expect(await within(section).findByText(/kept once the print ends/)).toBeInTheDocument()
+    const bed = within(section).getByRole('row', { name: /Bed/ })
+    expect(bed).toHaveTextContent('60 °C (set 60 °C)—')
+    expect(within(section).queryByRole('row', { name: /Chamber/ })).toBeNull()
+  })
+
+  it('tells a server that keeps no conditions from a read that failed', async () => {
+    server.use(http.get('/api/v1/prints/recordings/:id/conditions', () => new HttpResponse(null, { status: 404 })))
+    const first = render(35)
+    const section = await screen.findByRole('region', { name: 'Conditions' })
+    expect(await within(section).findByText('This server keeps no conditions for this print.')).toBeInTheDocument()
+    first.unmount()
+
+    server.use(http.get('/api/v1/prints/recordings/:id/conditions', () => new HttpResponse(null, { status: 500 })))
+    render(35)
+    const again = await screen.findByRole('region', { name: 'Conditions' })
+    expect(await within(again).findByText("Could not read this print's conditions.")).toBeInTheDocument()
+  })
+
+  it('shows none for a print no recording is linked to', async () => {
+    render(36)
+    await screen.findByRole('region', { name: 'Outcome' })
+    expect(screen.queryByRole('region', { name: 'Conditions' })).toBeNull()
+  })
+})

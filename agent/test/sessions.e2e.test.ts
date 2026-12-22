@@ -298,10 +298,10 @@ describe.skipIf((skip !== undefined) || AGENT_SESSIONS_SKIP !== '')(`sessions ag
     })
     const { session, turn } = await m.start(browser, { origin: 'chat', prompt: 'make a box' })
     expect(await turn!.done).toMatchObject({ kind: 'failed', message: expect.stringMatching(/refused the request \(HTTP 400\)/) })
-    // A's 429 is sent once. B's 400 is sent three times, the second without the
-    // token-count beta and the third without the display beta too: Claude Code's
-    // own re-sends, on the same credential, which the fallback never sees
-    // (credentialErrors.ts). It reaches no third credential.
+    // A's 429 is sent once. B's 400 is sent three times, the second as it was and
+    // the third with the optional betas off: Claude Code's own re-sends, on the
+    // same credential, which the fallback never sees (credentialErrors.ts). It
+    // reaches no third credential.
     expect(fake.messageCalls().map((c) => [c.headers.authorization, displayUpdates(c)])).toEqual([
       [`Bearer ${TOKEN_A}`, true],
       [`Bearer ${TOKEN_B}`, true],
@@ -362,9 +362,9 @@ describe.skipIf((skip !== undefined) || AGENT_SESSIONS_SKIP !== '')(`sessions ag
 
   /**
    * #1101: a gateway that refuses `thinking.display`, and a replica with two
-   * credentials on it, after the first turn: Claude Code's re-sends (without the
-   * token-count beta, refused again, then without the display beta) were answered
-   * on the same credential, and nothing fell back.
+   * credentials on it, after the first turn: Claude Code's re-sends (as it was,
+   * refused again, then with the optional betas off) were answered on the same
+   * credential, and nothing fell back.
    * The second turn makes two tool calls, so it has more than one request after
    * a refused one.
    */
@@ -435,8 +435,8 @@ describe.skipIf((skip !== undefined) || AGENT_SESSIONS_SKIP !== '')(`sessions ag
   it('a fresh process after the refusal sends the field again, and is refused again (#1101)', async () => {
     const { m, session, asked, TOKEN_A } = await strictGateway()
     // The process is gone (an eviction: a plugin changed, say): the next turn's
-    // is new, and sends the field again, twice (with and without the token-count
-    // beta). After its refusals it drops it for the rest of the process, so the two
+    // is new, and sends the field again, twice (the request and its first re-send).
+    // After its refusals it drops it for the rest of the process, so the two
     // tool calls' follow-ups go without it.
     await m.warm.evict(session.id, 'the test')
     expect(await (await m.send(session.id, browser, 'and a lid')).done).toMatchObject({ kind: 'result', subtype: 'success' })
@@ -465,8 +465,8 @@ describe.skipIf((skip !== undefined) || AGENT_SESSIONS_SKIP !== '')(`sessions ag
     const { session, turn } = await m.start(browser, { origin: 'chat', prompt: 'find a box' })
     expect(await turn!.done).toMatchObject({ kind: 'failed', message: expect.stringMatching(/refused the request \(HTTP 400\)/) })
     // Four model requests: the tool call, which counts; the refused one; and
-    // Claude Code's two re-sends of it, without the token-count beta and then
-    // without the display beta too (credentialErrors.ts), refused too. No refusal
+    // Claude Code's two re-sends of it, as it was and then with the optional betas
+    // off (credentialErrors.ts), refused too. No refusal
     // counts, or costs anything: the turn spent one priced round trip, as before.
     const calls = fake.messageCalls()
     expect(calls.map(displayUpdates)).toEqual([true, true, true, false])

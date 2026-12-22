@@ -291,6 +291,9 @@ def test_absorb_keeps_the_agreed_price_and_books_the_new_cost(shop: Shop) -> Non
         agreed.total_minor,
     )
     assert taken.unit_cost_minor == new.unit_cost_minor
+    # The lines stay the slice's: they add up to the quoted price, not the agreed total.
+    assert taken.lines == new.lines
+    assert sum(line.amount_minor for line in taken.lines) == new.total_minor
     assert (taken.price_policy, taken.absorbed_minor) == (
         "absorb",
         new.total_minor - agreed.total_minor,
@@ -360,3 +363,15 @@ def test_the_one_step_print_refuses_a_stale_requote(shop: Shop) -> None:
     with pytest.raises(LifecycleError) as checked:
         shop.lifecycle.check_settings_requote(order.id, item.id, first.id, BY)
     assert checked.value.slug == "quote_stale"
+
+
+def test_the_one_step_print_check_refuses_a_print_in_flight(shop: Shop) -> None:
+    """#11187: the check before the 202 refuses what the run's claim would refuse."""
+    order, item = accepted_library_item(shop)
+    new = slice_quote(shop, order, item)
+    shop.lifecycle.claim_print(
+        order.id, item.id, BY, request_id="req-1", sliced_sha256="a" * 64, sliced_blob_key="q-a"
+    )
+    with pytest.raises(LifecycleError) as checked:
+        shop.lifecycle.check_settings_requote(order.id, item.id, new.id, BY)
+    assert checked.value.slug == "print_in_flight"

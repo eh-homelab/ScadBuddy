@@ -1082,6 +1082,11 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `…/plate-cleared`, #8995; `api/printing.py` `_shown`) answers `result.lan_queued.place` read again, and the progress gives it as
   `lan_run.queue_place`. The place a run stored when it checked the printer can be stale,
   so no reply shows it (only the print worker's CRUD routes answer the stored value).
+  A slice that says an object needs supports (`bambuddy/filaments.py` `needs_supports`)
+  holds a native run before its first start (#10167, `SUPPORT_CONFIRM_PATCH`,
+  `PrintRunResult.lan_awaiting_supports`, `LanRunControl.awaiting_supports`): its sequence
+  waits for the `supports_confirmed` signal (`POST /print/runs/{id}/supports-confirmed`),
+  then reads the printer and its trays; `docs/features/print-dialog-and-slicing.md` has the rest.
   A native run that waits for a tray's planned colour (no SB number) is listed for
   "Needs you" by `GET /filament/awaited-trays` (#8841, `filament/spools.py`
   `awaited_trays`): the run's printer, the slot, the material and colour (`label`), the
@@ -1687,7 +1692,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   PDFium holds no worker of the shared `to_thread` pool; each page a
   greyscale PNG that carries its dpi. One page answers `labels.png` (`image/png`), more
   pages `labels.zip` (`application/zip`, stored, every entry dated 1980-01-01; a roll's
-  entries `spool-<number>.png` and `<code>.png` (`L-<n>`, `T-<n>`, `I-<n>`, `K-<n>`), a sheet's `sheet-<n>.png`). `png_pixels`
+  entries `spool-<number>.png` and `<code>.png` (`L-<n>`, `T-<n>`, `I-<n>`, `K-<n>`, `U-<n>`), a sheet's `sheet-<n>.png`). `png_pixels`
   counts every page before anything is drawn: past `MAX_PNG_PIXELS` (400 megapixels) the
   route answers 422 `png_too_large`. The text (#7216 R-7216-1 to R-7216-4): `label_fonts.py`
   draws each line as runs of one font each, DejaVu Sans (`DEJAVU`), else the first font of the
@@ -1715,8 +1720,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   R-7216-14); the PDF route has none
   (`agent/src/tools/coverage.ts` `NOT_A_TOOL`, R-7157-10).
 - `backend/scadbuddy/codes/` — typed label codes (#6955). `parse.py` `parse_code` and `format_code`
-  (`L-12`, `S-142`, `T-4`, `I-9`, `K-3`; any case, dash optional, at most 10 digits, number 1 to 2^31-1), `resolve.py` `PREFIXES`
-  (`L` is `filament_locations`, `S` is `filament_spools`, `K` is `item_kinds`, kind `item_kind`, `T` is `filament_spool_types`, kind `spool_type`, `I` is `items`, kind `item`, #7169;
+  (`L-12`, `S-142`, `T-4`, `I-9`, `K-3`, `U-2`; any case, dash optional, at most 10 digits, number 1 to 2^31-1), `resolve.py` `PREFIXES`
+  (`L` is `filament_locations`, `S` is `filament_spools`, `K` is `item_kinds`, kind `item_kind`, `T` is `filament_spool_types`, kind `spool_type`, `I` is `items`, kind `item`, #7169; `U` is `stock_units`, kind `unit`, which names no spool's unit and is archived once the unit is retired, scrapped, sold or ended (#8419);
   `NAME_SQL` is each table's name; the item kind is #6949) and `resolve` (`{kind, id, code, name, archived}`; an archived row still resolves; an
   item kind's `id` is its text id). Route `GET /api/v1/codes/{code}` (`api/codes.py`,
   404 `code_unknown`). A new prefix is an entry in `codes/resolve.py` `PREFIXES` and in Go

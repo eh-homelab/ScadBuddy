@@ -7,7 +7,7 @@ import (
 	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91 "github.com/microsoft/kiota-abstractions-go/serialization"
 )
 
-// LanRunControl a native run's prints still to start (#4541), and what a person can do about them: stop the rest (“POST /print/runs/{run_id}/stop“, #4942), and, while the run waits for it (#4939), say the plate is clear (“POST …/plate-cleared“).
+// LanRunControl a native run's prints still to start (#4541), and what a person can do about them: stop the rest (“POST /print/runs/{run_id}/stop“, #4942), and, while the run waits for it (#4939), say the plate is clear (“POST …/plate-cleared“), or that it may print without supports (#10167, “POST …/supports-confirmed“).
 type LanRunControl struct {
 	// Stores additional data not described in the OpenAPI description found when deserializing. Can be used for serialization as well.
 	additionalData map[string]any
@@ -15,6 +15,8 @@ type LanRunControl struct {
 	awaiting_clear *bool
 	// The awaiting_spools property
 	awaiting_spools []AwaitedSpoolable
+	// The awaiting_supports property
+	awaiting_supports *bool
 	// The clear_said property
 	clear_said *bool
 	// The printer_idle property
@@ -133,6 +135,8 @@ func NewLanRunControl() *LanRunControl {
 	m.SetAdditionalData(make(map[string]any))
 	awaiting_clearValue := false
 	m.SetAwaitingClear(&awaiting_clearValue)
+	awaiting_supportsValue := false
+	m.SetAwaitingSupports(&awaiting_supportsValue)
 	clear_saidValue := false
 	m.SetClearSaid(&clear_saidValue)
 	printer_idleValue := false
@@ -170,6 +174,12 @@ func (m *LanRunControl) GetAwaitingSpools() []AwaitedSpoolable {
 	return m.awaiting_spools
 }
 
+// GetAwaitingSupports gets the awaiting_supports property value. The awaiting_supports property
+// returns a *bool when successful
+func (m *LanRunControl) GetAwaitingSupports() *bool {
+	return m.awaiting_supports
+}
+
 // GetClearSaid gets the clear_said property value. The clear_said property
 // returns a *bool when successful
 func (m *LanRunControl) GetClearSaid() *bool {
@@ -203,6 +213,16 @@ func (m *LanRunControl) GetFieldDeserializers() map[string]func(i878a80d2330e89d
 				}
 			}
 			m.SetAwaitingSpools(res)
+		}
+		return nil
+	}
+	res["awaiting_supports"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetBoolValue()
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetAwaitingSupports(val)
 		}
 		return nil
 	}
@@ -352,6 +372,12 @@ func (m *LanRunControl) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0
 		}
 	}
 	{
+		err := writer.WriteBoolValue("awaiting_supports", m.GetAwaitingSupports())
+		if err != nil {
+			return err
+		}
+	}
+	{
 		err := writer.WriteBoolValue("clear_said", m.GetClearSaid())
 		if err != nil {
 			return err
@@ -423,6 +449,11 @@ func (m *LanRunControl) SetAwaitingSpools(value []AwaitedSpoolable) {
 	m.awaiting_spools = value
 }
 
+// SetAwaitingSupports sets the awaiting_supports property value. The awaiting_supports property
+func (m *LanRunControl) SetAwaitingSupports(value *bool) {
+	m.awaiting_supports = value
+}
+
 // SetClearSaid sets the clear_said property value. The clear_said property
 func (m *LanRunControl) SetClearSaid(value *bool) {
 	m.clear_said = value
@@ -468,6 +499,7 @@ type LanRunControlable interface {
 	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
 	GetAwaitingClear() *bool
 	GetAwaitingSpools() []AwaitedSpoolable
+	GetAwaitingSupports() *bool
 	GetClearSaid() *bool
 	GetPrinterIdle() *bool
 	GetQueued() *bool
@@ -478,6 +510,7 @@ type LanRunControlable interface {
 	GetWaitingForTrays() *bool
 	SetAwaitingClear(value *bool)
 	SetAwaitingSpools(value []AwaitedSpoolable)
+	SetAwaitingSupports(value *bool)
 	SetClearSaid(value *bool)
 	SetPrinterIdle(value *bool)
 	SetQueued(value *bool)

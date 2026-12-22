@@ -1,5 +1,5 @@
-"""`GET /api/v1/codes/{code}` (#6955): what a typed code (`L-12`, `S-142`, `T-4`, `I-9`, `K-3`)
-names. A label's QR opens `/x/<code>`, which asks this. Any other text names the one thing
+"""`GET /api/v1/codes/{code}` (#6955): what a typed code (`L-12`, `S-142`, `T-4`, `I-9`, `K-3`,
+`U-2`) names. A label's QR opens `/x/<code>`, which asks this. Any other text names the one thing
 whose property value equals it (#8470, `codes/resolve.py` `resolve_value`)."""
 
 from __future__ import annotations
@@ -41,8 +41,11 @@ def _resolve(rows: Rows, text: str) -> Resolved | None:
     summary="Resolve a typed code",
     description=(
         "`L-<n>` is a location, `S-<n>` a spool, `T-<n>` a spool type (`kind` "
-        "`spool_type`), `I-<n>` an item and `K-<n>` an item kind (`kind` "
-        "`item_kind`, `id` the kind's text id), in any case, with or without the dash. "
+        "`spool_type`), `I-<n>` an item, `K-<n>` an item kind (`kind` "
+        "`item_kind`, `id` the kind's text id) and `U-<n>` an inventory unit (`kind` "
+        "`unit`; a spool's unit answers its spool's `S-<n>`, and its `U-<n>` names "
+        "nothing; archived once it is retired, scrapped, sold or ended), in any case, "
+        "with or without the dash. "
         "An archived thing still resolves, with `archived` set. Any other text of at least "
         "4 characters names the one spool, spool type, location, item or item kind whose "
         "property value (a text, or one text of a list) equals it in any case; 8 to 14 "
