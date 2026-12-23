@@ -3,12 +3,12 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 fail=0
-# On this checkout: the runner's own tests, one that walks the migration files itself and
-# ones that read the catalogs are there, and only test modules are.
+# On this checkout: the runner's own tests, one that walks the migration files itself,
+# ones that read the catalogs and one that starts at an older schema are there, and only test modules are.
 files=$("$here/migration-tests.sh")
 for want in tests/test_pg_migrations.py tests/test_agent_migrations.py tests/test_projection.py \
   tests/filament/test_event_kinds.py tests/printers/test_print_recordings_backfill.py \
-  tests/printers/test_store.py; do
+  tests/printers/test_store.py tests/orders/test_costs_k3_migration.py; do
   grep -qxF "$want" <<<"$files" || { echo "FAIL: $want is not listed"; fail=1; }
 done
 if grep -vE '^tests/(.+/)?test_[^/]+\.py$' <<<"$files"; then echo "FAIL: not a test module"; fail=1; fi
