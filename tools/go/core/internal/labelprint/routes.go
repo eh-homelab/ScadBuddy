@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -49,6 +50,9 @@ type Service struct {
 	ListTimeout, PrintTimeout time.Duration
 	// Now is the clock of the conditions route; nil is time.Now.
 	Now func() time.Time
+
+	// settling are the accepted prints whose failure row is being removed (settle).
+	settling sync.WaitGroup
 }
 
 func (s *Service) now() time.Time {
@@ -233,9 +237,16 @@ func (s *Service) send(ctx context.Context, queue string, doc []byte, a *Attempt
 		return Queue{}, Job{}, ErrQueueUnknown
 	}
 	a.Begin(StepSend)
-	job, err := c.Print(ctx, queue, doc, opts(qs[at]))
+	id := rowID(a.principal(ctx), a.ID)
+	job, err := c.Print(ctx, queue, doc, opts(qs[at]), func(job Job) {
+		slog.InfoContext(ctx, "the label server accepted a job after the print timed out", "queue", queue, "job_id", job.ID)
+		s.settle(ctx, id)
+	})
 	if err != nil {
 		return Queue{}, Job{}, err
+	}
+	if a.reported {
+		s.settle(ctx, id)
 	}
 	slog.InfoContext(ctx, "label job", "queue", queue, "job_id", job.ID, "bytes", len(doc),
 		"caller", auth.CallerOf(ctx).Kind)

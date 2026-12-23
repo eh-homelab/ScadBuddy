@@ -85,7 +85,7 @@ func TestSizeOf(t *testing.T) {
 func TestPrintSendsThePDFAndOptions(t *testing.T) {
 	f := newFakeCUPS(t, twoQueues())
 	pdf := []byte("%PDF-1.4 label")
-	job, err := newClient(f).Print(context.Background(), "S-EDCDU03-2x1", pdf, Options{MediaType: "Thermal", Darkness: "20"})
+	job, err := newClient(f).Print(context.Background(), "S-EDCDU03-2x1", pdf, Options{MediaType: "Thermal", Darkness: "20"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +135,7 @@ func TestPrintSendsThePDFAndOptions(t *testing.T) {
 func TestPrintRefusesABadQueueName(t *testing.T) {
 	f := newFakeCUPS(t, nil)
 	for _, name := range []string{"..", ".", "a/b", "a b", "", strings.Repeat("a", 128)} {
-		if _, err := newClient(f).Print(context.Background(), name, []byte("%PDF-"), Options{}); !errors.Is(err, ErrQueueUnknown) {
+		if _, err := newClient(f).Print(context.Background(), name, []byte("%PDF-"), Options{}, nil); !errors.Is(err, ErrQueueUnknown) {
 			t.Errorf("%q: err = %v", name, err)
 		}
 	}
@@ -156,7 +156,7 @@ func TestBasePathIsJoined(t *testing.T) {
 	if _, err := c.Queues(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Print(context.Background(), "q", []byte("%PDF-"), Options{}); err != nil {
+	if _, err := c.Print(context.Background(), "q", []byte("%PDF-"), Options{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	reqs := f.recorded()
@@ -200,7 +200,7 @@ func TestWrongRequestIDIsUnreachable(t *testing.T) {
 	if _, err := c.Queues(context.Background()); !errors.Is(err, ErrUnreachable) {
 		t.Errorf("Queues: %v", err)
 	}
-	if _, err := c.Print(context.Background(), "q", []byte("%PDF-"), Options{}); !errors.Is(err, ErrUnreachable) {
+	if _, err := c.Print(context.Background(), "q", []byte("%PDF-"), Options{}, nil); !errors.Is(err, ErrUnreachable) {
 		t.Errorf("Print: %v", err)
 	}
 }
@@ -208,7 +208,7 @@ func TestWrongRequestIDIsUnreachable(t *testing.T) {
 func TestPrintQueueGoneIsUnknown(t *testing.T) {
 	f := newFakeCUPS(t, twoQueues())
 	f.setPrintReply(0x0406, "")
-	_, err := newClient(f).Print(context.Background(), "gone", []byte("%PDF-"), Options{})
+	_, err := newClient(f).Print(context.Background(), "gone", []byte("%PDF-"), Options{}, nil)
 	if !errors.Is(err, ErrQueueUnknown) {
 		t.Fatalf("err = %v", err)
 	}
@@ -217,7 +217,7 @@ func TestPrintQueueGoneIsUnknown(t *testing.T) {
 func TestPrintRefusedCarriesTheMessage(t *testing.T) {
 	f := newFakeCUPS(t, twoQueues())
 	f.setPrintReply(0x0506, "Destination is not accepting jobs.")
-	_, err := newClient(f).Print(context.Background(), "S-EDCDU03-2x1", []byte("%PDF-"), Options{})
+	_, err := newClient(f).Print(context.Background(), "S-EDCDU03-2x1", []byte("%PDF-"), Options{}, nil)
 	var re *RefusedError
 	if !errors.As(err, &re) || re.Status != 0x0506 || re.Message != "Destination is not accepting jobs." || err.Error() != re.Message {
 		t.Fatalf("err = %#v", err)
@@ -227,7 +227,7 @@ func TestPrintRefusedCarriesTheMessage(t *testing.T) {
 func TestRefusedMessageIsCutTo300Characters(t *testing.T) {
 	f := newFakeCUPS(t, nil)
 	f.setPrintReply(0x0500, strings.Repeat("é", 400))
-	_, err := newClient(f).Print(context.Background(), "q", []byte("%PDF-"), Options{})
+	_, err := newClient(f).Print(context.Background(), "q", []byte("%PDF-"), Options{}, nil)
 	var re *RefusedError
 	if !errors.As(err, &re) || len([]rune(re.Message)) != 300 {
 		t.Fatalf("err = %#v", err)
@@ -253,7 +253,7 @@ func TestNotIPPIsUnreachable(t *testing.T) {
 		if _, err := c.Queues(context.Background()); !errors.Is(err, ErrUnreachable) {
 			t.Errorf("%s Queues: %v", name, err)
 		}
-		if _, err := c.Print(context.Background(), "q", []byte("%PDF-"), Options{}); !errors.Is(err, ErrUnreachable) {
+		if _, err := c.Print(context.Background(), "q", []byte("%PDF-"), Options{}, nil); !errors.Is(err, ErrUnreachable) {
 			t.Errorf("%s Print: %v", name, err)
 		}
 	}
@@ -284,7 +284,56 @@ func TestDeadlineIsUnreachable(t *testing.T) {
 	if _, err := c.Queues(context.Background()); !errors.Is(err, ErrUnreachable) {
 		t.Errorf("Queues: %v", err)
 	}
-	if _, err := c.Print(context.Background(), "q", []byte("%PDF-"), Options{}); !errors.Is(err, ErrUnreachable) {
+	if _, err := c.Print(context.Background(), "q", []byte("%PDF-"), Options{}, nil); !errors.Is(err, ErrUnreachable) {
 		t.Errorf("Print: %v", err)
+	}
+}
+
+func TestPrintWaitsForTheAnswerWhenItsCallerLeavesAfterTheDocumentIsSent(t *testing.T) {
+	f := newFakeCUPS(t, nil)
+	release := f.holdPrint()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		waitForPrintJob(t, f)
+		time.Sleep(50 * time.Millisecond) // the client notes the request as written
+		cancel()
+		time.Sleep(50 * time.Millisecond)
+		release()
+	}()
+	if job, err := newClient(f).Print(ctx, "q", []byte("%PDF-"), Options{}, nil); err != nil || job.ID != 7 {
+		t.Fatalf("%+v %v", job, err)
+	}
+}
+
+func TestPrintSendsNothingForACallerThatLeftBefore(t *testing.T) {
+	f := newFakeCUPS(t, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := newClient(f).Print(ctx, "q", []byte("%PDF-"), Options{}, nil); !errors.Is(err, ErrUnreachable) {
+		t.Fatalf("err = %v", err)
+	}
+	if n := len(printJobs(f)); n != 0 {
+		t.Fatalf("%d print jobs", n)
+	}
+}
+
+func TestAnAnswerAfterThePrintTimeoutGoesToLate(t *testing.T) {
+	f := newFakeCUPS(t, nil)
+	release := f.holdPrint()
+	c := newClient(f)
+	c.PrintTimeout = 200 * time.Millisecond
+	late := make(chan Job, 1)
+	if _, err := c.Print(context.Background(), "q", []byte("%PDF-"), Options{}, func(j Job) { late <- j }); !errors.Is(err, ErrUnreachable) {
+		t.Fatalf("err = %v", err)
+	}
+	release()
+	select {
+	case job := <-late:
+		if job.ID != 7 {
+			t.Fatalf("job %+v", job)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no late job")
 	}
 }

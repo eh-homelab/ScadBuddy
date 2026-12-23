@@ -51,6 +51,8 @@ type fakeCUPS struct {
 	hang  bool // guarded by mu
 	// hangPrint makes only Print-Job wait on block.
 	hangPrint bool // guarded by mu
+	// answerPrint, when set, makes a Print-Job wait for it to close and then answer.
+	answerPrint chan struct{} // guarded by mu
 
 	mu           sync.Mutex
 	queues       []fakeQueue
@@ -121,6 +123,15 @@ func (f *fakeCUPS) setHangPrint(v bool) {
 	f.hangPrint = v
 }
 
+// holdPrint makes a Print-Job wait. The answer comes once release is called.
+func (f *fakeCUPS) holdPrint() (release func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	answer := make(chan struct{})
+	f.answerPrint = answer
+	return func() { close(answer) }
+}
+
 func (f *fakeCUPS) setJobState(state int32, reasons ...string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -156,8 +167,14 @@ func (f *fakeCUPS) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	queues, jobs := append([]fakeQueue(nil), f.queues...), append([]fakeJob(nil), f.jobs...)
 	hang = hang || (f.hangPrint && msg.Code == 0x0002)
-	state, reasons := f.jobState, f.jobReasons
+	state, reasons, answer := f.jobState, f.jobReasons, f.answerPrint
 	f.mu.Unlock()
+	if answer != nil && msg.Code == 0x0002 {
+		select {
+		case <-answer:
+		case <-f.block:
+		}
+	}
 	if hang {
 		select {
 		case <-f.block:
