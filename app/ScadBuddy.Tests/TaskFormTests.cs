@@ -561,6 +561,54 @@ public class TaskFormTests
 		Assert.Equal(ReadOutcome.Refuse, TaskForm.OutcomeOf(none, JsonNode.Parse("""{"kinds":["location"]}""")!.AsObject()));
 	}
 
+	/// <summary>Core's answer for a box's EAN: two spools of the type, and a place of the same name.</summary>
+	const string TwoSpools = """
+		{"code":null,"resolved":null,"fits":false,"find":{"groups":[{"code":{"format":"ean_13","text":"6975337032946"},"sections":[
+		{"kind":"spool","label":"Spools","count":2,"asked_for":true,"folded":false,"sort":{"current":"best","offered":["best"]},"hits":[
+		{"ref":"spool:a","code":"S-77","title":"Spool #77 · Blue Gray","subtitle":"PLA","swatch":"#64748BFF","badges":[{"signal":"in_use","text":"In AMS-B slot 2 now"}],"match":{"field":"gtin","label":"type GTIN","value":"06975337032946","spans":[[1,14]]},"fits":true,"archived":false},
+		{"ref":"spool:b","code":"S-78","title":"Spool #78","subtitle":null,"swatch":null,"badges":[],"match":null,"fits":true,"archived":true}]},
+		{"kind":"location","label":"Places","count":1,"asked_for":false,"folded":true,"hits":[{"ref":"location:c","code":"L-3","title":"Shelf","badges":[],"fits":false}]}]}],
+		"group":{"current":"code_then_kind","offered":[]},"accept":null,"cursor":null}}
+		""";
+
+	[Fact]
+	public void AReadThatSeveralSpoolsMatchShowsThem()
+	{
+		var spool = JsonNode.Parse("""{"kinds":["spool"]}""")!.AsObject();
+		var result = TaskForm.ScanOf(TwoSpools)!;
+		Assert.Equal(ReadOutcome.Hits, TaskForm.OutcomeOf(result, spool));
+		var group = Assert.Single(result.Groups!);
+		Assert.Equal("6975337032946", group.Code);
+		Assert.Equal(["Spools", "Places"], group.Sections.Select(s => s.Label));
+		Assert.True(group.Sections[1].Folded);
+		var hit = group.Sections[0].Hits[0];
+		Assert.Equal(("S-77", "In AMS-B slot 2 now", "type GTIN", true), (hit.Code, hit.Badge, hit.MatchLabel, hit.Fits));
+		Assert.Equal([("0", false), ("6975337032946", true)], TaskForm.Marked(hit.MatchValue, hit.Spans));
+		Assert.True(group.Sections[0].Hits[1].Archived);
+		Assert.Equal("", group.Sections[0].Hits[1].MatchValue);
+	}
+
+	[Fact]
+	public void AnAcceptedReadFillsAndHitsThatDoNotFitOpenThePicker()
+	{
+		var spool = JsonNode.Parse("""{"kinds":["spool"]}""")!.AsObject();
+		var two = TaskForm.ScanOf(TwoSpools)!;
+		Assert.Equal(ReadOutcome.Match, TaskForm.OutcomeOf(two with { Code = "S-77", Fits = true }, spool));
+		// Only a place matched: the picker opens, and the place is listed under it.
+		var place = two with { Groups = [new FindGroup("x", [two.Groups![0].Sections[1]])] };
+		Assert.Equal(ReadOutcome.Picker, TaskForm.OutcomeOf(place, spool));
+		// A core from before the finder sends no hits.
+		Assert.Null(TaskForm.ScanOf("""{"code":"S-36","resolved":{"kind":"spool","name":"Gold"},"fits":true}""")!.Groups);
+	}
+
+	[Fact]
+	public void AMatchIsMarkedByCodePoints()
+	{
+		Assert.Equal([("🟦 ", false), ("Gray", true)], TaskForm.Marked("🟦 Gray", [[2, 6]]));
+		Assert.Equal([("Gray", false)], TaskForm.Marked("Gray", [[9, 12]]));
+		Assert.Empty(TaskForm.Marked("", []));
+	}
+
 	[Fact]
 	public void AnUnknownCodeInThePickStepDoesNotSend()
 	{
