@@ -34,6 +34,8 @@ type ChoicesView struct {
 	model_choices ModelPrintChoicesable
 	// The nozzle_sizes property
 	nozzle_sizes []string
+	// The one_extruder property
+	one_extruder *bool
 	// The opening_choices property
 	opening_choices PrintChoicesable
 	// The own_process_presets property
@@ -44,6 +46,8 @@ type ChoicesView struct {
 	own_process_presets_dropped []DroppedOwnProcessable
 	// The printer_id property
 	printer_id ChoicesView_ChoicesView_printer_idable
+	// The printer_model property
+	printer_model *string
 	// The printers property
 	printers []Printerable
 	// The processes property
@@ -252,8 +256,12 @@ func NewChoicesView() *ChoicesView {
 	m.SetAdditionalData(make(map[string]any))
 	bed_typeValue := "Textured PEI Plate"
 	m.SetBedType(&bed_typeValue)
+	one_extruderValue := false
+	m.SetOneExtruder(&one_extruderValue)
 	own_process_presets_appliedValue := false
 	m.SetOwnProcessPresetsApplied(&own_process_presets_appliedValue)
+	printer_modelValue := "H2C"
+	m.SetPrinterModel(&printer_modelValue)
 	rack_algorithmValue := LEAST_USED_CHOICESVIEW_RACK_ALGORITHM
 	m.SetRackAlgorithm(&rack_algorithmValue)
 	return m
@@ -455,6 +463,16 @@ func (m *ChoicesView) GetFieldDeserializers() map[string]func(i878a80d2330e89d26
 		}
 		return nil
 	}
+	res["one_extruder"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetBoolValue()
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetOneExtruder(val)
+		}
+		return nil
+	}
 	res["opening_choices"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
 		val, err := n.GetObjectValue(CreatePrintChoicesFromDiscriminatorValue)
 		if err != nil {
@@ -508,6 +526,16 @@ func (m *ChoicesView) GetFieldDeserializers() map[string]func(i878a80d2330e89d26
 		}
 		if val != nil {
 			m.SetPrinterId(val.(ChoicesView_ChoicesView_printer_idable))
+		}
+		return nil
+	}
+	res["printer_model"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetStringValue()
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetPrinterModel(val)
 		}
 		return nil
 	}
@@ -634,6 +662,12 @@ func (m *ChoicesView) GetNozzleSizes() []string {
 	return m.nozzle_sizes
 }
 
+// GetOneExtruder gets the one_extruder property value. The one_extruder property
+// returns a *bool when successful
+func (m *ChoicesView) GetOneExtruder() *bool {
+	return m.one_extruder
+}
+
 // GetOpeningChoices gets the opening_choices property value. The opening_choices property
 // returns a PrintChoicesable when successful
 func (m *ChoicesView) GetOpeningChoices() PrintChoicesable {
@@ -662,6 +696,12 @@ func (m *ChoicesView) GetOwnProcessPresetsDropped() []DroppedOwnProcessable {
 // returns a ChoicesView_ChoicesView_printer_idable when successful
 func (m *ChoicesView) GetPrinterId() ChoicesView_ChoicesView_printer_idable {
 	return m.printer_id
+}
+
+// GetPrinterModel gets the printer_model property value. The printer_model property
+// returns a *string when successful
+func (m *ChoicesView) GetPrinterModel() *string {
+	return m.printer_model
 }
 
 // GetPrinters gets the printers property value. The printers property
@@ -793,6 +833,12 @@ func (m *ChoicesView) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e6
 		}
 	}
 	{
+		err := writer.WriteBoolValue("one_extruder", m.GetOneExtruder())
+		if err != nil {
+			return err
+		}
+	}
+	{
 		err := writer.WriteObjectValue("opening_choices", m.GetOpeningChoices())
 		if err != nil {
 			return err
@@ -836,6 +882,12 @@ func (m *ChoicesView) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e6
 	}
 	{
 		err := writer.WriteObjectValue("printer_id", m.GetPrinterId())
+		if err != nil {
+			return err
+		}
+	}
+	{
+		err := writer.WriteStringValue("printer_model", m.GetPrinterModel())
 		if err != nil {
 			return err
 		}
@@ -951,6 +1003,11 @@ func (m *ChoicesView) SetNozzleSizes(value []string) {
 	m.nozzle_sizes = value
 }
 
+// SetOneExtruder sets the one_extruder property value. The one_extruder property
+func (m *ChoicesView) SetOneExtruder(value *bool) {
+	m.one_extruder = value
+}
+
 // SetOpeningChoices sets the opening_choices property value. The opening_choices property
 func (m *ChoicesView) SetOpeningChoices(value PrintChoicesable) {
 	m.opening_choices = value
@@ -974,6 +1031,11 @@ func (m *ChoicesView) SetOwnProcessPresetsDropped(value []DroppedOwnProcessable)
 // SetPrinterId sets the printer_id property value. The printer_id property
 func (m *ChoicesView) SetPrinterId(value ChoicesView_ChoicesView_printer_idable) {
 	m.printer_id = value
+}
+
+// SetPrinterModel sets the printer_model property value. The printer_model property
+func (m *ChoicesView) SetPrinterModel(value *string) {
+	m.printer_model = value
 }
 
 // SetPrinters sets the printers property value. The printers property
@@ -1021,11 +1083,13 @@ type ChoicesViewable interface {
 	GetLastBedType() ChoicesView_ChoicesView_last_bed_typeable
 	GetModelChoices() ModelPrintChoicesable
 	GetNozzleSizes() []string
+	GetOneExtruder() *bool
 	GetOpeningChoices() PrintChoicesable
 	GetOwnProcessPresets() ChoicesView_own_process_presetsable
 	GetOwnProcessPresetsApplied() *bool
 	GetOwnProcessPresetsDropped() []DroppedOwnProcessable
 	GetPrinterId() ChoicesView_ChoicesView_printer_idable
+	GetPrinterModel() *string
 	GetPrinters() []Printerable
 	GetProcesses() ChoicesView_processesable
 	GetRackAlgorithm() *ChoicesView_rack_algorithm
@@ -1044,11 +1108,13 @@ type ChoicesViewable interface {
 	SetLastBedType(value ChoicesView_ChoicesView_last_bed_typeable)
 	SetModelChoices(value ModelPrintChoicesable)
 	SetNozzleSizes(value []string)
+	SetOneExtruder(value *bool)
 	SetOpeningChoices(value PrintChoicesable)
 	SetOwnProcessPresets(value ChoicesView_own_process_presetsable)
 	SetOwnProcessPresetsApplied(value *bool)
 	SetOwnProcessPresetsDropped(value []DroppedOwnProcessable)
 	SetPrinterId(value ChoicesView_ChoicesView_printer_idable)
+	SetPrinterModel(value *string)
 	SetPrinters(value []Printerable)
 	SetProcesses(value ChoicesView_processesable)
 	SetRackAlgorithm(value *ChoicesView_rack_algorithm)
