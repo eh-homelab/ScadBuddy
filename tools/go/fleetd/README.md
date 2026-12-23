@@ -856,7 +856,12 @@ resource is `service.name=fleetd`.
 - **Metrics:** `fleetd.sessions` (a gauge, the live sessions at the last scan),
   `fleetd.sessions.ended` (a gauge, the ended sessions at the last scan, #8612) and
   `fleetd.registry.writes` (by `result`, `ok` or `failed`), and the Go runtime's and the
-  process's metrics.
+  process's metrics. With uploads on, by `kind` (`live` or `ended`): `fleetd.uploads.files` and
+  `fleetd.uploads.sessions` (gauges at the end of each upload pass, by `state`: `sent`; `waiting`,
+  not known to be all in core; `refused`, by core for good; `swept`, deleted by core's retention),
+  `fleetd.uploads.writes` (by `result`, `ok` or `failed`; one for each transcript chunk or file),
+  `fleetd.uploads.bytes` (what core took) and `fleetd.uploads.last_success` (a gauge, the Unix time
+  of the last upload core took). `deploy/grafana/scadbuddy-fleet.json` charts them.
 - **Logs:** a text line on stderr for each record. The OTLP copy keeps only the attributes
   `session` (an id), `sessions`, `sent`, `failed`, `config_dirs` (counts) and `version`.
   A path, a remote, a token and an error's text stay on stderr.
