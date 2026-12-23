@@ -1,9 +1,10 @@
 package fleet
 
 // The relay's mutual TLS (#11247). Each pod derives the relay's CA from the KEK, so every pod
-// that holds the KEK makes the same CA key and no CA is stored or shipped. During a rotation the
-// previous KEK's CA is trusted too. Each pod issues itself a fresh leaf under the current CA for
-// its relay address, and both ends of a relay call verify the other's leaf.
+// that holds the KEK makes the same CA key and no CA is stored or shipped. During a rotation a
+// pod trusts the previous KEK's CA too, and issues its leaf under that one: a pod that holds only
+// the previous KEK then trusts it as well. Each pod issues itself a fresh leaf for its relay
+// address, and both ends of a relay call verify the other's leaf.
 
 import (
 	"crypto/ed25519"
@@ -68,8 +69,9 @@ type relayTLS struct {
 	leaf *tls.Certificate
 }
 
-// newRelayTLS is the relay's TLS for the pod at host, under keys' current KEK, trusting its
-// previous one's CA too.
+// newRelayTLS is the relay's TLS for the pod at host: it trusts the CAs of keys' current and
+// previous KEKs, and issues its leaf under the previous KEK's CA while one is set, else under the
+// current one's.
 func newRelayTLS(keys *seal.Keys, host string, now func() time.Time) (*relayTLS, error) {
 	ca, caKey, err := relayCA(keys.Derive(RelayCAInfo))
 	if err != nil {
@@ -78,11 +80,10 @@ func newRelayTLS(keys *seal.Keys, host string, now func() time.Time) (*relayTLS,
 	r := &relayTLS{host: host, ca: ca, caKey: caKey, trusted: x509.NewCertPool(), now: now}
 	r.trusted.AddCert(ca)
 	if seed := keys.DerivePrevious(RelayCAInfo); seed != nil {
-		previous, _, err := relayCA(seed)
-		if err != nil {
+		if r.ca, r.caKey, err = relayCA(seed); err != nil {
 			return nil, err
 		}
-		r.trusted.AddCert(previous)
+		r.trusted.AddCert(r.ca)
 	}
 	if _, err := r.certificate(); err != nil {
 		return nil, err
@@ -106,8 +107,8 @@ func (r *relayTLS) certificate() (*tls.Certificate, error) {
 	return leaf, nil
 }
 
-// issue is a new leaf for host under the current CA, with a fresh ed25519 key, for a server and a
-// client both.
+// issue is a new leaf for host under the issuing CA (newRelayTLS), with a fresh ed25519 key, for
+// a server and a client both.
 func (r *relayTLS) issue(now time.Time) (*tls.Certificate, error) {
 	public, private, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {

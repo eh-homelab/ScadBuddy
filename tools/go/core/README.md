@@ -972,21 +972,24 @@ Mutual TLS (`terminal_relay_tls.go`): every call is TLS 1.3, `https://` or `wss:
 verify the other's certificate. Each pod derives the relay's CA from the KEK: the seed of its
 ed25519 key is HKDF of the KEK with the info `RelayCAInfo`, and its other fields are fixed, so
 every pod with the KEK makes the same CA and no CA is stored. At start each pod issues itself a
-leaf with a fresh ed25519 key under the current KEK's CA, for the host of
-`SCADBUDDY_CORE_RELAY_ADDR`, valid for `relayLeafLife` and issued again when less than
-`relayLeafRenew` is left. The listener asks each caller for a leaf, and the caller checks the
-listener's leaf against the host it dials. During a rotation a pod also trusts the CA of the
-previous KEK (`seal.Keys.DerivePrevious`). A pod that holds only the previous KEK does not trust
-the current one, so a terminal between such a pod and a pod on the current KEK fails until every
-pod holds the current KEK. The key exchange is `relayCurves`. A failed handshake is logged at
+leaf with a fresh ed25519 key, for the host of `SCADBUDDY_CORE_RELAY_ADDR`, valid for
+`relayLeafLife` and issued again when less than `relayLeafRenew` is left. The listener asks each
+caller for a leaf, and the caller checks the listener's leaf against the host it dials. The key
+exchange is `relayCurves`.
+
+During a rotation (`SCADBUDDY_SECRET_KEY_PREVIOUS_FILE` set) a pod trusts the CAs of both KEKs
+and accepts the MAC keys of both, and it issues its leaf and signs its calls under the previous
+KEK (`seal.Keys.DerivePrevious`). So a pod that holds only the previous KEK and a pod that holds
+both meet both ways. A pod that holds only the new KEK does not trust a pod that still holds both,
+so when the previous KEK is taken away, terminals between those pods fail until every pod holds
+only the new KEK. A failed handshake is logged at
 most once each `relayRefusedLogEvery`.
 
 The MAC: each call carries `X-ScadBuddy-Relay: <expires unix>.<base64url HMAC-SHA256>` over
 `<method>\n<path>\n<destination>\n<expires unix>\n<hex SHA-256 of the body>`, where the
 destination is the receiving pod's relay address, under the key that HKDF derives from the KEK
-with the info `RelayKeyInfo`. The sender signs with the current KEK's key, for `relayMACLife`.
-The receiver reads the body (at most `smallBodyMax`), then checks the MAC over it with the current
-KEK's key and, during a rotation, the previous one's. It refuses with 403 a missing MAC, an
+with the info `RelayKeyInfo`, for `relayMACLife`. The receiver reads the body (at most
+`smallBodyMax`), then checks the MAC over it with each KEK's key it holds. It refuses with 403 a missing MAC, an
 expired one, one that expires more than `relayMACLife` and `relaySkew` ahead, one of another
 method, path, destination or body, and one it accepted before (it keeps each accepted MAC in
 memory until its expiry). It logs a refused call, with the caller's address, at most once each

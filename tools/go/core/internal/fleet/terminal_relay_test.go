@@ -77,7 +77,7 @@ func signedBy(key []byte, method, path, destination string, expires int64, body 
 }
 
 func TestRelayRefusesBadMAC(t *testing.T) {
-	keys := kekKeys(1, 2)
+	keys := kekKeys(2, 1)
 	server := servedRelay(t, keys, NewTerminals(nil, nil, origins.Rule{}))
 	client := callingRelay(t, kekKeys(1, 0))
 	to, now := server.Self(), time.Now().Unix()
@@ -112,8 +112,12 @@ func TestRelayRefusesBadMAC(t *testing.T) {
 	if got, err := relayCall(t, client.client, "GET", to, joinPath, mac, nil); err != nil || got != http.StatusForbidden {
 		t.Errorf("replayed: %d %v, want 403", got, err)
 	}
-	// During a rotation, a MAC under the previous KEK's key passes too (its CA:
-	// TestRelayLeafVerifiesUnderTheKEKsCA).
+	// During a rotation, a MAC under either KEK's key passes (the client signs under the previous
+	// one; their CAs: TestRelayLeafVerifiesUnderTheKEKsCA).
+	mac = signedBy(current, "GET", joinPath, to, now+20, nil)
+	if got, err := relayCall(t, client.client, "GET", to, joinPath, mac, nil); err != nil || got != http.StatusUpgradeRequired {
+		t.Errorf("the current KEK: %d %v, want 426", got, err)
+	}
 	mac = signedBy(keys.DerivePrevious(RelayKeyInfo), "GET", joinPath, to, now+20, nil)
 	if got, err := relayCall(t, client.client, "GET", to, joinPath, mac, nil); err != nil || got != http.StatusUpgradeRequired {
 		t.Errorf("the previous KEK: %d %v, want 426", got, err)
@@ -125,6 +129,24 @@ func TestRelayRefusesBadMAC(t *testing.T) {
 		mac = client.header("GET", joinPath, to, nil).Get(RelayHeader)
 		if got, err := relayCall(t, c, "GET", to, joinPath, mac, nil); err == nil {
 			t.Errorf("%s: answered %d", name, got)
+		}
+	}
+}
+
+func TestRelayRotationMeetsBothWays(t *testing.T) {
+	old, rotated := kekKeys(1, 0), kekKeys(2, 1)
+	joinPath := "/relay/terminals/" + otherTerminal
+	for name, pair := range map[string][2]*seal.Keys{
+		"old to rotated": {old, rotated},
+		"rotated to old": {rotated, old},
+	} {
+		server := servedRelay(t, pair[1], NewTerminals(nil, nil, origins.Rule{}))
+		client := callingRelay(t, pair[0])
+		mac := client.header("GET", joinPath, server.Self(), nil).Get(RelayHeader)
+		// Both TLS ends verify, and the MAC passes: the join reaches the handler (426, no WebSocket).
+		if got, err := relayCall(t, client.client, "GET", server.Self(), joinPath, mac, nil); err != nil ||
+			got != http.StatusUpgradeRequired {
+			t.Errorf("%s: %d %v, want 426", name, got, err)
 		}
 	}
 }

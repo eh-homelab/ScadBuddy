@@ -52,10 +52,17 @@ func TestRelayLeafVerifiesUnderTheKEKsCA(t *testing.T) {
 	if verifies(t, pod, other, "10.0.0.9") {
 		t.Fatal("a leaf verifies for another pod's address")
 	}
-	// During a rotation, a pod on the new KEK still trusts a leaf of the previous KEK's CA.
+	// During a rotation, a pod on the new KEK trusts a leaf of the previous KEK's CA, and issues its
+	// own under that CA, which a pod that holds only the previous KEK trusts.
 	rotated := newTestRelayTLS(t, kekKeys(2, 1), "10.0.0.9", time.Now)
-	if !verifies(t, pod, rotated, "10.0.0.7") || !verifies(t, rotated, rotated, "10.0.0.9") {
-		t.Fatal("a rotated pod does not trust the previous KEK's leaves, or its own")
+	if !verifies(t, pod, rotated, "10.0.0.7") || !verifies(t, rotated, rotated, "10.0.0.9") ||
+		!verifies(t, rotated, pod, "10.0.0.9") {
+		t.Fatal("a rotated pod and a pod of the previous KEK do not trust each other's leaves")
+	}
+	// A pod on the new KEK alone trusts a leaf of the new KEK's CA, but not the old one's.
+	after := newTestRelayTLS(t, kekKeys(2, 0), "10.0.0.10", time.Now)
+	if !verifies(t, after, after, "10.0.0.10") || verifies(t, pod, after, "10.0.0.7") {
+		t.Fatal("a pod after the rotation trusts the wrong CAs")
 	}
 	stranger := newTestRelayTLS(t, kekKeys(3, 0), "10.0.0.7", time.Now)
 	if verifies(t, pod, stranger, "10.0.0.7") || verifies(t, stranger, pod, "10.0.0.7") {

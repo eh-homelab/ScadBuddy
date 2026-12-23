@@ -60,10 +60,12 @@ const (
 type PodRelay struct {
 	self string
 	t    *Terminals
-	// current signs; previous, during a KEK rotation, is also accepted.
-	current, previous []byte
-	tls               *relayTLS
-	client            *http.Client
+	// current and previous are the MAC keys of the current KEK and, during a rotation, the
+	// previous one; both are accepted. signing is previous while it is set, else current, so a pod
+	// that holds only the previous KEK accepts this pod's calls.
+	current, previous, signing []byte
+	tls                        *relayTLS
+	client                     *http.Client
 
 	mu sync.Mutex
 	// seen are the MACs this pod accepted, by their expiry (unix seconds): each is accepted once.
@@ -87,7 +89,11 @@ func NewPodRelay(keys *seal.Keys, self string, t *Terminals) (*PodRelay, error) 
 		return nil, err
 	}
 	transport := &http.Transport{Proxy: nil, TLSClientConfig: rt.client(), TLSHandshakeTimeout: relayWait}
-	return &PodRelay{self: self, t: t, current: current, previous: keys.DerivePrevious(RelayKeyInfo), tls: rt,
+	previous, signing := keys.DerivePrevious(RelayKeyInfo), current
+	if previous != nil {
+		signing = previous
+	}
+	return &PodRelay{self: self, t: t, current: current, previous: previous, signing: signing, tls: rt,
 		client: &http.Client{Transport: transport,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		seen: map[string]int64{}}, nil
@@ -169,11 +175,11 @@ func relayAddress(pod string) bool {
 	return err == nil && host != "" && port != ""
 }
 
-// header is a relay call's header to the pod at destination: its MAC under the current key, for
+// header is a relay call's header to the pod at destination: its MAC under the signing key, for
 // relayMACLife.
 func (p *PodRelay) header(method, path, destination string, body []byte) http.Header {
 	expires := p.t.Now().Add(relayMACLife).Unix()
-	mac := relayMAC(p.current, method, path, destination, expires, body)
+	mac := relayMAC(p.signing, method, path, destination, expires, body)
 	header := http.Header{}
 	header.Set(RelayHeader, strconv.FormatInt(expires, 10)+"."+base64.RawURLEncoding.EncodeToString(mac))
 	return header
