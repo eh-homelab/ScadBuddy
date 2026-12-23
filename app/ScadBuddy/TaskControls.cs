@@ -425,8 +425,9 @@ sealed class PhotoControl : TaskControl
 /// only a found row that the field takes fills the field and raises <c>Matched</c>; any other
 /// code keeps the step open and says why. Until a lookup fills it, a code typed in the pick step
 /// is not the field's answer (<see cref="TaskForm.TypedIsAnswer"/>), and a manual Send says to
-/// press Enter. "Back to the scan" clears it and sends nothing. The
-/// app has no spool list: core gives a paired phone no route that lists spools.
+/// press Enter. "Back to the scan" clears it and sends nothing. A read that several things
+/// match, such as a box's EAN, lists them (<see cref="HitList"/>, #9505); a tap looks that one up
+/// in the same way.
 /// </summary>
 sealed class ScanControl : TaskControl
 {
@@ -436,6 +437,7 @@ sealed class ScanControl : TaskControl
 	readonly Page page;
 	readonly Entry code;
 	readonly ContentView found = new();
+	readonly HitList hits = new();
 	readonly VerticalStackLayout picker = new() { Spacing = 8, IsVisible = false };
 	string? value;
 	// A code the pick step refused, and why: it is not the answer until the entry changes.
@@ -443,6 +445,8 @@ sealed class ScanControl : TaskControl
 	string? refusedWhy;
 	bool picking;
 	bool looking;
+	// While Choose puts a tapped hit's code in the entry.
+	bool choosing;
 
 	// What a typed code must be: the scan field's expects, or an entity field's kind.
 	JsonObject? Expects => Field.Expects ?? (Field.EntityKind is { } kind ? new JsonObject { ["kinds"] = new JsonArray(kind) } : null);
@@ -459,6 +463,8 @@ sealed class ScanControl : TaskControl
 			value = null;
 			refused = null;
 			found.Content = null;
+			// A tapped hit's code (Choose) keeps the list, so a refused one leaves the others.
+			if (!choosing) hits.Clear();
 			Show(null);
 			RaiseEdited();
 		};
@@ -507,6 +513,26 @@ sealed class ScanControl : TaskControl
 		Body.Add(picker);
 		Body.Add(code);
 		Body.Add(found);
+		Body.Add(hits);
+		hits.Picked += async hit => await Choose(hit);
+	}
+
+	/// <summary>
+	/// #9505 — a tapped hit. It fills the field as a code typed in the pick step does: only once
+	/// core's lookup names it and the field takes it (#8828), so until then it answers nothing.
+	/// </summary>
+	async Task Choose(FindHit hit)
+	{
+		if (looking || hit.Code is null) return;
+		picking = true;
+		choosing = true;
+		code.Text = hit.Code;
+		choosing = false;
+		var typed = TaskForm.CanonicalCode(hit.Code);
+		await Pick(typed);
+		// Not filled: the pick step says why, and Enter looks the code up again. A read or an edit
+		// during the lookup changed the entry: the step stays as that left it.
+		if (value is null && TaskForm.CanonicalCode(code.Text ?? "") == typed) picker.IsVisible = true;
 	}
 
 	void ClosePicker()
@@ -552,21 +578,33 @@ sealed class ScanControl : TaskControl
 			{
 				var dump = await TaskReads.ReadTag(page.Navigation);
 				if (dump is null) return;
+				// Only a read that was made replaces the list: a cancelled one leaves it.
+				hits.Clear();
 				result = await TaskInbox.Instance.Scan(taskId, Field.Name, dump, null, null);
 			}
 			else
 			{
 				if (await TaskReads.TakePhoto("Photo of the code") is not { } photo) return;
+				hits.Clear();
 				result = await TaskInbox.Instance.Scan(taskId, Field.Name, null, photo.Bytes, photo.MediaType);
 			}
-			var why = result.Code is not null ? Misfit : fromTag ? "That tag holds no ScadBuddy code." : "No code was found in the photo. Take it again, closer.";
+			var others = (result.Groups ?? []).Any(g => g.Sections.Any(s => s.Hits.Length > 0));
+			var why = result.Code is not null || others ? Misfit : fromTag ? "Nothing here matches that tag." : "Nothing here matches the photo. If it shows a code, take it again, closer.";
 			switch (TaskForm.OutcomeOf(result, Expects))
 			{
+				case ReadOutcome.Hits:
+					// An earlier answer goes: this read is not it.
+					ClosePicker();
+					code.Text = "";
+					hits.Draw(result.Groups!, "Tap the one you have.");
+					return;
 				case ReadOutcome.Picker:
 					OpenPicker(TaskForm.PickerSearch(result), why);
+					hits.Draw(result.Groups ?? [], null);
 					return;
 				case ReadOutcome.Refuse:
 					Show(why);
+					hits.Draw(result.Groups ?? [], null);
 					return;
 			}
 			Fill(result);
@@ -582,6 +620,7 @@ sealed class ScanControl : TaskControl
 	void Fill(ScanResult result)
 	{
 		ClosePicker();
+		hits.Clear();
 		code.Text = result.Code;
 		value = result.Code;
 		RaiseEdited();
@@ -650,6 +689,102 @@ sealed class ScanControl : TaskControl
 			// A pick-step code not looked up yet (or whose lookup failed) does not send.
 			return picking ? TaskForm.PickNotLookedUp : null;
 		}
+	}
+}
+
+/// <summary>
+/// #9505 — the finder's hits under a scan field, grouped by the code read, then by kind. Each row
+/// says why it matched, with the matched part in bold. A kind the field does not take is a closed
+/// heading marked "not asked for", and its rows do nothing.
+/// </summary>
+sealed class HitList : VerticalStackLayout
+{
+	/// <summary>The rows a section shows before "Show more".</summary>
+	const int First = 8;
+
+	public event Action<FindHit>? Picked;
+
+	public HitList() => Spacing = 12;
+
+	/// <summary>Draws the groups that have hits, under <paramref name="lead"/>.</summary>
+	public void Draw(FindGroup[] groups, string? lead)
+	{
+		Children.Clear();
+		var shown = groups.Where(g => g.Sections.Any(s => s.Hits.Length > 0)).ToArray();
+		if (shown.Length == 0) return;
+		if (lead is not null) Add(TaskTheme.FieldLabel(lead));
+		foreach (var group in shown)
+		{
+			var stack = new VerticalStackLayout { Spacing = 8 };
+			// One code needs no heading: each row's match says it.
+			if (shown.Length > 1 && group.Code is { } code) stack.Add(TaskTheme.Small($"Code {code}"));
+			foreach (var section in group.Sections.Where(s => s.Hits.Length > 0)) stack.Add(Section(section));
+			Add(stack);
+		}
+	}
+
+	View Section(FindSection section)
+	{
+		var stack = new VerticalStackLayout { Spacing = 8 };
+		var rows = new VerticalStackLayout { Spacing = 8, IsVisible = !section.Folded };
+		var name = $"{section.Label} ({section.Count})" + (section.AskedFor ? "" : ", not asked for");
+		if (section.Folded)
+		{
+			var heading = TaskTheme.Quiet($"Show {name}");
+			heading.Clicked += (_, _) =>
+			{
+				rows.IsVisible = !rows.IsVisible;
+				heading.Text = (rows.IsVisible ? "Hide " : "Show ") + name;
+			};
+			stack.Add(heading);
+		}
+		else stack.Add(TaskTheme.Small(name));
+		// Core sends the first of a long list: say so, whether or not the rest is open.
+		var left = section.Count > section.Hits.Length
+			? TaskTheme.Small($"This list has {section.Hits.Length} of {section.Count}. Type the code from the label for another one.") : null;
+		foreach (var hit in section.Hits.Take(First)) rows.Add(Row(hit));
+		if (section.Hits.Length > First)
+		{
+			var more = TaskTheme.Quiet($"Show {section.Hits.Length - First} more");
+			more.Clicked += (_, _) =>
+			{
+				rows.Remove(more);
+				foreach (var hit in section.Hits.Skip(First)) rows.Insert(rows.Count - (left is null ? 0 : 1), Row(hit));
+			};
+			rows.Add(more);
+		}
+		if (left is not null) rows.Add(left);
+		stack.Add(rows);
+		return stack;
+	}
+
+	View Row(FindHit hit)
+	{
+		var text = new VerticalStackLayout { Spacing = 2, VerticalOptions = LayoutOptions.Center };
+		text.Add(TaskTheme.Body(hit.Title, 17));
+		if (hit.Subtitle is { Length: > 0 } subtitle) text.Add(TaskTheme.Small(subtitle));
+		var state = string.Join(", ", new[] { hit.Archived ? "Archived" : null, hit.Badge }.Where(s => !string.IsNullOrEmpty(s)));
+		if (state.Length > 0) text.Add(TaskTheme.Small(state).Also(l => l.FontFamily = "OpenSansSemibold"));
+		if (hit.MatchValue.Length > 0)
+		{
+			var why = new FormattedString();
+			why.Spans.Add(new Span { Text = $"{hit.MatchLabel}: " });
+			foreach (var (part, matched) in TaskForm.Marked(hit.MatchValue, hit.Spans))
+				why.Spans.Add(new Span { Text = part, FontAttributes = matched ? FontAttributes.Bold : FontAttributes.None });
+			text.Add(TaskTheme.Small("").Also(l => l.FormattedText = why));
+		}
+		var row = new Grid { ColumnDefinitions = [new(GridLength.Auto), new(GridLength.Star)], ColumnSpacing = 12, MinimumHeightRequest = TaskTheme.Touch };
+		if (TaskTheme.Swatch(hit.Swatch, 32) is { } swatch) row.Add(swatch, 0);
+		row.Add(text, 1);
+		var card = TaskTheme.Card(row, 12);
+		SemanticProperties.SetDescription(card, string.Join(". ", new[] { hit.Title, hit.Subtitle, state }.Where(s => !string.IsNullOrEmpty(s))));
+		if (hit.Fits && hit.Code is not null)
+		{
+			var tap = new TapGestureRecognizer();
+			tap.Tapped += (_, _) => Picked?.Invoke(hit);
+			card.GestureRecognizers.Add(tap);
+		}
+		return card;
 	}
 }
 

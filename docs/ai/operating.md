@@ -697,6 +697,22 @@ request's own origin must be the public URL, or the loopback pair from a loopbac
 and a `Sec-Fetch-Site` other than `same-origin` or `none` is refused. Every route
 answers `503` until the API lists the agent's CRUD areas (§5, "Readiness").
 
+The same section's **Connections per caller** card sets how many `/mcp` sessions one
+caller may hold open at once: a token, or the client address in `disabled` mode. Each
+MCP client window (one Claude Code session) holds one, and a session with no request for
+an hour closes by itself. A caller past the limit gets `429` "This caller already has N
+open MCP sessions". The card calls
+[`agent/src/routes/mcpSessionLimit.ts`](../../agent/src/routes/mcpSessionLimit.ts), which
+stores `ai_settings.mcp_max_sessions_per_caller` (1 to `MAX_MCP_SESSIONS`, the limit for
+all callers together; `null` is unset). `/mcp` reads it each time a session opens. Unset, the agent
+uses `SCADBUDDY_MCP_MAX_SESSIONS_PER_CALLER`, else `DEFAULT_MCP_MAX_SESSIONS_PER_CALLER`
+([`agent/src/mcp/sessionLimit.ts`](../../agent/src/mcp/sessionLimit.ts)).
+
+| Route | Guarded | What it does |
+|---|---|---|
+| `GET /api/v1/ai/settings/mcp-sessions` | Read guard | Returns `{ max_sessions_per_caller, default, max, stored }`: the limit `/mcp` applies, the one it applies while unset, the most it may be, and whether the setting is set. |
+| `PUT /api/v1/ai/settings/mcp-sessions` | Yes | Body `{ max_sessions_per_caller }`, strict: an integer from 1 to `max`, or `null` for the default. Audited as a `settings` row. Answers what `GET` would. |
+
 Tokens can be managed in every auth mode. In `disabled` mode `/mcp` ignores them, and
 Settings warns about that; they take effect again when the mode returns to `bearer`.
 The same tokens also read the plugin feed (§9, [The marketplace feed](#the-marketplace-feed-6933)):

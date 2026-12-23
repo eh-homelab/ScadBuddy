@@ -571,9 +571,9 @@ class StoredSettings(BambuddyIds):
     fleet_session_files_upload: bool = False
     #: #9617: the retention of the fleet's uploads. Core's sweep deletes whole ended sessions,
     #: oldest first, whose last upload is older than ``fleet_uploads_max_age_days``, then more
-    #: until they take at most ``fleet_uploads_max_total_bytes``. ``None``: 30 days and 20 GiB;
-    #: ``0`` turns a limit off. Stored only: core reads the rows at each sweep
-    #: (`tools/go/core/internal/fleet/retention.go` `ReadLimits`).
+    #: until they take at most ``fleet_uploads_max_total_bytes``. ``None``, the default, and
+    #: ``0`` are no limit: with neither set, uploads are kept forever. Stored only: core reads the
+    #: rows at each sweep (`tools/go/core/internal/fleet/retention.go` `ReadLimits`).
     fleet_uploads_max_age_days: int | None = None
     fleet_uploads_max_total_bytes: int | None = None
     #: #9063: whether fleetd captures a config dir's Claude login that is not in the pool,
@@ -626,6 +626,9 @@ class StoredSettings(BambuddyIds):
     #: execution on the machine by design. Off by default; stored only, read as
     #: `fleet_tmux_spawn`. Only a person changes it.
     fleet_tmux_send: bool = False
+    #: #11247: whether a person may open a live terminal on a fleet session's tmux window. Off by
+    #: default; stored only. Only a person changes it.
+    fleet_tmux_terminal: bool = False
     #: #9413: whether every person may spawn and send on any fleet machine. Off by default: only
     #: the person whose token registered a machine does (`tmux.go` `mayCommand`, 403
     #: `tmux-not-allowed`). Only a person changes it.
@@ -1027,7 +1030,7 @@ class SettingsPatch(BaseModel):
     #: #8612: whether fleetd uploads session files; ``null`` puts back the default (off).
     fleet_session_files_upload: bool | None = None
     #: #9617: the fleet uploads' retention, 0 turning a limit off; ``null`` puts back the
-    #: defaults (30 days, 20 GiB).
+    #: default, no limit.
     fleet_uploads_max_age_days: int | None = Field(default=None, ge=0, le=3650)
     fleet_uploads_max_total_bytes: int | None = Field(default=None, ge=0, le=1 << 50)
     #: #9063: whether fleetd captures machines' logins; ``null`` puts back the default (off).
@@ -1066,6 +1069,7 @@ class SettingsPatch(BaseModel):
     fleet_remote_control_after_rotation: bool | None = None
     fleet_tmux_spawn: bool | None = None
     fleet_tmux_send: bool | None = None
+    fleet_tmux_terminal: bool | None = None
     fleet_tmux_any_person: bool | None = None
     activity_follow: list[Annotated[str, StringConstraints(max_length=256)]] | None = Field(
         default=None, max_length=50

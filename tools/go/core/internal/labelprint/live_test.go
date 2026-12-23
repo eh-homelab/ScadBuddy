@@ -51,7 +51,7 @@ func TestLiveCUPS(t *testing.T) {
 		t.Fatalf("S-EDCDU03-2x1 make and model = %q", small.MakeAndModel)
 	}
 
-	job, err := c.Print(ctx, "S-EDCDU03-2x1", pdf, Options{MediaType: "Thermal", Darkness: "30"})
+	job, err := c.Print(ctx, "S-EDCDU03-2x1", pdf, Options{MediaType: "Thermal", Darkness: "30"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +60,7 @@ func TestLiveCUPS(t *testing.T) {
 	}
 	t.Logf("job %d: %s %v", job.ID, job.State, job.StateReasons)
 
-	if _, err := c.Print(ctx, "Nope", pdf, Options{}); !errors.Is(err, ErrQueueUnknown) {
+	if _, err := c.Print(ctx, "Nope", pdf, Options{}, nil); !errors.Is(err, ErrQueueUnknown) {
 		t.Fatalf("print to Nope: err = %v, want ErrQueueUnknown", err)
 	}
 }

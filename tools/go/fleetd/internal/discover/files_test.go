@@ -155,6 +155,31 @@ func noneOutside(t *testing.T, got Result) {
 	}
 }
 
+// Installed packages are left out at any depth, and are not counted as files core takes none
+// like; a file of that name is a file.
+func TestScanLeavesOutNodeModules(t *testing.T) {
+	s, tmp, _, _ := symlinkScan(t)
+	pad := filepath.Join(tmp, "-work", sessionLive, "scratchpad")
+	write(t, filepath.Join(pad, "app", "index.js"), "mine")
+	write(t, filepath.Join(pad, "node_modules", "left-pad", "index.js"), "theirs")
+	write(t, filepath.Join(pad, "app", "node_modules", "left-pad", "big.js"), strings.Repeat("x", 2048))
+	write(t, filepath.Join(pad, "notes", "node_modules"), "a file")
+	got := s.Scan(context.Background())
+	var pads []string
+	for _, f := range got.Files {
+		if strings.HasPrefix(f.Path, "scratchpad/") {
+			pads = append(pads, f.Path)
+		}
+	}
+	sort.Strings(pads)
+	if want := "scratchpad/app/index.js,scratchpad/notes/node_modules"; strings.Join(pads, ",") != want {
+		t.Fatalf("files %v, want %s", pads, want)
+	}
+	if n := got.Unsendable[sessionLive]; n != 0 {
+		t.Fatalf("%d unsendable files", n)
+	}
+}
+
 // A walk root that is a symlink (scratchpad, tasks, uploads/<session>) is not walked.
 func TestScanRefusesASymlinkedWalkRoot(t *testing.T) {
 	s, tmp, outside, cfg := symlinkScan(t)
@@ -248,5 +273,49 @@ func TestOpenRefusesASymlinkAfterTheScan(t *testing.T) {
 	if h, err := Open(fifo); err == nil {
 		_ = h.Close()
 		t.Fatal("opened a fifo")
+	}
+}
+
+// FullNext makes the next scan a full one, and a scan says when the last full one was and which
+// sessions have files core takes none like (#11410).
+func TestAScanSaysWhatItCannotSend(t *testing.T) {
+	dir, tmp := t.TempDir(), t.TempDir()
+	if err := os.Chmod(tmp, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const id = "aaaaaaaa-1111-4111-8111-111111111111"
+	write := func(path, body string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(dir, "projects", "-p", id+".jsonl"), "{\"cwd\":\"/p\"}\n")
+	pad := filepath.Join(tmp, "-p", id, "scratchpad")
+	write(filepath.Join(pad, "ok.txt"), "ok")
+	write(filepath.Join(pad, "large.bin"), strings.Repeat("x", 32))
+	write(filepath.Join(pad, "bad\tname"), "x")
+	s := NewScanner(Options{ConfigDirs: []string{dir}, ProcRoot: t.TempDir(), TmpRoot: tmp, FileMax: 20})
+	at := time.Unix(1_800_000_000, 0)
+	s.now = func() time.Time { return at }
+	got := s.Scan(context.Background())
+	if len(got.Files) != 2 || got.Unsendable[id] != 2 || !got.FullAt.Equal(at) {
+		t.Fatalf("files %v, unsendable %v, full at %v", got.Files, got.Unsendable, got.FullAt)
+	}
+	write(filepath.Join(pad, "late.txt"), "late")
+	if err := os.Remove(filepath.Join(pad, "large.bin")); err != nil {
+		t.Fatal(err)
+	}
+	first := at
+	at = at.Add(time.Second)
+	if got = s.Scan(context.Background()); len(got.Files) != 2 || got.Unsendable[id] != 2 || !got.FullAt.Equal(first) {
+		t.Fatalf("a scan between: files %v, unsendable %v, full at %v", got.Files, got.Unsendable, got.FullAt)
+	}
+	s.FullNext()
+	if got = s.Scan(context.Background()); len(got.Files) != 3 || got.Unsendable[id] != 1 || !got.FullAt.Equal(at) {
+		t.Fatalf("after FullNext: files %v, unsendable %v, full at %v", got.Files, got.Unsendable, got.FullAt)
 	}
 }

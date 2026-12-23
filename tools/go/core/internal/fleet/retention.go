@@ -5,7 +5,8 @@ package fleet
 // half of the blob store when it reached store_max_total_bytes. The sweep deletes whole ended
 // sessions, oldest last activity first: a session whose last upload is older than the setting
 // AgeSetting, then more until the fleet's bytes are at most the setting BytesSetting. 0 turns a
-// limit off. A session's last activity is its newest blob or upload state; a session that a
+// limit off, and so does no value: by default nothing is deleted, however old or large (#11410).
+// With both limits off a sweep deletes nothing at all. A session's last activity is its newest blob or upload state; a session that a
 // machine reports live is never deleted, but its bytes count. Each sweep first ends the live
 // rows no machine sent within LiveFor (EndStaleLive, stale.go), so a session that ended with
 // no ended row sent holds no bytes for good (#9634).
@@ -28,8 +29,8 @@ package fleet
 // fleet_swept_sessions adds the bytes each sweep deleted of the session.
 //
 // A session swept before and with no upload since is swept again at the next run while
-// anything of it is left (a commit that was running at step 1), whatever its age. A session
-// with an upload since (it ran again) takes the limits as any other.
+// anything of it is left (a commit that was running at step 1), whatever its age, while a limit
+// is on. A session with an upload since (it ran again) takes the limits as any other.
 //
 // The sweep is one Temporal activity (RetentionActivity) in the workflow RetentionWorkflow, which
 // a Temporal Schedule core keeps (EnsureRetentionSchedule) starts every RetentionEvery.
@@ -57,15 +58,11 @@ import (
 
 const (
 	// AgeSetting is the most days a session's uploads stay after its last activity; 0 keeps
-	// them at any age. No row, or a JSON null, is DefaultMaxAgeDays.
+	// them at any age, and so does no row or a JSON null.
 	AgeSetting = "fleet_uploads_max_age_days"
-	// BytesSetting is the most bytes the fleet's uploads take together; 0 is no limit. No row,
-	// or a JSON null, is DefaultMaxTotalBytes.
+	// BytesSetting is the most bytes the fleet's uploads take together; 0, no row and a JSON
+	// null are no limit.
 	BytesSetting = "fleet_uploads_max_total_bytes"
-	// DefaultMaxAgeDays is AgeSetting's default.
-	DefaultMaxAgeDays = 30
-	// DefaultMaxTotalBytes is BytesSetting's default: 20 GiB.
-	DefaultMaxTotalBytes = 20 << 30
 
 	// RetentionActivity is the sweep's activity.
 	RetentionActivity = "fleet.sweep_uploads"
@@ -90,18 +87,21 @@ const (
 // fleetKinds are the blob kinds of fleet uploads.
 var fleetKinds = []string{blobstore.TranscriptKind, blobstore.FileKind}
 
-// Limits are the two settings as the sweep reads them.
+// Limits are the two settings as the sweep reads them; 0 is a limit that is off.
 type Limits struct {
 	MaxAgeDays    int64 `json:"max_age_days"`
 	MaxTotalBytes int64 `json:"max_total_bytes"`
 }
 
+// Off says whether both limits are off, so that uploads are kept forever.
+func (l Limits) Off() bool { return l.MaxAgeDays <= 0 && l.MaxTotalBytes <= 0 }
+
 // ReadLimits reads AgeSetting and BytesSetting now. A row that is not a whole number of at
-// least 0 is logged and read as the default.
+// least 0 is logged and read as no limit: a bad value deletes nothing.
 func ReadLimits(ctx context.Context, q interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 }) (Limits, error) {
-	l := Limits{MaxAgeDays: DefaultMaxAgeDays, MaxTotalBytes: DefaultMaxTotalBytes}
+	l := Limits{}
 	rows, err := q.Query(ctx, `SELECT name, value FROM settings WHERE name = ANY($1)`,
 		[]string{AgeSetting, BytesSetting})
 	if err != nil {
@@ -119,7 +119,7 @@ func ReadLimits(ctx context.Context, q interface {
 		var v *int64
 		if err := json.Unmarshal(raw, &v); err != nil || v != nil && *v < 0 {
 			slog.WarnContext(ctx, "a fleet upload retention setting is not a whole number of at least 0; "+
-				"its default applies", "setting", name)
+				"no limit applies", "setting", name)
 			continue
 		}
 		if v == nil {
@@ -278,6 +278,9 @@ func (r *Retention) Sweep(ctx context.Context) (Swept, error) {
 	}
 	for _, s := range all {
 		out.FleetBytes += s.bytes
+	}
+	if limits.Off() {
+		return out, nil
 	}
 	cutoff := now().Add(-time.Duration(limits.MaxAgeDays) * 24 * time.Hour)
 	var victims []sweptSession
@@ -489,14 +492,21 @@ var sweptReady atomic.Bool
 func SweptTableReady(ctx context.Context, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }) (bool, error) {
-	if sweptReady.Load() {
+	return migrated(ctx, q, &sweptReady, sweptTableMigration)
+}
+
+// migrated says whether the API's ledger lists the migration id. ready keeps a yes, so the
+// ledger is not read again after one.
+func migrated(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, ready *atomic.Bool, id string) (bool, error) {
+	if ready.Load() {
 		return true, nil
 	}
 	var applied bool
-	err := q.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM scadbuddy_migrations WHERE id = $1)", sweptTableMigration).
-		Scan(&applied)
+	err := q.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM scadbuddy_migrations WHERE id = $1)", id).Scan(&applied)
 	if applied {
-		sweptReady.Store(true)
+		ready.Store(true)
 	}
 	return applied, err
 }

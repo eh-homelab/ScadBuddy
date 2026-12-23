@@ -13,6 +13,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/coder/websocket"
+
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/discover"
 )
 
@@ -234,5 +236,59 @@ func TestProblemNamesReason(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "sbpat_") {
 		t.Fatal("the error names the token")
+	}
+}
+
+func TestDialSendsTokenAndHeader(t *testing.T) {
+	got := make(chan http.Header, 1)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/internal/crud/fleet-rotator/machines/m/terminal-control" {
+			http.NotFound(w, r)
+			return
+		}
+		got <- r.Header.Clone()
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		_ = conn.Close(websocket.StatusNormalClosure, "")
+	}))
+	t.Cleanup(srv.Close)
+	c, err := New(srv.URL+"/api/v1", tokenFile(t, "sbpat_DUMMY"), WithBaseTransport(srv.Client().Transport))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := c.Dial(context.Background(), "/machines/m/terminal-control", http.Header{"X-Test": {"1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseNow()
+	h := <-got
+	if h.Get("Authorization") != "Bearer sbpat_DUMMY" || h.Get("X-Test") != "1" {
+		t.Fatalf("headers %v", h)
+	}
+}
+
+func TestDialRefusedIsProblem(t *testing.T) {
+	f := &fake{next: problem(http.StatusForbidden, `{"reason":"bad-secret"}`)}
+	c, _ := tlsClient(t, f, "sbpat_DUMMY")
+	_, err := c.Dial(context.Background(), "/machines/m/terminals/t", nil)
+	var pe *ProblemError
+	if !errors.As(err, &pe) || pe.Status != http.StatusForbidden {
+		t.Fatalf("err %v", err)
+	}
+}
+
+func TestDialFollowsNoRedirect(t *testing.T) {
+	f := &fake{next: func(w http.ResponseWriter) {
+		w.Header().Set("Location", "http://127.0.0.1:1/steal")
+		w.WriteHeader(http.StatusTemporaryRedirect)
+	}}
+	c, _ := tlsClient(t, f, "sbpat_DUMMY")
+	if _, err := c.Dial(context.Background(), "/machines/m/terminal-control", nil); err == nil {
+		t.Fatal("a redirect was followed or taken as success")
+	}
+	if len(f.got) != 1 {
+		t.Fatalf("%d requests", len(f.got))
 	}
 }

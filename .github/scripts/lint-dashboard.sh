@@ -26,8 +26,10 @@
 #     Gauge or an ObservedGauge as its name, a Counter as `<name>_total`, a Histogram
 #     as `<name>_bucket`/`_sum`/`_count`, so a `_total` on a gauge or a bare counter
 #     is an error, not an empty panel
-#   - or one of scadbuddy-core's AMS gauges (#9261), which this lint lists with
-#     its labels, since Go declares them
+#   - or one of scadbuddy-core's AMS gauges (#9261) or fleet upload gauges (#9617), which
+#     this lint lists with their labels, since Go declares them
+#   - every `fleetd_*` series is one of fleetd's (tools/go/fleetd/telemetry.go) that this
+#     lint lists with its labels, for the same reason
 #   - every `temporal_*` series is one of the Temporal SDK's that this lint lists
 #     with its labels (#3788, #9385): the SDK declares them in its Rust core
 #   - every `http_server_*` series is one of scadbuddy-core's OpenTelemetry HTTP server
@@ -245,6 +247,19 @@ exposed+=$'\n'$(
 # https://github.com/prometheus/otlptranslator/blob/main/unit_namer.go).
 exposed+=$'\n'"scadbuddy_ams_humidity_percent printer_id printer ams_id ams"
 exposed+=$'\n'"scadbuddy_ams_temperature_celsius printer_id printer ams_id ams"
+# scadbuddy-core's fleet upload gauges (#9617, internal/fleet ObserveUploads and Retention),
+# and fleetd's own series (tools/go/fleetd/telemetry.go), pushed the same way: the unit `By`
+# gives `_bytes` unless the name ends in it, `s` gives `_seconds`, and `{session}` nothing.
+exposed+=$'\n'"scadbuddy_fleet_uploads_sessions machine state"
+exposed+=$'\n'"scadbuddy_fleet_uploads_bytes"
+exposed+=$'\n'"fleetd_sessions"
+exposed+=$'\n'"fleetd_sessions_ended"
+exposed+=$'\n'"fleetd_registry_writes_total result"
+exposed+=$'\n'"fleetd_uploads_files kind state"
+exposed+=$'\n'"fleetd_uploads_sessions kind state"
+exposed+=$'\n'"fleetd_uploads_writes_total kind result"
+exposed+=$'\n'"fleetd_uploads_bytes_total kind"
+exposed+=$'\n'"fleetd_uploads_last_success_seconds kind"
 series_labels() { # series -> its declared labels on one line; fails when undeclared
   awk -v s="$1" '$1 == s { $1 = ""; print; found = 1 } END { exit !found }' <<< "$exposed"
 }
@@ -371,9 +386,9 @@ lint_dashboard() { # repo-relative path of one dashboard
   while read -r series; do
     [ -n "$series" ] || continue
     series_labels "$series" > /dev/null \
-      || problem "$rel" "$series is not a metric backend/scadbuddy/core/metrics.py or backend/scadbuddy/camera/ declares, nor a Temporal SDK or scadbuddy-core series this lint lists"
+      || problem "$rel" "$series is not a metric backend/scadbuddy/core/metrics.py or backend/scadbuddy/camera/ declares, nor a Temporal SDK, scadbuddy-core or fleetd series this lint lists"
   done < <(jq -r "$panels"' [panels | .targets[]? | .expr // empty] + [.templating.list[]? | .query | objects | .query // empty] | .[]' "$dash" \
-    | grep -oE '(scadbuddy|temporal|http_server)_[a-z0-9_]+' | sort -u)
+    | grep -oE '(scadbuddy|temporal|http_server|fleetd)_[a-z0-9_]+' | sort -u)
 
   # Prometheus stores a pushed histogram's whole bounds with no fraction (`le="10"`, read
   # on prod 2026-12-21: `count by (le) (http_server_request_duration_seconds_bucket)`), so
@@ -393,7 +408,7 @@ lint_dashboard() { # repo-relative path of one dashboard
     while read -r series; do
       [ -n "$series" ] || continue
       allowed+="$(series_labels "$series" || true) "
-    done < <(grep -oE '(scadbuddy|temporal|http_server)_[a-z0-9_]+' <<< "$expr" | sort -u)
+    done < <(grep -oE '(scadbuddy|temporal|http_server|fleetd)_[a-z0-9_]+' <<< "$expr" | sort -u)
     while read -r group; do
       [ -n "$group" ] || continue
       read -ra group_labels <<< "$(sed -E 's/^[a-z]+\s*\(//; s/\)$//; s/,/ /g' <<< "$group")"

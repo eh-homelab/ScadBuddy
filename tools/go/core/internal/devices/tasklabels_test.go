@@ -14,6 +14,9 @@ import (
 type fakeLabels struct {
 	check, print error
 	docs         []string
+	// attempts are the prints', and failures the causes recorded before a print.
+	attempts []*labelprint.Attempt
+	failures []string
 	// started is told of each print, and a print waits for hold to close; both may be nil.
 	started chan struct{}
 	hold    chan struct{}
@@ -21,7 +24,13 @@ type fakeLabels struct {
 
 func (f *fakeLabels) CheckSaved(context.Context) error { return f.check }
 
-func (f *fakeLabels) PrintSaved(_ context.Context, doc []byte) (labelprint.Sent, error) {
+func (f *fakeLabels) RecordFailure(_ context.Context, a *labelprint.Attempt, cause error) {
+	f.attempts = append(f.attempts, a)
+	f.failures = append(f.failures, cause.Error())
+}
+
+func (f *fakeLabels) PrintSaved(_ context.Context, doc []byte, a *labelprint.Attempt) (labelprint.Sent, error) {
+	f.attempts = append(f.attempts, a)
 	f.docs = append(f.docs, string(doc))
 	if f.started != nil {
 		select {
@@ -193,6 +202,24 @@ func TestTaskLabelsPassesBackTheRendersRefusal(t *testing.T) {
 	expect(t, got.raw, `{"detail":"no such spool"}`)
 	if len(labels.docs) != 0 {
 		t.Fatal("printed")
+	}
+	if len(labels.failures) != 1 || labels.failures[0] != "the labels route answered HTTP 404" ||
+		labels.attempts[0].Labels != 1 || labels.attempts[0].Principal != owner {
+		t.Fatalf("recorded %q %+v", labels.failures, labels.attempts)
+	}
+}
+
+// A device paired with auth off belongs to the browser's user, whose activity is "browser"'s.
+func TestTaskLabelsRecordsAnAuthOffDevicesFailureAsTheBrowsers(t *testing.T) {
+	h := newHarness(t, auth.Off)
+	d := h.pair("")
+	h.labelsTask(func(s string, _ int, _ string, _ int) string { return `["spool:` + s + `"]` })
+	labels := &fakeLabels{}
+	h.store.Labels = labels
+	h.python(503, `{"detail":"no font"}`)
+	expectStatus(t, h.send("POST", "/api/v1/devices/task-labels?id=t1&block=1", d.token, "", nil), 503)
+	if len(labels.attempts) != 1 || labels.attempts[0].Principal != "browser" {
+		t.Fatalf("recorded %+v", labels.attempts)
 	}
 }
 

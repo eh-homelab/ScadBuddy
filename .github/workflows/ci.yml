@@ -133,6 +133,7 @@ jobs:
       image: ${{ steps.detect.outputs.image }}
       app: ${{ steps.detect.outputs.app }}
       run_backend: ${{ steps.lanes.outputs.backend }}
+      run_backend_migrations: ${{ steps.lanes.outputs.backend_migrations }}
       run_agent_durable: ${{ steps.lanes.outputs.agent_durable }}
       run_rust: ${{ steps.lanes.outputs.rust }}
       run_image: ${{ steps.lanes.outputs.image }}
@@ -207,8 +208,9 @@ jobs:
       # Which path-selected lanes this change needs (select-lanes.sh): a unit or
       # integration job runs only when its language's code or dependencies changed
       # (no Python job on a change with no Python in it, no Rust job on one with no
-      # Rust). The e2e jobs (`frontend-e2e`, the `image` job's container smoke and
-      # real-backend suite) run on every change but a docs-only one. A
+      # Rust). A new migration of tables no Python code names runs `backend-migrations`
+      # in place of the backend suite. The e2e jobs (`frontend-e2e`, the `image` job's
+      # container smoke and real-backend suite) run on every change but a docs-only one. A
       # push, the schedule, a dispatch, or a diff that cannot be read selects every
       # lane. `CI Summary` re-derives the same answer from its own checkout, so a
       # skipped lane job is accepted only where this change really does not need it.
@@ -223,8 +225,9 @@ jobs:
           QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
         run: |
           set -euo pipefail
-          if .github/scripts/changed-paths.sh >"$RUNNER_TEMP/changed.txt"; then
-            .github/scripts/select-lanes.sh <"$RUNNER_TEMP/changed.txt" | tee -a "$GITHUB_OUTPUT"
+          if .github/scripts/changed-paths.sh >"$RUNNER_TEMP/changed.txt" \
+            && .github/scripts/changed-paths.sh --added >"$RUNNER_TEMP/added.txt"; then
+            .github/scripts/select-lanes.sh "$RUNNER_TEMP/added.txt" <"$RUNNER_TEMP/changed.txt" | tee -a "$GITHUB_OUTPUT"
           else
             .github/scripts/select-lanes.sh all | tee -a "$GITHUB_OUTPUT"
           fi
@@ -305,8 +308,17 @@ jobs:
       - name: Test the Go selector
         run: .github/scripts/select-go.test.sh
 
+      - name: Test the changed-paths reader
+        run: .github/scripts/changed-paths.test.sh
+
       - name: Test the lane selector
         run: .github/scripts/select-lanes.test.sh
+
+      # The lane selector's reader of new migrations, and the tests `backend-migrations` runs.
+      - name: Test the migration selectors
+        run: |
+          .github/scripts/migrations-off-python.test.sh
+          .github/scripts/migration-tests.test.sh
 
       - name: Test the Go client's spec workarounds
         run: .github/scripts/generate-go-client-jq.test.sh
@@ -368,6 +380,11 @@ jobs:
       # and edge's pins while it does not change (#8191).
       - name: Test the camera inputs hash
         run: .github/scripts/camera-inputs.test.sh
+
+      # The version tag of the label print server's image: the next `1.0.N` only when
+      # the image's own files changed.
+      - name: Test the cups image version
+        run: .github/scripts/cups-version.test.sh
 
       # Runs deploy.reusable.yml's own wait step against a stub gh: an open
       # deploy PR lands before a newer deploy replaces it (#5168).
@@ -2043,6 +2060,73 @@ jobs:
           path: merged/.test_durations
           include-hidden-files: true
 
+  # ── The backend tests a migration alone can fail ───────────────────────────
+  #
+  # A new migration that changes only tables no Python code names (a table of Go core's)
+  # cannot fail a test through its tables, so `select-lanes.sh` runs this job in place of the
+  # `backend-pytest` shards. What such a file can still break is checked here: that it
+  # applies, after every other migration and from the states the migration tests start at, and
+  # what the tests that read the migration list or the catalogs assert
+  # (`.github/scripts/migration-tests.sh` finds them). `image` starts the real API on the
+  # same files, and `go` runs core's tests on them. A push to main runs the whole suite.
+  #
+  # PR 11430 ran the shards for one new table of core's: 20 to 33 minutes each in two waves,
+  # 55 minutes from the run's start to the last one's end (run 51226186532).
+  backend-migrations:
+    name: Backend migration tests
+    needs: layout
+    if: ${{ needs.layout.outputs.image == 'true' && needs.layout.outputs.run_backend_migrations == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: mirror.gcr.io/library/postgres:18@sha256:edb0c08dc33befd0262ab3b5cf1c4f3f8cfd8b09e88c05b45adee29d6761ddb6
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: scadbuddy_test
+          POSTGRES_INITDB_ARGS: "-c fsync=off -c full_page_writes=off -c synchronous_commit=off"
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 1
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+        # Google's Docker Hub mirror: Docker Hub refuses some anonymous pulls (#3370).
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
+
+      - name: Build the test image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          target: test
+          load: true
+          tags: scadbuddy:ci-test
+          cache-from: type=gha
+
+      # As a `backend-pytest` shard runs them, without the LFS fixtures: a test marked
+      # `requires_fixtures` skips here. `-rs` lists each skip.
+      - name: pytest
+        run: |
+          set -euo pipefail
+          list=$(.github/scripts/migration-tests.sh)
+          mapfile -t tests <<<"$list"
+          printf '%s\n' "${tests[@]}"
+          docker run --rm --network host --shm-size=1g \
+            -e SCADBUDDY_TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/scadbuddy_test \
+            -w /app/backend scadbuddy:ci-test uv run --frozen --no-sync pytest -n auto -rs \
+            --durations=10 "${tests[@]}"
+
   # ── Each template's verify.sh (#229) ────────────────────────────────────────
   #
   # Every bundled template ships a `models/<slug>/verify.sh` that renders it
@@ -2453,8 +2537,8 @@ jobs:
               mirrors = ["mirror.gcr.io"]
 
       # The build itself checks that the worker imports no Postgres code and that
-      # Playwright's full Chromium is installed. build-image.yml's `profile-fetch`
-      # job shares the scope; mode=min (the Actions cache is at its ceiling, #743).
+      # Playwright's full Chromium is installed. Read-only: build-image.yml's
+      # `profile-fetch` job is the cache's only writer, as for the slicer's cache above.
       - name: Build the profile-fetch image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
@@ -2463,8 +2547,7 @@ jobs:
           platforms: linux/amd64
           load: true
           tags: scadbuddy-profile-fetch:ci
-          cache-from: type=gha,scope=profile-fetch
-          cache-to: type=gha,scope=profile-fetch,mode=min
+          cache-from: type=registry,ref=ghcr.io/eh-homelab/scadbuddy-profile-fetch:buildcache
 
       - name: Build the profile-fetch test image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
@@ -2474,7 +2557,7 @@ jobs:
           platforms: linux/amd64
           load: true
           tags: scadbuddy-profile-fetch-test:ci
-          cache-from: type=gha,scope=profile-fetch
+          cache-from: type=registry,ref=ghcr.io/eh-homelab/scadbuddy-profile-fetch:buildcache
 
       # As the cluster runs it: uid 10001, and with no settings each process refuses to
       # start (exit 2), naming each missing one. The default command is the browser
@@ -3432,7 +3515,7 @@ jobs:
     # THIS display name is the required status-check context. Renaming it
     # silently unsatisfiable-ifies branch protection.
     name: CI Summary
-    needs: [layout, lint, markdown, frontend, frontend-unit, frontend-e2e, frontend-e2e-split, agent, agent-durable, image, backend-pytest, backend-pytest-split, models, go-select, go, rust, slicer-image, android, profile-fetch-image, camera-image, cups-image, freshness, go-client]
+    needs: [layout, lint, markdown, frontend, frontend-unit, frontend-e2e, frontend-e2e-split, agent, agent-durable, image, backend-pytest, backend-pytest-split, backend-migrations, models, go-select, go, rust, slicer-image, android, profile-fetch-image, camera-image, cups-image, freshness, go-client]
     # `!cancelled()`, not a bare `needs:`. A bare `needs:` SKIPS this job when
     # an upstream job fails, and GitHub counts a SKIPPED REQUIRED CHECK AS
     # SATISFIED — a failing build would report green on the one check that
@@ -3467,6 +3550,7 @@ jobs:
           IMAGE_RESULT: ${{ needs.image.result }}
           BACKEND_PYTEST_RESULT: ${{ needs.backend-pytest.result }}
           BACKEND_PYTEST_SPLIT_RESULT: ${{ needs.backend-pytest-split.result }}
+          BACKEND_MIGRATIONS_RESULT: ${{ needs.backend-migrations.result }}
           MODELS_RESULT: ${{ needs.models.result }}
           GO_SELECT_RESULT: ${{ needs.go-select.result }}
           GO_RESULT: ${{ needs.go.result }}
@@ -3521,14 +3605,17 @@ jobs:
 
           # The path-selected lanes, re-derived as `layout` derives them: a lane
           # job is required where its tree is present AND this change needs it.
-          if .github/scripts/changed-paths.sh >"$RUNNER_TEMP/changed.txt"; then
-            lanes=$(.github/scripts/select-lanes.sh <"$RUNNER_TEMP/changed.txt")
+          if .github/scripts/changed-paths.sh >"$RUNNER_TEMP/changed.txt" \
+            && .github/scripts/changed-paths.sh --added >"$RUNNER_TEMP/added.txt"; then
+            lanes=$(.github/scripts/select-lanes.sh "$RUNNER_TEMP/added.txt" <"$RUNNER_TEMP/changed.txt")
           else
             lanes=$(.github/scripts/select-lanes.sh all)
           fi
           lane() { grep -qx "$1=true" <<<"$lanes" && echo true || echo false; }
           need_backend=false
           if [ "$has_image" = true ] && [ "$(lane backend)" = true ]; then need_backend=true; fi
+          need_backend_migrations=false
+          if [ "$has_image" = true ] && [ "$(lane backend_migrations)" = true ]; then need_backend_migrations=true; fi
           need_image=false
           if [ "$has_image" = true ] && [ "$(lane image)" = true ]; then need_image=true; fi
           need_agent_durable=false
@@ -3571,6 +3658,7 @@ jobs:
           assert "CUPS image build and smoke"             "$CUPS_IMAGE_RESULT" "$need_image"
           assert "Backend pytest (every shard)"           "$BACKEND_PYTEST_RESULT" "$need_backend"
           assert "Backend pytest shards cover the suite"  "$BACKEND_PYTEST_SPLIT_RESULT" "$need_backend"
+          assert "Backend migration tests"                "$BACKEND_MIGRATIONS_RESULT" "$need_backend_migrations"
           assert "Template verify scripts"                "$MODELS_RESULT"   "$(need "$has_models")"
           # Required on every change but a docs-only one: the `go` job reports "No
           # Go changes" itself when `go-select` found none, so a skip is a failure.
@@ -3617,7 +3705,7 @@ jobs:
   # deadlock, and even on hosted runners it is just a job that does nothing.
   dispatch-review:
     name: Dispatch Claude Code Review
-    needs: [lint, markdown, frontend, frontend-unit, frontend-e2e, frontend-e2e-split, agent, image, backend-pytest, backend-pytest-split, models, go, summary]
+    needs: [lint, markdown, frontend, frontend-unit, frontend-e2e, frontend-e2e-split, agent, image, backend-pytest, backend-pytest-split, backend-migrations, models, go, summary]
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10

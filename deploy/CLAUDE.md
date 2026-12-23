@@ -5,7 +5,7 @@ These notes cover `deploy/`; paths are repo-relative; the root `CLAUDE.md` has t
 ## Layout
 - `deploy/grafana/` — the ScadBuddy Grafana dashboards (#988, tracing spec §7): the
   overview `scadbuddy.json` (uid `scadbuddy`; never change it) and one `<name>.json` per
-  area (`scadbuddy-api`, `-web`, `-renders`, `-printing`, `-agent`, `-filament`), each with uid
+  area (`scadbuddy-api`, `-web`, `-renders`, `-printing`, `-agent`, `-filament`, `-fleet`), each with uid
   `<name>` and its own `configMapGenerator` ConfigMap `<name>-dashboard` in
   `cattle-dashboards` for the rancher-monitoring sidecar, datasources only as the
   `DS_PROMETHEUS`/`DS_TEMPO` variables. A new dashboard is a new file plus its
@@ -16,8 +16,8 @@ These notes cover `deploy/`; paths are repo-relative; the root `CLAUDE.md` has t
   the deploy rejects anything else.
   A query may read only series `core/metrics.py` or a camera module
   (`backend/scadbuddy/camera/*.py`, #7328) declares, the Temporal SDK's,
-  scadbuddy-core's HTTP series (#8208) and its AMS gauges (#9261) that `lint-dashboard.sh`
-  lists, and span names the
+  scadbuddy-core's HTTP series (#8208), its AMS gauges (#9261) and its fleet upload gauges, and
+  fleetd's series (`tools/go/fleetd/telemetry.go`) that `lint-dashboard.sh` lists, and span names the
   service emits (`lint-dashboard.sh` checks both, in every file); a span named at run
   time (a server span, `bambuddy.<op>`, Temporal's) is matched by attribute instead.
 
@@ -35,8 +35,9 @@ These notes cover `deploy/`; paths are repo-relative; the root `CLAUDE.md` has t
   until the printer's calibrated label length matches its queue. State (queues, jobs) is
   under `/var/lib/cups`, one volume; admin needs the user `admin` and the password mounted
   at `CUPS_ADMIN_PASSWORD_FILE`. `README.md` there has the variables and the
-  printer's measured facts. Its pin in eh-homelab/clusters is moved by hand, as the camera
-  images' are.
+  printer's measured facts. Renovate moves its pin in eh-homelab/clusters
+  (`applications/cups/deployment.yaml`), by a PR for each new `1.0.N` tag. A build gets one
+  when the image's own files changed (`.github/scripts/cups-version.sh`).
 
 - `deploy/security/` — the browser and parser pods' Localhost profiles (#6779):
   `seccomp/intake-sandbox.json`, `seccomp/profile-fetch.json` (containerd v2.2.7's default

@@ -87,3 +87,11 @@ configMapGenerator:
         grafana_dashboard: "1"
     files:
       - scadbuddy-filament.json
+  - name: scadbuddy-fleet-dashboard
+    namespace: cattle-dashboards
+    options:
+      disableNameSuffixHash: true
+      labels:
+        grafana_dashboard: "1"
+    files:
+      - scadbuddy-fleet.json

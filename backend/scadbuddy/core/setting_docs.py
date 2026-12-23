@@ -503,15 +503,16 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
         "fleet_uploads_max_age_days": SettingDoc(
             "Keep fleet session uploads for (days)",
             "An ended session whose last upload is older than this is deleted whole: its"
-            " transcripts and its files. 1 to 3650 days, or 0 to keep them at any age. Empty"
-            " is the default, 30 days. A session a machine runs now is never deleted. The"
-            " fleet service does not upload a deleted session again while it has ended.",
+            " transcripts and its files. 1 to 3650 days. Empty, the default, and 0 keep them"
+            " at any age. A session a machine runs now is never deleted. While this or the"
+            " size limit is on, the fleet service does not upload a deleted session again"
+            " after it ended, unless a person refreshes or archives it.",
         ),
         "fleet_uploads_max_total_bytes": SettingDoc(
             "Most bytes for fleet session uploads",
             "When the fleet's transcripts and files take more than this, the oldest ended"
-            " sessions are deleted whole until they fit. 0 is no limit. Empty is the"
-            " default, 21474836480 (20 GiB). The sweep runs every 30 minutes.",
+            " sessions are deleted whole until they fit. Empty, the default, and 0 are no"
+            " limit. The sweep runs every 30 minutes.",
         ),
         "fleet_capture_logins": SettingDoc(
             "Capture machines' Claude logins",
@@ -620,6 +621,11 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             " as if they typed it at that machine. This runs code on the machine: Claude Code acts"
             " on the text. The audit keeps each text's length and hash, never the text. Off, the"
             " API refuses every send.",
+        ),
+        "fleet_tmux_terminal": SettingDoc(
+            "Live terminals in the browser",
+            "A person may open a live terminal on a fleet session's tmux window from the session"
+            " page. It types every key into the session, as at the machine. Off by default.",
         ),
         "fleet_tmux_any_person": SettingDoc(
             "Let anyone use any fleet machine's tmux",

@@ -925,9 +925,13 @@ jobs:
           echo "version=$version" | tee -a "$GITHUB_OUTPUT"
 
       # The build checks that the worker imports no Postgres code and that
-      # Playwright's full Chromium is installed. `type=gha` on a hosted runner
-      # only. Its own scope, which ci.yml's `profile-fetch-image` job reads and
-      # writes too, at mode=min (the repo's Actions cache is at its ceiling, #743).
+      # Playwright's full Chromium is installed.
+      #
+      # A GHCR registry cache, as the slicer's: mode=max keeps the
+      # `profile-fetch-venv` stage. A rebuilt venv has other bytes (its bytecode holds
+      # file times), so without that stage each publish would give the nodes a new
+      # layer of Python packages. This job is the cache's only writer; ci.yml's
+      # `profile-fetch-image` job only reads it.
       - name: Build and push
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
@@ -942,8 +946,8 @@ jobs:
             SCADBUDDY_REVISION=${{ github.sha }}
             SCADBUDDY_VERSION=${{ steps.label.outputs.version }}
           provenance: false
-          cache-from: type=gha,scope=profile-fetch
-          cache-to: type=gha,scope=profile-fetch,mode=min
+          cache-from: type=registry,ref=ghcr.io/eh-homelab/scadbuddy-profile-fetch:buildcache
+          cache-to: type=registry,ref=ghcr.io/eh-homelab/scadbuddy-profile-fetch:buildcache,mode=max,ignore-error=true
 
       - name: Report the published digest
         env:
@@ -1092,10 +1096,13 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   # The label print server (deploy/cups/README.md): the Dockerfile's `cups` target, CUPS
-  # with the Zebra ZPL driver, published as ghcr.io/eh-homelab/scadbuddy-cups. Same tag
-  # scheme as the other images. `continue-on-error` for the slicer's reason: a first
-  # publish of a new package (private until its visibility is changed, see the header)
-  # must not hold back a backend deploy.
+  # with the Zebra ZPL driver, published as ghcr.io/eh-homelab/scadbuddy-cups. Each build
+  # gets `sha-<short>`, and `main` on the default branch. A default-branch build whose
+  # image inputs changed also gets the next `1.0.N` (.github/scripts/cups-version.sh),
+  # which Renovate in eh-homelab/clusters follows. A ScadBuddy release gives this image
+  # no version tag: `X.Y.Z` would outrank `1.0.N`. `continue-on-error` for the slicer's
+  # reason: a first publish of a new package (private until its visibility is changed, see
+  # the header) must not hold back a backend deploy.
   cups:
     name: Build and push cups (amd64)
     runs-on: ubuntu-latest
@@ -1124,6 +1131,18 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Hash the inputs and pick the next version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IS_DEFAULT: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+        run: |
+          set -euo pipefail
+          inputs=$(.github/scripts/cups-version.sh --inputs)
+          version=
+          if [ "$IS_DEFAULT" = true ]; then version=$(.github/scripts/cups-version.sh); fi
+          { echo "inputs=$inputs"; echo "version=$version"; } | tee -a "$GITHUB_OUTPUT"
+
       - name: Derive tags and labels
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
@@ -1134,11 +1153,11 @@ jobs:
           tags: |
             type=raw,value=main,enable={{is_default_branch}}
             type=sha,format=short,prefix=sha-
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=${{ steps.version.outputs.version || 'none' }},enable=${{ steps.version.outputs.version != '' }}
           labels: |
             org.opencontainers.image.title=ScadBuddy cups
             org.opencontainers.image.description=CUPS label print server for ScadBuddy (Zebra ZPL)
+            io.scadbuddy.cups.inputs=${{ steps.version.outputs.inputs }}
 
       # The same label as the other jobs: `X.Y.Z` for a `vX.Y.Z` tag,
       # `sha-<short>` otherwise.

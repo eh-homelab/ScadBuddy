@@ -1,8 +1,8 @@
 import { http, HttpResponse } from 'msw'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { LABEL_TEMPLATES } from '../mocks/features/filament'
 import { server } from '../mocks/server'
-import { fits, labelProblem, type LabelQueue, pageSizeOf, printLabels } from './labelPrinting'
+import { fits, labelProblem, type LabelQueue, pageSizeOf, printLabels, DEFAULT_JOB_OPTIONS, sendLabels } from './labelPrinting'
 
 const queue = (width_mm: number | null, height_mm: number | null): LabelQueue => ({
   name: 'zebra_2x1',
@@ -77,6 +77,54 @@ describe('printLabels (#7170)', () => {
     expect(url.search).toBe('?media_type=Thermal&darkness=20')
     expect(seen!.type).toBe('application/pdf')
     expect(seen!.body).toBe('%PDF-1.4\n%%EOF\n')
+  })
+})
+
+describe('sendLabels, the record of a failure', () => {
+  const body = { spool_ids: ['a', 'b'], location_ids: ['c'] } as Parameters<typeof sendLabels>[1]
+  const pdf = () => new HttpResponse('%PDF-1.4\n', { headers: { 'Content-Type': 'application/pdf' } })
+  const reports = () => {
+    const seen: Record<string, unknown>[] = []
+    server.use(
+      http.post('*/api/v1/label-printing/failures', async ({ request }) => {
+        seen.push((await request.json()) as Record<string, unknown>)
+        return new HttpResponse(null, { status: 204 })
+      }),
+    )
+    return seen
+  }
+
+  it('reports a PDF that did not build, and still throws', async () => {
+    const seen = reports()
+    server.use(http.post('*/api/v1/filament/labels', () => HttpResponse.json({ title: 'No', status: 503, detail: 'no font' }, { status: 503 })))
+    await expect(sendLabels(queue(50.8, 25.4), body, DEFAULT_JOB_OPTIONS)).rejects.toThrow()
+    await vi.waitFor(() => expect(seen).toHaveLength(1))
+    expect(seen[0]).toMatchObject({ queue: 'zebra_2x1', labels: 3, steps: [{ step: 'render', ms: expect.any(Number) }] })
+  })
+
+  it('reports a proxy that gave up, under the id the print request carried', async () => {
+    const seen = reports()
+    let headers = new Headers()
+    server.use(
+      http.post('*/api/v1/filament/labels', pdf),
+      http.post('*/api/v1/label-printing/queues/:queue/jobs', ({ request }) => {
+        headers = request.headers
+        return new HttpResponse('upstream request timeout', { status: 504 })
+      }),
+    )
+    await expect(sendLabels(queue(50.8, 25.4), body, DEFAULT_JOB_OPTIONS)).rejects.toThrow()
+    await vi.waitFor(() => expect(seen).toHaveLength(1))
+    expect(seen[0]).toMatchObject({ labels: 3, steps: [{ step: 'render' }, { step: 'print_request' }] })
+    expect(seen[0]!.attempt).toMatch(/^[0-9a-f]{32}$/)
+    expect(headers.get('X-ScadBuddy-Label-Attempt')).toBe(seen[0]!.attempt)
+    expect(headers.get('X-ScadBuddy-Label-Count')).toBe('3')
+  })
+
+  it('reports nothing for a print that worked', async () => {
+    const seen = reports()
+    server.use(http.post('*/api/v1/filament/labels', pdf))
+    await sendLabels({ ...queue(50.8, 25.4), name: 'S-EDCDU03-2x1' }, body, DEFAULT_JOB_OPTIONS)
+    expect(seen).toEqual([])
   })
 })
 

@@ -289,12 +289,14 @@ spool's code), the web opens the spool picker under the field: `IdentifySpool`'s
 hand" (`HandWay`), with the read in its search (the code, else the text; a maker's barcode
 searches `gtin` and picks a single match by itself, as #8372 does). A pick fills the field, and
 the rule above may then send it. A pick is checked against the field's `expects` first, and a spool the field does not expect is refused and not sent. "Back to the scan" (or Escape) closes the picker and sends
-nothing. The app has no spool list (core gives a paired phone no route that lists spools), so
+nothing. The app has no spool list to browse, so
 its pick step puts the read's code into the field's code entry: the person types or fixes the
 spool's code and presses Enter. Enter looks the code up first (core's `task-scan`), and only a
 found row that the field takes fills the field and may send it (#8828). Until then the typed code
 is not the field's answer: another field's match does not send it, and a manual Send says to press Enter. A field that takes no
-spool only shows the reason.
+spool only shows the reason. A read that several things the field takes match, but no one answer
+(such as a box's EAN), lists them under the field instead (#9505). A tap looks the hit's code up
+the same way, and fills the field only when the lookup does.
 
 **Context blocks.** An item of `context` with one key that names a block is checked and
 drawn as that block (`context_problems`, `frontend/src/components/flows/ContextBlocks.tsx`):

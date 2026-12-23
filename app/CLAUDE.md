@@ -77,6 +77,11 @@ that takes spools and one that does not:
    other field again. Nothing sends: a code that no lookup has checked holds the read (#8828).
    With the field required, nothing sends whether or not the code holds the read.
 
+The hit list (#9505) has no unit test of its drawing either. In a field that takes spools, take a
+photo of a box's EAN whose spool type has that GTIN and two spools: both show, with "type GTIN"
+and the number in bold. Tap one: the field fills with its code. In airplane mode a tap says that
+the code was not looked up, keeps it in the entry, and sends nothing.
+
 `DeviceMethods.NfcWrite` takes each tap's backup and consent step through `WriteBackup.Tap`
 (`DeviceProtocolTests` `AWriteBacksUpTheTagAskedAboutOnceWhateverTheTaps`). The call screen
 and the uploads are Android-only, so check them by hand with an `nfc.write` call to a tag
@@ -307,8 +312,13 @@ That stays until a release key signs every build (the #8376 follow-up).
     is not the field's answer (`TaskForm.TypedIsAnswer`), so another field's match cannot send
     it, and a manual Send says to press Enter. Such a code holds another field's matched read;
     a looked-up, refused code does not (`TaskForm.HoldsRead`, as the web, #8940). "Back to the
-    scan" clears it. Core has no device
-    route that lists spools, so the step has no list.
+    scan" clears it.
+  - #9505: `task-scan`'s `find` holds the finder's hits (`TaskForm.ScanOf`). A read that things the
+    field takes match, but no one answer (`ReadOutcome.Hits`, such as a box's EAN), lists them
+    under the field (`HitList` in `TaskControls.cs`), grouped by code and kind, each with the
+    matched part of its value in bold (`TaskForm.Marked`). A tap looks the hit's code up as the
+    pick step does, so #8828's rule holds. Hits of a kind the field does not take are folded and
+    do nothing. A core with no finder sends no `find`, and the old outcomes hold.
   - #9003: a photo field with `attach_to` (`FieldSpec.AttachTo`, `AttachField`) uploads through
     `task-photo` with `field` and, for a field, `source` (the scan field's code;
     `TaskForm.PhotoQuery`), and offers the entity's photos from `task-photos` (`TaskForm.PhotosOf`)

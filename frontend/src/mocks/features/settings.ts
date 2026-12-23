@@ -279,6 +279,7 @@ function putSettings(body: Record<string, unknown>) {
       name === 'fleet_remote_control_after_rotation' ||
       name === 'fleet_tmux_spawn' ||
       name === 'fleet_tmux_send' ||
+      name === 'fleet_tmux_terminal' ||
       name === 'fleet_tmux_any_person'
     ) {
       next[name] = value ?? false

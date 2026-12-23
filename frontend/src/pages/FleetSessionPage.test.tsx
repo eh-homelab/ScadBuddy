@@ -5,12 +5,12 @@ import { ApiError } from '../api/client'
 import { refusedForGood } from '../api/fleetTmux'
 import { resetRealtime } from '../lib/realtime'
 import { LAPTOP } from '../mocks/features/fleet'
-import { endFleetSession, endedSession } from '../mocks/features/fleetArchive'
-import { FLEET_SESSION_ID, addFleetSessionEdit, appendFleetSessionEvents, growFleetSessionFile, notInTmux, setPendingChunks } from '../mocks/features/fleetSession'
+import { answerPush, endFleetSession, endedSession } from '../mocks/features/fleetArchive'
+import { FLEET_SESSION_ID, addFleetSessionEdit, addFleetSessionFile, appendFleetSessionEvents, growFleetSessionFile, notInTmux, setPendingChunks } from '../mocks/features/fleetSession'
 import { notAPerson, paneCaptureViews, paneCaptures, putInTmux, refuseTmux, setFleetTmux, setPaneCapture, tmuxCommands } from '../mocks/features/fleetTmux'
 import { server } from '../mocks/server'
 import { renderPage } from '../test/utils'
-import { FleetSessionPage, TOUCHES_RECOUNT_MS } from './FleetSessionPage'
+import { FleetSessionPage, PUSH_REREAD_MS, TOUCHES_RECOUNT_MS } from './FleetSessionPage'
 
 afterEach(() => resetRealtime())
 
@@ -144,6 +144,17 @@ it('lists the side files and shows a text file as text and a picture as a pictur
   expect(await screen.findByLabelText('The text of scratchpad/plan.md')).toHaveTextContent('1. Read the issue.')
   await user.click(within(files).getByRole('button', { name: /uploads\/0deb3e38-image\.png/ }))
   expect(screen.getByRole('img', { name: 'uploads/0deb3e38-image.png' })).toHaveAttribute('src', expect.stringContaining('/files/content?path=uploads%2F0deb3e38-image.png'))
+})
+
+it('counts the installed packages an older fleetd uploaded, and does not list them', async () => {
+  addFleetSessionFile('scratchpad/app/node_modules/left-pad/index.js')
+  addFleetSessionFile('scratchpad/node_modules/left-pad/index.js')
+  const { user } = open()
+  await user.click(await screen.findByRole('tab', { name: 'Files' }))
+  expect(await screen.findByText('2 files in node_modules are stored and not listed.')).toBeInTheDocument()
+  const files = screen.getByRole('list', { name: 'Session files' })
+  expect(within(files).getByRole('button', { name: /scratchpad\/plan\.md/ })).toBeInTheDocument()
+  expect(within(files).queryByRole('button', { name: /node_modules/ })).not.toBeInTheDocument()
 })
 
 it('shows the session’s context: machine, directory, branch, login and the config dir’s rotations', async () => {
@@ -421,13 +432,68 @@ it('archives a session that ended, and unarchives it (#11414)', async () => {
   await user.click(await screen.findByRole('button', { name: `Archive ${name}` }))
   const back = await screen.findByRole('button', { name: `Unarchive ${name}` })
   expect(screen.getByText(/^, archived /)).toBeInTheDocument()
+  expect(screen.getByText(`Sending the files still on ${LAPTOP.hostname}`)).toBeInTheDocument()
   await user.click(back)
   expect(await screen.findByRole('button', { name: `Archive ${name}` })).toBeInTheDocument()
   expect(screen.queryByText(/^, archived /)).not.toBeInTheDocument()
+  expect(screen.queryByText(/^Sending the files/)).not.toBeInTheDocument()
+})
+
+it('shows that an archived session is sent once the machine says so (#11410)', async () => {
+  endFleetSession(endedSession(FLEET_SESSION_ID))
+  const { user } = open()
+  await user.click(await screen.findByRole('button', { name: `Archive session ${FLEET_SESSION_ID.slice(0, 8)} on ${LAPTOP.hostname}` }))
+  await screen.findByText(`Sending the files still on ${LAPTOP.hostname}`)
+  answerPush(FLEET_SESSION_ID, 3, 0)
+  expect(await screen.findByText('All 3 files are in ScadBuddy', undefined, { timeout: PUSH_REREAD_MS + 3_000 })).toBeInTheDocument()
+}, 15_000)
+
+it('refreshes a session’s files from its machine, while it runs and once it ended', async () => {
+  const { user } = open()
+  const name = `Refresh session ${FLEET_SESSION_ID.slice(0, 8)} from ${LAPTOP.hostname}`
+  await user.click(await screen.findByRole('button', { name }))
+  expect(await screen.findByText(`Sending the files still on ${LAPTOP.hostname}`)).toBeInTheDocument()
+  answerPush(FLEET_SESSION_ID, 3, 0)
+  expect(await screen.findByText('All 3 files are in ScadBuddy', undefined, { timeout: PUSH_REREAD_MS + 3_000 })).toBeInTheDocument()
+
+  endFleetSession(endedSession(FLEET_SESSION_ID))
+  await user.click(screen.getByRole('button', { name }))
+  expect(await screen.findByText(`Sending the files still on ${LAPTOP.hostname}`)).toBeInTheDocument()
+  expect(await screen.findByRole('button', { name: /^Archive session/ })).toBeInTheDocument()
+  expect(screen.queryByText(/^, archived /)).not.toBeInTheDocument()
+}, 15_000)
+
+it('says why a refresh was refused', async () => {
+  server.use(
+    http.post('/api/v1/fleet/machines/:machineId/sessions/:sessionId/refresh', () =>
+      HttpResponse.json(
+        { status: 403, detail: 'only a person signed in themselves may do this', reason: 'not_a_person' },
+        { status: 403, headers: { 'Content-Type': 'application/problem+json' } },
+      ),
+    ),
+  )
+  const { user } = open()
+  await user.click(await screen.findByRole('button', { name: /^Refresh session/ }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('only a person signed in themselves may do this')
 })
 
 it('offers no archive while the session runs (#11414)', async () => {
   open()
   expect(await screen.findByText(', live')).toBeInTheDocument()
   expect(screen.queryByRole('button', { name: /^(Una|A)rchive session/ })).not.toBeInTheDocument()
+})
+
+it('opens the tab the address names, and keeps the shown tab in the address', async () => {
+  setFleetTmux({ send: true })
+  putInTmux(FLEET_SESSION_ID)
+  const { user } = renderPage(<FleetSessionPage />, { route: `/fleet/sessions/${FLEET_SESSION_ID}?tab=terminal`, path: '/fleet/sessions/:id' })
+  expect(await screen.findByRole('tab', { name: 'Terminal' })).toHaveAttribute('aria-selected', 'true')
+  await user.click(screen.getByRole('tab', { name: 'Files' }))
+  expect(screen.getByRole('tab', { name: 'Files' })).toHaveAttribute('aria-selected', 'true')
+  expect(screen.getByRole('tab', { name: 'Terminal' })).toHaveAttribute('aria-selected', 'false')
+})
+
+it('shows Messages for a tab the address names that the page does not have', async () => {
+  renderPage(<FleetSessionPage />, { route: `/fleet/sessions/${FLEET_SESSION_ID}?tab=nope`, path: '/fleet/sessions/:id' })
+  expect(await screen.findByRole('tab', { name: 'Messages' })).toHaveAttribute('aria-selected', 'true')
 })

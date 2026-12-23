@@ -7,11 +7,6 @@ export const isLive = (session: FleetSession) => session.hosts.some((host) => !h
 
 const time = (iso: string) => new Date(iso).getTime()
 
-/** Live sessions first, then the most recently seen. */
-export function sortSessions(sessions: readonly FleetSession[]): FleetSession[] {
-  return [...sessions].sort((a, b) => Number(isLive(b)) - Number(isLive(a)) || time(b.last_seen) - time(a.last_seen))
-}
-
 export interface MachineSummary extends FleetMachine {
   /** Sessions with a host on this machine, and how many of those hosts are live. */
   sessions: number

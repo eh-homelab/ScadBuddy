@@ -5,11 +5,13 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 fail=0
+tmp="$(mktemp -d)"
+trap 'rm -rf "${tmp:?}"' EXIT
 # expect "<backend> <agent_durable> <rust> <image> <android> <frontend> <agent> <docs_only>" path...
 expect() {
   local want="$1"; shift
   local got
-  got=$(printf '%s\n' "$@" | "$here/select-lanes.sh" | cut -d= -f2 | paste -sd' ')
+  got=$(printf '%s\n' "$@" | "$here/select-lanes.sh" 2>/dev/null | grep -v '^backend_migrations=' | cut -d= -f2 | paste -sd' ')
   [[ "$got" == "$want" ]] || { echo "FAIL: $* -> $got, want $want"; fail=1; }
 }
 expect "true false false true false true true false" backend/scadbuddy/main.py
@@ -110,10 +112,91 @@ expect "true false false true false false false false" backend/CLAUDExmd
 expect "false false false true false false false false" vendor/go.opentelemetry.io/otel/AGENTS.md
 expect "false false false true false false false false" tools/go/scadbuddy-client/vendor/go.opentelemetry.io/otel/CLAUDE.md
 expect "false false false true false false false false" CLAUDE.md tools/go/scadbuddy-client/vendor/go.opentelemetry.io/otel/AGENTS.md
+# The `backend_migrations` lane, against a small backend/ where Python uses `orders` and
+# `printers` and only Go uses the `fleet_*` tables. The added files are those with a `+`.
+# expect_suite "<backend> <backend_migrations>" [+]path...
+export BACKEND_ROOT="$tmp/repo"
+new="$BACKEND_ROOT/backend/scadbuddy/migrations"
+mkdir -p "$new" "$BACKEND_ROOT/backend/scadbuddy/migrations_agent" "$BACKEND_ROOT/backend/tests"
+echo 'SQL = "SELECT id FROM orders JOIN printers USING (id)"' >"$BACKEND_ROOT/backend/scadbuddy/store.py"
+expect_suite() {
+  local want="$1" path got; shift
+  : >"$tmp/added"; : >"$tmp/changed"
+  for path in "$@"; do
+    [[ "$path" != +* ]] || echo "${path#+}" >>"$tmp/added"
+    echo "${path#+}" >>"$tmp/changed"
+  done
+  got=$("$here/select-lanes.sh" "$tmp/added" <"$tmp/changed" 2>/dev/null \
+    | grep -E '^backend(_migrations)?=' | cut -d= -f2 | paste -sd' ')
+  [[ "$got" == "$want" ]] || { echo "FAIL: suite for ${*:0:60} -> $got, want $want"; fail=1; }
+}
+m=backend/scadbuddy/migrations
+# PR 11430 ran the whole suite for one new table of Go's: its file list and its migration.
+archive=$m/20261223T0204Z_fleet_archive_pushes.sql
+cp "$here/../../$archive" "$new/"
+pr_11430=(
+  docs/features/fleet-session-page.md docs/security/trust-boundaries.md frontend/CLAUDE.md
+  frontend/src/api/fleetArchive.ts frontend/src/api/fleetSession.ts
+  frontend/src/components/fleet/EndedSessions.tsx frontend/src/components/fleet/PushNote.tsx
+  frontend/src/mocks/features/fleetArchive.ts frontend/src/mocks/features/fleetSession.ts
+  frontend/src/pages/FleetPage.test.tsx frontend/src/pages/FleetSessionPage.test.tsx
+  frontend/src/pages/FleetSessionPage.tsx tools/go/CLAUDE.md tools/go/core/README.md
+  tools/go/core/fleet_archive_push_test.go tools/go/core/fleet_files_test.go
+  tools/go/core/internal/fleet/archive_push.go tools/go/core/internal/fleet/files.go
+  tools/go/core/internal/fleet/registry.go tools/go/core/internal/fleet/retention.go
+  tools/go/core/internal/fleet/session.go tools/go/core/main.go tools/go/fleetd/README.md
+  tools/go/fleetd/archive.go tools/go/fleetd/archive_test.go
+  tools/go/fleetd/internal/discover/files.go tools/go/fleetd/internal/discover/files_test.go
+  tools/go/fleetd/internal/registry/files.go tools/go/fleetd/internal/registry/registry.go
+  tools/go/fleetd/internal/upload/asked.go tools/go/fleetd/internal/upload/asked_test.go
+  tools/go/fleetd/internal/upload/upload.go tools/go/fleetd/internal/upload/upload_test.go
+  tools/go/fleetd/main.go tools/go/fleetd/main_test.go
+)
+expect_suite "false true" "+$archive" "${pr_11430[@]}"
+echo "$archive" >"$tmp/added"
+got=$(echo "$archive" | "$here/select-lanes.sh" "$tmp/added" 2>/dev/null | paste -sd' ')
+[[ "$got" == "backend=false backend_migrations=true agent_durable=false rust=false image=true android=false frontend=true agent=true docs_only=false" ]] \
+  || { echo "FAIL: the other lanes of a new migration -> $got"; fail=1; }
+go=$m/20261224T0000Z_go.sql
+alter=$m/20261224T0001Z_alter.sql
+echo 'CREATE INDEX fleet_archive_asked ON fleet_archive_pushes (asked_at);' >"$new/${go##*/}"
+echo 'ALTER TABLE orders ADD COLUMN note text NOT NULL;' >"$new/${alter##*/}"
+expect_suite "false true" "+$archive" "+$go"
+expect_suite "false true" "+$go" backend/CLAUDE.md
+# A migration that alters a table Python uses, alone or beside one that passes.
+expect_suite "true false" "+$alter"
+expect_suite "true false" "+$go" "+$alter"
+# A migration plus Python code, a test, or anything else the suite reads.
+expect_suite "true false" "+$archive" "${pr_11430[@]}" backend/scadbuddy/store.py
+expect_suite "true false" "+$go" +backend/tests/test_new.py
+expect_suite "true false" "+$go" models/keychain/model.scad
+expect_suite "true false" "+$go" tools/go/core/internal/bus/testdata/history/entity_property.changed.json
+# An edited file, a removed one, a renamed one, and no list of added files.
+expect_suite "true false" "$go"
+expect_suite "true false" "$m/20261224T0002Z_gone.sql"
+expect_suite "true false" "+$go" "$m/20261224T0003Z_before_rename.sql"
+got=$(echo "$go" | "$here/select-lanes.sh" 2>/dev/null | grep '^backend' | paste -sd' ')
+[[ "$got" == "backend=true backend_migrations=false" ]] || { echo "FAIL: no added list -> $got"; fail=1; }
+# The agent's migrations, another kind of file and a folder below are the suite's.
+expect_suite "true false" +backend/scadbuddy/migrations_agent/20261224T0000Z_go.sql
+expect_suite "true false" "+$m/README.txt"
+expect_suite "true false" "+$m/old/20261224T0000Z_go.sql"
+# A change to the lane itself runs its job.
+expect_suite "false true" .github/scripts/migrations-off-python.sh
+expect_suite "false true" .github/scripts/migration-tests.test.sh
+expect_suite "true true" .github/workflows/ci.yml
+expect_suite "true true" .github/scripts/select-lanes.sh
+expect_suite "true false" Dockerfile
+expect_suite "false false" frontend/src/main.tsx
+# A long list of other backend files is never read as none.
+mapfile -t many < <(seq -f 'backend/scadbuddy/generated/module_%06g.py' 20000)
+expect_suite "true false" "+$go" "${many[@]}"
+unset BACKEND_ROOT
+
 got=$(printf '' | "$here/select-lanes.sh" | paste -sd' ')
-[[ "$got" == "backend=false agent_durable=false rust=false image=false android=false frontend=false agent=false docs_only=false" ]] || { echo "FAIL: empty -> $got"; fail=1; }
+[[ "$got" == "backend=false backend_migrations=false agent_durable=false rust=false image=false android=false frontend=false agent=false docs_only=false" ]] || { echo "FAIL: empty -> $got"; fail=1; }
 got=$("$here/select-lanes.sh" all | paste -sd' ')
-[[ "$got" == "backend=true agent_durable=true rust=true image=true android=true frontend=true agent=true docs_only=false" ]] || { echo "FAIL: all -> $got"; fail=1; }
+[[ "$got" == "backend=true backend_migrations=false agent_durable=true rust=true image=true android=true frontend=true agent=true docs_only=false" ]] || { echo "FAIL: all -> $got"; fail=1; }
 # #7891: each path `read_by_tests` names is re-included in ci.yml's push `paths`, so a
 # push to main that changes only that doc still runs CI. The check runs one way: ci.yml
 # also re-includes paths that `read_by_tests` does not name (`**/vendor/**`).

@@ -1,0 +1,277 @@
+package upload
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/discover"
+	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/registry"
+)
+
+type answered struct {
+	id            int64
+	files, unsent int
+}
+
+// pushCore is fakeCore with core's archive pushes (#11410): a push stays listed until fleetd
+// answers that every file is sent.
+type pushCore struct {
+	*fakeCore
+	pushes  []registry.Push
+	answers []answered
+	err     error // the answer to every read and answer, when set
+}
+
+func (c *pushCore) ArchivePushes(_ context.Context, _ string, after int64, _ int) ([]registry.Push, bool, error) {
+	if c.err != nil {
+		return nil, false, c.err
+	}
+	var out []registry.Push
+	for _, p := range c.pushes {
+		if p.ID > after {
+			out = append(out, p)
+		}
+	}
+	return out, false, nil
+}
+
+func (c *pushCore) AnswerPush(_ context.Context, _ string, id int64, files, unsent int) error {
+	if c.err != nil {
+		return c.err
+	}
+	i := slices.IndexFunc(c.pushes, func(p registry.Push) bool { return p.ID == id })
+	if i < 0 {
+		return &registry.ProblemError{Status: 404, Reason: "unknown-push"}
+	}
+	c.answers = append(c.answers, answered{id, files, unsent})
+	if unsent == 0 {
+		c.pushes = slices.Delete(c.pushes, i, i+1)
+	}
+	return nil
+}
+
+func (c *pushCore) last() answered {
+	if len(c.answers) == 0 {
+		return answered{}
+	}
+	return c.answers[len(c.answers)-1]
+}
+
+func newPushCore(t *testing.T) (*pushCore, *Uploader, *time.Time, *[]time.Duration) {
+	t.Helper()
+	core := &pushCore{fakeCore: newCore()}
+	u := newUploader(core.fakeCore)
+	u.api = core
+	at, slept := clocked(u, core.fakeCore)
+	return core, u, at, slept
+}
+
+// of is f as a file of the session id.
+func of(f discover.File, id string) discover.File { f.SessionID = id; return f }
+
+func pass(t *testing.T, u *Uploader, files ...discover.File) {
+	t.Helper()
+	if err := u.Pass(context.Background(), files); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// An archived session's files go after the live ones and before every other ended session's,
+// with no rate or commit limit, and core is told once a scan from after the archive lists them.
+func TestAnArchivedSessionsFilesGoNext(t *testing.T) {
+	core, u, at, slept := newPushCore(t)
+	rescans := 0
+	u.o.Rate, u.o.CommitsPerMinute = 1, 1
+	u.o.Rescan = func() { rescans++ }
+	core.pushes = []registry.Push{{ID: 7, SessionID: sessionB}}
+	dir := t.TempDir()
+	other := file(t, dir, "uploads/other.txt", "other", false, time.Hour)
+	mine := of(file(t, dir, "uploads/mine.txt", "mine", false, time.Hour), sessionB)
+	tail := of(file(t, dir, "transcript.jsonl", "{}\n{\"cut\"", false, 0), sessionB)
+	live := file(t, dir, "uploads/live.txt", "live", true, 0)
+	pass(t, u, other, mine, tail, live)
+	// The push waits for a newer scan, so the backfill leaves its turn to a next pass.
+	pass(t, u, other, mine, tail, live)
+	if !slices.Equal(core.begun, []string{"uploads/live.txt", "uploads/mine.txt", "transcript.jsonl"}) {
+		t.Fatalf("begins %v", core.begun)
+	}
+	if got := string(core.transcript("transcript.jsonl", 0)); got != "{}\n{\"cut\"" {
+		t.Fatalf("core holds %q of the ended transcript", got)
+	}
+	if rescans != 1 || len(core.answers) != 0 {
+		t.Fatalf("%d rescans, answers %v before a new full scan", rescans, core.answers)
+	}
+	*at = at.Add(time.Second)
+	u.fullAt = *at
+	u.sent = func(f discover.File) {
+		if f.Path == "uploads/other.txt" && (len(*slept) != 0 || len(core.answers) != 1) {
+			t.Errorf("the backfill went on after waits %v and answers %v", *slept, core.answers)
+		}
+	}
+	pass(t, u, other, mine, tail)
+	if core.begun[len(core.begun)-1] != "uploads/other.txt" {
+		t.Fatalf("begins %v", core.begun)
+	}
+	if core.last() != (answered{7, 2, 0}) || len(u.asked) != 0 {
+		t.Fatalf("answers %v, asked %v", core.answers, u.asked)
+	}
+	pass(t, u, mine, tail)
+	if len(core.answers) != 1 {
+		t.Fatalf("core was told again: %v", core.answers)
+	}
+}
+
+// A file core refuses, or that fleetd never sends, is counted as unsent, again only when the count
+// changes; the push stays asked for and ends once the rest is sent.
+func TestCoreIsToldWhichFilesAreNotSent(t *testing.T) {
+	core, u, at, _ := newPushCore(t)
+	core.pushes = []registry.Push{{ID: 1, SessionID: session}}
+	core.refuse = map[string]bool{"uploads/bad.txt": true}
+	u.fullAt, u.unsendable = at.Add(time.Second), map[string]int{session: 1, sessionB: 4}
+	dir := t.TempDir()
+	good := file(t, dir, "uploads/good.txt", "good", false, time.Hour)
+	bad := file(t, dir, "uploads/bad.txt", "bad", false, time.Hour)
+	empty := file(t, dir, "paste-cache/0.txt", "", false, time.Hour)
+	pass(t, u, good, bad, empty)
+	pass(t, u, good, bad, empty)
+	if len(core.answers) != 1 || core.last() != (answered{1, 3, 2}) {
+		t.Fatalf("answers %v", core.answers)
+	}
+	core.refuse, u.unsendable = nil, nil
+	*at = at.Add(refusedWait)
+	pass(t, u, good, bad)
+	if core.last() != (answered{1, 2, 0}) {
+		t.Fatalf("answers %v", core.answers)
+	}
+}
+
+// A session with no file left on the machine is answered as none, a cleared mark drops the push,
+// and a swept or not yet reported session is sent when core asks for it.
+func TestAPushWithoutFilesAndAPushThatIsOver(t *testing.T) {
+	core, u, at, _ := newPushCore(t)
+	core.pushes = []registry.Push{{ID: 1, SessionID: sessionB}}
+	u.fullAt = at.Add(time.Second)
+	pass(t, u)
+	if core.last() != (answered{1, 0, 0}) {
+		t.Fatalf("answers %v", core.answers)
+	}
+
+	*at = at.Add(askedEvery)
+	core.pushes = []registry.Push{{ID: 2, SessionID: session}}
+	u.o.Known = func(string) bool { return false }
+	u.swept = map[string]bool{session: true}
+	core.refuse = map[string]bool{"uploads/a.txt": true}
+	a := file(t, t.TempDir(), "uploads/a.txt", "a", false, time.Hour)
+	pass(t, u, a)
+	if core.begins != 1 || core.last() != (answered{2, 1, 1}) {
+		t.Fatalf("%d begins, answers %v", core.begins, core.answers)
+	}
+	core.pushes, u.unsendable = nil, map[string]int{session: 1}
+	pass(t, u, a) // the count changed, and core says the push is over
+	if len(u.asked) != 0 {
+		t.Fatalf("still asked: %v", u.asked)
+	}
+}
+
+// A session that ran again and was archived again has a new push: fleetd answers that one, once a
+// scan from after it lists the files the new run wrote, and never the push it replaced.
+func TestASecondArchiveIsAnsweredForItself(t *testing.T) {
+	core, u, at, _ := newPushCore(t)
+	core.pushes = []registry.Push{{ID: 1, SessionID: session}}
+	core.refuse = map[string]bool{"uploads/a.txt": true}
+	dir := t.TempDir()
+	a := file(t, dir, "uploads/a.txt", "a", false, time.Hour)
+	pass(t, u, a)
+	if core.last() != (answered{1, 1, 1}) {
+		t.Fatalf("answers %v", core.answers)
+	}
+	*at = at.Add(refusedWait)
+	u.fullAt = *at
+	core.refuse, core.pushes = nil, []registry.Push{{ID: 2, SessionID: session}}
+	pass(t, u, a)
+	if len(core.answers) != 1 {
+		t.Fatalf("answered %v from a scan before the second archive", core.answers)
+	}
+	*at = at.Add(time.Second)
+	u.fullAt = *at
+	pass(t, u, a, file(t, dir, "uploads/b.txt", "b", false, time.Hour))
+	if len(core.answers) != 2 || core.last() != (answered{2, 2, 0}) {
+		t.Fatalf("answers %v", core.answers)
+	}
+}
+
+// A session core asks for is compared with what core holds now: files fleetd sent earlier and core
+// has since deleted are sent whole again, and another session's are left alone.
+func TestAnAskedSessionIsSentAgainWhenCoreLostIt(t *testing.T) {
+	core, u, at, _ := newPushCore(t)
+	dir := t.TempDir()
+	mine := []discover.File{file(t, dir, "uploads/a.txt", "a", false, time.Hour), file(t, dir, "transcript.jsonl", "{}\n", false, time.Hour)}
+	other := of(file(t, dir, "uploads/b.txt", "b", false, time.Hour), sessionB)
+	all := append([]discover.File{other}, mine...)
+	pass(t, u, all...)
+	if len(core.begun) != 3 {
+		t.Fatalf("begins %v", core.begun)
+	}
+	core.lose("uploads/a.txt", "transcript.jsonl")
+	pass(t, u, all...)
+	if len(core.begun) != 3 {
+		t.Fatalf("sent with nothing asked: %v", core.begun)
+	}
+	core.begun = nil
+	core.pushes = []registry.Push{{ID: 1, SessionID: session}}
+	*at = at.Add(askedEvery)
+	u.fullAt = at.Add(time.Second)
+	pass(t, u, all...)
+	slices.Sort(core.begun)
+	if !slices.Equal(core.begun, []string{"transcript.jsonl", "uploads/a.txt"}) {
+		t.Fatalf("begins %v", core.begun)
+	}
+	if got := string(core.transcript("transcript.jsonl", 0)); got != "{}\n" {
+		t.Fatalf("core holds %q", got)
+	}
+	if core.last() != (answered{1, 2, 0}) {
+		t.Fatalf("answers %v", core.answers)
+	}
+}
+
+// A new archive cuts the backfill's turn short, so its files wait for no turn to end.
+func TestAnArchiveCutsTheBackfillShort(t *testing.T) {
+	core, u, _, _ := newPushCore(t)
+	u.o.CommitsPerMinute, u.o.BackfillTurn = 1, time.Hour
+	dir := t.TempDir()
+	files := []discover.File{file(t, dir, "uploads/a.txt", "a", false, time.Hour), file(t, dir, "uploads/b.txt", "b", false, time.Hour),
+		file(t, dir, "uploads/c.txt", "c", false, time.Hour)}
+	mine := of(file(t, dir, "uploads/mine.txt", "mine", false, time.Hour), sessionB)
+	u.sent = func(f discover.File) {
+		if f.Path == "uploads/b.txt" {
+			core.pushes = []registry.Push{{ID: 1, SessionID: sessionB}}
+		}
+	}
+	pass(t, u, append(files, mine)...)
+	pass(t, u, append(files, mine)...)
+	if !slices.Equal(core.begun[:3], []string{"uploads/a.txt", "uploads/b.txt", "uploads/mine.txt"}) {
+		t.Fatalf("begins %v", core.begun)
+	}
+}
+
+// A core without the route asks for nothing, and a failed read keeps what was asked.
+func TestThePushesAreOptional(t *testing.T) {
+	core, u, at, _ := newPushCore(t)
+	core.pushes = []registry.Push{{ID: 1, SessionID: session}}
+	pass(t, u)
+	core.err = errors.New("no answer")
+	*at = at.Add(askedEvery)
+	pass(t, u)
+	if len(u.asked) != 1 {
+		t.Fatalf("a failed read dropped the push")
+	}
+	core.err = registry.ErrRouteMissing
+	*at = at.Add(askedEvery)
+	pass(t, u)
+	if len(u.asked) != 0 {
+		t.Fatalf("a core without the route still asks %v", u.asked)
+	}
+}

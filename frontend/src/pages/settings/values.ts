@@ -123,6 +123,7 @@ export const HAND_LAID: Partial<Record<SectionId, readonly FieldName[]>> = {
     'fleet_remote_control_after_rotation',
     'fleet_tmux_spawn',
     'fleet_tmux_send',
+    'fleet_tmux_terminal',
     'fleet_tmux_any_person',
   ],
   // #959 — where the agent's `fetch_asset` (and `POST /models/{slug}/assets/fetch`) may fetch from.
@@ -235,9 +236,9 @@ export const ACTIVITY_TTL = { min: 86400, max: RETENTION_MAX_DAYS * 86400, defau
 export const ACTIVITY_REPAIR = { min: 600, max: 7 * 86400, default: 86400 }
 /** #8539 — `service_credential_retention_days`: 0 keeps every one; empty is the defaults. */
 export const CREDENTIAL_RETENTION = { min: 0, max: 3650 }
-/** #9617 — the fleet uploads' retention (`settings_store.py`): 0 turns a limit off; empty is the default. */
-export const FLEET_UPLOAD_AGE = { min: 0, max: 3650, default: 30 }
-export const FLEET_UPLOAD_BYTES = { min: 0, max: 2 ** 50, default: 20 * 2 ** 30 }
+/** #9617 — the fleet uploads' retention (`settings_store.py`): 0 and empty, the default, are no limit. */
+export const FLEET_UPLOAD_AGE = { min: 0, max: 3650 }
+export const FLEET_UPLOAD_BYTES = { min: 0, max: 2 ** 50 }
 /** `activity_follow` empty is the default (`["browser"]`); this word follows nobody (`[]`). */
 export const FOLLOW_NOBODY = 'none'
 /**
@@ -306,6 +307,7 @@ export function baseline(settings: Settings, name: FieldName): string {
   if (name === 'fleet_remote_control_after_rotation') return settings.fleet_remote_control_after_rotation === true ? 'true' : 'false'
   if (name === 'fleet_tmux_spawn') return settings.fleet_tmux_spawn === true ? 'true' : 'false'
   if (name === 'fleet_tmux_send') return settings.fleet_tmux_send === true ? 'true' : 'false'
+  if (name === 'fleet_tmux_terminal') return settings.fleet_tmux_terminal === true ? 'true' : 'false'
   if (name === 'fleet_tmux_any_person') return settings.fleet_tmux_any_person === true ? 'true' : 'false'
   // #7156 — on until the settings say otherwise, as the backend's default.
   if (name === 'filament_auto_add_unknown_rfid') return settings.filament_auto_add_unknown_rfid === false ? 'false' : 'true'
@@ -369,6 +371,7 @@ export function toPatchValue(name: FieldName, raw: string, settings: Settings): 
     name === 'fleet_remote_control_after_rotation' ||
     name === 'fleet_tmux_spawn' ||
     name === 'fleet_tmux_send' ||
+    name === 'fleet_tmux_terminal' ||
     name === 'fleet_tmux_any_person' ||
     name === 'device_task_answers'
   )
@@ -452,8 +455,8 @@ export function toPatchValue(name: FieldName, raw: string, settings: Settings): 
     if (!Number.isSafeInteger(n) || n < 0 || n > max) {
       return {
         problem: age
-          ? `Enter 1 to ${max} days, 0 to keep them at any age, or leave it empty for ${FLEET_UPLOAD_AGE.default}.`
-          : `Enter a number of bytes up to ${max}, 0 for no limit, or leave it empty for ${FLEET_UPLOAD_BYTES.default}.`,
+          ? `Enter 1 to ${max} days, or leave it empty to keep them at any age.`
+          : `Enter a number of bytes up to ${max}, or leave it empty for no limit.`,
       } satisfies Problem
     }
     return n

@@ -98,6 +98,22 @@ func TestParseArchive(t *testing.T) {
 	}
 }
 
+func TestParseArchiveWait(t *testing.T) {
+	const id = "aaaaaaaa-1111-4111-8111-111111111111"
+	var stderr bytes.Buffer
+	for want, args := range map[time.Duration][]string{
+		defaultArchiveWait: {"archive", "--token-file", "/t", id},
+		0:                  {"archive", "--token-file", "/t", "--wait", "0", id},
+	} {
+		if cfg, err := parse(args, &stderr); err != nil || cfg.Wait != want {
+			t.Errorf("%v: wait %v, %v", args, cfg.Wait, err)
+		}
+	}
+	if _, err := parse([]string{"unarchive", "--token-file", "/t", "--wait", "1m", id}, &stderr); err == nil {
+		t.Error("unarchive took --wait")
+	}
+}
+
 func TestParseUpdateFlags(t *testing.T) {
 	t.Setenv("FLEETD_UPDATE_INTERVAL", "")
 	var stderr bytes.Buffer

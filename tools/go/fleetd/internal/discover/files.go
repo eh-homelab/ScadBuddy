@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"maps"
 	"mime"
 	"os"
 	"path/filepath"
@@ -20,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -48,6 +50,11 @@ type File struct {
 type Result struct {
 	Rows  []Row
 	Files []File
+	// FullAt is when the last full scan began: Files has each file an ended session had then.
+	FullAt time.Time
+	// Unsendable is, by session, how many of its files are not in Files because core takes
+	// none like them (skip logs each).
+	Unsendable map[string]int
 }
 
 const (
@@ -60,6 +67,9 @@ const (
 	tailMax = 64 << 10
 	// walkDepth bounds a scratchpad's, task dir's or upload dir's depth.
 	walkDepth = 8
+	// packagesDir is the dir a package manager installs a project's packages in: a walk leaves
+	// it out at any depth, since the packages can be installed again and are not the session's.
+	packagesDir = "node_modules"
 	// DefaultFullEvery is how often a scan reads every session under projects/, not only
 	// the live ones (about a second on a machine of some thousands of sessions, measured
 	// 2026-11-28).
@@ -117,6 +127,9 @@ type Scanner struct {
 	// endedFiles by session id and path. A scan copies them; nothing changes them.
 	endedRows  []Row
 	endedFiles []File
+	// unsendable is Result.Unsendable without the pastes; fullNext asks for a full scan (FullNext).
+	unsendable map[string]int
+	fullNext   atomic.Bool
 }
 
 // NewScanner is a Scanner of o.
@@ -128,8 +141,11 @@ func NewScanner(o Options) *Scanner {
 		o.FullEvery = DefaultFullEvery
 	}
 	return &Scanner{o: o, heads: map[string]head{}, hist: map[string]*history{}, skipped: map[string]bool{},
-		now: time.Now, places: map[string]place{}}
+		now: time.Now, places: map[string]place{}, unsendable: map[string]int{}}
 }
+
+// FullNext makes the next Scan a full one. It is safe beside a running Scan.
+func (s *Scanner) FullNext() { s.fullNext.Store(true) }
 
 // DefaultTmpRoot is Claude Code's per-user temporary dir, /tmp/claude-<uid>: each session's
 // scratchpad and task outputs are under <project slug>/<session id>/ there.
@@ -156,7 +172,7 @@ func (s *Scanner) Scan(ctx context.Context) Result {
 	defer s.mu.Unlock()
 	live := Scan(ctx, s.o)
 	now := s.now()
-	if s.lastFull.IsZero() || now.Sub(s.lastFull) >= s.o.FullEvery {
+	if s.fullNext.Swap(false) || s.lastFull.IsZero() || now.Sub(s.lastFull) >= s.o.FullEvery {
 		s.full()
 		s.lastFull = now
 	}
@@ -198,6 +214,7 @@ func (s *Scanner) Scan(ctx context.Context) Result {
 		liveRows = append(liveRows, r)
 		files = append(files, s.files(r.SessionID, true, p)...)
 	}
+	unsendable := maps.Clone(s.unsendable)
 	for _, dir := range s.o.ConfigDirs {
 		// A paste several sessions used is listed once, under the first of them that has a row,
 		// with each of them that has a row in Sessions.
@@ -219,6 +236,9 @@ func (s *Scanner) Scan(ctx context.Context) Result {
 			}
 			if st.Size() > s.o.FileMax {
 				s.skip(path, "it is larger than the upload limit")
+				for _, id := range with {
+					unsendable[id]++
+				}
 				continue
 			}
 			files = append(files, File{SessionID: id, Path: "paste-cache/" + hash + ".txt", Abs: path, Live: liveIDs[id],
@@ -228,7 +248,7 @@ func (s *Scanner) Scan(ctx context.Context) Result {
 	// The live rows come sorted by session id from Scan, and the ended ones from full; the
 	// files are the few live ones merged into the ended ones, each slice made at its size.
 	out := Result{Rows: make([]Row, 0, len(liveRows)+len(s.endedRows)),
-		Files: make([]File, 0, len(files)+len(s.endedFiles))}
+		Files: make([]File, 0, len(files)+len(s.endedFiles)), FullAt: s.lastFull, Unsendable: unsendable}
 	out.Rows = append(out.Rows, liveRows...)
 	for _, r := range s.endedRows {
 		if !liveIDs[r.SessionID] {
@@ -320,6 +340,7 @@ func (s *Scanner) tmpDirs(want func(id string) bool) map[string]string {
 // session that is live now is kept too: when it ends before the next full scan, it has no
 // row until then.
 func (s *Scanner) full() {
+	clear(s.unsendable)
 	places := map[string]place{}
 	ended := map[string]Row{}
 	seenHeads := map[string]bool{}
@@ -384,6 +405,7 @@ func (s *Scanner) full() {
 // files is a session's transcript, its subagents' transcripts, its uploads, and its
 // scratchpad and task outputs.
 func (s *Scanner) files(id string, live bool, p place) []File {
+	delete(s.unsendable, id)
 	var out []File
 	if p.transcript != "" {
 		if st, err := os.Lstat(p.transcript); err == nil && st.Mode().IsRegular() {
@@ -414,12 +436,17 @@ func (s *Scanner) files(id string, live bool, p place) []File {
 
 // walk is the regular files under root, as <prefix>/<relative path>: root must be a dir and
 // not a symlink, no symlink under it is followed, nothing outside it is read, and a name core
-// would refuse and a file past FileMax are skipped. base is the checked dir above root from
+// would refuse and a file past FileMax are skipped. A packagesDir is left out and not counted as
+// unsendable. base is the checked dir above root from
 // which Open opens each file without following a symlink.
 func (s *Scanner) walk(id string, live bool, base, root, prefix string) []File {
 	var out []File
 	if !isDir(root) {
 		return nil
+	}
+	unsendable := func(path, why string) {
+		s.skip(path, why)
+		s.unsendable[id]++
 	}
 	var visit func(dir, rel string, depth int)
 	visit = func(dir, rel string, depth int) {
@@ -431,7 +458,7 @@ func (s *Scanner) walk(id string, live bool, base, root, prefix string) []File {
 			name := e.Name()
 			path := filepath.Join(dir, name)
 			if !segment.MatchString(name) || strings.HasSuffix(name, " ") || name == "." || name == ".." {
-				s.skip(path, "its name has a character core does not keep")
+				unsendable(path, "its name has a character core does not keep")
 				continue
 			}
 			st, err := os.Lstat(path)
@@ -442,12 +469,17 @@ func (s *Scanner) walk(id string, live bool, base, root, prefix string) []File {
 			case st.Mode()&os.ModeSymlink != 0:
 				continue
 			case st.IsDir():
+				if name == packagesDir {
+					continue
+				}
 				if depth < walkDepth {
 					visit(path, rel+"/"+name, depth+1)
+				} else {
+					unsendable(path, "its dir is too deep")
 				}
 			case st.Mode().IsRegular():
 				if st.Size() > s.o.FileMax {
-					s.skip(path, "it is larger than the upload limit")
+					unsendable(path, "it is larger than the upload limit")
 					continue
 				}
 				if st.Size() == 0 {
@@ -455,7 +487,7 @@ func (s *Scanner) walk(id string, live bool, base, root, prefix string) []File {
 				}
 				p := prefix + rel + "/" + name
 				if len(p) > 1024 {
-					s.skip(path, "its path is too long")
+					unsendable(path, "its path is too long")
 					continue
 				}
 				out = append(out, File{SessionID: id, Path: p, Abs: path, Root: base, Live: live, MediaType: mediaTypeOf(name),

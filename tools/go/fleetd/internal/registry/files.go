@@ -106,6 +106,32 @@ func (c *Client) SweptSessions(ctx context.Context, machineID, after string, lim
 	return out.Sessions, out.More, err
 }
 
+// Push is a session whose files core asks for: one a person archived (#11410) or refreshed.
+type Push struct {
+	ID        int64  `json:"id"`
+	SessionID string `json:"session_id"`
+}
+
+// ArchivePushes lists the machine's sessions with a push whose files are not all sent, by push
+// id after after. A core that does not serve them answers ErrRouteMissing.
+func (c *Client) ArchivePushes(ctx context.Context, machineID string, after int64, limit int) ([]Push, bool, error) {
+	q := url.Values{"after": {strconv.FormatInt(after, 10)}, "limit": {strconv.Itoa(limit)}}
+	var out struct {
+		Pushes []Push `json:"pushes"`
+		More   bool   `json:"more"`
+	}
+	err := c.call(ctx, http.MethodGet, machinePath(machineID)+"/archive-pushes?"+q.Encode(), nil, &out)
+	return out.Pushes, out.More, err
+}
+
+// AnswerPush tells core how many files the push's session has on this machine and how many of
+// them core does not hold. A push that is over is a 404 unknown-push.
+func (c *Client) AnswerPush(ctx context.Context, machineID string, id int64, files, unsent int) error {
+	var out struct{}
+	return c.call(ctx, http.MethodPut, machinePath(machineID)+"/archive-pushes/"+strconv.FormatInt(id, 10),
+		map[string]int{"files": files, "unsent": unsent}, &out)
+}
+
 // Files lists where the machine's sessions' uploads stand, after the file id after.
 func (c *Client) Files(ctx context.Context, machineID string, after int64, limit int) ([]FileState, bool, error) {
 	q := url.Values{"after": {strconv.FormatInt(after, 10)}, "limit": {strconv.Itoa(limit)}}

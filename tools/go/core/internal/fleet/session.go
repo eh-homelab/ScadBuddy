@@ -227,8 +227,11 @@ type hostRow struct {
 	Live       bool            `json:"live"`
 	// ArchivedAt is ScadBuddy's archive mark on this machine's row; null when not archived.
 	ArchivedAt *crud.Time `json:"archived_at"`
-	FirstSeen  crud.Time  `json:"first_seen"`
-	LastSeen   crud.Time  `json:"last_seen"`
+	// Push is where the push of the session's files stands (archive_push.go); null when none was
+	// asked for.
+	Push      *archivePush `json:"push"`
+	FirstSeen crud.Time    `json:"first_seen"`
+	LastSeen  crud.Time    `json:"last_seen"`
 	// Rotations are the logins the host's config dir moved between, the latest first (at most
 	// hostRotationsMax); RotationsMore says that older ones wait.
 	Rotations     []hostRotation `json:"rotations"`
@@ -439,6 +442,17 @@ func (f *Files) touches(r *http.Request) (any, error) {
 	}
 	if err := f.fillRotations(ctx, session, hosts); err != nil {
 		return nil, err
+	}
+	keys := make([]hostKey, len(hosts))
+	for i, h := range hosts {
+		keys[i] = hostKey{session, h.MachineID}
+	}
+	pushes, err := pushesOf(ctx, f.Pool, keys)
+	if err != nil {
+		return nil, err
+	}
+	for i := range hosts {
+		hosts[i].Push = pushes[hostKey{session, hosts[i].MachineID}]
 	}
 	if touches == nil {
 		touches = []touchRow{}

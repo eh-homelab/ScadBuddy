@@ -506,9 +506,56 @@ public static class TaskForm
 				Str(o, "code"),
 				resolved is null ? null : Str(resolved, "name"),
 				resolved is null ? null : Str(resolved, "kind"),
-				o["fits"] is JsonValue f && f.TryGetValue<bool>(out var fits) && fits);
+				Flag(o, "fits"),
+				GroupsOf(o["find"] as JsonObject));
 		}
 		catch (Exception error) when (error is JsonException or InvalidOperationException) { return null; }
+	}
+
+	/// <summary>#9505 — the hits of a finder's reply, or null when there is no reply (a core from before the finder). A hit with no ref or title is left out.</summary>
+	static FindGroup[]? GroupsOf(JsonObject? find)
+	{
+		if (find?["groups"] is not JsonArray groups) return null;
+		return groups.OfType<JsonObject>().Select(g => new FindGroup(
+			g["code"] is JsonObject code ? Str(code, "text") : null,
+			(g["sections"] as JsonArray ?? []).OfType<JsonObject>().Select(s => new FindSection(
+				Str(s, "kind") ?? "",
+				Str(s, "label") ?? "",
+				(int)(Num(s, "count") ?? 0),
+				Flag(s, "asked_for"),
+				Flag(s, "folded"),
+				(s["hits"] as JsonArray ?? []).OfType<JsonObject>().Select(HitOf).OfType<FindHit>().ToArray())).ToArray())).ToArray();
+	}
+
+	static FindHit? HitOf(JsonObject h)
+	{
+		if (Str(h, "ref") is not { Length: > 0 } id || Str(h, "title") is not { Length: > 0 } title) return null;
+		var match = h["match"] as JsonObject;
+		var badge = (h["badges"] as JsonArray)?.OfType<JsonObject>().FirstOrDefault();
+		return new FindHit(id, Str(h, "code"), title, Str(h, "subtitle"), Str(h, "swatch"), badge is null ? null : Str(badge, "text"),
+			match is null ? "" : Str(match, "label") ?? "", match is null ? "" : Str(match, "value") ?? "",
+			(match?["spans"] as JsonArray ?? []).OfType<JsonArray>()
+				.Select(span => span.OfType<JsonValue>().Select(v => v.TryGetValue<int>(out var n) ? n : -1).ToArray())
+				.Where(span => span.Length == 2).ToArray(),
+			Flag(h, "fits"), Flag(h, "archived"));
+	}
+
+	/// <summary>
+	/// #9505 — a matched value in parts, each marked when it is what matched. The spans are
+	/// [start, end) in Unicode code points, as core writes them; one outside the value is ignored.
+	/// </summary>
+	public static List<(string Text, bool Matched)> Marked(string value, int[][] spans)
+	{
+		var parts = new List<(string Text, bool Matched)>();
+		var at = 0;
+		foreach (var rune in value.EnumerateRunes())
+		{
+			var matched = spans.Any(s => s.Length == 2 && at >= s[0] && at < s[1]);
+			if (parts.Count > 0 && parts[^1].Matched == matched) parts[^1] = (parts[^1].Text + rune, matched);
+			else parts.Add((rune.ToString(), matched));
+			at++;
+		}
+		return parts;
 	}
 
 	/// <summary><c>task-photo</c>'s answer: the attachment id a photo field answers.</summary>
@@ -593,10 +640,13 @@ public static class TaskForm
 	/// #8787 — what a tag or code-photo read (<c>task-scan</c>'s answer) does: it fills the field
 	/// (a code that names a row the field takes), it opens the spool picker (any other read, in a
 	/// field that takes spools: no code, an unknown or unbound tag, a place for a spool field), or
-	/// it only says why it does not fit.
+	/// it only says why it does not fit. #9505: a read with hits the field takes, but no one
+	/// answer, shows them to pick from.
 	/// </summary>
 	public static ReadOutcome OutcomeOf(ScanResult result, JsonObject? expects) =>
-		PickFills(result) ? ReadOutcome.Match : TakesSpools(expects) ? ReadOutcome.Picker : ReadOutcome.Refuse;
+		PickFills(result) ? ReadOutcome.Match
+		: (result.Groups ?? []).Any(g => g.Sections.Any(s => s.Hits.Any(h => h.Fits && h.Code is not null))) ? ReadOutcome.Hits
+		: TakesSpools(expects) ? ReadOutcome.Picker : ReadOutcome.Refuse;
 
 	/// <summary>
 	/// #8828 — whether a lookup (<c>task-scan</c>'s answer) fills the field and may send the
@@ -629,7 +679,7 @@ public static class TaskForm
 	/// <summary>
 	/// #8828 — a typed code as <c>task-scan</c> looks it up: a tag with one UTF-8 text record that
 	/// holds the code, and no UID (core's <c>tagDump</c>, the record in the API's NdefRecord shape, as
-	/// <see cref="DeviceProtocol.Dump"/> writes a read tag's records). Core has no other device route that looks a code up.
+	/// <see cref="DeviceProtocol.Dump"/> writes a read tag's records). The app calls no other device route that looks a code up.
 	/// </summary>
 	public static string CodeTag(string code) => new JsonObject
 	{
@@ -662,6 +712,8 @@ public static class TaskForm
 
 	static string? Str(JsonObject o, string key) => o[key] is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
 
+	static bool Flag(JsonObject o, string key) => o[key] is JsonValue v && v.TryGetValue<bool>(out var on) && on;
+
 	static double? Num(JsonObject o, string key) =>
 		o[key] is JsonValue v && v.TryGetValue<double>(out var d) ? d : null;
 }
@@ -692,11 +744,18 @@ public sealed record FieldSpec(string Name, string Label, ControlKind Kind, bool
 	public string[]? Options => Enum?.Select(TaskForm.ChoiceText).ToArray();
 }
 
-/// <summary>#8787 — what a read does: fill the field, open the spool picker, or only say why it does not fit.</summary>
-public enum ReadOutcome { Match, Picker, Refuse }
+/// <summary>#8787 — what a read does: fill the field, show the hits to pick from (#9505), open the spool picker, or only say why it does not fit.</summary>
+public enum ReadOutcome { Match, Hits, Picker, Refuse }
 
-/// <summary>What a scan or a code photo named.</summary>
-public sealed record ScanResult(string? Code, string? Name, string? Kind, bool Fits);
+/// <summary>What a scan or a code photo named, and the finder's hits (#9505; null from a core with no finder).</summary>
+public sealed record ScanResult(string? Code, string? Name, string? Kind, bool Fits, FindGroup[]? Groups = null);
+
+/// <summary>#9505 — one code's hits by kind; no code for typed text's.</summary>
+public sealed record FindGroup(string? Code, FindSection[] Sections);
+/// <summary>The hits of one kind. <c>Count</c> is all of them; core sends the first of a long list.</summary>
+public sealed record FindSection(string Kind, string Label, int Count, bool AskedFor, bool Folded, FindHit[] Hits);
+/// <summary>One thing the read may be, and the field and value that matched.</summary>
+public sealed record FindHit(string Ref, string? Code, string Title, string? Subtitle, string? Swatch, string? Badge, string MatchLabel, string MatchValue, int[][] Spans, bool Fits, bool Archived = false);
 
 /// <summary>A context block as the screen draws it.</summary>
 public abstract record ContextBlock;

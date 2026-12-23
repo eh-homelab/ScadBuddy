@@ -17,6 +17,7 @@ SWITCHES = {
     "fleet_remote_control_after_rotation": "Type /remote-control after a login rotation",
     "fleet_tmux_spawn": "Let people start fleet tmux sessions",
     "fleet_tmux_send": "Let people type into fleet tmux sessions",
+    "fleet_tmux_terminal": "Live terminals in the browser",
     "fleet_tmux_any_person": "Let anyone use any fleet machine's tmux",
 }
 

@@ -4,16 +4,19 @@ import { expect, it, onTestFinished, vi } from 'vitest'
 import type { FleetRotation, FleetSession } from '../api/fleet'
 import { sendFleetText, spawnFleetSession } from '../api/fleetTmux'
 import { BUILDER, FLEET_ROTATIONS, FLEET_SESSIONS, LAPTOP, failNextContinue, reset as resetFleet, setFleetAbsent, setFleetRotations, setFleetSessions, setRotationsAbsent } from '../mocks/features/fleet'
-import { endFleetSession, endedSession, refuseEndedSessions, runAgain } from '../mocks/features/fleetArchive'
+import { answerPush, endFleetSession, endedSession, latePush, refuseEndedSessions, runAgain } from '../mocks/features/fleetArchive'
 import { ranFleetRescan, refuseFleetRescans } from '../mocks/features/fleetRescans'
 import { addKnownDir, ranTmuxCommand, refuseTmux, setFleetTmux, tmuxCommands } from '../mocks/features/fleetTmux'
 import { server } from '../mocks/server'
 import { ENDED_PAGE } from '../components/fleet/EndedSessions'
+import { PUSH_POLL_MS } from '../components/fleet/useAskedPushes'
 import { renderPage } from '../test/utils'
 import { FLEET_POLL_MS, FleetPage, ROTATIONS_PAGE, SESSIONS_PAGE } from './FleetPage'
 
 const sessionList = async () => screen.findByRole('list', { name: 'Sessions' })
 const rows = (list: HTMLElement) => within(list).getAllByRole('listitem')
+/** The row whose session has this handle. */
+const rowOf = (list: HTMLElement, label: string) => rows(list).find((row) => within(row).queryByRole('group', { name: `Actions on session ${label}` }))!
 const heading = (row: HTMLElement) => within(row).getByRole('heading', { level: 3 }).textContent
 
 const one = FLEET_SESSIONS[0]!
@@ -34,14 +37,38 @@ const manyRotations = (n: number): FleetRotation[] =>
     sessions: [],
   }))
 
-it('lists the sessions live first, then by last seen, with each host’s facts', async () => {
+it('lists the sessions by what they are doing, each with its name, its repository and branch, and its machine', async () => {
+  const waiting: FleetSession = { ...one, session_id: '7e57ab1e-0000-4000-8000-000000000000', handle: '7e57ab1e', summary: null, hosts: [{ ...one.hosts[0]!, name: 'zebra-print', status: 'waiting' }] }
+  const idle: FleetSession = { ...waiting, session_id: '1d1e0000-0000-4000-8000-000000000000', handle: '1d1e0000', hosts: [{ ...one.hosts[0]!, name: 'a-fix', status: 'idle' }] }
+  setFleetSessions([idle, ...FLEET_SESSIONS, waiting])
   renderPage(<FleetPage />)
   const list = await sessionList()
-  // The stale session (seen 25 minutes ago) goes last, below the live one seen 5 minutes ago.
-  expect(rows(list).map(heading)).toEqual(['3c9bebacclusters-ad', 'c8b24e1d', '9a8b7c6d', '5d1e9a04'])
+  // What waits on the person, then the working ones, a background command, the idle ones, and the stale one.
+  expect(rows(list).map(heading)).toEqual(['zebra-print', '9a8b7c6d', 'c8b24e1d', 'clusters-ad', 'a-fix', '5d1e9a04'])
+  expect(within(rows(list)[0]!).getByText('Needs you')).toBeInTheDocument()
+  expect(within(rows(list)[1]!).getByText('Working')).toBeInTheDocument()
+  const shell = rows(list)[3]!
+  expect(within(shell).getByText('Background command')).toBeInTheDocument()
+  // Its name is the title, and its handle stays beside it.
+  expect(within(shell).getByText('3c9bebac')).toBeInTheDocument()
+  expect(within(shell).getByText('docs/primary-cilium-bgp-plan')).toBeInTheDocument()
+  expect(within(shell).getByText(`on ${LAPTOP.hostname}`)).toBeInTheDocument()
+  expect(within(rows(list)[4]!).getByText('Idle')).toBeInTheDocument()
+  const stale = rows(list)[5]!
+  expect(within(stale).getByText('Not seen lately')).toBeInTheDocument()
+  expect(within(stale).getByText(/^Seen .* ago$/)).toBeInTheDocument()
+  // A login limit that still holds shows on the row.
+  expect(within(rowOf(list, 'c8b24e1d')).getByText(/^Login limited, resets in /)).toBeInTheDocument()
+})
 
-  const both = rows(list)[1]!
-  expect(within(both).getByText('Live')).toBeInTheDocument()
+it('folds out what each machine reported and the issues the session named under "Details"', async () => {
+  const { user } = renderPage(<FleetPage />)
+  const list = await sessionList()
+  const both = rowOf(list, 'c8b24e1d')
+  expect(within(both).queryByLabelText(`On ${LAPTOP.hostname}`)).not.toBeInTheDocument()
+  const details = within(both).getByRole('button', { name: 'Details of session c8b24e1d' })
+  await user.click(details)
+  expect(details).toHaveAttribute('aria-expanded', 'true')
   const laptop = within(both).getByLabelText(`On ${LAPTOP.hostname}`)
   expect(within(laptop).getByText('feat/7994-fleet-page')).toBeInTheDocument()
   expect(within(laptop).getByText('/home/elan/repos/eh-homelab/ScadBuddy')).toBeInTheDocument()
@@ -53,32 +80,92 @@ it('lists the sessions live first, then by last seen, with each host’s facts',
   const builder = within(both).getByLabelText(`On ${BUILDER.hostname}`)
   expect(within(builder).getByText('Spare …07ab')).toBeInTheDocument()
   expect(within(builder).queryByText('Rate limit')).not.toBeInTheDocument()
+  const refs = await within(both).findByRole('list', { name: 'Issues and pull requests it named' })
+  expect(within(refs).getByRole('link', { name: 'eh-homelab/ScadBuddy#9414' })).toHaveAttribute('href', 'https://github.com/eh-homelab/ScadBuddy/issues/9414')
+  await user.click(details)
+  expect(within(both).queryByLabelText(`On ${LAPTOP.hostname}`)).not.toBeInTheDocument()
 
-  const stale = rows(list)[3]!
-  expect(within(stale).getByText('Not seen lately')).toBeInTheDocument()
+  const stale = rowOf(list, '5d1e9a04')
+  await user.click(within(stale).getByRole('button', { name: 'Details of session 5d1e9a04' }))
   expect(within(stale).getByText('None reported')).toBeInTheDocument()
-  expect(within(rows(list)[2]!).getByText('A removed login')).toBeInTheDocument()
+  const removed = rowOf(list, '9a8b7c6d')
+  await user.click(within(removed).getByRole('button', { name: 'Details of session 9a8b7c6d' }))
+  expect(within(removed).getByText('A removed login')).toBeInTheDocument()
 })
 
-it('derives the machines from the hosts and filters the sessions by one', async () => {
+it('gets the missing files of a session from its row, and says there when they are in', async () => {
+  const session = 'c8b24e1d-2d5f-4b20-a63e-32f21dc29980'
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  onTestFinished(() => void vi.useRealTimers())
+  const { user } = renderPage(<FleetPage />, { userEventOptions: { advanceTimers: vi.advanceTimersByTime } })
+  const list = await sessionList()
+  // Every row has one, for each of its machines.
+  expect(rows(list).every((row) => within(row).queryAllByRole('button', { name: /^Refresh session / }).length > 0)).toBe(true)
+  const row = rowOf(list, 'c8b24e1d')
+  await user.click(within(row).getByRole('button', { name: `Refresh session c8b24e1d from ${LAPTOP.hostname}` }))
+  expect(await within(row).findByText(`Sending the files still on ${LAPTOP.hostname}`)).toBeInTheDocument()
+
+  answerPush(session, 5, 2)
+  await vi.advanceTimersByTimeAsync(PUSH_POLL_MS)
+  expect(await within(row).findByText(`Sending its files: 2 of 5 left on ${LAPTOP.hostname}`)).toBeInTheDocument()
+  answerPush(session, 5, 0)
+  await vi.advanceTimersByTimeAsync(PUSH_POLL_MS)
+  expect(await within(row).findByText('All 5 files are in ScadBuddy')).toBeInTheDocument()
+})
+
+it('opens a session’s terminal from its row, and says why a session has none', async () => {
+  setFleetTmux({ send: true })
+  renderPage(<FleetPage />)
+  const list = await sessionList()
+  expect(await within(list).findByRole('link', { name: 'Terminal of session 3c9bebac' })).toHaveAttribute('href', '/fleet/sessions/3c9bebac-e652-4625-a8da-5b721515d93c?tab=terminal')
+  expect(within(list).getAllByRole('link', { name: /^Terminal of session / })).toHaveLength(1)
+  expect(within(rowOf(list, 'c8b24e1d')).getByRole('link', { name: 'Not in tmux: why session c8b24e1d shows no terminal' })).toHaveAttribute('href', '/fleet/sessions/c8b24e1d-2d5f-4b20-a63e-32f21dc29980?tab=terminal')
+})
+
+it('says once that terminals are off, not on every row', async () => {
+  renderPage(<FleetPage />)
+  const list = await sessionList()
+  expect(await screen.findByText(/^No session shows its terminal here: typing into sessions is off/)).toBeInTheDocument()
+  expect(within(list).queryByRole('link', { name: /terminal/i })).not.toBeInTheDocument()
+})
+
+it('filters the sessions by machine, by what they are doing and by text', async () => {
   const { user } = renderPage(<FleetPage />)
   await sessionList()
-  const machines = screen.getByRole('group', { name: 'Show the sessions of' })
-  const laptop = within(machines).getByRole('button', { name: new RegExp(`^${LAPTOP.hostname}`) })
-  expect(laptop).toHaveTextContent('3 of 3 live, fleetd ba03e5c')
-  expect(laptop).toHaveTextContent(LAPTOP.os)
-  const builder = within(machines).getByRole('button', { name: new RegExp(`^${BUILDER.hostname}`) })
-  expect(builder).toHaveTextContent('1 of 2 live, fleetd v0.4.2')
+  const machines = screen.getByRole('list', { name: 'Machines' })
+  const [laptopRow, builderRow] = rows(machines)
+  expect(laptopRow).toHaveTextContent(LAPTOP.hostname)
+  expect(laptopRow).toHaveTextContent('3 of 3 live')
+  expect(laptopRow).toHaveTextContent('fleetd ba03e5c')
+  expect(laptopRow).toHaveTextContent(LAPTOP.os)
+  expect(builderRow).toHaveTextContent('1 of 2 live')
 
+  const byMachine = screen.getByRole('group', { name: 'Show the sessions of' })
+  const builder = within(byMachine).getByRole('button', { name: `${BUILDER.hostname} 2` })
   await user.click(builder)
   expect(builder).toHaveAttribute('aria-pressed', 'true')
   const list = await sessionList()
   expect(rows(list).map(heading)).toEqual(['c8b24e1d', '5d1e9a04'])
   // Only the chosen machine's host is shown.
-  expect(within(list).queryByLabelText(`On ${LAPTOP.hostname}`)).not.toBeInTheDocument()
-
-  await user.click(within(machines).getByRole('button', { name: /^All machines/ }))
+  expect(within(list).queryByText(`on ${LAPTOP.hostname}`)).not.toBeInTheDocument()
+  await user.click(within(byMachine).getByRole('button', { name: 'All machines' }))
   expect(rows(await sessionList())).toHaveLength(4)
+
+  const byState = screen.getByRole('group', { name: 'Show the sessions that are' })
+  await user.click(within(byState).getByRole('button', { name: 'Working 2' }))
+  expect(rows(await sessionList()).map(heading)).toEqual(['9a8b7c6d', 'c8b24e1d'])
+  await user.click(within(byState).getByRole('button', { name: 'Working 2' }))
+
+  const search = screen.getByRole('searchbox', { name: 'Search the sessions' })
+  await user.type(search, 'cilium clusters')
+  expect(rows(await sessionList()).map(heading)).toEqual(['clusters-ad'])
+  await user.type(search, ' nowhere')
+  expect(screen.getByText('No session matches “cilium clusters nowhere”.')).toBeInTheDocument()
+})
+
+it('takes the filters from the address', async () => {
+  renderPage(<FleetPage />, { route: `/fleet?machine=${BUILDER.id}&state=stale` })
+  expect(rows(await sessionList()).map(heading)).toEqual(['5d1e9a04'])
 })
 
 it('says the fleet is on the LAN host only where the path is absent, with no error', async () => {
@@ -86,7 +173,7 @@ it('says the fleet is on the LAN host only where the path is absent, with no err
   renderPage(<FleetPage />)
   expect(await screen.findByRole('heading', { name: 'The fleet is reachable on the LAN host only' })).toBeInTheDocument()
   expect(screen.queryByRole('alert')).not.toBeInTheDocument()
-  expect(screen.queryByRole('button', { name: 'Refresh' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Reload list' })).not.toBeInTheDocument()
 })
 
 it('takes the page’s own HTML for the path as the path being absent', async () => {
@@ -150,9 +237,9 @@ it('pages the sessions by limit and the rotations by after', async () => {
   expect(screen.queryByRole('button', { name: 'Show older rotations' })).not.toBeInTheDocument()
 
   // A refresh keeps the older page already read.
-  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  await user.click(screen.getByRole('button', { name: 'Reload list' }))
   await waitFor(() => expect(afters.at(-1)).toBeNull())
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).not.toBeDisabled())
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Reload list' })).not.toBeDisabled())
   expect(within(rotations).getAllByRole('listitem')).toHaveLength(ROTATIONS_PAGE + 5)
 })
 
@@ -202,7 +289,7 @@ it('asks for the same limit again after a failed "Show more sessions"', async ()
 
   // The next read asks for the limit on screen, not the one that failed.
   fail = false
-  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  await user.click(screen.getByRole('button', { name: 'Reload list' }))
   await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
   expect(limits.at(-1)).toBe(String(SESSIONS_PAGE))
 
@@ -245,7 +332,7 @@ it('asks for the limit on screen after a poll that read the larger limit fails (
     .getAllByRole('button')
     .find((b) => b.getAttribute('aria-busy') === 'true')
   expect(more).toBeDisabled()
-  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  await user.click(screen.getByRole('button', { name: 'Reload list' }))
   await waitFor(() => expect(limits.filter((l) => l === String(SESSIONS_PAGE * 2))).toHaveLength(2))
   release()
   expect(await screen.findByRole('alert')).toHaveTextContent('Could not read the sessions: the session registry could not be read')
@@ -253,7 +340,7 @@ it('asks for the limit on screen after a poll that read the larger limit fails (
 
   fail = false
   // Refresh stays disabled until the held refresh's other reads land too.
-  const refresh = screen.getByRole('button', { name: 'Refresh' })
+  const refresh = screen.getByRole('button', { name: 'Reload list' })
   await waitFor(() => expect(refresh).toBeEnabled())
   await user.click(refresh)
   await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
@@ -264,11 +351,13 @@ it('renders the fleet’s text as text, never as HTML', async () => {
   const hostile = '<img src=x onerror="alert(1)">'
   setFleetSessions([{ ...one, handle: '<b>h</b>', hosts: [{ ...one.hosts[0]!, git_branch: hostile, cwd: '<script>x()</script>', name: '<i>n</i>' }] }])
   setFleetRotations([{ ...FLEET_ROTATIONS[0]!, reason: '<u>why</u>', sessions: [] }])
-  const { container } = renderPage(<FleetPage />)
+  const { container, user } = renderPage(<FleetPage />)
   const list = await sessionList()
   expect(within(list).getByText(hostile)).toBeInTheDocument()
-  expect(within(list).getByText('<script>x()</script>')).toBeInTheDocument()
   expect(within(list).getByText('<b>h</b>')).toBeInTheDocument()
+  expect(within(list).getByText('<i>n</i>')).toBeInTheDocument()
+  await user.click(within(list).getByRole('button', { name: /^Details of session / }))
+  expect(within(list).getByText('<script>x()</script>')).toBeInTheDocument()
   expect(await screen.findByText('<u>why</u>')).toBeInTheDocument()
   expect(container.querySelector('img, script, b, i, u')).toBeNull()
 })
@@ -277,7 +366,7 @@ it('reads again on Refresh', async () => {
   const { user } = renderPage(<FleetPage />)
   expect(rows(await sessionList())).toHaveLength(4)
   setFleetSessions(FLEET_SESSIONS.slice(0, 1))
-  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  await user.click(screen.getByRole('button', { name: 'Reload list' }))
   await waitFor(async () => expect(rows(await sessionList())).toHaveLength(1))
 })
 
@@ -581,12 +670,12 @@ function summaryBodies(): { path: string; body: unknown }[] {
 
 it('shows each session’s summary as text, line breaks kept', async () => {
   renderPage(<FleetPage />)
-  const first = rows(await sessionList())[0]!
+  const first = rowOf(await sessionList(), '3c9bebac')
   const summary = within(first).getByLabelText('Summary')
   expect(summary.textContent).toBe('Writing the Cilium BGP plan for the primary cluster.\nNext: the UDM peer config.')
   expect(summary).toHaveClass('whitespace-pre-line')
   expect(within(first).getByText(/^Updated .* ago$/)).toBeInTheDocument()
-  expect(within(rows(await sessionList())[1]!).queryByLabelText('Summary')).not.toBeInTheDocument()
+  expect(within(rowOf(await sessionList(), 'c8b24e1d')).queryByLabelText('Summary')).not.toBeInTheDocument()
 })
 
 it('renders a hostile summary as text', async () => {
@@ -602,38 +691,40 @@ it('lets the person edit, add and clear a summary', async () => {
   const { user } = renderPage(<FleetPage />)
   const list = await sessionList()
 
-  await user.click(within(rows(list)[0]!).getByRole('button', { name: 'Edit the summary of session 3c9bebac' }))
-  const box = within(rows(list)[0]!).getByRole('textbox', { name: 'Summary of session 3c9bebac' })
+  await user.click(within(rowOf(list, '3c9bebac')).getByRole('button', { name: 'Edit the summary of session 3c9bebac' }))
+  const box = within(rowOf(list, '3c9bebac')).getByRole('textbox', { name: 'Summary of session 3c9bebac' })
   expect(box).toHaveValue('Writing the Cilium BGP plan for the primary cluster.\nNext: the UDM peer config.')
   await user.clear(box)
   await user.type(box, '  Peering the UDM.  ')
-  await user.click(within(rows(list)[0]!).getByRole('button', { name: 'Save summary' }))
-  await waitFor(() => expect(within(rows(list)[0]!).getByLabelText('Summary')).toHaveTextContent('Peering the UDM.'))
+  await user.click(within(rowOf(list, '3c9bebac')).getByRole('button', { name: 'Save summary' }))
+  await waitFor(() => expect(within(rowOf(list, '3c9bebac')).getByLabelText('Summary')).toHaveTextContent('Peering the UDM.'))
   await waitFor(() => expect(bodies).toEqual([{ path: '/api/v1/fleet/sessions/3c9bebac-e652-4625-a8da-5b721515d93c/summary', body: { text: 'Peering the UDM.' } }]))
 
   // A session with none gets one.
-  await user.click(within(rows(list)[1]!).getByRole('button', { name: 'Add a summary to session c8b24e1d' }))
-  await user.type(within(rows(list)[1]!).getByRole('textbox'), 'Reviewing #8613.')
-  await user.click(within(rows(list)[1]!).getByRole('button', { name: 'Save summary' }))
-  await waitFor(() => expect(within(rows(list)[1]!).getByLabelText('Summary')).toHaveTextContent('Reviewing #8613.'))
+  await user.click(within(rowOf(list, 'c8b24e1d')).getByRole('button', { name: 'Details of session c8b24e1d' }))
+  await user.click(within(rowOf(list, 'c8b24e1d')).getByRole('button', { name: 'Add a summary to session c8b24e1d' }))
+  await user.type(within(rowOf(list, 'c8b24e1d')).getByRole('textbox'), 'Reviewing #8613.')
+  await user.click(within(rowOf(list, 'c8b24e1d')).getByRole('button', { name: 'Save summary' }))
+  await waitFor(() => expect(within(rowOf(list, 'c8b24e1d')).getByLabelText('Summary')).toHaveTextContent('Reviewing #8613.'))
 
   // Clear empties it.
-  await user.click(within(rows(list)[0]!).getByRole('button', { name: 'Edit the summary of session 3c9bebac' }))
-  await user.click(within(rows(list)[0]!).getByRole('button', { name: 'Clear summary' }))
-  await waitFor(() => expect(within(rows(list)[0]!).queryByLabelText('Summary')).not.toBeInTheDocument())
+  await user.click(within(rowOf(list, '3c9bebac')).getByRole('button', { name: 'Edit the summary of session 3c9bebac' }))
+  await user.click(within(rowOf(list, '3c9bebac')).getByRole('button', { name: 'Clear summary' }))
+  await waitFor(() => expect(within(rowOf(list, '3c9bebac')).queryByLabelText('Summary')).not.toBeInTheDocument())
   await waitFor(() => expect(bodies.at(-1)?.body).toEqual({ text: '' }))
 
   // Cancel sends nothing.
-  await user.click(within(rows(list)[1]!).getByRole('button', { name: 'Edit the summary of session c8b24e1d' }))
-  await user.click(within(rows(list)[1]!).getByRole('button', { name: 'Cancel' }))
-  expect(within(rows(list)[1]!).queryByRole('textbox')).not.toBeInTheDocument()
+  await user.click(within(rowOf(list, 'c8b24e1d')).getByRole('button', { name: 'Edit the summary of session c8b24e1d' }))
+  await user.click(within(rowOf(list, 'c8b24e1d')).getByRole('button', { name: 'Cancel' }))
+  expect(within(rowOf(list, 'c8b24e1d')).queryByRole('textbox')).not.toBeInTheDocument()
   expect(bodies).toHaveLength(3)
 })
 
 it('holds back a summary over the limit and says why another person’s is refused', async () => {
   const { user } = renderPage(<FleetPage />)
   const list = await sessionList()
-  const row = () => rows(list)[1]!
+  const row = () => rowOf(list, 'c8b24e1d')
+  await user.click(within(row()).getByRole('button', { name: 'Details of session c8b24e1d' }))
   await user.click(within(row()).getByRole('button', { name: 'Add a summary to session c8b24e1d' }))
   await user.click(within(row()).getByRole('textbox'))
   await user.paste('a'.repeat(501))
@@ -641,7 +732,7 @@ it('holds back a summary over the limit and says why another person’s is refus
   expect(within(row()).getByRole('button', { name: 'Save summary' })).toBeDisabled()
 
   // 5d1e9a04 is another person's: core answers 404.
-  const theirs = () => rows(list)[3]!
+  const theirs = () => rowOf(list, '5d1e9a04')
   await user.click(within(theirs()).getByRole('button', { name: 'Edit the summary of session 5d1e9a04' }))
   await user.type(within(theirs()).getByRole('textbox'), ' more')
   await user.click(within(theirs()).getByRole('button', { name: 'Save summary' }))
@@ -653,8 +744,9 @@ it('counts and sends a summary trimmed as core trims it: U+0085 goes, U+FEFF sta
   const bodies = summaryBodies()
   const { user } = renderPage(<FleetPage />)
   const list = await sessionList()
-  const row = () => rows(list)[1]!
+  const row = () => rowOf(list, 'c8b24e1d')
   const a500 = 'a'.repeat(500)
+  await user.click(within(row()).getByRole('button', { name: 'Details of session c8b24e1d' }))
   await user.click(within(row()).getByRole('button', { name: 'Add a summary to session c8b24e1d' }))
   const box = within(row()).getByRole('textbox')
 
@@ -767,7 +859,7 @@ it('asks a machine to check its logins again and says when fleetd ran it (#9297)
   expect(check).toBeDisabled()
 
   ranFleetRescan(LAPTOP.id)
-  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  await user.click(screen.getByRole('button', { name: 'Reload list' }))
   expect(await screen.findByText(/^Logins checked /)).toBeInTheDocument()
   expect(screen.getByRole('button', { name: `Check the logins on ${LAPTOP.hostname}` })).toBeEnabled()
   // The other machine was never asked.
@@ -786,7 +878,7 @@ it('reads no rescans until the person asks a machine for one', async () => {
   const { user } = renderPage(<FleetPage />, { userEventOptions: { advanceTimers: vi.advanceTimersByTime } })
   await sessionList()
   await vi.advanceTimersByTimeAsync(FLEET_POLL_MS)
-  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  await user.click(screen.getByRole('button', { name: 'Reload list' }))
   expect(reads).toBe(0)
 
   await user.click(screen.getByRole('button', { name: `Check the logins on ${LAPTOP.hostname}` }))
@@ -838,7 +930,7 @@ it('says why core refused a check of the logins (#9297)', async () => {
 it('links each session to its page (#9414)', async () => {
   renderPage(<FleetPage />)
   const list = await sessionList()
-  expect(within(rows(list)[1]!).getByRole('link', { name: 'c8b24e1d' })).toHaveAttribute('href', '/fleet/sessions/c8b24e1d-2d5f-4b20-a63e-32f21dc29980')
+  expect(within(rowOf(list, 'c8b24e1d')).getByRole('link', { name: 'c8b24e1d' })).toHaveAttribute('href', '/fleet/sessions/c8b24e1d-2d5f-4b20-a63e-32f21dc29980')
 })
 
 it('shows no tmux control while the tmux settings are off (#9413)', async () => {
@@ -868,7 +960,7 @@ it('starts a session in a known folder and says when fleetd started it (#9413)',
   expect(await screen.findByText(`Session ${command!.tmux_session}: waiting for fleetd`)).toBeInTheDocument()
 
   ranTmuxCommand(command!.id, 'done')
-  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  await user.click(screen.getByRole('button', { name: 'Reload list' }))
   expect(await screen.findByText(`Session ${command!.tmux_session} started`)).toBeInTheDocument()
 })
 
@@ -938,7 +1030,7 @@ it('types into a session in a tmux pane, and shows only its length (#9413)', asy
   expect(await screen.findByText('15 characters: waiting for fleetd')).toBeInTheDocument()
 
   ranTmuxCommand(tmuxCommands()[0]!.id, 'failed', 'pane-gone')
-  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  await user.click(screen.getByRole('button', { name: 'Reload list' }))
   expect(await screen.findByText('15 characters: not done, the tmux pane is gone')).toBeInTheDocument()
 })
 
@@ -976,10 +1068,10 @@ it('archives an ended session and unarchives it from the archived list (#11414)'
   const { user } = renderPage(<FleetPage />)
   const region = await endedRegion()
   const open = await within(region).findByRole('list', { name: 'Ended sessions, not archived' })
-  expect(rows(open).map(heading)).toEqual(['e1a7c0delabel-print', 'b0b5ca1e'])
+  expect(rows(open).map(heading)).toEqual(['label-print', 'b0b5ca1e'])
   const first = rows(open)[0]!
   expect(within(first).getByText('Printed the large labels; the last plate still waits.')).toBeInTheDocument()
-  expect(within(first).getByRole('link', { name: 'e1a7c0de' })).toHaveAttribute('href', '/fleet/sessions/e1a7c0de-1111-4000-8000-000000000001')
+  expect(within(first).getByRole('link', { name: 'label-print' })).toHaveAttribute('href', '/fleet/sessions/e1a7c0de-1111-4000-8000-000000000001')
 
   await user.click(within(first).getByRole('button', { name: `Archive session e1a7c0de on ${LAPTOP.hostname}` }))
   expect(await within(region).findByText('Session e1a7c0de is archived.')).toBeInTheDocument()
@@ -987,10 +1079,36 @@ it('archives an ended session and unarchives it from the archived list (#11414)'
 
   await user.click(within(region).getByRole('tab', { name: 'Archived' }))
   const archived = await within(region).findByRole('list', { name: 'Archived sessions' })
-  expect(rows(archived).map(heading)).toEqual(['e1a7c0delabel-print', '0ddba115dns-cleanup'])
+  expect(rows(archived).map(heading)).toEqual(['label-print', 'dns-cleanup'])
   await user.click(within(archived).getByRole('button', { name: `Unarchive session e1a7c0de on ${LAPTOP.hostname}` }))
   expect(await within(region).findByText('Session e1a7c0de is no longer archived.')).toBeInTheDocument()
-  expect(rows(archived).map(heading)).toEqual(['0ddba115dns-cleanup'])
+  expect(rows(archived).map(heading)).toEqual(['dns-cleanup'])
+})
+
+it('says where the files of an archived session are, and counts the ones that are late (#11410)', async () => {
+  const session = 'e1a7c0de-1111-4000-8000-000000000001'
+  const { user } = renderPage(<FleetPage />)
+  const region = await endedRegion()
+  const refresh = screen.getByRole('button', { name: 'Reload list' })
+  await user.click(await within(region).findByRole('button', { name: `Archive session e1a7c0de on ${LAPTOP.hostname}` }))
+  await within(region).findByText('Session e1a7c0de is archived.')
+  expect(within(region).queryByText(/may be only on its machine/)).not.toBeInTheDocument()
+
+  // No answer in time: the other view says so, and leads to the archived ones.
+  latePush(session)
+  await user.click(refresh)
+  expect(await within(region).findByText(/^1 archived session has files that may be only on its machine/)).toBeInTheDocument()
+  await user.click(within(region).getByRole('button', { name: 'Show archived' }))
+  const archived = await within(region).findByRole('list', { name: 'Archived sessions' })
+  expect(within(archived).getByText(`${LAPTOP.hostname} has not confirmed that its files were sent, so they may be only there`)).toBeInTheDocument()
+
+  answerPush(session, 5, 2)
+  await user.click(refresh)
+  expect(await within(archived).findByText(`2 of 5 files are still only on ${LAPTOP.hostname}`)).toBeInTheDocument()
+  answerPush(session, 5, 0)
+  await user.click(refresh)
+  expect(await within(archived).findByText('All 5 files are in ScadBuddy')).toBeInTheDocument()
+  await waitFor(() => expect(within(region).queryByText(/may be only on its machine/)).not.toBeInTheDocument())
 })
 
 it('lists the ended sessions of the machine picked, and says when none is left (#11414)', async () => {
@@ -1001,6 +1119,18 @@ it('lists the ended sessions of the machine picked, and says when none is left (
   await waitFor(() => expect(within(region).queryByText('e1a7c0de')).not.toBeInTheDocument())
   await user.click(await within(region).findByRole('button', { name: `Archive session b0b5ca1e on ${BUILDER.hostname}` }))
   expect(await within(region).findByText('No ended session is left to archive.')).toBeInTheDocument()
+})
+
+it('refreshes an ended session from its row, and says there when its files are in', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  onTestFinished(() => void vi.useRealTimers())
+  const { user } = renderPage(<FleetPage />, { userEventOptions: { advanceTimers: vi.advanceTimersByTime } })
+  const region = await endedRegion()
+  await user.click(await within(region).findByRole('button', { name: `Refresh session e1a7c0de from ${LAPTOP.hostname}` }))
+  expect(await within(region).findByText(`Sending the files still on ${LAPTOP.hostname}`)).toBeInTheDocument()
+  answerPush('e1a7c0de-1111-4000-8000-000000000001', 3, 0)
+  await vi.advanceTimersByTimeAsync(PUSH_POLL_MS)
+  expect(await within(region).findByText('All 3 files are in ScadBuddy')).toBeInTheDocument()
 })
 
 it('says why core refused to archive a session that runs again, and keeps its row (#11414)', async () => {

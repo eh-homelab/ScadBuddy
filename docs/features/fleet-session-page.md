@@ -4,8 +4,10 @@
 
 The Fleet session page (`/fleet/sessions/<session_id>`,
 [#9414](https://github.com/eh-homelab/ScadBuddy/issues/9414)) shows one Claude Code session of
-the fleet to the person who owns it. Each session row on the Fleet page links to it. It has
-these tabs:
+the fleet to the person who owns it. Each session row on the Fleet page links to it. The
+address's `?tab=` names the tab it opens on (`?tab=terminal` for the terminal), and the page keeps
+the shown tab there; with no `?tab=`, or one it does not know, it opens on Messages. It has these
+tabs:
 
 - **Messages**: what the person and the assistant wrote, and each tool call as one line. The
   call's result, its changes (for an edit) and its subagent's messages fold under it. The page
@@ -50,9 +52,17 @@ Above the tabs, the page shows where the session ran (each host's machine, direc
 head) and the `owner/repo#N` references it named, each linked to GitHub. For a machine where the
 session ended, it also shows whether the session is archived there and offers "Archive" or
 "Unarchive" ([#11414](https://github.com/eh-homelab/ScadBuddy/issues/11414)). The Fleet page's
-section "Ended sessions" lists the ended sessions of the person's machines with the same button,
+section "Ended sessions" lists the ended sessions of the person's machines with the same buttons,
 the ones not archived and the archived ones apart. The mark is ScadBuddy's own, per machine: it
-stops and deletes nothing, and it does not archive the session on claude.ai.
+stops and deletes nothing, and it does not archive the session on claude.ai. An archived session
+stays readable, and it is no longer archived once it runs again.
+
+Archiving asks the machine's fleetd to send the session's unsent files before the other ended
+sessions' ([#11410](https://github.com/eh-homelab/ScadBuddy/issues/11410)). Beside the mark, both
+pages say where the files are (`frontend/src/components/fleet/PushNote.tsx`): all in ScadBuddy,
+being sent, some still only on the machine, or not confirmed, as for a machine that is off. The
+mark does not wait for the push. The Fleet page also counts the archived sessions whose files are
+late (`pushSlow` in `tools/go/core/internal/fleet/archive_push.go`).
 
 ## How it works
 
@@ -99,7 +109,7 @@ stops and deletes nothing, and it does not archive the session on claude.ai.
 
 ## Open
 
-- The machine link opens the Fleet page unfiltered: the Fleet page keeps its machine filter in
-  its state, not in the address.
+- The machine link opens the Fleet page unfiltered. The Fleet page takes `?machine=<machine id>`,
+  which the link does not send yet.
 - A transcript rewritten as a new generation is counted again in the touches.
 - Bash paths are counted only when the command names them beyond doubt.
