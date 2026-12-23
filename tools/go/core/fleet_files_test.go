@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -197,6 +198,71 @@ func TestATranscriptIsStoredAsReadableJSONLChunks(t *testing.T) {
 	sessions := list.body["sessions"].([]any)
 	expect(t, len(sessions), 1)
 	expect(t, len(sessions[0].(map[string]any)["files"].([]any)), 2)
+}
+
+// A live session's transcript is many small chunks (#11472): an events page fetches them in
+// parallel, within a bound, and still answers the events in the transcript's order.
+func TestAnEventsPageFetchesSmallChunksInParallel(t *testing.T) {
+	const chunks = 40
+	f := newFilesAPI(t)
+	offset := int64(0)
+	for i := range chunks {
+		line := []byte(fmt.Sprintf(`{"type":"user","uuid":"%s","timestamp":"2026-11-29T23:41:00.000Z",`+
+			`"message":{"role":"user","content":"message %d"}}`+"\n", uuid(), i))
+		expect(t, f.upload("transcript.jsonl", 0, offset, line, "").status, 200)
+		offset += int64(len(line))
+	}
+	// Each GET waits until another one is in flight; one at a time, the first gives up.
+	var (
+		mu         sync.Mutex
+		now, most  int
+		inParallel = make(chan struct{})
+	)
+	f.bucket.mu.Lock()
+	f.bucket.onGet = func() func() {
+		mu.Lock()
+		now++
+		if now == 2 && most < 2 {
+			close(inParallel)
+		}
+		most = max(most, now)
+		mu.Unlock()
+		select {
+		case <-inParallel:
+		case <-time.After(5 * time.Second):
+		}
+		return func() {
+			mu.Lock()
+			now--
+			mu.Unlock()
+		}
+	}
+	f.bucket.mu.Unlock()
+
+	page := func(query string) ([]string, answer) {
+		got := f.do("GET", filesBase+"/sessions/"+f.session+"/events"+query, "", cookie(f.cookie))
+		expect(t, got.status, 200)
+		var texts []string
+		for _, e := range got.body["events"].([]any) {
+			texts = append(texts, e.(map[string]any)["text"].(string))
+		}
+		return texts, got
+	}
+	first, got := page("?limit=25")
+	mu.Lock()
+	if most < 2 || most > 16 {
+		t.Errorf("%d chunks were fetched at once", most)
+	}
+	mu.Unlock()
+	expect(t, got.body["more"], true)
+	rest, end := page("?limit=25&after=" + got.body["next"].(string))
+	expect(t, end.body["more"], false)
+	expect(t, len(first), 25)
+	all := append(first, rest...)
+	expect(t, len(all), chunks)
+	for i, text := range all {
+		expect(t, text, fmt.Sprintf("message %d", i))
+	}
 }
 
 func TestATranscriptChunkIsIdempotentAndInOrder(t *testing.T) {

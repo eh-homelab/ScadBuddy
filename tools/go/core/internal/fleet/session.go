@@ -9,6 +9,7 @@ package fleet
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/blobstore"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/bus"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/httpx"
@@ -43,6 +45,12 @@ const (
 	hostRotationsMax = 20
 	// lineBuffer is the reader's buffer; a line is at most a chunk (blobstore.TranscriptChunkMax).
 	lineBuffer = 64 << 10
+	// readAhead is how many chunks lines fetches at once, and readAheadSize the largest chunk it
+	// fetches before its turn. fleetd sends a live session's transcript in small chunks, and a
+	// fetch of one is mostly the store's wait (#11472). A larger chunk is streamed at its turn,
+	// so a page that ends early does not read it whole.
+	readAhead     = 16
+	readAheadSize = 256 << 10
 
 	// SessionKind is the bus event of a session's new file bytes, on the topic
 	// SessionTopicPrefix + the session id. It carries the path and where its upload stands,
@@ -69,17 +77,45 @@ func parseCursor(s string) (int64, int64, error) {
 
 // lines calls each for every line of the file's current generation from byte from, with the
 // offset after the line, until each answers false or the bytes end. A line split across the
-// end of what core holds is not read.
+// end of what core holds is not read. It fetches small chunks ahead (readAhead).
 func (f *Files) lines(ctx context.Context, id, generation, from int64, each func(line []byte, end int64) bool) error {
 	parts, err := f.parts(ctx, id, generation)
 	if err != nil {
 		return err
 	}
-	for _, p := range parts {
-		if p.Offset+p.Size <= from {
-			continue
+	for len(parts) > 0 && parts[0].Offset+parts[0].Size <= from {
+		parts = parts[1:]
+	}
+	if len(parts) == 0 {
+		return nil
+	}
+	keys := make([]string, len(parts))
+	for i, p := range parts {
+		keys[i] = p.key
+	}
+	blobs, err := f.Blobs.Reader(ctx, keys)
+	if err != nil {
+		return storeFailed(ctx, err)
+	}
+	// Ends the fetches ahead that no line asked for.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	ahead := make([]chan fetched, len(parts))
+	asked := 0
+	for i, p := range parts {
+		for ; asked < len(parts) && asked < i+readAhead; asked++ {
+			if parts[asked].Size <= readAheadSize {
+				ahead[asked] = fetch(ctx, blobs, parts[asked].key)
+			}
 		}
-		body, _, err := f.Blobs.OpenKey(ctx, p.key)
+		var body io.ReadCloser
+		if ahead[i] != nil {
+			got := <-ahead[i]
+			ahead[i] = nil
+			body, err = io.NopCloser(bytes.NewReader(got.body)), got.err
+		} else {
+			body, err = blobs.Open(ctx, p.key)
+		}
 		if err != nil {
 			return storeFailed(ctx, err)
 		}
@@ -113,6 +149,29 @@ func (f *Files) lines(ctx context.Context, id, generation, from int64, each func
 		}
 	}
 	return nil
+}
+
+// fetched is a chunk's bytes, or why they could not be read.
+type fetched struct {
+	body []byte
+	err  error
+}
+
+// fetch reads the blob key whole in the background. The channel takes the answer without a
+// reader, so a fetch nobody waits for ends too.
+func fetch(ctx context.Context, blobs *blobstore.Reader, key string) chan fetched {
+	out := make(chan fetched, 1)
+	go func() {
+		body, err := blobs.Open(ctx, key)
+		if err != nil {
+			out <- fetched{err: err}
+			return
+		}
+		defer body.Close()
+		b, err := io.ReadAll(body)
+		out <- fetched{b, err}
+	}()
+	return out
 }
 
 // events is a page of a session transcript's events after the cursor `after`, at most `limit`
