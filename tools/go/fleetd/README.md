@@ -95,7 +95,7 @@ fleetd version
 | `--wait` | `archive` only: how long to wait for `run` to send the sessions' unsent files (see "Archive and unarchive"). Default `2m`; `0` asks once. |
 | `--state-dir` | Where the rotator and the uploads keep their files (see "What it writes"). Default `$XDG_STATE_HOME/fleetd`, else `~/.local/state/fleetd`. |
 | `--no-rotate` | Turn the rotation off. fleetd then never leases, shares or adopts a login and never writes `.credentials.json` or `.claude.json`. It still sends credential events. A lease or shared use that an earlier run holds is still written back (and a lease renewed), so the pool keeps the live refresh token. |
-| `--no-tmux` | Type nothing into tmux: no `/remote-control` after a rotation, and every spawn, send and live terminal a person asks for fails with reason `tmux-off` (see "tmux sessions"). |
+| `--no-tmux` | Type nothing into tmux: no `/remote-control` after a rotation, and every spawn, send, adopt and live terminal a person asks for fails with reason `tmux-off` (see "tmux sessions"). |
 | `--pprof` | Serve Go's pprof profiles at this address (see "Profiling"). Default `$FLEETD_PPROF`; off when empty. The host must be loopback (`127.0.0.1`, `::1` or `localhost`); `run` refuses any other address and exits. |
 
 ## Archive and unarchive
@@ -622,7 +622,8 @@ for a row that names one, is never sent. fleetd releases the lease or use as for
 
 (#9413, spec `docs/superpowers/specs/2026-12-01-fleet-tmux-sessions-design.md`.) Each session row
 fleetd sends names its tmux pane (`tmux_pane`, such as `%4`) when the session's process has
-`TMUX` and `TMUX_PANE` in `/proc/<pid>/environ`; the socket path is never sent. A core that does
+`TMUX` and `TMUX_PANE` in `/proc/<pid>/environ` (for a background session, in its `claude attach`
+client's); the socket path is never sent. A core that does
 not know the field yet answers 422 naming `tmux_pane` ("Extra inputs are not permitted"); fleetd
 then sends the row again without it, and sends every row without it until it next sends the
 machine (at the refresh, or when core asks it to register again), when it tries the field again
@@ -663,13 +664,23 @@ many commands wait. Only when that count is above zero does fleetd list them
    it with `ps`. A fleetd older than #10869 ignores a spawn's prompt and starts Claude Code with
    none. A capture (#9904, the session page's read-only Terminal view)
    finds the pane as a send does and reads it with `tmux capture-pane -p -e -t <pane>`; it
-   types nothing.
+   types nothing. An adopt brings a live session fleet did not start into a new tmux session
+   (`internal/tmuxcmd/adopt.go`, the spec's §5b): a background session through `claude attach`, which
+   stops nothing; one in a terminal by SIGTERM, then `claude --resume <id>` with the options it was
+   started with (`flags.go`), and only while it is idle unless the person confirmed. It checks
+   everything it can before it ends the process, and never opens the session while the old process
+   lives. A session with no terminal of its own (`claude remote-control`, the Agent SDK) is refused.
 3. Reports `done` or `failed` with a reason code (`POST …/commands/{id}/result`): `not-in-tmux`,
    `pane-gone`, `no-tmux`, `name-taken`, `tmux-failed`, `session-not-live`, `outside-home`,
-   `no-claude` or `tmux-off`. A capture's `done` carries the pane's text; a text over
+   `no-claude` or `tmux-off`; for an adopt also `already-in-tmux`, `no-terminal`, `working`,
+   `launch-flags`, `dir-gone`, `not-ended`, `ended-not-opened` or `not-seen-in-tmux`. A capture's `done` carries the pane's text; a text over
    `CaptureTextMax` (`internal/tmuxcmd`, the bound core takes) keeps only its last whole lines. A report that fails is
    sent again at the next poll, except a capture's, which is dropped so the pane's text is not
    kept; a command is never run twice. fleetd never logs a send's text, a spawn's prompt or a capture's text.
+
+When fleetd runs as a systemd service, it starts new tmux sessions through `systemd-run --user
+--scope`, so that a tmux server it starts does not stop with the service, and falls back to plain
+`tmux` (`internal/tmux` `ownScope`).
 
 The rescan watch reads the count, so fleetd runs no command when the rotator's state does not
 read (it logs "the rotator is off", and then that tmux commands are off for that reason). `--no-rotate` does not stop them; `--no-tmux` does.

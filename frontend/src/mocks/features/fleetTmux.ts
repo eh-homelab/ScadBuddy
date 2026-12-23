@@ -15,6 +15,9 @@ import { BUILDER, FLEET_ROTATIONS, FLEET_SESSIONS, LAPTOP } from './fleet'
  * `PANE_TEXT` captured now; `paneCaptures()` counts the reads, refused ones too.
  * `addKnownDir(machineId, dir)` adds a known folder to a machine, such as a worktree (#10866). A
  * spawn takes an optional `prompt` with the send's rules and answers its length in `text_length`.
+ * `tmux-adopt` needs both settings, refuses as core does (`already-in-tmux`, `no-terminal`,
+ * `adopt-waiting`) and answers a waiting command; `ranTmuxCommand` then ends it and, when done, puts the
+ * session in a pane, unless `paneLater()` keeps that for `putInTmux`.
  * The live terminal's socket (#11247, `WS /api/v1/fleet/sessions/{id}/terminal`) is gated as core
  * gates it, on `fleet_tmux_terminal`: a refusal is `state closed` with core's reason. An open
  * terminal echoes each binary frame back and answers `history` with `terminalHistory`'s text
@@ -50,6 +53,7 @@ let refuse = false
 let anonymous = false
 let paneSessions = new Set([PANE_SESSION])
 let commands: TmuxCommand[] = []
+let holdPane = false
 let seq = 0
 
 /** The mock's pane: a prompt in color, as `tmux capture-pane -p -e` writes it. */
@@ -76,6 +80,7 @@ export function reset() {
   anonymous = false
   paneSessions = new Set([PANE_SESSION])
   commands = []
+  holdPane = false
   seq = 0
   capture = { state: 'done', pane: PANE_TEXT, reason: null }
   captures = 0
@@ -186,8 +191,15 @@ export function notAPerson() {
   anonymous = true
 }
 
+/** An adopt that is done shows its pane only once `putInTmux` says so, as before fleetd's next scan. */
+export function paneLater() {
+  holdPane = true
+}
+
 /** fleetd ran a command: `done`, or `failed` with fleetd's reason code. */
 export function ranTmuxCommand(id: string, state: 'done' | 'failed', reason: string | null = null) {
+  const adopted = commands.find((command) => command.id === id && command.kind === 'adopt' && state === 'done')?.session_id
+  if (adopted && !holdPane) paneSessions.add(adopted)
   commands = commands.map((command) => (command.id === id ? { ...command, state, reason, done_at: new Date().toISOString() } : command))
 }
 
@@ -364,6 +376,25 @@ export const handlers = [
     if (!paneSessions.has(sessionId) || machineId !== LAPTOP.id)
       return problem(422, 'that session is not a live session in a tmux pane on that machine', 'not-in-tmux')
     return HttpResponse.json(queued({ machine_id: machineId, kind: 'send', session_id: sessionId, text_length: [...text].length }))
+  }),
+
+  http.post('/api/v1/fleet/sessions/:sessionId/tmux-adopt', async ({ params, request }) => {
+    if (anonymous) return notPerson()
+    const sessionId = String(params.sessionId)
+    const { machine_id: machineId, stop_work: stopWork } = (await request.json()) as { machine_id?: unknown; stop_work?: unknown }
+    if (typeof machineId !== 'string' || typeof stopWork !== 'boolean') return problem(422, 'the body needs machine_id and stop_work', 'invalid')
+    const no = refused(machineId, 'fleet_tmux_spawn', spawn) ?? refused(machineId, 'fleet_tmux_send', send)
+    if (no) return no
+    const host = FLEET_SESSIONS.find((known) => known.session_id === sessionId)?.hosts.find((known) => known.machine.id === machineId)
+    if (!host) return problem(404, 'that session has no row on that machine', 'unknown-session')
+    if (paneSessions.has(sessionId) && machineId === LAPTOP.id) return problem(409, 'that session already runs in a tmux pane', 'already-in-tmux')
+    if (host.entrypoint !== null && host.entrypoint !== 'cli')
+      return problem(422, 'another program runs that session with no terminal, so there is none to bring into tmux', 'no-terminal')
+    if (commands.some((known) => known.kind === 'adopt' && known.session_id === sessionId && known.state === 'pending'))
+      return problem(409, "that session's adopt still waits for fleetd", 'adopt-waiting')
+    return HttpResponse.json(
+      queued({ machine_id: machineId, kind: 'adopt', session_id: sessionId, tmux_session: `fleet-${(seq + 1).toString(16).padStart(8, '0')}`, stop_work: stopWork }),
+    )
   }),
 
   http.post('/api/v1/fleet/sessions/:sessionId/tmux-capture', async ({ params, request }) => {

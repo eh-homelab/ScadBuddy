@@ -6,8 +6,8 @@ import { formatFullTime, timeAgo } from '../../../lib/format'
 import { lazyRetry } from '../../../lib/lazyRetry'
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
-import { REASON_TEXT } from '../TmuxControls'
-import type { SessionTmux } from './SessionContext'
+import { AdoptControl, REASON_TEXT, lastCommand } from '../TmuxControls'
+import { paneOf, type SessionTmux } from './SessionContext'
 import { cssOf, parseAnsi } from './ansi'
 
 /** The live terminal and xterm.js load only where the tab shows one. */
@@ -22,7 +22,8 @@ export const PANE_OFFLINE_MS = 30_000
  * Each machine's view of the session's tmux pane. With `fleet_tmux_terminal` on it is a live
  * terminal (#11247, `LiveTerminal`). Otherwise it is read-only (#9904): core's `tmux-capture`, read
  * again every `PANE_POLL_MS` while the tab is open, gated as a send, with typing left to the Context
- * tab's "Type" control. Where the person may use neither, it shows why instead.
+ * tab's "Type" control. A live session outside tmux offers "Adopt" (`AdoptControl`), which brings it
+ * in. Where the person may use none of these, it shows why instead.
  */
 export function SessionTerminal({ sessionId, hosts, tmux }: { sessionId: string; hosts: SessionHost[]; tmux: SessionTmux }) {
   if (hosts.length === 0) return <p className="text-muted-foreground">No machine reported this session.</p>
@@ -36,11 +37,11 @@ export function SessionTerminal({ sessionId, hosts, tmux }: { sessionId: string;
 }
 
 /** Why the host shows no view, undefined when it may, or null while the tmux read has not answered. */
-function terminalBlocked(host: SessionHost, tmux: SessionTmux): string | null | undefined {
+function terminalBlocked(sessionId: string, host: SessionHost, tmux: SessionTmux): string | null | undefined {
   if (tmux.refused instanceof ApiError && tmux.refused.status === 403)
     return 'Viewing a terminal needs you signed in yourself, or a caller that Settings › Administration › "Who else may do what a signed-in person does" names.'
   if (!host.live) return 'Not in tmux: the session has ended.'
-  if (!host.tmux_pane) return 'Not in tmux: fleetd did not see this session in a tmux pane.'
+  if (!paneOf(sessionId, host, tmux)) return 'Not in tmux: fleetd did not see this session in a tmux pane.'
   if (!tmux.tmux) return tmux.refused ? 'Could not read the send settings.' : null
   if (!tmux.tmux.terminal && !tmux.tmux.send)
     return 'Viewing a terminal is off: it needs the live terminal (fleet_tmux_terminal) or typing into sessions (fleet_tmux_send) on, in Settings, Administration.'
@@ -50,7 +51,9 @@ function terminalBlocked(host: SessionHost, tmux: SessionTmux): string | null | 
 }
 
 function HostTerminal({ sessionId, host, tmux }: { sessionId: string; host: SessionHost; tmux: SessionTmux }) {
-  const blocked = terminalBlocked(host, tmux)
+  const blocked = terminalBlocked(sessionId, host, tmux)
+  const adoptable =
+    host.live && !paneOf(sessionId, host, tmux) && !!tmux.tmux?.spawn && tmux.tmux.send && tmux.tmux.commandable.includes(host.machine_id)
   return (
     <section aria-label={`Terminal on ${host.hostname}`} className="flex flex-col gap-2">
       <h2 className="font-medium">{host.hostname}</h2>
@@ -59,7 +62,21 @@ function HostTerminal({ sessionId, host, tmux }: { sessionId: string; host: Sess
           Reading the send settings
         </p>
       ) : blocked !== undefined ? (
-        <p className="text-sm text-muted-foreground">{blocked}</p>
+        <>
+          <p className="text-sm text-muted-foreground">{adoptable ? 'It does not run in tmux. Adopt it to see it and type into it here.' : blocked}</p>
+          {adoptable && (
+            <div>
+              <AdoptControl
+                label={sessionId.slice(0, 8)}
+                hostname={host.hostname}
+                sessionId={sessionId}
+                machineId={host.machine_id}
+                last={lastCommand(tmux.tmux, 'adopt', sessionId, host.machine_id)}
+                onCommand={tmux.onCommand}
+              />
+            </div>
+          )}
+        </>
       ) : tmux.tmux?.terminal ? (
         <Suspense fallback={<Skeleton role="status" aria-label="Loading the terminal" className="h-[min(70vh,40rem)] w-full rounded-sb" />}>
           <LiveTerminal key={`${sessionId}:${host.machine_id}`} sessionId={sessionId} host={host} />

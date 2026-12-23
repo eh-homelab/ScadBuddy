@@ -7,7 +7,7 @@ import { resetRealtime } from '../lib/realtime'
 import { LAPTOP } from '../mocks/features/fleet'
 import { answerPush, endFleetSession, endedSession } from '../mocks/features/fleetArchive'
 import { FLEET_SESSION_ID, addFleetSessionEdit, addFleetSessionFile, appendFleetSessionEvents, growFleetSessionFile, notInTmux, setPendingChunks } from '../mocks/features/fleetSession'
-import { notAPerson, paneCaptureViews, paneCaptures, putInTmux, refuseTmux, setFleetTmux, setPaneCapture, terminalOpens, tmuxCommands } from '../mocks/features/fleetTmux'
+import { notAPerson, paneCaptureViews, paneCaptures, putInTmux, ranTmuxCommand, refuseTmux, setFleetTmux, setPaneCapture, terminalOpens, tmuxCommands } from '../mocks/features/fleetTmux'
 import { server } from '../mocks/server'
 import { renderPage } from '../test/utils'
 import { FleetSessionPage, PUSH_REREAD_MS, TOUCHES_RECOUNT_MS } from './FleetSessionPage'
@@ -383,6 +383,20 @@ it('says “not in tmux” for a session that is not in a tmux pane, and reads n
   await user.click(await screen.findByRole('tab', { name: 'Terminal' }))
   expect(await screen.findByText(/^Not in tmux/)).toBeInTheDocument()
   expect(paneCaptures()).toBe(0)
+})
+
+it('adopts a session outside tmux from its Terminal tab, and shows its pane once fleetd has it', async () => {
+  setFleetTmux({ spawn: true, send: true })
+  notInTmux()
+  const { user } = open()
+  await user.click(await screen.findByRole('tab', { name: 'Terminal' }))
+  const host = await screen.findByRole('region', { name: 'Terminal on newoldboy' })
+  expect(await within(host).findByText('It does not run in tmux. Adopt it to see it and type into it here.')).toBeInTheDocument()
+  await user.click(within(host).getByRole('button', { name: /^Adopt session .* on newoldboy into tmux$/ }))
+  expect(await within(host).findByText('Adopt: waiting for fleetd')).toBeInTheDocument()
+  ranTmuxCommand(tmuxCommands()[0]!.id, 'done')
+  expect(await screen.findByLabelText(/^The tmux pane of session/, {}, { timeout: 5_000 })).toHaveTextContent('> run the tests')
+  expect(within(host).queryByRole('button', { name: /^Adopt/ })).not.toBeInTheDocument()
 })
 
 it('shows no terminal where the person may not send, and says why', async () => {

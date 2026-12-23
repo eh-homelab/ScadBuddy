@@ -147,7 +147,7 @@ func killLeftovers(ctx context.Context, o Options) {
 		if !row.Live || row.PID <= 0 {
 			continue
 		}
-		p, ok := tmux.PaneOf(o.ProcRoot, row.PID)
+		p, ok := tmux.PaneOf(o.ProcRoot, row.TerminalPID(o.ProcRoot))
 		if !ok || seen[p.Socket] {
 			continue
 		}

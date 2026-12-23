@@ -298,3 +298,43 @@ func TestTheRealTmuxTakesTheTextAsTyped(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 }
+
+func TestANewSessionStartsOutsideFleetdsOwnService(t *testing.T) {
+	service := func(k string) string { return map[string]string{"INVOCATION_ID": "abc"}[k] }
+	none := func(string) string { return "" }
+	has := func(n string) (string, error) { return "/usr/bin/" + n, nil }
+	hasNot := func(string) (string, error) { return "", exec.ErrNotFound }
+	want := "/usr/bin/systemd-run --user --scope --quiet --collect --"
+	if got := strings.Join(ownScope(service, has, []string{"new-session", "-d"}), " "); got != want {
+		t.Fatalf("in a service: %q", got)
+	}
+	for name, got := range map[string][]string{
+		"no service":     ownScope(none, has, []string{"new-session"}),
+		"no systemd-run": ownScope(service, hasNot, []string{"new-session"}),
+		"another call":   ownScope(service, has, []string{"list-panes"}),
+	} {
+		if got != nil {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+}
+
+// A service whose systemd-run does not work still starts tmux.
+func TestANewSessionFallsBackToPlainTmux(t *testing.T) {
+	bin, log := t.TempDir(), filepath.Join(t.TempDir(), "log")
+	for name, body := range map[string]string{"systemd-run": "exit 1", "tmux": "exit 0"} {
+		script := "#!/bin/sh\necho " + name + " $1 >> " + log + "\n" + body + "\n"
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	t.Setenv("INVOCATION_ID", "abc")
+	if _, err := (Exec{}).Run(context.Background(), nil, "new-session", "-d"); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(log)
+	if got := string(b); got != "systemd-run --user\ntmux new-session\n" {
+		t.Fatalf("ran %q", got)
+	}
+}

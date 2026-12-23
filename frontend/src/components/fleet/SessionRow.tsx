@@ -10,10 +10,10 @@ import { cn } from '@/lib/utils'
 import { PushNote } from './PushNote'
 import { RefreshControl } from './RefreshControl'
 import { SessionSummary } from './SessionSummary'
-import { SendControl } from './TmuxControls'
+import { AdoptControl, SendControl, lastCommand } from './TmuxControls'
 import { credentialText, isLive, sessionLabel } from './fleetView'
 import { ROW_ACTIONS } from './rowActions'
-import { STATE_LABEL, isLimited, placeOf, sessionName, sessionState, terminalAccess, type SessionState } from './sessionList'
+import { STATE_LABEL, adoptHosts, isLimited, placeOf, sessionName, sessionState, terminalAccess, type SessionState } from './sessionList'
 import { useAskedPushes } from './useAskedPushes'
 
 const DOT: Record<SessionState, string> = {
@@ -45,7 +45,7 @@ const STATE_TITLE: Partial<Record<SessionState, string>> = {
  * One session of the Fleet page's list: its name, what it is doing and where, and every action on it,
  * in one place on each row. "Refresh" gets the files its machine has not sent yet (`RefreshControl`),
  * and the row then says where that stands. "Terminal" opens the session's page at its terminal; a
- * session with none says why. "Details" folds out what each machine reported.
+ * session with none offers "Adopt" (`AdoptControl`), or says why it cannot. "Details" folds out what each machine reported.
  */
 export function SessionRow({
   session,
@@ -72,6 +72,7 @@ export function SessionRow({
   const panes = tmux?.send ? session.hosts.filter((host) => tmux.panes.some((pane) => pane.session_id === session.session_id && pane.machine_id === host.machine.id)) : []
   const page = `/fleet/sessions/${session.session_id}`
   const terminal = terminalAccess(session, tmux)
+  const adoptable = terminal?.open ? [] : adoptHosts(session, tmux)
 
   return (
     <li className="relative flex flex-col gap-3 px-4 py-3">
@@ -116,7 +117,20 @@ export function SessionRow({
               </Link>
             </Button>
           )}
-          {terminal && !terminal.open && (
+          {adoptable.map((host) => (
+            <AdoptControl
+              key={host.machine.id}
+              label={label}
+              hostname={host.machine.hostname}
+              sessionId={session.session_id}
+              machineId={host.machine.id}
+              kind={host.kind}
+              status={host.status}
+              last={lastCommand(tmux, 'adopt', session.session_id, host.machine.id)}
+              onCommand={onCommand}
+            />
+          ))}
+          {terminal && !terminal.open && adoptable.length === 0 && (
             <Link
               to={`${page}?tab=terminal`}
               title={terminal.why}
@@ -133,7 +147,7 @@ export function SessionRow({
               hostname={host.machine.hostname}
               sessionId={session.session_id}
               machineId={host.machine.id}
-              last={tmux?.commands.find((command) => command.kind === 'send' && command.session_id === session.session_id && command.machine_id === host.machine.id)}
+              last={lastCommand(tmux, 'send', session.session_id, host.machine.id)}
               onCommand={onCommand}
             />
           ))}

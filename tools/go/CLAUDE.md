@@ -73,7 +73,8 @@ CI sets `SCADBUDDY_TEST_POSTGRES_REQUIRED`). The Go toolchain is pinned in these
   login rotation over core's lease routes, a lease or a shared use, #7988, #7989; its state in `--state-dir`, never a
   token), `internal/tmux` (a session's tmux pane from `/proc`, the typed text, a new detached
   session, `/remote-control` after a rotation, over a `Runner` that tests fake, #9413),
-  `internal/tmuxcmd` (core's command queue: list, claim, run, report) and `internal/terminal`
+  `internal/tmuxcmd` (core's command queue: list, claim, run, report; `adopt.go` brings a session
+  into tmux, and never while its old process lives) and `internal/terminal`
   (live terminals, #11247: core's control socket, a viewer session that holds only the
   session's window, a tmux client of it in a PTY, and the stream of its bytes); README there.
 

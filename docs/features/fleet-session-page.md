@@ -69,6 +69,10 @@ tabs:
     `fleet_tmux_send` off, or another person's machine. A failed capture says fleetd's reason
     (pane gone), and 30 seconds with no answer (`PANE_OFFLINE_MS`) says the machine may be
     offline.
+  - A live session in no tmux pane has "Adopt" here, as on the Fleet page's list
+    ([agent-fleet-chat.md](agent-fleet-chat.md)), while `fleet_tmux_spawn` and `fleet_tmux_send` are on.
+    The page does not know the session's status, so it asks only after fleetd found it working. Its
+    pane then shows here without a reload.
   - With both settings off, the tab shows no terminal and says which settings turn one on.
 
 Above the tabs, the page shows where the session ran (each host's machine, directory, branch and

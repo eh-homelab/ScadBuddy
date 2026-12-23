@@ -1,7 +1,8 @@
 // Package tmuxcmd runs a person's tmux commands on this machine (#9413, spec
 // 2026-12-01-fleet-tmux-sessions-design §3 and §5): spawn, Claude Code in a new detached tmux
-// session, send, text typed into a live session's tmux pane, and capture (#9904), a live session's
-// pane read for a person's read-only view. core's rescan read says how many
+// session, send, text typed into a live session's tmux pane, capture (#9904), a live session's
+// pane read for a person's read-only view, and adopt, a live session fleet did not start brought
+// into tmux (adopt.go). core's rescan read says how many
 // wait; Run lists them, claims each once (a send's text or a spawn's prompt comes only in the claim's answer), runs it
 // and reports the result. A report that fails is sent again at the next poll, except a capture's,
 // which is dropped so the pane's text is not kept; a command is never run twice.
@@ -34,6 +35,8 @@ type Command struct {
 	Dir         *string `json:"dir"`
 	TmuxSession *string `json:"tmux_session"`
 	Text        *string `json:"text"`
+	// StopWork is an adopt's: the person confirmed that work running in the session may stop.
+	StopWork bool `json:"stop_work"`
 }
 
 // CaptureTextMax is the most a capture reports, in bytes: core's captureTextMax
@@ -103,6 +106,10 @@ type Options struct {
 	Rows func() []discover.Row
 	// LookPath finds a binary on PATH (exec.LookPath unless a test sets it).
 	LookPath func(string) (string, error)
+	// End asks a session's process to end (SIGTERM unless a test sets it).
+	End func(pid int) error
+	// Waits bound an adopt (defaultWaits when zero).
+	Waits Waits
 }
 
 // Runner runs the commands. Run is called from one goroutine.
@@ -118,6 +125,12 @@ func New(o Options) *Runner {
 	}
 	if o.ProcRoot == "" {
 		o.ProcRoot = "/proc"
+	}
+	if o.End == nil {
+		o.End = endProcess
+	}
+	if o.Waits == (Waits{}) {
+		o.Waits = defaultWaits
 	}
 	return &Runner{o: o, unsent: map[string]Result{}}
 }
@@ -172,6 +185,8 @@ func (r *Runner) run(ctx context.Context, c Command) Result {
 		return r.spawn(ctx, c)
 	case "capture":
 		return r.capture(ctx, c)
+	case "adopt":
+		return r.adopt(ctx, c)
 	}
 	return failed("unknown-kind")
 }
@@ -197,16 +212,21 @@ var ErrSessionNotLive = errors.New("the session is not live on this machine")
 // LivePane is the pane of session's live process in rows, found again from procRoot now. A
 // session with no live row is ErrSessionNotLive; other errors are tmux.Find's.
 func LivePane(ctx context.Context, r tmux.Runner, procRoot string, rows []discover.Row, session string) (tmux.Pane, error) {
-	pid := 0
-	for _, row := range rows {
-		if row.Live && row.SessionID == strings.ToLower(session) && row.PID > 0 {
-			pid = row.PID
-		}
-	}
-	if pid == 0 {
+	row, ok := liveRow(rows, session)
+	if !ok {
 		return tmux.Pane{}, ErrSessionNotLive
 	}
-	return tmux.Find(ctx, r, procRoot, pid)
+	return tmux.Find(ctx, r, procRoot, row.TerminalPID(procRoot))
+}
+
+// liveRow is session's live row.
+func liveRow(rows []discover.Row, session string) (discover.Row, bool) {
+	for i := len(rows) - 1; i >= 0; i-- {
+		if row := rows[i]; row.Live && row.SessionID == strings.ToLower(session) && row.PID > 0 {
+			return row, true
+		}
+	}
+	return discover.Row{}, false
 }
 
 // paneOf is the pane of session's live process, found again from /proc now, or the failed result.
@@ -309,15 +329,11 @@ func (r *Runner) spawn(ctx context.Context, c Command) Result {
 	if err != nil {
 		return failed("no-claude")
 	}
-	var env []string
-	if r.o.ConfigDir != "" && filepath.Clean(r.o.ConfigDir) != filepath.Join(r.o.Home, ".claude") {
-		env = append(env, "CLAUDE_CONFIG_DIR="+r.o.ConfigDir)
-	}
 	prompt := ""
 	if c.Text != nil {
 		prompt = *c.Text
 	}
-	if err := tmux.NewSession(ctx, r.o.Tmux, *c.TmuxSession, dir, env, tmux.Quote(claude), prompt); err != nil {
+	if err := tmux.NewSession(ctx, r.o.Tmux, *c.TmuxSession, dir, r.configEnv(r.o.ConfigDir), tmux.Quote(claude), prompt); err != nil {
 		return failed(ReasonOfTmux(err))
 	}
 	return Result{Result: "done", TmuxSession: *c.TmuxSession}

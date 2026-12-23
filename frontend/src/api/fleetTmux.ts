@@ -2,7 +2,8 @@
  * #9413 — fleet tmux sessions: core's `GET /api/v1/fleet/tmux`,
  * `POST /api/v1/fleet/machines/{machine_id}/tmux-sessions`,
  * `POST /api/v1/fleet/sessions/{session_id}/tmux-send` and, #9904,
- * `POST /api/v1/fleet/sessions/{session_id}/tmux-capture` (`tools/go/core/internal/fleet/tmux.go`).
+ * `POST /api/v1/fleet/sessions/{session_id}/tmux-capture`, and
+ * `POST /api/v1/fleet/sessions/{session_id}/tmux-adopt` (`tools/go/core/internal/fleet/tmux.go`).
  * Python does not serve them, so they are not in `schema.d.ts`. Only a person signed in
  * themselves may call them. Each write is a command that the machine's fleetd runs at its next
  * read; core never answers a send's text back.
@@ -15,7 +16,7 @@ export type TmuxCommandState = 'pending' | 'claimed' | 'done' | 'failed' | 'expi
 export interface TmuxCommand {
   id: string
   machine_id: string
-  kind: 'spawn' | 'send'
+  kind: 'spawn' | 'send' | 'adopt'
   session_id: string | null
   dir: string | null
   tmux_session: string | null
@@ -26,6 +27,8 @@ export interface TmuxCommand {
   claimed_at: string | null
   done_at: string | null
   reason: string | null
+  /** An adopt's: the person confirmed that work running in the session may stop. Left out by an older core. */
+  stop_work?: boolean
 }
 
 /** What fleetd did with `/remote-control` for one session after a rotation. */
@@ -73,6 +76,19 @@ export function sendFleetText(sessionId: string, machineId: string, text: string
   return request(`/fleet/sessions/${encodeURIComponent(sessionId)}/tmux-send`, {
     method: 'POST',
     body: JSON.stringify({ machine_id: machineId, text }),
+  })
+}
+
+/**
+ * Asks the machine's fleetd to bring a live session fleet did not start into a new tmux session. A
+ * background session is opened there and goes on; one in a terminal is closed and resumed there,
+ * only while it is idle unless `stopWork` says its running work may stop (else it fails with
+ * `working`). Needs `fleet_tmux_spawn` and `fleet_tmux_send` on.
+ */
+export function adoptFleetSession(sessionId: string, machineId: string, stopWork: boolean): Promise<TmuxCommand> {
+  return request(`/fleet/sessions/${encodeURIComponent(sessionId)}/tmux-adopt`, {
+    method: 'POST',
+    body: JSON.stringify({ machine_id: machineId, stop_work: stopWork }),
   })
 }
 
