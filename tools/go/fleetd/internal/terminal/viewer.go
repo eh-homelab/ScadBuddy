@@ -10,7 +10,9 @@ package terminal
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -20,13 +22,19 @@ import (
 // viewerPrefix starts the name of every viewer session.
 const viewerPrefix = "fleet-view-"
 
+// uuidPattern is a lower-case canonical UUID. Only such an id makes a name tmux takes as typed:
+// tmux reads ";" as a command separator and rewrites ":" and "." in a session name.
+var uuidPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// ErrBadTerminalID: the terminal id is not a lower-case canonical UUID.
+var ErrBadTerminalID = errors.New("the terminal id is not a lower-case UUID")
+
 // ViewerName is the viewer session of a terminal: the first 12 hex digits of its id, dashes removed.
-func ViewerName(terminalID string) string {
-	id := strings.ReplaceAll(terminalID, "-", "")
-	if len(id) > 12 {
-		id = id[:12]
+func ViewerName(terminalID string) (string, error) {
+	if !uuidPattern.MatchString(terminalID) {
+		return "", ErrBadTerminalID
 	}
-	return viewerPrefix + id
+	return viewerPrefix + strings.ReplaceAll(terminalID, "-", "")[:12], nil
 }
 
 // MakeViewer creates the viewer session name on p's server, sized cols by rows. It holds only
@@ -47,17 +55,17 @@ func MakeViewer(ctx context.Context, r tmux.Runner, p tmux.Pane, name string, co
 	}
 	defer func() {
 		if err != nil {
-			_, _ = run("kill-session", "-t", name)
+			_, _ = run("kill-session", "-t", "="+name)
 		}
 	}()
-	if _, err = run("link-window", "-s", window, "-t", name+":"); err != nil {
+	if _, err = run("link-window", "-s", window, "-t", "="+name+":"); err != nil {
 		return err
 	}
-	if _, err = run("kill-window", "-t", name+":^"); err != nil {
+	if _, err = run("kill-window", "-t", "="+name+":^"); err != nil {
 		return err
 	}
 	for _, o := range [][2]string{{"prefix", "None"}, {"prefix2", "None"}, {"mouse", "off"}} {
-		if _, err = run("set-option", "-t", name, o[0], o[1]); err != nil {
+		if _, err = run("set-option", "-t", "="+name+":", o[0], o[1]); err != nil {
 			return fmt.Errorf("set %s: %w", o[0], err)
 		}
 	}
@@ -68,12 +76,12 @@ func MakeViewer(ctx context.Context, r tmux.Runner, p tmux.Pane, name string, co
 // same command line sets destroy-unattached once the client is attached, so the session ends
 // with the client.
 func AttachArgs(socket, name string) []string {
-	return []string{"-S", socket, "attach-session", "-t", name, ";", "set-option", "-t", name, "destroy-unattached", "on"}
+	return []string{"-S", socket, "attach-session", "-t", "=" + name, ";", "set-option", "-t", "=" + name + ":", "destroy-unattached", "on"}
 }
 
 // KillViewer ends the viewer session name. A session already gone is not an error.
 func KillViewer(ctx context.Context, r tmux.Runner, socket, name string) error {
-	_, err := r.Run(ctx, nil, "-S", socket, "kill-session", "-t", name)
+	_, err := r.Run(ctx, nil, "-S", socket, "kill-session", "-t", "="+name)
 	if err != nil && noSuch(err) {
 		return nil
 	}
@@ -99,15 +107,17 @@ func KillLeftovers(ctx context.Context, r tmux.Runner, socket string) error {
 	return nil
 }
 
-// noSuch is tmux's answer for a session or server that is not there.
+// noSuch is tmux's answer for a session or server that is not there (measured with tmux 3.4,
+// 2026-12-22): "can't find session", "no server running", or "error connecting" with "No such
+// file or directory" for a socket that does not exist. A permission error is not one.
 func noSuch(err error) bool {
 	m := err.Error()
 	return strings.Contains(m, "can't find session") || strings.Contains(m, "no server running") ||
-		strings.Contains(m, "error connecting") || strings.Contains(m, "no current")
+		(strings.Contains(m, "error connecting") && strings.Contains(m, "(No such file or directory)"))
 }
 
-// History is the last lines lines of p's scrollback and screen, with the escape sequences that
-// colour them and wrapped lines joined.
+// History is up to the given number of last lines of p's scrollback and screen, with the escape
+// sequences that colour them, and wrapped lines joined.
 func History(ctx context.Context, r tmux.Runner, p tmux.Pane, lines int) ([]byte, error) {
 	return r.Run(ctx, nil, "-S", p.Socket, "capture-pane", "-p", "-e", "-J", "-S", "-"+strconv.Itoa(lines), "-t", p.ID)
 }

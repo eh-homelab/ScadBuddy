@@ -46,31 +46,52 @@ func out(t *testing.T, r tmux.Runner, sock string, args ...string) string {
 }
 
 func TestViewerName(t *testing.T) {
-	got := ViewerName("0a1b2c3d-4e5f-6789-abcd-ef0123456789")
-	if got != "fleet-view-0a1b2c3d4e5f" {
-		t.Fatal(got)
+	got, err := ViewerName("0a1b2c3d-4e5f-6789-abcd-ef0123456789")
+	if err != nil || got != "fleet-view-0a1b2c3d4e5f" {
+		t.Fatal(got, err)
 	}
+}
+
+func TestViewerNameRefusesWhatIsNotALowerCaseUUID(t *testing.T) {
+	for _, id := range []string{
+		"", "short", "0a1b2c3d-4e5f-6789-abcd-ef0123456789;", "0a1b2c3d-4e5f-6789-abcd-ef01234567;9",
+		"0a1b2c3d-4e5f-6789-abcd-ef012345678:", "0a1b2c3d.4e5f-6789-abcd-ef0123456789",
+		"0A1B2C3D-4E5F-6789-ABCD-EF0123456789", "0a1b2c3d4e5f6789abcdef0123456789",
+	} {
+		if _, err := ViewerName(id); err == nil {
+			t.Errorf("accepted %q", id)
+		}
+	}
+}
+
+func viewerName(t *testing.T) string {
+	t.Helper()
+	n, err := ViewerName("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
 }
 
 func TestViewerHoldsOnlyTheWindow(t *testing.T) {
 	r, p, sock := server(t)
-	name := ViewerName("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
+	name := viewerName(t)
 	if err := MakeViewer(context.Background(), r, p, name, 100, 30); err != nil {
 		t.Fatal(err)
 	}
 	want := out(t, r, sock, "display-message", "-p", "-t", p.ID, "#{window_id}")
-	if got := out(t, r, sock, "list-windows", "-t", name, "-F", "#{window_id}"); got != want {
+	if got := out(t, r, sock, "list-windows", "-t", "="+name, "-F", "#{window_id}"); got != want {
 		t.Fatalf("viewer windows %q, want %q", got, want)
 	}
 }
 
 func TestViewerOptions(t *testing.T) {
 	r, p, sock := server(t)
-	name := ViewerName("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
+	name := viewerName(t)
 	if err := MakeViewer(context.Background(), r, p, name, 100, 30); err != nil {
 		t.Fatal(err)
 	}
-	opts := out(t, r, sock, "show-options", "-t", name)
+	opts := out(t, r, sock, "show-options", "-t", "="+name+":")
 	for _, w := range []string{"prefix None", "prefix2 None", "mouse off"} {
 		if !strings.Contains(opts, w) {
 			t.Fatalf("missing %q in %q", w, opts)
@@ -83,7 +104,7 @@ func TestViewerOptions(t *testing.T) {
 
 func TestViewerEndsWithWindow(t *testing.T) {
 	r, p, sock := server(t)
-	name := ViewerName("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
+	name := viewerName(t)
 	if err := MakeViewer(context.Background(), r, p, name, 100, 30); err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +112,7 @@ func TestViewerEndsWithWindow(t *testing.T) {
 	out(t, r, sock, "kill-window", "-t", win)
 	deadline := time.Now().Add(3 * time.Second)
 	for {
-		_, err := r.Run(context.Background(), nil, "-S", sock, "has-session", "-t", name)
+		_, err := r.Run(context.Background(), nil, "-S", sock, "has-session", "-t", "="+name)
 		if err != nil {
 			return
 		}
@@ -120,14 +141,14 @@ func TestKillLeftovers(t *testing.T) {
 
 func TestKillViewer(t *testing.T) {
 	r, p, sock := server(t)
-	name := ViewerName("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
+	name := viewerName(t)
 	if err := MakeViewer(context.Background(), r, p, name, 100, 30); err != nil {
 		t.Fatal(err)
 	}
 	if err := KillViewer(context.Background(), r, sock, name); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.Run(context.Background(), nil, "-S", sock, "has-session", "-t", name); err == nil {
+	if _, err := r.Run(context.Background(), nil, "-S", sock, "has-session", "-t", "="+name); err == nil {
 		t.Fatal("viewer still exists")
 	}
 	if err := KillViewer(context.Background(), r, sock, name); err != nil {
@@ -137,7 +158,6 @@ func TestKillViewer(t *testing.T) {
 
 func TestHistoryHasEscapes(t *testing.T) {
 	r, p, sock := server(t)
-	out(t, r, sock, "send-keys", "-t", p.ID, "-l", "x")
 	out(t, r, sock, "respawn-pane", "-k", "-t", p.ID, `printf '\033[31mred\033[0m\n'; sleep 30`)
 	deadline := time.Now().Add(3 * time.Second)
 	for {
@@ -157,7 +177,7 @@ func TestHistoryHasEscapes(t *testing.T) {
 
 func TestAttachSetsDestroyUnattached(t *testing.T) {
 	r, p, sock := server(t)
-	name := ViewerName("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
+	name := viewerName(t)
 	if err := MakeViewer(context.Background(), r, p, name, 100, 30); err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +193,7 @@ func TestAttachSetsDestroyUnattached(t *testing.T) {
 	go func() { _ = cmd.Wait(); close(done) }()
 	t.Cleanup(func() { _ = in.Close(); _ = cmd.Process.Kill(); <-done })
 	deadline := time.Now().Add(3 * time.Second)
-	for !strings.Contains(out(t, r, sock, "show-options", "-t", name), "destroy-unattached on") {
+	for !strings.Contains(out(t, r, sock, "show-options", "-t", "="+name+":"), "destroy-unattached on") {
 		if time.Now().After(deadline) {
 			t.Fatal("option not set")
 		}
@@ -181,7 +201,7 @@ func TestAttachSetsDestroyUnattached(t *testing.T) {
 	}
 	_ = in.Close()
 	for {
-		if _, err := r.Run(context.Background(), nil, "-S", sock, "has-session", "-t", name); err != nil {
+		if _, err := r.Run(context.Background(), nil, "-S", sock, "has-session", "-t", "="+name); err != nil {
 			return
 		}
 		if time.Now().After(deadline.Add(3 * time.Second)) {
