@@ -292,6 +292,10 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	if err := printrecordings.ObserveAMS(tel.Meter(), pool); err != nil {
 		return err
 	}
+	// Each machine's ended sessions by what core holds of them (#9617).
+	if err := fleet.ObserveUploads(tel.Meter(), pool); err != nil {
+		return err
+	}
 
 	keys, err := seal.LoadKeys(env)
 	if err != nil {

@@ -18,6 +18,7 @@ import (
 	shared "github.com/eh-homelab/ScadBuddy/tools/go/telemetry"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/report"
+	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/upload"
 )
 
 // telemetryDefaultEndpoint is the homelab's collector, as for bambuddy-fs
@@ -48,6 +49,10 @@ type tel struct {
 	writes   metric.Int64Counter
 	sessions metric.Int64Gauge
 	ended    metric.Int64Gauge
+	// The uploads' (#8612), each by kind: live or ended.
+	uploadFiles, uploadSessions metric.Int64Gauge
+	uploadWrites, uploadBytes   metric.Int64Counter
+	uploadLast                  metric.Int64Gauge
 }
 
 // startTelemetry starts the shared setup and the slog default (text on stderr; with logs
@@ -79,10 +84,60 @@ func startTelemetry(cfg telemetryConfig, stderr io.Writer) (*tel, func(time.Dura
 	endedSessions, _ := m.Int64Gauge("fleetd.sessions.ended",
 		metric.WithDescription("Ended Claude Code sessions found at the last scan (#8612)."))
 	out := &tel{shared: t, tracer: tp.Tracer(scope), writes: writes, sessions: sessions, ended: endedSessions}
+	out.uploadInstruments(m)
 	return out, func(within time.Duration) {
 		ctx, cancel := context.WithTimeout(context.Background(), within)
 		defer cancel()
 		t.Shutdown(ctx)
+	}
+}
+
+// uploadInstruments makes the uploads' instruments.
+func (t *tel) uploadInstruments(m metric.Meter) {
+	t.uploadFiles, _ = m.Int64Gauge("fleetd.uploads.files",
+		metric.WithDescription("Session files at the end of the last upload pass, by kind (live or ended) and state (sent, waiting, refused or swept)."))
+	t.uploadSessions, _ = m.Int64Gauge("fleetd.uploads.sessions",
+		metric.WithDescription("Sessions with files at the end of the last upload pass, by kind (live or ended) and state (sent, waiting, refused or swept)."))
+	t.uploadWrites, _ = m.Int64Counter("fleetd.uploads.writes",
+		metric.WithDescription("Uploads of a transcript's chunk or a file, by kind (live or ended) and result: ok or failed."))
+	t.uploadBytes, _ = m.Int64Counter("fleetd.uploads.bytes", metric.WithUnit("By"),
+		metric.WithDescription("Bytes of the uploads core took, by kind (live or ended)."))
+	t.uploadLast, _ = m.Int64Gauge("fleetd.uploads.last_success", metric.WithUnit("s"),
+		metric.WithDescription("Unix time of the last upload core took, by kind (live or ended)."))
+}
+
+// uploadKind is the kind attribute of the uploads' metrics.
+func uploadKind(live bool) attribute.KeyValue {
+	if live {
+		return attribute.String("kind", "live")
+	}
+	return attribute.String("kind", "ended")
+}
+
+// uploaded records one upload's end (upload.Options.Wrote).
+func (t *tel) uploaded(live bool, bytes int64, ok bool) {
+	ctx, kind, result := context.Background(), uploadKind(live), "failed"
+	if ok {
+		result = "ok"
+		t.uploadBytes.Add(ctx, bytes, metric.WithAttributes(kind))
+		t.uploadLast.Record(ctx, time.Now().Unix(), metric.WithAttributes(kind))
+	}
+	t.uploadWrites.Add(ctx, 1, metric.WithAttributes(kind, attribute.String("result", result)))
+}
+
+// uploadsStand records where the files stand after a pass (upload.Options.Stands), every state
+// each time, so that one with none left reads 0.
+func (t *tel) uploadsStand(live, ended upload.Standing) {
+	ctx := context.Background()
+	for _, state := range upload.States {
+		at := attribute.String("state", string(state))
+		for _, s := range []struct {
+			kind attribute.KeyValue
+			of   upload.Standing
+		}{{uploadKind(true), live}, {uploadKind(false), ended}} {
+			t.uploadFiles.Record(ctx, int64(s.of.Files[state]), metric.WithAttributes(s.kind, at))
+			t.uploadSessions.Record(ctx, int64(s.of.Sessions[state]), metric.WithAttributes(s.kind, at))
+		}
 	}
 }
 

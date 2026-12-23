@@ -106,6 +106,12 @@ type Options struct {
 	// Rescan is called when core asks for a session's files (asked.go): it makes the next scan
 	// read the ended sessions too. Nil waits for the scan that does.
 	Rescan func()
+	// Wrote, when set, is called at the end of each upload of a transcript's chunk or a file,
+	// tried again included, with its bytes and whether core has it now (standing.go).
+	Wrote func(live bool, bytes int64, ok bool)
+	// Stands, when set, is called at the end of each pass that read core's states, with where the
+	// live sessions' files and the ended ones' stand (standing.go).
+	Stands func(live, ended Standing)
 }
 
 type stamp struct {
@@ -316,6 +322,9 @@ func (u *Uploader) Pass(ctx context.Context, files []discover.File) error {
 	err := u.sendAll(ctx, files)
 	if ctx.Err() == nil && !errors.Is(err, ErrUploadsOff) {
 		u.answerAsked(ctx, files)
+		if u.o.Stands != nil {
+			u.o.Stands(u.standing(files))
+		}
 	}
 	return err
 }
@@ -799,6 +808,7 @@ func (u *Uploader) send(ctx context.Context, f discover.File, b registry.Begin, 
 	var out registry.FileState
 	ahead := u.first(f)
 	waited := ahead || u.o.Rate <= 0
+	recorded := false
 	err := u.retry(ctx, ahead, func() error {
 		start := u.now()
 		began, err := u.api.BeginUpload(ctx, u.machine, f.SessionID, b)
@@ -806,6 +816,7 @@ func (u *Uploader) send(ctx context.Context, f discover.File, b registry.Begin, 
 		if err != nil {
 			return err
 		}
+		recorded = began.Recorded
 		if began.Recorded {
 			if began.File != nil {
 				out = *began.File
@@ -844,6 +855,9 @@ func (u *Uploader) send(ctx context.Context, f discover.File, b registry.Begin, 
 		}
 		return err
 	})
+	if !recorded {
+		u.wrote(ctx, f, b.Size, err)
+	}
 	if !ahead && overloaded(err) {
 		return out, errAgain // at a next pass, once core is calm
 	}

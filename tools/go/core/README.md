@@ -1228,7 +1228,10 @@ an earlier sweep deleted again, as far as their files are still on the machine.
 
 Metrics: `scadbuddy.fleet.uploads.swept.sessions` and `scadbuddy.fleet.uploads.swept.bytes`
 (counters of what the sweep deleted) and `scadbuddy.fleet.uploads.bytes` (a gauge of the fleet
-uploads' bytes, read by each sweep). The store's usage by kind is Python's
+uploads' bytes, read by each sweep). `scadbuddy.fleet.uploads.sessions` (`ObserveUploads`) is a gauge
+of each `machine`'s ended sessions by `state`: `stored` (core holds bytes of the transcript),
+`deleted` (a sweep deleted them and they are not back), `no_transcript` or `unsent`. Each replica
+reads it at most every 5 minutes. The store's usage by kind is Python's
 `scadbuddy_store_bytes{kind}` and `scadbuddy_store_max_bytes`.
 
 ### The person class

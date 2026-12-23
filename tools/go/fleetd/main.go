@@ -434,7 +434,8 @@ func run(cfg config, stderr io.Writer) int {
 	// A session's files wait until core took its row (rep.Sent), so the first backfill sends
 	// no begin that core answers 404 unknown-session.
 	up := upload.New(client, m.ID, upload.Options{Rate: cfg.BackfillRate, CommitsPerMinute: cfg.BackfillCommits,
-		DoneFile: filepath.Join(cfg.StateDir, "uploads-done.json"), Known: rep.Sent, Rescan: scanner.FullNext})
+		DoneFile: filepath.Join(cfg.StateDir, "uploads-done.json"), Known: rep.Sent, Rescan: scanner.FullNext,
+		Wrote: tel.uploaded, Stands: tel.uploadsStand})
 	// The rotator runs beside the scan, so a rotation that waits on Claude Code's locks never
 	// holds up the registry. It gets each scan's rows, the newest only.
 	rows := make(chan []discover.Row, 1)
