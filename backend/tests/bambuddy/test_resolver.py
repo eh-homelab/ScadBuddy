@@ -650,19 +650,31 @@ class _Unused:
     """An early read of presets that fails the test if it is awaited."""
 
     def __await__(self) -> Generator[Any, None, dict[int, list[EffectivePreset]]]:
-        raise AssertionError("the early read of other spools was used")
+        raise AssertionError("an early read of other presets was used")
         yield
 
 
-@pytest.mark.parametrize("early_numbers", [[7, 9], []])
-async def test_early_presets_of_other_spools_are_not_used(early_numbers: list[int]) -> None:
+class _Answered[T]:
+    """An awaitable that answers ``value``, and may be left unawaited."""
+
+    def __init__(self, value: T) -> None:
+        self._value = value
+
+    def __await__(self) -> Generator[Any, None, T]:
+        return self._value
+        yield
+
+
+@pytest.mark.parametrize(
+    ("early_numbers", "early_model"), [([7, 9], "H2C"), ([], "H2C"), ([7], "H3C")]
+)
+async def test_early_presets_of_other_spools_or_another_model_are_not_used(
+    early_numbers: list[int], early_model: str
+) -> None:
     """#6611: the check's early read named other spools than the options (``[7, 9]``: a
-    spool the options lack; ``[]``: the inventory row was archived), so `resolve_plates`
-    reads the presets of its own spools and does not await the early read."""
-
-    async def numbering() -> list[int]:
-        return early_numbers
-
+    spool the options lack; ``[]``: the inventory row was archived), or read them for
+    another printer model, so `resolve_plates` reads the presets of its own spools for its
+    own model and does not await the early read."""
     reads = _Reads({7: [_preset("0.4", "GFSA00_22")]})
     (resolved,), errors = await resolve_plates(
         None,
@@ -672,7 +684,7 @@ async def test_early_presets_of_other_spools_are_not_used(early_numbers: list[in
         PrintChoices(nozzles=[NozzleChoice(size="0.4")]),
         recorded(),
         presets=reads,
-        early=(numbering(), _Unused()),
+        early=(_Answered(early_numbers), _Answered(early_model), _Unused()),
     )
     assert errors == [] and reads.asked == [[7]]
     assert resolved.filament_presets == [PresetRef(source="cloud", id="GFSA00_22")]
