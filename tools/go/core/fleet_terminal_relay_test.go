@@ -125,6 +125,50 @@ func TestRelayForwardsStream(t *testing.T) {
 	l.waitFor(`SELECT count(*) FROM fleet_terminals WHERE id = $1 AND close_reason = 'pane-gone'`, 1, open["terminal_id"])
 }
 
+func TestRelayForwardedStreamEndsWithRestartingWhenCoreStops(t *testing.T) {
+	l, s := newTerminals(t)
+	keys := relayKeys(nil)
+	// Pod 1, the stream's pod, as relayPod builds it, with its terminals in hand to stop.
+	listener := httptest.NewUnstartedServer(nil)
+	terms := fleet.NewTerminals(l.pool, nil, origins.FromEnv(l.pool, func(string) string { return "" }))
+	relay, err := fleet.NewPodRelay(keys, listener.Listener.Addr().String(), terms)
+	if err != nil {
+		t.Fatal(err)
+	}
+	terms.Relay = relay
+	listener.Config.Handler = relay.Handler()
+	listener.Config.ErrorLog = relay.ErrorLog()
+	listener.Listener = tls.NewListener(listener.Listener, relay.ServerTLS())
+	listener.Start()
+	t.Cleanup(listener.Close)
+	pod1 := l.pod(keys, terms)
+	pod2, _ := l.relayPod(keys)
+	// The control socket and the stream on pod 1, the browser on pod 2: pod 1 forwards the stream.
+	f := pod1.fleetd()
+	b := pod2.openTerminal(l.cookie, s)
+	expect(t, readState(t, b)["state"], "connecting")
+	open := f.next()
+	stream, res, err := f.dialStream(open["terminal_id"].(string), open["secret"].(string))
+	if err != nil {
+		t.Fatalf("the stream did not open: %v %v", err, res)
+	}
+	if err := stream.Write(waitCtx(t), websocket.MessageBinary, []byte(fleetdHello)); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, readState(t, b)["state"], "open")
+	expect(t, readBytes(t, b), fleetdHello)
+
+	// Pod 1 stops: fleetd's stream ends with 1000 restarting, the browser on pod 2 with restarting.
+	terms.Stop()
+	_, _, err = stream.Read(waitCtx(t))
+	var ce websocket.CloseError
+	if !errors.As(err, &ce) || ce.Code != websocket.StatusNormalClosure || ce.Reason != "restarting" {
+		t.Fatalf("the stream ended with %v, want 1000 restarting", err)
+	}
+	closedWith(t, b, "restarting")
+	l.waitFor(`SELECT count(*) FROM fleet_terminals WHERE id = $1 AND close_reason = 'restarting'`, 1, open["terminal_id"])
+}
+
 func TestRelayClosesAcrossPods(t *testing.T) {
 	l, s := newTerminals(t)
 	keys := relayKeys(nil)
