@@ -195,7 +195,8 @@ type Terminals struct {
 	// base ends at Stop: each open terminal then ends with restarting.
 	base context.Context
 	stop context.CancelFunc
-	// serving counts the browser sockets, each from its start to its end's record (Wait).
+	// serving counts the browser sockets, each from its start to its end's record, and the
+	// streams forwarded to another pod, each until both its sides are closed (Wait).
 	serving sync.WaitGroup
 
 	mu sync.Mutex
@@ -258,7 +259,8 @@ func (t *Terminals) Wait(ctx context.Context) error {
 	}
 }
 
-// serve counts a browser socket in serving, or answers false after Stop or Wait.
+// serve counts a browser socket or a forwarded stream in serving, or answers false after Stop
+// or Wait.
 func (t *Terminals) serve() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -681,6 +683,11 @@ func (t *Terminals) stream(w http.ResponseWriter, r *http.Request, p crud.Params
 	defer conn.CloseNow()
 	conn.SetReadLimit(streamMessageMax)
 	if pod != t.Relay.Self() {
+		if !t.serve() {
+			_ = conn.Close(websocket.StatusNormalClosure, "restarting")
+			return
+		}
+		defer t.serving.Done()
 		t.forward(ctx, conn, pod, id)
 		return
 	}

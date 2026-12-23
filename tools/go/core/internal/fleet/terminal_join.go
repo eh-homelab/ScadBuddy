@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -469,12 +470,16 @@ func (t *Terminals) forward(ctx context.Context, s *websocket.Conn, pod, id stri
 	defer b.CloseNow()
 	var wg sync.WaitGroup
 	ended := make(chan struct{}, 2)
+	// stopping is set before forward closes both sides itself, so a pipe passes no close on.
+	var stopping atomic.Bool
 	pipe := func(from, to *websocket.Conn) {
 		defer func() { ended <- struct{}{} }()
 		for {
 			kind, data, err := from.Read(ctx)
 			if err != nil {
-				_ = to.Close(forwardedClose(err))
+				if !stopping.Load() {
+					_ = to.Close(forwardedClose(err))
+				}
 				return
 			}
 			if writeMessage(ctx, to, kind, data) != nil {
@@ -491,8 +496,10 @@ func (t *Terminals) forward(ctx context.Context, s *websocket.Conn, pod, id stri
 	case <-ended:
 	case <-t.base.Done():
 		// This pod is stopping: both sides end with restarting, as a local terminal does.
-		_ = s.Close(websocket.StatusNormalClosure, "restarting")
+		stopping.Store(true)
+		// The browser's pod passes on a reason only from a close 4000 (streamReason).
 		_ = b.Close(statusTerminalFailed, "restarting")
+		_ = s.Close(websocket.StatusNormalClosure, "restarting")
 	}
 	stop()
 	_ = s.CloseNow()
