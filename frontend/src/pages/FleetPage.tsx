@@ -29,7 +29,7 @@ import { ContinueDialog, type ContinueAsk } from '../components/fleet/ContinueDi
 import { SessionFilters } from '../components/fleet/SessionFilters'
 import { ContinueButton, SessionRow } from '../components/fleet/SessionRow'
 import { ROW_ACTIONS } from '../components/fleet/rowActions'
-import { listOrder, matching, sessionState, stateCounts } from '../components/fleet/sessionList'
+import { listOrder, matching, SESSION_STATES, sessionState, STATE_LABEL, stateCounts } from '../components/fleet/sessionList'
 import { RescanControl } from '../components/fleet/RescanControl'
 import { FleetChat } from '../components/fleet/FleetChat'
 import { EndedSessions } from '../components/fleet/EndedSessions'
@@ -61,9 +61,9 @@ export const FLEET_POLL_MS = 30_000
  * machine's fleetd look at its logins again, and with the tmux settings on (#9413) "New session".
  *
  * The sessions (`SessionRow`) show what each is doing and where, what waits on the person first
- * (`listOrder`), and every row has its actions: "Terminal", "Type", "Continue", "Refresh" and
- * "Details". The search, the state and the machine picked are in the address (`q`, `state`,
- * `machine`). The page sends the continue (all live sessions, one machine's or one session), which
+ * (`listOrder`), and each row has the actions that apply to its session: "Terminal", "Type",
+ * "Continue", "Refresh" and "Details". The search, the state and the machine picked are in the
+ * address (`q`, `state`, `machine`). The page sends the continue (all live sessions, one machine's or one session), which
  * `ContinueDialog` confirms first; it shows only where a session is live, because the fleet tells no
  * session that is not live. A session's person edits or clears its summary on its row
  * (`SessionSummary`, #8613). Under them, `EndedSessions` (#11414) lists the ended ones, from core,
@@ -270,9 +270,9 @@ function SessionsArea({
   // A machine that left the list (its sessions ended) no longer filters.
   const chosen = machines.find((machine) => machine.id === params.get('machine'))?.id ?? null
   const found = matching(onMachine(page.sessions, chosen), text)
-  const states = stateCounts(found)
-  // Nor does a state no session is in any more.
-  const state = states.find((each) => each.state === params.get('state'))?.state ?? null
+  // A picked state no found session is in still filters and shows, so the list matches the address.
+  const state = SESSION_STATES.find((each) => each === params.get('state')) ?? null
+  const states = stateCounts(found, state)
   const shown = listOrder(state ? found.filter((session) => sessionState(session) === state) : found)
   const dirsOf = new Map(tmux?.spawn ? tmux.machines.map((machine) => [machine.machine_id, machine.dirs]) : [])
 
@@ -338,7 +338,9 @@ function SessionsArea({
               <p className="text-xs text-muted-foreground">No session shows its terminal here: typing into sessions is off (Settings, Administration: fleet_tmux_send).</p>
             )}
             {shown.length === 0 ? (
-              <p className="text-muted-foreground">No session matches “{text}”.</p>
+              <p className="text-muted-foreground">
+                {state && found.length > 0 ? `No session here is under “${STATE_LABEL[state]}” now.` : `No session matches “${text}”.`}
+              </p>
             ) : (
               <ul aria-label="Sessions" className="flex flex-col divide-y divide-line rounded-lg border border-line">
                 {shown.map((session) => (

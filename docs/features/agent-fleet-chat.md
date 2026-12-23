@@ -69,7 +69,7 @@ machine, and what it is doing. That comes from the `status` Claude Code writes i
 Any other status of a live session shows as "Live". The rows go in that order, "Needs you" first,
 then by name, so a row keeps its place while its session only reports again.
 
-Every row has its actions:
+Each row has the actions that apply to its session:
 
 - **Terminal** opens the session page at `?tab=terminal`. A session with no tmux pane, or on a machine
   the person may not command, says so there instead. While `fleet_tmux_send` is off, the list says once
@@ -84,7 +84,8 @@ Every row has its actions:
 
 The search, the state and the machine picked are in the address (`q`, `state`, `machine`), so they stay
 when the person comes back from a session's page. They cover the sessions the page has read
-(`SESSIONS_PAGE`, more with "Show more sessions").
+(`SESSIONS_PAGE`, more with "Show more sessions"). A picked state stays picked, with a count of 0, when no
+session is in it, so the list never shows sessions of another state in its place.
 
 ## How it works
 

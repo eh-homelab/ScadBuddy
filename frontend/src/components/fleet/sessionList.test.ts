@@ -32,6 +32,10 @@ describe('the session list', () => {
       { state: 'waiting', count: 1 },
       { state: 'idle', count: 2 },
     ])
+    expect(stateCounts([session('a', { status: 'idle' })], 'busy')).toEqual([
+      { state: 'busy', count: 0 },
+      { state: 'idle', count: 1 },
+    ])
   })
 
   it('finds a session by every word, in its name, repository, branch, machine, summary or id', () => {
