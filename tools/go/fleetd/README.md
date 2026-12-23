@@ -673,8 +673,9 @@ read (it logs "the rotator is off", and then that tmux commands are off for that
 §7.) While core's setting `fleet_tmux_terminal` allows it, a person can type into a session's
 tmux window from the session page (core's README). fleetd holds one WebSocket to core for this,
 the control socket (`GET …/machines/{machine_id}/terminal-control`, with the token), from its
-first scan on, and dials it again after it ends, 1 s later, doubling to 1 minute while the dial
-fails (`internal/terminal` `Run`). It carries JSON frames only: core's `open` (a terminal id, the
+first scan on, and dials it again after it ends: 1 s later, doubling up to 1 minute while each
+dial fails or its socket ends within a minute, and 1 s again after a socket that stayed open
+a minute or more (`internal/terminal` `Run`). It carries JSON frames only: core's `open` (a terminal id, the
 session, a one-time secret and the size) and `close`. For each `open`, fleetd:
 
 1. Finds the session's pane as a send does. It refuses a terminal id that is not a lower-case
@@ -700,8 +701,9 @@ stream's end, a refused stream dial and fleetd's stop each end the terminal: fle
 attach client and the viewer session, also when the `close` came while it made the viewer. When
 the session's window closes, the attach client exits, and fleetd closes the stream with 4000
 `pane-gone`. At start, after the first scan and unless `--no-tmux` is given, fleetd kills every `fleet-view-*` session on each
-tmux server a live session runs on, which a crash can leave behind. fleetd logs a terminal's id
-and how it ended, never its bytes, its history text or its secret.
+tmux server a live session runs on, which a crash can leave behind. Log lines carry the
+terminal id and the reason; they hold no terminal bytes, history text or secret. A history
+whose capture fails is answered with an empty text, so the page does not wait for it.
 
 ## What it writes
 

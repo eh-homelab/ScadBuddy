@@ -3,7 +3,8 @@ package terminal
 // This file is fleetd's half of a live terminal (#11247, spec 2026-12-21-fleet-live-terminal-design
 // §7): one control socket to core, which sends open and close, and per terminal a viewer session,
 // a tmux client attached to it in a PTY, and a stream socket that carries the PTY's bytes both
-// ways. No terminal byte, history text or secret goes into a log line or an error.
+// ways. Log lines and errors carry the terminal id and the reason; they hold no terminal bytes,
+// history text or secret.
 
 import (
 	"bytes"
@@ -68,7 +69,8 @@ type Options struct {
 	Tmux      tmux.Runner
 	// Rows are the live sessions of the last scan.
 	Rows func() []discover.Row
-	// Off (fleetd --no-tmux) refuses every terminal with reason tmux-off and runs no tmux.
+	// Off (fleetd --no-tmux) refuses every terminal with reason tmux-off and runs no tmux. A
+	// terminal id that is not a lower-case UUID is refused with tmux-failed first.
 	Off bool
 	// Attach starts a tmux client of the viewer session name in a PTY (AttachTmux unless a test
 	// sets it).
@@ -96,8 +98,8 @@ type runner struct {
 }
 
 // Run kills the viewer sessions a crash left on each tmux server of Rows(), then holds core's
-// control socket, dialed again with a backoff of backoffMin doubling to backoffMax, until ctx
-// ends. It returns once every terminal it opened has ended and its viewer is killed.
+// control socket until ctx ends. It dials it again after backoffMin, doubling up to backoffMax
+// while each dial fails or its socket ends within backoffMax. It returns once every terminal it opened has ended and its viewer is killed.
 func Run(ctx context.Context, o Options) {
 	if o.ProcRoot == "" {
 		o.ProcRoot = "/proc"
@@ -112,24 +114,31 @@ func Run(ctx context.Context, o Options) {
 	defer r.wg.Wait()
 	backoff := backoffMin
 	for {
-		connected, err := r.control(ctx)
+		held, err := r.control(ctx)
 		if ctx.Err() != nil {
 			return
 		}
-		if connected {
+		long := held >= backoffMax
+		if long {
 			backoff = backoffMin
 		}
 		slog.Info("fleetd: the live terminals' control socket ended; fleetd dials it again", "err", err, "in", backoff)
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(backoff):
+		case <-after(backoff):
 		}
-		if !connected {
+		if !long {
 			backoff = min(backoff*2, backoffMax)
 		}
 	}
 }
+
+// now and after are the clock of Run's backoff; a test sets them.
+var (
+	now   = time.Now
+	after = time.After
+)
 
 // killLeftovers runs KillLeftovers once on each tmux server a live session of Rows() runs on.
 func killLeftovers(ctx context.Context, o Options) {
@@ -149,12 +158,14 @@ func killLeftovers(ctx context.Context, o Options) {
 	}
 }
 
-// control holds one control socket until it ends. connected tells whether the dial succeeded.
-func (r *runner) control(ctx context.Context) (connected bool, err error) {
+// control holds one control socket until it ends, and answers how long it held it: 0 when the
+// dial failed.
+func (r *runner) control(ctx context.Context) (held time.Duration, err error) {
 	conn, err := r.o.Dial(ctx, "/machines/"+url.PathEscape(r.o.MachineID)+"/terminal-control", nil)
 	if err != nil {
-		return false, err
+		return 0, err
 	}
+	open := now()
 	defer conn.CloseNow()
 	conn.SetReadLimit(controlMessageMax)
 	slog.Info("fleetd: the live terminals' control socket is open")
@@ -162,7 +173,7 @@ func (r *runner) control(ctx context.Context) (connected bool, err error) {
 		// The read also answers core's pings.
 		typ, b, err := conn.Read(ctx)
 		if err != nil {
-			return true, err
+			return now().Sub(open), err
 		}
 		if typ != websocket.MessageText {
 			continue
@@ -357,6 +368,8 @@ func (r *runner) readStream(ctx context.Context, conn *websocket.Conn, p PTY, pa
 				if ctx.Err() != nil {
 					return "closed"
 				}
+				// The attach client is gone: core gets the reason before pump cancels.
+				_ = conn.Close(statusFailed, "pane-gone")
 				return "pane-gone"
 			}
 			continue
@@ -373,7 +386,9 @@ func (r *runner) readStream(ctx context.Context, conn *websocket.Conn, p PTY, pa
 		case "history":
 			out, err := History(ctx, r.o.Tmux, pane, max(1, min(f.Lines, historyLinesMax)))
 			if err != nil {
-				continue
+				// core passes on only a history frame with text: answer an empty one, so the
+				// page does not wait.
+				out = nil
 			}
 			if conn.Write(ctx, websocket.MessageText, historyAnswer(out)) != nil {
 				return "closed"

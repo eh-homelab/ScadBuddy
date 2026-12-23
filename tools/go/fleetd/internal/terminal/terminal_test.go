@@ -42,6 +42,8 @@ type fakeTmux struct {
 	calls   [][]string
 	seen    chan []string
 	capture []byte
+	// captureErr, when set, fails every capture-pane.
+	captureErr error
 	// block, when set, is called for a new-session before it answers.
 	block func(ctx context.Context) error
 }
@@ -52,7 +54,7 @@ func (f *fakeTmux) Run(ctx context.Context, _ []byte, args ...string) ([]byte, e
 	f.mu.Lock()
 	f.calls = append(f.calls, args)
 	block := f.block
-	capture := f.capture
+	capture, captureErr := f.capture, f.captureErr
 	f.mu.Unlock()
 	f.seen <- args
 	cmd := ""
@@ -71,7 +73,7 @@ func (f *fakeTmux) Run(ctx context.Context, _ []byte, args ...string) ([]byte, e
 			}
 		}
 	case "capture-pane":
-		return capture, nil
+		return capture, captureErr
 	}
 	return nil, nil
 }
@@ -110,9 +112,18 @@ func containsAll(args, want []string) bool {
 // fakePTY is the fleetd end of a net.Pipe; the test holds the other end.
 type fakePTY struct {
 	net.Conn
-	resized chan [2]int
-	once    sync.Once
-	closed  chan struct{}
+	// writeErr, when set, fails every Write: the attach client is gone.
+	writeErr error
+	resized  chan [2]int
+	once     sync.Once
+	closed   chan struct{}
+}
+
+func (p *fakePTY) Write(b []byte) (int, error) {
+	if p.writeErr != nil {
+		return 0, p.writeErr
+	}
+	return p.Conn.Write(b)
 }
 
 func (p *fakePTY) Resize(cols, rows int) error {
@@ -209,6 +220,8 @@ type harness struct {
 	attaches chan attached
 	control  *websocket.Conn
 	done     chan struct{}
+	// writeErr is each fake PTY's writeErr.
+	writeErr error
 	stop     context.CancelFunc
 }
 
@@ -231,7 +244,7 @@ func start(t *testing.T, rows []discover.Row, off bool, edit func(*harness)) *ha
 		ProcRoot:  procRoot(t, map[int]string{testPID: "/tmp/fake-tmux.sock"}),
 		Attach: func(_ context.Context, socket, name string, cols, rows int) (PTY, error) {
 			mine, peer := net.Pipe()
-			p := &fakePTY{Conn: mine, resized: make(chan [2]int, 8), closed: make(chan struct{})}
+			p := &fakePTY{Conn: mine, writeErr: h.writeErr, resized: make(chan [2]int, 8), closed: make(chan struct{})}
 			h.attaches <- attached{socket: socket, name: name, cols: cols, rows: rows, pty: p, peer: peer}
 			return p, nil
 		},
@@ -655,4 +668,128 @@ func TestAttachTmuxCloseEndsClient(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+}
+
+// A PTY write that fails first still closes the stream with the reason.
+func TestPaneGoneOnWriteClosesStream(t *testing.T) {
+	h := start(t, liveRows(), false, func(h *harness) { h.writeErr = io.ErrClosedPipe })
+	h.open(t, testTerminal)
+	a := h.attached(t)
+	s := h.stream(t)
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
+	defer cancel()
+	if err := s.conn.Write(ctx, websocket.MessageBinary, []byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	if code, reason := closedWith(t, s.conn); code != 4000 || reason != "pane-gone" {
+		t.Fatalf("closed %d %q", code, reason)
+	}
+	h.tmux.waitFor(t, "kill-session", "="+testViewer)
+	waitClosed(t, a.pty)
+}
+
+func TestHistoryFailureAnswersEmpty(t *testing.T) {
+	h := start(t, liveRows(), false, func(h *harness) { h.tmux.captureErr = errors.New("tmux capture-pane: exit status 1") })
+	h.open(t, testTerminal)
+	h.attached(t)
+	s := h.stream(t)
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
+	defer cancel()
+	if err := s.conn.Write(ctx, websocket.MessageText, []byte(`{"type":"history","lines":10}`)); err != nil {
+		t.Fatal(err)
+	}
+	typ, b, err := s.conn.Read(ctx)
+	if err != nil || typ != websocket.MessageText || string(b) != `{"type":"history","text":""}` {
+		t.Fatalf("answer %v %q, %v", typ, b, err)
+	}
+}
+
+// clock makes Run's backoff instant and records each wait; each now() is step later than the
+// one before.
+func clock(t *testing.T, step time.Duration) <-chan time.Duration {
+	t.Helper()
+	waits := make(chan time.Duration, 64)
+	var mu sync.Mutex
+	at := time.Unix(0, 0)
+	oldNow, oldAfter := now, after
+	now = func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		at = at.Add(step)
+		return at
+	}
+	after = func(d time.Duration) <-chan time.Time {
+		waits <- d
+		c := make(chan time.Time, 1)
+		c <- time.Time{}
+		return c
+	}
+	t.Cleanup(func() { now, after = oldNow, oldAfter })
+	return waits
+}
+
+func backoffs(t *testing.T, step time.Duration, n int) []time.Duration {
+	t.Helper()
+	waits := clock(t, step)
+	h := start(t, nil, false, nil)
+	_ = h.control.Close(websocket.StatusNormalClosure, "")
+	var got []time.Duration
+	for len(got) < n {
+		select {
+		case c := <-h.core.controls:
+			_ = c.Close(websocket.StatusNormalClosure, "")
+		case d := <-waits:
+			got = append(got, d)
+		case <-time.After(wait):
+			t.Fatalf("waits %v", got)
+		}
+	}
+	return got
+}
+
+// A control socket core accepts and drops at once is dialed again later each time.
+func TestControlBackoffGrowsWhileCoreDrops(t *testing.T) {
+	got := backoffs(t, time.Millisecond, 8)
+	want := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second,
+		16 * time.Second, 32 * time.Second, time.Minute, time.Minute}
+	if !slices.Equal(got, want) {
+		t.Fatalf("waits %v, want %v", got, want)
+	}
+}
+
+// A control socket held at least backoffMax starts the backoff again.
+func TestControlBackoffResetsAfterALongSocket(t *testing.T) {
+	got := backoffs(t, 2*backoffMax, 4)
+	for _, d := range got {
+		if d != backoffMin {
+			t.Fatalf("waits %v", got)
+		}
+	}
+}
+
+// A terminal outlives its control socket: a close on the next control socket ends it.
+func TestTerminalOutlivesControlSocket(t *testing.T) {
+	clock(t, time.Millisecond)
+	h := start(t, liveRows(), false, nil)
+	h.open(t, testTerminal)
+	a := h.attached(t)
+	s := h.stream(t)
+	_ = h.control.Close(websocket.StatusNormalClosure, "")
+	select {
+	case h.control = <-h.core.controls:
+	case <-time.After(wait):
+		t.Fatal("fleetd did not dial the control socket again")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
+	defer cancel()
+	if err := s.conn.Write(ctx, websocket.MessageBinary, []byte("ok")); err != nil {
+		t.Fatal(err)
+	}
+	got := make([]byte, 2)
+	if _, err := io.ReadFull(a.peer, got); err != nil || string(got) != "ok" {
+		t.Fatalf("PTY got %q, %v", got, err)
+	}
+	h.send(t, map[string]any{"type": "close", "terminal_id": testTerminal})
+	h.tmux.waitFor(t, "kill-session", "="+testViewer)
+	waitClosed(t, a.pty)
 }
