@@ -6,7 +6,7 @@ import { refusedForGood } from '../api/fleetTmux'
 import { resetRealtime } from '../lib/realtime'
 import { LAPTOP } from '../mocks/features/fleet'
 import { answerPush, endFleetSession, endedSession } from '../mocks/features/fleetArchive'
-import { FLEET_SESSION_ID, addFleetSessionEdit, appendFleetSessionEvents, growFleetSessionFile, notInTmux, setPendingChunks } from '../mocks/features/fleetSession'
+import { FLEET_SESSION_ID, addFleetSessionEdit, addFleetSessionFile, appendFleetSessionEvents, growFleetSessionFile, notInTmux, setPendingChunks } from '../mocks/features/fleetSession'
 import { notAPerson, paneCaptureViews, paneCaptures, putInTmux, refuseTmux, setFleetTmux, setPaneCapture, tmuxCommands } from '../mocks/features/fleetTmux'
 import { server } from '../mocks/server'
 import { renderPage } from '../test/utils'
@@ -144,6 +144,17 @@ it('lists the side files and shows a text file as text and a picture as a pictur
   expect(await screen.findByLabelText('The text of scratchpad/plan.md')).toHaveTextContent('1. Read the issue.')
   await user.click(within(files).getByRole('button', { name: /uploads\/0deb3e38-image\.png/ }))
   expect(screen.getByRole('img', { name: 'uploads/0deb3e38-image.png' })).toHaveAttribute('src', expect.stringContaining('/files/content?path=uploads%2F0deb3e38-image.png'))
+})
+
+it('counts the installed packages an older fleetd uploaded, and does not list them', async () => {
+  addFleetSessionFile('scratchpad/app/node_modules/left-pad/index.js')
+  addFleetSessionFile('scratchpad/node_modules/left-pad/index.js')
+  const { user } = open()
+  await user.click(await screen.findByRole('tab', { name: 'Files' }))
+  expect(await screen.findByText('2 files in node_modules are stored and not listed.')).toBeInTheDocument()
+  const files = screen.getByRole('list', { name: 'Session files' })
+  expect(within(files).getByRole('button', { name: /scratchpad\/plan\.md/ })).toBeInTheDocument()
+  expect(within(files).queryByRole('button', { name: /node_modules/ })).not.toBeInTheDocument()
 })
 
 it('shows the session’s context: machine, directory, branch, login and the config dir’s rotations', async () => {

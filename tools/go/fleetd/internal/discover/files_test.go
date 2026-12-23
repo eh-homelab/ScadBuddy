@@ -155,6 +155,31 @@ func noneOutside(t *testing.T, got Result) {
 	}
 }
 
+// Installed packages are left out at any depth, and are not counted as files core takes none
+// like; a file of that name is a file.
+func TestScanLeavesOutNodeModules(t *testing.T) {
+	s, tmp, _, _ := symlinkScan(t)
+	pad := filepath.Join(tmp, "-work", sessionLive, "scratchpad")
+	write(t, filepath.Join(pad, "app", "index.js"), "mine")
+	write(t, filepath.Join(pad, "node_modules", "left-pad", "index.js"), "theirs")
+	write(t, filepath.Join(pad, "app", "node_modules", "left-pad", "big.js"), strings.Repeat("x", 2048))
+	write(t, filepath.Join(pad, "notes", "node_modules"), "a file")
+	got := s.Scan(context.Background())
+	var pads []string
+	for _, f := range got.Files {
+		if strings.HasPrefix(f.Path, "scratchpad/") {
+			pads = append(pads, f.Path)
+		}
+	}
+	sort.Strings(pads)
+	if want := "scratchpad/app/index.js,scratchpad/notes/node_modules"; strings.Join(pads, ",") != want {
+		t.Fatalf("files %v, want %s", pads, want)
+	}
+	if n := got.Unsendable[sessionLive]; n != 0 {
+		t.Fatalf("%d unsendable files", n)
+	}
+}
+
 // A walk root that is a symlink (scratchpad, tasks, uploads/<session>) is not walked.
 func TestScanRefusesASymlinkedWalkRoot(t *testing.T) {
 	s, tmp, outside, cfg := symlinkScan(t)

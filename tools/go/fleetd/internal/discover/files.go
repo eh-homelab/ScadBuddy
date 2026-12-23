@@ -67,6 +67,9 @@ const (
 	tailMax = 64 << 10
 	// walkDepth bounds a scratchpad's, task dir's or upload dir's depth.
 	walkDepth = 8
+	// packagesDir is the dir a package manager installs a project's packages in: a walk leaves
+	// it out at any depth, since the packages can be installed again and are not the session's.
+	packagesDir = "node_modules"
 	// DefaultFullEvery is how often a scan reads every session under projects/, not only
 	// the live ones (about a second on a machine of some thousands of sessions, measured
 	// 2026-11-28).
@@ -433,7 +436,8 @@ func (s *Scanner) files(id string, live bool, p place) []File {
 
 // walk is the regular files under root, as <prefix>/<relative path>: root must be a dir and
 // not a symlink, no symlink under it is followed, nothing outside it is read, and a name core
-// would refuse and a file past FileMax are skipped. base is the checked dir above root from
+// would refuse and a file past FileMax are skipped. A packagesDir is left out and not counted as
+// unsendable. base is the checked dir above root from
 // which Open opens each file without following a symlink.
 func (s *Scanner) walk(id string, live bool, base, root, prefix string) []File {
 	var out []File
@@ -465,6 +469,9 @@ func (s *Scanner) walk(id string, live bool, base, root, prefix string) []File {
 			case st.Mode()&os.ModeSymlink != 0:
 				continue
 			case st.IsDir():
+				if name == packagesDir {
+					continue
+				}
 				if depth < walkDepth {
 					visit(path, rel+"/"+name, depth+1)
 				} else {
