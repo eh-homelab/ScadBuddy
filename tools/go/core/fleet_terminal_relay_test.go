@@ -1,21 +1,16 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"crypto/hmac"
 	"crypto/sha256"
-	"encoding/base64"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/coder/websocket"
 
@@ -69,19 +64,18 @@ func (l *logins) relayPod(keys *seal.Keys) (*logins, string) {
 	l.t.Helper()
 	listener := httptest.NewUnstartedServer(nil)
 	terms := fleet.NewTerminals(l.pool, nil, origins.FromEnv(l.pool, func(string) string { return "" }))
-	relay := fleet.NewPodRelay(keys, listener.Listener.Addr().String(), terms)
+	relay, err := fleet.NewPodRelay(keys, listener.Listener.Addr().String(), terms)
+	if err != nil {
+		l.t.Fatal(err)
+	}
 	terms.Relay = relay
 	listener.Config.Handler = relay.Handler()
+	listener.Config.ErrorLog = relay.ErrorLog()
+	// The relay listener's own TLS, as run serves it: not httptest's certificate.
+	listener.Listener = tls.NewListener(listener.Listener, relay.ServerTLS())
 	listener.Start()
 	l.t.Cleanup(listener.Close)
 	return l.pod(keys, terms), relay.Self()
-}
-
-// relayMAC is a RelayHeader value under key, as the relay's spec writes it.
-func relayMAC(key []byte, method, path string, expires int64) string {
-	m := hmac.New(sha256.New, key)
-	fmt.Fprintf(m, "%s\n%s\n%d", method, path, expires)
-	return strconv.FormatInt(expires, 10) + "." + base64.RawURLEncoding.EncodeToString(m.Sum(nil))
 }
 
 func TestRelayForwardsStream(t *testing.T) {
@@ -126,62 +120,23 @@ func TestRelayForwardsStream(t *testing.T) {
 	// The session's window closes: the browser on pod 2 gets pane-gone through pod 1.
 	go func() { _ = stream.Close(4000, "pane-gone") }()
 	closedWith(t, b, "pane-gone")
+	expect(t, f.next(), map[string]any{"type": "close", "terminal_id": open["terminal_id"]})
 	l.waitFor(`SELECT count(*) FROM fleet_terminals WHERE id = $1 AND close_reason = 'pane-gone'`, 1, open["terminal_id"])
 }
 
-func TestRelayRefusesBadMAC(t *testing.T) {
-	l, _ := newTerminals(t)
-	before := bytes.Repeat([]byte{7}, 32)
-	keys := relayKeys(before)
-	_, address := l.relayPod(keys)
-	current := keys.Derive(fleet.RelayKeyInfo)
-	previous := keys.DerivePrevious(fleet.RelayKeyInfo)
-	other := relayKeys(nil)
-	other.Current = seal.NewKEK(bytes.Repeat([]byte{9}, 32))
-	wrong := other.Derive(fleet.RelayKeyInfo)
-	now := time.Now().Unix()
-	openPath, joinPath := "/relay/open", "/relay/terminals/"+uuid()
-	body := `{"type":"open","terminal_id":"` + uuid() + `"}`
-
-	call := func(method, path, mac string) int {
-		t.Helper()
-		req, err := http.NewRequestWithContext(waitCtx(t), method, "http://"+address+path, strings.NewReader(body))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if mac != "" {
-			req.Header.Set(fleet.RelayHeader, mac)
-		}
-		res, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_ = res.Body.Close()
-		return res.StatusCode
-	}
-	for _, c := range []struct {
-		name, method, path, mac string
-	}{
-		{"no header", "POST", openPath, ""},
-		{"no header on a join", "GET", joinPath, ""},
-		{"a wrong key", "POST", openPath, relayMAC(wrong, "POST", openPath, now+20)},
-		{"an altered MAC", "POST", openPath, relayMAC(current, "POST", openPath, now+20) + "A"},
-		{"expired", "POST", openPath, relayMAC(current, "POST", openPath, now-60)},
-		{"too far ahead", "POST", openPath, relayMAC(current, "POST", openPath, now+3600)},
-		{"another path's", "POST", openPath, relayMAC(current, "POST", joinPath, now+20)},
-		{"another method's", "POST", openPath, relayMAC(current, "GET", openPath, now+20)},
-		{"the open's on a join", "GET", joinPath, relayMAC(current, "POST", openPath, now+20)},
-	} {
-		if got := call(c.method, c.path, c.mac); got != http.StatusForbidden {
-			t.Errorf("%s: %d, want 403", c.name, got)
-		}
-	}
-	// The current key and, during a rotation, the previous one pass: no terminal of that id waits.
-	for name, key := range map[string][]byte{"current": current, "previous": previous} {
-		if got := call("POST", openPath, relayMAC(key, "POST", openPath, now+20)); got != http.StatusNotFound {
-			t.Errorf("%s key: %d, want 404", name, got)
-		}
-	}
+func TestRelayClosesAcrossPods(t *testing.T) {
+	l, s := newTerminals(t)
+	keys := relayKeys(nil)
+	pod1, _ := l.relayPod(keys)
+	pod2, _ := l.relayPod(keys)
+	f := pod1.fleetd()
+	b := pod2.openTerminal(l.cookie, s)
+	expect(t, readState(t, b)["state"], "connecting")
+	open := f.next()
+	// The person closes the tab while fleetd builds the viewer: pod 2 relays the close to pod 1.
+	_ = b.Close(websocket.StatusNormalClosure, "")
+	expect(t, f.next(), map[string]any{"type": "close", "terminal_id": open["terminal_id"]})
+	l.waitFor(`SELECT count(*) FROM fleet_terminals WHERE id = $1 AND closed_at IS NOT NULL`, 1, open["terminal_id"])
 }
 
 func TestRelayOffClosesCrossPod(t *testing.T) {
@@ -224,6 +179,7 @@ func TestRelayEnv(t *testing.T) {
 		name, listen, addr string
 		keys               *seal.Keys
 		relay, fails       bool
+		unserved           bool
 	}{
 		{name: "neither", keys: keys},
 		{name: "both", listen: ":8091", addr: "10.0.0.7:8091", keys: keys, relay: true},
@@ -231,9 +187,13 @@ func TestRelayEnv(t *testing.T) {
 		{name: "the advertised address alone", addr: "10.0.0.7:8091", keys: keys, fails: true},
 		{name: "no KEK", listen: ":8091", addr: "10.0.0.7:8091", fails: true},
 		{name: "an address with no port", listen: ":8091", addr: "10.0.0.7", keys: keys, fails: true},
+		{name: "terminals not served", listen: ":8091", addr: "10.0.0.7:8091", keys: keys, unserved: true},
 	} {
 		env := map[string]string{relayListenVariable: c.listen, relayAddrVariable: c.addr}
-		terms, relay, listen, err := liveTerminals(nil, c.keys, func(name string) string { return env[name] })
+		terms, relay, listen, err := liveTerminals(nil, c.keys, func(name string) string { return env[name] }, !c.unserved)
+		if c.unserved {
+			c.listen = ""
+		}
 		switch {
 		case c.fails:
 			if err == nil {

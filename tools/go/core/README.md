@@ -921,8 +921,8 @@ Core checks each text frame from the browser and writes it again from its checke
 other text frame closes the browser's socket with 1008 (`bad-frame`). fleetd reports a failure
 to open by dialing the stream and closing it at once with status 4000 (`statusTerminalFailed`)
 and the reason as the close reason. A reason that does not match `reasonPattern` reads
-`tmux-failed`. At the end, core sends `close` on the control socket when the browser's pod holds
-that socket.
+`tmux-failed`. At the end, core sends `close` on the control socket, through the relay when
+another pod holds that socket (below).
 
 The gate runs at the open, once more before the first byte moves, and every `terminalRecheck`
 while the terminal is open:
@@ -946,31 +946,57 @@ The browser's pod writes its terminal's `seen_at` at each re-check. Each open cl
 terminal whose row went unseen for `terminalUnseen`, with `closed`: the pod that held it is gone,
 and the row would count against the limits.
 
-Across pods (spec §7.3): a pod that does not hold the machine's control socket posts the open to
-the pod that does. A pod that takes a stream for a browser on another pod dials that pod and joins
-the two sockets. Each pod serves this on its relay listener, which these settings configure,
-together and with the KEK (`SCADBUDDY_SECRET_KEY_FILE`):
+Across pods (spec §7.3): a pod that does not hold the machine's control socket posts the open,
+and at the end the close, to the pod that does. A pod that takes a stream for a browser on another
+pod dials that pod, joins the two sockets, and pings the joined socket every `controlPing`; a
+failed ping ends both. Each pod serves this on its relay listener, which these settings
+configure, together and with the KEK (`SCADBUDDY_SECRET_KEY_FILE`):
 
 - `SCADBUDDY_CORE_RELAY_LISTEN`: the address the relay listener binds.
 - `SCADBUDDY_CORE_RELAY_ADDR`: the `host:port` core's other pods reach it by (the pod's IP from
   the downward API). Each pod records it in `fleet_terminal_controls.pod` and
   `fleet_terminals.browser_pod`.
 
-The relay listener serves only `POST /relay/open` (body: the open frame) and `GET
-/relay/terminals/{terminal_id}` (WebSocket), never a router's routes. The ingress must not route
-it, and the network policy of eh-homelab/clusters#3182 must let core's pods reach each other on
-it. Each call carries `X-ScadBuddy-Relay: <expires unix>.<base64url HMAC-SHA256>` over
-`<method>\n<path>\n<expires unix>`, under the key that HKDF derives from the KEK with the info
-`RelayKeyInfo`. The sender signs with the current KEK's key, for `relayMACLife`. The receiver
-accepts the current KEK's key and, during a rotation, the previous one's
-(`seal.Keys.DerivePrevious`). It refuses with 403 a missing MAC, an expired one, one that expires
-more than `relayMACLife` and `relaySkew` ahead, and one of another method or path. A relayed open
-passes only for a terminal that is open and whose stream has not attached (else 404), and only on
-the pod that holds the machine's control socket (else 409). `relayWait` bounds the open's post
-and the dial of a joined stream. `main.go` `run` builds one `fleet.Terminals` for the process, which
-the main port's and the CRUD port's routers share. Without both settings, core starts no relay
-listener, and a terminal whose halves are on two pods closes with `relay-off`. One setting
-without the other, or without the KEK, stops the start.
+Core starts the relay listener only with the area `fleet-logins`, whose routes the terminals are.
+Without both settings, core starts no relay listener, and a terminal whose halves are on two pods
+closes with `relay-off`. One setting without the other, or without the KEK, stops the start.
+`main.go` `run` builds one `fleet.Terminals` for the process, which the main port's and the CRUD
+port's routers share.
+
+The relay listener serves only `POST /relay/open` (body: the open frame), `POST /relay/close`
+(body: the close frame) and `GET /relay/terminals/{terminal_id}` (WebSocket), never a router's
+routes (`terminal_relay.go` `Handler`). The ingress must not route it, and the network policy of
+eh-homelab/clusters#3182 must let core's pods reach each other on it.
+
+Mutual TLS (`terminal_relay_tls.go`): every call is TLS 1.3, `https://` or `wss://`, and both ends
+verify the other's certificate. Each pod derives the relay's CA from the KEK: the seed of its
+ed25519 key is HKDF of the KEK with the info `RelayCAInfo`, and its other fields are fixed, so
+every pod with the KEK makes the same CA and no CA is stored. At start each pod issues itself a
+leaf with a fresh ed25519 key under the current KEK's CA, for the host of
+`SCADBUDDY_CORE_RELAY_ADDR`, valid for `relayLeafLife` and issued again when less than
+`relayLeafRenew` is left. The listener asks each caller for a leaf, and the caller checks the
+listener's leaf against the host it dials. During a rotation a pod also trusts the CA of the
+previous KEK (`seal.Keys.DerivePrevious`). A pod that holds only the previous KEK does not trust
+the current one, so a terminal between such a pod and a pod on the current KEK fails until every
+pod holds the current KEK. The key exchange is `relayCurves`. A failed handshake is logged at
+most once each `relayRefusedLogEvery`.
+
+The MAC: each call carries `X-ScadBuddy-Relay: <expires unix>.<base64url HMAC-SHA256>` over
+`<method>\n<path>\n<destination>\n<expires unix>\n<hex SHA-256 of the body>`, where the
+destination is the receiving pod's relay address, under the key that HKDF derives from the KEK
+with the info `RelayKeyInfo`. The sender signs with the current KEK's key, for `relayMACLife`.
+The receiver reads the body (at most `smallBodyMax`), then checks the MAC over it with the current
+KEK's key and, during a rotation, the previous one's. It refuses with 403 a missing MAC, an
+expired one, one that expires more than `relayMACLife` and `relaySkew` ahead, one of another
+method, path, destination or body, and one it accepted before (it keeps each accepted MAC in
+memory until its expiry). It logs a refused call, with the caller's address, at most once each
+`relayRefusedLogEvery`.
+
+A relayed open passes only when its terminal is open and its stream has not attached, and its
+session and secret are the row's (else 404); its `cols` and `rows` are in the browser socket's
+range (else 400). A relayed close passes for a terminal that has a row (else 404). Each is written
+only on the pod that holds the machine's control socket (else 409). `relayWait` bounds each post
+and the dial of a joined stream.
 
 The audit action `fleet.tmux-terminal` records the open (`phase: open`) and the close (`phase:
 close`, the reason, the bytes each way as counts, the seconds open). Each names the terminal,

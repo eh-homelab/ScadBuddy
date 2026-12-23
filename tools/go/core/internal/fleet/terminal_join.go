@@ -59,6 +59,7 @@ func (t *Terminals) serveBrowser(ctx context.Context, b *websocket.Conn, o openi
 	var wg sync.WaitGroup
 	in := &browserIn{frames: make(chan browserFrame), quit: make(chan struct{})}
 	wg.Go(func() { readBrowser(ctx, b, in) })
+	term.control = pod
 	var stream *streamHalf
 	reason := "closed"
 	if err := writeFrame(ctx, b, stateFrame{Type: "state", State: "connecting"}); err == nil {
@@ -390,8 +391,8 @@ func (t *Terminals) callerLive(ctx context.Context, tx pgx.Tx, o opening) error 
 }
 
 // end closes the browser with state closed and reason, closes fleetd's stream, sends close on the
-// control socket (so fleetd ends a viewer it may still be building), waits for the goroutines,
-// then records the end and its audit.
+// control socket, here or through the Relay on the pod that holds it (so fleetd ends a viewer it
+// may still be building), waits for the goroutines, then records the end and its audit.
 func (t *Terminals) end(ctx context.Context, term *terminal, b *websocket.Conn, s *streamHalf, in *browserIn,
 	wg *sync.WaitGroup, reason string) {
 	ctx = context.WithoutCancel(ctx)
@@ -403,15 +404,20 @@ func (t *Terminals) end(ctx context.Context, term *terminal, b *websocket.Conn, 
 		_ = s.conn.Close(websocket.StatusNormalClosure, reason)
 		close(s.done)
 	}
-	if err := t.deliver(ctx, term.machine, closeFrame{Type: "close", TerminalID: term.id}); err != nil &&
-		!errors.Is(err, errNoControl) {
+	var err error
+	if term.control == t.Relay.Self() {
+		err = t.deliver(ctx, term.machine, closeFrame{Type: "close", TerminalID: term.id})
+	} else {
+		err = t.Relay.Close(ctx, term.control, term.id)
+	}
+	if err != nil && !errors.Is(err, errNoControl) && !errors.Is(err, errRelayOff) {
 		slog.WarnContext(ctx, "a terminal's close did not reach fleetd", "terminal_id", term.id)
 	}
 	wg.Wait()
 	write, cancel := context.WithTimeout(ctx, terminalWriteWait)
 	defer cancel()
 	now := t.Now()
-	err := pgx.BeginFunc(write, t.Pool, func(tx pgx.Tx) error {
+	err = pgx.BeginFunc(write, t.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(write, `UPDATE fleet_terminals SET closed_at = $2, close_reason = $3 WHERE id = $1`,
 			term.id, now, reason); err != nil {
 			return err
@@ -426,7 +432,7 @@ func (t *Terminals) end(ctx context.Context, term *terminal, b *websocket.Conn, 
 }
 
 // forward joins fleetd's stream s to the browser's half on another pod, through the Relay,
-// message by message, until one side ends. A close 4000 passes on with its reason when that
+// message by message, until one side ends or a ping of the joined socket fails. A close 4000 passes on with its reason when that
 // matches reasonPattern, else with tmux-failed; any other end passes on as a close 1000 with its
 // reason when that matches, else with closed.
 func (t *Terminals) forward(ctx context.Context, s *websocket.Conn, pod, id string) {
@@ -455,9 +461,13 @@ func (t *Terminals) forward(ctx context.Context, s *websocket.Conn, pod, id stri
 			}
 		}
 	}
+	pinging, stop := context.WithCancel(ctx)
+	defer stop()
 	wg.Go(func() { pipe(s, b) })
 	wg.Go(func() { pipe(b, s) })
+	wg.Go(func() { keepAlive(pinging, b) })
 	<-ended
+	stop()
 	_ = s.CloseNow()
 	_ = b.CloseNow()
 	wg.Wait()

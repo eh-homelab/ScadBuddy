@@ -4,9 +4,11 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"log/slog"
 	"maps"
 	"net"
@@ -349,7 +351,7 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	options = append(options, withStreams(stream))
 	// One process's live terminals (#11247), which both routers serve, and its relay to core's
 	// other pods.
-	terminals, relay, relayListen, err := liveTerminals(pool, keys, env)
+	terminals, relay, relayListen, err := liveTerminals(pool, keys, env, fleetLoginsArea)
 	if err != nil {
 		return err
 	}
@@ -400,12 +402,14 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 		}
 		servers[crudAddress] = tel.Server(front.CRUDOnly(crudRouter), untraced...)
 	}
+	var tlsFor map[string]secured
 	if relay != nil {
 		if _, taken := servers[relayListen]; taken {
 			return errors.New(relayListenVariable + " is the main or the CRUD address; the relay needs its own")
 		}
-		// The relay listener serves only the relay's own routes, never a router's.
-		servers[relayListen] = tel.Server(relay, untraced...)
+		// The relay listener serves only the relay's own routes, never a router's, over mutual TLS.
+		servers[relayListen] = tel.Server(relay.Handler(), untraced...)
+		tlsFor = map[string]secured{relayListen: {config: relay.ServerTLS(), errorLog: relay.ErrorLog()}}
 	}
 	// The history subscriber (#6949): every replica runs it, and one at a time applies.
 	go history.Run(ctx, pool, history.Options{})
@@ -612,7 +616,7 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	if fleetArea && temporal == nil {
 		slog.Warn("SCADBUDDY_TEMPORAL_ADDRESS is unset: a person's continue answers 503")
 	}
-	return serve(ctx, servers, func(drain context.Context) {
+	return serve(ctx, servers, tlsFor, func(drain context.Context) {
 		for _, stop := range stopWorkers {
 			stop(drain)
 		}
@@ -763,34 +767,44 @@ const (
 	relayAddrVariable = "SCADBUDDY_CORE_RELAY_ADDR"
 )
 
-// liveTerminals are the process's live terminals and, with SCADBUDDY_CORE_RELAY_LISTEN and
-// SCADBUDDY_CORE_RELAY_ADDR both set, its relay's handler and listen address. With neither, the
-// terminals are one pod's (a terminal whose halves are on two pods closes with relay-off); one
-// without the other, or a relay without the KEK it signs with, stops the start.
-func liveTerminals(pool *pgxpool.Pool, keys *seal.Keys, env func(string) string) (*fleet.Terminals, http.Handler, string, error) {
+// liveTerminals are the process's live terminals and, when it serves them (served: the area
+// fleet-logins) with SCADBUDDY_CORE_RELAY_LISTEN and SCADBUDDY_CORE_RELAY_ADDR both set, its relay
+// and the relay's listen address. With neither, the terminals are one pod's (a terminal whose
+// halves are on two pods closes with relay-off); one without the other, or a relay without the
+// KEK it signs with, stops the start.
+func liveTerminals(pool *pgxpool.Pool, keys *seal.Keys, env func(string) string, served bool) (*fleet.Terminals, *fleet.PodRelay, string, error) {
 	terminals := fleet.NewTerminals(pool, nil, origins.FromEnv(pool, env))
 	listen, addr := env(relayListenVariable), env(relayAddrVariable)
 	switch {
-	case listen == "" && addr == "":
+	case !served || listen == "" && addr == "":
 		return terminals, nil, "", nil
 	case listen == "" || addr == "":
 		return nil, nil, "", errors.New(relayListenVariable + " and " + relayAddrVariable + " are set together, or neither")
 	case keys == nil:
 		return nil, nil, "", errors.New("the terminal relay signs with the KEK: " + relayListenVariable + " needs " + seal.Variable)
 	}
-	if host, port, err := net.SplitHostPort(addr); err != nil || host == "" || port == "" {
-		return nil, nil, "", errors.New(relayAddrVariable + " is host:port")
+	relay, err := fleet.NewPodRelay(keys, addr, terminals)
+	if err != nil {
+		return nil, nil, "", fmt.Errorf("%s: %w", relayAddrVariable, err)
 	}
-	relay := fleet.NewPodRelay(keys, addr, terminals)
 	terminals.Relay = relay
-	return terminals, relay.Handler(), listen, nil
+	return terminals, relay, listen, nil
 }
 
-// serve serves each address's handler until ctx ends or one server fails. Then it drains
-// the servers and flushes the telemetry, both within shutdownTimeout.
-func serve(ctx context.Context, handlers map[string]http.Handler, flush func(context.Context)) error {
+// secured is a listener's TLS and its server's error log.
+type secured struct {
+	config   *tls.Config
+	errorLog *log.Logger
+}
+
+// serve serves each address's handler, over TLS where tlsFor names the address, until ctx ends
+// or one server fails. Then it drains the servers and flushes the telemetry, both within
+// shutdownTimeout.
+func serve(ctx context.Context, handlers map[string]http.Handler, tlsFor map[string]secured,
+	flush func(context.Context)) error {
 	// Every address is bound before any is served, so a failed bind leaves nothing running.
 	listeners := map[net.Listener]http.Handler{}
+	errorLogs := map[net.Listener]*log.Logger{}
 	for address, handler := range handlers {
 		listener, err := net.Listen("tcp", address)
 		if err != nil {
@@ -799,12 +813,16 @@ func serve(ctx context.Context, handlers map[string]http.Handler, flush func(con
 			}
 			return err
 		}
+		if secure, ok := tlsFor[address]; ok {
+			listener = tls.NewListener(listener, secure.config)
+			errorLogs[listener] = secure.errorLog
+		}
 		listeners[listener] = handler
 	}
 	failed := make(chan error, len(listeners))
 	var servers []*http.Server
 	for listener, handler := range listeners {
-		server := &http.Server{Handler: handler, ReadHeaderTimeout: 30 * time.Second}
+		server := &http.Server{Handler: handler, ReadHeaderTimeout: 30 * time.Second, ErrorLog: errorLogs[listener]}
 		servers = append(servers, server)
 		slog.Info("scadbuddy-core listens", "address", listener.Addr().String())
 		go func() { failed <- server.Serve(listener) }()

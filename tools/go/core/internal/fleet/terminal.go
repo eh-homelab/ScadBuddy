@@ -106,6 +106,9 @@ type Relay interface {
 	Self() string
 	// Open hands f to the pod that holds the machine's control socket.
 	Open(ctx context.Context, pod string, f openFrame) error
+	// Close hands a close of terminal terminalID to the pod that holds the machine's control
+	// socket.
+	Close(ctx context.Context, pod, terminalID string) error
 	// Join answers the browser's half of terminal terminalID, held by pod.
 	Join(ctx context.Context, pod, terminalID string) (*websocket.Conn, error)
 }
@@ -120,6 +123,8 @@ type localRelay struct{ self string }
 func (l localRelay) Self() string { return l.self }
 
 func (localRelay) Open(context.Context, string, openFrame) error { return errRelayOff }
+
+func (localRelay) Close(context.Context, string, string) error { return errRelayOff }
 
 func (localRelay) Join(context.Context, string, string) (*websocket.Conn, error) {
 	return nil, errRelayOff
@@ -232,8 +237,10 @@ type opening struct {
 type terminal struct {
 	opening
 	id, pane string
-	opened   time.Time
-	waiter   *waiter
+	// control is the pod that held the machine's control socket at the open.
+	control string
+	opened  time.Time
+	waiter  *waiter
 	// bytesIn and bytesOut count the terminal bytes from the browser and to it.
 	bytesIn, bytesOut atomic.Int64
 }
