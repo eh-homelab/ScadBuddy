@@ -492,7 +492,7 @@ func (t *Terminals) forward(ctx context.Context, s *websocket.Conn, pod, id stri
 	case <-t.base.Done():
 		// This pod is stopping: both sides end with restarting, as a local terminal does.
 		_ = s.Close(websocket.StatusNormalClosure, "restarting")
-		_ = b.Close(websocket.StatusNormalClosure, "restarting")
+		_ = b.Close(statusTerminalFailed, "restarting")
 	}
 	stop()
 	_ = s.CloseNow()
