@@ -171,12 +171,12 @@ from scadbuddy.bambuddy.process_overrides import (
 )
 from scadbuddy.bambuddy.projects import require_destination_folder
 from scadbuddy.bambuddy.resolver import (
-    ONE_EXTRUDER_MODELS,
     PRINTER_MODEL,
     PRINTER_MODELS,
     PrintChoices,
     Resolved,
     choice_errors,
+    has_one_extruder,
     process_preset_for,
     resolve,
     resolver_model,
@@ -1296,7 +1296,7 @@ class PrintCheck(BaseModel):
 
     errors: list[str] = Field(default_factory=list)
     #: Why the run would refuse to start a print on this printer whatever the choices
-    #: (:func:`lan_start_refusal`), else ``None``. Apart from ``errors``: the choices
+    #: (:func:`start_refusal`), else ``None``. Apart from ``errors``: the choices
     #: slice, so the background slice and a quote still work.
     start_refusal: str | None = None
     #: The trays that refuse the run as unknown spools (#7143): the ids the dialog links
@@ -1646,23 +1646,25 @@ def native_not_loaded(plan: FilamentPlan, printer_name: str | None) -> list[str]
     return [not_loaded_refusal(number, printer_name) for number in unheld_numbers(plan)]
 
 
-#: The models a sliced print cannot be started on over the LAN: the printer has to be told
-#: which tray and which hotend each filament uses, and those of the H3C's AMS-3H and its
-#: rack are not known here (`printers/ams_mapping.py`, `printers/nozzle_mapping.py` are the
-#: H2C's), so none is guessed. #10333 adds them, each confirmed on the printer.
-NO_LAN_START = frozenset({"H3C"})
+#: The models no print of a file ScadBuddy slices is started on, over the LAN or through
+#: Bambuddy. Over the LAN the printer has to be told which tray and which hotend each
+#: filament uses, and those of the H3C's AMS-3H and its rack are not known here
+#: (`printers/ams_mapping.py`, `printers/nozzle_mapping.py` are the H2C's), so none is
+#: guessed. Bambuddy picks them itself, untried on an H3C (2026-12-23). #10333 adds the
+#: start, confirmed on the printer.
+NO_START = frozenset({"H3C"})
 
 
-def lan_start_refusal(model: str | None, printer_name: str | None) -> str | None:
-    """Why a native run of a file ScadBuddy slices cannot be started on this printer, or
-    ``None``. Only the start: slicing, a quote and the printer export need no mapping."""
-    if resolver_model(model) not in NO_LAN_START:
+def start_refusal(model: str | None, printer_name: str | None) -> str | None:
+    """Why a run of a file ScadBuddy slices cannot be started on this printer, whichever
+    way it goes, or ``None``. Only the start: slicing, a quote and the printer export need
+    no mapping."""
+    if resolver_model(model) not in NO_START:
         return None
     name = printer_name or "this printer"
     return (
         f"ScadBuddy can slice for {name}, but can't start a print on a Bambu Lab "
-        f"{resolver_model(model)} yet: it can't tell the printer which AMS slot and hotend "
-        "each filament uses. Print it from Bambu Studio."
+        f"{resolver_model(model)} yet. Print it from Bambu Studio."
     )
 
 
@@ -2412,6 +2414,7 @@ async def check_print(
                     request.choices.nozzles,
                     request.choices.sides,
                     inventory=inventory,
+                    one_extruder=has_one_extruder(prepared.printer_model),
                 )
                 if laid_out
                 else None
@@ -2519,6 +2522,7 @@ async def check_print(
     )
     return PrintCheck(
         errors=[*errors, *repair_errors(repair), *tower_errors(tower)],
+        start_refusal=start_refusal(prepared.printer_model, prepared.printer_name),
         objects=objects,
         warnings=[
             *clearance,
@@ -2767,6 +2771,7 @@ async def _native_check(
                 request.choices.nozzles,
                 request.choices.sides,
                 inventory=inventory,
+                one_extruder=has_one_extruder(prepared.printer_model),
             )
             if laid_out
             else None
@@ -2853,7 +2858,7 @@ async def _native_check(
     )
     return PrintCheck(
         errors=[*errors, *repair_errors(repair), *tower_errors(tower)],
-        start_refusal=lan_start_refusal(prepared.printer_model, prepared.printer_name),
+        start_refusal=start_refusal(prepared.printer_model, prepared.printer_name),
         objects=objects,
         warnings=[
             *clearance,
@@ -3237,8 +3242,8 @@ def plan_warnings(
     if len(families) > 1:
         mix = f"This print mixes {', '.join(families[:-1])} and {families[-1]}."
         # "A nozzle of its own" holds for the H2C's two nozzles, and only where the plan
-        # puts each family on its own side: none unplaced, no side shared. A printer with
-        # one extruder (the H3C) has no plan (`plan_for`).
+        # puts each family on its own side: none unplaced, no side shared. A model of
+        # `ONE_EXTRUDER_MODELS` has no plan (`plan_for` ``one_extruder``).
         separate = None not in families_on and all(len(on) == 1 for on in families_on.values())
         found.append(
             FilamentWarning(
@@ -4979,6 +4984,7 @@ async def plan_run(
     choices = request.choices
     catalogue = await catalogue_for(None if native_run else client, native=profiles)
     model = resolver_model(prepared.printer_model)
+    one_extruder = has_one_extruder(prepared.printer_model)
     process = process_preset_for(choices, catalogue, model)
     # #717: a profile that cannot apply is skipped with a warning, never refused.
     # One read of the preset's values for the profiles and the supports (#2804 review).
@@ -5005,7 +5011,7 @@ async def plan_run(
     # A storefront price's slots have no spool: its choices name the sides the back
     # office would keep for spools of its filaments (#8100).
     nozzle_plan = (
-        stock_plan(printer_status, choices.nozzles, choices.sides)
+        stock_plan(printer_status, choices.nozzles, choices.sides, one_extruder=one_extruder)
         if slot_presets is not None and not request.filament_plan.slots
         else await plan_for(
             client,
@@ -5015,6 +5021,7 @@ async def plan_run(
             choices.nozzles,
             choices.sides,
             inventory=inventory,
+            one_extruder=one_extruder,
         )
     )
     # Never refused (#1899): a support setting that cannot be shaped is left out.
@@ -5075,11 +5082,9 @@ async def plan_run(
         nozzle_stats=(
             nozzle_plan.nozzle_stats(choices.nozzles)
             if nozzle_plan is not None
-            else slicer_nozzle_stats(printer_status, choices.nozzles)
+            else slicer_nozzle_stats(printer_status, choices.nozzles, one_extruder=one_extruder)
         ),
-        nozzle_volume_type=slicer_volume_types(
-            choices.nozzles, one_extruder=model in ONE_EXTRUDER_MODELS
-        ),
+        nozzle_volume_type=slicer_volume_types(choices.nozzles, one_extruder=one_extruder),
         chosen_colours=_chosen_colours(request.filament_plan, inventory, printer_status),
         filament_map=filament_map,
         # #5571: the same copy for the quote, the background slice and the print; with

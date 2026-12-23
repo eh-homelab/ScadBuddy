@@ -86,7 +86,12 @@ from scadbuddy.bambuddy.choices import PrinterOpening, opening_choices, printer_
 from scadbuddy.bambuddy.nozzle_plan import PlanInput, resting_side, stock_sides
 from scadbuddy.bambuddy.options import library_options_scope
 from scadbuddy.bambuddy.output_reader import TemplateSettings, read_template_settings
-from scadbuddy.bambuddy.resolver import PRINTER_MODEL, PrintChoices, resolver_model
+from scadbuddy.bambuddy.resolver import (
+    PRINTER_MODEL,
+    PrintChoices,
+    has_one_extruder,
+    resolver_model,
+)
 from scadbuddy.core.problems import ApiError
 from scadbuddy.filament.models import EffectivePreset
 from scadbuddy.filament.presets import preset_for
@@ -1276,7 +1281,16 @@ def plan_variant(
         )
         for slot, f in zip(slots, filaments, strict=True)
     ]
-    sides = stock_sides(printer.status, choices.nozzles, planned, choices.sides) or choices.sides
+    sides = (
+        stock_sides(
+            printer.status,
+            choices.nozzles,
+            planned,
+            choices.sides,
+            one_extruder=has_one_extruder(printer.model),
+        )
+        or choices.sides
+    )
     request = slice_request(profile, choices.model_copy(update={"sides": sides}), remembered)
     colours = (
         {}

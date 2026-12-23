@@ -1441,6 +1441,40 @@ def test_a_printer_of_another_model_is_a_422_before_anything_is_sliced(
     assert not sliced.called
 
 
+@respx.mock
+def test_an_h3c_starts_no_print_through_bambuddy(client: TestClient, model: str) -> None:
+    """As over the LAN (`test_hot_path_native.py`): the check holds Print apart from
+    ``errors``, and the run is refused before anything is uploaded."""
+    output_id = prepared(client, model)
+    upload = upload_route()
+    run_routes()
+    respx.get(f"{API}/printers/").mock(
+        return_value=httpx.Response(
+            200, json=[{"id": 1, "name": "Workshop", "model": "H3C", "is_active": True}]
+        )
+    )
+    presets = json.dumps(recording("slicer-presets-h2c.json")).replace("H2C", "H3C")
+    respx.get(f"{API}/slicer/presets").mock(
+        return_value=httpx.Response(200, json=json.loads(presets))
+    )
+    sliced = slice_routes()
+    refusal = (
+        "ScadBuddy can slice for Workshop, but can't start a print on a Bambu Lab H3C yet. "
+        "Print it from Bambu Studio."
+    )
+
+    check = client.post(f"/api/v1/print/outputs/{output_id}/check", json=body())
+    assert check.status_code == 200, check.text
+    assert check.json()["start_refusal"] == refusal
+
+    response = run_print(client, output_id, json=body())
+
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"] == refusal
+    assert not upload.called
+    assert not sliced.called
+
+
 # --- #768: the run does not check the mounted nozzles ------------------------------------
 #
 # Measured by the maintainer's test print, 2026-09-29: a two-colour print sliced for

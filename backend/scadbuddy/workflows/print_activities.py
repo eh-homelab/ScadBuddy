@@ -54,13 +54,13 @@ from scadbuddy.bambuddy.print_run import (
     asked_path_problem,
     ensured_route,
     finish_run,
-    lan_start_refusal,
     native_not_loaded,
     plan_run,
     prepare_run,
     queue_plate,
     resolve_project,
     run_route,
+    start_refusal,
 )
 from scadbuddy.bambuddy.print_source import (
     LibrarySource,
@@ -417,11 +417,11 @@ class PrintActivities:
                     # The row's own path is the LAN, but the stored backends are not the
                     # hot path's (D2): it prints through Bambuddy, as before Task 9.
                     checked = checked.model_copy(update={"path": "bambuddy"})
+                # Before the record and the slice, on either path.
+                refused = start_refusal(prepared.printer_model, prepared.printer_name)
+                if refused is not None and not source.is_sliced:
+                    raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, refused)
                 if checked.path == "native":
-                    # Before the record and the slice: the start would fail after both.
-                    refused = lan_start_refusal(prepared.printer_model, prepared.printer_name)
-                    if refused is not None and not source.is_sliced:
-                        raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, refused)
                     # Every plate and copy: the run starts each once the printer has
                     # finished the one before (#4541).
                     checked = checked.model_copy(update={"lan_start": True})

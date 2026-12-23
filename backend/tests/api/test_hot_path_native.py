@@ -31,6 +31,7 @@ from scadbuddy.bambuddy import preview, print_run
 from scadbuddy.bambuddy.catalogue import stop_refreshes
 from scadbuddy.bambuddy.filaments import gather_plate_options
 from scadbuddy.bambuddy.print_run import run_route
+from scadbuddy.bambuddy.print_source import OutputSource
 from scadbuddy.bambuddy.trays import tray_spool_id
 from scadbuddy.core.settings import Settings
 from scadbuddy.filament.component import FILAMENT, Filament
@@ -404,6 +405,14 @@ def test_an_h3c_slices_with_its_own_presets_and_starts_no_print(
     ]
     assert filament.spools.set_presets(spool.id, own, actor="test") is not None
     planned = _preview_plans(monkeypatch)
+    stated: list[dict[str, Any]] = []
+    file_to_print = OutputSource.file_to_print
+
+    async def stated_spy(self: OutputSource, *args: Any, **kwargs: Any) -> Any:
+        stated.append(kwargs)
+        return await file_to_print(self, *args, **kwargs)
+
+    monkeypatch.setattr(OutputSource, "file_to_print", stated_spy)
     output = make_output(native_app, model)
 
     choices = native_app.get(f"/api/v1/print/outputs/{output}/choices", params={"printer": row})
@@ -421,9 +430,8 @@ def test_an_h3c_slices_with_its_own_presets_and_starts_no_print(
     refusal = checked.json()["start_refusal"]
     assert (checked.json()["errors"], refusal) == (
         [],
-        "ScadBuddy can slice for Fake H3C, but can't start a print on a Bambu Lab H3C yet: it "
-        "can't tell the printer which AMS slot and hotend each filament uses. Print it from "
-        "Bambu Studio.",
+        "ScadBuddy can slice for Fake H3C, but can't start a print on a Bambu Lab H3C yet. "
+        "Print it from Bambu Studio.",
     )
 
     _preview(native_app, output, body)
@@ -433,6 +441,10 @@ def test_an_h3c_slices_with_its_own_presets_and_starts_no_print(
     assert plan.process_preset.id == "0.20mm Standard @BBL H3C"
     assert plan.filament_presets[0].id == "Generic PLA @BBL H3C"
     assert all(ref.id.endswith("@BBL H3C") for ref in plan.filament_presets)
+    # One entry each for the H3C's one extruder, though the report lists two nozzles.
+    keys = ("nozzle_volume_type", "nozzle_stats", "filament_map")
+    assert [stated[0][key] for key in keys] == [["Standard"], ["Standard#1"], None]
+    assert checked.json()["nozzle_plan"] is None
 
     started = native_app.post(f"/api/v1/print/outputs/{output}/run", json=body, headers=press())
     assert started.status_code == 422, started.text

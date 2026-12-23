@@ -65,6 +65,7 @@ __all__ = [
     "Resolved",
     "Tier",
     "choice_errors",
+    "has_one_extruder",
     "printer_preset_name",
     "resolve",
     "resolver_model",
@@ -117,6 +118,11 @@ def resolver_model(model: str | None) -> str:
     resolved, and what is only shown is drawn for the H2C."""
     key = model_key(model)
     return key if key in PRINTER_MODELS else PRINTER_MODEL
+
+
+def has_one_extruder(model: str | None) -> bool:
+    """Whether a printer's reported ``model`` is one of `ONE_EXTRUDER_MODELS`."""
+    return resolver_model(model) in ONE_EXTRUDER_MODELS
 
 
 def tiers_for(model: str) -> dict[str, dict[str, str]]:

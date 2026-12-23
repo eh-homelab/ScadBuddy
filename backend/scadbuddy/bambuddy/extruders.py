@@ -358,7 +358,7 @@ def _offered_side(status: PrinterStatus | None, nozzles: Sequence[NozzleChoice])
 
 
 def slicer_nozzle_stats(
-    status: PrinterStatus | None, nozzles: Sequence[NozzleChoice]
+    status: PrinterStatus | None, nozzles: Sequence[NozzleChoice], *, one_extruder: bool = False
 ) -> list[str] | None:
     """``extruder_nozzle_stats`` naming only the side that has a nozzle of the chosen
     size (#834), each side by the flow chosen for it (#484).
@@ -390,7 +390,15 @@ def slicer_nozzle_stats(
     keeps its own choice, and nothing is refused on the mounted nozzles (#768). A side
     the printer reports no size for counts as not having it; only the other side is
     then offered.
+
+    A printer with ``one_extruder`` (`resolver.ONE_EXTRUDER_MODELS`) has no side to offer:
+    one entry, its flow and one nozzle, whatever its status says. It replaces the entries a
+    file laid out for two extruders states, whose first can say "no nozzle": the slicer
+    reads an entry per extruder in order (``PrintConfig.cpp`` ``get_extruder_nozzle_stats``
+    at v02.09.02.65), so that would be the one extruder's.
     """
+    if one_extruder:
+        return [f"{VOLUME_TYPE[_flows(nozzles)[RIGHT]]}#1"]
     offer = _offer(status, nozzles)
     if offer is None:
         return None
@@ -415,11 +423,12 @@ def with_sides(options: FilamentOptions, status: PrinterStatus | None) -> Filame
 
 
 def _offered_sides(
-    status: PrinterStatus | None, nozzles: Sequence[NozzleChoice]
+    status: PrinterStatus | None, nozzles: Sequence[NozzleChoice], *, one_extruder: bool = False
 ) -> frozenset[int] | None:
     """:func:`_offer` as a set of sides, for the nozzle plan (#2166): ``None`` when it
-    leaves the slicer to choose."""
-    offer = _offer(status, nozzles)
+    leaves the slicer to choose, and for a printer with ``one_extruder``, which has no
+    sides, whatever nozzles its status lists."""
+    offer = None if one_extruder else _offer(status, nozzles)
     if offer is None:
         return None
     return frozenset({LEFT, RIGHT}) if offer == BOTH else frozenset({offer})
