@@ -89,7 +89,7 @@ func (s *Store) taskLabels(r *http.Request, d Device) (any, error) {
 		return nil, err
 	}
 	a := labelprint.NewAttempt(labelprint.SourcePhone, len(refs))
-	a.Principal = d.Owner
+	a.Principal = answerer(d)
 	a.Begin(labelprint.StepRender)
 	reply, err := s.python(r, d, t.ID, RouteLabels, http.MethodPost, "/api/v1/filament/labels",
 		"application/json", body)
