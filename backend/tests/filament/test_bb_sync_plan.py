@@ -39,6 +39,7 @@ from scadbuddy.filament.inventory import FilamentInventory
 from scadbuddy.filament.locations import LocationStore
 from scadbuddy.filament.metrics_store import MetricsSettings, MetricsStore
 from scadbuddy.filament.models import (
+    Effect,
     LocationCreate,
     LocationKind,
     LocationPatch,
@@ -492,6 +493,57 @@ def test_colours_compare_in_one_form(pg_pool: PgPool) -> None:
     (update,) = _plan(f, _snap([row | {"rgba": "11223344"}])).writes
     assert update.body == {"rgba": "AABBCC80"}
     assert update.hashes == {"rgba": field_hash("#AABBCC80")}
+
+
+def _effect(f: Filament, name: str) -> UUID:
+    rows = f.catalog.list("effects")
+    return next(r.id for r in rows if isinstance(r, Effect) and r.name == name)
+
+
+def test_an_effect_compares_in_bambuddys_form(pg_pool: PgPool) -> None:
+    """#11470: Bambuddy stores SB's ``Dual Color`` as ``dual-color``, so a full pass over a
+    row that holds it plans no write, and a changed effect goes in Bambuddy's form."""
+    f = _filament(pg_pool)
+    spool = _spool(f, _type(f))
+    f.spools.update(spool, SpoolPatch(effect_id=_effect(f, "Dual Color")), actor="person")
+    row = _matching(pg_pool, spool, 50) | {"effect_type": "dual-color"}
+    # A stored hash of the raw name plans no write either.
+    _link(pg_pool, spool, 50, pushed={"effect_type": field_hash("Dual Color")})
+    assert _plan(f, _snap([row])).writes == []
+    assert _plan(f, _snap([row], full=False)).writes == []
+    (update,) = _plan(f, _snap([row | {"effect_type": "silk"}])).writes
+    assert update.body == {"effect_type": "dual-color"}
+    assert update.hashes == {"effect_type": field_hash("dual-color")}
+
+
+def test_an_intent_adopts_a_spool_with_an_effect(pg_pool: PgPool) -> None:
+    """#11470: the row a lost create made holds the effect in Bambuddy's form, and is
+    adopted, not made again."""
+    f = _filament(pg_pool)
+    spool = _spool(f, _type(f))
+    f.spools.update(spool, SpoolPatch(effect_id=_effect(f, "Dual Color")), actor="person")
+    create = _only(_plan(f, _snap([])).writes, "create")
+    assert isinstance(create.body, dict)
+    made = (datetime.now(UTC) + timedelta(seconds=1)).replace(tzinfo=None).isoformat()
+    row = _row(60, **(create.body | {"effect_type": "dual-color", "created_at": made}))
+    later = _snap([row], read_at=datetime.now(UTC) + timedelta(minutes=1))
+    (write,) = _plan(f, later).writes
+    assert (write.op, write.bb_id, write.body) == ("update", 60, {})
+
+
+def test_a_location_with_no_identifier_clears_bambuddys(pg_pool: PgPool) -> None:
+    """#11470: Bambuddy ignores a null ``identifier`` and clears it on an empty one, so SB
+    sends an empty one, and the cleared row needs no more writes."""
+    f = _filament(pg_pool)
+    shelf = f.locations.create(LocationCreate(name="Shelf A", kind_id=_kind(f, "Shelf")))
+    with pg_pool.connection() as conn:
+        conn.execute("UPDATE filament_locations SET bb_location_id = 4 WHERE id = %s", (shelf.id,))
+    sync = SPOOLS.model_copy(update={"spools": "off", "locations": "sb_to_bb"})
+    bb = {"id": 4, "name": "Shelf A", "identifier": "L-65"}
+    (update,) = _plan(f, _snap([], locations=[bb]), sync).writes
+    assert (update.op, update.bb_id, update.body) == ("update", 4, {"identifier": ""})
+    assert update.hashes == {"identifier": field_hash(None)}
+    assert _plan(f, _snap([], locations=[bb | {"identifier": None}]), sync).writes == []
 
 
 def test_two_way_keeps_a_newer_bambuddy_edit(pg_pool: PgPool) -> None:

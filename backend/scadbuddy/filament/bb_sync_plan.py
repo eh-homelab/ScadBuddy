@@ -670,7 +670,8 @@ def compare_form(field: str, value: Any) -> Any:
 
 def body_value(field: str, value: Any) -> Any:
     """SB's ``value`` of ``field`` as Bambuddy takes it: JSON values, ``rgba`` as
-    ``RRGGBBAA`` without ``#``, ``extra_colors`` comma-joined the same way (Decision 14)."""
+    ``RRGGBBAA`` without ``#``, ``extra_colors`` comma-joined the same way (Decision 14),
+    ``effect_type`` in Bambuddy's own form (`seen_value`)."""
     if field == "rgba":
         colour = canonical_rgba(value)
         return None if colour is None else colour[1:]
@@ -678,6 +679,8 @@ def body_value(field: str, value: Any) -> Any:
         text = ",".join(value) if isinstance(value, list | tuple) else value
         colours = canonical_colours(text if isinstance(text, str) else None)
         return None if colours is None else ",".join(c[1:] for c in colours)
+    if field == "effect_type":
+        return seen_value(field, value)
     return json_form(value)
 
 
@@ -1136,7 +1139,7 @@ class _Planner:
                         item.sb_id,
                         "update",
                         item.bb_id,
-                        {n: item.body[n] for n in names},
+                        _update_body(kind, item, names),
                         {n: field_hash(item.desired[n]) for n in names},
                     )
                 continue
@@ -1190,7 +1193,7 @@ class _Planner:
                     item.sb_id,
                     "update",
                     found.id,
-                    {n: item.body[n] for n in names},
+                    _update_body(kind, item, names),
                     hashes,
                     intent=(kind, item.sb_id) not in self.intents,
                 )
@@ -1668,6 +1671,17 @@ def _seen_form(name: str, seen: Mapping[str, Any], k_profiles: Any) -> Any:
     if name != "k_profiles" and name not in seen:
         return UNSEEN
     return bb_form(name, seen, k_profiles)
+
+
+def _update_body(kind: Kind, item: _Item, names: Iterable[str]) -> dict[str, Any]:
+    """The fields ``names`` of ``item`` as Bambuddy's update of its row takes them. A
+    location's ``PATCH`` ignores a null ``identifier`` and clears it on an empty one
+    (``update_location``,
+    https://github.com/maziggy/bambuddy/blob/v1.3.1/backend/app/api/routes/inventory.py)."""
+    body = {n: item.body[n] for n in names}
+    if kind == "location" and "identifier" in body and body["identifier"] is None:
+        body["identifier"] = ""
+    return body
 
 
 def _row_form(name: str, value: Any) -> Any:
