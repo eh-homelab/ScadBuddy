@@ -925,9 +925,13 @@ jobs:
           echo "version=$version" | tee -a "$GITHUB_OUTPUT"
 
       # The build checks that the worker imports no Postgres code and that
-      # Playwright's full Chromium is installed. `type=gha` on a hosted runner
-      # only. Its own scope, which ci.yml's `profile-fetch-image` job reads and
-      # writes too, at mode=min (the repo's Actions cache is at its ceiling, #743).
+      # Playwright's full Chromium is installed.
+      #
+      # A GHCR registry cache, as the slicer's: mode=max keeps the
+      # `profile-fetch-venv` stage. A rebuilt venv has other bytes (its bytecode holds
+      # file times), so without that stage each publish would give the nodes a new
+      # layer of Python packages. This job is the cache's only writer; ci.yml's
+      # `profile-fetch-image` job only reads it.
       - name: Build and push
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
@@ -942,8 +946,8 @@ jobs:
             SCADBUDDY_REVISION=${{ github.sha }}
             SCADBUDDY_VERSION=${{ steps.label.outputs.version }}
           provenance: false
-          cache-from: type=gha,scope=profile-fetch
-          cache-to: type=gha,scope=profile-fetch,mode=min
+          cache-from: type=registry,ref=ghcr.io/eh-homelab/scadbuddy-profile-fetch:buildcache
+          cache-to: type=registry,ref=ghcr.io/eh-homelab/scadbuddy-profile-fetch:buildcache,mode=max,ignore-error=true
 
       - name: Report the published digest
         env:
