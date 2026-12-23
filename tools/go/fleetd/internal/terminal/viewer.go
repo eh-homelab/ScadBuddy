@@ -1,0 +1,113 @@
+// Package terminal builds what a live terminal needs on the machine: a tmux viewer session that
+// holds only the work session's window, so a browser attach sees and types into that window
+// without a change to the work session's own options.
+//
+// Measured with tmux 3.4 (2026-12-21, spec 2026-12-21-fleet-live-terminal-design §4): after
+// `link-window` the same window id is in the work session and in the viewer, `prefix` and
+// `mouse` set on the viewer leave the work session's values alone, and the viewer ends when its
+// one window ends. History comes from `capture-pane`, never copy mode, and fleetd never zooms.
+package terminal
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/tmux"
+)
+
+// viewerPrefix starts the name of every viewer session.
+const viewerPrefix = "fleet-view-"
+
+// ViewerName is the viewer session of a terminal: the first 12 hex digits of its id, dashes removed.
+func ViewerName(terminalID string) string {
+	id := strings.ReplaceAll(terminalID, "-", "")
+	if len(id) > 12 {
+		id = id[:12]
+	}
+	return viewerPrefix + id
+}
+
+// MakeViewer creates the viewer session name on p's server, sized cols by rows. It holds only
+// the window of pane p, and its prefix, prefix2 and mouse options are set. destroy-unattached is
+// not: tmux ends a detached session with that option at once, so AttachArgs sets it when a
+// client attaches. A failed call kills what it made.
+func MakeViewer(ctx context.Context, r tmux.Runner, p tmux.Pane, name string, cols, rows int) (err error) {
+	run := func(args ...string) ([]byte, error) {
+		return r.Run(ctx, nil, append([]string{"-S", p.Socket}, args...)...)
+	}
+	win, err := run("display-message", "-p", "-t", p.ID, "#{window_id}")
+	if err != nil {
+		return err
+	}
+	window := strings.TrimSpace(string(win))
+	if _, err := run("new-session", "-d", "-s", name, "-x", strconv.Itoa(cols), "-y", strconv.Itoa(rows), "sleep 2147483647"); err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			_, _ = run("kill-session", "-t", name)
+		}
+	}()
+	if _, err = run("link-window", "-s", window, "-t", name+":"); err != nil {
+		return err
+	}
+	if _, err = run("kill-window", "-t", name+":^"); err != nil {
+		return err
+	}
+	for _, o := range [][2]string{{"prefix", "None"}, {"prefix2", "None"}, {"mouse", "off"}} {
+		if _, err = run("set-option", "-t", name, o[0], o[1]); err != nil {
+			return fmt.Errorf("set %s: %w", o[0], err)
+		}
+	}
+	return nil
+}
+
+// AttachArgs are the tmux arguments a client runs to attach to the viewer session name. The
+// same command line sets destroy-unattached once the client is attached, so the session ends
+// with the client.
+func AttachArgs(socket, name string) []string {
+	return []string{"-S", socket, "attach-session", "-t", name, ";", "set-option", "-t", name, "destroy-unattached", "on"}
+}
+
+// KillViewer ends the viewer session name. A session already gone is not an error.
+func KillViewer(ctx context.Context, r tmux.Runner, socket, name string) error {
+	_, err := r.Run(ctx, nil, "-S", socket, "kill-session", "-t", name)
+	if err != nil && noSuch(err) {
+		return nil
+	}
+	return err
+}
+
+// KillLeftovers ends every viewer session on the server at socket, and no other session.
+func KillLeftovers(ctx context.Context, r tmux.Runner, socket string) error {
+	out, err := r.Run(ctx, nil, "-S", socket, "list-sessions", "-F", "#{session_name}")
+	if err != nil {
+		if noSuch(err) {
+			return nil
+		}
+		return err
+	}
+	for _, name := range strings.Split(string(out), "\n") {
+		if strings.HasPrefix(name, viewerPrefix) {
+			if err := KillViewer(ctx, r, socket, name); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// noSuch is tmux's answer for a session or server that is not there.
+func noSuch(err error) bool {
+	m := err.Error()
+	return strings.Contains(m, "can't find session") || strings.Contains(m, "no server running") ||
+		strings.Contains(m, "error connecting") || strings.Contains(m, "no current")
+}
+
+// History is the last lines lines of p's scrollback and screen, with the escape sequences that
+// colour them and wrapped lines joined.
+func History(ctx context.Context, r tmux.Runner, p tmux.Pane, lines int) ([]byte, error) {
+	return r.Run(ctx, nil, "-S", p.Socket, "capture-pane", "-p", "-e", "-J", "-S", "-"+strconv.Itoa(lines), "-t", p.ID)
+}
