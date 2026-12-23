@@ -369,6 +369,11 @@ jobs:
       - name: Test the camera inputs hash
         run: .github/scripts/camera-inputs.test.sh
 
+      # The version tag of the label print server's image: the next `1.0.N` only when
+      # the image's own files changed.
+      - name: Test the cups image version
+        run: .github/scripts/cups-version.test.sh
+
       # Runs deploy.reusable.yml's own wait step against a stub gh: an open
       # deploy PR lands before a newer deploy replaces it (#5168).
       - name: Test the deploy PR wait
