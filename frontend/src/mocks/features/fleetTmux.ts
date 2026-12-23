@@ -19,8 +19,10 @@ import { BUILDER, FLEET_ROTATIONS, FLEET_SESSIONS, LAPTOP } from './fleet'
  * gates it, on `fleet_tmux_terminal`: a refusal is `state closed` with core's reason. An open
  * terminal echoes each binary frame back and answers `history` with `terminalHistory`'s text
  * (`HISTORY_TEXT` by default). `terminalInput()` is the keys it got, decoded; `terminalOpens()` the
- * socket URLs; `closeTerminal(reason)` closes every open one as core does;
- * `dropTerminal(code, reason)` closes them with no `state` frame.
+ * socket URLs; `terminalResizes()` the `resize` frames; `closeTerminal(reason)` closes every open
+ * one as core does; `dropTerminal(code, reason)` closes them with no `state` frame;
+ * `writeTerminal(text)` sends text to them as terminal bytes and `sendTerminalText(text)` as a text
+ * frame.
  */
 
 const PANE_SESSION = FLEET_SESSIONS[0]!.session_id
@@ -112,6 +114,16 @@ export function closeTerminal(reason: string) {
     client.close(1000, reason)
   }
   terminals.clear()
+}
+
+/** Sends `text` to every open terminal as binary, as fleetd's pane output. */
+export function writeTerminal(text: string) {
+  for (const client of terminals) client.send(Uint8Array.from(new TextEncoder().encode(text)))
+}
+
+/** Sends `text` to every open terminal as one text frame, as it is. */
+export function sendTerminalText(text: string) {
+  for (const client of terminals) client.send(text)
 }
 
 /** Closes every open terminal with `code` and `reason` and no `state` frame. */

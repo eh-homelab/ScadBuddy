@@ -2,15 +2,8 @@ import { ArrowDownIcon, ArrowLeftIcon, ArrowRightIcon, ArrowUpIcon, ClipboardPas
 import { Button } from '@/components/ui/button'
 import { Toggle } from '@/components/ui/toggle'
 
-/** What each key of the bar sends, as a terminal sends it in normal cursor mode. */
-const KEY_BYTES = {
-  Esc: '\x1b',
-  Tab: '\t',
-  Up: '\x1b[A',
-  Down: '\x1b[B',
-  Right: '\x1b[C',
-  Left: '\x1b[D',
-} as const
+/** A key of the bar; the caller turns it into bytes. */
+export type BarKey = 'Esc' | 'Tab' | 'Up' | 'Down' | 'Right' | 'Left'
 
 const ARROWS = [
   { name: 'Left', icon: ArrowLeftIcon },
@@ -21,7 +14,7 @@ const ARROWS = [
 
 /**
  * #11247 — the keys a touch screen's keyboard lacks: Esc, Ctrl (held for the next key), Tab, the
- * arrows and paste. `onKey` gets a key's bytes; Ctrl is the caller's state, which the next typed
+ * arrows and paste. `onKey` gets the key; Ctrl is the caller's state, which the next typed
  * character clears.
  */
 export function TerminalKeys({
@@ -33,24 +26,24 @@ export function TerminalKeys({
 }: {
   ctrl: boolean
   onCtrl: (held: boolean) => void
-  onKey: (bytes: string) => void
+  onKey: (key: BarKey) => void
   onPaste: () => void
   disabled: boolean
 }) {
   return (
-    <div role="toolbar" aria-label="Keys" className="flex flex-wrap items-center gap-1.5">
-      <Button type="button" variant="outline" size="sm" className="font-mono" disabled={disabled} onClick={() => onKey(KEY_BYTES.Esc)}>
+    <div role="group" aria-label="Keys" className="flex flex-wrap items-center gap-1.5">
+      <Button type="button" variant="outline" size="sm" className="font-mono" disabled={disabled} onClick={() => onKey('Esc')}>
         Esc
       </Button>
       <Toggle variant="outline" size="sm" className="font-mono" disabled={disabled} pressed={ctrl} onPressedChange={onCtrl}>
         Ctrl
       </Toggle>
-      <Button type="button" variant="outline" size="sm" className="font-mono" disabled={disabled} onClick={() => onKey(KEY_BYTES.Tab)}>
+      <Button type="button" variant="outline" size="sm" className="font-mono" disabled={disabled} onClick={() => onKey('Tab')}>
         Tab
       </Button>
       <span className="flex gap-1">
         {ARROWS.map(({ name, icon: Icon }) => (
-          <Button key={name} type="button" variant="outline" size="icon-sm" aria-label={name} disabled={disabled} onClick={() => onKey(KEY_BYTES[name])}>
+          <Button key={name} type="button" variant="outline" size="icon-sm" aria-label={name} disabled={disabled} onClick={() => onKey(name)}>
             <Icon aria-hidden="true" />
           </Button>
         ))}

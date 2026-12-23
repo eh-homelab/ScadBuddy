@@ -10,10 +10,13 @@ import {
   dropTerminal,
   putInTmux,
   refuseTmux,
+  sendTerminalText,
   setFleetTmux,
   terminalHistory,
   terminalInput,
   terminalOpens,
+  terminalResizes,
+  writeTerminal,
 } from '../../../mocks/features/fleetTmux'
 import { renderPage } from '../../../test/utils'
 import { LiveTerminal } from './LiveTerminal'
@@ -56,6 +59,9 @@ it('says when it is live, and sends each typed key to the session as binary', as
   expect(Number(opened.searchParams.get('cols'))).toBeGreaterThan(0)
   expect(Number(opened.searchParams.get('rows'))).toBeGreaterThan(0)
 
+  // The size goes again once core says the terminal is open, so a change while it connected is not lost.
+  expect(terminalResizes()).toEqual([{ cols: Number(opened.searchParams.get('cols')), rows: Number(opened.searchParams.get('rows')) }])
+
   await user.click(within(region()).getByRole('textbox'))
   await user.keyboard('ls')
   await waitFor(() => expect(keysTyped()).toBe('ls'))
@@ -76,12 +82,24 @@ it('says why the terminal closed, and connects again only on Reconnect', async (
   expect(terminalOpens()).toHaveLength(2)
 })
 
-it('names each refusal core sends', async () => {
-  setFleetTmux({ terminal: true })
-  putInTmux(FLEET_SESSION_ID)
-  refuseTmux()
-  renderPage(<LiveTerminal sessionId={FLEET_SESSION_ID} host={host} />)
-  expect(await screen.findByText('The person who asked may no longer give this machine tmux commands')).toBeInTheDocument()
+it.each([
+  { reason: 'tmux-off', setUp: () => putInTmux(FLEET_SESSION_ID), text: 'Tmux commands are off on the machine or in Settings' },
+  {
+    reason: 'tmux-not-allowed',
+    setUp: () => (setFleetTmux({ terminal: true }), putInTmux(FLEET_SESSION_ID), refuseTmux()),
+    text: 'The person who asked may no longer give this machine tmux commands',
+  },
+  { reason: 'not-in-tmux', setUp: () => setFleetTmux({ terminal: true }), text: 'The session is not in a tmux pane' },
+  {
+    reason: 'unknown-session',
+    setUp: () => setFleetTmux({ terminal: true }),
+    machineId: 'not-a-machine',
+    text: 'The session has no record on this machine',
+  },
+])('names the refusal $reason', async ({ setUp, machineId, text }) => {
+  setUp()
+  renderPage(<LiveTerminal sessionId={FLEET_SESSION_ID} host={{ ...host, machine_id: machineId ?? host.machine_id }} />)
+  expect(await screen.findByText(text)).toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'Reconnect' })).toBeInTheDocument()
 })
 
@@ -90,6 +108,15 @@ it('names a close that came with no state frame', async () => {
   await live()
   act(() => dropTerminal(1008, 'bad-frame'))
   expect(await screen.findByText('The page sent a message the server did not take')).toBeInTheDocument()
+})
+
+it('says when core sends a text frame that is not JSON, and stays closed', async () => {
+  mount()
+  await live()
+  act(() => sendTerminalText('not json'))
+  expect(await screen.findByText('The server sent a message the page could not read')).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Reconnect' })).toBeInTheDocument()
+  expect(terminalOpens()).toHaveLength(1)
 })
 
 it('shows the pane’s history read-only, with its colors', async () => {
@@ -116,14 +143,14 @@ it('says when fleetd could not read the history', async () => {
 it('shows no key bar where the pointer is fine', async () => {
   mount()
   await live()
-  expect(screen.queryByRole('toolbar', { name: 'Keys' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('group', { name: 'Keys' })).not.toBeInTheDocument()
 })
 
 it('adds Esc, Ctrl, Tab and the arrows on a touch screen', async () => {
   touchScreen()
   const { user } = mount()
   await live()
-  const keys = screen.getByRole('toolbar', { name: 'Keys' })
+  const keys = screen.getByRole('group', { name: 'Keys' })
   await user.click(within(keys).getByRole('button', { name: 'Esc' }))
   await waitFor(() => expect(keysTyped()).toBe('\x1b'))
 
@@ -141,4 +168,16 @@ it('adds Esc, Ctrl, Tab and the arrows on a touch screen', async () => {
   await navigator.clipboard.writeText('echo hi')
   await user.click(within(keys).getByRole('button', { name: 'Paste' }))
   await waitFor(() => expect(keysTyped()).toBe('\x1b\x03\t\x1b[A\x1b[B\x1b[C\x1b[Decho hi'))
+})
+
+it('sends the arrows in application cursor mode once the session sets it', async () => {
+  touchScreen()
+  const { user } = mount()
+  await live()
+  // DECCKM on, then a mark to wait for: the terminal has parsed the mode once the mark is drawn.
+  act(() => writeTerminal('\x1b[?1hready'))
+  await waitFor(() => expect(region().querySelector('.xterm-rows')).toHaveTextContent('ready'))
+  const keys = screen.getByRole('group', { name: 'Keys' })
+  for (const name of ['Up', 'Down', 'Right', 'Left']) await user.click(within(keys).getByRole('button', { name }))
+  await waitFor(() => expect(keysTyped()).toBe('\x1bOA\x1bOB\x1bOC\x1bOD'))
 })

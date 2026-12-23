@@ -41,7 +41,7 @@ tabs:
     addon, over core's WebSocket `GET /api/v1/fleet/sessions/{session_id}/terminal` on the page's
     own origin (`api/fleetTerminal.ts` `terminalURL`). Keys go to the session as typed, as binary
     messages, and the bytes that come back are drawn as they come. The terminal takes the size of
-    the tab and sends a `resize` frame when it changes. One status line follows core's `state`
+    the tab and sends a `resize` frame when it changes and once core says the terminal is open. One status line follows core's `state`
     frames: connecting, waiting for fleetd to attach the pane, live, or closed with core's reason
     (`TmuxControls.tsx` `REASON_TEXT`: the pane gone, the machine offline, idle, a limit, the
     setting off, another person's machine). A closed terminal stays closed until the person

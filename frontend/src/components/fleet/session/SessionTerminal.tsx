@@ -1,13 +1,16 @@
-import { useEffect, useMemo, useState } from 'react'
+import { Suspense, useEffect, useMemo, useState } from 'react'
 import { ApiError } from '../../../api/client'
 import type { SessionHost } from '../../../api/fleetSession'
 import { captureFleetPane, refusedForGood, type PaneView } from '../../../api/fleetTmux'
 import { formatFullTime, timeAgo } from '../../../lib/format'
+import { lazyRetry } from '../../../lib/lazyRetry'
 import { cn } from '@/lib/utils'
 import { REASON_TEXT } from '../TmuxControls'
 import type { SessionTmux } from './SessionContext'
 import { cssOf, parseAnsi } from './ansi'
-import { LiveTerminal } from './LiveTerminal'
+
+/** The live terminal and xterm.js load only where the tab shows one. */
+const LiveTerminal = lazyRetry(async () => ({ default: (await import('./LiveTerminal')).LiveTerminal }))
 
 /** How soon the view reads the pane again after each answer. */
 export const PANE_POLL_MS = 2_000
@@ -57,7 +60,15 @@ function HostTerminal({ sessionId, host, tmux }: { sessionId: string; host: Sess
       ) : blocked !== undefined ? (
         <p className="text-sm text-muted-foreground">{blocked}</p>
       ) : tmux.tmux?.terminal ? (
-        <LiveTerminal sessionId={sessionId} host={host} />
+        <Suspense
+          fallback={
+            <p role="status" className="text-sm text-muted-foreground">
+              Loading the terminal
+            </p>
+          }
+        >
+          <LiveTerminal key={`${sessionId}:${host.machine_id}`} sessionId={sessionId} host={host} />
+        </Suspense>
       ) : (
         <>
           <p className="text-sm text-muted-foreground">The live terminal is off (Settings, Administration: fleet_tmux_terminal), so this view is read-only.</p>

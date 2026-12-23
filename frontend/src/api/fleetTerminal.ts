@@ -2,8 +2,9 @@
  * #11247 — a live terminal on a session's tmux window: core's WebSocket
  * `GET /api/v1/fleet/sessions/{session_id}/terminal` (`tools/go/core/internal/fleet/terminal.go`).
  * Python does not serve it, so it is not in `schema.d.ts`. Binary messages are the terminal's
- * bytes, both ways; text messages are the JSON frames below. Core refuses a caller that is not a
- * person before the upgrade; every other refusal is a `state` `closed` frame with its reason.
+ * bytes, both ways; text messages are the JSON frames below. Core refuses, before the upgrade, a
+ * caller that is not a person and a page on another origin; every other refusal is a `state`
+ * `closed` frame with its reason.
  */
 
 /** The most scrollback lines a `history` frame may ask for: core's `historyLinesMax`. */

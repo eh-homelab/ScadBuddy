@@ -12,7 +12,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { cn } from '@/lib/utils'
 import { REASON_TEXT } from '../TmuxControls'
 import { cssOf, parseAnsi } from './ansi'
-import { TerminalKeys } from './TerminalKeys'
+import { TerminalKeys, type BarKey } from './TerminalKeys'
 
 /** The terminal's colors, as the read-only capture draws them. */
 const TERMINAL_BG = '#1e1e1e'
@@ -22,7 +22,10 @@ const terminalColors = { '--terminal-bg': TERMINAL_BG, '--terminal-fg': TERMINAL
 /**
  * Where the socket is. `dialing`: no frame from core yet. `connecting`: core waits for fleetd to
  * attach the pane. `closed`: core's reason, or the close's code when core sent none.
+ * `UNREADABLE` is the page's own reason: core sent a text frame that is not JSON.
  */
+const UNREADABLE = 'unreadable-frame'
+
 type Phase = { phase: 'dialing' | 'connecting' | 'open' } | { phase: 'closed'; reason?: string; code?: number }
 
 /** Sends `bytes` as one binary message while the socket is open. */
@@ -46,6 +49,21 @@ function withCtrl(data: string): string | undefined {
   return code >= 0x40 && code <= 0x5f ? String.fromCharCode(code & 0x1f) : undefined
 }
 
+/**
+ * What a key of the key bar sends. The arrows follow the cursor key mode the session set
+ * (DECCKM): `ESC O` in application mode, `ESC [` otherwise, as a keyboard's arrows do.
+ */
+function keyBytes(key: BarKey, applicationCursor: boolean): string {
+  switch (key) {
+    case 'Esc':
+      return '\x1b'
+    case 'Tab':
+      return '\t'
+    default:
+      return (applicationCursor ? '\x1bO' : '\x1b[') + { Up: 'A', Down: 'B', Right: 'C', Left: 'D' }[key]
+  }
+}
+
 const capitalized = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
 
 function statusOf(status: Phase, hostname: string): { text: string; tone: 'quiet' | 'ok' | 'warn' } {
@@ -57,6 +75,7 @@ function statusOf(status: Phase, hostname: string): { text: string; tone: 'quiet
     case 'open':
       return { text: 'Live: what you type goes to the session', tone: 'ok' }
     case 'closed':
+      if (status.reason === UNREADABLE) return { text: 'The server sent a message the page could not read', tone: 'warn' }
       if (status.reason) return { text: capitalized(REASON_TEXT[status.reason] ?? status.reason), tone: 'warn' }
       return { text: status.code === 1000 ? 'The terminal closed' : `The connection closed (code ${status.code ?? 'unknown'})`, tone: 'warn' }
   }
@@ -108,9 +127,18 @@ export function LiveTerminal({ sessionId, host }: { sessionId: string; host: Ses
       sendBytes(socketRef.current, bytes)
     })
     const resized = term.onResize(({ cols, rows }) => sendFrame(socketRef.current, { type: 'resize', cols, rows }))
-    const observer = new ResizeObserver(() => fit.fit())
+    // One fit per animation frame, however many size changes the frame saw.
+    let frame = 0
+    const observer = new ResizeObserver(() => {
+      if (frame === 0)
+        frame = requestAnimationFrame(() => {
+          frame = 0
+          fit.fit()
+        })
+    })
     observer.observe(container)
     return () => {
+      cancelAnimationFrame(frame)
       observer.disconnect()
       typed.dispose()
       resized.dispose()
@@ -129,10 +157,22 @@ export function LiveTerminal({ sessionId, host }: { sessionId: string; host: Ses
         term.write(new Uint8Array(event.data))
         return
       }
-      const frame = JSON.parse(event.data) as TerminalFrame
+      let frame: TerminalFrame
+      try {
+        frame = JSON.parse(event.data) as TerminalFrame
+      } catch {
+        setStatus({ phase: 'closed', reason: UNREADABLE })
+        socket.close()
+        return
+      }
       if (frame.type === 'history') setHistory((was) => (was ? { text: frame.text } : was))
+      else if (frame.type !== 'state') return
       else if (frame.state === 'closed') setStatus({ phase: 'closed', reason: frame.reason })
-      else setStatus({ phase: frame.state })
+      else {
+        // A size change while the socket was not open was not sent: send the size once it is.
+        if (frame.state === 'open') sendFrame(socket, { type: 'resize', cols: term.cols, rows: term.rows })
+        setStatus({ phase: frame.state })
+      }
     }
     socket.onclose = (event) =>
       setStatus((was) => (was.phase === 'closed' ? was : { phase: 'closed', reason: event.reason || undefined, code: event.code }))
@@ -155,9 +195,9 @@ export function LiveTerminal({ sessionId, host }: { sessionId: string; host: Ses
     sendFrame(socketRef.current, { type: 'history', lines: HISTORY_LINES_MAX })
   }
 
-  const key = (bytes: string) => {
+  const key = (pressed: BarKey) => {
     setCtrl(false)
-    sendBytes(socketRef.current, bytes)
+    sendBytes(socketRef.current, keyBytes(pressed, termRef.current?.modes.applicationCursorKeysMode ?? false))
     termRef.current?.focus()
   }
 
@@ -193,15 +233,21 @@ export function LiveTerminal({ sessionId, host }: { sessionId: string; host: Ses
           </Button>
         </div>
       </div>
+      {/* The padding is on the frame, so the fit addon sizes the terminal by its inner box. */}
       <div
-        ref={containerRef}
         role="region"
         aria-label={`Live terminal on ${host.hostname}`}
-        className={cn('h-[min(70vh,40rem)] overflow-hidden rounded-sb p-2 font-mono transition-opacity', status.phase === 'closed' && 'opacity-60')}
+        className={cn('h-[min(70vh,40rem)] rounded-sb p-2 font-mono transition-opacity', status.phase === 'closed' && 'opacity-60')}
         style={terminalColors}
-      />
+      >
+        <div ref={containerRef} className="h-full w-full overflow-hidden" />
+      </div>
       {coarse && <TerminalKeys ctrl={ctrl} onCtrl={(held) => (setCtrl(held), termRef.current?.focus())} onKey={key} onPaste={() => void paste()} disabled={!open} />}
-      {pasteProblem && <p className="text-xs text-warn">{pasteProblem}</p>}
+      {pasteProblem && (
+        <p role="alert" className="text-xs text-warn">
+          {pasteProblem}
+        </p>
+      )}
       <HistoryDialog hostname={host.hostname} history={history} live={open} onClose={() => setHistory(undefined)} />
     </div>
   )
