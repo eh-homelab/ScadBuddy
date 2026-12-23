@@ -68,7 +68,7 @@ CI sets `SCADBUDDY_TEST_POSTGRES_REQUIRED`). The Go toolchain is pinned in these
   `internal/report` (changed rows only, the live ones all every 5 minutes except a row core
   refused with 422, which waits until it changes),
   `internal/upload` (transcripts in line-ended chunks past core's offset, whole files by
-  SHA-256, the backfill capped, an archived session's files next after the live ones', #11410), `internal/watch` (inotify), `internal/update` (auto-update
+  SHA-256, the backfill capped, an archived session's files next after the live ones', #11410, then a just-ended session's), `internal/watch` (inotify), `internal/update` (auto-update
   from signed releases, #8588), `internal/rotator` (transcript credential events and the
   login rotation over core's lease routes, a lease or a shared use, #7988, #7989; its state in `--state-dir`, never a
   token), `internal/tmux` (a session's tmux pane from `/proc`, the typed text, a new detached

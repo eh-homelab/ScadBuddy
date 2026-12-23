@@ -30,17 +30,19 @@ const askedEvery = 10 * time.Second
 // sessions', with none of the backfill's limits.
 type push struct {
 	id int64
-	// since is when the uploader first read it: a scan from before then may lack the
-	// session's last files, so it does not show that every file is sent.
+	// since is when the uploader first read it: a scan from before then says nothing of its
+	// files (answerAsked).
 	since time.Time
 	// answered is whether files and unsent are what core was last told.
 	answered      bool
 	files, unsent int
 }
 
-// first is whether f goes ahead of the backfill and past its limits: a live session's file, or
-// one of a session core asks for.
-func (u *Uploader) first(f discover.File) bool { return f.Live || u.askedFor(f) }
+// first is whether f goes ahead of the backfill and past its limits: a live session's file, one
+// of a session core asks for, or one an ended session wrote lately.
+func (u *Uploader) first(f discover.File) bool {
+	return f.Live || u.askedFor(f) || f.ModTime.After(u.recent)
+}
 
 func (u *Uploader) askedFor(f discover.File) bool {
 	if len(u.asked) == 0 {
@@ -52,15 +54,18 @@ func (u *Uploader) askedFor(f discover.File) bool {
 	return slices.ContainsFunc(f.Sessions, func(id string) bool { _, ok := u.asked[id]; return ok })
 }
 
-// rank orders a pass: the live sessions' files, the asked sessions', then the backfill.
+// rank orders a pass: the live sessions' files, the asked sessions', those an ended session wrote
+// lately, then the backfill.
 func (u *Uploader) rank(f discover.File) int {
 	switch {
 	case f.Live:
 		return 0
 	case u.askedFor(f):
 		return 1
+	case u.first(f):
+		return 2
 	}
-	return 2
+	return 3
 }
 
 // readAsked reads the asked sessions when askedEvery has passed since the last read, and says
@@ -132,9 +137,10 @@ func (u *Uploader) forget(sessions map[string]bool) {
 }
 
 // answerAsked tells core, for each asked session, how many files it has here and how many of
-// them are not in core, when that changed. "Every file sent" waits for a scan that began after
-// the session was asked for, which has the files its last moments wrote: it answers whether a
-// push waits for one.
+// them are not in core, when that changed. The count waits for a full scan that began after the
+// session was asked for: an older one can lack the files its last moments wrote, and list a file
+// the pass has not compared with core since (readAsked forgets what it kept of them), which would
+// count as unsent though core has it. It answers whether a push waits for that scan.
 func (u *Uploader) answerAsked(ctx context.Context, files []discover.File) bool {
 	api, ok := u.api.(PushAPI)
 	if !ok || len(u.asked) == 0 {
@@ -148,7 +154,7 @@ func (u *Uploader) answerAsked(ctx context.Context, files []discover.File) bool 
 			continue // nothing to send
 		}
 		unsent := 0
-		if d, ok := u.done[key(f.SessionID, f.Path)]; !ok || d != (stamp{size: f.Size, mtime: f.ModTime, ino: f.Ino}) {
+		if !u.inCore(f) {
 			unsent = 1
 		}
 		of := f.Sessions
@@ -163,13 +169,13 @@ func (u *Uploader) answerAsked(ctx context.Context, files []discover.File) bool 
 		}
 	}
 	for id, p := range u.asked {
-		c := counts[id]
-		c.files += u.unsendable[id]
-		c.unsent += u.unsendable[id]
-		if c.unsent == 0 && !u.fullAt.After(p.since) {
+		if !u.fullAt.After(p.since) {
 			waits = true
 			continue
 		}
+		c := counts[id]
+		c.files += u.unsendable[id]
+		c.unsent += u.unsendable[id]
 		if p.answered && p.files == c.files && p.unsent == c.unsent {
 			continue
 		}

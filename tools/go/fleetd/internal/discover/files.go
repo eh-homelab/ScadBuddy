@@ -112,8 +112,8 @@ type place struct {
 
 // Scanner scans and keeps what it read of each transcript. A full scan, of every session
 // under projects/, runs at most every Options.FullEvery; the scans between read the live
-// sessions and their files only, and keep the ended sessions of the last full scan. It is
-// safe for one goroutine.
+// sessions and their files only, and keep the ended sessions of the last full scan; a session
+// that ended since the last scan is read once more (justEnded). It is safe for one goroutine.
 type Scanner struct {
 	o        Options
 	mu       sync.Mutex
@@ -130,6 +130,8 @@ type Scanner struct {
 	// unsendable is Result.Unsendable without the pastes; fullNext asks for a full scan (FullNext).
 	unsendable map[string]int
 	fullNext   atomic.Bool
+	// live is where the files are of each session that was live at the last scan.
+	live map[string]place
 }
 
 // NewScanner is a Scanner of o.
@@ -176,6 +178,7 @@ func (s *Scanner) Scan(ctx context.Context) Result {
 		s.full()
 		s.lastFull = now
 	}
+	s.justEnded(live)
 	liveIDs := make(map[string]bool, len(live))
 	var liveRows []Row
 	var files []File
@@ -211,6 +214,7 @@ func (s *Scanner) Scan(ctx context.Context) Result {
 			}
 		}
 		liveIDs[r.SessionID] = true
+		s.live[r.SessionID] = p
 		liveRows = append(liveRows, r)
 		files = append(files, s.files(r.SessionID, true, p)...)
 	}
@@ -336,6 +340,54 @@ func (s *Scanner) tmpDirs(want func(id string) bool) map[string]string {
 	return out
 }
 
+// endedRow is the row of an ended session, by its transcript's head.
+func endedRow(id string, p place, h head) Row {
+	r := Row{SessionID: id, ConfigDir: p.dir, TranscriptPath: absolute(p.transcript), Cwd: h.cwd,
+		CCVersion: h.version, GitBranch: h.branch}
+	if h.continuedIn != id {
+		r.ContinuedIn = h.continuedIn
+	}
+	return r
+}
+
+// justEnded reads the sessions that were live at the last scan and are not in live again, as
+// ended ones, and starts the next scan's s.live. The last full scan is from before their end: it
+// has their files as they were then, and no row of a session that began after it.
+func (s *Scanner) justEnded(live []Row) {
+	was := s.live
+	s.live = make(map[string]place, len(live))
+	for _, r := range live {
+		delete(was, r.SessionID)
+	}
+	rows, files := []Row{}, []File{}
+	for id, p := range was {
+		st, err := os.Lstat(p.transcript)
+		if err != nil || !st.Mode().IsRegular() {
+			delete(was, id) // no transcript: no ended session
+			continue
+		}
+		s.places[id] = p
+		rows = append(rows, endedRow(id, p, s.head(p.transcript, st)))
+		files = append(files, s.files(id, false, p)...)
+	}
+	if len(rows) == 0 {
+		return
+	}
+	for _, r := range s.endedRows {
+		if _, ok := was[r.SessionID]; !ok {
+			rows = append(rows, r)
+		}
+	}
+	for _, f := range s.endedFiles {
+		if _, ok := was[f.SessionID]; !ok {
+			files = append(files, f)
+		}
+	}
+	slices.SortFunc(rows, func(a, b Row) int { return strings.Compare(a.SessionID, b.SessionID) })
+	slices.SortStableFunc(files, byFile)
+	s.endedRows, s.endedFiles = rows, slices.Clip(files)
+}
+
 // full reads every session under projects/ and keeps the ended ones' rows and files. A
 // session that is live now is kept too: when it ends before the next full scan, it has no
 // row until then.
@@ -365,12 +417,7 @@ func (s *Scanner) full() {
 			seenHeads[path] = true
 			h := s.head(path, st)
 			places[id] = place{dir: dir, transcript: path}
-			r := Row{SessionID: id, ConfigDir: dir, TranscriptPath: absolute(path), Cwd: h.cwd,
-				CCVersion: h.version, GitBranch: h.branch}
-			if h.continuedIn != id {
-				r.ContinuedIn = h.continuedIn
-			}
-			ended[id] = r
+			ended[id] = endedRow(id, places[id], h)
 		}
 	}
 	for path := range s.heads {

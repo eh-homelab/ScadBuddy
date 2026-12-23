@@ -862,13 +862,23 @@ func TestALastingCredentialRefusalSendsOneBeginAPass(t *testing.T) {
 	core.deny = &registry.ProblemError{Status: 401, Reason: "signed_out"}
 	u := newUploader(core)
 	var waits []time.Duration
-	u.sleep = func(_ context.Context, d time.Duration) error { waits = append(waits, d); return nil }
-	dir := t.TempDir()
 	var ended []discover.File
+	// Each scan comes in the wait after a pass, so each has a pass of its own.
+	scans := make(chan discover.Result, 1)
+	u.sleep = func(_ context.Context, d time.Duration) error {
+		if waits = append(waits, d); len(waits) == 3 {
+			close(scans)
+		} else {
+			scans <- discover.Result{Files: ended}
+		}
+		return nil
+	}
+	dir := t.TempDir()
 	for _, name := range []string{"scratchpad/a.txt", "scratchpad/b.txt", "scratchpad/c.txt"} {
 		ended = append(ended, file(t, dir, name, name, false, time.Hour))
 	}
-	runOnce(u, ended, ended, ended)
+	scans <- discover.Result{Files: ended}
+	u.Run(context.Background(), scans)
 	if core.begins != 3 {
 		t.Fatalf("three passes sent %d begins, not one each", core.begins)
 	}

@@ -408,3 +408,103 @@ func TestSlowLiveUploadsLeaveTheBackfillItsTurn(t *testing.T) {
 		t.Fatal("the ended session's file was not sent after 80 s of live uploads")
 	}
 }
+
+// lately is f as its session wrote it d before at.
+func lately(f discover.File, at time.Time, d time.Duration) discover.File {
+	f.ModTime = at.Add(-d)
+	return f
+}
+
+// What an ended session wrote lately goes before the backfill and without its limits, as it would
+// have while the session ran: a session of a few seconds has ended before a pass sees it live.
+func TestAShortSessionsFilesDoNotWaitForTheBackfill(t *testing.T) {
+	core := newCore()
+	u := newUploader(core)
+	at, slept := clocked(u, core)
+	u.o.Rate, u.o.CommitsPerMinute, u.o.BackfillTurn = 1, 1, time.Hour
+	dir := t.TempDir()
+	old := file(t, dir, "uploads/a-old.txt", "old", false, time.Hour)
+	past := lately(file(t, dir, "uploads/b-past.txt", "past", false, 0), *at, recentFor)
+	short := lately(file(t, dir, "transcript.jsonl", "{}\n", false, 0), *at, time.Second)
+	side := lately(file(t, dir, "uploads/c-side.txt", "side", false, 0), *at, time.Second)
+	live := file(t, dir, "uploads/d-live.txt", "live", true, time.Hour)
+	u.sent = func(f discover.File) {
+		if f.Path == old.Path && len(*slept) != 0 {
+			t.Errorf("the short session's files waited %v", *slept)
+		}
+	}
+	if err := u.Pass(context.Background(), []discover.File{old, past, short, side, live}); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{live.Path, short.Path, side.Path, old.Path, past.Path}; !slices.Equal(core.begun, want) {
+		t.Fatalf("begins %v, want %v", core.begun, want)
+	}
+}
+
+// scanned gives u one scan, once its clock is at when.
+func scanned(u *Uploader, when time.Time, files ...discover.File) {
+	u.next = func() (discover.Result, bool) {
+		if u.now().Before(when) {
+			return discover.Result{}, false
+		}
+		u.next = func() (discover.Result, bool) { return discover.Result{}, false }
+		return discover.Result{Files: files}, true
+	}
+}
+
+// A scan that comes while the backfill waits has its live files, and those a session that ended
+// meanwhile wrote, sent at once. The backfill then goes on, with the turn it had left.
+func TestANewerScansFilesGoDuringTheBackfill(t *testing.T) {
+	core := newCore()
+	u := newUploader(core)
+	at, _ := clocked(u, core)
+	start := *at
+	u.o.CommitsPerMinute, u.o.BackfillTurn = 1, 2*time.Minute
+	dir := t.TempDir()
+	var old []discover.File
+	for _, n := range []string{"a", "b", "c"} {
+		old = append(old, file(t, dir, "uploads/"+n+".txt", n, false, time.Hour))
+	}
+	live := file(t, dir, "uploads/live.txt", "live", true, time.Hour)
+	short := lately(file(t, dir, "transcript.jsonl", "{}\n", false, 0), start.Add(10*time.Second), 0)
+	scanned(u, start.Add(10*time.Second), append([]discover.File{short, live}, old...)...)
+	when := map[string]time.Duration{}
+	u.sent = func(f discover.File) {
+		if when[f.Path] = u.now().Sub(start); f.Path == live.Path {
+			*at = at.Add(time.Minute) // its upload is slow
+		}
+	}
+	if err := u.Pass(context.Background(), old); err != nil {
+		t.Fatal(err)
+	}
+	if d := when[live.Path]; d < 10*time.Second || d > 10*time.Second+newsEvery {
+		t.Fatalf("the live file went after %v, of a scan that came after 10s", d)
+	}
+	if d := when[short.Path] - time.Minute; d < 10*time.Second || d > 10*time.Second+newsEvery {
+		t.Fatalf("the ended session's file went %v after, of a scan that came after 10s", d)
+	}
+	// a at 0 s, b at 60 s, and c past the 2 minutes only by the minute the live file took.
+	if len(core.commits) != 5 {
+		t.Fatalf("begins %v, commits %v", core.begun, core.commits)
+	}
+}
+
+// A failure of a live file of a newer scan ends the pass, which answers it, so Run waits before
+// the next one instead of trying again at each scan.
+func TestANewerScansLiveFailureEndsThePass(t *testing.T) {
+	logs(t)
+	core := newCore()
+	u := newUploader(core)
+	clocked(u, core)
+	dir := t.TempDir()
+	old := file(t, dir, "uploads/a.txt", "a", false, time.Hour)
+	core.beginFails = attempts
+	scanned(u, u.now(), file(t, dir, "uploads/live.txt", "live", true, 0), old)
+	err := u.Pass(context.Background(), []discover.File{old})
+	if err == nil {
+		t.Fatal("the live file's failure is not the pass's")
+	}
+	if slices.Contains(core.begun, old.Path) {
+		t.Fatalf("the backfill went on: begins %v", core.begun)
+	}
+}

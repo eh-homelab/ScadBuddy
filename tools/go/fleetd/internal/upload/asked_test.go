@@ -160,6 +160,7 @@ func TestAPushWithoutFilesAndAPushThatIsOver(t *testing.T) {
 	}
 
 	*at = at.Add(askedEvery)
+	u.fullAt = at.Add(time.Second)
 	core.pushes = []registry.Push{{ID: 2, SessionID: session}}
 	u.o.Known = func(string) bool { return false }
 	u.swept = map[string]bool{session: true}
@@ -184,6 +185,7 @@ func TestASecondArchiveIsAnsweredForItself(t *testing.T) {
 	core.refuse = map[string]bool{"uploads/a.txt": true}
 	dir := t.TempDir()
 	a := file(t, dir, "uploads/a.txt", "a", false, time.Hour)
+	u.fullAt = at.Add(time.Second)
 	pass(t, u, a)
 	if core.last() != (answered{1, 1, 1}) {
 		t.Fatalf("answers %v", core.answers)
@@ -254,6 +256,45 @@ func TestAnArchiveCutsTheBackfillShort(t *testing.T) {
 	pass(t, u, append(files, mine)...)
 	if !slices.Equal(core.begun[:3], []string{"uploads/a.txt", "uploads/b.txt", "uploads/mine.txt"}) {
 		t.Fatalf("begins %v", core.begun)
+	}
+}
+
+// An archive of a session whose files are all in core is never answered with a file that is not
+// sent: not when the archive comes during the backfill, which forgets what the uploader kept of the
+// session, nor when the scan at hand still lists the transcript as it was before its last lines.
+func TestAnArchiveOfASentSessionIsNotAnsweredAsUnsent(t *testing.T) {
+	for name, stale := range map[string]bool{"during the backfill": false, "from an older scan": true} {
+		t.Run(name, func(t *testing.T) {
+			core, u, at, _ := newPushCore(t)
+			dir := t.TempDir()
+			before := of(file(t, dir, "transcript.jsonl", "{}\n", false, 2*time.Hour), sessionB)
+			mine := of(file(t, dir, "transcript.jsonl", "{}\n{}\n", false, time.Hour), sessionB)
+			other := []discover.File{file(t, dir, "uploads/a.txt", "a", false, time.Hour), file(t, dir, "uploads/b.txt", "b", false, time.Hour)}
+			pass(t, u, mine)
+			ask := func() { core.pushes = []registry.Push{{ID: 1, SessionID: sessionB}} }
+			if stale {
+				mine = before
+				*at = at.Add(askedEvery)
+				ask()
+			} else {
+				u.sent = func(f discover.File) {
+					if f.Path == "uploads/a.txt" {
+						*at = at.Add(askedEvery)
+						ask()
+					}
+				}
+			}
+			pass(t, u, append(other, mine)...)
+			if len(u.asked) != 1 || len(core.answers) != 0 {
+				t.Fatalf("asked %v, answers %v before a new full scan", u.asked, core.answers)
+			}
+			*at = at.Add(time.Second)
+			u.fullAt = *at
+			pass(t, u, append(other, mine)...)
+			if !slices.Equal(core.answers, []answered{{1, 1, 0}}) {
+				t.Fatalf("answers %v", core.answers)
+			}
+		})
 	}
 }
 

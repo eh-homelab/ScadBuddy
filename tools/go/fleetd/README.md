@@ -119,9 +119,10 @@ same token file as `run`, and set the mark with no running service.
 **Archiving sends the session's unsent files first.** Archived here or on the Fleet page, core asks
 `run` for the session's files, and `run` sends them right after the live sessions', before every
 other ended session's and with none of the backfill's limits (`internal/upload/asked.go`). It
-reads what core asks for at a pass, at most every 10 s, and during a backfill too. It then tells
-core how many files the session has here and how many are not sent. It says that all are sent only
-from a full scan that began after the archive. A file it never sends (too large, too deep, or with
+reads what core asks for at a pass, at most every 10 s, and before each write of a backfill too. It
+then tells core how many files the session has here and how many are not sent, but only from a full
+scan that began after the archive: an older one can list a file as it was before the session's last
+lines, and would count it as not sent though core has all of it. A file it never sends (too large, too deep, or with
 a name core does not keep) counts as not sent, and `run` logs which file and why; a symlink is not
 followed and not counted. Files outside the places in "What it uploads", such as the repository's
 own, are not sent and not counted.
@@ -153,7 +154,7 @@ a claude.ai address.
    row core refused with 422, which waits until it changes.
 4. Once a minute a scan also reads every session under `<config dir>/projects` (#8612; about
    a second for some thousands of sessions on a WSL2 machine, measured 2026-11-28; the scans
-   between read the live sessions only). A session whose process has ended is sent as
+   between read the live sessions, and once more each one that ended since the scan before). A session whose process has ended is sent as
    `live: false`, with the cwd, version and branch of its transcript's first line that names
    a cwd, once, and again only when it changes; at most 20 such rows a scan, after the live
    ones. Such a row has no git facts (worktree root, HEAD, remote): core keeps the ones a
@@ -176,10 +177,12 @@ a claude.ai address.
    bytes to the presigned URL it answers (which carries no token), and `…/files/commits`;
    each is tried again on a transient failure, and core takes each chunk once, so a resend
    is safe. The live sessions' files go first, then those of the archived or refreshed sessions core asks for
-   ("Archive and unarchive"), with no limit; the other ended ones follow at `--backfill-rate`,
+   ("Archive and unarchive"), then those an ended session changed in the last 10 minutes, so a session
+   too short to be seen live does not wait for the backfill, all with no limit; the other ended ones follow at `--backfill-rate`,
    for at most a minute a pass from when the pass reaches them (so live uploads that take longer
-   leave them their minute), checked before each chunk, so the next pass starts with the
-   live ones again; a long transcript goes on from core's offset at the next pass. The rate
+   leave them their minute), checked before each chunk. A newer scan that comes meanwhile has its
+   files that go first sent at once, between the backfill's writes and during its waits, and the
+   minute goes on after them; a long transcript goes on from core's offset at the next pass. The rate
    is charged only for bytes that are PUT, after core began the upload, and the ended ones'
    commits are capped at `--backfill-commits`, a live commit counted too. The backfill gives way to core (#9108): after
    an answer of core's that took 500 ms or more, the next backfill write waits four times that
