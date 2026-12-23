@@ -177,7 +177,7 @@ class NativeLibrary:
     def __init__(self, rows: NativeLibraryStore, content: ContentStore, spool: Path) -> None:
         self.rows = rows
         self.content = content
-        #: Where a thumbnail read makes its private copy of a file.
+        #: Where `adopt` makes its private copy of a 3MF.
         self.spool = spool
 
     async def _file(self, file_id: int) -> NativeFile:
@@ -285,15 +285,20 @@ class NativeLibrary:
         stat = await self.content.stat(f.blob_key)
         if stat is None:
             return None
-        # The whole file is copied to the spool to read one member: a span (#7245).
-        with span("native_library.thumbnail", attributes={"scadbuddy.bytes": stat.ref.size}):
-            # Made here: with a private cache no `DownloadCache.private_copy` ever makes it.
-            await asyncio.to_thread(self.spool.mkdir, parents=True, exist_ok=True)
-            with tempfile.TemporaryFile(dir=self.spool) as copy:
-                async with aclosing(self.content.get(stat.ref)) as chunks:
-                    async for chunk in chunks:
-                        await asyncio.to_thread(copy.write, chunk)
-                return await asyncio.to_thread(_member, copy, names)
+        # Only the parts of the 3MF that hold the image are read (#11471): `_member` names
+        # the part it lacks, and is run again once the part is here.
+        with span(
+            "native_library.thumbnail", attributes={"scadbuddy.bytes": stat.ref.size}
+        ) as current:
+            archive = _PartialFile(stat.ref.size)
+            while True:
+                try:
+                    return await asyncio.to_thread(_member, archive, names)
+                except _PartMissingError as part:
+                    archive.parts[part.start] = await self.content.read_range(
+                        stat.ref, part.start, part.length
+                    )
+                current.set_attribute("scadbuddy.bytes_read", sum(map(len, archive.parts.values())))
 
     async def names(self, ids: list[int]) -> list[tuple[int, NativeFile | None]]:
         native = [i for i in ids if is_native_id(i)]
@@ -585,7 +590,58 @@ class NativeLibrary:
         return True
 
 
-def _member(archive: BinaryIO, names: list[str]) -> bytes | None:
+#: The least a thumbnail reads of a 3MF at a time: a zip's directory is at its end, and
+#: one read holds it, or a plate's whole image, in most files.
+PART_BYTES = 256 * 1024
+
+
+class _PartMissingError(Exception):
+    """A read of bytes that `_PartialFile` does not hold. Not an `OSError`, which
+    `zipfile` turns into `BadZipFile`."""
+
+    def __init__(self, start: int, length: int) -> None:
+        super().__init__(start, length)
+        self.start = start
+        self.length = length
+
+
+class _PartialFile:
+    """The parts of a file read so far, by where each starts, as the file `zipfile`
+    reads."""
+
+    def __init__(self, size: int) -> None:
+        self.size = size
+        self.parts: dict[int, bytes] = {}
+        self._at = 0
+
+    def seekable(self) -> bool:
+        return True
+
+    def tell(self) -> int:
+        return self._at
+
+    def seek(self, offset: int, whence: int = 0, /) -> int:
+        at = offset + (0, self._at, self.size)[whence]
+        if at < 0:
+            raise OSError("a seek before the start of the file")
+        self._at = at
+        return at
+
+    def read(self, n: int = -1, /) -> bytes:
+        start = self._at
+        end = self.size if n < 0 else min(start + n, self.size)
+        if start >= end:
+            return b""
+        for at, part in self.parts.items():
+            if at <= start and end <= at + len(part):
+                self._at = end
+                return part[start - at : end - at]
+        # Near the end the part is the file's last `PART_BYTES`.
+        first = min(start, max(0, self.size - PART_BYTES))
+        raise _PartMissingError(first, max(end, min(self.size, first + PART_BYTES)) - first)
+
+
+def _member(archive: _PartialFile, names: list[str]) -> bytes | None:
     archive.seek(0)
     try:
         with zipfile.ZipFile(archive) as z:

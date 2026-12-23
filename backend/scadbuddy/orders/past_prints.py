@@ -149,7 +149,7 @@ async def copied_file(
         if kept is not None:
             return kept
     facts = await _facts(integrations, archive_id)
-    # The store's spool is made on its first use (`NativeLibrary.thumbnail`).
+    # The store's spool is made on its first use (`NativeLibrary.adopt`).
     await asyncio.to_thread(workdir.mkdir, parents=True, exist_ok=True)
     target = workdir / f".archive-{archive_id}-{uuid.uuid4().hex}"
     try:
