@@ -40,10 +40,6 @@ function sendFrame(socket: WebSocket | null, frame: TerminalRequest) {
 }
 
 /**
- * The control byte of Ctrl with `data`, a single typed character: a letter and `@ [ \ ] ^ _` as
- * a terminal maps them, `?` as DEL and a space as NUL; undefined for anything else.
- */
-/**
  * A paste without control characters but tab, newline and carriage return. xterm.js brackets a
  * paste (`ESC[200~` … `ESC[201~`) when the session asks for it, and does not strip ESC from the
  * text: a clipboard that holds `ESC[201~` would end the bracket and run the rest as typed keys.
@@ -53,6 +49,10 @@ function pasteSafe(text: string): string {
   return text.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, '')
 }
 
+/**
+ * The control byte of Ctrl with `data`, a single typed character: a letter and `@ [ \ ] ^ _` as
+ * a terminal maps them, `?` as DEL and a space as NUL; undefined for anything else.
+ */
 function withCtrl(data: string): string | undefined {
   if (data.length !== 1) return undefined
   if (data === ' ') return '\x00'
