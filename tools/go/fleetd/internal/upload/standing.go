@@ -69,14 +69,19 @@ func newStanding() Standing { return Standing{Files: map[State]int{}, Sessions: 
 
 var weight = map[State]int{Sent: 0, Swept: 1, Refused: 2, Waiting: 3}
 
+// inCore is whether all of f was in core at its stat in the scan, or since: done is the stat when
+// it was sent, which can be newer than the scan's.
+func (u *Uploader) inCore(f discover.File) bool {
+	d, ok := u.done[key(f.SessionID, f.Path)]
+	return ok && (d == stamp{size: f.Size, mtime: f.ModTime, ino: f.Ino} || d.mtime.After(f.ModTime))
+}
+
 func (u *Uploader) stateOf(f discover.File) State {
 	k := key(f.SessionID, f.Path)
-	if !u.first(f) && u.swept[f.SessionID] {
+	if !f.Live && !u.askedFor(f) && u.swept[f.SessionID] {
 		return Swept
 	}
-	// done is the file's stat when it was sent, which can be newer than the scan's.
-	if d, ok := u.done[k]; ok &&
-		(d == stamp{size: f.Size, mtime: f.ModTime, ino: f.Ino} || d.mtime.After(f.ModTime)) {
+	if u.inCore(f) {
 		return Sent
 	}
 	if _, ok := u.refusedLive[k]; ok && f.Live {
