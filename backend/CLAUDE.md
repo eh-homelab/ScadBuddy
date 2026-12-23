@@ -193,7 +193,9 @@ partitions per queue, as real servers do: with the defaults it kept about 3 MiB 
 reached 2 GiB per xdist worker, which took a CI shard to its 13 GiB container cap.
 Backend schema changes are new files in `backend/scadbuddy/migrations/`
 (`<yyyymmdd>T<hhmm>Z_<slug>.sql`, UTC; never edit a merged one); the settings tables are
-`20260928T0840Z_settings.sql`. A one-off fix of named rows belongs in a migration only when
+`20260928T0840Z_settings.sql`. A PR whose only backend change is a new migration of tables no
+Python code names runs CI's `backend-migrations` instead of the shards (root CLAUDE.md "CI and
+caching rules"). A one-off fix of named rows belongs in a migration only when
 no route can make it and the new code would act wrongly on those rows before it ran; guard
 each row by its id and the values it must still have, so the file is a no-op elsewhere
 (`20261114T1607Z_filaments_alpha_effect.sql`, #6209). Otherwise make it through the API. The only place a real `openscad` exists is the image:

@@ -136,6 +136,7 @@ Summary**, which needs every job except `lfs-fixtures` and `dispatch-review`
 | agent_durable | `agent-durable` (`:936`) | builds the `agent-durable` target (`:1012`) | [`agent-durable/CLAUDE.md`](../../agent-durable/CLAUDE.md) |
 | image | `image` (`:1045`) | builds `test` and `runtime`, a container smoke test, the real-backend e2e, on every change but a docs-only one; the backend checks (ruff, mypy) only when lane `backend` selects them | [`backend/CLAUDE.md`](../../backend/CLAUDE.md) |
 | backend | `lfs-fixtures` (`:1411`), `backend-pytest` (`:1443`), `backend-pytest-split` (`:1693`) | pytest in groups against Postgres and Temporal | [`backend/CLAUDE.md`](../../backend/CLAUDE.md) |
+| backend_migrations | `backend-migrations` | the tests that read the migration list or the catalogs, in place of the `backend` lane when a change adds only migrations of tables no Python code names (`select-lanes.sh`, `migrations-off-python.sh`) | root `CLAUDE.md` "CI and caching rules" |
 | models | `models` (`:1797`) | `verify-models.sh` over the changed templates on the `base` stage | [`models/CLAUDE.md`](../../models/CLAUDE.md) |
 | go | `go-select` (`:1941`), `go` (`:1964`, calls `go-module-ci.yml`) | gofmt, vet, build, `test -race`, vendor drift, CLI images | [`tools/go/CLAUDE.md`](../../tools/go/CLAUDE.md) |
 | rust | `rust` (`:1976`), `slicer-image` (`:2053`) | the Rust workspace and the `slicer` target | [`workers/rust/CLAUDE.md`](../../workers/rust/CLAUDE.md) |
