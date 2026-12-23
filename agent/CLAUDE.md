@@ -287,7 +287,9 @@ opens every one and seals it again byte for byte).
   write), `SCADBUDDY_AGENT_TRUSTED_PROXIES` (CIDRs whose `X-Forwarded-*` are believed) and
   the backend's `SCADBUDDY_TEMPORAL_ADDRESS`, `_NAMESPACE` and `_SEARCH_ATTRIBUTES`; it
   ignores `IGNORED_VARS` with a warning ("Database access"). No AI env vars; AI settings
-  are the API's, through area `settings`.
+  are the API's, through area `settings`. The exception is
+  `SCADBUDDY_MCP_MAX_SESSIONS_PER_CALLER` (the owner, 2026-12-22), the default of the
+  `mcp_max_sessions_per_caller` setting (`src/mcp/sessionLimit.ts`).
   `SCADBUDDY_AGENT_ROLE` (#2726 Step 6.1; `all` by default, `api`, `worker`) picks what
   `main.ts` starts (`src/runtime/role.ts` `roleParts`): `api` is the HTTP half and polls
   only its own `agent-tools.<hostname>` (browser calls for its tabs), so it runs no

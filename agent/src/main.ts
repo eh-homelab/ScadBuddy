@@ -83,6 +83,7 @@ import { CrudTabOwnerStore } from './bridge/tabOwners.js'
 import { CrudSessionTabStore } from './bridge/sessionTabs.js'
 import { CrudTabImageStore } from './bridge/tabImages.js'
 import { CrudRelayRows } from './mcp/relayRows.js'
+import { mcpSessionsPerCaller } from './mcp/sessionLimit.js'
 import { SharedMcpSessionRelay } from './mcp/sessionRelay.js'
 import { CrudPairingStore } from './bridge/pairings.js'
 import { CHAT_FRAME_MAX, startHeartbeat } from './routes/chat.js'
@@ -351,6 +352,11 @@ const paths = { stateDir: DEFAULT_STATE_DIR, sessionsDir: config.sessionDir }
 // (routes/mcpAuthMode.ts), so both report the same thing. A read that throws
 // makes /mcp fail closed (mcp/http.ts).
 const authSettings = mcpAuthSettings(settings, (message) => console.warn(`mcp auth: ${message}`), oidcRepo)
+// The open /mcp sessions one caller may hold, read as a session opens: the `mcp_max_sessions_per_caller`
+// setting (Settings › Access & security › MCP access), else SCADBUDDY_MCP_MAX_SESSIONS_PER_CALLER.
+const sessionsPerCaller = mcpSessionsPerCaller(settings, config.mcpMaxSessionsPerCaller, (message) =>
+  console.warn(`mcp sessions: ${message}`),
+)
 // One-off fetches off the asset allowlist (#959), minted by the API (api/agentKeys.ts).
 const fetchGrants = new CrudFetchGrants(crudTarget)
 // The registry's services (#251), shared by /mcp and every session's
@@ -1308,7 +1314,9 @@ const app = !role.http
         oidc: oidcProvider,
         publicUrl: config.publicUrl,
         relay: mcpRelay,
+        maxSessionsPerCaller: sessionsPerCaller,
       },
+      mcpSessionsPerCallerDefault: config.mcpMaxSessionsPerCaller,
       mcpOidc: { repo: oidcRepo, provider: oidcProvider, publicUrl: config.publicUrl },
     })
 // A worker process (SCADBUDDY_AGENT_ROLE=worker) serves only its health on the same port

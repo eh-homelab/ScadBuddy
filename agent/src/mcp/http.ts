@@ -30,6 +30,7 @@ import type { Tool, ToolServices } from '../tools/registry.js'
 import { recordFailure, tracer } from '../telemetry/trace.js'
 import { BoundedEventStore } from './eventStore.js'
 import { RELAY_IDLE_SECONDS_MAX } from './relayRows.js'
+import { DEFAULT_MCP_MAX_SESSIONS_PER_CALLER, MAX_MCP_SESSIONS } from './sessionLimit.js'
 import { directoryIdleMs, type McpSessionRelay, type RelayedRequest, sessionHash } from './sessionRelay.js'
 import { mountMcpUploads } from './uploads.js'
 
@@ -73,14 +74,16 @@ export type McpEndpointDeps = {
    * src/resources/). Left out, the server offers tools only.
    */
   resources?: ResourceHub | undefined
-  /** Open sessions across everyone: a backstop (default 200). */
+  /** Open sessions across everyone: a backstop (default `MAX_MCP_SESSIONS`). */
   maxSessions?: number
   /**
-   * Open sessions per caller (default 20), so one caller cannot take the
-   * global allowance from everyone else. A caller is its token; in `disabled`
-   * mode, where every session is its own principal, it is the client address.
+   * Open sessions per caller (default `DEFAULT_MCP_MAX_SESSIONS_PER_CALLER`), so
+   * one caller cannot take the global allowance from everyone else. A caller is
+   * its token; in `disabled` mode, where every session is its own principal, it
+   * is the client address. A function is read each time a session opens
+   * (main.ts passes mcp/sessionLimit.ts `mcpSessionsPerCaller`).
    */
-  maxSessionsPerCaller?: number
+  maxSessionsPerCaller?: number | (() => number | Promise<number>)
   /** A session with no request for this long is ended (default 1 h). */
   idleSessionMs?: number
   /** How often idle sessions are swept, on a timer of its own (default 1 min). */
@@ -294,8 +297,8 @@ export function mountMcp(
   http: McpHttpContext,
 ): McpHandle {
   const sessions = new Map<string, Session>()
-  const maxSessions = deps.maxSessions ?? 200
-  const maxPerCaller = deps.maxSessionsPerCaller ?? 20
+  const maxSessions = deps.maxSessions ?? MAX_MCP_SESSIONS
+  const perCaller = deps.maxSessionsPerCaller ?? DEFAULT_MCP_MAX_SESSIONS_PER_CALLER
   const idleSessionMs = deps.idleSessionMs ?? 60 * 60_000
   // The relay's CRUD routes take an idle window of at most a week: refused here, never cut short there.
   if (deps.relay && directoryIdleMs(idleSessionMs) / 1000 > RELAY_IDLE_SECONDS_MAX) {
@@ -467,6 +470,7 @@ export function mountMcp(
     await sweep(performance.now())
     const key = callerKey(auth.principal)
     const open = await openSessions(key)
+    const maxPerCaller = typeof perCaller === 'function' ? await perCaller() : perCaller
     if (open.caller >= maxPerCaller) {
       return jsonRpcError(
         429,
