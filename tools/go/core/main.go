@@ -347,6 +347,13 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	hub := bus.NewHub(pool, tel.Meter())
 	stream := &streams{hub: hub, env: env}
 	options = append(options, withStreams(stream))
+	// One process's live terminals (#11247), which both routers serve, and its relay to core's
+	// other pods.
+	terminals, relay, relayListen, err := liveTerminals(pool, keys, env)
+	if err != nil {
+		return err
+	}
+	options = append(options, withTerminals(terminals))
 	go func() {
 		// A stream never ends by itself: end them all first, so the servers can drain.
 		<-ctx.Done()
@@ -392,6 +399,13 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 			return err
 		}
 		servers[crudAddress] = tel.Server(front.CRUDOnly(crudRouter), untraced...)
+	}
+	if relay != nil {
+		if _, taken := servers[relayListen]; taken {
+			return errors.New(relayListenVariable + " is the main or the CRUD address; the relay needs its own")
+		}
+		// The relay listener serves only the relay's own routes, never a router's.
+		servers[relayListen] = tel.Server(relay, untraced...)
 	}
 	// The history subscriber (#6949): every replica runs it, and one at a time applies.
 	go history.Run(ctx, pool, history.Options{})
@@ -741,6 +755,37 @@ func or(value, fallback string) string {
 	return value
 }
 
+const (
+	// relayListenVariable is the address core's relay to its other pods listens on; the
+	// ingress must not route it.
+	relayListenVariable = "SCADBUDDY_CORE_RELAY_LISTEN"
+	// relayAddrVariable is the host:port core's other pods reach this pod's relay by.
+	relayAddrVariable = "SCADBUDDY_CORE_RELAY_ADDR"
+)
+
+// liveTerminals are the process's live terminals and, with SCADBUDDY_CORE_RELAY_LISTEN and
+// SCADBUDDY_CORE_RELAY_ADDR both set, its relay's handler and listen address. With neither, the
+// terminals are one pod's (a terminal whose halves are on two pods closes with relay-off); one
+// without the other, or a relay without the KEK it signs with, stops the start.
+func liveTerminals(pool *pgxpool.Pool, keys *seal.Keys, env func(string) string) (*fleet.Terminals, http.Handler, string, error) {
+	terminals := fleet.NewTerminals(pool, nil, origins.FromEnv(pool, env))
+	listen, addr := env(relayListenVariable), env(relayAddrVariable)
+	switch {
+	case listen == "" && addr == "":
+		return terminals, nil, "", nil
+	case listen == "" || addr == "":
+		return nil, nil, "", errors.New(relayListenVariable + " and " + relayAddrVariable + " are set together, or neither")
+	case keys == nil:
+		return nil, nil, "", errors.New("the terminal relay signs with the KEK: " + relayListenVariable + " needs " + seal.Variable)
+	}
+	if host, port, err := net.SplitHostPort(addr); err != nil || host == "" || port == "" {
+		return nil, nil, "", errors.New(relayAddrVariable + " is host:port")
+	}
+	relay := fleet.NewPodRelay(keys, addr, terminals)
+	terminals.Relay = relay
+	return terminals, relay.Handler(), listen, nil
+}
+
 // serve serves each address's handler until ctx ends or one server fails. Then it drains
 // the servers and flushes the telemetry, both within shutdownTimeout.
 func serve(ctx context.Context, handlers map[string]http.Handler, flush func(context.Context)) error {
@@ -936,6 +981,10 @@ type routerOptions struct {
 	jwksFetch func(ctx context.Context, url string) ([]byte, error)
 	// terminalNow replaces the live terminals' clock (#11247), for a test.
 	terminalNow func() time.Time
+	// terminals are the process's live terminals (#11247), shared by its routers, so a control
+	// socket on one port and a browser on another meet; none: the router builds its own, on one
+	// pod's relay.
+	terminals *fleet.Terminals
 }
 
 type routerOption func(*routerOptions)
@@ -968,6 +1017,21 @@ func withJWKSFetch(fetch func(ctx context.Context, url string) ([]byte, error)) 
 
 func withTerminalNow(now func() time.Time) routerOption {
 	return func(o *routerOptions) { o.terminalNow = now }
+}
+
+func withTerminals(t *fleet.Terminals) routerOption {
+	return func(o *routerOptions) { o.terminals = t }
+}
+
+// envOf is lookupEnv as a getenv: "" for a variable that is unset, or for no lookupEnv.
+func envOf(lookupEnv func(string) (string, bool)) func(string) string {
+	return func(name string) string {
+		if lookupEnv == nil {
+			return ""
+		}
+		value, _ := lookupEnv(name)
+		return value
+	}
 }
 
 func withFleetContinues(s fleet.ContinueStarter) routerOption {
@@ -1171,15 +1235,15 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, fleet.TmuxRoutes(pool)...)
 			// fleetd's control socket and each live terminal's stream (#11247); a person's browser
 			// socket is among the person routes below.
-			getenv := func(name string) string {
-				if lookupEnv == nil {
-					return ""
-				}
-				value, _ := lookupEnv(name)
-				return value
+			terms := opts.terminals
+			if terms == nil {
+				terms = fleet.NewTerminals(pool, nil, origins.FromEnv(pool, envOf(lookupEnv)))
 			}
-			terms := fleet.NewTerminals(pool, nil, origins.FromEnv(pool, getenv))
-			terms.FrontDoor = resolver.FrontDoor
+			// run shares one Terminals between its routers: the first one built gives it its
+			// front door.
+			if terms.FrontDoor == nil {
+				terms.FrontDoor = resolver.FrontDoor
+			}
 			if opts.terminalNow != nil {
 				terms.Now = opts.terminalNow
 			}

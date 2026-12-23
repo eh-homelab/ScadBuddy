@@ -580,6 +580,13 @@ func (t *Terminals) stream(w http.ResponseWriter, r *http.Request, p crud.Params
 		t.forward(ctx, conn, pod, id)
 		return
 	}
+	t.hand(conn, id)
+}
+
+// hand gives conn, fleetd's stream of terminal id or another pod's forward of it, to the
+// browser's half this pod holds, and returns once that half is done with it. With no half
+// waiting, it closes conn.
+func (t *Terminals) hand(conn *websocket.Conn, id string) {
 	half := &streamHalf{conn: conn, done: make(chan struct{})}
 	t.mu.Lock()
 	wait := t.waiting[id]

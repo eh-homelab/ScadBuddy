@@ -426,7 +426,9 @@ func (t *Terminals) end(ctx context.Context, term *terminal, b *websocket.Conn, 
 }
 
 // forward joins fleetd's stream s to the browser's half on another pod, through the Relay,
-// message by message, until one side ends. A close 4000 passes on with its reason.
+// message by message, until one side ends. A close 4000 passes on with its reason when that
+// matches reasonPattern, else with tmux-failed; any other end passes on as a close 1000 with its
+// reason when that matches, else with closed.
 func (t *Terminals) forward(ctx context.Context, s *websocket.Conn, pod, id string) {
 	b, err := t.Relay.Join(ctx, pod, id)
 	if err != nil {
@@ -445,12 +447,7 @@ func (t *Terminals) forward(ctx context.Context, s *websocket.Conn, pod, id stri
 		for {
 			kind, data, err := from.Read(ctx)
 			if err != nil {
-				var ce websocket.CloseError
-				if errors.As(err, &ce) {
-					_ = to.Close(ce.Code, ce.Reason)
-				} else {
-					_ = to.Close(websocket.StatusNormalClosure, "closed")
-				}
+				_ = to.Close(forwardedClose(err))
 				return
 			}
 			if writeMessage(ctx, to, kind, data) != nil {
@@ -464,4 +461,18 @@ func (t *Terminals) forward(ctx context.Context, s *websocket.Conn, pod, id stri
 	_ = s.CloseNow()
 	_ = b.CloseNow()
 	wg.Wait()
+}
+
+// forwardedClose is the close forward passes on for a side that ended with err.
+func forwardedClose(err error) (websocket.StatusCode, string) {
+	var ce websocket.CloseError
+	switch {
+	case !errors.As(err, &ce):
+		return websocket.StatusNormalClosure, "closed"
+	case ce.Code == statusTerminalFailed:
+		return ce.Code, streamReason(err)
+	case reasonPattern.MatchString(ce.Reason):
+		return websocket.StatusNormalClosure, ce.Reason
+	}
+	return websocket.StatusNormalClosure, "closed"
 }
