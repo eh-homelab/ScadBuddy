@@ -291,14 +291,18 @@ class NativeLibrary:
             "native_library.thumbnail", attributes={"scadbuddy.bytes": stat.ref.size}
         ) as current:
             archive = _PartialFile(stat.ref.size)
-            while True:
-                try:
-                    return await asyncio.to_thread(_member, archive, names)
-                except _PartMissingError as part:
-                    archive.parts[part.start] = await self.content.read_range(
-                        stat.ref, part.start, part.length
-                    )
-                current.set_attribute("scadbuddy.bytes_read", sum(map(len, archive.parts.values())))
+            try:
+                while True:
+                    try:
+                        return await asyncio.to_thread(_member, archive, names)
+                    except _PartMissingError as part:
+                        archive.parts[part.start] = await self.content.read_range(
+                            stat.ref, part.start, part.length
+                        )
+            finally:
+                current.set_attribute(
+                    "scadbuddy.bytes_read", sum(map(len, archive.parts.values()))
+                )
 
     async def names(self, ids: list[int]) -> list[tuple[int, NativeFile | None]]:
         native = [i for i in ids if is_native_id(i)]
