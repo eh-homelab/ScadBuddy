@@ -5,7 +5,7 @@
 // Measured with tmux 3.4 (2026-12-21, spec 2026-12-21-fleet-live-terminal-design §4): after
 // `link-window` the same window id is in the work session and in the viewer, `prefix` and
 // `mouse` set on the viewer leave the work session's values alone, and the viewer ends when its
-// one window ends. History comes from `capture-pane`, never copy mode, and fleetd never zooms.
+// one window ends. History comes from `capture-pane`, not copy mode, and fleetd does not zoom the pane.
 package terminal
 
 import (

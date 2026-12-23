@@ -684,7 +684,7 @@ session, a one-time secret and the size) and `close`. For each `open`, fleetd:
    server: it links in the session's window and holds no other, with `prefix None`,
    `prefix2 None` and `mouse off`, so the browser cannot reach the work session's other
    windows or tmux's prompt (`internal/terminal` `MakeViewer`). The work session's options do
-   not change, and fleetd never zooms the pane.
+   not change, and fleetd does not zoom the pane.
 3. Runs `tmux attach-session` on the viewer in a PTY of the browser's size, with
    `TERM=xterm-256color`, and sets `destroy-unattached on` on the viewer once it is attached
    (`AttachArgs`), so the viewer ends with its client.
