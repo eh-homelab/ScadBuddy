@@ -528,9 +528,11 @@ sealed class ScanControl : TaskControl
 		choosing = true;
 		code.Text = hit.Code;
 		choosing = false;
-		await Pick(TaskForm.CanonicalCode(hit.Code));
-		// Not filled: the pick step says why, and Enter looks the code up again.
-		if (value is null) picker.IsVisible = true;
+		var typed = TaskForm.CanonicalCode(hit.Code);
+		await Pick(typed);
+		// Not filled: the pick step says why, and Enter looks the code up again. A read or an edit
+		// during the lookup changed the entry: the step stays as that left it.
+		if (value is null && TaskForm.CanonicalCode(code.Text ?? "") == typed) picker.IsVisible = true;
 	}
 
 	void ClosePicker()
@@ -569,7 +571,6 @@ sealed class ScanControl : TaskControl
 	{
 		button.IsEnabled = false;
 		Show(null);
-		hits.Clear();
 		try
 		{
 			ScanResult result;
@@ -577,11 +578,14 @@ sealed class ScanControl : TaskControl
 			{
 				var dump = await TaskReads.ReadTag(page.Navigation);
 				if (dump is null) return;
+				// Only a read that was made replaces the list: a cancelled one leaves it.
+				hits.Clear();
 				result = await TaskInbox.Instance.Scan(taskId, Field.Name, dump, null, null);
 			}
 			else
 			{
 				if (await TaskReads.TakePhoto("Photo of the code") is not { } photo) return;
+				hits.Clear();
 				result = await TaskInbox.Instance.Scan(taskId, Field.Name, null, photo.Bytes, photo.MediaType);
 			}
 			var others = (result.Groups ?? []).Any(g => g.Sections.Any(s => s.Hits.Length > 0));
@@ -774,7 +778,7 @@ sealed class HitList : VerticalStackLayout
 		row.Add(text, 1);
 		var card = TaskTheme.Card(row, 12);
 		SemanticProperties.SetDescription(card, string.Join(". ", new[] { hit.Title, hit.Subtitle, state }.Where(s => !string.IsNullOrEmpty(s))));
-		if (hit.Fits)
+		if (hit.Fits && hit.Code is not null)
 		{
 			var tap = new TapGestureRecognizer();
 			tap.Tapped += (_, _) => Picked?.Invoke(hit);
