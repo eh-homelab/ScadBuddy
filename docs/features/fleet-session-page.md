@@ -39,8 +39,10 @@ tabs:
     ([#11247](https://github.com/eh-homelab/ScadBuddy/issues/11247),
     `components/fleet/session/LiveTerminal.tsx`): [xterm.js](https://xtermjs.org/) with its fit
     addon, over core's WebSocket `GET /api/v1/fleet/sessions/{session_id}/terminal` on the page's
-    own origin (`api/fleetTerminal.ts` `terminalURL`). Keys go to the session as typed, as binary
-    messages, and the bytes that come back are drawn as they come. The terminal takes the size of
+    own origin (`api/fleetTerminal.ts` `terminalURL`). Once core says the terminal is open, keys go
+    to the session as typed, as binary messages of at most `MESSAGE_BYTES_MAX` bytes, so a long
+    paste goes in pieces; the page sends no key before that. The bytes that come back are drawn as
+    they come. The terminal takes the size of
     the tab and sends a `resize` frame when it changes and once core says the terminal is open. One
     status line follows core's `state` frames: connecting, waiting for fleetd to attach the pane,
     live, or closed with core's reason (`TmuxControls.tsx` `REASON_TEXT`: the pane gone, the machine

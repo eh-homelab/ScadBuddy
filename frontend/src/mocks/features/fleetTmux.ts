@@ -21,6 +21,7 @@ import { BUILDER, FLEET_ROTATIONS, FLEET_SESSIONS, LAPTOP } from './fleet'
  * (`HISTORY_TEXT` by default). `terminalInput()` is the keys it got, decoded; `terminalOpens()` the
  * socket URLs; `terminalResizes()` the `resize` frames; `closeTerminal(reason)` closes every open
  * one as core does; `dropTerminal(code, reason)` closes them with no `state` frame;
+ * `holdTerminals()` keeps each socket opened after it at `connecting` until `openTerminals()`;
  * `writeTerminal(text)` sends text to them as terminal bytes and `sendTerminalText(text)` as a text
  * frame.
  */
@@ -64,6 +65,8 @@ let input: string[] = []
 let resizes: { cols: number; rows: number }[] = []
 let opens: string[] = []
 const terminals = new Set<{ send(data: string | Uint8Array<ArrayBuffer>): void; close(code?: number, reason?: string): void }>()
+let hold = false
+const held = new Set<{ send(data: string): void }>()
 
 export function reset() {
   spawn = false
@@ -83,11 +86,25 @@ export function reset() {
   resizes = []
   opens = []
   terminals.clear()
+  hold = false
+  held.clear()
 }
 
 /** What the next `history` frames answer; "" as fleetd answers when it could not capture. */
 export function terminalHistory(text: string) {
   history = text
+}
+
+/** Keeps each terminal socket opened from now on at `connecting`, as core does while fleetd attaches the pane. */
+export function holdTerminals() {
+  hold = true
+}
+
+/** Sends `state open` to each held terminal socket, and opens the next ones at once. */
+export function openTerminals() {
+  hold = false
+  for (const client of held) client.send(stateFrame('open'))
+  held.clear()
 }
 
 /** Each binary frame the terminals got, decoded as UTF-8. */
@@ -264,8 +281,9 @@ const terminalHandler = terminalLink.addEventListener('connection', ({ client, p
   }
   terminals.add(client)
   client.send(stateFrame('connecting'))
-  client.send(stateFrame('open'))
-  client.addEventListener('close', () => terminals.delete(client))
+  if (hold) held.add(client)
+  else client.send(stateFrame('open'))
+  client.addEventListener('close', () => (terminals.delete(client), held.delete(client)))
   client.addEventListener('message', (event) => {
     if (typeof event.data !== 'string') {
       void bytesOf(event.data).then((bytes) => {

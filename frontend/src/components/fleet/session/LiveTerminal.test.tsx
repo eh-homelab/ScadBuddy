@@ -1,6 +1,6 @@
 import { act, screen, waitFor, within } from '@testing-library/react'
 import { expect, it, onTestFinished, vi } from 'vitest'
-import { terminalURL } from '../../../api/fleetTerminal'
+import { MESSAGE_BYTES_MAX, terminalURL } from '../../../api/fleetTerminal'
 import type { SessionHost } from '../../../api/fleetSession'
 import { LAPTOP } from '../../../mocks/features/fleet'
 import { FLEET_SESSION_ID } from '../../../mocks/features/fleetSession'
@@ -8,6 +8,8 @@ import {
   HISTORY_TEXT,
   closeTerminal,
   dropTerminal,
+  holdTerminals,
+  openTerminals,
   putInTmux,
   refuseTmux,
   sendTerminalText,
@@ -180,4 +182,32 @@ it('sends the arrows in application cursor mode once the session sets it', async
   const keys = screen.getByRole('group', { name: 'Keys' })
   for (const name of ['Up', 'Down', 'Right', 'Left']) await user.click(within(keys).getByRole('button', { name }))
   await waitFor(() => expect(keysTyped()).toBe('\x1bOA\x1bOB\x1bOC\x1bOD'))
+})
+
+it('sends a long paste in pieces the server takes', async () => {
+  touchScreen()
+  const { user } = mount()
+  await live()
+  const text = 'abcdefghij'.repeat(7000)
+  await navigator.clipboard.writeText(text)
+  await user.click(within(screen.getByRole('group', { name: 'Keys' })).getByRole('button', { name: 'Paste' }))
+  await waitFor(() => expect(keysTyped()).toBe(text))
+  expect(terminalInput().length).toBeGreaterThan(1)
+  for (const piece of terminalInput()) expect(new TextEncoder().encode(piece).length).toBeLessThanOrEqual(MESSAGE_BYTES_MAX)
+  expect(screen.getByText('Live: what you type goes to the session')).toBeInTheDocument()
+})
+
+it('sends no key before core says the terminal is open', async () => {
+  holdTerminals()
+  const { user } = mount()
+  expect(await screen.findByText('Waiting for fleetd on newoldboy to attach the pane')).toBeInTheDocument()
+  await user.click(within(region()).getByRole('textbox'))
+  await user.keyboard('early')
+  await new Promise((resolve) => setTimeout(resolve, 100))
+  expect(terminalInput()).toEqual([])
+
+  act(() => openTerminals())
+  await live()
+  await user.keyboard('ls')
+  await waitFor(() => expect(keysTyped()).toBe('ls'))
 })

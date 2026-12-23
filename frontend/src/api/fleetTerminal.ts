@@ -3,12 +3,18 @@
  * `GET /api/v1/fleet/sessions/{session_id}/terminal` (`tools/go/core/internal/fleet/terminal.go`).
  * Python does not serve it, so it is not in `schema.d.ts`. Binary messages are the terminal's
  * bytes, both ways; text messages are the JSON frames below. Core refuses, before the upgrade, a
- * caller that is not a person and a page on another origin; every other refusal is a `state`
- * `closed` frame with its reason.
+ * caller that is not a person, a page on another origin and a malformed request; every other
+ * refusal is a `state` `closed` frame with its reason.
  */
 
 /** The most scrollback lines a `history` frame may ask for: core's `historyLinesMax`. */
 export const HISTORY_LINES_MAX = 5000
+
+/**
+ * The most bytes the page puts in one binary message: half of core's `browserMessageMax`, past
+ * which core closes the socket with 1009 (`message-too-big`).
+ */
+export const MESSAGE_BYTES_MAX = 32 << 10
 
 /** The page's frames to core. */
 export type TerminalRequest = { type: 'resize'; cols: number; rows: number } | { type: 'history'; lines: number }

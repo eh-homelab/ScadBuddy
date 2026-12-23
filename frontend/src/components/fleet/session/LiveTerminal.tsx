@@ -5,7 +5,7 @@ import { HistoryIcon, RotateCwIcon } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { USER_ONLY } from '../../../agent/dom'
 import type { SessionHost } from '../../../api/fleetSession'
-import { HISTORY_LINES_MAX, terminalURL, type TerminalFrame, type TerminalRequest } from '../../../api/fleetTerminal'
+import { HISTORY_LINES_MAX, MESSAGE_BYTES_MAX, terminalURL, type TerminalFrame, type TerminalRequest } from '../../../api/fleetTerminal'
 import { useMediaQuery } from '../../../lib/useMediaQuery'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -28,9 +28,11 @@ const UNREADABLE = 'unreadable-frame'
 
 type Phase = { phase: 'dialing' | 'connecting' | 'open' } | { phase: 'closed'; reason?: string; code?: number }
 
-/** Sends `bytes` as one binary message while the socket is open. */
+/** Sends `bytes`, UTF-8 encoded, in binary messages of at most `MESSAGE_BYTES_MAX` bytes while the socket is open. */
 function sendBytes(socket: WebSocket | null, bytes: string) {
-  if (socket?.readyState === WebSocket.OPEN) socket.send(new TextEncoder().encode(bytes))
+  if (socket?.readyState !== WebSocket.OPEN) return
+  const encoded = new TextEncoder().encode(bytes)
+  for (let at = 0; at < encoded.length; at += MESSAGE_BYTES_MAX) socket.send(encoded.subarray(at, at + MESSAGE_BYTES_MAX))
 }
 
 function sendFrame(socket: WebSocket | null, frame: TerminalRequest) {
@@ -93,6 +95,8 @@ export function LiveTerminal({ sessionId, host }: { sessionId: string; host: Ses
   const termRef = useRef<Terminal | null>(null)
   const socketRef = useRef<WebSocket | null>(null)
   const ctrlRef = useRef(false)
+  // Whether core said the terminal is open: core drops the bytes it gets before that.
+  const openRef = useRef(false)
   const [ctrl, setCtrlState] = useState(false)
   const [attempt, setAttempt] = useState(0)
   const [status, setStatus] = useState<Phase>({ phase: 'dialing' })
@@ -124,7 +128,7 @@ export function LiveTerminal({ sessionId, host }: { sessionId: string; host: Ses
         ctrlRef.current = false
         setCtrlState(false)
       }
-      sendBytes(socketRef.current, bytes)
+      if (openRef.current) sendBytes(socketRef.current, bytes)
     })
     const resized = term.onResize(({ cols, rows }) => sendFrame(socketRef.current, { type: 'resize', cols, rows }))
     // One fit per animation frame, however many size changes the frame saw.
@@ -152,6 +156,7 @@ export function LiveTerminal({ sessionId, host }: { sessionId: string; host: Ses
     const socket = new WebSocket(terminalURL(sessionId, machineId, term.cols, term.rows))
     socket.binaryType = 'arraybuffer'
     socketRef.current = socket
+    openRef.current = false
     socket.onmessage = (event: MessageEvent<string | ArrayBuffer>) => {
       if (typeof event.data !== 'string') {
         term.write(new Uint8Array(event.data))
@@ -161,26 +166,34 @@ export function LiveTerminal({ sessionId, host }: { sessionId: string; host: Ses
       try {
         frame = JSON.parse(event.data) as TerminalFrame
       } catch {
+        openRef.current = false
         setStatus({ phase: 'closed', reason: UNREADABLE })
         socket.close()
         return
       }
       if (frame.type === 'history') setHistory((was) => (was ? { text: frame.text } : was))
       else if (frame.type !== 'state') return
-      else if (frame.state === 'closed') setStatus({ phase: 'closed', reason: frame.reason })
       else {
+        openRef.current = frame.state === 'open'
+        if (frame.state === 'closed') {
+          setStatus({ phase: 'closed', reason: frame.reason })
+          return
+        }
         // A size change while the socket was not open was not sent: send the size once it is.
         if (frame.state === 'open') sendFrame(socket, { type: 'resize', cols: term.cols, rows: term.rows })
         setStatus({ phase: frame.state })
       }
     }
-    socket.onclose = (event) =>
+    socket.onclose = (event) => {
+      openRef.current = false
       setStatus((was) => (was.phase === 'closed' ? was : { phase: 'closed', reason: event.reason || undefined, code: event.code }))
+    }
     return () => {
       socket.onmessage = null
       socket.onclose = null
       socket.close()
       socketRef.current = null
+      openRef.current = false
     }
   }, [sessionId, machineId, attempt])
 
@@ -197,7 +210,7 @@ export function LiveTerminal({ sessionId, host }: { sessionId: string; host: Ses
 
   const key = (pressed: BarKey) => {
     setCtrl(false)
-    sendBytes(socketRef.current, keyBytes(pressed, termRef.current?.modes.applicationCursorKeysMode ?? false))
+    if (openRef.current) sendBytes(socketRef.current, keyBytes(pressed, termRef.current?.modes.applicationCursorKeysMode ?? false))
     termRef.current?.focus()
   }
 

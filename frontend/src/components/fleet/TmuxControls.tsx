@@ -40,12 +40,15 @@ export const REASON_TEXT: Record<string, string> = {
   // The live terminal's close reasons (#11247, `api/fleetTerminal.ts`).
   'unknown-session': 'the session has no record on this machine',
   'machine-offline': 'the machine is offline: its fleetd is not connected',
-  idle: 'nothing went either way for too long',
+  idle: 'nothing was typed for too long',
   'too-many-terminals': 'too many terminals are open on this machine or for you',
   'relay-off': 'the server does not relay live terminals',
   closed: 'the terminal was closed',
   'signed-out': 'you were signed out',
   'bad-frame': 'the page sent a message the server did not take',
+  'unknown-machine': 'the machine is no longer registered',
+  'message-too-big': 'a message was larger than the server takes',
+  restarting: 'the server restarted; reconnect',
 }
 
 /** A command's state as a short sentence, and the tone it shows in. */
