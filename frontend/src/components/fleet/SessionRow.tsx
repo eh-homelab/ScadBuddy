@@ -159,7 +159,7 @@ export function SessionRow({
             // On a phone it is the chevron at the row's top corner, which leaves one line to the other actions.
             className="text-muted-foreground hover:text-foreground phone:absolute phone:top-1.5 phone:right-2 phone:w-9"
           >
-            <ChevronDownIcon aria-hidden="true" className={cn('transition-transform motion-reduce:transition-none phone:size-4', open && 'rotate-180')} />
+            <ChevronDownIcon aria-hidden="true" className={cn('size-3 transition-transform motion-reduce:transition-none phone:size-4', open && 'rotate-180')} />
             <span className="phone:sr-only">Details</span>
           </Button>
         </div>
