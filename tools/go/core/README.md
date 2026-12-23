@@ -1641,8 +1641,9 @@ CUPS's list as the print route does, and sends the options only to a queue whose
 `make_and_model` is `Zebra ZPL Label Printer`, as the Labels page does. `ProblemOf` maps its
 errors and the print route's to the problems above.
 
-A failed print is kept as one failed `activity` row of kind `label_print`, id
-`label_print:<attempt>` (`failures.go`). Its `detail.request` holds `labels`, `queue`, `bytes`,
+A failed print is kept as one failed `activity` row of kind `label_print`
+(`failures.go`). Its id comes from the caller's principal and the attempt's id (`rowID`), so a
+caller cannot overwrite another's row. Its `detail.request` holds `labels`, `queue`, `bytes`,
 `source`, `failed_step` and `steps`, each step with its `ms`; its `detail.error.detail` the error.
 
 | Step | What is timed |

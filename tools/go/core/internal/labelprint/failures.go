@@ -3,6 +3,7 @@ package labelprint
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -189,11 +190,19 @@ func (a *Attempt) row(ctx context.Context, text string) (*activity.Row, error) {
 	if principal == "" {
 		principal = "browser"
 	}
+	id := rowID(principal, a.ID)
 	return &activity.Row{
-		ID: FailureKind + ":" + a.ID, Kind: FailureKind, Subject: clip(a.Queue), Status: "failed",
-		Title: title, Source: FailureKind, SourceID: a.ID, Detail: string(detail),
+		ID: FailureKind + ":" + id, Kind: FailureKind, Subject: clip(a.Queue), Status: "failed",
+		Title: title, Source: FailureKind, SourceID: id, Detail: string(detail),
 		Facets: string(facetText), Principal: principal,
 	}, nil
+}
+
+// rowID is the row's id for principal's attempt. The attempt's id comes from the request, so
+// the principal is part of the row's: a caller reaches its own rows only.
+func rowID(principal, attempt string) string {
+	sum := sha256.Sum256([]byte(principal + "\n" + attempt))
+	return hex.EncodeToString(sum[:16])
 }
 
 func seconds(ms int64) string { return fmt.Sprintf("%.1f s", float64(ms)/1000) }

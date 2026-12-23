@@ -178,6 +178,19 @@ func TestTheBrowsersReportIsKeptOnceAndYieldsToCores(t *testing.T) {
 	}
 }
 
+func TestAnotherCallersAttemptIDDoesNotReachARow(t *testing.T) {
+	s := &Service{Pool: testdb.New(t)}
+	for _, principal := range []string{"user:a", "user:b"} {
+		s.record(context.Background(), &Attempt{ID: testAttempt, Principal: principal, Source: SourceWeb, Queue: "Q",
+			Labels: 1, Steps: []StepTime{{Step: StepRender, MS: 1}}}, "error of "+principal, false)
+	}
+	got := failures(t, s)
+	if len(got) != 2 || got[0].principal != "user:a" || got[0].detail.Error.Detail != "error of user:a" ||
+		got[1].principal != "user:b" {
+		t.Fatalf("rows %+v", got)
+	}
+}
+
 func TestABadReportIs422(t *testing.T) {
 	s := fakeService(newFakeCUPS(t, twoQueues()))
 	base := serveRoutes(t, s)
