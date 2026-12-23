@@ -193,7 +193,9 @@ partitions per queue, as real servers do: with the defaults it kept about 3 MiB 
 reached 2 GiB per xdist worker, which took a CI shard to its 13 GiB container cap.
 Backend schema changes are new files in `backend/scadbuddy/migrations/`
 (`<yyyymmdd>T<hhmm>Z_<slug>.sql`, UTC; never edit a merged one); the settings tables are
-`20260928T0840Z_settings.sql`. A one-off fix of named rows belongs in a migration only when
+`20260928T0840Z_settings.sql`. A PR whose only backend change is a new migration of tables no
+Python code names runs CI's `backend-migrations` instead of the shards (root CLAUDE.md "CI and
+caching rules"). A one-off fix of named rows belongs in a migration only when
 no route can make it and the new code would act wrongly on those rows before it ran; guard
 each row by its id and the values it must still have, so the file is a no-op elsewhere
 (`20261114T1607Z_filaments_alpha_effect.sql`, #6209). Otherwise make it through the API. The only place a real `openscad` exists is the image:
@@ -1621,8 +1623,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `fleet_login_machines` (migrations `20261130T0336Z_fleet_login_machines.sql` and
   `20261201T0725Z_fleet_login_machines_organization.sql`: one per machine, account and
   organization). Core's retention (#9617) deletes old ended sessions' uploads by the stored
-  settings `fleet_uploads_max_age_days` and `fleet_uploads_max_total_bytes` (`null` is the default,
-  0 no limit; Python keeps only the settings, test `tests/api/test_settings.py`) and records each
+  settings `fleet_uploads_max_age_days` and `fleet_uploads_max_total_bytes` (`null`, the default, and
+  0 are no limit; Python keeps only the settings, test `tests/api/test_settings.py`) and records each
   in `fleet_swept_sessions` (migration `20261203T2312Z_fleet_swept_sessions.sql`;
   `tools/go/core/README.md` "Retention (#9617)"). A person forgets a
   machine with core's `DELETE /api/v1/fleet/machines/{machine_id}` (#8450); the stored setting

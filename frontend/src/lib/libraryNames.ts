@@ -1,11 +1,9 @@
 /** #3634 — a library file's name, parted for its card. */
 export interface NameParts {
-  /** The name without its extension and the suffixes below. */
+  /** The name without its extension, ` (ScadBuddy)` (a copy ScadBuddy made) and ` (2)`. */
   stem: string
   /** `3mf`, `gcode.3mf`, `stl`…, lower case; empty when the name has none. */
   extension: string
-  /** ` (ScadBuddy)`: a copy ScadBuddy made, of an output or of a library file. */
-  scadbuddy: boolean
   /** ` (2)`: a second file of that name, and so on. */
   copy: number | null
 }
@@ -21,7 +19,7 @@ export function nameParts(filename: string): NameParts {
   const dot = filename.toLowerCase().endsWith(SLICED) ? filename.length - SLICED.length : last > 0 ? last : -1
   let stem = dot > 0 ? filename.slice(0, dot) : filename
   const extension = dot > 0 ? filename.slice(dot + 1).toLowerCase() : ''
-  let scadbuddy = false
+  let ours = false
   let copy: number | null = null
   // ScadBuddy names its copies `<name> (ScadBuddy).3mf`, and a second one `… (2).3mf`.
   for (;;) {
@@ -31,15 +29,15 @@ export function nameParts(filename: string): NameParts {
       stem = stem.slice(0, numbered.index)
       continue
     }
-    const ours: RegExpExecArray | null = scadbuddy ? null : SCADBUDDY.exec(stem)
-    if (ours && ours.index > 0) {
-      scadbuddy = true
-      stem = stem.slice(0, ours.index)
+    const suffix: RegExpExecArray | null = ours ? null : SCADBUDDY.exec(stem)
+    if (suffix && suffix.index > 0) {
+      ours = true
+      stem = stem.slice(0, suffix.index)
       continue
     }
     break
   }
-  return { stem, extension, scadbuddy, copy }
+  return { stem, extension, copy }
 }
 
 /** How long a name is shown whole: two lines of a card at its narrowest (160 px). */

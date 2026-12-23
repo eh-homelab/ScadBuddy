@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/coder/websocket"
 
@@ -124,6 +125,50 @@ func TestRelayForwardsStream(t *testing.T) {
 	l.waitFor(`SELECT count(*) FROM fleet_terminals WHERE id = $1 AND close_reason = 'pane-gone'`, 1, open["terminal_id"])
 }
 
+func TestRelayForwardedStreamEndsWithRestartingWhenCoreStops(t *testing.T) {
+	l, s := newTerminals(t)
+	keys := relayKeys(nil)
+	// Pod 1, the stream's pod, as relayPod builds it, with its terminals in hand to stop.
+	listener := httptest.NewUnstartedServer(nil)
+	terms := fleet.NewTerminals(l.pool, nil, origins.FromEnv(l.pool, func(string) string { return "" }))
+	relay, err := fleet.NewPodRelay(keys, listener.Listener.Addr().String(), terms)
+	if err != nil {
+		t.Fatal(err)
+	}
+	terms.Relay = relay
+	listener.Config.Handler = relay.Handler()
+	listener.Config.ErrorLog = relay.ErrorLog()
+	listener.Listener = tls.NewListener(listener.Listener, relay.ServerTLS())
+	listener.Start()
+	t.Cleanup(listener.Close)
+	pod1 := l.pod(keys, terms)
+	pod2, _ := l.relayPod(keys)
+	// The control socket and the stream on pod 1, the browser on pod 2: pod 1 forwards the stream.
+	f := pod1.fleetd()
+	b := pod2.openTerminal(l.cookie, s)
+	expect(t, readState(t, b)["state"], "connecting")
+	open := f.next()
+	stream, res, err := f.dialStream(open["terminal_id"].(string), open["secret"].(string))
+	if err != nil {
+		t.Fatalf("the stream did not open: %v %v", err, res)
+	}
+	if err := stream.Write(waitCtx(t), websocket.MessageBinary, []byte(fleetdHello)); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, readState(t, b)["state"], "open")
+	expect(t, readBytes(t, b), fleetdHello)
+
+	// Pod 1 stops: fleetd's stream ends with 1000 restarting, the browser on pod 2 with restarting.
+	terms.Stop()
+	_, _, err = stream.Read(waitCtx(t))
+	var ce websocket.CloseError
+	if !errors.As(err, &ce) || ce.Code != websocket.StatusNormalClosure || ce.Reason != "restarting" {
+		t.Fatalf("the stream ended with %v, want 1000 restarting", err)
+	}
+	closedWith(t, b, "restarting")
+	l.waitFor(`SELECT count(*) FROM fleet_terminals WHERE id = $1 AND close_reason = 'restarting'`, 1, open["terminal_id"])
+}
+
 func TestRelayClosesAcrossPods(t *testing.T) {
 	l, s := newTerminals(t)
 	keys := relayKeys(nil)
@@ -209,4 +254,29 @@ func TestRelayEnv(t *testing.T) {
 			t.Errorf("%s: the relay is %q", c.name, terms.Relay.Self())
 		}
 	}
+}
+
+func TestNoRelayStreamOnAnotherPodEndsMachineOffline(t *testing.T) {
+	t.Cleanup(fleet.SetTerminalSecretAge(5 * time.Second))
+	l, s := newTerminals(t)
+	keys := relayKeys(nil)
+	// Two pods without a relay: the control socket and the browser on pod 2, the stream on pod 1.
+	pod1, pod2 := l.pod(keys, nil), l.pod(keys, nil)
+	f := pod2.fleetd()
+	b := pod2.openTerminal(l.cookie, s)
+	expect(t, readState(t, b)["state"], "connecting")
+	open := f.next()
+	stream, res, err := pod1.dialStream(l.token, machineID, open["terminal_id"].(string), open["secret"].(string))
+	if err != nil {
+		t.Fatalf("the stream did not open: %v %v", err, res)
+	}
+	_, _, err = stream.Read(waitCtx(t))
+	var ce websocket.CloseError
+	if !errors.As(err, &ce) || ce.Code != websocket.StatusNormalClosure || ce.Reason != "relay-off" {
+		t.Fatalf("the stream ended with %v, want 1000 relay-off", err)
+	}
+	// The browser waits out the secret's age.
+	closedWith(t, b, "machine-offline")
+	expect(t, f.next(), map[string]any{"type": "close", "terminal_id": open["terminal_id"]})
+	l.waitFor(`SELECT count(*) FROM fleet_terminals WHERE id = $1 AND close_reason = 'machine-offline'`, 1, open["terminal_id"])
 }

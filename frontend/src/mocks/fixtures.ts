@@ -1376,7 +1376,7 @@ export const settings: Settings = {
   service_credential_retention_days: null,
   // #8612 — fleetd's session-file uploads; stored only, off by default.
   fleet_session_files_upload: false,
-  // #9617 — the fleet uploads' retention; stored only, empty for core's defaults.
+  // #9617 — the fleet uploads' retention; stored only, empty for no limit.
   fleet_uploads_max_age_days: null,
   fleet_uploads_max_total_bytes: null,
   // #9063 — fleetd's login capture; stored only, off by default.

@@ -268,7 +268,7 @@ class SettingsView(BaseModel):
     service_credential_retention_days: int | None = None
     #: #8612: whether fleetd uploads session transcripts and files; off by default.
     fleet_session_files_upload: bool = False
-    #: #9617: the fleet uploads' retention; ``None``: 30 days and 20 GiB, ``0``: no limit.
+    #: #9617: the fleet uploads' retention; ``None`` and ``0``: no limit.
     fleet_uploads_max_age_days: int | None = None
     fleet_uploads_max_total_bytes: int | None = None
     #: #9063: whether fleetd captures a machine's Claude login into the pool; off by default.

@@ -170,14 +170,15 @@ a claude.ai address.
    dropped. A transcript goes up in chunks of at most 8 MiB that
    end on a line: only the bytes past core's offset. A live session's last line that has no
    newline yet waits; an ended session's goes up once the file has not changed for 10
-   minutes, or at once when it is archived ("Archive and unarchive"). A transcript that is shorter than core's bytes, or whose bytes under core's last
+   minutes, or at once when it is archived or refreshed ("Archive and unarchive"). A transcript that is shorter than core's bytes, or whose bytes under core's last
    chunk changed, starts a new generation at offset 0. A whole file goes up when its SHA-256
    is not core's. Each upload is `POST …/sessions/{session_id}/files/uploads`, a `PUT` of the
    bytes to the presigned URL it answers (which carries no token), and `…/files/commits`;
    each is tried again on a transient failure, and core takes each chunk once, so a resend
-   is safe. The live sessions' files go first, then those of the archived sessions core asks for
+   is safe. The live sessions' files go first, then those of the archived or refreshed sessions core asks for
    ("Archive and unarchive"), with no limit; the other ended ones follow at `--backfill-rate`,
-   for at most a minute a pass, checked before each chunk, so the next pass starts with the
+   for at most a minute a pass from when the pass reaches them (so live uploads that take longer
+   leave them their minute), checked before each chunk, so the next pass starts with the
    live ones again; a long transcript goes on from core's offset at the next pass. The rate
    is charged only for bytes that are PUT, after core began the upload, and the ended ones'
    commits are capped at `--backfill-commits`, a live commit counted too. The backfill gives way to core (#9108): after
@@ -262,7 +263,8 @@ Paths are relative to the session, as core keeps them (core's README, "A session
 | `paste-cache/<hash>.txt` | `<config dir>/paste-cache/<hash>.txt` when `<config dir>/history.jsonl` names it for the session (an entry's `sessionId` and the `contentHash` of each value in its `pastedContents`); a transcript names no paste, so a paste no history entry names is not uploaded. A paste several sessions used goes up once: under the one of them core already holds it under, else under the first of them the history names that fleetd has a row of |
 | `scratchpad/…`, `tasks/…` | `<tmp root>/<project slug>/<session>/scratchpad/` and `tasks/` |
 
-It never uploads `<config dir>/file-history/`. In the walked dirs it follows no symlink and
+It never uploads `<config dir>/file-history/`, or a dir named `node_modules` in a walked dir, at
+any depth: installed packages are not the session's own files. In the walked dirs it follows no symlink and
 reads nothing outside the dir, at most 8 levels deep. A walked dir (`uploads/<session>`,
 `scratchpad`, `tasks`) and each dir above it under `<config dir>/uploads/` or the tmp root
 (`uploads/` itself, `<project slug>`, `<session>`) must be a dir and not a symlink, or it
@@ -275,14 +277,17 @@ dir that became a symlink after the scan is not read. It skips a file larger tha
 (core's limit, a paste too) and a name with a character core does not keep, and logs each
 once. An empty file is not uploaded.
 
-A session core's retention swept is sent again when it is archived after that ("Archive and
-unarchive").
+A person can refresh one session on ScadBuddy's session page. Core then lists it with the archived
+sessions' pushes ("Archive and unarchive"): fleetd reads core's states of its files again, compares
+each file with them, and sends what core lacks right after the live sessions' files, with no
+backfill limit. A session core's retention swept is sent again by a refresh or an archive after that.
 
-Core deletes old uploads (core's README, "Retention (#9617)"). fleetd reads core's
+Core deletes old uploads only while a limit is set (core's README, "Retention (#9617)"). fleetd reads core's
 `GET …/machines/{machine_id}/swept-sessions` at a pass, at most every 30 minutes
 (`internal/upload/swept.go`), and uploads no file of a session on that list while the session
 has ended. A failed read keeps the last list. A 404 (a core without the route) is an empty list.
-A swept session that runs again is uploaded again.
+A swept session that runs again is uploaded again, and so is one that leaves the list, which is empty
+while no limit is set.
 
 ## What it reads
 
@@ -852,7 +857,12 @@ resource is `service.name=fleetd`.
 - **Metrics:** `fleetd.sessions` (a gauge, the live sessions at the last scan),
   `fleetd.sessions.ended` (a gauge, the ended sessions at the last scan, #8612) and
   `fleetd.registry.writes` (by `result`, `ok` or `failed`), and the Go runtime's and the
-  process's metrics.
+  process's metrics. With uploads on, by `kind` (`live` or `ended`): `fleetd.uploads.files` and
+  `fleetd.uploads.sessions` (gauges at the end of each upload pass, by `state`: `sent`; `waiting`,
+  not known to be all in core; `refused`, by core for good; `swept`, deleted by core's retention),
+  `fleetd.uploads.writes` (by `result`, `ok` or `failed`; one for each transcript chunk or file),
+  `fleetd.uploads.bytes` (what core took) and `fleetd.uploads.last_success` (a gauge, the Unix time
+  of the last upload core took). `deploy/grafana/scadbuddy-fleet.json` charts them.
 - **Logs:** a text line on stderr for each record. The OTLP copy keeps only the attributes
   `session` (an id), `sessions`, `sent`, `failed`, `config_dirs` (counts) and `version`.
   A path, a remote, a token and an error's text stay on stderr.

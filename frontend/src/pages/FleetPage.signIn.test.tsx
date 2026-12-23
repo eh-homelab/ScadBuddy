@@ -57,7 +57,7 @@ it('shows the fleet once a read is let through (#9430)', async () => {
   const { user } = renderPage(<FleetPage />)
   await screen.findByRole('heading', { name: 'Sign in to see the fleet' })
   fleet.mode = 'pass'
-  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  await user.click(screen.getByRole('button', { name: 'Reload list' }))
   expect(await screen.findByRole('list', { name: 'Sessions' })).toBeInTheDocument()
   expect(screen.queryByRole('heading', { name: 'Sign in to see the fleet' })).not.toBeInTheDocument()
 })
@@ -68,7 +68,7 @@ it('shows no Continue all beside the sign-in view after an earlier read passed (
   await screen.findByRole('list', { name: 'Sessions' })
   expect(screen.getByRole('button', { name: 'Continue all live sessions' })).toBeInTheDocument()
   fleet.mode = 'refuse'
-  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  await user.click(screen.getByRole('button', { name: 'Reload list' }))
   await screen.findByRole('heading', { name: 'Sign in to see the fleet' })
   expect(screen.queryByRole('button', { name: 'Continue all live sessions' })).not.toBeInTheDocument()
 })
@@ -78,7 +78,7 @@ it('shows a later failure that is not a sign-in refusal in place of the sign-in 
   const { user } = renderPage(<FleetPage />)
   await screen.findByRole('heading', { name: 'Sign in to see the fleet' })
   fleet.mode = 'fail'
-  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  await user.click(screen.getByRole('button', { name: 'Reload list' }))
   expect(await screen.findByText(/^Could not read the sessions/)).toBeInTheDocument()
   expect(screen.queryByRole('heading', { name: 'Sign in to see the fleet' })).not.toBeInTheDocument()
 })

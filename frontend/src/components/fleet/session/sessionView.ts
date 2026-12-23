@@ -125,6 +125,9 @@ export function isTextFile(file: Pick<SessionFile, 'path' | 'media_type'>): bool
 /** Whether the page shows a file as a picture. */
 export const isImageFile = (file: Pick<SessionFile, 'media_type'>) => /^image\/(?:png|jpeg|gif|webp)$/.test(file.media_type)
 
+/** Whether the file is in a `node_modules` dir: an installed package's, not the session's own. */
+export const isPackageFile = (file: Pick<SessionFile, 'path'>) => file.path.split('/').slice(0, -1).includes('node_modules')
+
 /** A size in bytes, for people. */
 export function sizeText(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`

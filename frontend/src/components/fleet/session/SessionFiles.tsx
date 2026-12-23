@@ -4,18 +4,37 @@ import { formatFullTime, timeAgo } from '../../../lib/format'
 import { BlobDownload } from '../../BlobDownload'
 import { Spinner } from '../../ui/spinner'
 import { cn } from '@/lib/utils'
-import { isImageFile, isTextFile, sizeText } from './sessionView'
+import { isImageFile, isPackageFile, isTextFile, sizeText } from './sessionView'
 
 /**
  * #9414 — the files beside the session's transcript (pasted uploads, pastes, scratchpad and task
  * outputs), as fleetd uploaded them. A text file shows as text (its first `TEXT_SHOWN_MAX` bytes),
- * a picture as a picture; any file downloads. A file's bytes are not redacted.
+ * a picture as a picture; any file downloads. A file's bytes are not redacted. Files in a `node_modules`
+ * (`isPackageFile`), which an older fleetd uploaded, are counted and not listed.
  */
 export function SessionFiles({ sessionId, files }: { sessionId: string; files: SessionFile[] }) {
-  const side = files.filter((file) => file.kind === 'file')
+  const uploaded = files.filter((file) => file.kind === 'file')
+  const side = uploaded.filter((file) => !isPackageFile(file))
+  const packages = uploaded.length - side.length
+  return (
+    <div className="flex flex-col gap-3">
+      {packages > 0 && (
+        <p className="text-xs text-muted-foreground">
+          {packages === 1 ? '1 file in node_modules is' : `${packages} files in node_modules are`} stored and not listed.
+        </p>
+      )}
+      {side.length > 0 ? (
+        <FilePicker sessionId={sessionId} side={side} />
+      ) : (
+        packages === 0 && <p className="text-muted-foreground">No file beside the transcript was uploaded for this session.</p>
+      )}
+    </div>
+  )
+}
+
+function FilePicker({ sessionId, side }: { sessionId: string; side: SessionFile[] }) {
   const [shown, setShown] = useState<string>()
   const file = side.find((f) => f.path === shown)
-  if (side.length === 0) return <p className="text-muted-foreground">No file beside the transcript was uploaded for this session.</p>
   return (
     <div className="grid gap-4 md:grid-cols-[minmax(0,16rem)_minmax(0,1fr)]">
       <ul aria-label="Session files" className="flex flex-col gap-0.5">

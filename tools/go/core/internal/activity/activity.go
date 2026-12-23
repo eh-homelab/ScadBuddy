@@ -147,6 +147,30 @@ func Traceparent(ctx context.Context) *string {
 // Write stores row in tx, as upsert does. It answers false when the row there was kept.
 func Write(ctx context.Context, tx pgx.Tx, row *Row) (bool, error) { return upsert(ctx, tx, row) }
 
+// Delete removes the row id in tx and publishes its activity.changed. A row that is not there
+// is no error, and does not take the event log's lock.
+func Delete(ctx context.Context, tx pgx.Tx, id string) error {
+	var there bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM activity WHERE id = $1)`, id).Scan(&there); err != nil || !there {
+		return err
+	}
+	// The event log's lock before the row (#3221).
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, eventLogLock); err != nil {
+		return err
+	}
+	var principal *string
+	err := tx.QueryRow(ctx, `DELETE FROM activity WHERE id = $1 RETURNING principal`, id).Scan(&principal)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	publishIn(ctx, tx, "activity.changed",
+		httpx.Field{Key: "activity_id", Value: id}, httpx.Field{Key: "principal", Value: principal})
+	return nil
+}
+
 // upsert is upsert_in's write, not a repair's, under a savepoint. The row keeps the trace
 // of its first write, as upsert_in does. A row whose attribution names a flow run takes
 // that run's own row (index.py FLOW_RUN_PREFIX) as its parent, which a later write keeps

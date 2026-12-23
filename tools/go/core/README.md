@@ -941,12 +941,20 @@ while the terminal is open:
 The limits: `terminalsPerMachineMax` open terminals on one machine and `terminalsPerPersonMax`
 for one person (`too-many-terminals`); `browserMessageMax` for one message from the browser
 (close 1009, `message-too-big`) and `streamMessageMax` for one from the stream; `terminalIdle`
-with no byte either way ends the terminal (`idle`). With no stream `terminalSecretAge` after the
-open, the terminal ends with `machine-offline`.
+with no byte from the browser ends the terminal (`idle`). Bytes to the browser do not count, as
+an idle tmux client still redraws its status line (the measurement is at `terminalIdle`). With no
+stream `terminalSecretAge` after the open, the terminal ends with `machine-offline`. Core pings
+the browser's socket and the stream every `controlPing` while the terminal is open; a failed ping
+ends it.
 
 The browser's pod writes its terminal's `seen_at` at each re-check. Each open closes every open
-terminal whose row went unseen for `terminalUnseen`, with `closed`: the pod that held it is gone,
-and the row would count against the limits.
+terminal whose row went unseen for `terminalUnseen`, with `closed`, and writes its close audit
+with null byte counts: the pod that held it is gone, and the row would count against the limits.
+
+When core stops, `run` calls `Terminals.Stop` when its context ends, and again before its flush
+waits, since `http.Server.Shutdown` does not wait for a WebSocket. Each open terminal then ends as any other
+does, with `restarting`, and a browser socket that starts after it gets `restarting` at once. The
+drain waits for the ends' records within `shutdownTimeout` (`Terminals.Wait`).
 
 Across pods (spec §7.3): a pod that does not hold the machine's control socket posts the open,
 and at the end the close, to the pod that does. A pod that takes a stream for a browser on another
@@ -960,8 +968,9 @@ configure, together and with the KEK (`SCADBUDDY_SECRET_KEY_FILE`):
   `fleet_terminals.browser_pod`.
 
 Core starts the relay listener only with the area `fleet-logins`, whose routes the terminals are.
-Without both settings, core starts no relay listener, and a terminal whose halves are on two pods
-closes with `relay-off`. One setting without the other, or without the KEK, stops the start.
+Without both settings, core starts no relay listener. A terminal whose machine's control socket is
+on another pod closes with `relay-off`. One whose stream reaches another pod ends with
+`machine-offline` once `terminalSecretAge` has passed. One setting without the other, or without the KEK, stops the start.
 `main.go` `run` builds one `fleet.Terminals` for the process, which the main port's and the CRUD
 port's routers share.
 
@@ -1005,11 +1014,13 @@ and the dial of a joined stream.
 
 The audit action `fleet.tmux-terminal` records the open (`phase: open`) and the close (`phase:
 close`, the reason, the bytes each way as counts, the seconds open). Each names the terminal,
-the session, the machine and the pane, never a byte.
+the session and the machine, and (but for a swept close, whose row holds no pane) the pane;
+never a byte.
 
-The close reasons the page shows: `pane-gone`, `not-in-tmux`, `unknown-session`, `no-tmux`,
-`tmux-off`, `tmux-not-allowed`, `tmux-failed`, `machine-offline`, `idle`, `too-many-terminals`,
-`relay-off`, `signed-out`, `message-too-big`, `bad-frame` and `closed`.
+The close reasons the page shows: `pane-gone`, `not-in-tmux`, `unknown-session`,
+`unknown-machine`, `no-tmux`, `tmux-off`, `tmux-not-allowed`, `tmux-failed`, `machine-offline`,
+`idle`, `too-many-terminals`, `relay-off`, `signed-out`, `message-too-big`, `bad-frame`,
+`restarting` and `closed`.
 
 ### A session's files (#8612)
 
@@ -1093,7 +1104,8 @@ otherwise. A presigned GET carries the same type and `attachment` as S3's signed
 
 A caller of the class `person` (anyone else is 403 `not_a_person`, in every mode) also
 sets and clears the archive mark, `PUT /api/v1/fleet/machines/{machine_id}/sessions/{session_id}/archived`
-`{archived}` (on a machine of theirs, else 404 `unknown-session`), lists the ended sessions of their machines,
+`{archived}` (on a machine of theirs, else 404 `unknown-session`), refreshes one session's files,
+`POST …/sessions/{session_id}/refresh` (the same machines), lists the ended sessions of their machines,
 `GET /api/v1/fleet/ended-sessions?archived=&machine_id=&limit=` (#11414), and manages the grants:
 `GET /api/v1/fleet/transcript-grants`, `PUT` and `DELETE …/transcript-grants/{caller}` (idempotent;
 `fleet-rotator` is 422 `write-only`). A machine sets and clears the mark of its own sessions
@@ -1105,15 +1117,19 @@ the session's next live row clears the mark. The mark is ScadBuddy's alone: it d
 session on claude.ai.
 
 Archiving also asks the machine for the session's unsent files (#11410, `internal/fleet/archive_push.go`):
-it writes a row of `fleet_archive_pushes` in place of the session's earlier one. fleetd reads
+it writes a row of `fleet_archive_pushes` in place of the session's earlier one. A refresh writes the
+same row and sets no mark, for a session that is live or ended, archived or not, and for one whose
+uploads the retention deleted. fleetd compares the session's files with what core holds again before
+it sends the missing ones, so a refresh also restores what core lost, while the files are on the
+machine. fleetd reads
 `GET …/fleet-rotator/machines/{machine_id}/archive-pushes?after=&limit=` (`{pushes: [{id, session_id}], more}`,
-the archived sessions whose files are not all sent) and answers
+the sessions with a push whose files are not all sent) and answers
 `PUT …/archive-pushes/{push_id} {files, unsent}`: how many files the session has on the machine and
 how many of them core does not hold. A session whose uploads the retention deleted after that answer
-is not listed, so fleetd does not send them again. A push whose mark was cleared, or that a new archive replaced,
+is not listed, so fleetd does not send them again. A push whose mark was cleared, or that a new archive or refresh replaced,
 is 404 `unknown-push`. Where a push stands is `push: {asked_at, answered_at, files, unsent}` in the
-archive's answer, in `GET …/fleet-rotator/machines/{machine_id}/sessions/{session_id}/archived`
-(what `fleetd archive` waits for), on an archived row of the ended sessions and on a host of the
+archive's and the refresh's answer, in `GET …/fleet-rotator/machines/{machine_id}/sessions/{session_id}/archived`
+(what `fleetd archive` waits for), on a row of the ended sessions and on a host of the
 touches read; the last three are null until fleetd answers. A machine that is off never answers, and
 its sessions can be archived all the same.
 
@@ -1173,7 +1189,8 @@ topic (`MaxCallTopics`).
 
 #### Retention (#9617)
 
-Core deletes old fleet uploads (`internal/fleet/retention.go`). The workflow `FleetUploadRetention`
+Core keeps fleet uploads forever unless a setting limits them, and then deletes the oldest
+(`internal/fleet/retention.go`). The workflow `FleetUploadRetention`
 runs one activity, `fleet.sweep_uploads`. The Schedule `scadbuddy-fleet-upload-retention-<queue>`
 starts it every 30 minutes (`RetentionEvery`) on core's fleet worker (queue
 `SCADBUDDY_TEMPORAL_TASK_QUEUE_FLEET`), with one run at a time. Core keeps the Schedule while
@@ -1183,10 +1200,13 @@ Two stored settings set the limits (Settings › System › Administration, "Adv
 retention"). Each sweep reads them again:
 
 - `fleet_uploads_max_age_days`: an ended session whose last upload is older than this is deleted.
-  No row or `null` is 30 days. 0 turns the limit off.
+  No row, `null` and 0 are no limit.
 - `fleet_uploads_max_total_bytes`: while the fleet's `store_blobs` rows of kinds
   `fleet_transcript` and `fleet_file` hold more than this, the oldest ended sessions are deleted.
-  No row or `null` is 20 GiB. 0 turns the limit off.
+  No row, `null` and 0 are no limit.
+
+A value that is not a whole number of at least 0 is logged and is no limit. With both limits off a
+sweep deletes nothing.
 
 Each sweep first ends every `live` row of `fleet_session_hosts` whose `last_seen` is older than
 `LiveFor` (30 minutes, `internal/fleet/stale.go` `EndStaleLive`, #9634), as fleetd's send of an
@@ -1213,11 +1233,16 @@ reads `GET /api/v1/internal/crud/fleet-rotator/machines/{machine_id}/swept-sessi
 which answers `{sessions, more}`: the swept sessions the machine has a host row of, with no upload
 since the sweep, by session id after `after`, at most `limit` (1000, at most 10000). fleetd sends
 no file of a session on that list while the session has ended (`tools/go/fleetd` README). An
-upload after the sweep (the session ran again) takes the session off the list.
+upload after the sweep (the session ran again, or a refresh or an archive asked for its files) takes
+the session off the list. While both limits are off the list is empty, so fleetd sends the sessions
+an earlier sweep deleted again, as far as their files are still on the machine.
 
 Metrics: `scadbuddy.fleet.uploads.swept.sessions` and `scadbuddy.fleet.uploads.swept.bytes`
 (counters of what the sweep deleted) and `scadbuddy.fleet.uploads.bytes` (a gauge of the fleet
-uploads' bytes, read by each sweep). The store's usage by kind is Python's
+uploads' bytes, read by each sweep). `scadbuddy.fleet.uploads.sessions` (`ObserveUploads`) is a gauge
+of each `machine`'s ended sessions by `state`: `stored` (core holds bytes of the transcript),
+`deleted` (a sweep deleted them and they are not back), `no_transcript` or `unsent`. Each replica
+reads it at most every 5 minutes. The store's usage by kind is Python's
 `scadbuddy_store_bytes{kind}` and `scadbuddy_store_max_bytes`.
 
 ### The person class
@@ -1849,6 +1874,16 @@ print for this record; a missing or bad one refuses nothing. After a failure the
 the report, for a PDF that did not build or a proxy that gave up. A report never replaces a row
 that is there, and core's own record replaces a report. A record that cannot be written is
 logged, and the print's answer stays the same.
+
+A print that CUPS accepts leaves no failed row, also when a proxy gave up on it first (#11435).
+Once CUPS has the whole document it prints it, so core then waits for the answer although the
+caller has gone; a caller that leaves before that still ends the send. An answer that comes after
+the print's timeout counts for `lateWait` more, though the caller has had its 502. On acceptance
+core notes the attempt in `label_prints_accepted` and deletes its row (`settle`), beside the
+answer; a report that comes later, to any pod, finds the note and writes nothing. A note is kept
+at least a day: each `settle` deletes the notes older than a day. A row can stay although the
+labels printed when CUPS answers more than `lateWait` after the print's timeout, or when core
+stops while it waits.
 
 CUPS owns the size check, the order of the jobs and the retries.
 

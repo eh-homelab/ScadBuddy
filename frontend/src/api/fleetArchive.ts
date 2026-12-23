@@ -1,8 +1,9 @@
 /**
  * #11414 — the ended sessions of the person's fleet machines and ScadBuddy's archive mark on them:
  * core's `GET /api/v1/fleet/ended-sessions` and
- * `PUT /api/v1/fleet/machines/{machine_id}/sessions/{session_id}/archived`
- * (`tools/go/core/internal/fleet/files.go`). Python serves neither, so they are not in
+ * `PUT /api/v1/fleet/machines/{machine_id}/sessions/{session_id}/archived`, and the refresh of one
+ * session's files, `POST …/sessions/{session_id}/refresh`
+ * (`tools/go/core/internal/fleet/files.go`). Python serves none of them, so they are not in
  * `schema.d.ts`. They take the class `person`, as the rescans do. The mark is ScadBuddy's own: it
  * does not archive the session on claude.ai. Every text is the machine's or the session's:
  * render it as text.
@@ -10,7 +11,7 @@
 import { request } from './client'
 
 /**
- * Where the push of an archived session's files stands on its machine (#11410): the archive asks
+ * Where the push of a session's files stands on its machine: an archive (#11410) or a refresh asks
  * the machine's fleetd to send what is not sent yet, and `files` and `unsent` are its last answer,
  * null until it gives one.
  */
@@ -21,7 +22,7 @@ export interface ArchivePush {
   unsent: number | null
 }
 
-/** How long an archive's push reads as under way (core's `pushSlow`). */
+/** How long a push reads as under way (core's `pushSlow`). */
 export const PUSH_SLOW_MS = 120_000
 
 export type PushState = 'sent' | 'none' | 'sending' | 'left' | 'silent'
@@ -79,4 +80,9 @@ export function setSessionArchived(sessionId: string, machineId: string, archive
     method: 'PUT',
     body: JSON.stringify({ archived }),
   })
+}
+
+/** Asks the machine to compare the session's files with ScadBuddy's now and to send what is missing. */
+export function refreshSession(sessionId: string, machineId: string): Promise<{ session_id: string; machine_id: string; push: ArchivePush | null }> {
+  return request(`/fleet/machines/${encodeURIComponent(machineId)}/sessions/${encodeURIComponent(sessionId)}/refresh`, { method: 'POST' })
 }

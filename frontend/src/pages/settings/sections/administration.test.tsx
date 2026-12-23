@@ -153,19 +153,19 @@ describe('Administration activity settings', () => {
     expect(put.mock.calls[1]?.[0]).toMatchObject({ fleet_session_files_upload: false })
   })
 
-  it('keeps fleet uploads as long and as large as asked: 0 is no limit, empty the default (#9617)', async () => {
+  it('keeps fleet uploads as long and as large as asked: empty, the default, and 0 are no limit (#9617)', async () => {
     const put = vi.spyOn(api, 'putSettings')
     const { user } = renderSettingsSection(<Administration />)
     await loaded()
     await user.click(screen.getByRole('button', { name: 'Advanced: fleet upload retention' }))
     const days = screen.getByLabelText('Keep fleet session uploads for (days)')
     const bytes = screen.getByLabelText('Most bytes for fleet session uploads')
-    expect(days).toHaveAttribute('placeholder', '30')
-    expect(bytes).toHaveAttribute('placeholder', String(20 * 2 ** 30))
+    expect(days).toHaveAttribute('placeholder', 'Forever')
+    expect(bytes).toHaveAttribute('placeholder', 'No limit')
 
     await enter(user, days, '-1')
     await user.click(save())
-    expect(await screen.findByText(/Enter 1 to 3650 days, 0 to keep them at any age/)).toBeInTheDocument()
+    expect(await screen.findByText(/Enter 1 to 3650 days, or leave it empty to keep them at any age/)).toBeInTheDocument()
     expect(put).not.toHaveBeenCalled()
 
     await user.clear(days)

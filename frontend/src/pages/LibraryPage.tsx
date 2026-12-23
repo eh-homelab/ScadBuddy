@@ -2049,17 +2049,15 @@ function FileCard({
 
 /**
  * #3634 — a card's name on up to two lines, cut in the middle only past that, at word
- * breaks (#935: generated names share a long prefix, so the end must show). What
- * ScadBuddy adds to a name, ` (ScadBuddy)` and ` (2)`, and a sliced file's
- * `.gcode.3mf` are badges, so the part that tells two cards apart is never what is cut.
- * The whole name is its tooltip.
+ * breaks (#935: generated names share a long prefix, so the end must show). A copy's
+ * ` (2)` and a sliced file's `.gcode.3mf` are badges, which the cut leaves whole.
+ * ScadBuddy's own ` (ScadBuddy)` is left out; the tooltip shows the whole name.
  */
 function FileName({ file, onOpen }: { file: LibraryEntry; onOpen: () => void }) {
   const parts = nameParts(file.filename)
   const shown = shortName(parts.stem)
   const badges = [
     file.sliced ? 'Sliced' : null,
-    parts.scadbuddy ? 'ScadBuddy copy' : null,
     parts.copy !== null ? `Copy ${parts.copy}` : null,
     !file.sliced && parts.extension !== '' && parts.extension !== '3mf' ? parts.extension.toUpperCase() : null,
   ].filter((badge) => badge !== null)

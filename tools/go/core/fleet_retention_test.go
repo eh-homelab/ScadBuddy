@@ -15,7 +15,7 @@ import (
 
 // The retention of fleet uploads (#9617, internal/fleet/retention.go): a sweep deletes whole
 // ended sessions, oldest last activity first, past fleet_uploads_max_age_days or until the
-// fleet's bytes are at most fleet_uploads_max_total_bytes; 0 turns a limit off.
+// fleet's bytes are at most fleet_uploads_max_total_bytes; 0 or no value is no limit.
 
 // sessionWith registers a session on the test's machine, uploads a transcript chunk and a file
 // of it, marks it ended unless live, and dates its uploads age ago. It answers the session.
@@ -73,6 +73,7 @@ func (f *filesAPI) swept() []any {
 // young one and a live old one stay. A second run deletes nothing more.
 func TestTheRetentionDeletesAnOldEndedSessionWhole(t *testing.T) {
 	f := newFilesAPI(t)
+	f.setting(fleet.AgeSetting, 30)
 	ctx := context.Background()
 	old := f.sessionWith(t, false, 40*24*time.Hour, "old")
 	young := f.sessionWith(t, false, time.Hour, "young")
@@ -139,33 +140,68 @@ func TestTheRetentionKeepsTheFleetUnderItsSize(t *testing.T) {
 	}
 }
 
-// Both limits at 0 delete nothing; a null keeps the default.
-func TestTheRetentionLimitsTurnOff(t *testing.T) {
+// With no limit set, with a null and with 0, uploads are kept forever: a sweep deletes nothing,
+// what an earlier sweep left included, and only a value past 0 turns a limit on.
+func TestTheRetentionIsOffByDefault(t *testing.T) {
 	f := newFilesAPI(t)
 	ctx := context.Background()
-	old := f.sessionWith(t, false, 400*24*time.Hour, "old")
-	f.setting(fleet.AgeSetting, 0)
-	f.setting(fleet.BytesSetting, 0)
+	old := f.sessionWith(t, false, 4000*24*time.Hour, "old")
+	f.sql(`INSERT INTO fleet_swept_sessions (session_id) VALUES ($1::uuid)`, old)
+	set := func(value string) {
+		for _, name := range []string{fleet.AgeSetting, fleet.BytesSetting} {
+			f.sql(`INSERT INTO settings (name, value) VALUES ($1, $2::jsonb)
+				ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value`, name, value)
+		}
+	}
+	for _, value := range []string{"", "null", "0", `"soon"`, "-1"} {
+		if value != "" {
+			set(value)
+		}
+		limits, err := fleet.ReadLimits(ctx, f.pool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !limits.Off() {
+			t.Fatalf("settings %q: limits %+v, want both off", value, limits)
+		}
+		got, err := f.retention().Sweep(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		expect(t, got.Sessions, int64(0))
+		expect(t, got.FleetBytes, int64(len("old\n")+len("old")))
+		if blobs, files, objects := f.left(old); blobs != 2 || files != 2 || objects != 2 {
+			t.Fatalf("settings %q: blobs %d files %d objects %d", value, blobs, files, objects)
+		}
+	}
+	f.setting(fleet.AgeSetting, 30)
 	got, err := f.retention().Sweep(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	expect(t, got.Sessions, int64(0))
-	if blobs, _, _ := f.left(old); blobs != 2 {
-		t.Fatalf("%d blobs left", blobs)
-	}
+	expect(t, got.Sessions, int64(1))
+}
 
-	f.sql(`UPDATE settings SET value = 'null'::jsonb WHERE name = $1`, fleet.AgeSetting)
-	limits, err := fleet.ReadLimits(ctx, f.pool)
-	if err != nil {
+// Once both limits are off, fleetd is told of no swept session, so it sends the files an earlier
+// sweep deleted again; with a limit on, it is.
+func TestSweptSessionsAreSentAgainOnceTheRetentionIsOff(t *testing.T) {
+	f := newFilesAPI(t)
+	old := f.sessionWith(t, false, 40*24*time.Hour, "old")
+	f.setting(fleet.AgeSetting, 30)
+	if _, err := f.retention().Sweep(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	expect(t, limits, fleet.Limits{MaxAgeDays: fleet.DefaultMaxAgeDays, MaxTotalBytes: 0})
+	expect(t, f.swept()[0], old)
+	f.setting(fleet.AgeSetting, 0)
+	expect(t, len(f.swept()), 0)
+	f.setting(fleet.BytesSetting, 1<<40)
+	expect(t, len(f.swept()), 1)
 }
 
 // The activity runs the sweep, and the swept list is the machine owner's only.
 func TestTheRetentionActivityAndTheSweptRoute(t *testing.T) {
 	f := newFilesAPI(t)
+	f.setting(fleet.AgeSetting, 30)
 	old := f.sessionWith(t, false, 40*24*time.Hour, "old")
 	env := (&testsuite.WorkflowTestSuite{}).NewTestActivityEnvironment()
 	env.RegisterActivityWithOptions(f.retention().Activity, activity.RegisterOptions{Name: fleet.RetentionActivity})
@@ -209,6 +245,7 @@ func (h *hookedBlobs) DeleteNamed(ctx context.Context, name string) (int64, bool
 // cannot join a database transaction. The sweep stops at the next blob's check.
 func TestTheRetentionLosesAtMostOneBlobOfASessionThatTurnsLive(t *testing.T) {
 	f := newFilesAPI(t)
+	f.setting(fleet.AgeSetting, 30)
 	old := f.sessionWith(t, false, 40*24*time.Hour, "old")
 	hooked := &hookedBlobs{Blobs: f.blobs, before: func(n int) {
 		if n == 0 {
@@ -235,6 +272,7 @@ func TestTheRetentionLosesAtMostOneBlobOfASessionThatTurnsLive(t *testing.T) {
 // the session is not on the swept list. The bytes deleted go on its swept row.
 func TestTheRetentionStopsAtASessionThatTurnsLive(t *testing.T) {
 	f := newFilesAPI(t)
+	f.setting(fleet.AgeSetting, 30)
 	ctx := context.Background()
 	old := f.sessionWith(t, false, 40*24*time.Hour, "old")
 	hooked := &hookedBlobs{Blobs: f.blobs, after: func(n int) {
@@ -269,6 +307,7 @@ func TestTheRetentionStopsAtASessionThatTurnsLive(t *testing.T) {
 // session, so a session of many chunks outlives no heartbeat timeout (#9751).
 func TestTheRetentionHeartbeatsEachBlob(t *testing.T) {
 	f := newFilesAPI(t)
+	f.setting(fleet.AgeSetting, 30)
 	old := f.sessionWith(t, false, 40*24*time.Hour, "old")
 	kept := f.session
 	f.session = old
@@ -298,6 +337,7 @@ func TestTheRetentionHeartbeatsEachBlob(t *testing.T) {
 // as any ended session's do.
 func TestTheSweepEndsALiveRowItsMachineStoppedSending(t *testing.T) {
 	f := newFilesAPI(t)
+	f.setting(fleet.AgeSetting, 30)
 	ctx := context.Background()
 	stale := f.sessionWith(t, true, 40*24*time.Hour, "stale")
 	fresh := f.sessionWith(t, true, 40*24*time.Hour, "fresh")

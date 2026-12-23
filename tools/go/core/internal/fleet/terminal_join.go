@@ -2,8 +2,8 @@ package fleet
 
 // The browser's half of a terminal: the open, the wait for fleetd's stream, the join of the two
 // sockets and the end. The join copies binary messages both ways and counts them, closes after
-// terminalIdle with no byte, and runs the gate again every terminalRecheck. Bytes are never
-// logged, stored or put in an error.
+// terminalIdle with no byte from the browser, pings both sockets, and runs the gate again every
+// terminalRecheck. Bytes are never logged, stored or put in an error.
 
 import (
 	"bytes"
@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -49,6 +50,12 @@ type browserIn struct {
 // serveBrowser serves one browser socket from its upgrade to its end.
 func (t *Terminals) serveBrowser(ctx context.Context, b *websocket.Conn, o opening) {
 	defer b.CloseNow()
+	if !t.serve() {
+		_ = writeFrame(ctx, b, stateFrame{Type: "state", State: "closed", Reason: "restarting"})
+		_ = b.Close(websocket.StatusNormalClosure, "restarting")
+		return
+	}
+	defer t.serving.Done()
 	term, secret, pod, err := t.open(ctx, o)
 	if err != nil {
 		reason := reasonOf(ctx, err)
@@ -144,11 +151,11 @@ func checkBrowser(kind websocket.MessageType, data []byte) (browserFrame, bool) 
 	return browserFrame{kind: websocket.MessageText, data: text, resize: f.Type == "resize"}, err == nil
 }
 
-// await waits up to terminalSecretAge for fleetd's stream. It keeps the browser's last resize and
-// sends it on once the stream is there; other messages before the stream are dropped (the page
-// sends input only once the terminal is open).
+// await waits up to terminalSecretAge for fleetd's stream, or until Stop. It keeps the browser's
+// last resize and sends it on once the stream is there; other messages before the stream are
+// dropped (the page sends input only once the terminal is open).
 func (t *Terminals) await(ctx context.Context, term *terminal, in *browserIn) (*streamHalf, string) {
-	timer := time.NewTimer(terminalSecretAge)
+	timer := time.NewTimer(secretAgePeriod())
 	defer timer.Stop()
 	var resize []byte
 	for {
@@ -167,6 +174,8 @@ func (t *Terminals) await(ctx context.Context, term *terminal, in *browserIn) (*
 			}
 		case <-timer.C:
 			return nil, "machine-offline"
+		case <-t.base.Done():
+			return nil, "restarting"
 		}
 	}
 }
@@ -177,8 +186,9 @@ func writeMessage(ctx context.Context, conn *websocket.Conn, kind websocket.Mess
 	return conn.Write(ctx, kind, data)
 }
 
-// join relays between the browser b and fleetd's stream s until one side ends, the terminal is
-// idle for terminalIdle, the gate stops passing, or a front-door caller's JWT expires. It runs
+// join relays between the browser b and fleetd's stream s until one side ends, a ping of either
+// fails (keepAlive), the browser sends no byte for terminalIdle, the gate stops passing, a
+// front-door caller's JWT expires, or Stop ends every terminal (restarting). It runs
 // the re-check once before any byte moves, as the caller or the gate may have changed while
 // fleetd built the viewer. It sends state open before the first message from the stream. It
 // answers why the terminal ended; the goroutines it starts end once both sockets are closed
@@ -216,7 +226,6 @@ func (t *Terminals) join(ctx context.Context, term *terminal, b, s *websocket.Co
 					continue
 				}
 			} else {
-				poke()
 				term.bytesOut.Add(int64(len(data)))
 			}
 			if writeMessage(ctx, b, kind, data) != nil {
@@ -238,6 +247,12 @@ func (t *Terminals) join(ctx context.Context, term *terminal, b, s *websocket.Co
 		}
 		toFleetd <- in.reason
 	})
+	// The reads of b and of s take the pongs. The pings stop when join returns, and end closes
+	// the sockets.
+	pinging, stopPings := context.WithCancel(ctx)
+	defer stopPings()
+	wg.Go(func() { keepAlive(pinging, b) })
+	wg.Go(func() { keepAlive(pinging, s) })
 	idleFor := idlePeriod()
 	idle := time.NewTimer(idleFor)
 	defer idle.Stop()
@@ -265,6 +280,8 @@ func (t *Terminals) join(ctx context.Context, term *terminal, b, s *websocket.Co
 			if reason := t.recheck(ctx, term); reason != "" {
 				return reason
 			}
+		case <-t.base.Done():
+			return "restarting"
 		}
 	}
 }
@@ -418,9 +435,14 @@ func (t *Terminals) end(ctx context.Context, term *terminal, b *websocket.Conn, 
 	defer cancel()
 	now := t.Now()
 	err = pgx.BeginFunc(write, t.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(write, `UPDATE fleet_terminals SET closed_at = $2, close_reason = $3 WHERE id = $1`,
-			term.id, now, reason); err != nil {
+		tag, err := tx.Exec(write, `UPDATE fleet_terminals SET closed_at = $2, close_reason = $3
+			WHERE id = $1 AND closed_at IS NULL`, term.id, now, reason)
+		if err != nil {
 			return err
+		}
+		if tag.RowsAffected() == 0 {
+			// A sweep closed the row and wrote its close audit already.
+			return nil
 		}
 		return t.audit(write, tx, term, map[string]any{"phase": "close", "reason": reason,
 			"bytes_in": term.bytesIn.Load(), "bytes_out": term.bytesOut.Load(),
@@ -448,12 +470,16 @@ func (t *Terminals) forward(ctx context.Context, s *websocket.Conn, pod, id stri
 	defer b.CloseNow()
 	var wg sync.WaitGroup
 	ended := make(chan struct{}, 2)
+	// stopping is set before forward closes both sides itself, so a pipe passes no close on.
+	var stopping atomic.Bool
 	pipe := func(from, to *websocket.Conn) {
 		defer func() { ended <- struct{}{} }()
 		for {
 			kind, data, err := from.Read(ctx)
 			if err != nil {
-				_ = to.Close(forwardedClose(err))
+				if !stopping.Load() {
+					_ = to.Close(forwardedClose(err))
+				}
 				return
 			}
 			if writeMessage(ctx, to, kind, data) != nil {
@@ -466,7 +492,15 @@ func (t *Terminals) forward(ctx context.Context, s *websocket.Conn, pod, id stri
 	wg.Go(func() { pipe(s, b) })
 	wg.Go(func() { pipe(b, s) })
 	wg.Go(func() { keepAlive(pinging, b) })
-	<-ended
+	select {
+	case <-ended:
+	case <-t.base.Done():
+		// This pod is stopping: both sides end with restarting, as a local terminal does.
+		stopping.Store(true)
+		// The browser's pod passes on a reason only from a close 4000 (streamReason).
+		_ = b.Close(statusTerminalFailed, "restarting")
+		_ = s.Close(websocket.StatusNormalClosure, "restarting")
+	}
 	stop()
 	_ = s.CloseNow()
 	_ = b.CloseNow()

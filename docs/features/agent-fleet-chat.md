@@ -23,7 +23,7 @@ and `GET /api/messages` (`channel`, the name itself in the query; paged back by 
 credential, as no agent: no cursor moves and no agent is touched. Each message is drawn as
 text; a sender the registry knows links to its session page, and an `owner/repo#N` reference
 and a reference channel's name link to GitHub. The page reads them again when it reads the
-fleet (Refresh and its poll) and when the window gets the focus: no stream that reaches the
+fleet ("Reload list" and its poll) and when the window gets the focus: no stream that reaches the
 browser carries fleet chat. Direct messages have no read here: the `Store` reads them only as
 one agent's inbox, which moves that agent's cursor.
 
@@ -58,6 +58,33 @@ no session does not count). It calls core's
 `POST …/fleet/continue` with the same credential, which starts one Temporal workflow per target
 and answers at once with how many sessions it tells (#9633; `tools/go/core/README.md`, area `fleet`). The
 Fleet page (`frontend/src/pages/FleetPage.tsx`, #7994) sends core's `POST /api/v1/fleet/continue` after a confirmation; core does not forward a person's `POST /fleet/api/continue` to the fleet server. After a rotation, fleetd's continue goes through core (#7990, `tools/go/core/README.md` "Area `fleet-logins`").
+
+### The Fleet page's session list
+
+The list (`frontend/src/pages/FleetPage.tsx`, `components/fleet/SessionRow.tsx`; the rules are
+`components/fleet/sessionList.ts`) shows for each session its name, its repository, branch and
+machine, and what it is doing. That comes from the `status` Claude Code writes in its session file:
+`waiting` (a permission or a question is open) shows as "Needs you", `busy` as "Working", `shell`
+(no turn runs, and a command it started still does) as "Background command" and `idle` as "Idle".
+Any other status of a live session shows as "Live". The rows go in that order, "Needs you" first,
+then by name, so a row keeps its place while its session only reports again.
+
+Every row has its actions:
+
+- **Terminal** opens the session page at `?tab=terminal`. A session with no tmux pane, or on a machine
+  the person may not command, says so there instead. While `fleet_tmux_send` is off, the list says once
+  that no terminal shows.
+- **Type** types into the session's tmux pane.
+- **Continue** tells the session to go on, after a confirmation.
+- **Refresh** asks the machine for the session's files that ScadBuddy does not have
+  (`components/fleet/RefreshControl.tsx`), and the row then says how many are left. It is not the
+  header's "Reload list", which only reads the list again. An ended session has it too, beside
+  "Archive".
+- **Details** folds out what each machine reported and the issues and pull requests the session named.
+
+The search, the state and the machine picked are in the address (`q`, `state`, `machine`), so they stay
+when the person comes back from a session's page. They cover the sessions the page has read
+(`SESSIONS_PAGE`, more with "Show more sessions").
 
 ## How it works
 

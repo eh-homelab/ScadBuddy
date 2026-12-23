@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Link, useParams } from 'react-router'
+import { Link, useParams, useSearchParams } from 'react-router'
 import { ArrowLeftIcon } from 'lucide-react'
 import { ApiError } from '../api/client'
 import { fleetSessionTopic, readSessionFiles, readSessionTouches, type SessionFile, type SessionHost, type TouchesPage } from '../api/fleetSession'
-import { pushState, type ArchiveMark } from '../api/fleetArchive'
+import { pushState, type ArchiveMark, type ArchivePush } from '../api/fleetArchive'
 import { ArchiveControl } from '../components/fleet/ArchiveControl'
 import { PushNote } from '../components/fleet/PushNote'
+import { RefreshControl } from '../components/fleet/RefreshControl'
 import { SessionContext } from '../components/fleet/session/SessionContext'
 import { SessionFiles } from '../components/fleet/session/SessionFiles'
 import { SessionMessages } from '../components/fleet/session/SessionMessages'
@@ -19,7 +20,7 @@ import { useSubscription } from '../lib/realtime'
 
 /** How soon the touches are read again while core still counts stored chunks. */
 export const TOUCHES_RECOUNT_MS = 1_500
-/** How soon the touches are read again while an archived session's files are being sent (#11410). */
+/** How soon the touches are read again while an archived or refreshed session's files are being sent (#11410). */
 export const PUSH_REREAD_MS = 5_000
 
 /** The page's tabs. */
@@ -33,6 +34,8 @@ const TABS = [
 
 type Tab = (typeof TABS)[number]['value']
 
+const isTab = (value: string | null): value is Tab => TABS.some((t) => t.value === value)
+
 /**
  * #9414 — one fleet session at `/fleet/sessions/:id`: its messages (paged, and read on as new
  * transcript chunks come), what it touched with each edited file's changes, its files, and its
@@ -44,7 +47,22 @@ type Tab = (typeof TABS)[number]['value']
  */
 export function FleetSessionPage() {
   const { id = '' } = useParams()
-  const [tab, setTab] = useState<Tab>('messages')
+  const [params, setParams] = useSearchParams()
+  const asked = params.get('tab')
+  const tab: Tab = isTab(asked) ? asked : 'messages'
+  const setTab = useCallback(
+    (next: Tab) =>
+      setParams(
+        (now) => {
+          const kept = new URLSearchParams(now)
+          if (next === 'messages') kept.delete('tab')
+          else kept.set('tab', next)
+          return kept
+        },
+        { replace: true },
+      ),
+    [setParams],
+  )
   // Each change on the session's topic, and each resync, bumps this; every panel reads on from it.
   const [signal, setSignal] = useState(0)
   useSubscription(
@@ -83,7 +101,7 @@ export function FleetSessionPage() {
             <h1 className="text-lg font-semibold tracking-tight">Session {id.slice(0, 8)}</h1>
             <span className="truncate font-mono text-xs text-muted-foreground">{id}</span>
           </div>
-          {touches.page?.hosts.map((host) => <HostLine key={host.machine_id} sessionId={id} host={host} onArchived={touches.setArchived} />)}
+          {touches.page?.hosts.map((host) => <HostLine key={host.machine_id} sessionId={id} host={host} onArchived={touches.setArchived} onRefreshed={touches.setPush} />)}
           {touches.page && touches.page.refs.length > 0 && (
             <ul aria-label="Issues and pull requests it named" className="flex flex-wrap gap-1.5 text-sm">
               {touches.page.refs.map((ref) => (
@@ -174,8 +192,18 @@ export function FleetSessionPage() {
   )
 }
 
-/** Where the session ran: the machine, its directory, branch and head, and, once it ended there, "Archive" or "Unarchive" (#11414), with where an archived one's files are (#11410). */
-function HostLine({ sessionId, host, onArchived }: { sessionId: string; host: SessionHost; onArchived: (mark: ArchiveMark) => void }) {
+/** Where the session ran: the machine, its directory, branch and head, with "Refresh" and, once it ended there, "Archive" or "Unarchive" (#11414), and where its files are after either (#11410). */
+function HostLine({
+  sessionId,
+  host,
+  onArchived,
+  onRefreshed,
+}: {
+  sessionId: string
+  host: SessionHost
+  onArchived: (mark: ArchiveMark) => void
+  onRefreshed: (machineId: string, push: ArchivePush | null) => void
+}) {
   return (
     <div className="flex flex-wrap items-start justify-between gap-x-4">
       <dl aria-label={`On ${host.hostname}`} className="flex flex-wrap gap-x-5 gap-y-1 text-sm">
@@ -214,15 +242,18 @@ function HostLine({ sessionId, host, onArchived }: { sessionId: string; host: Se
           </div>
         )}
       </dl>
-      {(!host.live || host.archived_at) && (
-        <ArchiveControl sessionId={sessionId} machineId={host.machine_id} hostname={host.hostname} archived={host.archived_at !== null} onChanged={onArchived} />
-      )}
+      <div className="flex items-start gap-1.5">
+        <RefreshControl sessionId={sessionId} machineId={host.machine_id} hostname={host.hostname} onAsked={onRefreshed} />
+        {(!host.live || host.archived_at) && (
+          <ArchiveControl sessionId={sessionId} machineId={host.machine_id} hostname={host.hostname} archived={host.archived_at !== null} onChanged={onArchived} />
+        )}
+      </div>
       <PushNote push={host.push} hostname={host.hostname} className="basis-full" />
     </div>
   )
 }
 
-/** The touches, read at start, on each signal, and again soon while core still counts stored chunks or a machine sends an archived session's files. */
+/** The touches, read at start, on each signal, and again soon while core still counts stored chunks or a machine sends the session's files. */
 function useTouches(sessionId: string, signal: number) {
   const [page, setPage] = useState<TouchesPage>()
   const [error, setError] = useState<Error>()
@@ -250,13 +281,15 @@ function useTouches(sessionId: string, signal: number) {
     const timer = setTimeout(() => setRecount((n) => n + 1), again)
     return () => clearTimeout(timer)
   }, [again, page, error])
-  // A changed mark shows at once; a read begun before the change is dropped, since it may not have it.
-  const setArchived = useCallback((mark: ArchiveMark) => {
+  // A change shows at once; a read begun before the change is dropped, since it may not have it.
+  const change = useCallback((machineId: string, changed: Partial<SessionHost>) => {
     latest.current++
-    setPage((shown) => shown && { ...shown, hosts: shown.hosts.map((host) => (host.machine_id === mark.machine_id ? { ...host, archived_at: mark.archived_at, push: mark.push } : host)) })
+    setPage((shown) => shown && { ...shown, hosts: shown.hosts.map((host) => (host.machine_id === machineId ? { ...host, ...changed } : host)) })
     setRecount((n) => n + 1)
   }, [])
-  return { page, error, setArchived }
+  const setArchived = useCallback((mark: ArchiveMark) => change(mark.machine_id, { archived_at: mark.archived_at, push: mark.push }), [change])
+  const setPush = useCallback((machineId: string, push: ArchivePush | null) => change(machineId, { push }), [change])
+  return { page, error, setArchived, setPush }
 }
 
 /** The session's files, read at start and on each signal. */

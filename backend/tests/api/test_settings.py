@@ -1279,7 +1279,7 @@ def test_the_fleet_session_files_switch_is_off_until_saved_on(client: TestClient
 
 
 def test_the_fleet_upload_retention_is_stored_and_bounded(client: TestClient) -> None:
-    """#9617: stored only, empty (core's defaults) until saved; core reads each row as a JSON
+    """#9617: stored only, empty (no limit) until saved; core reads each row as a JSON
     number, 0 turning a limit off."""
     body = client.get("/api/v1/settings").json()
     for name in ("fleet_uploads_max_age_days", "fleet_uploads_max_total_bytes"):

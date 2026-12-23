@@ -71,6 +71,34 @@ func TestASweptEndedSessionIsNotSentAgain(t *testing.T) {
 	}
 }
 
+// A session fleetd sent, whose uploads core then deleted, is sent whole again once core lists it no
+// more: fleetd does not take what it sent before the sweep as still there.
+func TestASweptSessionIsSentAgainOnceItIsOffTheList(t *testing.T) {
+	core := &sweptCore{fakeCore: newCore()}
+	u := New(core, "m", Options{ChunkMax: 16, Idle: time.Minute})
+	at := time.Unix(1_800_000_000, 0)
+	u.now = func() time.Time { return at }
+	u.sleep = func(context.Context, time.Duration) error { return nil }
+	dir := t.TempDir()
+	files := []discover.File{file(t, dir, "uploads/a.txt", "a", false, time.Hour), file(t, dir, "transcript.jsonl", "{}\n", false, time.Hour)}
+	for i, swept := range [][]string{nil, {session}, nil} {
+		core.swept = swept
+		if i == 1 {
+			core.lose("uploads/a.txt", "transcript.jsonl")
+		}
+		if err := u.Pass(context.Background(), files); err != nil {
+			t.Fatal(err)
+		}
+		if want := []int{2, 2, 4}[i]; core.begins != want {
+			t.Fatalf("pass %d: %d begins (%v), want %d", i, core.begins, core.begun, want)
+		}
+		at = at.Add(sweptEvery)
+	}
+	if got := string(core.transcript("transcript.jsonl", 0)); got != "{}\n" {
+		t.Fatalf("core holds %q", got)
+	}
+}
+
 // A core that does not serve the list has no swept session; a failed read keeps the last list.
 func TestTheSweptListIsOptional(t *testing.T) {
 	core := &sweptCore{fakeCore: newCore(), err: registry.ErrRouteMissing}

@@ -173,6 +173,12 @@ export function growFleetSessionFile(path: string, more: string) {
   tellPage(path)
 }
 
+/** Adds a side file, as an upload does, and tells the page. */
+export function addFleetSessionFile(path: string) {
+  files = [...files, { ...files.find((file) => file.kind === 'file')!, path }]
+  tellPage(path)
+}
+
 /** Adds events at the end of the session's transcript and tells the page, as a chunk's commit does. */
 export function appendFleetSessionEvents(events: Omit<SessionEvent, 'cursor'>[]) {
   transcripts['transcript.jsonl']!.push(...events.map((event) => ({ ...event, cursor: '' })))

@@ -414,21 +414,26 @@ func (p *PodRelay) join(w http.ResponseWriter, r *http.Request, _ []byte) {
 	<-pinged
 }
 
-// keepAlive pings conn every controlPing until ctx ends, and closes conn at the first ping that
-// fails. Another goroutine must read conn, for the pongs.
+// keepAlive pings conn every controlPing (pingPeriod) until ctx ends, and closes conn at the first ping that
+// fails while ctx goes on. Another goroutine must read conn, for the pongs. A ping is not bound
+// by ctx: the socket library closes a connection whose write context ends mid-write, and the
+// end of ctx must leave conn to its owner's close.
 func keepAlive(ctx context.Context, conn *websocket.Conn) {
-	tick := time.NewTicker(controlPing)
+	every := pingPeriod()
+	tick := time.NewTicker(every)
 	defer tick.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-			wait, cancel := context.WithTimeout(ctx, controlPing)
+			wait, cancel := context.WithTimeout(context.WithoutCancel(ctx), every)
 			err := conn.Ping(wait)
 			cancel()
 			if err != nil {
-				_ = conn.CloseNow()
+				if ctx.Err() == nil {
+					_ = conn.CloseNow()
+				}
 				return
 			}
 		}

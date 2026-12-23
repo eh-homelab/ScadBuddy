@@ -14,7 +14,9 @@ import (
 // GET …/fleet-rotator/machines/{machine_id}/swept-sessions?after=<session id>&limit=<n>.
 // It answers {sessions: [id], more}: each session the machine has a row of whose uploads a
 // sweep deleted, with no upload since, by id after `after`. fleetd sends no file of one of them
-// again while the session has ended. The machine's token or proof must own the machine.
+// again while the session has ended. The list is empty while both limits are off (Limits.Off):
+// uploads are then kept forever, so fleetd sends what a sweep deleted earlier again. The
+// machine's token or proof must own the machine.
 func SweptRoutes(pool *pgxpool.Pool) []crud.Route {
 	return []crud.Route{{Method: "GET", Path: "/machines/{machine_id}/swept-sessions",
 		Handle: func(r *http.Request, p crud.Params) (any, error) { return swept(r, p, pool) }}}
@@ -45,6 +47,10 @@ func swept(r *http.Request, p crud.Params, pool *pgxpool.Pool) (any, error) {
 		}
 		ready, err := SweptTableReady(ctx, tx)
 		if err != nil || !ready {
+			return err
+		}
+		limits, err := ReadLimits(ctx, tx)
+		if err != nil || limits.Off() {
 			return err
 		}
 		rows, err := tx.Query(ctx, `SELECT w.session_id::text FROM fleet_swept_sessions w
