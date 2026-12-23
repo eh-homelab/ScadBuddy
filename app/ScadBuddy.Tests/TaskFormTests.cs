@@ -593,7 +593,7 @@ public class TaskFormTests
 	{
 		var spool = JsonNode.Parse("""{"kinds":["spool"]}""")!.AsObject();
 		var two = TaskForm.ScanOf(TwoSpools)!;
-		Assert.Equal(ReadOutcome.Match, TaskForm.OutcomeOf(two with { Code = "S-77", Fits = true, Accept = "spool:a" }, spool));
+		Assert.Equal(ReadOutcome.Match, TaskForm.OutcomeOf(two with { Code = "S-77", Fits = true }, spool));
 		// Only a place matched: the picker opens, and the place is listed under it.
 		var place = two with { Groups = [new FindGroup("x", [two.Groups![0].Sections[1]])] };
 		Assert.Equal(ReadOutcome.Picker, TaskForm.OutcomeOf(place, spool));

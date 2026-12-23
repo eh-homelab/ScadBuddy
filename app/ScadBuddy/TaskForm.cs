@@ -507,8 +507,7 @@ public static class TaskForm
 				resolved is null ? null : Str(resolved, "name"),
 				resolved is null ? null : Str(resolved, "kind"),
 				Flag(o, "fits"),
-				GroupsOf(o["find"] as JsonObject),
-				(o["find"] as JsonObject)?["accept"] is JsonObject accept ? Str(accept, "ref") : null);
+				GroupsOf(o["find"] as JsonObject));
 		}
 		catch (Exception error) when (error is JsonException or InvalidOperationException) { return null; }
 	}
@@ -749,7 +748,7 @@ public sealed record FieldSpec(string Name, string Label, ControlKind Kind, bool
 public enum ReadOutcome { Match, Hits, Picker, Refuse }
 
 /// <summary>What a scan or a code photo named, and the finder's hits (#9505; null from a core with no finder).</summary>
-public sealed record ScanResult(string? Code, string? Name, string? Kind, bool Fits, FindGroup[]? Groups = null, string? Accept = null);
+public sealed record ScanResult(string? Code, string? Name, string? Kind, bool Fits, FindGroup[]? Groups = null);
 
 /// <summary>#9505 — one code's hits by kind; no code for typed text's.</summary>
 public sealed record FindGroup(string? Code, FindSection[] Sections);

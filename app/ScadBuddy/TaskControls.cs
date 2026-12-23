@@ -445,6 +445,8 @@ sealed class ScanControl : TaskControl
 	string? refusedWhy;
 	bool picking;
 	bool looking;
+	// While Choose puts a tapped hit's code in the entry.
+	bool choosing;
 
 	// What a typed code must be: the scan field's expects, or an entity field's kind.
 	JsonObject? Expects => Field.Expects ?? (Field.EntityKind is { } kind ? new JsonObject { ["kinds"] = new JsonArray(kind) } : null);
@@ -461,7 +463,8 @@ sealed class ScanControl : TaskControl
 			value = null;
 			refused = null;
 			found.Content = null;
-			hits.Clear();
+			// A tapped hit's code (Choose) keeps the list, so a refused one leaves the others.
+			if (!choosing) hits.Clear();
 			Show(null);
 			RaiseEdited();
 		};
@@ -522,7 +525,9 @@ sealed class ScanControl : TaskControl
 	{
 		if (looking || hit.Code is null) return;
 		picking = true;
+		choosing = true;
 		code.Text = hit.Code;
+		choosing = false;
 		await Pick(TaskForm.CanonicalCode(hit.Code));
 		// Not filled: the pick step says why, and Enter looks the code up again.
 		if (value is null) picker.IsVisible = true;
@@ -611,6 +616,7 @@ sealed class ScanControl : TaskControl
 	void Fill(ScanResult result)
 	{
 		ClosePicker();
+		hits.Clear();
 		code.Text = result.Code;
 		value = result.Code;
 		RaiseEdited();
@@ -729,6 +735,9 @@ sealed class HitList : VerticalStackLayout
 			stack.Add(heading);
 		}
 		else stack.Add(TaskTheme.Small(name));
+		// Core sends the first of a long list: say so, whether or not the rest is open.
+		var left = section.Count > section.Hits.Length
+			? TaskTheme.Small($"This list has {section.Hits.Length} of {section.Count}. Type the code from the label for another one.") : null;
 		foreach (var hit in section.Hits.Take(First)) rows.Add(Row(hit));
 		if (section.Hits.Length > First)
 		{
@@ -736,12 +745,11 @@ sealed class HitList : VerticalStackLayout
 			more.Clicked += (_, _) =>
 			{
 				rows.Remove(more);
-				foreach (var hit in section.Hits.Skip(First)) rows.Add(Row(hit));
-				if (section.Count > section.Hits.Length)
-					rows.Add(TaskTheme.Small($"{section.Hits.Length} of {section.Count} shown. Type the code from the label for another one."));
+				foreach (var hit in section.Hits.Skip(First)) rows.Insert(rows.Count - (left is null ? 0 : 1), Row(hit));
 			};
 			rows.Add(more);
 		}
+		if (left is not null) rows.Add(left);
 		stack.Add(rows);
 		return stack;
 	}
@@ -765,7 +773,7 @@ sealed class HitList : VerticalStackLayout
 		if (TaskTheme.Swatch(hit.Swatch, 32) is { } swatch) row.Add(swatch, 0);
 		row.Add(text, 1);
 		var card = TaskTheme.Card(row, 12);
-		SemanticProperties.SetDescription(card, $"{hit.Title}. {hit.Subtitle}. {state}");
+		SemanticProperties.SetDescription(card, string.Join(". ", new[] { hit.Title, hit.Subtitle, state }.Where(s => !string.IsNullOrEmpty(s))));
 		if (hit.Fits)
 		{
 			var tap = new TapGestureRecognizer();
