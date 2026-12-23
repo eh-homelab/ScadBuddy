@@ -32,6 +32,34 @@ test('the fleet page reads fleet chat', async ({ page }) => {
   await expect(page.getByRole('list', { name: 'Messages in eh-homelab/scadbuddy#9465, oldest first' }).getByText('github')).toBeVisible()
 })
 
+// Every row carries its actions: Refresh gets the missing files there, and the pages at a phone's
+// width stay inside the screen.
+test('the fleet page refreshes a session from its row, and keeps its filters over a session page', async ({ page }) => {
+  await page.goto('/fleet')
+  const list = page.getByRole('list', { name: 'Sessions', exact: true })
+  await page.getByRole('searchbox', { name: 'Search the sessions' }).fill('cilium')
+  await expect(list.getByRole('heading', { level: 3 })).toHaveText(['clusters-ad'])
+  await list.getByRole('button', { name: 'Refresh session 3c9bebac from newoldboy' }).click()
+  await expect(list.getByText('Sending the files still on newoldboy')).toBeVisible()
+
+  await list.getByRole('link', { name: 'clusters-ad' }).click()
+  await expect(page).toHaveURL(/\/fleet\/sessions\/3c9bebac/)
+  await page.goBack()
+  await expect(page.getByRole('searchbox', { name: 'Search the sessions' })).toHaveValue('cilium')
+  await expect(list.getByRole('heading', { level: 3 })).toHaveText(['clusters-ad'])
+})
+
+test('the fleet page’s rows fit a phone', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/fleet')
+  const refresh = page.getByRole('button', { name: 'Refresh session 3c9bebac from newoldboy' })
+  await refresh.scrollIntoViewIfNeeded()
+  // Finger-sized, and nothing pushes the page sideways.
+  expect((await refresh.boundingBox())!.height).toBeGreaterThanOrEqual(36)
+  const scroller = page.getByTestId('fleet-page')
+  expect(await scroller.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0)
+})
+
 // #11414 — an ended session is archived from the list, found under "Archived" and brought back.
 test('the fleet page archives and unarchives an ended session', async ({ page }) => {
   await page.goto('/fleet')

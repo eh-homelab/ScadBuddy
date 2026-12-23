@@ -50,7 +50,7 @@ it('pages a channel back and keeps the older messages over a refresh', async () 
   expect(screen.queryByRole('button', { name: 'Show older messages' })).not.toBeInTheDocument()
 
   postChatMessage('agent-fleet', 'c8b24e1d', 'A new message.')
-  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  await user.click(screen.getByRole('button', { name: 'Reload list' }))
   const shown = await messages('agent-fleet')
   await waitFor(() => expect(within(shown).getAllByRole('listitem')).toHaveLength(63))
   expect(within(shown).getAllByRole('listitem').at(-1)).toHaveTextContent('A new message.')
@@ -183,7 +183,7 @@ it('drops an older page that lands after a refresh replaced the view (#9541)', a
 
   // More than one page arrives, so the refresh's newest page replaces the view.
   const burst = Array.from({ length: MESSAGES_PAGE + 1 }, (_, index) => postChatMessage('agent-fleet', 'c8b24e1d', `Burst ${index + 1}.`))
-  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  await user.click(screen.getByRole('button', { name: 'Reload list' }))
   const shown = await messages('agent-fleet')
   await waitFor(() => expect(within(shown).getAllByRole('listitem').at(-1)).toHaveTextContent(`Burst ${MESSAGES_PAGE + 1}.`))
 
@@ -221,7 +221,7 @@ it('keeps an older read busy when a refresh finishes first (#9541)', async () =>
   expect(olderButton).toBeDisabled()
 
   postChatMessage('agent-fleet', 'c8b24e1d', 'A new message.')
-  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  await user.click(screen.getByRole('button', { name: 'Reload list' }))
   expect(await screen.findByText('A new message.')).toBeInTheDocument()
   expect(olderButton).toBeDisabled()
 
@@ -274,7 +274,7 @@ it('drops a channel pick\'s newest page when a refresh reads after it (#9728)', 
   )
   await user.click(within(list).getByRole('button', { name: /^agent-fleet/ }))
   postChatMessage('agent-fleet', 'c8b24e1d', 'A new message.')
-  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  await user.click(screen.getByRole('button', { name: 'Reload list' }))
   expect(await screen.findByText('A new message.')).toBeInTheDocument()
 
   // The refresh's newest-page read aborts the pick's; the held answer then has nowhere to land.

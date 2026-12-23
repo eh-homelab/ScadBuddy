@@ -1,13 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { ApiError } from '../../api/client'
-import { ENDED_MAX, readEndedSessions, type ArchiveMark, type EndedPage, type EndedSession } from '../../api/fleetArchive'
+import { ENDED_MAX, pushState, readEndedSessions, type ArchiveMark, type ArchivePush, type EndedPage, type EndedSession } from '../../api/fleetArchive'
 import { formatFullTime, timeAgo } from '../../lib/format'
 import { Button } from '../ui/button'
 import { Spinner } from '../ui/spinner'
+import { cn } from '@/lib/utils'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs'
 import { ArchiveControl } from './ArchiveControl'
 import { PushNote } from './PushNote'
+import { RefreshControl } from './RefreshControl'
+import { ROW_ACTIONS } from './rowActions'
+import { placeOf } from './sessionList'
+import { PUSH_POLL_MS } from './useAskedPushes'
 
 /** How many ended sessions a read asks for, and how many more each "Show more" adds. */
 export const ENDED_PAGE = 20
@@ -16,8 +21,8 @@ type View = 'open' | 'archived'
 
 /**
  * #11414 — the Fleet page's ended sessions, from core (the fleet server's list leaves them out):
- * the ones not archived or the archived ones, each with "Archive" or "Unarchive"
- * (`ArchiveControl`), and on an archived one where its files are (`PushNote`, #11410). A line counts
+ * the ones not archived or the archived ones, each with "Refresh" (`RefreshControl`) and "Archive" or
+ * "Unarchive" (`ArchiveControl`), and on an archived one where its files are (`PushNote`, #11410). A line counts
  * the archived ones whose files are late, in either view. `machineId` keeps one machine's. It reads again each time the page read the
  * fleet (`readAt`) and after each change; a failed read keeps what is on screen. Core with no such
  * route shows no section.
@@ -25,7 +30,7 @@ type View = 'open' | 'archived'
 export function EndedSessions({ machineId, readAt }: { machineId: string | null; readAt: number | undefined }) {
   const [view, setView] = useState<View>('open')
   const [limit, setLimit] = useState(ENDED_PAGE)
-  const { page, error, busy, reload } = useEnded(view === 'archived', machineId, limit, readAt)
+  const { page, error, busy, reload, refreshed } = useEnded(view === 'archived', machineId, limit, readAt)
   const [said, setSaid] = useState('')
 
   if (error instanceof ApiError && error.status === 404) return null
@@ -85,7 +90,7 @@ export function EndedSessions({ machineId, readAt }: { machineId: string | null;
             ) : (
               <ul aria-label={view === 'archived' ? 'Archived sessions' : 'Ended sessions, not archived'} className="flex flex-col divide-y divide-line rounded-lg border border-line">
                 {page.sessions.map((session) => (
-                  <EndedRow key={`${session.session_id} ${session.machine_id}`} session={session} onChanged={changed} />
+                  <EndedRow key={`${session.session_id} ${session.machine_id}`} session={session} onChanged={changed} onAsked={refreshed} />
                 ))}
               </ul>
             )}
@@ -108,29 +113,45 @@ export function EndedSessions({ machineId, readAt }: { machineId: string | null;
   )
 }
 
-function EndedRow({ session, onChanged }: { session: EndedSession; onChanged: (mark: ArchiveMark) => void }) {
+/** An ended session, laid out as `SessionRow` lays out a running one, with what can still be done with it. */
+function EndedRow({
+  session,
+  onChanged,
+  onAsked,
+}: {
+  session: EndedSession
+  onChanged: (mark: ArchiveMark) => void
+  onAsked: (sessionId: string, machineId: string, push: ArchivePush | null) => void
+}) {
   const at = session.archived_at ?? session.last_seen
+  const label = session.session_id.slice(0, 8)
+  const place = placeOf(session)
   return (
-    <li className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1 px-4 py-3">
-      <div className="flex min-w-0 flex-1 basis-64 flex-col gap-0.5">
-        <h3 className="flex min-w-0 items-baseline gap-2">
-          <Link to={`/fleet/sessions/${session.session_id}`} className="font-mono font-medium underline-offset-4 hover:underline">
-            {session.session_id.slice(0, 8)}
-          </Link>
-          {session.name && <span className="truncate text-muted-foreground">{session.name}</span>}
-        </h3>
-        {session.summary && <p className="line-clamp-2 text-sm">{session.summary}</p>}
-        <p className="text-xs break-all text-muted-foreground">
-          {session.hostname}
-          {session.cwd && <span className="font-mono">, {session.cwd}</span>}
-          {session.git_branch && <span className="font-mono">, {session.git_branch}</span>}
+    <li className="flex flex-col gap-2 px-4 py-3 lg:flex-row lg:items-start lg:gap-6">
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <div className="flex min-w-0 items-baseline gap-2">
+          <h3 className="line-clamp-2 min-w-0 font-medium break-words">
+            <Link to={`/fleet/sessions/${session.session_id}`} className={cn('underline-offset-4 hover:underline', !session.name && 'font-mono')}>
+              {session.name ?? label}
+            </Link>
+          </h3>
+          {session.name && <span className="shrink-0 font-mono text-xs text-muted-foreground">{label}</span>}
+        </div>
+        <p className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
+          <span title={formatFullTime(Date.parse(at))}>
+            {session.archived_at ? 'Archived' : 'Seen'} {timeAgo(at)}
+          </span>
+          <span className="flex min-w-0 flex-wrap gap-x-1.5" title={session.cwd ?? undefined}>
+            {place && <span className="text-foreground">{place}</span>}
+            {session.git_branch && <span className="font-mono break-all">{session.git_branch}</span>}
+            <span>on {session.hostname}</span>
+          </span>
         </p>
+        {session.summary && <p className="line-clamp-2 pt-1 text-sm">{session.summary}</p>}
         <PushNote push={session.push} hostname={session.hostname} />
       </div>
-      <div className="flex items-start gap-1.5">
-        <span className="py-1 text-xs text-muted-foreground" title={formatFullTime(Date.parse(at))}>
-          {session.archived_at ? 'Archived' : 'Seen'} {timeAgo(at)}
-        </span>
+      <div role="group" aria-label={`Actions on session ${label}`} className={cn(ROW_ACTIONS, '-ml-2 lg:ml-0 lg:shrink-0 lg:justify-end')}>
+        <RefreshControl sessionId={session.session_id} machineId={session.machine_id} hostname={session.hostname} onAsked={(machineId, push) => onAsked(session.session_id, machineId, push)} />
         <ArchiveControl sessionId={session.session_id} machineId={session.machine_id} hostname={session.hostname} archived={session.archived_at !== null} onChanged={onChanged} />
       </div>
     </li>
@@ -172,7 +193,24 @@ function useEnded(archived: boolean, machineId: string | null, limit: number, re
     setChanges((n) => n + 1)
   }, [])
 
+  /** Shows on its row what a refresh asked for, and drops a read begun before it, which may not have it. */
+  const refreshed = useCallback((sessionId: string, machineId: string, push: ArchivePush | null) => {
+    setRead((shown) => ({
+      ...shown,
+      page: shown.page && { ...shown.page, sessions: shown.page.sessions.map((row) => (row.session_id === sessionId && row.machine_id === machineId ? { ...row, push } : row)) },
+    }))
+    setChanges((n) => n + 1)
+  }, [])
+
+  // While a machine sends a row's files, the list is read again soon after each answer.
+  const sending = read.key === key && (read.page?.sessions.some((row) => row.push && pushState(row.push) === 'sending') ?? false)
+  useEffect(() => {
+    if (!sending) return
+    const timer = setTimeout(() => setChanges((n) => n + 1), PUSH_POLL_MS)
+    return () => clearTimeout(timer)
+  }, [sending, read])
+
   // What another view or machine read is not this one's.
   const shown = read.key === key ? read : { key }
-  return { page: 'page' in shown ? shown.page : undefined, error: 'error' in shown ? shown.error : undefined, busy, reload }
+  return { page: 'page' in shown ? shown.page : undefined, error: 'error' in shown ? shown.error : undefined, busy, reload, refreshed }
 }
