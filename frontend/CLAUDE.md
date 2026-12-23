@@ -416,7 +416,8 @@ same way, `vite.config.ts`).
   can be sent again, and after a timeout says a send to the target is already going out, and whether a try that timed out had a different message; any other failure offers "Try again"). Core answers once the send is started (#9633), and
   `continueFleet` gives up after `CONTINUE_TIMEOUT_MS`. No continue shows where the fleet is absent.
   The list's rules are `components/fleet/sessionList.ts` (state from Claude Code's `status`, order, search,
-  whether a terminal can open) and its row is `components/fleet/SessionRow.tsx`: every action is on every row. `q`, `state`
+  whether a terminal can open) and its row is `components/fleet/SessionRow.tsx`, which holds the
+  session's actions (Terminal, Type, Continue, Refresh, Details) where each applies. `q`, `state`
   and `machine` in the address hold the filters. Each row shows the session's
   summary as text (#8613, `components/fleet/SessionSummary.tsx`), which the person edits or clears
   through core's `PUT /api/v1/fleet/sessions/{id}/summary` (`api/fleet.ts` `setSessionSummary`, on

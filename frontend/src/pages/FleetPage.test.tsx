@@ -168,6 +168,24 @@ it('takes the filters from the address', async () => {
   expect(rows(await sessionList()).map(heading)).toEqual(['5d1e9a04'])
 })
 
+it('keeps a picked state pressed while the search leaves no session in it', async () => {
+  const { user } = renderPage(<FleetPage />, { route: '/fleet?state=busy' })
+  expect(rows(await sessionList()).map(heading)).toEqual(['9a8b7c6d', 'c8b24e1d'])
+  const byState = screen.getByRole('group', { name: 'Show the sessions that are' })
+  const search = screen.getByRole('searchbox', { name: 'Search the sessions' })
+  await user.type(search, 'cilium')
+  expect(within(byState).getByRole('button', { name: 'Working 0' })).toHaveAttribute('aria-pressed', 'true')
+  expect(within(byState).getByRole('button', { name: /^All / })).toHaveAttribute('aria-pressed', 'false')
+  expect(screen.getByText('No session here is under “Working” now.')).toBeInTheDocument()
+  expect(screen.queryByRole('list', { name: 'Sessions' })).not.toBeInTheDocument()
+
+  // "All" takes it off, so clearing the search does not bring it back.
+  await user.click(within(byState).getByRole('button', { name: /^All / }))
+  expect(rows(await sessionList()).map(heading)).toEqual(['clusters-ad'])
+  await user.clear(search)
+  expect(rows(await sessionList())).toHaveLength(4)
+})
+
 it('says the fleet is on the LAN host only where the path is absent, with no error', async () => {
   setFleetAbsent()
   renderPage(<FleetPage />)

@@ -79,9 +79,9 @@ export function matching(sessions: readonly FleetSession[], text: string): Fleet
   })
 }
 
-/** The states the sessions are in, in the list's order, each with how many. */
-export function stateCounts(sessions: readonly FleetSession[]): { state: SessionState; count: number }[] {
-  const counts = new Map<SessionState, number>()
+/** The states the sessions are in, in the list's order, each with how many. The picked one stays, with 0, when no session is in it. */
+export function stateCounts(sessions: readonly FleetSession[], picked: SessionState | null = null): { state: SessionState; count: number }[] {
+  const counts = new Map<SessionState, number>(picked ? [[picked, 0]] : [])
   for (const session of sessions) {
     const state = sessionState(session)
     counts.set(state, (counts.get(state) ?? 0) + 1)
