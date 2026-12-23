@@ -160,10 +160,18 @@ def _suppliers_form(links: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return sorted(forms, key=lambda r: r["supplier_id"])
 
 
+def _effect_form(name: str) -> str | None:
+    """An effect's name as Bambuddy stores it (``normalize_effect_type``,
+    https://github.com/maziggy/bambuddy/blob/v1.3.1/backend/app/schemas/spool.py):
+    ``Dual Color`` is ``dual-color``."""
+    return name.strip().lower().replace("_", "-").replace(" ", "-") or None
+
+
 def seen_value(field: str, value: object) -> object:
     """An SB ``value`` for the `SEEN_FIELDS` name ``field``, in exactly the form `seen_row`
-    stores for it (`json_form`; ``rgba`` and ``extra_colors`` canonical; a money or weight
-    field's int a float; the supplier links as `_suppliers_form`). The plan compares and hashes SB's
+    stores for it (`json_form`; ``rgba`` and ``extra_colors`` canonical; ``effect_type`` as
+    `_effect_form`; a money or weight field's int a float; the supplier links as
+    `_suppliers_form`). The plan compares and hashes SB's
     side through this, never raw (M2 of the Task 3 review). The archive state is compared
     as ``archived_at is None``, not by time."""
     if field == "suppliers":
@@ -176,6 +184,8 @@ def seen_value(field: str, value: object) -> object:
     if field == "extra_colors":
         text = ",".join(value) if isinstance(value, list | tuple) else value
         return canonical_colours(text if isinstance(text, str) else None)
+    if field == "effect_type" and isinstance(value, str):
+        return _effect_form(value)
     return _amount(field, json_form(value))
 
 
