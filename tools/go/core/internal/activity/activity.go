@@ -148,8 +148,12 @@ func Traceparent(ctx context.Context) *string {
 func Write(ctx context.Context, tx pgx.Tx, row *Row) (bool, error) { return upsert(ctx, tx, row) }
 
 // Delete removes the row id in tx and publishes its activity.changed. A row that is not there
-// is no error.
+// is no error, and does not take the event log's lock.
 func Delete(ctx context.Context, tx pgx.Tx, id string) error {
+	var there bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM activity WHERE id = $1)`, id).Scan(&there); err != nil || !there {
+		return err
+	}
 	// The event log's lock before the row (#3221).
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, eventLogLock); err != nil {
 		return err

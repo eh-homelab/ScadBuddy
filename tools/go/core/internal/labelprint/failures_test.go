@@ -180,7 +180,7 @@ func TestAPrintAcceptedAfterTheProxyGaveUpLeavesNoRow(t *testing.T) {
 			go func() { answered <- printWith(ctx, s, labelHeaders).Code }()
 			waitForPrintJob(t, f)
 			if closes {
-				time.Sleep(50 * time.Millisecond) // the client notes the request as written
+				time.Sleep(300 * time.Millisecond) // the client notes the request as written
 				cancel()
 			}
 			report(t, base)

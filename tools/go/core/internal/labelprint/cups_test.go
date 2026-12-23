@@ -296,7 +296,7 @@ func TestPrintWaitsForTheAnswerWhenItsCallerLeavesAfterTheDocumentIsSent(t *test
 	defer cancel()
 	go func() {
 		waitForPrintJob(t, f)
-		time.Sleep(50 * time.Millisecond) // the client notes the request as written
+		time.Sleep(300 * time.Millisecond) // the client notes the request as written
 		cancel()
 		time.Sleep(50 * time.Millisecond)
 		release()
