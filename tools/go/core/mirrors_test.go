@@ -21,9 +21,18 @@ import (
 type objects struct {
 	mu   sync.Mutex
 	kept map[string][]byte
+	// onGet, when set, runs before each GET is answered, outside the lock; what it returns runs
+	// after the answer.
+	onGet func() func()
 }
 
 func (o *objects) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	o.mu.Lock()
+	onGet := o.onGet
+	o.mu.Unlock()
+	if onGet != nil && r.Method == http.MethodGet {
+		defer onGet()()
+	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if r.URL.Query().Get("X-Amz-Signature") == "" {

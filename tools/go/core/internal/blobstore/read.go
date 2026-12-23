@@ -73,6 +73,54 @@ func (b *Blobs) OpenKey(ctx context.Context, key string) (io.ReadCloser, Ref, er
 	return rc, ref, nil
 }
 
+// Reader opens a known set of blobs: Reader reads the store's settings and the blobs' rows
+// once, where OpenKey reads both for each blob. It is safe for concurrent use.
+type Reader struct {
+	blobs *Blobs
+	s3    *S3
+	refs  map[string]Ref
+}
+
+// Reader is a Reader of the blobs keys name. Its errors are OpenKey's, except that a key with
+// no row fails its Open only.
+func (b *Blobs) Reader(ctx context.Context, keys []string) (*Reader, error) {
+	store, err := loadStore(ctx, b.Pool, b.Keys, b.LookupEnv)
+	if err != nil {
+		return nil, fmt.Errorf("blobstore: reading the store's settings: %w", err)
+	}
+	s3, err := storeS3(store)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := b.Pool.Query(ctx,
+		"SELECT key, sha256, kind, backend, backend_id, size FROM store_blobs WHERE key = ANY($1)", keys)
+	if err != nil {
+		return nil, fmt.Errorf("blobstore: reading the blobs' rows: %w", err)
+	}
+	refs := make(map[string]Ref, len(keys))
+	var (
+		key string
+		ref Ref
+	)
+	if _, err := pgx.ForEachRow(rows, []any{&key, &ref.SHA256, &ref.Kind, &ref.Backend, &ref.BackendID, &ref.Size},
+		func() error {
+			refs[key] = ref
+			return nil
+		}); err != nil {
+		return nil, fmt.Errorf("blobstore: reading the blobs' rows: %w", err)
+	}
+	return &Reader{blobs: b, s3: s3, refs: refs}, nil
+}
+
+// Open is OpenKey of one of the Reader's keys.
+func (r *Reader) Open(ctx context.Context, key string) (io.ReadCloser, error) {
+	ref, ok := r.refs[key]
+	if !ok {
+		return nil, ErrBlobNotFound
+	}
+	return r.blobs.open(ctx, r.s3, ref)
+}
+
 // storeS3 is store's S3 settings, or ErrNotConfigured when it is not a fully set S3 store.
 func storeS3(store *Store) (*S3, error) {
 	switch {
