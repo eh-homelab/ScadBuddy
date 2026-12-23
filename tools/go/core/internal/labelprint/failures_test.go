@@ -172,9 +172,12 @@ func TestTheBrowsersReportIsKeptOnceAndYieldsToCores(t *testing.T) {
 		t.Fatalf("the report's row %+v", got)
 	}
 	printWith(context.Background(), s, labelHeaders)
+	if got = failures(t, s); len(got) != 1 || got[0].detail.Request.FailedStep != StepSend {
+		t.Fatalf("core's record did not replace the report: %+v", got)
+	}
 	send()
 	if got = failures(t, s); len(got) != 1 || got[0].detail.Request.FailedStep != StepSend {
-		t.Fatalf("after core's record %+v", got)
+		t.Fatalf("a later report replaced core's record: %+v", got)
 	}
 }
 

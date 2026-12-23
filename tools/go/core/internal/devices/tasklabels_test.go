@@ -209,6 +209,20 @@ func TestTaskLabelsPassesBackTheRendersRefusal(t *testing.T) {
 	}
 }
 
+// A device paired with auth off belongs to the browser's user, whose activity is "browser"'s.
+func TestTaskLabelsRecordsAnAuthOffDevicesFailureAsTheBrowsers(t *testing.T) {
+	h := newHarness(t, auth.Off)
+	d := h.pair("")
+	h.labelsTask(func(s string, _ int, _ string, _ int) string { return `["spool:` + s + `"]` })
+	labels := &fakeLabels{}
+	h.store.Labels = labels
+	h.python(503, `{"detail":"no font"}`)
+	expectStatus(t, h.send("POST", "/api/v1/devices/task-labels?id=t1&block=1", d.token, "", nil), 503)
+	if len(labels.attempts) != 1 || labels.attempts[0].Principal != "browser" {
+		t.Fatalf("recorded %+v", labels.attempts)
+	}
+}
+
 func TestTaskLabelsAnswersThePrintersRefusal(t *testing.T) {
 	h := newHarness(t, auth.Observe)
 	d := h.pair(h.person(owner))
