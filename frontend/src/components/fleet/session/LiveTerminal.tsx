@@ -1,0 +1,330 @@
+import { FitAddon } from '@xterm/addon-fit'
+import { Terminal } from '@xterm/xterm'
+import '@xterm/xterm/css/xterm.css'
+import { HistoryIcon, RotateCwIcon } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { USER_ONLY } from '../../../agent/dom'
+import type { SessionHost } from '../../../api/fleetSession'
+import { HISTORY_LINES_MAX, MESSAGE_BYTES_MAX, terminalURL, type TerminalFrame, type TerminalRequest } from '../../../api/fleetTerminal'
+import { useMediaQuery } from '../../../lib/useMediaQuery'
+import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { cn } from '@/lib/utils'
+import { REASON_TEXT } from '../TmuxControls'
+import { cssOf, parseAnsi } from './ansi'
+import { TerminalKeys, type BarKey } from './TerminalKeys'
+
+/** The terminal's colors, as the read-only capture draws them. */
+const TERMINAL_BG = '#1e1e1e'
+const TERMINAL_FG = '#e5e5e5'
+const terminalColors = { '--terminal-bg': TERMINAL_BG, '--terminal-fg': TERMINAL_FG, backgroundColor: TERMINAL_BG, color: TERMINAL_FG } as React.CSSProperties
+
+/**
+ * Where the socket is. `dialing`: no frame from core yet. `connecting`: core waits for fleetd to
+ * attach the pane. `closed`: core's reason, or the close's code when core sent none.
+ * `UNREADABLE` is the page's own reason: core sent a text frame that is not JSON.
+ */
+const UNREADABLE = 'unreadable-frame'
+
+type Phase = { phase: 'dialing' | 'connecting' | 'open' } | { phase: 'closed'; reason?: string; code?: number }
+
+/** Sends `bytes`, UTF-8 encoded, in binary messages of at most `MESSAGE_BYTES_MAX` bytes while the socket is open. */
+function sendBytes(socket: WebSocket | null, bytes: string) {
+  if (socket?.readyState !== WebSocket.OPEN) return
+  const encoded = new TextEncoder().encode(bytes)
+  for (let at = 0; at < encoded.length; at += MESSAGE_BYTES_MAX) socket.send(encoded.subarray(at, at + MESSAGE_BYTES_MAX))
+}
+
+function sendFrame(socket: WebSocket | null, frame: TerminalRequest) {
+  if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(frame))
+}
+
+/**
+ * The control byte of Ctrl with `data`, a single typed character: a letter and `@ [ \ ] ^ _` as
+ * a terminal maps them, `?` as DEL and a space as NUL; undefined for anything else.
+ */
+/**
+ * A paste without control characters but tab, newline and carriage return. xterm.js brackets a
+ * paste (`ESC[200~` … `ESC[201~`) when the session asks for it, and does not strip ESC from the
+ * text: a clipboard that holds `ESC[201~` would end the bracket and run the rest as typed keys.
+ */
+function pasteSafe(text: string): string {
+  // eslint-disable-next-line no-control-regex
+  return text.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, '')
+}
+
+function withCtrl(data: string): string | undefined {
+  if (data.length !== 1) return undefined
+  if (data === ' ') return '\x00'
+  if (data === '?') return '\x7f'
+  const code = data.toUpperCase().charCodeAt(0)
+  return code >= 0x40 && code <= 0x5f ? String.fromCharCode(code & 0x1f) : undefined
+}
+
+/**
+ * What a key of the key bar sends. The arrows follow the cursor key mode the session set
+ * (DECCKM): `ESC O` in application mode, `ESC [` otherwise, as a keyboard's arrows do.
+ */
+function keyBytes(key: BarKey, applicationCursor: boolean): string {
+  switch (key) {
+    case 'Esc':
+      return '\x1b'
+    case 'Tab':
+      return '\t'
+    default:
+      return (applicationCursor ? '\x1bO' : '\x1b[') + { Up: 'A', Down: 'B', Right: 'C', Left: 'D' }[key]
+  }
+}
+
+const capitalized = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
+
+function statusOf(status: Phase, hostname: string): { text: string; tone: 'quiet' | 'ok' | 'warn' } {
+  switch (status.phase) {
+    case 'dialing':
+      return { text: `Connecting to ${hostname}`, tone: 'quiet' }
+    case 'connecting':
+      return { text: `Waiting for fleetd on ${hostname} to attach the pane`, tone: 'quiet' }
+    case 'open':
+      return { text: 'Live: what you type goes to the session', tone: 'ok' }
+    case 'closed':
+      if (status.reason === UNREADABLE) return { text: 'The server sent a message the page could not read', tone: 'warn' }
+      if (status.reason) return { text: capitalized(REASON_TEXT[status.reason] ?? status.reason), tone: 'warn' }
+      return { text: status.code === 1000 ? 'The terminal closed' : `The connection closed (code ${status.code ?? 'unknown'})`, tone: 'warn' }
+  }
+}
+
+/**
+ * #11247 — the session's tmux window as a live terminal (xterm.js, sized to the tab by its fit
+ * addon), over core's terminal socket. Keys go to the session as typed; the size follows the tab.
+ * "History" reads the pane's scrollback read-only. A closed terminal stays closed until the person
+ * presses Reconnect. On a touch screen the key bar adds the keys its keyboard lacks.
+ */
+export function LiveTerminal({ sessionId, host }: { sessionId: string; host: SessionHost }) {
+  const machineId = host.machine_id
+  const containerRef = useRef<HTMLDivElement>(null)
+  const termRef = useRef<Terminal | null>(null)
+  const socketRef = useRef<WebSocket | null>(null)
+  const ctrlRef = useRef(false)
+  // Whether core said the terminal is open: core drops the bytes it gets before that.
+  const openRef = useRef(false)
+  const [ctrl, setCtrlState] = useState(false)
+  const [attempt, setAttempt] = useState(0)
+  const [status, setStatus] = useState<Phase>({ phase: 'dialing' })
+  const [history, setHistory] = useState<{ text?: string } | undefined>()
+  const [pasteProblem, setPasteProblem] = useState<string | undefined>()
+  const coarse = useMediaQuery('(pointer: coarse)')
+
+  const setCtrl = (held: boolean) => {
+    ctrlRef.current = held
+    setCtrlState(held)
+  }
+
+  useEffect(() => {
+    const container = containerRef.current!
+    const term = new Terminal({
+      fontFamily: getComputedStyle(container).fontFamily || 'monospace',
+      fontSize: 13,
+      theme: { background: TERMINAL_BG, foreground: TERMINAL_FG, cursor: TERMINAL_FG },
+    })
+    const fit = new FitAddon()
+    term.loadAddon(fit)
+    term.open(container)
+    fit.fit()
+    termRef.current = term
+    const typed = term.onData((data) => {
+      let bytes = data
+      if (ctrlRef.current) {
+        bytes = withCtrl(data) ?? data
+        ctrlRef.current = false
+        setCtrlState(false)
+      }
+      if (openRef.current) sendBytes(socketRef.current, bytes)
+    })
+    // A paste from the keyboard or a menu goes through `pasteSafe` too. This listener runs
+    // before xterm.js's own, on its textarea, which then never sees the event.
+    const pasted = (event: ClipboardEvent) => {
+      event.preventDefault()
+      event.stopPropagation()
+      term.paste(pasteSafe(event.clipboardData?.getData('text/plain') ?? ''))
+    }
+    container.addEventListener('paste', pasted, true)
+    const resized = term.onResize(({ cols, rows }) => sendFrame(socketRef.current, { type: 'resize', cols, rows }))
+    // One fit per animation frame, however many size changes the frame saw.
+    let frame = 0
+    const observer = new ResizeObserver(() => {
+      if (frame === 0)
+        frame = requestAnimationFrame(() => {
+          frame = 0
+          fit.fit()
+        })
+    })
+    observer.observe(container)
+    return () => {
+      cancelAnimationFrame(frame)
+      observer.disconnect()
+      container.removeEventListener('paste', pasted, true)
+      typed.dispose()
+      resized.dispose()
+      term.dispose()
+      termRef.current = null
+    }
+  }, [])
+
+  useEffect(() => {
+    const term = termRef.current!
+    const socket = new WebSocket(terminalURL(sessionId, machineId, term.cols, term.rows))
+    socket.binaryType = 'arraybuffer'
+    socketRef.current = socket
+    openRef.current = false
+    socket.onmessage = (event: MessageEvent<string | ArrayBuffer>) => {
+      if (typeof event.data !== 'string') {
+        term.write(new Uint8Array(event.data))
+        return
+      }
+      let frame: TerminalFrame
+      try {
+        frame = JSON.parse(event.data) as TerminalFrame
+      } catch {
+        openRef.current = false
+        setStatus({ phase: 'closed', reason: UNREADABLE })
+        socket.close()
+        return
+      }
+      if (frame.type === 'history') setHistory((was) => (was ? { text: frame.text } : was))
+      else if (frame.type !== 'state') return
+      else {
+        openRef.current = frame.state === 'open'
+        if (frame.state === 'closed') {
+          setStatus({ phase: 'closed', reason: frame.reason })
+          return
+        }
+        // A size change while the socket was not open was not sent: send the size once it is.
+        if (frame.state === 'open') sendFrame(socket, { type: 'resize', cols: term.cols, rows: term.rows })
+        setStatus({ phase: frame.state })
+      }
+    }
+    socket.onclose = (event) => {
+      openRef.current = false
+      setStatus((was) => (was.phase === 'closed' ? was : { phase: 'closed', reason: event.reason || undefined, code: event.code }))
+    }
+    return () => {
+      socket.onmessage = null
+      socket.onclose = null
+      socket.close()
+      socketRef.current = null
+      openRef.current = false
+    }
+  }, [sessionId, machineId, attempt])
+
+  const reconnect = () => {
+    termRef.current?.reset()
+    setStatus({ phase: 'dialing' })
+    setAttempt((n) => n + 1)
+  }
+
+  const openHistory = () => {
+    setHistory({})
+    sendFrame(socketRef.current, { type: 'history', lines: HISTORY_LINES_MAX })
+  }
+
+  const key = (pressed: BarKey) => {
+    setCtrl(false)
+    if (openRef.current) sendBytes(socketRef.current, keyBytes(pressed, termRef.current?.modes.applicationCursorKeysMode ?? false))
+    termRef.current?.focus()
+  }
+
+  const paste = async () => {
+    try {
+      const text = await navigator.clipboard.readText()
+      setPasteProblem(undefined)
+      termRef.current?.paste(pasteSafe(text))
+    } catch (cause) {
+      setPasteProblem(`Could not read the clipboard: ${cause instanceof Error ? cause.message : String(cause)}`)
+    }
+    termRef.current?.focus()
+  }
+
+  const { text, tone } = statusOf(status, host.hostname)
+  const open = status.phase === 'open'
+  return (
+    <div className="flex flex-col gap-2" {...USER_ONLY}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p role="status" className={cn('text-xs', tone === 'warn' ? 'text-warn' : tone === 'ok' ? 'text-ok' : 'text-muted-foreground')}>
+          {text}
+        </p>
+        <div className="flex gap-1.5">
+          {status.phase === 'closed' && (
+            <Button type="button" variant="outline" size="xs" onClick={reconnect}>
+              <RotateCwIcon aria-hidden="true" />
+              Reconnect
+            </Button>
+          )}
+          <Button type="button" variant="outline" size="xs" disabled={!open} onClick={openHistory}>
+            <HistoryIcon aria-hidden="true" />
+            History
+          </Button>
+        </div>
+      </div>
+      {/* The padding is on the frame, so the fit addon sizes the terminal by its inner box. */}
+      <div
+        role="region"
+        aria-label={`Live terminal on ${host.hostname}`}
+        className={cn('h-[min(70vh,40rem)] rounded-sb p-2 font-mono transition-opacity', status.phase === 'closed' && 'opacity-60')}
+        style={terminalColors}
+      >
+        <div ref={containerRef} className="h-full w-full overflow-hidden" />
+      </div>
+      {coarse && <TerminalKeys ctrl={ctrl} onCtrl={(held) => (setCtrl(held), termRef.current?.focus())} onKey={key} onPaste={() => void paste()} disabled={!open} />}
+      {pasteProblem && (
+        <p role="alert" className="text-xs text-warn">
+          {pasteProblem}
+        </p>
+      )}
+      <HistoryDialog hostname={host.hostname} history={history} live={open} onClose={() => setHistory(undefined)} />
+    </div>
+  )
+}
+
+/** The pane's scrollback as core's `history` frame answered it, read-only, with its colors. */
+function HistoryDialog({
+  hostname,
+  history,
+  live,
+  onClose,
+}: {
+  hostname: string
+  history: { text?: string } | undefined
+  live: boolean
+  onClose: () => void
+}) {
+  const runs = useMemo(() => parseAnsi(history?.text ?? ''), [history?.text])
+  return (
+    <Dialog open={history !== undefined} onOpenChange={(next) => !next && onClose()}>
+      <DialogContent className="sm:max-w-4xl">
+        <DialogHeader>
+          <DialogTitle>History on {hostname}</DialogTitle>
+          <DialogDescription>The pane’s scrollback as tmux keeps it, read once. Typing stays in the live terminal.</DialogDescription>
+        </DialogHeader>
+        {history?.text === undefined ? (
+          <p role="status" className="text-sm text-muted-foreground">
+            {live ? 'Reading the pane’s history' : 'The terminal closed before the history came.'}
+          </p>
+        ) : history.text === '' ? (
+          <p className="text-sm text-muted-foreground">fleetd could not read the pane’s history.</p>
+        ) : (
+          <pre
+            aria-label={`History of the tmux pane on ${hostname}`}
+            className="max-h-[65vh] overflow-auto rounded-sb p-3 font-mono text-xs leading-tight"
+            style={terminalColors}
+          >
+            {runs.map((run, index) => (
+              <span key={index} style={cssOf(run.style)}>
+                {run.text}
+              </span>
+            ))}
+          </pre>
+        )}
+      </DialogContent>
+    </Dialog>
+  )
+}
