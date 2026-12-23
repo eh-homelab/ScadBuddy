@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from scadbuddy.core import gitrepo
 from scadbuddy.core.gitrepo import (
     CREDENTIAL_HELPER,
     PUSH_PASSWORD_ENV,
@@ -153,13 +154,13 @@ def test_the_credential_is_never_on_the_command_line(
     """The token reaches git through the child's environment only, for the helper."""
     commit = write_commit(repo, "a.txt", "one\n")
     calls: list[tuple[list[str], dict[str, str]]] = []
-    real = subprocess.run
+    real = gitrepo._call
 
     def spy(command: list[str], **kwargs: Any) -> Any:
         calls.append((list(command), dict(kwargs.get("env") or {})))
         return real(command, **kwargs)
 
-    monkeypatch.setattr(subprocess, "run", spy)
+    monkeypatch.setattr(gitrepo, "_call", spy)
     repo.push(str(remote), commit, "refs/heads/models", username="me", password=TOKEN)
     [(command, env)] = [call for call in calls if "push" in call[0]]
     assert not any(TOKEN in part for part in command)

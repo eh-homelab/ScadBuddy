@@ -83,6 +83,14 @@ REF_LOCK_ERROR = "cannot lock ref"
 #: first pause between tries (doubled after each).
 COMMIT_ATTEMPTS = 4
 COMMIT_RETRY_SECONDS = 0.1
+#: How long a git call past its deadline has to end on SIGTERM, on which git removes the
+#: lock files it holds, before it is killed, which leaves them.
+STOP_GRACE_SECONDS = 2.0
+#: A lock file of git's own this old, found while holding the write lock, was left by a
+#: git that was killed (:meth:`GitRepo._clear_dead_locks`). Never under twice the git
+#: timeout, and long enough that a person's `git commit` in a shell on the volume, which
+#: takes no write lock, ends first.
+DEAD_LOCK_SECONDS = 300.0
 # git itself imposes no subject limit; this one keeps a listed revision readable
 # and bounds what a caller can write into the history.
 MAX_SUBJECT = 200
@@ -93,6 +101,9 @@ MAINTAIN_LOOSE_OBJECTS = 256
 MAINTAIN_PACKS = 20
 #: A `gc` repacks the whole history: well past `DEFAULT_TIMEOUT` on a slow volume.
 MAINTAIN_TIMEOUT = 600.0
+#: :data:`DEAD_LOCK_SECONDS` for a ref's lock: `maintain`'s `gc` takes those too, outside
+#: the write lock, for up to its own timeout.
+DEAD_REF_LOCK_SECONDS = MAINTAIN_TIMEOUT + 60.0
 #: A push goes over the network to a host ScadBuddy does not run (#4974).
 PUSH_TIMEOUT = 120.0
 #: Where a push's credential reaches git: the child's environment only. The helper
@@ -262,6 +273,30 @@ def git_env() -> dict[str, str]:
     }
 
 
+def _call(
+    command: list[str], *, cwd: Path, env: dict[str, str], text: bool, limit: float
+) -> subprocess.CompletedProcess[str] | subprocess.CompletedProcess[bytes]:
+    """``subprocess.run`` with its output captured, but a call past ``limit`` gets a
+    SIGTERM and :data:`STOP_GRACE_SECONDS` before the SIGKILL that ``run`` sends at once:
+    a killed git leaves its lock files behind (:meth:`GitRepo._clear_dead_locks`)."""
+    with subprocess.Popen(
+        command, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=text
+    ) as process:
+        try:
+            stdout, stderr = process.communicate(timeout=limit)
+        except subprocess.TimeoutExpired:
+            process.terminate()
+            try:
+                process.wait(STOP_GRACE_SECONDS)
+            except subprocess.TimeoutExpired:
+                process.kill()
+            raise
+        except BaseException:
+            process.kill()
+            raise
+    return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+
+
 def author_trailers(author: AgentAuthor) -> list[str]:
     """The trailers an agent's commit carries (#252, core/authorship.py). Each value was
     checked to be one printable token, so each trailer is exactly one line."""
@@ -389,21 +424,15 @@ class GitRepo:
         self.revalidate()
         try:
             # A fixed argv with no shell: nothing here is interpolated from a request.
-            completed = subprocess.run(
-                command,
-                cwd=self.root,
-                env=env or git_env(),
-                capture_output=True,
-                text=text,
-                check=False,
-                timeout=limit,
-            )
+            completed = _call(command, cwd=self.root, env=env or git_env(), text=text, limit=limit)
         except subprocess.TimeoutExpired as error:
             raise GitTimeoutError(f"git {args[0]} timed out after {limit:g}s") from error
         except OSError as error:
             raise GitUnavailableError(f"could not run {self.git!r}: {error}") from error
         if check and completed.returncode != 0:
-            stderr = completed.stderr if text else completed.stderr.decode("utf-8", "replace")
+            stderr = completed.stderr
+            if isinstance(stderr, bytes):
+                stderr = stderr.decode("utf-8", "replace")
             raise GitError(f"git {args[0]} failed: {stderr.strip()}", stderr)
         return completed
 
@@ -472,6 +501,7 @@ class GitRepo:
                     self._hold = hold
                     self._landed_commit = None
                     try:
+                        self._clear_dead_locks(handle.fileno())
                         self._settle(deadline, adopt=adopt)
                         yield
                     finally:
@@ -492,6 +522,52 @@ class GitRepo:
             self.after_commit(commit)
         except Exception:
             logger.exception("a commit's follow-up failed", extra={"commit": commit})
+
+    def _clear_dead_locks(self, lock_fd: int) -> None:
+        """Under the write lock: remove the lock files a killed git left in ``.git``.
+
+        Git creates ``index.lock``, ``HEAD.lock`` or a branch's ``.lock`` for the length of
+        one write and removes it on the way out, a SIGTERM included. A SIGKILL (a pod
+        killed at the end of its grace period, a git stuck past :data:`STOP_GRACE_SECONDS`)
+        leaves it, and every later write on every replica then fails with ``Unable to
+        create '.../index.lock': File exists``, for as long as the file is there.
+
+        Every write of ScadBuddy's to the index holds the write lock and is bounded by
+        :attr:`timeout`, and a ``gc``, which locks refs without it, by
+        :data:`MAINTAIN_TIMEOUT`, so an old lock is no replica's. The one writer nothing
+        here sees is a person's git in a shell on the volume. So a younger lock stays
+        (:data:`DEAD_LOCK_SECONDS`, :data:`DEAD_REF_LOCK_SECONDS`), and the write fails
+        on it as git reports it. The age is read on the volume's clock, not this
+        host's: ``lock_fd`` (the open write-lock file) is touched, and the two times are
+        compared. Each removal is logged: it means a git was killed mid-write.
+        """
+        git_dir = self.root / ".git"
+        if not git_dir.is_dir():
+            return
+        self.revalidate()
+        refs = [git_dir / "HEAD.lock", *sorted((git_dir / "refs" / "heads").glob("*.lock"))]
+        limits = {git_dir / "index.lock": DEAD_LOCK_SECONDS}
+        limits.update(dict.fromkeys(refs, DEAD_REF_LOCK_SECONDS))
+        for path, dead_after in limits.items():
+            try:
+                # Opened, not only `stat`ed: an NFS client asks the server again on open.
+                with path.open("rb") as lock:
+                    held = os.fstat(lock.fileno())
+                os.utime(lock_fd)
+                age = os.fstat(lock_fd).st_mtime - held.st_mtime
+                if age < max(dead_after, 2 * self.timeout) or path.stat().st_ino != held.st_ino:
+                    continue
+                path.unlink()
+            except FileNotFoundError:
+                continue
+            except OSError:
+                # git's own error on the lock follows, and is the caller's to handle.
+                logger.exception("could not check a git lock file", extra={"path": str(path)})
+                continue
+            logger.warning(
+                "removed a lock file a killed git left in the repository",
+                extra={"path": str(path), "age_s": round(age), "size": held.st_size},
+            )
 
     def _settle(self, deadline: float, *, adopt: bool = False) -> None:
         """Under the write lock: wait until HEAD is the one the last writer recorded,
