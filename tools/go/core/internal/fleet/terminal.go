@@ -236,8 +236,8 @@ func NewTerminals(pool *pgxpool.Pool, relay Relay, own origins.Rule) *Terminals 
 }
 
 // Stop ends every open terminal, and every browser socket that starts after it, with the reason
-// restarting. http.Server.Shutdown does not drain a WebSocket, so run calls Stop before the
-// servers drain, then Wait.
+// restarting. http.Server.Shutdown does not drain a WebSocket, so run calls Stop when its
+// context ends and again before Wait. A second call does nothing.
 func (t *Terminals) Stop() { t.stop() }
 
 // Wait waits, within ctx, until every browser socket has ended and recorded its end.

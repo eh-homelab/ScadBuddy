@@ -434,9 +434,14 @@ func (t *Terminals) end(ctx context.Context, term *terminal, b *websocket.Conn, 
 	defer cancel()
 	now := t.Now()
 	err = pgx.BeginFunc(write, t.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(write, `UPDATE fleet_terminals SET closed_at = $2, close_reason = $3 WHERE id = $1`,
-			term.id, now, reason); err != nil {
+		tag, err := tx.Exec(write, `UPDATE fleet_terminals SET closed_at = $2, close_reason = $3
+			WHERE id = $1 AND closed_at IS NULL`, term.id, now, reason)
+		if err != nil {
 			return err
+		}
+		if tag.RowsAffected() == 0 {
+			// A sweep closed the row and wrote its close audit already.
+			return nil
 		}
 		return t.audit(write, tx, term, map[string]any{"phase": "close", "reason": reason,
 			"bytes_in": term.bytesIn.Load(), "bytes_out": term.bytesOut.Load(),
@@ -482,7 +487,13 @@ func (t *Terminals) forward(ctx context.Context, s *websocket.Conn, pod, id stri
 	wg.Go(func() { pipe(s, b) })
 	wg.Go(func() { pipe(b, s) })
 	wg.Go(func() { keepAlive(pinging, b) })
-	<-ended
+	select {
+	case <-ended:
+	case <-t.base.Done():
+		// This pod is stopping: both sides end with restarting, as a local terminal does.
+		_ = s.Close(websocket.StatusNormalClosure, "restarting")
+		_ = b.Close(websocket.StatusNormalClosure, "restarting")
+	}
 	stop()
 	_ = s.CloseNow()
 	_ = b.CloseNow()

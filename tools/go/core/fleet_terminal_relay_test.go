@@ -213,7 +213,7 @@ func TestRelayEnv(t *testing.T) {
 }
 
 func TestNoRelayStreamOnAnotherPodEndsMachineOffline(t *testing.T) {
-	t.Cleanup(fleet.SetTerminalSecretAge(2 * time.Second))
+	t.Cleanup(fleet.SetTerminalSecretAge(5 * time.Second))
 	l, s := newTerminals(t)
 	keys := relayKeys(nil)
 	// Two pods without a relay: the control socket and the browser on pod 2, the stream on pod 1.

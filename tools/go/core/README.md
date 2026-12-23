@@ -950,8 +950,8 @@ The browser's pod writes its terminal's `seen_at` at each re-check. Each open cl
 terminal whose row went unseen for `terminalUnseen`, with `closed`, and writes its close audit
 with null byte counts: the pod that held it is gone, and the row would count against the limits.
 
-When core stops, `run` calls `Terminals.Stop` before the servers drain, since
-`http.Server.Shutdown` does not wait for a WebSocket. Each open terminal then ends as any other
+When core stops, `run` calls `Terminals.Stop` when its context ends, and again before its flush
+waits, since `http.Server.Shutdown` does not wait for a WebSocket. Each open terminal then ends as any other
 does, with `restarting`, and a browser socket that starts after it gets `restarting` at once. The
 drain waits for the ends' records within `shutdownTimeout` (`Terminals.Wait`).
 
@@ -1013,7 +1013,8 @@ and the dial of a joined stream.
 
 The audit action `fleet.tmux-terminal` records the open (`phase: open`) and the close (`phase:
 close`, the reason, the bytes each way as counts, the seconds open). Each names the terminal,
-the session, the machine and the pane, never a byte.
+the session and the machine, and (but for a swept close, whose row holds no pane) the pane;
+never a byte.
 
 The close reasons the page shows: `pane-gone`, `not-in-tmux`, `unknown-session`,
 `unknown-machine`, `no-tmux`, `tmux-off`, `tmux-not-allowed`, `tmux-failed`, `machine-offline`,

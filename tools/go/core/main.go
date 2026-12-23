@@ -620,6 +620,8 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 		slog.Warn("SCADBUDDY_TEMPORAL_ADDRESS is unset: a person's continue answers 503")
 	}
 	return serve(ctx, servers, tlsFor, func(drain context.Context) {
+		// serve also ends when a server fails while ctx is live: stop the terminals here too.
+		terminals.Stop()
 		if err := terminals.Wait(drain); err != nil {
 			slog.Warn("a live terminal's end was not recorded before the shutdown's deadline", "error", err.Error())
 		}
