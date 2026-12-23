@@ -176,7 +176,8 @@ func (r *Runner) run(ctx context.Context, c Command) Result {
 	return failed("unknown-kind")
 }
 
-func reasonOfTmux(err error) string {
+// ReasonOfTmux is the short code core records for an error of package tmux.
+func ReasonOfTmux(err error) string {
 	switch {
 	case errors.Is(err, tmux.ErrNotInTmux):
 		return "not-in-tmux"
@@ -190,21 +191,33 @@ func reasonOfTmux(err error) string {
 	return "tmux-failed"
 }
 
-// paneOf is the pane of session's live process, found again from /proc now, or the failed result.
-func (r *Runner) paneOf(ctx context.Context, session string) (tmux.Pane, *Result) {
+// ErrSessionNotLive: no live row of the last scan has the session's id.
+var ErrSessionNotLive = errors.New("the session is not live on this machine")
+
+// LivePane is the pane of session's live process in rows, found again from procRoot now. A
+// session with no live row is ErrSessionNotLive; other errors are tmux.Find's.
+func LivePane(ctx context.Context, r tmux.Runner, procRoot string, rows []discover.Row, session string) (tmux.Pane, error) {
 	pid := 0
-	for _, row := range r.o.Rows() {
+	for _, row := range rows {
 		if row.Live && row.SessionID == strings.ToLower(session) && row.PID > 0 {
 			pid = row.PID
 		}
 	}
 	if pid == 0 {
+		return tmux.Pane{}, ErrSessionNotLive
+	}
+	return tmux.Find(ctx, r, procRoot, pid)
+}
+
+// paneOf is the pane of session's live process, found again from /proc now, or the failed result.
+func (r *Runner) paneOf(ctx context.Context, session string) (tmux.Pane, *Result) {
+	p, err := LivePane(ctx, r.o.Tmux, r.o.ProcRoot, r.o.Rows(), session)
+	if errors.Is(err, ErrSessionNotLive) {
 		res := failed("session-not-live")
 		return tmux.Pane{}, &res
 	}
-	p, err := tmux.Find(ctx, r.o.Tmux, r.o.ProcRoot, pid)
 	if err != nil {
-		res := failed(reasonOfTmux(err))
+		res := failed(ReasonOfTmux(err))
 		return tmux.Pane{}, &res
 	}
 	return p, nil
@@ -236,16 +249,16 @@ func (r *Runner) capture(ctx context.Context, c Command) Result {
 	}
 	out, err := tmux.Capture(ctx, r.o.Tmux, p)
 	if err != nil {
-		return failed(reasonOfTmux(err))
+		return failed(ReasonOfTmux(err))
 	}
-	text := string(lastLines(out, CaptureTextMax))
+	text := string(LastLines(out, CaptureTextMax))
 	return Result{Result: "done", Text: &text}
 }
 
-// lastLines is the end of out in at most most bytes: the whole lines after the first line break
+// LastLines is the end of out in at most most bytes: the whole lines after the first line break
 // in that tail, so the cut splits no escape sequence and no UTF-8 rune. A tail with no line break
 // starts at its first rune.
-func lastLines(out []byte, most int) []byte {
+func LastLines(out []byte, most int) []byte {
 	if len(out) <= most {
 		return out
 	}
@@ -305,7 +318,7 @@ func (r *Runner) spawn(ctx context.Context, c Command) Result {
 		prompt = *c.Text
 	}
 	if err := tmux.NewSession(ctx, r.o.Tmux, *c.TmuxSession, dir, env, tmux.Quote(claude), prompt); err != nil {
-		return failed(reasonOfTmux(err))
+		return failed(ReasonOfTmux(err))
 	}
 	return Result{Result: "done", TmuxSession: *c.TmuxSession}
 }

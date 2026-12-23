@@ -20,6 +20,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/coder/websocket"
+
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/discover"
 )
 
@@ -316,4 +318,35 @@ func (c *Client) Call(ctx context.Context, method, route string, body, out any) 
 		return nil
 	}
 	return json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(out)
+}
+
+// Dial opens a WebSocket to route under the fleet-rotator routes: the API root's URL as wss (ws
+// for http to localhost), with header and the token as `Authorization: Bearer`, and no redirect
+// followed. requestTimeout bounds the handshake only. An answer that is not 101 is the same error
+// as Call's, such as a *ProblemError with Status 403; an error from before the request goes out
+// is also ErrNotSent.
+func (c *Client) Dial(ctx context.Context, route string, header http.Header) (*websocket.Conn, error) {
+	token, err := c.token()
+	if err != nil {
+		return nil, notSent{err}
+	}
+	h := header.Clone()
+	if h == nil {
+		h = http.Header{}
+	}
+	h.Set("Authorization", "Bearer "+token)
+	u := c.base + route
+	if rest, ok := strings.CutPrefix(u, "https://"); ok {
+		u = "wss://" + rest
+	} else if rest, ok := strings.CutPrefix(u, "http://"); ok {
+		u = "ws://" + rest
+	}
+	conn, res, err := websocket.Dial(ctx, u, &websocket.DialOptions{HTTPClient: c.http, HTTPHeader: h})
+	if err != nil {
+		if res != nil && res.StatusCode != http.StatusSwitchingProtocols {
+			return nil, problemOf(res)
+		}
+		return nil, err
+	}
+	return conn, nil
 }
