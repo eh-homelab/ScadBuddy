@@ -289,7 +289,7 @@ function SessionsArea({
             {machines.map((machine) => (
               <li key={machine.id} className="flex flex-col gap-x-6 gap-y-1 px-4 py-2 lg:flex-row lg:items-center">
                 <MachineFacts machine={machine} />
-                <div className={cn(ROW_ACTIONS, '-ml-2 lg:ml-auto')}>
+                <div className={cn(ROW_ACTIONS, '-ml-2 lg:ml-auto lg:shrink-0')}>
                   {machine.live > 0 && (
                     <ContinueButton
                       name={`Continue the sessions on ${machine.hostname}`}
