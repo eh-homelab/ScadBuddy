@@ -2,6 +2,7 @@ package upload
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -381,5 +382,29 @@ func TestAPassPastItsTurnOpensNoEndedFile(t *testing.T) {
 	}
 	if _, ok := core.states["live.txt"]; !ok {
 		t.Fatal("the live file was not sent")
+	}
+}
+
+// The backfill's turn starts when the pass reaches the ended sessions, so live uploads that take
+// longer than the turn do not use it up: on a machine that is always busy, the ended sessions
+// would otherwise never be sent.
+func TestSlowLiveUploadsLeaveTheBackfillItsTurn(t *testing.T) {
+	core := newCore()
+	u := newUploader(core)
+	clocked(u, core)
+	core.slow = time.Second
+	u.o.BackfillTurn = time.Minute
+	dir := t.TempDir()
+	var list []discover.File
+	for i := range 40 { // a begin and a commit each: 80 s
+		n := fmt.Sprintf("live-%02d.txt", i)
+		list = append(list, file(t, dir, n, n, true, 0))
+	}
+	list = append(list, file(t, dir, "ended.txt", "e", false, time.Hour))
+	if err := u.Pass(context.Background(), list); err != nil {
+		t.Fatal(err)
+	}
+	if core.states["ended.txt"] == nil {
+		t.Fatal("the ended session's file was not sent after 80 s of live uploads")
 	}
 }

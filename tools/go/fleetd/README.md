@@ -177,7 +177,8 @@ a claude.ai address.
    each is tried again on a transient failure, and core takes each chunk once, so a resend
    is safe. The live sessions' files go first, then those of the archived or refreshed sessions core asks for
    ("Archive and unarchive"), with no limit; the other ended ones follow at `--backfill-rate`,
-   for at most a minute a pass, checked before each chunk, so the next pass starts with the
+   for at most a minute a pass from when the pass reaches them (so live uploads that take longer
+   leave them their minute), checked before each chunk, so the next pass starts with the
    live ones again; a long transcript goes on from core's offset at the next pass. The rate
    is charged only for bytes that are PUT, after core began the upload, and the ended ones'
    commits are capped at `--backfill-commits`, a live commit counted too. The backfill gives way to core (#9108): after

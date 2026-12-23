@@ -53,8 +53,8 @@ const (
 	// DefaultIdle is how long an ended transcript stays unchanged before its last line is
 	// sent without a newline.
 	DefaultIdle = 10 * time.Minute
-	// DefaultBackfillTurn is how long one pass backfills ended sessions before it ends, so
-	// the next pass sends the live sessions' new bytes first.
+	// DefaultBackfillTurn is how long one pass backfills ended sessions before it ends, from
+	// when it reaches them, so the next pass sends the live sessions' new bytes first.
 	DefaultBackfillTurn = time.Minute
 	// unknownWait is how long a session core has no row of is left alone: its row is sent a
 	// few at a time (report.DefaultEndedPerScan).
@@ -333,7 +333,9 @@ func (u *Uploader) Pass(ctx context.Context, files []discover.File) error {
 func (u *Uploader) sendAll(ctx context.Context, files []discover.File) error {
 	sort.SliceStable(files, func(i, j int) bool { return u.rank(files[i]) < u.rank(files[j]) })
 	var first error
-	deadline := u.now().Add(u.o.BackfillTurn)
+	// The backfill's turn starts when the pass reaches it: the live uploads before it can take
+	// longer than the turn, and would leave a busy machine's ended sessions unsent for good.
+	var deadline time.Time
 	backfill := false
 	for _, f := range files {
 		if ctx.Err() != nil {
@@ -343,6 +345,7 @@ func (u *Uploader) sendAll(ctx context.Context, files []discover.File) error {
 			// The asked sessions' files are behind it: core hears of them before the turn, and
 			// a push that waits for a newer scan leaves the turn to a next pass.
 			backfill = true
+			deadline = u.now().Add(u.o.BackfillTurn)
 			if u.answerAsked(ctx, files) {
 				break
 			}
