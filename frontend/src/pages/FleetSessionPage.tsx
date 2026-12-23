@@ -3,8 +3,9 @@ import { Link, useParams } from 'react-router'
 import { ArrowLeftIcon } from 'lucide-react'
 import { ApiError } from '../api/client'
 import { fleetSessionTopic, readSessionFiles, readSessionTouches, type SessionFile, type SessionHost, type TouchesPage } from '../api/fleetSession'
-import type { ArchiveMark } from '../api/fleetArchive'
+import { pushState, type ArchiveMark } from '../api/fleetArchive'
 import { ArchiveControl } from '../components/fleet/ArchiveControl'
+import { PushNote } from '../components/fleet/PushNote'
 import { SessionContext } from '../components/fleet/session/SessionContext'
 import { SessionFiles } from '../components/fleet/session/SessionFiles'
 import { SessionMessages } from '../components/fleet/session/SessionMessages'
@@ -18,6 +19,8 @@ import { useSubscription } from '../lib/realtime'
 
 /** How soon the touches are read again while core still counts stored chunks. */
 export const TOUCHES_RECOUNT_MS = 1_500
+/** How soon the touches are read again while an archived session's files are being sent (#11410). */
+export const PUSH_REREAD_MS = 5_000
 
 /** The page's tabs. */
 const TABS = [
@@ -171,7 +174,7 @@ export function FleetSessionPage() {
   )
 }
 
-/** Where the session ran: the machine, its directory, branch and head, and, once it ended there, "Archive" or "Unarchive" (#11414). */
+/** Where the session ran: the machine, its directory, branch and head, and, once it ended there, "Archive" or "Unarchive" (#11414), with where an archived one's files are (#11410). */
 function HostLine({ sessionId, host, onArchived }: { sessionId: string; host: SessionHost; onArchived: (mark: ArchiveMark) => void }) {
   return (
     <div className="flex flex-wrap items-start justify-between gap-x-4">
@@ -214,11 +217,12 @@ function HostLine({ sessionId, host, onArchived }: { sessionId: string; host: Se
       {(!host.live || host.archived_at) && (
         <ArchiveControl sessionId={sessionId} machineId={host.machine_id} hostname={host.hostname} archived={host.archived_at !== null} onChanged={onArchived} />
       )}
+      <PushNote push={host.push} hostname={host.hostname} className="basis-full" />
     </div>
   )
 }
 
-/** The touches, read at start, on each signal, and again soon while core still counts stored chunks. */
+/** The touches, read at start, on each signal, and again soon while core still counts stored chunks or a machine sends an archived session's files. */
 function useTouches(sessionId: string, signal: number) {
   const [page, setPage] = useState<TouchesPage>()
   const [error, setError] = useState<Error>()
@@ -238,16 +242,18 @@ function useTouches(sessionId: string, signal: number) {
     )
   }, [sessionId, signal, recount])
   const counting = (page?.pending_chunks ?? 0) > 0
-  // Each answer sets a new timer while core still counts, a failed one too (#9451).
+  const sending = page?.hosts.some((host) => host.push && pushState(host.push) === 'sending') ?? false
+  const again = counting ? TOUCHES_RECOUNT_MS : sending ? PUSH_REREAD_MS : undefined
+  // Each answer sets a new timer while core still counts or files are being sent, a failed one too (#9451).
   useEffect(() => {
-    if (!counting) return
-    const timer = setTimeout(() => setRecount((n) => n + 1), TOUCHES_RECOUNT_MS)
+    if (again === undefined) return
+    const timer = setTimeout(() => setRecount((n) => n + 1), again)
     return () => clearTimeout(timer)
-  }, [counting, page, error])
+  }, [again, page, error])
   // A changed mark shows at once; a read begun before the change is dropped, since it may not have it.
   const setArchived = useCallback((mark: ArchiveMark) => {
     latest.current++
-    setPage((shown) => shown && { ...shown, hosts: shown.hosts.map((host) => (host.machine_id === mark.machine_id ? { ...host, archived_at: mark.archived_at } : host)) })
+    setPage((shown) => shown && { ...shown, hosts: shown.hosts.map((host) => (host.machine_id === mark.machine_id ? { ...host, archived_at: mark.archived_at, push: mark.push } : host)) })
     setRecount((n) => n + 1)
   }, [])
   return { page, error, setArchived }

@@ -70,7 +70,7 @@ journalctl --user -u fleetd -f
 ```
 fleetd run  [--api <url>] [--token-file <file>] [--config-dir <dir>]... [--interval 10s] [--refresh 5m] [--backfill-rate <bytes/s>] [--backfill-commits <n/min>] [--tmp-root <dir>] [--no-upload] [--otel-endpoint <url>] [--no-telemetry] [--update-interval 15m] [--no-update] [--state-dir <dir>] [--no-rotate] [--no-tmux] [--pprof 127.0.0.1:6061]
 fleetd scan [--config-dir <dir>]...
-fleetd archive [--api <url>] [--token-file <file>] <session-id>...
+fleetd archive [--api <url>] [--token-file <file>] [--wait 2m] <session-id>...
 fleetd unarchive [--api <url>] [--token-file <file>] <session-id>...
 fleetd version
 ```
@@ -92,6 +92,7 @@ fleetd version
 | `--no-telemetry` | Send no traces, metrics or logs. |
 | `--update-interval` | How often `run` looks for a new signed release (see "Auto-update"). Default `$FLEETD_UPDATE_INTERVAL`, else `15m`. At least `1m`. |
 | `--no-update` | Never replace this binary. |
+| `--wait` | `archive` only: how long to wait for `run` to send the sessions' unsent files (see "Archive and unarchive"). Default `2m`; `0` asks once. |
 | `--state-dir` | Where the rotator and the uploads keep their files (see "What it writes"). Default `$XDG_STATE_HOME/fleetd`, else `~/.local/state/fleetd`. |
 | `--no-rotate` | Turn the rotation off. fleetd then never leases, shares or adopts a login and never writes `.credentials.json` or `.claude.json`. It still sends credential events. A lease or shared use that an earlier run holds is still written back (and a lease renewed), so the pool keeps the live refresh token. |
 | `--no-tmux` | Type nothing into tmux: no `/remote-control` after a rotation, and every spawn and send a person asks for fails with reason `tmux-off` (see "tmux sessions"). |
@@ -111,8 +112,24 @@ fleetd unarchive --token-file ~/.config/fleetd/token <session-id>
 Each prints a line per session, goes on after one that core refuses, and exits 1 when any
 failed. Core refuses to archive a session that still runs (409 `session-live`), so end it first,
 and a session it has no row of on this machine (404 `unknown-session`). Archiving stops nothing
-and deletes nothing, and a session that runs again keeps its mark until `unarchive`. The commands
-use the same token file as `run` and need no running service.
+and deletes nothing: the session leaves the Fleet page's list of ended sessions for the archived
+one, stays readable, and comes back with `unarchive` or by running again. The commands use the
+same token file as `run`, and set the mark with no running service.
+
+**Archiving sends the session's unsent files first.** Archived here or on the Fleet page, core asks
+`run` for the session's files, and `run` sends them right after the live sessions', before every
+other ended session's and with none of the backfill's limits (`internal/upload/asked.go`). It
+reads what core asks for at a pass, at most every 10 s, and during a backfill too. It then tells
+core how many files the session has here and how many are not sent. It says that all are sent only
+from a full scan that began after the archive. A file it never sends (too large, too deep, or with
+a name core does not keep) counts as not sent, and `run` logs which file and why; a symlink is not
+followed and not counted. Files outside the places in "What it uploads", such as the repository's
+own, are not sent and not counted.
+
+`archive` waits up to `--wait` for that and prints `sent <session-id>: …`. When files are still on
+this machine only, or `run` gives no answer (it is stopped, older, or runs with `--no-upload`), it
+says so on stderr and exits 1; the session is archived all the same, and `run` goes on trying. With
+core's upload setting off it says that and exits 0.
 
 **It does not archive the session on claude.ai or in the Claude app.** A machine has no supported
 way to do that: Claude Code 2.1.356's `claude --help`, `claude remote-control --help` and the
@@ -153,12 +170,13 @@ a claude.ai address.
    dropped. A transcript goes up in chunks of at most 8 MiB that
    end on a line: only the bytes past core's offset. A live session's last line that has no
    newline yet waits; an ended session's goes up once the file has not changed for 10
-   minutes. A transcript that is shorter than core's bytes, or whose bytes under core's last
+   minutes, or at once when it is archived ("Archive and unarchive"). A transcript that is shorter than core's bytes, or whose bytes under core's last
    chunk changed, starts a new generation at offset 0. A whole file goes up when its SHA-256
    is not core's. Each upload is `POST …/sessions/{session_id}/files/uploads`, a `PUT` of the
    bytes to the presigned URL it answers (which carries no token), and `…/files/commits`;
    each is tried again on a transient failure, and core takes each chunk once, so a resend
-   is safe. The live sessions' files go first; the ended ones follow at `--backfill-rate`,
+   is safe. The live sessions' files go first, then those of the archived sessions core asks for
+   ("Archive and unarchive"), with no limit; the other ended ones follow at `--backfill-rate`,
    for at most a minute a pass, checked before each chunk, so the next pass starts with the
    live ones again; a long transcript goes on from core's offset at the next pass. The rate
    is charged only for bytes that are PUT, after core began the upload, and the ended ones'
@@ -256,6 +274,9 @@ dir at a time with `O_NOFOLLOW`, and reads it only when it is a regular file, so
 dir that became a symlink after the scan is not read. It skips a file larger than 32 MiB
 (core's limit, a paste too) and a name with a character core does not keep, and logs each
 once. An empty file is not uploaded.
+
+A session core's retention swept is sent again when it is archived after that ("Archive and
+unarchive").
 
 Core deletes old uploads (core's README, "Retention (#9617)"). fleetd reads core's
 `GET …/machines/{machine_id}/swept-sessions` at a pass, at most every 30 minutes

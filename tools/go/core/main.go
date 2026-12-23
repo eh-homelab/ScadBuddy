@@ -1186,6 +1186,8 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, tr.Writes()...)
 			// The sessions the uploads' retention swept, which fleetd does not send again (#9617).
 			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, fleet.SweptRoutes(pool)...)
+			// The sessions whose archive asks for their unsent files, and fleetd's answers (#11410).
+			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, fleet.PushRoutes(pool)...)
 			for _, p := range tr.Public() {
 				public.Handle(p.Pattern, gate.Wrap(p.Route, p.Handler))
 				served = true

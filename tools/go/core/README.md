@@ -861,8 +861,9 @@ with `live: false` is a session whose process has ended, which fleetd found only
 transcript: it may leave out `pid`, `proc_start` and `cwd`, and each field it leaves out keeps
 the value the session's last live row sent, so the facts of its last process stay. A live row
 is still written whole. An ended row leaves `last_seen` as it was. A row's `archived_at` is
-ScadBuddy's own archive mark; no session `PUT` writes it, and the registry reads answer `live`,
-`continued_in_session_id` and `archived_at`.
+ScadBuddy's own archive mark: a live row clears it, since a session that runs again is back in
+use, and an ended row keeps it. The registry reads answer `live`, `continued_in_session_id` and
+`archived_at`.
 
 A registry session is no fleet chat agent (migration `20261128T1745Z_fleet_session_owners`): it
 is a row of `fleet_session_owners`, which the first session `PUT` makes, and only a live row
@@ -968,11 +969,25 @@ sets and clears the archive mark, `PUT /api/v1/fleet/machines/{machine_id}/sessi
 too (`fleetd archive` and `fleetd unarchive`, #11410):
 `PUT /api/v1/internal/crud/fleet-rotator/machines/{machine_id}/sessions/{session_id}/archived`
 `{archived}`, for the token that registered the machine, with that token's person as `archived_by`.
-Both routes refuse to archive a session that still runs on the machine (409 `session-live`); a
-session that runs again later keeps its mark until it is cleared. The mark is ScadBuddy's alone:
-it does not archive the session on claude.ai. fleetd's scans and uploads never read it.
+Both routes refuse to archive a session that still runs on the machine (409 `session-live`), and
+the session's next live row clears the mark. The mark is ScadBuddy's alone: it does not archive the
+session on claude.ai.
+
+Archiving also asks the machine for the session's unsent files (#11410, `internal/fleet/archive_push.go`):
+it writes a row of `fleet_archive_pushes` in place of the session's earlier one. fleetd reads
+`GET …/fleet-rotator/machines/{machine_id}/archive-pushes?after=&limit=` (`{pushes: [{id, session_id}], more}`,
+the archived sessions whose files are not all sent) and answers
+`PUT …/archive-pushes/{push_id} {files, unsent}`: how many files the session has on the machine and
+how many of them core does not hold. A push whose mark was cleared, or that a new archive replaced,
+is 404 `unknown-push`. Where a push stands is `push: {asked_at, answered_at, files, unsent}` in the
+archive's answer, in `GET …/fleet-rotator/machines/{machine_id}/sessions/{session_id}/archived`
+(what `fleetd archive` waits for), on an archived row of the ended sessions and on a host of the
+touches read; the last three are null until fleetd answers. A machine that is off never answers, and
+its sessions can be archived all the same.
+
 The ended sessions are `{sessions: [{session_id, machine_id, hostname, name, summary, cwd, git_branch,
-last_seen, archived_at}], more}`, a row per session and machine: with `archived=true` the archived
+last_seen, archived_at, push}], more, unsent}`, a row per session and machine (`unsent` counts the
+archived ones asked for their files at least `pushSlow` ago and not all sent): with `archived=true` the archived
 ones, the latest archived first, else the others, the most recently seen first; at most `limit` (50,
 at most 200), `more` past that.
 The area needs the KEK (the store's S3 secret is sealed) and an `s3` store.
