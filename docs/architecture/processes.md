@@ -141,6 +141,11 @@ flowchart LR
   text is cleared only by a request, and core logs that. It also runs a person's continue
   (#9633, `continue_target.go`): the workflow `FleetContinue` and its activity
   `fleet.continue_target`, one run per target, which core's continue route starts.
+- **Terminal relay listener (#11247).** With `SCADBUDDY_CORE_RELAY_LISTEN` and
+  `SCADBUDDY_CORE_RELAY_ADDR` set, core also listens on a port for its other pods only: it
+  forwards a live terminal whose browser and fleetd reached two pods. It serves only `/relay/*`,
+  each call signed with a key derived from the KEK; the ingress does not route it
+  ([`tools/go/core/README.md`](../../tools/go/core/README.md), "Live terminals").
 - **History subscriber.** `internal/history` writes the property and parameter history from
   the event stream (row `history` of `event_subscribers`). A payload it cannot store stops
   its cursor; the row's `stopped_seq` names that event, and the API exports it as
