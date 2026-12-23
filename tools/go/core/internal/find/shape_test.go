@@ -40,6 +40,16 @@ func TestTwoFittingSpoolsAcceptNoneAndOneSpoolByTwoCodesIsOne(t *testing.T) {
 	expect(t, acceptOne([]found{{cands: []candidate{a}}, {cands: []candidate{a}}}).Ref, "spool:1")
 }
 
+// A part of a text is no answer: one may be sent with no person's look.
+func TestAWeakMatchNeverAnswersByItself(t *testing.T) {
+	for strength, want := range map[Strength]bool{ExactCode: true, ExactField: true, Prefix: false, Text: false} {
+		got := acceptOne([]found{{cands: []candidate{spool(1, strength, Signals{})}}})
+		expect(t, got != nil, want)
+	}
+	// One thing by two codes answers by its stronger match.
+	expect(t, acceptOne([]found{{cands: []candidate{spool(1, Text, Signals{})}}, {cands: []candidate{spool(1, ExactCode, Signals{})}}}).Code, "S-1")
+}
+
 func TestAFieldOfCodesTakesOnlyThem(t *testing.T) {
 	w := wants{codes: []string{"L-1"}}
 	expect(t, w.take(place1("1")), true)

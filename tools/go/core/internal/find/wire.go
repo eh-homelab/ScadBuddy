@@ -49,6 +49,8 @@ type Reply struct {
 // Accepted is the one hit that answers the field by itself.
 type Accepted struct {
 	Ref string `json:"ref"`
+	// Code is the hit's code, for a Go caller: a section's page may not hold the hit.
+	Code string `json:"-"`
 }
 
 // CodeRef names the code a group is for.

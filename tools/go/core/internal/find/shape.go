@@ -133,24 +133,31 @@ func (v view) hit(c candidate) Hit {
 }
 
 // acceptOne is the only live thing across every code that fits the field, nil for none or
-// several. One thing named by two codes is one. An archived thing never answers by itself.
+// several. One thing named by two codes is one. An archived thing never answers by itself, and
+// neither does a prefix or a part of a text: an answer may be sent with no person's look, so
+// only a label's code, a bound tag or an equal value is one.
 func acceptOne(all []found) *Accepted {
-	var ref string
+	var ref, code string
+	exact := false
 	for _, f := range all {
 		for _, c := range f.cands {
-			if !c.fits || c.archived || c.ref() == ref {
+			if !c.fits || c.archived {
+				continue
+			}
+			if c.ref() == ref {
+				exact = exact || c.strength <= ExactField
 				continue
 			}
 			if ref != "" {
 				return nil
 			}
-			ref = c.ref()
+			ref, code, exact = c.ref(), c.code, c.strength <= ExactField
 		}
 	}
-	if ref == "" {
+	if !exact {
 		return nil
 	}
-	return &Accepted{Ref: ref}
+	return &Accepted{Ref: ref, Code: code}
 }
 
 // place is where a query's page ended: how many hits came before the next, and the last one.

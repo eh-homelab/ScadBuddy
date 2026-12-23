@@ -263,6 +263,21 @@ func TestAnItemsPropertyHasItsParentKindsLabel(t *testing.T) {
 	expect(t, got.Groups[0].Sections[0].Hits[0].Title, "Magnet 6x3")
 }
 
+// An item kind's id is a text, not a uuid. An archived one is listed after the live ones.
+func TestItemKindsAreFoundByTheirTextIds(t *testing.T) {
+	s := newShop(t)
+	s.exec(`INSERT INTO item_kinds (id, name, tracking, archived_at) VALUES
+		('zinc_old', 'Zinc bolts, old', 'lot', now()), ('zinc_new', 'Zinc bolts', 'lot', NULL)`)
+	req := Request{Definition: Pick, Query: "zinc", Overrides: map[string]map[string]any{"filter": {"kinds": strs("item_kind")}}}
+	hits := s.find(req).Groups[0].Sections[0].Hits
+	expect(t, len(hits), 2)
+	expect(t, hits[0].Ref, "item_kind:zinc_new")
+	expect(t, hits[1].Archived, true)
+	// A query that Postgres cannot hold finds nothing, with no empty group.
+	req.Query = "zi\x00nc"
+	expect(t, len(s.find(req).Groups), 0)
+}
+
 // A type's own item has the type's id (#9006): it counts once, as the type.
 func TestATypesOwnItemCountsOnce(t *testing.T) {
 	s := newShop(t)

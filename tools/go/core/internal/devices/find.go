@@ -73,6 +73,9 @@ func (s *Store) lookUp(ctx context.Context, definition string, want expects, rea
 // one of several.
 func (s *Store) settle(ctx context.Context, reply find.Reply) (ScanResult, error) {
 	out := ScanResult{Find: &reply}
+	if reply.Accept != nil {
+		return s.named(ctx, out, reply.Accept.Code, true)
+	}
 	hits := map[string]find.Hit{}
 	for _, g := range reply.Groups {
 		for _, sec := range g.Sections {
@@ -84,30 +87,27 @@ func (s *Store) settle(ctx context.Context, reply find.Reply) (ScanResult, error
 		}
 	}
 	var one *find.Hit
-	if reply.Accept != nil {
-		h, shown := hits[reply.Accept.Ref]
-		if !shown {
+	for _, h := range hits {
+		switch {
+		case h.Strength == find.ExactCode && one == nil:
+			one = &h
+		case h.Strength == find.ExactCode, h.Fits:
 			return out, nil
-		}
-		one = &h
-	} else {
-		for _, h := range hits {
-			switch {
-			case h.Strength == find.ExactCode && one == nil:
-				one = &h
-			case h.Strength == find.ExactCode, h.Fits:
-				return out, nil
-			}
 		}
 	}
 	if one == nil {
 		return out, nil
 	}
-	// The code route's answer for the hit's code, as this route gave before it had hits.
-	resolved, err := codes.Resolve(ctx, s.Pool, one.Code)
+	return s.named(ctx, out, one.Code, one.Fits)
+}
+
+// named is out with the thing of code in Code, Resolved and Fits, as GET /api/v1/codes/{code}
+// answers it.
+func (s *Store) named(ctx context.Context, out ScanResult, code string, fits bool) (ScanResult, error) {
+	resolved, err := codes.Resolve(ctx, s.Pool, code)
 	if err != nil || resolved == nil {
 		return out, err
 	}
-	out.Code, out.Resolved, out.Fits = &resolved.Code, resolved, one.Fits
+	out.Code, out.Resolved, out.Fits = &resolved.Code, resolved, fits
 	return out, nil
 }

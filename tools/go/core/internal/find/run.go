@@ -181,14 +181,12 @@ func (r Runner) Run(ctx context.Context, d Definition, req Request) (Reply, erro
 		var typed []candidate
 		var err error
 		switch {
-		case query != "" && ok:
-			typed, err = search(ctx, r.Pool, query, kinds, want.kinds, least)
-		case query == "" && queryOnly:
+		case !ok || query == "" && !queryOnly:
+			return n, nil
+		case query == "":
 			typed, err = list(ctx, r.Pool, kinds)
 		default:
-			if query == "" {
-				return n, nil
-			}
+			typed, err = search(ctx, r.Pool, query, kinds, want.kinds, least)
 		}
 		if err != nil {
 			return n, err

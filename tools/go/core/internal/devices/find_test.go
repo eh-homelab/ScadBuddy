@@ -111,6 +111,17 @@ func TestTaskScanOfTwoLabelsFillsNothing(t *testing.T) {
 	filledNothing(t, got)
 }
 
+// A text that is only a part of one spool's name is listed, and fills nothing by itself.
+func TestTaskScanOfAPartOfANameFillsNothing(t *testing.T) {
+	h := newHarness(t, auth.Observe)
+	d := h.pair(h.person(owner))
+	h.scanTask(spoolScan)
+	h.typedSpools(1)
+	got := h.do("POST", scanPath, d.token, tagOf("gray"))
+	expect(t, firstSection(t, got)["count"], any(1.0))
+	filledNothing(t, got)
+}
+
 // An archived spool's label still names it, as before the finder; the finder accepts none.
 func TestTaskScanOfAnArchivedSpoolStillNamesIt(t *testing.T) {
 	h := newHarness(t, auth.Observe)

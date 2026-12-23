@@ -1536,7 +1536,8 @@ archived}`; `match` is `{field, label, value, spans}`, the spans in code points.
 property's `title` in its kind's schema, else its `description`, else its key. Hits sort by the
 strength of the match first (a label's code, an equal value, a prefix, any other text), then the
 archived last, then the kind's `sort`: `best`, `last_used`, `newest_purchase`, `oldest_purchase` or
-`least_left`. `accept` names the only live hit of every group that fits, else null. A section and a
+`least_left`. `accept` names the only live hit of every group that fits, when a label's code, a
+bound tag or an equal value named it (never a prefix or a part of a text), else null. A section and a
 query's page hold at most `pageMax` hits (`shape.go`); `cursor` is the query's next page.
 
 422 with a reason: `definition_unknown`, `override_invalid`, `step_refused` (an input the definition
