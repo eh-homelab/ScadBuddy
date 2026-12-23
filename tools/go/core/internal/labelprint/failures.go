@@ -23,8 +23,8 @@ import (
 )
 
 // The record of a failed label print: one failed activity row of FailureKind, with the
-// label count, the step that failed and the time each step took. A print that works
-// leaves none.
+// label count, the step that failed and the time each step took. A print the server accepts
+// leaves none: settle removes one that a caller, or core's own timeout, recorded too early.
 const (
 	// FailureKind is the activity kind (backend/scadbuddy/filament/activity.py).
 	FailureKind = "label_print"
@@ -73,8 +73,10 @@ type Attempt struct {
 	Labels, Bytes                int
 	Steps                        []StepTime
 
-	step  string
-	began time.Time
+	// reported is that the caller named the attempt, so it may report its failure too.
+	reported bool
+	step     string
+	began    time.Time
 }
 
 // NewAttempt is an attempt with an id of its own.
@@ -103,7 +105,7 @@ func attemptOf(r *http.Request) *Attempt {
 	a := NewAttempt(SourceWeb, 0)
 	a.Queue = r.PathValue("queue")
 	if id := r.Header.Get(attemptHeader); attemptID.MatchString(id) {
-		a.ID = id
+		a.ID, a.reported = id, true
 	}
 	if n, err := strconv.Atoi(r.Header.Get(labelsHeader)); err == nil && n > 0 && n <= maxLabels {
 		a.Labels = n
@@ -135,6 +137,14 @@ func (s *Service) record(ctx context.Context, a *Attempt, text string, keep bool
 	if err == nil {
 		row.KeepExisting = keep
 		err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+			if err := lockAttempt(ctx, tx, row.SourceID); err != nil {
+				return err
+			}
+			var accepted bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM label_prints_accepted WHERE id = $1)`,
+				row.SourceID).Scan(&accepted); err != nil || accepted {
+				return err
+			}
 			_, err := activity.Write(ctx, tx, row)
 			return err
 		})
@@ -142,6 +152,40 @@ func (s *Service) record(ctx context.Context, a *Attempt, text string, keep bool
 	if err != nil {
 		slog.ErrorContext(ctx, "a failed label print could not be recorded", "attempt", a.ID, "error", err.Error())
 	}
+}
+
+// settle notes that the server accepted the attempt whose row id is id, and removes the
+// failure recorded for it. A record that comes later finds the note and writes nothing. It
+// runs beside the print's answer, which does not wait for the database.
+func (s *Service) settle(ctx context.Context, id string) {
+	if s.Pool == nil {
+		return
+	}
+	s.settling.Go(func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
+		defer cancel()
+		err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+			if err := lockAttempt(ctx, tx, id); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO label_prints_accepted (id) VALUES ($1) ON CONFLICT DO NOTHING`, id); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `DELETE FROM label_prints_accepted WHERE accepted_at < now() - interval '1 day'`); err != nil {
+				return err
+			}
+			return activity.Delete(ctx, tx, FailureKind+":"+id)
+		})
+		if err != nil {
+			slog.ErrorContext(ctx, "an accepted label print could not be noted", "row", id, "error", err.Error())
+		}
+	})
+}
+
+// lockAttempt makes a record and a settle of one attempt take turns, on every pod.
+func lockAttempt(ctx context.Context, tx pgx.Tx, id string) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, FailureKind+":"+id)
+	return err
 }
 
 // row is the activity row of a's failure, in the shape the Activity page draws
@@ -183,19 +227,24 @@ func (a *Attempt) row(ctx context.Context, text string) (*activity.Row, error) {
 	if err != nil {
 		return nil, err
 	}
-	principal := a.Principal
-	if principal == "" {
-		principal = auth.CallerOf(ctx).Principal
-	}
-	if principal == "" {
-		principal = "browser"
-	}
+	principal := a.principal(ctx)
 	id := rowID(principal, a.ID)
 	return &activity.Row{
 		ID: FailureKind + ":" + id, Kind: FailureKind, Subject: clip(a.Queue), Status: "failed",
 		Title: title, Source: FailureKind, SourceID: id, Detail: string(detail),
 		Facets: string(facetText), Principal: principal,
 	}, nil
+}
+
+// principal is who a belongs to: its own, else ctx's caller, else "browser".
+func (a *Attempt) principal(ctx context.Context) string {
+	if a.Principal != "" {
+		return a.Principal
+	}
+	if p := auth.CallerOf(ctx).Principal; p != "" {
+		return p
+	}
+	return "browser"
 }
 
 // rowID is the row's id for principal's attempt. The attempt's id comes from the request, so
@@ -218,7 +267,8 @@ type failureReport struct {
 
 // serveFailure keeps the failure of a print as the browser saw it: a PDF that did not build,
 // or a print request with no answer, which core may never have had. The last step is the one
-// that failed. Core's own record of the same attempt says more, so it stays.
+// that failed. Core's own record of the same attempt says more, so it stays. A print that the
+// server accepted gets no row (settle).
 func (s *Service) serveFailure(w http.ResponseWriter, r *http.Request) {
 	var in failureReport
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxFailureBody))

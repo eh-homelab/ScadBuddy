@@ -1743,7 +1743,8 @@ A label print that fails, from the Labels page, a task's Print label button or t
 leaves one failed row on the Activity page (kind `label_print`, "Failed label print"). The row
 names the queue and the label count, and lists each step with the time it took; the last step
 is the one that failed. Advanced view adds the error text and the times in milliseconds. A
-print that works leaves no row. The row is kept as long as other activity
+print that the print server accepts leaves no row: when a proxy or the browser gave up first,
+the row goes once the print server's answer comes. The row is kept as long as other activity
 (`activity_ttl_seconds`), so it outlives the logs. The steps and who writes the row are in
 `tools/go/core/README.md`, "Label printing".
 

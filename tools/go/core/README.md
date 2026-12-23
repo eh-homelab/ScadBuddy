@@ -1850,6 +1850,16 @@ the report, for a PDF that did not build or a proxy that gave up. A report never
 that is there, and core's own record replaces a report. A record that cannot be written is
 logged, and the print's answer stays the same.
 
+A print that CUPS accepts leaves no failed row, also when a proxy gave up on it first (#11435).
+Once CUPS has the whole document it prints it, so core then waits for the answer although the
+caller has gone; a caller that leaves before that still ends the send. An answer that comes after
+the print's timeout counts for `lateWait` more, though the caller has had its 502. On acceptance
+core notes the attempt in `label_prints_accepted` and deletes its row (`settle`), beside the
+answer; a report that comes later, to any pod, finds the note and writes nothing. A note is kept
+at least a day: each `settle` deletes the notes older than a day. A row can stay although the
+labels printed when CUPS answers more than `lateWait` after the print's timeout, or when core
+stops while it waits.
+
 CUPS owns the size check, the order of the jobs and the retries.
 
 ## Public routes

@@ -8,10 +8,12 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -64,6 +66,8 @@ type Job struct {
 const (
 	defaultListTimeout  = 5 * time.Second
 	defaultPrintTimeout = 30 * time.Second
+	// lateWait is how long after PrintTimeout a Print-Job's answer still reaches late.
+	lateWait = 2 * time.Minute
 )
 
 // queueName is the shape of a queue name core sends to CUPS.
@@ -173,10 +177,17 @@ func (c *Client) Queues(ctx context.Context) ([]Queue, error) {
 	return out, nil
 }
 
-// Print sends the document to the queue as one Print-Job.
-func (c *Client) Print(ctx context.Context, queue string, doc []byte, o Options) (Job, error) {
+// Print sends the document to the queue as one Print-Job. Once the server has the whole
+// document it prints it, whether core waits or not. So a ctx that is canceled ends the send
+// before that, and after it Print waits on for the answer. An answer that comes after
+// PrintTimeout, which Print has then reported as an error, goes to late when it is a job;
+// late may be nil.
+func (c *Client) Print(ctx context.Context, queue string, doc []byte, o Options, late func(Job)) (Job, error) {
 	if !ValidQueue(queue) {
 		return Job{}, ErrQueueUnknown
+	}
+	if err := ctx.Err(); err != nil {
+		return Job{}, fmt.Errorf("%w: %v", ErrUnreachable, err)
 	}
 	req := Message{Version: [2]byte{1, 1}, Code: 0x0002, RequestID: 1, Data: doc, Attrs: []Attr{
 		StrAttr(TagOperation, "attributes-charset", TagCharset, "utf-8"),
@@ -193,7 +204,50 @@ func (c *Client) Print(ctx context.Context, queue string, doc []byte, o Options)
 			req.Attrs = append(req.Attrs, StrAttr(TagJob, opt.name, TagName, opt.value))
 		}
 	}
-	reply, err := c.do(ctx, c.printTimeout(), c.path("/printers/"+queue), req)
+	var sent atomic.Bool
+	work, cancel := context.WithCancel(httptrace.WithClientTrace(context.WithoutCancel(ctx), &httptrace.ClientTrace{
+		WroteRequest: func(info httptrace.WroteRequestInfo) { sent.Store(info.Err == nil) },
+	}))
+	type answer struct {
+		job Job
+		err error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		defer cancel()
+		job, err := c.printJob(work, queue, req)
+		done <- answer{job, err}
+	}()
+	timeout := time.NewTimer(c.printTimeout())
+	defer timeout.Stop()
+	gone := ctx.Done()
+	for {
+		select {
+		case a := <-done:
+			return a.job, a.err
+		case <-gone:
+			gone = nil
+			if !sent.Load() {
+				cancel()
+			}
+		case <-timeout.C:
+			if late == nil || !sent.Load() {
+				cancel()
+			} else {
+				go func() {
+					if a := <-done; a.err == nil {
+						late(a.job)
+					}
+				}()
+			}
+			return Job{}, fmt.Errorf("%w: %v", ErrUnreachable, context.DeadlineExceeded)
+		}
+	}
+}
+
+// printJob sends req, a Print-Job for queue, and reads the job from the answer.
+func (c *Client) printJob(ctx context.Context, queue string, req Message) (Job, error) {
+	reply, err := c.do(ctx, c.printTimeout()+lateWait, c.path("/printers/"+queue), req)
 	if err != nil {
 		return Job{}, err
 	}
