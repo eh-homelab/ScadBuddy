@@ -347,6 +347,19 @@ export function Component() {
         />
       </FieldRow>
       <FieldRow
+        id="setting-fleet_tmux_terminal"
+        {...docOf(form.settings, 'fleet_tmux_terminal')}
+        error={errors.fleet_tmux_terminal}
+      >
+        <SwitchField
+          id="setting-fleet_tmux_terminal"
+          label="Live terminals in the browser"
+          userOnly={false}
+          checked={value('fleet_tmux_terminal') === 'true'}
+          onCheckedChange={(checked) => setField('fleet_tmux_terminal', checked ? 'true' : 'false')}
+        />
+      </FieldRow>
+      <FieldRow
         id="setting-fleet_tmux_any_person"
         {...docOf(form.settings, 'fleet_tmux_any_person')}
         error={errors.fleet_tmux_any_person}

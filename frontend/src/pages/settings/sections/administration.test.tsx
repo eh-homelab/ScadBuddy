@@ -309,6 +309,7 @@ describe('Administration activity settings', () => {
     ['fleet_remote_control_after_rotation', /Type \/remote-control after a login rotation/],
     ['fleet_tmux_spawn', /start fleet tmux sessions/],
     ['fleet_tmux_send', /type into fleet tmux sessions/],
+    ['fleet_tmux_terminal', /Live terminals in the browser/],
     ['fleet_tmux_any_person', /use any fleet machine's tmux/],
   ] as const)('saves the tmux switch %s; off by default (#9413)', async (name, label) => {
     const put = vi.spyOn(api, 'putSettings')
