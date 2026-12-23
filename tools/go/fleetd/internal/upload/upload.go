@@ -12,8 +12,8 @@
 // and what the uploader keeps of a file or session no longer listed is dropped (#8730). A
 // session waits until core has its row (Options.Known), and a live file core refused for good
 // waits until it changes. An ended session whose uploads core's retention deleted is not sent
-// again (swept.go, #9617). An archived session core asks the files of goes right after the live
-// ones, as they go (asked.go, #11410). Uploads are off by default: Enabled reads core's setting at start, and Run stops for the run
+// again (swept.go, #9617). A session core asks the files of, for a person who archived or refreshed
+// it, goes right after the live ones, as they go (asked.go, #11410). Uploads are off by default: Enabled reads core's setting at start, and Run stops for the run
 // at core's 409 uploads-off.
 package upload
 
@@ -136,7 +136,7 @@ type Uploader struct {
 	// of its files is sent while it has ended.
 	swept   map[string]bool
 	sweptAt time.Time
-	// asked is each archived session core asks the files of, as last read at askedAt (asked.go);
+	// asked is each session core asks the files of, as last read at askedAt (asked.go);
 	// askedFailed is whether that read failed.
 	asked       map[string]*push
 	askedAt     time.Time
@@ -290,8 +290,8 @@ func (u *Uploader) Run(ctx context.Context, scans <-chan discover.Result) {
 	}
 }
 
-// Pass sends what core lacks of files, the live sessions' first, then those of the archived
-// sessions core asks for, and tells core where these stand (asked.go). It answers the first
+// Pass sends what core lacks of files, the live sessions' first, then those of the sessions
+// core asks for, and tells core where these stand (asked.go). It answers the first
 // failure of a live file, or of the pass itself, that is not one to try at the next pass; an
 // ended file's failure is logged only, so one bad old file never slows the live uploads. It
 // answers ErrUploadsOff at once. A refusal of the credential (see credential) ends the pass
@@ -303,7 +303,11 @@ func (u *Uploader) Pass(ctx context.Context, files []discover.File) error {
 		}
 	}
 	u.readSwept(ctx)
-	u.readAsked(ctx)
+	if u.readAsked(ctx) {
+		if err := u.load(ctx); err != nil {
+			return fmt.Errorf("reading core's upload states: %w", err)
+		}
+	}
 	files = append([]discover.File(nil), files...)
 	for i := range files {
 		files[i].SessionID = u.holder(files[i])

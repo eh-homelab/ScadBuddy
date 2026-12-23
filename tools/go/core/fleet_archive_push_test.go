@@ -5,9 +5,9 @@ import (
 	"testing"
 )
 
-// The push an archive asks for (#11410, internal/fleet/archive_push.go): fleetd reads which
-// archived sessions still have files to send and answers how many it could not, and the person
-// sees that beside the mark.
+// The push an archive (#11410) or a refresh asks for (internal/fleet/archive_push.go): fleetd reads
+// which sessions still have files to send and answers how many it could not, and the person sees
+// that beside the session.
 
 const pushesPath = "/machines/" + machineID + "/archive-pushes"
 
@@ -140,4 +140,62 @@ func TestASweepEndsAnAnsweredPush(t *testing.T) {
 	expect(t, f.rotator("GET", own, "").body["push"].(map[string]any)["unsent"], 1.0)
 	expect(t, f.rotator("PUT", own, `{"archived": true}`).status, 200)
 	expect(t, len(f.pushAsks("")), 1)
+}
+
+// A person's refresh asks the machine for one session's files, live or ended, with no archive mark.
+// A live row leaves it open, an archive replaces it, and only the person's own machine is asked.
+func TestARefreshAsksForOneSessionsFiles(t *testing.T) {
+	f := newFilesAPI(t)
+	refresh := filesBase + "/machines/" + machineID + "/sessions/" + f.session + "/refresh"
+	own := onMachine + f.session + "/archived"
+	for _, body := range []string{sessionBody(), endedBody} {
+		expect(t, f.rotator("PUT", onMachine+f.session, body).status, 200)
+		got := f.do("POST", refresh, "", cookie(f.cookie))
+		expect(t, got.status, 200)
+		expect(t, got.body["session_id"], f.session)
+		expect(t, got.body["push"].(map[string]any)["answered_at"], nil)
+		expect(t, len(f.pushAsks("")), 1)
+	}
+	// Running on keeps the push: a live session is sent again every few minutes.
+	expect(t, f.rotator("PUT", onMachine+f.session, sessionBody()).status, 200)
+	ask := f.pushAsks("")[0]
+	expect(t, f.answerPush(ask, 4, 1).status, 200)
+	touches := f.do("GET", filesBase+"/sessions/"+f.session+"/touches", "", cookie(f.cookie))
+	host := touches.body["hosts"].([]any)[0].(map[string]any)
+	expect(t, host["archived_at"], nil)
+	expect(t, host["push"].(map[string]any)["unsent"], 1.0)
+
+	// It is no archived session: the list of the late ones does not count it.
+	expect(t, f.rotator("PUT", onMachine+f.session, endedBody).status, 200)
+	f.sql(`UPDATE fleet_archive_pushes SET asked_at = now() - interval '3 minutes'`)
+	list := f.endedList("?archived=false")
+	expect(t, list.body["unsent"], 0.0)
+	expect(t, list.body["sessions"].([]any)[0].(map[string]any)["push"].(map[string]any)["files"], 4.0)
+	expect(t, f.answerPush(ask, 4, 0).status, 200)
+	expect(t, len(f.pushAsks("")), 0)
+
+	// A refresh of an archived session replaces the archive's push, and the mark stays.
+	expect(t, f.rotator("PUT", own, `{"archived": true}`).status, 200)
+	first := f.pushAsks("")[0]
+	expect(t, f.do("POST", refresh, "", cookie(f.cookie)).status, 200)
+	expect(t, f.answerPush(first, 4, 0).status, 404)
+	expect(t, len(f.pushAsks("")), 1)
+	expect(t, f.count(`SELECT count(*) FROM fleet_session_hosts WHERE archived_at IS NOT NULL`), 1)
+}
+
+func TestARefreshIsThePersonsOwn(t *testing.T) {
+	f := newFilesAPI(t)
+	path := func(machine, session string) string {
+		return filesBase + "/machines/" + machine + "/sessions/" + session + "/refresh"
+	}
+	expect(t, f.do("POST", path("6"+machineID[1:], f.session), "", cookie(f.cookie)).status, 404)
+	got := f.do("POST", path(machineID, uuid()), "", cookie(f.cookie))
+	expect(t, got.status, 404)
+	expect(t, got.body["reason"], "unknown-session")
+	expect(t, f.do("POST", path(machineID, "nope"), "", cookie(f.cookie)).status, 422)
+	token, _ := accessToken(f.api, "fleet")
+	if status := f.do("POST", path(machineID, f.session), "", bearer(token)).status; status != 401 && status != 403 {
+		t.Fatalf("a fleet token's refresh: %d", status)
+	}
+	expect(t, f.count(`SELECT count(*) FROM fleet_archive_pushes`), 0)
 }

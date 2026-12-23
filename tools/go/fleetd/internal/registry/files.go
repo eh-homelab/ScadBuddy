@@ -106,14 +106,14 @@ func (c *Client) SweptSessions(ctx context.Context, machineID, after string, lim
 	return out.Sessions, out.More, err
 }
 
-// Push is an archived session whose files core asks for (#11410).
+// Push is a session whose files core asks for: one a person archived (#11410) or refreshed.
 type Push struct {
 	ID        int64  `json:"id"`
 	SessionID string `json:"session_id"`
 }
 
-// ArchivePushes lists the machine's archived sessions whose files are not all sent, by push id
-// after after. A core that does not serve them answers ErrRouteMissing.
+// ArchivePushes lists the machine's sessions with a push whose files are not all sent, by push
+// id after after. A core that does not serve them answers ErrRouteMissing.
 func (c *Client) ArchivePushes(ctx context.Context, machineID string, after int64, limit int) ([]Push, bool, error) {
 	q := url.Values{"after": {strconv.FormatInt(after, 10)}, "limit": {strconv.Itoa(limit)}}
 	var out struct {

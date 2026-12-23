@@ -4,16 +4,19 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/discover"
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/registry"
 )
 
-// PushAPI is core's list of the archived sessions whose files are not all sent, and fleetd's
-// answer to each (#11410). An API without it asks for none.
+// PushAPI is core's list of the sessions it asks the files of, because a person archived one
+// (#11410) or refreshed it, whose files are not all sent, and fleetd's answer to each. An API
+// without it asks for none.
 type PushAPI interface {
 	ArchivePushes(ctx context.Context, machineID string, after int64, limit int) ([]registry.Push, bool, error)
 	AnswerPush(ctx context.Context, machineID string, id int64, files, unsent int) error
@@ -23,7 +26,7 @@ type PushAPI interface {
 // goes on before it looks for a new one.
 const askedEvery = 10 * time.Second
 
-// push is an archived session core asks the files of. Its files go right after the live
+// push is a session core asks the files of. Its files go right after the live
 // sessions', with none of the backfill's limits.
 type push struct {
 	id int64
@@ -62,7 +65,9 @@ func (u *Uploader) rank(f discover.File) int {
 
 // readAsked reads the asked sessions when askedEvery has passed since the last read, and says
 // whether one is new. A failed read keeps the last list and is logged when the one before it did
-// not fail; a core that does not serve the route asks for none.
+// not fail; a core that does not serve the route asks for none. What the uploader kept of a new
+// one's files is dropped and core's states are read again, so each file is compared with what core
+// holds now: core may have lost or deleted what fleetd sent earlier.
 func (u *Uploader) readAsked(ctx context.Context) bool {
 	api, ok := u.api.(PushAPI)
 	if !ok || !u.askedAt.IsZero() && u.now().Sub(u.askedAt) < askedEvery {
@@ -70,7 +75,7 @@ func (u *Uploader) readAsked(ctx context.Context) bool {
 	}
 	u.askedAt = u.now()
 	asked := map[string]*push{}
-	fresh := false
+	fresh := map[string]bool{}
 	after := int64(0)
 	for {
 		list, more, err := api.ArchivePushes(ctx, u.machine, after, pageSize)
@@ -81,7 +86,7 @@ func (u *Uploader) readAsked(ctx context.Context) bool {
 		if err != nil {
 			if ctx.Err() == nil && !u.askedFailed {
 				u.askedFailed = true
-				slog.Warn("fleetd: reading the archived sessions whose files core asks for failed; trying again", "err", err)
+				slog.Warn("fleetd: reading the sessions whose files core asks for failed; trying again", "err", err)
 			}
 			return false
 		}
@@ -93,17 +98,37 @@ func (u *Uploader) readAsked(ctx context.Context) bool {
 			}
 			asked[a.SessionID] = &push{id: a.ID, since: u.now()}
 			delete(u.unknown, a.SessionID)
-			fresh = true
+			fresh[a.SessionID] = true
 		}
 		if !more || len(list) == 0 {
 			break
 		}
 	}
 	u.asked, u.askedFailed = asked, false
-	if fresh && u.o.Rescan != nil {
+	if len(fresh) == 0 {
+		return false
+	}
+	u.forget(fresh)
+	u.loaded = false
+	if u.o.Rescan != nil {
 		u.o.Rescan()
 	}
-	return fresh
+	return true
+}
+
+// forget drops what the uploader keeps of the sessions' files, so that each is read and compared
+// with core's state again.
+func (u *Uploader) forget(sessions map[string]bool) {
+	of := func(k string) bool { id, _, _ := strings.Cut(k, "\x00"); return sessions[id] }
+	for k := range u.done {
+		if of(k) {
+			delete(u.done, k)
+			u.dirty = true
+		}
+	}
+	maps.DeleteFunc(u.states, func(k string, _ coreState) bool { return of(k) })
+	maps.DeleteFunc(u.refused, func(k string, _ time.Time) bool { return of(k) })
+	maps.DeleteFunc(u.refusedLive, func(k string, _ stamp) bool { return of(k) })
 }
 
 // answerAsked tells core, for each asked session, how many files it has here and how many of
@@ -153,15 +178,15 @@ func (u *Uploader) answerAsked(ctx context.Context, files []discover.File) bool 
 		switch {
 		case err == nil:
 			p.answered, p.files, p.unsent = true, c.files, c.unsent
-			slog.Info("fleetd: an archived session's files", "session", id, "files", c.files, "unsent", c.unsent)
+			slog.Info("fleetd: the files core asked for", "session", id, "files", c.files, "unsent", c.unsent)
 			if c.unsent == 0 {
 				delete(u.asked, id)
 			}
 		case errors.As(err, &problem) && problem.Status == http.StatusNotFound:
-			delete(u.asked, id) // the mark was cleared, or the session archived again
+			delete(u.asked, id) // the mark was cleared, or the session was asked for again
 		default:
 			if ctx.Err() == nil {
-				slog.Warn("fleetd: telling core about an archived session's files failed; trying again", "session", id, "err", err)
+				slog.Warn("fleetd: telling core about a session's files failed; trying again", "session", id, "err", err)
 			}
 			return waits
 		}

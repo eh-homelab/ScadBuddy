@@ -203,6 +203,40 @@ func TestASecondArchiveIsAnsweredForItself(t *testing.T) {
 	}
 }
 
+// A session core asks for is compared with what core holds now: files fleetd sent earlier and core
+// has since deleted are sent whole again, and another session's are left alone.
+func TestAnAskedSessionIsSentAgainWhenCoreLostIt(t *testing.T) {
+	core, u, at, _ := newPushCore(t)
+	dir := t.TempDir()
+	mine := []discover.File{file(t, dir, "uploads/a.txt", "a", false, time.Hour), file(t, dir, "transcript.jsonl", "{}\n", false, time.Hour)}
+	other := of(file(t, dir, "uploads/b.txt", "b", false, time.Hour), sessionB)
+	all := append([]discover.File{other}, mine...)
+	pass(t, u, all...)
+	if len(core.begun) != 3 {
+		t.Fatalf("begins %v", core.begun)
+	}
+	core.lose("uploads/a.txt", "transcript.jsonl")
+	pass(t, u, all...)
+	if len(core.begun) != 3 {
+		t.Fatalf("sent with nothing asked: %v", core.begun)
+	}
+	core.begun = nil
+	core.pushes = []registry.Push{{ID: 1, SessionID: session}}
+	*at = at.Add(askedEvery)
+	u.fullAt = at.Add(time.Second)
+	pass(t, u, all...)
+	slices.Sort(core.begun)
+	if !slices.Equal(core.begun, []string{"transcript.jsonl", "uploads/a.txt"}) {
+		t.Fatalf("begins %v", core.begun)
+	}
+	if got := string(core.transcript("transcript.jsonl", 0)); got != "{}\n" {
+		t.Fatalf("core holds %q", got)
+	}
+	if core.last() != (answered{1, 2, 0}) {
+		t.Fatalf("answers %v", core.answers)
+	}
+}
+
 // A new archive cuts the backfill's turn short, so its files wait for no turn to end.
 func TestAnArchiveCutsTheBackfillShort(t *testing.T) {
 	core, u, _, _ := newPushCore(t)

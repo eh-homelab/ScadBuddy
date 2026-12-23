@@ -172,6 +172,14 @@ func (f *fakeCore) CommitUpload(_ context.Context, _, _ string, c registry.Commi
 	return *s, nil
 }
 
+// lose drops what core holds of the paths, as its retention does.
+func (f *fakeCore) lose(paths ...string) {
+	for _, p := range paths {
+		delete(f.states, p)
+		delete(f.chunks, p)
+	}
+}
+
 // transcript is the bytes core holds of a path's generation, in order.
 func (f *fakeCore) transcript(path string, gen int64) []byte {
 	var out []byte
