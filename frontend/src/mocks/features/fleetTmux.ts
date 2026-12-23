@@ -34,12 +34,12 @@ const dirsOf = (machineId: string) => {
   return dirs
 }
 
-let spawn = false
-let send = false
+let spawn = true
+let send = true
 let terminal = false
 let refuse = false
 let anonymous = false
-let paneSessions = new Set([PANE_SESSION])
+let paneSessions = new Set(FLEET_SESSIONS.filter((s) => s.hosts[0]!.machine.id === LAPTOP.id && s.hosts[0]!.name !== 'scadbuddy-2b').map((s) => s.session_id))
 let commands: TmuxCommand[] = []
 let seq = 0
 

@@ -1,0 +1,49 @@
+name: Scratch fleet pictures
+on:
+  push:
+    branches: [scratch/fleet-list-pictures]
+permissions:
+  contents: read
+concurrency:
+  group: scratch-fleet-pictures
+  cancel-in-progress: true
+jobs:
+  shoot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: "24"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: corepack enable && pnpm install --frozen-lockfile && pnpm gen:api
+      - run: pnpm exec playwright install chromium
+      - name: Shoot
+        env:
+          VITE_MOCK_API: "1"
+        run: |
+          set -euo pipefail
+          shoot() {
+            pnpm exec vite build > "build-$1.log" 2>&1 || { tail -30 "build-$1.log"; exit 1; }
+            pnpm exec vite preview --port 4173 --host 127.0.0.1 > /dev/null 2>&1 &
+            local pid=$!
+            timeout 60 bash -c 'until curl -sf http://127.0.0.1:4173/ > /dev/null; do sleep 0.5; done'
+            node pictures/shoot.mjs "$1"
+            kill "$pid"; sleep 1
+          }
+          shoot after
+          git checkout e4296e28fb362f9040d39870958ac8df0c9e5b3c -- src/pages/FleetPage.tsx src/pages/FleetSessionPage.tsx src/components/fleet
+          shoot before
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: fleet-pictures
+          path: frontend/out
+          retention-days: 3
