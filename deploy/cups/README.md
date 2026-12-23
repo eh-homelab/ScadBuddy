@@ -10,6 +10,9 @@ the client.
   driver is CUPS's own "Zebra ZPL Label Printer" (`drv:///sample.drv/zebra.ppd`, with the
   `rastertolabel` filter). CUPS marks PPD drivers deprecated
   ([OpenPrinting/cups#103](https://github.com/OpenPrinting/cups/issues/103)); 2.4 still runs them.
+- Version: `.github/scripts/cups-version.sh` gives a `main` build the next `1.0.N` tag when
+  the Dockerfile's `cups` stage or a file it copies changed. Renovate in eh-homelab/clusters
+  opens a PR for it; the merge restarts the print server.
 - `start.sh` declares the queues from `CUPS_QUEUES` at every start, then runs `cupsd -f`
   as uid 10001 on port 8631. One queue per line, `NAME PAGE-SIZE DEVICE-URI [DESCRIPTION]`;
   the first is the default:
