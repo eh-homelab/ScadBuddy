@@ -4,6 +4,7 @@ import type { SessionHost } from '../../../api/fleetSession'
 import { captureFleetPane, refusedForGood, type PaneView } from '../../../api/fleetTmux'
 import { formatFullTime, timeAgo } from '../../../lib/format'
 import { lazyRetry } from '../../../lib/lazyRetry'
+import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
 import { REASON_TEXT } from '../TmuxControls'
 import type { SessionTmux } from './SessionContext'
@@ -60,13 +61,7 @@ function HostTerminal({ sessionId, host, tmux }: { sessionId: string; host: Sess
       ) : blocked !== undefined ? (
         <p className="text-sm text-muted-foreground">{blocked}</p>
       ) : tmux.tmux?.terminal ? (
-        <Suspense
-          fallback={
-            <p role="status" className="text-sm text-muted-foreground">
-              Loading the terminal
-            </p>
-          }
-        >
+        <Suspense fallback={<Skeleton role="status" aria-label="Loading the terminal" className="h-[min(70vh,40rem)] w-full rounded-sb" />}>
           <LiveTerminal key={`${sessionId}:${host.machine_id}`} sessionId={sessionId} host={host} />
         </Suspense>
       ) : (

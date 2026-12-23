@@ -41,16 +41,16 @@ tabs:
     addon, over core's WebSocket `GET /api/v1/fleet/sessions/{session_id}/terminal` on the page's
     own origin (`api/fleetTerminal.ts` `terminalURL`). Keys go to the session as typed, as binary
     messages, and the bytes that come back are drawn as they come. The terminal takes the size of
-    the tab and sends a `resize` frame when it changes and once core says the terminal is open. One status line follows core's `state`
-    frames: connecting, waiting for fleetd to attach the pane, live, or closed with core's reason
-    (`TmuxControls.tsx` `REASON_TEXT`: the pane gone, the machine offline, idle, a limit, the
-    setting off, another person's machine). A closed terminal stays closed until the person
-    presses "Reconnect". "History" asks core for the pane's scrollback (a `history` frame) and
-    shows it read-only in a dialog, with its colors (`session/ansi.ts`). On a touch screen
-    (`(pointer: coarse)`), a key bar (`TerminalKeys.tsx`) adds Esc, Ctrl (held for the next key),
-    Tab, the arrows and Paste. The page shows the live terminal where the person may command the
-    machine and the session is live in a pane; core checks the same and closes the terminal when
-    that changes.
+    the tab and sends a `resize` frame when it changes and once core says the terminal is open. One
+    status line follows core's `state` frames: connecting, waiting for fleetd to attach the pane,
+    live, or closed with core's reason (`TmuxControls.tsx` `REASON_TEXT`: the pane gone, the machine
+    offline, idle, a limit, the setting off, another person's machine). A closed terminal stays
+    closed until the person presses "Reconnect". "History" asks core for the pane's scrollback (a
+    `history` frame) and shows it read-only in a dialog, with its colors (`session/ansi.ts`). On a
+    touch screen (`(pointer: coarse)`), a key bar (`TerminalKeys.tsx`) adds Esc, Ctrl (held for the
+    next key), Tab, the arrows and Paste. The page shows the live terminal where the person may
+    command the machine and the session is live in a pane; core checks the same and closes the
+    terminal when that changes.
   - With the setting off, it is the read-only capture of
     [#9904](https://github.com/eh-homelab/ScadBuddy/issues/9904), and the tab says the live
     terminal is off: the session's tmux pane as `tmux capture-pane -p -e` shows it, with its
