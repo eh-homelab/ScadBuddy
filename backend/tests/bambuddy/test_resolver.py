@@ -27,6 +27,7 @@ from scadbuddy.bambuddy.resolver import (
     choice_errors,
     printer_preset_name,
     resolve,
+    resolver_model,
 )
 from scadbuddy.bambuddy.trays import tray_spool_id
 from scadbuddy.filament.models import EffectivePreset
@@ -804,3 +805,82 @@ async def test_each_plate_takes_the_given_colours() -> None:
     )
     assert errors == []
     assert [resolved.filament_colours for resolved in every] == [["#123456"], ["#123456"]]
+
+
+# --- the H3C ------------------------------------------------------------------------------
+
+
+def h3c() -> Catalogue:
+    """The recorded H2C catalogue with each preset again for the H3C: Bambu Studio names the
+    two models' presets alike (`resolver.PRINTER_MODELS`)."""
+    whole = recorded()
+
+    def both(rows: list[PresetChoice]) -> list[PresetChoice]:
+        twins = [
+            row.model_copy(
+                update={
+                    "ref": PresetRef(
+                        source=row.ref.source, id=f"{row.ref.id}-h3c".replace("H2C", "H3C")
+                    ),
+                    "name": row.name.replace("H2C", "H3C"),
+                    "compatible_printers": [
+                        name.replace("H2C", "H3C") for name in row.compatible_printers
+                    ],
+                }
+            )
+            for row in rows
+            if "H2C" in row.name
+        ]
+        return [*rows, *twins]
+
+    return Catalogue(both(whole.printer), both(whole.process), both(whole.filament))
+
+
+@pytest.mark.parametrize("size", ["0.2", "0.4", "0.6", "0.8"])
+@pytest.mark.parametrize("tier", ["fine", "standard", "draft"])
+def test_every_preset_of_an_h3c_run_is_the_h3cs(size: str, tier: str) -> None:
+    catalogue = h3c()
+    names = {
+        row.ref.id: row.name
+        for rows in (catalogue.printer, catalogue.process, catalogue.filament)
+        for row in rows
+    }
+    resolved = resolve(
+        options(BASIC, PETG),
+        plan(1, 2),
+        PrintChoices.model_validate({"nozzles": [{"size": size}], "tier": tier}),
+        catalogue,
+        {},
+        model="H3C",
+    )
+    assert resolved.errors == [] and resolved.warnings == []
+    assert resolved.printer_preset is not None and resolved.process_preset is not None
+    assert names[resolved.printer_preset.id] == f"Bambu Lab H3C {size} nozzle"
+    assert names[resolved.process_preset.id] == TIERS[size][tier].replace("H2C", "H3C")
+    assert all("@BBL H3C" in names[ref.id] for ref in resolved.filament_presets)
+
+
+def test_a_spools_h2c_preset_is_never_an_h3cs() -> None:
+    """A spool with only an H2C preset of its own takes Bambu's generic one for the H3C,
+    and the run says so."""
+    catalogue = h3c()
+    catalogue.filament.append(row("local", "34", "Insignia PLA @H2C", "0.4", kind="PLA"))
+    third_party = spool(4, "PLA", "34", None)
+    choices = PrintChoices(nozzles=[NozzleChoice(size="0.4")])
+    own = {4: [_preset("0.4", "34")]}
+    on_h2c = resolve(options(third_party), plan(4), choices, catalogue, own)
+    on_h3c = resolve(options(third_party), plan(4), choices, catalogue, own, model="H3C")
+    assert on_h2c.filament_presets == [PresetRef(source="local", id="34")]
+    [ref] = on_h3c.filament_presets
+    [generic] = [row for row in catalogue.filament if row.ref == ref]
+    assert generic.name.startswith("Generic PLA @BBL H3C")
+    assert [warning.kind for warning in on_h3c.warnings] == ["no-preset"]
+    assert on_h3c.errors == []
+
+
+@pytest.mark.parametrize(
+    ("reported", "model"),
+    [("H3C", "H3C"), ("Bambu Lab H3C", "H3C"), ("H2C", "H2C"), ("X1C", "H2C"), (None, "H2C")],
+)
+def test_the_model_whose_presets_a_printer_takes(reported: str | None, model: str) -> None:
+    assert resolver_model(reported) == model

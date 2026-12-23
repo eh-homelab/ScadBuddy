@@ -58,6 +58,19 @@ describe('NozzleStep', () => {
     expect(screen.getByRole('radio', { name: /left.*high flow/i })).toBeChecked()
     expect(screen.queryByText(/slices this as Standard flow/)).toBeNull()
   })
+
+  it('offers one flow, set on every entry, for a printer with one extruder', () => {
+    const onChange = vi.fn()
+    render(
+      <NozzleStep sizes={['0.2', '0.4']} installed={installed} oneExtruder
+        value={[{ size: '0.4', flow: 'standard' }, { size: '0.4', flow: 'standard' }]} onChange={onChange} />,
+    )
+    expect(screen.queryByRole('radio', { name: /left|right/i })).toBeNull()
+    fireEvent.click(within(screen.getByRole('radiogroup', { name: 'Nozzle flow' })).getByRole('radio', { name: /high flow/i }))
+    expect(onChange).toHaveBeenLastCalledWith([
+      { size: '0.4', flow: 'high_flow' }, { size: '0.4', flow: 'high_flow' },
+    ])
+  })
 })
 
 describe('QualityStep', () => {

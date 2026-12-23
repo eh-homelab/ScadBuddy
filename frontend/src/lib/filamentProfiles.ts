@@ -38,10 +38,13 @@ export function useFilamentProfiles({
   spools,
   plan,
   choices,
+  printerModel,
 }: {
   spools: SpoolOption[] | undefined
   plan: SlotChoice[]
   choices: PrintChoices | null
+  /** The model whose process preset the previews compare with (the choices view's `printer_model`). */
+  printerModel?: string | undefined
 }) {
   const [profiles, setProfiles] = useState<FilamentProfile[]>([])
   const [previews, setPreviews] = useState<Record<string, ProfilePreview>>({})
@@ -84,20 +87,20 @@ export function useFilamentProfiles({
   }, [profiles, spools, plan])
 
   const ids = matched.map((entry) => entry.profile.id)
-  const previewKey = choices && ids.length > 0 ? JSON.stringify([choices, ids]) : null
+  const previewKey = choices && ids.length > 0 ? JSON.stringify([choices, ids, printerModel]) : null
   useEffect(() => {
     if (previewKey === null || choices === null) return
     let live = true
     setPreviews({})
     setPreviewFailed(false)
-    api.previewFilamentProfiles(choices, ids).then(
+    api.previewFilamentProfiles(choices, ids, printerModel).then(
       (shown) => live && setPreviews(Object.fromEntries(shown.map((preview) => [preview.profile.id, preview]))),
       () => live && setPreviewFailed(true),
     )
     return () => {
       live = false
     }
-    // `previewKey` is `choices` and `ids` by value.
+    // `previewKey` is `choices`, `ids` and `printerModel` by value.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [previewKey])
 

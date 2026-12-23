@@ -22,7 +22,7 @@ const sizesText = (preset: SystemPreset) => {
 
 const modelsText = (preset: SystemPreset) => printerModels(preset.compatible_printers).join(', ')
 
-/** The H2C's processes first, since a print offers only those, then the rest; each part by name. */
+/** The H2C's processes first, then the rest; each part by name. */
 const forH2C = (preset: SystemPreset) => preset.compatible_printers.some((printer) => printer.startsWith('Bambu Lab H2C '))
 const byPrinterThenName = (a: SystemPreset, b: SystemPreset) => Number(forH2C(b)) - Number(forH2C(a)) || a.name.localeCompare(b.name)
 

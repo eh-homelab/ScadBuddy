@@ -224,11 +224,14 @@ def plan_nozzles(
     nozzles: Sequence[NozzleChoice],
     filaments: Sequence[PlanInput],
     by_hand: Mapping[int, Side] | None = None,
+    *,
+    one_extruder: bool = False,
 ) -> NozzlePlan | None:
     """The plan (module docstring), or ``None`` when there is nothing to plan: no
-    filament, an unreadable status, a printer with one extruder, or no side with a
-    nozzle of the size. The file is then left to the slicer, as before #2166."""
-    allowed = _offered_sides(status, nozzles)
+    filament, an unreadable status, a printer with one extruder (its status names no left
+    side, or its model has ``one_extruder``, `resolver.ONE_EXTRUDER_MODELS`), or no side
+    with a nozzle of the size. The file is then left to the slicer, as before #2166."""
+    allowed = _offered_sides(status, nozzles, one_extruder=one_extruder)
     if allowed is None or not filaments or not nozzles:
         return None
     switch = track_switch(status)
@@ -319,6 +322,8 @@ def stock_sides(
     nozzles: Sequence[NozzleChoice],
     filaments: Sequence[PlanInput],
     by_hand: Mapping[int, Side] | None = None,
+    *,
+    one_extruder: bool = False,
 ) -> dict[int, Side]:
     """The sides that a slice of slots with no spool states, by slot id (a storefront
     price, #8100). Each slot is planned as the back office plans a spool of its material
@@ -328,7 +333,7 @@ def stock_sides(
     slicer group the filaments, or where nothing is planned, the answer is empty, so the
     slice also lets the slicer group them. A slice states each side as chosen by hand
     (``PrintChoices.sides``), which :func:`stock_plan` plans with no spool."""
-    plan = plan_nozzles(status, nozzles, filaments, by_hand)
+    plan = plan_nozzles(status, nozzles, filaments, by_hand, one_extruder=one_extruder)
     if plan is None or not (plan.keeps_sides or len(plan.sides) == 1):
         return {}
     return {slot.slot_id: slot.side for slot in plan.slots}
@@ -338,6 +343,8 @@ def stock_plan(
     status: PrinterStatus | None,
     nozzles: Sequence[NozzleChoice],
     sides: Mapping[int, Side],
+    *,
+    one_extruder: bool = False,
 ) -> NozzlePlan | None:
     """The plan of a storefront price's slice, whose slots have no spool (#8100): each
     slot that ``sides`` names (``PrintChoices.sides``, from :func:`stock_sides`) on its
@@ -346,7 +353,7 @@ def stock_plan(
     if not sides:
         return None
     spoolless = [PlanInput(slot_id=slot_id) for slot_id in sorted(sides)]
-    return plan_nozzles(status, nozzles, spoolless, sides)
+    return plan_nozzles(status, nozzles, spoolless, sides, one_extruder=one_extruder)
 
 
 _BAMBU_BRANDS = frozenset({"bambu", "bambu lab", "bambulab"})
@@ -414,13 +421,15 @@ async def plan_for(
     nozzles: Sequence[NozzleChoice],
     by_hand: Mapping[int, Side] | None = None,
     inventory: Inventory | None = None,
+    *,
+    one_extruder: bool = False,
 ) -> NozzlePlan | None:
     """:func:`plan_nozzles` for a print request, over the SB spools its caller read
     (`filaments.read_inventory`, #6262 Task 7); nothing is planned when there is nothing
     to plan. A plan with no slots is not planned, whatever sides ``by_hand`` names: the
     slicer groups its filaments. A plan with slots and no inventory is a caller's mistake:
     a 500. A storefront price's slots have no spool; :func:`stock_plan` plans them."""
-    if _offered_sides(status, nozzles) is None or not plan.slots:
+    if _offered_sides(status, nozzles, one_extruder=one_extruder) is None or not plan.slots:
         return None
     if inventory is None:
         raise ApiError(
@@ -428,4 +437,4 @@ async def plan_for(
             "a nozzle plan was asked for a plan's spools without the spools read",
         )
     inputs = plan_inputs(plan, inventory, status, printer_id)
-    return plan_nozzles(status, nozzles, inputs, by_hand)
+    return plan_nozzles(status, nozzles, inputs, by_hand, one_extruder=one_extruder)

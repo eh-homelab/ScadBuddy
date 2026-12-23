@@ -1740,6 +1740,9 @@ describe('print_output (as it will run once approved, #258): spool-first, #335',
       },
     })
     expect(JSON.stringify(result)).toContain('wall_loops')
+
+    await tool('get_process_values').execute({ printer_model: 'H3C' }, ctx())
+    expect(body).toMatchObject({ printer_model: 'H3C', choices: { tier: 'standard' } })
   })
 
   it('sends the accepted analyzer fixes it is given and names them in its approval line (#284)', async () => {

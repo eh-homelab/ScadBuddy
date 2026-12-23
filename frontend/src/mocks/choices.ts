@@ -10,6 +10,8 @@ import { filamentOptions, settings, targets } from './fixtures'
 export const choicesView: ChoicesView = {
   printer_id: 1,
   printers: targets.printers ?? [],
+  printer_model: 'H2C',
+  one_extruder: false,
   nozzle_sizes: ['0.2', '0.4', '0.6', '0.8'],
   rack_algorithm: 'least_used',
   installed: [

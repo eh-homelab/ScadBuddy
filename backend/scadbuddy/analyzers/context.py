@@ -36,7 +36,12 @@ from scadbuddy.bambuddy.process_overrides import (
     joined_text,
     normalised_overrides,
 )
-from scadbuddy.bambuddy.resolver import TIERS, PrintChoices, printer_preset_name
+from scadbuddy.bambuddy.resolver import (
+    PrintChoices,
+    printer_preset_name,
+    resolver_model,
+    tiers_for,
+)
 from scadbuddy.bambuddy.supports import SupportsChoice
 from scadbuddy.library.catalogue import PrintSequence
 from scadbuddy.library.outputs import OutputMeta
@@ -193,8 +198,8 @@ class BaseSlot(BaseModel):
 class BaseProfile(BaseModel):
     """What the diffs are against: the presets the resolver derives from the choices.
 
-    Names follow the resolver's own derivation (``resolver.TIERS`` and
-    ``printer_preset_name``), so they are the presets a run would slice with.
+    Names follow the resolver's own derivation (``resolver.tiers_for``
+    and ``printer_preset_name``), so they are the presets a run would slice with.
     """
 
     printer_id: int | None = None
@@ -247,9 +252,11 @@ def base_profile(
     plate: PlateGeometry | None,
 ) -> BaseProfile:
     sizes: list[str] = [str(nozzle.size) for nozzle in choices.nozzles] if choices else []
+    model = resolver_model(printer.model if printer is not None else None)
     process = None
     if choices is not None:
-        process = choices.process_name or TIERS.get(sizes[0], {}).get(choices.tier or "standard")
+        tiers = tiers_for(model).get(sizes[0], {})
+        process = choices.process_name or tiers.get(choices.tier or "standard")
     overrides = choices.filament_overrides if choices else {}
     slots = []
     for slot in filaments:
@@ -268,7 +275,7 @@ def base_profile(
         high_flow=any(nozzle.flow == "high_flow" for nozzle in choices.nozzles)
         if choices
         else False,
-        printer_preset_name=printer_preset_name(choices.nozzles) if choices else None,
+        printer_preset_name=printer_preset_name(choices.nozzles, model) if choices else None,
         process_preset_name=process,
         bed_type=choices.bed_type if choices else None,
         plate_id=request.plate_id,

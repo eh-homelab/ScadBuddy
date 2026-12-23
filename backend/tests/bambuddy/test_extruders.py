@@ -185,6 +185,12 @@ def test_the_flow_is_stated_per_extruder_in_the_slicers_order(
     assert slicer_volume_types(nozzles) == expected
 
 
+@pytest.mark.parametrize(("flow", "stated"), [("standard", "Standard"), ("high_flow", "High Flow")])
+def test_a_printer_with_one_extruder_states_one_flow(flow: str, stated: str) -> None:
+    """The slicer reads an entry per extruder of the machine preset, and the H3C has one."""
+    assert slicer_volume_types(_choose("0.4", flow), one_extruder=True) == [stated]
+
+
 @pytest.mark.parametrize(
     ("nozzles", "expected"),
     [
@@ -220,6 +226,17 @@ def _size(size: str) -> list[NozzleChoice]:
 def test_only_the_side_with_the_size_is_offered_to_the_slicer() -> None:
     """Queue item 159's printer: the right 0.2 HS00, the left 0.4 HH01."""
     assert slicer_nozzle_stats(fts_status(), _size("0.2")) == ONLY_RIGHT
+
+
+@pytest.mark.parametrize("status", [None, fts_status()])
+@pytest.mark.parametrize(("flow", "stated"), [("standard", "Standard"), ("high_flow", "High Flow")])
+def test_a_printer_with_one_extruder_is_offered_whole(
+    status: PrinterStatus | None, flow: str, stated: str
+) -> None:
+    """One entry, with a nozzle, whatever the status says: a first entry of "no nozzle" is
+    the one extruder's to the slicer."""
+    nozzles = _choose("0.2", flow)
+    assert slicer_nozzle_stats(status, nozzles, one_extruder=True) == [f"{stated}#1"]
 
 
 def test_a_size_only_the_left_has_puts_everything_on_the_left() -> None:

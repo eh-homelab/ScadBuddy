@@ -1811,7 +1811,7 @@ class SbSpools(BaseModel):
         printer_model: str,
     ) -> SbSpools:
         """``view``'s held trays and its ``others``, and only ``printer_model``'s preset
-        rows: the plan reads no other (`resolver.PRINTER_MODEL`), so other printers' rows
+        rows: the plan reads no other (`resolver.resolver_model`), so other printers' rows
         never grow the request."""
         return cls(
             trays=[

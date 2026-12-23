@@ -19,7 +19,8 @@ const WARNING = 'border-primary/50 bg-primary/10 text-foreground [&>svg]:text-pr
 
 /**
  * #755, #760 — the run's own refusals and nozzle advisories, shown in Checks before
- * Print. Print is held while an error stands; a warning is advisory.
+ * Print. Print is held while an error or the printer's `start_refusal` stands; a warning is
+ * advisory.
  */
 export function PrintVerdict({ verdict, error, onRetry }: Props) {
   if (error) {
@@ -39,7 +40,7 @@ export function PrintVerdict({ verdict, error, onRetry }: Props) {
       </div>
     )
   }
-  const errors = verdict?.errors ?? []
+  const errors = [...(verdict?.errors ?? []), ...(verdict?.start_refusal ? [verdict.start_refusal] : [])]
   const warnings = verdict?.warnings ?? []
   const unknown = verdict?.unknown_trays ?? []
   if (errors.length === 0 && warnings.length === 0 && unknown.length === 0) return null

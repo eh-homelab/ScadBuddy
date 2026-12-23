@@ -196,6 +196,15 @@ def test_nothing_is_planned_without_two_known_sides(status: PrinterStatus | None
     assert plan_nozzles(status, HF, [GREEN, BLACK]) is None
 
 
+async def test_nothing_is_planned_for_one_extruder_whatever_its_status_lists() -> None:
+    """An H3C's report can list more nozzles than its one extruder; none is a side."""
+    assert plan_nozzles(h2c(), HF, [GREEN, BLACK], {1: "L"}, one_extruder=True) is None
+    assert stock_sides(h2c(), HF, [GREEN, BLACK], one_extruder=True) == {}
+    assert stock_plan(h2c(), HF, {1: "L", 2: "R"}, one_extruder=True) is None
+    slots = FilamentPlan.model_validate({"ids": "sb", "slots": [{"slot_id": 1, "spool_id": 1}]})
+    assert await plan_for(None, h2c(), 1, slots, HF, {1: "L"}, [], one_extruder=True) is None
+
+
 def test_a_family_is_the_materials_first_word() -> None:
     assert family("PLA-CF") == family("pla basic") == "PLA"
     assert family(None) == ""
@@ -333,6 +342,7 @@ class _UnslicedSource:
 async def _nozzle_plan_of_run(
     monkeypatch: pytest.MonkeyPatch,
     slot_presets: dict[int, Sequence[EffectivePreset]] | None,
+    printer_model: str | None = None,
 ) -> NozzlePlan | None:
     """The nozzle plan ``plan_run`` makes for a request with no plan slots and the sides
     {1: L, 2: R} chosen, read where it is turned into the file's filament map. Every
@@ -367,7 +377,9 @@ async def _nozzle_plan_of_run(
         filament_plan=FilamentPlan(ids="sb"),
         choices=PrintChoices(nozzles=HF, sides={1: "L", 2: "R"}),
     )
-    prepared = PreparedPlates(plate_ids=[1], printer_id=1, printer_status=h2c())
+    prepared = PreparedPlates(
+        plate_ids=[1], printer_id=1, printer_status=h2c(), printer_model=printer_model
+    )
     with pytest.raises(_PlannedError) as planned:
         await print_run.plan_run(
             cast(BambuddyClient, object()),
@@ -391,6 +403,11 @@ async def test_a_storefront_run_plans_its_spoolless_slots_on_the_sides_chosen(
     assert [(s.slot_id, s.side, s.by_hand) for s in plan.slots] == [(1, "L", True), (2, "R", True)]
     stated = plan.stated_map(2, one_plate=True)
     assert stated is not None and stated.pinned
+
+
+async def test_a_storefront_run_on_an_h3c_plans_no_sides(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The sides its choices name are another printer's: an H3C has one extruder."""
+    assert await _nozzle_plan_of_run(monkeypatch, {1: [], 2: []}, "H3C") is None
 
 
 async def test_a_back_office_run_with_no_plan_slots_pins_no_sides(
