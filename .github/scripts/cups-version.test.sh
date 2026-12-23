@@ -48,9 +48,12 @@ cmp -s "$repo/Dockerfile" "$work/repo/Dockerfile" && fail "the mediamtx header e
 [ "$(hash)" = "$base" ] || fail "an edit of the next stage's header comment moves the hash"
 fresh; sed -i 's/^EXPOSE 8631$/EXPOSE 8632/' "$work/repo/Dockerfile"
 [ "$(hash)" != "$base" ] || fail "an edit of a cups instruction does not move the hash"
-# A COPY over several lines is refused, never hashed without its files.
-fresh; sed -i 's#^COPY deploy/cups/start.sh #COPY deploy/cups/start.sh \\\n  #' "$work/repo/Dockerfile"
-hash >/dev/null 2>&1 && fail "a COPY over several lines, but a hash"
+# A COPY over several lines, with a source on the second.
+fresh; sed -i 's#^COPY deploy/cups/start.sh .*#COPY deploy/cups/start.sh \\\n  deploy/cups/README.md /opt/#' "$work/repo/Dockerfile"
+(cd "$work/repo" && bash "$script" --files) | grep -qx deploy/cups/README.md || fail "a source on a continued COPY line is not an input"
+# The JSON form is refused, never hashed without its files.
+fresh; sed -i 's#^COPY deploy/cups/start.sh .*#COPY ["deploy/cups/start.sh", "/opt/"]#' "$work/repo/Dockerfile"
+hash >/dev/null 2>&1 && fail "a JSON-form COPY, but a hash"
 fresh; sed -i 's/ AS cups$/ AS printing/' "$work/repo/Dockerfile"
 hash >/dev/null 2>&1 && fail "no cups stage, but a hash"
 fresh; rm "$work/repo/deploy/cups/zebra"

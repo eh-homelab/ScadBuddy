@@ -6,9 +6,9 @@
 # eh-homelab/clusters reads the tags to move the pin there.
 #
 # The inputs are the instructions of the Dockerfile's `cups` stage (the Debian base digest
-# too, comments not) and each file that stage copies from the repo. Their sha256 is the image label
-# `io.scadbuddy.cups.inputs`; a build whose hash differs from the newest version's
-# label takes the next N.
+# too, comments not) and each file that stage copies from the repo. Their sha256 is the
+# image label `io.scadbuddy.cups.inputs`; a build whose hash differs from the newest
+# version's label takes the next N.
 #
 # Not an input: the Debian packages the stage installs are not pinned, so an update to
 # them gets a version only when the base digest or another input changes.
@@ -43,7 +43,7 @@ if not block:
     sys.exit("cups-version: the Dockerfile has no stage cups")
 
 files: set[str] = set()
-for line in block:
+for line in re.sub(r"\\\n", " ", "\n".join(block)).splitlines():
     if not re.match(r"^(COPY|ADD)\s", line, re.IGNORECASE):
         continue
     words = line.split()[1:]
