@@ -292,6 +292,7 @@ class SettingsView(BaseModel):
     fleet_remote_control_after_rotation: bool = False
     fleet_tmux_spawn: bool = False
     fleet_tmux_send: bool = False
+    fleet_tmux_terminal: bool = False
     fleet_tmux_any_person: bool = False
     #: The principals whose activity the assistant follows; ``None``: ``["browser"]``.
     activity_follow: list[str] | None = None
@@ -640,6 +641,7 @@ def _view(snapshot: SettingsSnapshot, state: AppState) -> SettingsView:
         fleet_remote_control_after_rotation=stored.fleet_remote_control_after_rotation,
         fleet_tmux_spawn=stored.fleet_tmux_spawn,
         fleet_tmux_send=stored.fleet_tmux_send,
+        fleet_tmux_terminal=stored.fleet_tmux_terminal,
         fleet_tmux_any_person=stored.fleet_tmux_any_person,
         activity_repair_window_seconds=stored.activity_repair_window_seconds,
         activity_follow=stored.activity_follow,
@@ -1015,6 +1017,7 @@ FLEET_TMUX = frozenset(
         "fleet_remote_control_after_rotation",
         "fleet_tmux_spawn",
         "fleet_tmux_send",
+        "fleet_tmux_terminal",
         "fleet_tmux_any_person",
     }
 )

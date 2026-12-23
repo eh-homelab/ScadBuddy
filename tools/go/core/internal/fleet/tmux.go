@@ -43,6 +43,8 @@ const (
 	TmuxSendSetting = "fleet_tmux_send"
 	// TmuxAnyPersonSetting: any person signed in may spawn or send on any machine.
 	TmuxAnyPersonSetting = "fleet_tmux_any_person"
+	// TmuxTerminalSetting: a person may open a live terminal on a machine's tmux session.
+	TmuxTerminalSetting = "fleet_tmux_terminal"
 )
 
 const (
@@ -169,10 +171,20 @@ type tmuxCommands struct {
 // setting is on, and principal's token registered the machine or TmuxAnyPersonSetting is on. It
 // locks the machine's row.
 func mayCommand(ctx context.Context, tx pgx.Tx, id, principal, setting string) error {
+	return mayCommandLocking(ctx, tx, id, principal, setting, true)
+}
+
+// mayCommandLocking is mayCommand, which locks the machine's row only when lock is true: a
+// read-only transaction (an open terminal's re-check) cannot take the lock.
+func mayCommandLocking(ctx context.Context, tx pgx.Tx, id, principal, setting string, lock bool) error {
+	forUpdate := ""
+	if lock {
+		forUpdate = " FOR UPDATE"
+	}
 	var mine bool
 	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM personal_access_tokens k
 			WHERE k.id = m.token_id AND k.principal = $2)
-		FROM fleet_machines m WHERE m.id = $1 FOR UPDATE`, id, principal).Scan(&mine)
+		FROM fleet_machines m WHERE m.id = $1`+forUpdate, id, principal).Scan(&mine)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return unknownMachine()
 	}
@@ -614,6 +626,10 @@ func (s *tmuxCommands) read(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	terminalOn, err := SettingOn(ctx, s.Pool, TmuxTerminalSetting)
+	if err != nil {
+		return nil, err
+	}
 	ids, err := queryAll(ctx, s.Pool, pgx.RowTo[string], `SELECT id FROM fleet_machines ORDER BY id`)
 	if err != nil {
 		return nil, err
@@ -660,7 +676,7 @@ func (s *tmuxCommands) read(r *http.Request) (any, error) {
 	if controls == nil {
 		controls = []rotationControl{}
 	}
-	return map[string]any{"spawn": spawnOn, "send": sendOn, "commandable": commandable, "machines": machines, "panes": panes,
+	return map[string]any{"spawn": spawnOn, "send": sendOn, "terminal": terminalOn, "commandable": commandable, "machines": machines, "panes": panes,
 		"commands": commands, "remote_control": controls}, nil
 }
 

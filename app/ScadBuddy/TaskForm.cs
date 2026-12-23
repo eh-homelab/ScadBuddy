@@ -679,7 +679,7 @@ public static class TaskForm
 	/// <summary>
 	/// #8828 — a typed code as <c>task-scan</c> looks it up: a tag with one UTF-8 text record that
 	/// holds the code, and no UID (core's <c>tagDump</c>, the record in the API's NdefRecord shape, as
-	/// <see cref="DeviceProtocol.Dump"/> writes a read tag's records). Core has no other device route that looks a code up.
+	/// <see cref="DeviceProtocol.Dump"/> writes a read tag's records). The app calls no other device route that looks a code up.
 	/// </summary>
 	public static string CodeTag(string code) => new JsonObject
 	{

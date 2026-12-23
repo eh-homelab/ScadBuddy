@@ -30,6 +30,7 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/auth"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/blobstore"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/find"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/httpx"
 	"github.com/eh-homelab/ScadBuddy/tools/go/pgkit/seal"
 )
@@ -104,9 +105,12 @@ type Store struct {
 	// labelsBusy holds each device's task block whose labels are printing in this process, so
 	// a press again while the first still runs prints nothing (labelsPrinting).
 	labelsBusy sync.Map
-	// Decode is the code texts a photo holds, or why it could not be read: scan.Codes, which
+	// Decode is the codes a photo holds, or why it could not be read: scan.Codes, which
 	// main.go gives (area scan imports this package). Nil, a task scan of a photo answers 503.
-	Decode func(ctx context.Context, body []byte) ([]string, string)
+	Decode func(ctx context.Context, body []byte) ([]find.CodeRef, string)
+	// Photo decodes a stored photo that a device's find names: scan.Scans.CodesIn, which
+	// main.go gives. Nil, such a find answers 503.
+	Photo find.Photo
 	// Stream is the consumer of stream calls' reads (stream.go); nil, each read answers "Read".
 	Stream Stream
 }
@@ -250,6 +254,7 @@ func (s *Store) Public() []auth.Public {
 		device("POST", "/api/v1/devices/task-answer", s.taskAnswer, answerBodyMax),
 		device("POST", "/api/v1/devices/task-photo", s.taskPhoto, photoMax),
 		device("POST", "/api/v1/devices/task-scan", s.taskScan, photoMax),
+		device("POST", "/api/v1/devices/find", s.find, find.BodyMax),
 		device("GET", "/api/v1/devices/task-image", s.taskImage, 0),
 		device("GET", "/api/v1/devices/task-photos", s.taskPhotos, 0),
 		device("POST", "/api/v1/devices/task-labels", s.taskLabels, 1<<10),

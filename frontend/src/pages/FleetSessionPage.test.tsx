@@ -5,12 +5,12 @@ import { ApiError } from '../api/client'
 import { refusedForGood } from '../api/fleetTmux'
 import { resetRealtime } from '../lib/realtime'
 import { LAPTOP } from '../mocks/features/fleet'
-import { endFleetSession, endedSession } from '../mocks/features/fleetArchive'
+import { answerPush, endFleetSession, endedSession } from '../mocks/features/fleetArchive'
 import { FLEET_SESSION_ID, addFleetSessionEdit, appendFleetSessionEvents, growFleetSessionFile, notInTmux, setPendingChunks } from '../mocks/features/fleetSession'
 import { notAPerson, paneCaptureViews, paneCaptures, putInTmux, refuseTmux, setFleetTmux, setPaneCapture, tmuxCommands } from '../mocks/features/fleetTmux'
 import { server } from '../mocks/server'
 import { renderPage } from '../test/utils'
-import { FleetSessionPage, TOUCHES_RECOUNT_MS } from './FleetSessionPage'
+import { FleetSessionPage, PUSH_REREAD_MS, TOUCHES_RECOUNT_MS } from './FleetSessionPage'
 
 afterEach(() => resetRealtime())
 
@@ -421,10 +421,21 @@ it('archives a session that ended, and unarchives it (#11414)', async () => {
   await user.click(await screen.findByRole('button', { name: `Archive ${name}` }))
   const back = await screen.findByRole('button', { name: `Unarchive ${name}` })
   expect(screen.getByText(/^, archived /)).toBeInTheDocument()
+  expect(screen.getByText(`Sending the files still on ${LAPTOP.hostname}`)).toBeInTheDocument()
   await user.click(back)
   expect(await screen.findByRole('button', { name: `Archive ${name}` })).toBeInTheDocument()
   expect(screen.queryByText(/^, archived /)).not.toBeInTheDocument()
+  expect(screen.queryByText(/^Sending the files/)).not.toBeInTheDocument()
 })
+
+it('shows that an archived session is sent once the machine says so (#11410)', async () => {
+  endFleetSession(endedSession(FLEET_SESSION_ID))
+  const { user } = open()
+  await user.click(await screen.findByRole('button', { name: `Archive session ${FLEET_SESSION_ID.slice(0, 8)} on ${LAPTOP.hostname}` }))
+  await screen.findByText(`Sending the files still on ${LAPTOP.hostname}`)
+  answerPush(FLEET_SESSION_ID, 3, 0)
+  expect(await screen.findByText('All 3 files are in ScadBuddy', undefined, { timeout: PUSH_REREAD_MS + 3_000 })).toBeInTheDocument()
+}, 15_000)
 
 it('offers no archive while the session runs (#11414)', async () => {
   open()

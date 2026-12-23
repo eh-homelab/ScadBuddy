@@ -171,8 +171,9 @@ URL, the proof file (or a fixed credential file), the MCP session timeout (24 h)
 
 `tools/go/fleet/main.go`: builds `sbfleet`'s `Store` and `Bus` and `fleetchat`'s server, and
 serves `/mcp` and `/healthz`. `build-go-image.yml` publishes it as
-`ghcr.io/eh-homelab/scadbuddy-fleet`. Both modules declare `go 1.25.0` (the floor of go-sdk
-v1.8.0, the latest stable release on 2026-11-25); the workspace builds with go1.26.9. Forge
+`ghcr.io/eh-homelab/scadbuddy-fleet`. On 2026-11-25 both modules declared `go 1.25.0` (the
+floor of go-sdk v1.8.0, the latest stable release that day) and the workspace built with
+go1.26.9; each module's `go` line is in its `go.mod`, and the toolchain is `go.work`'s. Forge
 imports `fleetchat` and writes its own host. The server has no auth of its own; a
 NetworkPolicy lets in only ScadBuddy's pods, as for the Playwright MCP server. Changed on
 2026-11-26: anything on the LAN may call it, directly or through ScadBuddy's `/mcp`

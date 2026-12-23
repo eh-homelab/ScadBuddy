@@ -40,6 +40,7 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/codes"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/devices"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/find"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/httpx"
 	"github.com/eh-homelab/ScadBuddy/tools/go/pgkit/seal"
 )
@@ -261,6 +262,28 @@ func (s *Scans) read(ctx context.Context, key string) ([]byte, error) {
 		return nil, refused(http.StatusServiceUnavailable, "store_unavailable", "the photo could not be read")
 	}
 	return body, nil
+}
+
+// CodesIn is the codes in the stored photo key, for the finder (package find): decoded in a
+// slot, with no scan row. A key that is no scan_image blob is a 404 image_not_found, and a
+// photo that could not be read a 422 with the decode's reason.
+func (s *Scans) CodesIn(ctx context.Context, key string) ([]find.CodeRef, error) {
+	body, err := s.read(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	_, read, failure, err := s.decoded(ctx, body)
+	if err != nil {
+		return nil, err
+	}
+	if failure != "" {
+		return nil, refused(http.StatusUnprocessableEntity, failure, "The photo could not be read: send a JPEG, PNG or WebP of a code.")
+	}
+	out := make([]find.CodeRef, len(read))
+	for i, c := range read {
+		out[i] = find.CodeRef{Format: c.Format, Text: c.Text}
+	}
+	return out, nil
 }
 
 // slot waits for a decode slot; release gives it back.

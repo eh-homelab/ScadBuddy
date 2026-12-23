@@ -1,4 +1,5 @@
 import { OriginConfigError, originPolicy } from './http/origins.js'
+import { DEFAULT_MCP_MAX_SESSIONS_PER_CALLER, isSessionsPerCaller, MAX_MCP_SESSIONS } from './mcp/sessionLimit.js'
 import type { SandboxConfig } from './sandbox/pods.js'
 
 // The agent service's whole environment surface. Design spec §9
@@ -7,6 +8,8 @@ import type { SandboxConfig } from './sandbox/pods.js'
 // reach the agent container, because Settings itself needs them to exist."
 // Every AI-specific setting (credentials, MCP auth mode, plugins) lives in the
 // database and is edited in Settings, so do not add a variable here for one.
+// The exception is SCADBUDDY_MCP_MAX_SESSIONS_PER_CALLER (the owner, 2026-12-22): the default
+// for the `mcp_max_sessions_per_caller` setting, which wins when it is set (mcp/sessionLimit.ts).
 //
 // What is here is infrastructure: where the backend is, the proof of who this
 // process is, and how the pod is reached (its public URL and the proxies in front
@@ -98,6 +101,12 @@ export type Config = {
    * and Bash and PowerShell stay `off`.
    */
   sandbox?: SandboxConfig | undefined
+  /**
+   * SCADBUDDY_MCP_MAX_SESSIONS_PER_CALLER: the open /mcp sessions one caller may hold while the
+   * `mcp_max_sessions_per_caller` setting is unset (mcp/sessionLimit.ts), an integer from 1 to
+   * `MAX_MCP_SESSIONS`. Unset → `DEFAULT_MCP_MAX_SESSIONS_PER_CALLER`.
+   */
+  mcpMaxSessionsPerCaller: number
 }
 
 export const AUTH_MODES = ['off', 'observe', 'enforce'] as const
@@ -135,6 +144,7 @@ export const ENV_VARS = [
   'SCADBUDDY_SANDBOX_EGRESS_PROXY',
   'SCADBUDDY_SANDBOX_KUBE_TOKEN_FILE',
   'SCADBUDDY_SANDBOX_KUBE_CA_FILE',
+  'SCADBUDDY_MCP_MAX_SESSIONS_PER_CALLER',
 ] as const
 
 /**
@@ -190,6 +200,17 @@ function absoluteDir(name: string, value: string | undefined): string | undefine
   return value?.replace(/(.)\/+$/, '$1')
 }
 
+function sessionsPerCaller(value: string | undefined): number {
+  if (value === undefined) return DEFAULT_MCP_MAX_SESSIONS_PER_CALLER
+  const n = /^\d+$/.test(value) ? Number(value) : NaN
+  if (!isSessionsPerCaller(n)) {
+    throw new ConfigError(
+      `SCADBUDDY_MCP_MAX_SESSIONS_PER_CALLER must be an integer from 1 to ${MAX_MCP_SESSIONS}, not ${JSON.stringify(value)}`,
+    )
+  }
+  return n
+}
+
 function imageTag(value: string | undefined): string | undefined {
   const tag = present(value)
   return tag === undefined || tag === 'dev' || /\s/.test(tag) ? undefined : tag
@@ -237,6 +258,7 @@ export function loadConfig(env: Env = process.env): Config {
     buildId: temporalValue('SCADBUDDY_BUILD_ID', present(env.SCADBUDDY_BUILD_ID)) ?? imageTag(env.SCADBUDDY_VERSION),
     agentRole: agentRole(present(env.SCADBUDDY_AGENT_ROLE)),
     authMode: authMode(present(env.SCADBUDDY_AUTH_MODE)),
+    mcpMaxSessionsPerCaller: sessionsPerCaller(present(env.SCADBUDDY_MCP_MAX_SESSIONS_PER_CALLER)),
     ...serviceProof(present(env.SCADBUDDY_SERVICE_TOKEN_FILE), present(env.SCADBUDDY_SERVICE_BOOTSTRAP_FILE)),
     ...sandboxConfig(env),
   }

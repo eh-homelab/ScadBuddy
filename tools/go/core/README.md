@@ -112,6 +112,7 @@ prints one line that points here and exits 0.
 | `printer-rack-usage` | Public, class `api` (`internal/rackusage`, #10307): `GET /api/v1/printers/{printer_id}/rack-usage`, what each hotend on a registry printer's rack has printed, from ScadBuddy's own stored LAN report, with no call to Bambuddy ("Printer rack usage"). Python has no handler for the path |
 | `printer-refill` | Public, class `api` (`internal/printerrefill`, #9452): `GET /api/v1/printers/{printer_id}/refill`, a registry printer's AMS auto-refill groups and whether auto-refill is on, decoded from ScadBuddy's own stored LAN report as Bambu Studio decodes it, with no call to the printer or to Bambuddy; and `PUT` of the same path, `{enabled}`, which turns a LAN-linked printer's auto-refill on or off with Bambu Studio's `print_option` command through Python's `LanCommand` workflow ("Printer auto-refill groups", "The switch"). Python has no handler for the path |
 | `entity-property-history` | Public, class `api` (`internal/entityhistory`, #8206): `GET /api/v1/entities/{ref}/properties/history` (`key`, `limit`) and `GET /api/v1/entity-kinds/{kind}/property-schema/history` (`limit`), an entity's property changes and a kind's property schema changes, newest first, from the tables `internal/history` writes ("Entity property history"). Python's handlers for the paths stay; without the area the paths go on to them |
+| `find` | Public, class `api` (`internal/find`, #9505): `POST /api/v1/find`, the finder: codes, photos and typed text in, grouped and ranked hits that say why they matched out ("The finder"). The devices area runs the same finder without this area. Python has no handler for the path |
 | `library-search` | Public, class `api` (`internal/librarysearch`, #7336): `GET /api/v1/library/search`, the native library's files ranked by name, folder path, model and the model's tags, with typo matches by pg_trgm, filters and a cursor ("Library search"). Python has no handler for the path |
 | `filament-use-costs` | Public, class `api` (`internal/usecost`, #10757): `POST /api/v1/filament/use-costs` `{uses: [{spool, grams}]}`, 1 to `UsesMax` uses, each an SB spool's number and a plain decimal of grams, priced by `internal/costing`'s use query: `{currency, minor_exponent, total, unpriced, uses: [{spool, grams, cost_per_kg, cost, source}]}`. A number no spool has is `source` `missing`. The print dialog's footer shows the slice's cost from it. Python has no handler for the path |
 | `settings-catalogue` | Public, class `api` (`internal/settingscatalogue`, #6273): `GET /api/v1/print/settings-catalogue` (`q`, `section`, `scope`, `limit`), Bambu Studio's slicer settings at the pinned release, from the embedded `settings-catalogue.json` with no database read ("Settings catalogue"). Python has no handler for the path |
@@ -821,10 +822,10 @@ machine; else only the person whose token registered it, 403 `tmux-not-allowed`)
   still answers, and queues nothing). The read also deletes this person's answered captures of the
   pane that another view left for `closedViewAfter`, a closed or hidden tab's, with their text. No audit
   names a capture.
-- `GET /api/v1/fleet/tmux` (class `person`): `{spawn, send, commandable, machines: [{machine_id, dirs}],
+- `GET /api/v1/fleet/tmux` (class `person`): `{spawn, send, terminal, commandable, machines: [{machine_id, dirs}],
   panes: [{machine_id, session_id, pane}], commands, remote_control: [{rotation_id, sessions}]}`,
   the machines the person may command (their token registered it, or `fleet_tmux_any_person`
-  is on), the newest commands but captures, with no text, and the last week's Remote Control
+  is on), `terminal`, whether `fleet_tmux_terminal` is on, the newest commands but captures, with no text, and the last week's Remote Control
   results.
 
 A machine holds at most `commandsWaitingMax` pending commands (409 `too-many-commands`). A
@@ -861,8 +862,9 @@ with `live: false` is a session whose process has ended, which fleetd found only
 transcript: it may leave out `pid`, `proc_start` and `cwd`, and each field it leaves out keeps
 the value the session's last live row sent, so the facts of its last process stay. A live row
 is still written whole. An ended row leaves `last_seen` as it was. A row's `archived_at` is
-ScadBuddy's own archive mark; no session `PUT` writes it, and the registry reads answer `live`,
-`continued_in_session_id` and `archived_at`.
+ScadBuddy's own archive mark: a live row clears it, since a session that runs again is back in
+use, and an ended row keeps it. The registry reads answer `live`, `continued_in_session_id` and
+`archived_at`.
 
 A registry session is no fleet chat agent (migration `20261128T1745Z_fleet_session_owners`): it
 is a row of `fleet_session_owners`, which the first session `PUT` makes, and only a live row
@@ -878,6 +880,136 @@ known for such a session, so every caller is refused it, the token that register
 again too (#8755). A machine id is not a secret (the registry lists it), so a registration does
 not prove whose session it was. An admin gives such a session to its person by hand, with the
 API's role: `UPDATE fleet_session_owners SET principal = '<person>' WHERE session_id = '<id>'`.
+
+#### Live terminals (#11247)
+
+A person works in a session's tmux window from the browser (`internal/fleet/terminal.go`,
+`terminal_join.go`, `terminal_relay.go`, migrations `20261223T0130Z_fleet_terminals.sql` and
+`20261223T0203Z_fleet_terminals_seen.sql`, spec
+`docs/superpowers/specs/2026-12-21-fleet-live-terminal-design.md`). The stored setting
+`fleet_tmux_terminal` gates it, off by default and changed only by a person. Core relays the
+bytes between the browser and the machine's fleetd. No byte passes through the database. No
+log, error or audit row holds a byte: each names the terminal by its id.
+
+The routes:
+
+- `GET /api/v1/fleet/sessions/{session_id}/terminal?machine_id=&cols=&rows=` (WebSocket, class
+  `person`, with `PersonAlso`): the browser's socket. It opens only from one of ScadBuddy's own
+  origins (`internal/origins`), else 403 `foreign-origin`. Core refuses a caller that is not a
+  person, and a malformed request, before the upgrade. A page cannot read the status of a refused
+  upgrade, so core accepts the socket for every other refusal, sends `state closed` with the
+  reason, and closes with 1000.
+- `GET /api/v1/internal/crud/fleet-rotator/machines/{machine_id}/terminal-control` (WebSocket,
+  the machine's own token or proof): fleetd's control socket. The row of
+  `fleet_terminal_controls` names the pod that holds it. Core pings it every `controlPing`.
+- `GET /api/v1/internal/crud/fleet-rotator/machines/{machine_id}/terminals/{terminal_id}` with
+  the header `X-ScadBuddy-Terminal-Secret` (WebSocket, the machine's own token or proof): one
+  terminal's stream. The secret works once, for its terminal and machine only, and only for
+  `terminalSecretAge` after the open; else 403 `terminal-secret`. The row of `fleet_terminals`
+  keeps the secret's SHA-256, never the secret.
+
+The frames: a binary message is terminal bytes, both ways. A text message is JSON with a `type`:
+
+| Direction | `type` | Fields |
+|---|---|---|
+| browser to fleetd | `resize` | `cols`, `rows` (1 to `terminalSizeMax`) |
+| browser to fleetd | `history` | `lines` (1 to `historyLinesMax`) |
+| fleetd to browser | `history` | `text` (the pane's history, with SGR) |
+| core to browser | `state` | `state` (`connecting`, `open`, `closed`), `reason` (when closed) |
+| core to fleetd, on the control socket | `open` | `terminal_id`, `session_id`, `secret`, `cols`, `rows` |
+| core to fleetd, on the control socket | `close` | `terminal_id` |
+
+Core checks each text frame from the browser and writes it again from its checked fields; any
+other text frame closes the browser's socket with 1008 (`bad-frame`). fleetd reports a failure
+to open by dialing the stream and closing it at once with status 4000 (`statusTerminalFailed`)
+and the reason as the close reason. A reason that does not match `reasonPattern` reads
+`tmux-failed`. At the end, core sends `close` on the control socket, through the relay when
+another pod holds that socket (below).
+
+The gate runs at the open, once more before the first byte moves, and every `terminalRecheck`
+while the terminal is open:
+
+- the setting is on, else `tmux-off`;
+- the person may command the machine, as for the tmux commands above, else `tmux-not-allowed`;
+- the session has a live row on the machine with a `tmux_pane`, else `not-in-tmux` (or
+  `unknown-session` with no row);
+- the caller is still signed in, else `signed-out`: its session or its token is live, a
+  front-door caller's header still names the same person under the front door's settings, and a
+  caller that passes only through `PersonAlso` is still named there. A front-door caller's
+  terminal also ends at its JWT's expiry.
+
+The limits: `terminalsPerMachineMax` open terminals on one machine and `terminalsPerPersonMax`
+for one person (`too-many-terminals`); `browserMessageMax` for one message from the browser
+(close 1009, `message-too-big`) and `streamMessageMax` for one from the stream; `terminalIdle`
+with no byte either way ends the terminal (`idle`). With no stream `terminalSecretAge` after the
+open, the terminal ends with `machine-offline`.
+
+The browser's pod writes its terminal's `seen_at` at each re-check. Each open closes every open
+terminal whose row went unseen for `terminalUnseen`, with `closed`: the pod that held it is gone,
+and the row would count against the limits.
+
+Across pods (spec §7.3): a pod that does not hold the machine's control socket posts the open,
+and at the end the close, to the pod that does. A pod that takes a stream for a browser on another
+pod dials that pod, joins the two sockets, and pings the joined socket every `controlPing`; a
+failed ping ends both. Each pod serves this on its relay listener, which these settings
+configure, together and with the KEK (`SCADBUDDY_SECRET_KEY_FILE`):
+
+- `SCADBUDDY_CORE_RELAY_LISTEN`: the address the relay listener binds.
+- `SCADBUDDY_CORE_RELAY_ADDR`: the `host:port` core's other pods reach it by (the pod's IP from
+  the downward API). Each pod records it in `fleet_terminal_controls.pod` and
+  `fleet_terminals.browser_pod`.
+
+Core starts the relay listener only with the area `fleet-logins`, whose routes the terminals are.
+Without both settings, core starts no relay listener, and a terminal whose halves are on two pods
+closes with `relay-off`. One setting without the other, or without the KEK, stops the start.
+`main.go` `run` builds one `fleet.Terminals` for the process, which the main port's and the CRUD
+port's routers share.
+
+The relay listener serves only `POST /relay/open` (body: the open frame), `POST /relay/close`
+(body: the close frame) and `GET /relay/terminals/{terminal_id}` (WebSocket), never a router's
+routes (`terminal_relay.go` `Handler`). The ingress must not route it, and the network policy of
+eh-homelab/clusters#3182 must let core's pods reach each other on it.
+
+Mutual TLS (`terminal_relay_tls.go`): every call is TLS 1.3, `https://` or `wss://`, and both ends
+verify the other's certificate. Each pod derives the relay's CA from the KEK: the seed of its
+ed25519 key is HKDF of the KEK with the info `RelayCAInfo`, and its other fields are fixed, so
+every pod with the KEK makes the same CA and no CA is stored. At start each pod issues itself a
+leaf with a fresh ed25519 key, for the host of `SCADBUDDY_CORE_RELAY_ADDR`, valid for
+`relayLeafLife` and issued again when less than `relayLeafRenew` is left. The listener asks each
+caller for a leaf, and the caller checks the listener's leaf against the host it dials. The key
+exchange is `relayCurves`.
+
+During a rotation (`SCADBUDDY_SECRET_KEY_PREVIOUS_FILE` set) a pod trusts the CAs of both KEKs
+and accepts the MAC keys of both, and it issues its leaf and signs its calls under the previous
+KEK (`seal.Keys.DerivePrevious`). So a pod that holds only the previous KEK and a pod that holds
+both meet both ways. A pod that holds only the new KEK does not trust a pod that still holds both,
+so when the previous KEK is taken away, terminals between those pods fail until every pod holds
+only the new KEK. A failed handshake is logged at
+most once each `relayRefusedLogEvery`.
+
+The MAC: each call carries `X-ScadBuddy-Relay: <expires unix>.<base64url HMAC-SHA256>` over
+`<method>\n<path>\n<destination>\n<expires unix>\n<hex SHA-256 of the body>`, where the
+destination is the receiving pod's relay address, under the key that HKDF derives from the KEK
+with the info `RelayKeyInfo`, for `relayMACLife`. The receiver reads the body (at most
+`smallBodyMax`), then checks the MAC over it with each KEK's key it holds. It refuses with 403 a missing MAC, an
+expired one, one that expires more than `relayMACLife` and `relaySkew` ahead, one of another
+method, path, destination or body, and one it accepted before (it keeps each accepted MAC in
+memory until its expiry). It logs a refused call, with the caller's address, at most once each
+`relayRefusedLogEvery`.
+
+A relayed open passes only when its terminal is open and its stream has not attached, and its
+session and secret are the row's (else 404); its `cols` and `rows` are in the browser socket's
+range (else 400). A relayed close passes for a terminal that has a row (else 404). Each is written
+only on the pod that holds the machine's control socket (else 409). `relayWait` bounds each post
+and the dial of a joined stream.
+
+The audit action `fleet.tmux-terminal` records the open (`phase: open`) and the close (`phase:
+close`, the reason, the bytes each way as counts, the seconds open). Each names the terminal,
+the session, the machine and the pane, never a byte.
+
+The close reasons the page shows: `pane-gone`, `not-in-tmux`, `unknown-session`, `no-tmux`,
+`tmux-off`, `tmux-not-allowed`, `tmux-failed`, `machine-offline`, `idle`, `too-many-terminals`,
+`relay-off`, `signed-out`, `message-too-big`, `bad-frame` and `closed`.
 
 ### A session's files (#8612)
 
@@ -968,11 +1100,26 @@ sets and clears the archive mark, `PUT /api/v1/fleet/machines/{machine_id}/sessi
 too (`fleetd archive` and `fleetd unarchive`, #11410):
 `PUT /api/v1/internal/crud/fleet-rotator/machines/{machine_id}/sessions/{session_id}/archived`
 `{archived}`, for the token that registered the machine, with that token's person as `archived_by`.
-Both routes refuse to archive a session that still runs on the machine (409 `session-live`); a
-session that runs again later keeps its mark until it is cleared. The mark is ScadBuddy's alone:
-it does not archive the session on claude.ai. fleetd's scans and uploads never read it.
+Both routes refuse to archive a session that still runs on the machine (409 `session-live`), and
+the session's next live row clears the mark. The mark is ScadBuddy's alone: it does not archive the
+session on claude.ai.
+
+Archiving also asks the machine for the session's unsent files (#11410, `internal/fleet/archive_push.go`):
+it writes a row of `fleet_archive_pushes` in place of the session's earlier one. fleetd reads
+`GET …/fleet-rotator/machines/{machine_id}/archive-pushes?after=&limit=` (`{pushes: [{id, session_id}], more}`,
+the archived sessions whose files are not all sent) and answers
+`PUT …/archive-pushes/{push_id} {files, unsent}`: how many files the session has on the machine and
+how many of them core does not hold. A session whose uploads the retention deleted after that answer
+is not listed, so fleetd does not send them again. A push whose mark was cleared, or that a new archive replaced,
+is 404 `unknown-push`. Where a push stands is `push: {asked_at, answered_at, files, unsent}` in the
+archive's answer, in `GET …/fleet-rotator/machines/{machine_id}/sessions/{session_id}/archived`
+(what `fleetd archive` waits for), on an archived row of the ended sessions and on a host of the
+touches read; the last three are null until fleetd answers. A machine that is off never answers, and
+its sessions can be archived all the same.
+
 The ended sessions are `{sessions: [{session_id, machine_id, hostname, name, summary, cwd, git_branch,
-last_seen, archived_at}], more}`, a row per session and machine: with `archived=true` the archived
+last_seen, archived_at, push}], more, unsent}`, a row per session and machine (`unsent` counts the
+archived ones asked for their files at least `pushSlow` ago and not all sent): with `archived=true` the archived
 ones, the latest archived first, else the others, the most recently seen first; at most `limit` (50,
 at most 200), `more` past that.
 The area needs the KEK (the store's S3 secret is sealed) and an `s3` store.
@@ -1503,6 +1650,47 @@ until Python has taken one connection: after that, Python is up, and a refusal (
 is a 502 at once. Only the
 dial is tried again, so no request reaches Python twice.
 
+### The finder (#9505)
+
+Area `find` (`internal/find`, design `docs/superpowers/specs/2026-12-02-finder-design.md`) is a
+public area, class `api`. One pipeline serves `POST /api/v1/find` and, for a paired phone,
+`POST /api/v1/devices/find` and `POST /api/v1/devices/task-scan` ("Devices"). It only reads.
+
+The body is `{definition, query?, codes?, reads?, overrides?, context?, sort?, group?, cursor?}`:
+
+- `definition`: `task.scan`, `task.load_spool` (oldest purchase first) or `pick` (typed text only).
+  A definition is data (`definition.go` `Seeds`): the client's inputs, and a handler with its
+  parameters for each step, `decode`, `resolve`, `search`, `filter`, `rank`, `group`, `present` and
+  `accept`. `catalog.go` `Builtin` has every handler and its parameters.
+- `overrides`: a use site's parameters by step, such as `{"filter": {"kinds": ["spool"]}}`.
+- `codes`: `{format, text, source, local}` each. `reads`: `{kind: "scan_image", blob: <key>}` each,
+  an uploaded photo by its key. When a photo held a code, a code with `local: true` counts only if
+  the server read it too.
+- `query`: typed text. With no code and no read, an empty one lists the asked kinds.
+- `context` is taken and not read yet.
+
+Each distinct code is one group. A ScadBuddy label's code names its thing and is never searched
+for. Any other text of at least 4 characters is compared with the property values, as
+`codes.Resolve` does, but every match counts. Only when none is equal is the text searched for (at
+least `min_length` characters) in the properties and in each kind's own texts (`source.go`
+`sources`). Where the field asks for spools, a spool type that matches is replaced with its spools;
+one with no spool stays as a hit that does not fit.
+
+The reply is `{groups: [{code, sections: [{kind, label, count, asked_for, folded, sort, hits}]}],
+group, accept, cursor}`. A hit is `{ref, code, title, subtitle, swatch, badges, match, fits,
+archived}`; `match` is `{field, label, value, spans}`, the spans in code points. The label is the
+property's `title` in its kind's schema, else its `description`, else its key. Hits sort by the
+strength of the match first (a label's code, an equal value, a prefix, any other text), then the
+archived last, then the kind's `sort`: `best`, `last_used`, `newest_purchase`, `oldest_purchase` or
+`least_left`. `accept` names the only live hit of every group that fits, when a label's code, a
+bound tag or an equal value named it (never a prefix or a part of a text), else null. A section and a
+query's page hold at most `pageMax` hits (`shape.go`); `cursor` is the query's next page.
+
+422 with a reason: `definition_unknown`, `override_invalid`, `step_refused` (an input the definition
+refuses), `too_many_codes`, `sort_invalid`, `group_invalid`, `cursor_invalid`. 404
+`image_not_found` for a read that is no `scan_image` blob. Each step has a span `find.<step>` with
+the definition, the handler and the hit count; a code's text is in none.
+
 ### Code scans (#8155)
 
 Area `scan` (`internal/scan`) is a public area (below, "Public routes"), class `api`: a person
@@ -1587,6 +1775,7 @@ or none. A bad value is no server (502). A request never names a server.
 | `GET /api/v1/label-printing/queues` | none | `{queues}`, in CUPS's order. A queue is `{name, info, make_and_model, state, state_reasons, state_message, accepting, media, width_mm, height_mm}`; the size comes from `media`, or is null |
 | `POST /api/v1/label-printing/queues/{queue}/jobs?media_type=&darkness=&print_rate=` | the PDF's bytes, at most 8 MiB | 202 `{queue, job_id, job_state, job_state_reasons}` when CUPS accepts the job, not when the label prints. `media_type` is `Saved`, `Thermal` or `Direct`; `darkness` `-1` or `1` to `30`; `print_rate` `Default` or `1` to `12`. A missing value or the default sends no attribute |
 | `GET /api/v1/label-printing/conditions` | none | `{conditions}`, the open conditions of the label queues and printers, oldest first (#9037, below). A condition is `{queue, kind, detail, since}`. Python has no such route |
+| `POST /api/v1/label-printing/failures` | `{attempt, queue, labels, steps: [{step, ms}], error}` | 204. The browser's report of a print that failed (below) |
 
 The queue name must be 1 to 127 of `[A-Za-z0-9_-]` and in the list that CUPS gives, before core
 prints. The list times out after 5 s and the print after 30 s. Core follows no redirect, uses no
@@ -1601,6 +1790,7 @@ the caller's kind, never the document.
 | 422 `label_queue_unknown` | the name is malformed or not in CUPS's list, or CUPS answers `client-error-not-found` |
 | 502 `label_server_unreachable` | no server (a bad stored value), or CUPS does not answer, times out, or answers bytes that are not IPP |
 | 502 `label_print_refused` | CUPS answers another error status, to the queue list too; `detail` is its `status-message` (at most 300 characters) and `ipp_status` the status code |
+| 422 `label_failure_invalid` | a failure report with a bad attempt id, queue, count or step |
 | 409 `label_queue_unset` | `PrintSaved` only: no queue is saved |
 | 409 `label_options_invalid` | `PrintSaved` only: the saved job options break the rules of the print route's query |
 
@@ -1638,6 +1828,27 @@ or `since`.
 CUPS's list as the print route does, and sends the options only to a queue whose
 `make_and_model` is `Zebra ZPL Label Printer`, as the Labels page does. `ProblemOf` maps its
 errors and the print route's to the problems above.
+
+A failed print is kept as one failed `activity` row of kind `label_print`
+(`failures.go`). Its id comes from the caller's principal and the attempt's id (`rowID`), so a
+caller cannot overwrite another's row. Its `detail.request` holds `labels`, `queue`, `bytes`,
+`source`, `failed_step` and `steps`, each step with its `ms`; its `detail.error.detail` the error.
+
+| Step | What is timed |
+|---|---|
+| `render` | the labels PDF, from Python's labels route |
+| `upload` | core reads the PDF from the request |
+| `check` | the PDF and the job options |
+| `list_queues` | the server setting and the queue list |
+| `send` | the `Print-Job` |
+| `print_request` | in a browser's report: the whole print request |
+
+Core records what it sees fail, also when the caller has gone. The web adds the headers
+`X-ScadBuddy-Label-Attempt`, `X-ScadBuddy-Label-Count` and `X-ScadBuddy-Label-Render-Ms` to a
+print for this record; a missing or bad one refuses nothing. After a failure the web also sends
+the report, for a PDF that did not build or a proxy that gave up. A report never replaces a row
+that is there, and core's own record replaces a report. A record that cannot be written is
+logged, and the print's answer stays the same.
 
 CUPS owns the size check, the order of the jobs and the retries.
 
@@ -2052,7 +2263,8 @@ refuses a missing, bad, revoked or expired one with 401 `device_unauthorized`.
 | `POST /api/v1/devices/task-answer?id=` | device | `{answer}`, optional `Idempotency-Key` | forwarded to Python's `POST /api/v1/tasks/{id}/answer` with an `X-Scadbuddy-Device-Assertion` (label `device-answer`) and no credential; Python's reply as it is |
 | `POST /api/v1/devices/task-photo?id=&field=&source=` | device | raw JPEG, PNG or WebP | `{attachment_id}`: forwarded to Python's attachment route for `task:<id>` (label `device-photo`), or, when the photo field (`field`, else the task's one photo or file field) has `attach_to` (#9003), for that entity with `?task=<id>`: the fixed one, or the row the code `source` names when its scan field takes it (with `&source=<the resolved code>`, which Python resolves again), with the field's `role` (else `photo` for a photo field, `other` for a file field). 422 `not_a_photo`, `field_not_upload` (also with no `field` on a task of several photo or file fields where one has `attach_to`) or `attach_source_unresolved` |
 | `GET /api/v1/devices/task-photos?id=&field=&source=` | device | | #9003: `{entity, photos}`, the image attachments (`id`, `filename`, `media_type`, `role`, `created_at`) of the entity the field's `attach_to` names, newest first, at most 50. 422 `field_not_attached`, `field_not_upload` or `attach_source_unresolved` |
-| `POST /api/v1/devices/task-scan?id=&field=` | device | `{tag}` (a tag dump) or raw image bytes | `{code, resolved, fits}`, `fits` against the field's `expects`. 422 `field_not_scannable` or `scan_invalid`, 503 `scan_unavailable` |
+| `POST /api/v1/devices/task-scan?id=&field=` | device | `{tag}` (a tag dump) or raw image bytes | `{code, resolved, fits, find}`: `find` is the finder's reply ("The finder") for the field's `expects`, by the definition the field's `x-find` names (`{"definition": "task.load_spool"}`), else `task.scan`. `code`, `resolved` and `fits` are the accepted hit, else the only thing a ScadBuddy code or a bound tag named when no other hit fits, else empty (`internal/devices/find.go` `settle`). 422 `field_not_scannable` or `scan_invalid`, 503 `scan_unavailable` |
+| `POST /api/v1/devices/find` | device | a finder's body ("The finder") | the finder's reply, as `POST /api/v1/find` answers a person. It needs no area `find` |
 | `GET /api/v1/devices/task-image?id=&attachment=&field=&source=` | device | | the bytes of an attachment an `image` block of that task names, or with `field`, one of the entity that photo field's `attach_to` names (#9003) (label `device-image`), with `nosniff`. 404 `image_not_found` |
 | `POST /api/v1/devices/task-labels?id=&block=` | device | none | #10360: prints the labels of the task's `print_labels` context block at index `block` (`{"print_labels": ["spool:<id or S-code>", "location:<id or L-code>"]}`) on the saved label queue. Core resolves each code, renders the labels with Python's `POST /api/v1/filament/labels` (`format` `pdf`, the template and fields from the settings; label `device-labels`), and sends the PDF with `labelprint.Service.PrintSaved` (above, "Label printing"). 202 `{queue, queue_name, job_id, job_state, job_state_reasons, labels}` when CUPS accepts the job. 404 `block_not_found`, 409 `labels_printing` while this process prints the same device's same block (a press again after the phone gave up waiting), 422 `label_ref_unknown` for a code that names nothing of its kind, Python's reply as it is when the render fails, the label printing problems above, and 503 `label_printing_unavailable` |
 

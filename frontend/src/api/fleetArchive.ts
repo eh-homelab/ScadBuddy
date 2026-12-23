@@ -9,6 +9,30 @@
  */
 import { request } from './client'
 
+/**
+ * Where the push of an archived session's files stands on its machine (#11410): the archive asks
+ * the machine's fleetd to send what is not sent yet, and `files` and `unsent` are its last answer,
+ * null until it gives one.
+ */
+export interface ArchivePush {
+  asked_at: string
+  answered_at: string | null
+  files: number | null
+  unsent: number | null
+}
+
+/** How long an archive's push reads as under way (core's `pushSlow`). */
+export const PUSH_SLOW_MS = 120_000
+
+export type PushState = 'sent' | 'none' | 'sending' | 'left' | 'silent'
+
+/** `none`: the machine has no file of the session. `left` and `silent`: files are, or may be, only on it. */
+export function pushState(push: ArchivePush, now = Date.now()): PushState {
+  if (push.unsent === 0) return push.files === 0 ? 'none' : 'sent'
+  if (now - Date.parse(push.asked_at) < PUSH_SLOW_MS) return 'sending'
+  return push.unsent === null ? 'silent' : 'left'
+}
+
 /** The most ended sessions one read gives (core's `endedMax`). */
 export const ENDED_MAX = 200
 
@@ -23,11 +47,15 @@ export interface EndedSession {
   git_branch: string | null
   last_seen: string
   archived_at: string | null
+  /** Null, or left out by an older core, when no push was asked for. */
+  push?: ArchivePush | null
 }
 
 export interface EndedPage {
   sessions: EndedSession[]
   more: boolean
+  /** Archived sessions whose files are still not all sent `PUSH_SLOW_MS` after the archive, in either list's read. */
+  unsent?: number
 }
 
 /** The archived ones, the latest archived first, or the others, the most recently seen first. */
@@ -42,6 +70,7 @@ export interface ArchiveMark {
   machine_id: string
   archived: boolean
   archived_at: string | null
+  push?: ArchivePush | null
 }
 
 /** Sets or clears the mark. Core refuses to archive a session that still runs (409 `session-live`). */

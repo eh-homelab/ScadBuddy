@@ -1,0 +1,113 @@
+package devices
+
+import (
+	"context"
+	"net/http"
+
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/codes"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/find"
+)
+
+// finder is the finder over the area's pool. It needs no area find: a device's routes run it
+// themselves.
+func (s *Store) finder() find.Runner {
+	return find.Runner{Pool: s.Pool, Photo: s.Photo, Now: s.Now}
+}
+
+// find is POST /api/v1/devices/find: POST /api/v1/find for a paired device, for the phone's
+// pickers. It reads what a task scan reads, with no owner filter: a spool, a place or an item
+// has no owner.
+func (s *Store) find(r *http.Request, _ Device) (any, error) {
+	req, err := find.ReadRequest(r)
+	if err != nil {
+		return nil, err
+	}
+	return s.finder().Find(r.Context(), req)
+}
+
+// scanDefinition is the finder a task's field runs: the one its "x-find" names
+// ({"definition": "task.load_spool"}), else find.TaskScan.
+func scanDefinition(schema map[string]any, field string) string {
+	props, _ := schema["properties"].(map[string]any)
+	prop, _ := props[field].(map[string]any)
+	tuned, _ := prop["x-find"].(map[string]any)
+	if id, _ := tuned["definition"].(string); id != "" {
+		return id
+	}
+	return find.TaskScan
+}
+
+// lookUp runs the finder over what a device read for a field that takes want. A read that
+// holds no code and no UID finds nothing; it never lists.
+func (s *Store) lookUp(ctx context.Context, definition string, want expects, read []find.CodeRef, uid string) (ScanResult, error) {
+	if len(read) == 0 && uid == "" {
+		return ScanResult{Find: &find.Reply{Groups: []find.Group{},
+			Group: find.Offer{Current: find.ByCodeThenKind, Offered: find.Groupings}}}, nil
+	}
+	texts := func(items []string) []any {
+		out := make([]any, len(items))
+		for i, item := range items {
+			out[i] = item
+		}
+		return out
+	}
+	req := find.Request{Definition: definition,
+		Overrides: map[string]map[string]any{"filter": {"kinds": texts(want.kinds), "codes": texts(want.codes)}}}
+	for _, c := range read {
+		req.Codes = append(req.Codes, find.Code{Format: c.Format, Text: c.Text})
+	}
+	req.Codes = req.Codes[:min(len(req.Codes), find.CodesMax)]
+	if uid != "" {
+		req.TagUIDs = []string{uid}
+	}
+	reply, err := s.finder().Find(ctx, req)
+	if err != nil {
+		return ScanResult{}, err
+	}
+	return s.settle(ctx, reply)
+}
+
+// settle is the reply with the one thing it names in Code, Resolved and Fits: the accepted
+// hit; else the only thing a ScadBuddy code or a bound tag named, when no other hit fits. In
+// every other case they are empty, so an app that reads only them never fills a field with
+// one of several.
+func (s *Store) settle(ctx context.Context, reply find.Reply) (ScanResult, error) {
+	out := ScanResult{Find: &reply}
+	if reply.Accept != nil {
+		return s.named(ctx, out, reply.Accept.Code, true)
+	}
+	hits := map[string]find.Hit{}
+	for _, g := range reply.Groups {
+		for _, sec := range g.Sections {
+			for _, h := range sec.Hits {
+				if old, seen := hits[h.Ref]; !seen || h.Strength < old.Strength {
+					hits[h.Ref] = h
+				}
+			}
+		}
+	}
+	var one *find.Hit
+	for _, h := range hits {
+		switch {
+		case h.Strength == find.ExactCode && one == nil:
+			one = &h
+		case h.Strength == find.ExactCode, h.Fits:
+			return out, nil
+		}
+	}
+	if one == nil {
+		return out, nil
+	}
+	return s.named(ctx, out, one.Code, one.Fits)
+}
+
+// named is out with the thing of code in Code, Resolved and Fits, as GET /api/v1/codes/{code}
+// answers it.
+func (s *Store) named(ctx context.Context, out ScanResult, code string, fits bool) (ScanResult, error) {
+	resolved, err := codes.Resolve(ctx, s.Pool, code)
+	if err != nil || resolved == nil {
+		return out, err
+	}
+	out.Code, out.Resolved, out.Fits = &resolved.Code, resolved, fits
+	return out, nil
+}

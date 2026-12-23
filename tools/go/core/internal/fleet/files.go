@@ -189,6 +189,7 @@ func (f *Files) Writes() []crud.Route {
 			Handle: f.commit, MaxBody: filesBodyMax},
 		{Method: "PUT", Path: "/machines/{machine_id}/sessions/{session_id}/archived",
 			Handle: f.archiveOwn, MaxBody: filesBodyMax},
+		{Method: "GET", Path: "/machines/{machine_id}/sessions/{session_id}/archived", Handle: f.archivePushOwn},
 	}
 }
 
@@ -1140,7 +1141,7 @@ func person(ctx context.Context) (string, error) {
 }
 
 // archive sets or clears ScadBuddy's archive mark on a session's row on one of the person's
-// machines: {archived: bool}. A session PUT keeps the mark.
+// machines: {archived: bool}. A live session PUT clears the mark (registry.go putSession).
 func (f *Files) archive(r *http.Request) (any, error) {
 	principal, err := person(r.Context())
 	if err != nil {
@@ -1178,11 +1179,15 @@ type endedSession struct {
 	GitBranch  *string    `json:"git_branch"`
 	LastSeen   crud.Time  `json:"last_seen"`
 	ArchivedAt *crud.Time `json:"archived_at"`
+	// Push is where the push of an archived session's files stands (archive_push.go); null when
+	// none was asked for.
+	Push *archivePush `json:"push"`
 }
 
 // ended is up to `limit` ended sessions of the person's machines (the ones `archive` takes), and
 // whether more wait: with ?archived=true the archived ones, the latest archived first, else the
-// others, the most recently seen first. `machine_id` keeps one machine's (#11414).
+// others, the most recently seen first. `machine_id` keeps one machine's (#11414). `unsent` counts
+// the archived ones whose files are still not all sent (unsentPushes), whichever list is read.
 func (f *Files) ended(r *http.Request) (any, error) {
 	principal, err := person(r.Context())
 	if err != nil {
@@ -1233,7 +1238,24 @@ func (f *Files) ended(r *http.Request) (any, error) {
 	if list == nil {
 		list = []endedSession{}
 	}
-	return map[string]any{"sessions": list, "more": more}, nil
+	if archived {
+		keys := make([]hostKey, len(list))
+		for i, s := range list {
+			keys[i] = hostKey{s.SessionID, s.MachineID}
+		}
+		pushes, err := pushesOf(r.Context(), f.Pool, keys)
+		if err != nil {
+			return nil, err
+		}
+		for i, k := range keys {
+			list[i].Push = pushes[k]
+		}
+	}
+	unsent, err := unsentPushes(r.Context(), f.Pool, principal, machineID)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"sessions": list, "more": more, "unsent": unsent}, nil
 }
 
 // archiveOwn is archive for the machine's own fleetd (`fleetd archive` and `fleetd unarchive`,
@@ -1256,6 +1278,8 @@ func noSuchHost() error {
 // setArchived sets or clears the mark for `by`, once `may` lets the caller write the machine's
 // rows. It refuses to archive a session that still runs on the machine (409 session-live): the
 // mark puts away a finished session and stops nothing. Clearing is never refused for that.
+// Setting it asks the machine for the session's unsent files, again when it was set already
+// (archive_push.go); the answer's `push` says where that stands.
 func (f *Files) setArchived(r *http.Request, params crud.Params, by string,
 	may func(context.Context, pgx.Tx, string) error) (any, error) {
 	machineID, err := params.Match("machine_id", machinePattern)
@@ -1275,7 +1299,10 @@ func (f *Files) setArchived(r *http.Request, params crud.Params, by string,
 		return nil, err
 	}
 	ctx := r.Context()
-	var at *time.Time
+	var (
+		at   *time.Time
+		push *archivePush
+	)
 	err = pgx.BeginFunc(ctx, f.Pool, func(tx pgx.Tx) error {
 		if err := may(ctx, tx, machineID); err != nil {
 			return err
@@ -1293,18 +1320,58 @@ func (f *Files) setArchived(r *http.Request, params crud.Params, by string,
 			return httpx.WithReason(http.StatusConflict,
 				"that session still runs on that machine: end it first, then archive it", "session-live")
 		}
-		return tx.QueryRow(ctx, `UPDATE fleet_session_hosts h SET
+		if err := tx.QueryRow(ctx, `UPDATE fleet_session_hosts h SET
 				archived_at = CASE WHEN $3 THEN COALESCE(h.archived_at, now()) END,
 				archived_by = CASE WHEN $3 THEN COALESCE(h.archived_by, $4) END,
 				updated_at = now()
 			WHERE h.session_id = $1 AND h.machine_id = $2
-			RETURNING h.archived_at`, session, machineID, archived, by).Scan(&at)
+			RETURNING h.archived_at`, session, machineID, archived, by).Scan(&at); err != nil || !archived {
+			return err
+		}
+		if err := askPush(ctx, tx, session, machineID); err != nil {
+			return err
+		}
+		key := hostKey{session, machineID}
+		pushes, err := pushesOf(ctx, tx, []hostKey{key})
+		push = pushes[key]
+		return err
 	})
 	if err != nil {
 		return nil, err
 	}
 	return map[string]any{"session_id": session, "machine_id": machineID, "archived": at != nil,
-		"archived_at": crud.TimeOf(at)}, nil
+		"archived_at": crud.TimeOf(at), "push": push}, nil
+}
+
+// archivePushOwn is where the push of one archived session stands, for the machine's own fleetd:
+// what `fleetd archive` waits for. {push: null} when none was asked for or the mark is cleared.
+func (f *Files) archivePushOwn(r *http.Request, p crud.Params) (any, error) {
+	own, err := ownerOf(r)
+	if err != nil {
+		return nil, err
+	}
+	machineID, err := p.Match("machine_id", machinePattern)
+	if err != nil {
+		return nil, err
+	}
+	session, err := p.UUID("session_id")
+	if err != nil {
+		return nil, err
+	}
+	key := hostKey{session, machineID}
+	var push *archivePush
+	err = pgx.BeginFunc(r.Context(), f.Pool, func(tx pgx.Tx) error {
+		if err := owns(r.Context(), tx, machineID, own); err != nil {
+			return err
+		}
+		pushes, err := pushesOf(r.Context(), tx, []hostKey{key})
+		push = pushes[key]
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"push": push}, nil
 }
 
 // grants are the services the person lets read their machines' files.

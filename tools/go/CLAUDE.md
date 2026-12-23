@@ -68,12 +68,14 @@ CI sets `SCADBUDDY_TEST_POSTGRES_REQUIRED`). The Go toolchain is pinned in these
   `internal/report` (changed rows only, the live ones all every 5 minutes except a row core
   refused with 422, which waits until it changes),
   `internal/upload` (transcripts in line-ended chunks past core's offset, whole files by
-  SHA-256, the backfill capped), `internal/watch` (inotify), `internal/update` (auto-update
+  SHA-256, the backfill capped, an archived session's files next after the live ones', #11410), `internal/watch` (inotify), `internal/update` (auto-update
   from signed releases, #8588), `internal/rotator` (transcript credential events and the
   login rotation over core's lease routes, a lease or a shared use, #7988, #7989; its state in `--state-dir`, never a
   token), `internal/tmux` (a session's tmux pane from `/proc`, the typed text, a new detached
-  session, `/remote-control` after a rotation, over a `Runner` that tests fake, #9413) and
-  `internal/tmuxcmd` (core's command queue: list, claim, run, report); README there.
+  session, `/remote-control` after a rotation, over a `Runner` that tests fake, #9413),
+  `internal/tmuxcmd` (core's command queue: list, claim, run, report) and `internal/terminal`
+  (live terminals, #11247: core's control socket, a viewer session that holds only the
+  session's window, a tmux client of it in a PTY, and the stream of its bytes); README there.
 
 ## The settings catalogue (#6273)
 

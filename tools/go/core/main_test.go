@@ -838,7 +838,7 @@ func TestAFailedBindLeavesNothingListening(t *testing.T) {
 	ok := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
 	if err := serve(context.Background(), map[string]http.Handler{
 		address: ok, taken.Addr().String(): ok,
-	}, func(context.Context) {}); err == nil {
+	}, nil, func(context.Context) {}); err == nil {
 		t.Fatal("a taken address was served")
 	}
 	again, err := net.Listen("tcp", address)

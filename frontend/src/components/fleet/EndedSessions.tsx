@@ -7,6 +7,7 @@ import { Button } from '../ui/button'
 import { Spinner } from '../ui/spinner'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs'
 import { ArchiveControl } from './ArchiveControl'
+import { PushNote } from './PushNote'
 
 /** How many ended sessions a read asks for, and how many more each "Show more" adds. */
 export const ENDED_PAGE = 20
@@ -16,7 +17,8 @@ type View = 'open' | 'archived'
 /**
  * #11414 — the Fleet page's ended sessions, from core (the fleet server's list leaves them out):
  * the ones not archived or the archived ones, each with "Archive" or "Unarchive"
- * (`ArchiveControl`). `machineId` keeps one machine's. It reads again each time the page read the
+ * (`ArchiveControl`), and on an archived one where its files are (`PushNote`, #11410). A line counts
+ * the archived ones whose files are late, in either view. `machineId` keeps one machine's. It reads again each time the page read the
  * fleet (`readAt`) and after each change; a failed read keeps what is on screen. Core with no such
  * route shows no section.
  */
@@ -29,6 +31,13 @@ export function EndedSessions({ machineId, readAt }: { machineId: string | null;
   if (error instanceof ApiError && error.status === 404) return null
   const refused = error instanceof ApiError && (error.status === 401 || error.status === 403)
 
+  const unsent = page?.unsent ?? 0
+
+  const show = (next: View) => {
+    setView(next)
+    setLimit(ENDED_PAGE)
+    setSaid('')
+  }
   const changed = (mark: ArchiveMark) => {
     setSaid(`Session ${mark.session_id.slice(0, 8)} is ${mark.archived ? 'archived' : 'no longer archived'}.`)
     reload(mark)
@@ -44,11 +53,7 @@ export function EndedSessions({ machineId, readAt }: { machineId: string | null;
       ) : (
         <Tabs
           value={view}
-          onValueChange={(next) => {
-            setView(next as View)
-            setLimit(ENDED_PAGE)
-            setSaid('')
-          }}
+          onValueChange={(next) => show(next as View)}
         >
           <TabsList aria-label="Ended sessions to show">
             <TabsTrigger value="open">Not archived</TabsTrigger>
@@ -58,6 +63,16 @@ export function EndedSessions({ machineId, readAt }: { machineId: string | null;
             <p role="status" className="text-xs text-muted-foreground empty:hidden">
               {said}
             </p>
+            {unsent > 0 && (
+              <p className="flex flex-wrap items-center gap-x-2 text-sm text-warn">
+                {unsent === 1 ? '1 archived session has files that may be only on its machine.' : `${unsent} archived sessions have files that may be only on their machines.`}
+                {view === 'open' && (
+                  <Button type="button" variant="outline" size="xs" onClick={() => show('archived')}>
+                    Show archived
+                  </Button>
+                )}
+              </p>
+            )}
             {error && (
               <p role="alert" className="text-warn">
                 Could not read the ended sessions: {error.message}
@@ -110,6 +125,7 @@ function EndedRow({ session, onChanged }: { session: EndedSession; onChanged: (m
           {session.cwd && <span className="font-mono">, {session.cwd}</span>}
           {session.git_branch && <span className="font-mono">, {session.git_branch}</span>}
         </p>
+        <PushNote push={session.push} hostname={session.hostname} />
       </div>
       <div className="flex items-start gap-1.5">
         <span className="py-1 text-xs text-muted-foreground" title={formatFullTime(Date.parse(at))}>

@@ -271,10 +271,26 @@ func (k *Keys) Opener(id string) *KEK {
 // Python's HKDF(SHA256, length=32, salt=None, info) over the same KEK (auth/run_tokens.py,
 // auth/device_assertion.py). Nil when no KEK is held.
 func (k *Keys) Derive(info string) []byte {
-	if k == nil || k.Current == nil {
+	if k == nil {
 		return nil
 	}
-	key, err := hkdf.Key(sha256.New, k.Current.key, nil, info, KEKBytes)
+	return derive(k.Current, info)
+}
+
+// DerivePrevious is Derive from the previous KEK, so a receiver can accept what a process still
+// on that KEK signed during a rotation. Nil when no previous KEK is held.
+func (k *Keys) DerivePrevious(info string) []byte {
+	if k == nil {
+		return nil
+	}
+	return derive(k.Previous, info)
+}
+
+func derive(kek *KEK, info string) []byte {
+	if kek == nil {
+		return nil
+	}
+	key, err := hkdf.Key(sha256.New, kek.key, nil, info, KEKBytes)
 	if err != nil {
 		return nil
 	}

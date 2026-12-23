@@ -37,6 +37,7 @@ const (
 	queuesPath     = "/api/v1/label-printing/queues"
 	jobsPath       = queuesPath + "/{queue}/jobs"
 	conditionsPath = "/api/v1/label-printing/conditions"
+	failuresPath   = "/api/v1/label-printing/failures"
 )
 
 // Service is the area's routes. Server, when not nil, gives the CUPS server; nil
@@ -85,6 +86,11 @@ func (s *Service) Public() []auth.Public {
 			Pattern: "GET " + conditionsPath,
 			Route:   auth.Route{Class: "api", Template: conditionsPath},
 			Handler: http.HandlerFunc(s.serveConditions),
+		},
+		{
+			Pattern: "POST " + failuresPath,
+			Route:   auth.Route{Class: "api", Template: failuresPath},
+			Handler: http.HandlerFunc(s.serveFailure),
 		},
 	}
 }
@@ -166,8 +172,11 @@ func (s *Service) serveQueues(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) servePrint(w http.ResponseWriter, r *http.Request) {
+	a := attemptOf(r)
+	a.Begin(StepUpload)
 	doc, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxBody))
 	if err != nil {
+		s.RecordFailure(r.Context(), a, err)
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
 			problem(w, r, http.StatusRequestEntityTooLarge, "A label PDF is at most 8 MiB.", "label_too_large")
@@ -176,19 +185,24 @@ func (s *Service) servePrint(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, err)
 		return
 	}
+	a.Bytes = len(doc)
+	a.Begin(StepCheck)
 	if !bytes.HasPrefix(doc, []byte("%PDF-")) {
+		s.RecordFailure(r.Context(), a, errors.New("the body is not a PDF"))
 		problem(w, r, http.StatusUnsupportedMediaType, "The body is not a PDF.", "label_not_pdf")
 		return
 	}
 	opts, ok := options(r.URL.Query())
 	if !ok {
+		s.RecordFailure(r.Context(), a, errors.New("a job option is not valid"))
 		problem(w, r, http.StatusUnprocessableEntity,
 			"media_type is Saved, Thermal or Direct; darkness is -1 or 1 to 30; print_rate is Default or 1 to 12.",
 			"label_option_invalid")
 		return
 	}
-	_, job, err := s.send(r.Context(), r.PathValue("queue"), doc, func(Queue) Options { return opts })
+	_, job, err := s.send(r.Context(), r.PathValue("queue"), doc, a, func(Queue) Options { return opts })
 	if err != nil {
+		s.RecordFailure(r.Context(), a, err)
 		fail(w, r, err)
 		return
 	}
@@ -198,8 +212,11 @@ func (s *Service) servePrint(w http.ResponseWriter, r *http.Request) {
 }
 
 // send prints doc on queue with the options opts gives for it, once the server lists the
-// queue (ErrQueueUnknown otherwise). It answers the queue as listed and the job.
-func (s *Service) send(ctx context.Context, queue string, doc []byte, opts func(Queue) Options) (Queue, Job, error) {
+// queue (ErrQueueUnknown otherwise). It answers the queue as listed and the job, and times
+// its steps on a.
+func (s *Service) send(ctx context.Context, queue string, doc []byte, a *Attempt, opts func(Queue) Options) (Queue, Job, error) {
+	a.Queue = queue
+	a.Begin(StepQueues)
 	if !ValidQueue(queue) {
 		return Queue{}, Job{}, ErrQueueUnknown
 	}
@@ -215,6 +232,7 @@ func (s *Service) send(ctx context.Context, queue string, doc []byte, opts func(
 	if at < 0 {
 		return Queue{}, Job{}, ErrQueueUnknown
 	}
+	a.Begin(StepSend)
 	job, err := c.Print(ctx, queue, doc, opts(qs[at]))
 	if err != nil {
 		return Queue{}, Job{}, err

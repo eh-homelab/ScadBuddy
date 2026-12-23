@@ -4,7 +4,7 @@ import { expect, it, onTestFinished, vi } from 'vitest'
 import type { FleetRotation, FleetSession } from '../api/fleet'
 import { sendFleetText, spawnFleetSession } from '../api/fleetTmux'
 import { BUILDER, FLEET_ROTATIONS, FLEET_SESSIONS, LAPTOP, failNextContinue, reset as resetFleet, setFleetAbsent, setFleetRotations, setFleetSessions, setRotationsAbsent } from '../mocks/features/fleet'
-import { endFleetSession, endedSession, refuseEndedSessions, runAgain } from '../mocks/features/fleetArchive'
+import { answerPush, endFleetSession, endedSession, latePush, refuseEndedSessions, runAgain } from '../mocks/features/fleetArchive'
 import { ranFleetRescan, refuseFleetRescans } from '../mocks/features/fleetRescans'
 import { addKnownDir, ranTmuxCommand, refuseTmux, setFleetTmux, tmuxCommands } from '../mocks/features/fleetTmux'
 import { server } from '../mocks/server'
@@ -991,6 +991,32 @@ it('archives an ended session and unarchives it from the archived list (#11414)'
   await user.click(within(archived).getByRole('button', { name: `Unarchive session e1a7c0de on ${LAPTOP.hostname}` }))
   expect(await within(region).findByText('Session e1a7c0de is no longer archived.')).toBeInTheDocument()
   expect(rows(archived).map(heading)).toEqual(['0ddba115dns-cleanup'])
+})
+
+it('says where the files of an archived session are, and counts the ones that are late (#11410)', async () => {
+  const session = 'e1a7c0de-1111-4000-8000-000000000001'
+  const { user } = renderPage(<FleetPage />)
+  const region = await endedRegion()
+  const refresh = screen.getByRole('button', { name: 'Refresh' })
+  await user.click(await within(region).findByRole('button', { name: `Archive session e1a7c0de on ${LAPTOP.hostname}` }))
+  await within(region).findByText('Session e1a7c0de is archived.')
+  expect(within(region).queryByText(/may be only on its machine/)).not.toBeInTheDocument()
+
+  // No answer in time: the other view says so, and leads to the archived ones.
+  latePush(session)
+  await user.click(refresh)
+  expect(await within(region).findByText(/^1 archived session has files that may be only on its machine/)).toBeInTheDocument()
+  await user.click(within(region).getByRole('button', { name: 'Show archived' }))
+  const archived = await within(region).findByRole('list', { name: 'Archived sessions' })
+  expect(within(archived).getByText(`${LAPTOP.hostname} has not confirmed that its files were sent, so they may be only there`)).toBeInTheDocument()
+
+  answerPush(session, 5, 2)
+  await user.click(refresh)
+  expect(await within(archived).findByText(`2 of 5 files are still only on ${LAPTOP.hostname}`)).toBeInTheDocument()
+  answerPush(session, 5, 0)
+  await user.click(refresh)
+  expect(await within(archived).findByText('All 5 files are in ScadBuddy')).toBeInTheDocument()
+  await waitFor(() => expect(within(region).queryByText(/may be only on its machine/)).not.toBeInTheDocument())
 })
 
 it('lists the ended sessions of the machine picked, and says when none is left (#11414)', async () => {

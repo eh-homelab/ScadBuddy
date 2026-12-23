@@ -202,7 +202,7 @@ func file(t *testing.T, dir, name, body string, live bool, age time.Duration) di
 	_ = os.Chtimes(p, at, at)
 	st, _ := os.Stat(p)
 	return discover.File{SessionID: session, Path: name, Abs: p, Transcript: strings.HasSuffix(name, ".jsonl"),
-		Live: live, MediaType: "text/plain", Size: st.Size(), ModTime: st.ModTime()}
+		Live: live, MediaType: "text/plain", Size: st.Size(), ModTime: st.ModTime(), Ino: stampOf(st).ino}
 }
 
 func newUploader(core *fakeCore) *Uploader {
@@ -412,9 +412,9 @@ func noSleep(context.Context, time.Duration) error { return nil }
 
 // runOnce runs the upload loop over lists, then ends it.
 func runOnce(u *Uploader, lists ...[]discover.File) {
-	ch := make(chan []discover.File, len(lists))
+	ch := make(chan discover.Result, len(lists))
 	for _, l := range lists {
-		ch <- l
+		ch <- discover.Result{Files: l}
 	}
 	close(ch)
 	u.Run(context.Background(), ch)

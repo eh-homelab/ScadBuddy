@@ -1,6 +1,6 @@
 module github.com/eh-homelab/ScadBuddy/tools/go/fleetchat
 
-go 1.25.0
+go 1.27.5
 
 require github.com/modelcontextprotocol/go-sdk v1.9.1
 

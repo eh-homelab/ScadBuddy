@@ -3,8 +3,8 @@ package devices
 // The phone's photo, scan and image routes for a task (#8574, plan Task 5). A photo becomes
 // an attachment of the entity task:<id> through Python's attachment route, as the device's
 // owner; its id is what a photo field's answer takes. A scan is decoded here with the code
-// core runs for device reads and code photos, and resolved as GET /codes/{code} resolves;
-// nothing is stored. An image is the bytes of an attachment the task's context names.
+// core runs for device reads and code photos, and looked up by the finder (#9505); nothing is
+// stored. An image is the bytes of an attachment the task's context names.
 
 import (
 	"bytes"
@@ -12,7 +12,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -27,6 +26,7 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/blobstore"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/codes"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/find"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/httpx"
 )
 
@@ -256,12 +256,14 @@ func extension(mediaType string) string {
 	return "." + strings.TrimPrefix(mediaType, "image/")
 }
 
-// ScanResult is a task scan's answer: the code read, what it names, and whether the field
-// takes it.
+// ScanResult is a task scan's answer. Find is the finder's reply, every hit with why it
+// matched. Code, Resolved and Fits are the one thing the read names, and whether the field
+// takes it, for an app that draws no hits (settle).
 type ScanResult struct {
 	Code     *string         `json:"code"`
 	Resolved *codes.Resolved `json:"resolved"`
 	Fits     bool            `json:"fits"`
+	Find     *find.Reply     `json:"find"`
 }
 
 // expects is what a scan or entity field takes: its kinds and codes, none meaning any code.
@@ -363,8 +365,8 @@ func (t tagDump) texts() []string {
 }
 
 // taskScan is POST /api/v1/devices/task-scan?id=&field=: what the phone read for a scan or
-// entity field, a tag ({"tag": <dump>}) or a photo's raw bytes, decoded and resolved. It
-// answers the first code that names something, preferring one the field takes.
+// entity field, a tag ({"tag": <dump>}) or a photo's raw bytes, decoded and looked up by the
+// finder (find.go lookUp).
 func (s *Store) taskScan(r *http.Request, d Device) (any, error) {
 	ctx := r.Context()
 	t, err := s.followedTask(ctx, d, r.URL.Query().Get("id"))
@@ -379,17 +381,17 @@ func (s *Store) taskScan(r *http.Request, d Device) (any, error) {
 	if err != nil {
 		return nil, httpx.WithReason(http.StatusRequestEntityTooLarge, "A scan is too large.", "upload_too_large")
 	}
-	var texts []string
+	var read []find.CodeRef
 	var uid string
 	if sniff(body) != "" {
 		if s.Decode == nil {
 			return nil, httpx.WithReason(http.StatusServiceUnavailable, "Codes in photos are not read here.", "scan_unavailable")
 		}
-		read, failure := s.Decode(ctx, body)
+		found, failure := s.Decode(ctx, body)
 		if failure != "" {
 			return nil, invalid(failure, "The photo could not be read: send a JPEG, PNG or WebP of a code.")
 		}
-		texts = read
+		read = found
 	} else {
 		var in struct {
 			Tag *tagDump `json:"tag"`
@@ -397,84 +399,12 @@ func (s *Store) taskScan(r *http.Request, d Device) (any, error) {
 		if json.Unmarshal(body, &in) != nil || in.Tag == nil {
 			return nil, invalid("scan_invalid", "A task scan is {\"tag\": <tag dump>} or a photo's bytes.")
 		}
-		texts, uid = in.Tag.texts(), in.Tag.UID
-	}
-	var found []*codes.Resolved
-	for _, text := range texts {
-		res, err := codes.Resolve(ctx, s.Pool, strings.TrimSpace(text))
-		if err != nil {
-			return nil, err
+		for _, text := range in.Tag.texts() {
+			read = append(read, find.CodeRef{Format: "ndef", Text: text})
 		}
-		if res != nil {
-			found = append(found, res)
-		}
+		uid = in.Tag.UID
 	}
-	if len(found) == 0 && uid != "" {
-		res, err := s.spoolOfTag(ctx, uid)
-		if err != nil {
-			return nil, err
-		}
-		if res != nil {
-			found = append(found, res)
-		}
-	}
-	out := ScanResult{}
-	for _, res := range found {
-		if want.take(res) {
-			out.Resolved, out.Fits = res, true
-			break
-		}
-	}
-	if out.Resolved == nil && len(found) > 0 {
-		out.Resolved = found[0]
-	}
-	if out.Resolved != nil {
-		out.Code = &out.Resolved.Code
-	}
-	return out, nil
-}
-
-// spoolOfTag is the spool a tag of this UID is bound to now, nil for none: a Bambu spool's
-// tag holds no code, only its UID (filament_tag_uids, spools/models.py clean_tag_uid).
-func (s *Store) spoolOfTag(ctx context.Context, uid string) (*codes.Resolved, error) {
-	clean := cleanUID(uid)
-	if clean == "" {
-		return nil, nil
-	}
-	var id string
-	err := s.Pool.QueryRow(ctx, `SELECT b.spool_id::text FROM filament_tag_uids u
-		JOIN filament_tag_bindings b ON b.tag_id = u.tag_id AND b.unbound_at IS NULL
-		WHERE u.uid = $1 ORDER BY b.bound_at DESC LIMIT 1`, clean).Scan(&id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return codes.Resolve(ctx, s.Pool, "scadbuddy:spool:"+id)
-}
-
-// cleanUID is tagreads.CleanUID (spools/models.py clean_tag_uid), which this package cannot
-// import (tagreads imports it): the last 16 hex digits, upper case, a 4-byte UID with the AMS's
-// suffix, "" for none or zeros.
-func cleanUID(s string) string {
-	var b strings.Builder
-	for _, c := range strings.ToUpper(s) {
-		if strings.ContainsRune("0123456789ABCDEF", c) {
-			b.WriteRune(c)
-		}
-	}
-	digits := b.String()
-	if len(digits) > 16 {
-		digits = digits[len(digits)-16:]
-	}
-	if strings.Trim(digits, "0") == "" {
-		return ""
-	}
-	if len(digits) == 8 {
-		return digits + "00000100"
-	}
-	return digits
+	return s.lookUp(ctx, scanDefinition(t.Schema, r.URL.Query().Get("field")), want, read, uid)
 }
 
 // taskImage is GET /api/v1/devices/task-image?id=&attachment=: the bytes of an attachment
