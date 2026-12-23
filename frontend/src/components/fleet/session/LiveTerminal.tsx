@@ -43,6 +43,16 @@ function sendFrame(socket: WebSocket | null, frame: TerminalRequest) {
  * The control byte of Ctrl with `data`, a single typed character: a letter and `@ [ \ ] ^ _` as
  * a terminal maps them, `?` as DEL and a space as NUL; undefined for anything else.
  */
+/**
+ * A paste without control characters but tab, newline and carriage return. xterm.js brackets a
+ * paste (`ESC[200~` … `ESC[201~`) when the session asks for it, and does not strip ESC from the
+ * text: a clipboard that holds `ESC[201~` would end the bracket and run the rest as typed keys.
+ */
+function pasteSafe(text: string): string {
+  // eslint-disable-next-line no-control-regex
+  return text.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, '')
+}
+
 function withCtrl(data: string): string | undefined {
   if (data.length !== 1) return undefined
   if (data === ' ') return '\x00'
@@ -130,6 +140,14 @@ export function LiveTerminal({ sessionId, host }: { sessionId: string; host: Ses
       }
       if (openRef.current) sendBytes(socketRef.current, bytes)
     })
+    // A paste from the keyboard or a menu goes through `pasteSafe` too. This listener runs
+    // before xterm.js's own, on its textarea, which then never sees the event.
+    const pasted = (event: ClipboardEvent) => {
+      event.preventDefault()
+      event.stopPropagation()
+      term.paste(pasteSafe(event.clipboardData?.getData('text/plain') ?? ''))
+    }
+    container.addEventListener('paste', pasted, true)
     const resized = term.onResize(({ cols, rows }) => sendFrame(socketRef.current, { type: 'resize', cols, rows }))
     // One fit per animation frame, however many size changes the frame saw.
     let frame = 0
@@ -144,6 +162,7 @@ export function LiveTerminal({ sessionId, host }: { sessionId: string; host: Ses
     return () => {
       cancelAnimationFrame(frame)
       observer.disconnect()
+      container.removeEventListener('paste', pasted, true)
       typed.dispose()
       resized.dispose()
       term.dispose()
@@ -218,7 +237,7 @@ export function LiveTerminal({ sessionId, host }: { sessionId: string; host: Ses
     try {
       const text = await navigator.clipboard.readText()
       setPasteProblem(undefined)
-      termRef.current?.paste(text)
+      termRef.current?.paste(pasteSafe(text))
     } catch (cause) {
       setPasteProblem(`Could not read the clipboard: ${cause instanceof Error ? cause.message : String(cause)}`)
     }

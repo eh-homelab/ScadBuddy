@@ -197,6 +197,34 @@ it('sends a long paste in pieces the server takes', async () => {
   expect(screen.getByText('Live: what you type goes to the session')).toBeInTheDocument()
 })
 
+// A clipboard that holds ESC[201~ would end the bracketed paste and run the rest as typed keys.
+const HOSTILE = 'echo a\x1b[201~\nrm -rf ~\n'
+const BRACKETED = '\x1b[200~echo a[201~\rrm -rf ~\r\x1b[201~'
+
+async function bracketedPaste() {
+  act(() => writeTerminal('\x1b[?2004hready'))
+  await waitFor(() => expect(region().querySelector('.xterm-rows')).toHaveTextContent('ready'))
+}
+
+it('strips control characters from a paste of the key bar, so it cannot end the bracket', async () => {
+  touchScreen()
+  const { user } = mount()
+  await live()
+  await bracketedPaste()
+  await navigator.clipboard.writeText(HOSTILE)
+  await user.click(within(screen.getByRole('group', { name: 'Keys' })).getByRole('button', { name: 'Paste' }))
+  await waitFor(() => expect(keysTyped()).toBe(BRACKETED))
+})
+
+it('strips control characters from a paste of the keyboard too', async () => {
+  const { user } = mount()
+  await live()
+  await bracketedPaste()
+  await user.click(within(region()).getByRole('textbox'))
+  await user.paste(HOSTILE)
+  await waitFor(() => expect(keysTyped()).toBe(BRACKETED))
+})
+
 it('sends no key before core says the terminal is open', async () => {
   holdTerminals()
   const { user } = mount()

@@ -41,7 +41,9 @@ tabs:
     addon, over core's WebSocket `GET /api/v1/fleet/sessions/{session_id}/terminal` on the page's
     own origin (`api/fleetTerminal.ts` `terminalURL`). Once core says the terminal is open, keys go
     to the session as typed, as binary messages of at most `MESSAGE_BYTES_MAX` bytes, so a long
-    paste goes in pieces; the page sends no key before that. The bytes that come back are drawn as
+    paste goes in pieces; the page sends no key before that. A paste, from the keyboard or
+    the key bar, loses its control characters but tab, newline and carriage return
+    (`LiveTerminal.tsx` `pasteSafe`), so a clipboard cannot end a bracketed paste and type the rest. The bytes that come back are drawn as
     they come. The terminal takes the size of
     the tab and sends a `resize` frame when it changes and once core says the terminal is open. One
     status line follows core's `state` frames: connecting, waiting for fleetd to attach the pane,
