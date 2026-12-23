@@ -112,7 +112,7 @@ prints one line that points here and exits 0.
 | `printer-rack-usage` | Public, class `api` (`internal/rackusage`, #10307): `GET /api/v1/printers/{printer_id}/rack-usage`, what each hotend on a registry printer's rack has printed, from ScadBuddy's own stored LAN report, with no call to Bambuddy ("Printer rack usage"). Python has no handler for the path |
 | `printer-refill` | Public, class `api` (`internal/printerrefill`, #9452): `GET /api/v1/printers/{printer_id}/refill`, a registry printer's AMS auto-refill groups and whether auto-refill is on, decoded from ScadBuddy's own stored LAN report as Bambu Studio decodes it, with no call to the printer or to Bambuddy; and `PUT` of the same path, `{enabled}`, which turns a LAN-linked printer's auto-refill on or off with Bambu Studio's `print_option` command through Python's `LanCommand` workflow ("Printer auto-refill groups", "The switch"). Python has no handler for the path |
 | `entity-property-history` | Public, class `api` (`internal/entityhistory`, #8206): `GET /api/v1/entities/{ref}/properties/history` (`key`, `limit`) and `GET /api/v1/entity-kinds/{kind}/property-schema/history` (`limit`), an entity's property changes and a kind's property schema changes, newest first, from the tables `internal/history` writes ("Entity property history"). Python's handlers for the paths stay; without the area the paths go on to them |
-| `find` | Public, class `api` (`internal/find`, #9505): `POST /api/v1/find`, the finder: codes, photos and typed text in, grouped and ranked hits that say why they matched out ("The finder"). The devices area runs the same finder without this area. Python has no handler for the path |
+| `find` | Public, class `api` (`internal/find`, #9505): `POST /api/v1/find`, the finder: codes, photos and typed text in, grouped and ranked hits that say why they matched out ("The finder"). `GET /api/v1/find/definitions` and `GET`, `PUT` and `DELETE /api/v1/find/definitions/{id}`: its definitions, which a person can edit. The devices area runs the same finder without this area. Python has no handler for the path |
 | `library-search` | Public, class `api` (`internal/librarysearch`, #7336): `GET /api/v1/library/search`, the native library's files ranked by name, folder path, model and the model's tags, with typo matches by pg_trgm, filters and a cursor ("Library search"). Python has no handler for the path |
 | `filament-use-costs` | Public, class `api` (`internal/usecost`, #10757): `POST /api/v1/filament/use-costs` `{uses: [{spool, grams}]}`, 1 to `UsesMax` uses, each an SB spool's number and a plain decimal of grams, priced by `internal/costing`'s use query: `{currency, minor_exponent, total, unpriced, uses: [{spool, grams, cost_per_kg, cost, source}]}`. A number no spool has is `source` `missing`. The print dialog's footer shows the slice's cost from it. Python has no handler for the path |
 | `settings-catalogue` | Public, class `api` (`internal/settingscatalogue`, #6273): `GET /api/v1/print/settings-catalogue` (`q`, `section`, `scope`, `limit`), Bambu Studio's slicer settings at the pinned release, from the embedded `settings-catalogue.json` with no database read ("Settings catalogue"). Python has no handler for the path |
@@ -1686,7 +1686,8 @@ The body is `{definition, query?, codes?, reads?, overrides?, context?, sort?, g
 - `definition`: `task.scan`, `task.load_spool` (oldest purchase first) or `pick` (typed text only).
   A definition is data (`definition.go` `Seeds`): the client's inputs, and a handler with its
   parameters for each step, `decode`, `resolve`, `search`, `filter`, `rank`, `group`, `present` and
-  `accept`. `catalog.go` `Builtin` has every handler and its parameters.
+  `accept`. `catalog.go` `Builtin` has every handler and its parameters. A person can edit one
+  ("Definitions" below); the phone's scans run the edit too.
 - `overrides`: a use site's parameters by step, such as `{"filter": {"kinds": ["spool"]}}`.
 - `codes`: `{format, text, source, local}` each. `reads`: `{kind: "scan_image", blob: <key>}` each,
   an uploaded photo by its key. When a photo held a code, a code with `local: true` counts only if
@@ -1711,10 +1712,24 @@ archived last, then the kind's `sort`: `best`, `last_used`, `newest_purchase`, `
 bound tag or an equal value named it (never a prefix or a part of a text), else null. A section and a
 query's page hold at most `pageMax` hits (`shape.go`); `cursor` is the query's next page.
 
-422 with a reason: `definition_unknown`, `override_invalid`, `step_refused` (an input the definition
+422 with a reason: `definition_unknown`, `definition_invalid` (a stored one that no longer runs), `override_invalid`, `step_refused` (an input the definition
 refuses), `too_many_codes`, `sort_invalid`, `group_invalid`, `cursor_invalid`. 404
 `image_not_found` for a read that is no `scan_image` blob. Each step has a span `find.<step>` with
 the definition, the handler and the hit count; a code's text is in none.
+
+Definitions: `finder_definitions` has a row for each edited definition, in place of the seed of its
+id, or a definition of its own (`store.go` `Store`).
+
+| Route | What it does |
+| --- | --- |
+| `GET /api/v1/find/definitions` | `{definitions: [{id, edited, stored_invalid, definition}]}`: every seed and every row, by id |
+| `GET /api/v1/find/definitions/{id}` | One `{id, edited, stored_invalid, definition}`. `stored_invalid` is true for a row that no longer runs: `definition` is then the seed, or null for an id with no seed. 404 `definition_not_found` |
+| `PUT /api/v1/find/definitions/{id}` | Stores the body as the definition and answers it. 422 `definition_invalid`, with the reason, for one that `Check` refuses or an id that is not the path's |
+| `DELETE /api/v1/find/definitions/{id}` | Deletes the row and answers the seed; `definition` is null for an id with no seed. 404 `definition_not_found` for an id with no seed and no row |
+
+A stored definition that the catalog no longer takes is logged as an error, and its seed runs; a task's scan runs `task.scan` for one with no seed. Each
+change is a `finder_definition.changed` event (a trigger), and the history subscriber writes it to
+`finder_definition_history`.
 
 ### Code scans (#8155)
 
@@ -2298,7 +2313,7 @@ refuses a missing, bad, revoked or expired one with 401 `device_unauthorized`.
 | `POST /api/v1/devices/task-answer?id=` | device | `{answer}`, optional `Idempotency-Key` | forwarded to Python's `POST /api/v1/tasks/{id}/answer` with an `X-Scadbuddy-Device-Assertion` (label `device-answer`) and no credential; Python's reply as it is |
 | `POST /api/v1/devices/task-photo?id=&field=&source=` | device | raw JPEG, PNG or WebP | `{attachment_id}`: forwarded to Python's attachment route for `task:<id>` (label `device-photo`), or, when the photo field (`field`, else the task's one photo or file field) has `attach_to` (#9003), for that entity with `?task=<id>`: the fixed one, or the row the code `source` names when its scan field takes it (with `&source=<the resolved code>`, which Python resolves again), with the field's `role` (else `photo` for a photo field, `other` for a file field). 422 `not_a_photo`, `field_not_upload` (also with no `field` on a task of several photo or file fields where one has `attach_to`) or `attach_source_unresolved` |
 | `GET /api/v1/devices/task-photos?id=&field=&source=` | device | | #9003: `{entity, photos}`, the image attachments (`id`, `filename`, `media_type`, `role`, `created_at`) of the entity the field's `attach_to` names, newest first, at most 50. 422 `field_not_attached`, `field_not_upload` or `attach_source_unresolved` |
-| `POST /api/v1/devices/task-scan?id=&field=` | device | `{tag}` (a tag dump) or raw image bytes | `{code, resolved, fits, find}`: `find` is the finder's reply ("The finder") for the field's `expects`, by the definition the field's `x-find` names (`{"definition": "task.load_spool"}`), else `task.scan`. `code`, `resolved` and `fits` are the accepted hit, else the only thing a ScadBuddy code or a bound tag named when no other hit fits, else empty (`internal/devices/find.go` `settle`). 422 `field_not_scannable` or `scan_invalid`, 503 `scan_unavailable` |
+| `POST /api/v1/devices/task-scan?id=&field=` | device | `{tag}` (a tag dump) or raw image bytes | `{code, resolved, fits, find}`: `find` is the finder's reply ("The finder") for the field's `expects`, by the definition the field's `x-find` names (`{"definition": "task.load_spool"}`) when it reads codes, else `task.scan`. `code`, `resolved` and `fits` are the accepted hit, else the only thing a ScadBuddy code or a bound tag named when the field takes it, else, when no other hit fits, the only thing that such a code or an equal value named (`fits` false), else empty (`internal/devices/find.go` `settle`). 422 `field_not_scannable` or `scan_invalid`, 503 `scan_unavailable` |
 | `POST /api/v1/devices/find` | device | a finder's body ("The finder") | the finder's reply, as `POST /api/v1/find` answers a person. It needs no area `find` |
 | `GET /api/v1/devices/task-image?id=&attachment=&field=&source=` | device | | the bytes of an attachment an `image` block of that task names, or with `field`, one of the entity that photo field's `attach_to` names (#9003) (label `device-image`), with `nosniff`. 404 `image_not_found` |
 | `POST /api/v1/devices/task-labels?id=&block=` | device | none | #10360: prints the labels of the task's `print_labels` context block at index `block` (`{"print_labels": ["spool:<id or S-code>", "location:<id or L-code>"]}`) on the saved label queue. Core resolves each code, renders the labels with Python's `POST /api/v1/filament/labels` (`format` `pdf`, the template and fields from the settings; label `device-labels`), and sends the PDF with `labelprint.Service.PrintSaved` (above, "Label printing"). 202 `{queue, queue_name, job_id, job_state, job_state_reasons, labels}` when CUPS accepts the job. 404 `block_not_found`, 409 `labels_printing` while this process prints the same device's same block (a press again after the phone gave up waiting), 422 `label_ref_unknown` for a code that names nothing of its kind, Python's reply as it is when the render fails, the label printing problems above, and 503 `label_printing_unavailable` |

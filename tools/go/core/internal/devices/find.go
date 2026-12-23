@@ -2,7 +2,10 @@ package devices
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"net/http"
+	"slices"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/codes"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/find"
@@ -11,7 +14,7 @@ import (
 // finder is the finder over the area's pool. It needs no area find: a device's routes run it
 // themselves.
 func (s *Store) finder() find.Runner {
-	return find.Runner{Pool: s.Pool, Photo: s.Photo, Now: s.Now}
+	return find.Runner{Pool: s.Pool, Defs: find.Store{Pool: s.Pool}, Photo: s.Photo, Now: s.Now}
 }
 
 // find is POST /api/v1/devices/find: POST /api/v1/find for a paired device, for the phone's
@@ -37,6 +40,22 @@ func scanDefinition(schema map[string]any, field string) string {
 	return find.TaskScan
 }
 
+// scannable is the definition id when it reads codes and tags, else find.TaskScan: a field that
+// names no definition, a picker or a stored one that no longer runs still scans.
+func scannable(ctx context.Context, defs find.Definitions, id string) (find.Definition, error) {
+	d, ok, err := defs.Load(ctx, id)
+	if err != nil && !errors.Is(err, find.ErrCannotRun) {
+		return find.Definition{}, err
+	}
+	refuses := func(c find.StepConfig) bool { return c.Handler == find.Refuse }
+	if ok && !refuses(d.Steps.Decode) && !slices.ContainsFunc(d.Steps.Resolve, refuses) {
+		return d, nil
+	}
+	slog.WarnContext(ctx, "a task's field names a finder definition that reads no code; "+find.TaskScan+" runs", "definition", id)
+	d, _, err = defs.Load(ctx, find.TaskScan)
+	return d, err
+}
+
 // lookUp runs the finder over what a device read for a field that takes want. A read that
 // holds no code and no UID finds nothing; it never lists.
 func (s *Store) lookUp(ctx context.Context, definition string, want expects, read []find.CodeRef, uid string) (ScanResult, error) {
@@ -51,7 +70,12 @@ func (s *Store) lookUp(ctx context.Context, definition string, want expects, rea
 		}
 		return out
 	}
-	req := find.Request{Definition: definition,
+	finder := s.finder()
+	d, err := scannable(ctx, finder.Defs, definition)
+	if err != nil {
+		return ScanResult{}, err
+	}
+	req := find.Request{Definition: d.ID,
 		Overrides: map[string]map[string]any{"filter": {"kinds": texts(want.kinds), "codes": texts(want.codes)}}}
 	for _, c := range read {
 		req.Codes = append(req.Codes, find.Code{Format: c.Format, Text: c.Text})
@@ -60,7 +84,7 @@ func (s *Store) lookUp(ctx context.Context, definition string, want expects, rea
 	if uid != "" {
 		req.TagUIDs = []string{uid}
 	}
-	reply, err := s.finder().Find(ctx, req)
+	reply, err := finder.With(ctx, d, req)
 	if err != nil {
 		return ScanResult{}, err
 	}
@@ -68,7 +92,9 @@ func (s *Store) lookUp(ctx context.Context, definition string, want expects, rea
 }
 
 // settle is the reply with the one thing it names in Code, Resolved and Fits: the accepted
-// hit; else the only thing a ScadBuddy code or a bound tag named, when no other hit fits. In
+// hit; else the only thing a ScadBuddy code or a bound tag named, when the field takes it (a
+// photo may show the box's EAN too); else, when no other hit fits, the only thing that such a
+// code or an equal value named, which the field does not take, so the app can say why. In
 // every other case they are empty, so an app that reads only them never fills a field with
 // one of several.
 func (s *Store) settle(ctx context.Context, reply find.Reply) (ScanResult, error) {
@@ -86,19 +112,23 @@ func (s *Store) settle(ctx context.Context, reply find.Reply) (ScanResult, error
 			}
 		}
 	}
-	var one *find.Hit
+	var labelled, refused []find.Hit
+	fits := false
 	for _, h := range hits {
-		switch {
-		case h.Strength == find.ExactCode && one == nil:
-			one = &h
-		case h.Strength == find.ExactCode, h.Fits:
-			return out, nil
+		if h.Strength == find.ExactCode {
+			labelled = append(labelled, h)
+		} else if h.Strength == find.ExactField && !h.Fits {
+			refused = append(refused, h)
 		}
+		fits = fits || h.Fits
 	}
-	if one == nil {
-		return out, nil
+	switch {
+	case len(labelled) == 1 && (labelled[0].Fits || !fits):
+		return s.named(ctx, out, labelled[0].Code, labelled[0].Fits)
+	case len(labelled) == 0 && !fits && len(refused) == 1:
+		return s.named(ctx, out, refused[0].Code, false)
 	}
-	return s.named(ctx, out, one.Code, one.Fits)
+	return out, nil
 }
 
 // named is out with the thing of code in Code, Resolved and Fits, as GET /api/v1/codes/{code}
