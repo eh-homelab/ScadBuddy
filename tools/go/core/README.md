@@ -1697,10 +1697,10 @@ id, or a definition of its own (`store.go` `Store`).
 
 | Route | What it does |
 | --- | --- |
-| `GET /api/v1/find/definitions` | `{definitions: [{id, edited, definition}]}`: every seed and every row, by id |
-| `GET /api/v1/find/definitions/{id}` | One `{id, edited, definition}`, `definition` null for a row with no seed that no longer runs; 404 `definition_not_found` |
+| `GET /api/v1/find/definitions` | `{definitions: [{id, edited, stored_invalid, definition}]}`: every seed and every row, by id |
+| `GET /api/v1/find/definitions/{id}` | One `{id, edited, stored_invalid, definition}`. `stored_invalid` is true for a row that no longer runs: `definition` is then the seed, or null for an id with no seed. 404 `definition_not_found` |
 | `PUT /api/v1/find/definitions/{id}` | Stores the body as the definition and answers it. 422 `definition_invalid`, with the reason, for one that `Check` refuses or an id that is not the path's |
-| `DELETE /api/v1/find/definitions/{id}` | Deletes the row and answers the seed; `definition` is null for an id with no seed |
+| `DELETE /api/v1/find/definitions/{id}` | Deletes the row and answers the seed; `definition` is null for an id with no seed. 404 `definition_not_found` for an id with no seed and no row |
 
 A stored definition that the catalog no longer takes is logged as an error, and its seed runs; a task's scan runs `task.scan` for one with no seed. Each
 change is a `finder_definition.changed` event (a trigger), and the history subscriber writes it to

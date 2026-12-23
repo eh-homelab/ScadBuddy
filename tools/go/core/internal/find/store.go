@@ -43,6 +43,8 @@ type Store struct{ Pool *pgxpool.Pool }
 type Listed struct {
 	ID     string `json:"id"`
 	Edited bool   `json:"edited"`
+	// StoredInvalid is a row that does not run: the seed stands in, where there is one.
+	StoredInvalid bool `json:"stored_invalid"`
 	// Definition is null for an id with no seed: in a reset's answer, and when its row does
 	// not run.
 	Definition *Definition `json:"definition"`
@@ -99,9 +101,9 @@ func listed(ctx context.Context, id string, body []byte) Listed {
 	}
 	slog.ErrorContext(ctx, "a stored finder definition does not run", "definition", id, "error", err.Error())
 	if seed, seeded := Seeds()[id]; seeded {
-		return Listed{ID: id, Definition: &seed}
+		return Listed{ID: id, StoredInvalid: true, Definition: &seed}
 	}
-	return Listed{ID: id, Edited: true}
+	return Listed{ID: id, Edited: true, StoredInvalid: true}
 }
 
 func stored(id string, body []byte) (Definition, error) {

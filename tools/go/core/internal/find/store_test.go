@@ -222,6 +222,7 @@ func TestARowThatDoesNotRunIsListedAsItIsRead(t *testing.T) {
 		expect(t, asJSON(t, l), asJSON(t, one))
 		expect(t, l.Definition == nil, l.ID == "own")
 		expect(t, l.Edited, l.ID == "own")
+		expect(t, l.StoredInvalid, l.ID == "own" || l.ID == "pick" || l.ID == "task.scan")
 	}
 	_, err = Runner{Pool: s.pool, Defs: store}.Find(t.Context(), Request{Definition: "own", Query: "blue"})
 	expect(t, reason(t, err), "definition_invalid")
