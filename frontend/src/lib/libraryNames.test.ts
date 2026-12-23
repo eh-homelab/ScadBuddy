@@ -6,19 +6,19 @@ describe('nameParts (#3634)', () => {
     expect(nameParts('tfic-creeper-keychain (ScadBuddy).3mf')).toEqual({
       stem: 'tfic-creeper-keychain',
       extension: '3mf',
-      scadbuddy: true,
       copy: null,
     })
-    expect(nameParts('tfic-creeper-keychain (ScadBuddy) (2).3mf')).toMatchObject({ scadbuddy: true, copy: 2 })
+    expect(nameParts('tfic-creeper-keychain (ScadBuddy) (2).3mf')).toMatchObject({
+      stem: 'tfic-creeper-keychain',
+      copy: 2,
+    })
     expect(nameParts('tfic-creeper-keychain (ScadBuddy).gcode.3mf')).toMatchObject({
       stem: 'tfic-creeper-keychain',
       extension: 'gcode.3mf',
-      scadbuddy: true,
     })
     expect(nameParts('AMS_2_Pro_Rear_Desiccant_Box_-_PETG(2).3mf')).toMatchObject({
       stem: 'AMS_2_Pro_Rear_Desiccant_Box_-_PETG',
       copy: 2,
-      scadbuddy: false,
     })
   })
 

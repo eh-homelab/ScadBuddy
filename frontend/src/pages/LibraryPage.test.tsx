@@ -549,7 +549,7 @@ describe('LibraryPage', () => {
     expect(screen.queryByTestId('library-print-89')).toBeNull()
   })
 
-  it("shows a name whole on two lines, with ScadBuddy's suffixes and a slice as badges (#3634)", async () => {
+  it("shows a name whole on two lines, with a copy's number and a slice as badges (#3634)", async () => {
     const copy = 'tfic-creeper-keychain-long (ScadBuddy) (2).3mf'
     const sliced = 'tfic-creeper-keychain-long (ScadBuddy).gcode.3mf'
     server.use(
@@ -569,7 +569,7 @@ describe('LibraryPage', () => {
     renderPage(<LibraryPage />, { route: '/library' })
     const card = await screen.findByTestId('library-file-7001')
     expect(within(card).getByTestId('library-name-7001')).toHaveTextContent(/^tfic-creeper-keychain-long$/)
-    expect(within(card).getByText('ScadBuddy copy')).toBeInTheDocument()
+    expect(within(card).queryByText(/ScadBuddy/)).toBeNull()
     expect(within(card).getByText('Copy 2')).toBeInTheDocument()
     expect(within(card).getByTestId('library-name-7001')).toHaveAttribute('data-filename', copy)
     const slicedCard = screen.getByTestId('library-file-7002')
