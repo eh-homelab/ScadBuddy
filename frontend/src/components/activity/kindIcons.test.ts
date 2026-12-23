@@ -7,6 +7,7 @@ describe('kindIcon', () => {
     ['render', BoxIcon],
     ['arrange', BoxIcon],
     ['print_run', PrinterIcon],
+    ['label_print', PrinterIcon],
     ['print_auto_import', DownloadIcon],
     ['inventory.adjust', PackageIcon],
     ['agent.plugin_package_install', SparklesIcon],

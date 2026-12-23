@@ -50,6 +50,11 @@ type Row struct {
 	// Principal is the attribution's principal ("browser" when the operation names none).
 	Principal        string
 	Session, ViaTool *string
+	// Facets is the JSON text of the kind's facets, "" for none. Source is the row's source,
+	// "" for ai_operations.
+	Facets, Source string
+	// KeepExisting leaves a row that is already there as it is.
+	KeepExisting bool
 	// FlowRun is the attribution's flow run (index.py Attribution.flow_run, #11073). An
 	// ai_operations row records none, so operationRow leaves it nil.
 	FlowRun *string
@@ -139,11 +144,21 @@ func Traceparent(ctx context.Context) *string {
 	return &traceparent
 }
 
+// Write stores row in tx, as upsert does. It answers false when the row there was kept.
+func Write(ctx context.Context, tx pgx.Tx, row *Row) (bool, error) { return upsert(ctx, tx, row) }
+
 // upsert is upsert_in's write, not a repair's, under a savepoint. The row keeps the trace
 // of its first write, as upsert_in does. A row whose attribution names a flow run takes
 // that run's own row (index.py FLOW_RUN_PREFIX) as its parent, which a later write keeps
 // (#11115).
 func upsert(ctx context.Context, tx pgx.Tx, row *Row) (written bool, err error) {
+	facets, source := row.Facets, row.Source
+	if facets == "" {
+		facets = "{}"
+	}
+	if source == "" {
+		source = "ai_operations"
+	}
 	err = pgx.BeginFunc(ctx, tx, func(sp pgx.Tx) error {
 		// The event log's lock before the row (#3221).
 		if _, err := sp.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, eventLogLock); err != nil {
@@ -152,7 +167,7 @@ func upsert(ctx context.Context, tx pgx.Tx, row *Row) (written bool, err error) 
 		var principal *string
 		err := sp.QueryRow(ctx, `INSERT INTO activity (id, kind, subject, status, title, parent_id,
 			facets, detail, source, source_id, workflow_id, run_id, traceparent, finished_at)
-			VALUES ($1, $2, $3, $4, $5, NULL, '{}', $6::jsonb, 'ai_operations', $7, $8, $9, $11,
+			VALUES ($1, $2, $3, $4, $5, NULL, $12::jsonb, $6::jsonb, $13, $7, $8, $9, $11,
 			CASE WHEN $10::boolean THEN now() END)
 			ON CONFLICT (id) DO UPDATE SET kind = EXCLUDED.kind, subject = EXCLUDED.subject,
 			status = EXCLUDED.status, title = EXCLUDED.title,
@@ -162,12 +177,13 @@ func upsert(ctx context.Context, tx pgx.Tx, row *Row) (written bool, err error) 
 			run_id = EXCLUDED.run_id, traceparent = coalesce(activity.traceparent, EXCLUDED.traceparent),
 			updated_at = now(),
 			finished_at = CASE WHEN $10::boolean THEN coalesce(activity.finished_at, now()) END
-			WHERE activity.finished_at IS NULL OR EXCLUDED.finished_at IS NOT NULL
+			WHERE NOT $14::boolean AND (activity.finished_at IS NULL OR EXCLUDED.finished_at IS NOT NULL)
 			RETURNING principal`,
 			row.ID, row.Kind, row.Subject, row.Status, row.Title, row.Detail, row.SourceID,
-			row.WorkflowID, row.RunID, finished[row.Status], Traceparent(ctx)).Scan(&principal)
+			row.WorkflowID, row.RunID, finished[row.Status], Traceparent(ctx),
+			facets, source, row.KeepExisting).Scan(&principal)
 		if errors.Is(err, pgx.ErrNoRows) {
-			// A late or retried write would have reopened a finished row.
+			// A late or retried write would have reopened a finished row, or KeepExisting kept it.
 			return nil
 		}
 		if err != nil {

@@ -4,11 +4,13 @@ package devices
 // {"print_labels": ["spool:S-36", "location:<id>", ...]} names the labels. Core renders them
 // with Python's labels route, as the device's owner, and sends the PDF to the saved label
 // queue with the saved job options (labelprint.Service.PrintSaved), as the Labels page's
-// "Print to label printer" does. Nothing is stored.
+// "Print to label printer" does. Only a failed print is stored (labelprint.RecordFailure).
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -36,7 +38,9 @@ var uuidRef = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-
 type LabelPrinter interface {
 	// CheckSaved is ErrNoQueue, or the saved options' refusal, before anything renders.
 	CheckSaved(ctx context.Context) error
-	PrintSaved(ctx context.Context, doc []byte) (labelprint.Sent, error)
+	PrintSaved(ctx context.Context, doc []byte, a *labelprint.Attempt) (labelprint.Sent, error)
+	// RecordFailure keeps a print that failed before PrintSaved, which records its own.
+	RecordFailure(ctx context.Context, a *labelprint.Attempt, cause error)
 }
 
 // labelsSent is the answer of task-labels: the job, and how many labels it holds.
@@ -84,18 +88,24 @@ func (s *Store) taskLabels(r *http.Request, d Device) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	a := labelprint.NewAttempt(labelprint.SourcePhone, len(refs))
+	a.Principal = d.Owner
+	a.Begin(labelprint.StepRender)
 	reply, err := s.python(r, d, t.ID, RouteLabels, http.MethodPost, "/api/v1/filament/labels",
 		"application/json", body)
 	if err != nil {
+		s.Labels.RecordFailure(r.Context(), a, err)
 		return nil, err
 	}
 	if reply.Status != http.StatusOK {
+		s.Labels.RecordFailure(r.Context(), a, fmt.Errorf("the labels route answered HTTP %d", reply.Status))
 		return reply, nil
 	}
 	if !strings.HasPrefix(reply.MediaType, "application/pdf") {
+		s.Labels.RecordFailure(r.Context(), a, errors.New("the labels did not render as a PDF"))
 		return nil, httpx.WithReason(http.StatusBadGateway, "The labels did not render as a PDF.", "labels_not_pdf")
 	}
-	sent, err := s.Labels.PrintSaved(r.Context(), reply.Body)
+	sent, err := s.Labels.PrintSaved(r.Context(), reply.Body, a)
 	if err != nil {
 		return nil, labelprint.ProblemOf(r, err)
 	}

@@ -1587,6 +1587,7 @@ or none. A bad value is no server (502). A request never names a server.
 | `GET /api/v1/label-printing/queues` | none | `{queues}`, in CUPS's order. A queue is `{name, info, make_and_model, state, state_reasons, state_message, accepting, media, width_mm, height_mm}`; the size comes from `media`, or is null |
 | `POST /api/v1/label-printing/queues/{queue}/jobs?media_type=&darkness=&print_rate=` | the PDF's bytes, at most 8 MiB | 202 `{queue, job_id, job_state, job_state_reasons}` when CUPS accepts the job, not when the label prints. `media_type` is `Saved`, `Thermal` or `Direct`; `darkness` `-1` or `1` to `30`; `print_rate` `Default` or `1` to `12`. A missing value or the default sends no attribute |
 | `GET /api/v1/label-printing/conditions` | none | `{conditions}`, the open conditions of the label queues and printers, oldest first (#9037, below). A condition is `{queue, kind, detail, since}`. Python has no such route |
+| `POST /api/v1/label-printing/failures` | `{attempt, queue, labels, steps: [{step, ms}], error}` | 204. The browser's report of a print that failed (below) |
 
 The queue name must be 1 to 127 of `[A-Za-z0-9_-]` and in the list that CUPS gives, before core
 prints. The list times out after 5 s and the print after 30 s. Core follows no redirect, uses no
@@ -1601,6 +1602,7 @@ the caller's kind, never the document.
 | 422 `label_queue_unknown` | the name is malformed or not in CUPS's list, or CUPS answers `client-error-not-found` |
 | 502 `label_server_unreachable` | no server (a bad stored value), or CUPS does not answer, times out, or answers bytes that are not IPP |
 | 502 `label_print_refused` | CUPS answers another error status, to the queue list too; `detail` is its `status-message` (at most 300 characters) and `ipp_status` the status code |
+| 422 `label_failure_invalid` | a failure report with a bad attempt id, queue, count or step |
 | 409 `label_queue_unset` | `PrintSaved` only: no queue is saved |
 | 409 `label_options_invalid` | `PrintSaved` only: the saved job options break the rules of the print route's query |
 
@@ -1638,6 +1640,26 @@ or `since`.
 CUPS's list as the print route does, and sends the options only to a queue whose
 `make_and_model` is `Zebra ZPL Label Printer`, as the Labels page does. `ProblemOf` maps its
 errors and the print route's to the problems above.
+
+A failed print is kept as one failed `activity` row of kind `label_print`, id
+`label_print:<attempt>` (`failures.go`). Its `detail.request` holds `labels`, `queue`, `bytes`,
+`source`, `failed_step` and `steps`, each step with its `ms`; its `detail.error.detail` the error.
+
+| Step | What is timed |
+|---|---|
+| `render` | the labels PDF, from Python's labels route |
+| `upload` | core reads the PDF from the request |
+| `check` | the PDF and the job options |
+| `list_queues` | the server setting and the queue list |
+| `send` | the `Print-Job` |
+| `print_request` | in a browser's report: the whole print request |
+
+Core records what it sees fail, also when the caller has gone. The web adds the headers
+`X-ScadBuddy-Label-Attempt`, `X-ScadBuddy-Label-Count` and `X-ScadBuddy-Label-Render-Ms` to a
+print for this record; a missing or bad one refuses nothing. After a failure the web also sends
+the report, for a PDF that did not build or a proxy that gave up. A report never replaces a row
+that is there, and core's own record replaces a report. A record that cannot be written is
+logged, and the print's answer stays the same.
 
 CUPS owns the size check, the order of the jobs and the retries.
 
