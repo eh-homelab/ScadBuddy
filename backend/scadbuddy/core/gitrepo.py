@@ -545,7 +545,10 @@ class GitRepo:
         if not git_dir.is_dir():
             return
         self.revalidate()
-        refs = [git_dir / "HEAD.lock", *sorted((git_dir / "refs" / "heads").glob("*.lock"))]
+        # No commit takes `packed-refs.lock`, but a killed `gc` leaves it, and every later
+        # `gc` then fails on it.
+        refs = [git_dir / "HEAD.lock", git_dir / "packed-refs.lock"]
+        refs += sorted((git_dir / "refs" / "heads").glob("*.lock"))
         limits = {git_dir / "index.lock": DEAD_LOCK_SECONDS}
         limits.update(dict.fromkeys(refs, DEAD_REF_LOCK_SECONDS))
         for path, dead_after in limits.items():

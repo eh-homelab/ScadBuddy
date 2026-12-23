@@ -10,6 +10,7 @@ import time
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -139,18 +140,25 @@ def slow(tmp_path: Path) -> GitRepo:
     return made
 
 
-def test_a_git_past_its_deadline_takes_its_lock_file_with_it(slow: GitRepo) -> None:
+def test_a_git_past_its_deadline_takes_its_lock_file_with_it(
+    slow: GitRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Killed outright, as `subprocess.run` does, `git add` leaves `index.lock`, and no
     replica writes to the repository again."""
     write(slow, "a/f.slow", "one\n")
-    slow.timeout = 1.0
-    with pytest.raises(GitTimeoutError):
+    run = slow._run
+
+    def short_add(*args: str, **kwargs: Any) -> Any:
+        # The deadline of the `add` only: a loaded runner may not reach it otherwise.
+        return run(*args, **{"timeout": 1.0, **kwargs} if args[0] == "add" else kwargs)
+
+    monkeypatch.setattr(slow, "_run", short_add)
+    with pytest.raises(GitTimeoutError, match="git add"):
         slow.commit("Add a", "a")
     assert not (slow.root / ".git/index.lock").exists()
 
     (slow.root / "a/f.slow").unlink()
     write(slow, "a/f.txt", "one\n")
-    slow.timeout = 30.0
     assert slow.commit("Add a", "a") is not None
 
 
@@ -193,6 +201,21 @@ def test_a_dead_ref_lock_is_removed_too(repo: GitRepo, name: str) -> None:
     _aged(lock, DEAD_REF_LOCK_SECONDS + 5)
     assert repo.commit("Add a", "a") is not None
     assert not lock.exists()
+
+
+def test_a_killed_gcs_lock_is_removed_so_the_next_one_packs(repo: GitRepo) -> None:
+    write(repo, "a/f.txt", "one\n")
+    repo.commit("Add a", "a")
+    lock = repo.root / ".git/packed-refs.lock"
+    lock.touch()
+    _aged(lock, DEAD_REF_LOCK_SECONDS + 5)
+    with pytest.raises(GitError, match=r"packed-refs\.lock"):
+        repo.maintain(loose_objects=1)
+
+    write(repo, "a/f.txt", "two\n")
+    assert repo.commit("Edit a", "a") is not None
+    assert not lock.exists()
+    assert repo.maintain(loose_objects=1)
 
 
 def test_a_lock_is_never_dead_within_twice_the_git_timeout(repo: GitRepo) -> None:
