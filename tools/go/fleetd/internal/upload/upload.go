@@ -435,6 +435,7 @@ func (u *Uploader) newer(ctx context.Context) error {
 	start := u.now()
 	u.fullAt, u.unsendable = scan.FullAt, scan.Unsendable
 	u.list(scan.Files)
+	u.prune(u.files)
 	var first []discover.File
 	for _, f := range u.files {
 		if u.first(f) && key(f.SessionID, f.Path) != u.sending {
@@ -949,8 +950,9 @@ func (u *Uploader) send(ctx context.Context, f discover.File, b registry.Begin, 
 			return err
 		}
 		if !ahead {
-			// A newer scan's live commits in the pause put the next one off again.
-			for wait := u.nextCommit.Sub(u.now()); wait > 0; wait = u.nextCommit.Sub(u.now()) {
+			// Waited once: a newer scan's live commits in the pause put nextCommit off again, and
+			// a session that keeps writing would hold this one back for good.
+			if wait := u.nextCommit.Sub(u.now()); wait > 0 {
 				if err := u.pause(ctx, wait); err != nil {
 					return err
 				}
