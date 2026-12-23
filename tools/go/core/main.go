@@ -56,6 +56,7 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/events"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/fetchgrants"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/filamentpresets"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/find"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/fleet"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/forget"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/front"
@@ -818,7 +819,14 @@ type publicAreas func(pool *pgxpool.Pool, keys *seal.Keys) map[string][]auth.Pub
 // Area print-recordings is not among them either: its playlists sign through the router's
 // Temporal (#7329), so newRouter adds its routes itself, as it does area printer-refill's,
 // whose switch starts LanCommand on the router's Temporal (#9452).
-var publicPackages = []publicAreas{scan.PublicAreas, customers.PublicAreas, printgroups.PublicAreas, rackusage.PublicAreas, librarysearch.PublicAreas, usecost.PublicAreas, settingscatalogue.PublicAreas, cameralive.PublicAreas, entityhistory.PublicAreas, observability.PublicAreas}
+var publicPackages = []publicAreas{scan.PublicAreas, findAreas, customers.PublicAreas, printgroups.PublicAreas, rackusage.PublicAreas, librarysearch.PublicAreas, usecost.PublicAreas, settingscatalogue.PublicAreas, cameralive.PublicAreas, entityhistory.PublicAreas, observability.PublicAreas}
+
+// findAreas is area find (#9505): the finder over the pool, with area scan's decode of a
+// stored photo (package find cannot import scan, which imports devices, which imports find).
+func findAreas(pool *pgxpool.Pool, keys *seal.Keys) map[string][]auth.Public {
+	photos := scan.New(pool, blobstore.New(pool, keys, os.LookupEnv, nil))
+	return map[string][]auth.Public{find.Area: find.Runner{Pool: pool, Photo: photos.CodesIn}.Public()}
+}
 
 // namedAreas are the areas that newRouter's switch names in a case of their own.
 var namedAreas = []string{
@@ -1331,6 +1339,7 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			store := devices.New(pool, keys, blobs, env)
 			store.Upstream = next
 			store.Decode = scanCodes
+			store.Photo = scan.New(pool, blobs).CodesIn
 			// A task's Print label (#10360): the saved queue, whether or not the area
 			// label-printing is named.
 			store.Labels = labelprint.New(pool, tel)
@@ -1427,14 +1436,14 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 	return handler, nil
 }
 
-// scanCodes is the code texts a photo holds, for a device's task scan (devices.Store.Decode).
-func scanCodes(ctx context.Context, body []byte) ([]string, string) {
-	found, failure := scan.Codes(ctx, body)
-	texts := make([]string, 0, len(found))
-	for _, c := range found {
-		texts = append(texts, c.Text)
+// scanCodes is the codes a photo holds, for a device's task scan (devices.Store.Decode).
+func scanCodes(ctx context.Context, body []byte) ([]find.CodeRef, string) {
+	read, failure := scan.Codes(ctx, body)
+	refs := make([]find.CodeRef, 0, len(read))
+	for _, c := range read {
+		refs = append(refs, find.CodeRef{Format: c.Format, Text: c.Text})
 	}
-	return texts, failure
+	return refs, failure
 }
 
 // publicFront serves a request from the public routes only where its path is canonical and
