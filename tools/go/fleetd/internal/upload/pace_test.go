@@ -508,3 +508,41 @@ func TestANewerScansLiveFailureEndsThePass(t *testing.T) {
 		t.Fatalf("the backfill went on: begins %v", core.begun)
 	}
 }
+
+// Live commits of a newer scan count for the backfill's cap, also those made while a backfill
+// commit waits for its turn.
+func TestANewerScansCommitsPutOffTheBackfills(t *testing.T) {
+	core := newCore()
+	u := newUploader(core)
+	at, _ := clocked(u, core)
+	start := *at
+	u.o.CommitsPerMinute, u.o.BackfillTurn = 1, time.Hour
+	dir := t.TempDir()
+	old := []discover.File{file(t, dir, "uploads/a.txt", "a", false, time.Hour), file(t, dir, "uploads/b.txt", "b", false, time.Hour)}
+	scanned(u, start.Add(30*time.Second), append([]discover.File{file(t, dir, "uploads/live.txt", "live", true, 0)}, old...)...)
+	if err := u.Pass(context.Background(), old); err != nil {
+		t.Fatal(err)
+	}
+	if d := at.Sub(start); len(core.commits) != 3 || d < 90*time.Second {
+		t.Fatalf("commits %v, the last after %v", core.commits, d)
+	}
+}
+
+// A newer scan can list the file that the backfill is sending as a live session's: it is not
+// sent beside itself, but at the next pass.
+func TestANewerScanLeavesTheFileUnderWay(t *testing.T) {
+	core := newCore()
+	u := newUploader(core)
+	at, _ := clocked(u, core)
+	u.o.Rate, u.o.BackfillTurn = 1, time.Hour
+	old := file(t, t.TempDir(), "transcript.jsonl", "{\"a\":1}\n", false, time.Hour)
+	live := old
+	live.Live = true
+	scanned(u, at.Add(time.Second), live)
+	if err := u.Pass(context.Background(), []discover.File{old}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(core.begun, []string{old.Path}) || !u.loaded {
+		t.Fatalf("begins %v, loaded %v", core.begun, u.loaded)
+	}
+}

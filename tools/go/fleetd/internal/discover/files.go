@@ -177,8 +177,10 @@ func (s *Scanner) Scan(ctx context.Context) Result {
 	if s.fullNext.Swap(false) || s.lastFull.IsZero() || now.Sub(s.lastFull) >= s.o.FullEvery {
 		s.full()
 		s.lastFull = now
+	} else {
+		s.justEnded(live)
 	}
-	s.justEnded(live)
+	s.live = make(map[string]place, len(live))
 	liveIDs := make(map[string]bool, len(live))
 	var liveRows []Row
 	var files []File
@@ -351,11 +353,10 @@ func endedRow(id string, p place, h head) Row {
 }
 
 // justEnded reads the sessions that were live at the last scan and are not in live again, as
-// ended ones, and starts the next scan's s.live. The last full scan is from before their end: it
+// ended ones. The last full scan is from before their end: it
 // has their files as they were then, and no row of a session that began after it.
 func (s *Scanner) justEnded(live []Row) {
 	was := s.live
-	s.live = make(map[string]place, len(live))
 	for _, r := range live {
 		delete(was, r.SessionID)
 	}

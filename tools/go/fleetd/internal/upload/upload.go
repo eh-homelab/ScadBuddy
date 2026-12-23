@@ -162,8 +162,10 @@ type Uploader struct {
 	// The pass's own: files is what it lists, of the newest scan it took (list, newer); an ended
 	// session's file that changed after recent goes with the live ones; turn is when its backfill
 	// ends; failed is the first failure of a live file, which the pass answers; stopped is what
-	// ends the pass from within a wait of the backfill.
+	// ends the pass from within a wait of the backfill; sending is the key of the backfill's file
+	// that is under way, which newer leaves to the next pass.
 	files           []discover.File
+	sending         string
 	recent, turn    time.Time
 	failed, stopped error
 	// calm is when the backfill may write to core again after a slow or overloaded answer
@@ -435,7 +437,7 @@ func (u *Uploader) newer(ctx context.Context) error {
 	u.list(scan.Files)
 	var first []discover.File
 	for _, f := range u.files {
-		if u.first(f) {
+		if u.first(f) && key(f.SessionID, f.Path) != u.sending {
 			first = append(first, f)
 		}
 	}
@@ -475,6 +477,10 @@ func (u *Uploader) one(ctx context.Context, f discover.File) error {
 	}
 	if at, ok := u.refused[k]; ok && !f.Live && u.now().Sub(at) < refusedWait {
 		return nil
+	}
+	if !u.first(f) {
+		u.sending = k
+		defer func() { u.sending = "" }()
 	}
 	var st stamp
 	var err error
@@ -943,7 +949,8 @@ func (u *Uploader) send(ctx context.Context, f discover.File, b registry.Begin, 
 			return err
 		}
 		if !ahead {
-			if wait := u.nextCommit.Sub(u.now()); wait > 0 {
+			// A newer scan's live commits in the pause put the next one off again.
+			for wait := u.nextCommit.Sub(u.now()); wait > 0; wait = u.nextCommit.Sub(u.now()) {
 				if err := u.pause(ctx, wait); err != nil {
 					return err
 				}
