@@ -621,6 +621,11 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             " on the text. The audit keeps each text's length and hash, never the text. Off, the"
             " API refuses every send.",
         ),
+        "fleet_tmux_terminal": SettingDoc(
+            "Live terminals in the browser",
+            "A person may open a live terminal on a fleet session's tmux window from the session"
+            " page. It types every key into the session, as at the machine. Off by default.",
+        ),
         "fleet_tmux_any_person": SettingDoc(
             "Let anyone use any fleet machine's tmux",
             "On, every person signed in may start or type into tmux sessions on any fleet machine."

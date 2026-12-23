@@ -36,6 +36,7 @@ const dirsOf = (machineId: string) => {
 
 let spawn = false
 let send = false
+let terminal = false
 let refuse = false
 let anonymous = false
 let paneSessions = new Set([PANE_SESSION])
@@ -51,6 +52,7 @@ let captureViews = new Set<string>()
 export function reset() {
   spawn = false
   send = false
+  terminal = false
   refuse = false
   anonymous = false
   paneSessions = new Set([PANE_SESSION])
@@ -81,9 +83,10 @@ export function paneCaptureViews(): string[] {
   return [...captureViews]
 }
 
-export function setFleetTmux(on: { spawn?: boolean; send?: boolean }) {
+export function setFleetTmux(on: { spawn?: boolean; send?: boolean; terminal?: boolean }) {
   spawn = on.spawn ?? spawn
   send = on.send ?? send
+  terminal = on.terminal ?? terminal
 }
 
 export function refuseTmux() {
@@ -166,6 +169,7 @@ export const handlers = [
     const answer: FleetTmux = {
       spawn,
       send,
+      terminal,
       commandable: refuse ? [] : [...machineIds],
       machines: [...machineIds].map((id) => ({ machine_id: id, dirs: dirsOf(id) })),
       panes: [...paneSessions].map((sessionId, index) => ({ machine_id: LAPTOP.id, session_id: sessionId, pane: `%${index + 4}` })),
