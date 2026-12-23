@@ -42,6 +42,15 @@ fresh; sed -i 's/^FROM debian:\(.*\)@sha256:[0-9a-f]* AS cups$/FROM debian:\1@sh
 fresh; sed -i 's/^\(FROM .*\) AS mediamtx$/\1 AS mediamtx\n# edit/' "$work/repo/Dockerfile"
 cmp -s "$repo/Dockerfile" "$work/repo/Dockerfile" && fail "the mediamtx edit changed nothing"
 [ "$(hash)" = "$base" ] || fail "an edit of another stage moves the hash"
+# The comment above the next FROM describes the next stage.
+fresh; sed -i 's/^\(FROM .* AS mediamtx\)$/# edit\n\n\1/' "$work/repo/Dockerfile"
+cmp -s "$repo/Dockerfile" "$work/repo/Dockerfile" && fail "the mediamtx header edit changed nothing"
+[ "$(hash)" = "$base" ] || fail "an edit of the next stage's header comment moves the hash"
+fresh; sed -i 's/^EXPOSE 8631$/EXPOSE 8632/' "$work/repo/Dockerfile"
+[ "$(hash)" != "$base" ] || fail "an edit of a cups instruction does not move the hash"
+# A COPY over several lines is refused, never hashed without its files.
+fresh; sed -i 's#^COPY deploy/cups/start.sh #COPY deploy/cups/start.sh \\\n  #' "$work/repo/Dockerfile"
+hash >/dev/null 2>&1 && fail "a COPY over several lines, but a hash"
 fresh; sed -i 's/ AS cups$/ AS printing/' "$work/repo/Dockerfile"
 hash >/dev/null 2>&1 && fail "no cups stage, but a hash"
 fresh; rm "$work/repo/deploy/cups/zebra"

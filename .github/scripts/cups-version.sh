@@ -5,8 +5,8 @@
 # published version. build-image.yml's `cups` job runs it; Renovate in
 # eh-homelab/clusters reads the tags to move the pin there.
 #
-# The inputs are the Dockerfile's `cups` stage (its text, so the Debian base digest too)
-# and each file that stage copies from the repo. Their sha256 is the image label
+# The inputs are the instructions of the Dockerfile's `cups` stage (the Debian base digest
+# too, comments not) and each file that stage copies from the repo. Their sha256 is the image label
 # `io.scadbuddy.cups.inputs`; a build whose hash differs from the newest version's
 # label takes the next N.
 #
@@ -35,7 +35,9 @@ inside = False
 for line in (root / "Dockerfile").read_text().splitlines():
     if re.match(r"^FROM\s", line, re.IGNORECASE):
         inside = re.search(r"\sAS\s+cups\s*$", line, re.IGNORECASE) is not None
-    if inside:
+    # No comments: the lines above the next FROM describe the next stage, and a comment
+    # changes nothing in the image.
+    if inside and line.strip() and not line.lstrip().startswith("#"):
         block.append(line)
 if not block:
     sys.exit("cups-version: the Dockerfile has no stage cups")
