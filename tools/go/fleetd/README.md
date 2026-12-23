@@ -262,7 +262,8 @@ Paths are relative to the session, as core keeps them (core's README, "A session
 | `paste-cache/<hash>.txt` | `<config dir>/paste-cache/<hash>.txt` when `<config dir>/history.jsonl` names it for the session (an entry's `sessionId` and the `contentHash` of each value in its `pastedContents`); a transcript names no paste, so a paste no history entry names is not uploaded. A paste several sessions used goes up once: under the one of them core already holds it under, else under the first of them the history names that fleetd has a row of |
 | `scratchpad/…`, `tasks/…` | `<tmp root>/<project slug>/<session>/scratchpad/` and `tasks/` |
 
-It never uploads `<config dir>/file-history/`. In the walked dirs it follows no symlink and
+It never uploads `<config dir>/file-history/`, or a dir named `node_modules` in a walked dir, at
+any depth: installed packages are not the session's own files. In the walked dirs it follows no symlink and
 reads nothing outside the dir, at most 8 levels deep. A walked dir (`uploads/<session>`,
 `scratchpad`, `tasks`) and each dir above it under `<config dir>/uploads/` or the tmp root
 (`uploads/` itself, `<project slug>`, `<session>`) must be a dir and not a symlink, or it

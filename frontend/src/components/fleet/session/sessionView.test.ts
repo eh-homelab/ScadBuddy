@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { SessionEvent } from '../../../api/fleetSession'
-import { githubRepo, groupTouches, isTextFile, lineDiff, threadOf } from './sessionView'
+import { githubRepo, groupTouches, isPackageFile, isTextFile, lineDiff, threadOf } from './sessionView'
 
 describe('githubRepo', () => {
   it('reads owner/repo from each form of a GitHub remote', () => {
@@ -76,5 +76,14 @@ describe('isTextFile', () => {
     expect(isTextFile({ path: 'tasks/x.output', media_type: 'text/plain' })).toBe(true)
     expect(isTextFile({ path: 'paste-cache/abc', media_type: 'application/json' })).toBe(true)
     expect(isTextFile({ path: 'uploads/a.png', media_type: 'image/png' })).toBe(false)
+  })
+})
+
+describe('isPackageFile', () => {
+  it('is a file under a node_modules dir at any depth', () => {
+    expect(isPackageFile({ path: 'scratchpad/node_modules/left-pad/index.js' })).toBe(true)
+    expect(isPackageFile({ path: 'scratchpad/app/node_modules/x.js' })).toBe(true)
+    expect(isPackageFile({ path: 'scratchpad/node_modules' })).toBe(false)
+    expect(isPackageFile({ path: 'scratchpad/my_node_modules/x.js' })).toBe(false)
   })
 })
