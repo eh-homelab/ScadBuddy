@@ -176,6 +176,33 @@ func TestAPushWithoutFilesAndAPushThatIsOver(t *testing.T) {
 	}
 }
 
+// A session that ran again and was archived again has a new push: fleetd answers that one, once a
+// scan from after it lists the files the new run wrote, and never the push it replaced.
+func TestASecondArchiveIsAnsweredForItself(t *testing.T) {
+	core, u, at, _ := newPushCore(t)
+	core.pushes = []registry.Push{{ID: 1, SessionID: session}}
+	core.refuse = map[string]bool{"uploads/a.txt": true}
+	dir := t.TempDir()
+	a := file(t, dir, "uploads/a.txt", "a", false, time.Hour)
+	pass(t, u, a)
+	if core.last() != (answered{1, 1, 1}) {
+		t.Fatalf("answers %v", core.answers)
+	}
+	*at = at.Add(refusedWait)
+	u.fullAt = *at
+	core.refuse, core.pushes = nil, []registry.Push{{ID: 2, SessionID: session}}
+	pass(t, u, a)
+	if len(core.answers) != 1 {
+		t.Fatalf("answered %v from a scan before the second archive", core.answers)
+	}
+	*at = at.Add(time.Second)
+	u.fullAt = *at
+	pass(t, u, a, file(t, dir, "uploads/b.txt", "b", false, time.Hour))
+	if len(core.answers) != 2 || core.last() != (answered{2, 2, 0}) {
+		t.Fatalf("answers %v", core.answers)
+	}
+}
+
 // A new archive cuts the backfill's turn short, so its files wait for no turn to end.
 func TestAnArchiveCutsTheBackfillShort(t *testing.T) {
 	core, u, _, _ := newPushCore(t)

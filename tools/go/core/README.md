@@ -978,7 +978,8 @@ it writes a row of `fleet_archive_pushes` in place of the session's earlier one.
 `GET …/fleet-rotator/machines/{machine_id}/archive-pushes?after=&limit=` (`{pushes: [{id, session_id}], more}`,
 the archived sessions whose files are not all sent) and answers
 `PUT …/archive-pushes/{push_id} {files, unsent}`: how many files the session has on the machine and
-how many of them core does not hold. A push whose mark was cleared, or that a new archive replaced,
+how many of them core does not hold. A session whose uploads the retention deleted after that answer
+is not listed, so fleetd does not send them again. A push whose mark was cleared, or that a new archive replaced,
 is 404 `unknown-push`. Where a push stands is `push: {asked_at, answered_at, files, unsent}` in the
 archive's answer, in `GET …/fleet-rotator/machines/{machine_id}/sessions/{session_id}/archived`
 (what `fleetd archive` waits for), on an archived row of the ended sessions and on a host of the

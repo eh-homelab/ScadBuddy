@@ -118,3 +118,26 @@ func TestAMachineAnswersItsOwnPushes(t *testing.T) {
 	}
 	expect(t, f.rotator("GET", pushesPath+"?limit=0", "").status, 422)
 }
+
+// A file fleetd cannot send keeps a push open. Once the retention deletes the session's uploads
+// the push is not listed, so fleetd does not send them again; a machine that has not answered
+// yet is still asked, and so is one whose session is archived again.
+func TestASweepEndsAnAnsweredPush(t *testing.T) {
+	f := newFilesAPI(t)
+	own := onMachine + f.session + "/archived"
+	expect(t, f.rotator("PUT", onMachine+f.session, endedBody).status, 200)
+	expect(t, f.rotator("PUT", own, `{"archived": true}`).status, 200)
+	sweep := func() {
+		f.sql(`INSERT INTO fleet_swept_sessions (session_id) VALUES ($1::uuid)
+			ON CONFLICT (session_id) DO UPDATE SET swept_at = now()`, f.session)
+	}
+	sweep()
+	expect(t, len(f.pushAsks("")), 1)
+	expect(t, f.answerPush(f.pushAsks("")[0], 3, 1).status, 200)
+	expect(t, len(f.pushAsks("")), 1)
+	sweep()
+	expect(t, len(f.pushAsks("")), 0)
+	expect(t, f.rotator("GET", own, "").body["push"].(map[string]any)["unsent"], 1.0)
+	expect(t, f.rotator("PUT", own, `{"archived": true}`).status, 200)
+	expect(t, len(f.pushAsks("")), 1)
+}

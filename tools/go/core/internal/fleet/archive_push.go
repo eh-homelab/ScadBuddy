@@ -140,7 +140,9 @@ func unsentPushes(ctx context.Context, pool *pgxpool.Pool, principal, machineID 
 //	PUT …/fleet-rotator/machines/{machine_id}/archive-pushes/{push_id} {files, unsent}
 //
 // The GET answers {pushes: [{id, session_id}], more}: the machine's archived sessions whose files
-// are not all sent, by id after `after`. The PUT records fleetd's answer; a push that an
+// are not all sent, by id after `after`. It leaves out a session the retention swept after
+// fleetd's last answer: a file fleetd cannot send keeps a push open, and fleetd would send the
+// session's deleted uploads again. The PUT records fleetd's answer; a push that an
 // unarchive or a new archive ended is 404 unknown-push.
 func PushRoutes(pool *pgxpool.Pool) []crud.Route {
 	return []crud.Route{
@@ -186,6 +188,8 @@ func pushes(r *http.Request, p crud.Params, pool *pgxpool.Pool) (any, error) {
 		rows, err := tx.Query(ctx, `SELECT p.id, p.session_id::text FROM fleet_archive_pushes p
 			JOIN fleet_session_hosts h USING (session_id, machine_id)
 			WHERE p.machine_id = $1 AND p.id > $2 AND p.unsent IS DISTINCT FROM 0 AND h.archived_at IS NOT NULL
+				AND NOT EXISTS (SELECT 1 FROM fleet_swept_sessions w
+					WHERE w.session_id = p.session_id AND w.swept_at > p.answered_at)
 			ORDER BY p.id LIMIT $3`, machineID, after, limit+1)
 		if err != nil {
 			return err
