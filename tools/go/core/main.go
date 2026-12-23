@@ -350,16 +350,19 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	hub := bus.NewHub(pool, tel.Meter())
 	stream := &streams{hub: hub, env: env}
 	options = append(options, withStreams(stream))
-	// One process's live terminals (#11247), which both routers serve, and its relay to core's
-	// other pods.
+	// One process's live terminals (#11247), which the main port's and the CRUD port's routers
+	// serve, and its relay to core's other pods.
 	terminals, relay, relayListen, err := liveTerminals(pool, keys, env, fleetLoginsArea)
 	if err != nil {
 		return err
 	}
 	options = append(options, withTerminals(terminals))
 	go func() {
-		// A stream never ends by itself: end them all first, so the servers can drain.
+		// A stream never ends by itself: end them all first, so the servers can drain. The
+		// servers' drain does not wait for a live terminal's WebSocket: each ends now with
+		// restarting, and the flush below waits for their ends' records.
 		<-ctx.Done()
+		terminals.Stop()
 		hub.Close()
 	}()
 	if cameraSigner != nil {
@@ -618,6 +621,11 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 		slog.Warn("SCADBUDDY_TEMPORAL_ADDRESS is unset: a person's continue answers 503")
 	}
 	return serve(ctx, servers, tlsFor, func(drain context.Context) {
+		// serve also ends when a server fails while ctx is live: stop the terminals here too.
+		terminals.Stop()
+		if err := terminals.Wait(drain); err != nil {
+			slog.Warn("a live terminal's end was not recorded before the shutdown's deadline", "error", err.Error())
+		}
 		for _, stop := range stopWorkers {
 			stop(drain)
 		}
@@ -771,8 +779,9 @@ const (
 // liveTerminals are the process's live terminals and, when it serves them (served: the area
 // fleet-logins) with SCADBUDDY_CORE_RELAY_LISTEN and SCADBUDDY_CORE_RELAY_ADDR both set, its relay
 // and the relay's listen address. With neither, the terminals are one pod's (a terminal whose
-// halves are on two pods closes with relay-off); one without the other, or a relay without the
-// KEK it signs with, stops the start.
+// control socket is on another pod closes with relay-off, and one whose stream reaches another
+// pod with machine-offline); one without the other, or a relay without the KEK it signs with,
+// stops the start.
 func liveTerminals(pool *pgxpool.Pool, keys *seal.Keys, env func(string) string, served bool) (*fleet.Terminals, *fleet.PodRelay, string, error) {
 	terminals := fleet.NewTerminals(pool, nil, origins.FromEnv(pool, env))
 	listen, addr := env(relayListenVariable), env(relayAddrVariable)

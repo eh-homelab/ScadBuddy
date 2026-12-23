@@ -14,6 +14,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/fleet"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/origins"
 )
 
 // A live terminal on a session's tmux window (#11247; spec 2026-12-21-fleet-live-terminal-design
@@ -624,4 +625,119 @@ func TestTerminalBrowserFramesChecked(t *testing.T) {
 		}
 		l.waitFor(`SELECT count(*) FROM fleet_terminals WHERE closed_at IS NULL`, 0)
 	}
+}
+
+func TestTerminalSweepAuditsTheRowsItCloses(t *testing.T) {
+	l, s := newTerminals(t)
+	f := l.fleetd()
+	// A dead pod's two rows of bob's: the next open closes them, each with its close audit.
+	l.openTerminalRows(2, machineID, bob, time.Hour)
+	b, _, _ := l.joined(f, l.cookie, s)
+	expect(t, l.count(`SELECT count(*) FROM ai_audit WHERE action = 'fleet.tmux-terminal'
+		AND principal_id = $1 AND principal_label = $1
+		AND detail::jsonb @> '{"phase":"close","reason":"closed","bytes_in":null,"bytes_out":null}'
+		AND detail::jsonb->>'machine_id' = $2
+		AND detail::jsonb->>'terminal_id' IN (SELECT id::text FROM fleet_terminals WHERE browser_pod = 'another-pod')`,
+		bob, machineID), 2)
+	expect(t, l.count(`SELECT count(*) FROM ai_audit WHERE action = 'fleet.tmux-terminal' AND principal_id = $1`, alice), 1)
+	_ = b.Close(websocket.StatusNormalClosure, "")
+}
+
+func TestTerminalIdleCountsOnlyTheBrowsersBytes(t *testing.T) {
+	t.Cleanup(fleet.SetTerminalIdle(300 * time.Millisecond))
+	l, s := newTerminals(t)
+	f := l.fleetd()
+	b := l.openTerminal(l.cookie, s)
+	expect(t, readState(t, b)["state"], "connecting")
+	open := f.next()
+	stream, res, err := f.dialStream(open["terminal_id"].(string), open["secret"].(string))
+	if err != nil {
+		t.Fatalf("the stream did not open: %v %v", err, res)
+	}
+	// fleetd draws every 50 ms, as tmux redraws a status line, and the browser types nothing.
+	ended := make(chan websocket.StatusCode, 1)
+	go func() {
+		for {
+			if _, _, err := stream.Read(context.Background()); err != nil {
+				ended <- websocket.CloseStatus(err)
+				return
+			}
+		}
+	}()
+	go func() {
+		for stream.Write(context.Background(), websocket.MessageBinary, []byte(".")) == nil {
+			time.Sleep(50 * time.Millisecond)
+		}
+	}()
+	expect(t, readState(t, b)["state"], "open")
+	for {
+		kind, data := readFrame(t, b)
+		if kind == websocket.MessageText {
+			var state map[string]any
+			_ = json.Unmarshal(data, &state)
+			expect(t, []any{state["type"], state["state"], state["reason"]}, []any{"state", "closed", "idle"})
+			break
+		}
+	}
+	expect(t, socketCloseOf(t, b), websocket.StatusNormalClosure)
+	expect(t, f.next(), map[string]any{"type": "close", "terminal_id": open["terminal_id"]})
+	select {
+	case <-ended:
+	case <-time.After(terminalWait):
+		t.Fatal("the stream stayed open")
+	}
+	l.waitFor(`SELECT count(*) FROM fleet_terminals WHERE id = $1 AND close_reason = 'idle'`, 1, open["terminal_id"])
+}
+
+func TestTerminalEndsWhenTheBrowserStopsAnsweringPings(t *testing.T) {
+	t.Cleanup(fleet.SetTerminalPing(100 * time.Millisecond))
+	l, s := newTerminals(t)
+	f := l.fleetd()
+	_, open, ended := l.joined(f, l.cookie, s)
+	// The browser reads nothing from here on, so it answers no ping: core ends the terminal.
+	expect(t, f.next(), map[string]any{"type": "close", "terminal_id": open["terminal_id"]})
+	select {
+	case <-ended:
+	case <-time.After(terminalWait):
+		t.Fatal("the stream stayed open")
+	}
+	l.waitFor(`SELECT count(*) FROM fleet_terminals WHERE id = $1 AND close_reason = 'closed'`, 1, open["terminal_id"])
+}
+
+func TestTerminalEndsWithRestartingWhenCoreStops(t *testing.T) {
+	l, s := newTerminals(t)
+	terms := fleet.NewTerminals(l.pool, nil, origins.FromEnv(l.pool, func(string) string { return "" }))
+	pod := l.pod(relayKeys(nil), terms)
+	f := pod.fleetd()
+	b, open, ended := pod.joined(f, l.cookie, s)
+	// A second terminal still waits for its stream.
+	waiting := pod.openTerminal(l.cookie, s)
+	expect(t, readState(t, waiting)["state"], "connecting")
+	second := f.next()
+
+	terms.Stop()
+	closedWith(t, b, "restarting")
+	closedWith(t, waiting, "restarting")
+	closes := map[any]bool{}
+	for range 2 {
+		frame := f.next()
+		expect(t, frame["type"], "close")
+		closes[frame["terminal_id"]] = true
+	}
+	expect(t, closes, map[any]bool{open["terminal_id"]: true, second["terminal_id"]: true})
+	select {
+	case <-ended:
+	case <-time.After(terminalWait):
+		t.Fatal("the stream stayed open")
+	}
+	if err := terms.Wait(waitCtx(t)); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, l.count(`SELECT count(*) FROM fleet_terminals WHERE id IN ($1, $2) AND close_reason = 'restarting'`,
+		open["terminal_id"], second["terminal_id"]), 2)
+	expect(t, l.count(`SELECT count(*) FROM ai_audit WHERE action = 'fleet.tmux-terminal'
+		AND detail::jsonb @> '{"phase":"close","reason":"restarting"}'`), 2)
+	// A browser socket after the stop ends at once, with no row.
+	closedWith(t, pod.openTerminal(l.cookie, s), "restarting")
+	expect(t, l.count(`SELECT count(*) FROM fleet_terminals`), 2)
 }

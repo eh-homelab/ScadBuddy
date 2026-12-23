@@ -941,12 +941,20 @@ while the terminal is open:
 The limits: `terminalsPerMachineMax` open terminals on one machine and `terminalsPerPersonMax`
 for one person (`too-many-terminals`); `browserMessageMax` for one message from the browser
 (close 1009, `message-too-big`) and `streamMessageMax` for one from the stream; `terminalIdle`
-with no byte either way ends the terminal (`idle`). With no stream `terminalSecretAge` after the
-open, the terminal ends with `machine-offline`.
+with no byte from the browser ends the terminal (`idle`). Bytes to the browser do not count, as
+an idle tmux client still redraws its status line (the measurement is at `terminalIdle`). With no
+stream `terminalSecretAge` after the open, the terminal ends with `machine-offline`. Core pings
+the browser's socket and the stream every `controlPing` while the terminal is open; a failed ping
+ends it.
 
 The browser's pod writes its terminal's `seen_at` at each re-check. Each open closes every open
-terminal whose row went unseen for `terminalUnseen`, with `closed`: the pod that held it is gone,
-and the row would count against the limits.
+terminal whose row went unseen for `terminalUnseen`, with `closed`, and writes its close audit
+with null byte counts: the pod that held it is gone, and the row would count against the limits.
+
+When core stops, `run` calls `Terminals.Stop` when its context ends, and again before its flush
+waits, since `http.Server.Shutdown` does not wait for a WebSocket. Each open terminal then ends as any other
+does, with `restarting`, and a browser socket that starts after it gets `restarting` at once. The
+drain waits for the ends' records within `shutdownTimeout` (`Terminals.Wait`).
 
 Across pods (spec §7.3): a pod that does not hold the machine's control socket posts the open,
 and at the end the close, to the pod that does. A pod that takes a stream for a browser on another
@@ -960,8 +968,9 @@ configure, together and with the KEK (`SCADBUDDY_SECRET_KEY_FILE`):
   `fleet_terminals.browser_pod`.
 
 Core starts the relay listener only with the area `fleet-logins`, whose routes the terminals are.
-Without both settings, core starts no relay listener, and a terminal whose halves are on two pods
-closes with `relay-off`. One setting without the other, or without the KEK, stops the start.
+Without both settings, core starts no relay listener. A terminal whose machine's control socket is
+on another pod closes with `relay-off`. One whose stream reaches another pod ends with
+`machine-offline` once `terminalSecretAge` has passed. One setting without the other, or without the KEK, stops the start.
 `main.go` `run` builds one `fleet.Terminals` for the process, which the main port's and the CRUD
 port's routers share.
 
@@ -1005,11 +1014,13 @@ and the dial of a joined stream.
 
 The audit action `fleet.tmux-terminal` records the open (`phase: open`) and the close (`phase:
 close`, the reason, the bytes each way as counts, the seconds open). Each names the terminal,
-the session, the machine and the pane, never a byte.
+the session and the machine, and (but for a swept close, whose row holds no pane) the pane;
+never a byte.
 
-The close reasons the page shows: `pane-gone`, `not-in-tmux`, `unknown-session`, `no-tmux`,
-`tmux-off`, `tmux-not-allowed`, `tmux-failed`, `machine-offline`, `idle`, `too-many-terminals`,
-`relay-off`, `signed-out`, `message-too-big`, `bad-frame` and `closed`.
+The close reasons the page shows: `pane-gone`, `not-in-tmux`, `unknown-session`,
+`unknown-machine`, `no-tmux`, `tmux-off`, `tmux-not-allowed`, `tmux-failed`, `machine-offline`,
+`idle`, `too-many-terminals`, `relay-off`, `signed-out`, `message-too-big`, `bad-frame`,
+`restarting` and `closed`.
 
 ### A session's files (#8612)
 
