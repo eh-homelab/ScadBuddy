@@ -1,0 +1,95 @@
+package crud
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/coder/websocket"
+
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/auth"
+)
+
+type fleetTokens struct{}
+
+func (fleetTokens) Token(_ context.Context, authorization string) *auth.Caller {
+	if authorization != "Bearer "+auth.TokenPrefix+"fleet" {
+		return nil
+	}
+	return &auth.Caller{TokenScope: auth.FleetScope}
+}
+
+type noService struct{}
+
+func (noService) Resolve(context.Context, string) *auth.Service { return nil }
+
+func upgradeRouter(upgrade func(http.ResponseWriter, *http.Request, Params)) *Router {
+	rt := &Router{Resolver: noService{}, Tokens: fleetTokens{}, Next: http.NotFoundHandler()}
+	rt.AddForToken("fleet-rotator", auth.FleetScope, Route{Method: "GET", Path: "/socket", Upgrade: upgrade})
+	return rt
+}
+
+func TestUpgradeRouteRefusesNoCredential(t *testing.T) {
+	called := false
+	rt := upgradeRouter(func(http.ResponseWriter, *http.Request, Params) { called = true })
+	w := httptest.NewRecorder()
+	rt.ServeHTTP(w, httptest.NewRequest("GET", Prefix+"fleet-rotator/socket", nil))
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("status %d, want 401: %s", w.Code, w.Body.String())
+	}
+	if called {
+		t.Error("Upgrade ran with no credential")
+	}
+}
+
+func TestUpgradeRouteGetsCallerAndWriter(t *testing.T) {
+	scope := ""
+	hijacker := false
+	rt := upgradeRouter(func(w http.ResponseWriter, r *http.Request, _ Params) {
+		scope = auth.CallerOf(r.Context()).TokenScope
+		_, hijacker = w.(http.Hijacker)
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		c.Close(websocket.StatusNormalClosure, "")
+	})
+	srv := httptest.NewServer(rt)
+	defer srv.Close()
+	url := "ws" + strings.TrimPrefix(srv.URL, "http") + Prefix + "fleet-rotator/socket"
+	c, _, err := websocket.Dial(context.Background(), url, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": {"Bearer " + auth.TokenPrefix + "fleet"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.CloseNow()
+	if scope != auth.FleetScope {
+		t.Errorf("token scope %q, want %q", scope, auth.FleetScope)
+	}
+	if !hijacker {
+		t.Error("Upgrade's writer is no http.Hijacker")
+	}
+}
+
+func TestAnUpgradeRouteSetsOnlyUpgradeOnAGet(t *testing.T) {
+	up := func(http.ResponseWriter, *http.Request, Params) {}
+	h := func(*http.Request, Params) (any, error) { return nil, nil }
+	for name, route := range map[string]Route{
+		"both":    {Method: "GET", Path: "/a", Handle: h, Upgrade: up},
+		"neither": {Method: "GET", Path: "/a"},
+		"post":    {Method: "POST", Path: "/a", Upgrade: up},
+		"body":    {Method: "GET", Path: "/a", Upgrade: up, MaxBody: 1},
+	} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("%s: no panic", name)
+				}
+			}()
+			(&Router{}).Add("agent", route)
+		}()
+	}
+}
