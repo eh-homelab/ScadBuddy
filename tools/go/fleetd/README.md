@@ -95,7 +95,7 @@ fleetd version
 | `--wait` | `archive` only: how long to wait for `run` to send the sessions' unsent files (see "Archive and unarchive"). Default `2m`; `0` asks once. |
 | `--state-dir` | Where the rotator and the uploads keep their files (see "What it writes"). Default `$XDG_STATE_HOME/fleetd`, else `~/.local/state/fleetd`. |
 | `--no-rotate` | Turn the rotation off. fleetd then never leases, shares or adopts a login and never writes `.credentials.json` or `.claude.json`. It still sends credential events. A lease or shared use that an earlier run holds is still written back (and a lease renewed), so the pool keeps the live refresh token. |
-| `--no-tmux` | Type nothing into tmux: no `/remote-control` after a rotation, and every spawn and send a person asks for fails with reason `tmux-off` (see "tmux sessions"). |
+| `--no-tmux` | Type nothing into tmux: no `/remote-control` after a rotation, and every spawn, send and live terminal a person asks for fails with reason `tmux-off` (see "tmux sessions"). |
 | `--pprof` | Serve Go's pprof profiles at this address (see "Profiling"). Default `$FLEETD_PPROF`; off when empty. The host must be loopback (`127.0.0.1`, `::1` or `localhost`); `run` refuses any other address and exits. |
 
 ## Archive and unarchive
@@ -668,6 +668,42 @@ many commands wait. Only when that count is above zero does fleetd list them
 
 The rescan watch reads the count, so fleetd runs no command when the rotator's state does not
 read (it logs "the rotator is off", and then that tmux commands are off for that reason). `--no-rotate` does not stop them; `--no-tmux` does.
+
+**Live terminals.** (#11247, spec `docs/superpowers/specs/2026-12-21-fleet-live-terminal-design.md`
+§7.) While core's setting `fleet_tmux_terminal` allows it, a person can type into a session's
+tmux window from the session page (core's README). fleetd holds one WebSocket to core for this,
+the control socket (`GET …/machines/{machine_id}/terminal-control`, with the token), from its
+first scan on, and dials it again after it ends: 1 s later, doubling up to 1 minute while each
+dial fails or its socket ends within a minute, and 1 s again after a socket that stayed open
+a minute or more (`internal/terminal` `Run`). It carries JSON frames only: core's `open` (a terminal id, the
+session, a one-time secret and the size) and `close`. For each `open`, fleetd:
+
+1. Finds the session's pane as a send does. It refuses a terminal id that is not a lower-case
+   UUID, and drops a second `open` of a terminal it holds.
+2. Makes the viewer session `fleet-view-<first 12 hex of the terminal id>` on the pane's tmux
+   server: it links in the session's window and holds no other, with `prefix None`,
+   `prefix2 None` and `mouse off`, so the browser cannot reach the work session's other
+   windows or tmux's prompt (`internal/terminal` `MakeViewer`). The work session's options do
+   not change, and fleetd does not zoom the pane.
+3. Runs `tmux attach-session` on the viewer in a PTY of the browser's size, with
+   `TERM=xterm-256color`, and sets `destroy-unattached on` on the viewer once it is attached
+   (`AttachArgs`), so the viewer ends with its client.
+4. Dials the terminal's stream (`GET …/machines/{machine_id}/terminals/{terminal_id}`, with the
+   token and the secret in `X-ScadBuddy-Terminal-Secret`). Binary frames are the PTY's bytes,
+   both ways. A `resize` frame resizes the PTY. A `history` frame asks for the pane's last lines
+   (at most `historyLinesMax`); fleetd answers `history` with `tmux capture-pane -p -e -J`,
+   never copy mode, keeping only the last whole lines that fit in `streamMessageMax`.
+
+A terminal that does not open is a stream that fleetd closes at once with status 4000 and the
+reason: `not-in-tmux` (no live row of the session, or its pane is not its process's),
+`pane-gone`, `no-tmux`, `tmux-failed` or, with `--no-tmux`, `tmux-off`. Core's `close`, the
+stream's end, a refused stream dial and fleetd's stop each end the terminal: fleetd kills the
+attach client and the viewer session, also when the `close` came while it made the viewer. When
+the session's window closes, the attach client exits, and fleetd closes the stream with 4000
+`pane-gone`. At start, after the first scan and unless `--no-tmux` is given, fleetd kills every `fleet-view-*` session on each
+tmux server a live session runs on, which a crash can leave behind. Log lines carry the
+terminal id and the reason; they hold no terminal bytes, history text or secret. A history
+whose capture fails is answered with an empty text, so the page does not wait for it.
 
 ## What it writes
 
