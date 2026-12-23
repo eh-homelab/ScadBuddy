@@ -696,7 +696,9 @@ def price_key(
     by slot from 0) and its filament type's preset for ``printer_model`` and the chosen
     nozzle (``presets``, by slot id; a colour pair changes the purge), the profile, the
     dialog's choices and the setup (:func:`key_setup`: the remembered setup, and a template's own
-    print settings and settings per part, #7633). A filament's book row and cost, the
+    print settings and settings per part, #7633). A ``printer_model`` other than the H2C is
+    named too, since one preset can be both printers'; the H2C's keys stay as they were
+    stored. A filament's book row and cost, the
     policy, the currency and the machine rate are not in it: :func:`priced` applies them
     at every read."""
     size = choices.nozzles[0].size
@@ -724,6 +726,8 @@ def price_key(
         "choices": choices.model_dump(mode="json"),
         "setup": dict(setup),
     }
+    if printer_model != PRINTER_MODEL:
+        body["printer_model"] = printer_model
     text = json.dumps(body, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(text.encode()).hexdigest()
 
