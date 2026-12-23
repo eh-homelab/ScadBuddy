@@ -821,10 +821,10 @@ machine; else only the person whose token registered it, 403 `tmux-not-allowed`)
   still answers, and queues nothing). The read also deletes this person's answered captures of the
   pane that another view left for `closedViewAfter`, a closed or hidden tab's, with their text. No audit
   names a capture.
-- `GET /api/v1/fleet/tmux` (class `person`): `{spawn, send, commandable, machines: [{machine_id, dirs}],
+- `GET /api/v1/fleet/tmux` (class `person`): `{spawn, send, terminal, commandable, machines: [{machine_id, dirs}],
   panes: [{machine_id, session_id, pane}], commands, remote_control: [{rotation_id, sessions}]}`,
   the machines the person may command (their token registered it, or `fleet_tmux_any_person`
-  is on), the newest commands but captures, with no text, and the last week's Remote Control
+  is on), `terminal`, whether `fleet_tmux_terminal` is on, the newest commands but captures, with no text, and the last week's Remote Control
   results.
 
 A machine holds at most `commandsWaitingMax` pending commands (409 `too-many-commands`). A
