@@ -13,11 +13,14 @@ export function RefreshControl({
   sessionId,
   machineId,
   hostname,
+  text = 'Refresh',
   onAsked,
 }: {
   sessionId: string
   machineId: string
   hostname: string
+  /** The button's words, where "Refresh" alone does not say which machine. */
+  text?: string
   onAsked: (machineId: string, push: ArchivePush | null) => void
 }) {
   const [busy, setBusy] = useState(false)
@@ -46,7 +49,7 @@ export function RefreshControl({
         className="text-muted-foreground hover:text-foreground"
       >
         {busy ? <Spinner /> : <RefreshCwIcon aria-hidden="true" />}
-        Refresh
+        {text}
       </Button>
       {error && (
         <p role="alert" className="px-2 text-xs text-warn">

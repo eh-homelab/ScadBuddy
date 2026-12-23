@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { lanFleetUrl } from '../../api/fleet'
 import { FLEET_ROTATIONS, FLEET_SESSIONS } from '../../mocks/features/fleet'
-import { credentialText, machinesOf, mergeRotations, shortVersion, sortSessions } from './fleetView'
+import { credentialText, machinesOf, mergeRotations, shortVersion } from './fleetView'
 
 const at = (protocol: string, hostname: string, port = '') => ({ protocol, hostname, port })
 
@@ -24,10 +24,6 @@ describe('the fleet view', () => {
     expect(credentialText({ id: 'c1', name: null, kind: 'oauth', last4: '9f2c' })).toBe('Unnamed login …9f2c')
     expect(credentialText({ id: 'gone', name: null, kind: '', last4: '' })).toBe('A removed login')
     expect(credentialText(null)).toBe('None reported')
-  })
-
-  it('sorts live sessions first, then by last seen', () => {
-    expect(sortSessions(FLEET_SESSIONS).map((s) => s.handle)).toEqual(['3c9bebac', 'c8b24e1d', '9a8b7c6d', null])
   })
 
   it('counts each machine’s session hosts and the live ones', () => {

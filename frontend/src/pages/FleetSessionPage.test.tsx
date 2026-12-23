@@ -482,3 +482,18 @@ it('offers no archive while the session runs (#11414)', async () => {
   expect(await screen.findByText(', live')).toBeInTheDocument()
   expect(screen.queryByRole('button', { name: /^(Una|A)rchive session/ })).not.toBeInTheDocument()
 })
+
+it('opens the tab the address names, and keeps the shown tab in the address', async () => {
+  setFleetTmux({ send: true })
+  putInTmux(FLEET_SESSION_ID)
+  const { user } = renderPage(<FleetSessionPage />, { route: `/fleet/sessions/${FLEET_SESSION_ID}?tab=terminal`, path: '/fleet/sessions/:id' })
+  expect(await screen.findByRole('tab', { name: 'Terminal' })).toHaveAttribute('aria-selected', 'true')
+  await user.click(screen.getByRole('tab', { name: 'Files' }))
+  expect(screen.getByRole('tab', { name: 'Files' })).toHaveAttribute('aria-selected', 'true')
+  expect(screen.getByRole('tab', { name: 'Terminal' })).toHaveAttribute('aria-selected', 'false')
+})
+
+it('shows Messages for a tab the address names that the page does not have', async () => {
+  renderPage(<FleetSessionPage />, { route: `/fleet/sessions/${FLEET_SESSION_ID}?tab=nope`, path: '/fleet/sessions/:id' })
+  expect(await screen.findByRole('tab', { name: 'Messages' })).toHaveAttribute('aria-selected', 'true')
+})
