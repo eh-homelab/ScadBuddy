@@ -299,7 +299,7 @@ The backend's migration files and its settings tables: `backend/CLAUDE.md`.
   change's paths (`.github/scripts/changed-paths.sh`,
   shared with `go-select`) and `select-lanes.sh` (tested by `select-lanes.test.sh`) picks
   the lanes: `backend` (`lfs-fixtures`, `backend-pytest`, and the image job's ruff and
-  mypy), `agent_durable`, `rust`
+  mypy), `backend_migrations` (`backend-migrations`, below), `agent_durable`, `rust`
   (`rust`, `slicer-image`), `image` (`profile-fetch-image`, `camera-image` and
   `cups-image`: any
   backend change, plus `frontend/` and the Go trees its live mount runs), `android` (the
@@ -310,10 +310,22 @@ The backend's migration files and its settings tables: `backend/CLAUDE.md`.
   does not need it; `CI Summary` re-derives the lanes from its own checkout, so a skip
   where the lane was needed is a failure. A push, the schedule, a dispatch,
   `ci.yml` or the selector selects every lane; the Dockerfile and `.dockerignore` select every
-  lane but `android`, which selects on `app/`, `ci.yml` and the selector only. A new cross-tree read (a test
+  lane but `android`, which selects on `app/`, `ci.yml` and the selector only. The exception is
+  `backend_migrations`, whose tests the `backend` lane holds: `ci.yml`, the selector and its own
+  scripts select it, and the others do not. A new cross-tree read (a test
   that opens a file outside its tree) needs its path in that lane's pattern; a test that
   reads a doc also needs it in `select-lanes.sh` `read_by_tests` and in `ci.yml`'s push
   `paths`, or a docs-only change skips the test (#7792).
+- A new migration of Go's own tables does not run the backend suite: when all the `backend`
+  lane has to check is files the change adds to `backend/scadbuddy/migrations/`, and
+  `.github/scripts/migrations-off-python.sh` finds that no `.py` file under `backend/`, nor a
+  `.sql` file there that is not a migration, names a table they create, index, alter or reference, `backend-migrations` runs in its place the
+  tests that read the migration list or the catalogs (`migration-tests.sh`). A statement the
+  script does not know (`DO`, a function, a trigger, a view, `INSERT`, `DROP TABLE`), a table
+  that a migration with a function, a view or a trigger names, and an edited or removed
+  migration run the whole suite; the `Detect layout` job's log says which file and why. The
+  match is by name, so Python that builds a table's name in a way the script does not see
+  (its header says which it does) is caught only by the whole suite on the push to `main`.
 - Docs-only changes: when every changed path is `docs/**/*.md`, or a `CLAUDE.md` or
   `AGENTS.md` in any directory but a `vendor/` tree (these select no lane), and none is
   in `read_by_tests` (the design spec, which `agent/test/evalScoring.test.ts` reads, and `docs/inventory-model/README.md`, which the Go proof tests read), `select-lanes.sh` prints
