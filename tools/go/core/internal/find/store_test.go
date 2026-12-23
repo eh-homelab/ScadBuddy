@@ -65,6 +65,11 @@ func TestLoadBeforeTheMigrationIsTheSeed(t *testing.T) {
 	s := newShop(t)
 	s.exec(`DROP TABLE finder_definitions`)
 	expect(t, asJSON(t, s.load(TaskScan)), asJSON(t, Seeds()[TaskScan]))
+	all, err := (Store{Pool: s.pool}).List(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect(t, len(all), len(Seeds()))
 }
 
 func TestPutThenResetGivesTheEditThenTheSeed(t *testing.T) {
@@ -197,22 +202,27 @@ func TestDefinitionRoutes(t *testing.T) {
 	}
 }
 
-// One row that cannot be read leaves the rest of the list readable.
-func TestARowThatCannotBeReadDoesNotBreakTheList(t *testing.T) {
+// The list and GET agree on a row that does not run: its seed, or no definition when it has none.
+func TestARowThatDoesNotRunIsListedAsItIsRead(t *testing.T) {
 	s := newShop(t)
-	s.exec(`INSERT INTO finder_definitions (id, body, updated_by)
-		VALUES ('pick', '{"inputs": 1}', '{"kind": "browser"}'), ('own', '{"inputs": 1}', '{"kind": "browser"}')`)
-	all, err := (Store{Pool: s.pool}).List(t.Context())
+	s.exec(`INSERT INTO finder_definitions (id, body, updated_by) VALUES
+		('pick', '{"inputs": 1}', '{"kind": "browser"}'), ('task.scan', '{}', '{"kind": "browser"}'),
+		('own', '{"inputs": 1}', '{"kind": "browser"}')`)
+	store := Store{Pool: s.pool}
+	all, err := store.List(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	expect(t, len(all), len(Seeds())+1)
 	for _, l := range all {
-		switch l.ID {
-		case "own":
-			expect(t, l.Definition == nil && l.Edited, true)
-		case Pick:
-			expect(t, asJSON(t, l.Definition), asJSON(t, Seeds()[Pick]))
+		one, err := store.get(t.Context(), l.ID)
+		if err != nil {
+			t.Fatal(err)
 		}
+		expect(t, asJSON(t, l), asJSON(t, one))
+		expect(t, l.Definition == nil, l.ID == "own")
+		expect(t, l.Edited, l.ID == "own")
 	}
+	_, err = Runner{Pool: s.pool, Defs: store}.Find(t.Context(), Request{Definition: "own", Query: "blue"})
+	expect(t, reason(t, err), "definition_invalid")
 }

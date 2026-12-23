@@ -43,52 +43,65 @@ type Store struct{ Pool *pgxpool.Pool }
 type Listed struct {
 	ID     string `json:"id"`
 	Edited bool   `json:"edited"`
-	// Definition is null for an id with no seed, in a reset's answer and in the list when its
-	// row cannot be read.
+	// Definition is null for an id with no seed: in a reset's answer, and when its row does
+	// not run.
 	Definition *Definition `json:"definition"`
 }
 
 // ErrCannotRun is a stored definition that the catalog does not take and that has no seed.
 var ErrCannotRun = errors.New("find: the stored definition does not run")
 
-// Load is the definition id: its row, else its seed, else false.
+// Load is the definition id: its row, else its seed, else false. A row with no seed that does
+// not run is ErrCannotRun.
 func (s Store) Load(ctx context.Context, id string) (Definition, bool, error) {
 	one, err := s.get(ctx, id)
 	if err != nil || one == nil {
 		return Definition{}, false, err
 	}
+	if one.Definition == nil {
+		return Definition{}, false, fmt.Errorf("%w: %q", ErrCannotRun, id)
+	}
 	return *one.Definition, true, nil
 }
 
-// get is id's row or seed, nil for neither. A row that the catalog does not take any more (a
-// release removed its handler) is logged and its seed runs, so a phone still scans.
+// noTable is a read before the API's migrations have made the table: core can start first.
+func noTable(err error) bool {
+	var pg *pgconn.PgError
+	return errors.As(err, &pg) && pg.Code == "42P01"
+}
+
+// get is id's row or seed, nil for neither.
 func (s Store) get(ctx context.Context, id string) (*Listed, error) {
-	seed, seeded := Seeds()[id]
 	var body []byte
 	err := s.Pool.QueryRow(ctx, `SELECT body FROM finder_definitions WHERE id = $1`, id).Scan(&body)
-	var pg *pgconn.PgError
-	// 42P01: core can start before the API's migrations have made the table.
-	if errors.Is(err, pgx.ErrNoRows) || errors.As(err, &pg) && pg.Code == "42P01" {
-		if !seeded {
-			return nil, nil
+	if errors.Is(err, pgx.ErrNoRows) || noTable(err) {
+		if seed, seeded := Seeds()[id]; seeded {
+			return &Listed{ID: id, Definition: &seed}, nil
 		}
-		return &Listed{ID: id, Definition: &seed}, nil
+		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
+	one := listed(ctx, id, body)
+	return &one, nil
+}
+
+// listed is the row of id. One that does not run (a release removed its handler or changed a
+// field) is logged, and its seed stands in, so a phone still scans.
+func listed(ctx context.Context, id string, body []byte) Listed {
 	d, err := stored(id, body)
 	if err == nil {
 		err = Check(d)
 	}
-	if err != nil {
-		if !seeded {
-			return nil, fmt.Errorf("%w: %q: %w", ErrCannotRun, id, err)
-		}
-		slog.ErrorContext(ctx, "a stored finder definition does not run; its seed is used", "definition", id, "error", err.Error())
-		return &Listed{ID: id, Definition: &seed}, nil
+	if err == nil {
+		return Listed{ID: id, Edited: true, Definition: &d}
 	}
-	return &Listed{ID: id, Edited: true, Definition: &d}, nil
+	slog.ErrorContext(ctx, "a stored finder definition does not run", "definition", id, "error", err.Error())
+	if seed, seeded := Seeds()[id]; seeded {
+		return Listed{ID: id, Definition: &seed}
+	}
+	return Listed{ID: id, Edited: true}
 }
 
 func stored(id string, body []byte) (Definition, error) {
@@ -98,31 +111,22 @@ func stored(id string, body []byte) (Definition, error) {
 	return d, err
 }
 
-// List is every seed's id and every row's, by id. A row is listed as it is stored; one that
-// cannot be read is logged, and its seed is listed, or its id alone.
+// List is every seed's id and every row's, by id, each as GET answers it.
 func (s Store) List(ctx context.Context) ([]Listed, error) {
 	all := map[string]Listed{}
 	for id, d := range Seeds() {
 		all[id] = Listed{ID: id, Definition: &d}
 	}
 	rows, err := s.Pool.Query(ctx, `SELECT id, body FROM finder_definitions`)
-	if err != nil {
-		return nil, err
-	}
-	var id string
-	var body []byte
-	if _, err := pgx.ForEachRow(rows, []any{&id, &body}, func() error {
-		d, err := stored(id, body)
-		if err == nil {
-			all[id] = Listed{ID: id, Edited: true, Definition: &d}
+	if err == nil {
+		var id string
+		var body []byte
+		_, err = pgx.ForEachRow(rows, []any{&id, &body}, func() error {
+			all[id] = listed(ctx, id, body)
 			return nil
-		}
-		slog.ErrorContext(ctx, "a stored finder definition cannot be read", "definition", id, "error", err.Error())
-		if _, seeded := all[id]; !seeded {
-			all[id] = Listed{ID: id, Edited: true}
-		}
-		return nil
-	}); err != nil {
+		})
+	}
+	if err != nil && !noTable(err) {
 		return nil, err
 	}
 	out := make([]Listed, 0, len(all))

@@ -1687,7 +1687,7 @@ archived last, then the kind's `sort`: `best`, `last_used`, `newest_purchase`, `
 bound tag or an equal value named it (never a prefix or a part of a text), else null. A section and a
 query's page hold at most `pageMax` hits (`shape.go`); `cursor` is the query's next page.
 
-422 with a reason: `definition_unknown`, `override_invalid`, `step_refused` (an input the definition
+422 with a reason: `definition_unknown`, `definition_invalid` (a stored one that no longer runs), `override_invalid`, `step_refused` (an input the definition
 refuses), `too_many_codes`, `sort_invalid`, `group_invalid`, `cursor_invalid`. 404
 `image_not_found` for a read that is no `scan_image` blob. Each step has a span `find.<step>` with
 the definition, the handler and the hit count; a code's text is in none.
@@ -1698,7 +1698,7 @@ id, or a definition of its own (`store.go` `Store`).
 | Route | What it does |
 | --- | --- |
 | `GET /api/v1/find/definitions` | `{definitions: [{id, edited, definition}]}`: every seed and every row, by id |
-| `GET /api/v1/find/definitions/{id}` | One `{id, edited, definition}`; 404 `definition_not_found` |
+| `GET /api/v1/find/definitions/{id}` | One `{id, edited, definition}`, `definition` null for a row with no seed that no longer runs; 404 `definition_not_found` |
 | `PUT /api/v1/find/definitions/{id}` | Stores the body as the definition and answers it. 422 `definition_invalid`, with the reason, for one that `Check` refuses or an id that is not the path's |
 | `DELETE /api/v1/find/definitions/{id}` | Deletes the row and answers the seed; `definition` is null for an id with no seed |
 

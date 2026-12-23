@@ -40,19 +40,20 @@ func scanDefinition(schema map[string]any, field string) string {
 	return find.TaskScan
 }
 
-// scannable is definition when it reads codes and tags, else find.TaskScan: a field that names
-// no definition, a picker or a stored one that no longer runs still scans.
-func scannable(ctx context.Context, defs find.Definitions, definition string) (string, error) {
-	d, ok, err := defs.Load(ctx, definition)
+// scannable is the definition id when it reads codes and tags, else find.TaskScan: a field that
+// names no definition, a picker or a stored one that no longer runs still scans.
+func scannable(ctx context.Context, defs find.Definitions, id string) (find.Definition, error) {
+	d, ok, err := defs.Load(ctx, id)
 	if err != nil && !errors.Is(err, find.ErrCannotRun) {
-		return "", err
+		return find.Definition{}, err
 	}
 	refuses := func(c find.StepConfig) bool { return c.Handler == find.Refuse }
 	if ok && !refuses(d.Steps.Decode) && !slices.ContainsFunc(d.Steps.Resolve, refuses) {
-		return definition, nil
+		return d, nil
 	}
-	slog.WarnContext(ctx, "a task's field names a finder definition that reads no code; "+find.TaskScan+" runs", "definition", definition)
-	return find.TaskScan, nil
+	slog.WarnContext(ctx, "a task's field names a finder definition that reads no code; "+find.TaskScan+" runs", "definition", id)
+	d, _, err = defs.Load(ctx, find.TaskScan)
+	return d, err
 }
 
 // lookUp runs the finder over what a device read for a field that takes want. A read that
@@ -70,11 +71,11 @@ func (s *Store) lookUp(ctx context.Context, definition string, want expects, rea
 		return out
 	}
 	finder := s.finder()
-	definition, err := scannable(ctx, finder.Defs, definition)
+	d, err := scannable(ctx, finder.Defs, definition)
 	if err != nil {
 		return ScanResult{}, err
 	}
-	req := find.Request{Definition: definition,
+	req := find.Request{Definition: d.ID,
 		Overrides: map[string]map[string]any{"filter": {"kinds": texts(want.kinds), "codes": texts(want.codes)}}}
 	for _, c := range read {
 		req.Codes = append(req.Codes, find.Code{Format: c.Format, Text: c.Text})
@@ -83,7 +84,7 @@ func (s *Store) lookUp(ctx context.Context, definition string, want expects, rea
 	if uid != "" {
 		req.TagUIDs = []string{uid}
 	}
-	reply, err := finder.Find(ctx, req)
+	reply, err := finder.With(ctx, d, req)
 	if err != nil {
 		return ScanResult{}, err
 	}
