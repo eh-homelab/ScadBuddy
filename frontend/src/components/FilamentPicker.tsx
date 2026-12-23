@@ -512,6 +512,8 @@ interface Props {
    * spool, or named one newer than the options. Bambuddy's path only.
    */
   onReread?: (slotId: number, spoolNumber: number) => void
+  /** The printer has one extruder (the H3C), so no spool feeds a left or right side. */
+  oneExtruder?: boolean
 }
 
 export function FilamentPicker({
@@ -524,6 +526,7 @@ export function FilamentPicker({
   slotExtra,
   showMissing = false,
   onReread,
+  oneExtruder = false,
 }: Props) {
   const [filters, setFilters] = useState<SpoolFilters>(NO_FILTERS)
   // The printer, file and slots a reset was pressed for: another one is a new start (#6885
@@ -588,7 +591,7 @@ export function FilamentPicker({
   )
   // #2166 — with the Filament Track Switch any spool reaches either nozzle, so which
   // inlet it rests on is not shown: ScadBuddy's nozzle plan says where each prints.
-  const showSides = !(options.track_switch ?? false)
+  const showSides = !oneExtruder && !(options.track_switch ?? false)
   const isOpen = (slotId: number) => chosenFor(slotId) === null || opened.has(slotId)
   // The filters narrow the open lists; with every slot showing only its spool they
   // would filter nothing.

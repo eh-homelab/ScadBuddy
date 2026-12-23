@@ -1567,9 +1567,11 @@ class InventoryPresets:
         return {number: self._links[number] for number in numbers if number in self._links}
 
 
-#: The SB spools a plan names, as numbers, and the read of their presets
-#: (`read_spool_presets`), both started before the plan's options are built.
-EarlyPresets = tuple[Awaitable[list[int]], Awaitable[dict[int, list[EffectivePreset]]]]
+#: The SB spools a plan names, as numbers, the printer model their presets are read for,
+#: and that read (`read_spool_presets`), all started before the plan's options are built.
+EarlyPresets = tuple[
+    Awaitable[list[int]], Awaitable[str], Awaitable[dict[int, list[EffectivePreset]]]
+]
 
 
 async def read_spool_presets(
@@ -1707,17 +1709,17 @@ async def resolve_plates(
     reads its presets the same way. ``slot_presets`` are a storefront price's filament
     types' presets, by slot id (#6574, ``resolver.resolve``), and ``slot_colours`` the
     colours a spool-less slot takes, by slot id (#6710). ``early`` is the check's
-    read of the chosen spools' presets for the H2C, started once the inventory was read
-    (#4196): awaited here in place of a new read when it read the same spools for the
-    same model, so it fails where a new read would."""
+    read of the chosen spools' presets, started once the inventory was read (#4196):
+    awaited here in place of a new read when it read the same spools for the same model,
+    so it fails where a new read would."""
     # Read once for every plate: the plan's spools are the same on every plate.
     numbers = chosen_numbers(
         ((spool.spool_id, spool.sb_number) for options in per_plate for spool in options.spools),
         plan,
     )
     spool_presets = await (
-        early[1]
-        if early is not None and model == PRINTER_MODEL and await early[0] == numbers
+        early[2]
+        if early is not None and await early[1] == model and await early[0] == numbers
         else read_spool_presets(client, numbers, choices.nozzles[0].size, presets, model)
     )
     every: list[Resolved] = []
@@ -2344,20 +2346,21 @@ async def check_print(
             asyncio.create_task(_read_named(naming, client.inventory_remain)),
         )
     )
-    # The plan's spools' presets wait only on the inventory (#4196): read once it is
-    # read, beside `prepare_run`, and awaited by the slot refusals where they read them,
+    # The plan's spools' presets wait only on the inventory and which printer it is
+    # (#4196): read beside `prepare_run`, and awaited by the slot refusals where they read them,
     # so they fail where they did. Dropped as the reads above are.
     early_tasks: list[asyncio.Task[Any]] = list(hardware or ())
     early_presets: EarlyPresets | None = None
     if reading is not None and sb_presets is not None:
         numbering = asyncio.create_task(_plan_numbers(reading, request.filament_plan))
+        modelling = asyncio.create_task(_named_model(naming))
         spool_presets = asyncio.create_task(
             _read_spool_presets_after(
-                numbering, client, request.choices.nozzles[0].size, sb_presets
+                numbering, modelling, client, request.choices.nozzles[0].size, sb_presets
             )
         )
-        early_presets = (numbering, spool_presets)
-        early_tasks += [numbering, spool_presets]
+        early_presets = (numbering, modelling, spool_presets)
+        early_tasks += [numbering, modelling, spool_presets]
     try:
         with span("print_check.prepare_run"):
             prepared = await prepare_run(
@@ -2644,12 +2647,22 @@ async def _plan_numbers(reading: Awaitable[Inventory], plan: FilamentPlan) -> li
 
 async def _read_spool_presets_after(
     numbering: Awaitable[list[int]],
+    modelling: Awaitable[str],
     client: BambuddyClient,
     size: str,
     presets: SpoolPresetSource,
 ) -> dict[int, list[EffectivePreset]]:
-    """`read_spool_presets` of the spools ``numbering`` answers."""
-    return await read_spool_presets(client, await numbering, size, presets)
+    """`read_spool_presets` of the spools ``numbering`` answers, for the model
+    ``modelling`` does."""
+    return await read_spool_presets(client, await numbering, size, presets, await modelling)
+
+
+async def _named_model(naming: Awaitable[tuple[PrinterRow | None, int | None]]) -> str:
+    """The model of the printer ``naming`` names (`_named_printer`), as the resolver
+    names it. A printer named only by its Bambuddy id is taken for the H2C: its model is
+    not known before `prepare_run` lists it, and `resolve_plates` reads again for another."""
+    named, _ = await naming
+    return resolver_model(None if named is None else named.model)
 
 
 async def _read_named[T](

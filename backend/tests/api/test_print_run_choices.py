@@ -61,6 +61,7 @@ from tests.api.test_send import (
 )
 from tests.bambuddy.conftest import recording
 from tests.support.operations import press
+from tests.support.printers import linked_printer
 from tests.support.saved_outputs import rewrite_model
 from tests.support.sb_rows import drop_app_sb_presets
 from tests.test_bambu3mf import add_plate
@@ -1441,13 +1442,8 @@ def test_a_printer_of_another_model_is_a_422_before_anything_is_sliced(
     assert not sliced.called
 
 
-@respx.mock
-def test_an_h3c_starts_no_print_through_bambuddy(client: TestClient, model: str) -> None:
-    """As over the LAN (`test_hot_path_native.py`): the check holds Print apart from
-    ``errors``, and the run is refused before anything is uploaded."""
-    output_id = prepared(client, model)
-    upload = upload_route()
-    run_routes()
+def h3c_routes() -> None:
+    """Bambuddy printer 1 as an H3C, with the recorded H2C presets as the H3C's."""
     respx.get(f"{API}/printers/").mock(
         return_value=httpx.Response(
             200, json=[{"id": 1, "name": "Workshop", "model": "H3C", "is_active": True}]
@@ -1457,6 +1453,38 @@ def test_an_h3c_starts_no_print_through_bambuddy(client: TestClient, model: str)
     respx.get(f"{API}/slicer/presets").mock(
         return_value=httpx.Response(200, json=json.loads(presets))
     )
+
+
+@respx.mock
+def test_the_check_reads_an_h3cs_spool_presets_once(client: TestClient, model: str) -> None:
+    """The read started before the plan's options are built (#4196) is for the named
+    printer's model, so the slot refusals take it and Bambuddy is not asked again."""
+    output_id = prepared(client, model)
+    upload_route()
+    run_routes()
+    h3c_routes()
+    drop_app_sb_presets(client, [5, 9])  # the plan reads their Bambuddy spools' presets
+    asked = respx.route(
+        method="GET", path__regex=r"/api/v1/inventory/spools/\d+/filament-presets"
+    ).mock(return_value=httpx.Response(200, json=[]))
+    printer = linked_printer(client, 1, model="H3C")
+
+    check = client.post(
+        f"/api/v1/print/outputs/{output_id}/check", json=run_request(printer=printer)
+    )
+
+    assert check.status_code == 200, check.text
+    assert asked.call_count == 2  # spools 5 and 9, once each
+
+
+@respx.mock
+def test_an_h3c_starts_no_print_through_bambuddy(client: TestClient, model: str) -> None:
+    """As over the LAN (`test_hot_path_native.py`): the check holds Print apart from
+    ``errors``, and the run is refused before anything is uploaded."""
+    output_id = prepared(client, model)
+    upload = upload_route()
+    run_routes()
+    h3c_routes()
     sliced = slice_routes()
     refusal = (
         "ScadBuddy can slice for Workshop, but can't start a print on a Bambu Lab H3C yet. "

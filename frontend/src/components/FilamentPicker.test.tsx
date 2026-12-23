@@ -20,12 +20,14 @@ function Harness({
   onChange,
   offeredTrays,
   showMissing,
+  oneExtruder,
 }: {
   options: FilamentOptions
   copies?: number
   onChange?: (plan: SlotChoice[]) => void
   offeredTrays?: ReadonlySet<number>
   showMissing?: boolean
+  oneExtruder?: boolean
 }) {
   const [plan, setPlan] = useState<SlotChoice[]>(options.suggested ?? [])
   return (
@@ -35,6 +37,7 @@ function Harness({
       copies={copies}
       offeredTrays={offeredTrays}
       showMissing={showMissing}
+      oneExtruder={oneExtruder}
       onChange={(next) => {
         setPlan(next)
         onChange?.(next)
@@ -86,6 +89,16 @@ describe('FilamentPicker', () => {
     expect(screen.queryByText(/spreads a multi-color print/)).toBeNull()
     // Nor does it list the mounted nozzles: nothing is judged by them.
     expect(screen.queryByText(/mounted\./)).toBeNull()
+  })
+
+  it('shows no side on a printer with one extruder, though its status names two', async () => {
+    const { user } = renderPage(<Harness options={wired} oneExtruder />)
+    await expand(user, 1)
+
+    expect(within(slot(1)).getByTestId('spool-22')).toBeEnabled()
+    expect(within(slot(1)).queryByTestId('side-9')).toBeNull()
+    expect(within(slot(1)).queryByTestId('side-22')).toBeNull()
+    expect(screen.queryByTestId('slot-side-1')).toBeNull()
   })
 
   // #2166 — with the switch any spool reaches either nozzle: the plan says where each

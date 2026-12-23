@@ -3049,6 +3049,7 @@ function PrintPickerFor({
                       offeredTrays={trays.offered}
                       gramsStale={slicedForSlots !== null && previewSlice.stale}
                       showMissing={missingShown}
+                      oneExtruder={choices?.one_extruder ?? false}
                       // #8703 — a spool restored, or made from a tag, in "Find another spool":
                       // read the choices again, and carry the plan with it in that slot.
                       onReread={(slotId, spoolNumber) => {

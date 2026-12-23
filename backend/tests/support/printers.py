@@ -31,12 +31,12 @@ def bambuddy_printer(conninfo: str, bambuddy_id: int) -> str:
     return str(row[0])
 
 
-def linked_printer(client: TestClient, bambuddy_id: int) -> str:
+def linked_printer(client: TestClient, bambuddy_id: int, *, model: str | None = None) -> str:
     """The app's registry printer that links Bambuddy printer ``bambuddy_id``, made as a
     print run makes it (`PrinterStore.ensure_bambuddy`): its id."""
     registry: Printers = getattr(client.app.state, STATE_ATTR).components.get(PRINTERS)  # type: ignore[attr-defined]
     row = registry.store.ensure_bambuddy(
-        bambuddy_id, serial=None, name=f"Printer {bambuddy_id}", model=None, by=MERGED_BY
+        bambuddy_id, serial=None, name=f"Printer {bambuddy_id}", model=model, by=MERGED_BY
     )
     return row.id
 
