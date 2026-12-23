@@ -11,7 +11,7 @@ import (
 // finder is the finder over the area's pool. It needs no area find: a device's routes run it
 // themselves.
 func (s *Store) finder() find.Runner {
-	return find.Runner{Pool: s.Pool, Photo: s.Photo, Now: s.Now}
+	return find.Runner{Pool: s.Pool, Defs: find.Store{Pool: s.Pool}, Photo: s.Photo, Now: s.Now}
 }
 
 // find is POST /api/v1/devices/find: POST /api/v1/find for a paired device, for the phone's

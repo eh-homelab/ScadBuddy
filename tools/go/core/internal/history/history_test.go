@@ -550,6 +550,21 @@ func TestSchemaEventsAreApplied(t *testing.T) {
 	}
 }
 
+// TestFinderDefinitionEventsAreApplied: an edit, a second edit and a reset are a row each.
+func TestFinderDefinitionEventsAreApplied(t *testing.T) {
+	pool := testdb.New(t)
+	write(t, pool, person, `INSERT INTO finder_definitions (id, body, updated_by) VALUES ('pick', '{"n": 1}', $1::jsonb)`, person)
+	write(t, pool, person, `UPDATE finder_definitions SET body = '{"n": 2}' WHERE id = 'pick'`)
+	write(t, pool, person, `UPDATE finder_definitions SET updated_at = now() WHERE id = 'pick'`) // no change, no event
+	write(t, pool, person, `DELETE FROM finder_definitions WHERE id = 'pick'`)
+	apply(t, pool)
+	got := scalar[[]string](t, pool, `SELECT array_agg(definition_id || ' ' || coalesce(old->>'n', '-') || ' '
+		|| coalesce(new->>'n', '-') || ' ' || (actor->>'kind') ORDER BY event_seq) FROM finder_definition_history`)
+	if want := []string{"pick - 1 browser", "pick 1 2 browser", "pick 2 - browser"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the history is %v, want %v", got, want)
+	}
+}
+
 // TestTheBackFillApplies applies the real back-fill: the migrations' schema events (with
 // changed_at, item_kind: owners and the migration's actor), on a log that keeps them.
 func TestTheBackFillApplies(t *testing.T) {

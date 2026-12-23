@@ -1,0 +1,14 @@
+{
+  "at": "2026-12-23T02:32:00.000001+00:00",
+  "id": "5b0c5f0e4f6a4b0f9a3f6f0a7f1c2d3e",
+  "new": {
+    "id": "pick"
+  },
+  "old": null,
+  "kind": "finder_definition.changed",
+  "actor": {
+    "kind": "browser"
+  },
+  "definition_id": "pick",
+  "retention_seconds": 0
+}

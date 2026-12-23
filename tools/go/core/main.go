@@ -825,7 +825,9 @@ var publicPackages = []publicAreas{scan.PublicAreas, findAreas, customers.Public
 // stored photo (package find cannot import scan, which imports devices, which imports find).
 func findAreas(pool *pgxpool.Pool, keys *seal.Keys) map[string][]auth.Public {
 	photos := scan.New(pool, blobstore.New(pool, keys, os.LookupEnv, nil))
-	return map[string][]auth.Public{find.Area: find.Runner{Pool: pool, Photo: photos.CodesIn}.Public()}
+	defs := find.Store{Pool: pool}
+	runner := find.Runner{Pool: pool, Defs: defs, Photo: photos.CodesIn}
+	return map[string][]auth.Public{find.Area: append(runner.Public(), defs.Public()...)}
 }
 
 // namedAreas are the areas that newRouter's switch names in a case of their own.

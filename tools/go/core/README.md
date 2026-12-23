@@ -112,7 +112,7 @@ prints one line that points here and exits 0.
 | `printer-rack-usage` | Public, class `api` (`internal/rackusage`, #10307): `GET /api/v1/printers/{printer_id}/rack-usage`, what each hotend on a registry printer's rack has printed, from ScadBuddy's own stored LAN report, with no call to Bambuddy ("Printer rack usage"). Python has no handler for the path |
 | `printer-refill` | Public, class `api` (`internal/printerrefill`, #9452): `GET /api/v1/printers/{printer_id}/refill`, a registry printer's AMS auto-refill groups and whether auto-refill is on, decoded from ScadBuddy's own stored LAN report as Bambu Studio decodes it, with no call to the printer or to Bambuddy; and `PUT` of the same path, `{enabled}`, which turns a LAN-linked printer's auto-refill on or off with Bambu Studio's `print_option` command through Python's `LanCommand` workflow ("Printer auto-refill groups", "The switch"). Python has no handler for the path |
 | `entity-property-history` | Public, class `api` (`internal/entityhistory`, #8206): `GET /api/v1/entities/{ref}/properties/history` (`key`, `limit`) and `GET /api/v1/entity-kinds/{kind}/property-schema/history` (`limit`), an entity's property changes and a kind's property schema changes, newest first, from the tables `internal/history` writes ("Entity property history"). Python's handlers for the paths stay; without the area the paths go on to them |
-| `find` | Public, class `api` (`internal/find`, #9505): `POST /api/v1/find`, the finder: codes, photos and typed text in, grouped and ranked hits that say why they matched out ("The finder"). The devices area runs the same finder without this area. Python has no handler for the path |
+| `find` | Public, class `api` (`internal/find`, #9505): `POST /api/v1/find`, the finder: codes, photos and typed text in, grouped and ranked hits that say why they matched out ("The finder"). `GET /api/v1/find/definitions` and `GET`, `PUT` and `DELETE /api/v1/find/definitions/{id}`: its definitions, which a person can edit. The devices area runs the same finder without this area. Python has no handler for the path |
 | `library-search` | Public, class `api` (`internal/librarysearch`, #7336): `GET /api/v1/library/search`, the native library's files ranked by name, folder path, model and the model's tags, with typo matches by pg_trgm, filters and a cursor ("Library search"). Python has no handler for the path |
 | `filament-use-costs` | Public, class `api` (`internal/usecost`, #10757): `POST /api/v1/filament/use-costs` `{uses: [{spool, grams}]}`, 1 to `UsesMax` uses, each an SB spool's number and a plain decimal of grams, priced by `internal/costing`'s use query: `{currency, minor_exponent, total, unpriced, uses: [{spool, grams, cost_per_kg, cost, source}]}`. A number no spool has is `source` `missing`. The print dialog's footer shows the slice's cost from it. Python has no handler for the path |
 | `settings-catalogue` | Public, class `api` (`internal/settingscatalogue`, #6273): `GET /api/v1/print/settings-catalogue` (`q`, `section`, `scope`, `limit`), Bambu Studio's slicer settings at the pinned release, from the embedded `settings-catalogue.json` with no database read ("Settings catalogue"). Python has no handler for the path |
@@ -1515,7 +1515,8 @@ The body is `{definition, query?, codes?, reads?, overrides?, context?, sort?, g
 - `definition`: `task.scan`, `task.load_spool` (oldest purchase first) or `pick` (typed text only).
   A definition is data (`definition.go` `Seeds`): the client's inputs, and a handler with its
   parameters for each step, `decode`, `resolve`, `search`, `filter`, `rank`, `group`, `present` and
-  `accept`. `catalog.go` `Builtin` has every handler and its parameters.
+  `accept`. `catalog.go` `Builtin` has every handler and its parameters. A person can edit one
+  ("Definitions" below); the phone's scans run the edit too.
 - `overrides`: a use site's parameters by step, such as `{"filter": {"kinds": ["spool"]}}`.
 - `codes`: `{format, text, source, local}` each. `reads`: `{kind: "scan_image", blob: <key>}` each,
   an uploaded photo by its key. When a photo held a code, a code with `local: true` counts only if
@@ -1544,6 +1545,20 @@ query's page hold at most `pageMax` hits (`shape.go`); `cursor` is the query's n
 refuses), `too_many_codes`, `sort_invalid`, `group_invalid`, `cursor_invalid`. 404
 `image_not_found` for a read that is no `scan_image` blob. Each step has a span `find.<step>` with
 the definition, the handler and the hit count; a code's text is in none.
+
+Definitions: `finder_definitions` has a row for each edited definition, in place of the seed of its
+id, or a definition of its own (`store.go` `Store`).
+
+| Route | What it does |
+| --- | --- |
+| `GET /api/v1/find/definitions` | `{definitions: [{id, edited, definition}]}`: every seed and every row, by id |
+| `GET /api/v1/find/definitions/{id}` | One `{id, edited, definition}`; 404 `definition_not_found` |
+| `PUT /api/v1/find/definitions/{id}` | Stores the body as the definition and answers it. 422 `definition_invalid`, with the reason, for one that `Check` refuses or an id that is not the path's |
+| `DELETE /api/v1/find/definitions/{id}` | Deletes the row and answers the seed; `definition` is null for an id with no seed |
+
+A stored definition that the catalog no longer takes is logged as an error, and its seed runs. Each
+change is a `finder_definition.changed` event (a trigger), and the history subscriber writes it to
+`finder_definition_history`.
 
 ### Code scans (#8155)
 
