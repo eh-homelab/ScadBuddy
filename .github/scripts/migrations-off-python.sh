@@ -11,8 +11,8 @@
 #     or a constraint, COMMENT ON. Any other statement fails (DO, a function, a trigger, a
 #     view, INSERT, DROP TABLE, RENAME, a CASCADE that is not a foreign key's), and so does
 #     text the reader does not know;
-#   - no .py file under backend/ holds the name of a table it creates, indexes, alters or
-#     references. A name in a comment counts. So does one built at run time from a prefix or a
+#   - no .py file under backend/, and no .sql file there but the migrations, holds the name of
+#     a table it creates, indexes, alters or references. A name in a comment counts. So does one built at run time from a prefix or a
 #     suffix that fits it (`f"service_credentials_{caller}"`);
 #   - no migration that defines a function, a view, a trigger, a rule or a policy names such a
 #     table: a write by Python to a table of its own can reach it through one of those.
@@ -154,7 +154,10 @@ for name in sys.argv[2:]:
         print(f"{path.name}: {why}")
         sys.exit(1)
 
-for path in sorted(backend.rglob("*.py")):
+FOLDERS = [backend / "scadbuddy" / name for name in ("migrations", "migrations_agent")]
+# The SQL Python loads from a file of its own counts as Python.
+code = [p for p in backend.rglob("*") if p.suffix in (".py", ".sql") and p.parent not in FOLDERS]
+for path in sorted(code):
     text = path.read_text(encoding="utf-8")
     words = set(re.findall(r"[a-z0-9_]+", text.lower()))
     starts = tuple(set(re.findall(r"\b([a-z][a-z0-9_]*_)(?=[{%\"'])", text)))
@@ -165,8 +168,8 @@ for path in sorted(backend.rglob("*.py")):
             print(f"{migration}: changes {t}, which {path.relative_to(root)} names")
             sys.exit(1)
 
-for folder in ("migrations", "migrations_agent"):
-    for path in sorted((backend / "scadbuddy" / folder).glob("*.sql")):
+for folder in FOLDERS:
+    for path in sorted(folder.glob("*.sql")):
         sql = re.sub(r"--[^\n]*", "", path.read_text(encoding="utf-8"))
         if DEFINES.search(sql):
             for t in sorted(changed.keys() & set(re.findall(r"[a-z0-9_]+", sql.lower()))):

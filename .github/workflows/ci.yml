@@ -2059,7 +2059,7 @@ jobs:
   #
   # A new migration that changes only tables no Python code names (a table of Go core's)
   # cannot fail a test through its tables, so `select-lanes.sh` runs this job in place of the
-  # eight `backend-pytest` shards. What such a file can still break is checked here: that it
+  # `backend-pytest` shards. What such a file can still break is checked here: that it
   # applies, after every other migration and from the states the migration tests start at, and
   # what the tests that read the migration list or the catalogs assert
   # (`.github/scripts/migration-tests.sh` finds them). `image` starts the real API on the

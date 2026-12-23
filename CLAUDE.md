@@ -318,8 +318,8 @@ The backend's migration files and its settings tables: `backend/CLAUDE.md`.
   `paths`, or a docs-only change skips the test (#7792).
 - A new migration of Go's own tables does not run the backend suite: when all the `backend`
   lane has to check is files the change adds to `backend/scadbuddy/migrations/`, and
-  `.github/scripts/migrations-off-python.sh` finds that no `.py` file under `backend/` names a
-  table they create, index, alter or reference, `backend-migrations` runs in its place the
+  `.github/scripts/migrations-off-python.sh` finds that no `.py` file under `backend/`, nor a
+  `.sql` file there that is not a migration, names a table they create, index, alter or reference, `backend-migrations` runs in its place the
   tests that read the migration list or the catalogs (`migration-tests.sh`). A statement the
   script does not know (`DO`, a function, a trigger, a view, `INSERT`, `DROP TABLE`), a table
   that a migration with a function, a view or a trigger names, and an edited or removed

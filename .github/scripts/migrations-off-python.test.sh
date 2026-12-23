@@ -8,7 +8,9 @@ trap 'rm -rf "${tmp:?}"' EXIT
 export BACKEND_ROOT="$tmp/repo"
 backend="$BACKEND_ROOT/backend"
 m=backend/scadbuddy/migrations
-mkdir -p "$backend/scadbuddy/migrations" "$backend/scadbuddy/migrations_agent" "$backend/tests/api"
+mkdir -p "$backend/scadbuddy/migrations" "$backend/scadbuddy/migrations_agent" "$backend/tests/api" \
+  "$backend/scadbuddy/crud/shared"
+echo 'SELECT id FROM loaded_from_a_file;' >"$backend/scadbuddy/crud/shared/read.sql"
 cat >"$backend/scadbuddy/store.py" <<'PY'
 """Reads `orders`. The table `noted` is named in this text only."""
 QUERY = "SELECT id FROM orders JOIN printers USING (printer_id)"
@@ -61,6 +63,7 @@ check 'changes printers' 'ALTER TABLE fleet_old ADD CONSTRAINT p FOREIGN KEY (p)
 check 'changes orders' 'CREATE TABLE fleet_new (id bigint); ALTER TABLE orders ADD COLUMN x int;'
 check 'changes only_tests_use' 'CREATE TABLE only_tests_use (id bigint);'
 check 'changes noted' 'ALTER TABLE noted ADD COLUMN x int;'
+check 'changes loaded_from_a_file' 'ALTER TABLE loaded_from_a_file ADD COLUMN x int;'
 # A name Python builds.
 check 'changes service_credentials_core' 'ALTER TABLE service_credentials_core ADD COLUMN x int;'
 check 'changes fleet_links' 'ALTER TABLE fleet_links ADD COLUMN x int;'
