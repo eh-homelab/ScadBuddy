@@ -31,7 +31,7 @@ if (after) {
     await row.getByRole('button', { name: /^Details of/ }).click()
   }))
   work.push(shot('terminal', desk, async (p) => {
-    await p.getByRole('link', { name: /^Terminal of session/ }).first().click()
+    await p.getByRole('listitem').filter({ has: p.getByRole('link', { name: 'Kafka upgrade' }) }).getByRole('link', { name: /^Terminal of/ }).click()
     await p.getByRole('tab', { name: 'Terminal' }).waitFor()
     await p.waitForTimeout(1500)
   }))
