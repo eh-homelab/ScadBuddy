@@ -3,6 +3,8 @@ module github.com/eh-homelab/ScadBuddy/tools/go/fleetd
 go 1.27.5
 
 require (
+	github.com/coder/websocket v1.8.17
+	github.com/creack/pty v1.1.24
 	github.com/eh-homelab/ScadBuddy/tools/go/claudecreds v0.0.0-00010101000000-000000000000
 	github.com/eh-homelab/ScadBuddy/tools/go/telemetry v0.0.0-00010101000000-000000000000
 	go.opentelemetry.io/otel v1.48.0
