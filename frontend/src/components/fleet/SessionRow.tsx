@@ -74,12 +74,12 @@ export function SessionRow({
   const terminal = terminalAccess(session, tmux)
 
   return (
-    <li className="flex flex-col gap-3 px-4 py-3">
+    <li className="relative flex flex-col gap-3 px-4 py-3">
       <div className="flex flex-col gap-2 lg:flex-row lg:items-start lg:gap-6">
         <div className="flex min-w-0 flex-1 gap-3">
           <span aria-hidden="true" className={cn('mt-1.5 size-2 shrink-0 rounded-full', DOT[state])} />
           <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <div className="flex min-w-0 items-baseline gap-2">
+            <div className="flex min-w-0 items-baseline gap-2 phone:pr-9">
               <h3 className="line-clamp-2 min-w-0 font-medium break-words">
                 {/* #9414 — the session's page: its messages, what it touched and its files. */}
                 <Link to={page} className={cn('underline-offset-4 hover:underline', !name && 'font-mono')}>
@@ -107,7 +107,7 @@ export function SessionRow({
             ))}
           </div>
         </div>
-        <div role="group" aria-label={`Actions on session ${label}`} className={cn(ROW_ACTIONS, 'pl-5 lg:justify-end lg:pl-0')}>
+        <div role="group" aria-label={`Actions on session ${label}`} className={cn(ROW_ACTIONS, 'pl-3 lg:shrink-0 lg:justify-end lg:pl-0 phone:-mx-2 phone:pl-0')}>
           {terminal?.open && (
             <Button asChild variant="outline" size="xs">
               <Link to={`${page}?tab=terminal`} aria-label={`Terminal of session ${label}`}>
@@ -156,10 +156,11 @@ export function SessionRow({
             aria-controls={open ? detailsId : undefined}
             aria-label={`Details of session ${label}`}
             onClick={() => setOpen(!open)}
-            className="text-muted-foreground hover:text-foreground"
+            // On a phone it is the chevron at the row's top corner, which leaves one line to the other actions.
+            className="text-muted-foreground hover:text-foreground phone:absolute phone:top-1.5 phone:right-2 phone:w-9"
           >
-            <ChevronDownIcon aria-hidden="true" className={cn('transition-transform motion-reduce:transition-none', open && 'rotate-180')} />
-            Details
+            <ChevronDownIcon aria-hidden="true" className={cn('transition-transform motion-reduce:transition-none phone:size-4', open && 'rotate-180')} />
+            <span className="phone:sr-only">Details</span>
           </Button>
         </div>
       </div>

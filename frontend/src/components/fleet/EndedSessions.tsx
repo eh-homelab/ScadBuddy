@@ -150,7 +150,7 @@ function EndedRow({
         {session.summary && <p className="line-clamp-2 pt-1 text-sm">{session.summary}</p>}
         <PushNote push={session.push} hostname={session.hostname} />
       </div>
-      <div role="group" aria-label={`Actions on session ${label}`} className={cn(ROW_ACTIONS, 'lg:justify-end')}>
+      <div role="group" aria-label={`Actions on session ${label}`} className={cn(ROW_ACTIONS, '-ml-2 lg:ml-0 lg:shrink-0 lg:justify-end')}>
         <RefreshControl sessionId={session.session_id} machineId={session.machine_id} hostname={session.hostname} onAsked={(machineId, push) => onAsked(session.session_id, machineId, push)} />
         <ArchiveControl sessionId={session.session_id} machineId={session.machine_id} hostname={session.hostname} archived={session.archived_at !== null} onChanged={onChanged} />
       </div>
