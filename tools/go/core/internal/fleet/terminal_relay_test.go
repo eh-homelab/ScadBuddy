@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -70,6 +71,9 @@ func relayCall(t *testing.T, client *http.Client, method, to, path, mac string, 
 	return res.StatusCode, nil
 }
 
+// base64URLAlphabet is base64url's alphabet, in order.
+const base64URLAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
 // signedBy is a RelayHeader value under key.
 func signedBy(key []byte, method, path, destination string, expires int64, body []byte) string {
 	return strconv.FormatInt(expires, 10) + "." +
@@ -111,6 +115,12 @@ func TestRelayRefusesBadMAC(t *testing.T) {
 	}
 	if got, err := relayCall(t, client.client, "GET", to, joinPath, mac, nil); err != nil || got != http.StatusForbidden {
 		t.Errorf("replayed: %d %v, want 403", got, err)
+	}
+	// The same MAC with another last character: a lenient decoder reads the same sum.
+	last := mac[len(mac)-1]
+	alternate := mac[:len(mac)-1] + string(base64URLAlphabet[strings.IndexByte(base64URLAlphabet, last)^1])
+	if got, err := relayCall(t, client.client, "GET", to, joinPath, alternate, nil); err != nil || got != http.StatusForbidden {
+		t.Errorf("replayed with another last character: %d %v, want 403", got, err)
 	}
 	// During a rotation, a MAC under either KEK's key passes (the client signs under the previous
 	// one; their CAs: TestRelayLeafVerifiesUnderTheKEKsCA).

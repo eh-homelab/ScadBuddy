@@ -68,8 +68,9 @@ type PodRelay struct {
 	client                     *http.Client
 
 	mu sync.Mutex
-	// seen are the MACs this pod accepted, by their expiry (unix seconds): each is accepted once.
-	seen map[string]int64
+	// seen are the MACs this pod accepted, by their decoded sum and expiry: each is accepted once,
+	// and forgotten after its expiry.
+	seen map[relaySeen]struct{}
 	// refusedLogged is when a refused call was last logged.
 	refusedLogged time.Time
 }
@@ -96,7 +97,13 @@ func NewPodRelay(keys *seal.Keys, self string, t *Terminals) (*PodRelay, error) 
 	return &PodRelay{self: self, t: t, current: current, previous: previous, signing: signing, tls: rt,
 		client: &http.Client{Transport: transport,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
-		seen: map[string]int64{}}, nil
+		seen: map[relaySeen]struct{}{}}, nil
+}
+
+// relaySeen is an accepted MAC: its decoded sum and its expiry (unix seconds).
+type relaySeen struct {
+	mac     string
+	expires int64
 }
 
 // Self is the address this pod's relay listener is reached by.
@@ -209,7 +216,7 @@ func (p *PodRelay) authentic(r *http.Request, body []byte) bool {
 	if expires < now || expires > now+int64((relayMACLife+relaySkew)/time.Second) {
 		return false
 	}
-	sum, err := base64.RawURLEncoding.DecodeString(encoded)
+	sum, err := base64.RawURLEncoding.Strict().DecodeString(encoded)
 	if err != nil {
 		return false
 	}
@@ -224,15 +231,16 @@ func (p *PodRelay) authentic(r *http.Request, body []byte) bool {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for mac, at := range p.seen {
-		if at < now {
-			delete(p.seen, mac)
+	for old := range p.seen {
+		if old.expires < now {
+			delete(p.seen, old)
 		}
 	}
-	if _, replayed := p.seen[header]; replayed {
+	seen := relaySeen{mac: string(sum), expires: expires}
+	if _, replayed := p.seen[seen]; replayed {
 		return false
 	}
-	p.seen[header] = expires
+	p.seen[seen] = struct{}{}
 	return true
 }
 
@@ -252,8 +260,13 @@ func (p *PodRelay) Handler() http.Handler {
 func (p *PodRelay) signed(next func(http.ResponseWriter, *http.Request, []byte)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, smallBodyMax))
-		if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
 			http.Error(w, "the body is too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		if err != nil {
+			http.Error(w, "the body could not be read", http.StatusBadRequest)
 			return
 		}
 		if !p.authentic(r, body) {

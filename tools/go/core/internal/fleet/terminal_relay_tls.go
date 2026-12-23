@@ -24,8 +24,8 @@ import (
 const (
 	// RelayCAInfo is the HKDF info of the seed of the relay CA's ed25519 key, derived from the KEK.
 	RelayCAInfo = "scadbuddy fleet terminal relay ca v1"
-	// relayLeafLife is how long a pod's leaf is valid. A pod lives longer than that, so it issues
-	// itself a new leaf once less than relayLeafRenew of it is left.
+	// relayLeafLife is how long a pod's leaf is valid. A pod may live longer than that, so it
+	// issues itself a new leaf once less than relayLeafRenew of it is left.
 	relayLeafLife  = 30 * 24 * time.Hour
 	relayLeafRenew = 24 * time.Hour
 )

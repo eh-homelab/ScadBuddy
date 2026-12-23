@@ -783,9 +783,12 @@ func liveTerminals(pool *pgxpool.Pool, keys *seal.Keys, env func(string) string,
 	case keys == nil:
 		return nil, nil, "", errors.New("the terminal relay signs with the KEK: " + relayListenVariable + " needs " + seal.Variable)
 	}
+	if host, port, err := net.SplitHostPort(addr); err != nil || host == "" || port == "" {
+		return nil, nil, "", errors.New(relayAddrVariable + ": the relay's address is host:port")
+	}
 	relay, err := fleet.NewPodRelay(keys, addr, terminals)
 	if err != nil {
-		return nil, nil, "", fmt.Errorf("%s: %w", relayAddrVariable, err)
+		return nil, nil, "", err
 	}
 	terminals.Relay = relay
 	return terminals, relay, listen, nil
