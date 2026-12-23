@@ -12,7 +12,7 @@ import { cn } from '@/lib/utils'
 /**
  * #9465 — the Fleet page's Chat: fleet chat's channels and a channel's messages, read from the
  * fleet server (`api/fleet.ts` `readChannels`, `readChannelMessages`) as a person, so no
- * session's cursor moves. It reads again each time the page reads the fleet (`readAt`: Refresh
+ * session's cursor moves. It reads again each time the page reads the fleet (`readAt`: "Reload list"
  * and the page's poll) and when the window gets the focus: no stream that reaches the browser
  * carries fleet chat. Every text is drawn as text; a sender whose handle the registry knows
  * links to its session page (`/fleet/sessions/:id`), and an owner/repo#n reference to GitHub.

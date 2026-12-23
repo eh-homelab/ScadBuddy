@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Link, useParams } from 'react-router'
+import { Link, useParams, useSearchParams } from 'react-router'
 import { ArrowLeftIcon } from 'lucide-react'
 import { ApiError } from '../api/client'
 import { fleetSessionTopic, readSessionFiles, readSessionTouches, type SessionFile, type SessionHost, type TouchesPage } from '../api/fleetSession'
@@ -34,6 +34,8 @@ const TABS = [
 
 type Tab = (typeof TABS)[number]['value']
 
+const isTab = (value: string | null): value is Tab => TABS.some((t) => t.value === value)
+
 /**
  * #9414 — one fleet session at `/fleet/sessions/:id`: its messages (paged, and read on as new
  * transcript chunks come), what it touched with each edited file's changes, its files, and its
@@ -45,7 +47,22 @@ type Tab = (typeof TABS)[number]['value']
  */
 export function FleetSessionPage() {
   const { id = '' } = useParams()
-  const [tab, setTab] = useState<Tab>('messages')
+  const [params, setParams] = useSearchParams()
+  const asked = params.get('tab')
+  const tab: Tab = isTab(asked) ? asked : 'messages'
+  const setTab = useCallback(
+    (next: Tab) =>
+      setParams(
+        (now) => {
+          const kept = new URLSearchParams(now)
+          if (next === 'messages') kept.delete('tab')
+          else kept.set('tab', next)
+          return kept
+        },
+        { replace: true },
+      ),
+    [setParams],
+  )
   // Each change on the session's topic, and each resync, bumps this; every panel reads on from it.
   const [signal, setSignal] = useState(0)
   useSubscription(

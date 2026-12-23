@@ -408,13 +408,16 @@ same way, `vite.config.ts`).
   "The fleet is reachable on the LAN host only" with a link to the host's `internal` sibling
   (`lanFleetUrl`); a 404 on rotations alone says the server lists none yet. A 403 `not_a_person` or
   401 `signed_out` is `FleetSignInError` (#9430), which shows "Sign in to see the fleet". Machines are derived from
-  the sessions' hosts; live is a host's `stale` false. It reads again on Refresh and every
+  the sessions' hosts; live is a host's `stale` false. It reads again on "Reload list" and every
   `FLEET_POLL_MS` while the tab is shown. Its write is "Continue" (`api/fleet.ts` `continueFleet`,
   core's `POST /api/v1/fleet/continue`, `CONTINUE_PATH`, with the target, `seen_since` and the person's `text`): on the header for all live sessions, under each
   machine with a live host and on each live session's row (none where nothing is live), through `components/fleet/ContinueDialog.tsx`, which asks,
   sends, then says how many sessions the started send tells or why not (429 `continue-too-soon` gives the time it
   can be sent again, and after a timeout says a send to the target is already going out, and whether a try that timed out had a different message; any other failure offers "Try again"). Core answers once the send is started (#9633), and
-  `continueFleet` gives up after `CONTINUE_TIMEOUT_MS`. No continue shows where the fleet is absent. Each row shows the session's
+  `continueFleet` gives up after `CONTINUE_TIMEOUT_MS`. No continue shows where the fleet is absent.
+  The list's rules are `components/fleet/sessionList.ts` (state from Claude Code's `status`, order, search,
+  whether a terminal can open) and its row is `components/fleet/SessionRow.tsx`: every action is on every row. `q`, `state`
+  and `machine` in the address hold the filters. Each row shows the session's
   summary as text (#8613, `components/fleet/SessionSummary.tsx`), which the person edits or clears
   through core's `PUT /api/v1/fleet/sessions/{id}/summary` (`api/fleet.ts` `setSessionSummary`, on
   ScadBuddy's own origin, not the fleet server; a 404 is a session the person does not own, or
