@@ -489,14 +489,21 @@ var sweptReady atomic.Bool
 func SweptTableReady(ctx context.Context, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }) (bool, error) {
-	if sweptReady.Load() {
+	return migrated(ctx, q, &sweptReady, sweptTableMigration)
+}
+
+// migrated says whether the API's ledger lists the migration id. ready keeps a yes, so the
+// ledger is not read again after one.
+func migrated(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, ready *atomic.Bool, id string) (bool, error) {
+	if ready.Load() {
 		return true, nil
 	}
 	var applied bool
-	err := q.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM scadbuddy_migrations WHERE id = $1)", sweptTableMigration).
-		Scan(&applied)
+	err := q.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM scadbuddy_migrations WHERE id = $1)", id).Scan(&applied)
 	if applied {
-		sweptReady.Store(true)
+		ready.Store(true)
 	}
 	return applied, err
 }

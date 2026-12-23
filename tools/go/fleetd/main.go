@@ -29,6 +29,7 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/registry"
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/report"
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/rotator"
+	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/terminal"
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/tmux"
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/tmuxcmd"
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/update"
@@ -88,6 +89,8 @@ type config struct {
 	Pprof string
 	// Sessions are the session ids archive and unarchive take.
 	Sessions []string
+	// Wait is how long archive waits for `fleetd run` to send the sessions' files.
+	Wait time.Duration
 }
 
 func defaultConfigDir() string {
@@ -129,7 +132,7 @@ const usage = `fleetd keeps ScadBuddy's fleet session registry up to date for th
 
   fleetd run  [--api <url>] [--token-file <file>] [--config-dir <dir>]... [--interval 10s] [--refresh 5m] [--backfill-rate <bytes/s>] [--backfill-commits <n/min>] [--tmp-root <dir>] [--no-upload] [--otel-endpoint <url>] [--no-telemetry] [--update-interval 15m] [--no-update] [--state-dir <dir>] [--no-rotate] [--no-tmux] [--pprof 127.0.0.1:6061]
   fleetd scan [--config-dir <dir>]...
-  fleetd archive [--api <url>] [--token-file <file>] <session-id>...
+  fleetd archive [--api <url>] [--token-file <file>] [--wait 2m] <session-id>...
   fleetd unarchive [--api <url>] [--token-file <file>] <session-id>...
   fleetd version
 
@@ -147,12 +150,16 @@ run also reads each live session's transcript for credential events and sends th
 core. On a rate limit of a config dir's leased login, it moves the dir to the pool's next
 login, unless --no-rotate is given.
 run also runs the tmux commands a person asks for on the Fleet page (a new Claude Code session
-in tmux, or text typed into a session's tmux pane), and types /remote-control into a rotated
-dir's tmux sessions while core's settings allow it, unless --no-tmux is given.
+in tmux, or text typed into a session's tmux pane), opens the live terminals a person opens
+there (a tmux client of a viewer session that holds only the session's window), and types
+/remote-control into a rotated dir's tmux sessions while core's settings allow it, unless
+--no-tmux is given.
 scan prints what run would send, as JSON, and sends nothing.
 archive sets ScadBuddy's archive mark on this machine's sessions, by the session ids scan
-prints, and unarchive clears it. A session that still runs is not archived. The mark is
-ScadBuddy's own: it does not archive the session on claude.ai or in the Claude app.
+prints, and unarchive clears it, as a session that runs again does. A session that still runs is
+not archived. run sends an archived session's unsent files before the other ended sessions', and
+archive waits up to --wait for that and says which files are still on this machine only. The mark
+is ScadBuddy's own: it does not archive the session on claude.ai or in the Claude app.
 `
 
 func newFlagSet(cmd string, cfg *config, dirs *stringList) *flag.FlagSet {
@@ -163,6 +170,9 @@ func newFlagSet(cmd string, cfg *config, dirs *stringList) *flag.FlagSet {
 	if cmd != "scan" {
 		set.StringVar(&cfg.API, "api", defaultAPI(), "ScadBuddy's API root, like https://host/api/v1 (default $FLEETD_API, else "+DefaultAPI+")")
 		set.StringVar(&cfg.TokenFile, "token-file", os.Getenv("FLEETD_TOKEN_FILE"), "a file holding a personal access token of scope fleet from ScadBuddy's Settings › Access & security › Tokens, read again for each request (default $FLEETD_TOKEN_FILE)")
+	}
+	if cmd == "archive" {
+		set.DurationVar(&cfg.Wait, "wait", defaultArchiveWait, "how long to wait for this machine's running fleetd to send the sessions' unsent files; 0 asks once")
 	}
 	if cmd == "run" {
 		set.DurationVar(&cfg.Interval, "interval", defaultInterval, "how often to scan")
@@ -177,7 +187,7 @@ func newFlagSet(cmd string, cfg *config, dirs *stringList) *flag.FlagSet {
 		set.BoolVar(&cfg.NoUpdate, "no-update", false, "never replace this binary with a new release")
 		set.StringVar(&cfg.StateDir, "state-dir", defaultStateDir(), "where the rotator keeps its leases and the leases to release, and the uploads the stats of the files already uploaded (default $XDG_STATE_HOME/fleetd, else ~/.local/state/fleetd)")
 		set.BoolVar(&cfg.NoRotate, "no-rotate", false, "never lease a login or write .credentials.json or .claude.json; events are still sent")
-		set.BoolVar(&cfg.NoTmux, "no-tmux", false, "type nothing into tmux: no /remote-control after a rotation, and refuse every spawn and send a person asks for")
+		set.BoolVar(&cfg.NoTmux, "no-tmux", false, "type nothing into tmux: no /remote-control after a rotation, and refuse every spawn, send and live terminal a person asks for")
 		set.StringVar(&cfg.Pprof, "pprof", os.Getenv("FLEETD_PPROF"), "serve Go's pprof profiles at this loopback address, like 127.0.0.1:6061; off when empty (default $FLEETD_PPROF)")
 	}
 	return set
@@ -424,7 +434,7 @@ func run(cfg config, stderr io.Writer) int {
 	// A session's files wait until core took its row (rep.Sent), so the first backfill sends
 	// no begin that core answers 404 unknown-session.
 	up := upload.New(client, m.ID, upload.Options{Rate: cfg.BackfillRate, CommitsPerMinute: cfg.BackfillCommits,
-		DoneFile: filepath.Join(cfg.StateDir, "uploads-done.json"), Known: rep.Sent})
+		DoneFile: filepath.Join(cfg.StateDir, "uploads-done.json"), Known: rep.Sent, Rescan: scanner.FullNext})
 	// The rotator runs beside the scan, so a rotation that waits on Claude Code's locks never
 	// holds up the registry. It gets each scan's rows, the newest only.
 	rows := make(chan []discover.Row, 1)
@@ -433,23 +443,39 @@ func run(cfg config, stderr io.Writer) int {
 	opts := rotator.Options{Core: &rotator.HTTPCore{Client: client, MachineID: m.ID},
 		ConfigDirs: cfg.ConfigDirs, StateDir: cfg.StateDir, Home: homeDir(), NoRotate: cfg.NoRotate,
 		Hostname: m.Hostname, Profiles: &rotator.HTTPProfiles{}}
-	opts.RemoteControl, opts.Commands = tmuxHooks(cfg, client, m.ID, func() []discover.Row {
+	live := func() []discover.Row {
 		if p := liveRows.Load(); p != nil {
 			return *p
 		}
 		return nil
-	})
+	}
+	opts.RemoteControl, opts.Commands = tmuxHooks(cfg, client, m.ID, live)
+	// The live terminals (#11247) start after the first scan, so their sweep of the viewer
+	// sessions a crash left behind sees every tmux server a live session runs on.
+	firstScan := make(chan struct{})
+	var firstScanOnce sync.Once
+	var terminals sync.WaitGroup
+	terminals.Add(1)
+	go func() {
+		defer terminals.Done()
+		select {
+		case <-ctx.Done():
+			return
+		case <-firstScan:
+		}
+		terminal.Run(ctx, terminal.Options{Dial: client.Dial, MachineID: m.ID, Tmux: tmux.Exec{}, Rows: live, Off: cfg.NoTmux})
+	}()
 	var rotating sync.WaitGroup
 	rot, settings := startRotator(ctx, opts, client.Settings, rows, cfg.Interval, &rotating)
 	// The uploads wait for the settings read and run beside the scans, so a long backfill never
 	// holds the registry back; each pass takes the newest scan's files. They are off unless
 	// core's setting is on; the scans and the registry rows run either way.
-	files := make(chan []discover.File, 1)
+	scans := make(chan discover.Result, 1)
 	uploads := make(chan struct{})
 	go func() {
 		defer close(uploads)
 		if upload.Enabled(ctx, settings.wait, cfg.NoUpload, nil) {
-			up.Run(ctx, files)
+			up.Run(ctx, scans)
 		}
 	}()
 	slog.Info("fleetd: started", "config_dirs", len(cfg.ConfigDirs), "version", m.ServiceVersion)
@@ -460,7 +486,7 @@ func run(cfg config, stderr io.Writer) int {
 		tel.scan(ctx, func(ctx context.Context) (report.Result, error) {
 			found := scanner.Scan(ctx)
 			err := rep.Report(ctx, found.Rows)
-			latest(files, found.Files)
+			latest(scans, found)
 			var live []discover.Row
 			for _, r := range found.Rows {
 				if r.Live {
@@ -468,6 +494,7 @@ func run(cfg config, stderr io.Writer) int {
 				}
 			}
 			liveRows.Store(&live)
+			firstScanOnce.Do(func() { close(firstScan) })
 			if rot != nil {
 				// The rotator tails live transcripts only. The only sender: drop the rows
 				// not taken yet, then send these.
@@ -483,6 +510,7 @@ func run(cfg config, stderr io.Writer) int {
 	loop(ctx, cfg.Interval, changes, scan)
 	cancel()
 	rotating.Wait()
+	terminals.Wait()
 	updating.Wait()
 	<-uploads
 	slog.Info("fleetd: stopped")
@@ -551,11 +579,12 @@ func startRotator(ctx context.Context, o rotator.Options, read func(context.Cont
 
 // tmuxHooks are the rotator's tmux hooks (#9413): the /remote-control a rotation types (nil with
 // --no-tmux), and the run of a person's tmux commands, which --no-tmux fails with reason tmux-off.
+// The live terminals are terminal.Run's, which --no-tmux refuses with the same reason.
 func tmuxHooks(cfg config, client *registry.Client, machine string, rows func() []discover.Row) (
 	func(context.Context, int) string, func(context.Context, int64)) {
 	var control func(context.Context, int) string
 	if cfg.NoTmux {
-		slog.Info("fleetd: tmux is off (--no-tmux): no /remote-control after a rotation, and every spawn and send fails")
+		slog.Info("fleetd: tmux is off (--no-tmux): no /remote-control after a rotation, and every spawn, send and live terminal fails")
 	} else {
 		control = func(ctx context.Context, pid int) string {
 			return tmux.RemoteControl(ctx, tmux.Exec{}, "/proc", pid)

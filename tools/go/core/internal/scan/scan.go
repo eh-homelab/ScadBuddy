@@ -58,7 +58,7 @@ const (
 	Kind = "scan_image"
 	// Holder is the photo's holder kind in blob_refs, with the scan's id.
 	Holder = "code_scan"
-	// decodeSlots is how many photos are decoded at once: each may take 96 MiB of RGBA.
+	// decodeSlots is how many photos the process decodes at once: each may take 96 MiB of RGBA.
 	decodeSlots = 2
 	// slotWait is how long a scan waits for a slot; then 503 scan_busy.
 	slotWait = 10 * time.Second
@@ -87,9 +87,12 @@ type Scans struct {
 	slots   chan struct{}
 }
 
+// slots are the process's decodes: areas scan, find and devices each have a Scans of their own.
+var slots = make(chan struct{}, decodeSlots)
+
 // New is the area over pool and the blob store.
 func New(pool *pgxpool.Pool, blobs *blobstore.Blobs) *Scans {
-	return &Scans{Pool: pool, Blobs: blobs, Devices: &devices.Store{Pool: pool}, slots: make(chan struct{}, decodeSlots)}
+	return &Scans{Pool: pool, Blobs: blobs, Devices: &devices.Store{Pool: pool}, slots: slots}
 }
 
 // PublicAreas are the area's public routes (main.go publicPackages). The blob store opens

@@ -1,6 +1,6 @@
 module github.com/eh-homelab/ScadBuddy/tools/go/fleet
 
-go 1.26.0
+go 1.27.5
 
 require (
 	github.com/eh-homelab/ScadBuddy/tools/go/fleetchat v0.0.0-00010101000000-000000000000

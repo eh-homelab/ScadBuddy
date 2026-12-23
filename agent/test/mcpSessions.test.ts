@@ -40,6 +40,15 @@ describe('/mcp session limits', () => {
     expect((await other.listTools()).tools.length).toBeGreaterThan(0)
   })
 
+  it('reads a per-caller limit given as a function each time a session opens', async () => {
+    let limit = 1
+    const t = testApp({ settings: { mode: 'disabled' }, mcp: { maxSessionsPerCaller: () => Promise.resolve(limit) } })
+    clients.push(await connect(t.app, { address: '127.0.0.1' }))
+    await expect(connect(t.app, { address: '127.0.0.1' })).rejects.toMatchObject({ code: 429 })
+    limit = 2
+    clients.push(await connect(t.app, { address: '127.0.0.1' }))
+  })
+
   it('counts anonymous sessions by client address in disabled mode', async () => {
     const t = testApp({ settings: { mode: 'disabled' }, mcp: { maxSessionsPerCaller: 1 } })
     clients.push(await connect(t.app, { address: '127.0.0.1' }))

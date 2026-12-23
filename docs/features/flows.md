@@ -289,7 +289,7 @@ spool's code), the web opens the spool picker under the field: `IdentifySpool`'s
 hand" (`HandWay`), with the read in its search (the code, else the text; a maker's barcode
 searches `gtin` and picks a single match by itself, as #8372 does). A pick fills the field, and
 the rule above may then send it. A pick is checked against the field's `expects` first, and a spool the field does not expect is refused and not sent. "Back to the scan" (or Escape) closes the picker and sends
-nothing. The app has no spool list (core gives a paired phone no route that lists spools), so
+nothing. The app has no spool list (it does not call core's POST /api/v1/devices/find, #9505, yet), so
 its pick step puts the read's code into the field's code entry: the person types or fixes the
 spool's code and presses Enter. Enter looks the code up first (core's `task-scan`), and only a
 found row that the field takes fills the field and may send it (#8828). Until then the typed code

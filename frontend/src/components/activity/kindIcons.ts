@@ -27,7 +27,7 @@ const OPERATIONS: [RegExp, LucideIcon][] = [
 /** The icon that stands for an activity kind. */
 export function kindIcon(kind: string): LucideIcon {
   if (kind === 'render' || kind === 'arrange') return BoxIcon
-  if (kind === 'print_run') return PrinterIcon
+  if (kind === 'print_run' || kind === 'label_print') return PrinterIcon
   if (kind === 'print_auto_import') return DownloadIcon
   if (kind.startsWith('inventory')) return PackageIcon
   if (kind.startsWith('agent.')) return SparklesIcon

@@ -44,6 +44,7 @@ import type {
   AiSessionView,
   RenderLimits,
   SessionLimits,
+  McpSessionLimit,
   SessionRuntime,
   SessionRuntimeUpdate,
   BlankTemplate,
@@ -3940,6 +3941,16 @@ export const api = {
     request<SessionLimits>('/ai/settings/session-limits', {
       method: 'PUT',
       body: JSON.stringify(limits),
+    }),
+
+  /** The open MCP sessions one caller may hold, served by the agent service. */
+  getMcpSessionLimit: () => request<McpSessionLimit>('/ai/settings/mcp-sessions'),
+
+  /** `null` goes back to the default. */
+  putMcpSessionLimit: (max: number | null) =>
+    request<McpSessionLimit>('/ai/settings/mcp-sessions', {
+      method: 'PUT',
+      body: JSON.stringify({ max_sessions_per_caller: max }),
     }),
 
   /** The park hold, warm process cache and turn limit, served by the agent service. */

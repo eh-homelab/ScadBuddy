@@ -7,6 +7,7 @@
  * person's session is a 404. Every text is the session's and its tools': render it as text, never
  * as HTML. Core redacts credential shapes from events and edits, not from a file's bytes.
  */
+import type { ArchivePush } from './fleetArchive'
 import { API_BASE, request, requestRaw } from './client'
 import type { FleetCredential } from './fleet'
 import type { RemoteControlResult } from './fleetTmux'
@@ -118,6 +119,8 @@ export interface SessionHost {
   live: boolean
   /** ScadBuddy's archive mark on this machine's row (#11414); null when not archived. */
   archived_at: string | null
+  /** The push of the archived session's files (#11410); null, or left out by an older core, when none was asked for. */
+  push?: ArchivePush | null
   first_seen: string
   last_seen: string
   /** The latest rotations of `config_dir` on this machine, the latest first. */

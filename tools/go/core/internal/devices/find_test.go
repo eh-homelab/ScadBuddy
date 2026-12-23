@@ -199,3 +199,16 @@ func TestTaskScanOfAnArchivedSpoolsEANFillsNothing(t *testing.T) {
 	h.sql(`UPDATE filament_spools SET archived_at = now()`)
 	filledNothing(t, h.do("POST", scanPath, d.token, tagOf(boxEAN)))
 }
+
+// A photo of a spool shows its label and its box's EAN, which more spools of the type have: the
+// label fills the field.
+func TestTaskScanOfALabelAndItsBoxFillsTheLabelsSpool(t *testing.T) {
+	h := newHarness(t, auth.Observe)
+	d := h.pair(h.person(owner))
+	h.scanTask(spoolScan)
+	h.typedSpools(2)
+	got := h.do("POST", scanPath, d.token, tagOf("S-1", boxEAN))
+	expectStatus(t, got, 200)
+	expect(t, got.body["code"], any("S-1"))
+	expect(t, got.body["fits"], any(true))
+}

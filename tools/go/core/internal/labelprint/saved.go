@@ -37,7 +37,18 @@ type Sent struct {
 // PrintSaved sends doc, a labels PDF, to the saved queue with the saved job options, as the
 // Labels page's "Print to label printer" sends it: the options go to a Zebra ZPL queue only.
 // It answers ErrNoQueue when no queue is saved and ErrQueueUnknown when the server lacks it.
-func (s *Service) PrintSaved(ctx context.Context, doc []byte) (Sent, error) {
+// A failure is recorded on a (RecordFailure).
+func (s *Service) PrintSaved(ctx context.Context, doc []byte, a *Attempt) (Sent, error) {
+	a.Bytes = len(doc)
+	a.Begin(StepCheck)
+	sent, err := s.printSaved(ctx, doc, a)
+	if err != nil {
+		s.RecordFailure(ctx, a, err)
+	}
+	return sent, err
+}
+
+func (s *Service) printSaved(ctx context.Context, doc []byte, a *Attempt) (Sent, error) {
 	queue, err := s.savedQueue(ctx)
 	if err != nil {
 		return Sent{}, err
@@ -46,7 +57,7 @@ func (s *Service) PrintSaved(ctx context.Context, doc []byte) (Sent, error) {
 	if err != nil {
 		return Sent{}, err
 	}
-	q, job, err := s.send(ctx, queue, doc, func(q Queue) Options {
+	q, job, err := s.send(ctx, queue, doc, a, func(q Queue) Options {
 		if q.MakeAndModel == ZebraZPL {
 			return opts
 		}

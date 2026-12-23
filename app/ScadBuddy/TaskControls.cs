@@ -426,7 +426,7 @@ sealed class PhotoControl : TaskControl
 /// code keeps the step open and says why. Until a lookup fills it, a code typed in the pick step
 /// is not the field's answer (<see cref="TaskForm.TypedIsAnswer"/>), and a manual Send says to
 /// press Enter. "Back to the scan" clears it and sends nothing. The
-/// app has no spool list: core gives a paired phone no route that lists spools.
+/// app has no spool list: it does not call core's POST /api/v1/devices/find (#9505) yet.
 /// </summary>
 sealed class ScanControl : TaskControl
 {

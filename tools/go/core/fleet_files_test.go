@@ -347,8 +347,8 @@ func TestTheArchiveMarkIsThePersons(t *testing.T) {
 	got = f.do("PUT", path, `{"archived": true}`, cookie(f.cookie))
 	expect(t, got.status, 200)
 	expect(t, got.body["archived"], true)
-	// A session PUT keeps it, and a machine's token does not reach the person's route.
-	expect(t, f.rotator("PUT", onMachine+f.session, sessionBody()).status, 200)
+	// An ended session's PUT keeps it, and a machine's token does not reach the person's route.
+	expect(t, f.rotator("PUT", onMachine+f.session, endedBody).status, 200)
 	expect(t, f.count(`SELECT count(*) FROM fleet_session_hosts WHERE archived_at IS NOT NULL`), 1)
 	expect(t, f.do("PUT", path, `{"archived": false}`, bearer(f.fleetToken)).status, 403)
 	reader, _ := accessToken(f.api, "transcripts")
@@ -398,14 +398,21 @@ func TestAMachineArchivesItsOwnSessions(t *testing.T) {
 	expect(t, got.body["reason"], "unknown-session")
 	marked(1)
 
-	// The session runs again: it keeps the mark until someone clears it, running or not.
-	expect(t, f.rotator("PUT", onMachine+f.session, sessionBody()).status, 200)
-	marked(1)
+	none := func() {
+		t.Helper()
+		expect(t, f.count(`SELECT count(*) FROM fleet_session_hosts WHERE archived_at IS NOT NULL OR archived_by IS NOT NULL`), 0)
+	}
 	got = f.rotator("PUT", path, `{"archived": false}`)
 	expect(t, got.status, 200)
 	expect(t, got.body["archived"], false)
 	expect(t, got.body["archived_at"], nil)
-	expect(t, f.count(`SELECT count(*) FROM fleet_session_hosts WHERE archived_at IS NOT NULL OR archived_by IS NOT NULL`), 0)
+	none()
+
+	// A session that runs again is back in use: its live row clears the mark.
+	expect(t, f.rotator("PUT", path, `{"archived": true}`).status, 200)
+	marked(1)
+	expect(t, f.rotator("PUT", onMachine+f.session, sessionBody()).status, 200)
+	none()
 	expect(t, f.rotator("PUT", path, `{"archived": "yes"}`).status, 422)
 }
 

@@ -90,8 +90,9 @@ func (s *Store) lookUp(ctx context.Context, definition string, want expects, rea
 }
 
 // settle is the reply with the one thing it names in Code, Resolved and Fits: the accepted
-// hit; else, when no other hit fits, the only thing a ScadBuddy code or a bound tag named, or
-// the only thing with an equal value that the field does not take, so the app can say why. In
+// hit; else the only thing a ScadBuddy code or a bound tag named, when the field takes it (a
+// photo may show the box's EAN too); else, when no other hit fits, the only thing that such a
+// code or an equal value named, which the field does not take, so the app can say why. In
 // every other case they are empty, so an app that reads only them never fills a field with
 // one of several.
 func (s *Store) settle(ctx context.Context, reply find.Reply) (ScanResult, error) {
@@ -109,20 +110,23 @@ func (s *Store) settle(ctx context.Context, reply find.Reply) (ScanResult, error
 			}
 		}
 	}
-	var one *find.Hit
+	var labelled, refused []find.Hit
+	fits := false
 	for _, h := range hits {
-		names := h.Strength == find.ExactCode || h.Strength == find.ExactField && !h.Fits
-		switch {
-		case names && one == nil:
-			one = &h
-		case names, h.Fits:
-			return out, nil
+		if h.Strength == find.ExactCode {
+			labelled = append(labelled, h)
+		} else if h.Strength == find.ExactField && !h.Fits {
+			refused = append(refused, h)
 		}
+		fits = fits || h.Fits
 	}
-	if one == nil {
-		return out, nil
+	switch {
+	case len(labelled) == 1 && (labelled[0].Fits || !fits):
+		return s.named(ctx, out, labelled[0].Code, labelled[0].Fits)
+	case len(labelled) == 0 && !fits && len(refused) == 1:
+		return s.named(ctx, out, refused[0].Code, false)
 	}
-	return s.named(ctx, out, one.Code, one.Fits)
+	return out, nil
 }
 
 // named is out with the thing of code in Code, Resolved and Fits, as GET /api/v1/codes/{code}

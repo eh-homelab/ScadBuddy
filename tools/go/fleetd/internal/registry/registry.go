@@ -20,6 +20,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/coder/websocket"
+
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/discover"
 )
 
@@ -232,10 +234,31 @@ func (c *Client) put(ctx context.Context, route string, body any) error {
 
 // SetArchived sets or clears core's archive mark on a session's row on this machine (#11410). Core
 // refuses to archive a session that still runs (409 session-live) and a session it has no row
-// of on the machine (404 unknown-session).
-func (c *Client) SetArchived(ctx context.Context, machineID, sessionID string, archived bool) error {
-	return c.Call(ctx, http.MethodPut, "/machines/"+url.PathEscape(machineID)+"/sessions/"+url.PathEscape(sessionID)+"/archived",
-		map[string]bool{"archived": archived}, nil)
+// of on the machine (404 unknown-session). It answers where the push of the session's files
+// stands; nil when core asked for none.
+func (c *Client) SetArchived(ctx context.Context, machineID, sessionID string, archived bool) (*PushState, error) {
+	return c.archived(ctx, http.MethodPut, machineID, sessionID, map[string]bool{"archived": archived})
+}
+
+// PushState is where the push of an archived session's files stands: Unsent is nil until the
+// machine's `fleetd run` answers.
+type PushState struct {
+	Files  *int `json:"files"`
+	Unsent *int `json:"unsent"`
+}
+
+// ArchivePush reads where the push of a session's files stands; nil when there is none, such as
+// a session whose mark was cleared.
+func (c *Client) ArchivePush(ctx context.Context, machineID, sessionID string) (*PushState, error) {
+	return c.archived(ctx, http.MethodGet, machineID, sessionID, nil)
+}
+
+func (c *Client) archived(ctx context.Context, method, machineID, sessionID string, body any) (*PushState, error) {
+	var out struct {
+		Push *PushState `json:"push"`
+	}
+	err := c.Call(ctx, method, machinePath(machineID)+"/sessions/"+url.PathEscape(sessionID)+"/archived", body, &out)
+	return out.Push, err
 }
 
 func problemOf(res *http.Response) error {
@@ -295,4 +318,35 @@ func (c *Client) Call(ctx context.Context, method, route string, body, out any) 
 		return nil
 	}
 	return json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(out)
+}
+
+// Dial opens a WebSocket to route under the fleet-rotator routes: the API root's URL as wss (ws
+// for http to localhost), with header and the token as `Authorization: Bearer`, and no redirect
+// followed. requestTimeout bounds the handshake only. An answer that is not 101 is the same error
+// as Call's, such as a *ProblemError with Status 403; an error from before the request goes out
+// is also ErrNotSent.
+func (c *Client) Dial(ctx context.Context, route string, header http.Header) (*websocket.Conn, error) {
+	token, err := c.token()
+	if err != nil {
+		return nil, notSent{err}
+	}
+	h := header.Clone()
+	if h == nil {
+		h = http.Header{}
+	}
+	h.Set("Authorization", "Bearer "+token)
+	u := c.base + route
+	if rest, ok := strings.CutPrefix(u, "https://"); ok {
+		u = "wss://" + rest
+	} else if rest, ok := strings.CutPrefix(u, "http://"); ok {
+		u = "ws://" + rest
+	}
+	conn, res, err := websocket.Dial(ctx, u, &websocket.DialOptions{HTTPClient: c.http, HTTPHeader: h})
+	if err != nil {
+		if res != nil && res.StatusCode != http.StatusSwitchingProtocols {
+			return nil, problemOf(res)
+		}
+		return nil, err
+	}
+	return conn, nil
 }

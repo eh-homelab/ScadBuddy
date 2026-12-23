@@ -4,9 +4,11 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"log/slog"
 	"maps"
 	"net"
@@ -74,6 +76,7 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/notify"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/observability"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/ordercosts"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/origins"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/packages"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/pending"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/pendingtasks"
@@ -347,6 +350,13 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	hub := bus.NewHub(pool, tel.Meter())
 	stream := &streams{hub: hub, env: env}
 	options = append(options, withStreams(stream))
+	// One process's live terminals (#11247), which both routers serve, and its relay to core's
+	// other pods.
+	terminals, relay, relayListen, err := liveTerminals(pool, keys, env, fleetLoginsArea)
+	if err != nil {
+		return err
+	}
+	options = append(options, withTerminals(terminals))
 	go func() {
 		// A stream never ends by itself: end them all first, so the servers can drain.
 		<-ctx.Done()
@@ -392,6 +402,15 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 			return err
 		}
 		servers[crudAddress] = tel.Server(front.CRUDOnly(crudRouter), untraced...)
+	}
+	var tlsFor map[string]secured
+	if relay != nil {
+		if _, taken := servers[relayListen]; taken {
+			return errors.New(relayListenVariable + " is the main or the CRUD address; the relay needs its own")
+		}
+		// The relay listener serves only the relay's own routes, never a router's, over mutual TLS.
+		servers[relayListen] = tel.Server(relay.Handler(), untraced...)
+		tlsFor = map[string]secured{relayListen: {config: relay.ServerTLS(), errorLog: relay.ErrorLog()}}
 	}
 	// The history subscriber (#6949): every replica runs it, and one at a time applies.
 	go history.Run(ctx, pool, history.Options{})
@@ -598,7 +617,7 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	if fleetArea && temporal == nil {
 		slog.Warn("SCADBUDDY_TEMPORAL_ADDRESS is unset: a person's continue answers 503")
 	}
-	return serve(ctx, servers, func(drain context.Context) {
+	return serve(ctx, servers, tlsFor, func(drain context.Context) {
 		for _, stop := range stopWorkers {
 			stop(drain)
 		}
@@ -741,11 +760,55 @@ func or(value, fallback string) string {
 	return value
 }
 
-// serve serves each address's handler until ctx ends or one server fails. Then it drains
-// the servers and flushes the telemetry, both within shutdownTimeout.
-func serve(ctx context.Context, handlers map[string]http.Handler, flush func(context.Context)) error {
+const (
+	// relayListenVariable is the address core's relay to its other pods listens on; the
+	// ingress must not route it.
+	relayListenVariable = "SCADBUDDY_CORE_RELAY_LISTEN"
+	// relayAddrVariable is the host:port core's other pods reach this pod's relay by.
+	relayAddrVariable = "SCADBUDDY_CORE_RELAY_ADDR"
+)
+
+// liveTerminals are the process's live terminals and, when it serves them (served: the area
+// fleet-logins) with SCADBUDDY_CORE_RELAY_LISTEN and SCADBUDDY_CORE_RELAY_ADDR both set, its relay
+// and the relay's listen address. With neither, the terminals are one pod's (a terminal whose
+// halves are on two pods closes with relay-off); one without the other, or a relay without the
+// KEK it signs with, stops the start.
+func liveTerminals(pool *pgxpool.Pool, keys *seal.Keys, env func(string) string, served bool) (*fleet.Terminals, *fleet.PodRelay, string, error) {
+	terminals := fleet.NewTerminals(pool, nil, origins.FromEnv(pool, env))
+	listen, addr := env(relayListenVariable), env(relayAddrVariable)
+	switch {
+	case !served || listen == "" && addr == "":
+		return terminals, nil, "", nil
+	case listen == "" || addr == "":
+		return nil, nil, "", errors.New(relayListenVariable + " and " + relayAddrVariable + " are set together, or neither")
+	case keys == nil:
+		return nil, nil, "", errors.New("the terminal relay signs with the KEK: " + relayListenVariable + " needs " + seal.Variable)
+	}
+	if host, port, err := net.SplitHostPort(addr); err != nil || host == "" || port == "" {
+		return nil, nil, "", errors.New(relayAddrVariable + ": the relay's address is host:port")
+	}
+	relay, err := fleet.NewPodRelay(keys, addr, terminals)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	terminals.Relay = relay
+	return terminals, relay, listen, nil
+}
+
+// secured is a listener's TLS and its server's error log.
+type secured struct {
+	config   *tls.Config
+	errorLog *log.Logger
+}
+
+// serve serves each address's handler, over TLS where tlsFor names the address, until ctx ends
+// or one server fails. Then it drains the servers and flushes the telemetry, both within
+// shutdownTimeout.
+func serve(ctx context.Context, handlers map[string]http.Handler, tlsFor map[string]secured,
+	flush func(context.Context)) error {
 	// Every address is bound before any is served, so a failed bind leaves nothing running.
 	listeners := map[net.Listener]http.Handler{}
+	errorLogs := map[net.Listener]*log.Logger{}
 	for address, handler := range handlers {
 		listener, err := net.Listen("tcp", address)
 		if err != nil {
@@ -754,12 +817,16 @@ func serve(ctx context.Context, handlers map[string]http.Handler, flush func(con
 			}
 			return err
 		}
+		if secure, ok := tlsFor[address]; ok {
+			listener = tls.NewListener(listener, secure.config)
+			errorLogs[listener] = secure.errorLog
+		}
 		listeners[listener] = handler
 	}
 	failed := make(chan error, len(listeners))
 	var servers []*http.Server
 	for listener, handler := range listeners {
-		server := &http.Server{Handler: handler, ReadHeaderTimeout: 30 * time.Second}
+		server := &http.Server{Handler: handler, ReadHeaderTimeout: 30 * time.Second, ErrorLog: errorLogs[listener]}
 		servers = append(servers, server)
 		slog.Info("scadbuddy-core listens", "address", listener.Addr().String())
 		go func() { failed <- server.Serve(listener) }()
@@ -943,6 +1010,12 @@ type routerOptions struct {
 	lanCommands printerrefill.LanCommands
 	// jwksFetch replaces the front door's JWKS read (#9444), for a test.
 	jwksFetch func(ctx context.Context, url string) ([]byte, error)
+	// terminalNow replaces the live terminals' clock (#11247), for a test.
+	terminalNow func() time.Time
+	// terminals are the process's live terminals (#11247), shared by its routers, so a control
+	// socket on one port and a browser on another meet; none: the router builds its own, on one
+	// pod's relay.
+	terminals *fleet.Terminals
 }
 
 type routerOption func(*routerOptions)
@@ -971,6 +1044,25 @@ func withInvoiceFileWrites(w invoicefiles.Writes) routerOption {
 
 func withJWKSFetch(fetch func(ctx context.Context, url string) ([]byte, error)) routerOption {
 	return func(o *routerOptions) { o.jwksFetch = fetch }
+}
+
+func withTerminalNow(now func() time.Time) routerOption {
+	return func(o *routerOptions) { o.terminalNow = now }
+}
+
+func withTerminals(t *fleet.Terminals) routerOption {
+	return func(o *routerOptions) { o.terminals = t }
+}
+
+// envOf is lookupEnv as a getenv: "" for a variable that is unset, or for no lookupEnv.
+func envOf(lookupEnv func(string) (string, bool)) func(string) string {
+	return func(name string) string {
+		if lookupEnv == nil {
+			return ""
+		}
+		value, _ := lookupEnv(name)
+		return value
+	}
 }
 
 func withFleetContinues(s fleet.ContinueStarter) routerOption {
@@ -1172,11 +1264,28 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			// fleetd lists, claims and reports a person's tmux commands, and records the Remote
 			// Control it typed after a rotation (#9413).
 			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, fleet.TmuxRoutes(pool)...)
+			// fleetd's control socket and each live terminal's stream (#11247); a person's browser
+			// socket is among the person routes below.
+			terms := opts.terminals
+			if terms == nil {
+				terms = fleet.NewTerminals(pool, nil, origins.FromEnv(pool, envOf(lookupEnv)))
+			}
+			// run shares one Terminals between its routers: the first one built gives it its
+			// front door.
+			if terms.FrontDoor == nil {
+				terms.FrontDoor = resolver.FrontDoor
+			}
+			if opts.terminalNow != nil {
+				terms.Now = opts.terminalNow
+			}
+			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, terms.Routes()...)
 			// A person forgets a machine (#8450): its row, its lease and its bound logins. A
 			// person asks a machine for a rescan, and the Fleet page reads them (#9297). A person
-			// spawns or sends to a machine's tmux session (#9413).
+			// spawns or sends to a machine's tmux session (#9413), or opens a live terminal on it
+			// (#11247).
 			personRoutes := append(secrets.FleetLoginRoutes(pool, keys), secrets.ForgetMachineRoutes(pool)...)
 			personRoutes = append(personRoutes, fleet.TmuxPublic(pool)...)
+			personRoutes = append(personRoutes, terms.Public()...)
 			for _, p := range append(personRoutes, fleet.RescanPublic(pool)...) {
 				public.Handle(p.Pattern, gate.Wrap(p.Route, p.Handler))
 				served = true
@@ -1196,6 +1305,8 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, tr.Writes()...)
 			// The sessions the uploads' retention swept, which fleetd does not send again (#9617).
 			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, fleet.SweptRoutes(pool)...)
+			// The sessions whose archive asks for their unsent files, and fleetd's answers (#11410).
+			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, fleet.PushRoutes(pool)...)
 			for _, p := range tr.Public() {
 				public.Handle(p.Pattern, gate.Wrap(p.Route, p.Handler))
 				served = true
