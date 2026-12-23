@@ -43,6 +43,8 @@ const (
 	TmuxSendSetting = "fleet_tmux_send"
 	// TmuxAnyPersonSetting: any person signed in may spawn or send on any machine.
 	TmuxAnyPersonSetting = "fleet_tmux_any_person"
+	// TmuxTerminalSetting: a person may open a live terminal on a machine's tmux session.
+	TmuxTerminalSetting = "fleet_tmux_terminal"
 )
 
 const (
@@ -614,6 +616,10 @@ func (s *tmuxCommands) read(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	terminalOn, err := SettingOn(ctx, s.Pool, TmuxTerminalSetting)
+	if err != nil {
+		return nil, err
+	}
 	ids, err := queryAll(ctx, s.Pool, pgx.RowTo[string], `SELECT id FROM fleet_machines ORDER BY id`)
 	if err != nil {
 		return nil, err
@@ -660,7 +666,7 @@ func (s *tmuxCommands) read(r *http.Request) (any, error) {
 	if controls == nil {
 		controls = []rotationControl{}
 	}
-	return map[string]any{"spawn": spawnOn, "send": sendOn, "commandable": commandable, "machines": machines, "panes": panes,
+	return map[string]any{"spawn": spawnOn, "send": sendOn, "terminal": terminalOn, "commandable": commandable, "machines": machines, "panes": panes,
 		"commands": commands, "remote_control": controls}, nil
 }
 

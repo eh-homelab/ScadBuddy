@@ -79,6 +79,15 @@ func TestSpawnAndSendAreOffUntilTheirSettingsAreOn(t *testing.T) {
 	expect(t, l.count(`SELECT count(*) FROM fleet_machine_commands`), 0)
 }
 
+func TestTmuxReadSaysTerminal(t *testing.T) {
+	l := newLogins(t)
+	read := l.do("GET", tmuxRead, "", personCookie(l.cookie))
+	expect(t, read.body["terminal"], false)
+	l.settingOn("fleet_tmux_terminal")
+	read = l.do("GET", tmuxRead, "", personCookie(l.cookie))
+	expect(t, read.body["terminal"], true)
+}
+
 func TestASpawnTakesOnlyAKnownDirectoryAndRunsOnce(t *testing.T) {
 	l := newLogins(t)
 	l.settingOn("fleet_tmux_spawn")
