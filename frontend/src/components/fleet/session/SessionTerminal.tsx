@@ -7,6 +7,7 @@ import { cn } from '@/lib/utils'
 import { REASON_TEXT } from '../TmuxControls'
 import type { SessionTmux } from './SessionContext'
 import { cssOf, parseAnsi } from './ansi'
+import { LiveTerminal } from './LiveTerminal'
 
 /** How soon the view reads the pane again after each answer. */
 export const PANE_POLL_MS = 2_000
@@ -14,9 +15,10 @@ export const PANE_POLL_MS = 2_000
 export const PANE_OFFLINE_MS = 30_000
 
 /**
- * #9904 — each machine's view of the session's tmux pane, read-only: core's `tmux-capture`, read
- * again every `PANE_POLL_MS` while the tab is open. It is gated as a send, so where the person may
- * not send it shows why instead. Typing stays the Context tab's "Type" control.
+ * Each machine's view of the session's tmux pane. With `fleet_tmux_terminal` on it is a live
+ * terminal (#11247, `LiveTerminal`). Otherwise it is read-only (#9904): core's `tmux-capture`, read
+ * again every `PANE_POLL_MS` while the tab is open, gated as a send, with typing left to the Context
+ * tab's "Type" control. Where the person may use neither, it shows why instead.
  */
 export function SessionTerminal({ sessionId, hosts, tmux }: { sessionId: string; hosts: SessionHost[]; tmux: SessionTmux }) {
   if (hosts.length === 0) return <p className="text-muted-foreground">No machine reported this session.</p>
@@ -36,7 +38,8 @@ function terminalBlocked(host: SessionHost, tmux: SessionTmux): string | null | 
   if (!host.live) return 'Not in tmux: the session has ended.'
   if (!host.tmux_pane) return 'Not in tmux: fleetd did not see this session in a tmux pane.'
   if (!tmux.tmux) return tmux.refused ? 'Could not read the send settings.' : null
-  if (!tmux.tmux.send) return 'Viewing a terminal is off: it needs typing into sessions on (Settings, Administration: fleet_tmux_send).'
+  if (!tmux.tmux.terminal && !tmux.tmux.send)
+    return 'Viewing a terminal is off: it needs the live terminal (fleet_tmux_terminal) or typing into sessions (fleet_tmux_send) on, in Settings, Administration.'
   if (!tmux.tmux.commandable.includes(host.machine_id))
     return 'Only the person whose token registered this machine may view its terminal, unless fleet_tmux_any_person is on.'
   return undefined
@@ -53,8 +56,13 @@ function HostTerminal({ sessionId, host, tmux }: { sessionId: string; host: Sess
         </p>
       ) : blocked !== undefined ? (
         <p className="text-sm text-muted-foreground">{blocked}</p>
+      ) : tmux.tmux?.terminal ? (
+        <LiveTerminal sessionId={sessionId} host={host} />
       ) : (
-        <PaneCapture sessionId={sessionId} host={host} />
+        <>
+          <p className="text-sm text-muted-foreground">The live terminal is off (Settings, Administration: fleet_tmux_terminal), so this view is read-only.</p>
+          <PaneCapture sessionId={sessionId} host={host} />
+        </>
       )}
     </section>
   )

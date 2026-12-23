@@ -37,6 +37,15 @@ export const REASON_TEXT: Record<string, string> = {
   'no-dir': 'the session reached fleetd with no directory or no name',
   'unknown-kind': 'this fleetd does not know that kind of command',
   'no-session': 'the capture reached fleetd with no session',
+  // The live terminal's close reasons (#11247, `api/fleetTerminal.ts`).
+  'unknown-session': 'the session has no record on this machine',
+  'machine-offline': 'the machine is offline: its fleetd is not connected',
+  idle: 'nothing went either way for too long',
+  'too-many-terminals': 'too many terminals are open on this machine or for you',
+  'relay-off': 'the server does not relay live terminals',
+  closed: 'the terminal was closed',
+  'signed-out': 'you were signed out',
+  'bad-frame': 'the page sent a message the server did not take',
 }
 
 /** A command's state as a short sentence, and the tone it shows in. */

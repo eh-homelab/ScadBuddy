@@ -1,4 +1,4 @@
-import { HttpResponse, http } from 'msw'
+import { HttpResponse, http, ws } from 'msw'
 import type { FleetTmux, PaneView, TmuxCommand } from '../../api/fleetTmux'
 import { BUILDER, FLEET_ROTATIONS, FLEET_SESSIONS, LAPTOP } from './fleet'
 
@@ -15,6 +15,12 @@ import { BUILDER, FLEET_ROTATIONS, FLEET_SESSIONS, LAPTOP } from './fleet'
  * `PANE_TEXT` captured now; `paneCaptures()` counts the reads, refused ones too.
  * `addKnownDir(machineId, dir)` adds a known folder to a machine, such as a worktree (#10866). A
  * spawn takes an optional `prompt` with the send's rules and answers its length in `text_length`.
+ * The live terminal's socket (#11247, `WS /api/v1/fleet/sessions/{id}/terminal`) is gated as core
+ * gates it, on `fleet_tmux_terminal`: a refusal is `state closed` with core's reason. An open
+ * terminal echoes each binary frame back and answers `history` with `terminalHistory`'s text
+ * (`HISTORY_TEXT` by default). `terminalInput()` is the keys it got, decoded; `terminalOpens()` the
+ * socket URLs; `closeTerminal(reason)` closes every open one as core does;
+ * `dropTerminal(code, reason)` closes them with no `state` frame.
  */
 
 const PANE_SESSION = FLEET_SESSIONS[0]!.session_id
@@ -49,6 +55,14 @@ let capture: Omit<PaneView, 'captured_at'> = { state: 'done', pane: PANE_TEXT, r
 let captures = 0
 let captureViews = new Set<string>()
 
+/** The mock's scrollback, with colors as `capture-pane -e` writes them. */
+export const HISTORY_TEXT = '$ make\n\x1b[31mFAIL\x1b[0m tmux_test.go\n$ make\n\x1b[32mok\x1b[0m\n'
+let history = HISTORY_TEXT
+let input: string[] = []
+let resizes: { cols: number; rows: number }[] = []
+let opens: string[] = []
+const terminals = new Set<{ send(data: string | Uint8Array<ArrayBuffer>): void; close(code?: number, reason?: string): void }>()
+
 export function reset() {
   spawn = false
   send = false
@@ -62,6 +76,48 @@ export function reset() {
   captures = 0
   captureViews = new Set()
   extraDirs = []
+  history = HISTORY_TEXT
+  input = []
+  resizes = []
+  opens = []
+  terminals.clear()
+}
+
+/** What the next `history` frames answer; "" as fleetd answers when it could not capture. */
+export function terminalHistory(text: string) {
+  history = text
+}
+
+/** Each binary frame the terminals got, decoded as UTF-8. */
+export function terminalInput(): string[] {
+  return input
+}
+
+/** Each `resize` frame the terminals got. */
+export function terminalResizes(): { cols: number; rows: number }[] {
+  return resizes
+}
+
+/** The URL of each terminal socket the page opened. */
+export function terminalOpens(): string[] {
+  return opens
+}
+
+const stateFrame = (state: 'connecting' | 'open' | 'closed', reason?: string) => JSON.stringify(reason ? { type: 'state', state, reason } : { type: 'state', state })
+
+/** Closes every open terminal as core does: `state closed` with `reason`, then 1000. */
+export function closeTerminal(reason: string) {
+  for (const client of terminals) {
+    client.send(stateFrame('closed', reason))
+    client.close(1000, reason)
+  }
+  terminals.clear()
+}
+
+/** Closes every open terminal with `code` and `reason` and no `state` frame. */
+export function dropTerminal(code: number, reason = '') {
+  for (const client of terminals) client.close(code, reason)
+  terminals.clear()
 }
 
 /** Adds a known folder to the machine's list, ahead of the sessions' folders. */
@@ -163,7 +219,61 @@ function textProblem(text: string): string | undefined {
   }
   return undefined
 }
+/** Why core refuses the terminal, as `tools/go/core/internal/fleet/terminal.go` checks it; undefined when it opens. */
+function terminalRefusal(sessionId: string, machineId: string | null): string | undefined {
+  const session = FLEET_SESSIONS.find((known) => known.session_id === sessionId)
+  if (!machineId || !session?.hosts.some((host) => host.machine.id === machineId)) return 'unknown-session'
+  if (!terminal) return 'tmux-off'
+  if (refuse) return 'tmux-not-allowed'
+  if (!paneSessions.has(sessionId) || machineId !== LAPTOP.id) return 'not-in-tmux'
+  return undefined
+}
+
+/** A binary frame's bytes, copied into this realm's own buffer, which msw's send checks for. */
+async function bytesOf(data: unknown): Promise<Uint8Array<ArrayBuffer>> {
+  const view =
+    data instanceof Blob
+      ? new Uint8Array(await data.arrayBuffer())
+      : ArrayBuffer.isView(data)
+        ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+        : new Uint8Array(data as ArrayBuffer)
+  return Uint8Array.from(view)
+}
+
+const terminalLink = ws.link('*/api/v1/fleet/sessions/:sessionId/terminal')
+
+const terminalHandler = terminalLink.addEventListener('connection', ({ client, params }) => {
+  opens.push(client.url.toString())
+  const refusal = terminalRefusal(String(params.sessionId), client.url.searchParams.get('machine_id'))
+  if (refusal) {
+    client.send(stateFrame('closed', refusal))
+    client.close(1000, refusal)
+    return
+  }
+  terminals.add(client)
+  client.send(stateFrame('connecting'))
+  client.send(stateFrame('open'))
+  client.addEventListener('close', () => terminals.delete(client))
+  client.addEventListener('message', (event) => {
+    if (typeof event.data !== 'string') {
+      void bytesOf(event.data).then((bytes) => {
+        input.push(new TextDecoder().decode(bytes))
+        client.send(bytes)
+      })
+      return
+    }
+    const frame = JSON.parse(event.data) as { type?: string; cols?: number; rows?: number; lines?: number }
+    if (frame.type === 'resize' && typeof frame.cols === 'number' && typeof frame.rows === 'number') resizes.push({ cols: frame.cols, rows: frame.rows })
+    else if (frame.type === 'history' && typeof frame.lines === 'number') client.send(JSON.stringify({ type: 'history', text: history }))
+    else {
+      terminals.delete(client)
+      client.close(1008, 'bad-frame')
+    }
+  })
+})
+
 export const handlers = [
+  terminalHandler,
   http.get('/api/v1/fleet/tmux', () => {
     if (anonymous) return notPerson()
     const answer: FleetTmux = {
