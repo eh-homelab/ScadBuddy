@@ -572,8 +572,8 @@ class StoredSettings(BambuddyIds):
     #: #9617: the retention of the fleet's uploads. Core's sweep deletes whole ended sessions,
     #: oldest first, whose last upload is older than ``fleet_uploads_max_age_days``, then more
     #: until they take at most ``fleet_uploads_max_total_bytes``. ``None``, the default, and
-    #: ``0`` are no limit: with neither set, uploads are kept forever. Stored only: core reads the rows at each sweep
-    #: (`tools/go/core/internal/fleet/retention.go` `ReadLimits`).
+    #: ``0`` are no limit: with neither set, uploads are kept forever. Stored only: core reads the
+    #: rows at each sweep (`tools/go/core/internal/fleet/retention.go` `ReadLimits`).
     fleet_uploads_max_age_days: int | None = None
     fleet_uploads_max_total_bytes: int | None = None
     #: #9063: whether fleetd captures a config dir's Claude login that is not in the pool,
