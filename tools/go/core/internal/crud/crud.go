@@ -55,7 +55,9 @@ type Route struct {
 	// Upgrade takes the raw writer once the credential check passed, for a route that
 	// answers with a WebSocket. A route has Upgrade or Handle, never both, and an Upgrade
 	// route is a GET with no MaxBody. A refusal is written as a problem before Upgrade runs;
-	// after that the route writes and closes the connection itself.
+	// after that the route writes and closes the connection itself. The router has already
+	// set its X-ScadBuddy-Crud and Cache-Control: no-store headers on the writer, so they go
+	// out with the upgrade's response.
 	Upgrade func(w http.ResponseWriter, r *http.Request, p Params)
 }
 

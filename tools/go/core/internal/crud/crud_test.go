@@ -45,11 +45,14 @@ func TestUpgradeRouteRefusesNoCredential(t *testing.T) {
 }
 
 func TestUpgradeRouteGetsCallerAndWriter(t *testing.T) {
-	scope := ""
-	hijacker := false
+	type seen struct {
+		scope    string
+		hijacker bool
+	}
+	observed := make(chan seen, 1)
 	rt := upgradeRouter(func(w http.ResponseWriter, r *http.Request, _ Params) {
-		scope = auth.CallerOf(r.Context()).TokenScope
-		_, hijacker = w.(http.Hijacker)
+		_, hijacker := w.(http.Hijacker)
+		observed <- seen{auth.CallerOf(r.Context()).TokenScope, hijacker}
 		c, err := websocket.Accept(w, r, nil)
 		if err != nil {
 			return
@@ -66,10 +69,11 @@ func TestUpgradeRouteGetsCallerAndWriter(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.CloseNow()
-	if scope != auth.FleetScope {
-		t.Errorf("token scope %q, want %q", scope, auth.FleetScope)
+	got := <-observed
+	if got.scope != auth.FleetScope {
+		t.Errorf("token scope %q, want %q", got.scope, auth.FleetScope)
 	}
-	if !hijacker {
+	if !got.hijacker {
 		t.Error("Upgrade's writer is no http.Hijacker")
 	}
 }
