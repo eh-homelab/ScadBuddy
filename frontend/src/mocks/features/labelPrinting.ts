@@ -92,6 +92,7 @@ const problem = (status: number, detail: string, reason: string) =>
 
 export const handlers = [
   http.get(BASE, () => HttpResponse.json({ queues })),
+  http.post('/api/v1/label-printing/failures', () => new HttpResponse(null, { status: 204 })),
   http.get('/api/v1/label-printing/conditions', () => HttpResponse.json({ conditions })),
   http.post(`${BASE}/:queue/jobs`, async ({ params, request }) => {
     const body = new Uint8Array(await request.arrayBuffer())

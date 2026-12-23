@@ -1737,6 +1737,16 @@ poll's timing are in `tools/go/core/README.md`, "Label printing". The frontend r
 `frontend/src/lib/needsYou.ts`; mocks `frontend/src/mocks/features/labelPrinting.ts`
 `seedLabelCondition`). Python has no such route.
 
+### The record of a failed label print
+
+A label print that fails, from the Labels page, a task's Print label button or the phone,
+leaves one failed row on the Activity page (kind `label_print`, "Failed label print"). The row
+names the queue and the label count, and lists each step with the time it took; the last step
+is the one that failed. Advanced view adds the error text and the times in milliseconds. A
+print that works leaves no row. The row is kept as long as other activity
+(`activity_ttl_seconds`), so it outlives the logs. The steps and who writes the row are in
+`tools/go/core/README.md`, "Label printing".
+
 ## Code
 
 - Routes:
