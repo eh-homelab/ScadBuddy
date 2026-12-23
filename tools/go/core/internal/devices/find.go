@@ -2,6 +2,7 @@ package devices
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -40,10 +41,10 @@ func scanDefinition(schema map[string]any, field string) string {
 }
 
 // scannable is definition when it reads codes and tags, else find.TaskScan: a field that names
-// no definition, or a picker, still scans.
+// no definition, a picker or a stored one that no longer runs still scans.
 func scannable(ctx context.Context, defs find.Definitions, definition string) (string, error) {
 	d, ok, err := defs.Load(ctx, definition)
-	if err != nil {
+	if err != nil && !errors.Is(err, find.ErrCannotRun) {
 		return "", err
 	}
 	refuses := func(c find.StepConfig) bool { return c.Handler == find.Refuse }

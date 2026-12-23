@@ -160,13 +160,14 @@ func TestDevicesFindListsSpoolsForAnEmptyQuery(t *testing.T) {
 	expectStatus(t, h.do("POST", "/api/v1/devices/find", d.token, `{"definition":"nope"}`), 422)
 }
 
-// A field that names a picker or no definition at all still scans.
+// A field that names a picker, no definition at all or a stored one that no longer runs still scans.
 func TestTaskScanOfAFieldWithAnUnusableDefinitionStillScans(t *testing.T) {
-	for _, id := range []string{"pick", "nope"} {
+	for _, id := range []string{"pick", "nope", "broken"} {
 		t.Run(id, func(t *testing.T) {
 			h := newHarness(t, auth.Observe)
 			d := h.pair(h.person(owner))
 			h.scanTask(`{"type":"string","x-sb-widget":"scan","expects":{"kinds":["spool"]},"x-find":{"definition":"` + id + `"}}`)
+			h.sql(`INSERT INTO finder_definitions (id, body, updated_by) VALUES ('broken', '{}', '{"kind": "browser"}')`)
 			h.typedSpools(1)
 			got := h.do("POST", scanPath, d.token, tagOf(boxEAN))
 			expectStatus(t, got, 200)

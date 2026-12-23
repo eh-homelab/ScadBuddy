@@ -1702,7 +1702,7 @@ id, or a definition of its own (`store.go` `Store`).
 | `PUT /api/v1/find/definitions/{id}` | Stores the body as the definition and answers it. 422 `definition_invalid`, with the reason, for one that `Check` refuses or an id that is not the path's |
 | `DELETE /api/v1/find/definitions/{id}` | Deletes the row and answers the seed; `definition` is null for an id with no seed |
 
-A stored definition that the catalog no longer takes is logged as an error, and its seed runs. Each
+A stored definition that the catalog no longer takes is logged as an error, and its seed runs; a task's scan runs `task.scan` for one with no seed. Each
 change is a `finder_definition.changed` event (a trigger), and the history subscriber writes it to
 `finder_definition_history`.
 

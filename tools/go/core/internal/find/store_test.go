@@ -3,6 +3,7 @@ package find
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -122,8 +123,8 @@ func TestARowThatNoLongerRunsGivesTheSeed(t *testing.T) {
 		VALUES ('pick', '{"steps": {"search": {"handler": "search.gone"}}}', '{"kind": "browser"}'),
 		('own', '{}', '{"kind": "browser"}')`)
 	expect(t, asJSON(t, s.load(Pick)), asJSON(t, Seeds()[Pick]))
-	if _, _, err := (Store{Pool: s.pool}).Load(t.Context(), "own"); err == nil {
-		t.Fatal("a definition with no seed and no handler loaded")
+	if _, _, err := (Store{Pool: s.pool}).Load(t.Context(), "own"); !errors.Is(err, ErrCannotRun) {
+		t.Fatalf("a definition with no seed and no handler: %v", err)
 	}
 }
 
@@ -193,5 +194,25 @@ func TestDefinitionRoutes(t *testing.T) {
 		status, body = call(method, definitionsPath+"/nope", "")
 		expect(t, status, 404)
 		expect(t, body["reason"], any("definition_not_found"))
+	}
+}
+
+// One row that cannot be read leaves the rest of the list readable.
+func TestARowThatCannotBeReadDoesNotBreakTheList(t *testing.T) {
+	s := newShop(t)
+	s.exec(`INSERT INTO finder_definitions (id, body, updated_by)
+		VALUES ('pick', '{"inputs": 1}', '{"kind": "browser"}'), ('own', '{"inputs": 1}', '{"kind": "browser"}')`)
+	all, err := (Store{Pool: s.pool}).List(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect(t, len(all), len(Seeds())+1)
+	for _, l := range all {
+		switch l.ID {
+		case "own":
+			expect(t, l.Definition == nil && l.Edited, true)
+		case Pick:
+			expect(t, asJSON(t, l.Definition), asJSON(t, Seeds()[Pick]))
+		}
 	}
 }

@@ -43,9 +43,13 @@ type Store struct{ Pool *pgxpool.Pool }
 type Listed struct {
 	ID     string `json:"id"`
 	Edited bool   `json:"edited"`
-	// Definition is null only in a reset's answer, for an id that has no seed.
+	// Definition is null for an id with no seed, in a reset's answer and in the list when its
+	// row cannot be read.
 	Definition *Definition `json:"definition"`
 }
+
+// ErrCannotRun is a stored definition that the catalog does not take and that has no seed.
+var ErrCannotRun = errors.New("find: the stored definition does not run")
 
 // Load is the definition id: its row, else its seed, else false.
 func (s Store) Load(ctx context.Context, id string) (Definition, bool, error) {
@@ -79,7 +83,7 @@ func (s Store) get(ctx context.Context, id string) (*Listed, error) {
 	}
 	if err != nil {
 		if !seeded {
-			return nil, fmt.Errorf("find: the stored definition %q does not run: %w", id, err)
+			return nil, fmt.Errorf("%w: %q: %w", ErrCannotRun, id, err)
 		}
 		slog.ErrorContext(ctx, "a stored finder definition does not run; its seed is used", "definition", id, "error", err.Error())
 		return &Listed{ID: id, Definition: &seed}, nil
@@ -94,7 +98,8 @@ func stored(id string, body []byte) (Definition, error) {
 	return d, err
 }
 
-// List is every seed's id and every row's, by id. A row is listed as it is stored.
+// List is every seed's id and every row's, by id. A row is listed as it is stored; one that
+// cannot be read is logged, and its seed is listed, or its id alone.
 func (s Store) List(ctx context.Context) ([]Listed, error) {
 	all := map[string]Listed{}
 	for id, d := range Seeds() {
@@ -108,8 +113,15 @@ func (s Store) List(ctx context.Context) ([]Listed, error) {
 	var body []byte
 	if _, err := pgx.ForEachRow(rows, []any{&id, &body}, func() error {
 		d, err := stored(id, body)
-		all[id] = Listed{ID: id, Edited: true, Definition: &d}
-		return err
+		if err == nil {
+			all[id] = Listed{ID: id, Edited: true, Definition: &d}
+			return nil
+		}
+		slog.ErrorContext(ctx, "a stored finder definition cannot be read", "definition", id, "error", err.Error())
+		if _, seeded := all[id]; !seeded {
+			all[id] = Listed{ID: id, Edited: true}
+		}
+		return nil
 	}); err != nil {
 		return nil, err
 	}
