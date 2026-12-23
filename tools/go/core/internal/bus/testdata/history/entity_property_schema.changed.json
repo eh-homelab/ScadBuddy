@@ -10,6 +10,7 @@
     "properties": {
       "lot_number": {
         "type": "string",
+        "title": "lot number",
         "description": "Lot or batch number printed on the label"
       }
     }

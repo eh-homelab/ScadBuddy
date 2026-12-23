@@ -109,7 +109,7 @@ func Resolve(ctx context.Context, q Querier, text string) (*Resolved, error) {
 	}
 	prefix, number, ok := ParseCode(text)
 	if !ok {
-		if typedShape.MatchString(text) || strings.HasPrefix(strings.ToLower(strings.TrimSpace(text)), "scadbuddy:") {
+		if IsLabel(text) {
 			return nil, nil
 		}
 		return resolveValue(ctx, q, strings.TrimSpace(text))
@@ -154,6 +154,13 @@ const valueMin = 4
 // row: it is never compared with a property value (#8372 D11, frontend scanSearch.ts
 // searchesSpools).
 var typedShape = regexp.MustCompile(`(?i)^\s*(https?://[^/?#\s]+/x/)?[a-z]-?[0-9]+/?\s*$`)
+
+// IsLabel is whether text has the shape of a ScadBuddy label's code: a typed code, a place
+// label's address or a scadbuddy: payload, whether or not a row has it. Resolve compares no
+// such text with a property value, and the finder (package find) searches for none.
+func IsLabel(text string) bool {
+	return typedShape.MatchString(text) || strings.HasPrefix(strings.ToLower(strings.TrimSpace(text)), "scadbuddy:")
+}
 
 // valueOrder is the prefixes whose things a property value may name, in the order a shared
 // id prefers: a spool type's own item has the type's id (#9006), and counts once, as the type.
