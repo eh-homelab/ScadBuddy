@@ -232,10 +232,31 @@ func (c *Client) put(ctx context.Context, route string, body any) error {
 
 // SetArchived sets or clears core's archive mark on a session's row on this machine (#11410). Core
 // refuses to archive a session that still runs (409 session-live) and a session it has no row
-// of on the machine (404 unknown-session).
-func (c *Client) SetArchived(ctx context.Context, machineID, sessionID string, archived bool) error {
-	return c.Call(ctx, http.MethodPut, "/machines/"+url.PathEscape(machineID)+"/sessions/"+url.PathEscape(sessionID)+"/archived",
-		map[string]bool{"archived": archived}, nil)
+// of on the machine (404 unknown-session). It answers where the push of the session's files
+// stands; nil when core asked for none.
+func (c *Client) SetArchived(ctx context.Context, machineID, sessionID string, archived bool) (*PushState, error) {
+	return c.archived(ctx, http.MethodPut, machineID, sessionID, map[string]bool{"archived": archived})
+}
+
+// PushState is where the push of an archived session's files stands: Unsent is nil until the
+// machine's `fleetd run` answers.
+type PushState struct {
+	Files  *int `json:"files"`
+	Unsent *int `json:"unsent"`
+}
+
+// ArchivePush reads where the push of a session's files stands; nil when there is none, such as
+// a session whose mark was cleared.
+func (c *Client) ArchivePush(ctx context.Context, machineID, sessionID string) (*PushState, error) {
+	return c.archived(ctx, http.MethodGet, machineID, sessionID, nil)
+}
+
+func (c *Client) archived(ctx context.Context, method, machineID, sessionID string, body any) (*PushState, error) {
+	var out struct {
+		Push *PushState `json:"push"`
+	}
+	err := c.Call(ctx, method, machinePath(machineID)+"/sessions/"+url.PathEscape(sessionID)+"/archived", body, &out)
+	return out.Push, err
 }
 
 func problemOf(res *http.Response) error {

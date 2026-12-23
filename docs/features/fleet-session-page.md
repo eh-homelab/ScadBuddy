@@ -52,7 +52,15 @@ session ended, it also shows whether the session is archived there and offers "A
 "Unarchive" ([#11414](https://github.com/eh-homelab/ScadBuddy/issues/11414)). The Fleet page's
 section "Ended sessions" lists the ended sessions of the person's machines with the same button,
 the ones not archived and the archived ones apart. The mark is ScadBuddy's own, per machine: it
-stops and deletes nothing, and it does not archive the session on claude.ai.
+stops and deletes nothing, and it does not archive the session on claude.ai. An archived session
+stays readable, and it is no longer archived once it runs again.
+
+Archiving asks the machine's fleetd to send the session's unsent files before the other ended
+sessions' ([#11410](https://github.com/eh-homelab/ScadBuddy/issues/11410)). Beside the mark, both
+pages say where the files are (`frontend/src/components/fleet/PushNote.tsx`): all in ScadBuddy,
+being sent, some still only on the machine, or not confirmed, as for a machine that is off. The
+mark does not wait for the push. The Fleet page also counts the archived sessions whose files are
+late (`pushSlow` in `tools/go/core/internal/fleet/archive_push.go`).
 
 ## How it works
 

@@ -88,6 +88,8 @@ type config struct {
 	Pprof string
 	// Sessions are the session ids archive and unarchive take.
 	Sessions []string
+	// Wait is how long archive waits for `fleetd run` to send the sessions' files.
+	Wait time.Duration
 }
 
 func defaultConfigDir() string {
@@ -129,7 +131,7 @@ const usage = `fleetd keeps ScadBuddy's fleet session registry up to date for th
 
   fleetd run  [--api <url>] [--token-file <file>] [--config-dir <dir>]... [--interval 10s] [--refresh 5m] [--backfill-rate <bytes/s>] [--backfill-commits <n/min>] [--tmp-root <dir>] [--no-upload] [--otel-endpoint <url>] [--no-telemetry] [--update-interval 15m] [--no-update] [--state-dir <dir>] [--no-rotate] [--no-tmux] [--pprof 127.0.0.1:6061]
   fleetd scan [--config-dir <dir>]...
-  fleetd archive [--api <url>] [--token-file <file>] <session-id>...
+  fleetd archive [--api <url>] [--token-file <file>] [--wait 2m] <session-id>...
   fleetd unarchive [--api <url>] [--token-file <file>] <session-id>...
   fleetd version
 
@@ -151,8 +153,10 @@ in tmux, or text typed into a session's tmux pane), and types /remote-control in
 dir's tmux sessions while core's settings allow it, unless --no-tmux is given.
 scan prints what run would send, as JSON, and sends nothing.
 archive sets ScadBuddy's archive mark on this machine's sessions, by the session ids scan
-prints, and unarchive clears it. A session that still runs is not archived. The mark is
-ScadBuddy's own: it does not archive the session on claude.ai or in the Claude app.
+prints, and unarchive clears it, as a session that runs again does. A session that still runs is
+not archived. run sends an archived session's unsent files before the other ended sessions', and
+archive waits up to --wait for that and says which files are still on this machine only. The mark
+is ScadBuddy's own: it does not archive the session on claude.ai or in the Claude app.
 `
 
 func newFlagSet(cmd string, cfg *config, dirs *stringList) *flag.FlagSet {
@@ -163,6 +167,9 @@ func newFlagSet(cmd string, cfg *config, dirs *stringList) *flag.FlagSet {
 	if cmd != "scan" {
 		set.StringVar(&cfg.API, "api", defaultAPI(), "ScadBuddy's API root, like https://host/api/v1 (default $FLEETD_API, else "+DefaultAPI+")")
 		set.StringVar(&cfg.TokenFile, "token-file", os.Getenv("FLEETD_TOKEN_FILE"), "a file holding a personal access token of scope fleet from ScadBuddy's Settings › Access & security › Tokens, read again for each request (default $FLEETD_TOKEN_FILE)")
+	}
+	if cmd == "archive" {
+		set.DurationVar(&cfg.Wait, "wait", defaultArchiveWait, "how long to wait for this machine's running fleetd to send the sessions' unsent files; 0 asks once")
 	}
 	if cmd == "run" {
 		set.DurationVar(&cfg.Interval, "interval", defaultInterval, "how often to scan")
@@ -424,7 +431,7 @@ func run(cfg config, stderr io.Writer) int {
 	// A session's files wait until core took its row (rep.Sent), so the first backfill sends
 	// no begin that core answers 404 unknown-session.
 	up := upload.New(client, m.ID, upload.Options{Rate: cfg.BackfillRate, CommitsPerMinute: cfg.BackfillCommits,
-		DoneFile: filepath.Join(cfg.StateDir, "uploads-done.json"), Known: rep.Sent})
+		DoneFile: filepath.Join(cfg.StateDir, "uploads-done.json"), Known: rep.Sent, Rescan: scanner.FullNext})
 	// The rotator runs beside the scan, so a rotation that waits on Claude Code's locks never
 	// holds up the registry. It gets each scan's rows, the newest only.
 	rows := make(chan []discover.Row, 1)
@@ -444,12 +451,12 @@ func run(cfg config, stderr io.Writer) int {
 	// The uploads wait for the settings read and run beside the scans, so a long backfill never
 	// holds the registry back; each pass takes the newest scan's files. They are off unless
 	// core's setting is on; the scans and the registry rows run either way.
-	files := make(chan []discover.File, 1)
+	scans := make(chan discover.Result, 1)
 	uploads := make(chan struct{})
 	go func() {
 		defer close(uploads)
 		if upload.Enabled(ctx, settings.wait, cfg.NoUpload, nil) {
-			up.Run(ctx, files)
+			up.Run(ctx, scans)
 		}
 	}()
 	slog.Info("fleetd: started", "config_dirs", len(cfg.ConfigDirs), "version", m.ServiceVersion)
@@ -460,7 +467,7 @@ func run(cfg config, stderr io.Writer) int {
 		tel.scan(ctx, func(ctx context.Context) (report.Result, error) {
 			found := scanner.Scan(ctx)
 			err := rep.Report(ctx, found.Rows)
-			latest(files, found.Files)
+			latest(scans, found)
 			var live []discover.Row
 			for _, r := range found.Rows {
 				if r.Live {

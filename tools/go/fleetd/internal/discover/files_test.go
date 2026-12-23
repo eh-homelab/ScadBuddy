@@ -250,3 +250,47 @@ func TestOpenRefusesASymlinkAfterTheScan(t *testing.T) {
 		t.Fatal("opened a fifo")
 	}
 }
+
+// FullNext makes the next scan a full one, and a scan says when the last full one was and which
+// sessions have files core takes none like (#11410).
+func TestAScanSaysWhatItCannotSend(t *testing.T) {
+	dir, tmp := t.TempDir(), t.TempDir()
+	if err := os.Chmod(tmp, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const id = "aaaaaaaa-1111-4111-8111-111111111111"
+	write := func(path, body string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(dir, "projects", "-p", id+".jsonl"), "{\"cwd\":\"/p\"}\n")
+	pad := filepath.Join(tmp, "-p", id, "scratchpad")
+	write(filepath.Join(pad, "ok.txt"), "ok")
+	write(filepath.Join(pad, "large.bin"), strings.Repeat("x", 32))
+	write(filepath.Join(pad, "bad\tname"), "x")
+	s := NewScanner(Options{ConfigDirs: []string{dir}, ProcRoot: t.TempDir(), TmpRoot: tmp, FileMax: 20})
+	at := time.Unix(1_800_000_000, 0)
+	s.now = func() time.Time { return at }
+	got := s.Scan(context.Background())
+	if len(got.Files) != 2 || got.Unsendable[id] != 2 || !got.FullAt.Equal(at) {
+		t.Fatalf("files %v, unsendable %v, full at %v", got.Files, got.Unsendable, got.FullAt)
+	}
+	write(filepath.Join(pad, "late.txt"), "late")
+	if err := os.Remove(filepath.Join(pad, "large.bin")); err != nil {
+		t.Fatal(err)
+	}
+	first := at
+	at = at.Add(time.Second)
+	if got = s.Scan(context.Background()); len(got.Files) != 2 || got.Unsendable[id] != 2 || !got.FullAt.Equal(first) {
+		t.Fatalf("a scan between: files %v, unsendable %v, full at %v", got.Files, got.Unsendable, got.FullAt)
+	}
+	s.FullNext()
+	if got = s.Scan(context.Background()); len(got.Files) != 3 || got.Unsendable[id] != 1 || !got.FullAt.Equal(at) {
+		t.Fatalf("after FullNext: files %v, unsendable %v, full at %v", got.Files, got.Unsendable, got.FullAt)
+	}
+}
