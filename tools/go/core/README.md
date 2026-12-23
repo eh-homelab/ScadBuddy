@@ -821,10 +821,10 @@ machine; else only the person whose token registered it, 403 `tmux-not-allowed`)
   still answers, and queues nothing). The read also deletes this person's answered captures of the
   pane that another view left for `closedViewAfter`, a closed or hidden tab's, with their text. No audit
   names a capture.
-- `GET /api/v1/fleet/tmux` (class `person`): `{spawn, send, commandable, machines: [{machine_id, dirs}],
+- `GET /api/v1/fleet/tmux` (class `person`): `{spawn, send, terminal, commandable, machines: [{machine_id, dirs}],
   panes: [{machine_id, session_id, pane}], commands, remote_control: [{rotation_id, sessions}]}`,
   the machines the person may command (their token registered it, or `fleet_tmux_any_person`
-  is on), the newest commands but captures, with no text, and the last week's Remote Control
+  is on), `terminal`, whether `fleet_tmux_terminal` is on, the newest commands but captures, with no text, and the last week's Remote Control
   results.
 
 A machine holds at most `commandsWaitingMax` pending commands (409 `too-many-commands`). A
@@ -879,6 +879,136 @@ known for such a session, so every caller is refused it, the token that register
 again too (#8755). A machine id is not a secret (the registry lists it), so a registration does
 not prove whose session it was. An admin gives such a session to its person by hand, with the
 API's role: `UPDATE fleet_session_owners SET principal = '<person>' WHERE session_id = '<id>'`.
+
+#### Live terminals (#11247)
+
+A person works in a session's tmux window from the browser (`internal/fleet/terminal.go`,
+`terminal_join.go`, `terminal_relay.go`, migrations `20261223T0130Z_fleet_terminals.sql` and
+`20261223T0203Z_fleet_terminals_seen.sql`, spec
+`docs/superpowers/specs/2026-12-21-fleet-live-terminal-design.md`). The stored setting
+`fleet_tmux_terminal` gates it, off by default and changed only by a person. Core relays the
+bytes between the browser and the machine's fleetd. No byte passes through the database. No
+log, error or audit row holds a byte: each names the terminal by its id.
+
+The routes:
+
+- `GET /api/v1/fleet/sessions/{session_id}/terminal?machine_id=&cols=&rows=` (WebSocket, class
+  `person`, with `PersonAlso`): the browser's socket. It opens only from one of ScadBuddy's own
+  origins (`internal/origins`), else 403 `foreign-origin`. Core refuses a caller that is not a
+  person, and a malformed request, before the upgrade. A page cannot read the status of a refused
+  upgrade, so core accepts the socket for every other refusal, sends `state closed` with the
+  reason, and closes with 1000.
+- `GET /api/v1/internal/crud/fleet-rotator/machines/{machine_id}/terminal-control` (WebSocket,
+  the machine's own token or proof): fleetd's control socket. The row of
+  `fleet_terminal_controls` names the pod that holds it. Core pings it every `controlPing`.
+- `GET /api/v1/internal/crud/fleet-rotator/machines/{machine_id}/terminals/{terminal_id}` with
+  the header `X-ScadBuddy-Terminal-Secret` (WebSocket, the machine's own token or proof): one
+  terminal's stream. The secret works once, for its terminal and machine only, and only for
+  `terminalSecretAge` after the open; else 403 `terminal-secret`. The row of `fleet_terminals`
+  keeps the secret's SHA-256, never the secret.
+
+The frames: a binary message is terminal bytes, both ways. A text message is JSON with a `type`:
+
+| Direction | `type` | Fields |
+|---|---|---|
+| browser to fleetd | `resize` | `cols`, `rows` (1 to `terminalSizeMax`) |
+| browser to fleetd | `history` | `lines` (1 to `historyLinesMax`) |
+| fleetd to browser | `history` | `text` (the pane's history, with SGR) |
+| core to browser | `state` | `state` (`connecting`, `open`, `closed`), `reason` (when closed) |
+| core to fleetd, on the control socket | `open` | `terminal_id`, `session_id`, `secret`, `cols`, `rows` |
+| core to fleetd, on the control socket | `close` | `terminal_id` |
+
+Core checks each text frame from the browser and writes it again from its checked fields; any
+other text frame closes the browser's socket with 1008 (`bad-frame`). fleetd reports a failure
+to open by dialing the stream and closing it at once with status 4000 (`statusTerminalFailed`)
+and the reason as the close reason. A reason that does not match `reasonPattern` reads
+`tmux-failed`. At the end, core sends `close` on the control socket, through the relay when
+another pod holds that socket (below).
+
+The gate runs at the open, once more before the first byte moves, and every `terminalRecheck`
+while the terminal is open:
+
+- the setting is on, else `tmux-off`;
+- the person may command the machine, as for the tmux commands above, else `tmux-not-allowed`;
+- the session has a live row on the machine with a `tmux_pane`, else `not-in-tmux` (or
+  `unknown-session` with no row);
+- the caller is still signed in, else `signed-out`: its session or its token is live, a
+  front-door caller's header still names the same person under the front door's settings, and a
+  caller that passes only through `PersonAlso` is still named there. A front-door caller's
+  terminal also ends at its JWT's expiry.
+
+The limits: `terminalsPerMachineMax` open terminals on one machine and `terminalsPerPersonMax`
+for one person (`too-many-terminals`); `browserMessageMax` for one message from the browser
+(close 1009, `message-too-big`) and `streamMessageMax` for one from the stream; `terminalIdle`
+with no byte either way ends the terminal (`idle`). With no stream `terminalSecretAge` after the
+open, the terminal ends with `machine-offline`.
+
+The browser's pod writes its terminal's `seen_at` at each re-check. Each open closes every open
+terminal whose row went unseen for `terminalUnseen`, with `closed`: the pod that held it is gone,
+and the row would count against the limits.
+
+Across pods (spec §7.3): a pod that does not hold the machine's control socket posts the open,
+and at the end the close, to the pod that does. A pod that takes a stream for a browser on another
+pod dials that pod, joins the two sockets, and pings the joined socket every `controlPing`; a
+failed ping ends both. Each pod serves this on its relay listener, which these settings
+configure, together and with the KEK (`SCADBUDDY_SECRET_KEY_FILE`):
+
+- `SCADBUDDY_CORE_RELAY_LISTEN`: the address the relay listener binds.
+- `SCADBUDDY_CORE_RELAY_ADDR`: the `host:port` core's other pods reach it by (the pod's IP from
+  the downward API). Each pod records it in `fleet_terminal_controls.pod` and
+  `fleet_terminals.browser_pod`.
+
+Core starts the relay listener only with the area `fleet-logins`, whose routes the terminals are.
+Without both settings, core starts no relay listener, and a terminal whose halves are on two pods
+closes with `relay-off`. One setting without the other, or without the KEK, stops the start.
+`main.go` `run` builds one `fleet.Terminals` for the process, which the main port's and the CRUD
+port's routers share.
+
+The relay listener serves only `POST /relay/open` (body: the open frame), `POST /relay/close`
+(body: the close frame) and `GET /relay/terminals/{terminal_id}` (WebSocket), never a router's
+routes (`terminal_relay.go` `Handler`). The ingress must not route it, and the network policy of
+eh-homelab/clusters#3182 must let core's pods reach each other on it.
+
+Mutual TLS (`terminal_relay_tls.go`): every call is TLS 1.3, `https://` or `wss://`, and both ends
+verify the other's certificate. Each pod derives the relay's CA from the KEK: the seed of its
+ed25519 key is HKDF of the KEK with the info `RelayCAInfo`, and its other fields are fixed, so
+every pod with the KEK makes the same CA and no CA is stored. At start each pod issues itself a
+leaf with a fresh ed25519 key, for the host of `SCADBUDDY_CORE_RELAY_ADDR`, valid for
+`relayLeafLife` and issued again when less than `relayLeafRenew` is left. The listener asks each
+caller for a leaf, and the caller checks the listener's leaf against the host it dials. The key
+exchange is `relayCurves`.
+
+During a rotation (`SCADBUDDY_SECRET_KEY_PREVIOUS_FILE` set) a pod trusts the CAs of both KEKs
+and accepts the MAC keys of both, and it issues its leaf and signs its calls under the previous
+KEK (`seal.Keys.DerivePrevious`). So a pod that holds only the previous KEK and a pod that holds
+both meet both ways. A pod that holds only the new KEK does not trust a pod that still holds both,
+so when the previous KEK is taken away, terminals between those pods fail until every pod holds
+only the new KEK. A failed handshake is logged at
+most once each `relayRefusedLogEvery`.
+
+The MAC: each call carries `X-ScadBuddy-Relay: <expires unix>.<base64url HMAC-SHA256>` over
+`<method>\n<path>\n<destination>\n<expires unix>\n<hex SHA-256 of the body>`, where the
+destination is the receiving pod's relay address, under the key that HKDF derives from the KEK
+with the info `RelayKeyInfo`, for `relayMACLife`. The receiver reads the body (at most
+`smallBodyMax`), then checks the MAC over it with each KEK's key it holds. It refuses with 403 a missing MAC, an
+expired one, one that expires more than `relayMACLife` and `relaySkew` ahead, one of another
+method, path, destination or body, and one it accepted before (it keeps each accepted MAC in
+memory until its expiry). It logs a refused call, with the caller's address, at most once each
+`relayRefusedLogEvery`.
+
+A relayed open passes only when its terminal is open and its stream has not attached, and its
+session and secret are the row's (else 404); its `cols` and `rows` are in the browser socket's
+range (else 400). A relayed close passes for a terminal that has a row (else 404). Each is written
+only on the pod that holds the machine's control socket (else 409). `relayWait` bounds each post
+and the dial of a joined stream.
+
+The audit action `fleet.tmux-terminal` records the open (`phase: open`) and the close (`phase:
+close`, the reason, the bytes each way as counts, the seconds open). Each names the terminal,
+the session, the machine and the pane, never a byte.
+
+The close reasons the page shows: `pane-gone`, `not-in-tmux`, `unknown-session`, `no-tmux`,
+`tmux-off`, `tmux-not-allowed`, `tmux-failed`, `machine-offline`, `idle`, `too-many-terminals`,
+`relay-off`, `signed-out`, `message-too-big`, `bad-frame` and `closed`.
 
 ### A session's files (#8612)
 

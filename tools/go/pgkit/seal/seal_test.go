@@ -311,6 +311,22 @@ func TestAnotherKeyNamesBothIDsAndNothingElse(t *testing.T) {
 	}
 }
 
+func TestDerivePreviousIsDeriveFromThePreviousKEK(t *testing.T) {
+	current, previous := NewKEK(bytes.Repeat([]byte{1}, 32)), NewKEK(bytes.Repeat([]byte{2}, 32))
+	rotating := &Keys{Current: current, Previous: previous}
+	before := &Keys{Current: previous}
+	got := rotating.DerivePrevious("info")
+	if len(got) != KEKBytes || !bytes.Equal(got, before.Derive("info")) {
+		t.Fatalf("DerivePrevious %x, want Derive under the previous KEK %x", got, before.Derive("info"))
+	}
+	if bytes.Equal(got, rotating.Derive("info")) || bytes.Equal(got, rotating.DerivePrevious("other")) {
+		t.Fatal("DerivePrevious does not depend on the KEK and the info")
+	}
+	if (&Keys{Current: current}).DerivePrevious("info") != nil || (*Keys)(nil).DerivePrevious("info") != nil {
+		t.Fatal("DerivePrevious with no previous KEK is not nil")
+	}
+}
+
 func TestAMalformedKeyIsRefused(t *testing.T) {
 	for _, text := range []string{"not base64!", base64.StdEncoding.EncodeToString([]byte("short")), strings.Repeat("a", 43)} {
 		var ke *KeyError

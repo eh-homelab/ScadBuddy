@@ -19,7 +19,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"regexp"
 	"runtime/debug"
 	"slices"
@@ -35,6 +34,7 @@ import (
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/auth"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/bus"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/origins"
 	"github.com/eh-homelab/ScadBuddy/tools/go/telemetry"
 )
 
@@ -108,13 +108,9 @@ type Socket struct {
 // count of what enforce would refuse.
 func New(ctx context.Context, hub *bus.Hub, pool *pgxpool.Pool, next http.Handler, env func(string) string,
 	gate *auth.Gate) (*Socket, error) {
-	s := &Socket{Hub: hub, Pool: pool, Next: next, Gate: gate, PublicURL: env("SCADBUDDY_PUBLIC_URL")}
+	rule := origins.FromEnv(pool, env)
+	s := &Socket{Hub: hub, Pool: pool, Next: next, Gate: gate, PublicURL: rule.PublicURL, AllowedOrigins: rule.Allowed}
 	s.gated = gate.Wrap(auth.Route{Class: "api", Template: Path}, http.HandlerFunc(s.open))
-	for item := range strings.SplitSeq(env("SCADBUDDY_ALLOWED_ORIGINS"), ",") {
-		if item = strings.TrimSpace(item); item != "" {
-			s.AllowedOrigins = append(s.AllowedOrigins, item)
-		}
-	}
 	sockets := DefaultSockets
 	if raw := env("SCADBUDDY_REALTIME_SOCKETS"); raw != "" {
 		n, err := strconv.Atoi(strings.TrimSpace(raw))
@@ -304,16 +300,15 @@ func (s *Socket) anonymousReader(r *http.Request, c auth.Caller) (string, bool) 
 }
 
 // ownOrigin says whether the handshake names an Origin and originAllowed takes it: a page on
-// ScadBuddy's own origin (#9453): the normalised Origin equals the public URL's origin or a
-// SCADBUDDY_ALLOWED_ORIGINS entry exactly. Unlike originAllowed it takes no loopback origin
-// but one those name, and no request without an Origin.
+// ScadBuddy's own origin (#9453, origins.Rule.Own). Unlike originAllowed it takes no loopback
+// origin but one the rule names, and no request without an Origin.
 func (s *Socket) ownOrigin(r *http.Request) bool {
-	values := r.Header["Origin"]
-	if len(values) == 0 || values[0] == "" {
-		return false
-	}
-	norm, ok := normalisedOrigin(values[0])
-	return ok && s.namedOrigin(r, norm)
+	return s.origins().Own(r)
+}
+
+// origins is the socket's own origins: the public URL's and SCADBUDDY_ALLOWED_ORIGINS.
+func (s *Socket) origins() origins.Rule {
+	return origins.Rule{Pool: s.Pool, PublicURL: s.PublicURL, Allowed: s.AllowedOrigins}
 }
 
 // originAllowed is core/origins.py origin_allowed with the public URL and the allowed
@@ -337,22 +332,10 @@ func (s *Socket) originAllowed(r *http.Request) bool {
 	return s.refused(r, origin)
 }
 
-// namedOrigin says whether norm, a normalised origin, is the public URL's (the setting's
-// value, else SCADBUDDY_PUBLIC_URL) or one of SCADBUDDY_ALLOWED_ORIGINS.
+// namedOrigin says whether norm, a normalised origin, is one of the socket's own
+// (origins.Rule.Named).
 func (s *Socket) namedOrigin(r *http.Request, norm string) bool {
-	public := s.PublicURL
-	if stored, found, err := setting(r.Context(), s.Pool, "public_url"); err != nil {
-		slog.WarnContext(r.Context(), "could not read the public URL", "error", err.Error())
-	} else if found {
-		public = ""
-		_ = json.Unmarshal(stored, &public)
-	}
-	for _, candidate := range append([]string{public}, s.AllowedOrigins...) {
-		if c, ok := normalisedOrigin(candidate); ok && candidate != "" && c == norm {
-			return true
-		}
-	}
-	return false
+	return s.origins().Named(r.Context(), norm)
 }
 
 func (s *Socket) refused(r *http.Request, origin string) bool {
@@ -361,35 +344,8 @@ func (s *Socket) refused(r *http.Request, origin string) bool {
 	return false
 }
 
-// normalisedOrigin is origins.py normalised_origin: scheme://host[:port], lower-cased, the
-// default port dropped; ok is false when it is not http(s).
-func normalisedOrigin(value string) (string, bool) {
-	u, err := url.Parse(strings.TrimSpace(value))
-	if err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Hostname() == "" {
-		return "", false
-	}
-	host := strings.ToLower(u.Hostname())
-	if strings.Contains(host, ":") {
-		host = "[" + host + "]"
-	}
-	port := u.Port()
-	if port != "" {
-		n, err := strconv.Atoi(port)
-		if err != nil || n < 0 || n > 65535 {
-			return "", false
-		}
-		if n == 80 && u.Scheme == "http" || n == 443 && u.Scheme == "https" || n == 0 {
-			port = ""
-		} else {
-			port = strconv.Itoa(n)
-		}
-	}
-	out := u.Scheme + "://" + host
-	if port != "" {
-		out += ":" + port
-	}
-	return out, true
-}
+// normalisedOrigin is origins.Normalised.
+func normalisedOrigin(value string) (string, bool) { return origins.Normalised(value) }
 
 func hostOf(origin string) string {
 	_, rest, _ := strings.Cut(origin, "://")

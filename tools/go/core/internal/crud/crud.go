@@ -52,6 +52,13 @@ type Route struct {
 	OwnLength bool
 	// Status is the status of an answer that is no problem, 0 for 200.
 	Status int
+	// Upgrade takes the raw writer once the credential check passed, for a route that
+	// answers with a WebSocket. A route has Upgrade or Handle, never both, and an Upgrade
+	// route is a GET with no MaxBody. A refusal is written as a problem before Upgrade runs;
+	// after that the route writes and closes the connection itself. The router has already
+	// set its X-ScadBuddy-Crud and Cache-Control: no-store headers on the writer, so they go
+	// out with the upgrade's response.
+	Upgrade func(w http.ResponseWriter, r *http.Request, p Params)
 }
 
 // Params are a matched path's parameters.
@@ -104,9 +111,21 @@ type mounted struct {
 // rest is a trailing {name...} segment.
 var rest = regexp.MustCompile(`\{([A-Za-z_][A-Za-z0-9_]*)\.\.\.\}`)
 
+// check panics on a route that is neither Handle nor Upgrade alone, or an Upgrade route
+// that is not a body-less GET.
+func (r Route) check(caller string) {
+	if (r.Handle == nil) == (r.Upgrade == nil) {
+		panic(fmt.Sprintf("crud: route %s %s%s needs exactly one of Handle and Upgrade", r.Method, caller, r.Path))
+	}
+	if r.Upgrade != nil && (r.Method != http.MethodGet || r.MaxBody != 0) {
+		panic(fmt.Sprintf("crud: upgrade route %s %s%s must be a GET with no MaxBody", r.Method, caller, r.Path))
+	}
+}
+
 // Add serves an area's routes for one caller.
 func (rt *Router) Add(caller string, routes ...Route) {
 	for _, r := range routes {
+		r.check(caller)
 		segments := strings.Split(strings.TrimPrefix(Prefix, "/")+caller+r.Path, "/")
 		template := rest.ReplaceAllString(Prefix+caller+r.Path, "{$1:path}")
 		rt.routes = append(rt.routes, mounted{r, caller, false, "", segments, template})
@@ -127,6 +146,7 @@ func (rt *Router) AddForToken(caller, scope string, routes ...Route) {
 // whose credential's scopes hold crud.<area> may call them. An area's name is never a caller's.
 func (rt *Router) AddShared(area string, routes ...Route) {
 	for _, r := range routes {
+		r.check(area)
 		segments := strings.Split(strings.TrimPrefix(Prefix, "/")+area+r.Path, "/")
 		template := rest.ReplaceAllString(Prefix+area+r.Path, "{$1:path}")
 		rt.routes = append(rt.routes, mounted{r, area, true, "", segments, template})
@@ -158,6 +178,15 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("X-ScadBuddy-Crud", "1")
 	w.Header().Set("Cache-Control", "no-store")
+	if route.Upgrade != nil {
+		guarded, err := rt.guard(route, r)
+		if err != nil {
+			httpx.WriteProblem(w, r, problemOf(r, err))
+			return
+		}
+		route.Upgrade(w, guarded, params)
+		return
+	}
 	answer, err := rt.answer(route, r, params)
 	if err == nil {
 		status := route.Status
@@ -176,18 +205,26 @@ func ServiceOf(r *http.Request) *auth.Service {
 	return auth.ServiceOf(r.Context())
 }
 
-func (rt *Router) answer(route *mounted, r *http.Request, params Params) (any, error) {
+// guard checks the request's credential and returns the request with its caller or service
+// on the context.
+func (rt *Router) guard(route *mounted, r *http.Request) (*http.Request, error) {
 	if token, p, isToken := rt.token(route, r); isToken {
 		if p != nil {
 			return nil, p
 		}
-		r = r.WithContext(auth.WithCaller(r.Context(), *token))
-	} else {
-		service, p := rt.refusal(route, r)
-		if p != nil {
-			return nil, p
-		}
-		r = r.WithContext(auth.WithService(r.Context(), service))
+		return r.WithContext(auth.WithCaller(r.Context(), *token)), nil
+	}
+	service, p := rt.refusal(route, r)
+	if p != nil {
+		return nil, p
+	}
+	return r.WithContext(auth.WithService(r.Context(), service)), nil
+}
+
+func (rt *Router) answer(route *mounted, r *http.Request, params Params) (any, error) {
+	r, err := rt.guard(route, r)
+	if err != nil {
+		return nil, err
 	}
 	if route.MaxBody > 0 {
 		if r.ContentLength < 0 && !route.OwnLength {
