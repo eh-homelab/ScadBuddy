@@ -100,7 +100,9 @@ func SetTerminalIdle(d time.Duration) (restore func()) {
 // Relay meets a terminal's halves when they are on two of core's pods. Terminals serves its own
 // pod itself: it calls Open and Join only for a pod that is not Self.
 type Relay interface {
-	// Self is this pod's address, as fleet_terminal_controls.pod and fleet_terminals.browser_pod name it.
+	// Self names this pod's end of the relay, as fleet_terminal_controls.pod and
+	// fleet_terminals.browser_pod hold it: an address other pods reach it by, or for localRelay an
+	// id unique to the process.
 	Self() string
 	// Open hands f to the pod that holds the machine's control socket.
 	Open(ctx context.Context, pod string, f openFrame) error
@@ -156,6 +158,9 @@ type Terminals struct {
 	Now func() time.Time
 	// Origins are ScadBuddy's own origins: the browser's socket opens only from one of them.
 	Origins origins.Rule
+	// FrontDoor is the gate's front door (#9444): each re-check resolves a front-door caller's
+	// header again with it. Nil ends every front-door caller's terminal at its first re-check.
+	FrontDoor *auth.FrontDoor
 
 	mu sync.Mutex
 	// controls are the control sockets this pod holds, by machine id.
@@ -214,11 +219,13 @@ func (t *Terminals) Public() []auth.Public {
 }
 
 // opening is what a browser asks for, and the caller that asked: kept to check again at each
-// re-check that the caller is still signed in (callerLive).
+// re-check that the caller is still signed in (callerLive). assertion is a front-door caller's
+// header, held in memory only: never logged, stored or put in an error.
 type opening struct {
 	principal, session, machine string
 	cols, rows                  int
 	caller                      auth.Caller
+	assertion                   string
 }
 
 // terminal is one open terminal on the browser's pod.
@@ -299,6 +306,9 @@ func browserOpening(r *http.Request) (opening, error) {
 			Msg: "String should match pattern '" + machinePattern.String() + "'"})
 	}
 	o := opening{principal: principal, session: session, machine: machine, caller: auth.CallerOf(r.Context())}
+	if o.caller.SessionKind == auth.SessionFrontDoor {
+		o.assertion = r.Header.Get(auth.FrontDoorHeader)
+	}
 	for name, into := range map[string]*int{"cols": &o.cols, "rows": &o.rows} {
 		n, given, err := crud.QueryInt(r, name, 1, terminalSizeMax)
 		if err != nil {

@@ -177,10 +177,15 @@ func writeMessage(ctx context.Context, conn *websocket.Conn, kind websocket.Mess
 }
 
 // join relays between the browser b and fleetd's stream s until one side ends, the terminal is
-// idle for terminalIdle, the gate stops passing, or a front-door caller's JWT expires. It sends state open before the first message
-// from the stream. It answers why the terminal ended; the goroutines it starts end once both
-// sockets are closed (end).
+// idle for terminalIdle, the gate stops passing, or a front-door caller's JWT expires. It runs
+// the re-check once before any byte moves, as the caller or the gate may have changed while
+// fleetd built the viewer. It sends state open before the first message from the stream. It
+// answers why the terminal ended; the goroutines it starts end once both sockets are closed
+// (end).
 func (t *Terminals) join(ctx context.Context, term *terminal, b, s *websocket.Conn, in *browserIn, wg *sync.WaitGroup) string {
+	if reason := t.recheck(ctx, term); reason != "" {
+		return reason
+	}
 	active := make(chan struct{}, 1)
 	poke := func() {
 		select {
@@ -298,7 +303,7 @@ func streamReason(err error) string {
 // the terminal. It answers "" while the terminal goes on, else the reason it ends.
 func (t *Terminals) recheck(ctx context.Context, term *terminal) string {
 	err := pgx.BeginTxFunc(ctx, t.Pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		if err := t.callerLive(ctx, tx, term.caller, term.principal); err != nil {
+		if err := t.callerLive(ctx, tx, term.opening); err != nil {
 			return err
 		}
 		if err := mayCommandLocking(ctx, tx, term.machine, term.principal, TmuxTerminalSetting, false); err != nil {
@@ -324,15 +329,26 @@ func (t *Terminals) recheck(ctx context.Context, term *terminal) string {
 // person class.
 var errSignedOut = httpx.WithReason(http.StatusUnauthorized, "the caller that opened this terminal is signed out", "signed-out")
 
-// callerLive is nil while c, the caller that opened a terminal for principal, could open it
-// now: its session row is live (realtime's session read), its access token is live, and a
-// caller that is not a person signed in themselves is still named by PersonAlsoSetting (an
-// anonymous caller still acting as principal). A front-door caller has no row; join ends it
-// at its JWT's exp.
-func (t *Terminals) callerLive(ctx context.Context, tx pgx.Tx, c auth.Caller, principal string) error {
+// callerLive is nil while o's caller could open its terminal now: its session row is live
+// (realtime's session read), its access token is live, a front-door caller's header still
+// resolves to the same principal under the front door's settings as they are now (fail closed
+// with no FrontDoor), and a caller that is not a person signed in themselves is still named by
+// PersonAlsoSetting (an anonymous caller still acting as o's principal). join also ends a
+// front-door caller's terminal at its JWT's exp.
+func (t *Terminals) callerLive(ctx context.Context, tx pgx.Tx, o opening) error {
+	c, principal := o.caller, o.principal
 	now := t.Now().UTC()
 	live := true
 	switch {
+	case c.SessionKind == auth.SessionFrontDoor:
+		if t.FrontDoor == nil {
+			return errSignedOut
+		}
+		again, err := t.FrontDoor.Resolve(ctx, o.assertion, "terminal")
+		if err != nil {
+			return err
+		}
+		live = again != nil && again.Principal == principal
 	case c.Kind == auth.KindPerson && c.SessionID != "":
 		idHash, err := hex.DecodeString(c.SessionID)
 		if err != nil {

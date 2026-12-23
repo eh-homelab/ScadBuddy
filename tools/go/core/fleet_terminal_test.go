@@ -53,16 +53,22 @@ func (l *logins) storePublicURL() {
 // test unless it upgrades.
 func (l *logins) openTerminal(cookie, session string) *websocket.Conn {
 	l.t.Helper()
-	conn, res, err := l.dialTerminal(cookie, ownOrigin, terminalPath(session))
+	return l.openTerminalWith(browserHeader(cookie, ownOrigin), session)
+}
+
+// openTerminalWith is openTerminal with the handshake's header.
+func (l *logins) openTerminalWith(header http.Header, session string) *websocket.Conn {
+	l.t.Helper()
+	conn, res, err := l.dialTerminalWith(header, terminalPath(session))
 	if err != nil {
 		l.t.Fatalf("the terminal socket did not open: %v %v", err, res)
 	}
 	return conn
 }
 
-// dialTerminal dials the browser's socket as a browser does: the session cookie ("" for none)
-// and the page's origin ("" for none), never X-ScadBuddy-Request.
-func (l *logins) dialTerminal(cookie, origin, path string) (*websocket.Conn, *http.Response, error) {
+// browserHeader is a browser's handshake: the session cookie ("" for none) and the page's
+// origin ("" for none), never X-ScadBuddy-Request.
+func browserHeader(cookie, origin string) http.Header {
 	header := http.Header{}
 	if cookie != "" {
 		header.Set("Cookie", cookie)
@@ -70,6 +76,15 @@ func (l *logins) dialTerminal(cookie, origin, path string) (*websocket.Conn, *ht
 	if origin != "" {
 		header.Set("Origin", origin)
 	}
+	return header
+}
+
+// dialTerminal dials the browser's socket as a browser does (browserHeader).
+func (l *logins) dialTerminal(cookie, origin, path string) (*websocket.Conn, *http.Response, error) {
+	return l.dialTerminalWith(browserHeader(cookie, origin), path)
+}
+
+func (l *logins) dialTerminalWith(header http.Header, path string) (*websocket.Conn, *http.Response, error) {
 	conn, res, err := websocket.Dial(waitCtx(l.t), wsURL(l.url)+path, &websocket.DialOptions{HTTPHeader: header})
 	if conn != nil {
 		conn.SetReadLimit(-1)
@@ -255,7 +270,13 @@ func (f *fakeFleetd) echo(open map[string]any) (ended chan websocket.StatusCode)
 // and fleetdHello: the terminal is open both ways.
 func (l *logins) joined(f *fakeFleetd, cookie, session string) (*websocket.Conn, map[string]any, chan websocket.StatusCode) {
 	l.t.Helper()
-	b := l.openTerminal(cookie, session)
+	return l.joinedWith(f, browserHeader(cookie, ownOrigin), session)
+}
+
+// joinedWith is joined with the handshake's header.
+func (l *logins) joinedWith(f *fakeFleetd, header http.Header, session string) (*websocket.Conn, map[string]any, chan websocket.StatusCode) {
+	l.t.Helper()
+	b := l.openTerminalWith(header, session)
 	expect(l.t, readState(l.t, b)["state"], "connecting")
 	open := f.next()
 	ended := f.echo(open)
@@ -495,6 +516,37 @@ func TestTerminalClosesWhenTheCallerNoLongerPassesAsAPerson(t *testing.T) {
 	b, open, ended := l.joined(f, "", s)
 	l.personAlso(`[]`)
 	l.endsWith(f, b, open, ended, "signed-out")
+}
+
+func TestTerminalClosesWhenTheFrontDoorNoLongerNamesTheCaller(t *testing.T) {
+	for name, change := range map[string]string{
+		"the person left the front door's people": `UPDATE settings SET value = '[]'::jsonb WHERE name = 'front_door_people'`,
+		"the front door turned off":               `UPDATE settings SET value = 'false'::jsonb WHERE name = 'front_door_identity'`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Cleanup(fleet.SetTerminalRecheck(50 * time.Millisecond))
+			l, s := newTerminals(t)
+			f := l.fleetd()
+			frontDoorOn(l.api, alice)
+			header := browserHeader("", ownOrigin)
+			header.Set("X-Pomerium-Jwt-Assertion", loadFrontDoorFixture(t).Live)
+			b, open, ended := l.joinedWith(f, header, s)
+			l.sql(change)
+			l.endsWith(f, b, open, ended, "signed-out")
+		})
+	}
+}
+
+func TestTerminalChecksOnceBeforeItOpens(t *testing.T) {
+	l, s := newTerminals(t)
+	f := l.fleetd()
+	b := l.openTerminal(l.cookie, s)
+	expect(t, readState(t, b)["state"], "connecting")
+	open := f.next()
+	// The setting goes off while fleetd builds the viewer: no byte moves, and no state open.
+	l.sql(`UPDATE settings SET value = 'false'::jsonb WHERE name = $1`, fleet.TmuxTerminalSetting)
+	ended := f.echo(open)
+	l.endsWith(f, b, open, ended, "tmux-off")
 }
 
 func TestTerminalClosesWhenIdle(t *testing.T) {

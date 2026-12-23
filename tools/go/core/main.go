@@ -1179,6 +1179,7 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 				return value
 			}
 			terms := fleet.NewTerminals(pool, nil, origins.FromEnv(pool, getenv))
+			terms.FrontDoor = resolver.FrontDoor
 			if opts.terminalNow != nil {
 				terms.Now = opts.terminalNow
 			}
