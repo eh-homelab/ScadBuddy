@@ -297,6 +297,29 @@ def test_indexed_until_reads_only_the_newest_rows(
     assert read(plan["Plan"]) <= INDEXED_UNTIL_ROWS
 
 
+def test_indexed_until_leaves_out_a_segment_older_than_the_newest_rows(
+    camera: CameraStore, printers: PrinterStore, pg_pool: PgPool
+) -> None:
+    """The bounded read's trade-off: `INDEXED_UNTIL_ROWS` segments that start after a segment
+    that ends last put it out of reach, and the index's end is the last end among them."""
+    from scadbuddy.camera.store import INDEXED_UNTIL_ROWS
+
+    pid = make_printer(printers, pg_pool)
+    rows = [(pid, NOW, 7_200_000, "camera/long.mp4")] + [
+        (pid, NOW + timedelta(seconds=4 * i), 4000, f"camera/{i}.mp4")
+        for i in range(1, INDEXED_UNTIL_ROWS + 1)
+    ]
+    with pg_pool.connection() as conn, conn.cursor() as cur:
+        cur.executemany(
+            "INSERT INTO camera_segments (printer_id, started_at, duration_ms, object_key,"
+            " bytes, init_bytes, init_sha256, recorder) VALUES (%s, %s, %s, %s, 1, 1, '', 'a')",
+            rows,
+        )
+    last = NOW + timedelta(seconds=4 * (INDEXED_UNTIL_ROWS + 1))
+    assert last < NOW + timedelta(hours=2)
+    assert camera.lease(pid, "a", "acquire", datetime.now(UTC)).indexed_until == last
+
+
 def test_report_feed_says_changed(
     camera: CameraStore, printers: PrinterStore, pg_pool: PgPool
 ) -> None:

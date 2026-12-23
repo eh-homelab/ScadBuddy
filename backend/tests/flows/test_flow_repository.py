@@ -612,16 +612,17 @@ async def test_a_stalled_share_is_waited_for_so_long_and_holds_only_the_readers_
     history: FlowHistory, monkeypatch: pytest.MonkeyPatch, spans: InMemorySpanExporter
 ) -> None:
     """#11393: a stall before git runs is under no git timeout. Each read answers without
-    names, and reads past the last free thread never start."""
+    names, and reads past the last free thread never start. The readers are daemon threads,
+    so one that is stuck does not hold the process's exit (#11408)."""
     register(history, "swap", ONE)
     history.set_details("swap", display_name="Nightly swap")
     definitions = _definitions(history)
     answers = threading.Event()
-    stalled: list[None] = []
+    stalled: list[bool] = []
     real = history.revalidate
 
     def revalidate() -> None:
-        stalled.append(None)
+        stalled.append(threading.current_thread().daemon)
         assert answers.wait(60)
         real()
 
@@ -631,7 +632,7 @@ async def test_a_stalled_share_is_waited_for_so_long_and_holds_only_the_readers_
             patched.setattr("scadbuddy.flows.definitions.DISPLAY_NAMES_TIMEOUT", 0.2)
             for _ in range(DISPLAY_NAMES_THREADS + 2):
                 assert await definitions.display_names({"swap"}) == {}
-            assert len(stalled) == DISPLAY_NAMES_THREADS
+            assert stalled == [True] * DISPLAY_NAMES_THREADS
     finally:
         answers.set()
     stages = [

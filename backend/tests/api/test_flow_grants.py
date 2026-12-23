@@ -5,6 +5,7 @@ approves or declines one; the browser or the starter revokes it, once."""
 from __future__ import annotations
 
 import json
+import threading
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -14,7 +15,6 @@ import pytest
 from fastapi.testclient import TestClient
 
 from scadbuddy.api.flows import BUILTIN_GRANT_TOOLS, FLOW_NAMESPACE
-from scadbuddy.core.gitrepo import GitTimeoutError
 from scadbuddy.flows.repository import FlowHistory
 from tests.api.conftest import FakeAgentTools
 from tests.api.test_crud_agent_cost import token
@@ -486,20 +486,34 @@ def test_the_grant_requests_list_a_requested_grant_until_it_is_decided(
     assert client.get(waiting, headers=token(client)).json() == {"requests": []}
 
 
-def test_the_grant_requests_are_listed_without_names_when_git_times_out(
+def test_the_grant_requests_are_listed_without_names_when_the_share_stalls(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """#11393: only the display names need git, so a git that does not answer costs only them."""
+    """#11393: only the display names need the flows' share, so a share that does not answer
+    costs only them, and the route does not wait for it."""
     asked = started(client, "t1", {"grant": grant({"fn": "queue_print"})}, **AGENT)
+    named = client.patch("/api/v1/workflows/names/swap", json={"display_name": "Nightly swap"})
+    assert named.status_code == 200, named.text
 
-    def timed_out(_history: FlowHistory) -> str | None:
-        raise GitTimeoutError("git rev-parse timed out")
+    def listed() -> list[tuple[str, str | None]]:
+        response = client.get("/api/v1/flow-grant-requests")
+        assert response.status_code == 200, response.text
+        assert response.json()["runs_total"] == 1
+        return [(r["run_id"], r["display_name"]) for r in response.json()["runs"]]
 
-    monkeypatch.setattr(FlowHistory, "head", timed_out)
-    listed = client.get("/api/v1/flow-grant-requests")
-    assert listed.status_code == 200, listed.text
-    assert [(r["run_id"], r["display_name"]) for r in listed.json()["runs"]] == [(asked, None)]
-    assert listed.json()["runs_total"] == 1
+    assert listed() == [(asked, "Nightly swap")]
+    answers = threading.Event()
+
+    def stalled(_history: FlowHistory) -> None:
+        assert answers.wait(30), "the route waited for the share"
+
+    monkeypatch.setattr("scadbuddy.flows.definitions.DISPLAY_NAMES_TIMEOUT", 0.2)
+    try:
+        with monkeypatch.context() as patched:
+            patched.setattr(FlowHistory, "revalidate", stalled)
+            assert listed() == [(asked, None)]
+    finally:
+        answers.set()
 
 
 def test_the_push_route_lists_only_requests_young_enough_to_push(

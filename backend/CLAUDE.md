@@ -599,7 +599,9 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   fork's transcript is read through its chain (`LEAST(bound, cut)`) in one snapshot, read again
   when an ancestor was forgotten meanwhile (tests `tests/crud/test_crud_agent_transcripts.py`).
   `events.py` is a session's event log, for `api/crud_agent_events.py` (area `session-events`,
-  #5299 step 9, part b): the agent's `PgEventRows` statement for statement, a seq taken from
+  #5299 step 9, part b): the agent's `PgEventRows` statement for statement except the
+  read, which gives the same answers through a LATERAL per chain row on the primary key
+  (#11391), a seq taken from
   `ai_sessions.event_seq` in the insert's statement, a turn's append fenced `FOR UPDATE` on its
   placement, a fork's read through its chain (`LEAST(bound, cut)`) in one statement, and a new
   fork's log under its parent's payload-key lock, shared (tests
