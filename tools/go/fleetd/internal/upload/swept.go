@@ -55,6 +55,15 @@ func (u *Uploader) readSwept(ctx context.Context) {
 			break
 		}
 	}
+	// Core deleted these sessions' files after fleetd sent them: a session that leaves the list
+	// (the retention was turned off, say) is sent whole.
+	fresh := map[string]bool{}
+	for id := range swept {
+		if !u.swept[id] {
+			fresh[id] = true
+		}
+	}
+	u.forget(fresh)
 	if len(swept) > len(u.swept) {
 		slog.Info("fleetd: core's retention swept sessions of this machine; their files are not sent again while they have ended",
 			"sessions", len(swept))

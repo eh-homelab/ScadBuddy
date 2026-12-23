@@ -450,8 +450,10 @@ same way, `vite.config.ts`).
   (`api/fleetArchive.ts`), not archived or archived, for the machine picked, again when the page
   reads the fleet and after each change. `components/fleet/ArchiveControl.tsx` ("Archive",
   "Unarchive") sets core's archive mark there and on the session page, for a host where the session
-  ended. `components/fleet/PushNote.tsx` says whether an archived session's files are in ScadBuddy or
-  may be only on its machine (#11410, `pushState`). A 404 hides the section (an older core). Mocks
+  ended. `components/fleet/RefreshControl.tsx` ("Refresh", on the session page for each host, live or
+  ended) asks the machine to send the session's missing files. `components/fleet/PushNote.tsx` says
+  whether the files of an archived or refreshed session are in ScadBuddy or may be only on its
+  machine (#11410, `pushState`). A 404 hides the section (an older core). Mocks
   `src/mocks/features/fleetArchive.ts` (`endFleetSession`, `runAgain`, `answerPush`, `latePush`,
   `refuseEndedSessions`).
   The Chat (#9465, `components/fleet/FleetChat.tsx`, `chatText.ts`) reads `/fleet/api/channels` and

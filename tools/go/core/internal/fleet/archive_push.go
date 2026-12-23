@@ -1,15 +1,17 @@
 package fleet
 
-// The push an archive asks for (#11410). Setting the archive mark on a session's row
-// (files.go setArchived) writes a row of fleet_archive_pushes, and the machine's fleetd, which
-// reads them (PushRoutes), sends that session's unsent files right after the live sessions' and
-// answers how many of its files are not in the blob store. The person sees that answer beside the
-// mark: every file sent, some still on the machine alone, or no answer (a machine that is off, a
-// fleetd that does not upload). The mark does not wait for the push: a machine that never comes
-// back can still have its sessions archived.
+// The push of one session's files, which an archive (#11410) and a person's refresh ask for.
+// Setting the archive mark on a session's row (files.go setArchived), or a refresh of a session,
+// live or ended (files.go refresh), writes a row of fleet_archive_pushes. The machine's fleetd,
+// which reads them (PushRoutes), compares that session's files with core's again, sends the
+// unsent ones right after the live sessions' and answers how many of its files are not in the
+// blob store. The person sees that answer beside the session: every file sent, some still on the
+// machine alone, or no answer (a machine that is off, a fleetd that does not upload). The mark
+// does not wait for the push: a machine that never comes back can still have its sessions
+// archived.
 //
-// A push counts only while its session is archived on that machine, so clearing the mark (a
-// person, `fleetd unarchive`, or the session running again) ends it.
+// Clearing the mark (a person, `fleetd unarchive`, or the session running again) ends the push
+// of an archived session (endArchivePush).
 
 import (
 	"context"
@@ -48,7 +50,7 @@ func pushTableReady(ctx context.Context, q interface {
 	return migrated(ctx, q, &pushReady, pushTableMigration)
 }
 
-// archivePush is where the push of an archived session stands on one machine: Files and Unsent
+// archivePush is where the push of a session stands on one machine: Files and Unsent
 // are fleetd's last answer, null until it gives one.
 type archivePush struct {
 	AskedAt    crud.Time  `json:"asked_at"`
@@ -71,10 +73,25 @@ func askPush(ctx context.Context, tx pgx.Tx, session, machineID string) error {
 	return err
 }
 
+// endArchivePush ends the push of a session whose archive mark is about to be cleared. A session
+// that is not archived keeps the push a refresh asked for. It locks the host's row before the
+// push, in the order setArchived takes them.
+func endArchivePush(ctx context.Context, tx pgx.Tx, session, machineID string) error {
+	ready, err := pushTableReady(ctx, tx)
+	if err != nil || !ready {
+		return err
+	}
+	_, err = tx.Exec(ctx, `WITH h AS MATERIALIZED (SELECT session_id, machine_id FROM fleet_session_hosts
+			WHERE session_id = $1 AND machine_id = $2 AND archived_at IS NOT NULL FOR UPDATE)
+		DELETE FROM fleet_archive_pushes p USING h
+		WHERE p.session_id = h.session_id AND p.machine_id = h.machine_id`, session, machineID)
+	return err
+}
+
 // hostKey names a session's row on one machine.
 type hostKey struct{ session, machine string }
 
-// pushesOf is the push of each of the archived hosts that has one.
+// pushesOf is the push of each of the hosts that has one.
 func pushesOf(ctx context.Context, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 	Query(context.Context, string, ...any) (pgx.Rows, error)
@@ -93,9 +110,8 @@ func pushesOf(ctx context.Context, q interface {
 	}
 	rows, err := q.Query(ctx, `SELECT p.session_id::text, p.machine_id, p.asked_at, p.answered_at, p.files, p.unsent
 		FROM fleet_archive_pushes p
-		JOIN unnest($1::uuid[], $2::text[]) AS k (session_id, machine_id) USING (session_id, machine_id)
-		JOIN fleet_session_hosts h USING (session_id, machine_id)
-		WHERE h.archived_at IS NOT NULL`, sessions, machines)
+		JOIN unnest($1::uuid[], $2::text[]) AS k (session_id, machine_id) USING (session_id, machine_id)`,
+		sessions, machines)
 	if err != nil {
 		return nil, err
 	}
@@ -139,11 +155,11 @@ func unsentPushes(ctx context.Context, pool *pgxpool.Pool, principal, machineID 
 //	GET …/fleet-rotator/machines/{machine_id}/archive-pushes?after=<id>&limit=<n>
 //	PUT …/fleet-rotator/machines/{machine_id}/archive-pushes/{push_id} {files, unsent}
 //
-// The GET answers {pushes: [{id, session_id}], more}: the machine's archived sessions whose files
-// are not all sent, by id after `after`. It leaves out a session the retention swept after
+// The GET answers {pushes: [{id, session_id}], more}: the machine's sessions with a push whose
+// files are not all sent, by id after `after`. It leaves out a session the retention swept after
 // fleetd's last answer: a file fleetd cannot send keeps a push open, and fleetd would send the
 // session's deleted uploads again. The PUT records fleetd's answer; a push that an
-// unarchive or a new archive ended is 404 unknown-push.
+// unarchive, a new archive or a new refresh ended is 404 unknown-push.
 func PushRoutes(pool *pgxpool.Pool) []crud.Route {
 	return []crud.Route{
 		{Method: "GET", Path: "/machines/{machine_id}/archive-pushes",
@@ -186,8 +202,7 @@ func pushes(r *http.Request, p crud.Params, pool *pgxpool.Pool) (any, error) {
 			return err
 		}
 		rows, err := tx.Query(ctx, `SELECT p.id, p.session_id::text FROM fleet_archive_pushes p
-			JOIN fleet_session_hosts h USING (session_id, machine_id)
-			WHERE p.machine_id = $1 AND p.id > $2 AND p.unsent IS DISTINCT FROM 0 AND h.archived_at IS NOT NULL
+			WHERE p.machine_id = $1 AND p.id > $2 AND p.unsent IS DISTINCT FROM 0
 				AND NOT EXISTS (SELECT 1 FROM fleet_swept_sessions w
 					WHERE w.session_id = p.session_id AND w.swept_at > p.answered_at)
 			ORDER BY p.id LIMIT $3`, machineID, after, limit+1)
@@ -236,7 +251,7 @@ func answerPush(r *http.Request, p crud.Params, pool *pgxpool.Pool) (any, error)
 		if err := owns(ctx, tx, machineID, own); err != nil {
 			return err
 		}
-		gone := httpx.WithReason(http.StatusNotFound, "that archive of the session is over", "unknown-push")
+		gone := httpx.WithReason(http.StatusNotFound, "that push of the session is over", "unknown-push")
 		ready, err := pushTableReady(ctx, tx)
 		if err != nil {
 			return err
@@ -244,10 +259,8 @@ func answerPush(r *http.Request, p crud.Params, pool *pgxpool.Pool) (any, error)
 		if !ready {
 			return gone
 		}
-		tag, err := tx.Exec(ctx, `UPDATE fleet_archive_pushes p SET answered_at = now(), files = $3, unsent = $4
-			FROM fleet_session_hosts h
-			WHERE p.id = $1::bigint AND p.machine_id = $2 AND h.session_id = p.session_id
-				AND h.machine_id = p.machine_id AND h.archived_at IS NOT NULL`, id, machineID, files, unsent)
+		tag, err := tx.Exec(ctx, `UPDATE fleet_archive_pushes SET answered_at = now(), files = $3, unsent = $4
+			WHERE id = $1::bigint AND machine_id = $2`, id, machineID, files, unsent)
 		if err == nil && tag.RowsAffected() == 0 {
 			return gone
 		}

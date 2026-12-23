@@ -448,6 +448,35 @@ it('shows that an archived session is sent once the machine says so (#11410)', a
   expect(await screen.findByText('All 3 files are in ScadBuddy', undefined, { timeout: PUSH_REREAD_MS + 3_000 })).toBeInTheDocument()
 }, 15_000)
 
+it('refreshes a session’s files from its machine, while it runs and once it ended', async () => {
+  const { user } = open()
+  const name = `Refresh session ${FLEET_SESSION_ID.slice(0, 8)} from ${LAPTOP.hostname}`
+  await user.click(await screen.findByRole('button', { name }))
+  expect(await screen.findByText(`Sending the files still on ${LAPTOP.hostname}`)).toBeInTheDocument()
+  answerPush(FLEET_SESSION_ID, 3, 0)
+  expect(await screen.findByText('All 3 files are in ScadBuddy', undefined, { timeout: PUSH_REREAD_MS + 3_000 })).toBeInTheDocument()
+
+  endFleetSession(endedSession(FLEET_SESSION_ID))
+  await user.click(screen.getByRole('button', { name }))
+  expect(await screen.findByText(`Sending the files still on ${LAPTOP.hostname}`)).toBeInTheDocument()
+  expect(await screen.findByRole('button', { name: /^Archive session/ })).toBeInTheDocument()
+  expect(screen.queryByText(/^, archived /)).not.toBeInTheDocument()
+}, 15_000)
+
+it('says why a refresh was refused', async () => {
+  server.use(
+    http.post('/api/v1/fleet/machines/:machineId/sessions/:sessionId/refresh', () =>
+      HttpResponse.json(
+        { status: 403, detail: 'only a person signed in themselves may do this', reason: 'not_a_person' },
+        { status: 403, headers: { 'Content-Type': 'application/problem+json' } },
+      ),
+    ),
+  )
+  const { user } = open()
+  await user.click(await screen.findByRole('button', { name: /^Refresh session/ }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('only a person signed in themselves may do this')
+})
+
 it('offers no archive while the session runs (#11414)', async () => {
   open()
   expect(await screen.findByText(', live')).toBeInTheDocument()

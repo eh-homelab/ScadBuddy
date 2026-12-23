@@ -193,8 +193,8 @@ func (f *Files) Writes() []crud.Route {
 	}
 }
 
-// Public are the read routes (class fleet.transcripts), and the archive mark, the ended sessions
-// and the grants (class person).
+// Public are the read routes (class fleet.transcripts), and the archive mark, the refresh, the
+// ended sessions and the grants (class person).
 func (f *Files) Public() []auth.Public {
 	read := func(pattern string, h http.Handler) auth.Public {
 		path := strings.TrimPrefix(pattern, "GET ")
@@ -213,6 +213,7 @@ func (f *Files) Public() []auth.Public {
 		read("GET /api/v1/fleet/sessions/{session_id}/touches", crud.Serve(f.touches, 0)),
 		read("GET /api/v1/fleet/sessions/{session_id}/touches/edits", crud.Serve(f.edits, 0)),
 		person("PUT", "/api/v1/fleet/machines/{machine_id}/sessions/{session_id}/archived", f.archive),
+		person("POST", "/api/v1/fleet/machines/{machine_id}/sessions/{session_id}/refresh", f.refresh),
 		person("GET", "/api/v1/fleet/ended-sessions", f.ended),
 		person("GET", "/api/v1/fleet/transcript-grants", f.grants),
 		person("PUT", "/api/v1/fleet/transcript-grants/{caller}", f.grant),
@@ -1149,17 +1150,69 @@ func (f *Files) archive(r *http.Request) (any, error) {
 	}
 	params := crud.Params{"machine_id": r.PathValue("machine_id"), "session_id": r.PathValue("session_id")}
 	return f.setArchived(r, params, principal, func(ctx context.Context, tx pgx.Tx, machineID string) error {
-		var mine bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM fleet_machines m
-				JOIN personal_access_tokens k ON k.id = m.token_id
-				WHERE m.id = $1 AND k.principal = $2)`, machineID, principal).Scan(&mine); err != nil {
+		return machineOf(ctx, tx, machineID, principal)
+	})
+}
+
+// machineOf is noSuchHost unless a token of the person registered the machine.
+func machineOf(ctx context.Context, tx pgx.Tx, machineID, principal string) error {
+	var mine bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM fleet_machines m
+			JOIN personal_access_tokens k ON k.id = m.token_id
+			WHERE m.id = $1 AND k.principal = $2)`, machineID, principal).Scan(&mine); err != nil {
+		return err
+	}
+	if !mine {
+		return noSuchHost()
+	}
+	return nil
+}
+
+// refresh asks one of the person's machines to compare a session's files with core's now and to
+// send what core lacks, ahead of the other ended sessions (archive_push.go). The session may be
+// live or ended, archived or not, or one whose uploads the retention deleted. It replaces an
+// earlier push of the session, and the answer's `push` says where the new one stands.
+func (f *Files) refresh(r *http.Request) (any, error) {
+	principal, err := person(r.Context())
+	if err != nil {
+		return nil, err
+	}
+	params := crud.Params{"machine_id": r.PathValue("machine_id"), "session_id": r.PathValue("session_id")}
+	machineID, err := params.Match("machine_id", machinePattern)
+	if err != nil {
+		return nil, err
+	}
+	session, err := params.UUID("session_id")
+	if err != nil {
+		return nil, err
+	}
+	ctx := r.Context()
+	key := hostKey{session, machineID}
+	var push *archivePush
+	err = pgx.BeginFunc(ctx, f.Pool, func(tx pgx.Tx) error {
+		if err := machineOf(ctx, tx, machineID, principal); err != nil {
 			return err
 		}
-		if !mine {
+		var one int
+		err := tx.QueryRow(ctx, `SELECT 1 FROM fleet_session_hosts
+			WHERE session_id = $1 AND machine_id = $2 FOR UPDATE`, session, machineID).Scan(&one)
+		if errors.Is(err, pgx.ErrNoRows) {
 			return noSuchHost()
 		}
-		return nil
+		if err != nil {
+			return err
+		}
+		if err := askPush(ctx, tx, session, machineID); err != nil {
+			return err
+		}
+		pushes, err := pushesOf(ctx, tx, []hostKey{key})
+		push = pushes[key]
+		return err
 	})
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"session_id": session, "machine_id": machineID, "push": push}, nil
 }
 
 const (
@@ -1179,8 +1232,8 @@ type endedSession struct {
 	GitBranch  *string    `json:"git_branch"`
 	LastSeen   crud.Time  `json:"last_seen"`
 	ArchivedAt *crud.Time `json:"archived_at"`
-	// Push is where the push of an archived session's files stands (archive_push.go); null when
-	// none was asked for.
+	// Push is where the push of the session's files stands (archive_push.go); null when none was
+	// asked for.
 	Push *archivePush `json:"push"`
 }
 
@@ -1238,18 +1291,16 @@ func (f *Files) ended(r *http.Request) (any, error) {
 	if list == nil {
 		list = []endedSession{}
 	}
-	if archived {
-		keys := make([]hostKey, len(list))
-		for i, s := range list {
-			keys[i] = hostKey{s.SessionID, s.MachineID}
-		}
-		pushes, err := pushesOf(r.Context(), f.Pool, keys)
-		if err != nil {
-			return nil, err
-		}
-		for i, k := range keys {
-			list[i].Push = pushes[k]
-		}
+	keys := make([]hostKey, len(list))
+	for i, s := range list {
+		keys[i] = hostKey{s.SessionID, s.MachineID}
+	}
+	pushes, err := pushesOf(r.Context(), f.Pool, keys)
+	if err != nil {
+		return nil, err
+	}
+	for i, k := range keys {
+		list[i].Push = pushes[k]
 	}
 	unsent, err := unsentPushes(r.Context(), f.Pool, principal, machineID)
 	if err != nil {
@@ -1320,6 +1371,11 @@ func (f *Files) setArchived(r *http.Request, params crud.Params, by string,
 			return httpx.WithReason(http.StatusConflict,
 				"that session still runs on that machine: end it first, then archive it", "session-live")
 		}
+		if !archived {
+			if err := endArchivePush(ctx, tx, session, machineID); err != nil {
+				return err
+			}
+		}
 		if err := tx.QueryRow(ctx, `UPDATE fleet_session_hosts h SET
 				archived_at = CASE WHEN $3 THEN COALESCE(h.archived_at, now()) END,
 				archived_by = CASE WHEN $3 THEN COALESCE(h.archived_by, $4) END,
@@ -1343,8 +1399,8 @@ func (f *Files) setArchived(r *http.Request, params crud.Params, by string,
 		"archived_at": crud.TimeOf(at), "push": push}, nil
 }
 
-// archivePushOwn is where the push of one archived session stands, for the machine's own fleetd:
-// what `fleetd archive` waits for. {push: null} when none was asked for or the mark is cleared.
+// archivePushOwn is where the push of one session stands, for the machine's own fleetd: what
+// `fleetd archive` waits for. {push: null} when none was asked for or the mark was cleared.
 func (f *Files) archivePushOwn(r *http.Request, p crud.Params) (any, error) {
 	own, err := ownerOf(r)
 	if err != nil {

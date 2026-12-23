@@ -170,12 +170,12 @@ a claude.ai address.
    dropped. A transcript goes up in chunks of at most 8 MiB that
    end on a line: only the bytes past core's offset. A live session's last line that has no
    newline yet waits; an ended session's goes up once the file has not changed for 10
-   minutes, or at once when it is archived ("Archive and unarchive"). A transcript that is shorter than core's bytes, or whose bytes under core's last
+   minutes, or at once when it is archived or refreshed ("Archive and unarchive"). A transcript that is shorter than core's bytes, or whose bytes under core's last
    chunk changed, starts a new generation at offset 0. A whole file goes up when its SHA-256
    is not core's. Each upload is `POST …/sessions/{session_id}/files/uploads`, a `PUT` of the
    bytes to the presigned URL it answers (which carries no token), and `…/files/commits`;
    each is tried again on a transient failure, and core takes each chunk once, so a resend
-   is safe. The live sessions' files go first, then those of the archived sessions core asks for
+   is safe. The live sessions' files go first, then those of the archived or refreshed sessions core asks for
    ("Archive and unarchive"), with no limit; the other ended ones follow at `--backfill-rate`,
    for at most a minute a pass, checked before each chunk, so the next pass starts with the
    live ones again; a long transcript goes on from core's offset at the next pass. The rate
@@ -276,14 +276,17 @@ dir that became a symlink after the scan is not read. It skips a file larger tha
 (core's limit, a paste too) and a name with a character core does not keep, and logs each
 once. An empty file is not uploaded.
 
-A session core's retention swept is sent again when it is archived after that ("Archive and
-unarchive").
+A person can refresh one session on ScadBuddy's session page. Core then lists it with the archived
+sessions' pushes ("Archive and unarchive"): fleetd reads core's states of its files again, compares
+each file with them, and sends what core lacks right after the live sessions' files, with no
+backfill limit. A session core's retention swept is sent again by a refresh or an archive after that.
 
-Core deletes old uploads (core's README, "Retention (#9617)"). fleetd reads core's
+Core deletes old uploads only while a limit is set (core's README, "Retention (#9617)"). fleetd reads core's
 `GET …/machines/{machine_id}/swept-sessions` at a pass, at most every 30 minutes
 (`internal/upload/swept.go`), and uploads no file of a session on that list while the session
 has ended. A failed read keeps the last list. A 404 (a core without the route) is an empty list.
-A swept session that runs again is uploaded again.
+A swept session that runs again is uploaded again, and so is one that leaves the list, which is empty
+while no limit is set.
 
 ## What it reads
 

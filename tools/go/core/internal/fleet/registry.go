@@ -497,7 +497,12 @@ func (f *Fleet) putSession(r *http.Request, p crud.Params) (any, error) {
 		// A live row is written whole: an optional field left out is cleared. A row of an
 		// ended session keeps what its live rows sent: each field it leaves out keeps its value,
 		// so the facts of the session's last process stay. A live row clears the archive mark:
-		// a session that runs again is back in use (archive_push.go ends its push by that).
+		// a session that runs again is back in use, and the archive's push ends with the mark.
+		if live {
+			if err := endArchivePush(ctx, tx, session, machineID); err != nil {
+				return err
+			}
+		}
 		update := `pid = $3, proc_start = $4, cwd = $5,
 				config_dir = $6, transcript_path = $7, git_remote = $8, git_branch = $9,
 				worktree_root = $10, git_head = $11, cc_version = $12, kind = $13, entrypoint = $14,

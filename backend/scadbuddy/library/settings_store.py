@@ -571,9 +571,9 @@ class StoredSettings(BambuddyIds):
     fleet_session_files_upload: bool = False
     #: #9617: the retention of the fleet's uploads. Core's sweep deletes whole ended sessions,
     #: oldest first, whose last upload is older than ``fleet_uploads_max_age_days``, then more
-    #: until they take at most ``fleet_uploads_max_total_bytes``. ``None``: 30 days and 20 GiB;
-    #: ``0`` turns a limit off. Stored only: core reads the rows at each sweep
-    #: (`tools/go/core/internal/fleet/retention.go` `ReadLimits`).
+    #: until they take at most ``fleet_uploads_max_total_bytes``. ``None``, the default, and
+    #: ``0`` are no limit: with neither set, uploads are kept forever. Stored only: core reads the
+    #: rows at each sweep (`tools/go/core/internal/fleet/retention.go` `ReadLimits`).
     fleet_uploads_max_age_days: int | None = None
     fleet_uploads_max_total_bytes: int | None = None
     #: #9063: whether fleetd captures a config dir's Claude login that is not in the pool,
@@ -1030,7 +1030,7 @@ class SettingsPatch(BaseModel):
     #: #8612: whether fleetd uploads session files; ``null`` puts back the default (off).
     fleet_session_files_upload: bool | None = None
     #: #9617: the fleet uploads' retention, 0 turning a limit off; ``null`` puts back the
-    #: defaults (30 days, 20 GiB).
+    #: default, no limit.
     fleet_uploads_max_age_days: int | None = Field(default=None, ge=0, le=3650)
     fleet_uploads_max_total_bytes: int | None = Field(default=None, ge=0, le=1 << 50)
     #: #9063: whether fleetd captures machines' logins; ``null`` puts back the default (off).

@@ -115,7 +115,7 @@ func TestTheFleetTextExpiryRunsOnTemporal(t *testing.T) {
 
 // TestTheFleetUploadRetentionRunsOnTemporal starts a Temporal dev server and core with the area
 // fleet-files (#9617): core makes the retention Schedule, which runs once at once, and its fleet
-// worker deletes an ended session's uploads older than the default 30 days.
+// worker deletes an ended session's uploads older than fleet_uploads_max_age_days.
 func TestTheFleetUploadRetentionRunsOnTemporal(t *testing.T) {
 	cli := temporalCLI(t)
 	setWorkerRetry(t, 100*time.Millisecond)
@@ -129,6 +129,9 @@ func TestTheFleetUploadRetentionRunsOnTemporal(t *testing.T) {
 	INSERT INTO fleet_session_files (session_id, machine_id, path, kind, media_type, updated_at)
 		SELECT session_id, machine_id, 'transcript.jsonl', 'transcript', 'application/x-ndjson', now() - interval '40 days'
 		FROM h`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO settings (name, value) VALUES ($1, '30')`, fleet.AgeSetting); err != nil {
 		t.Fatal(err)
 	}
 	kek := filepath.Join(t.TempDir(), "kek")

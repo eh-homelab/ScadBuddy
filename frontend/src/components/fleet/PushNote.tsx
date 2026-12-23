@@ -2,8 +2,8 @@ import { pushState, type ArchivePush } from '../../api/fleetArchive'
 import { cn } from '@/lib/utils'
 
 /**
- * #11410 — whether an archived session's files are all in ScadBuddy, or some are, or may be, only
- * on its machine. It draws nothing when no push was asked for.
+ * #11410 — whether the files of a session that was archived or refreshed are all in ScadBuddy, or
+ * some are, or may be, only on its machine. It draws nothing when no push was asked for.
  */
 export function PushNote({ push, hostname, className }: { push: ArchivePush | null | undefined; hostname: string; className?: string }) {
   if (!push) return null

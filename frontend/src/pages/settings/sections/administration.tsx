@@ -176,7 +176,7 @@ export function Component() {
             max={FLEET_UPLOAD_AGE.max}
             step={1}
             inputMode="numeric"
-            placeholder={String(FLEET_UPLOAD_AGE.default)}
+            placeholder="Forever"
             value={value('fleet_uploads_max_age_days')}
             onChange={(event) => setField('fleet_uploads_max_age_days', event.target.value)}
             className="sb-num"
@@ -194,7 +194,7 @@ export function Component() {
             max={FLEET_UPLOAD_BYTES.max}
             step={1}
             inputMode="numeric"
-            placeholder={String(FLEET_UPLOAD_BYTES.default)}
+            placeholder="No limit"
             value={value('fleet_uploads_max_total_bytes')}
             onChange={(event) => setField('fleet_uploads_max_total_bytes', event.target.value)}
             className="sb-num"
