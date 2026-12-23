@@ -2,7 +2,9 @@ package devices
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
+	"slices"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/codes"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/find"
@@ -37,6 +39,21 @@ func scanDefinition(schema map[string]any, field string) string {
 	return find.TaskScan
 }
 
+// scannable is definition when it reads codes and tags, else find.TaskScan: a field that names
+// no definition, or a picker, still scans.
+func scannable(ctx context.Context, defs find.Definitions, definition string) (string, error) {
+	d, ok, err := defs.Load(ctx, definition)
+	if err != nil {
+		return "", err
+	}
+	refuses := func(c find.StepConfig) bool { return c.Handler == find.Refuse }
+	if ok && !refuses(d.Steps.Decode) && !slices.ContainsFunc(d.Steps.Resolve, refuses) {
+		return definition, nil
+	}
+	slog.WarnContext(ctx, "a task's field names a finder definition that reads no code; "+find.TaskScan+" runs", "definition", definition)
+	return find.TaskScan, nil
+}
+
 // lookUp runs the finder over what a device read for a field that takes want. A read that
 // holds no code and no UID finds nothing; it never lists.
 func (s *Store) lookUp(ctx context.Context, definition string, want expects, read []find.CodeRef, uid string) (ScanResult, error) {
@@ -51,6 +68,11 @@ func (s *Store) lookUp(ctx context.Context, definition string, want expects, rea
 		}
 		return out
 	}
+	finder := s.finder()
+	definition, err := scannable(ctx, finder.Defs, definition)
+	if err != nil {
+		return ScanResult{}, err
+	}
 	req := find.Request{Definition: definition,
 		Overrides: map[string]map[string]any{"filter": {"kinds": texts(want.kinds), "codes": texts(want.codes)}}}
 	for _, c := range read {
@@ -60,7 +82,7 @@ func (s *Store) lookUp(ctx context.Context, definition string, want expects, rea
 	if uid != "" {
 		req.TagUIDs = []string{uid}
 	}
-	reply, err := s.finder().Find(ctx, req)
+	reply, err := finder.Find(ctx, req)
 	if err != nil {
 		return ScanResult{}, err
 	}
@@ -68,7 +90,8 @@ func (s *Store) lookUp(ctx context.Context, definition string, want expects, rea
 }
 
 // settle is the reply with the one thing it names in Code, Resolved and Fits: the accepted
-// hit; else the only thing a ScadBuddy code or a bound tag named, when no other hit fits. In
+// hit; else, when no other hit fits, the only thing a ScadBuddy code or a bound tag named, or
+// the only thing with an equal value that the field does not take, so the app can say why. In
 // every other case they are empty, so an app that reads only them never fills a field with
 // one of several.
 func (s *Store) settle(ctx context.Context, reply find.Reply) (ScanResult, error) {
@@ -88,10 +111,11 @@ func (s *Store) settle(ctx context.Context, reply find.Reply) (ScanResult, error
 	}
 	var one *find.Hit
 	for _, h := range hits {
+		names := h.Strength == find.ExactCode || h.Strength == find.ExactField && !h.Fits
 		switch {
-		case h.Strength == find.ExactCode && one == nil:
+		case names && one == nil:
 			one = &h
-		case h.Strength == find.ExactCode, h.Fits:
+		case names, h.Fits:
 			return out, nil
 		}
 	}

@@ -159,3 +159,43 @@ func TestDevicesFindListsSpoolsForAnEmptyQuery(t *testing.T) {
 	expectStatus(t, h.do("POST", "/api/v1/devices/find", "", body), 401)
 	expectStatus(t, h.do("POST", "/api/v1/devices/find", d.token, `{"definition":"nope"}`), 422)
 }
+
+// A field that names a picker or no definition at all still scans.
+func TestTaskScanOfAFieldWithAnUnusableDefinitionStillScans(t *testing.T) {
+	for _, id := range []string{"pick", "nope"} {
+		t.Run(id, func(t *testing.T) {
+			h := newHarness(t, auth.Observe)
+			d := h.pair(h.person(owner))
+			h.scanTask(`{"type":"string","x-sb-widget":"scan","expects":{"kinds":["spool"]},"x-find":{"definition":"` + id + `"}}`)
+			h.typedSpools(1)
+			got := h.do("POST", scanPath, d.token, tagOf(boxEAN))
+			expectStatus(t, got, 200)
+			expect(t, got.body["code"], any("S-1"))
+		})
+	}
+}
+
+// A box's EAN in a field that takes places names the spool type and says that it does not fit.
+func TestTaskScanOfAnEANTheFieldDoesNotTakeSaysWhatItIs(t *testing.T) {
+	h := newHarness(t, auth.Observe)
+	d := h.pair(h.person(owner))
+	h.scanTask(`{"type":"string","x-sb-widget":"scan","expects":{"kinds":["location"]}}`)
+	h.typedSpools(0)
+	got := h.do("POST", scanPath, d.token, tagOf(boxEAN))
+	expectStatus(t, got, 200)
+	expect(t, got.body["fits"], any(false))
+	resolved, _ := got.body["resolved"].(map[string]any)
+	if got.body["code"] == nil || resolved["kind"] != "spool_type" {
+		t.Fatal(got.raw)
+	}
+}
+
+// An archived spool that only its box's EAN names fills nothing by itself.
+func TestTaskScanOfAnArchivedSpoolsEANFillsNothing(t *testing.T) {
+	h := newHarness(t, auth.Observe)
+	d := h.pair(h.person(owner))
+	h.scanTask(spoolScan)
+	h.typedSpools(1)
+	h.sql(`UPDATE filament_spools SET archived_at = now()`)
+	filledNothing(t, h.do("POST", scanPath, d.token, tagOf(boxEAN)))
+}
