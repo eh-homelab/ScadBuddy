@@ -35,8 +35,9 @@ These notes cover `deploy/`; paths are repo-relative; the root `CLAUDE.md` has t
   until the printer's calibrated label length matches its queue. State (queues, jobs) is
   under `/var/lib/cups`, one volume; admin needs the user `admin` and the password mounted
   at `CUPS_ADMIN_PASSWORD_FILE`. `README.md` there has the variables and the
-  printer's measured facts. Its pin in eh-homelab/clusters is moved by hand, as the camera
-  images' are.
+  printer's measured facts. Renovate moves its pin in eh-homelab/clusters
+  (`applications/cups/deployment.yaml`), by a PR for each new `1.0.N` tag. A build gets one
+  when the image's own files changed (`.github/scripts/cups-version.sh`).
 
 - `deploy/security/` — the browser and parser pods' Localhost profiles (#6779):
   `seccomp/intake-sandbox.json`, `seccomp/profile-fetch.json` (containerd v2.2.7's default
