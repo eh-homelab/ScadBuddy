@@ -307,8 +307,7 @@ That stays until a release key signs every build (the #8376 follow-up).
     is not the field's answer (`TaskForm.TypedIsAnswer`), so another field's match cannot send
     it, and a manual Send says to press Enter. Such a code holds another field's matched read;
     a looked-up, refused code does not (`TaskForm.HoldsRead`, as the web, #8940). "Back to the
-    scan" clears it. Core has no device
-    route that lists spools, so the step has no list.
+    scan" clears it. The step has no list: the app does not call core's POST /api/v1/devices/find (#9505) yet.
   - #9003: a photo field with `attach_to` (`FieldSpec.AttachTo`, `AttachField`) uploads through
     `task-photo` with `field` and, for a field, `source` (the scan field's code;
     `TaskForm.PhotoQuery`), and offers the entity's photos from `task-photos` (`TaskForm.PhotosOf`)
