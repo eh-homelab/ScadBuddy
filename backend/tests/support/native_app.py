@@ -116,7 +116,8 @@ def native_settings(
 def tray_profiles(root: Path) -> Path:
     """The dialog's profile tree (`dialog_profiles`), plus a generic PLA for the H2C's
     0.4 nozzle under the untagged tray's ``tray_info_idx`` (``GFL99``), as the image's
-    tree has one (Bambu Studio's ``Generic PLA @BBL H2C``)."""
+    tree has one (Bambu Studio's ``Generic PLA @BBL H2C``), and each H2C preset again for
+    the H3C, which Bambu Studio names alike."""
     dialog_profiles(root)
     name = "Generic PLA @BBL H2C"
     doc = {
@@ -133,6 +134,17 @@ def tray_profiles(root: Path) -> Path:
     vendor_file = root / "BBL.json"
     vendor = json.loads(vendor_file.read_text())
     vendor["filament_list"].append({"name": name, "sub_path": f"filament/{name}.json"})
+    for kind in ("machine", "process", "filament"):
+        for entry in list(vendor[f"{kind}_list"]):
+            if "H2C" not in entry["name"]:
+                continue
+            text = (root / "BBL" / entry["sub_path"]).read_text()
+            twin = json.loads(text.replace("H2C", "H3C"))
+            if "setting_id" in twin:
+                twin["setting_id"] += "_H3C"
+            sub_path = entry["sub_path"].replace("H2C", "H3C")
+            (root / "BBL" / sub_path).write_text(json.dumps(twin))
+            vendor[f"{kind}_list"].append({"name": twin["name"], "sub_path": sub_path})
     vendor_file.write_text(json.dumps(vendor))
     return root
 
@@ -224,11 +236,12 @@ def lan_row(
     *,
     preferred_path: str = "native",
     bambuddy_printer_id: int | None = None,
+    model: str = "H2C",
 ) -> str:
-    """A registry row linked to the fake printer over the LAN (and to a Bambuddy printer
-    with ``bambuddy_printer_id``), its watch started, and its first report in."""
+    """A registry row of ``model`` linked to the fake printer over the LAN (and to a Bambuddy
+    printer with ``bambuddy_printer_id``), its watch started, and its first report in."""
     printers = printers_of(client)
-    row = printers.store.create(PrinterCreate(serial=lan.serial, name="Fake H2C", model="H2C"))
+    row = printers.store.create(PrinterCreate(serial=lan.serial, name=f"Fake {model}", model=model))
     printers.store.link_lan(
         row.id,
         LanLink(host=lan.host, access_code=lan.access_code),

@@ -1418,7 +1418,7 @@ def test_a_deactivated_printer_is_a_422_before_anything_is_uploaded(
 
 
 @respx.mock
-def test_a_printer_that_is_not_an_h2c_is_a_422_before_anything_is_sliced(
+def test_a_printer_of_another_model_is_a_422_before_anything_is_sliced(
     client: TestClient, model: str
 ) -> None:
     output_id = prepared(client, model)
@@ -1435,8 +1435,8 @@ def test_a_printer_that_is_not_an_h2c_is_a_422_before_anything_is_sliced(
 
     assert response.status_code == 422, response.text
     assert response.json()["detail"] == (
-        "ScadBuddy can only choose slicer presets for a Bambu Lab H2C so far, and "
-        "Workshop's model is X1C."
+        "ScadBuddy can only choose slicer presets for a Bambu Lab H2C or H3C so far, "
+        "and Workshop's model is X1C."
     )
     assert not sliced.called
 

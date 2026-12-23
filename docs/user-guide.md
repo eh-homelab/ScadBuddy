@@ -341,8 +341,10 @@ Top to bottom, the dialog is:
 - **Printer** — a list in the summary row when more than one printer is active.
   Otherwise ScadBuddy has already picked one: this model's remembered printer, else the
   printer set in Settings, else the first active printer — skipping a remembered or
-  Settings printer that is no longer active. Presets are only resolved for the H2C, so
-  printing on any other model is refused before anything is sliced.
+  Settings printer that is no longer active. Presets are resolved for the H2C and
+  the H3C; printing on any other model is refused before anything is sliced. On the H3C
+  ScadBuddy slices and quotes but starts no print (#10333): Print is held, and the dialog
+  says why.
   When the chosen printer is not idle, a notice in the dialog says what it does
   (the job, its progress and the time left) and what **Print** does meanwhile. The notice
   follows the printer while the dialog is open.

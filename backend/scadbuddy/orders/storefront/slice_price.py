@@ -86,7 +86,7 @@ from scadbuddy.bambuddy.choices import PrinterOpening, opening_choices, printer_
 from scadbuddy.bambuddy.nozzle_plan import PlanInput, resting_side, stock_sides
 from scadbuddy.bambuddy.options import library_options_scope
 from scadbuddy.bambuddy.output_reader import TemplateSettings, read_template_settings
-from scadbuddy.bambuddy.resolver import PRINTER_MODEL, PrintChoices
+from scadbuddy.bambuddy.resolver import PRINTER_MODEL, PrintChoices, resolver_model
 from scadbuddy.core.problems import ApiError
 from scadbuddy.filament.models import EffectivePreset
 from scadbuddy.filament.presets import preset_for
@@ -683,20 +683,21 @@ def price_key(
     presets: Mapping[int, Sequence[EffectivePreset]],
     subject: Mapping[str, str],
     setup: Mapping[str, Any],
+    printer_model: str = PRINTER_MODEL,
 ) -> str:
     """The sha256 of what the slicer gets (#6574, #9301): the sha256 of the file the slice
     reads (``model_sha256``: a render's 3MF, or a file listing's pinned copy, #6710), the
     subject's kind (:func:`key_subject`), each slot's material and colour (``filaments``,
-    by slot from 0) and its filament type's preset for the H2C and the chosen nozzle
-    (``presets``, by slot id; a colour pair changes the purge), the profile, the dialog's
-    choices and the setup (:func:`key_setup`: the remembered setup, and a template's own
+    by slot from 0) and its filament type's preset for ``printer_model`` and the chosen
+    nozzle (``presets``, by slot id; a colour pair changes the purge), the profile, the
+    dialog's choices and the setup (:func:`key_setup`: the remembered setup, and a template's own
     print settings and settings per part, #7633). A filament's book row and cost, the
     policy, the currency and the machine rate are not in it: :func:`priced` applies them
     at every read."""
     size = choices.nozzles[0].size
 
     def preset_of(slot_id: int) -> dict[str, Any] | None:
-        found = preset_for(presets.get(slot_id, ()), PRINTER_MODEL, size)
+        found = preset_for(presets.get(slot_id, ()), printer_model, size)
         if found is None:
             return None
         return {"filament": found.slicer_filament, "name": found.slicer_filament_name}
@@ -1225,7 +1226,7 @@ def plan_variant(
     (``library_file.remembered``). A file's slots take their filament's colour
     (``slot_colours``, by slot id). None when it has no slice price: no shop slice
     profile, a slot's material with no type in it, a printer status that could not be read
-    (`STATUS_UNREAD`), or a type with no preset for the H2C and the chosen nozzle
+    (`STATUS_UNREAD`), or a type with no preset for the printer's model and the chosen nozzle
     (`NO_TYPE_PRESET`)."""
     if (reference is None) == (library_file is None):
         raise ValueError("a variant names a reference or a library file, exactly one")
@@ -1261,7 +1262,8 @@ def plan_variant(
     by_position = slot_presets(types, type_presets)
     presets = {slot + 1: by_position[index + 1] for index, slot in enumerate(slots)}
     size = choices.nozzles[0].size
-    if any(preset_for(rows, PRINTER_MODEL, size) is None for rows in presets.values()):
+    presets_model = resolver_model(printer.model)
+    if any(preset_for(rows, presets_model, size) is None for rows in presets.values()):
         logger.info("a storefront variant has no slice price: %s", NO_TYPE_PRESET)
         return None
     # The sides the back office would keep for spools of these filaments (#8100).
@@ -1290,6 +1292,7 @@ def plan_variant(
         presets=presets,
         subject=key_subject(library_file),
         setup=key_setup(request, template_settings),
+        printer_model=presets_model,
     )
     return Planned(
         key=key,

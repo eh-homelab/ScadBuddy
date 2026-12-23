@@ -22,7 +22,7 @@ from scadbuddy.bambuddy.filament_profiles import (
     previews,
     unknown_profiles,
 )
-from scadbuddy.bambuddy.resolver import PrintChoices, process_preset_for
+from scadbuddy.bambuddy.resolver import PrintChoices, process_preset_for, resolver_model
 from scadbuddy.slicing.catalogue import catalogue_for
 from scadbuddy.slicing.component import SlicingDep
 from scadbuddy.slicing.values import values_for
@@ -33,6 +33,9 @@ router = APIRouter(prefix="/print/filament-profiles", tags=["print"])
 class ProfilePreviewRequest(BaseModel):
     #: The print dialog's choices, which decide the process preset.
     choices: PrintChoices
+    #: The model whose process preset it is (`ChoicesView.printer_model`); omitted, the
+    #: H2C's, as for any model `resolver.PRINTER_MODELS` does not hold.
+    printer_model: str | None = Field(default=None, max_length=64)
     #: The profiles to preview; omitted, every profile.
     profiles: list[str] | None = Field(default=None, max_length=8)
 
@@ -71,7 +74,11 @@ async def preview_profiles(
     settings = store.load()
     native = slicing.profiles if settings.slicer_backend == "native" else None
     async with maybe_client(settings, native=native is not None) as client:
-        process = process_preset_for(body.choices, await catalogue_for(client, native=native))
+        process = process_preset_for(
+            body.choices,
+            await catalogue_for(client, native=native),
+            resolver_model(body.printer_model),
+        )
         ids = body.profiles if body.profiles is not None else list(BUILTIN)
         return await previews(
             client,

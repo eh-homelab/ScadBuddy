@@ -5,8 +5,8 @@ colour is the visitor's (the render's 3MF has it), and its price comes from the
 price-book filament the visitor picked.
 
 The profile names no spool, tray or preset (#6574). A slot is sliced with its type's
-preset for the H2C and the chosen nozzle (`filament_spool_type_presets`, the presets a
-spool of that type takes too), with no spool, in the file's own colour
+preset for the printer's model and the chosen nozzle (`filament_spool_type_presets`, the
+presets a spool of that type takes too), with no spool, in the file's own colour
 (``bambuddy/resolver.py`` ``resolve``, ``slot_presets``). So every slot has its own
 colour, and the slicer plans the real purges. A tray id moved when a spool was swapped,
 and a spool's colour is not the visitor's; a type's preset is neither. The profile keeps

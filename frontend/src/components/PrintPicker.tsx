@@ -1274,6 +1274,7 @@ function PrintPickerFor({
     spools: filaments?.spools,
     plan,
     choices: printChoicesOf(selection),
+    printerModel: choices?.printer_model,
   })
   /**
    * #9476 — the profiles the check, the background slice and the print send. A quote's
@@ -1647,7 +1648,11 @@ function PrintPickerFor({
   // the check reads with the process's.
   const check = usePrintCheck(source, checkRequest, takesParts && (partsOpened || slicerOpened))
   /** #2998 — every value of the resolved process, which both settings lists show. */
-  const processValues = useProcessValues(open && !sliced && (slicerOpened || partsOpened), printChoices)
+  const processValues = useProcessValues(
+    open && !sliced && (slicerOpened || partsOpened),
+    printChoices,
+    choices?.printer_model,
+  )
   const processParts = check.processPartSettings
   const inexact = check.processInexact
   /** #9992 — the keys "Slicer settings" sets, as one value for the memo below. */
@@ -1819,6 +1824,11 @@ function PrintPickerFor({
   }, [pickOffered])
   const runRefuses = check.current && (check.verdict?.errors ?? []).length > 0
   /**
+   * Why a print cannot be started on the chosen printer though these choices slice for it
+   * (`start_refusal`): it holds Print, never the background slice or a quote.
+   */
+  const startRefusal = check.current && !quoting ? (check.verdict?.start_refusal ?? null) : null
+  /**
    * #10314 — what the chosen printer does now, read while the dialog is open, as the
    * Printers page reads it. Not for a quote, which prints nothing, nor for one of
    * Bambuddy's virtual printers, whose file Bambuddy takes. A print that the printer
@@ -1884,6 +1894,7 @@ function PrintPickerFor({
   const checkVerdict = check.verdict && {
     ...check.verdict,
     warnings: [...shown(check.verdict.warnings), ...slicedShort],
+    start_refusal: quoting ? null : (check.verdict.start_refusal ?? null),
   }
   /** #6758 — the slicer settings still hold the tower place this dialog wrote, and a tower is printed. */
   // A check that still judges the tower has no `prime_tower` (#10194); the move stands meanwhile.
@@ -2186,7 +2197,7 @@ function PrintPickerFor({
       warnings: check.current ? shown(check.verdict?.warnings).map((warning) => warning.message) : [],
     }
     // A sliced file is never refused (#2671): what its check says is only ever a warning.
-    const problems = check.current && !sliced ? (check.verdict?.errors ?? []) : []
+    const problems = check.current && !sliced ? [...(check.verdict?.errors ?? []), ...(startRefusal === null ? [] : [startRefusal])] : []
     // #9476, #9520: what the file remembers goes with the step, and Queue all saves it once
     // it starts the file's print, as a print remembers its choices; the bed type then too.
     return { request, remember: runPrint.rememberedChoices(), summary, problems }
@@ -2422,6 +2433,7 @@ function PrintPickerFor({
       sizes={choices.nozzle_sizes ?? []}
       installed={choices.installed ?? []}
       value={nozzles}
+      oneExtruder={choices.one_extruder ?? false}
       onChange={picker.changeNozzles}
     />
   )
@@ -2661,6 +2673,8 @@ function PrintPickerFor({
                   "Loading the last quote's setup…"
               : runRefuses
                 ? (check.verdict?.errors?.[0] ?? null)
+                : startRefusal !== null
+                  ? startRefusal
                 : printerHold !== null
                   ? `${printerHold.title} Print is held until the printer has finished.`
                 : repairFailure !== null
@@ -2675,7 +2689,7 @@ function PrintPickerFor({
    * inventory unread, a refusal the check found, a 422 for these choices.
    */
   const handingHolds =
-    handingBusy || handingHeld || loading || !choices || !planReady || !printChoices || Boolean(sliced) || noPlate || Boolean(filamentError) || runRefuses || repairFailure !== null || layoutFailure !== null || printerHold !== null
+    handingBusy || handingHeld || loading || !choices || !planReady || !printChoices || Boolean(sliced) || noPlate || Boolean(filamentError) || runRefuses || startRefusal !== null || repairFailure !== null || layoutFailure !== null || printerHold !== null
 
   const description =
     result || unanswered !== null
@@ -2860,6 +2874,7 @@ function PrintPickerFor({
                 !planReady ||
                 refused ||
                 runRefuses ||
+                startRefusal !== null ||
                 printerHold !== null ||
                 repairFailure !== null ||
                 layoutFailure !== null ||

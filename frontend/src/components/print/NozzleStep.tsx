@@ -7,6 +7,8 @@ type Props = {
   sizes: string[]
   installed: InstalledNozzle[]
   value: NozzleChoice[]
+  /** The printer has one extruder (the H3C), so there is one flow and no left or right. */
+  oneExtruder?: boolean
   onChange: (next: NozzleChoice[]) => void
 }
 
@@ -21,18 +23,20 @@ const SIDES = ['Left', 'Right'] as const
  * Spec 2026-09-27 §4.1 — Bambuddy rejects mixed nozzle sizes on the left and right
  * extruder (422 "different sizes"), so size is ONE radiogroup setting both sides. There
  * is no per-side size selector at all. Flow (Standard / High Flow) is per-side, and the
- * print states it for each side in the sliced file, as Bambu Studio does (#484).
+ * print states it for each side in the sliced file, as Bambu Studio does (#484). A printer
+ * with one extruder has one flow, set on every entry.
  *
  * Only installed sizes are offered (#2166); they and the not-installed note read the whole hotend rack, not what is
  * mounted: the printer swaps the sliced size on itself, and nothing here is checked
  * against the mounted pair (#768).
  */
-export function NozzleStep({ sizes, installed, value, onChange }: Props) {
+export function NozzleStep({ sizes, installed, value, oneExtruder = false, onChange }: Props) {
   const has = (size: string) => installed.some((n) => n.size === size)
   const setBothSizes = (size: string) =>
     onChange(value.map((n) => ({ ...n, size: size as NozzleChoice['size'] })))
   const setFlow = (side: number, flow: NozzleChoice['flow']) =>
-    onChange(value.map((n, i) => (i === side ? { ...n, flow } : n)))
+    onChange(value.map((n, i) => (oneExtruder || i === side ? { ...n, flow } : n)))
+  const flows = oneExtruder ? (['Nozzle'] as const) : SIDES
   const missing = [...new Set(value.map((n) => n.size))].filter(
     (size) => installed.length > 0 && !has(size),
   )
@@ -62,11 +66,11 @@ export function NozzleStep({ sizes, installed, value, onChange }: Props) {
         </RadioGroup>
 
         <div className="flex flex-wrap gap-x-6 gap-y-2">
-          {SIDES.map((side, index) => (
+          {flows.map((side, index) => (
             <div key={side} className="flex items-center gap-3">
               <span className="text-xs text-muted-foreground">{side}</span>
               <RadioGroup
-                aria-label={`${side} nozzle flow`}
+                aria-label={oneExtruder ? 'Nozzle flow' : `${side} nozzle flow`}
                 value={value[index]?.flow ?? ''}
                 onValueChange={(flow) => setFlow(index, flow as NozzleChoice['flow'])}
                 className="flex gap-3"

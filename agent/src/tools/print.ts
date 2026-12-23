@@ -1151,12 +1151,13 @@ export const printTools: Tool[] = [
       nozzles: nozzles.optional().describe('As print_output takes them; omit for 0.4 mm standard'),
       tier: tier.optional().describe("Omit for 'standard'"),
       process_name: z.string().max(200).optional().describe('A Bambu process by name or a ScadBuddy process preset as `sb-<id>` (process_preset_list; applied only when ScadBuddy slices, refused `no-process` when Bambuddy slices), in place of `tier`'),
+      printer_model: z.string().max(64).optional().describe("The printer's model, get_print_choices' `printer_model`; omit for the H2C"),
     }),
     risk: 'read',
     source: "Bambu Studio's process presets, from Bambuddy or the image's profiles",
     bambuddyScope: ['Manage Library'],
     routes: ['POST /api/v1/print/process-values'],
-    handler: async ({ nozzles: chosen, tier: chosenTier, process_name }, { backend }) =>
+    handler: async ({ nozzles: chosen, tier: chosenTier, process_name, printer_model }, { backend }) =>
       json(
         await ok(
           backend.POST('/api/v1/print/process-values', {
@@ -1166,6 +1167,7 @@ export const printTools: Tool[] = [
                 tier: process_name === undefined ? (chosenTier ?? 'standard') : null,
                 process_name: process_name ?? null,
               },
+              ...(printer_model === undefined ? {} : { printer_model }),
             } as never,
           }),
           'read the process preset values',

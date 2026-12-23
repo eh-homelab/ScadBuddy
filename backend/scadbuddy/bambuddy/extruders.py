@@ -228,7 +228,9 @@ def _sliced_flows(nozzles: Sequence[NozzleChoice], *, laid_out: bool) -> dict[in
     return {LEFT: "standard", RIGHT: "standard"}
 
 
-def slicer_volume_types(nozzles: Sequence[NozzleChoice]) -> list[str]:
+def slicer_volume_types(
+    nozzles: Sequence[NozzleChoice], *, one_extruder: bool = False
+) -> list[str]:
     """``nozzle_volume_type`` for the 3MF: the flow chosen for each extruder, in the
     slicer's order (#484).
 
@@ -238,10 +240,12 @@ def slicer_volume_types(nozzles: Sequence[NozzleChoice]) -> list[str]:
     3420-3430), and with it written the slice's printer and process come out "Direct
     Drive High Flow" (measured on live Bambuddy, 2026-10-06).
 
-    Always two entries, the H2C's: the run refuses any other printer model before
-    anything is sliced, since its presets are the only ones the resolver knows. A
-    single-nozzle printer would need one."""
+    Two entries, the H2C's, or one for a printer with ``one_extruder``
+    (`resolver.ONE_EXTRUDER_MODELS`, the H3C): the CLI reads an entry per extruder of the
+    machine preset (``BambuStudio.cpp`` at v02.09.02.62)."""
     flows = _flows(nozzles)
+    if one_extruder:
+        return [VOLUME_TYPE[flows[RIGHT]]]
     return [VOLUME_TYPE[flows[extruder]] for extruder in SLICER_ORDER]
 
 

@@ -1306,9 +1306,9 @@ async def read_sb_spools(
 ) -> SbSpools | None:
     """What a native plan reads of SB spools (#6262): the SB spool in each tray
     ``status`` shows, every other unarchived SB spool (``others``, #8683: the shelf and
-    other printers' trays, from ``reads.rows``), and the presets of both for the H2C
-    (`resolver.PRINTER_MODEL`, all the plan reads). No shelf: the tray questions read the
-    dialog's own view. ``status`` must be read from the printer's stored report: a tray's
+    other printers' trays, from ``reads.rows``), and the presets of both for ``row``'s
+    model (`resolver.resolver_model`, all the plan reads). No shelf: the tray questions
+    read the dialog's own view. ``status`` must be read from the printer's stored report: a tray's
     RFID keys, which find its spool, never cross a workflow's history (`AmsTray` drops
     ``tray_uuid``). ``None`` without all three, and ``None`` when the trays' read fails,
     which is logged by its type: the plan is then made on the trays alone, never failed.
@@ -1316,7 +1316,7 @@ async def read_sb_spools(
     empty. ``others`` holds at most `models.OTHER_SPOOLS_MAX` spools (#8842), and every
     SB spool ``plan`` names besides, so a large inventory does not grow what the plan
     carries; the dialog's own list (`route_trays`) is not bounded."""
-    from scadbuddy.bambuddy.resolver import PRINTER_MODEL
+    from scadbuddy.bambuddy.resolver import resolver_model
 
     if reads is None or row is None or status is None:
         return None
@@ -1345,4 +1345,6 @@ async def read_sb_spools(
     # Each row carries its effective presets, so no second read names them.
     shown = {other.spool.number for other in others}
     presets = presets | {row.spool.number: row.presets for row in rows if row.spool.number in shown}
-    return SbSpools.of(held.model_copy(update={"others": others}), presets, PRINTER_MODEL)
+    return SbSpools.of(
+        held.model_copy(update={"others": others}), presets, resolver_model(row.model)
+    )

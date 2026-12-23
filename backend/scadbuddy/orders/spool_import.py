@@ -149,7 +149,7 @@ def _effect(name: str | None) -> FilamentEffect | None:
 
 def _preset(presets: list[EffectivePreset]) -> str | None:
     """The preset id a spool's density is read from: its H2C 0.4 preset, else its first
-    (`resolver.PRINTER_MODEL` is the one model the registry prints on)."""
+    (a density is the filament's, whichever model's preset it is read from)."""
     named = [p for p in presets if p.slicer_filament.strip()]
     h2c = next((p for p in named if (p.printer_model, p.nozzle_diameter) == ("H2C", "0.4")), None)
     chosen = h2c or (named[0] if named else None)

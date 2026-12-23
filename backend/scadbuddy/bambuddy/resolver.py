@@ -35,6 +35,7 @@ from scadbuddy.bambuddy.filaments import (
     normalise_colour,
     spool_label,
 )
+from scadbuddy.bambuddy.filaments3mf import model_key
 from scadbuddy.bambuddy.models import (
     FlowType,
     NozzleChoice,
@@ -53,7 +54,9 @@ logger = logging.getLogger(__name__)
 #: are re-exported here, where every caller already imports them from.
 __all__ = [
     "DEFAULT_BED",
+    "ONE_EXTRUDER_MODELS",
     "PRINTER_MODEL",
+    "PRINTER_MODELS",
     "TIERS",
     "FlowType",
     "NozzleChoice",
@@ -64,13 +67,26 @@ __all__ = [
     "choice_errors",
     "printer_preset_name",
     "resolve",
+    "resolver_model",
+    "tiers_for",
 ]
 
+#: The model a view with no printer, or with one of another model, is drawn for.
 PRINTER_MODEL = "H2C"
+#: The models whose presets the resolver chooses (`resolver_model`). Bambu Studio ships
+#: every process of `TIERS` for each, under the same name but for the model
+#: (``0.20mm Standard @BBL H2C``, ``0.20mm Standard @BBL H3C``), at v02.09.02.62:
+#: https://github.com/bambulab/BambuStudio/tree/v02.09.02.62/resources/profiles/BBL/process
+#: A run on any other model is refused (`print_run._require_model`).
+PRINTER_MODELS = (PRINTER_MODEL, "H3C")
+#: Those with one extruder: the H3C's hotends all sit on one rack (its machine presets'
+#: ``extruder_max_nozzle_count`` is ["9"], the H2C's ["1", "6"], same tree).
+ONE_EXTRUDER_MODELS = frozenset({"H3C"})
 DEFAULT_BED = "Textured PEI Plate"
 
-#: Spec §4.2. Bambu's own default for a size is Standard on 0.2/0.4 and Draft on
-#: 0.6/0.8, where it is already the thickest profile Bambu ships.
+#: Spec §4.2, by the H2C's names; `tiers_for` gives another model's. Bambu's own default
+#: for a size is Standard on 0.2/0.4 and Draft on 0.6/0.8, where it is already the
+#: thickest profile Bambu ships.
 TIERS: dict[str, dict[str, str]] = {
     "0.2": {
         "fine": "0.08mm High Quality @BBL H2C 0.2 nozzle",
@@ -93,6 +109,26 @@ TIERS: dict[str, dict[str, str]] = {
         "draft": "0.40mm Standard @BBL H2C 0.8 nozzle",
     },
 }
+
+
+def resolver_model(model: str | None) -> str:
+    """The one of `PRINTER_MODELS` a printer's reported ``model`` is ("Bambu Lab H3C" is
+    the H3C), else `PRINTER_MODEL`: a run on another model is refused before anything is
+    resolved, and what is only shown is drawn for the H2C."""
+    key = model_key(model)
+    return key if key in PRINTER_MODELS else PRINTER_MODEL
+
+
+def tiers_for(model: str) -> dict[str, dict[str, str]]:
+    """`TIERS` for ``model``, one of `PRINTER_MODELS`."""
+    return {
+        size: {
+            tier: name.replace(f"@BBL {PRINTER_MODEL}", f"@BBL {model}")
+            for tier, name in names.items()
+        }
+        for size, names in TIERS.items()
+    }
+
 
 #: Source order when the same preset is in several tiers: the cloud id is what
 #: Bambuddy's own pipelines and the filament intake use.
@@ -126,19 +162,20 @@ class Resolved(BaseModel):
     errors: list[FilamentWarning] = Field(default_factory=list)
 
 
-def _bambu_printer(size: str) -> str:
-    return f"Bambu Lab {PRINTER_MODEL} {size} nozzle"
+def bambu_printer(size: str, model: str = PRINTER_MODEL) -> str:
+    """Bambu's printer preset for ``model``, one of `PRINTER_MODELS`, and nozzle ``size``."""
+    return f"Bambu Lab {model} {size} nozzle"
 
 
-def printer_preset_name(nozzles: list[NozzleChoice]) -> str:
-    """Bambu's own printer preset for ``nozzles[0]``'s size.
+def printer_preset_name(nozzles: list[NozzleChoice], model: str = PRINTER_MODEL) -> str:
+    """Bambu's own printer preset for ``model`` and ``nozzles[0]``'s size.
 
     Spec §4.1: Bambuddy 400s on any ``source: "local"`` printer preset, so there is
     no ScadBuddy-authored name for High Flow or mixed sizes — every flow combination
     resolves to the same Bambu preset name (the flow goes in the 3MF, #484), and
     ``resolve`` is what adds the ``mixed-sizes`` error.
     """
-    return _bambu_printer(nozzles[0].size)
+    return bambu_printer(nozzles[0].size, model)
 
 
 def _best(rows: list[PresetChoice]) -> PresetRef | None:
@@ -203,9 +240,12 @@ def by_filament_id(rows: list[PresetChoice], filament_id: str, printer: str) -> 
 
 
 def _own_preset(
-    spool_presets: Mapping[int, Sequence[EffectivePreset]], option: SpoolOption, size: str
+    spool_presets: Mapping[int, Sequence[EffectivePreset]],
+    option: SpoolOption,
+    size: str,
+    model: str,
 ) -> EffectivePreset | None:
-    """The preset ``option``'s SB spool names for exactly the H2C and this nozzle size
+    """The preset ``option``'s SB spool names for exactly ``model`` and this nozzle size
     (`filament.presets.preset_for`), by its number (#6262 F1; every option with an SB
     spool has one, a tray's and a Bambuddy-path row's alike), or ``None``."""
     # Here, not at the top: `filament.presets` reads this module's `PRINTER_MODEL`.
@@ -213,16 +253,16 @@ def _own_preset(
 
     if option.sb_number is None:
         return None
-    return preset_for(spool_presets.get(option.sb_number, ()), PRINTER_MODEL, size)
+    return preset_for(spool_presets.get(option.sb_number, ()), model, size)
 
 
-def _type_preset(rows: Sequence[EffectivePreset], size: str) -> EffectivePreset | None:
-    """A filament type's preset for exactly the H2C and this nozzle size
+def _type_preset(rows: Sequence[EffectivePreset], size: str, model: str) -> EffectivePreset | None:
+    """A filament type's preset for exactly ``model`` and this nozzle size
     (`filament.presets.preset_for`, #6574), or ``None``."""
     # Here, not at the top: `filament.presets` reads this module's `PRINTER_MODEL`.
     from scadbuddy.filament.presets import preset_for
 
-    return preset_for(rows, PRINTER_MODEL, size)
+    return preset_for(rows, model, size)
 
 
 #: What a ref the image's catalogue does not hold is, by its source (#3818 D5): a
@@ -261,9 +301,9 @@ class _ChoiceResult(BaseModel):
     errors: list[FilamentWarning] = Field(default_factory=list)
 
 
-def _resolve_choices(choices: PrintChoices, catalogue: Catalogue) -> _ChoiceResult:
-    """Everything the choices decide on their own, without any plate's slots: the
-    nozzle sizes, the printer preset and the process preset."""
+def _resolve_choices(choices: PrintChoices, catalogue: Catalogue, model: str) -> _ChoiceResult:
+    """Everything the choices decide on their own for a printer of ``model``, without any
+    plate's slots: the nozzle sizes, the printer preset and the process preset."""
     warnings: list[FilamentWarning] = []
     errors: list[FilamentWarning] = []
     sizes = {nozzle.size for nozzle in choices.nozzles}
@@ -272,7 +312,9 @@ def _resolve_choices(choices: PrintChoices, catalogue: Catalogue) -> _ChoiceResu
         # Bambu Studio v02.09.02.62 slices mixed nozzle sizes on the H3C and H2D only; the
         # H2C is to follow (release notes,
         # https://github.com/bambulab/BambuStudio/releases/tag/v02.09.02.62). Keep this
-        # refusal until a release names the H2C (#8325).
+        # refusal until a release names the H2C (#8325). The H3C is refused too: Studio
+        # takes a size per filament there (``filament_diameter_map``), not one per side,
+        # which `PrintChoices.nozzles` cannot say.
         errors.append(
             FilamentWarning(
                 kind="mixed-sizes",
@@ -291,7 +333,7 @@ def _resolve_choices(choices: PrintChoices, catalogue: Catalogue) -> _ChoiceResu
             )
         )
 
-    name = printer_preset_name(choices.nozzles)
+    name = printer_preset_name(choices.nozzles, model)
     printer_ref = _named(catalogue.printer, name)
     if printer_ref is None:
         errors.append(
@@ -301,8 +343,8 @@ def _resolve_choices(choices: PrintChoices, catalogue: Catalogue) -> _ChoiceResu
             )
         )
 
-    printer = _bambu_printer(size)
-    process_name = choices.process_name or TIERS[size][choices.tier or "standard"]
+    printer = bambu_printer(size, model)
+    process_name = choices.process_name or tiers_for(model)[size][choices.tier or "standard"]
     if sb_id(process_name) is not None:
         process_ref = (
             _own_process(catalogue, process_name, printer) if catalogue.is_native else None
@@ -345,18 +387,22 @@ def _resolve_choices(choices: PrintChoices, catalogue: Catalogue) -> _ChoiceResu
     )
 
 
-def process_preset_for(choices: PrintChoices, catalogue: Catalogue) -> PresetRef | None:
-    """The process preset the choices resolve to, or ``None`` (which :func:`resolve`
-    reports as an error)."""
-    return _resolve_choices(choices, catalogue).process_preset
+def process_preset_for(
+    choices: PrintChoices, catalogue: Catalogue, model: str = PRINTER_MODEL
+) -> PresetRef | None:
+    """The process preset the choices resolve to on a printer of ``model``, or ``None``
+    (which :func:`resolve` reports as an error)."""
+    return _resolve_choices(choices, catalogue, model).process_preset
 
 
-def choice_errors(choices: PrintChoices, catalogue: Catalogue) -> list[FilamentWarning]:
+def choice_errors(
+    choices: PrintChoices, catalogue: Catalogue, model: str = PRINTER_MODEL
+) -> list[FilamentWarning]:
     """The errors :func:`resolve` would report from the choices alone, before any plate
     is read — so a caller can refuse before uploading anything. Slot errors (no spool,
     no filament preset, an unusable Advanced override) need the plate's slots, which
     only a library file answers, and so are left to :func:`resolve`."""
-    return _resolve_choices(choices, catalogue).errors
+    return _resolve_choices(choices, catalogue, model).errors
 
 
 def resolve(
@@ -366,27 +412,29 @@ def resolve(
     catalogue: Catalogue,
     spool_presets: Mapping[int, Sequence[EffectivePreset]],
     *,
+    model: str = PRINTER_MODEL,
     slot_presets: Mapping[int, Sequence[EffectivePreset]] | None = None,
     slot_colours: Mapping[int, str] | None = None,
 ) -> Resolved:
-    """Every slicer preset for ``plan`` on ``options``. ``spool_presets`` are each chosen
+    """Every slicer preset for ``plan`` on ``options``, for a printer of ``model``, one of
+    `PRINTER_MODELS` (`resolver_model`). ``spool_presets`` are each chosen
     spool's effective presets (#6262 F1, `filament.presets.effective_presets`), keyed by
-    its SB number (``sb_number``); only the row of exactly the H2C and the chosen nozzle
+    its SB number (``sb_number``); only the row of exactly ``model`` and the chosen nozzle
     is used.
 
     A slot needs a spool, except a slot in ``slot_presets`` (a storefront price's slice,
     #6574): the presets of its filament type, by slot id. Such a slot takes its type's
-    preset for the H2C and the chosen nozzle as a spool takes its own, in the file's own
+    preset for ``model`` and the chosen nozzle as a spool takes its own, in the file's own
     colour for the slot, or in its ``slot_colours`` entry, by slot id (a storefront file
     listing's visitor's colour, #6710), as ``#RRGGBB`` (an entry that is not a colour
     leaves the file's). A slot with a spool takes the spool's colour, whatever
     ``slot_colours`` says, and a colour never stands in for a spool. That is how a price
     names a filament that is not loaded. A print still needs a spool for every slot."""
-    chosen = _resolve_choices(choices, catalogue)
+    chosen = _resolve_choices(choices, catalogue, model)
     warnings = list(chosen.warnings)
     errors = list(chosen.errors)
     size = choices.nozzles[0].size
-    printer = _bambu_printer(size)
+    printer = bambu_printer(size, model)
 
     by_id = {option.spool_id: option for option in options.spools}
     #: Bambuddy's slice expects a per-AMS-slot array indexed by ``slot_id - 1``, not a
@@ -453,9 +501,9 @@ def resolve(
             # The spool's own preset for this nozzle first (#6262 F1): an SB spool's,
             # a tray's included (its SB spool's, by number), the person's choice.
             own_preset = (
-                _own_preset(spool_presets, option, size)
+                _own_preset(spool_presets, option, size, model)
                 if option is not None
-                else _type_preset(type_presets or (), size)
+                else _type_preset(type_presets or (), size, model)
             )
             own = [] if own_preset is None else [own_preset.slicer_filament]
             if not catalogue.is_native and own_preset is not None:
@@ -537,9 +585,9 @@ def resolve(
                 None if option is None else option.slicer_filament_name,
             ):
                 if ref is None and name:
-                    ref = _fits(catalogue.filament, f"{name} @BBL H2C", printer)
+                    ref = _fits(catalogue.filament, f"{name} @BBL {model}", printer)
             if ref is None and option is not None:
-                ref = _fits(catalogue.filament, f"Generic {option.material} @BBL H2C", printer)
+                ref = _fits(catalogue.filament, f"Generic {option.material} @BBL {model}", printer)
                 if ref is not None:
                     warnings.append(
                         FilamentWarning(

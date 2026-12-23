@@ -185,6 +185,12 @@ def test_the_flow_is_stated_per_extruder_in_the_slicers_order(
     assert slicer_volume_types(nozzles) == expected
 
 
+@pytest.mark.parametrize(("flow", "stated"), [("standard", "Standard"), ("high_flow", "High Flow")])
+def test_a_printer_with_one_extruder_states_one_flow(flow: str, stated: str) -> None:
+    """The slicer reads an entry per extruder of the machine preset, and the H3C has one."""
+    assert slicer_volume_types(_choose("0.4", flow), one_extruder=True) == [stated]
+
+
 @pytest.mark.parametrize(
     ("nozzles", "expected"),
     [
