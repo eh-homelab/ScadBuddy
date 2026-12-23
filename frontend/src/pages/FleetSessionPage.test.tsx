@@ -5,7 +5,7 @@ import { ApiError } from '../api/client'
 import { refusedForGood } from '../api/fleetTmux'
 import { resetRealtime } from '../lib/realtime'
 import { LAPTOP } from '../mocks/features/fleet'
-import { answerPush, endFleetSession, endedSession, refuseEndedSessions } from '../mocks/features/fleetArchive'
+import { answerPush, endFleetSession, endedSession } from '../mocks/features/fleetArchive'
 import { FLEET_SESSION_ID, addFleetSessionEdit, appendFleetSessionEvents, growFleetSessionFile, notInTmux, setPendingChunks } from '../mocks/features/fleetSession'
 import { notAPerson, paneCaptureViews, paneCaptures, putInTmux, refuseTmux, setFleetTmux, setPaneCapture, tmuxCommands } from '../mocks/features/fleetTmux'
 import { server } from '../mocks/server'
@@ -453,7 +453,14 @@ it('refreshes a session’s files from its machine, while it runs and once it en
 }, 15_000)
 
 it('says why a refresh was refused', async () => {
-  refuseEndedSessions(403)
+  server.use(
+    http.post('/api/v1/fleet/machines/:machineId/sessions/:sessionId/refresh', () =>
+      HttpResponse.json(
+        { status: 403, detail: 'only a person signed in themselves may do this', reason: 'not_a_person' },
+        { status: 403, headers: { 'Content-Type': 'application/problem+json' } },
+      ),
+    ),
+  )
   const { user } = open()
   await user.click(await screen.findByRole('button', { name: /^Refresh session/ }))
   expect(await screen.findByRole('alert')).toHaveTextContent('only a person signed in themselves may do this')
