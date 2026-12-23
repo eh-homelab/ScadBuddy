@@ -19,8 +19,14 @@ import (
 // A live terminal on a session's tmux window (#11247; spec 2026-12-21-fleet-live-terminal-design
 // §6 to §8): the browser's socket, fleetd's control socket and a terminal's stream, on one pod.
 
-// terminalWait bounds every wait of these tests for a frame or a row.
-const terminalWait = 10 * time.Second
+const (
+	// terminalWait bounds every wait of these tests for a frame or a row.
+	terminalWait = 10 * time.Second
+	// ownOrigin is the public URL the tests store, the page's origin.
+	ownOrigin = "https://scadbuddy.test"
+	// fleetdHello is what the fake fleetd writes first on a stream, as tmux draws the window.
+	fleetdHello = "\x1b[H\x1b[2J$ "
+)
 
 func terminalPath(session string) string {
 	return "/api/v1/fleet/sessions/" + session + "/terminal?machine_id=" + machineID + "&cols=80&rows=24"
@@ -36,22 +42,33 @@ func waitCtx(t *testing.T) context.Context {
 	return ctx
 }
 
-// openTerminal dials the browser's socket of session as cookie, and fails the test unless it
-// upgrades.
+// storePublicURL stores ownOrigin as the public URL, the origin the browser's socket takes.
+func (l *logins) storePublicURL() {
+	l.t.Helper()
+	l.sql(`INSERT INTO settings (name, value) VALUES ('public_url', $1::jsonb)
+		ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value`, `"`+ownOrigin+`"`)
+}
+
+// openTerminal dials the browser's socket of session as cookie from ownOrigin, and fails the
+// test unless it upgrades.
 func (l *logins) openTerminal(cookie, session string) *websocket.Conn {
 	l.t.Helper()
-	conn, res, err := l.dialTerminal(cookie, terminalPath(session))
+	conn, res, err := l.dialTerminal(cookie, ownOrigin, terminalPath(session))
 	if err != nil {
 		l.t.Fatalf("the terminal socket did not open: %v %v", err, res)
 	}
 	return conn
 }
 
-func (l *logins) dialTerminal(cookie, path string) (*websocket.Conn, *http.Response, error) {
+// dialTerminal dials the browser's socket as a browser does: the session cookie ("" for none)
+// and the page's origin ("" for none), never X-ScadBuddy-Request.
+func (l *logins) dialTerminal(cookie, origin, path string) (*websocket.Conn, *http.Response, error) {
 	header := http.Header{}
 	if cookie != "" {
 		header.Set("Cookie", cookie)
-		header.Set("X-ScadBuddy-Request", "1")
+	}
+	if origin != "" {
+		header.Set("Origin", origin)
 	}
 	conn, res, err := websocket.Dial(waitCtx(l.t), wsURL(l.url)+path, &websocket.DialOptions{HTTPHeader: header})
 	if conn != nil {
@@ -59,6 +76,15 @@ func (l *logins) dialTerminal(cookie, path string) (*websocket.Conn, *http.Respo
 		l.t.Cleanup(func() { _ = conn.CloseNow() })
 	}
 	return conn, res, err
+}
+
+// refusedTerminal fails the test unless the browser's socket is refused before its upgrade.
+func (l *logins) refusedTerminal(name, cookie, origin, session string) {
+	l.t.Helper()
+	conn, res, err := l.dialTerminal(cookie, origin, terminalPath(session))
+	if err == nil || conn != nil || res == nil || (res.StatusCode != 401 && res.StatusCode != 403) {
+		l.t.Errorf("%s: upgraded or not refused: %v %v", name, err, res)
+	}
 }
 
 // readFrame reads conn's next message.
@@ -80,6 +106,16 @@ func readState(t *testing.T, conn *websocket.Conn) map[string]any {
 		t.Fatalf("not a state frame: %d %q", kind, data)
 	}
 	return f
+}
+
+// readBytes reads conn's next message, which must be terminal bytes, and answers them.
+func readBytes(t *testing.T, conn *websocket.Conn) string {
+	t.Helper()
+	kind, data := readFrame(t, conn)
+	if kind != websocket.MessageBinary {
+		t.Fatalf("not terminal bytes: %q", data)
+	}
+	return string(data)
 }
 
 // closedWith reads conn's next message as state closed with reason, then its close 1000.
@@ -157,26 +193,47 @@ func (f *fakeFleetd) next() map[string]any {
 	return nil
 }
 
-// dialStream dials terminal id's stream with secret.
-func (f *fakeFleetd) dialStream(id, secret string) (*websocket.Conn, *http.Response, error) {
-	conn, res, err := websocket.Dial(waitCtx(f.l.t), wsURL(f.l.url)+rotatorBase+"/machines/"+machineID+"/terminals/"+id,
+// dialStream dials terminal id's stream on machine with token and secret.
+func (l *logins) dialStream(token, machine, id, secret string) (*websocket.Conn, *http.Response, error) {
+	conn, res, err := websocket.Dial(waitCtx(l.t), wsURL(l.url)+rotatorBase+"/machines/"+machine+"/terminals/"+id,
 		&websocket.DialOptions{HTTPHeader: http.Header{
-			"Authorization":            {"Bearer " + f.l.token},
+			"Authorization":            {"Bearer " + token},
 			fleet.TerminalSecretHeader: {secret},
 		}})
 	if conn != nil {
-		f.l.t.Cleanup(func() { _ = conn.CloseNow() })
+		l.t.Cleanup(func() { _ = conn.CloseNow() })
 	}
 	return conn, res, err
 }
 
-// echo dials the stream of the open frame and sends every binary message back until it closes.
-// ended answers its close status.
+// dialStream dials terminal id's stream of this machine with secret.
+func (f *fakeFleetd) dialStream(id, secret string) (*websocket.Conn, *http.Response, error) {
+	return f.l.dialStream(f.l.token, machineID, id, secret)
+}
+
+// streamRefused fails the test unless the stream dial is refused 403 with reason (any reason
+// for "").
+func streamRefused(t *testing.T, conn *websocket.Conn, res *http.Response, err error, reason string) {
+	t.Helper()
+	if err == nil || conn != nil || res == nil || res.StatusCode != 403 {
+		t.Fatalf("the stream was not refused: %v %v", err, res)
+	}
+	body, _ := io.ReadAll(res.Body)
+	if reason != "" && !bytes.Contains(body, []byte(`"reason":"`+reason+`"`)) {
+		t.Errorf("refusal %s, want reason %s", body, reason)
+	}
+}
+
+// echo dials the stream of the open frame, writes fleetdHello, and sends every binary message
+// back until it closes. ended answers its close status.
 func (f *fakeFleetd) echo(open map[string]any) (ended chan websocket.StatusCode) {
 	f.l.t.Helper()
 	s, res, err := f.dialStream(open["terminal_id"].(string), open["secret"].(string))
 	if err != nil {
 		f.l.t.Fatalf("the stream did not open: %v %v", err, res)
+	}
+	if err := s.Write(waitCtx(f.l.t), websocket.MessageBinary, []byte(fleetdHello)); err != nil {
+		f.l.t.Fatal(err)
 	}
 	ended = make(chan websocket.StatusCode, 1)
 	go func() {
@@ -194,6 +251,35 @@ func (f *fakeFleetd) echo(open map[string]any) (ended chan websocket.StatusCode)
 	return ended
 }
 
+// joined opens a terminal of session as cookie, has f echo on its stream, and reads state open
+// and fleetdHello: the terminal is open both ways.
+func (l *logins) joined(f *fakeFleetd, cookie, session string) (*websocket.Conn, map[string]any, chan websocket.StatusCode) {
+	l.t.Helper()
+	b := l.openTerminal(cookie, session)
+	expect(l.t, readState(l.t, b)["state"], "connecting")
+	open := f.next()
+	ended := f.echo(open)
+	expect(l.t, readState(l.t, b)["state"], "open")
+	expect(l.t, readBytes(l.t, b), fleetdHello)
+	return b, open, ended
+}
+
+// endsWith fails the test unless the joined terminal closes with reason: the browser gets state
+// closed and 1000, fleetd gets close on the control socket and its stream ends, and the row is
+// closed with reason.
+func (l *logins) endsWith(f *fakeFleetd, b *websocket.Conn, open map[string]any, ended chan websocket.StatusCode, reason string) {
+	l.t.Helper()
+	closedWith(l.t, b, reason)
+	expect(l.t, f.next(), map[string]any{"type": "close", "terminal_id": open["terminal_id"]})
+	select {
+	case <-ended:
+	case <-time.After(terminalWait):
+		l.t.Fatal("the stream stayed open")
+	}
+	l.waitFor(`SELECT count(*) FROM fleet_terminals WHERE id = $1 AND closed_at IS NOT NULL AND close_reason = $2`,
+		1, open["terminal_id"], reason)
+}
+
 // waitFor waits until query counts want.
 func (l *logins) waitFor(query string, want int, args ...any) {
 	l.t.Helper()
@@ -206,10 +292,12 @@ func (l *logins) waitFor(query string, want int, args ...any) {
 	}
 }
 
-// newTerminals is the API with fleet_tmux_terminal on and a live session in a pane.
+// newTerminals is the API with fleet_tmux_terminal on, the public URL stored, and a live
+// session in a pane.
 func newTerminals(t *testing.T, options ...routerOption) (*logins, string) {
 	t.Helper()
 	l := newLogins(t, options...)
+	l.storePublicURL()
 	l.settingOn(fleet.TmuxTerminalSetting)
 	s := uuid()
 	l.inTmux(s)
@@ -222,17 +310,19 @@ func newTerminals(t *testing.T, options ...routerOption) (*logins, string) {
 	return l, s
 }
 
-// openTerminalRows writes n open terminals another pod holds.
-func (l *logins) openTerminalRows(n int, machine, principal string) {
+// openTerminalRows writes n open terminals another pod holds, seen ago.
+func (l *logins) openTerminalRows(n int, machine, principal string, ago time.Duration) {
 	l.t.Helper()
 	for range n {
-		l.sql(`INSERT INTO fleet_terminals (id, session_id, machine_id, requested_by, browser_pod, secret_sha256)
-			VALUES (gen_random_uuid(), gen_random_uuid(), $1, $2, 'another-pod', '\x00')`, machine, principal)
+		l.sql(`INSERT INTO fleet_terminals (id, session_id, machine_id, requested_by, browser_pod, secret_sha256, seen_at)
+			VALUES (gen_random_uuid(), gen_random_uuid(), $1, $2, 'another-pod', '\x00', now() - $3 * interval '1 second')`,
+			machine, principal, int(ago.Seconds()))
 	}
 }
 
 func TestTerminalRefusals(t *testing.T) {
 	l := newLogins(t)
+	l.storePublicURL()
 	s := uuid()
 	l.inTmux(s)
 	closedWith(t, l.openTerminal(l.cookie, s), "tmux-off")
@@ -245,22 +335,40 @@ func TestTerminalRefusals(t *testing.T) {
 	closedWith(t, l.openTerminal(l.cookie, bare), "not-in-tmux")
 	closedWith(t, l.openTerminal(l.cookie, uuid()), "unknown-session")
 
-	l.openTerminalRows(4, machineID, bob)
+	l.openTerminalRows(4, machineID, bob, 0)
 	closedWith(t, l.openTerminal(l.cookie, s), "too-many-terminals")
 	l.sql(`DELETE FROM fleet_terminals`)
 	laptop, _ := l.laptop()
-	l.openTerminalRows(8, laptop, alice)
+	l.openTerminalRows(8, laptop, alice, 0)
 	closedWith(t, l.openTerminal(l.cookie, s), "too-many-terminals")
 	l.sql(`DELETE FROM fleet_terminals`)
 
-	for name, cookie := range map[string]string{"signed out": "", "a delegated session": l.delegated(alice)} {
-		conn, res, err := l.dialTerminal(cookie, terminalPath(s))
-		if err == nil || conn != nil || res == nil || (res.StatusCode != 401 && res.StatusCode != 403) {
-			t.Errorf("%s: upgraded or not refused: %v %v", name, err, res)
-		}
-	}
+	l.refusedTerminal("signed out", "", ownOrigin, s)
+	l.refusedTerminal("a delegated session", l.delegated(alice), ownOrigin, s)
 	expect(t, l.count(`SELECT count(*) FROM fleet_terminals`), 0)
 	expect(t, l.audits("fleet.tmux-terminal"), 0)
+}
+
+func TestTerminalOpensOnlyFromTheOwnOrigin(t *testing.T) {
+	l, s := newTerminals(t)
+	l.fleetd()
+	l.refusedTerminal("another site", l.cookie, "https://evil.example", s)
+	l.refusedTerminal("no origin", l.cookie, "", s)
+	l.refusedTerminal("the API's host", l.cookie, l.url, s)
+	expect(t, l.count(`SELECT count(*) FROM fleet_terminals`), 0)
+}
+
+func TestTerminalTakesTheAnonymousCallerFromTheOwnOrigin(t *testing.T) {
+	l, s := newTerminals(t)
+	f := l.fleetd()
+	l.refusedTerminal("anonymous, not allowed", "", ownOrigin, s)
+	l.personAlso(`["anonymous"]`)
+	anonymousAs(l.api, `"`+alice+`"`)
+	l.refusedTerminal("anonymous from another site", "", "https://evil.example", s)
+	b, _, _ := l.joined(f, "", s)
+	expect(t, l.count(`SELECT count(*) FROM ai_audit WHERE action = 'fleet.tmux-terminal'
+		AND principal_id = $1 AND principal_label = $2`, alice, "anonymous caller acting as "+alice), 1)
+	_ = b.Close(websocket.StatusNormalClosure, "")
 }
 
 func TestTerminalBytesBothWays(t *testing.T) {
@@ -274,42 +382,54 @@ func TestTerminalBytesBothWays(t *testing.T) {
 		t.Fatalf("secret %q", secret)
 	}
 	f.echo(open)
+	expect(t, readState(t, b)["state"], "open")
+	expect(t, readBytes(t, b), fleetdHello)
 	if err := b.Write(waitCtx(t), websocket.MessageBinary, []byte("ls -la\r")); err != nil {
 		t.Fatal(err)
 	}
-	expect(t, readState(t, b)["state"], "open")
-	kind, data := readFrame(t, b)
-	expect(t, []any{kind, string(data)}, []any{websocket.MessageBinary, "ls -la\r"})
+	expect(t, readBytes(t, b), "ls -la\r")
 }
 
 func TestTerminalSecretOnce(t *testing.T) {
 	var ahead atomic.Int64
 	l, s := newTerminals(t, withTerminalNow(func() time.Time { return time.Now().Add(time.Duration(ahead.Load())) }))
 	f := l.fleetd()
-	refused := func(open map[string]any, secret string) {
-		t.Helper()
-		conn, res, err := f.dialStream(open["terminal_id"].(string), secret)
-		if err == nil || conn != nil || res == nil || res.StatusCode != 403 {
-			t.Fatalf("the stream was not refused: %v %v", err, res)
-		}
-		body, _ := io.ReadAll(res.Body)
-		if !bytes.Contains(body, []byte(`"reason":"terminal-secret"`)) {
-			t.Errorf("refusal %s", body)
-		}
-	}
 
 	b := l.openTerminal(l.cookie, s)
 	readState(t, b)
 	open := f.next()
-	refused(open, strings.Repeat("0", 64))
+	id, secret := open["terminal_id"].(string), open["secret"].(string)
+	conn, res, err := f.dialStream(id, strings.Repeat("0", 64))
+	streamRefused(t, conn, res, err, "terminal-secret")
 	f.echo(open)
-	refused(open, open["secret"].(string))
+	conn, res, err = f.dialStream(id, secret)
+	streamRefused(t, conn, res, err, "terminal-secret")
 
 	late := l.openTerminal(l.cookie, s)
 	readState(t, late)
 	second := f.next()
 	ahead.Store(int64(31 * time.Second))
-	refused(second, second["secret"].(string))
+	conn, res, err = f.dialStream(second["terminal_id"].(string), second["secret"].(string))
+	streamRefused(t, conn, res, err, "terminal-secret")
+}
+
+func TestTerminalStreamIsBoundToItsMachine(t *testing.T) {
+	l, s := newTerminals(t)
+	f := l.fleetd()
+	laptop, laptopToken := l.laptop()
+	b := l.openTerminal(l.cookie, s)
+	readState(t, b)
+	open := f.next()
+	id, secret := open["terminal_id"].(string), open["secret"].(string)
+	// Another machine's token on this machine's path.
+	conn, res, err := l.dialStream(laptopToken, machineID, id, secret)
+	streamRefused(t, conn, res, err, "")
+	// Another machine's own path with this machine's terminal.
+	conn, res, err = l.dialStream(laptopToken, laptop, id, secret)
+	streamRefused(t, conn, res, err, "terminal-secret")
+	// The secret is still unused: this machine's stream opens.
+	f.echo(open)
+	expect(t, readState(t, b)["state"], "open")
 }
 
 func TestTerminalNoControlSocket(t *testing.T) {
@@ -318,44 +438,99 @@ func TestTerminalNoControlSocket(t *testing.T) {
 	expect(t, l.count(`SELECT count(*) FROM fleet_terminals`), 0)
 }
 
+func TestTerminalControlSocketOnAnotherPodIsRelayOff(t *testing.T) {
+	l, s := newTerminals(t)
+	l.sql(`INSERT INTO fleet_terminal_controls (machine_id, pod, connection_id) VALUES ($1, 'another-pod', gen_random_uuid())`,
+		machineID)
+	b := l.openTerminal(l.cookie, s)
+	expect(t, readState(t, b)["state"], "connecting")
+	closedWith(t, b, "relay-off")
+	l.waitFor(`SELECT count(*) FROM fleet_terminals WHERE closed_at IS NOT NULL AND close_reason = 'relay-off'`, 1)
+	l.sql(`DELETE FROM fleet_terminal_controls`)
+}
+
 func TestTerminalClosesWhenSettingGoesOff(t *testing.T) {
 	t.Cleanup(fleet.SetTerminalRecheck(50 * time.Millisecond))
 	l, s := newTerminals(t)
 	f := l.fleetd()
-	b := l.openTerminal(l.cookie, s)
-	readState(t, b)
-	open := f.next()
-	ended := f.echo(open)
-	if err := b.Write(waitCtx(t), websocket.MessageBinary, []byte("x")); err != nil {
-		t.Fatal(err)
-	}
-	expect(t, readState(t, b)["state"], "open")
-	readFrame(t, b)
-
+	b, open, ended := l.joined(f, l.cookie, s)
 	l.sql(`UPDATE settings SET value = 'false'::jsonb WHERE name = $1`, fleet.TmuxTerminalSetting)
-	closedWith(t, b, "tmux-off")
-	expect(t, f.next(), map[string]any{"type": "close", "terminal_id": open["terminal_id"]})
-	select {
-	case <-ended:
-	case <-time.After(terminalWait):
-		t.Fatal("the stream stayed open")
-	}
-	l.waitFor(`SELECT count(*) FROM fleet_terminals WHERE closed_at IS NOT NULL AND close_reason = 'tmux-off'`, 1)
+	l.endsWith(f, b, open, ended, "tmux-off")
+}
+
+func TestTerminalClosesWhenTheMachineChangesOwner(t *testing.T) {
+	t.Cleanup(fleet.SetTerminalRecheck(50 * time.Millisecond))
+	l, s := newTerminals(t)
+	f := l.fleetd()
+	b, open, ended := l.joined(f, l.cookie, s)
+	_, bobsToken := accessTokenOf(l.api, "fleet", bob)
+	l.sql(`UPDATE fleet_machines SET token_id = $1 WHERE id = $2`, bobsToken, machineID)
+	l.endsWith(f, b, open, ended, "tmux-not-allowed")
+}
+
+func TestTerminalClosesWhenTheSessionLeavesTmux(t *testing.T) {
+	t.Cleanup(fleet.SetTerminalRecheck(50 * time.Millisecond))
+	l, s := newTerminals(t)
+	f := l.fleetd()
+	b, open, ended := l.joined(f, l.cookie, s)
+	l.sql(`UPDATE fleet_session_hosts SET live = false WHERE session_id = $1 AND machine_id = $2`, s, machineID)
+	l.endsWith(f, b, open, ended, "not-in-tmux")
+}
+
+func TestTerminalClosesWhenTheCallersSessionIsRevoked(t *testing.T) {
+	t.Cleanup(fleet.SetTerminalRecheck(50 * time.Millisecond))
+	l, s := newTerminals(t)
+	f := l.fleetd()
+	b, open, ended := l.joined(f, l.cookie, s)
+	l.sql(`UPDATE auth_sessions SET revoked_at = now() WHERE principal = $1`, alice)
+	l.endsWith(f, b, open, ended, "signed-out")
+}
+
+func TestTerminalClosesWhenTheCallerNoLongerPassesAsAPerson(t *testing.T) {
+	t.Cleanup(fleet.SetTerminalRecheck(50 * time.Millisecond))
+	l, s := newTerminals(t)
+	f := l.fleetd()
+	l.personAlso(`["anonymous"]`)
+	anonymousAs(l.api, `"`+alice+`"`)
+	b, open, ended := l.joined(f, "", s)
+	l.personAlso(`[]`)
+	l.endsWith(f, b, open, ended, "signed-out")
+}
+
+func TestTerminalClosesWhenIdle(t *testing.T) {
+	t.Cleanup(fleet.SetTerminalIdle(200 * time.Millisecond))
+	l, s := newTerminals(t)
+	f := l.fleetd()
+	b, open, ended := l.joined(f, l.cookie, s)
+	l.endsWith(f, b, open, ended, "idle")
+}
+
+func TestTerminalSweepFreesADeadPodsRows(t *testing.T) {
+	l, s := newTerminals(t)
+	f := l.fleetd()
+	// Unseen for longer than any live pod leaves its rows: a dead pod's, past the machine's limit.
+	l.openTerminalRows(4, machineID, bob, time.Hour)
+	b, _, _ := l.joined(f, l.cookie, s)
+	expect(t, l.count(`SELECT count(*) FROM fleet_terminals WHERE browser_pod = 'another-pod' AND closed_at IS NULL`), 0)
+	// A row seen just now stays open: its pod is alive.
+	l.openTerminalRows(1, machineID, bob, 0)
+	second := l.openTerminal(l.cookie, s)
+	readState(t, second)
+	f.next()
+	expect(t, l.count(`SELECT count(*) FROM fleet_terminals WHERE browser_pod = 'another-pod' AND closed_at IS NULL`), 1)
+	l.sql(`DELETE FROM fleet_terminals WHERE browser_pod = 'another-pod'`)
+	_ = b.Close(websocket.StatusNormalClosure, "")
 }
 
 func TestTerminalAudit(t *testing.T) {
 	l, s := newTerminals(t)
 	f := l.fleetd()
-	b := l.openTerminal(l.cookie, s)
-	readState(t, b)
-	open := f.next()
-	f.echo(open)
+	b, open, _ := l.joined(f, l.cookie, s)
 	const typed = "echo unseen-keystrokes"
 	if err := b.Write(waitCtx(t), websocket.MessageBinary, []byte(typed)); err != nil {
 		t.Fatal(err)
 	}
-	readState(t, b)
-	readFrame(t, b)
+	expect(t, readBytes(t, b), typed)
 	if err := b.Close(websocket.StatusNormalClosure, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -371,7 +546,7 @@ func TestTerminalAudit(t *testing.T) {
 		t.Fatal(err)
 	}
 	expect(t, []any{closed["bytes_in"], closed["bytes_out"], closed["reason"], closed["terminal_id"], closed["pane"]},
-		[]any{float64(len(typed)), float64(len(typed)), "closed", open["terminal_id"], tmuxPane})
+		[]any{float64(len(typed)), float64(len(fleetdHello) + len(typed)), "closed", open["terminal_id"], tmuxPane})
 	expect(t, l.count(`SELECT count(*) FROM ai_audit WHERE detail LIKE '%unseen-keystrokes%'`), 0)
 	expect(t, l.count(`SELECT count(*) FROM fleet_terminals WHERE closed_at IS NOT NULL AND close_reason = 'closed'`), 1)
 }

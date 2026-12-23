@@ -73,6 +73,7 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/notify"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/observability"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/ordercosts"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/origins"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/packages"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/pending"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/pendingtasks"
@@ -1170,7 +1171,14 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, fleet.TmuxRoutes(pool)...)
 			// fleetd's control socket and each live terminal's stream (#11247); a person's browser
 			// socket is among the person routes below.
-			terms := fleet.NewTerminals(pool, nil)
+			getenv := func(name string) string {
+				if lookupEnv == nil {
+					return ""
+				}
+				value, _ := lookupEnv(name)
+				return value
+			}
+			terms := fleet.NewTerminals(pool, nil, origins.FromEnv(pool, getenv))
 			if opts.terminalNow != nil {
 				terms.Now = opts.terminalNow
 			}

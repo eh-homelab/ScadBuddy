@@ -8,15 +8,21 @@ package fleet
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
+	"net/http"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/coder/websocket"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/auth"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/httpx"
 )
 
 // statusTerminalFailed is the close status fleetd's stream ends with when it could not open the
@@ -171,7 +177,7 @@ func writeMessage(ctx context.Context, conn *websocket.Conn, kind websocket.Mess
 }
 
 // join relays between the browser b and fleetd's stream s until one side ends, the terminal is
-// idle for terminalIdle, or the gate stops passing. It sends state open before the first message
+// idle for terminalIdle, the gate stops passing, or a front-door caller's JWT expires. It sends state open before the first message
 // from the stream. It answers why the terminal ended; the goroutines it starts end once both
 // sockets are closed (end).
 func (t *Terminals) join(ctx context.Context, term *terminal, b, s *websocket.Conn, in *browserIn, wg *sync.WaitGroup) string {
@@ -226,10 +232,17 @@ func (t *Terminals) join(ctx context.Context, term *terminal, b, s *websocket.Co
 		}
 		toFleetd <- in.reason
 	})
-	idle := time.NewTimer(terminalIdle)
+	idleFor := idlePeriod()
+	idle := time.NewTimer(idleFor)
 	defer idle.Stop()
 	recheck := time.NewTicker(recheckPeriod())
 	defer recheck.Stop()
+	var expired <-chan time.Time
+	if exp := term.caller.Expires; !exp.IsZero() {
+		timer := time.NewTimer(exp.Sub(t.Now()))
+		defer timer.Stop()
+		expired = timer.C
+	}
 	for {
 		select {
 		case reason := <-fromFleetd:
@@ -237,9 +250,11 @@ func (t *Terminals) join(ctx context.Context, term *terminal, b, s *websocket.Co
 		case reason := <-toFleetd:
 			return reason
 		case <-active:
-			idle.Reset(terminalIdle)
+			idle.Reset(idleFor)
 		case <-idle.C:
 			return "idle"
+		case <-expired:
+			return "signed-out"
 		case <-recheck.C:
 			if reason := t.recheck(ctx, term); reason != "" {
 				return reason
@@ -277,19 +292,85 @@ func streamReason(err error) string {
 	return "closed"
 }
 
-// recheck runs term's gate again in a read-only transaction: "" while it passes, else the
-// refusal's reason.
+// recheck runs term's gate again in a read-only transaction: the caller is still signed in
+// (callerLive), the setting and the person check pass, and the session is in its pane. Then it
+// marks the row seen, so no sweep takes it for a dead pod's; a row already closed (swept) ends
+// the terminal. It answers "" while the terminal goes on, else the reason it ends.
 func (t *Terminals) recheck(ctx context.Context, term *terminal) string {
 	err := pgx.BeginTxFunc(ctx, t.Pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		if err := t.callerLive(ctx, tx, term.caller, term.principal); err != nil {
+			return err
+		}
 		if err := mayCommandLocking(ctx, tx, term.machine, term.principal, TmuxTerminalSetting, false); err != nil {
 			return err
 		}
 		return inTmux(ctx, tx, term.session, term.machine)
 	})
-	if err == nil {
-		return ""
+	if err != nil {
+		return reasonOf(ctx, err)
 	}
-	return reasonOf(ctx, err)
+	tag, err := t.Pool.Exec(ctx, `UPDATE fleet_terminals SET seen_at = $2 WHERE id = $1 AND closed_at IS NULL`,
+		term.id, t.Now())
+	if err != nil {
+		return reasonOf(ctx, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return "closed"
+	}
+	return ""
+}
+
+// errSignedOut ends a terminal whose caller is no longer signed in, or no longer passes the
+// person class.
+var errSignedOut = httpx.WithReason(http.StatusUnauthorized, "the caller that opened this terminal is signed out", "signed-out")
+
+// callerLive is nil while c, the caller that opened a terminal for principal, could open it
+// now: its session row is live (realtime's session read), its access token is live, and a
+// caller that is not a person signed in themselves is still named by PersonAlsoSetting (an
+// anonymous caller still acting as principal). A front-door caller has no row; join ends it
+// at its JWT's exp.
+func (t *Terminals) callerLive(ctx context.Context, tx pgx.Tx, c auth.Caller, principal string) error {
+	now := t.Now().UTC()
+	live := true
+	switch {
+	case c.Kind == auth.KindPerson && c.SessionID != "":
+		idHash, err := hex.DecodeString(c.SessionID)
+		if err != nil {
+			return errSignedOut
+		}
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM auth_sessions WHERE id_hash = $1
+			AND revoked_at IS NULL AND idle_expires_at > $2 AND absolute_expires_at > $2)`, idHash, now).Scan(&live); err != nil {
+			return err
+		}
+	case c.Kind == auth.KindToken:
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM personal_access_tokens WHERE id = $1
+			AND revoked_at IS NULL AND expires_at > $2)`, c.TokenID, now).Scan(&live); err != nil {
+			return err
+		}
+	}
+	if !live {
+		return errSignedOut
+	}
+	if c.SignedIn() {
+		return nil
+	}
+	also, err := auth.ReadPersonAlso(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(also, auth.PersonEntry(c)) {
+		return errSignedOut
+	}
+	if c.Kind == auth.KindAnonymous {
+		as, err := auth.ReadAnonymousAs(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if as != principal {
+			return errSignedOut
+		}
+	}
+	return nil
 }
 
 // end closes the browser with state closed and reason, closes fleetd's stream, sends close on the

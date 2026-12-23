@@ -27,6 +27,7 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/auth"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/httpx"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/origins"
 )
 
 const (
@@ -62,15 +63,24 @@ const (
 // TerminalSecretHeader carries a stream's one-time secret.
 const TerminalSecretHeader = "X-ScadBuddy-Terminal-Secret"
 
-// recheckEvery is the period of an open terminal's gate, in nanoseconds: 0 is terminalRecheck.
-// SetTerminalRecheck shortens it for a test.
-var recheckEvery atomic.Int64
+// terminalUnseen is how long an open terminal's row goes unseen (seen_at) before any pod
+// closes it as a dead pod's: its own pod refreshes it at each re-check.
+const terminalUnseen = 3 * terminalRecheck
 
-func recheckPeriod() time.Duration {
-	if d := recheckEvery.Load(); d > 0 {
-		return time.Duration(d)
+// recheckEvery and idleAfter are the period of an open terminal's gate and its idle time, in
+// nanoseconds: 0 is terminalRecheck and terminalIdle. SetTerminalRecheck and SetTerminalIdle
+// shorten them for a test.
+var recheckEvery, idleAfter atomic.Int64
+
+func recheckPeriod() time.Duration { return orDefault(&recheckEvery, terminalRecheck) }
+
+func idlePeriod() time.Duration { return orDefault(&idleAfter, terminalIdle) }
+
+func orDefault(v *atomic.Int64, d time.Duration) time.Duration {
+	if n := v.Load(); n > 0 {
+		return time.Duration(n)
 	}
-	return terminalRecheck
+	return d
 }
 
 // SetTerminalRecheck sets how often an open terminal runs its gate again, for a test, and
@@ -78,6 +88,13 @@ func recheckPeriod() time.Duration {
 func SetTerminalRecheck(d time.Duration) (restore func()) {
 	recheckEvery.Store(int64(d))
 	return func() { recheckEvery.Store(0) }
+}
+
+// SetTerminalIdle sets how long an open terminal may pass with no byte, for a test, and answers
+// the function that puts terminalIdle back.
+func SetTerminalIdle(d time.Duration) (restore func()) {
+	idleAfter.Store(int64(d))
+	return func() { idleAfter.Store(0) }
 }
 
 // Relay meets a terminal's halves when they are on two of core's pods. Terminals serves its own
@@ -94,10 +111,11 @@ type Relay interface {
 // errRelayOff is a Relay's answer for a pod it cannot reach.
 var errRelayOff = errors.New("relay-off")
 
-// localRelay is one pod's Relay: it reaches no other pod.
-type localRelay struct{}
+// localRelay is one pod's Relay: it reaches no other pod. self is unique to the process, so
+// two replicas are never taken for one.
+type localRelay struct{ self string }
 
-func (localRelay) Self() string { return "local" }
+func (l localRelay) Self() string { return l.self }
 
 func (localRelay) Open(context.Context, string, openFrame) error { return errRelayOff }
 
@@ -133,8 +151,11 @@ type stateFrame struct {
 type Terminals struct {
 	Pool  *pgxpool.Pool
 	Relay Relay
-	// Now is the clock of a terminal's open and of its secret's age.
+	// Now is the clock of a terminal's open, its secret's age, its row's seen_at and its
+	// caller's session.
 	Now func() time.Time
+	// Origins are ScadBuddy's own origins: the browser's socket opens only from one of them.
+	Origins origins.Rule
 
 	mu sync.Mutex
 	// controls are the control sockets this pod holds, by machine id.
@@ -160,13 +181,13 @@ type streamHalf struct {
 	done chan struct{}
 }
 
-// NewTerminals serves terminals over pool. A nil relay is one pod's: a control socket or
-// stream on another pod is refused with relay-off.
-func NewTerminals(pool *pgxpool.Pool, relay Relay) *Terminals {
+// NewTerminals serves terminals over pool, with the browser's socket from origins only. A nil
+// relay is one pod's: a control socket or stream on another pod is refused with relay-off.
+func NewTerminals(pool *pgxpool.Pool, relay Relay, own origins.Rule) *Terminals {
 	if relay == nil {
-		relay = localRelay{}
+		relay = localRelay{self: "local-" + randomHex(8)}
 	}
-	return &Terminals{Pool: pool, Relay: relay, Now: time.Now,
+	return &Terminals{Pool: pool, Relay: relay, Now: time.Now, Origins: own,
 		controls: map[string]*control{}, waiting: map[string]*waiter{}}
 }
 
@@ -181,16 +202,23 @@ func (t *Terminals) Routes() []crud.Route {
 
 // Public is the browser's socket (class person, with auth.Route.PersonAlso as the other tmux
 // routes): GET /api/v1/fleet/sessions/{session_id}/terminal?machine_id=&cols=&rows=.
+//
+// A handshake carries no X-ScadBuddy-Request, which the gate asks of an anonymous caller before
+// it acts as PersonAnonymousAsSetting's principal. Scriptless lifts that ask, as realtime's
+// socket does for its own anonymous reader (#9453), and the handler then takes a handshake only
+// from one of ScadBuddy's own origins (Origins), so another site's page acts as no one.
 func (t *Terminals) Public() []auth.Public {
 	const path = "/api/v1/fleet/sessions/{session_id}/terminal"
 	return []auth.Public{{Pattern: "GET " + path, Handler: http.HandlerFunc(t.browser),
-		Route: auth.Route{Class: "person", Template: path, PersonAlso: true}}}
+		Route: auth.Route{Class: "person", Template: path, PersonAlso: true, Scriptless: true}}}
 }
 
-// opening is what a browser asks for.
+// opening is what a browser asks for, and the caller that asked: kept to check again at each
+// re-check that the caller is still signed in (callerLive).
 type opening struct {
 	principal, session, machine string
 	cols, rows                  int
+	caller                      auth.Caller
 }
 
 // terminal is one open terminal on the browser's pod.
@@ -229,17 +257,26 @@ func reasonOf(ctx context.Context, err error) string {
 	return "closed"
 }
 
-// browser is a person's socket. A caller that is not a person, or a malformed request, is
-// refused before the upgrade; every other refusal is a state closed frame with its reason and a
-// close 1000, since a page cannot read a refused upgrade's status.
+// browser is a person's socket. A handshake from another origin, a caller that is not a
+// person, or a malformed request, is refused before the upgrade; every other refusal is a state
+// closed frame with its reason and a close 1000, since a page cannot read a refused upgrade's
+// status.
 func (t *Terminals) browser(w http.ResponseWriter, r *http.Request) {
+	if !t.Origins.Own(r) {
+		slog.WarnContext(r.Context(), "refused a terminal socket from an origin that is not the public URL's "+
+			"and not in SCADBUDDY_ALLOWED_ORIGINS")
+		writeProblem(w, r, httpx.WithReason(http.StatusForbidden,
+			"a terminal opens only from a page on ScadBuddy's own origin", "foreign-origin"))
+		return
+	}
 	o, err := browserOpening(r)
 	if err != nil {
 		writeProblem(w, r, err)
 		return
 	}
-	// Accept checks that the Origin, when there is one, is the request's own host.
-	b, err := websocket.Accept(w, r, nil)
+	// The origin passed Origins.Own above, which is stricter than Accept's own check: that one
+	// compares the Origin with the Host header, which a front door may rewrite.
+	b, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
 		return
 	}
@@ -261,7 +298,7 @@ func browserOpening(r *http.Request) (opening, error) {
 		return opening{}, httpx.Invalid(httpx.Issue{Loc: []string{"query", "machine_id"},
 			Msg: "String should match pattern '" + machinePattern.String() + "'"})
 	}
-	o := opening{principal: principal, session: session, machine: machine}
+	o := opening{principal: principal, session: session, machine: machine, caller: auth.CallerOf(r.Context())}
 	for name, into := range map[string]*int{"cols": &o.cols, "rows": &o.rows} {
 		n, given, err := crud.QueryInt(r, name, 1, terminalSizeMax)
 		if err != nil {
@@ -275,9 +312,10 @@ func browserOpening(r *http.Request) (opening, error) {
 	return o, nil
 }
 
-// open runs the gate and the limits, records the terminal with its secret's SHA-256 and the open
-// audit, and answers the terminal, its secret and the pod that holds the machine's control
-// socket. The terminal's waiter is registered from before the commit until untrack.
+// open runs the gate and the limits, closes the dead pods' terminals (sweep), records the
+// terminal with its secret's SHA-256 and the open audit, and answers the terminal, its secret and
+// the pod that holds the machine's control socket. The terminal's waiter is registered from
+// before the commit until untrack.
 func (t *Terminals) open(ctx context.Context, o opening) (*terminal, string, string, error) {
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
@@ -303,7 +341,7 @@ func (t *Terminals) open(ctx context.Context, o opening) (*terminal, string, str
 			o.principal); err != nil {
 			return err
 		}
-		if err := t.sweep(ctx, tx); err != nil {
+		if err := t.sweep(ctx, tx, term.opened); err != nil {
 			return err
 		}
 		var onMachine, byPerson int
@@ -323,7 +361,8 @@ func (t *Terminals) open(ctx context.Context, o opening) (*terminal, string, str
 			return err
 		}
 		if err := tx.QueryRow(ctx, `INSERT INTO fleet_terminals (id, session_id, machine_id, requested_by, browser_pod,
-				secret_sha256, opened_at) VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6) RETURNING id::text, session_id::text`,
+				secret_sha256, opened_at, seen_at) VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6, $6)
+				RETURNING id::text, session_id::text`,
 			o.session, o.machine, o.principal, t.Relay.Self(), sum[:], term.opened).Scan(&term.id, &term.session); err != nil {
 			return err
 		}
@@ -341,17 +380,13 @@ func (t *Terminals) open(ctx context.Context, o opening) (*terminal, string, str
 	return term, secret, pod, nil
 }
 
-// sweep closes this pod's terminals that it no longer holds: their process ended without
-// closing them, and they would count against the limits for ever.
-func (t *Terminals) sweep(ctx context.Context, tx pgx.Tx) error {
-	t.mu.Lock()
-	live := make([]string, 0, len(t.waiting))
-	for id := range t.waiting {
-		live = append(live, id)
-	}
-	t.mu.Unlock()
-	_, err := tx.Exec(ctx, `UPDATE fleet_terminals SET closed_at = $3, close_reason = 'closed'
-		WHERE closed_at IS NULL AND browser_pod = $1 AND NOT (id::text = ANY($2::text[]))`, t.Relay.Self(), live, t.Now())
+// sweep closes every open terminal whose row went unseen for terminalUnseen: the pod that held
+// it is gone, and it would count against the limits for ever. A row another sweep holds is
+// skipped, so sweeps at once never wait on each other.
+func (t *Terminals) sweep(ctx context.Context, tx pgx.Tx, now time.Time) error {
+	_, err := tx.Exec(ctx, `UPDATE fleet_terminals SET closed_at = $1, close_reason = 'closed'
+		WHERE id IN (SELECT id FROM fleet_terminals WHERE closed_at IS NULL AND seen_at < $2
+			FOR UPDATE SKIP LOCKED)`, now, now.Add(-terminalUnseen))
 	return err
 }
 
