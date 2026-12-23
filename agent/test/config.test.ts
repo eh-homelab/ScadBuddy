@@ -20,6 +20,7 @@ describe('loadConfig', () => {
       payloadDir: undefined,
       agentRole: 'all',
       authMode: 'off',
+      mcpMaxSessionsPerCaller: 20,
     })
   })
 
@@ -40,6 +41,7 @@ describe('loadConfig', () => {
         SCADBUDDY_SESSION_DIR: '/var/lib/scadbuddy-sessions/',
         SCADBUDDY_AGENT_ROLE: 'worker',
         SCADBUDDY_AUTH_MODE: 'observe',
+        SCADBUDDY_MCP_MAX_SESSIONS_PER_CALLER: '100',
       }),
     ).toEqual({
       ignored: ['SCADBUDDY_DATABASE_URL', 'SCADBUDDY_SECRET_KEY_FILE', 'SCADBUDDY_SECRET_KEY_PREVIOUS_FILE'],
@@ -55,6 +57,7 @@ describe('loadConfig', () => {
       sessionDir: '/var/lib/scadbuddy-sessions',
       agentRole: 'worker',
       authMode: 'observe',
+      mcpMaxSessionsPerCaller: 100,
     })
   })
 
@@ -69,6 +72,13 @@ describe('loadConfig', () => {
       loadConfig({ SCADBUDDY_SERVICE_TOKEN_FILE: '/a', SCADBUDDY_SERVICE_BOOTSTRAP_FILE: '/b' }),
     ).toThrow(ConfigError)
     expect(() => loadConfig({})).toThrow(/SCADBUDDY_SERVICE_TOKEN_FILE .* or SCADBUDDY_SERVICE_BOOTSTRAP_FILE/)
+  })
+
+  it('refuses a per-caller MCP session limit that is not an integer from 1 to 200', () => {
+    expect(load({ SCADBUDDY_MCP_MAX_SESSIONS_PER_CALLER: '200' }).mcpMaxSessionsPerCaller).toBe(200)
+    for (const bad of ['0', '201', '1.5', '-3', 'lots', '1e2']) {
+      expect(() => load({ SCADBUDDY_MCP_MAX_SESSIONS_PER_CALLER: bad })).toThrow(ConfigError)
+    }
   })
 
   it('takes SCADBUDDY_AUTH_MODE=enforce, and refuses an unknown mode', () => {

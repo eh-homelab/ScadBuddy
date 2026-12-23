@@ -863,6 +863,18 @@ export interface SessionLimits {
 }
 
 /**
+ * The open MCP sessions one caller may hold (`GET/PUT /api/v1/ai/settings/mcp-sessions`,
+ * agent `src/routes/mcpSessionLimit.ts`). `default` applies while nothing is stored
+ * (`stored` false); a change applies to the next session a client opens.
+ */
+export interface McpSessionLimit {
+  max_sessions_per_caller: number
+  default: number
+  max: number
+  stored: boolean
+}
+
+/**
  * The session runtime settings (`GET/PUT /api/v1/ai/settings/session-runtime`, agent
  * `src/routes/sessionRuntime.ts`): how long a parked call is held, the warm process
  * cache's size (0: every turn is cold) and idle time, and the most a turn may run.
