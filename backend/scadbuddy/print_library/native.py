@@ -300,9 +300,7 @@ class NativeLibrary:
                             stat.ref, part.start, part.length
                         )
             finally:
-                current.set_attribute(
-                    "scadbuddy.bytes_read", sum(map(len, archive.parts.values()))
-                )
+                current.set_attribute("scadbuddy.bytes_read", sum(map(len, archive.parts.values())))
 
     async def names(self, ids: list[int]) -> list[tuple[int, NativeFile | None]]:
         native = [i for i in ids if is_native_id(i)]

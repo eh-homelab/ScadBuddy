@@ -506,26 +506,27 @@ class S3ContentBackend:
         """The object's bytes. The generator holds its client until it ends or is closed;
         a caller that may stop early closes it (``contextlib.aclosing``), or the client a
         `rekey` replaced stays open until the event loop finalises the generator."""
-        key = self._key(backend_id)
         async with self._lease() as client:
-            body = await self._get_object(client, key)
+            body = await self._get_object(client, backend_id)
             async with body:
                 async for chunk in body.iter_chunks(_CHUNK):
                     yield chunk
 
     async def download_range(self, backend_id: str, start: int, length: int) -> bytes:
         """``length`` bytes from ``start``, in one ranged GET."""
-        key = self._key(backend_id)
         async with self._lease() as client:
-            body = await self._get_object(client, key, Range=f"bytes={start}-{start + length - 1}")
+            body = await self._get_object(
+                client, backend_id, Range=f"bytes={start}-{start + length - 1}"
+            )
             async with body:
                 data: bytes = await body.read()
             return data
 
-    async def _get_object(self, client: S3Client, key: str, **options: Any) -> Any:
+    async def _get_object(self, client: S3Client, backend_id: str, **options: Any) -> Any:
         """The object's body, not read yet. The span is the request up to its headers
         only: one held across `download`'s ``yield`` would be current in its consumer.
         The consumer's own span (the download cache's) covers the body's read."""
+        key = self._key(backend_id)
 
         async def get() -> Any:
             with _request("GetObject", _kind_of(self.settings.prefix, key)) as current:
@@ -536,7 +537,7 @@ class S3ContentBackend:
                 except ClientError as error:
                     if _missing(error):
                         current.set_attribute("scadbuddy.blob_found", False)
-                        raise BlobMissingError(key) from None
+                        raise BlobMissingError(backend_id) from None
                     raise
                 current.set_attribute("scadbuddy.bytes", response["ContentLength"])
             return response["Body"]

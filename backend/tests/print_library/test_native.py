@@ -14,6 +14,7 @@ from typing import Any, cast
 
 import psycopg
 import pytest
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from scadbuddy.bambuddy.client import BambuddyClient
 from scadbuddy.bambuddy.models import Folder, LibraryListRow
@@ -426,7 +427,10 @@ def _large_3mf(path: Path, entries: dict[str, bytes]) -> Path:
 
 
 async def test_a_thumbnail_reads_only_its_part_of_the_file(
-    native: NativeLibrary, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    native: NativeLibrary,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    spans: InMemorySpanExporter,
 ) -> None:
     """#11471: the whole 3MF was copied to read one image, up to 34 s on prod."""
     cover, plate_2 = os.urandom(20_000), os.urandom(2 * PART_BYTES)
@@ -450,6 +454,8 @@ async def test_a_thumbnail_reads_only_its_part_of_the_file(
     monkeypatch.setattr(backend, "download", lambda *a: pytest.fail("read the whole file"))
     assert await native.thumbnail(f.id, None) == cover
     assert sum(read) <= 2 * PART_BYTES
+    (thumbnail,) = [s for s in spans.get_finished_spans() if s.name == "native_library.thumbnail"]
+    assert (thumbnail.attributes or {})["scadbuddy.bytes_read"] == sum(read)
     read.clear()
     assert await native.thumbnail(f.id, 2) == plate_2
     assert sum(read) < 5 * PART_BYTES
