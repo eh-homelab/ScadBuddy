@@ -171,10 +171,20 @@ type tmuxCommands struct {
 // setting is on, and principal's token registered the machine or TmuxAnyPersonSetting is on. It
 // locks the machine's row.
 func mayCommand(ctx context.Context, tx pgx.Tx, id, principal, setting string) error {
+	return mayCommandLocking(ctx, tx, id, principal, setting, true)
+}
+
+// mayCommandLocking is mayCommand, which locks the machine's row only when lock is true: a
+// read-only transaction (an open terminal's re-check) cannot take the lock.
+func mayCommandLocking(ctx context.Context, tx pgx.Tx, id, principal, setting string, lock bool) error {
+	forUpdate := ""
+	if lock {
+		forUpdate = " FOR UPDATE"
+	}
 	var mine bool
 	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM personal_access_tokens k
 			WHERE k.id = m.token_id AND k.principal = $2)
-		FROM fleet_machines m WHERE m.id = $1 FOR UPDATE`, id, principal).Scan(&mine)
+		FROM fleet_machines m WHERE m.id = $1`+forUpdate, id, principal).Scan(&mine)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return unknownMachine()
 	}

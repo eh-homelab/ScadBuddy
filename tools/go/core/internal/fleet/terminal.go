@@ -1,0 +1,555 @@
+package fleet
+
+// A live terminal on a session's tmux window (#11247; spec 2026-12-21-fleet-live-terminal-design).
+// fleetd holds a control socket to core; a person's browser socket makes a terminal, core sends
+// "open" on the control socket, and fleetd dials the terminal's stream socket with a one-time
+// secret. Core then relays the bytes between the browser and the stream (terminal_join.go). The
+// database records the control sockets and the terminals, never a byte: no log, audit row or
+// error message carries what the terminal shows or what the person types.
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/auth"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/httpx"
+)
+
+const (
+	// terminalsPerMachineMax is the most open terminals on one machine.
+	terminalsPerMachineMax = 4
+	// terminalsPerPersonMax is the most open terminals one person holds, over every machine.
+	terminalsPerPersonMax = 8
+	// browserMessageMax bounds one message from the browser; a larger one closes it with 1009.
+	browserMessageMax = 64 << 10
+	// streamMessageMax bounds one message from fleetd's stream.
+	streamMessageMax = 1 << 20
+	// terminalIdle closes a terminal with no byte either way for this long.
+	terminalIdle = 30 * time.Minute
+	// terminalSecretAge is how long after the open fleetd may dial the stream with its secret.
+	terminalSecretAge = 30 * time.Second
+	// terminalRecheck is how often an open terminal runs its gate again.
+	terminalRecheck = 15 * time.Second
+	// historyLinesMax is the most lines of the pane's history one history frame asks for.
+	historyLinesMax = 5000
+	// terminalSizeMax is the most columns, or rows, a terminal takes.
+	terminalSizeMax = 1000
+	// controlPing is how often core pings fleetd's control socket.
+	controlPing = 20 * time.Second
+	// controlMessageMax bounds a message fleetd sends on its control socket.
+	controlMessageMax = smallBodyMax
+	// terminalWriteWait bounds one write of a frame core makes, and each database write that
+	// ends a terminal.
+	terminalWriteWait = 10 * time.Second
+	// terminalAction is the audit action of a terminal's open and close.
+	terminalAction = "fleet.tmux-terminal"
+)
+
+// TerminalSecretHeader carries a stream's one-time secret.
+const TerminalSecretHeader = "X-ScadBuddy-Terminal-Secret"
+
+// recheckEvery is the period of an open terminal's gate, in nanoseconds: 0 is terminalRecheck.
+// SetTerminalRecheck shortens it for a test.
+var recheckEvery atomic.Int64
+
+func recheckPeriod() time.Duration {
+	if d := recheckEvery.Load(); d > 0 {
+		return time.Duration(d)
+	}
+	return terminalRecheck
+}
+
+// SetTerminalRecheck sets how often an open terminal runs its gate again, for a test, and
+// answers the function that puts terminalRecheck back.
+func SetTerminalRecheck(d time.Duration) (restore func()) {
+	recheckEvery.Store(int64(d))
+	return func() { recheckEvery.Store(0) }
+}
+
+// Relay meets a terminal's halves when they are on two of core's pods. Terminals serves its own
+// pod itself: it calls Open and Join only for a pod that is not Self.
+type Relay interface {
+	// Self is this pod's address, as fleet_terminal_controls.pod and fleet_terminals.browser_pod name it.
+	Self() string
+	// Open hands f to the pod that holds the machine's control socket.
+	Open(ctx context.Context, pod string, f openFrame) error
+	// Join answers the browser's half of terminal terminalID, held by pod.
+	Join(ctx context.Context, pod, terminalID string) (*websocket.Conn, error)
+}
+
+// errRelayOff is a Relay's answer for a pod it cannot reach.
+var errRelayOff = errors.New("relay-off")
+
+// localRelay is one pod's Relay: it reaches no other pod.
+type localRelay struct{}
+
+func (localRelay) Self() string { return "local" }
+
+func (localRelay) Open(context.Context, string, openFrame) error { return errRelayOff }
+
+func (localRelay) Join(context.Context, string, string) (*websocket.Conn, error) {
+	return nil, errRelayOff
+}
+
+// openFrame is core's "open" to fleetd on the control socket.
+type openFrame struct {
+	Type       string `json:"type"`
+	TerminalID string `json:"terminal_id"`
+	SessionID  string `json:"session_id"`
+	Secret     string `json:"secret"`
+	Cols       int    `json:"cols"`
+	Rows       int    `json:"rows"`
+}
+
+// closeFrame is core's "close" to fleetd on the control socket.
+type closeFrame struct {
+	Type       string `json:"type"`
+	TerminalID string `json:"terminal_id"`
+}
+
+// stateFrame tells the browser how its terminal stands.
+type stateFrame struct {
+	Type   string `json:"type"`
+	State  string `json:"state"`
+	Reason string `json:"reason,omitempty"`
+}
+
+// Terminals serves the live terminals: the browser's socket, fleetd's control socket and each
+// terminal's stream.
+type Terminals struct {
+	Pool  *pgxpool.Pool
+	Relay Relay
+	// Now is the clock of a terminal's open and of its secret's age.
+	Now func() time.Time
+
+	mu sync.Mutex
+	// controls are the control sockets this pod holds, by machine id.
+	controls map[string]*control
+	// waiting are the browser halves this pod holds, by terminal id, from the open to the end.
+	waiting map[string]*waiter
+}
+
+// control is one fleetd's control socket.
+type control struct {
+	conn *websocket.Conn
+}
+
+// waiter is a browser's half: the stream handler hands it fleetd's stream.
+type waiter struct {
+	stream chan *streamHalf
+}
+
+// streamHalf is fleetd's stream, handed to the browser's half. Its handler returns once done
+// is closed.
+type streamHalf struct {
+	conn *websocket.Conn
+	done chan struct{}
+}
+
+// NewTerminals serves terminals over pool. A nil relay is one pod's: a control socket or
+// stream on another pod is refused with relay-off.
+func NewTerminals(pool *pgxpool.Pool, relay Relay) *Terminals {
+	if relay == nil {
+		relay = localRelay{}
+	}
+	return &Terminals{Pool: pool, Relay: relay, Now: time.Now,
+		controls: map[string]*control{}, waiting: map[string]*waiter{}}
+}
+
+// Routes are fleetd's sockets, under /api/v1/internal/crud/fleet-rotator: its control socket and
+// a terminal's stream. Each is bound to the caller's machine.
+func (t *Terminals) Routes() []crud.Route {
+	return []crud.Route{
+		{Method: "GET", Path: "/machines/{machine_id}/terminal-control", Upgrade: t.control},
+		{Method: "GET", Path: "/machines/{machine_id}/terminals/{terminal_id}", Upgrade: t.stream},
+	}
+}
+
+// Public is the browser's socket (class person, with auth.Route.PersonAlso as the other tmux
+// routes): GET /api/v1/fleet/sessions/{session_id}/terminal?machine_id=&cols=&rows=.
+func (t *Terminals) Public() []auth.Public {
+	const path = "/api/v1/fleet/sessions/{session_id}/terminal"
+	return []auth.Public{{Pattern: "GET " + path, Handler: http.HandlerFunc(t.browser),
+		Route: auth.Route{Class: "person", Template: path, PersonAlso: true}}}
+}
+
+// opening is what a browser asks for.
+type opening struct {
+	principal, session, machine string
+	cols, rows                  int
+}
+
+// terminal is one open terminal on the browser's pod.
+type terminal struct {
+	opening
+	id, pane string
+	opened   time.Time
+	waiter   *waiter
+	// bytesIn and bytesOut count the terminal bytes from the browser and to it.
+	bytesIn, bytesOut atomic.Int64
+}
+
+// writeProblem answers err before an upgrade.
+func writeProblem(w http.ResponseWriter, r *http.Request, err error) {
+	var p *httpx.Problem
+	if !errors.As(err, &p) {
+		slog.ErrorContext(r.Context(), "a terminal socket failed before its upgrade", "error", err.Error())
+		p = &httpx.Problem{Status: http.StatusInternalServerError, Detail: "InternalError"}
+	}
+	httpx.WriteProblem(w, r, p)
+}
+
+// reasonOf is the reason code of a refusal, or "closed" for any other error.
+func reasonOf(ctx context.Context, err error) string {
+	var p *httpx.Problem
+	if errors.As(err, &p) {
+		for _, f := range p.Extensions {
+			if s, ok := f.Value.(string); ok && f.Key == "reason" {
+				return s
+			}
+		}
+	}
+	if ctx.Err() == nil {
+		slog.WarnContext(ctx, "a terminal's gate failed", "error", err.Error())
+	}
+	return "closed"
+}
+
+// browser is a person's socket. A caller that is not a person, or a malformed request, is
+// refused before the upgrade; every other refusal is a state closed frame with its reason and a
+// close 1000, since a page cannot read a refused upgrade's status.
+func (t *Terminals) browser(w http.ResponseWriter, r *http.Request) {
+	o, err := browserOpening(r)
+	if err != nil {
+		writeProblem(w, r, err)
+		return
+	}
+	// Accept checks that the Origin, when there is one, is the request's own host.
+	b, err := websocket.Accept(w, r, nil)
+	if err != nil {
+		return
+	}
+	b.SetReadLimit(browserMessageMax)
+	t.serveBrowser(r.Context(), b, o)
+}
+
+func browserOpening(r *http.Request) (opening, error) {
+	principal, err := person(r.Context())
+	if err != nil {
+		return opening{}, err
+	}
+	session, err := crud.Params{"session_id": r.PathValue("session_id")}.UUID("session_id")
+	if err != nil {
+		return opening{}, err
+	}
+	machine := r.URL.Query().Get("machine_id")
+	if !machinePattern.MatchString(machine) {
+		return opening{}, httpx.Invalid(httpx.Issue{Loc: []string{"query", "machine_id"},
+			Msg: "String should match pattern '" + machinePattern.String() + "'"})
+	}
+	o := opening{principal: principal, session: session, machine: machine}
+	for name, into := range map[string]*int{"cols": &o.cols, "rows": &o.rows} {
+		n, given, err := crud.QueryInt(r, name, 1, terminalSizeMax)
+		if err != nil {
+			return opening{}, err
+		}
+		if !given {
+			return opening{}, httpx.Invalid(httpx.Issue{Loc: []string{"query", name}, Msg: "Field required"})
+		}
+		*into = int(n)
+	}
+	return o, nil
+}
+
+// open runs the gate and the limits, records the terminal with its secret's SHA-256 and the open
+// audit, and answers the terminal, its secret and the pod that holds the machine's control
+// socket. The terminal's waiter is registered from before the commit until untrack.
+func (t *Terminals) open(ctx context.Context, o opening) (*terminal, string, string, error) {
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return nil, "", "", err
+	}
+	secret := hex.EncodeToString(raw)
+	sum := sha256.Sum256([]byte(secret))
+	term := &terminal{opening: o, opened: t.Now(), waiter: &waiter{stream: make(chan *streamHalf, 1)}}
+	var pod string
+	err := pgx.BeginFunc(ctx, t.Pool, func(tx pgx.Tx) error {
+		if err := mayCommand(ctx, tx, o.machine, o.principal, TmuxTerminalSetting); err != nil {
+			return err
+		}
+		if err := inTmux(ctx, tx, o.session, o.machine); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, `SELECT tmux_pane FROM fleet_session_hosts WHERE session_id = $1 AND machine_id = $2`,
+			o.session, o.machine).Scan(&term.pane); err != nil {
+			return err
+		}
+		// mayCommand's lock orders the opens of one machine; this lock orders one person's.
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('fleet_terminals ' || $1, 0))`,
+			o.principal); err != nil {
+			return err
+		}
+		if err := t.sweep(ctx, tx); err != nil {
+			return err
+		}
+		var onMachine, byPerson int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE machine_id = $1), count(*) FILTER (WHERE requested_by = $2)
+			FROM fleet_terminals WHERE closed_at IS NULL AND (machine_id = $1 OR requested_by = $2)`,
+			o.machine, o.principal).Scan(&onMachine, &byPerson); err != nil {
+			return err
+		}
+		if onMachine >= terminalsPerMachineMax || byPerson >= terminalsPerPersonMax {
+			return httpx.WithReason(http.StatusConflict, "too many open terminals on that machine, or of yours", "too-many-terminals")
+		}
+		err := tx.QueryRow(ctx, `SELECT pod FROM fleet_terminal_controls WHERE machine_id = $1`, o.machine).Scan(&pod)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return httpx.WithReason(http.StatusConflict, "that machine's fleetd holds no control socket", "machine-offline")
+		}
+		if err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, `INSERT INTO fleet_terminals (id, session_id, machine_id, requested_by, browser_pod,
+				secret_sha256, opened_at) VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6) RETURNING id::text, session_id::text`,
+			o.session, o.machine, o.principal, t.Relay.Self(), sum[:], term.opened).Scan(&term.id, &term.session); err != nil {
+			return err
+		}
+		t.mu.Lock()
+		t.waiting[term.id] = term.waiter
+		t.mu.Unlock()
+		return t.audit(ctx, tx, term, map[string]any{"phase": "open"})
+	})
+	if err != nil {
+		if term.id != "" {
+			t.untrack(term)
+		}
+		return nil, "", "", err
+	}
+	return term, secret, pod, nil
+}
+
+// sweep closes this pod's terminals that it no longer holds: their process ended without
+// closing them, and they would count against the limits for ever.
+func (t *Terminals) sweep(ctx context.Context, tx pgx.Tx) error {
+	t.mu.Lock()
+	live := make([]string, 0, len(t.waiting))
+	for id := range t.waiting {
+		live = append(live, id)
+	}
+	t.mu.Unlock()
+	_, err := tx.Exec(ctx, `UPDATE fleet_terminals SET closed_at = $3, close_reason = 'closed'
+		WHERE closed_at IS NULL AND browser_pod = $1 AND NOT (id::text = ANY($2::text[]))`, t.Relay.Self(), live, t.Now())
+	return err
+}
+
+// audit records a terminal's open or close for its person. fields hold no byte of the terminal.
+func (t *Terminals) audit(ctx context.Context, tx pgx.Tx, term *terminal, fields map[string]any) error {
+	fields["terminal_id"], fields["session_id"] = term.id, term.session
+	fields["machine_id"], fields["pane"] = term.machine, term.pane
+	detail, err := json.Marshal(fields)
+	if err != nil {
+		return err
+	}
+	return audit(ctx, tx, term.principal, terminalAction, string(detail))
+}
+
+// untrack forgets term's waiter, and closes a stream that reached it after its browser's half
+// stopped waiting.
+func (t *Terminals) untrack(term *terminal) {
+	t.mu.Lock()
+	delete(t.waiting, term.id)
+	t.mu.Unlock()
+	select {
+	case s := <-term.waiter.stream:
+		_ = s.conn.Close(websocket.StatusNormalClosure, "closed")
+		close(s.done)
+	default:
+	}
+}
+
+// deliver writes frame on machine's control socket, when this pod holds it.
+func (t *Terminals) deliver(ctx context.Context, machine string, frame any) error {
+	t.mu.Lock()
+	c := t.controls[machine]
+	t.mu.Unlock()
+	if c == nil {
+		return errNoControl
+	}
+	return writeFrame(ctx, c.conn, frame)
+}
+
+var errNoControl = errors.New("this pod holds no control socket of that machine")
+
+// writeFrame writes frame as a JSON text message, bounded by terminalWriteWait.
+func writeFrame(ctx context.Context, conn *websocket.Conn, frame any) error {
+	data, err := json.Marshal(frame)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, terminalWriteWait)
+	defer cancel()
+	return conn.Write(ctx, websocket.MessageText, data)
+}
+
+// control is fleetd's control socket. The machine's row in fleet_terminal_controls names this
+// pod once the socket is held in memory, so a terminal that reads the row finds the socket. A
+// reconnect replaces the row and the socket; the end deletes the row only while it is still
+// this socket's.
+func (t *Terminals) control(w http.ResponseWriter, r *http.Request, p crud.Params) {
+	ctx := r.Context()
+	machine, err := p.Match("machine_id", machinePattern)
+	if err != nil {
+		writeProblem(w, r, err)
+		return
+	}
+	if err := pgx.BeginFunc(ctx, t.Pool, func(tx pgx.Tx) error { return OwnMachine(ctx, tx, r, machine) }); err != nil {
+		writeProblem(w, r, err)
+		return
+	}
+	conn, err := websocket.Accept(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer conn.CloseNow()
+	conn.SetReadLimit(controlMessageMax)
+	c := &control{conn: conn}
+	t.mu.Lock()
+	old := t.controls[machine]
+	t.controls[machine] = c
+	t.mu.Unlock()
+	if old != nil {
+		_ = old.conn.CloseNow()
+	}
+	defer func() {
+		t.mu.Lock()
+		if t.controls[machine] == c {
+			delete(t.controls, machine)
+		}
+		t.mu.Unlock()
+	}()
+	var id string
+	if err := t.Pool.QueryRow(ctx, `INSERT INTO fleet_terminal_controls (machine_id, pod, connection_id, connected_at)
+		VALUES ($1, $2, gen_random_uuid(), now())
+		ON CONFLICT (machine_id) DO UPDATE SET pod = EXCLUDED.pod, connection_id = EXCLUDED.connection_id,
+			connected_at = EXCLUDED.connected_at
+		RETURNING connection_id::text`, machine, t.Relay.Self()).Scan(&id); err != nil {
+		slog.WarnContext(ctx, "a control socket's row was not written", "error", err.Error())
+		_ = conn.Close(websocket.StatusInternalError, "")
+		return
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), terminalWriteWait)
+		defer cancel()
+		if _, err := t.Pool.Exec(ctx, `DELETE FROM fleet_terminal_controls WHERE machine_id = $1 AND connection_id = $2`,
+			machine, id); err != nil {
+			slog.WarnContext(ctx, "a control socket's row was not deleted", "error", err.Error())
+		}
+	}()
+	pinging, stop := context.WithCancel(ctx)
+	pinged := make(chan struct{})
+	go func() {
+		defer close(pinged)
+		tick := time.NewTicker(controlPing)
+		defer tick.Stop()
+		for {
+			select {
+			case <-pinging.Done():
+				return
+			case <-tick.C:
+				wait, cancel := context.WithTimeout(pinging, controlPing)
+				err := conn.Ping(wait)
+				cancel()
+				if err != nil {
+					_ = conn.CloseNow()
+					return
+				}
+			}
+		}
+	}()
+	// fleetd sends nothing core acts on: the reads answer pings and see the close.
+	for {
+		if _, _, err := conn.Read(ctx); err != nil {
+			break
+		}
+	}
+	stop()
+	<-pinged
+}
+
+// stream is fleetd's stream of one terminal, with its one-time secret: it works once, only for
+// its terminal and machine, and only for terminalSecretAge after the open; any other is 403
+// terminal-secret. Then it is joined to the browser's half.
+func (t *Terminals) stream(w http.ResponseWriter, r *http.Request, p crud.Params) {
+	ctx := r.Context()
+	machine, err := p.Match("machine_id", machinePattern)
+	if err != nil {
+		writeProblem(w, r, err)
+		return
+	}
+	id, err := p.UUID("terminal_id")
+	if err != nil {
+		writeProblem(w, r, err)
+		return
+	}
+	sum := sha256.Sum256([]byte(r.Header.Get(TerminalSecretHeader)))
+	now := t.Now()
+	var pod string
+	err = pgx.BeginFunc(ctx, t.Pool, func(tx pgx.Tx) error {
+		if err := OwnMachine(ctx, tx, r, machine); err != nil {
+			return err
+		}
+		err := tx.QueryRow(ctx, `UPDATE fleet_terminals SET secret_used = true, attached_at = $5
+			WHERE id = $1 AND machine_id = $2 AND NOT secret_used AND secret_sha256 = $3 AND opened_at > $4
+				AND closed_at IS NULL
+			RETURNING browser_pod`, id, machine, sum[:], now.Add(-terminalSecretAge), now).Scan(&pod)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return httpx.WithReason(http.StatusForbidden,
+				"that terminal's secret is wrong, used or too old, or the terminal is closed", "terminal-secret")
+		}
+		return err
+	})
+	if err != nil {
+		writeProblem(w, r, err)
+		return
+	}
+	conn, err := websocket.Accept(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer conn.CloseNow()
+	conn.SetReadLimit(streamMessageMax)
+	if pod != t.Relay.Self() {
+		t.forward(ctx, conn, pod, id)
+		return
+	}
+	half := &streamHalf{conn: conn, done: make(chan struct{})}
+	t.mu.Lock()
+	wait := t.waiting[id]
+	handed := false
+	if wait != nil {
+		select {
+		case wait.stream <- half:
+			handed = true
+		default:
+		}
+	}
+	t.mu.Unlock()
+	if !handed {
+		_ = conn.Close(websocket.StatusNormalClosure, "closed")
+		return
+	}
+	<-half.done
+}

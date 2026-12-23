@@ -933,6 +933,8 @@ type routerOptions struct {
 	lanCommands printerrefill.LanCommands
 	// jwksFetch replaces the front door's JWKS read (#9444), for a test.
 	jwksFetch func(ctx context.Context, url string) ([]byte, error)
+	// terminalNow replaces the live terminals' clock (#11247), for a test.
+	terminalNow func() time.Time
 }
 
 type routerOption func(*routerOptions)
@@ -961,6 +963,10 @@ func withInvoiceFileWrites(w invoicefiles.Writes) routerOption {
 
 func withJWKSFetch(fetch func(ctx context.Context, url string) ([]byte, error)) routerOption {
 	return func(o *routerOptions) { o.jwksFetch = fetch }
+}
+
+func withTerminalNow(now func() time.Time) routerOption {
+	return func(o *routerOptions) { o.terminalNow = now }
 }
 
 func withFleetContinues(s fleet.ContinueStarter) routerOption {
@@ -1162,11 +1168,20 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			// fleetd lists, claims and reports a person's tmux commands, and records the Remote
 			// Control it typed after a rotation (#9413).
 			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, fleet.TmuxRoutes(pool)...)
+			// fleetd's control socket and each live terminal's stream (#11247); a person's browser
+			// socket is among the person routes below.
+			terms := fleet.NewTerminals(pool, nil)
+			if opts.terminalNow != nil {
+				terms.Now = opts.terminalNow
+			}
+			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, terms.Routes()...)
 			// A person forgets a machine (#8450): its row, its lease and its bound logins. A
 			// person asks a machine for a rescan, and the Fleet page reads them (#9297). A person
-			// spawns or sends to a machine's tmux session (#9413).
+			// spawns or sends to a machine's tmux session (#9413), or opens a live terminal on it
+			// (#11247).
 			personRoutes := append(secrets.FleetLoginRoutes(pool, keys), secrets.ForgetMachineRoutes(pool)...)
 			personRoutes = append(personRoutes, fleet.TmuxPublic(pool)...)
+			personRoutes = append(personRoutes, terms.Public()...)
 			for _, p := range append(personRoutes, fleet.RescanPublic(pool)...) {
 				public.Handle(p.Pattern, gate.Wrap(p.Route, p.Handler))
 				served = true
