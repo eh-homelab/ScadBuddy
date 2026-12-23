@@ -21,7 +21,7 @@ from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, aclosing, asynccontextmanager, nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, BinaryIO, Protocol
+from typing import TYPE_CHECKING, Any, BinaryIO, Protocol, runtime_checkable
 
 from psycopg.errors import DeadlockDetected
 
@@ -73,6 +73,13 @@ class ContentBackend(Protocol):
     async def remove(self, backend_id: str) -> None: ...
 
 
+@runtime_checkable
+class RangedBackend(Protocol):
+    """A backend that reads a part of an object without the rest (`ContentStore.read_range`)."""
+
+    async def download_range(self, backend_id: str, start: int, length: int) -> bytes: ...
+
+
 def template_title(model_dir: Path, fallback: str) -> str:
     """A template's display name from its `model.json`, for its Bambuddy folder."""
     try:
@@ -117,7 +124,7 @@ class ContentStore:
         self.downloads = downloads
         #: Where a read's private copy of a cached blob is made, never the shared
         #: directory, which holds only entries and fills; callers spool their request
-        #: bodies here too (internal PUTs, slice bodies, thumbnail and archive copies, a
+        #: bodies here too (internal PUTs, slice bodies, archive copies, a
         #: library upload's body, #7373).
         #: The data volume's ``cache/blob-spool`` unless ``SCADBUDDY_SPOOL_DIR`` names
         #: another (#7316).
@@ -646,6 +653,27 @@ class ContentStore:
     async def read(self, ref: BlobRef) -> bytes:
         async with aclosing(self.get(ref)) as chunks:
             return b"".join([chunk async for chunk in chunks])
+
+    async def read_range(self, ref: BlobRef, start: int, length: int) -> bytes:
+        """``length`` bytes of the object from ``start``, both within its size. A part
+        cannot be checked against the object's sha256, so the caller checks what it reads
+        (a zip entry has its CRC). `BlobCorruptError` when the backend answers another
+        length. `downloads` is neither read nor filled. A backend that is no
+        `RangedBackend` reads the whole object."""
+        if ref.backend == self.name and isinstance(self.backend, RangedBackend):
+            try:
+                data = await self.backend.download_range(ref.backend_id, start, length)
+            except BlobMissingError:
+                self._count("get", "missing")
+                raise
+            if len(data) != length:
+                self._count("get", "corrupt")
+                raise BlobCorruptError(
+                    f"{ref.backend}:{ref.backend_id} answered {len(data)} bytes of {length}"
+                )
+            self._count("get", "ok")
+            return data
+        return (await self.read(ref))[start : start + length]
 
     async def verify(self, ref: BlobRef) -> bool:
         """Whether the backend holds ``ref``'s bytes whole: a download from the backend,
