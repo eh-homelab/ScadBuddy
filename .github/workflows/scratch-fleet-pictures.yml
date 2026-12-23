@@ -3,7 +3,7 @@ on:
   push:
     branches: [scratch/fleet-list-pictures]
 permissions:
-  contents: read
+  contents: write # commits the pictures to this scratch branch, nowhere else
 concurrency:
   group: scratch-fleet-pictures
   cancel-in-progress: true
@@ -19,7 +19,6 @@ jobs:
         with:
           fetch-depth: 0
           filter: blob:none
-          persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: "24"
@@ -42,8 +41,10 @@ jobs:
           shoot after
           git checkout e4296e28fb362f9040d39870958ac8df0c9e5b3c -- src/pages/FleetPage.tsx src/pages/FleetSessionPage.tsx src/components/fleet
           shoot before
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: fleet-pictures
-          path: frontend/out
-          retention-days: 3
+      - name: Keep the pictures on this branch
+        run: |
+          set -euo pipefail
+          git reset -q
+          git add -f out
+          git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com commit -qm "scratch: pictures" -- out
+          git push -q origin HEAD:refs/heads/scratch/fleet-list-pictures
