@@ -34,19 +34,38 @@ tabs:
   length limit and the audit. "Start Remote Control" types `/remote-control`. The tab shows a
   control only where core would take the send. Otherwise it says why: the caller is neither a person signed in themselves nor a caller the setting `person_routes_also_allow` names (core's tmux routes set `auth.Route.PersonAlso`, as the other fleet routes do), the session
   ended or is in no pane, the setting is off, or the machine is not one the person may command.
-- **Terminal** ([#9904](https://github.com/eh-homelab/ScadBuddy/issues/9904)): for each machine,
-  the session's tmux pane as `tmux capture-pane -p -e` shows it, with its colors
-  (`session/ansi.ts` turns the SGR sequences into styled text and drops every other escape
-  sequence; nothing renders as HTML). It is read-only: typing stays "Type" on the Context tab.
-  While the tab is open it reads core's `tmux-capture` again 2 seconds after each answer
-  (`PANE_POLL_MS`), and fleetd answers at its next `--interval` poll. Each open tab reads as a
-  view of its own (`view_id`), so two tabs of one pane each get every frame (#10356). A refusal
-  the next read cannot change (`api/fleetTmux.ts` `refusedForGood`: a 4xx but a full queue or a
-  limit) stops the reads until the tab opens again. It has the send's rules,
-  and says why it shows no pane in the same way: not in tmux (ended, or in no pane), the
-  setting `fleet_tmux_send` off, or another person's machine. A failed capture says fleetd's
-  reason (pane gone), and 30 seconds with no answer (`PANE_OFFLINE_MS`) says the machine may be
-  offline.
+- **Terminal**: for each machine, the session's tmux window.
+  - With the setting `fleet_tmux_terminal` on, it is a live terminal
+    ([#11247](https://github.com/eh-homelab/ScadBuddy/issues/11247),
+    `components/fleet/session/LiveTerminal.tsx`): [xterm.js](https://xtermjs.org/) with its fit
+    addon, over core's WebSocket `GET /api/v1/fleet/sessions/{session_id}/terminal` on the page's
+    own origin (`api/fleetTerminal.ts` `terminalURL`). Keys go to the session as typed, as binary
+    messages, and the bytes that come back are drawn as they come. The terminal takes the size of
+    the tab and sends a `resize` frame when it changes. One status line follows core's `state`
+    frames: connecting, waiting for fleetd to attach the pane, live, or closed with core's reason
+    (`TmuxControls.tsx` `REASON_TEXT`: the pane gone, the machine offline, idle, a limit, the
+    setting off, another person's machine). A closed terminal stays closed until the person
+    presses "Reconnect". "History" asks core for the pane's scrollback (a `history` frame) and
+    shows it read-only in a dialog, with its colors (`session/ansi.ts`). On a touch screen
+    (`(pointer: coarse)`), a key bar (`TerminalKeys.tsx`) adds Esc, Ctrl (held for the next key),
+    Tab, the arrows and Paste. The page shows the live terminal where the person may command the
+    machine and the session is live in a pane; core checks the same and closes the terminal when
+    that changes.
+  - With the setting off, it is the read-only capture of
+    [#9904](https://github.com/eh-homelab/ScadBuddy/issues/9904), and the tab says the live
+    terminal is off: the session's tmux pane as `tmux capture-pane -p -e` shows it, with its
+    colors (`session/ansi.ts` turns the SGR sequences into styled text and drops every other
+    escape sequence; nothing renders as HTML). Typing stays "Type" on the Context tab. While the
+    tab is open it reads core's `tmux-capture` again 2 seconds after each answer
+    (`PANE_POLL_MS`), and fleetd answers at its next `--interval` poll. Each open tab reads as a
+    view of its own (`view_id`), so two tabs of one pane each get every frame (#10356). A refusal
+    the next read cannot change (`api/fleetTmux.ts` `refusedForGood`: a 4xx but a full queue or a
+    limit) stops the reads until the tab opens again. It has the send's rules, and says why it
+    shows no pane in the same way: not in tmux (ended, or in no pane), the setting
+    `fleet_tmux_send` off, or another person's machine. A failed capture says fleetd's reason
+    (pane gone), and 30 seconds with no answer (`PANE_OFFLINE_MS`) says the machine may be
+    offline.
+  - With both settings off, the tab shows no terminal and says which settings turn one on.
 
 Above the tabs, the page shows where the session ran (each host's machine, directory, branch and
 head) and the `owner/repo#N` references it named, each linked to GitHub. For a machine where the
@@ -104,8 +123,10 @@ late (`pushSlow` in `tools/go/core/internal/fleet/archive_push.go`).
 
 - Core: `tools/go/core/internal/fleet/sessionlog_test.go`, `tools/go/core/internal/realtime/fleet_test.go`, `tools/go/core/fleet_session_test.go` and `tools/go/core/fleet_tmux_test.go` (the last two need `SCADBUDDY_TEST_DATABASE_URL`).
 - Frontend: `frontend/src/pages/FleetSessionPage.test.tsx`,
-  `frontend/src/components/fleet/session/sessionView.test.ts`; mocks
-  `frontend/src/mocks/features/fleetSession.ts` and `fleetTmux.ts` (`putInTmux`, `notAPerson`).
+  `frontend/src/components/fleet/session/sessionView.test.ts`,
+  `frontend/src/components/fleet/session/LiveTerminal.test.tsx`; mocks
+  `frontend/src/mocks/features/fleetSession.ts` and `fleetTmux.ts` (`putInTmux`, `notAPerson`;
+  the terminal socket echoes keys and answers `history`: `terminalInput`, `closeTerminal`).
 
 ## Open
 
