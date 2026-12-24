@@ -1,4 +1,4 @@
-import { useId } from 'react'
+import { useEffect, useId, useRef } from 'react'
 import type { UnknownSpoolTray } from '../../api/unknownTrays'
 import type { BoxAnswer, BoxSpool } from '../../lib/boxSpool'
 import { NO_MATERIAL } from '../../lib/unknownSpools'
@@ -37,6 +37,11 @@ export function BoxSpoolQuestion({
   nfc: ReturnType<typeof nfcSupport>
 }) {
   const ids = useId()
+  const section = useRef<HTMLElement>(null)
+  // The question comes up under the picker, which can fill a phone's screen: bring it into view (jsdom has no `scrollIntoView`).
+  useEffect(() => {
+    section.current?.scrollIntoView?.({ block: 'center' })
+  }, [])
   const value = answer === null ? '' : answer.kind === 'tray' ? `${TRAY}${answer.tray.id}` : answer.kind
 
   function choose(next: string) {
@@ -57,7 +62,7 @@ export function BoxSpoolQuestion({
   )
 
   return (
-    <section aria-labelledby={`${ids}-q`} className="flex flex-col gap-1.5">
+    <section ref={section} aria-labelledby={`${ids}-q`} className="flex flex-col gap-1.5">
       <h3 id={`${ids}-q`} className="text-sm font-medium">
         What happened to {held.code}?
       </h3>
