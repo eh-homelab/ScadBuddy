@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { ArrowLeftIcon, ArrowRightIcon, ExternalLinkIcon, FilterIcon, SearchIcon, XIcon } from 'lucide-react'
 import type { ChatMessage, ChatPage, ChatPageOptions, ChatSender } from '../../../api/fleetChat'
@@ -77,14 +77,26 @@ export function ChatPane({
     if (!el || !messages) return
     el.scrollTop = below.current === null ? el.scrollHeight : el.scrollHeight - el.clientHeight - below.current
   }, [messages])
-  const newest = searched || only ? undefined : messages?.at(-1)?.seq
-  useLayoutEffect(() => {
+  // On a phone the pane is hidden while the list shows: it has no height to scroll then, and nobody sees its messages.
+  const [visible, setVisible] = useState(true)
+  useEffect(() => {
+    const el = scroller.current
+    if (!el) return
+    const observer = new ResizeObserver(([entry]) => {
+      setVisible(entry!.contentRect.height > 0)
+      if (below.current === null) el.scrollTop = el.scrollHeight
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
+  const newest = searched || only || !visible ? undefined : messages?.at(-1)?.seq
+  useEffect(() => {
     if (newest !== undefined) onNewest?.(newest)
   }, [newest, onNewest])
 
   const onScroll = () => {
     const el = scroller.current
-    if (!el) return
+    if (!el?.clientHeight) return
     const gap = el.scrollHeight - el.clientHeight - el.scrollTop
     below.current = gap < 24 ? null : gap
   }
@@ -277,7 +289,7 @@ export function Sender({ sender }: { sender: ChatSender }) {
       {(place || sender.name) && (
         <span className="text-xs text-muted-foreground">
           {place}
-          {sender.name && <span className="pl-1.5 font-mono">{sender.handle}</span>}
+          {sender.name && <span className="pl-1.5 font-mono phone:hidden">{sender.handle}</span>}
         </span>
       )}
     </span>
