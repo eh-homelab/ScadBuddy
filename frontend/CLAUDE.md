@@ -469,8 +469,9 @@ same way, `vite.config.ts`).
   `commandable`). Mocks `src/mocks/features/fleetTmux.ts` (settings off until `setFleetTmux`;
   `ranTmuxCommand`, `paneLater`, `refuseTmux`, `putInTmux`, `notAPerson`).
   A machine's login (#11537, #11538): `components/fleet/MachineLoginControl.tsx` shows the login each
-  machine uses, its lock and a choice that waits, and "Login" chooses one and locks the machine to
-  it. The rules are in `components/fleet/machineLogin.ts`. `useMachineLogins.ts` reads core's `GET
+  machine uses, its lock and a choice that waits, and "Login" chooses one from a dropdown and locks the machine to
+  it, or to it and the logins ticked, among which it still rotates (#11548). It
+  leaves out the logins captured on other machines. The rules are in `components/fleet/machineLogin.ts`. `useMachineLogins.ts` reads core's `GET
   /api/v1/fleet/machine-logins` (`api/fleetMachineLogins.ts`) with the page's reads, and every
   `LOGINS_POLL_MS` while a choice waits for fleetd; a core that does not serve it shows no control.
   Mocks `src/mocks/features/fleetMachineLogins.ts` (`ranLoginChoice`, `limitLogin`,
@@ -551,9 +552,12 @@ same way, `vite.config.ts`).
   phone"; a typed code; the live camera where `window.BarcodeDetector` exists; "Attach a photo" on
   every device through `api/scan.ts`, which a 404 hides; and Web NFC where the browser has it.
   Pick by hand, with search and the Material, Brand and Where filters, `FilterChips`, and row details, #8699; `pinned` suggestions, `narrow`, `allowArchived` and `multiple` (tick mode; the caller owns `selected`) are opt-in props; a code that names no thing becomes a "Pick by hand" search, `lib/scanSearch.ts` `searchesSpools`, #8372): nothing is preselected, the unloaded spool included. The box's spool or
-  an empty box moves with `if_occupied: 'refuse'`, any other spool with `replace` and
-  `expected_occupant_id` (the box's spool it showed; a replace without it is a 422 `expected_occupant_required`), each with `answers`; a 409 `box_full` reads
-  the box again. `IdentifySpool` calls `onIdentified(null)` whenever no spool is named any more (a
+  an empty box moves with `if_occupied: 'refuse'` and `answers`. With another spool in the box, the
+  dialog asks what happened to that one (#11547, `BoxSpoolQuestion.tsx`, `lib/boxSpool.ts`; only a slot that fits it, `recommendedTray`, is chosen at first):
+  a slot from `useUnknownSpools` opens `UnknownSpoolDialog` with `named` (no picker), another place or "I don't know"
+  moves it out first (`takeOut`), "still in the box" moves nothing in, and only "It is empty, so remove it" sends `replace` with
+  `expected_occupant_id` (the box's spool it showed; a replace without it is a 422 `expected_occupant_required`). Never make
+  `replace` the default again. A 409 `box_full` reads the box again, and a new occupant is asked about afresh. "Leave <box> empty" moves the unloaded spool to no place with itself in `answers`. `IdentifySpool` calls `onIdentified(null)` whenever no spool is named any more (a
   new way, an edited code, a failed lookup or read), and a tag's new spool is made through
   `scan/useSpoolFromTag.ts`, which the scan page's `NewTag` shares (required properties; a failed
   bind keeps the made spool). The archive dialog says the grams it books as

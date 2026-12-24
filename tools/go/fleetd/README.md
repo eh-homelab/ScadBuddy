@@ -85,7 +85,7 @@ fleetd version
 | `--interval` | How often `run` scans. Default `10s`. |
 | `--refresh` | How often `run` sends every live row again, changed or not, so the registry's `last_seen` stays fresh. A row core refused with 422 waits until it changes. Default `5m`. |
 | `--backfill-rate` | Bytes a second for uploading the ended sessions' files. Default 1048576 (1 MiB/s); `0` is no cap. The live sessions' files have no rate cap. |
-| `--backfill-commits` | Commits a minute for uploading the ended sessions' files (`…/files/commits`). Default 12; `0` is no cap. The live sessions' commits have no commit cap. |
+| `--backfill-commits` | Commits a minute for uploading the ended sessions' files (`…/files/commits`). Default 12; `0` is no cap. The live sessions' commits are never capped. |
 | `--tmp-root` | Claude Code's temporary dir, which holds each session's scratchpad and task outputs. Default `/tmp/claude-<uid>`. |
 | `--no-upload` | Upload no session files, whatever core's setting says (see "Uploads are off by default"). The scans and the registry rows still run. |
 | `--otel-endpoint` | OTLP/HTTP collector base URL for traces, metrics and logs (see "Telemetry"). |
@@ -502,7 +502,7 @@ A request made while one is pending joins it. A core with no such route answers 
 fleetd logs once and asks again at each interval.
 
 **A person's choice and lock** (#11537, #11538, `internal/rotator/choice.go`). The rescan read also
-answers `login: {locked, seq, chosen}`, what a person set for the machine on the Fleet page (core's
+answers `login: {locked, lock_to, seq, chosen}`, what a person set for the machine on the Fleet page (core's
 README, "A person chooses and locks a machine's login").
 
 - `chosen` is a login fleetd moves every config dir to, by the rotation's own path: the old login is
@@ -514,7 +514,9 @@ README, "A person chooses and locks a machine's login").
   `choiceRetryFor`, then reported `failed`. With `--no-rotate` every dir is `no-rotate`.
 - `locked` is core's to keep: `POST /leases` gives a locked machine's rotation no login, and fleetd
   waits until core's `recovers_at`. Events, renewals and write-backs go on. When a read says the
-  machine is unlocked, fleetd forgets the wait, and a dir at its limit rotates at once.
+  machine is unlocked, fleetd forgets the wait, and a dir at its limit rotates at once. So it does
+  when `lock_to`, the logins a locked machine still rotates among (#11548), becomes another set: core
+  picks from them, and fleetd only asks again.
 
 **A login that names no account** (#9293). An older Claude Code writes a login with no
 `claudeAiOauth.accountUuid` or `organizationUuid` (measured 2026-12-01: a machine whose

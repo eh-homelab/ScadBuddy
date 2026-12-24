@@ -54,6 +54,7 @@ function assembly(): AssembledTurn {
       servedBuiltins: [],
       backgroundTasks: false,
       recallMaxQueryChars: null,
+      recallEnabled: null,
       transientRetries: null,
     },
     slot: createTurnSlot(),

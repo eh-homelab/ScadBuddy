@@ -27,7 +27,9 @@ const fuzzyMin = 0.6
 // tags 0.5; a tie goes to the earlier field), and `how` records which, for the spans. The
 // score is the words' mean plus a quarter of the name's similarity to the whole query,
 // rounded to 6 places so that the cursor compares it exactly. Ties go to the newer
-// updated_at, then the higher print count, then the higher id.
+// updated_at, then the higher print count, then the higher id. `base` is materialized so
+// that only the candidates are scored: inlined, the planner scored every file of the
+// library first and dropped the ones no word matched after.
 var searchSQL = fmt.Sprintf(`
 WITH RECURSIVE
 words AS (
@@ -77,7 +79,7 @@ modelled AS (
 	SELECT a.library_file_id FROM hit_models h
 	JOIN library_file_associations a ON a.target = 'model:' || h.template_id
 ),
-base AS (
+base AS MATERIALIZED (
 	SELECT f.id, f.name, f.folder_id, f.size, f.sha256, f.created_at, f.updated_at, f.has_thumbnail,
 		f.output_id, f.print_subject IS NOT NULL AS per_print, f.deleted_at IS NOT NULL AS trashed,
 		ft.file_type, coalesce(t.ids, '{}') AS folder_ids, coalesce(t.names, '{}') AS folder_names,

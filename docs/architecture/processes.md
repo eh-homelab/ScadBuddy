@@ -399,6 +399,16 @@ as a run of `LibraryRun` and waits 40 s (#8489); without `SCADBUDDY_TEMPORAL_ADD
 503 `writes_not_configured`. The feature is in
 [spools-and-filament](../features/spools-and-filament.md#unknown-spools-7143).
 
+### Event rules in core (#11553)
+
+With the area `unknown-trays` and `SCADBUDDY_TEMPORAL_ADDRESS`, core also matches events that
+happen within minutes of each other (`tools/go/core/internal/eventrules`). A subscriber of the
+event stream (row `event_rules` of `event_subscribers`) signals one Temporal workflow per rule on
+core's own queue `event-rules`, and each match is saved in `event_offers` as a suggestion for a
+person. The first rule is the spool swap
+([spools-and-filament](../features/spools-and-filament.md#offers-after-a-swap-11554)). How it works
+is in [`tools/go/core/README.md`](../../tools/go/core/README.md), "The event rules".
+
 ## bambuddy-fs
 
 A FUSE mount of the print library on a person's own machine, through ScadBuddy's

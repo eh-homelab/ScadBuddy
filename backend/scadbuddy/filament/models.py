@@ -902,7 +902,8 @@ class SpoolMove(_In):
     #: What to do when the target is a dry box that holds a spool already (#7167).
     if_occupied: IfOccupied = "refuse"
     #: The unloaded spool whose home-return prompt this move answers (#7167): its
-    #: ``home_asked_at`` clears though another spool goes into its box.
+    #: ``home_asked_at`` clears though another spool goes into its box. With no place, only
+    #: the spool moved itself: nothing goes into its box now (#11547).
     answers: UUID | None = None
     #: The box's spool the caller saw (#7167), required with ``replace``: a box that holds
     #: another spool by then is `BoxFullError`, so no spool they did not name is archived.

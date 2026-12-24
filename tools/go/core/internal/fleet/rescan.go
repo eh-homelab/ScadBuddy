@@ -45,12 +45,14 @@ type rescan struct {
 	Login *loginSay `json:"login,omitempty"`
 }
 
-// loginSay is a machine's lock, its last login choice's number, and the login of a choice that
-// fleetd did not run yet (secrets/fleet_machine_login.go).
+// loginSay is a machine's lock, the logins a locked machine still rotates among (#11548), its last
+// login choice's number, and the login of a choice that fleetd did not run yet
+// (secrets/fleet_machine_login.go).
 type loginSay struct {
-	Locked bool    `json:"locked"`
-	Seq    int64   `json:"seq"`
-	Chosen *string `json:"chosen"`
+	Locked bool     `json:"locked"`
+	LockTo []string `json:"lock_to"`
+	Seq    int64    `json:"seq"`
+	Chosen *string  `json:"chosen"`
 }
 
 const rescanColumns = `m.id, m.hostname, m.rescan_seq, m.rescan_done_seq, m.rescan_requested_at, m.rescan_ran_at`
@@ -142,9 +144,9 @@ func (s *rescans) read(r *http.Request, p crud.Params) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	out.Login = &loginSay{}
-	err = s.Pool.QueryRow(r.Context(), `SELECT locked, choice_seq, CASE WHEN choice_seq > choice_done_seq THEN credential_id END
-		FROM fleet_machine_logins WHERE machine_id = $1`, id).Scan(&out.Login.Locked, &out.Login.Seq, &out.Login.Chosen)
+	out.Login = &loginSay{LockTo: []string{}}
+	err = s.Pool.QueryRow(r.Context(), `SELECT locked, lock_to, choice_seq, CASE WHEN choice_seq > choice_done_seq THEN credential_id END
+		FROM fleet_machine_logins WHERE machine_id = $1`, id).Scan(&out.Login.Locked, &out.Login.LockTo, &out.Login.Seq, &out.Login.Chosen)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}

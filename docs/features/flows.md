@@ -74,6 +74,16 @@ exists. `order-fulfilment` and `plate-clear` move their triggers this way.
   whose grant is not approved or no longer in force moves by an edit, which returns that grant
   to requested.
 
+**A tool's answer in a script.** `tool(name, args)` returns the agent's text, the JSON
+envelope `{"untrusted_data": {"tool", "source", "content"}}`
+([security.md](../ai/security.md)): `content` is the answer already parsed when it is a JSON
+object or array, else its text. `data(text)` reads it. The camera flows and `order-fulfilment`
+share its source (`flows/builtin.py` `DATA_SOURCE`); the invoice flows keep their own copy.
+`test-fixtures/flows/tool-answer-envelopes.json` holds the shape:
+`agent/test/untrusted.test.ts` checks it against the agent's code, and
+`backend/tests/flows/test_tool_answers.py` runs each built-in script's `data` on it. A test
+that fakes `tool` answers with `backend/tests/flows/tool_answers.py` `tool_answer` (#11558).
+
 **The grant of `invoice_confirm`.** The invoice page starts `invoice-import` with a grant of
 `invoice_confirm` and `invoice_receive_owed` for its invoice. Flow names are unique per version only, so another author could register a
 newer `invoice-import`. `backend/scadbuddy/api/flows.py` `BUILTIN_GRANT_TOOLS` lists the tools

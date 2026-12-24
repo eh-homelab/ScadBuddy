@@ -2372,8 +2372,9 @@ rows, #6772; the `scadbuddy-spool-providers-<queue>` Schedule,
 it is also the timer of the sync's full pass to Bambuddy, which takes a change after its next
 pass, and
 0 leaves that pass to filament changes and Sync now; Settings › Bambuddy › Filament sync, where
-a `filament_sync` with no data type set to `bb_to_sb` or `two_way` turns the pull off, #6265), on their own traces, and
-any run whose printer's path is `bambuddy`. The
+a `filament_sync` with no data type set to `bb_to_sb` or `two_way` pulls no spool, #6265, and
+still books the grams Bambuddy counted for each print unless `spools` and `weights` are both
+`off`, #11521), on their own traces, and any run whose printer's path is `bambuddy`. The
 dialog's filament step reads the loaded trays from the LAN report, each with the
 ScadBuddy spool it holds (found by its RFID tag or a person's tray link, #6262).
 The dialog offers, and the native slicer slices, Bambu Studio's presets and ScadBuddy's

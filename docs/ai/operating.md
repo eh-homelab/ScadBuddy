@@ -964,7 +964,8 @@ classes named below are the agent's `Crud…` clients:
   512 KiB, 16 KiB to the largest image block, 3.75 MiB; larger ones go to the session's
   workspace, #7745), which the same route writes
   ([`agent/src/tools/imageLimits.ts`](../../agent/src/tools/imageLimits.ts));
-  `memory_recall_max_query_chars`, the longest automatic Hindsight recall query in
+  `memory_recall_enabled`, whether automatic Hindsight recall adds memories to a message
+  (default on, #11559), and `memory_recall_max_query_chars`, its longest query in
   characters (default 800, 0 for no cut, at most 100000), which Settings › Assistant ›
   Memory & notifications (Memory) writes through `PUT /api/v1/ai/settings/memory`
   ([§11](#11-automatic-hindsight-memory));
@@ -1764,6 +1765,13 @@ with the forwarder).
   are added as `additionalContext`, wrapped as untrusted data (#258). It gives up after
   10 s (`RECALL_TIMEOUT_MS`; prod's bank answered in 4.2 to 8.8 s on 2026-11-09, #5866);
   on a timeout or error nothing is added and the failure is logged.
+- **Turning recall off** (#11559). Settings › Assistant › Memory & notifications (Memory),
+  **Add memories to my messages**, writes `ai_settings` `memory_recall_enabled` through
+  `PUT /api/v1/ai/settings/memory`. It is on when unset, and every turn reads it into
+  `autoRecall`, so a change applies from the next message. Off, the turn has no recall hook:
+  no request goes to the bank and nothing is added to the message. The retain below and the
+  `hindsight` plugin's own tools are not affected; turning the plugin off in Settings › Tools
+  & plugins stops all three. Memories added to earlier messages stay in those conversations.
 - **The recall query's length** (#2655). Only the start of the redacted query is sent:
   `recallMaxQueryChars` characters (code points, so a non-BMP character is never split),
   800 by default and `0` for all of it. This is the Claude Code Hindsight plugin's

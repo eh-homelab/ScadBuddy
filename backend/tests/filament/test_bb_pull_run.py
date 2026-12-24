@@ -21,6 +21,7 @@ from scadbuddy.filament import bb_pull_run
 from scadbuddy.filament.bambuddy_pull import PullReport, Pulls
 from scadbuddy.filament.bb_pull_models import (
     ARCHIVES_MAX,
+    NO_PULLS,
     ColoursApplied,
     ColoursBody,
     HaBody,
@@ -228,6 +229,49 @@ async def test_the_catalog_and_usage_follow_the_data_types() -> None:
         assert not router.routes[1].called and not router.routes[2].called
     body: PullBody = api.body("apply")
     assert (body.catalog, body.suppliers, body.locations, body.pulls) == ([], [], [], pulls)
+
+
+async def test_a_usage_start_reads_the_usage_rows_and_their_archives_alone() -> None:
+    """#11521: with no data type that pulls, no other Bambuddy read is made (respx refuses
+    one), and SB is sent no spool and no data type to take."""
+    api = FakeApi(since=date(2026, 11, 13))
+    with respx.mock() as router:
+        router.get(f"{API}/inventory/usage").respond(json=[USAGE])
+        router.get(f"{API}/archives/").respond(json=[ARCHIVE])
+        outcome = await run_pull(api, _load, _start(pulls=None, usage=True, reconcile=False))
+    assert outcome.outcome == "pulled" and outcome.report is not None
+    assert outcome.report.usage_booked == 1
+    assert api.names() == ["apply", "usage"]
+    body: PullBody = api.body("apply")
+    assert (body.spools, body.catalog, body.suppliers, body.locations) == ([], [], None, None)
+    assert body.pulls == NO_PULLS and not any(vars(NO_PULLS).values())
+    assert [u.id for u in body.usage] == [3]
+    assert [a.id for a in api.body("usage").archives] == [40]
+
+
+async def test_a_usage_start_whose_read_fails_is_a_logged_failure(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    api = FakeApi()
+    with respx.mock() as router:
+        router.get(f"{API}/inventory/usage").respond(503)
+        outcome = await run_pull(api, _load, _start(pulls=None, usage=True, reconcile=False))
+    assert (outcome.outcome, api.calls) == ("failed", [])
+    assert "could not pull Bambuddy's spools" in caplog.text
+
+
+async def test_the_usage_rows_are_read_beside_a_type_that_pulls() -> None:
+    """#11521: a pull of tags only reads them when the start asks."""
+    api = FakeApi()
+    tags = Pulls(spools=False, weights=False, presets=False)
+    with respx.mock(assert_all_called=False) as router:
+        _bambuddy(router, usage=[USAGE])
+        await run_pull(api, _load, _start(pulls=tags))
+        assert api.names() == ["apply", "trays"]
+        api.calls.clear()
+        await run_pull(api, _load, _start(pulls=tags, usage=True))
+    assert api.names() == ["apply", "usage", "trays"]
+    assert api.body("apply").pulls == tags
 
 
 async def test_a_failed_catalog_read_is_sent_as_none() -> None:

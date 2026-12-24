@@ -5,7 +5,8 @@ package rotator
 // the rotation's own path (move), then tells core what came of each (POST
 // …/machines/{machine_id}/login-choice). It is one move: a later rate limit rotates the dir as any
 // other. A lock is core's to keep: it answers a locked machine's rotation with no login (LeaseAnswer.Locked),
-// and fleetd only looks again at once when the machine is unlocked.
+// or with one of the logins the machine is locked to (#11548), and fleetd only looks again at once when
+// the machine is unlocked or that set changed.
 
 import (
 	"context"
@@ -13,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"time"
 )
 
@@ -34,12 +36,13 @@ const (
 	choiceFailed   = "failed"
 )
 
-// LoginSay is a person's say over the machine's login: its lock, the number of its last choice, and
-// the login of a choice that fleetd did not run yet.
+// LoginSay is a person's say over the machine's login: its lock, the logins a locked machine still
+// rotates among, the number of its last choice, and the login of a choice that fleetd did not run yet.
 type LoginSay struct {
-	Locked bool    `json:"locked"`
-	Seq    int64   `json:"seq"`
-	Chosen *string `json:"chosen"`
+	Locked bool     `json:"locked"`
+	LockTo []string `json:"lock_to"`
+	Seq    int64    `json:"seq"`
+	Chosen *string  `json:"chosen"`
 }
 
 // ChoiceResult is what came of a choice in one config dir.
@@ -78,8 +81,13 @@ func (r *Rotator) hear(ctx context.Context, core RescanCore, say *LoginSay) {
 		// A core before #11537.
 		return
 	}
-	if r.locked && !say.Locked {
-		slog.Info("fleetd: a person unlocked this machine's login: fleetd rotates it again")
+	unlocked, among := r.locked && !say.Locked, len(say.LockTo) > 0 && !slices.Equal(r.lockTo, say.LockTo)
+	if unlocked || among {
+		if unlocked {
+			slog.Info("fleetd: a person unlocked this machine's login: fleetd rotates it again")
+		} else {
+			slog.Info("fleetd: a person locked this machine to a set of logins: core gives it only those", "logins", say.LockTo)
+		}
 		r.onLoop(ctx, func(ctx context.Context) {
 			for _, d := range r.dirs {
 				d.waitUntil, d.lastAttempt = time.Time{}, time.Time{}
@@ -87,10 +95,10 @@ func (r *Rotator) hear(ctx context.Context, core RescanCore, say *LoginSay) {
 			r.Step(ctx, r.rows)
 		})
 	}
-	if say.Locked && !r.locked {
+	if say.Locked && len(say.LockTo) == 0 && (!r.locked || len(r.lockTo) > 0) {
 		slog.Info("fleetd: a person locked this machine to its login: core gives it no other")
 	}
-	r.locked = say.Locked
+	r.locked, r.lockTo = say.Locked, say.LockTo
 	cc, ok := core.(ChoiceCore)
 	if say.Chosen == nil || !ok {
 		return

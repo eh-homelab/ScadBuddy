@@ -1,7 +1,7 @@
 import type { MachineLogin, MachineLogins, PoolLogin } from '../../api/fleetMachineLogins'
 import { formatLocalTime } from '../../lib/format'
 
-/** The rules of a machine's login on the Fleet page (#11537, #11538), apart from the page so they test alone. */
+/** The rules of a machine's login on the Fleet page (#11537, #11538, #11548), apart from the page so they test alone. */
 
 /** "Work …1a2b". */
 export const loginText = (login: PoolLogin | undefined) =>
@@ -18,26 +18,38 @@ export const otherUsers = (id: string, machine: MachineLogin, all: readonly Mach
 
 const until = (iso: string | null) => (iso ? ` until ${formatLocalTime(Date.parse(iso))}` : '')
 
-/** Why the machine cannot be moved to the login now, or null when it can. */
-export function whyNot(login: PoolLogin, machine: MachineLogin, all: readonly MachineLogin[]): string | null {
-  if (login.only_machine_id && login.only_machine_id !== machine.machine_id) {
-    const owner = all.find((other) => other.machine_id === login.only_machine_id)?.hostname
-    return owner ? `Only ${owner} uses it: it was captured there` : 'It was captured on another machine, and only that one uses it'
-  }
+/** Whether the login was captured on another machine: only that one may ever use it (#9063). */
+export const isElsewhere = (login: PoolLogin, machine: MachineLogin) => login.only_machine_id !== null && login.only_machine_id !== machine.machine_id
+
+/** Why the machine cannot be moved to a login of its own now, or null when it can. */
+export function whyNot(login: PoolLogin): string | null {
   if (login.state === 'disabled') return 'Disabled in Settings'
   if (login.state === 'cooling_down') return `At its usage limit${until(login.recovers_at)}`
   if (login.state !== 'ready') return 'ScadBuddy cannot read it'
   return null
 }
 
+/**
+ * The set a machine is locked to, from the login it is on or moves to (`on`) and the others that the
+ * person ticked. With no other ticked there is no set, and the machine does not rotate.
+ */
+export const lockSet = (on: readonly string[], ticked: readonly string[]) => {
+  const others = ticked.filter((id) => !on.includes(id))
+  return others.length === 0 ? [] : [...on, ...others]
+}
+
+export const sameSet = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((id) => b.includes(id))
+
 /** The machine's login that is at its usage limit, and what that means here. */
 export function limitNote(machine: MachineLogin, logins: readonly PoolLogin[]): string | null {
   const limited = loginsInUse(machine, logins).find((login) => login?.state === 'cooling_down')
   if (!limited) return null
   const what = `At its usage limit${until(limited.recovers_at)}.`
-  return machine.locked
-    ? `${what} This machine is locked, so its sessions wait. Unlock it or choose another login to go on now, or press Continue once the limit resets.`
-    : what
+  if (!machine.locked) return what
+  if (machine.lock_to.length === 0) return `${what} This machine is locked, so its sessions wait. Unlock it or choose another login to go on now, or press Continue once the limit resets.`
+  return machine.lock_to.some((id) => logins.find((login) => login.id === id)?.state === 'ready')
+    ? what
+    : `${what} None of the logins this machine is locked to is free, so its sessions wait. Unlock it or add another login to go on now, or press Continue once the limit resets.`
 }
 
 const PROBLEM: Record<string, string> = {

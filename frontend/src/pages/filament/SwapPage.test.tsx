@@ -1,11 +1,16 @@
-import { act, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
+import { Link, MemoryRouter, Route, Routes } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { archiveSpool, getLocation, getSpool, moveSpool, upsertLocation } from '../../api/filament'
+import { mockSignedIn } from '../../mocks/features/auth'
 import { L, LK, spoolId } from '../../mocks/features/filament/seed'
 import { resetMockState } from '../../mocks/handlers'
 import { server } from '../../mocks/server'
 import { installNdefStub } from '../../test/ndefStub'
+import { filamentLinks } from '../../lib/filamentLinks'
+import { signOut } from '../../lib/signIn'
 import { KINDS_WAIT_MS } from '../../lib/swapChain'
 import { renderPage } from '../../test/utils'
 import { SwapPage } from './SwapPage'
@@ -73,6 +78,8 @@ async function pickPlace(user: User, name: string) {
 }
 
 const logOf = () => screen.getByRole('list', { name: 'Moves done' })
+/** The log's row that reads `text`; its spool and place are links of their own (#11551). */
+const logged = (text: string) => within(logOf()).getByText((_, element) => element?.tagName === 'LI' && [...element.children].map((part) => part.textContent).join(' ') === text)
 
 describe('SwapPage (#7168)', () => {
   beforeEach(() => resetMockState())
@@ -87,9 +94,77 @@ describe('SwapPage (#7168)', () => {
     expect(await screen.findByRole('heading', { name: 'Where does it go?' })).toBeInTheDocument()
     await pickPlace(user, 'Dry box 1')
     await user.click(await screen.findByRole('button', { name: 'Move' }))
-    await waitFor(() => expect(within(logOf()).getByText('S-3 → Dry box 1')).toBeInTheDocument())
+    await waitFor(() => expect(logged('S-3 → Dry box 1')).toBeInTheDocument())
     expect(sent).toEqual([{ spool: spoolId(3), body: { location_id: L.DRY_BOX, if_occupied: 'refuse', expected_location_id: L.SHELF_A } }])
     expect(await screen.findByRole('heading', { name: 'Which spool?' })).toBeInTheDocument()
+  })
+
+  describe('the log links (#11551)', () => {
+    const openWithPages = () => {
+      const user = userEvent.setup()
+      render(
+        <MemoryRouter initialEntries={['/swap']}>
+          <Routes>
+            <Route path="/swap" element={<SwapPage />} />
+            <Route path="*" element={<Link to="/swap">Back to Swap</Link>} />
+          </Routes>
+        </MemoryRouter>,
+      )
+      return user
+    }
+
+    it('opens the spool and the place of a move, and is there on the way back', async () => {
+      const user = openWithPages()
+      await pickSpool(user, 'S-3')
+      await pickPlace(user, 'Dry box 1')
+      await user.click(await screen.findByRole('button', { name: 'Move' }))
+      await waitFor(() => expect(logged('S-3 → Dry box 1')).toBeInTheDocument())
+      expect(within(logOf()).getByRole('link', { name: 'Dry box 1' })).toHaveAttribute('href', filamentLinks.location(L.DRY_BOX))
+      const spool = within(logOf()).getByRole('link', { name: 'S-3' })
+      expect(spool).toHaveAttribute('href', filamentLinks.spool(spoolId(3)))
+      await user.click(spool)
+      await user.click(await screen.findByRole('link', { name: 'Back to Swap' }))
+      expect(await screen.findByRole('heading', { name: 'Which spool?' })).toBeInTheDocument()
+      expect(logged('S-3 → Dry box 1')).toBeInTheDocument()
+    })
+
+    it('starts empty after a sign-out with the page open, and stays so for the next person', async () => {
+      mockSignedIn()
+      const user = openWithPages()
+      await pickSpool(user, 'S-3')
+      await pickPlace(user, 'Dry box 1')
+      await user.click(await screen.findByRole('button', { name: 'Move' }))
+      await waitFor(() => expect(logged('S-3 → Dry box 1')).toBeInTheDocument())
+      await act(() => signOut())
+      expect(within(logOf()).queryAllByRole('listitem')).toHaveLength(0)
+      await user.click(await screen.findByRole('radio', { name: /^S-6\b/ }))
+      await pickPlace(user, 'Shelf A')
+      await user.click(await screen.findByRole('button', { name: 'Move' }))
+      await waitFor(() => expect(logged('S-6 → Shelf A')).toBeInTheDocument())
+      expect(within(logOf()).getAllByRole('listitem')).toHaveLength(1)
+    })
+
+    it('asks before a link leaves a swap that a spool still waits in', async () => {
+      await seedBoxes()
+      const user = openWithPages()
+      await pickSpool(user, 'S-3')
+      await pickPlace(user, 'Shelf A')
+      await user.click(await screen.findByRole('button', { name: 'Move' }))
+      await waitFor(() => expect(logged('S-3 → Shelf A')).toBeInTheDocument())
+      // The list to pick from by hand is still the way chosen.
+      await user.click(await screen.findByRole('radio', { name: /^S-6\b/ }))
+      await pickPlace(user, 'Dry box B')
+      await user.click(await screen.findByRole('button', { name: 'Move' }))
+      await user.click(await screen.findByRole('button', { name: 'Move S-9 first' }))
+      await user.click(within(logOf()).getByRole('link', { name: 'S-3' }))
+      const ask = await screen.findByRole('alertdialog', { name: 'Leave this swap?' })
+      expect(ask).toHaveTextContent('S-6 still waits for a move.')
+      await user.click(within(ask).getByRole('button', { name: 'Stay' }))
+      expect(screen.getByRole('heading', { name: 'Where does it go?' })).toBeInTheDocument()
+      await user.click(within(logOf()).getByRole('link', { name: 'S-3' }))
+      await user.click(await screen.findByRole('button', { name: 'Leave' }))
+      expect(await screen.findByRole('link', { name: 'Back to Swap' })).toBeInTheDocument()
+    })
   })
 
   it('sends null for a spool that was in no place', async () => {
@@ -98,7 +173,7 @@ describe('SwapPage (#7168)', () => {
     await pickSpool(user, 'S-6')
     await pickPlace(user, 'Shelf A')
     await user.click(await screen.findByRole('button', { name: 'Move' }))
-    await waitFor(() => expect(within(logOf()).getByText('S-6 → Shelf A')).toBeInTheDocument())
+    await waitFor(() => expect(logged('S-6 → Shelf A')).toBeInTheDocument())
     expect(sent).toEqual([{ spool: spoolId(6), body: { location_id: L.SHELF_A, if_occupied: 'refuse', expected_location_id: null } }])
   })
 
@@ -114,7 +189,7 @@ describe('SwapPage (#7168)', () => {
     const confirm = screen.getByRole('button', { name: 'Move S-3 to Workshop' })
     expect(sent).toHaveLength(1)
     await user.click(confirm)
-    await waitFor(() => expect(within(logOf()).getByText('S-3 → Workshop')).toBeInTheDocument())
+    await waitFor(() => expect(logged('S-3 → Workshop')).toBeInTheDocument())
     expect(sent.map((one) => one.body.expected_location_id)).toEqual([L.SHELF_A, L.DRY_BOX])
   })
 
@@ -140,7 +215,7 @@ describe('SwapPage (#7168)', () => {
     expect(await screen.findByText(/S-9 is in Dry box B/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Choose another place' })).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Archive S-9' }))
-    await waitFor(() => expect(within(logOf()).getByText('S-6 → Dry box B')).toBeInTheDocument())
+    await waitFor(() => expect(logged('S-6 → Dry box B')).toBeInTheDocument())
     expect(sent.at(-1)).toEqual({ spool: spoolId(6), body: { location_id: b, if_occupied: 'replace', expected_occupant_id: spoolId(9), expected_location_id: a } })
     expect((await getSpool(spoolId(9))).archived_at).not.toBeNull()
   })
@@ -157,8 +232,8 @@ describe('SwapPage (#7168)', () => {
     expect(screen.getByText(/S-6 waits for Dry box B/)).toBeInTheDocument()
     await pickPlace(user, 'Shelf A')
     await user.click(await screen.findByRole('button', { name: 'Move' }))
-    await waitFor(() => expect(within(logOf()).getByText('S-6 → Dry box B')).toBeInTheDocument())
-    expect(within(logOf()).getByText('S-9 → Shelf A')).toBeInTheDocument()
+    await waitFor(() => expect(logged('S-6 → Dry box B')).toBeInTheDocument())
+    expect(logged('S-9 → Shelf A')).toBeInTheDocument()
     expect(sent.slice(1)).toEqual([
       { spool: spoolId(9), body: { location_id: L.SHELF_A, if_occupied: 'refuse', expected_location_id: b } },
       { spool: spoolId(6), body: { location_id: b, if_occupied: 'refuse', expected_location_id: a } },
@@ -178,7 +253,7 @@ describe('SwapPage (#7168)', () => {
     const out = await screen.findByRole('button', { name: 'Take S-6 out first' })
     expect(sent).toHaveLength(2)
     await user.click(out)
-    await waitFor(() => expect(within(logOf()).getByText('S-6 → Dry box B')).toBeInTheDocument())
+    await waitFor(() => expect(logged('S-6 → Dry box B')).toBeInTheDocument())
     expect(sent.slice(2)).toEqual([
       { spool: spoolId(6), body: { location_id: null, if_occupied: 'refuse', expected_location_id: a } },
       { spool: spoolId(9), body: { location_id: a, if_occupied: 'refuse', expected_location_id: b } },
@@ -195,7 +270,7 @@ describe('SwapPage (#7168)', () => {
     await pickPlace(user, 'Dry box 1')
     await user.click(await screen.findByRole('button', { name: 'Move' }))
     await user.click(await screen.findByRole('button', { name: 'Try again' }))
-    await waitFor(() => expect(within(logOf()).getByText('S-3 → Dry box 1')).toBeInTheDocument())
+    await waitFor(() => expect(logged('S-3 → Dry box 1')).toBeInTheDocument())
     expect(sent).toHaveLength(2)
     expect(sent[1]).toEqual(sent[0])
   })
@@ -229,7 +304,7 @@ describe('SwapPage (#7168)', () => {
     await user.click(await screen.findByRole('button', { name: 'Move' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('ScadBuddy could not reach its server')
     await user.click(screen.getByRole('button', { name: 'Try again' }))
-    await waitFor(() => expect(within(logOf()).getByText('S-3 → Dry box 1')).toBeInTheDocument())
+    await waitFor(() => expect(logged('S-3 → Dry box 1')).toBeInTheDocument())
     expect(sent).toHaveLength(2)
     expect(sent[1]).toEqual(sent[0])
   })
@@ -249,7 +324,7 @@ describe('SwapPage (#7168)', () => {
     expect(screen.getAllByText('S-9 was archived.')).toHaveLength(1)
     expect(sent).toHaveLength(1)
     await user.click(confirm)
-    await waitFor(() => expect(within(logOf()).getByText('S-6 → Dry box B')).toBeInTheDocument())
+    await waitFor(() => expect(logged('S-6 → Dry box B')).toBeInTheDocument())
     expect(sent.at(-1)?.body).toMatchObject({ location_id: b, if_occupied: 'refuse' })
   })
 
@@ -269,9 +344,9 @@ describe('SwapPage (#7168)', () => {
     conflictOnce()
     await user.click(archive)
     await user.click(await screen.findByRole('button', { name: 'Try again' }))
-    await waitFor(() => expect(within(logOf()).getByText('S-6 → Dry box B')).toBeInTheDocument())
-    expect(within(logOf()).getByText('S-3 archived')).toBeInTheDocument()
-    expect(within(logOf()).getByText('S-9 → Dry box C')).toBeInTheDocument()
+    await waitFor(() => expect(logged('S-6 → Dry box B')).toBeInTheDocument())
+    expect(logged('S-3 archived')).toBeInTheDocument()
+    expect(logged('S-9 → Dry box C')).toBeInTheDocument()
     expect(sent.slice(-2)).toEqual([
       { spool: spoolId(9), body: { location_id: c.id, if_occupied: 'replace', expected_occupant_id: spoolId(3), expected_location_id: b } },
       { spool: spoolId(6), body: { location_id: b, if_occupied: 'refuse', expected_location_id: a } },
@@ -289,7 +364,7 @@ describe('SwapPage (#7168)', () => {
     const confirm = screen.getByRole('button', { name: 'Move S-9 to Dry box A' })
     expect(sent).toHaveLength(1)
     await user.click(confirm)
-    await waitFor(() => expect(within(logOf()).getByText('S-6 → Dry box B')).toBeInTheDocument())
+    await waitFor(() => expect(logged('S-6 → Dry box B')).toBeInTheDocument())
     expect(sent.slice(1)).toEqual([
       { spool: spoolId(9), body: { location_id: a, if_occupied: 'refuse', expected_location_id: b } },
       { spool: spoolId(6), body: { location_id: b, if_occupied: 'refuse', expected_location_id: L.SHELF_A } },
@@ -307,7 +382,7 @@ describe('SwapPage (#7168)', () => {
     expect(screen.getAllByText('S-6 was archived.')).toHaveLength(1)
     expect(screen.queryByRole('list', { name: 'Waiting moves' })).toBeNull()
     await user.click(confirm)
-    await waitFor(() => expect(within(logOf()).getByText('S-9 → Dry box A')).toBeInTheDocument())
+    await waitFor(() => expect(logged('S-9 → Dry box A')).toBeInTheDocument())
     expect(sent.slice(1)).toEqual([{ spool: spoolId(9), body: { location_id: a, if_occupied: 'refuse', expected_location_id: b } }])
     // S-9 went into Dry box A, so its box's place is asked first (#11263).
     await screen.findByRole('heading', { name: 'Where does the dry box go?' })
@@ -367,9 +442,9 @@ describe('SwapPage (#7168)', () => {
     expect(screen.getByText(/in Dry box A/)).toBeInTheDocument()
     await pickPlace(user, 'Shelf A')
     await user.click(await screen.findByRole('button', { name: 'Move' }))
-    await waitFor(() => expect(within(logOf()).getByText('S-6 → Dry box B')).toBeInTheDocument())
-    expect(within(logOf()).getByText('S-6 → Shelf A')).toBeInTheDocument()
-    expect(within(logOf()).getByText('S-9 → Dry box A')).toBeInTheDocument()
+    await waitFor(() => expect(logged('S-6 → Dry box B')).toBeInTheDocument())
+    expect(logged('S-6 → Shelf A')).toBeInTheDocument()
+    expect(logged('S-9 → Dry box A')).toBeInTheDocument()
     expect(sent).toEqual([
       { spool: spoolId(6), body: { location_id: L.SHELF_A, if_occupied: 'refuse', expected_location_id: a } },
       { spool: spoolId(9), body: { location_id: a, if_occupied: 'refuse', expected_location_id: b } },
@@ -406,7 +481,7 @@ describe('SwapPage (#7168)', () => {
     const sent = moves()
     await user.click(screen.getByRole('button', { name: 'Try again' }))
     expect(await screen.findByText('S-3 is already in Dry box 1.')).toBeInTheDocument()
-    expect(within(logOf()).getByText('S-3 → Dry box 1')).toBeInTheDocument()
+    expect(logged('S-3 → Dry box 1')).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Which spool?' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Move S-3 to Dry box 1' })).toBeNull()
     expect(sent).toHaveLength(1)
@@ -422,8 +497,8 @@ describe('SwapPage (#7168)', () => {
     await moveSpool(spoolId(6), null)
     const sent = moves()
     await user.click(screen.getByRole('button', { name: 'Try again' }))
-    await waitFor(() => expect(within(logOf()).getByText('S-6 → Dry box B')).toBeInTheDocument())
-    expect(within(logOf()).getByText('S-6 → no place')).toBeInTheDocument()
+    await waitFor(() => expect(logged('S-6 → Dry box B')).toBeInTheDocument())
+    expect(logged('S-6 → no place')).toBeInTheDocument()
     expect(sent.slice(1)).toEqual([
       { spool: spoolId(9), body: { location_id: a, if_occupied: 'refuse', expected_location_id: b } },
       { spool: spoolId(6), body: { location_id: b, if_occupied: 'refuse', expected_location_id: null } },
@@ -476,7 +551,7 @@ describe('SwapPage (#7168)', () => {
       await pickSpool(user, 'S-6')
       await pickPlace(user, 'Dry box C')
       await user.click(await screen.findByRole('button', { name: 'Move' }))
-      await waitFor(() => expect(within(logOf()).getByText('S-6 → Dry box C')).toBeInTheDocument())
+      await waitFor(() => expect(logged('S-6 → Dry box C')).toBeInTheDocument())
       return c
     }
 
@@ -498,7 +573,7 @@ describe('SwapPage (#7168)', () => {
       expect(await screen.findByRole('heading', { name: 'Which spool?' })).toBeInTheDocument()
       expect(sent).toEqual([{ parent_id: L.SHELF_A }])
       const moved = await getLocation(c.id)
-      expect(within(logOf()).getByText(`${moved.code} Dry box C → Shelf A`)).toBeInTheDocument()
+      expect(logged(`${moved.code} Dry box C → Shelf A`)).toBeInTheDocument()
       expect(moved.parent_id).toBe(L.SHELF_A)
     })
 
@@ -677,7 +752,7 @@ describe('SwapPage (#7168)', () => {
       await user.click(await screen.findByRole('button', { name: 'Move S-9 first' }))
       await pickPlace(user, 'Dry box C')
       await user.click(await screen.findByRole('button', { name: 'Move' }))
-      await waitFor(() => expect(within(logOf()).getByText('S-6 → Dry box B')).toBeInTheDocument())
+      await waitFor(() => expect(logged('S-6 → Dry box B')).toBeInTheDocument())
       // S-9 went into Dry box C first, then S-6 into Dry box B.
       await screen.findByRole('heading', { name: 'Where does the dry box go?' })
       expect(await screen.findByText(/^L-\d+ Dry box C$/)).toBeInTheDocument()
@@ -703,7 +778,7 @@ describe('SwapPage (#7168)', () => {
       await chainThroughC(user)
       await archiveSpool(spoolId(6))
       await user.click(await screen.findByRole('button', { name: 'Move' }))
-      await waitFor(() => expect(within(logOf()).getByText('S-9 → Dry box C')).toBeInTheDocument())
+      await waitFor(() => expect(logged('S-9 → Dry box C')).toBeInTheDocument())
       await screen.findByRole('heading', { name: 'Where does the dry box go?' })
       expect(screen.getByText('S-6 was archived.')).toBeInTheDocument()
       expect(await screen.findByText(/^L-\d+ Dry box C$/)).toBeInTheDocument()
@@ -720,7 +795,7 @@ describe('SwapPage (#7168)', () => {
         ),
       )
       await user.click(await screen.findByRole('button', { name: 'Move' }))
-      await waitFor(() => expect(within(logOf()).getByText('S-9 → Dry box C')).toBeInTheDocument())
+      await waitFor(() => expect(logged('S-9 → Dry box C')).toBeInTheDocument())
       await user.click(await screen.findByRole('button', { name: 'Choose another place' }))
       await user.click(await screen.findByRole('button', { name: 'Change spool' }))
       await screen.findByRole('heading', { name: 'Where does the dry box go?' })

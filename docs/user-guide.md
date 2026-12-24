@@ -1014,9 +1014,12 @@ changed. A card with more than eight tools has a **Filter**.
   both off. Set each tool's access, then turn the card's **Enabled** switch on. Claude
   never sees the endpoint's address or secret.
 - **Hindsight memory**. With a plugin named `hindsight` enabled, the assistant recalls
-  memories against each message you send. **Recall query limit (characters)** is how
-  much of the message it sends as the query: the first 800 characters by default, as
-  the Claude Code Hindsight plugin does (`recallMaxQueryChars`), or all of it at 0. The
-  bank has its own limit in tokens (`HINDSIGHT_API_RECALL_MAX_QUERY_TOKENS` on the
-  Hindsight server, 500 by default); a query it still finds too long is retried once,
-  shorter. A change applies from your next message.
+  memories against each message you send and adds the closest ones to it. Turn **Add
+  memories to my messages** off to stop that: your conversations are still saved to
+  memory, and the assistant can still search it with the plugin's tools. **Recall query
+  limit (characters)** is how much of the message it sends as the query: the first 800
+  characters by default, as the Claude Code Hindsight plugin does (`recallMaxQueryChars`),
+  or all of it at 0. The bank has its own limit in tokens
+  (`HINDSIGHT_API_RECALL_MAX_QUERY_TOKENS` on the Hindsight server, 500 by default); a
+  query it still finds too long is retried once, shorter. A change to either applies from
+  your next message.

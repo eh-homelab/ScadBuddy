@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { tiersUpTo } from '../src/auth/principal.js'
 import { decide } from '../src/harness/permissions.js'
@@ -43,6 +44,17 @@ describe('the untrusted-data envelope', () => {
     const inner = (JSON.parse(wrapped) as Record<string, { content: unknown }>)[UNTRUSTED_KEY]!.content
     expect(inner).toEqual({ slug: 'k', description: INJECTED })
     expect(JSON.parse(unwrapUntrusted(wrapped))).toEqual({ slug: 'k', description: INJECTED })
+  })
+
+  // The flows' scripts read this shape (`tool(name, args)`), and the backend's tests answer with it (#11558).
+  it("matches the envelopes the backend's flow tests answer with", () => {
+    const { cases } = JSON.parse(
+      readFileSync(`${import.meta.dirname}/../../test-fixtures/flows/tool-answer-envelopes.json`, 'utf8'),
+    ) as { cases: { text: string; content: unknown }[] }
+    expect(cases.length).toBeGreaterThan(0)
+    for (const { text: answer, content } of cases) {
+      expect(JSON.parse(wrapUntrustedText('t', 's', answer))).toEqual({ [UNTRUSTED_KEY]: { tool: 't', source: 's', content } })
+    }
   })
 
   it('puts a provenance preamble before each image, audio and blob; wraps embedded text; leaves links', () => {

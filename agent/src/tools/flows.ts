@@ -151,7 +151,8 @@ export const flowTools: Tool[] = [
       'its answer (skills a list, maybe empty; with a JSON Schema the JSON value it answered, else its text; the schema cannot use pattern, patternProperties, propertyNames, format regex, $dynamicRef, $recursiveRef, or a $ref other than #, #/$defs/<name> or #/definitions/<name>), and ' +
       '`ask_session(session_id, message, images=None)` sends to a durable session the starter owns and returns its answer; ' +
       "a session's own outward calls wait for approval in its chat. `tool(name, args)` calls a tool as the " +
-      "run's starter and returns its text: one of ScadBuddy's, or an enabled plugin's or http_request named " +
+      "run's starter and returns its text (JSON, `{untrusted_data: {tool, source, content}}`, `content` the answer " +
+      "already parsed when it is a JSON object or array, else its text): one of ScadBuddy's, or an enabled plugin's or http_request named " +
       '`<server>__<tool>` (e.g. `scadbuddy_http__http_request`); an outward one waits for approval. ' +
       '`tool_result(name, args)` returns {text, images}, each image a pointer {name, mediaType, bytes} kept with ' +
       'the run (never its bytes), which `agent` and `ask_session` send to a session as `images`, and a ' +
