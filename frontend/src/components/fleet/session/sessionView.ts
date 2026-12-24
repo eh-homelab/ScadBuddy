@@ -125,8 +125,26 @@ export function isTextFile(file: Pick<SessionFile, 'path' | 'media_type'>): bool
 /** Whether the page shows a file as a picture. */
 export const isImageFile = (file: Pick<SessionFile, 'media_type'>) => /^image\/(?:png|jpeg|gif|webp)$/.test(file.media_type)
 
-/** Whether the file is in a `node_modules` dir: an installed package's, not the session's own. */
-export const isPackageFile = (file: Pick<SessionFile, 'path'>) => file.path.split('/').slice(0, -1).includes('node_modules')
+const PACKAGE_DIRS = new Set(['node_modules', 'site-packages', '__pycache__'])
+
+/**
+ * The files that a tool can make again, by path: those in a `PACKAGE_DIRS` dir, a cache (a dir with a `CACHEDIR.TAG`) or a
+ * cargo `target`. fleetd's `tools/go/fleetd/internal/discover/checkout.go` leaves the same dirs out (#11595). A person's
+ * own uploads stay, but for a `node_modules`.
+ */
+export function madeAgain(files: readonly Pick<SessionFile, 'path'>[]): Set<string> {
+  const caches = new Set<string>()
+  for (const { path } of files) {
+    const dir = path.slice(0, path.lastIndexOf('/'))
+    if (dir.includes('/') && (path.endsWith('/CACHEDIR.TAG') || path.endsWith('/target/.rustc_info.json'))) caches.add(dir)
+  }
+  const isMadeAgain = (path: string) => {
+    const dirs = path.split('/').slice(0, -1)
+    if (dirs[0] === 'uploads') return dirs.includes('node_modules')
+    return dirs.some((name, i) => PACKAGE_DIRS.has(name) || caches.has(dirs.slice(0, i + 1).join('/')))
+  }
+  return new Set(files.map((file) => file.path).filter(isMadeAgain))
+}
 
 /** A size in bytes, for people. */
 export function sizeText(bytes: number): string {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { SessionEvent } from '../../../api/fleetSession'
-import { githubRepo, groupTouches, isPackageFile, isTextFile, lineDiff, threadOf } from './sessionView'
+import { githubRepo, groupTouches, isTextFile, lineDiff, madeAgain, threadOf } from './sessionView'
 
 describe('githubRepo', () => {
   it('reads owner/repo from each form of a GitHub remote', () => {
@@ -79,11 +79,38 @@ describe('isTextFile', () => {
   })
 })
 
-describe('isPackageFile', () => {
-  it('is a file under a node_modules dir at any depth', () => {
-    expect(isPackageFile({ path: 'scratchpad/node_modules/left-pad/index.js' })).toBe(true)
-    expect(isPackageFile({ path: 'scratchpad/app/node_modules/x.js' })).toBe(true)
-    expect(isPackageFile({ path: 'scratchpad/node_modules' })).toBe(false)
-    expect(isPackageFile({ path: 'scratchpad/my_node_modules/x.js' })).toBe(false)
+describe('madeAgain', () => {
+  const kept = (...paths: string[]) => {
+    const left = madeAgain(paths.map((path) => ({ path })))
+    return paths.filter((path) => !left.has(path))
+  }
+
+  it('is a file under a package dir at any depth', () => {
+    expect(
+      kept(
+        'scratchpad/node_modules/left-pad/index.js',
+        'scratchpad/venv/lib/site-packages/x.py',
+        'scratchpad/__pycache__/x.pyc',
+        'scratchpad/node_modules',
+        'scratchpad/my_node_modules/x.js',
+      ),
+    ).toEqual(['scratchpad/node_modules', 'scratchpad/my_node_modules/x.js'])
+  })
+
+  it('is a file in a cache or a cargo target, but never the whole scratchpad', () => {
+    expect(
+      kept(
+        'scratchpad/CACHEDIR.TAG',
+        'scratchpad/out/CACHEDIR.TAG',
+        'scratchpad/out/debug/app',
+        'scratchpad/rs/target/.rustc_info.json',
+        'scratchpad/rs/target/debug/app',
+        'scratchpad/rs/main.rs',
+      ),
+    ).toEqual(['scratchpad/CACHEDIR.TAG', 'scratchpad/rs/main.rs'])
+  })
+
+  it("keeps a person's uploads, but for node_modules", () => {
+    expect(kept('uploads/c/CACHEDIR.TAG', 'uploads/c/x', 'uploads/c/node_modules/x.js')).toEqual(['uploads/c/CACHEDIR.TAG', 'uploads/c/x'])
   })
 })

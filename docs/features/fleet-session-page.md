@@ -94,7 +94,10 @@ stays readable, and it is no longer archived once it runs again.
 Archiving asks the machine's fleetd to send the session's unsent files before the other ended
 sessions' ([#11410](https://github.com/eh-homelab/ScadBuddy/issues/11410)). Beside the mark, both
 pages say where the files are (`frontend/src/components/fleet/PushNote.tsx`): all in ScadBuddy,
-being sent, some still only on the machine, or not confirmed, as for a machine that is off. The
+being sent, some not confirmed yet, or none confirmed, as for a machine that is off. A refresh or an
+archive makes fleetd compare every file with ScadBuddy's again, and a file it has not compared yet is not
+confirmed, also when ScadBuddy has it. fleetd counts only the files it uploads: `tools/go/fleetd/README.md`, "What
+it uploads", says what it leaves out. The
 mark does not wait for the push. The Fleet page also counts the archived sessions whose files are
 late (`pushSlow` in `tools/go/core/internal/fleet/archive_push.go`).
 

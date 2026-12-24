@@ -275,7 +275,20 @@ Paths are relative to the session, as core keeps them (core's README, "A session
 | `scratchpad/…`, `tasks/…` | `<tmp root>/<project slug>/<session>/scratchpad/` and `tasks/` |
 
 It never uploads `<config dir>/file-history/`, or a dir named `node_modules` in a walked dir, at
-any depth: installed packages are not the session's own files. In the walked dirs it follows no symlink and
+any depth: installed packages are not the session's own files. In `scratchpad/` and `tasks/` it also leaves out
+what can be had again (#11595, `internal/discover/checkout.go`), and counts none of it as unsent:
+
+- a dir named `site-packages` or `__pycache__`;
+- a dir with a valid `CACHEDIR.TAG`, which cargo, uv, pytest and other tools write in their caches and build
+  output, and a dir named `target` with cargo's `.rustc_info.json`. The tag is not looked at in `scratchpad/`
+  and `tasks/` themselves;
+- in a git checkout or worktree, a file whose content is the content its path has in a commit that is on a remote
+  (a remote-tracking ref) on another machine. A file that is changed, staged, new, ignored, or committed and
+  not pushed is uploaded, and so is `.git`. fleetd reads that again when the checkout's `HEAD` or index changes, and
+  after an hour, so a file can stay listed for up to an hour after a push. A copy of a repo without its `.git` is
+  uploaded whole, because nothing says what the session changed in it.
+
+What was uploaded before stays in core. In the walked dirs it follows no symlink and
 reads nothing outside the dir, at most 8 levels deep. A walked dir (`uploads/<session>`,
 `scratchpad`, `tasks`) and each dir above it under `<config dir>/uploads/` or the tmp root
 (`uploads/` itself, `<project slug>`, `<session>`) must be a dir and not a symlink, or it

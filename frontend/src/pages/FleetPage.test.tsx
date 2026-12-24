@@ -1349,7 +1349,7 @@ it('says where the files of an archived session are, and counts the ones that ar
 
   answerPush(session, 5, 2)
   await user.click(refresh)
-  expect(await within(archived).findByText(`2 of 5 files are still only on ${LAPTOP.hostname}`)).toBeInTheDocument()
+  expect(await within(archived).findByText(`2 of 5 files are not confirmed in ScadBuddy yet, so they may be only on ${LAPTOP.hostname}`)).toBeInTheDocument()
   answerPush(session, 5, 0)
   await user.click(refresh)
   expect(await within(archived).findByText('All 5 files are in ScadBuddy')).toBeInTheDocument()

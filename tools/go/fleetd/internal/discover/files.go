@@ -67,8 +67,8 @@ const (
 	tailMax = 64 << 10
 	// walkDepth bounds a scratchpad's, task dir's or upload dir's depth.
 	walkDepth = 8
-	// packagesDir is the dir a package manager installs a project's packages in: a walk leaves
-	// it out at any depth, since the packages can be installed again and are not the session's.
+	// packagesDir is the dir npm installs a project's packages in: a walk leaves it out at any
+	// depth, since the packages can be installed again and are not the session's.
 	packagesDir = "node_modules"
 	// DefaultFullEvery is how often a scan reads every session under projects/, not only
 	// the live ones (about a second on a machine of some thousands of sessions, measured
@@ -132,6 +132,8 @@ type Scanner struct {
 	fullNext   atomic.Bool
 	// live is where the files are of each session that was live at the last scan.
 	live map[string]place
+	// checkouts are the git checkouts of the last scans, by dir (checkout.go).
+	checkouts map[string]*checkout
 }
 
 // NewScanner is a Scanner of o.
@@ -143,7 +145,7 @@ func NewScanner(o Options) *Scanner {
 		o.FullEvery = DefaultFullEvery
 	}
 	return &Scanner{o: o, heads: map[string]head{}, hist: map[string]*history{}, skipped: map[string]bool{},
-		now: time.Now, places: map[string]place{}, unsendable: map[string]int{}}
+		now: time.Now, places: map[string]place{}, unsendable: map[string]int{}, checkouts: map[string]*checkout{}}
 }
 
 // FullNext makes the next Scan a full one. It is safe beside a running Scan.
@@ -175,10 +177,10 @@ func (s *Scanner) Scan(ctx context.Context) Result {
 	live := Scan(ctx, s.o)
 	now := s.now()
 	if s.fullNext.Swap(false) || s.lastFull.IsZero() || now.Sub(s.lastFull) >= s.o.FullEvery {
-		s.full()
+		s.full(ctx, now)
 		s.lastFull = now
 	} else {
-		s.justEnded(live)
+		s.justEnded(ctx, live)
 	}
 	s.live = make(map[string]place, len(live))
 	liveIDs := make(map[string]bool, len(live))
@@ -218,7 +220,7 @@ func (s *Scanner) Scan(ctx context.Context) Result {
 		liveIDs[r.SessionID] = true
 		s.live[r.SessionID] = p
 		liveRows = append(liveRows, r)
-		files = append(files, s.files(r.SessionID, true, p)...)
+		files = append(files, s.files(ctx, r.SessionID, true, p)...)
 	}
 	unsendable := maps.Clone(s.unsendable)
 	for _, dir := range s.o.ConfigDirs {
@@ -355,7 +357,7 @@ func endedRow(id string, p place, h head) Row {
 // justEnded reads the sessions that were live at the last scan and are not in live again, as
 // ended ones. The last full scan is from before their end: it
 // has their files as they were then, and no row of a session that began after it.
-func (s *Scanner) justEnded(live []Row) {
+func (s *Scanner) justEnded(ctx context.Context, live []Row) {
 	was := s.live
 	for _, r := range live {
 		delete(was, r.SessionID)
@@ -369,7 +371,7 @@ func (s *Scanner) justEnded(live []Row) {
 		}
 		s.places[id] = p
 		rows = append(rows, endedRow(id, p, s.head(p.transcript, st)))
-		files = append(files, s.files(id, false, p)...)
+		files = append(files, s.files(ctx, id, false, p)...)
 	}
 	if len(rows) == 0 {
 		return
@@ -392,7 +394,7 @@ func (s *Scanner) justEnded(live []Row) {
 // full reads every session under projects/ and keeps the ended ones' rows and files. A
 // session that is live now is kept too: when it ends before the next full scan, it has no
 // row until then.
-func (s *Scanner) full() {
+func (s *Scanner) full(ctx context.Context, now time.Time) {
 	clear(s.unsendable)
 	places := map[string]place{}
 	ended := map[string]Row{}
@@ -444,15 +446,18 @@ func (s *Scanner) full() {
 	slices.SortFunc(rows, func(a, b Row) int { return strings.Compare(a.SessionID, b.SessionID) })
 	var files []File
 	for _, r := range rows {
-		files = append(files, s.files(r.SessionID, false, places[r.SessionID])...)
+		files = append(files, s.files(ctx, r.SessionID, false, places[r.SessionID])...)
 	}
 	slices.SortStableFunc(files, byFile)
 	s.places, s.endedRows, s.endedFiles = places, rows, slices.Clip(files)
+	if ctx.Err() == nil {
+		maps.DeleteFunc(s.checkouts, func(_ string, c *checkout) bool { return c.used.Before(now) })
+	}
 }
 
 // files is a session's transcript, its subagents' transcripts, its uploads, and its
 // scratchpad and task outputs.
-func (s *Scanner) files(id string, live bool, p place) []File {
+func (s *Scanner) files(ctx context.Context, id string, live bool, p place) []File {
 	delete(s.unsendable, id)
 	var out []File
 	if p.transcript != "" {
@@ -473,21 +478,22 @@ func (s *Scanner) files(id string, live bool, p place) []File {
 		}
 	}
 	if uploads := filepath.Join(p.dir, "uploads"); p.dir != "" && isDir(uploads) {
-		out = append(out, s.walk(id, live, uploads, filepath.Join(uploads, id), "uploads")...)
+		out = append(out, s.walk(ctx, id, live, uploads, filepath.Join(uploads, id), "uploads")...)
 	}
 	if p.tmp != "" && s.tmpOK() && isDir(filepath.Dir(p.tmp)) && isDir(p.tmp) {
-		out = append(out, s.walk(id, live, s.o.TmpRoot, filepath.Join(p.tmp, "scratchpad"), "scratchpad")...)
-		out = append(out, s.walk(id, live, s.o.TmpRoot, filepath.Join(p.tmp, "tasks"), "tasks")...)
+		out = append(out, s.walk(ctx, id, live, s.o.TmpRoot, filepath.Join(p.tmp, "scratchpad"), "scratchpad")...)
+		out = append(out, s.walk(ctx, id, live, s.o.TmpRoot, filepath.Join(p.tmp, "tasks"), "tasks")...)
 	}
 	return out
 }
 
 // walk is the regular files under root, as <prefix>/<relative path>: root must be a dir and
 // not a symlink, no symlink under it is followed, nothing outside it is read, and a name core
-// would refuse and a file past FileMax are skipped. A packagesDir is left out and not counted as
-// unsendable. base is the checked dir above root from
+// would refuse and a file past FileMax are skipped. What can be had again (checkout.go) is left out
+// and not counted as unsendable: in a scratchpad or task dir the packageDirs, build output, caches and a
+// checkout's files that a remote has, in an upload dir a packagesDir. base is the checked dir above root from
 // which Open opens each file without following a symlink.
-func (s *Scanner) walk(id string, live bool, base, root, prefix string) []File {
+func (s *Scanner) walk(ctx context.Context, id string, live bool, base, root, prefix string) []File {
 	var out []File
 	if !isDir(root) {
 		return nil
@@ -496,15 +502,36 @@ func (s *Scanner) walk(id string, live bool, base, root, prefix string) []File {
 		s.skip(path, why)
 		s.unsendable[id]++
 	}
-	var visit func(dir, rel string, depth int)
-	visit = func(dir, rel string, depth int) {
+	leave := packageDirs
+	given := prefix == "uploads"
+	if given {
+		leave = packageDirs[:1]
+	}
+	// repo is the checkout that dir is in, if any, and top is the rel of its top.
+	var visit func(dir, rel string, depth int, repo *checkout, top string)
+	visit = func(dir, rel string, depth int, repo *checkout, top string) {
 		entries, err := os.ReadDir(dir)
 		if err != nil {
 			return
 		}
+		if !given {
+			// Never the root: a build that writes there leaves the session's own files beside its output.
+			if depth > 0 && madeAgain(dir, entries) {
+				return
+			}
+			if slices.ContainsFunc(entries, func(e os.DirEntry) bool { return e.Name() == ".git" }) {
+				repo, top = s.checkoutAt(ctx, dir), rel
+			}
+		}
 		for _, e := range entries {
 			name := e.Name()
 			path := filepath.Join(dir, name)
+			in := strings.TrimPrefix(strings.TrimPrefix(rel, top)+"/"+name, "/")
+			if repo != nil && e.Type().IsRegular() {
+				if st, err := e.Info(); err == nil && repo.has(in, st) {
+					continue
+				}
+			}
 			if !segment.MatchString(name) || strings.HasSuffix(name, " ") || name == "." || name == ".." {
 				unsendable(path, "its name has a character core does not keep")
 				continue
@@ -517,12 +544,12 @@ func (s *Scanner) walk(id string, live bool, base, root, prefix string) []File {
 			case st.Mode()&os.ModeSymlink != 0:
 				continue
 			case st.IsDir():
-				if name == packagesDir {
+				if slices.Contains(leave, name) {
 					continue
 				}
 				if depth < walkDepth {
-					visit(path, rel+"/"+name, depth+1)
-				} else {
+					visit(path, rel+"/"+name, depth+1, repo, top)
+				} else if repo == nil || !repo.hasAll(path, in) {
 					unsendable(path, "its dir is too deep")
 				}
 			case st.Mode().IsRegular():
@@ -543,7 +570,7 @@ func (s *Scanner) walk(id string, live bool, base, root, prefix string) []File {
 			}
 		}
 	}
-	visit(root, "", 0)
+	visit(root, "", 0, nil, "")
 	return out
 }
 

@@ -151,7 +151,7 @@ it('counts the installed packages an older fleetd uploaded, and does not list th
   addFleetSessionFile('scratchpad/node_modules/left-pad/index.js')
   const { user } = open()
   await user.click(await screen.findByRole('tab', { name: 'Files' }))
-  expect(await screen.findByText('2 files in node_modules are stored and not listed.')).toBeInTheDocument()
+  expect(await screen.findByText('2 files of installed packages or build output are stored and not listed.')).toBeInTheDocument()
   const files = screen.getByRole('list', { name: 'Session files' })
   expect(within(files).getByRole('button', { name: /scratchpad\/plan\.md/ })).toBeInTheDocument()
   expect(within(files).queryByRole('button', { name: /node_modules/ })).not.toBeInTheDocument()

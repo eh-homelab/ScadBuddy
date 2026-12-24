@@ -4,23 +4,24 @@ import { formatFullTime, timeAgo } from '../../../lib/format'
 import { BlobDownload } from '../../BlobDownload'
 import { Spinner } from '../../ui/spinner'
 import { cn } from '@/lib/utils'
-import { isImageFile, isPackageFile, isTextFile, sizeText } from './sessionView'
+import { isImageFile, isTextFile, madeAgain, sizeText } from './sessionView'
 
 /**
  * #9414 — the files beside the session's transcript (pasted uploads, pastes, scratchpad and task
  * outputs), as fleetd uploaded them. A text file shows as text (its first `TEXT_SHOWN_MAX` bytes),
- * a picture as a picture; any file downloads. A file's bytes are not redacted. Files in a `node_modules`
- * (`isPackageFile`), which an older fleetd uploaded, are counted and not listed.
+ * a picture as a picture; any file downloads. A file's bytes are not redacted. Installed packages
+ * and build output (`madeAgain`), which an older fleetd uploaded, are counted and not listed.
  */
 export function SessionFiles({ sessionId, files }: { sessionId: string; files: SessionFile[] }) {
   const uploaded = files.filter((file) => file.kind === 'file')
-  const side = uploaded.filter((file) => !isPackageFile(file))
+  const left = madeAgain(files)
+  const side = uploaded.filter((file) => !left.has(file.path))
   const packages = uploaded.length - side.length
   return (
     <div className="flex flex-col gap-3">
       {packages > 0 && (
         <p className="text-xs text-muted-foreground">
-          {packages === 1 ? '1 file in node_modules is' : `${packages} files in node_modules are`} stored and not listed.
+          {packages === 1 ? '1 file of installed packages or build output is' : `${packages} files of installed packages or build output are`} stored and not listed.
         </p>
       )}
       {side.length > 0 ? (
