@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useState, type ReactNode } from 'react'
+import { Suspense, lazy, useCallback, useRef, useState, type ReactNode } from 'react'
 import { ApiError } from '../../api/client'
 import { getSpool, type Spool } from '../../api/filament'
 import type { BoxOffer } from '../../api/spoolOffers'
@@ -14,7 +14,7 @@ const HomeReturnDialog = lazy(async () => ({ default: (await import('./HomeRetur
  * fresh poll; a done move reads the list again.
  *
  * #11554: `openOffer` opens it on an offer's box with the offered spool filled in, once that spool
- * is read.
+ * is read. An offer that is still read when the person opens another is dropped.
  */
 export function useHomeReturnDialog(refresh: () => void): {
   open: (spool: Spool, onDone?: () => void) => void
@@ -22,6 +22,8 @@ export function useHomeReturnDialog(refresh: () => void): {
   dialog: ReactNode
 } {
   const [opened, setOpened] = useState<{ spool: Spool; offer?: BoxOffer; after?: (() => void) | undefined } | null>(null)
+  /** Counts what the person opened: a read that is not the last one's opens nothing. */
+  const asked = useRef(0)
   const close = useCallback((open: boolean) => {
     if (!open) setOpened(null)
   }, [])
@@ -43,6 +45,7 @@ export function useHomeReturnDialog(refresh: () => void): {
   )
   const open = useCallback(
     (spool: Spool, after?: () => void) => {
+      asked.current += 1
       setOpened({ spool, after })
       refresh()
     },
@@ -50,10 +53,15 @@ export function useHomeReturnDialog(refresh: () => void): {
   )
   const openOffer = useCallback(
     (offer: BoxOffer) => {
+      const mine = ++asked.current
       getSpool(offer.spool.id).then(
-        (spool) => setOpened({ spool, offer }),
-        (cause: unknown) =>
-          toast({ title: `${offer.spool.code} could not be read`, detail: cause instanceof ApiError ? cause.detail : 'The server could not be reached. Try again.' }),
+        (spool) => {
+          if (asked.current === mine) setOpened({ spool, offer })
+        },
+        (cause: unknown) => {
+          if (asked.current !== mine) return
+          toast({ title: `${offer.spool.code} could not be read`, detail: cause instanceof ApiError ? cause.detail : 'The server could not be reached. Try again.' })
+        },
       )
       refresh()
     },

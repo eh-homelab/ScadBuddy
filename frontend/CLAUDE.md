@@ -545,7 +545,7 @@ same way, `vite.config.ts`).
   `offer`, and `answerSpool` opens `UnknownSpoolDialog` with `offered`: each starts with the offered
   spool picked (`IdentifySpool` `pinned.picked`), says why, and lets the person name another. Send
   `answers` only when the offer's box is the spool's own home. Leaving that box empty dismisses the
-  offer. This is the only case that preselects a spool for a box. Mocks:
+  offer. An offer preselects its spool for the box; with no offer, nothing is preselected. Mocks:
   `mocks/features/filament/spoolOffers.ts` `seedBoxOffer`, `seedSlotOffer`, or `"1"` under
   `sessionStorage` `SPOOL_OFFER_SEED_KEY`; e2e `e2e/spool-offer.spec.ts`.
 - Dry boxes and the home return (#7167): a dry box is a dry-storage place of capacity 1 (the

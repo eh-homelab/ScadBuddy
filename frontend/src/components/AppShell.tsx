@@ -424,7 +424,12 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
     () => (filamentKnown ? needsYouNotices(needsYouItems(NO_WAITING, null, NO_PAIRINGS, unknown?.trays)) : null),
     [filamentKnown, unknown],
   )
-  const homeNotices = useMemo(() => (homes !== null ? needsYouNotices(needsYouItems(NO_WAITING, null, NO_PAIRINGS, [], homes)) : null), [homes])
+  // #11554 — a spool with an offer asks once: its own dry box question is left out, as in the list.
+  const homeNotices = useMemo(() => {
+    if (homes === null) return null
+    const asked = needsYouItems(NO_WAITING, null, NO_PAIRINGS, unknown?.trays, homes, [], [], [], [], [], offers ?? [])
+    return needsYouNotices(asked.filter((item) => item.kind === 'home-return'))
+  }, [homes, unknown, offers])
   const awaitedNotices = useMemo(
     () => (awaited !== null ? needsYouNotices(needsYouItems(NO_WAITING, null, NO_PAIRINGS, [], [], awaited)) : null),
     [awaited],
