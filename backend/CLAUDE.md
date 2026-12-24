@@ -1395,7 +1395,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `store/shopping.go`, and `/filament/shopping-list` forwards to it): #6868, an empty spool adds
   its type, `add_for_empty_on`, called by `ledger.record` in the emptying write's transaction,
   once per type while an item is `pending`; the stored-only setting
-  `filament_shopping_auto_add_empty`, on by default; plan Decisions 18-30.
+  `filament_shopping_auto_add_empty`, on by default; plan Decisions 18-30. The undo of an
+  archive takes its pending item off again (`remove_for_undo_on`, #11547).
   `metrics/purchasing` shows the filament items' series only. The agent's tools are `agent/src/tools/purchasing.ts` (an invoice edit is
   a PATCH then a PUT, not atomic).
   The invoice import (#6267, plan `docs/superpowers/plans/2026-11-18-filament-invoice-import.md`):
@@ -1595,26 +1596,18 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   data the stored payload) with a budget of its own (`FLEET_STREAMS_MAX`); the `fleet` area's
   routes are core's (Go). Test: `tests/api/test_crud_fleet_changes.py`. The session registry
   (#7985): the `fleet-rotator` CRUD caller (scope `crud.fleet-rotator`, area `fleet`; its
-  proof is one bootstrap secret per machine, `fleet-rotator.<machine>`,
-  `auth/exchange.py` `PER_MACHINE_CALLERS`, or for the in-cluster GitHub secret worker (#8194) the
-  ServiceAccount `scadbuddy-fleet-rotator`, whose credential names no machine) and `*_fleet_session_registry.sql`
-  (`fleet_machines`, `fleet_session_hosts`); its routes are core's. Its credential names the
-  machine whose file matched (`service_credentials.machine`); a machine whose file is gone is
-  refused at the exchange and, with its live credentials, at `resolve`, which revokes them
-  (`BootstrapVerifier.has_machine`; it and the sweep's `machines` read the file now, not what
-  the replica read at start, so a rollout never revokes a new machine's credentials), and
-  core's resolver does the same over the same
-  `SCADBUDDY_SERVICE_BOOTSTRAP_DIR` (#8172; unset, core refuses them all); `main.py` `_rotate_service_credentials` (every start and
-  auth sweep) revokes the rest (`revoke_machines_without_proof`: bootstrap credentials alone, never the
-  secret worker's). A `fleet-rotator.*` file
-  whose suffix names no machine is skipped with a warning. `fleetd` sends a personal access
+  proof is the ServiceAccount `scadbuddy-fleet-rotator` of the in-cluster GitHub secret worker
+  (#8194), and no bootstrap file mints its credential: `auth/exchange.py` `CLUSTER_ONLY_CALLERS`
+  skips one with a warning, and the CHECK of `20261224T1520Z_retire_machine_proofs.sql` refuses the
+  row, #8367) and `*_fleet_session_registry.sql`
+  (`fleet_machines`, `fleet_session_hosts`); its routes are core's. `fleetd` sends a personal access
   token of scope `fleet` (#8041; `auth/personal_tokens.py` `TokenScope`, migration
-  `20261127T2101Z_fleet_token_scope.sql`), which core's two rotator `PUT`s take beside the proofs (not `POST /virtual-messages`, which stays service-only)
+  `20261127T2101Z_fleet_token_scope.sql`), which core's two rotator `PUT`s take alone (not `POST /virtual-messages`, which stays service-only)
   and record as the machine's owner (`fleet_machines.token_id`). Python serves none of those
   routes, so `auth/check.py` `auth_check` refuses a `fleet` token (403 `out_of_scope`) on every
   route Python serves, in every mode, and `auth/routes.py` `would_refuse` says so for every
   class but `crud.fleet-rotator` (#8179); the shared `tests/fixtures/auth-vectors.json` holds
-  core to the same. #8367 retires the machines' bootstrap proofs. The login rotator's lease,
+  core to the same. The login rotator's lease,
   write-back, release, event and rotation routes (#7984) are core's too (area `fleet-logins`,
   `tools/go/core/README.md`), with the migration `20261128T1445Z_fleet_credential_events_rotations.sql`
   (`fleet_credential_events`, one row per transcript entry uuid; `fleet_rotations`; `fleet_login_uses`,
@@ -1771,7 +1764,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `FallbackMisses`). The pack is staged in the pod's cache, not beside the image's bundle. `factory.py` builds the `StoreBundle` that
   wires them, reading `store_backend` (a stored setting) at start, through `backends.py`
   (`build_backend`, and `UnrecordedSweeper`, the sweep of objects an upload left without a
-  row). `s3.py` is `S3ContentBackend` (`store_backend` `s3`, multipart above 64 MiB).
+  row). `s3.py` is `S3ContentBackend` (`store_backend` `s3`, above 8 MiB in parts, four at a time, #11639).
   `migrate.py` and `workflows/store_migration.py` copy blobs between backends in two
   phases (copy and record, then flip `store_backend` and restart; `api/store.py`
   `/store/migrate`). `api_uploads.py` (#8584) is the render worker's upload of its pieces and
@@ -2047,13 +2040,20 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `LanPrintRecord` with the printer's name; `state`, `slug`, `before` the record's own id,
   never mixed with the archive ids; a linked record whose model is not in the catalogue's
   slugs is shown as an inbox record, reason `MODEL_GONE`). `POST …/lan/{id}/dismiss` and
-  `POST …/lan/{id}/link` (`{slug}`, `matched_by` `import`; 404 for no record or no model,
-  409 for no kept file or a record linked to another model that is there) lock the row
-  and rewrite its activity row in the same transaction; a person or an agent may call
-  them. There is no Import print for them: their one source is the kept file. Agent
-  `list_lan_auto_imports`, `dismiss_lan_auto_import` and `link_lan_auto_import`; the
-  frontend lists them in Unsorted imports, and a model's Prints tab says (when it has
-  one) that they are in Activity. `LanAutoImport` is a new workflow type: a
+  `POST …/lan/{id}/link` lock the row and rewrite its activity row in the same transaction;
+  a person or an agent may call them. #11567: a link takes the targets Import print takes
+  (`ImportTarget`: `slug`, `new_model` made from the kept file, or `library_file_id`, with
+  the same refusals; `matched_by` `import`; 409 for a record linked to another target that
+  is there; with no kept file only `new_model` is refused, #11637), and `GET …/lan/{id}/sources` answers for the dialog what
+  `GET /print-imports/{archive_id}/sources` does, with the kept file as the one source. A
+  library file target is `linked_library_file_id` (`library_file_id` is the kept file; the
+  table's check allows one target); while that file is in the trash or purged the record is
+  shown in the inbox, reason `FILE_GONE`, and a restore links it again. Neither suggestion
+  list offers a file under `INBOX_FOLDER`: the watcher's own copy has every word of the
+  job's name. Agent `list_lan_auto_imports`, `get_lan_print_sources`, `dismiss_lan_auto_import`
+  and `link_lan_auto_import`; the frontend lists them in Unsorted imports and links them in
+  the Import print dialog, and a model's Prints tab and a library file's prints say (when
+  there is one) that they are in Activity. `LanAutoImport` is a new workflow type: a
   nudge during a roll may reach a print worker build without it, whose workflow task
   then fails until the new build is current (README, "Rolling it").
 - `backend/scadbuddy/bambuddy/` — httpx client (`client.py`), send/print routes

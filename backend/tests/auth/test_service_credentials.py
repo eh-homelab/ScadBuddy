@@ -28,6 +28,7 @@ from scadbuddy.auth.service_credentials import (
     aad,
 )
 from scadbuddy.core.secrets import Kek
+from scadbuddy.render.pg_store import MIGRATIONS_DIR
 from tests.conftest import PgPool
 
 pytestmark = pytest.mark.requires_postgres
@@ -273,18 +274,31 @@ def test_ended_credentials_are_kept_as_the_retention_says(store: ServiceCredenti
     assert store.list() == []
 
 
-def test_the_machine_sweep_leaves_the_clusters_own_rotator_credential(
-    store: ServiceCredentialStore,
-) -> None:
-    """#8194: the GitHub secret worker proves itself with its ServiceAccount, so its
-    `fleet-rotator` credential names no machine and no proof file stands for it. The sweep of
-    machines whose file is gone leaves it live, and still revokes the machines' own."""
+def test_only_a_service_account_proves_the_fleet_rotator(store: ServiceCredentialStore) -> None:
+    """#8367: core takes a `fleet-rotator` credential for the in-cluster worker's, so the
+    table refuses one for a bootstrap secret, also from a replica of an older version."""
     worker = store.issue("fleet-rotator", "k8s", pod_name="worker-1", pod_uid="uid-1")
-    gone = store.issue("fleet-rotator", "bootstrap", machine="gone")
-    kept = store.issue("fleet-rotator", "bootstrap", machine="kept")
-    unnamed = store.issue("fleet-rotator", "bootstrap")
-    assert store.revoke_machines_without_proof("fleet-rotator", {"kept"}) == 2
-    live = {c.id for c in store.list() if c.revoked_at is None}
-    assert live == {worker.credential_id, kept.credential_id}
-    assert not {gone.credential_id, unnamed.credential_id} & live
     assert store.resolve(worker.token) == Service("fleet-rotator", SCOPES["fleet-rotator"])
+    with pytest.raises(psycopg.errors.CheckViolation):
+        store.issue("fleet-rotator", "bootstrap")
+
+
+def test_the_migration_revokes_a_live_machine_proof(
+    store: ServiceCredentialStore, pg_pool: PgPool
+) -> None:
+    migration = MIGRATIONS_DIR / "20261224T1520Z_retire_machine_proofs.sql"
+    # The database has the migration already: without its CHECK it is as one before it.
+    with pg_pool.connection() as conn:
+        conn.execute(
+            "ALTER TABLE service_credentials DROP CONSTRAINT service_credentials_no_rotator_secret"
+        )
+    machine = store.issue("fleet-rotator", "bootstrap")
+    # Refused also before the migration has run.
+    assert store.resolve(machine.token) is None
+    worker = store.issue("fleet-rotator", "k8s", pod_name="worker-1", pod_uid="uid-1")
+    render = store.issue("render", "bootstrap")
+    with pg_pool.connection() as conn:
+        conn.execute(migration.read_text())
+    live = {row.id for row in store.list() if row.revoked_at is None}
+    assert live == {worker.credential_id, render.credential_id}
+    assert store.resolve(machine.token) is None

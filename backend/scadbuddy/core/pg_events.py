@@ -325,6 +325,12 @@ def notify_payload(event: Event, metrics: Metrics | None = None) -> str | None:
     return payload
 
 
+def mark_visitor(conn: Connection[Any]) -> None:
+    """Say, for the rest of ``conn``'s transaction, that a storefront visitor's request
+    writes it: its row events carry ``visitor: true``, so no flow starts on them (#5282)."""
+    conn.execute("SELECT set_config('scadbuddy.visitor', '1', true)")
+
+
 def hold_event_log(conn: Connection[Any]) -> None:
     """Take `EVENT_LOG_LOCK` in ``conn``'s transaction now, ahead of a row write that
     will publish. The lock is held to commit, so a transaction that publishes and then

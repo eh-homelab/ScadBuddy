@@ -602,7 +602,7 @@ with its tools.
 **Row events (#11613).** `customer.changed` (facts `customer_id`, `action`, `changed`; subject
 `customer`) is raised by the Postgres trigger function `scadbuddy_row_event` in the writer's
 transaction. `action` is `created`, `updated`, `archived`, `restored` or `deleted`, and `match`
-may name it. `changed` names an update's columns, or the part of the customer that changed
+may name each but `deleted`. `changed` names an update's columns, or the part of the customer that changed
 (`contacts`, `addresses`), never a value. A payload with `visitor: true` was written by a
 storefront visitor's request and fires no trigger.
 

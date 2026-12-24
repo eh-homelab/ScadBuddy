@@ -316,3 +316,19 @@ describe('the Types tab', () => {
     expect(screen.getByRole('link', { name: types[0]!.code })).toBeInTheDocument()
   })
 })
+
+describe('the Types tab by colour (#11628)', () => {
+  it('sorts from the Colour header, reverses, then goes back to its own order', async () => {
+    const { user } = renderPage(<TypesTab />)
+    const ids = async () => typeRows(await types()).map((row) => row.dataset.type)
+    const own = await ids()
+    const header = async () => within(await types()).getByRole('button', { name: 'Colour' })
+    await user.click(await header())
+    const sorted = await ids()
+    expect(sorted.slice(0, 4)).toEqual([T.TPU_RED, T.ORANGE, T.GOLD, T.MISTLETOE])
+    await user.click(await header())
+    expect(await ids()).toEqual([...sorted].reverse())
+    await user.click(await header())
+    expect(await ids()).toEqual(own)
+  })
+})

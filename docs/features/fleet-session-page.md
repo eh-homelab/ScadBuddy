@@ -76,10 +76,13 @@ repository, the latest named first, with a filter (a row's details on the Fleet 
     `fleet_tmux_send` off, or another person's machine. A failed capture says fleetd's reason
     (pane gone), and 30 seconds with no answer (`PANE_OFFLINE_MS`) says the machine may be
     offline.
-  - A live session in no tmux pane has "Adopt" here, as on the Fleet page's list
+  - A live session in no tmux pane has "Open terminal" here, as on the Fleet page's list
     ([agent-fleet-chat.md](agent-fleet-chat.md)), while `fleet_tmux_spawn` and `fleet_tmux_send` are on.
-    A session that another program runs with no terminal says so instead. The adopted session's pane
+    A session that a program runs with no terminal says so, and offers "Open a copy" instead. The session's pane
     shows here without a reload.
+  - A session that ended on a machine has "Restart" here, and so does one in a tmux pane, beside the
+    machine's name ([#11598](https://github.com/eh-homelab/ScadBuddy/issues/11598)): it opens the same
+    conversation again in tmux, after a question when the session still runs.
   - With both settings off, the tab shows no terminal and says which settings turn one on.
 
 Above the tabs, the page shows where the session ran (each host's machine, directory, branch and
@@ -94,9 +97,30 @@ stays readable, and it is no longer archived once it runs again.
 Archiving asks the machine's fleetd to send the session's unsent files before the other ended
 sessions' ([#11410](https://github.com/eh-homelab/ScadBuddy/issues/11410)). Beside the mark, both
 pages say where the files are (`frontend/src/components/fleet/PushNote.tsx`): all in ScadBuddy,
-being sent, some still only on the machine, or not confirmed, as for a machine that is off. The
+being sent, some not confirmed yet, or none confirmed, as for a machine that is off. A refresh or an
+archive makes fleetd compare every file with ScadBuddy's again, and a file it has not compared yet is not
+confirmed, also when ScadBuddy has it. fleetd counts only the files it uploads: `tools/go/fleetd/README.md`, "What
+it uploads", says what it leaves out. The
 mark does not wait for the push. The Fleet page also counts the archived sessions whose files are
 late (`pushSlow` in `tools/go/core/internal/fleet/archive_push.go`).
+
+Every session says whether its files are in ScadBuddy, archived or not
+([#11588](https://github.com/eh-homelab/ScadBuddy/issues/11588),
+`frontend/src/components/fleet/UploadsMark.tsx`). On the Fleet page a row of a running or an ended session has a
+badge, and a session whose files are all in ScadBuddy has none. The session's page says it in a sentence for each
+machine, in that case too. The states (`frontend/src/api/fleetUploads.ts` `uploadsState`):
+
+- **Not uploaded**: how many files the machine still has to send.
+- **Won't upload**: only files that fleetd does not send as they are: too large, refused by core, or of an
+  ended session whose uploads the retention deleted.
+- **Not known**: the machine never told its counts (an older fleetd, or uploads that are off), or told
+  them longer ago than `UPLOADS_OLD_MS` (it is off, say). It never reads as uploaded. Files that were left at
+  the last count still show, with how old that count is, and a session that ended before the last count
+  keeps what it said.
+
+fleetd counts after each upload pass and tells core only the sessions whose count changed
+(`tools/go/fleetd/internal/upload/unsent.go`), so a badge can lag by a pass. Core stores counts only, so
+the pages say how many files wait, not which.
 
 ## How it works
 

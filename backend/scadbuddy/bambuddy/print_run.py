@@ -242,6 +242,7 @@ from scadbuddy.printers.lan_models import (
 from scadbuddy.printers.models import PrinterRow
 from scadbuddy.printers.status import is_fresh, status_from_report
 from scadbuddy.printers.virtual_dispatch import NO_TARGET_REFUSAL, unprintable
+from scadbuddy.rack.direct import SlicedFor, direct_unit, fitting_hotends, hotend_refusals
 from scadbuddy.rack.rank import (
     RackCandidate,
     RackGroup,
@@ -1648,12 +1649,10 @@ def native_not_loaded(plan: FilamentPlan, printer_name: str | None) -> list[str]
     return [not_loaded_refusal(number, printer_name) for number in unheld_numbers(plan)]
 
 
-#: The models no print of a file ScadBuddy slices is started on, over the LAN or through
-#: Bambuddy. Over the LAN the printer has to be told which tray and which hotend each
-#: filament uses, and those of the H3C's AMS-3H and its rack are not known here
-#: (`printers/ams_mapping.py`, `printers/nozzle_mapping.py` are the H2C's), so none is
-#: guessed. Bambuddy picks them itself, untried on an H3C (2026-12-23). #10333 adds the
-#: start, confirmed on the printer.
+#: The models no print is started on, over the LAN or through Bambuddy. The H3C's trays and
+#: hotends are mapped (`printers/ams_mapping.py`, `rack/direct.py`, #10333), but no print
+#: from here has been confirmed on one, and a wrong hotend can hurt the machine. It comes
+#: off once a print has been.
 NO_START = frozenset({"H3C"})
 
 
@@ -1665,9 +1664,33 @@ def start_refusal(model: str | None, printer_name: str | None) -> str | None:
         return None
     name = printer_name or "this printer"
     return (
-        f"ScadBuddy can slice for {name}, but can't start a print on a Bambu Lab "
-        f"{resolver_model(model)} yet. Print it from Bambu Studio."
+        f"ScadBuddy can't start a print on {name} yet: starting is still off for a Bambu Lab "
+        f"{resolver_model(model)}. Slicing for it works. Print it from Bambu Studio."
     )
+
+
+def hotend_refusal(
+    status: PrinterStatus | None, plan: FilamentPlan, choices: PrintChoices
+) -> str | None:
+    """Why a print from ``plan``'s trays cannot start on a printer whose AMS slots each feed
+    one hotend (the H3C, `rack/direct.py`): a slot whose hotend is not of the size and flow
+    chosen. ``None`` on any other printer. The start judges the sliced file itself again
+    (`printers/print_activities.py` ``_refuse_hotends``)."""
+    if status is None:
+        return None
+    nozzle = choices.nozzles[0]
+    refused = hotend_refusals(
+        status,
+        [
+            SlicedFor(slot.slot_id, slot.spool_id, nozzle.size, VOLUME_TYPE[nozzle.flow])
+            for slot in plan.slots
+        ],
+    )
+    return " ".join(refused) or None
+
+
+def _refusals(*found: str | None) -> str | None:
+    return " ".join(text for text in found if text) or None
 
 
 def chosen_numbers(spools: Iterable[tuple[int, int | None]], plan: FilamentPlan) -> list[int]:
@@ -2756,7 +2779,10 @@ async def _native_check(
     except RunRefusalError as error:
         return _refused_check(error)
     if source.is_sliced:
-        return PrintCheck(warnings=prepared.warnings + not_resliced(request.prime_tower))
+        return PrintCheck(
+            start_refusal=start_refusal(prepared.printer_model, prepared.printer_name),
+            warnings=prepared.warnings + not_resliced(request.prime_tower),
+        )
     with span("print_check.states_nozzles"):
         laid_out = await source.states_nozzles(None)
     # The trays are the choices (D1): no inventory to read, and none to plan from.
@@ -2825,7 +2851,10 @@ async def _native_check(
         errors.append(" ".join(slot_errors))
     if not request.filament_plan.force_colour_match:
         errors.extend(not_loaded)
-    rack_picked = rack_view is not None and rack_view.position is not None
+    # On a direct rack `hotend_refusal` judges the hotend each slot feeds, not the mounted one.
+    rack_picked = (rack_view is not None and rack_view.position is not None) or direct_unit(
+        prepared.printer_status
+    ) is not None
     with span("print_check.sequence_clearance"):
         objects, clearance = await _sequence_clearance(None, source, request, prepared)
     process = (
@@ -2871,7 +2900,12 @@ async def _native_check(
     )
     return PrintCheck(
         errors=[*errors, *repair_errors(repair), *tower_errors(tower)],
-        start_refusal=start_refusal(prepared.printer_model, prepared.printer_name),
+        start_refusal=_refusals(
+            start_refusal(prepared.printer_model, prepared.printer_name),
+            hotend_refusal(prepared.printer_status, request.filament_plan, request.choices)
+            if laid_out
+            else None,
+        ),
         objects=objects,
         warnings=[
             *clearance,
@@ -3465,6 +3499,9 @@ async def rack_preview(
     Bambuddy picks for."""
     if status is None or not rack_positions(status.nozzle_rack):
         return None, []
+    if direct_unit(status) is not None:
+        # Each AMS slot feeds its own hotend: there is none to pick (`hotend_refusal`).
+        return None, []
     rack_letter = side_of(RACK_SIDE)
     slots = [
         slot
@@ -3549,6 +3586,11 @@ def _check_manual_pick(
     refused as that, not as one empty position."""
     if request.rack_position is None or status is None:
         return
+    if direct_unit(status) is not None:
+        raise RunRefusalError(
+            f"Rack position {request.rack_position} was chosen, but each AMS slot of this "
+            "printer feeds its own hotend. Choose Automatic."
+        )
     positions = rack_positions(status.nozzle_rack)
     if not positions:
         raise RunRefusalError(
@@ -5095,7 +5137,16 @@ async def plan_run(
         nozzle_stats=(
             nozzle_plan.nozzle_stats(choices.nozzles)
             if nozzle_plan is not None
-            else slicer_nozzle_stats(printer_status, choices.nozzles, one_extruder=one_extruder)
+            else slicer_nozzle_stats(
+                printer_status,
+                choices.nozzles,
+                one_extruder=one_extruder,
+                fitting=fitting_hotends(
+                    printer_status,
+                    choices.nozzles[0].size,
+                    VOLUME_TYPE[choices.nozzles[0].flow],
+                ),
+            )
         ),
         nozzle_volume_type=slicer_volume_types(choices.nozzles, one_extruder=one_extruder),
         chosen_colours=_chosen_colours(request.filament_plan, inventory, printer_status),
@@ -5282,6 +5333,7 @@ async def plan_run(
     hardware += high_flow_warnings(
         printer_status,
         choices.nozzles,
+        rack_picked=direct_unit(printer_status) is not None,
         laid_out=await source.states_nozzles(client),
         sides=nozzle_plan.sides if nozzle_plan is not None else None,
     )

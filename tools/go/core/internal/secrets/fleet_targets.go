@@ -286,9 +286,9 @@ func lockTarget(ctx context.Context, tx pgx.Tx, id string) (*target, error) {
 }
 
 // machineTargets are the config dirs that hold a fleet login now, by a live lease or a live shared
-// use: those of the machines a proof or a token owns, or with neither every machine's. A dir that
+// use: those of the machine the token owns, or with "" every machine's. A dir that
 // holds two (a rotation's successor beside the login it replaces) is the newer one's.
-func machineTargets(ctx context.Context, q querier, proof, token *string) ([]target, error) {
+func machineTargets(ctx context.Context, q querier, token string) ([]target, error) {
 	found, err := q.Query(ctx, `SELECT m.id, m.hostname, h.dir, h.since, c.id, c.name, c.kind, c.last4,
 			l.id::text, l.from_credential_id, l.to_credential_id, l.reason, l.rotated_at
 		FROM (SELECT DISTINCT ON (machine, dir) * FROM (
@@ -302,8 +302,8 @@ func machineTargets(ctx context.Context, q querier, proof, token *string) ([]tar
 		JOIN ai_credentials c ON c.id = h.credential AND c.scope IN ('fleet', 'both')
 		LEFT JOIN LATERAL (SELECT * FROM fleet_rotations r WHERE r.machine_id = h.machine AND r.config_dir = h.dir
 			ORDER BY r.rotated_at DESC, r.id DESC LIMIT 1) l ON true
-		WHERE ($1::text IS NULL AND $2::text IS NULL) OR m.proof_name = $1 OR m.token_id = $2
-		ORDER BY m.hostname, m.id, h.dir`, proof, token)
+		WHERE $1 = '' OR m.token_id = $1
+		ORDER BY m.hostname, m.id, h.dir`, token)
 	if err != nil {
 		return nil, err
 	}
@@ -336,21 +336,21 @@ func targetList(found []target) any {
 	return map[string]any{"targets": found}
 }
 
-// ownTargets is GET /targets of caller fleet-rotator: a machine's own machine_login targets, or
-// for a credential that names no machine the github_secret ones.
+// ownTargets is GET /targets of caller fleet-rotator: a machine's own machine_login targets for
+// its fleet token, or the github_secret ones for the in-cluster worker's service credential.
 func (s *Store) ownTargets(r *http.Request, _ crud.Params) (any, error) {
 	var (
 		found []target
 		err   error
 	)
-	if inCluster(r) {
+	if crud.ServiceOf(r) != nil {
 		found, err = githubTargets(r.Context(), s.Pool, "")
 	} else {
-		var proof, token *string
-		if proof, token, err = fleet.MachineOwner(r); err != nil {
+		var token string
+		if token, err = fleet.MachineToken(r); err != nil {
 			return nil, err
 		}
-		found, err = machineTargets(r.Context(), s.Pool, proof, token)
+		found, err = machineTargets(r.Context(), s.Pool, token)
 	}
 	if err != nil {
 		return nil, err
@@ -360,7 +360,7 @@ func (s *Store) ownTargets(r *http.Request, _ crud.Params) (any, error) {
 
 // everyTarget is every target of both kinds, for caller fleet and for a person.
 func (s *Store) everyTarget(r *http.Request, _ crud.Params) (any, error) {
-	found, err := machineTargets(r.Context(), s.Pool, nil, nil)
+	found, err := machineTargets(r.Context(), s.Pool, "")
 	if err != nil {
 		return nil, err
 	}
@@ -690,10 +690,3 @@ func workerAudit(ctx context.Context, tx pgx.Tx, caller, action, outcome, detail
 const usableToken = `c.kind = $3 AND c.scope IN ('fleet', 'both') AND c.status <> 'disabled'
 	AND NOT (c.status = 'cooling_down' AND c.cooldown_until > now())
 	AND c.kek_id = $1 AND get_byte(c.secret_sealed, 0) <> $2`
-
-// inCluster is whether the request's credential is caller fleet-rotator's with no machine: the
-// in-cluster worker's, never a machine's proof or a fleet token.
-func inCluster(r *http.Request) bool {
-	svc := crud.ServiceOf(r)
-	return svc != nil && svc.Machine == ""
-}

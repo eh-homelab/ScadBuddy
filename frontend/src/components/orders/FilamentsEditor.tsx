@@ -3,12 +3,15 @@ import { Link } from 'react-router'
 import { api } from '../../api/client'
 import type { SpoolType } from '../../api/filament'
 import type { DensityFillRow, Filament, FilamentInput, SpoolImport, SpoolImportRow } from '../../api/types'
+import { sortByColour } from '../../lib/colourOrder'
+import { ariaSortOf, type ColourSort } from '../../lib/colourSort'
 import { useAsync } from '../../lib/useAsync'
 import { displayHex, swatchStyle } from '../../lib/filamentSwatch'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { ColourSortHeader } from '../filament/ColourSortHeader'
 import { LinkTypeDialog } from '../filament/LinkTypeDialog'
 import { entityApi, type PropertyValue } from '../entities/api'
 import { requiredOf } from '../entities/definedProperties'
@@ -164,6 +167,9 @@ export function FilamentsEditor({
   })
   const [linked, setLinked] = useState<string | null>(null)
   const filaments = book.data?.filaments ?? []
+  /** #11628: the Colour header's sort; null is the book's own order. */
+  const [sort, setSort] = useState<ColourSort>(null)
+  const rows = sort ? sortByColour(filaments, (f) => ({ rgba: displayHex(f.colour, f.alpha), extra: f.extra_colours }), sort === '-colour') : filaments
   const emptyDensities = filaments.some((f) => !f.archived_at && !f.density_g_cm3)
 
   /** Each action starts with no error and no earlier link notice on screen. */
@@ -332,7 +338,8 @@ export function FilamentsEditor({
     },
     {
       key: 'colour',
-      header: 'Colour',
+      header: <ColourSortHeader sort={sort} onSort={setSort} />,
+      sort: ariaSortOf(sort),
       className: 'text-xs',
       cell: (f) => (
         <span className="inline-flex flex-col">
@@ -504,7 +511,7 @@ export function FilamentsEditor({
       <DataTable
         label="Filaments"
         columns={columns}
-        rows={filaments}
+        rows={rows}
         rowKey={(f) => f.id}
         rowTestId={(f) => `filament-${f.id}`}
         empty="No filaments yet. Add the ones you price prints with."

@@ -165,24 +165,27 @@ printer's LAN watch sees the job start, and a workflow records the job while it 
 Unsorted imports lists these prints under "On printers with no Bambuddy link", with the
 printer's name and the job's name.
 
-- **Link to model…** opens a model picker only. There is no Import print for these
-  prints: their one source is the file that the watcher kept. The API refuses the link
-  (409) when the watcher kept no file.
+- **Link…** opens Import print, with the same choices as for an archive: a model that
+  exists, a new model from the 3MF, or a file in ScadBuddy's own library. Its one source is
+  the file that the watcher kept, so there is none to choose. A print with no kept file can be
+  linked to a model or a library file, but makes no new model, and the dialog says why. A
+  sliced file makes no new model.
 - **Dismiss** takes the print out of the inbox.
 
-**A linked LAN-only print is not on the model's Prints tab.** That tab lists Bambuddy
-archives, and these prints have none. The print is in **Activity** (kind
-`print_auto_import`, subject `model:<slug>`; `frontend/src/components/prints/prints.ts`
-`lanPrintsActivityPath`). A model's Prints tab says so, with a link, when the model has
-such prints.
+**A linked LAN-only print is not on the model's Prints tab, or in the library file's
+prints.** Those list Bambuddy archives, and these prints have none. The print is in
+**Activity** (kind `print_auto_import`, subject `model:<slug>` or `library:<file id>`;
+`frontend/src/components/prints/prints.ts` `lanPrintsActivityPath`). Both lists say so, with
+a link, when the model or the file has such prints. A print whose model or library file is
+deleted goes back to Unsorted imports.
 
 ### The assistant
 
 The assistant reads the watcher's prints with `list_auto_imports` and
 `list_lan_auto_imports`. It takes a print out of the inbox with `dismiss_auto_import`
 or `dismiss_lan_auto_import`. It links an archive with `import_print`, and a LAN-only
-printer's print with `link_lan_auto_import` (`agent/src/tools/prints.ts`). It cannot
-change the watcher's settings.
+printer's print with `link_lan_auto_import`, onto what `get_lan_print_sources` suggests or
+the user names (`agent/src/tools/prints.ts`). It cannot change the watcher's settings.
 
 ## Running it
 
@@ -899,7 +902,7 @@ database (render, print, projects and the agent, #5299 step 12):
 | Proof | On the caller | On the API |
 |---|---|---|
 | Kubernetes | `SCADBUDDY_SERVICE_TOKEN_FILE`: a projected ServiceAccount token, audience `scadbuddy`, from a projected volume (not `subPath`) | `SCADBUDDY_SERVICE_ACCOUNT_NAMESPACE` (e.g. `bambuddy`); the API asks the apiserver with a TokenReview, with its own token, and reads the cluster's issuer discovery and JWKS. The API needs two roles: `system:auth-delegator` (TokenReview) and `system:service-account-issuer-discovery` (the discovery and the JWKS). A default ClusterRoleBinding [gives the second to every ServiceAccount](https://kubernetes.io/docs/tasks/configure-pod-container/configure-service-account/#service-account-issuer-discovery) (`system:serviceaccounts`); an explicit binding to the API's ServiceAccount (eh-homelab/clusters#3246) keeps the JWKS read from depending on that default |
-| Bootstrap (compose, a laptop) | `SCADBUDDY_SERVICE_BOOTSTRAP_FILE`: its random secret, at least 32 characters | `SCADBUDDY_SERVICE_BOOTSTRAP_DIR`: one file per caller, named after it (`render`, `print`, `projects`, `agent` …); the fleet's machine service has one per machine, `fleet-rotator.<machine>`, so one machine can be revoked alone; only the hashes are kept |
+| Bootstrap (compose, a laptop) | `SCADBUDDY_SERVICE_BOOTSTRAP_FILE`: its random secret, at least 32 characters | `SCADBUDDY_SERVICE_BOOTSTRAP_DIR`: one file per caller, named after it (`render`, `print`, `projects`, `agent` …); only the hashes are kept. A file named `fleet-rotator` or `fleet-rotator.<machine>` is skipped with a warning: a fleet machine uses an access token of scope `fleet`, and the GitHub secret worker its ServiceAccount |
 
 The API takes a proof only when its own variable is set. The ServiceAccounts it maps are
 `scadbuddy-render` (caller `render`), `scadbuddy-print`, `scadbuddy-projects`,

@@ -64,6 +64,7 @@ from scadbuddy.bambuddy.errors import UNAVAILABLE_PROBLEM
 from scadbuddy.bambuddy.filaments import FilamentWarning
 from scadbuddy.bambuddy.models import PrinterStatus, VirtualPrinter
 from scadbuddy.bambuddy.output_reader import BlobMissingAnswerError, SlicedBlobs
+from scadbuddy.bambuddy.resolver import has_one_extruder
 from scadbuddy.bambuddy.runs import PrintRunError
 from scadbuddy.bambuddy.trays import (
     held_tray_plan,
@@ -120,6 +121,7 @@ from scadbuddy.printers.virtual_dispatch import (
     queued_subtask_name,
     vp_address,
 )
+from scadbuddy.rack.direct import SlicedFor, direct_unit, hotend_refusals
 from scadbuddy.rack.rank import rack_serials
 from scadbuddy.rack.usage import (
     LanRackUsage,
@@ -1088,7 +1090,7 @@ class LanActivities:
         none when no field is sent). It never raises: on any failure it logs the type,
         and the firmware picks."""
         plan = input.uploaded.rack
-        if plan is None or not plan.on_rack:
+        if plan is None or not plan.on_rack or plan.direct:
             return None, [], []
         try:
             usage = {}
@@ -1155,9 +1157,49 @@ class LanActivities:
             [],
         )
 
+    @staticmethod
+    def _refuse_hotends(row: PrinterRow, printer: PrinterStatus, input: LanPrintInput) -> None:
+        """Refuse a start on a direct rack (the H3C, `rack/direct.py`) unless every filament
+        the file prints is in an AMS-3H slot whose hotend is the one it was sliced for. The
+        file itself says which nozzle that is: the slicer can give two filaments of one
+        print different flows. Nothing is guessed: a file that does not say, one for another
+        kind of printer, or a printer that reports no AMS-3H is refused too (#10333)."""
+        rack = input.uploaded.rack
+        if direct_unit(printer) is None:
+            refused = [f"{row.name} reports no AMS-3H, so its hotends' slots are not known."]
+        elif rack is None or not rack.direct:
+            refused = [
+                f"The sliced file does not say which of {row.name}'s nozzles each filament"
+                " is for. Slice it for this printer, then print again."
+            ]
+        else:
+            trays = {slot.slot_id: slot.spool_id for slot in input.plan.slots}
+            refused = [
+                f"Filament {filament.slot_id} has no AMS slot chosen."
+                for filament in rack.filaments
+                if filament.slot_id not in trays
+            ] + hotend_refusals(
+                printer,
+                [
+                    SlicedFor(
+                        filament.slot_id,
+                        trays[filament.slot_id],
+                        filament.group.nozzle_diameter,
+                        filament.group.volume_type,
+                    )
+                    for filament in rack.filaments
+                    if filament.slot_id in trays and filament.group is not None
+                ],
+            )
+        if refused:
+            raise _refused(" ".join(refused), status_code=status.HTTP_422_UNPROCESSABLE_CONTENT)
+
     async def _command(
         self, row: PrinterRow, printer: PrinterStatus, input: LanPrintInput
     ) -> tuple[dict[str, Any], list[FilamentWarning], list[PickedHotend]]:
+        direct = direct_unit(printer) is not None
+        if direct or has_one_extruder(row.model):
+            self._refuse_hotends(row, printer, input)
         # At least the largest slot chosen (`ams_mapping`'s rule for the count).
         count = max([input.uploaded.filament_count, *(c.slot_id for c in input.plan.slots)])
         try:
@@ -1166,6 +1208,7 @@ class LanActivities:
                 count,
                 dual_nozzle=len(printer.nozzles) > 1,
                 printer_has_ams=bool(printer.ams),
+                ams_types={unit.id: unit.ams_type for unit in printer.ams},
             )
         except ValueError as error:
             raise _failed(
@@ -1179,13 +1222,14 @@ class LanActivities:
             subtask_name=input.subtask_name,
             use_ams=mapping.use_ams,
             ams_mapping=mapping.ams_mapping,
+            ams_mapping2=[slot.model_dump() for slot in mapping.ams_mapping2] if direct else None,
             bed_type=input.bed_type,
             timelapse=input.timelapse,
             layer_inspect=input.layer_inspect,
             md5=input.uploaded.md5,
             nozzle_mapping=nozzle_mapping,
             calibrations=input.calibrations,
-            dual_nozzle=len(printer.nozzles) > 1,
+            dual_nozzle=direct or len(printer.nozzles) > 1,
         )
         return project_file_command(file, str(secrets.randbelow(10**9))), warnings, picks
 

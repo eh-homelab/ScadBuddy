@@ -216,10 +216,8 @@ Where the accounts live:
   live token is one machine: the machine row records the token's id, and a person stops a
   machine's writes by revoking its token in Settings. A row moves to a new owner only when its
   owner is dead: to a new `fleet` token of the same person once the old token is revoked or
-  expired. No token takes a proof's machine (a proof has no person to match; an admin deletes
-  the row first), a proof never takes a token's machine, and a machine whose token row is gone is refused to every token. A `fleet` token can call only these routes. #8003's
-  per-machine bootstrap proofs (`fleet-rotator.<machine>`) still work beside the tokens; #8367
-  retires them for machines.
+  expired. A machine whose token row is gone is refused to every token. A `fleet` token can call only
+  these routes. #8367 retired #8003's per-machine bootstrap proofs (`fleet-rotator.<machine>`).
 - Proof in the cluster: the GitHub secret worker (§6.9, #8194) keeps a `fleet-rotator` service
   credential from a Kubernetes ServiceAccount proof (`scadbuddy-fleet-rotator`), renewed like the
   other callers' (`tools/go/fleet/sbfleet` `NewExchange`). It names no machine.
@@ -259,7 +257,7 @@ Where the accounts live:
     cools every login of the account, so a later one is refused.
   - `POST /rotations`, `PUT /rotations/{id}`: a rotation (from, to, reason, time) and its check
     (each session's result, `verified_at`).
-  - Each of these names its `machine_id`, which the caller's token or proof must own.
+  - Each of these names its `machine_id`, which the caller's token must own.
 - Secrets travel only on these routes, on core's authenticated path, never through the fleet
   chat server.
 - A person adds a fleet login (a `claude_login`, or another kind of scope `fleet` or `both`)
@@ -327,8 +325,8 @@ to a working one. a lease should be optional"):
 
 - Tables (each with `created_at`, and `updated_at` where the row changes, #7968):
   - `fleet_machines`: id (the hash of `/etc/machine-id` and the user, never the raw id)
-    **(call)**, the id of the `fleet` token that registered it (§6.2; #8041 adds `token_id`
-    beside #8003's `proof_name`, and each row names one of them; #8367 drops `proof_name`), hostname, OS, user, service version, first and last seen.
+    **(call)**, the id of the `fleet` token that registered it (§6.2,
+    `token_id`, #8041; nothing reads #8003's `proof_name` since #8367, which drops it), hostname, OS, user, service version, first and last seen.
   - `fleet_session_hosts`: `session_id` (a fleet agent), machine, pid, `procStart`, cwd, config
     dir, transcript path, git remote, branch, worktree root and HEAD, Claude Code version,
     kind, entrypoint, name, status, the credential in use (id), the account uuid, the last rate
@@ -598,8 +596,8 @@ the workflows that read it move to the next account as the machines do.
   scope `fleet` or `both`. They take no lease: a token does not rotate when it is used, so one can be
   set in several targets. Their cooldown is the pool's, shared as §1 says.
 - **(call)** A person adds each target, and it is off until a person turns it on.
-- **Who gets the secret.** Only a `fleet-rotator` credential that names no machine (§6.2), which one
-  worker in the cluster holds. No machine's token or proof, and never the chat server's caller `fleet`.
+- **Who gets the secret.** Only a `fleet-rotator` service credential (§6.2), which one
+  worker in the cluster holds. No machine's token, and never the chat server's caller `fleet`.
 - **(call)** Core decides when a target moves and to what; the worker only carries the value to GitHub
   and says what it wrote. A claim per target keeps two replicas apart, and a pending credential covers
   a worker that stops between the write and its record.

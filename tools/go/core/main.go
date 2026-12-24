@@ -389,11 +389,6 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 		// A task that opens with a camera block asks for the printer's still (#9925).
 		go printrecordings.WatchTaskStills(ctx, hub, pool, cameraSigner)
 	}
-	if env("SCADBUDDY_SERVICE_BOOTSTRAP_DIR") == "" {
-		// Said once at start (#8175): with no directory, no machine has its proof file.
-		slog.Warn("SCADBUDDY_SERVICE_BOOTSTRAP_DIR is unset: core refuses, and revokes, every " +
-			"fleet-rotator credential that names a machine")
-	}
 	fleetRoutes, err := fleetProxy(env(fleetProxyVariable), tel)
 	if err != nil {
 		return err
@@ -1154,11 +1149,6 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 	}
 	// Pomerium's signed identity (#9444) is read from the stored settings; off by default.
 	resolver := &auth.Resolver{Pool: pool, FrontDoor: auth.NewFrontDoor(pool)}
-	if lookupEnv != nil {
-		// Python's own setting: a fleet-rotator credential passes only while its machine's
-		// proof file is there.
-		resolver.BootstrapDir, _ = lookupEnv("SCADBUDDY_SERVICE_BOOTSTRAP_DIR")
-	}
 	var opts routerOptions
 	for _, option := range options {
 		option(&opts)
@@ -1392,6 +1382,8 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, fleet.SweptRoutes(pool)...)
 			// The sessions whose archive asks for their unsent files, and fleetd's answers (#11410).
 			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, fleet.PushRoutes(pool)...)
+			// How many of each session's files are only on the machine, as fleetd counts them (#11588).
+			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, fleet.UnsentRoutes(pool)...)
 			for _, p := range tr.Public() {
 				public.Handle(p.Pattern, gate.Wrap(p.Route, p.Handler))
 				served = true

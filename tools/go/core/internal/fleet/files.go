@@ -15,7 +15,7 @@ package fleet
 // each file's upload stands (fleet_session_files) and each chunk's SHA-256 and size
 // (fleet_session_file_chunks), and checks each commit against them.
 //
-// Caller fleet-rotator (a machine's `fleet` token, or its bootstrap proof) writes the files
+// Caller fleet-rotator (a machine's `fleet` token) writes the files
 // of sessions on the machines it owns, and reads back only where each upload stands, never a
 // byte. A reader is the person whose machine wrote the file (signed in themselves, or with an
 // access token of scope `transcripts`), or a service that person granted
@@ -38,6 +38,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -215,6 +216,7 @@ func (f *Files) Public() []auth.Public {
 		person("PUT", "/api/v1/fleet/machines/{machine_id}/sessions/{session_id}/archived", f.archive),
 		person("POST", "/api/v1/fleet/machines/{machine_id}/sessions/{session_id}/refresh", f.refresh),
 		person("GET", "/api/v1/fleet/ended-sessions", f.ended),
+		person("GET", "/api/v1/fleet/uploads", f.uploads),
 		person("GET", "/api/v1/fleet/transcript-grants", f.grants),
 		person("PUT", "/api/v1/fleet/transcript-grants/{caller}", f.grant),
 		person("DELETE", "/api/v1/fleet/transcript-grants/{caller}", f.revoke),
@@ -269,17 +271,17 @@ func scanState(row pgx.CollectableRow) (fileState, error) {
 // owns is nil when own may write the machine's rows (the registry's rule), read FOR KEY
 // SHARE so the machine cannot move meanwhile.
 func owns(ctx context.Context, tx pgx.Tx, machineID string, own owner) error {
-	var row owner
-	err := tx.QueryRow(ctx, `SELECT proof_name, token_id FROM fleet_machines WHERE id = $1 FOR KEY SHARE`,
-		machineID).Scan(&row.proof, &row.token)
+	var owned string
+	err := tx.QueryRow(ctx, `SELECT `+ownerColumn+` FROM fleet_machines WHERE id = $1 FOR KEY SHARE`,
+		machineID).Scan(&owned)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return httpx.WithReason(http.StatusNotFound, "no fleet machine has that id: register it first", "unknown-machine")
 	}
 	if err != nil {
 		return err
 	}
-	if !same(row.proof, own.proof) || !same(row.token, own.token) {
-		return anotherProof()
+	if owned != own.token {
+		return anotherToken()
 	}
 	return nil
 }
@@ -411,7 +413,7 @@ func (g target) fileRow(ctx context.Context, tx pgx.Tx, mediaType string, nowait
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return fileState{}, err
 	}
-	if err == nil && principal != g.own.who() {
+	if err == nil && principal != g.own.principal {
 		return fileState{}, anotherPersonsSession()
 	}
 	var found bool
@@ -802,7 +804,7 @@ func (f *Files) readers(ctx context.Context) ([]string, error) {
 }
 
 // readable is the SQL that file f's machine is one of the persons $1's: a token of theirs owns
-// it. A machine a bootstrap proof owns is nobody's.
+// it.
 const readable = `EXISTS (SELECT 1 FROM fleet_session_owners o
 	WHERE o.session_id = f.session_id AND o.principal = ANY($1))`
 
@@ -1227,29 +1229,37 @@ func (f *Files) refresh(r *http.Request) (any, error) {
 const (
 	endedDefault = 50
 	endedMax     = 200
+	// endedWords is how many words of `q` an ended-sessions read takes.
+	endedWords = 16
 )
 
 // endedSession is an ended session on one of the person's machines. A session that ended on two
 // machines is two rows, because each has its own archive mark.
 type endedSession struct {
-	SessionID  string     `json:"session_id"`
-	MachineID  string     `json:"machine_id"`
-	Hostname   string     `json:"hostname"`
-	Name       *string    `json:"name"`
-	Summary    *string    `json:"summary"`
-	Cwd        *string    `json:"cwd"`
-	GitBranch  *string    `json:"git_branch"`
+	SessionID string  `json:"session_id"`
+	MachineID string  `json:"machine_id"`
+	Hostname  string  `json:"hostname"`
+	Name      *string `json:"name"`
+	Summary   *string `json:"summary"`
+	Cwd       *string `json:"cwd"`
+	GitBranch *string `json:"git_branch"`
+	// Entrypoint is what ran it last: cli, or a program (sdk-cli), which may open it again itself.
+	Entrypoint *string    `json:"entrypoint"`
 	LastSeen   crud.Time  `json:"last_seen"`
 	ArchivedAt *crud.Time `json:"archived_at"`
 	// Push is where the push of the session's files stands (archive_push.go); null when none was
 	// asked for.
 	Push *archivePush `json:"push"`
+	// Uploads is how many of the session's files are only on the machine (unsent.go).
+	Uploads *sessionUploads `json:"uploads"`
 }
 
 // ended is up to `limit` ended sessions of the person's machines (the ones `archive` takes), and
 // whether more wait: with ?archived=true the archived ones, the latest archived first, else the
-// others, the most recently seen first. `machine_id` keeps one machine's (#11414). `unsent` counts
-// the archived ones whose files are still not all sent (unsentPushes), whichever list is read.
+// others, the most recently seen first. `machine_id` keeps one machine's (#11414). `q` keeps the ones
+// whose id, name, summary, repository, directory, branch or machine holds every word of it, in both
+// lists unless `archived` names one (#11597). `unsent` counts the archived ones whose files are
+// still not all sent (unsentPushes), whichever list is read.
 func (f *Files) ended(r *http.Request) (any, error) {
 	principal, err := person(r.Context())
 	if err != nil {
@@ -1263,20 +1273,32 @@ func (f *Files) ended(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	machineID := r.URL.Query().Get("machine_id")
+	query := r.URL.Query()
+	machineID := query.Get("machine_id")
 	if machineID != "" && !machinePattern.MatchString(machineID) {
 		return nil, httpx.Invalid(httpx.Issue{Loc: []string{"query", "machine_id"}, Msg: "Input should be a fleet machine's id"})
 	}
+	text := query.Get("q")
+	if !utf8.ValidString(text) || strings.ContainsRune(text, 0) {
+		return nil, httpx.Invalid(httpx.Issue{Loc: []string{"query", "q"}, Msg: "Input should be text"})
+	}
+	words := strings.Fields(strings.ToLower(text))
+	if len(words) > endedWords {
+		return nil, httpx.Invalid(httpx.Issue{Loc: []string{"query", "q"}, Msg: fmt.Sprintf("Input should have at most %d words", endedWords)})
+	}
+	both := len(words) > 0 && !query.Has("archived")
 	rows, err := f.Pool.Query(r.Context(), `SELECT h.session_id::text, h.machine_id, m.hostname, h.name, o.summary,
-			h.cwd, h.git_branch, h.last_seen, h.archived_at
+			h.cwd, h.git_branch, h.entrypoint, h.last_seen, h.archived_at
 		FROM fleet_session_hosts h
 		JOIN fleet_session_owners o ON o.session_id = h.session_id
 		JOIN fleet_machines m ON m.id = h.machine_id
 		JOIN personal_access_tokens k ON k.id = m.token_id
-		WHERE NOT h.live AND k.principal = $1 AND (h.archived_at IS NOT NULL) = $2
+		WHERE NOT h.live AND k.principal = $1 AND ($5 OR (h.archived_at IS NOT NULL) = $2)
 			AND ($3::text = '' OR h.machine_id = $3)
-		ORDER BY h.archived_at DESC NULLS LAST, h.last_seen DESC, h.session_id, h.machine_id
-		LIMIT $4`, principal, archived, machineID, limit+1)
+			AND NOT EXISTS (SELECT 1 FROM unnest($6::text[]) word WHERE position(word IN lower(concat_ws(E'\n',
+				h.session_id, h.name, o.summary, h.git_remote, h.cwd, h.git_branch, m.hostname))) = 0)
+		ORDER BY CASE WHEN $5 THEN h.last_seen ELSE h.archived_at END DESC NULLS LAST, h.last_seen DESC, h.session_id, h.machine_id
+		LIMIT $4`, principal, archived, machineID, limit+1, both, words)
 	if err != nil {
 		return nil, err
 	}
@@ -1286,7 +1308,7 @@ func (f *Files) ended(r *http.Request) (any, error) {
 			seen time.Time
 			at   *time.Time
 		)
-		err := row.Scan(&s.SessionID, &s.MachineID, &s.Hostname, &s.Name, &s.Summary, &s.Cwd, &s.GitBranch, &seen, &at)
+		err := row.Scan(&s.SessionID, &s.MachineID, &s.Hostname, &s.Name, &s.Summary, &s.Cwd, &s.GitBranch, &s.Entrypoint, &seen, &at)
 		s.LastSeen, s.ArchivedAt = crud.Time(seen), crud.TimeOf(at)
 		return s, err
 	})
@@ -1308,8 +1330,12 @@ func (f *Files) ended(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	uploads, err := uploadsOf(r.Context(), f.Pool, keys)
+	if err != nil {
+		return nil, err
+	}
 	for i, k := range keys {
-		list[i].Push = pushes[k]
+		list[i].Push, list[i].Uploads = pushes[k], uploads[k]
 	}
 	unsent, err := unsentPushes(r.Context(), f.Pool, principal, machineID)
 	if err != nil {
@@ -1326,7 +1352,7 @@ func (f *Files) archiveOwn(r *http.Request, p crud.Params) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return f.setArchived(r, p, own.who(), func(ctx context.Context, tx pgx.Tx, machineID string) error {
+	return f.setArchived(r, p, own.principal, func(ctx context.Context, tx pgx.Tx, machineID string) error {
 		return owns(ctx, tx, machineID, own)
 	})
 }

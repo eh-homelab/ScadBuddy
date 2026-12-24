@@ -13,6 +13,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from scadbuddy.bambuddy.subject import PrintSubject
 from scadbuddy.print_watch.component import AUTO_IMPORTS
 from scadbuddy.print_watch.lan import LanImport
 from scadbuddy.print_watch.lan_store import MODEL_GONE, LanImportLinkedError
@@ -199,7 +200,7 @@ def test_a_dismissed_record_can_be_linked(client: TestClient, model: str) -> Non
     assert (linked.json()["state"], linked.json()["dismissed_at"]) == ("linked", None)
 
 
-def test_a_link_is_refused_with_no_file_no_model_no_record_or_another_model(
+def test_a_link_is_refused_with_no_model_no_record_or_another_model(
     client: TestClient, model: str
 ) -> None:
     printer = a_printer(client)
@@ -219,21 +220,22 @@ def test_a_link_is_refused_with_no_file_no_model_no_record_or_another_model(
         client, printer, "old", minutes=2, state="linked", slug="gone-model", matched_by="job_name"
     )
 
-    refused = link(client, no_file, model)
-    assert refused.status_code == 409, refused.text
-    assert "needs the file" in refused.json()["detail"]
     assert link(client, no_file, "no-such-model").status_code == 404
     assert link(client, 999_999, model).status_code == 404
     # Linked to a model that is there: a link onto another model is refused, and the
     # first link stays.
     store = state(client).components.get(AUTO_IMPORTS).lan
     with pytest.raises(LanImportLinkedError):
-        asyncio.run(store.link(taken, "other-model", lambda slug: True))
+        asyncio.run(store.link(taken, PrintSubject.model("other-model"), lambda slug: True))
     assert [row["slug"] for row in lan(client, state="linked")] == [model]
     # A record whose model is gone can be linked again.
     relinked = link(client, gone, model)
     assert relinked.status_code == 200, relinked.text
     assert relinked.json()["slug"] == model
+    # A model that exists needs nothing of the print's own file (#11637).
+    fileless = link(client, no_file, model)
+    assert fileless.status_code == 200, fileless.text
+    assert (fileless.json()["state"], fileless.json()["slug"]) == ("linked", model)
 
 
 def test_the_assistant_may_dismiss_and_link(client: TestClient, model: str) -> None:

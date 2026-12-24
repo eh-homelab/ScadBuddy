@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import io
 import logging
 import os
 import re
@@ -43,7 +44,7 @@ import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import BinaryIO, TypeGuard
+from typing import Any, BinaryIO, TypeGuard, cast
 
 from scadbuddy.core.tracing import span
 
@@ -61,6 +62,61 @@ RESERVE_BYTES = 1024**3
 _ROOM_CHECK_BYTES = 8 * 1024 * 1024
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _CHUNK = 1024 * 1024
+
+
+class _Beside(io.RawIOBase):
+    """A read-only stream of an open file, through a descriptor and a position of its own."""
+
+    def __init__(self, fd: int) -> None:
+        super().__init__()
+        self._fd = os.dup(fd)
+        self._at = 0
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def seek(self, offset: int, whence: int = os.SEEK_SET, /) -> int:
+        base = {
+            os.SEEK_SET: 0,
+            os.SEEK_CUR: self._at,
+            os.SEEK_END: os.fstat(self._fd).st_size,
+        }[whence]
+        self._at = base + offset
+        return self._at
+
+    def tell(self) -> int:
+        return self._at
+
+    def readinto(self, buffer: Any, /) -> int:
+        # `pread` never moves the position the duplicate shares with the caller's file.
+        chunk = os.pread(self._fd, len(buffer), self._at)
+        buffer[: len(chunk)] = chunk
+        self._at += len(chunk)
+        return len(chunk)
+
+    def close(self) -> None:
+        if not self.closed:
+            try:
+                os.close(self._fd)
+            finally:
+                super().close()
+
+
+def reader_beside(data: BinaryIO) -> BinaryIO | None:
+    """A second reader of the file under ``data``, from its start, which leaves ``data``'s
+    position alone and outlives its close; the caller closes it. None for a stream with no
+    file under it, and for a `SpooledTemporaryFile`, which asking for a descriptor writes
+    out to disk."""
+    if isinstance(data, tempfile.SpooledTemporaryFile):
+        return None
+    try:
+        data.flush()
+        return cast(BinaryIO, _Beside(data.fileno()))
+    except (OSError, AttributeError):
+        return None
 
 
 def is_sha256(value: str | None) -> TypeGuard[str]:
