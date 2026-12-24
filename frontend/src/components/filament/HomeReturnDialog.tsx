@@ -7,6 +7,7 @@ import { problemCode } from '../../api/unknownTrays'
 import { NotTakenOutError, likelyTrays, recommendedTray, takeOut, type BoxAnswer } from '../../lib/boxSpool'
 import { homeReturnTitle, spoolCode } from '../../lib/homeReturns'
 import { boxOfferReason } from '../../lib/spoolOffers'
+import type { DoneStep } from '../../lib/undo'
 import { useUnknownSpools } from '../../lib/unknownSpools'
 import { nfcSupport } from '../../lib/webNfc'
 import { Button } from '@/components/ui/button'
@@ -70,8 +71,8 @@ export function HomeReturnDialog({
   offer?: BoxOffer | undefined
   open: boolean
   onOpenChange: (open: boolean) => void
-  /** The prompt is answered; `done` says what happened ("Put S-11 in Dry box 2"). */
-  onDone: (done: string) => void
+  /** The prompt is answered; `done` says what happened ("Put S-11 in Dry box 2"), and `steps` what to undo. */
+  onDone: (done: string, steps: DoneStep[]) => void
 }) {
   const [busy, setBusy] = useState(false)
   return (
@@ -97,7 +98,7 @@ function HomeReturnForm({
   busy: boolean
   setBusy: (busy: boolean) => void
   onOpenChange: (open: boolean) => void
-  onDone: (done: string) => void
+  onDone: (done: string, steps: DoneStep[]) => void
 }) {
   const home = offer?.box.id ?? spool.home_location_id ?? null
   /** The box is the spool's own home, so a move there answers its prompt (the server refuses `answers` for another box). */
@@ -113,6 +114,8 @@ function HomeReturnForm({
   const [error, setError] = useState<string | null>(null)
   /** What the person said of the box's spool, `of`: another spool there is asked about afresh. */
   const [said, setSaid] = useState<{ of: string; answer: BoxAnswer } | null>(null)
+  /** What went through so far, also in a try that stopped part way: all of it is undone together. */
+  const steps = useRef<DoneStep[]>([])
   const [pickers, setPickers] = useState(0)
   /** The box's spool while the unknown-spool prompt links it to a slot. */
   const [linking, setLinking] = useState<Spool | null>(null)
@@ -193,11 +196,10 @@ function HomeReturnForm({
   )
 
   /** The box gets no spool: the spool's own prompt is answered, or the offer is dismissed. */
-  async function leaveEmpty(at: LocationDetail) {
+  async function leaveEmpty() {
     // The unloaded spool answers its own prompt. One that went into a place meanwhile is refused, not taken out of it.
     if (answers) await moveSpool(spool.id, null, { ifOccupied: 'refuse', answers, expectedLocationId: null })
     if (offer) await dismissSpoolOffer(offer.id)
-    onDone(`${at.name} is empty`)
   }
 
   /** Reads the box again after a failure, and says what stands now. */
@@ -217,6 +219,10 @@ function HomeReturnForm({
     setError(null)
     /** The box's spool left the box, so the box is another one than the person saw. */
     let out = false
+    // The prompt opens again last, once the unloaded spool is in no place. An offer's box that is not the spool's home
+    // closes that prompt only when the spool itself goes in. A dismissed offer does not come back.
+    const closes = spool.home_asked_at != null && (answers !== undefined || chosen?.id === spool.id)
+    const finish = (done: string) => onDone(done, [...(closes ? [{ kind: 'answer' as const, spoolId: spool.id }] : []), ...steps.current])
     try {
       if (other && settled?.kind === 'tray') {
         setLinking(await getSpool(other.id))
@@ -225,24 +231,33 @@ function HomeReturnForm({
       if (other && settled?.kind === 'still') {
         if (answers) await moveSpool(other.id, box.id, { ifOccupied: 'refuse', answers, expectedLocationId: box.id })
         if (offer) await dismissSpoolOffer(offer.id)
-        onDone(`${other.code} stays in ${box.name}`)
+        finish(`${other.code} stays in ${box.name}`)
         return
       }
       if (other && (settled?.kind === 'place' || settled?.kind === 'unknown')) {
-        await takeOut(other, box, settled.kind === 'place' ? settled.place : null, chosen)
+        await takeOut(other, box, settled.kind === 'place' ? settled.place : null, chosen, steps.current)
         out = true
       }
       if (!chosen) {
         if (other && settled?.kind === 'used_up') {
+          // An archive names no place, so look first: a spool that left the box meanwhile may be in a printer.
+          if ((await getSpool(other.id)).location_id !== box.id) throw new NotTakenOutError(`${other.code} is not in ${box.name} any more. Check what happens, then try again.`)
           await archiveSpool(other.id, { archived: true, reason: 'finished' })
+          steps.current.push({ kind: 'archive', spoolId: other.id })
           out = true
         }
-        await leaveEmpty(box)
+        await leaveEmpty()
+        finish(`${box.name} is empty`)
         return
       }
       // A replace names the box's spool the person saw: another one there by now is a 409, not archived.
-      await moveSpool(chosen.id, box.id, { ...(answers ? { answers } : {}), ...(other && settled?.kind === 'used_up' ? { ifOccupied: 'replace', expectedOccupantId: other.id } : { ifOccupied: 'refuse' }) })
-      onDone(`Put ${spoolCode(chosen)} in ${box.name}`)
+      const replaces = other && settled?.kind === 'used_up'
+      await moveSpool(chosen.id, box.id, { ...(answers ? { answers } : {}), ...(replaces ? { ifOccupied: 'replace', expectedOccupantId: other.id } : { ifOccupied: 'refuse' }) })
+      if (replaces) steps.current.push({ kind: 'archive', spoolId: other.id })
+      // A swap took it out of its place already.
+      const from = steps.current.some((step) => step.kind === 'move' && step.spoolId === chosen.id) ? null : (chosen.location_id ?? null)
+      if (from !== box.id) steps.current.push({ kind: 'move', spoolId: chosen.id, from, to: box.id, home: chosen.home_location_id ?? null })
+      finish(`Put ${spoolCode(chosen)} in ${box.name}`)
     } catch (cause) {
       if (cause instanceof NotTakenOutError) await reread(box, () => cause.message)
       else if (problemCode(cause) === 'box_full') {
@@ -373,7 +388,8 @@ function HomeReturnForm({
           onOpenChange={(next) => {
             if (!next) setLinking(null)
           }}
-          onResolved={() => {
+          onResolved={(resolved) => {
+            if (resolved.location_id) steps.current.push({ kind: 'move', spoolId: resolved.id, from: box.id, to: resolved.location_id })
             setLinking(null)
             setSaid(null)
             refreshTrays()

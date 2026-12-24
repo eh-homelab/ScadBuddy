@@ -10,7 +10,10 @@ import type { QueryField } from '../../components/search/QueryBox'
 import { useQueryText } from '../../components/search/useQueryText'
 import { readQueryText, writeQueryText } from '../../lib/queryTokens'
 import { FILL_LABELS } from '../../components/filament/profileFill'
+import { ColourSortHeader } from '../../components/filament/ColourSortHeader'
 import { RgbaSwatch } from '../../components/filament/RgbaSwatch'
+import { sortByColour } from '../../lib/colourOrder'
+import { ariaSortOf, readColourSort, type ColourSort } from '../../lib/colourSort'
 import { filamentLinks } from '../../lib/filamentLinks'
 import { useMoney } from '../../components/inventory/purchasing/useMoney'
 import { FilamentsEditor } from '../../components/orders/FilamentsEditor'
@@ -183,7 +186,17 @@ export function TypesTab() {
   const tokens = parseSearch(search)
   const incomplete = params.get('incomplete') === 'true'
   const kept = data?.types.filter((type) => (archived || !type.archived_at) && (!incomplete || isIncomplete(type))) ?? []
-  const shown = tokens.length && data ? kept.filter((type) => matchesSearch(typeSearchDoc(type, data.names, skus.get(type.id), { properties: propertyTexts.get(type.id) }), tokens)) : kept
+  const matching = tokens.length && data ? kept.filter((type) => matchesSearch(typeSearchDoc(type, data.names, skus.get(type.id), { properties: propertyTexts.get(type.id) }), tokens)) : kept
+  // #11628: the Colour header's sort, in the URL as the filters are.
+  const sort = readColourSort(params.get('sort'))
+  const shown = sort ? sortByColour(matching, (type) => ({ rgba: type.rgba, extra: type.extra_colours }), sort === '-colour') : matching
+  const setSort = (value: ColourSort) => {
+    const next = new URLSearchParams(params)
+    if (value) next.set('sort', value)
+    else next.delete('sort')
+    box.keep(next.toString())
+    setParams(next, { replace: true })
+  }
   const box = useQueryText(params.toString(), writeQueryText([['show', archived ? 'archived' : ''], ['is', incomplete ? 'incomplete' : '']], search, KEYS))
   /** The box's text as the URL's `q`, `archived` and `incomplete`. */
   const onText = (text: string) => {
@@ -243,7 +256,9 @@ export function TypesTab() {
                   </th>
                   <th scope="col" className="px-2 py-1.5 font-medium">Code</th>
                   <th scope="col" className="px-2 py-1.5 font-medium">Product</th>
-                  <th scope="col" className="px-2 py-1.5 font-medium">Colour</th>
+                  <th scope="col" aria-sort={ariaSortOf(sort)} className="px-2 py-1.5 font-medium">
+                    <ColourSortHeader sort={sort} onSort={setSort} />
+                  </th>
                   <th scope="col" className="px-2 py-1.5 text-right font-medium">Label g</th>
                   <th scope="col" className="px-2 py-1.5 text-right font-medium">Price per kg</th>
                   <th scope="col" className="px-2 py-1.5 text-right font-medium">Newest price</th>
