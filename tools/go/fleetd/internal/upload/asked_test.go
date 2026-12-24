@@ -473,17 +473,63 @@ func TestAnArchiveReadsOnlyItsSessionsStates(t *testing.T) {
 // An archive with more files than go ahead of the live ones in one pass keeps its place in the next
 // one, though core was told meanwhile that some are not sent.
 func TestALargeArchiveKeepsItsPlace(t *testing.T) {
+	logs(t)
 	core, u, at, _ := newPushCore(t)
-	core.slow = 2 * time.Second
 	core.pushes = []registry.Push{{ID: 7, SessionID: sessionB}}
 	dir := t.TempDir()
-	live := file(t, dir, "uploads/live.txt", "live", true, 0)
-	mine := of(file(t, dir, "uploads/mine.txt", "mine", false, time.Hour), sessionB)
+	a := of(file(t, dir, "uploads/a.txt", "a", false, time.Hour), sessionB)
+	b := of(file(t, dir, "uploads/b.txt", "b", false, time.Hour), sessionB)
 	u.fullAt = at.Add(time.Second)
-	u.readAsked(context.Background())
-	u.asked[sessionB].answered, u.asked[sessionB].files, u.asked[sessionB].unsent = true, 2, 1
-	pass(t, u, live, mine)
-	if want := []string{mine.Path, live.Path}; !slices.Equal(core.begun, want) {
-		t.Fatalf("begins %v, want %v", core.begun, want)
+	u.sent = func(f discover.File) {
+		core.beginFails = 0
+		if f.Path == b.Path {
+			core.beginFails = attempts
+		}
+	}
+	pass(t, u, a, b)
+	if core.last() != (answered{7, 2, 1}) {
+		t.Fatalf("answers %v", core.answers)
+	}
+	u.sent = func(discover.File) {}
+	core.beginFails, core.begun = 0, nil
+	live := file(t, dir, "uploads/live.txt", "live", true, 0)
+	pass(t, u, live, a, b)
+	if want := []string{b.Path, live.Path}; !slices.Equal(core.begun, want) || core.last() != (answered{7, 2, 0}) {
+		t.Fatalf("begins %v, want %v; answers %v", core.begun, want, core.answers)
+	}
+}
+
+// A paste of the archived session that core held under another session, and lost, is sent again.
+func TestAnArchiveComparesASharedPasteToo(t *testing.T) {
+	core, u, at, _ := newPushCore(t)
+	dir := t.TempDir()
+	paste := file(t, dir, "paste-cache/aa.txt", "paste", false, time.Hour)
+	paste.Sessions = []string{session, sessionB}
+	pass(t, u, paste)
+	core.lose(paste.Path)
+	core.begun, core.reads = nil, nil
+	core.pushes = []registry.Push{{ID: 7, SessionID: sessionB}}
+	*at = at.Add(askedEvery)
+	pass(t, u, paste)
+	if core.states[paste.Path] == nil || slices.Contains(core.reads, "") {
+		t.Fatalf("begins %v, reads %q", core.begun, core.reads)
+	}
+}
+
+// A core that does not know the filter lists every session's states: one list serves all the
+// sessions to read again.
+func TestAnOlderCoresListServesEverySession(t *testing.T) {
+	core, u, at, _ := newPushCore(t)
+	core.unfiltered = true
+	dir := t.TempDir()
+	a := file(t, dir, "uploads/a.txt", "a", false, time.Hour)
+	b := of(file(t, dir, "uploads/b.txt", "b", false, time.Hour), sessionB)
+	pass(t, u, a, b)
+	core.reads, core.begun = nil, nil
+	core.pushes = []registry.Push{{ID: 7, SessionID: session}, {ID: 8, SessionID: sessionB}}
+	*at = at.Add(askedEvery)
+	pass(t, u, a, b)
+	if len(core.reads) != 1 || len(u.stale) != 0 || len(u.states) != 2 {
+		t.Fatalf("reads %q, stale %v, %d states", core.reads, u.stale, len(u.states))
 	}
 }

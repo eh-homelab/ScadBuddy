@@ -50,6 +50,8 @@ type fakeCore struct {
 	// reads is the session of each read of the states, "" for all; readErr answers them, when set.
 	reads   []string
 	readErr error
+	// unfiltered lists every session's states whatever session is asked for, as an older core does.
+	unfiltered bool
 }
 
 func (f *fakeCore) answer() {
@@ -74,7 +76,7 @@ func (f *fakeCore) Files(_ context.Context, _, session string, after int64, limi
 	}
 	var out []registry.FileState
 	for _, s := range f.states {
-		if s.ID > after && (session == "" || s.SessionID == session) {
+		if s.ID > after && (session == "" || f.unfiltered || s.SessionID == session) {
 			out = append(out, *s)
 		}
 	}

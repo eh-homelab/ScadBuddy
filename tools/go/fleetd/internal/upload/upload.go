@@ -351,6 +351,7 @@ func (u *Uploader) Pass(ctx context.Context, files []discover.File) error {
 			return fmt.Errorf("reading core's upload states: %w", err)
 		}
 	}
+	u.list(files) // readAsked looks here for the files of a new one
 	u.readSwept(ctx)
 	u.readAsked(ctx)
 	if err := u.reload(ctx); err != nil {
@@ -615,8 +616,8 @@ func (u *Uploader) holder(f discover.File) string {
 // load reads core's states of every file of the machine's sessions, once a run: on a machine with
 // tens of thousands of files that takes minutes.
 func (u *Uploader) load(ctx context.Context) error {
-	states := map[string]coreState{}
-	if err := u.read(ctx, "", func(s registry.FileState) { states[key(s.SessionID, s.Path)] = stateOf(s) }); err != nil {
+	states, err := u.read(ctx, "")
+	if err != nil {
 		return err
 	}
 	u.states, u.loaded = states, true
@@ -627,12 +628,20 @@ func (u *Uploader) load(ctx context.Context) error {
 	return nil
 }
 
-// reload reads core's states of the stale sessions' files again, and of no other's.
+// reload reads core's states of the stale sessions' files again, and of no other's. A core from
+// before the filter lists every session's for each: its first list then serves them all.
 func (u *Uploader) reload(ctx context.Context) error {
 	for id := range u.stale {
-		states := map[string]coreState{}
-		if err := u.read(ctx, id, func(s registry.FileState) { states[key(s.SessionID, s.Path)] = stateOf(s) }); err != nil {
+		states, err := u.read(ctx, id)
+		if err != nil {
 			return err
+		}
+		for k := range states {
+			if sessionOf(k) != id {
+				u.states = states
+				clear(u.stale)
+				return nil
+			}
 		}
 		maps.DeleteFunc(u.states, func(k string, _ coreState) bool { return sessionOf(k) == id })
 		maps.Copy(u.states, states)
@@ -641,8 +650,9 @@ func (u *Uploader) reload(ctx context.Context) error {
 	return nil
 }
 
-// read pages through core's states of the session's files, or of every session's when it is "".
-func (u *Uploader) read(ctx context.Context, session string, take func(registry.FileState)) error {
+// read is core's states of the session's files, or of every session's when it is "".
+func (u *Uploader) read(ctx context.Context, session string) (map[string]coreState, error) {
+	states := map[string]coreState{}
 	var after int64
 	for {
 		var list []registry.FileState
@@ -652,18 +662,15 @@ func (u *Uploader) read(ctx context.Context, session string, take func(registry.
 			return err
 		})
 		if err != nil {
-			return err
+			return nil, err
 		}
 		for _, s := range list {
 			after = max(after, s.ID)
-			if session != "" && s.SessionID != session {
-				continue // a core from before session_id lists them all
-			}
 			u.held[s.SessionID] = true
-			take(s)
+			states[key(s.SessionID, s.Path)] = stateOf(s)
 		}
 		if !more || len(list) == 0 {
-			return nil
+			return states, nil
 		}
 	}
 }
