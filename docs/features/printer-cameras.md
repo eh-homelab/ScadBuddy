@@ -311,6 +311,10 @@ under its Camera | Model switch (`components/prints/JobMedia.tsx`, #9561), by th
   when its History row leaves the screen or its task block hides. `AppShell` mounts the mini
   player in `<main>` beside the page, so it keeps clear of the sidebar and the open assistant;
   its corner and width are kept in `localStorage` (`video/miniPlace.ts`). A reload ends it.
+  "Keep on top" opens the browser's own picture in picture over the same `<video>`
+  (`video/useOnTop.ts`), which stays over other tabs and apps. It shows only where the browser
+  has one and the video has a picture: not for an MJPEG `<img>`, nor in Firefox. The browser
+  shows the whole picture there, not the zoom.
 - **A recording left paused** (#11644). Its segments' signed URLs run out after some hours. A
   player that has played and then fails reads its playlist again and goes on from its place, once
   in `REREAD_AFTER_MS` (`recordedEngine.ts`).
