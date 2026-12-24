@@ -21,6 +21,7 @@ set -uo pipefail
 
 is_error=false
 denials=0
+limit=""
 
 if [ -n "${EXECUTION_FILE:-}" ] && [ -s "${EXECUTION_FILE}" ]; then
   result="$(jq -c '[.[] | select(.type == "result")] | last // empty' "$EXECUTION_FILE" 2>/dev/null || true)"
@@ -28,6 +29,11 @@ if [ -n "${EXECUTION_FILE:-}" ] && [ -s "${EXECUTION_FILE}" ]; then
     is_error="$(printf '%s' "$result" | jq -r '.is_error // false')"
     denials="$(printf '%s' "$result" | jq -r '(.permission_denials // []) | length')"
     echo "is_error=${is_error} permission_denials=${denials}"
+    # A usage limit is the one reason of the agent's that is named here, and only when it is the
+    # whole message: anything else it said may quote the issue. The fleet's login rotator finds a
+    # limited run by this error (#8013).
+    limit="$(printf '%s' "$result" | jq -r 'select(.is_error == true) | .result // "" | strings
+      | select(test("^You[\u0027\u2019]ve hit your [A-Za-z0-9 -]{0,30}limit( [^ ] resets [A-Za-z0-9,:/_+ -]{1,40}[(][A-Za-z0-9/_+-]{1,40}[)])?$"))')"
   else
     echo "::warning::execution log has no result message."
   fi
@@ -49,6 +55,9 @@ if [ "${STEP_OUTCOME:-}" = "success" ] && [ "$is_error" != "true" ]; then
   exit 0
 fi
 
+if [ -n "$limit" ]; then
+  echo "::error::Intake did not complete: ${limit}"
+fi
 echo "::error::Intake did not complete (outcome=${STEP_OUTCOME:-<unset>} is_error=${is_error} denials=${denials})."
 gh label create "failed:issue-intake" --repo "$REPO" --color b60205 \
   --description "The issue-intake agent aborted on this issue — it needs re-driving" >/dev/null 2>&1 || true
