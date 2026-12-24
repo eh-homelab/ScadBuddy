@@ -81,6 +81,7 @@ import { useGlobalAgentTools } from '../agent/global'
 import { NEW_TAB, isEmbedded } from '../lib/embed'
 import { ErrorBoundary } from './ErrorBoundary'
 import { isChunkLoadError } from '../lib/frontendFailures'
+import { focusMain } from '../lib/focusMain'
 import { retryFailedPages } from '../lib/lazyRetry'
 import type { ChatHandover } from './assistant/handover'
 import { panelWasOpen, reloaded, rememberPanelOpen, rememberSession } from './assistant/panelMemory'
@@ -601,15 +602,7 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
             href="#main"
             onClick={(event) => {
               event.preventDefault()
-              // Focusable only while the skip link has sent focus there (#3393): a
-              // permanent tabIndex would let any click on a bare spot of the page focus
-              // <main>, leaving document.activeElement on it instead of the body.
-              const main = mainElement.current
-              // Already there: its blur listener is set, and another would only stack up.
-              if (!main || document.activeElement === main) return
-              main.tabIndex = -1
-              main.addEventListener('blur', () => main.removeAttribute('tabindex'), { once: true })
-              main.focus()
+              focusMain(mainElement.current)
             }}
             className="sr-only z-50 rounded-md bg-popover px-3 py-2 text-sm text-popover-foreground focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:ring-2 focus:ring-ring"
           >

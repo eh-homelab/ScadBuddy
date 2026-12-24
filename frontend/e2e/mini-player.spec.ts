@@ -127,6 +127,7 @@ test.describe('on a phone, as in a Tesla, whose cameras play MJPEG', () => {
     await image.evaluate((element) => ((globalThis as { kept?: unknown }).kept = element))
     await mini(page).getByRole('button', { name: 'Close the mini player' }).tap()
     await expect(mini(page)).toHaveCount(0)
+    await expect(page.getByRole('main')).toBeFocused()
     expect(await page.evaluate('kept.hasAttribute("src")')).toBe(false)
   })
 })

@@ -13,11 +13,13 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	enumspb "go.temporal.io/api/enums/v1"
+	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/temporal"
@@ -33,8 +35,9 @@ import (
 // the toolhead's park where the footage shows one, as an H.264 MP4. The route starts the
 // workflow PrintTimelapse on core's library-run queue, one run per recording at a time:
 //
-//   - print_timelapse_plan (here): the status becomes running and the last run's file is
-//     cleared;
+//   - print_timelapse_plan (here): once fewer than camera_timelapses_at_once timelapses run,
+//     the status becomes running and the last run's file is cleared; until then the
+//     timelapse stays pending;
 //   - print_timelapse_make (here): it rebuilds the plan from the database (the video's
 //     segments, the layer changes and the frame rate) and checks it (checkPlan); the
 //     recorders make the file (camera_timelapse, backend/scadbuddy/camera/activities.py,
@@ -73,16 +76,32 @@ const (
 	// SettingFPS is core/settings.py's camera_timelapse_fps.
 	SettingFPS = "camera_timelapse_fps"
 	defaultFPS = 30
+	// SettingAtOnce is core/settings.py's camera_timelapses_at_once.
+	SettingAtOnce = "camera_timelapses_at_once"
+	defaultAtOnce = 3
+	maxAtOnce     = 16
+	// turnLock serializes the plans that take a turn.
+	turnLock = "camera_timelapse_turn"
+	// turnRetry is how long a plan that found no turn free waits before it asks again.
+	turnRetry = 15 * time.Second
+	// turnWait bounds the wait for a turn.
+	turnWait = 7 * 24 * time.Hour
 	// timelapseTimeout bounds one make: the recorders decode the windows after each layer
 	// change of a print of up to MaxVideo.
-	timelapseTimeout = 6 * time.Hour
+	timelapseTimeout = 48 * time.Hour
 	timelapseBeat    = 2 * time.Minute
-	// makeTries and makeRetry spread the make's tries over about 25 minutes: a rollout of the
-	// recorders stops each in turn, and a make moved to the next one may be stopped there too
-	// (#11627).
-	makeTries    = 7
+	// makeWait bounds a make with its retries. Their count has no bound: each deploy stops core,
+	// and a rollout of the recorders stops each in turn, several times in a long make (#11627,
+	// #11656).
+	makeWait     = 72 * time.Hour
 	makeRetry    = 30 * time.Second
 	makeRetryMax = 10 * time.Minute
+	// recorderTries is how often the recorders may answer that they cannot make the file before
+	// the timelapse fails.
+	recorderTries = 3
+	// refusalPause is the wait after such an answer: a recorder short of memory, or one that
+	// refused a request sealed too long ago, may take the next one.
+	refusalPause = time.Minute
 	// beatEvery is how often the make heartbeats while the recorders work.
 	beatEvery = 30 * time.Second
 	// timelapseURLLife is how long the recorder's GET of the file holds: core reads it at once.
@@ -209,10 +228,13 @@ type TimelapseActivities struct {
 	HTTP *http.Client
 
 	// execute replaces camera_timelapse's run on Temporal, publish the blob store's
-	// PublishFile, and beat beatEvery, for a test.
+	// PublishFile, over runOver, and beat beatEvery, for a test.
+	over    func(ctx context.Context, workflowID string) bool
 	execute func(ctx context.Context, id string, input map[string]any, out any) error
 	publish func(ctx context.Context, key, name string, file io.ReadSeeker) error
 	beat    time.Duration
+	// pause replaces refusalPause, for a test.
+	pause time.Duration
 	// record replaces activity.RecordHeartbeat in tests: the test environment throttles
 	// heartbeats at the SDK's 30 s default, whatever the worker options say.
 	record func(ctx context.Context, details ...any)
@@ -249,11 +271,19 @@ func TimelapseWorkflow(ctx workflow.Context, in TimelapseInput) error {
 		ScheduleToCloseTimeout: time.Hour,
 		RetryPolicy:            &temporal.RetryPolicy{MaximumInterval: time.Minute, NonRetryableErrorTypes: stop},
 	})
+	// The plan waits for its turn (camera_timelapses_at_once), so the wait is not in the make's
+	// time limit.
+	planning := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+		StartToCloseTimeout:    time.Minute,
+		ScheduleToCloseTimeout: turnWait,
+		RetryPolicy:            &temporal.RetryPolicy{MaximumInterval: time.Minute, NonRetryableErrorTypes: stop},
+	})
 	making := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
-		StartToCloseTimeout: timelapseTimeout,
-		HeartbeatTimeout:    timelapseBeat,
+		StartToCloseTimeout:    timelapseTimeout,
+		ScheduleToCloseTimeout: makeWait,
+		HeartbeatTimeout:       timelapseBeat,
 		RetryPolicy: &temporal.RetryPolicy{InitialInterval: makeRetry, MaximumInterval: makeRetryMax,
-			MaximumAttempts: makeTries, NonRetryableErrorTypes: stop},
+			NonRetryableErrorTypes: stop},
 	})
 	attach := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
 		TaskQueue:              in.LibraryQueue,
@@ -262,7 +292,7 @@ func TimelapseWorkflow(ctx workflow.Context, in TimelapseInput) error {
 		RetryPolicy:            &temporal.RetryPolicy{MaximumInterval: time.Minute, NonRetryableErrorTypes: stop},
 	})
 	id, run := in.RecordingID, in.RunID
-	err := workflow.ExecuteActivity(short, PlanActivity, PlanAsk{RecordingID: id, RunID: run}).Get(ctx, nil)
+	err := workflow.ExecuteActivity(planning, PlanActivity, PlanAsk{RecordingID: id, RunID: run}).Get(ctx, nil)
 	if err == nil {
 		err = workflow.ExecuteActivity(making, MakeActivity, MakeAsk{RecordingID: id, RunID: run}).Get(ctx, nil)
 	}
@@ -300,24 +330,114 @@ func intSetting(ctx context.Context, pool *pgxpool.Pool, name string, def, lo, h
 }
 
 // Plan is print_timelapse_plan: the run's plan, checked; a kept recording's timelapse that
-// the route set pending for this run becomes running, and the last run's file is cleared. A
-// plan tried again finds its run running and passes; any other recording is not_pending.
+// the route set pending for this run becomes running once a turn is free, and the last run's
+// file is cleared. With no turn free it stays pending and the plan is tried again. A plan
+// tried again finds its run running and passes; any other recording is not_pending.
 func (a *TimelapseActivities) Plan(ctx context.Context, ask PlanAsk) (TimelapsePlan, error) {
 	if !crud.IsUUID(ask.RecordingID) || !crud.IsUUID(ask.RunID) {
 		return TimelapsePlan{}, refuse("a recording id and a run id are required", "invalid_input")
 	}
-	tag, err := a.Pool.Exec(ctx, `UPDATE print_recordings SET timelapse_status = 'running', timelapse_sha256 = NULL,
-		timelapse_bytes = NULL, timelapse_frames = NULL, timelapse_parked = NULL, timelapse_filename = NULL
-		WHERE id = $1::uuid AND deleted_at IS NULL AND timelapse_run_id = $2::uuid
-		AND (timelapse_status = 'pending' OR (timelapse_status = 'running' AND timelapse_sha256 IS NULL))`,
-		ask.RecordingID, ask.RunID)
-	if err != nil {
+	if err := a.takeTurn(ctx, ask); err != nil {
 		return TimelapsePlan{}, err
 	}
-	if tag.RowsAffected() == 0 {
-		return TimelapsePlan{}, refuse("no timelapse of this recording waits for this run", "not_pending")
-	}
 	return a.buildPlan(ctx, ask)
+}
+
+// takeTurn moves the run's timelapse from pending to running while fewer than
+// camera_timelapses_at_once others run, over all the recorders; else it answers no_turn,
+// which is tried again. A running row whose workflow is over (one terminated by hand marks
+// no failure) holds no turn.
+func (a *TimelapseActivities) takeTurn(ctx context.Context, ask PlanAsk) error {
+	atOnce, err := intSetting(ctx, a.Pool, SettingAtOnce, defaultAtOnce, 1, maxAtOnce)
+	if err != nil {
+		return err
+	}
+	over, err := a.overRuns(ctx, atOnce)
+	if err != nil {
+		return err
+	}
+	return pgx.BeginFunc(ctx, a.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, turnLock); err != nil {
+			return err
+		}
+		var status string
+		err := tx.QueryRow(ctx, `SELECT timelapse_status FROM print_recordings
+			WHERE id = $1::uuid AND deleted_at IS NULL AND timelapse_run_id = $2::uuid
+			AND (timelapse_status = 'pending' OR (timelapse_status = 'running' AND timelapse_sha256 IS NULL))
+			FOR UPDATE`, ask.RecordingID, ask.RunID).Scan(&status)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return refuse("no timelapse of this recording waits for this run", "not_pending")
+		}
+		if err != nil || status == "running" {
+			return err
+		}
+		var running int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM print_recordings WHERE timelapse_status = 'running'
+			AND timelapse_run_id IS NOT NULL AND NOT (timelapse_run_id = ANY($1::uuid[]))`, over).Scan(&running); err != nil {
+			return err
+		}
+		if running >= atOnce {
+			return temporal.NewApplicationErrorWithOptions(
+				fmt.Sprintf("%d timelapses are being made, of at most %d at once", running, atOnce), "no_turn",
+				temporal.ApplicationErrorOptions{NextRetryDelay: turnRetry, Category: temporal.ApplicationErrorCategoryBenign})
+		}
+		_, err = tx.Exec(ctx, `UPDATE print_recordings SET timelapse_status = 'running', timelapse_sha256 = NULL,
+			timelapse_bytes = NULL, timelapse_frames = NULL, timelapse_parked = NULL, timelapse_filename = NULL
+			WHERE id = $1::uuid`, ask.RecordingID)
+		return err
+	})
+}
+
+// overRuns names the running timelapses whose workflow is over, read only when the running
+// ones fill every turn.
+func (a *TimelapseActivities) overRuns(ctx context.Context, atOnce int) ([]string, error) {
+	rows, err := a.Pool.Query(ctx, `SELECT id::text AS recording_id, timelapse_run_id::text AS run_id
+		FROM print_recordings WHERE timelapse_status = 'running' AND timelapse_run_id IS NOT NULL`)
+	if err != nil {
+		return nil, err
+	}
+	running, err := pgx.CollectRows(rows, pgx.RowToStructByName[struct{ RecordingID, RunID string }])
+	if err != nil {
+		return nil, err
+	}
+	over := []string{}
+	if len(running) < atOnce {
+		return over, nil
+	}
+	isOver := a.over
+	if isOver == nil {
+		isOver = a.runOver
+	}
+	// Asked at once: one after another, they could take longer than the plan's attempt may.
+	ended := make([]bool, len(running))
+	var asks sync.WaitGroup
+	for i, r := range running {
+		asks.Go(func() { ended[i] = isOver(ctx, timelapseWorkflowID(r.RecordingID, r.RunID)) })
+	}
+	asks.Wait()
+	for i, r := range running {
+		if ended[i] {
+			over = append(over, r.RunID)
+		}
+	}
+	return over, nil
+}
+
+// runOver says whether Temporal knows the workflow is over. One it cannot answer for is not.
+func (a *TimelapseActivities) runOver(ctx context.Context, workflowID string) bool {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	d, err := a.Client.DescribeWorkflowExecution(ctx, workflowID, "")
+	if err != nil {
+		var gone *serviceerror.NotFound
+		return errors.As(err, &gone)
+	}
+	return d.GetWorkflowExecutionInfo().GetStatus() != enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING
+}
+
+// timelapseWorkflowID is the PrintTimelapse run's workflow id.
+func timelapseWorkflowID(recordingID, runID string) string {
+	return "print-timelapse-" + recordingID + "-" + runID
 }
 
 // buildPlan is the run's plan from the database, checked by checkPlan.
@@ -488,7 +608,8 @@ func (a *TimelapseActivities) Make(ctx context.Context, ask MakeAsk) (MadeTimela
 	id := "camera-timelapse-" + plan.TimelapseID[:40]
 	var answer timelapseAnswer
 	opened := false
-	for range exportTries {
+	refused := 0
+	for tries := 0; tries < exportTries; {
 		plain := timelapsePlain{RecordingID: plan.RecordingID, TimelapseID: plan.TimelapseID, Dir: plan.Dir,
 			Segments: plan.Segments, Layers: plan.Layers, FPS: plan.FPS, Filename: plan.Filename,
 			ExpiresS: int(timelapseURLLife / time.Second), IssuedAt: time.Now().Unix()}
@@ -503,8 +624,19 @@ func (a *TimelapseActivities) Make(ctx context.Context, ask MakeAsk) (MadeTimela
 		if err := a.beating(ctx, func(ctx context.Context) error {
 			return run(ctx, id, map[string]any{"v": 1, "sealed": sealed}, &envelope)
 		}); err != nil {
-			return MadeTimelapse{}, err
+			why, isRefusal := recorderRefusal(err)
+			if !isRefusal {
+				return MadeTimelapse{}, err
+			}
+			if refused++; refused >= recorderTries {
+				return MadeTimelapse{}, refuse("the recorders could not make the timelapse: "+why, "timelapse_failed")
+			}
+			if err := a.beating(ctx, a.pauseAfterRefusal); err != nil {
+				return MadeTimelapse{}, err
+			}
+			continue
 		}
+		tries++
 		if openTimelapseAnswer(a.Key, nonce, envelope.Sealed, &answer) == nil {
 			opened = true
 			break
@@ -551,6 +683,30 @@ func (a *TimelapseActivities) Make(ctx context.Context, ask MakeAsk) (MadeTimela
 		return MadeTimelapse{}, refuse("no run is making this recording's timelapse", "not_running")
 	}
 	return made, nil
+}
+
+// pauseAfterRefusal waits refusalPause, or less for a test.
+func (a *TimelapseActivities) pauseAfterRefusal(ctx context.Context) error {
+	wait := refusalPause
+	if a.pause > 0 {
+		wait = a.pause
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(wait):
+		return nil
+	}
+}
+
+// recorderRefusal is a recorder's own answer that it could not make the file
+// (activities.py `timelapse_failed`, `invalid_input`), not a stop or a lost recorder.
+func recorderRefusal(err error) (string, bool) {
+	var refused *temporal.ApplicationError
+	if !errors.As(err, &refused) || (refused.Type() != "timelapse_failed" && refused.Type() != "invalid_input") {
+		return "", false
+	}
+	return refused.Message(), true
 }
 
 // beating runs call while the activity heartbeats every beatEvery.
@@ -704,7 +860,7 @@ func (s *CameraSigner) StartTimelapse(ctx context.Context, recordingID, runID st
 		return errors.New("core runs no timelapse worker")
 	}
 	_, err := s.Client.ExecuteWorkflow(ctx, client.StartWorkflowOptions{
-		ID:                       "print-timelapse-" + recordingID + "-" + runID,
+		ID:                       timelapseWorkflowID(recordingID, runID),
 		TaskQueue:                s.WorkflowQueue,
 		WorkflowIDConflictPolicy: enumspb.WORKFLOW_ID_CONFLICT_POLICY_USE_EXISTING,
 		WorkflowIDReusePolicy:    enumspb.WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE,

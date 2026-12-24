@@ -3,7 +3,9 @@
  * `POST /api/v1/fleet/machines/{machine_id}/tmux-sessions`,
  * `POST /api/v1/fleet/sessions/{session_id}/tmux-send` and, #9904,
  * `POST /api/v1/fleet/sessions/{session_id}/tmux-capture`, and
- * `POST /api/v1/fleet/sessions/{session_id}/tmux-adopt` (`tools/go/core/internal/fleet/tmux.go`).
+ * `POST /api/v1/fleet/sessions/{session_id}/tmux-adopt` and, #11598,
+ * `POST /api/v1/fleet/sessions/{session_id}/tmux-restart` and, #11599,
+ * `POST /api/v1/fleet/sessions/{session_id}/tmux-copy` (`tools/go/core/internal/fleet/tmux.go`).
  * Python does not serve them, so they are not in `schema.d.ts`. Only a person signed in
  * themselves may call them. Each write is a command that the machine's fleetd runs at its next
  * read; core never answers a send's text back.
@@ -16,7 +18,7 @@ export type TmuxCommandState = 'pending' | 'claimed' | 'done' | 'failed' | 'expi
 export interface TmuxCommand {
   id: string
   machine_id: string
-  kind: 'spawn' | 'send' | 'adopt'
+  kind: 'spawn' | 'send' | 'adopt' | 'restart' | 'copy'
   session_id: string | null
   dir: string | null
   tmux_session: string | null
@@ -27,8 +29,10 @@ export interface TmuxCommand {
   claimed_at: string | null
   done_at: string | null
   reason: string | null
-  /** An adopt's: the person confirmed that work running in the session may stop. Left out by an older core. */
+  /** An adopt's or a restart's: the person confirmed that work running in the session may stop. Left out by an older core. */
   stop_work?: boolean
+  /** A copy's: the id of the new session, null for the other kinds. Left out by an older core. */
+  copy_session_id?: string | null
 }
 
 /** What fleetd did with `/remote-control` for one session after a rotation. */
@@ -91,6 +95,29 @@ export function adoptFleetSession(sessionId: string, machineId: string, stopWork
   return request(`/fleet/sessions/${encodeURIComponent(sessionId)}/tmux-adopt`, {
     method: 'POST',
     body: JSON.stringify({ machine_id: machineId, stop_work: stopWork }),
+  })
+}
+
+/**
+ * Asks the machine's fleetd to open the session's conversation again in a new tmux session (#11598):
+ * one that ended is resumed, and one that still runs in a terminal is closed first, only while it is
+ * idle unless `stopWork` says its running work may stop. Needs an adopt's settings.
+ */
+export function restartFleetSession(sessionId: string, machineId: string, stopWork: boolean): Promise<TmuxCommand> {
+  return request(`/fleet/sessions/${encodeURIComponent(sessionId)}/tmux-restart`, {
+    method: 'POST',
+    body: JSON.stringify({ machine_id: machineId, stop_work: stopWork }),
+  })
+}
+
+/**
+ * Asks the machine's fleetd to open a copy of the session's conversation so far in a new tmux session
+ * (#11599), as the session `copy_session_id`. The session itself goes on. Needs an adopt's settings.
+ */
+export function copyFleetSession(sessionId: string, machineId: string): Promise<TmuxCommand> {
+  return request(`/fleet/sessions/${encodeURIComponent(sessionId)}/tmux-copy`, {
+    method: 'POST',
+    body: JSON.stringify({ machine_id: machineId }),
   })
 }
 

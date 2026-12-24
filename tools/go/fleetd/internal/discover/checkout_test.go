@@ -13,13 +13,15 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// gitIn runs git in dir with none of this machine's config.
+// gitIn runs git in dir with none of this machine's config. A commit starts no
+// maintenance, which goes on in the background and removes its lock file while the test
+// reads the repo.
 func gitIn(t *testing.T, dir string, args ...string) {
 	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("no git")
 	}
-	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "maintenance.auto=false"}, args...)...)
 	cmd.Env = append(os.Environ(), "HOME="+t.TempDir(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
 		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com")
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -172,6 +174,10 @@ func TestScanListsAFileThatJustChanged(t *testing.T) {
 		t.Fatalf("listed %q", got)
 	}
 	settle(t, repo)
+	ahead := time.Now().Add(24 * time.Hour)
+	if err := os.Chtimes(filepath.Join(repo, "a.go"), ahead, ahead); err != nil {
+		t.Fatal(err)
+	}
 	s.now = func() time.Time { return time.Now().Add(2 * settled) }
 	if got := listed(s, "scratchpad/r"); got != "" {
 		t.Fatalf("listed %q once settled", got)
@@ -196,6 +202,18 @@ func TestScanLeavesOutWhatIsMadeAgain(t *testing.T) {
 	if got := listed(s, "scratchpad"); got != want {
 		t.Fatalf("listed %q, want %q", got, want)
 	}
+	// Nor does a cache below the deepest dir of the walk count as a file core cannot take.
+	deep := filepath.Join(pad, "1/2/3/4/5/6/7/8")
+	write(t, filepath.Join(deep, "out", cacheTag), cacheSignature)
+	listed(s, "scratchpad")
+	if n := s.unsendable[sessionLive]; n != 0 {
+		t.Fatalf("%d unsendable with a deep cache", n)
+	}
+	write(t, filepath.Join(deep, "mine", "x"), "mine")
+	listed(s, "scratchpad")
+	if n := s.unsendable[sessionLive]; n != 1 {
+		t.Fatalf("%d unsendable with a deep dir of the session's own, want 1", n)
+	}
 	// A build into the scratchpad itself does not hide the session's files.
 	write(t, filepath.Join(pad, cacheTag), cacheSignature)
 	if got := listed(s, "scratchpad"); got != cacheTag+" "+want {
@@ -208,5 +226,51 @@ func TestScanLeavesOutWhatIsMadeAgain(t *testing.T) {
 	write(t, filepath.Join(up, "c", "node_modules", "x.js"), "theirs")
 	if got := listed(s, "uploads"); got != "c/CACHEDIR.TAG c/site-packages/x.py" {
 		t.Fatalf("listed uploads %q", got)
+	}
+}
+
+func TestScanLeavesOutAGoVendorDirOutsideACheckout(t *testing.T) {
+	s, tmp, _, _ := symlinkScan(t)
+	pad := padOf(tmp)
+	const list = "## workspace\n# example.com/a v1.2.3\n## explicit; go 1.23\nexample.com/a/pkg\n"
+	vendor := func(dir string) {
+		write(t, filepath.Join(dir, goModules), list)
+		write(t, filepath.Join(dir, "example.com", "a", "pkg", "a.go"), "package pkg")
+	}
+	vendor(filepath.Join(pad, "check"))
+	vendor(filepath.Join(pad, "copy", "vendor"))
+	write(t, filepath.Join(pad, "copy", "main.go"), "package main")
+	// A modules.txt that names no package here is a file of the session's own.
+	write(t, filepath.Join(pad, "notes", goModules), list)
+	write(t, filepath.Join(pad, "plain", goModules), "example.com/a/pkg\n")
+	write(t, filepath.Join(pad, "plain", "example.com", "a", "pkg", "a.go"), "mine")
+	want := "copy/main.go notes/modules.txt plain/example.com/a/pkg/a.go plain/modules.txt"
+	if got := listed(s, "scratchpad"); got != want {
+		t.Fatalf("listed %q, want %q", got, want)
+	}
+	// Nor does one below the deepest dir of the walk count as a file core cannot take.
+	vendor(filepath.Join(pad, "1/2/3/4/5/6/7/8", "check"))
+	listed(s, "scratchpad")
+	if n := s.unsendable[sessionLive]; n != 0 {
+		t.Fatalf("%d unsendable with a deep vendor dir", n)
+	}
+	// One in the scratchpad itself does not hide the session's files.
+	vendor(pad)
+	if got := listed(s, "scratchpad"); !strings.Contains(got, "copy/main.go") {
+		t.Fatalf("listed %q with a vendor dir at the top", got)
+	}
+}
+
+func TestScanKeepsAChangedVendoredFileOfACheckout(t *testing.T) {
+	s, tmp, _, _ := symlinkScan(t)
+	repo := filepath.Join(padOf(tmp), "repo")
+	write(t, filepath.Join(repo, "vendor", goModules), "# example.com/a v1.2.3\n## explicit\nexample.com/a\n")
+	write(t, filepath.Join(repo, "vendor", "example.com", "a", "b.go"), "package a")
+	pushedRepo(t, repo, "vendor/example.com/a/a.go")
+	write(t, filepath.Join(repo, "vendor", "example.com", "a", "a.go"), "package a // patched")
+	settle(t, repo)
+	got := listed(s, "scratchpad")
+	if !strings.Contains(got, "vendor/example.com/a/a.go") || strings.Contains(got, "b.go") {
+		t.Fatalf("listed %q, want the patched file and not the other", got)
 	}
 }

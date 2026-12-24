@@ -6,18 +6,21 @@ import asyncio
 import contextlib
 import errno
 import hashlib
+import io
 import os
+import tempfile
+import threading
 import time
 from collections.abc import AsyncGenerator, Iterator
 from contextlib import aclosing
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, cast
 
 import anyio
 import pytest
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
-from scadbuddy.store.content import BlobScope, ContentStore
+from scadbuddy.store.content import MAX_FILLING, BlobScope, ContentStore
 from scadbuddy.store.download_cache import (
     PARTIAL_MAX_AGE,
     DownloadCache,
@@ -25,6 +28,7 @@ from scadbuddy.store.download_cache import (
     NoRoomError,
     TooLargeError,
     prune,
+    reader_beside,
 )
 from scadbuddy.store.index import BlobIndex, Pool
 from scadbuddy.store.local import LocalContentBackend
@@ -407,19 +411,116 @@ async def test_a_blob_one_process_put_is_read_by_another_without_a_download(
 
 
 @pytest.mark.requires_postgres
-async def test_a_blob_put_from_a_file_is_kept_before_the_put_returns(
-    tmp_path: Path, pool: Pool
+async def test_a_blob_put_from_a_file_is_kept_beside_the_put(
+    tmp_path: Path, pool: Pool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A packed piece is put from a staged file its caller closes once the put returns
-    (#503), so it is copied into the shared directory before then, not after."""
+    (#503). The put does not wait for the copy into the shared directory (#11639), which
+    reads the file through a descriptor of its own."""
     worker, _ = _process(tmp_path / "remote", tmp_path / "shared", pool)
     api, api_backend = _process(tmp_path / "remote", tmp_path / "shared", pool)
+    assert worker.downloads is not None
+    go = threading.Event()
+    keep_file = worker.downloads.keep_file
+
+    def slow(sha256: str, source: BinaryIO) -> None:
+        assert go.wait(30)
+        keep_file(sha256, source)
+
+    monkeypatch.setattr(worker.downloads, "keep_file", slow)
     data = os.urandom(3 << 20)
+    try:
+        with (tmp_path / "staged").open("w+b") as staged:
+            staged.write(data)
+            ref = await worker.put("piece", staged, name="p", scope=SCOPE)
+        (tmp_path / "staged").unlink()
+        assert not worker.downloads.has(ref.sha256)
+    finally:
+        go.set()
+    await _settled(worker)
+    assert await api.read(ref) == data
+    assert api_backend.downloads == 0
+
+
+@pytest.mark.requires_postgres
+async def test_a_put_waits_for_its_copy_while_many_still_run(
+    tmp_path: Path, pool: Pool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    worker, _ = _process(tmp_path / "remote", tmp_path / "shared", pool)
+    downloads = worker.downloads
+    assert downloads is not None
+    go = threading.Event()
+    keep_file = downloads.keep_file
+
+    def slow(sha256: str, source: BinaryIO) -> None:
+        # The copies beside a put read a `_Beside`; the one a put waits for, its own file.
+        if not isinstance(source, io.BufferedRandom):
+            assert go.wait(30)
+        keep_file(sha256, source)
+
+    monkeypatch.setattr(downloads, "keep_file", slow)
+
+    async def put(number: int) -> str:
+        with (tmp_path / f"staged-{number}").open("w+b") as staged:
+            staged.write(os.urandom(1 << 16))
+            return (await worker.put("piece", staged, name="p", scope=SCOPE)).sha256
+
+    try:
+        beside = [await put(number) for number in range(MAX_FILLING)]
+        waited = await put(MAX_FILLING)
+        assert downloads.has(waited)
+        assert not any(downloads.has(sha) for sha in beside)
+    finally:
+        go.set()
+    await _settled(worker)
+    assert all(downloads.has(sha) for sha in beside)
+
+
+@pytest.mark.requires_postgres
+async def test_a_copy_beside_a_put_that_fails_is_logged_and_the_put_stands(
+    tmp_path: Path, pool: Pool, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Whatever the copy raises: no caller waits for it, so its log line is all there is."""
+    worker, _ = _process(tmp_path / "remote", tmp_path / "shared", pool)
+    assert worker.downloads is not None
+
+    def broken(_sha256: str, _source: BinaryIO) -> None:
+        raise RuntimeError("not an OSError")
+
+    monkeypatch.setattr(worker.downloads, "keep_file", broken)
+    data = os.urandom(1 << 16)
     with (tmp_path / "staged").open("w+b") as staged:
         staged.write(data)
         ref = await worker.put("piece", staged, name="p", scope=SCOPE)
-    assert await api.read(ref) == data
-    assert api_backend.downloads == 0
+    await _settled(worker)
+    assert "could not keep an uploaded blob" in caplog.text
+    assert await worker.read(ref) == data
+
+
+def test_a_reader_beside_a_file_leaves_its_position_and_outlives_its_close(
+    tmp_path: Path,
+) -> None:
+    data = os.urandom(3 << 20)
+    with (tmp_path / "f").open("w+b") as mine:
+        mine.write(data)
+        mine.seek(5)
+        beside = reader_beside(mine)
+        assert beside is not None
+        assert beside.read(10) == data[:10]
+        assert mine.tell() == 5
+        assert mine.read(3) == data[5:8]
+    with beside:
+        assert beside.seek(0, os.SEEK_END) == len(data)
+        assert beside.read(1) == b""
+        beside.seek(0)
+        assert b"".join(iter(lambda: beside.read(1 << 20), b"")) == data
+
+
+def test_a_stream_with_no_file_under_it_has_no_reader_beside_it() -> None:
+    assert reader_beside(io.BytesIO(b"x")) is None
+    with tempfile.SpooledTemporaryFile(max_size=1 << 20) as spooled:
+        spooled.write(b"x")
+        assert reader_beside(cast(BinaryIO, spooled)) is None
 
 
 @pytest.mark.requires_postgres

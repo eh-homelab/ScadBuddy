@@ -189,9 +189,14 @@ export function useZoomPan(boxRef: RefObject<HTMLElement | null>, { ratio, inPag
     }
     return {
       onPointerDown: (event) => {
-        if (!enabled || (event.pointerType === 'mouse' && event.button !== 0)) return
-        event.currentTarget.setPointerCapture?.(event.pointerId)
+        if (event.pointerType === 'mouse' && event.button !== 0) return
         const at = { x: event.clientX, y: event.clientY }
+        if (!enabled) {
+          // Nothing drags the picture, but its click is still this press's.
+          press.current = { from: at, dragged: false, touch: event.pointerType === 'touch' }
+          return
+        }
+        event.currentTarget.setPointerCapture?.(event.pointerId)
         if (pointers.current.size === 0) press.current = { from: at, dragged: false, touch: event.pointerType === 'touch' }
         else press.current.dragged = true
         pointers.current.set(event.pointerId, at)

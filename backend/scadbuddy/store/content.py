@@ -42,7 +42,7 @@ from scadbuddy.store.content_models import (
     blob_digest,
     content_index_key,
 )
-from scadbuddy.store.download_cache import DownloadCache, TooLargeError
+from scadbuddy.store.download_cache import DownloadCache, TooLargeError, reader_beside
 from scadbuddy.store.index import NEVER_MEASURED, BlobIndex, IndexesBlobs, StageHold
 from scadbuddy.store.refs import BlobRefs
 
@@ -100,6 +100,8 @@ ROOM_MAX_AGE = 60.0
 #: between the snapshot and this share of a cap, and together they can take the store past
 #: a cap.
 NEAR_CAP = 0.95
+#: The copies into the download cache one store runs beside its puts (`_keep_beside`).
+MAX_FILLING = 4
 
 
 class ContentStore:
@@ -254,11 +256,14 @@ class ContentStore:
             except StoreFullError:
                 self._count("put", "full")
                 raise
+        # Before the upload, so the copy runs beside it and the put does not wait (#11639).
+        keeping = await self._keep_beside(sha, data)
         backend_id = await self.backend.upload(
             kind, data, name=name, scope=scope, digest=(sha, size)
         )
         self._count("put", "ok")
-        await self._keep_download(sha, data)
+        if not keeping:
+            await self._keep_download(sha, data)
         ref = BlobRef(sha256=sha, kind=kind, backend=self.name, backend_id=backend_id, size=size)
         return ref, False
 
@@ -511,11 +516,44 @@ class ContentStore:
             await self.release_replaced(key, previous.ref)
         return ref
 
+    async def _keep_beside(self, sha: str, data: BlobData) -> bool:
+        """Start copying the file ``data`` into `downloads` while it is uploaded, and say
+        whether that began. The copy reads through its own descriptor (`reader_beside`), so
+        neither the upload's reads nor the caller's close touch it, and it may end after the
+        put has answered: on prod one save waited 119.9 s for it (trace of 2026-12-21, #11639).
+        False for bytes and for a stream with no file under it, which `_keep_download` copies
+        after the upload; and while `MAX_FILLING` copies already run, so a caller that puts
+        file after file waits for its copies rather than pile them up."""
+        downloads = self.downloads
+        if downloads is None or isinstance(data, bytes) or len(self._filling) >= MAX_FILLING:
+            return False
+        source = await asyncio.to_thread(reader_beside, data)
+        if source is None:
+            return False
+
+        def copy() -> None:
+            with source:
+                downloads.keep_file(sha, source)
+
+        async def keep() -> None:
+            try:
+                await traced_thread("store.keep_download", copy)
+            except Exception:  # nobody waits for this task, so any failure is logged here
+                logger.warning(
+                    "could not keep an uploaded blob", extra={"sha256": sha}, exc_info=True
+                )
+
+        task = asyncio.create_task(keep())
+        self._filling.add(task)
+        task.add_done_callback(self._filling.discard)
+        return True
+
     async def _keep_download(self, sha: str, data: BlobData) -> None:
         """Copy what was just uploaded into `downloads`: the next process to want it
-        reads it there. Bytes are copied after the put has answered; a file is the
-        caller's, closed once the put returns, so it is copied before. Best effort: a
-        failed copy is a later miss, never a failed put."""
+        reads it there. Bytes are copied after the put has answered. A stream reaches here
+        only when `_keep_beside` did not take it: it is the caller's, closed once the put
+        returns, so it is copied before. Best effort: a failed copy is a later miss, never
+        a failed put."""
         downloads = self.downloads
         if downloads is None:
             return

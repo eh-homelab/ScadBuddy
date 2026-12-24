@@ -81,7 +81,7 @@ func sameLogin(rowAcct, rowOrg, acct, org *string) bool {
 // RotatorRoutes are caller fleet-rotator's lease, event and rotation routes, under
 // /api/v1/internal/crud/fleet-rotator. main mounts them for the service credential and for a
 // fleet access token (crud.Router.AddForToken). Each names the caller's machine, which the
-// caller's token or proof must own (fleet.OwnMachine).
+// caller's token must own (fleet.OwnMachine).
 func RotatorRoutes(pool *pgxpool.Pool, keys *seal.Keys) []crud.Route {
 	s := &Store{Pool: pool, Keys: keys}
 	return []crud.Route{
@@ -193,10 +193,14 @@ const recoversAt = `GREATEST(
 	(SELECT max(s.cooldown_until) FROM ai_credentials s WHERE ` + sameOrg + `
 	 AND s.status = 'cooling_down' AND s.cooldown_until > now()))`
 
-// usable is a fleet login (alias c) a machine may use now: not disabled, not cooling down, no
-// login of its account and organization cooling down, and sealed under the current KEK ($1; $2 is seal.V1).
-const usable = fleetLogin + ` AND status <> 'disabled' AND NOT (status = 'cooling_down' AND cooldown_until > now())
-	AND NOT ` + accountCooling + ` AND kek_id = $1 AND get_byte(secret_sealed, 0) <> $2`
+// opens is a fleet login (alias c) that is not disabled and is sealed under the current KEK ($1; $2 is
+// seal.V1), at its usage limit or not: what a person may choose for a machine (#11623).
+const opens = fleetLogin + ` AND status <> 'disabled' AND kek_id = $1 AND get_byte(secret_sealed, 0) <> $2`
+
+// usable is a fleet login (alias c) core may pick for a machine now: it opens, and neither it nor a
+// login of its account and organization is cooling down.
+const usable = opens + ` AND NOT (status = 'cooling_down' AND cooldown_until > now())
+	AND NOT ` + accountCooling
 
 // holders is how many config dirs hold the row (alias c) now: its lease and its live uses.
 const holders = `((CASE WHEN ` + leaseFree + ` THEN 0 ELSE 1 END) +
@@ -1691,7 +1695,7 @@ type captured struct {
 
 // capture stores a config dir's Claude login that is not in the pool, bound to the machine
 // (#9063). fleetd sends it when an adoption answers not-held and core's setting
-// fleet_capture_logins is on (else 409 capture-off). The caller's token or proof must own the
+// fleet_capture_logins is on (else 409 capture-off). The caller's token must own the
 // machine. Only a claude_login of scope fleet is made, and the login's accountUuid must be
 // account_uuid (422 account-mismatch), and its organizationUuid organization_uuid when the body
 // gives one (422 account-mismatch too). One row per (machine, account, organization), never per

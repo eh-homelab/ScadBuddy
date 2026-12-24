@@ -58,8 +58,8 @@ interface Props extends Omit<ComponentProps<'div'>, 'children' | 'role' | 'onKey
  * a stream plays on.
  *
  * With `playback`, the controls ({@link VideoControls}) lie under the picture, and a click on
- * the picture plays or pauses, as on the browser's own player; a tap does not, which may be the
- * first of a double tap.
+ * the picture plays or pauses, as on the browser's own player, at once: the two of a double click
+ * leave it as it was. A tap does not, which may be the first of a double tap.
  *
  * With the focus in the frame, F is full screen, + and - zoom, 0 shows the whole picture and
  * the arrows move a zoomed one. With `playback`, Space plays or pauses, and Left and Right seek

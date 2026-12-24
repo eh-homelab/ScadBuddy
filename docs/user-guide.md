@@ -343,8 +343,9 @@ Top to bottom, the dialog is:
   printer set in Settings, else the first active printer — skipping a remembered or
   Settings printer that is no longer active. Presets are resolved for the H2C and
   the H3C; printing on any other model is refused before anything is sliced. On the H3C
-  ScadBuddy slices and quotes but starts no print (#10333): Print is held, and the dialog
-  says why.
+  ScadBuddy slices and quotes but starts no print yet (#10333): Print is held, and the
+  dialog says why. Each AMS-3H slot feeds one hotend of its own, so the dialog also names a
+  chosen slot whose hotend is not of the size and flow the print is sliced for.
   When the chosen printer is not idle, a notice in the dialog says what it does
   (the job, its progress and the time left) and what **Print** does meanwhile. The notice
   follows the printer while the dialog is open.
@@ -446,6 +447,11 @@ Top to bottom, the dialog is:
   a slice, the slicer's own warnings for the plate show here, for example "floating
   regions". They are advisory, in the same color as a Warning in Checks, and they do not
   stop **Print**.
+  Each change of your choices, a filament included, starts a new slice by itself, and the
+  summary says so from the change on. **Slice again** slices the same choices once more. A
+  spool that you have to load or link first holds **Print**, not the slice. When something
+  does stop the slice, such as a slot with no spool, the summary says what it is: put it
+  right in the dialog, or at the printer and select **Check and slice**.
   When a file cannot be laid out for the printer, the slice ends at once and says why:
   the file cannot be read (it is damaged, or it is not a 3MF that ScadBuddy reads), it is
   too large, or its layout is one ScadBuddy cannot lay out. The footer shows the same

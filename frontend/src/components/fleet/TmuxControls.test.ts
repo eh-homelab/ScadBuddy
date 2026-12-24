@@ -42,7 +42,7 @@ describe('a failed command', () => {
   it.each([
     ['no-text', 'the send reached fleetd with no text or no session'],
     ['no-dir', 'the session reached fleetd with no directory or no name'],
-    ['unknown-kind', 'this fleetd does not know that kind of command'],
+    ['unknown-kind', 'the service on this machine is too old for this. Try again once it has updated itself'],
   ])('says %s in words', (reason, words) => {
     expect(commandText(failed(reason)).text).toBe(`3 characters: not done, ${words}`)
   })

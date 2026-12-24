@@ -242,6 +242,7 @@ from scadbuddy.printers.lan_models import (
 from scadbuddy.printers.models import PrinterRow
 from scadbuddy.printers.status import is_fresh, status_from_report
 from scadbuddy.printers.virtual_dispatch import NO_TARGET_REFUSAL, unprintable
+from scadbuddy.rack.direct import SlicedFor, direct_unit, fitting_hotends, hotend_refusals
 from scadbuddy.rack.rank import (
     RackCandidate,
     RackGroup,
@@ -1140,6 +1141,30 @@ class UnknownSpoolLoadedError(RunRefusalError):
         self.refs = list(refs)
 
 
+@dataclass
+class StartOnly:
+    """The refusals of a check that hold the start of a print and not its slice (#11630): a
+    tray with an unknown spool (#7143), a spool no tray holds (#8683) and a rack position
+    chosen by hand that does not fit (#836). `preview.planned_for_printer` refuses none of
+    them."""
+
+    errors: list[str] = field(default_factory=list)
+    unknown: UnknownSpoolLoadedError | None = None
+
+    def said(self, check: PrintCheck) -> PrintCheck:
+        """``check`` with the unknown trays among its errors, and with each of its errors
+        that holds only the start in ``start_errors``."""
+        trays = [] if self.unknown is None else [self.unknown.detail]
+        errors = [*trays, *check.errors]
+        return check.model_copy(
+            update={
+                "errors": errors,
+                "start_errors": [error for error in errors if error in (*trays, *self.errors)],
+                "unknown_trays": [] if self.unknown is None else self.unknown.refs,
+            }
+        )
+
+
 async def refuse_unknown_spools(
     reads: UnknownSpoolReads | None,
     row: PrinterRow | None,
@@ -1299,6 +1324,9 @@ class PrintCheck(BaseModel):
     #: (:func:`start_refusal`), else ``None``. Apart from ``errors``: the choices
     #: slice, so the background slice and a quote still work.
     start_refusal: str | None = None
+    #: The ``errors`` that hold only the start of a print (#11630, :class:`StartOnly`): the
+    #: background slice refuses none of them, so the dialog slices while they stand.
+    start_errors: list[str] = Field(default_factory=list)
     #: The trays that refuse the run as unknown spools (#7143): the ids the dialog links
     #: from, set with the matching error.
     unknown_trays: list[UnknownSpoolRef] = Field(default_factory=list)
@@ -1648,12 +1676,10 @@ def native_not_loaded(plan: FilamentPlan, printer_name: str | None) -> list[str]
     return [not_loaded_refusal(number, printer_name) for number in unheld_numbers(plan)]
 
 
-#: The models no print of a file ScadBuddy slices is started on, over the LAN or through
-#: Bambuddy. Over the LAN the printer has to be told which tray and which hotend each
-#: filament uses, and those of the H3C's AMS-3H and its rack are not known here
-#: (`printers/ams_mapping.py`, `printers/nozzle_mapping.py` are the H2C's), so none is
-#: guessed. Bambuddy picks them itself, untried on an H3C (2026-12-23). #10333 adds the
-#: start, confirmed on the printer.
+#: The models no print is started on, over the LAN or through Bambuddy. The H3C's trays and
+#: hotends are mapped (`printers/ams_mapping.py`, `rack/direct.py`, #10333), but no print
+#: from here has been confirmed on one, and a wrong hotend can hurt the machine. It comes
+#: off once a print has been.
 NO_START = frozenset({"H3C"})
 
 
@@ -1665,9 +1691,33 @@ def start_refusal(model: str | None, printer_name: str | None) -> str | None:
         return None
     name = printer_name or "this printer"
     return (
-        f"ScadBuddy can slice for {name}, but can't start a print on a Bambu Lab "
-        f"{resolver_model(model)} yet. Print it from Bambu Studio."
+        f"ScadBuddy can't start a print on {name} yet: starting is still off for a Bambu Lab "
+        f"{resolver_model(model)}. Slicing for it works. Print it from Bambu Studio."
     )
+
+
+def hotend_refusal(
+    status: PrinterStatus | None, plan: FilamentPlan, choices: PrintChoices
+) -> str | None:
+    """Why a print from ``plan``'s trays cannot start on a printer whose AMS slots each feed
+    one hotend (the H3C, `rack/direct.py`): a slot whose hotend is not of the size and flow
+    chosen. ``None`` on any other printer. The start judges the sliced file itself again
+    (`printers/print_activities.py` ``_refuse_hotends``)."""
+    if status is None:
+        return None
+    nozzle = choices.nozzles[0]
+    refused = hotend_refusals(
+        status,
+        [
+            SlicedFor(slot.slot_id, slot.spool_id, nozzle.size, VOLUME_TYPE[nozzle.flow])
+            for slot in plan.slots
+        ],
+    )
+    return " ".join(refused) or None
+
+
+def _refusals(*found: str | None) -> str | None:
+    return " ".join(text for text in found if text) or None
 
 
 def chosen_numbers(spools: Iterable[tuple[int, int | None]], plan: FilamentPlan) -> list[int]:
@@ -2198,12 +2248,8 @@ async def check_tower_soon(
 
 
 def _refused_check(error: RunRefusalError) -> PrintCheck:
-    """The check that says the run's refusal as an error, with the unknown trays when
-    that is the refusal (#7143)."""
-    return PrintCheck(
-        errors=[error.detail],
-        unknown_trays=error.refs if isinstance(error, UnknownSpoolLoadedError) else [],
-    )
+    """The check that says the run's refusal as an error."""
+    return PrintCheck(errors=[error.detail])
 
 
 async def check_print(
@@ -2296,11 +2342,13 @@ async def check_print(
         # Only here: a native source's file is the store's, read with no Bambuddy call.
         with span("print_check.file_facts"):
             await warm_facts(await _own_file(source), checks_in_child)
-        return await _native_check(
+        start_only = StartOnly()
+        checked = await _native_check(
             source,
             settings,
             request,
             route,
+            start_only,
             rack=rack,
             profiles=profiles,
             process_values=process_values,
@@ -2308,6 +2356,7 @@ async def check_print(
             sb_presets=sb_presets,
             unknown_trays=unknown_trays,
         )
+        return start_only.said(checked)
     client = bambuddy_client(client)
     # A plan from before #6262 Task 7 names Bambuddy spools: read as SB numbers (F14).
     request = request.model_copy(
@@ -2361,6 +2410,7 @@ async def check_print(
         )
         early_presets = (numbering, modelling, spool_presets)
         early_tasks += [numbering, modelling, spool_presets]
+    start_only = StartOnly()
     try:
         with span("print_check.prepare_run"):
             prepared = await prepare_run(
@@ -2377,11 +2427,12 @@ async def check_print(
                 listing=listing,
                 unknown_trays=unknown_trays,
                 sb_reads=sb_reads,
+                start_only=start_only,
             )
     except BaseException as error:
         await _drop(laying_out, reading, naming, *early_tasks)
         if isinstance(error, RunRefusalError):
-            return _refused_check(error)
+            return start_only.said(_refused_check(error))
         if isinstance(error, MemoryError):
             # As the layout's read below (#4576 review): a read of the file that runs out
             # of memory is the check's refusal, never a 500. Logged, as the allocation
@@ -2392,7 +2443,9 @@ async def check_print(
     if laying_out is None:
         # Queued as it is, never refused (#2671): what to set right first is a warning,
         # and there is no nozzle plan, slots or rack side to judge before it.
-        return PrintCheck(warnings=prepared.warnings + not_resliced(request.prime_tower))
+        return start_only.said(
+            PrintCheck(warnings=prepared.warnings + not_resliced(request.prime_tower))
+        )
     try:
         with span("print_check.states_nozzles"):
             laid_out = await laying_out
@@ -2441,6 +2494,7 @@ async def check_print(
             _check_manual_pick(request, prepared.printer_status, laid_out=laid_out)
         except RunRefusalError as refused:
             errors = [refused.detail]
+            start_only.errors.append(refused.detail)
             rack_notes = [note for note in rack_notes if note.kind != "rack-manual-partial"]
         else:
             errors = []
@@ -2523,7 +2577,7 @@ async def check_print(
         if process_values
         else {}
     )
-    return PrintCheck(
+    checked = PrintCheck(
         errors=[*errors, *repair_errors(repair), *tower_errors(tower)],
         start_refusal=start_refusal(prepared.printer_model, prepared.printer_name),
         objects=objects,
@@ -2557,6 +2611,7 @@ async def check_print(
         mesh_repair_running_s=repair.running_s(),
         **baselines,
     )
+    return start_only.said(checked)
 
 
 @dataclass(frozen=True)
@@ -2720,6 +2775,7 @@ async def _native_check(
     settings: StoredSettings,
     request: PrintRunRequest,
     route: RunRoute,
+    start_only: StartOnly,
     *,
     rack: RackUsage | None,
     profiles: Profiles | None,
@@ -2730,7 +2786,8 @@ async def _native_check(
 ) -> PrintCheck:
     """:func:`check_print` on a native run: its refusals and advisories, judged on the
     report's status, the trays with the SB spool in each and the image's presets, with
-    no Bambuddy client."""
+    no Bambuddy client. ``start_only`` takes the refusals that hold only the start, which
+    :func:`check_print` says with the rest."""
     if profiles is None:
         raise ApiError(status.HTTP_503_SERVICE_UNAVAILABLE, NATIVE_SLICER_UNAVAILABLE)
     if request.project_id is not None:
@@ -2752,11 +2809,15 @@ async def _native_check(
                 catalogue=presets,
                 route=route,
                 unknown_trays=unknown_trays,
+                start_only=start_only,
             )
     except RunRefusalError as error:
         return _refused_check(error)
     if source.is_sliced:
-        return PrintCheck(warnings=prepared.warnings + not_resliced(request.prime_tower))
+        return PrintCheck(
+            start_refusal=start_refusal(prepared.printer_model, prepared.printer_name),
+            warnings=prepared.warnings + not_resliced(request.prime_tower),
+        )
     with span("print_check.states_nozzles"):
         laid_out = await source.states_nozzles(None)
     # The trays are the choices (D1): no inventory to read, and none to plan from.
@@ -2774,6 +2835,7 @@ async def _native_check(
         update={"filament_plan": held_tray_plan(request.filament_plan, held)}
     )
     not_loaded = native_not_loaded(request.filament_plan, prepared.printer_name)
+    start_only.errors.extend(not_loaded)
     with span("print_check.plan_for"):
         nozzle_plan = (
             await plan_for(
@@ -2808,6 +2870,7 @@ async def _native_check(
         _check_manual_pick(request, prepared.printer_status, laid_out=laid_out)
     except RunRefusalError as refused:
         errors = [refused.detail]
+        start_only.errors.append(refused.detail)
         rack_notes = [note for note in rack_notes if note.kind != "rack-manual-partial"]
     else:
         errors = []
@@ -2825,7 +2888,10 @@ async def _native_check(
         errors.append(" ".join(slot_errors))
     if not request.filament_plan.force_colour_match:
         errors.extend(not_loaded)
-    rack_picked = rack_view is not None and rack_view.position is not None
+    # On a direct rack `hotend_refusal` judges the hotend each slot feeds, not the mounted one.
+    rack_picked = (rack_view is not None and rack_view.position is not None) or direct_unit(
+        prepared.printer_status
+    ) is not None
     with span("print_check.sequence_clearance"):
         objects, clearance = await _sequence_clearance(None, source, request, prepared)
     process = (
@@ -2871,7 +2937,12 @@ async def _native_check(
     )
     return PrintCheck(
         errors=[*errors, *repair_errors(repair), *tower_errors(tower)],
-        start_refusal=start_refusal(prepared.printer_model, prepared.printer_name),
+        start_refusal=_refusals(
+            start_refusal(prepared.printer_model, prepared.printer_name),
+            hotend_refusal(prepared.printer_status, request.filament_plan, request.choices)
+            if laid_out
+            else None,
+        ),
         objects=objects,
         warnings=[
             *clearance,
@@ -3465,6 +3536,9 @@ async def rack_preview(
     Bambuddy picks for."""
     if status is None or not rack_positions(status.nozzle_rack):
         return None, []
+    if direct_unit(status) is not None:
+        # Each AMS slot feeds its own hotend: there is none to pick (`hotend_refusal`).
+        return None, []
     rack_letter = side_of(RACK_SIDE)
     slots = [
         slot
@@ -3549,6 +3623,11 @@ def _check_manual_pick(
     refused as that, not as one empty position."""
     if request.rack_position is None or status is None:
         return
+    if direct_unit(status) is not None:
+        raise RunRefusalError(
+            f"Rack position {request.rack_position} was chosen, but each AMS slot of this "
+            "printer feeds its own hotend. Choose Automatic."
+        )
     positions = rack_positions(status.nozzle_rack)
     if not positions:
         raise RunRefusalError(
@@ -4111,6 +4190,7 @@ async def prepare_run(
     listing: Awaitable[list[Printer]] | None = None,
     unknown_trays: UnknownSpoolReads | None = None,
     sb_reads: SbSpoolReads | None = None,
+    start_only: StartOnly | None = None,
 ) -> PreparedRun:
     """Every refusal the request alone decides, before anything is uploaded (#470).
 
@@ -4151,7 +4231,8 @@ async def prepare_run(
 
     ``unknown_trays`` refuses a printer that holds a tray no SB spool holds (#7143,
     :func:`refuse_unknown_spools`), sliced file or not; ``sb_reads`` lets the Bambuddy
-    path drop the trays an SB spool holds (D9).
+    path drop the trays an SB spool holds (D9). ``start_only`` is the check's (#11630): it
+    takes that refusal in place of the raise, and the check goes on.
     """
     if native is not None:
         if request.project_id is not None:
@@ -4248,13 +4329,18 @@ async def prepare_run(
             path, report_status = await _registry_path(
                 row, printers, reports, say_fallback=refuse_manual_pick
             )
-    await refuse_unknown_spools(
-        unknown_trays,
-        row,
-        inventory=None
-        if route is not None and route.native
-        else lambda: read_inventory(bambuddy_client(client), sb_reads),
-    )
+    try:
+        await refuse_unknown_spools(
+            unknown_trays,
+            row,
+            inventory=None
+            if route is not None and route.native
+            else lambda: read_inventory(bambuddy_client(client), sb_reads),
+        )
+    except UnknownSpoolLoadedError as unknown:
+        if start_only is None:
+            raise
+        start_only.unknown = unknown
     if source.is_sliced:
         # Nothing is sliced, so no preset need resolve (#2671): any active printer the
         # file was sliced for prints it (`any_model` above).
@@ -5095,7 +5181,16 @@ async def plan_run(
         nozzle_stats=(
             nozzle_plan.nozzle_stats(choices.nozzles)
             if nozzle_plan is not None
-            else slicer_nozzle_stats(printer_status, choices.nozzles, one_extruder=one_extruder)
+            else slicer_nozzle_stats(
+                printer_status,
+                choices.nozzles,
+                one_extruder=one_extruder,
+                fitting=fitting_hotends(
+                    printer_status,
+                    choices.nozzles[0].size,
+                    VOLUME_TYPE[choices.nozzles[0].flow],
+                ),
+            )
         ),
         nozzle_volume_type=slicer_volume_types(choices.nozzles, one_extruder=one_extruder),
         chosen_colours=_chosen_colours(request.filament_plan, inventory, printer_status),
@@ -5282,6 +5377,7 @@ async def plan_run(
     hardware += high_flow_warnings(
         printer_status,
         choices.nozzles,
+        rack_picked=direct_unit(printer_status) is not None,
         laid_out=await source.states_nozzles(client),
         sides=nozzle_plan.sides if nozzle_plan is not None else None,
     )

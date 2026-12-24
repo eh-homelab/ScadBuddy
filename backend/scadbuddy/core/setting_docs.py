@@ -121,6 +121,14 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             "Print timelapse frames per second",
             "A print timelapse has one frame per layer, shown at this rate. 1 to 120.",
         ),
+        "camera_timelapses_at_once": SettingDoc(
+            "Most print timelapses made at once",
+            "Making a timelapse encodes video; a print's MP4 is copied. The timelapses past"
+            " this number wait"
+            " for their turn. Each camera recorder makes one at a time, so a number above"
+            " the count of recorders adds nothing. A lower number applies to the next"
+            " timelapse; the ones being made finish. 1 to 16.",
+        ),
         "print_conditions_lead_seconds": SettingDoc(
             "Print conditions start before the print, seconds",
             "A print's conditions (each AMS unit's humidity and temperature) are kept from"
@@ -527,23 +535,22 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             "Let anyone forget any fleet machine",
             "On, every person signed in may forget any fleet machine, so that its fleet service"
             " registers it again with a new token. Off, a person forgets only a machine their"
-            " own token registered. A machine whose token was deleted, or that a bootstrap proof"
-            " registered, has no person, so only this lets anyone forget it.",
+            " own token registered. A machine whose token was deleted has no person, so only"
+            " this lets anyone forget it.",
         ),
         "fleet_rescan_any_machine": SettingDoc(
             "Let anyone rescan any fleet machine's logins",
             "On, every person signed in may ask any fleet machine's service to check its Claude"
             " logins again, with no restart. Off, a person asks only a machine their own token"
-            " registered. A machine whose token was deleted, or that a bootstrap proof"
-            " registered, has no person, so only this lets anyone ask it.",
+            " registered. A machine whose token was deleted has no person, so only this lets"
+            " anyone ask it.",
         ),
         "fleet_login_any_machine": SettingDoc(
             "Let anyone choose any fleet machine's login",
             "On, every person signed in may choose which Claude login any fleet machine uses,"
             " and lock the machine to it so that no rotation moves it. Off, a person does so"
-            " only for a machine their own token registered. A machine whose token was deleted,"
-            " or that a bootstrap proof registered, has no person, so only this lets anyone"
-            " change it.",
+            " only for a machine their own token registered. A machine whose token was deleted"
+            " has no person, so only this lets anyone change it.",
         ),
         "front_door_identity": SettingDoc(
             "Trust the front door's signed identity",
@@ -650,8 +657,7 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             "On, every person signed in may start or type into tmux sessions on any fleet machine,"
             " and open shells there while those are on."
             " Off, a person does so only on a machine their own token registered. A machine whose"
-            " token was deleted, or that a bootstrap proof registered, has no person, so only this"
-            " lets anyone use it.",
+            " token was deleted has no person, so only this lets anyone use it.",
         ),
         "temporal_ui_url": SettingDoc(
             "Temporal UI URL",

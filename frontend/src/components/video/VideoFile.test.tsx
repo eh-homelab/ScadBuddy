@@ -102,6 +102,39 @@ describe('the controls of a timelapse (#11644)', () => {
     expect(video.currentTime).toBe(0)
   })
 
+  it('zooms on a double click and plays on, or stays paused, as it was', () => {
+    const { video, viewport } = show()
+    const doubleClick = () => {
+      for (const _ of [1, 2]) {
+        fireEvent.pointerDown(viewport, { pointerId: 1, button: 0, pointerType: 'mouse' })
+        fireEvent.pointerUp(viewport, { pointerId: 1, pointerType: 'mouse' })
+        fireEvent.click(viewport)
+      }
+      fireEvent.doubleClick(viewport)
+    }
+    doubleClick()
+    expect(video.paused).toBe(true)
+    expect(screen.getByRole('button', { name: 'Zoom out' })).toBeInTheDocument()
+    void video.play()
+    doubleClick()
+    expect(video.paused).toBe(false)
+    expect(screen.queryByRole('button', { name: 'Zoom out' })).toBeNull()
+  })
+
+  it('tells a tap from a click in a frame too narrow to zoom', () => {
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(144)
+    const { video, viewport } = show()
+    const press = (pointerType: string) => {
+      fireEvent.pointerDown(viewport, { pointerId: 1, button: 0, pointerType })
+      fireEvent.pointerUp(viewport, { pointerId: 1, pointerType })
+      fireEvent.click(viewport)
+    }
+    press('touch')
+    expect(video.play).not.toHaveBeenCalled()
+    press('mouse')
+    expect(video.play).toHaveBeenCalledTimes(1)
+  })
+
   it('leaves Space on a button, and the arrows on the line, to them', async () => {
     const user = userEvent.setup()
     const { video, controls } = show()

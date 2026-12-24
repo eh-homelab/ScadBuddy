@@ -116,24 +116,30 @@ export function typeHosts(session: FleetSession, tmux: FleetTmux | undefined): F
   )
 }
 
+/** Whether the person may ask the machine to open a session in tmux: an adopt's or a restart's settings are on, and they may command it. */
+export const mayReopen = (tmux: FleetTmux | undefined, machineId: string) => !!tmux?.send && tmux.spawn && tmux.commandable.includes(machineId)
+
 /** Why a piped session has no terminal, on the list and on the session's page. */
 export const PIPED_WHY =
-  'Another program runs it, such as a Remote Control server or the Agent SDK, so it has no terminal to show or to bring into tmux.'
+  'A program such as Remote Control runs it, so it has no terminal of its own.'
 
 /** Whether a program runs the session through pipes (`sdk-cli`, `sdk-py`): its entrypoint is not Claude Code's own command line. */
 export const isPiped = (host: { entrypoint?: string | null }) => !!host.entrypoint && host.entrypoint !== 'cli'
 
+/** The machines where "Open a copy" is the way in (#11599): a program runs the session there, and the person may command the machine. */
+export const copyHosts = (session: FleetSession, tmux: FleetTmux | undefined): FleetHost[] =>
+  session.hosts.filter((host) => !host.stale && isPiped(host) && mayReopen(tmux, host.machine.id))
+
 /**
- * The machines where "Adopt" can bring the session into tmux (core's `adoptable`): it is live there in
+ * The machines where "Open terminal" can bring the session into tmux (core's `adoptable`): it is live there in
  * no pane and not piped, the person may command the machine, and both settings an adopt needs are on.
  */
 export function adoptHosts(session: FleetSession, tmux: FleetTmux | undefined): FleetHost[] {
-  if (!tmux?.send || !tmux.spawn) return []
   return session.hosts.filter(
     (host) =>
       !host.stale &&
       !isPiped(host) &&
-      tmux.commandable.includes(host.machine.id) &&
-      !tmux.panes.some((pane) => pane.session_id === session.session_id && pane.machine_id === host.machine.id),
+      mayReopen(tmux, host.machine.id) &&
+      !tmux?.panes.some((pane) => pane.session_id === session.session_id && pane.machine_id === host.machine.id),
   )
 }

@@ -14,6 +14,7 @@ import { spoolCode } from '../../lib/homeReturns'
 import { useKeptLog } from '../../lib/keptLog'
 import { KINDS_WAIT_MS, afterMove, isWaiting, moveFirst, nameTarget, reread, takeOutFirst, type Chain, type Held, type Next, type Waiting } from '../../lib/swapChain'
 import { swapLog, type SwapPart } from '../../lib/swapLog'
+import { offerUndo } from '../../lib/undo'
 import { useLeaveGuard } from '../../lib/useLeaveGuard'
 import { NfcSession, nfcSupport } from '../../lib/webNfc'
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog'
@@ -193,7 +194,8 @@ export function SwapPage() {
   async function send(next: Move, archives?: string, said?: string) {
     setPhase({ kind: 'sending' })
     setNotice(said ?? null)
-    const code = spoolCode(heldOf(chainRef.current, next.spoolId) ?? { number: 0 })
+    const held = heldOf(chainRef.current, next.spoolId)
+    const code = spoolCode(held ?? { number: 0 })
     try {
       const moved = await moveSpool(
         next.spoolId,
@@ -204,6 +206,16 @@ export function SwapPage() {
       )
       // The server's name of the place the spool is in now.
       noteMove(next, code, next.target === null ? 'no place' : (moved.names?.location ?? placeName(next.target)), archives)
+      const from = next.expectedLocationId
+      const spool = { kind: 'spool' as const, id: next.spoolId, label: code }
+      offerUndo(
+        `Moved ${code}`,
+        [
+          ...(archives && next.expectedOccupantId ? [{ kind: 'archive' as const, spoolId: next.expectedOccupantId }] : []),
+          { kind: 'move', spoolId: next.spoolId, from, to: next.target, ...(held ? { home: held.home_location_id ?? null } : {}) },
+        ],
+        (whole) => note(whole ? [spool, 'is back in', from === null ? 'no place' : { kind: 'location', id: from, label: placeName(from) }] : [spool, 'did not go back: the undo stopped']),
+      )
       movedInto(next.target)
       const after = afterMove(chainRef.current, moved)
       setChain(after.chain)

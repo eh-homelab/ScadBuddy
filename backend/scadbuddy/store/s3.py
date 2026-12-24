@@ -2,15 +2,17 @@
 `docs/superpowers/specs/2026-10-16-own-store-slicer-rust-workers-design.md` §4.1).
 
 An object's key is `<prefix>/<kind>/<sha256>`, so an upload of bytes the bucket already
-has is a `HEAD` and nothing more. A file past `multipart_threshold` goes up in
-`part_size` parts: S3 takes at most 5 GiB in one PUT, and every part but the last must
-be at least 5 MiB (https://docs.aws.amazon.com/AmazonS3/latest/userguide/qfacts.html).
+has is a `HEAD` and nothing more. Bytes past `multipart_threshold` go up in `part_size`
+parts, `PARTS_AT_ONCE` at a time (#11639): S3 takes at most 5 GiB in one PUT, and every
+part but the last must be at least 5 MiB
+(https://docs.aws.amazon.com/AmazonS3/latest/userguide/qfacts.html).
 """
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
+import io
 import logging
 import re
 import socket
@@ -74,6 +76,19 @@ _CHUNK = 1 << 20
 #: closed it by 90 s, and a new one's TCP and TLS took 80 ms, or 0.6-1.9 s in 3 of 8
 #: tries (measured from the homelab LAN on 2026-11-24, #7287). Well under the 60 s.
 KEEPALIVE_S: Final = 40
+#: Past this an upload goes up in parts, and the size of one: boto3's own defaults
+#: (https://docs.aws.amazon.com/boto3/latest/guide/s3.html#file-transfer-configuration).
+MULTIPART_THRESHOLD: Final = 8 << 20
+PART_SIZE: Final = 8 << 20
+#: How many parts of one upload are sent at once. One connection to DO Spaces sent the same
+#: 27.7 MB in 3.6 s, and 14.5 MB in 18.4 s (prod traces of ``S3.PutObject``, 2026-12-18 to
+#: 2026-12-23, #11639): a slow one then holds back one part, not the file.
+PARTS_AT_ONCE: Final = 4
+#: The parts all of a backend's uploads together hold in memory and send at once.
+PARTS_IN_FLIGHT: Final = 8
+#: Connections one client keeps open to the store. botocore's default is 10, which
+#: `PARTS_IN_FLIGHT` would leave two of for every other request.
+POOL_CONNECTIONS: Final = 10 + PARTS_IN_FLIGHT
 _MISSING = frozenset({"404", "NoSuchKey", "NotFound"})
 #: The waits before each retry of a content request whose connection was never made
 #: (`connect_failed`, #8471), on top of botocore's own standard-mode attempts.
@@ -217,8 +232,8 @@ class S3ContentBackend:
         self,
         settings: S3Settings,
         *,
-        multipart_threshold: int = 64 << 20,
-        part_size: int = 16 << 20,
+        multipart_threshold: int = MULTIPART_THRESHOLD,
+        part_size: int = PART_SIZE,
         config: AioConfig | None = None,
         connect_backoff: Sequence[float] = CONNECT_BACKOFF,
     ) -> None:
@@ -231,9 +246,12 @@ class S3ContentBackend:
         self.connect_backoff = tuple(connect_backoff)
         self.multipart_threshold = multipart_threshold
         self.part_size = part_size
+        #: Taken before a part is read, so it also bounds the memory (`PARTS_IN_FLIGHT`).
+        self._in_flight = asyncio.Semaphore(PARTS_IN_FLIGHT)
         self.config = AioConfig(
             s3={"addressing_style": "path" if settings.path_style else "auto"},
             connect_timeout=5,
+            max_pool_connections=POOL_CONNECTIONS,
             retries={"mode": "standard"},
             connector_args={"keepalive_timeout": KEEPALIVE_S},
         )
@@ -426,6 +444,9 @@ class S3ContentBackend:
         async with self._lease() as client:
             bucket = self.settings.bucket
             if isinstance(data, bytes):
+                if size > self.multipart_threshold:
+                    await self._multipart(client, key, io.BytesIO(data), kind)
+                    return key
                 body = data
 
                 async def put_bytes() -> None:
@@ -458,6 +479,9 @@ class S3ContentBackend:
             return key
 
     async def _multipart(self, client: S3Client, key: str, data: BinaryIO, kind: str) -> None:
+        """``data`` from where it stands, in parts, `PARTS_AT_ONCE` sent at a time. The parts
+        are read one after another. The first part to fail stops the others, and the upload
+        is aborted once none of them is still being sent."""
         bucket = self.settings.bucket
 
         async def create() -> str:
@@ -468,20 +492,53 @@ class S3ContentBackend:
         upload_id = await self._connect_retried("CreateMultipartUpload", create)
         try:
             parts: list[CompletedPartTypeDef] = []
-            number = 1
-            while part := await asyncio.to_thread(data.read, self.part_size):
-                # Bound as defaults: the loop moves `part` and `number` on.
-                async def put_part(part: bytes = part, number: int = number) -> str:
-                    with _request("UploadPart", kind, size=len(part)):
-                        done = await client.upload_part(
-                            Bucket=bucket, Key=key, UploadId=upload_id, PartNumber=number, Body=part
-                        )
-                    return done["ETag"]
+            reading = asyncio.Lock()
+            count = 0
 
-                # A part sent again under its number replaces the first copy.
-                etag = await self._connect_retried("UploadPart", put_part)
-                parts.append({"ETag": etag, "PartNumber": number})
-                number += 1
+            async def next_part() -> tuple[int, bytes]:
+                nonlocal count
+                async with reading:
+                    part = await asyncio.to_thread(data.read, self.part_size)
+                    count += 1
+                    return count, part
+
+            async def send() -> bool:
+                """Send the next part; False when there is none."""
+                async with self._in_flight:
+                    number, part = await next_part()
+                    if not part:
+                        return False
+
+                    async def put_part() -> str:
+                        with _request("UploadPart", kind, size=len(part)):
+                            done = await client.upload_part(
+                                Bucket=bucket,
+                                Key=key,
+                                UploadId=upload_id,
+                                PartNumber=number,
+                                Body=part,
+                            )
+                        return done["ETag"]
+
+                    # A part sent again under its number replaces the first copy.
+                    etag = await self._connect_retried("UploadPart", put_part)
+                    parts.append({"ETag": etag, "PartNumber": number})
+                    return True
+
+            async def sender() -> None:
+                while await send():
+                    pass
+
+            # Not a TaskGroup: callers read the store's own error, not a group of them.
+            senders = [asyncio.create_task(sender()) for _ in range(PARTS_AT_ONCE)]
+            try:
+                await asyncio.gather(*senders)
+            finally:
+                for task in senders:
+                    task.cancel()
+                await asyncio.gather(*senders, return_exceptions=True)
+            # S3 takes the list in part order only.
+            parts.sort(key=lambda part: part["PartNumber"])
 
             async def complete() -> None:
                 with _request("CompleteMultipartUpload", kind) as current:

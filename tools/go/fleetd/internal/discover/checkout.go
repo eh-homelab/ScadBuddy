@@ -1,6 +1,7 @@
 package discover
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha1" //nolint:gosec // git names its blobs by SHA-1
@@ -12,14 +13,15 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
 )
 
 // What a walk of a session's scratchpad and task outputs leaves out because it can be had again
-// (#11595): installed packages, build output and caches (madeAgain), and the files of a git checkout
-// that a remote has as they are (checkout).
+// (#11595): installed packages, build output and caches (madeAgain), Go vendor dirs outside a git
+// checkout (isGoVendor), and the files of a git checkout that a remote has as they are (checkout).
 
 const (
 	// cacheTag marks a dir as a cache that its tool can make again (https://bford.info/cachedir/):
@@ -36,6 +38,10 @@ const (
 	// settled is how old a file's last change must be for its stamp to say that it did not change
 	// since: a write in the same tick of the file system's clock leaves the stamp as it is.
 	settled = time.Second
+	// goModules is the list of packages in a Go vendor dir, and goModulesMax how much of it is read to
+	// find the first one.
+	goModules    = "modules.txt"
+	goModulesMax = 64 << 10
 	// gitFileMax is more than a worktree's .git file holds.
 	gitFileMax = 8 << 10
 )
@@ -66,6 +72,38 @@ func madeAgain(dir string, entries []os.DirEntry) bool {
 		}
 	}
 	return false
+}
+
+// goModule is the line in modules.txt that starts a module's list of packages.
+var goModule = regexp.MustCompile(`^# \S+ v\d`)
+
+// isGoVendor is whether dir, which holds entries, is what "go mod vendor" or "go work vendor" wrote:
+// its modules.txt names modules, and the first package it names is a dir here.
+func isGoVendor(dir string, entries []os.DirEntry) bool {
+	if !slices.ContainsFunc(entries, func(e os.DirEntry) bool { return e.Name() == goModules && e.Type().IsRegular() }) {
+		return false
+	}
+	f, err := Open(File{Abs: filepath.Join(dir, goModules)})
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	module := false
+	for lines := bufio.NewScanner(io.LimitReader(f, goModulesMax)); lines.Scan(); {
+		line := lines.Text()
+		if strings.HasPrefix(line, "#") {
+			module = module || goModule.MatchString(line)
+			continue
+		}
+		return module && filepath.IsLocal(line) && isDir(filepath.Join(dir, line))
+	}
+	return false
+}
+
+// isMadeAgain is madeAgain of a dir that is not read yet, or, in no checkout, isGoVendor.
+func isMadeAgain(dir string, inCheckout bool) bool {
+	entries, err := os.ReadDir(dir)
+	return err == nil && (madeAgain(dir, entries) || !inCheckout && isGoVendor(dir, entries))
 }
 
 // fileStamp says a file did not change.
@@ -104,11 +142,10 @@ func (c *checkout) hasAll(dir, rel string) bool {
 			return err
 		}
 		if e.IsDir() {
-			entries, err := os.ReadDir(path)
-			if err == nil && (slices.Contains(packageDirs, e.Name()) || madeAgain(path, entries)) {
+			if slices.Contains(packageDirs, e.Name()) || isMadeAgain(path, true) {
 				return fs.SkipDir
 			}
-			return err
+			return nil
 		}
 		if !e.Type().IsRegular() {
 			return nil
@@ -231,7 +268,8 @@ func pushedFiles(ctx context.Context, dir string, timeout time.Duration, old map
 			pushed[rel] = was
 			continue
 		}
-		if time.Since(st.ModTime()) < settled {
+		// A time to come is not a change of a moment ago: a write would set it to now.
+		if since := time.Since(st.ModTime()); since >= 0 && since < settled {
 			good = settled // read again at the next scan after that
 			continue
 		}
