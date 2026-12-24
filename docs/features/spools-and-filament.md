@@ -849,6 +849,12 @@ spool. It moves and links nothing: a person takes the offer or dismisses it.
 - **Routes:** `GET /api/v1/filament/spool-offers` and `POST …/{id}/dismiss`
   ([`tools/go/core/README.md`](../../tools/go/core/README.md), "The event rules"). The list is read
   again on `needs_you.changed` of source `spool_offers`.
+- **The owner is asked** in "Needs you" (`frontend/src/lib/spoolOffers.ts`, `needsYou.ts`), once
+  per spool. "Does S-57 go into Dry box 9?" opens the dry box window on that box with the spool
+  filled in, and stands in for the question about the spool's own box. "No, not this spool"
+  dismisses it, and that question comes back. An unknown tray's item says which spool it may be,
+  and its window opens with that spool picked and its weight filled in from its record. In both the
+  owner can name another spool.
 
 ### The print dialog's spool pickers (#8703)
 
@@ -1756,6 +1762,32 @@ does not reach it on its own.
   hex, alpha ignored. The view lists the owned colours with their spool numbers, the missing
   colours as dashed slots, and the line's spools whose colour the catalog lacks
   (`colourCollection.ts`, `ColourCollection.tsx`).
+
+### Sort and group by colour (#11628)
+
+The grids sort by the colour itself, not by its name. `frontend/src/lib/colourOrder.ts` works the
+order out from the hex, so rows with the same hex are always together:
+
+1. The colour's family: red, orange, yellow, green, blue, purple, pink, brown, white, grey, black.
+2. In a family, light to dark, then by hue.
+3. After the families, a filament with several colours, then a clear one (alpha `20` or less), then
+   one with no colour. A reversed sort keeps "no colour" last.
+
+A translucent colour stands in the family of its hex. No catalog holds a family. Each family's
+limits are in OKLCH, in `solidFamily`, and its comment says what they were measured on.
+
+| Grid | How to sort | Where the choice is kept |
+| --- | --- | --- |
+| Spools, table | the Colour header | the address (`sort=colour`) |
+| Spools, cards | the Sort menu, and the button beside it that reverses | the address |
+| Types | the Colour header: in order, reversed, off | the address |
+| Price book, Shopping list | the Colour header, the same way | this visit |
+| Colours catalog | "Sort by colour" | the address |
+| My collection, "Pick by hand" | "Sort by colour" | this browser (`lib/colourSort.ts`) |
+
+The Spools tab's Group menu also has "Colour" (one group a hex, with its swatch and the names its
+spools give it) and "Colour family". The Colours catalog shows at most 200 rows, so its "Colour
+family" buttons narrow it to one family (`family=` in the address).
 
 ### Label printer problems in Needs you (#9037)
 

@@ -471,7 +471,7 @@ same way, `vite.config.ts`).
   A machine's login (#11537, #11538): `components/fleet/MachineLoginControl.tsx` shows the login each
   machine uses, its lock and a choice that waits, and "Login" chooses one from a dropdown and locks the machine to
   it, or to it and the logins ticked, among which it still rotates (#11548). It
-  leaves out the logins captured on other machines. The rules are in `components/fleet/machineLogin.ts`. `useMachineLogins.ts` reads core's `GET
+  leaves out the logins captured on other machines, and leads each with its email and plan (#11585). The rules are in `components/fleet/machineLogin.ts`. `useMachineLogins.ts` reads core's `GET
   /api/v1/fleet/machine-logins` (`api/fleetMachineLogins.ts`) with the page's reads, and every
   `LOGINS_POLL_MS` while a choice waits for fleetd; a core that does not serve it shows no control.
   Mocks `src/mocks/features/fleetMachineLogins.ts` (`ranLoginChoice`, `limitLogin`,
@@ -538,6 +538,17 @@ same way, `vite.config.ts`).
   `label-printers`, key `label-printer:<queue>:<kind>`, with the job id for `job_waiting`). The
   row has no button. Mocks: `mocks/features/labelPrinting.ts` `seedLabelCondition` and
   `clearLabelConditions`; the list is empty by default.
+- Offers after a swap (#11554): `lib/spoolOffers.ts` `useSpoolOffers` reads
+  `GET /filament/spool-offers` (Go core, `api/spoolOffers.ts`; a 404 is none) on the realtime
+  topic `needs-you:spool_offers`. A box offer is the kind `spool-offer` (source `spool-offers`, key
+  `spool-offer:<id>`) and stands in for that spool's own `home-return` item; a slot offer goes on
+  its tray's `unknown_spool` item as `offer`. `NeedsYou.answerOffer` opens `HomeReturnDialog` with
+  `offer`, and `answerSpool` opens `UnknownSpoolDialog` with `offered`: each starts with the offered
+  spool picked (`IdentifySpool` `pinned.picked`), says why, and lets the person name another. Send
+  `answers` only when the offer's box is the spool's own home. Leaving that box empty dismisses the
+  offer. An offer preselects its spool for the box; with no offer, nothing is preselected. Mocks:
+  `mocks/features/filament/spoolOffers.ts` `seedBoxOffer`, `seedSlotOffer`, or `"1"` under
+  `sessionStorage` `SPOOL_OFFER_SEED_KEY`; e2e `e2e/spool-offer.spec.ts`.
 - Dry boxes and the home return (#7167): a dry box is a dry-storage place of capacity 1 (the
   "Dry box" switch in the place editor, `components/filament/LocationEditor.tsx`, shown only for a dry-storage kind, sets
   capacity 1; a 422 `box_has_many` shows its text). `lib/homeReturns.ts` `useHomeReturns` reads
@@ -551,7 +562,7 @@ same way, `vite.config.ts`).
   phone app first, `identify/PhoneRow.tsx` "Tap on my phone" and "Scan on my phone", or "Pair a
   phone"; a typed code; the live camera where `window.BarcodeDetector` exists; "Attach a photo" on
   every device through `api/scan.ts`, which a 404 hides; and Web NFC where the browser has it.
-  Pick by hand, with search and the Material, Brand and Where filters, `FilterChips`, and row details, #8699; `pinned` suggestions, `narrow`, `allowArchived` and `multiple` (tick mode; the caller owns `selected`) are opt-in props; a code that names no thing becomes a "Pick by hand" search, `lib/scanSearch.ts` `searchesSpools`, #8372): nothing is preselected, the unloaded spool included. The box's spool or
+  Pick by hand, with search and the Material, Brand and Where filters, `FilterChips`, and row details, #8699; `pinned` suggestions, `narrow`, `allowArchived` and `multiple` (tick mode; the caller owns `selected`) are opt-in props; a code that names no thing becomes a "Pick by hand" search, `lib/scanSearch.ts` `searchesSpools`, #8372): nothing is preselected, the unloaded spool included (an offer is the exception, #11554). The box's spool or
   an empty box moves with `if_occupied: 'refuse'` and `answers`. With another spool in the box, the
   dialog asks what happened to that one (#11547, `BoxSpoolQuestion.tsx`, `lib/boxSpool.ts`; only a slot that fits it, `recommendedTray`, is chosen at first):
   a slot from `useUnknownSpools` opens `UnknownSpoolDialog` with `named` (no picker), another place or "I don't know"
@@ -730,7 +741,7 @@ same way, `vite.config.ts`).
   (#7151, `tagsBySpool`), and each spool's and type's property values (#7026; a spool also by its type's, and a `key:value` token equals one key's whole value, GTIN-14 for digits, #8372; with `from=scan` the Spools tab shows no rows until the list and both property reads settle, then opens a single match),
   read by `readKindPropertyTexts` on every load of the tab's list; a failed reload keeps the values it had); when any search matches spools that the list filters hide, the tab names those filters ("Spools match, but these filters hide them: …") and offers a "Clear filters" button (#8411), and every Filament tab has the quick find
   (`FilamentQuickFind`, Ctrl+K or ⌘K: spools and types in groups, Enter opens one), which shares the
-  colour picker's remembered filters (`lib/filamentPickerFilters.ts`). The agent's
+  colour picker's remembered filters (`lib/filamentPickerFilters.ts`). Sort by colour (#11628): `lib/colourOrder.ts` is the grids' one colour order and the colour families, worked out from the hex, and `lib/colourSort.ts` and `components/filament/ColourSortHeader.tsx` are its header and its remembered switch (`docs/features/spools-and-filament.md` "Sort and group by colour"). The agent's
   `filament_spool_list` and `filament_type_list` `q` run a copy (`agent/src/tools/filamentSearch.ts`), which matches property values too; both tests run `test-fixtures/filament/search-vectors.json`. The price book is edited on Filament → Types, not in Settings; the ledger
   tab asks `GET /filament/events` with `since` and `until`. Settings › Filament keeps the
   configuration a spool falls back on (`pages/settings/sections/filament.tsx`, section `filament`,

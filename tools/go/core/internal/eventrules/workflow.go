@@ -25,12 +25,14 @@ const (
 // WorkflowID is the id of rule's one workflow.
 func WorkflowID(rule string) string { return "event-window-" + rule }
 
-// WindowInput is the workflow's input. Held and Last are what a run hands its next one.
+// WindowInput is the workflow's input. Held, Last and Owed are what a run hands its next one.
 type WindowInput struct {
 	Rule   string        `json:"rule"`
 	Window time.Duration `json:"window"`
 	Held   []Event       `json:"held,omitempty"`
 	Last   int64         `json:"last,omitempty"`
+	// Owed is that the last look failed, and none has followed it.
+	Owed bool `json:"owed,omitempty"`
 }
 
 // MatchInput is the activity's input: the events of the window, oldest first.
@@ -50,22 +52,30 @@ type MatchResult struct {
 // first event starts it (Temporal.Signal). It adds the events each signal brings, leaves out
 // one it had (the subscriber sends a batch again when it could not move its cursor), runs
 // MatchActivity over all it holds, and then forgets the events older than the window before the
-// newest. It ends when no event came for a window's length.
+// newest. It ends when no event came for a window's length. When the last look failed, it looks
+// once more before it ends.
 //
 // Events that arrive late, after an outage, are matched before any is forgotten, so a batch
 // that spans hours still gives its matches.
 func Window(ctx workflow.Context, in WindowInput) error {
 	signals := workflow.GetSignalChannel(ctx, EventsSignal)
-	held, last := in.Held, in.Last
+	held, last, owed := in.Held, in.Last, in.Owed
 	for {
 		var batch []Event
+		final := false
 		if ok, _ := signals.ReceiveWithTimeout(ctx, in.Window, &batch); !ok {
-			if err := ctx.Err(); err != nil || signals.Len() == 0 {
+			if err := ctx.Err(); err != nil {
 				return err
 			}
-			continue // a signal came with the timer
+			if signals.Len() > 0 {
+				continue // a signal came with the timer
+			}
+			if !owed {
+				return nil
+			}
+			final = true
 		}
-		fresh := false
+		fresh := final
 		for more := true; more; {
 			for _, e := range batch {
 				if e.Seq > last {
@@ -79,23 +89,28 @@ func Window(ctx workflow.Context, in WindowInput) error {
 			look := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
 				StartToCloseTimeout: 30 * time.Second,
 				// A look that fails for a whole window is given up, so a rule that cannot read one
-				// match does not stop every later one: its events are held for the next look.
+				// match does not stop every later one: its events are held for the next look, and
+				// when no event brings one, for the look before the workflow ends.
 				ScheduleToCloseTimeout: in.Window,
 				RetryPolicy: &temporal.RetryPolicy{
 					InitialInterval: time.Second, BackoffCoefficient: 2, MaximumInterval: time.Minute,
 				},
 			})
-			if err := workflow.ExecuteActivity(look, MatchActivity, MatchInput{Rule: in.Rule, Events: held}).Get(ctx, nil); err != nil {
+			err := workflow.ExecuteActivity(look, MatchActivity, MatchInput{Rule: in.Rule, Events: held}).Get(ctx, nil)
+			if err != nil {
 				if temporal.IsCanceledError(err) {
 					return err
 				}
 				workflow.GetLogger(ctx).Error("an event rule's look failed", "rule", in.Rule, "events", len(held), "error", err)
 			}
-			held = within(held, in.Window)
+			held, owed = within(held, in.Window), err != nil
+			if final && signals.Len() == 0 {
+				return nil
+			}
 		}
 		if workflow.GetInfo(ctx).GetContinueAsNewSuggested() && signals.Len() == 0 {
 			return workflow.NewContinueAsNewError(ctx, WindowWorkflow,
-				WindowInput{Rule: in.Rule, Window: in.Window, Held: held, Last: last})
+				WindowInput{Rule: in.Rule, Window: in.Window, Held: held, Last: last, Owed: owed})
 		}
 	}
 }

@@ -639,16 +639,13 @@ function kindHasMany(kindId: string): Response | null {
 /** The mock's dry box of one spool (#7167): `Dry box 2`, under the workshop. */
 export const HOME_BOX = '00000000-0000-4000-8000-0000000b0c01'
 
-/**
- * #7167 — a spool waiting for its home answer: S-11 came out of the H2C's AMS-A slot 1 and was
- * parked (no place), and its home `Dry box 2` (capacity 1) holds S-7, unless `empty`. Returns the box.
- */
-export function seedHomeReturn({ empty = false }: { empty?: boolean } = {}): { box: string } {
-  if (!state.locations.some((one) => one.id === HOME_BOX)) {
+/** Puts a dry box (a dry-storage place of capacity 1) under the workshop, unless it is there. */
+export function seedDryBox(id: string, name: string) {
+  if (!state.locations.some((one) => one.id === id)) {
     state.locations.push({
-      id: HOME_BOX,
+      id,
       number: nextNumber(state.locations),
-      name: 'Dry box 2',
+      name,
       kind_id: LK.DRY_BOX,
       parent_id: L.WORKSHOP,
       printer_root: false,
@@ -665,6 +662,14 @@ export function seedHomeReturn({ empty = false }: { empty?: boolean } = {}): { b
       updated_at: '2026-11-20T09:00:00Z',
     })
   }
+}
+
+/**
+ * #7167 — a spool waiting for its home answer: S-11 came out of the H2C's AMS-A slot 1 and was
+ * parked (no place), and its home `Dry box 2` (capacity 1) holds S-7, unless `empty`. Returns the box.
+ */
+export function seedHomeReturn({ empty = false }: { empty?: boolean } = {}): { box: string } {
+  seedDryBox(HOME_BOX, 'Dry box 2')
   const asked = '2026-11-26T08:00:00Z'
   const set = (n: number, change: Partial<SpoolRow>) => {
     const at = state.spools.findIndex((one) => one.id === spoolId(n))

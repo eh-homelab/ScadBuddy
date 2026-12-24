@@ -233,17 +233,15 @@ def test_print_import_suggestions_are_the_same_after_the_copy(
     _create(client, "basketball-trophy", {"name": "Basketball trophy"})
     _create(client, "trophy", {"name": "Trophy"})
     catalogue = _catalogue(client)
-    archive: Any = SimpleNamespace(
-        print_name="basketball_trophy_elan", filename="basketball_trophy_elan.gcode.3mf"
-    )
-    before = _suggestions(catalogue, archive)
+    job = "basketball_trophy_elan"
+    before = _suggestions(catalogue, job)
     assert [suggestion.slug for suggestion in before] == ["basketball-trophy", "trophy"]
 
     _copy(client)
     _no_list_models(monkeypatch)
     _no_meta_reads(monkeypatch)
 
-    assert _suggestions(catalogue, archive) == before
+    assert _suggestions(catalogue, job) == before
 
 
 def test_outputs_tag_filter_is_the_same_after_the_copy(

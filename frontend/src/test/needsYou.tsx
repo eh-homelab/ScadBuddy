@@ -5,6 +5,7 @@ import { useAwaitedSpools } from '../lib/awaitedSpools'
 import { useHomeReturns } from '../lib/homeReturns'
 import { useMeshChecks } from '../lib/meshChecks'
 import { useLabelConditions } from '../lib/labelConditions'
+import { useSpoolOffers } from '../lib/spoolOffers'
 import { useUnknownSpools } from '../lib/unknownSpools'
 import { useHomeReturnDialog } from '../components/filament/useHomeReturnDialog'
 import { useMeshCheckDialog } from '../components/print/useMeshCheckDialog'
@@ -12,7 +13,7 @@ import { useUnknownSpoolDialog } from '../components/filament/useUnknownSpoolDia
 
 /**
  * #6399 — the shell's "Needs you" read, as `AppShell` builds it, over the msw mocks: the agent's
- * pending input, the flow grant requests, the unknown trays, the home returns (#7167) and the
+ * pending input, the flow grant requests, the unknown trays, the home returns (#7167), the offers after a swap (#11554) and the
  * label printers' conditions (#9037), among the rest. For
  * tests of the bell and the Activity section.
  */
@@ -25,6 +26,7 @@ export function NeedsYouHarness({ children, openSession = null }: { children: Re
   const { tasks, refresh: refreshTasks } = useNotifyTasks()
   const { checks, refresh: refreshChecks } = useMeshChecks()
   const { conditions: labels, refresh: refreshLabels } = useLabelConditions()
+  const { offers, refresh: refreshOffers } = useSpoolOffers()
   const counts = attention.counts
   const refreshAttention = attention.refresh
   const refresh = useCallback(() => {
@@ -36,11 +38,12 @@ export function NeedsYouHarness({ children, openSession = null }: { children: Re
     refreshTasks()
     refreshChecks()
     refreshLabels()
-  }, [refreshAttention, refreshGrants, refreshUnknown, refreshHomes, refreshAwaited, refreshTasks, refreshChecks, refreshLabels])
+    refreshOffers()
+  }, [refreshAttention, refreshGrants, refreshUnknown, refreshHomes, refreshAwaited, refreshTasks, refreshChecks, refreshLabels, refreshOffers])
   // From whichever read has answered, as `AppShell` builds it.
   const items = useMemo(
     () =>
-      counts || grants || unknown || homes || awaited || awaitedTrays || tasks || checks || labels
+      counts || grants || unknown || homes || awaited || awaitedTrays || tasks || checks || labels || offers
         ? needsYouItems(
             counts?.waiting ?? [],
             grants,
@@ -52,16 +55,17 @@ export function NeedsYouHarness({ children, openSession = null }: { children: Re
             tasks ?? [],
             checks ?? [],
             labels ?? [],
+            offers ?? [],
           )
         : null,
-    [counts, grants, unknown, homes, awaited, awaitedTrays, tasks, checks, labels],
+    [counts, grants, unknown, homes, awaited, awaitedTrays, tasks, checks, labels, offers],
   )
   const { open: answerSpool, dialog } = useUnknownSpoolDialog(items, refresh)
-  const { open: answerHome, dialog: homeDialog } = useHomeReturnDialog(refresh)
+  const { open: answerHome, openOffer: answerOffer, dialog: homeDialog } = useHomeReturnDialog(refresh)
   const { open: showMeshCheck, dialog: meshDialog } = useMeshCheckDialog(refresh)
   const value = useMemo<NeedsYou>(
-    () => ({ items, more: notListed(grants), refresh, openSession, answerSpool, answerHome, showMeshCheck }),
-    [items, grants, refresh, openSession, answerSpool, answerHome, showMeshCheck],
+    () => ({ items, more: notListed(grants), refresh, openSession, answerSpool, answerHome, answerOffer, showMeshCheck }),
+    [items, grants, refresh, openSession, answerSpool, answerHome, answerOffer, showMeshCheck],
   )
   return (
     <NeedsYouContext.Provider value={value}>

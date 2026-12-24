@@ -343,9 +343,11 @@ minutes of each other. It runs with the area `unknown-trays` and `SCADBUDDY_TEMP
   again after a wait that doubles, up to `eventrules.MaxBackoff`.
 - **The workflow** `event_rules.window` (`workflow.go`) keeps the events of the rule's window,
   drops one it had by its `seq`, and runs the activity `event_rules.match` after each signal. It
-  ends when no event came for a window's length.
+  ends when no event came for a window's length, after one more look when the last one failed.
 - **The activity** saves the rule's new matches in `event_offers`, writes which offers stand, and
-  publishes `needs_you.changed` of the rule's source when those changed. Without Temporal nothing
+  publishes `needs_you.changed` of the rule's source when those changed. An offer that ends with no
+  event of the rule (it is older than `Keep`) publishes nothing: the list leaves it out, and an open
+  page drops it at its fallback read (`frontend/src/lib/followedRead.ts`). Without Temporal nothing
   new is matched.
 - **A new rule** is an `eventrules.Rule` in `main.go`'s `rules`, a package that gives it, and a
   route that lists its offers (`Offers.List`, `Offers.Dismiss`).
@@ -938,8 +940,8 @@ with it is not set: 404 `unknown-credential`, 409 `login-disabled`, `login-cooli
 `fleet.choose-login`, `fleet.lock-machine` and `fleet.unlock-machine`. `GET
 /api/v1/fleet/machine-logins` (class `person`) answers `{machines, logins}`: each machine's `allowed`,
 `locked`, `lock_to`, last `choice` and what each config dir `holds`, and the pool's fleet logins with their
-`state` (`ready`, `cooling_down`, `disabled`, `sealed`), `recovers_at` and `only_machine_id`, never a
-secret or an email.
+`state` (`ready`, `cooling_down`, `disabled`, `sealed`), `recovers_at`, `only_machine_id`,
+`email` and `subscription_type` (#11585; the agent's credential list answers both too), never a secret.
 
 **A set** (#11548, migration `20261224T1540Z_fleet_machine_login_sets.sql`): `lock_to` names the logins
 that a locked machine still rotates among, at most 100. With none (`[]`) no rotation moves it. A request
@@ -1324,22 +1326,8 @@ archive's and the refresh's answer, in `GET …/fleet-rotator/machines/{machine_
 touches read; the last three are null until fleetd answers. A machine that is off never answers, and
 its sessions can be archived all the same.
 
-Core also keeps, for every session, how many of its files are only on its machine (#11588,
-`internal/fleet/unsent.go`), because it never sees a file that was not sent. fleetd counts after an
-upload pass and tells the sessions whose count changed:
-`PUT …/fleet-rotator/machines/{machine_id}/unsent-files {sessions: [{session_id, files, unsent, held}], done}`
-(at most `unsentMax` sessions a write; `held` of the unsent ones are not sent as they are: too large, refused, or
-swept). It answers `{unknown}`, the sessions named that the machine has no row of yet. Only a session
-with an unsent file keeps a row (`fleet_session_unsent`), and `done` sets when the machine last told
-(`fleet_unsent_counts`). fleetd reads what core holds with `GET …/unsent-files?after=&limit=`
-(`{sessions, more}`) at its start, so a restart writes only what differs. Both are 503 `not-migrated` until the
-API has applied the tables' migration. A person sees it as `uploads: {counted_at, files, unsent, held}` on a row of the
-ended sessions, on a host of the touches read, and for the live sessions of their machines in
-`GET /api/v1/fleet/uploads` (`{uploads: [{session_id, machine_id, uploads}]}`, class `person`).
-`counted_at` is null while the machine never told: nothing is known then. `files` is null when every file was sent.
-
 The ended sessions are `{sessions: [{session_id, machine_id, hostname, name, summary, cwd, git_branch,
-last_seen, archived_at, push, uploads}], more, unsent}`, a row per session and machine (`unsent` counts the
+last_seen, archived_at, push}], more, unsent}`, a row per session and machine (`unsent` counts the
 archived ones asked for their files at least `pushSlow` ago and not all sent): with `archived=true` the archived
 ones, the latest archived first, else the others, the most recently seen first; at most `limit` (50,
 at most 200), `more` past that.

@@ -64,6 +64,7 @@ func TestAPersonChoosesAMachinesLoginAndFleetdMovesToIt(t *testing.T) {
 	l := newLogins(t)
 	first, second := l.add(loginOf(accountA, "first-AAAA")), l.add(loginOf(accountB, "second-BBBB"))
 	third := l.add(loginOf(accountC, "third-CCCC"))
+	l.sql(`UPDATE ai_credentials SET email = 'elan@example.com', subscription_type = 'max' WHERE id = $1`, first)
 	epoch := leaseOf(t, l.lease())["lease_epoch"]
 	expect(t, l.pollLogin(), map[string]any{"locked": false, "lock_to": []any{}, "seq": 0.0, "chosen": nil})
 	replacing := map[string]any{"credential_id": first, "lease_epoch": epoch}
@@ -80,8 +81,10 @@ func TestAPersonChoosesAMachinesLoginAndFleetdMovesToIt(t *testing.T) {
 		[]any{true, false, third, true, nil})
 	expect(t, m["holds"], []any{map[string]any{"config_dir": homeDir, "credential_id": first, "shared": false}})
 	expect(t, []any{pool[first]["state"], pool[first]["last4"], pool[first]["only_machine_id"]}, []any{"ready", "AAAA", nil})
-	if _, ok := pool[first]["email"]; ok {
-		t.Fatal("the read names a login's email")
+	expect(t, []any{pool[first]["email"], pool[first]["subscription_type"]}, []any{"elan@example.com", "max"})
+	expect(t, pool[second]["email"], nil)
+	if _, ok := pool[first]["secret"]; ok {
+		t.Fatal("the read names a login's secret")
 	}
 
 	// Only the chosen one, not the next by priority.

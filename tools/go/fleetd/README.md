@@ -301,13 +301,6 @@ has ended. A failed read keeps the last list. A 404 (a core without the route) i
 A swept session that runs again is uploaded again, and so is one that leaves the list, which is empty
 while no limit is set.
 
-After a pass fleetd tells core how many files of each session are not in core
-(`PUT …/machines/{machine_id}/unsent-files`, #11588, `internal/upload/unsent.go`), and how many of those it does not
-send as they are (too large, refused or swept), for the badge on the session's row. It sends only the
-sessions whose count changed, at most every 15 s, and nothing but the time when none did for 5 minutes. At
-its start it reads the counts core holds, so a restart sends only what differs. It counts from a scan that lists the ended
-sessions' files. A core without the route (404) is asked again now and then.
-
 ## What it reads
 
 - **The machine id:** `/etc/machine-id`. fleetd sends only `sha256(<machine id> ":" <OS user>)`,
@@ -659,7 +652,9 @@ for a row that names one, is never sent. fleetd releases the lease or use as for
 (#9413, spec `docs/superpowers/specs/2026-12-01-fleet-tmux-sessions-design.md`.) Each session row
 fleetd sends names its tmux pane (`tmux_pane`, such as `%4`) when the session's process has
 `TMUX` and `TMUX_PANE` in `/proc/<pid>/environ` (for a background session, in its `claude attach`
-client's); the socket path is never sent. A core that does
+client's); the socket path is never sent. A session that a program runs through pipes (`entrypoint`
+`sdk-cli` or `sdk-py`: a `claude remote-control` server, the Agent SDK) names no pane, though its
+environment has that program's: the pane shows the program, not the session (#11596). A core that does
 not know the field yet answers 422 naming `tmux_pane` ("Extra inputs are not permitted"); fleetd
 then sends the row again without it, and sends every row without it until it next sends the
 machine (at the refresh, or when core asks it to register again), when it tries the field again

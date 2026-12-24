@@ -9,19 +9,19 @@ const shot = async (name, path, viewport, scheme, act) => {
     await p.goto('http://127.0.0.1:4173' + path)
     await act(p)
     await p.waitForTimeout(700)
-    await p.screenshot({ path: `out/uploads-${name}.png` })
+    await p.screenshot({ path: `out/colour-${name}.png` })
     await c.close()
   } catch (e) { errors.push(name + ': ' + e.message) }
 }
-const toList = async (p) => {
-  await p.getByText('3 not uploaded').waitFor()
-  await p.getByRole('heading', { name: 'Sessions', exact: true }).evaluate((el) => el.scrollIntoView({ block: 'start' }))
-}
+const table = (name) => async (p) => { const t = p.getByRole('table', { name }); await t.waitFor(); await t.evaluate((el) => el.scrollIntoView({ block: 'center' })) }
+const wide = { width: 1280, height: 900 }
 await Promise.all([
-  shot('grid', '/fleet', { width: 1280, height: 860 }, 'dark', toList),
-  shot('grid-light', '/fleet', { width: 1280, height: 860 }, 'light', toList),
-  shot('phone', '/fleet', { width: 390, height: 844 }, 'dark', toList),
-  shot('session', '/fleet/sessions/c8b24e1d-2d5f-4b20-a63e-32f21dc29980', { width: 1100, height: 420 }, 'dark', (p) => p.getByText(/Every file is in ScadBuddy|not uploaded yet/).first().waitFor()),
+  shot('cards', '/filament/spools?view=cards&sort=colour', wide, 'dark', async (p) => { await p.getByRole('region', { name: 'Spools' }).waitFor(); await p.getByRole('button', { name: /^Sort:/ }).evaluate((el) => el.scrollIntoView({ block: 'start' })) }),
+  shot('family', '/filament/spools?view=cards&group=family&sort=colour', wide, 'dark', async (p) => { await p.getByRole('region', { name: /^Red/ }).waitFor(); await p.getByRole('button', { name: /^Sort:/ }).evaluate((el) => el.scrollIntoView({ block: 'start' })) }),
+  shot('hex', '/filament/spools?group=colour', { width: 1280, height: 1100 }, 'light', async (p) => { const t = p.getByRole('table', { name: 'Spools' }); await t.waitFor(); await t.evaluate((el) => el.scrollIntoView({ block: 'start' })) }),
+  shot('types', '/filament/types?sort=colour', wide, 'dark', table('Types')),
+  shot('catalog', '/filament/catalog?kind=colours&sort=colour', wide, 'dark', table('Colours')),
+  shot('phone', '/filament/spools?view=cards&sort=colour', { width: 390, height: 844 }, 'dark', async (p) => { await p.getByRole('region', { name: 'Spools' }).waitFor(); await p.getByRole('button', { name: /^Sort:/ }).evaluate((el) => el.scrollIntoView({ block: 'start' })) }),
 ])
 await b.close()
 console.log(errors.length ? 'PROBLEMS\n' + errors.join('\n') : 'no page errors')

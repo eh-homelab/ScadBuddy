@@ -90,11 +90,11 @@ type Options struct {
 	// Profiles learns the account of a login that does not name it (profile.go). With none, such
 	// a login is not captured or written back.
 	Profiles Profiles
-	// RemoteControl types /remote-control into the tmux pane of session process pid and answers
+	// RemoteControl types /remote-control into the tmux pane that shows row's session and answers
 	// sent, not-in-tmux or failed (#9413, tmux.RemoteControl). nil (fleetd --no-tmux) types
 	// nothing. It runs after a rotation only while core's setting
 	// fleet_remote_control_after_rotation is on (SetRemoteControl).
-	RemoteControl func(ctx context.Context, pid int) string
+	RemoteControl func(ctx context.Context, row discover.Row) string
 	// Commands runs a person's tmux commands (#9413): WatchRescans calls it after each read of
 	// the machine's rescan, with how many commands core says wait. nil runs none.
 	Commands func(ctx context.Context, waiting int64)
@@ -1442,7 +1442,7 @@ func (r *Rotator) typeRemoteControl(ctx context.Context, d *dir) []RemoteControl
 		if row.ConfigDir != d.path || row.PID <= 0 {
 			continue
 		}
-		result := r.o.RemoteControl(ctx, row.PID)
+		result := r.o.RemoteControl(ctx, row)
 		slog.Info("fleetd: /remote-control after the rotation", "config_dir", d.path, "session", row.SessionID,
 			"result", result)
 		out = append(out, RemoteControlResult{SessionID: row.SessionID, Result: result, At: stamp(r.now())})
