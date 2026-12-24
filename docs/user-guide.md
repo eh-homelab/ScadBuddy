@@ -446,6 +446,11 @@ Top to bottom, the dialog is:
   a slice, the slicer's own warnings for the plate show here, for example "floating
   regions". They are advisory, in the same color as a Warning in Checks, and they do not
   stop **Print**.
+  Each change of your choices, a filament included, starts a new slice by itself, and the
+  summary says so from the change on. **Slice again** slices the same choices once more. A
+  spool that you have to load or link first holds **Print**, not the slice. When something
+  does stop the slice, such as a slot with no spool, the summary says what it is: put it
+  right in the dialog, or at the printer and select **Check and slice**.
   When a file cannot be laid out for the printer, the slice ends at once and says why:
   the file cannot be read (it is damaged, or it is not a 3MF that ScadBuddy reads), it is
   too large, or its layout is one ScadBuddy cannot lay out. The footer shows the same
