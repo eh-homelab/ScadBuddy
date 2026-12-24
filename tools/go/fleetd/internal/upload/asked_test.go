@@ -417,9 +417,9 @@ func TestAnArchiveDoesNotWaitForANewerScansLiveFiles(t *testing.T) {
 	}
 }
 
-// A file core refuses for good is checked ahead of the live files once, not at every pass that its
+// A file core refuses for good is tried ahead of the live files once, not at every pass that its
 // push stays asked for.
-func TestAnAnsweredPushWaitsForTheLiveFiles(t *testing.T) {
+func TestARefusedFileWaitsForTheLiveFiles(t *testing.T) {
 	logs(t)
 	core, u, at, _ := newPushCore(t)
 	core.pushes = []registry.Push{{ID: 7, SessionID: sessionB}}
@@ -435,6 +435,55 @@ func TestAnAnsweredPushWaitsForTheLiveFiles(t *testing.T) {
 	*at = at.Add(refusedWait)
 	pass(t, u, file(t, dir, "uploads/live-b.txt", "b", true, 0), bad)
 	if want := []string{"uploads/live-b.txt", bad.Path}; !slices.Equal(core.begun, want) {
+		t.Fatalf("begins %v, want %v", core.begun, want)
+	}
+}
+
+// An archive reads core's states of that session only: a machine's states can be tens of thousands,
+// which take minutes. When that read fails, core hears nothing of the session until one succeeds.
+func TestAnArchiveReadsOnlyItsSessionsStates(t *testing.T) {
+	logs(t)
+	core, u, at, _ := newPushCore(t)
+	dir := t.TempDir()
+	mine := of(file(t, dir, "transcript.jsonl", "{}\n", false, time.Hour), sessionB)
+	other := file(t, dir, "uploads/other.txt", "other", false, time.Hour)
+	pass(t, u, mine, other)
+	core.pushes = []registry.Push{{ID: 7, SessionID: sessionB}}
+	core.reads, core.begun = nil, nil
+	core.readErr = &registry.ProblemError{Status: 409}
+	*at = at.Add(askedEvery)
+	if err := u.Pass(context.Background(), []discover.File{mine, other}); err == nil {
+		t.Fatal("a failed read of the states is not the pass's error")
+	}
+	*at = at.Add(time.Second)
+	u.fullAt = *at
+	if u.answerAsked(context.Background(), []discover.File{mine, other}); len(core.answers) != 0 {
+		t.Fatalf("answers %v before the states were read", core.answers)
+	}
+	core.readErr = nil
+	pass(t, u, mine, other)
+	if slices.ContainsFunc(core.reads, func(id string) bool { return id != sessionB }) || len(core.reads) == 0 {
+		t.Fatalf("the states of %q were read", core.reads)
+	}
+	if core.last() != (answered{7, 1, 0}) || len(core.begun) != 0 {
+		t.Fatalf("answers %v, begins %v", core.answers, core.begun)
+	}
+}
+
+// An archive with more files than go ahead of the live ones in one pass keeps its place in the next
+// one, though core was told meanwhile that some are not sent.
+func TestALargeArchiveKeepsItsPlace(t *testing.T) {
+	core, u, at, _ := newPushCore(t)
+	core.slow = 2 * time.Second
+	core.pushes = []registry.Push{{ID: 7, SessionID: sessionB}}
+	dir := t.TempDir()
+	live := file(t, dir, "uploads/live.txt", "live", true, 0)
+	mine := of(file(t, dir, "uploads/mine.txt", "mine", false, time.Hour), sessionB)
+	u.fullAt = at.Add(time.Second)
+	u.readAsked(context.Background())
+	u.asked[sessionB].answered, u.asked[sessionB].files, u.asked[sessionB].unsent = true, 2, 1
+	pass(t, u, live, mine)
+	if want := []string{mine.Path, live.Path}; !slices.Equal(core.begun, want) {
 		t.Fatalf("begins %v, want %v", core.begun, want)
 	}
 }

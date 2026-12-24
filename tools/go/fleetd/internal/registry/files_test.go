@@ -128,3 +128,22 @@ func TestRetryAfterIsRead(t *testing.T) {
 		}
 	}
 }
+
+// The states of one session are asked for by its id, those of every session with none.
+func TestFilesNamesTheSession(t *testing.T) {
+	f := &fake{}
+	c, _ := tlsClient(t, f, "sbpat_DUMMY1")
+	for _, tc := range []struct{ session, query string }{
+		{"", "after=5&limit=10"}, {sessionID, "after=5&limit=10&session_id=" + sessionID},
+	} {
+		f.next = func(w http.ResponseWriter) { _, _ = w.Write([]byte(`{"files":[],"more":false}`)) }
+		if _, _, err := c.Files(context.Background(), machineID, tc.session, 5, 10); err != nil {
+			t.Fatal(err)
+		}
+		f.mu.Lock()
+		if got := f.got[len(f.got)-1]; got.query != tc.query {
+			t.Errorf("query %q, want %q", got.query, tc.query)
+		}
+		f.mu.Unlock()
+	}
+}

@@ -286,7 +286,8 @@ dir that became a symlink after the scan is not read. It skips a file larger tha
 once. An empty file is not uploaded.
 
 A person can refresh one session on ScadBuddy's session page. Core then lists it with the archived
-sessions' pushes ("Archive and unarchive"): fleetd reads core's states of its files again, compares
+sessions' pushes ("Archive and unarchive"): fleetd reads core's states of its files again
+(`GET …/machines/{machine_id}/files?session_id=`, not every session's, which can take minutes), compares
 each file with them, and sends what core lacks as for an archived one, with no
 backfill limit. A session core's retention swept is sent again by a refresh or an archive after that.
 
