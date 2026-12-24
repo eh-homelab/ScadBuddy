@@ -360,11 +360,12 @@ function SessionsArea({
   // looks through the archived ones as well; without one they show only when asked for.
   const words = text.trim()
   const searched = useDebounced(words, SEARCH_MS)
-  const scope = asked === 'archived' ? 'archived' : asked === 'ended' || !words ? 'open' : 'both'
-  const ended = useEndedSessions(scope, chosen, readAt, words && searched)
+  const search = words && searched
+  const scope = asked === 'archived' ? 'archived' : asked === 'ended' || !search ? 'open' : 'both'
+  const ended = useEndedSessions(scope, chosen, readAt, search)
   const endedRead = searched === words ? ended.page : undefined
   // While core has not answered for these words, the rows of the last answer that hold them stay.
-  const endedShown = asked === null || onlyEnded ? (endedRead?.sessions ?? matchingEnded(ended.page?.sessions ?? [], words)) : []
+  const endedShown = asked === null || onlyEnded ? (endedRead?.sessions ?? matchingEnded(ended.last?.sessions ?? [], words, scope, chosen)) : []
   const endedStatus = ended.error instanceof ApiError ? ended.error.status : undefined
   const endedRefused = endedStatus === 401 || endedStatus === 403
   // An older core has no such route: the list then holds the running sessions alone.
