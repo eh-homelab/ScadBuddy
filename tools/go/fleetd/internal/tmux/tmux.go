@@ -259,7 +259,11 @@ func Capture(ctx context.Context, r Runner, p Pane) ([]byte, error) {
 // leaveMode ends the pane's copy mode, or does nothing when it is in none. A person who scrolled
 // back in a terminal left the pane in it, and keys typed there would move the view, not type.
 func leaveMode(ctx context.Context, r Runner, p Pane) error {
-	_, err := r.Run(ctx, nil, "-S", p.Socket, "copy-mode", "-q", "-t", p.ID)
+	out, err := r.Run(ctx, nil, "-S", p.Socket, "display-message", "-p", "-t", p.ID, "#{pane_in_mode}")
+	if in := strings.TrimSpace(string(out)); err != nil || in == "" || in == "0" {
+		return err
+	}
+	_, err = r.Run(ctx, nil, "-S", p.Socket, "copy-mode", "-q", "-t", p.ID)
 	return err
 }
 

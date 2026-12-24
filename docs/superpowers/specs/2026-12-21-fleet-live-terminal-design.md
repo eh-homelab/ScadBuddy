@@ -151,7 +151,8 @@ never pass through the database and no new process needs a database secret.
   says so, so the browser still cannot switch windows or sessions, or open the tmux command
   prompt or menus. Key tables are the server's: these have names of their own, and the
   person's tables and `tmux.conf` do not change. A root binding of that `tmux.conf`
-  (`bind -n`) does not work in the viewer.
+  (`bind -n`) does not work in the viewer. Its copy mode keys do, as copy mode has key tables of
+  its own: one the person bound there to a window or session command would leave the window.
 - A new pane is a shell on the machine. That gives the person nothing new: Claude Code runs a
   shell command typed after `!`, in the same terminal.
 - If the session's pane shares its window with other panes, the browser sees the whole
@@ -163,7 +164,7 @@ never pass through the database and no new process needs a database secret.
   the machine too. fleetd leaves it before it types a send or `/remote-control` (`tmux.Submit`,
   `TypeKeys`).
 - What a drag copies goes to the attached terminals as OSC 52. The page puts it on the
-  clipboard only when the person used that terminal in the last 3 seconds, and never answers a
+  clipboard only when the person has just used that terminal (`LiveTerminal.tsx` `COPY_MS`), and never answers a
   request to read the clipboard.
 
 ### 7.5 Limits
