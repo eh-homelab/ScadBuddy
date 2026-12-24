@@ -1,1 +1,1 @@
-e2e/camera-live.spec.ts -g 11644 --workers=2 --retries=0 --reporter=list
+e2e/video-controls.spec.ts e2e/camera-live.spec.ts -g 11644|recording|timelapse|phone --workers=2 --retries=0 --reporter=list
