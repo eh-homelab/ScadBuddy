@@ -153,8 +153,17 @@ func (u *Uploader) readAsked(ctx context.Context) bool {
 	if len(fresh) == 0 {
 		return false
 	}
-	u.forget(fresh)
+	// A paste that a new one shares may be in core under another session (holder): that file is
+	// compared again too.
+	shared := map[string]bool{}
 	maps.Copy(u.stale, fresh)
+	for _, f := range u.files {
+		if !fresh[f.SessionID] && slices.ContainsFunc(f.Sessions, func(id string) bool { return fresh[id] }) {
+			shared[key(f.SessionID, f.Path)] = true
+			u.stale[f.SessionID] = true
+		}
+	}
+	u.forget(func(k string) bool { return fresh[sessionOf(k)] || shared[k] })
 	if err := u.reload(ctx); err != nil && ctx.Err() == nil {
 		slog.Warn("fleetd: reading core's states of the files it asks for failed; trying again", "err", err)
 	}
@@ -164,10 +173,9 @@ func (u *Uploader) readAsked(ctx context.Context) bool {
 	return true
 }
 
-// forget drops what the uploader keeps of the sessions' files, so that each is read and compared
-// with core's state again.
-func (u *Uploader) forget(sessions map[string]bool) {
-	of := func(k string) bool { return sessions[sessionOf(k)] }
+// forget drops what the uploader keeps of the files whose keys are of these, so that each is read
+// and compared with core's state again.
+func (u *Uploader) forget(of func(key string) bool) {
 	for k := range u.done {
 		if of(k) {
 			delete(u.done, k)
