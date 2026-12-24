@@ -7,6 +7,7 @@ import type { FleetRotation, FleetSession } from '../api/fleet'
 import { sendFleetText, spawnFleetSession } from '../api/fleetTmux'
 import { BUILDER, FLEET_ROTATIONS, FLEET_SESSIONS, LAPTOP, failNextContinue, reset as resetFleet, setFleetAbsent, setFleetRotations, setFleetSessions, setRotationsAbsent } from '../mocks/features/fleet'
 import { answerPush, endFleetSession, endedSession, latePush, refuseEndedSessions, runAgain } from '../mocks/features/fleetArchive'
+import { limitLogin, machineLoginChanges, ranLoginChoice, refuseMachineLogins, setMachineLoginsAbsent } from '../mocks/features/fleetMachineLogins'
 import { ranFleetRescan, refuseFleetRescans } from '../mocks/features/fleetRescans'
 import { addShell, shellAsks } from '../mocks/features/fleetShells'
 import { addIdleMachine, addKnownDir, paneLater, putInTmux, ranTmuxCommand, refuseTmux, setFleetTmux, tmuxCommands } from '../mocks/features/fleetTmux'
@@ -14,6 +15,7 @@ import { server } from '../mocks/server'
 import { ENDED_PAGE } from '../components/fleet/EndedSessions'
 import { PUSH_POLL_MS } from '../components/fleet/useAskedPushes'
 import { TMUX_POLL_MS } from '../components/fleet/useFleetTmux'
+import { LOGINS_POLL_MS } from '../components/fleet/useMachineLogins'
 import { renderPage } from '../test/utils'
 import { FLEET_POLL_MS, FleetPage, ROTATIONS_PAGE, SESSIONS_PAGE } from './FleetPage'
 
@@ -1023,6 +1025,98 @@ it('says why core refused a check of the logins (#9297)', async () => {
   await sessionList()
   await user.click(screen.getByRole('button', { name: `Check the logins on ${BUILDER.hostname}` }))
   expect(await screen.findByRole('alert')).toHaveTextContent(/fleet_rescan_any_machine/)
+})
+
+const machineRow = async (hostname: string) =>
+  within(await screen.findByRole('list', { name: 'Machines' }))
+    .getAllByRole('listitem')
+    .find((row) => within(row).queryByRole('heading', { name: hostname }))!
+
+it('chooses a machine\'s login, and says when fleetd moved it (#11537)', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  onTestFinished(() => { vi.useRealTimers() })
+  const { user } = renderPage(<FleetPage />, { userEventOptions: { advanceTimers: vi.advanceTimersByTime } })
+  const row = await machineRow(LAPTOP.hostname)
+  expect(await within(row).findByText('Work …9f2c')).toBeInTheDocument()
+
+  await user.click(within(row).getByRole('button', { name: `Login on ${LAPTOP.hostname}` }))
+  const dialog = await screen.findByRole('dialog')
+  expect(isUserOnly(dialog)).toBe(true)
+  const option = (name: RegExp) => within(dialog).getByRole('radio', { name })
+  expect(option(/^Work …9f2c/)).toBeChecked()
+  // Those the machine cannot use say why, and cannot be picked.
+  for (const no of [/^Team …b0b0At its usage limit until /, /^Old …deadDisabled in Settings/, /^CI …c1c1Only builder-01 uses it/]) expect(option(no)).toBeDisabled()
+  expect(within(dialog).getByRole('button', { name: 'Save' })).toBeDisabled()
+  // One another machine uses is shared.
+  await user.click(option(/^Spare …07abAlso used by builder-01/))
+  expect(within(dialog).getByText(/^builder-01 keeps this login too/)).toBeInTheDocument()
+  await user.click(option(/^Weekend …51de/))
+  await user.click(within(dialog).getByRole('button', { name: 'Save' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  expect(machineLoginChanges()).toEqual([{ machineId: LAPTOP.id, body: { credential_id: 'c3' } }])
+  expect(within(row).getByRole('status')).toHaveTextContent(/^Moving to Weekend …51de: asked .*, waiting for fleetd$/)
+
+  ranLoginChoice(LAPTOP.id)
+  await vi.advanceTimersByTimeAsync(LOGINS_POLL_MS)
+  expect(await within(row).findByText('Weekend …51de')).toBeInTheDocument()
+  expect(within(row).queryByRole('status')).not.toBeInTheDocument()
+})
+
+it('locks a machine, says that its sessions wait at a limit, and unlocks it (#11538)', async () => {
+  const { user } = renderPage(<FleetPage />)
+  const row = await machineRow(LAPTOP.hostname)
+  await within(row).findByText('Work …9f2c')
+  const toggle = async () => {
+    await user.click(within(row).getByRole('button', { name: `Login on ${LAPTOP.hostname}` }))
+    const dialog = await screen.findByRole('dialog')
+    await user.click(within(dialog).getByRole('switch', { name: 'Lock this machine to its login' }))
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  }
+  await toggle()
+  // The lock alone: no login is chosen.
+  expect(machineLoginChanges()).toEqual([{ machineId: LAPTOP.id, body: { locked: true } }])
+  expect(within(row).getByText('Locked')).toBeInTheDocument()
+
+  limitLogin('c1')
+  await user.click(screen.getByRole('button', { name: 'Reload list' }))
+  expect(await within(row).findByText(/^At its usage limit until .* This machine is locked, so its sessions wait\. Unlock it or choose another login/)).toBeInTheDocument()
+
+  await toggle()
+  expect(within(row).queryByText('Locked')).not.toBeInTheDocument()
+  expect(within(row).getByText(/^At its usage limit until [^.]*\.$/)).toBeInTheDocument()
+})
+
+it('says why a machine did not move to the chosen login (#11537)', async () => {
+  const { user } = renderPage(<FleetPage />)
+  const row = await machineRow(BUILDER.hostname)
+  await user.click(await within(row).findByRole('button', { name: `Login on ${BUILDER.hostname}` }))
+  const dialog = await screen.findByRole('dialog')
+  await user.click(within(dialog).getByRole('radio', { name: /^CI …c1c1/ }))
+  await user.click(within(dialog).getByRole('button', { name: 'Save' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  ranLoginChoice(BUILDER.id, 'not-in-pool')
+  await user.click(screen.getByRole('button', { name: 'Reload list' }))
+  expect(await within(row).findByText(/^Did not move to CI …c1c1: the login on the machine is not in the pool/)).toBeInTheDocument()
+})
+
+it('changes no login of another person\'s machine (#11537)', async () => {
+  refuseMachineLogins()
+  const { user } = renderPage(<FleetPage />)
+  const row = await machineRow(LAPTOP.hostname)
+  await user.click(await within(row).findByRole('button', { name: `Login on ${LAPTOP.hostname}` }))
+  const dialog = await screen.findByRole('dialog')
+  expect(within(dialog).getByRole('note')).toHaveTextContent(/Anyone may choose any fleet machine's login/)
+  for (const radio of within(dialog).getAllByRole('radio')) expect(radio).toBeDisabled()
+  expect(within(dialog).getByRole('switch')).toBeDisabled()
+})
+
+it('shows no login control where core serves none (#11537)', async () => {
+  setMachineLoginsAbsent()
+  renderPage(<FleetPage />)
+  const row = await machineRow(LAPTOP.hostname)
+  expect(within(row).queryByRole('button', { name: `Login on ${LAPTOP.hostname}` })).not.toBeInTheDocument()
+  expect(within(row).queryByText(/^Uses /)).not.toBeInTheDocument()
 })
 
 it('links each session to its page (#9414)', async () => {

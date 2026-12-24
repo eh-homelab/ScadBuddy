@@ -30,15 +30,18 @@ import { SessionFilters } from '../components/fleet/SessionFilters'
 import { ContinueButton, SessionRow } from '../components/fleet/SessionRow'
 import { ROW_ACTIONS } from '../components/fleet/rowActions'
 import { listOrder, matching, SESSION_STATES, sessionState, STATE_LABEL, stateCounts } from '../components/fleet/sessionList'
+import { MachineLoginControl, MachineLoginStatus } from '../components/fleet/MachineLoginControl'
 import { RescanControl } from '../components/fleet/RescanControl'
 import { FleetChat } from '../components/fleet/FleetChat'
 import { EndedSessions } from '../components/fleet/EndedSessions'
 import { readFleetRescans, type FleetRescan } from '../api/fleetRescan'
+import type { MachineLogin, MachineLogins } from '../api/fleetMachineLogins'
 import type { FleetTmux, RemoteControlResult, TmuxCommand } from '../api/fleetTmux'
 import { ShellControl } from '../components/fleet/shell/ShellControl'
 import { ShellList } from '../components/fleet/shell/ShellList'
 import { NewSessionControl, RemoteControlChips } from '../components/fleet/TmuxControls'
 import { useFleetTmux } from '../components/fleet/useFleetTmux'
+import { useMachineLogins } from '../components/fleet/useMachineLogins'
 import { PageLoading } from '../components/PageState'
 import { Spinner } from '../components/ui/spinner'
 import { formatFullTime, timeAgo } from '../lib/format'
@@ -60,7 +63,8 @@ export const FLEET_POLL_MS = 30_000
  * login rotations with their checks, read from the fleet's own HTTP API (`api/fleet.ts`),
  * never from core's tables. It reads again on "Reload list" and every `FLEET_POLL_MS` while the
  * tab is shown. Each machine has "Check logins" (`RescanControl`, #9297), core's request that the
- * machine's fleetd look at its logins again, with the tmux settings on (#9413) "New session", and
+ * machine's fleetd look at its logins again, "Login" (`MachineLoginControl`, #11537, #11538), which
+ * chooses the login it uses and locks it to that one, with the tmux settings on (#9413) "New session", and
  * with shells on (#11495) "Shell", also on a machine with no session. `ShellList` lists the shells.
  *
  * The sessions (`SessionRow`) show what each is doing and where, what waits on the person first
@@ -150,6 +154,8 @@ export function FleetPage() {
                 onRescan={fleet.setRescan}
                 tmux={fleet.tmux}
                 onCommand={fleet.addCommand}
+                logins={fleet.logins}
+                onLogin={fleet.setMachineLogin}
               />
             )}
             <FleetChat sessions={fleet.sessions?.sessions ?? []} readAt={fleet.readAt} />
@@ -242,6 +248,8 @@ function SessionsArea({
   onRescan,
   tmux,
   onCommand,
+  logins,
+  onLogin,
 }: {
   page: SessionsPage
   limit: number
@@ -254,6 +262,8 @@ function SessionsArea({
   onRescan: (rescan: FleetRescan) => void
   tmux: FleetTmux | undefined
   onCommand: (command: TmuxCommand) => void
+  logins: MachineLogins | undefined
+  onLogin: (machine: MachineLogin) => void
 }) {
   // In the address, so the filters stay when the person comes back from a session's page.
   const [params, setParams] = useSearchParams()
@@ -279,8 +289,21 @@ function SessionsArea({
   const shown = listOrder(state ? found.filter((session) => sessionState(session) === state) : found)
   const dirsOf = new Map(tmux?.spawn ? tmux.machines.map((machine) => [machine.machine_id, machine.dirs]) : [])
   const shellOn = (machineId: string) => tmux?.shell === true && tmux.commandable.includes(machineId)
-  // The machines a shell opens on that the sessions do not name.
-  const idle = tmux?.machines.filter((machine) => machine.hostname && shellOn(machine.machine_id) && !machines.some((known) => known.id === machine.machine_id)) ?? []
+  const loginOf = new Map(logins?.machines.map((machine) => [machine.machine_id, machine]) ?? [])
+  // The machines that the sessions do not name, and a shell opens on, or that a person locked or chose a login for.
+  const idle =
+    tmux?.machines.filter((machine) => {
+      const login = loginOf.get(machine.machine_id)
+      return machine.hostname && (shellOn(machine.machine_id) || login?.locked || login?.choice?.pending) && !machines.some((known) => known.id === machine.machine_id)
+    }) ?? []
+  const loginStatus = (machineId: string) => {
+    const login = loginOf.get(machineId)
+    return login && logins && <MachineLoginStatus machine={login} logins={logins} />
+  }
+  const loginControl = (machineId: string) => {
+    const login = loginOf.get(machineId)
+    return login && logins && <MachineLoginControl machine={login} logins={logins} onChanged={onLogin} />
+  }
 
   return (
     <>
@@ -294,7 +317,10 @@ function SessionsArea({
           <ul aria-label="Machines" className="flex flex-col divide-y divide-line rounded-lg border border-line">
             {machines.map((machine) => (
               <li key={machine.id} className="flex flex-col gap-x-6 gap-y-1 px-4 py-2 lg:flex-row lg:items-center">
-                <MachineFacts machine={machine} />
+                <div className="flex min-w-0 flex-col gap-0.5">
+                  <MachineFacts machine={machine} />
+                  {loginStatus(machine.id)}
+                </div>
                 <div className={cn(ROW_ACTIONS, '-ml-2 lg:ml-auto lg:shrink-0')}>
                   {machine.live > 0 && (
                     <ContinueButton
@@ -304,6 +330,7 @@ function SessionsArea({
                       }
                     />
                   )}
+                  {loginControl(machine.id)}
                   <RescanControl hostname={machine.hostname} machineId={machine.id} rescan={rescans.get(machine.id)} onRescan={onRescan} />
                   {(dirsOf.get(machine.id)?.length ?? 0) > 0 && (
                     <NewSessionControl
@@ -322,13 +349,17 @@ function SessionsArea({
             ))}
             {idle.map((machine) => (
               <li key={machine.machine_id} className="flex flex-col gap-x-6 gap-y-1 px-4 py-2 lg:flex-row lg:items-center">
-                <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
-                  <h3 className="text-sm font-medium text-foreground">{machine.hostname}</h3>
-                  <span>No session here</span>
-                  {machine.last_seen && <span title={formatFullTime(Date.parse(machine.last_seen))}>Seen {timeAgo(machine.last_seen)}</span>}
+                <div className="flex min-w-0 flex-col gap-0.5">
+                  <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
+                    <h3 className="text-sm font-medium text-foreground">{machine.hostname}</h3>
+                    <span>No session here</span>
+                    {machine.last_seen && <span title={formatFullTime(Date.parse(machine.last_seen))}>Seen {timeAgo(machine.last_seen)}</span>}
+                  </div>
+                  {loginStatus(machine.machine_id)}
                 </div>
                 <div className={cn(ROW_ACTIONS, '-ml-2 lg:ml-auto lg:shrink-0')}>
-                  <ShellControl hostname={machine.hostname!} machineId={machine.machine_id} dirs={machine.dirs} />
+                  {loginControl(machine.machine_id)}
+                  {shellOn(machine.machine_id) && <ShellControl hostname={machine.hostname!} machineId={machine.machine_id} dirs={machine.dirs} />}
                 </div>
               </li>
             ))}
@@ -628,14 +659,15 @@ function useFleet() {
 
   // A failed read keeps the tmux state on screen, as the rescans; a 404 (core does not serve it) shows no control.
   const { tmux, load: loadTmux, addCommand } = useFleetTmux()
+  const { logins, load: loadLogins, setMachine: setMachineLogin } = useMachineLogins()
 
   const setRescan = useCallback((rescan: FleetRescan) => setRescans((shown) => new Map(shown).set(rescan.machine_id, rescan)), [])
 
   const refresh = useCallback(async () => {
-    const [outcomes] = await Promise.all([Promise.all([loadSessions(limitRef.current), loadRotations()]), loadRescans(), loadTmux()])
+    const [outcomes] = await Promise.all([Promise.all([loadSessions(limitRef.current), loadRotations()]), loadRescans(), loadTmux(), loadLogins()])
     // The read time names a read that gave the page its data, never one that failed.
     if (outcomes.includes('read')) setReadAt(Date.now())
-  }, [loadSessions, loadRotations, loadRescans, loadTmux])
+  }, [loadSessions, loadRotations, loadRescans, loadTmux, loadLogins])
 
   useEffect(() => {
     void refresh()
@@ -694,6 +726,8 @@ function useFleet() {
     setRescan,
     tmux,
     addCommand,
+    logins,
+    setMachineLogin,
     refreshNow,
     moreSessions,
     olderRotations,

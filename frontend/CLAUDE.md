@@ -468,6 +468,13 @@ same way, `vite.config.ts`).
   would take the send (`SessionContext.tsx` `controlsBlocked`, from the read's `send` and
   `commandable`). Mocks `src/mocks/features/fleetTmux.ts` (settings off until `setFleetTmux`;
   `ranTmuxCommand`, `paneLater`, `refuseTmux`, `putInTmux`, `notAPerson`).
+  A machine's login (#11537, #11538): `components/fleet/MachineLoginControl.tsx` shows the login each
+  machine uses, its lock and a choice that waits, and "Login" chooses one and locks the machine to
+  it. The rules are in `components/fleet/machineLogin.ts`. `useMachineLogins.ts` reads core's `GET
+  /api/v1/fleet/machine-logins` (`api/fleetMachineLogins.ts`) with the page's reads, and every
+  `LOGINS_POLL_MS` while a choice waits for fleetd; a core that does not serve it shows no control.
+  Mocks `src/mocks/features/fleetMachineLogins.ts` (`ranLoginChoice`, `limitLogin`,
+  `refuseMachineLogins`, `setMachineLoginsAbsent`).
   Ended sessions (#11414, `components/fleet/EndedSessions.tsx`): the fleet server lists running
   sessions only, so this section reads core's `GET /api/v1/fleet/ended-sessions`
   (`api/fleetArchive.ts`), not archived or archived, for the machine picked, again when the page

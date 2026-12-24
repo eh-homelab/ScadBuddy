@@ -498,6 +498,21 @@ on the Fleet page (core's `POST /api/v1/fleet/machines/{machine_id}/rescan`; cor
 A request made while one is pending joins it. A core with no such route answers 404, which
 fleetd logs once and asks again at each interval.
 
+**A person's choice and lock** (#11537, #11538, `internal/rotator/choice.go`). The rescan read also
+answers `login: {locked, seq, chosen}`, what a person set for the machine on the Fleet page (core's
+README, "A person chooses and locks a machine's login").
+
+- `chosen` is a login fleetd moves every config dir to, by the rotation's own path: the old login is
+  written back inside Claude Code's locks, the rotation is recorded with the reason `chosen by a
+  person`, and sessions that stopped on the old login's limit are told to continue. A dir with no
+  login gets the chosen one. A dir whose own login is not in the pool, and cannot be adopted or
+  captured now, is left as it is (`not-in-pool`), since the move would replace that login's only
+  copy. A dir that fails for a passing reason is tried again at each interval for
+  `choiceRetryFor`, then reported `failed`. With `--no-rotate` every dir is `no-rotate`.
+- `locked` is core's to keep: `POST /leases` gives a locked machine's rotation no login, and fleetd
+  waits until core's `recovers_at`. Events, renewals and write-backs go on. When a read says the
+  machine is unlocked, fleetd forgets the wait, and a dir at its limit rotates at once.
+
 **A login that names no account** (#9293). An older Claude Code writes a login with no
 `claudeAiOauth.accountUuid` or `organizationUuid` (measured 2026-12-01: a machine whose
 sessions ran Claude Code 2.1.283 to 2.1.330 had neither; 2.1.333 writes both). Core takes a

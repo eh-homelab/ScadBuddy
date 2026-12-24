@@ -92,6 +92,7 @@ func RotatorRoutes(pool *pgxpool.Pool, keys *seal.Keys) []crud.Route {
 		{Method: "POST", Path: "/rotations", Handle: s.createRotation, MaxBody: rotatorBodyMax, Status: 201},
 		{Method: "PUT", Path: "/rotations/{id}", Handle: s.putRotation, MaxBody: rotatorBodyMax},
 		{Method: "POST", Path: "/machines/{machine_id}/logins", Handle: s.capture, MaxBody: rotatorBodyMax},
+		{Method: "POST", Path: "/machines/{machine_id}/login-choice", Handle: s.choiceRan, MaxBody: rotatorBodyMax},
 	}
 }
 
@@ -233,8 +234,14 @@ func (h holding) names(id string, epoch *int64) bool {
 // already had, or, for an adoption, the one it took (the dir uses that login already). With
 // holding_only the route answers only what the dir holds and takes nothing new: a dir that
 // holds nothing is 409 holds-nothing.
+//
+// With chosen the dir takes that login and no other (pickChosen): it must be the one a person chose
+// for the machine and that waits for its fleetd (#11537), else 409 not-chosen. A machine a person
+// locked (#11538) takes no other login: a rotation, and a dir that holds nothing, are answered
+// locked true with none, and the recovers_at of the login the rotation would replace. An adoption,
+// a read of what the dir holds, and a chosen login pass the lock.
 func (s *Store) lease(r *http.Request, _ crud.Params) (any, error) {
-	b, err := crud.ReadBody(r, "machine_id", "config_dir", "replacing", "holds_sha256", "holding_only")
+	b, err := crud.ReadBody(r, "machine_id", "config_dir", "replacing", "holds_sha256", "holding_only", "chosen")
 	if err != nil {
 		return nil, err
 	}
@@ -253,6 +260,10 @@ func (s *Store) lease(r *http.Request, _ crud.Params) (any, error) {
 	if holdingOnly && (holds != nil || replacing != nil) {
 		b.Fail([]string{"holding_only"}, "holding_only takes nothing: it adopts or replaces nothing")
 	}
+	chosen := b.OptText("chosen", 1, credentialIDMax, nil)
+	if chosen != nil && (holds != nil || holdingOnly || (replacing != nil && replacing.id == *chosen)) {
+		b.Fail([]string{"chosen"}, "chosen takes a login that the dir does not hold: it adopts or reads none, and does not replace itself")
+	}
 	if err := b.Err(); err != nil {
 		return nil, err
 	}
@@ -263,6 +274,7 @@ func (s *Store) lease(r *http.Request, _ crud.Params) (any, error) {
 		Shared     *sharedUse `json:"shared"`
 		RecoversAt *string    `json:"recovers_at"`
 		Withheld   bool       `json:"withheld"`
+		Locked     bool       `json:"locked"`
 	}{}
 	var sealErr error
 	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
@@ -274,6 +286,14 @@ func (s *Store) lease(r *http.Request, _ crud.Params) (any, error) {
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1, hashtext($2 || $3))`,
 			leaseLockClass, machine, dir); err != nil {
 			return err
+		}
+		locked, choice, err := personsSay(ctx, tx, machine)
+		if err != nil {
+			return err
+		}
+		if chosen != nil && (choice == nil || *choice != *chosen) {
+			return httpx.WithReason(http.StatusConflict,
+				"no person chose that login for the machine, or its fleetd has moved it there already", "not-chosen")
 		}
 		held, err := holdings(ctx, tx, machine, dir)
 		if err != nil {
@@ -318,6 +338,17 @@ func (s *Store) lease(r *http.Request, _ crud.Params) (any, error) {
 			}
 			return nil
 		}
+		if locked && chosen == nil && !holdingOnly && (replacing != nil || len(held) == 0) {
+			out.Locked = true
+			if replacing != nil {
+				_, at, err := withheld(ctx, tx, replacing.id)
+				if err != nil {
+					return err
+				}
+				out.RecoversAt = iso(at)
+			}
+			return nil
+		}
 		var (
 			got   *row
 			isNew bool
@@ -354,6 +385,11 @@ func (s *Store) lease(r *http.Request, _ crud.Params) (any, error) {
 		} else if holdingOnly {
 			return httpx.WithReason(http.StatusConflict,
 				"the config dir holds no lease or shared use, and holding_only takes none", "holds-nothing")
+		} else if chosen != nil {
+			if got, mode, err = pickChosen(ctx, tx, r, kek, *chosen, machine); err != nil {
+				return err
+			}
+			isNew = true
 		} else {
 			if got, err = pick(ctx, tx, `SELECT `+columns+`, secret_sealed, dek_sealed FROM ai_credentials c
 				WHERE `+usable+` AND `+leaseFree+` AND NOT `+usedNow+` AND c.id <> ALL($3::text[])
@@ -426,6 +462,9 @@ func (s *Store) lease(r *http.Request, _ crud.Params) (any, error) {
 			detail := fmt.Sprintf("%s leased to machine %s (lease %d)", got.label(), short(machine), now.LeaseEpoch)
 			if mode == "shared" {
 				detail = fmt.Sprintf("%s shared with machine %s: no login was free to lease", got.label(), short(machine))
+			}
+			if chosen != nil {
+				detail = fmt.Sprintf("%s to machine %s (%s): a person chose it", got.label(), short(machine), mode)
 			}
 			if err := fleetAudit(ctx, tx, r, "fleet.lease", "ok", detail); err != nil {
 				return err
