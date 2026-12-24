@@ -23,6 +23,8 @@ repository, the latest named first, with a filter (a row's details on the Fleet 
   text (its first `TEXT_SHOWN_MAX` bytes; the rest is not downloaded) and a picture as a
   picture; every file has a download link. A shown text file is read again when fleetd uploads
   more of it.
+- **Chat** ([#11664](https://github.com/eh-homelab/ScadBuddy/issues/11664)): the fleet chat that concerns the
+  session, its direct messages and the channels it is in ([agent-fleet-chat.md](agent-fleet-chat.md)).
 - **Context** ([#9518](https://github.com/eh-homelab/ScadBuddy/issues/9518)): for each machine
   the session ran on, the machine (a link to the Fleet page), the directory, the repository,
   branch and head (links to GitHub when the remote is a GitHub one), the config dir, the login

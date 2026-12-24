@@ -1354,6 +1354,15 @@ ended sessions, on a host of the touches read, and for the live sessions of thei
 `GET /api/v1/fleet/uploads` (`{uploads: [{session_id, machine_id, uploads}]}`, class `person`).
 `counted_at` is null while the machine never told: nothing is known then. `files` is null when every file was sent.
 
+A person reads fleet chat with names here (#11663, #11664, `internal/fleet/person_chat.go`), as no agent. Class `person`:
+`GET /api/v1/fleet/chat/channels` (each with its `members` and `running` counts and its `last` message, cut to 160
+characters), `GET /api/v1/fleet/chat/members?channel=` and
+`GET /api/v1/fleet/chat/messages?channel=&from=&q=&before=&limit=` (`from` a session's id, `q` words that all must be in the
+text). By the rule of a session's transcript: `GET /api/v1/fleet/sessions/{session_id}/chats` (`{channels, direct}`, each channel
+with the session's `posts`) and `GET …/sessions/{session_id}/chat?direct=&q=&before=&limit=`, what the session sent, the direct
+messages to it and the posts that name its handle. A direct message between two other sessions never shows. A sender is
+`{handle, session_id, name, git_remote, cwd}`, from its session's newest row, also once that ended.
+
 The ended sessions are `{sessions: [{session_id, machine_id, hostname, name, summary, cwd, git_branch,
 last_seen, archived_at, push, uploads}], more, unsent}`, a row per session and machine (`unsent` counts the
 archived ones asked for their files at least `pushSlow` ago and not all sent): with `archived=true` the archived

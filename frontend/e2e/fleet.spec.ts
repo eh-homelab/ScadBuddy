@@ -16,20 +16,41 @@ test('the fleet page scrolls with the wheel', async ({ page }) => {
   await expect.poll(() => scroller.evaluate((el) => el.scrollTop)).toBeGreaterThan(0)
 })
 
-// #9465 — the Chat: a channel's messages as text, paged back, and another channel opened.
+// #9465, #11663 — the Chat: the height of the window, a channel's messages as text, paged back, and another channel opened.
 test('the fleet page reads fleet chat', async ({ page }) => {
   await page.goto('/fleet')
-  const channels = page.getByRole('list', { name: 'Channels' })
+  await page.getByRole('tab', { name: 'Chat' }).click()
+  const channels = page.getByRole('list', { name: 'Channels', exact: true })
   await expect(channels.getByRole('button', { name: /^agent-fleet/ })).toHaveAttribute('aria-pressed', 'true')
   const messages = page.getByRole('list', { name: 'Messages in agent-fleet, oldest first' })
   await expect(messages.getByRole('listitem')).toHaveCount(50)
-  await expect(messages.getByText(/It reads <b>channels<\/b> as text\./)).toBeVisible()
+  // It opens at the newest, and the page itself does not scroll.
+  await expect(messages.getByText('Pushed the first commit.')).toBeInViewport()
+  const scroller = page.getByTestId('fleet-page')
+  expect(await scroller.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(0)
   await page.getByRole('button', { name: 'Show older messages' }).click()
-  await expect(messages.getByRole('listitem')).toHaveCount(62)
+  await expect(messages.getByRole('listitem')).toHaveCount(60)
 
-  await channels.getByRole('button', { name: /^eh-homelab\/scadbuddy#9465/ }).click()
-  await expect(page.getByRole('link', { name: /^eh-homelab\/scadbuddy#9465/ })).toHaveAttribute('href', 'https://github.com/eh-homelab/scadbuddy/issues/9465')
-  await expect(page.getByRole('list', { name: 'Messages in eh-homelab/scadbuddy#9465, oldest first' }).getByText('github')).toBeVisible()
+  await channels.getByRole('button', { name: /^scadbuddy #9465/ }).click()
+  await expect(page.getByRole('link', { name: /^scadbuddy #9465/ })).toHaveAttribute('href', 'https://github.com/eh-homelab/scadbuddy/issues/9465')
+  await expect(page.getByRole('list', { name: 'Messages in scadbuddy #9465, oldest first' }).getByText('github')).toBeVisible()
+})
+
+// #11663, #11664 — on a phone the list of chats and the open chat take turns.
+test('the chat fits a phone, on the fleet page and on a session page', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/fleet?view=chat')
+  await page.getByRole('button', { name: /^agent-fleet/ }).click()
+  await expect(page.getByText('Pushed the first commit.', { exact: true })).toBeInViewport()
+  const scroller = page.getByTestId('fleet-page')
+  expect(await scroller.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0)
+  await page.getByRole('button', { name: 'Back to the chats' }).click()
+  await expect(page.getByRole('button', { name: /^agent-fleet/ })).toBeVisible()
+
+  await page.goto('/fleet/sessions/c8b24e1d-2d5f-4b20-a63e-32f21dc29980?tab=chat')
+  await expect(page.getByRole('list', { name: 'Messages in About this session, oldest first' })).toBeVisible()
+  const session = page.getByTestId('fleet-session-page')
+  expect(await session.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0)
 })
 
 // Every row carries its actions: Refresh gets the missing files there, and the pages at a phone's

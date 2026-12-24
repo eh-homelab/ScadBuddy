@@ -325,7 +325,6 @@ it('shows a fleet server failure with its detail', async () => {
 it('says when the fleet server has no rotations route yet', async () => {
   setRotationsAbsent()
   renderPage(<FleetPage />, { route: '/fleet?view=rotations' })
-  await sessionList()
   expect(await screen.findByText('This fleet server does not list rotations yet.')).toBeInTheDocument()
   expect(screen.queryByRole('heading', { name: 'The fleet is reachable on the LAN host only' })).not.toBeInTheDocument()
 })
