@@ -93,6 +93,7 @@ import { AccountMenu } from './auth/AccountMenu'
 import { SignInRequired } from './auth/SignInRequired'
 import { useApprovalToasts } from '../agent/pendingApprovals'
 import { Toasts } from './ui/Toasts'
+import { MiniPlayer } from './video/MiniPlayer'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Separator } from '@/components/ui/separator'
@@ -733,6 +734,8 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
                     <Outlet />
                   </Suspense>
                 </ErrorBoundary>
+                {/* #11644 — beside the page, so it plays on when the page changes. */}
+                <MiniPlayer />
               </main>
               <Toasts />
               {shown && mounted && (

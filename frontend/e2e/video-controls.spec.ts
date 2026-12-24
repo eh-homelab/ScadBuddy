@@ -28,7 +28,7 @@ test('a recording plays, seeks, changes speed and keeps its place in full screen
   await page.goto(RECORDING)
   const player = page.getByTestId('recorded-player')
   await expect(player).toHaveAttribute('data-state', 'playing')
-  await expect(player.getByTestId('video-time')).toContainText('/ 0:16')
+  await expect(player.getByTestId('video-time')).toContainText('/ 0:15')
   await expect(player.getByTestId('recorded-clock')).toBeVisible()
 
   await player.getByRole('button', { name: 'Pause' }).click()

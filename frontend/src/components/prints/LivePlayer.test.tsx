@@ -3,17 +3,17 @@ import { HttpResponse, http } from 'msw'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { server } from '../../mocks/server'
 import { hlsLoader } from './hlsLoader'
+import { LivePlayer } from './LivePlayer'
 import {
   HLS_RETRY_MS,
   HLS_WAIT_MS,
-  LivePlayer,
   type LiveState,
   MJPEG_RENEW_MS,
   MJPEG_RETRY_MS,
   MJPEG_WAIT_MS,
   WEBRTC_FRAME_WAIT_MS,
   WEBRTC_WAIT_MS,
-} from './LivePlayer'
+} from './liveEngine'
 
 /** A fake hls.js: what the player asked of each instance. */
 const hlsFake = vi.hoisted(() => ({
