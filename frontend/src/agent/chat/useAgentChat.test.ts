@@ -91,6 +91,43 @@ describe('useAgentChat', () => {
     expect(binds()).toEqual(['first', 'second', 'second'])
   })
 
+  it('attaches the session on screen again once its page is a new tab, so a turn under way drives it (#11491)', () => {
+    const t = scripted()
+    const { result, rerender } = renderHook(({ tab }: { tab: string | null }) => useAgentChat(t.factory, tab), {
+      initialProps: { tab: 'first' as string | null },
+    })
+    act(() => t.h().onOpen?.())
+    act(() => parked(t.h()))
+    act(() => result.current.select('s1'))
+    t.sent.length = 0
+    // Its page went and came back as it was: nothing to say.
+    rerender({ tab: null })
+    rerender({ tab: 'first' })
+    expect(t.sent).toEqual([])
+    rerender({ tab: null })
+    rerender({ tab: 'second' })
+    expect(t.sent).toEqual([
+      { v: PROTOCOL_VERSION, type: 'tab.bind', tabId: 'second' },
+      { v: PROTOCOL_VERSION, type: 'session.attach', sessionId: 's1' },
+    ])
+    // The replay fills the feed from its start, so it was cleared.
+    expect(result.current.state.sessions.s1?.items).toEqual([])
+  })
+
+  it('does so for a chat whose first turn was still starting, once it has its session (#11491)', () => {
+    const t = scripted()
+    const { result, rerender } = renderHook(({ tab }: { tab: string | null }) => useAgentChat(t.factory, tab), {
+      initialProps: { tab: 'first' as string | null },
+    })
+    act(() => t.h().onOpen?.())
+    act(() => void result.current.send('hello', { route: '/' }))
+    rerender({ tab: 'second' })
+    const attaches = () => t.sent.filter((m) => m.type === 'session.attach')
+    expect(attaches()).toEqual([])
+    act(() => t.h().onFrame(frame({ type: 'session.started', sessionId: 's1', origin: 'chat', owner, title: 'hello' })))
+    expect(attaches()).toEqual([{ v: PROTOCOL_VERSION, type: 'session.attach', sessionId: 's1' }])
+  })
+
   it('re-attaches the open session when the socket comes back', () => {
     const t = scripted()
     const { result } = renderHook(() => useAgentChat(t.factory))

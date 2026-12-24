@@ -28,7 +28,8 @@ carries that tab's route and view, `tab.bind` names that tab, so the browser too
 window's router follows links there. The panel is unmounted meanwhile: one chat, one
 socket. What moves is a `ChatHandover` (`handover.ts`): the session's id and the composer's
 unsent text, images and tag scans; attaching the session replays the rest. A reload of the
-tab gives it a new tab id and host, which the window finds within a second and binds again.
+tab gives it a new tab id and host, which the window finds within a second: it binds the new
+id and attaches its session again, which pairs the session with that tab.
 
 What waits on a person (an approval, a question, an attention request) is also a task, so
 the Tasks page and the paired phone list it and the phone notifies of it (#9275). An answer
