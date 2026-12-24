@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { MachineLogin, PoolLogin } from '../../api/fleetMachineLogins'
-import { choiceProblem, limitNote, lockSet, loginsInUse, loginText, otherUsers, sameSet, whyNot } from './machineLogin'
+import { choiceProblem, isElsewhere, limitNote, lockSet, loginsInUse, loginText, otherUsers, sameSet, whyNot } from './machineLogin'
 
 const login = (id: string, over: Partial<PoolLogin> = {}): PoolLogin => ({
   id,
@@ -49,14 +49,11 @@ describe('a machine’s login', () => {
 
   it('says why a login cannot be chosen', () => {
     const a = machine('a', [])
-    const all = [a, machine('b', [])]
-    expect(whyNot(login('1'), a, all)).toBeNull()
-    expect(whyNot(login('1', { only_machine_id: 'a' }), a, all)).toBeNull()
-    expect(whyNot(login('1', { only_machine_id: 'b' }), a, all)).toMatch(/^Only host-b uses it/)
-    expect(whyNot(login('1', { only_machine_id: 'z' }), a, all)).toMatch(/another machine/)
-    expect(whyNot(login('1', { state: 'disabled' }), a, all)).toBe('Disabled in Settings')
-    expect(whyNot(login('1', { state: 'cooling_down' }), a, all)).toBe('At its usage limit')
-    expect(whyNot(login('1', { state: 'sealed' }), a, all)).toBe('ScadBuddy cannot read it')
+    expect([null, 'a', 'b'].map((id) => isElsewhere(login('1', { only_machine_id: id }), a))).toEqual([false, false, true])
+    expect(whyNot(login('1'))).toBeNull()
+    expect(whyNot(login('1', { state: 'disabled' }))).toBe('Disabled in Settings')
+    expect(whyNot(login('1', { state: 'cooling_down' }))).toBe('At its usage limit')
+    expect(whyNot(login('1', { state: 'sealed' }))).toBe('ScadBuddy cannot read it')
   })
 
   it('says what a limit means for a locked machine', () => {
