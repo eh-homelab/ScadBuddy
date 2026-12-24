@@ -16,7 +16,7 @@ import { SessionRefs } from './session/SessionRefs'
 import { AdoptControl, SendControl, lastCommand } from './TmuxControls'
 import { credentialText, isLive, sessionLabel } from './fleetView'
 import { ROW_ACTIONS } from './rowActions'
-import { STATE_LABEL, adoptHosts, isLimited, placeOf, sessionName, sessionState, terminalAccess, type SessionState } from './sessionList'
+import { STATE_LABEL, adoptHosts, isLimited, placeOf, sessionName, sessionState, terminalAccess, typeHosts, type SessionState } from './sessionList'
 import { useAskedPushes } from './useAskedPushes'
 
 const DOT: Record<SessionState, string> = {
@@ -76,8 +76,7 @@ export function SessionRow({
   const label = sessionLabel(session)
   const name = sessionName(session)
   const many = session.hosts.length > 1
-  // The hosts where fleetd reported the session in a tmux pane, while the setting lets a person type.
-  const panes = tmux?.send ? session.hosts.filter((host) => tmux.panes.some((pane) => pane.session_id === session.session_id && pane.machine_id === host.machine.id)) : []
+  const panes = typeHosts(session, tmux)
   const page = `/fleet/sessions/${session.session_id}`
   const terminal = terminalAccess(session, tmux)
   const adoptable = terminal?.open ? [] : adoptHosts(session, tmux)

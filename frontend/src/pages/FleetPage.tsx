@@ -26,7 +26,7 @@ import {
   type MachineSummary,
 } from '../components/fleet/fleetView'
 import { BulkBar } from '../components/fleet/BulkBar'
-import { endedElsewhere, endedRow, runningRow } from '../components/fleet/bulk'
+import { endedElsewhere, endedKey, endedKeys, endedRow, runningRow } from '../components/fleet/bulk'
 import { ContinueDialog, type ContinueAsk } from '../components/fleet/ContinueDialog'
 import { SessionFilters } from '../components/fleet/SessionFilters'
 import { ContinueButton, SessionRow } from '../components/fleet/SessionRow'
@@ -300,9 +300,15 @@ function SessionsArea({
       return next
     })
   const picks: Picks = { picked, pick }
+  // A row that left its list (it ended, was archived or runs again) is no longer ticked. An ended row of a
+  // machine that is not picked may still be there, so it stays. Set while rendering, as React's "adjusting state" pattern does.
+  const elsewhere = endedElsewhere(picked, chosen)
+  const listed = new Set([...page.sessions.map((session) => session.session_id), ...(ended.page?.sessions.map(endedKey) ?? endedKeys(picked)), ...elsewhere])
+  const gone = [...picked].filter((key) => !listed.has(key))
+  if (gone.length > 0) pick(gone, false)
   // A bulk action reaches only the ticked rows in view, never one that a filter hides.
   const ticked = [...shown.map(runningRow), ...(ended.page?.sessions ?? []).map(endedRow)].filter((row) => picked.has(row.key))
-  const hidden = page.sessions.filter((session) => picked.has(session.session_id)).length - ticked.filter((row) => row.running).length + endedElsewhere(picked, chosen).length
+  const hidden = page.sessions.filter((session) => picked.has(session.session_id)).length - ticked.filter((row) => row.running).length + elsewhere.length
   // What the bulk refreshes asked for, by session and machine. Each session's record changes only with its own.
   const [asked, setAsked] = useState<Readonly<Record<string, Readonly<Record<string, ArchivePush | null>>>>>({})
   const refreshing = ({ sessionId, machineId, push }: AskedPush) => setAsked((was) => ({ ...was, [sessionId]: { ...was[sessionId], [machineId]: push } }))
