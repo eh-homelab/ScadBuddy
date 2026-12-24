@@ -38,6 +38,7 @@ from scadbuddy.orders.builtin_flow import (
     unread_tool_calls,
 )
 from scadbuddy.render.projection import JobProjection
+from tests.flows.tool_answers import tool_answer
 from tests.test_flow_trigger_events import _Client, new_cart
 
 
@@ -651,18 +652,19 @@ class _Host:
             if self.reads > 1:
                 items, status = self.later[min(self.reads - 2, len(self.later) - 1)]
             order = {"id": "o1", "number": "ORD-1", "status": status}
-            return json.dumps({"order": order, "items": items})
+            return tool_answer(name, {"order": order, "items": items})
         if name == "get_print_choices":
             self.sources.append(args)
             if args.get("library_file_id") is not None:
-                return json.dumps(self.choices)
+                return tool_answer(name, self.choices)
             if args.get("output_id") is None:
                 # The tool's own failure (`ToolFailedError` in a real run).
                 raise RuntimeError("no such output")
-            return json.dumps(self.choices)
+            return tool_answer(name, self.choices)
         if name == "order_notify_customer":
-            return json.dumps(
-                {"text": "Order ORD-1 is ready.", "sent": False, "send_ready": self.send_ready}
+            return tool_answer(
+                name,
+                {"text": "Order ORD-1 is ready.", "sent": False, "send_ready": self.send_ready},
             )
         if name == "order_notify_customer_send":
             self.sends.append(args)
@@ -679,9 +681,9 @@ class _Host:
                     "last changed status; name it in resend_of to send it again"
                 )
             if self.send_answer is not None:
-                return json.dumps(self.send_answer)
+                return tool_answer(name, self.send_answer)
             self.told.add(args["order_id"])
-            return json.dumps({"sent": True, "message": {"id": "m1", "status": "sent"}})
+            return tool_answer(name, {"sent": True, "message": {"id": "m1", "status": "sent"}})
         raise AssertionError(f"unexpected tool {name}")
 
     async def queue_print(self, source: dict[str, Any], request: dict[str, Any]) -> dict[str, Any]:
