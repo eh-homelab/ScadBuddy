@@ -1,16 +1,17 @@
 import { useEffect, useRef, useState } from 'react'
-import { PauseIcon, PlayIcon } from 'lucide-react'
+import { PauseIcon, PlayIcon, Volume2Icon, VolumeXIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Slider } from '@/components/ui/slider'
-import { clockText, seek, setSpeed, togglePlay, type Playback } from './usePlayback'
+import { clockText, seek, setSpeed, toggleMute, togglePlay, type Playback } from './usePlayback'
 
 const speedText = (speed: number) => `${speed}×`
 
 /**
  * #11644 — the controls under a recording or a timelapse: play or pause, a line to seek on, the
- * time and the speed. They are ScadBuddy's own because the browser's are part of the `<video>`:
- * a zoom would scale them, and a drag on them would move the picture.
+ * time, the sound of a file that has any, and the speed. They are ScadBuddy's own because the
+ * browser's are part of the `<video>`: a zoom would scale them, and a drag on them would move
+ * the picture.
  */
 export function VideoControls({
   video,
@@ -33,7 +34,7 @@ export function VideoControls({
     video.addEventListener('seeked', arrive)
     return () => video.removeEventListener('seeked', arrive)
   }, [video])
-  const { playing, end, speed } = playback
+  const { playing, end, speed, muted } = playback
   const at = put ?? Math.min(playback.at, end)
   const known = end > 0
   return (
@@ -80,6 +81,18 @@ export function VideoControls({
           <span className="text-foreground">{clockText(at)}</span>
           <span className="hidden @[17rem]:inline"> / {clockText(end)}</span>
         </span>
+        {muted !== null && (
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={() => video && toggleMute(video)}
+            aria-label={muted ? 'Sound on' : 'Sound off'}
+            title={muted ? 'Sound on' : 'Sound off'}
+            className="pointer-coarse:size-11"
+          >
+            {muted ? <VolumeXIcon aria-hidden="true" /> : <Volume2Icon aria-hidden="true" />}
+          </Button>
+        )}
         <div className="hidden @[17rem]:block">
           <Select
             value={String(speed)}

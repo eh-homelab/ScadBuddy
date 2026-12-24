@@ -570,7 +570,7 @@ project, the same as an output's.
 
 A printer's camera is on its page (Printers, then **Show camera**) and on the row of a print that
 is running. A recorded print's camera video and timelapse are on its page under History, and under
-Recordings.
+Recordings. The videos you add to a print or an order play the same way.
 
 - **Full screen**: the button at the picture's bottom right, or `F`. `Esc` leaves it.
 - **Zoom**: the zoom button, a double click or double tap, a pinch, or the wheel with `Ctrl` or

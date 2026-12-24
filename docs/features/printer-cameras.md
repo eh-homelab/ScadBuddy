@@ -295,6 +295,9 @@ under its Camera | Model switch (`components/prints/JobMedia.tsx`, #9561), by th
   (`video/VideoControls.tsx`): play or pause, a line to seek on, the time and the speed, up to 16
   times for a recording. The browser's own are part of the `<video>`, so a zoom would scale them.
   Space plays or pauses, and Left and Right seek while the whole picture shows.
+  The videos added to a print, an order or another record show in it too, with a sound button once
+  the browser knows the file has sound. The gallery's lightbox and the shop's pages keep the
+  browser's player.
 - **The mini player** (#11644, `video/MiniPlayer.tsx`). "Mini player" on a camera, a recording or a
   timelapse floats it over every page. What plays a video lives outside React: an engine
   (`video/engine.ts`; `prints/liveEngine.ts`, `prints/recordedEngine.ts`) owns its `<video>` or

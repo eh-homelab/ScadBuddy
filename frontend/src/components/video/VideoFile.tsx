@@ -4,15 +4,16 @@ import { EnginePlayer, EngineStage, type EngineView } from './EnginePlayer'
 import { VideoFrame } from './VideoFrame'
 import { carryOn, dropSource, followed, makeStage, makeVideo, useFollowed, type Followed, type VideoEngine } from './engine'
 
-/** The speeds of a timelapse, which is fast already. */
-const TIMELAPSE_SPEEDS = [0.25, 0.5, 1, 2] as const
+/** The speeds of a timelapse, which is fast already, and of a video someone took. */
+const SPEEDS = { timelapse: [0.25, 0.5, 1, 2], video: [0.5, 1, 1.5, 2] } as const
 
 interface FileEngine extends VideoEngine {
   video: HTMLVideoElement
+  kind: keyof typeof SPEEDS
   failed: Followed<boolean>
 }
 
-function createFileEngine(src: string, poster?: string): FileEngine {
+function createFileEngine(src: string, kind: FileEngine['kind'], poster?: string): FileEngine {
   const video = makeVideo({ preload: 'metadata', src, ...(poster ? { poster } : {}) })
   const failed = followed(false)
   const onError = () => failed.set(true)
@@ -20,6 +21,7 @@ function createFileEngine(src: string, poster?: string): FileEngine {
   return {
     stage: makeStage(video),
     video,
+    kind,
     failed,
     ...carryOn(video),
     destroy: () => {
@@ -31,29 +33,35 @@ function createFileEngine(src: string, poster?: string): FileEngine {
 }
 
 /**
- * #11644 — one video file, a timelapse, in the frame every ScadBuddy video has. The browser reads
- * the file by byte ranges as it plays, and only its start before that (`preload`).
+ * #11644 — one video file, a timelapse or an uploaded video, in the frame every ScadBuddy
+ * video has. The browser reads the file by byte ranges as it plays, and only its start before
+ * that (`preload`).
  */
 export function VideoFile({
   src,
   poster,
   label,
+  kind = 'timelapse',
   onVideo,
+  className,
 }: {
   src: string
   poster?: string
   label: string
+  kind?: 'timelapse' | 'video'
   /** The video, for a page that seeks it itself. Keep it the same from render to render. */
   onVideo?: (video: HTMLVideoElement | null) => void
+  className?: string
 }) {
   const onEngine = useCallback((engine: FileEngine | null) => onVideo?.(engine?.video ?? null), [onVideo])
   return (
     <EnginePlayer
       id={`file:${src}`}
       label={label}
-      create={() => createFileEngine(src, poster)}
+      create={() => createFileEngine(src, kind, poster)}
       View={FileView}
       onEngine={onEngine}
+      className={className}
     />
   )
 }
@@ -63,7 +71,7 @@ const FileView: EngineView<FileEngine> = ({ engine, ...frame }) => {
   return (
     <VideoFrame
       {...frame}
-      playback={{ video: engine.video, speeds: TIMELAPSE_SPEEDS }}
+      playback={{ video: engine.video, speeds: SPEEDS[engine.kind] }}
       data-testid="video-file"
       overlay={
         failed && (
