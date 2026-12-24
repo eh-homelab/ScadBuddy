@@ -80,7 +80,7 @@ def test_project_file_command_fields() -> None:
         0,
     )
     # No rack slot: no `nozzle_mapping` at all, as Bambu Studio sends (Task 8).
-    assert "nozzle_mapping" not in body
+    assert "nozzle_mapping" not in body and "ams_mapping2" not in body
 
 
 def test_project_file_command_carries_a_nozzle_mapping() -> None:
@@ -98,6 +98,26 @@ def test_project_file_command_carries_a_nozzle_mapping() -> None:
         "7",
     )
     assert cmd["print"]["nozzle_mapping"] == wire
+
+
+def test_project_file_command_carries_the_ams_3hs_slots() -> None:
+    """#10333: the H3C gets both arrays, and nozzle offset calibration for its hotends."""
+    detail = [{"ams_id": 32, "slot_id": 4}]
+    cmd = project_file_command(
+        ProjectFile(
+            url="ftp://x.3mf",
+            param="Metadata/plate_1.gcode",
+            subtask_name="x",
+            use_ams=True,
+            ams_mapping=[32],
+            ams_mapping2=detail,
+            dual_nozzle=True,
+            md5="abc",
+        ),
+        "7",
+    )
+    assert cmd["print"]["ams_mapping"] == [32] and cmd["print"]["ams_mapping2"] == detail
+    assert cmd["print"]["nozzle_offset_cali"] == 2
 
 
 def test_merge_report_keeps_unmentioned_keys_and_lists_the_deltas_units() -> None:
