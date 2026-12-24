@@ -1259,7 +1259,8 @@ type endedSession struct {
 // others, the most recently seen first. `machine_id` keeps one machine's (#11414). `q` keeps the ones
 // whose id, name, summary, repository, directory, branch or machine holds every word of it, in both
 // lists unless `archived` names one (#11597). `unsent` counts the archived ones whose files are
-// still not all sent (unsentPushes), whichever list is read.
+// still not all sent (unsentPushes), whichever list is read, and `counts` how many of each kind the
+// machine and the words leave.
 func (f *Files) ended(r *http.Request) (any, error) {
 	principal, err := person(r.Context())
 	if err != nil {
@@ -1289,16 +1290,9 @@ func (f *Files) ended(r *http.Request) (any, error) {
 	both := len(words) > 0 && !query.Has("archived")
 	rows, err := f.Pool.Query(r.Context(), `SELECT h.session_id::text, h.machine_id, m.hostname, h.name, o.summary,
 			h.cwd, h.git_branch, h.entrypoint, h.last_seen, h.archived_at
-		FROM fleet_session_hosts h
-		JOIN fleet_session_owners o ON o.session_id = h.session_id
-		JOIN fleet_machines m ON m.id = h.machine_id
-		JOIN personal_access_tokens k ON k.id = m.token_id
-		WHERE NOT h.live AND k.principal = $1 AND ($5 OR (h.archived_at IS NOT NULL) = $2)
-			AND ($3::text = '' OR h.machine_id = $3)
-			AND NOT EXISTS (SELECT 1 FROM unnest($6::text[]) word WHERE position(word IN lower(concat_ws(E'\n',
-				h.session_id, h.name, o.summary, h.git_remote, h.cwd, h.git_branch, m.hostname))) = 0)
-		ORDER BY CASE WHEN $5 THEN h.last_seen ELSE h.archived_at END DESC NULLS LAST, h.last_seen DESC, h.session_id, h.machine_id
-		LIMIT $4`, principal, archived, machineID, limit+1, both, words)
+		`+endedFrom+` AND ($6 OR (h.archived_at IS NOT NULL) = $4)
+		ORDER BY CASE WHEN $6 THEN h.last_seen ELSE h.archived_at END DESC NULLS LAST, h.last_seen DESC, h.session_id, h.machine_id
+		LIMIT $5`, principal, machineID, words, archived, limit+1, both)
 	if err != nil {
 		return nil, err
 	}
@@ -1341,7 +1335,31 @@ func (f *Files) ended(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"sessions": list, "more": more, "unsent": unsent}, nil
+	counts, err := f.endedCounts(r.Context(), principal, machineID, words)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"sessions": list, "more": more, "unsent": unsent, "counts": counts}, nil
+}
+
+// endedFrom is the ended sessions on the machines of the person $1: on machine $2 alone unless it is
+// empty, and only the ones that hold every word of $3.
+const endedFrom = `FROM fleet_session_hosts h
+		JOIN fleet_session_owners o ON o.session_id = h.session_id
+		JOIN fleet_machines m ON m.id = h.machine_id
+		JOIN personal_access_tokens k ON k.id = m.token_id
+		WHERE NOT h.live AND k.principal = $1
+			AND ($2::text = '' OR h.machine_id = $2)
+			AND NOT EXISTS (SELECT 1 FROM unnest($3::text[]) word WHERE position(word IN lower(concat_ws(E'\n',
+				h.session_id, h.name, o.summary, h.git_remote, h.cwd, h.git_branch, m.hostname))) = 0)`
+
+// endedCounts is how many ended sessions the machine and the words leave, archived or not, for the
+// Fleet page's filters (#11662).
+func (f *Files) endedCounts(ctx context.Context, principal, machineID string, words []string) (map[string]int64, error) {
+	var open, archived int64
+	err := f.Pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE h.archived_at IS NULL), count(h.archived_at) `+endedFrom,
+		principal, machineID, words).Scan(&open, &archived)
+	return map[string]int64{"open": open, "archived": archived}, err
 }
 
 // archiveOwn is archive for the machine's own fleetd (`fleetd archive` and `fleetd unarchive`,

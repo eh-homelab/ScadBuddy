@@ -38,7 +38,7 @@ async function open(end = '/continue') {
   onTestFinished(() => server.events.removeListener('request:start', seen))
   const view = renderPage(<FleetPage />)
   await screen.findByRole('list', { name: 'Sessions' })
-  await screen.findByRole('list', { name: 'Ended sessions, not archived' })
+  await screen.findByRole('checkbox', { name: `Select session ${LABEL_PRINT} on ${LAPTOP.hostname}` })
   return { ...view, sent }
 }
 
@@ -78,11 +78,11 @@ it('ticks every row a list shows, and leaves alone the ticked ones that a filter
   expect(all).toHaveAttribute('data-state', 'indeterminate')
   await user.click(all)
   expect(all).toBeChecked()
-  expect(within(bar()).getByText('4 selected')).toBeInTheDocument()
+  expect(within(bar()).getByText('6 selected')).toBeInTheDocument()
 
   await user.type(screen.getByRole('searchbox', { name: 'Search the sessions' }), 'cilium')
   expect(within(bar()).getByText('1 selected')).toBeInTheDocument()
-  expect(within(bar()).getByText('3 more hidden by the filters, and left alone.')).toBeInTheDocument()
+  expect(await within(bar()).findByText('3 more hidden by the filters, and left alone.')).toBeInTheDocument()
   await user.click(action('Continue'))
   await user.click(within(await screen.findByRole('dialog', { name: 'Continue 1 session?' })).getByRole('button', { name: 'Send' }))
   expect(await within(bar()).findByText('Sent the message to 1 session.')).toBeInTheDocument()
@@ -91,11 +91,14 @@ it('ticks every row a list shows, and leaves alone the ticked ones that a filter
   // The others are still ticked once the filter goes.
   await user.clear(screen.getByRole('searchbox', { name: 'Search the sessions' }))
   expect(within(bar()).getByText('3 selected')).toBeInTheDocument()
-  await user.click(all)
-  await user.click(all)
+  await screen.findByRole('link', { name: 'label-print' })
+  const again = screen.getByRole('checkbox', { name: 'Select all sessions shown' })
+  await user.click(again)
+  await user.click(again)
   expect(within(bar()).queryByText(/selected$/)).not.toBeInTheDocument()
 
-  await user.click(screen.getByRole('checkbox', { name: 'Select all ended sessions shown' }))
+  await user.click(screen.getByRole('button', { name: 'Ended 2' }))
+  await user.click(screen.getByRole('checkbox', { name: 'Select all sessions shown' }))
   expect(within(bar()).getByText('2 selected')).toBeInTheDocument()
 })
 
@@ -108,15 +111,15 @@ it('archives the ended ones of a mixed selection and names the running ones it s
   expect(await within(bar()).findByText('Archived 2 sessions.')).toBeInTheDocument()
   expect(within(bar()).getByText('Skipped 1, not ended: clusters-ad')).toBeInTheDocument()
   expect(sent).toEqual([{ archived: true }, { archived: true }])
-  expect(await screen.findByText('No ended session is left to archive.')).toBeInTheDocument()
+  expect(await screen.findByRole('button', { name: 'Ended 0' })).toBeInTheDocument()
   // The one it skipped stays ticked, for another action.
   expect(tick(CILIUM)).toBeChecked()
 
   // An archived one can be refreshed there, and not archived again.
-  await user.click(screen.getByRole('tab', { name: 'Archived' }))
-  await screen.findByRole('list', { name: 'Archived sessions' })
+  await user.click(screen.getByRole('button', { name: 'Archived 3' }))
+  await screen.findByRole('link', { name: 'dns-cleanup' })
   await user.click(tick(LABEL_PRINT, true))
-  expect(action('Archive')).toHaveAccessibleDescription(/Archive: not ended, already archived\./)
+  expect(action('Archive')).toHaveAccessibleDescription(/Archive: already archived\./)
   await user.click(within(bar()).getByRole('button', { name: 'Clear selection' }))
   await user.click(within(bar()).getByRole('button', { name: 'Dismiss the result' }))
   expect(screen.queryByRole('region', { name: 'Actions on the selected sessions' })).not.toBeInTheDocument()
@@ -154,8 +157,7 @@ it('refreshes each ticked session from each of its machines, and its row says wh
   expect(await within(bar()).findByText('Asked for the files of 2 sessions. Each row says when they are in.')).toBeInTheDocument()
   expect(sent).toHaveLength(3)
   const sending = `Sending the files still on ${LAPTOP.hostname}`
-  expect(await within(screen.getByRole('list', { name: 'Sessions' })).findByText(sending)).toBeInTheDocument()
-  expect(await within(screen.getByRole('list', { name: 'Ended sessions, not archived' })).findByText(sending)).toBeInTheDocument()
+  await waitFor(() => expect(screen.getAllByText(sending)).toHaveLength(2))
   expect(tick(BOTH)).not.toBeChecked()
 })
 
@@ -188,7 +190,7 @@ it('continues the live ones with one message, and says which were told less than
   expect(tick(BOTH)).not.toBeChecked()
 })
 
-it('counts the ticked ended sessions that a machine hides, and unticks them for the other tab', async () => {
+it('counts the ticked ended sessions that a machine hides, and unticks them for the archived ones', async () => {
   const { user } = await open()
   await user.click(tick(LABEL_PRINT, true))
   await user.click(tick('b0b5ca1e', true))
@@ -199,11 +201,11 @@ it('counts the ticked ended sessions that a machine hides, and unticks them for 
   await user.click(within(machines).getByRole('button', { name: 'All machines' }))
   expect(await within(bar()).findByText('2 selected')).toBeInTheDocument()
 
-  await user.click(screen.getByRole('tab', { name: 'Archived' }))
-  await screen.findByRole('list', { name: 'Archived sessions' })
+  await user.click(screen.getByRole('button', { name: 'Archived 1' }))
+  await screen.findByRole('link', { name: 'dns-cleanup' })
   expect(screen.queryByRole('region', { name: 'Actions on the selected sessions' })).not.toBeInTheDocument()
-  await user.click(screen.getByRole('tab', { name: 'Not archived' }))
-  await screen.findByRole('list', { name: 'Ended sessions, not archived' })
+  await user.click(screen.getByRole('button', { name: /^All \d+$/ }))
+  await screen.findByRole('link', { name: 'label-print' })
   expect(tick(LABEL_PRINT, true)).not.toBeChecked()
 })
 
