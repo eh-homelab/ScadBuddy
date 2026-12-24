@@ -50,6 +50,7 @@ import { useMachineLogins } from '../components/fleet/useMachineLogins'
 import { PageLoading } from '../components/PageState'
 import { Spinner } from '../components/ui/spinner'
 import { formatFullTime, timeAgo } from '../lib/format'
+import { useDebounced } from '../lib/useDebounced'
 import { signIn, useAuthSession } from '../lib/signIn'
 import { toast } from '../lib/toast'
 import { USER_ONLY } from '../agent/dom'
@@ -62,6 +63,8 @@ export const SESSIONS_PAGE = 100
 export const ROTATIONS_PAGE = 20
 /** How often the page reads the fleet again while the tab is shown. */
 export const FLEET_POLL_MS = 30_000
+/** How long the search rests before the ended sessions are searched in core. */
+const SEARCH_MS = 250
 
 /**
  * #7994 — the Fleet page: the fleet server's sessions, the machines they run on, and the
@@ -79,7 +82,7 @@ export const FLEET_POLL_MS = 30_000
  * `ContinueDialog` confirms first; it shows only where a session is live, because the fleet tells no
  * session that is not live. A session's person edits or clears its summary on its row
  * (`SessionSummary`, #8613). Under them, `EndedSessions` (#11414) lists the ended ones, from core,
- * with "Refresh", "Archive" and "Unarchive". Both lists have a checkbox on each row, and `BulkBar`
+ * with "Refresh", "Archive" and "Unarchive", and the search finds those too (#11597). Both lists have a checkbox on each row, and `BulkBar`
  * (#11536) refreshes, continues, types into or archives the ticked ones. The Chat (`FleetChat`, #9465) shows fleet chat's channels
  * and their messages, and a rotation shows what fleetd did with `/remote-control`. Every text from the
  * fleet is rendered as text.
@@ -311,7 +314,10 @@ function SessionsArea({
     return login && logins && <MachineLoginControl machine={login} logins={logins} onChanged={onLogin} />
   }
 
-  const ended = useEndedSessions(chosen, readAt)
+  // The whole search text, also when no running session matches it: the ended ones are searched in core (#11597).
+  const searched = useDebounced(text.trim(), SEARCH_MS)
+  const ended = useEndedSessions(chosen, readAt, text.trim() && searched)
+  const endedFound = text.trim() && ended.page ? ended.page.sessions.length : 0
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set())
   const pick = (keys: readonly string[], on: boolean) =>
     setPicked((was) => {
@@ -424,7 +430,15 @@ function SessionsArea({
             )}
             {shown.length === 0 ? (
               <p className="text-muted-foreground">
-                {state && found.length > 0 ? `No session here is under “${STATE_LABEL[state]}” now.` : `No session matches “${text}”.`}
+                {state && found.length > 0 ? `No session here is under “${STATE_LABEL[state]}” now.` : `No running session matches “${text}”.`}
+                {endedFound > 0 && (
+                  <>
+                    {' '}
+                    <a href="#fleet-ended" className="font-medium text-primary underline underline-offset-4">
+                      {endedFound === 1 ? 'See the ended session that does' : `See the ${endedFound}${ended.page?.more ? '+' : ''} ended sessions that do`}
+                    </a>
+                  </>
+                )}
               </p>
             ) : (
               <div className="flex flex-col divide-y divide-line rounded-lg border border-line">

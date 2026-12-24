@@ -1299,7 +1299,8 @@ A caller of the class `person` (anyone else is 403 `not_a_person`, in every mode
 sets and clears the archive mark, `PUT /api/v1/fleet/machines/{machine_id}/sessions/{session_id}/archived`
 `{archived}` (on a machine of theirs, else 404 `unknown-session`), refreshes one session's files,
 `POST …/sessions/{session_id}/refresh` (the same machines), lists the ended sessions of their machines,
-`GET /api/v1/fleet/ended-sessions?archived=&machine_id=&limit=` (#11414), and manages the grants:
+`GET /api/v1/fleet/ended-sessions?archived=&machine_id=&q=&limit=` (#11414; `q` finds them by id, name,
+summary, repository, directory, branch or machine, archived or not unless `archived` is given, #11597), and manages the grants:
 `GET /api/v1/fleet/transcript-grants`, `PUT` and `DELETE …/transcript-grants/{caller}` (idempotent;
 `fleet-rotator` is 422 `write-only`). A machine sets and clears the mark of its own sessions
 too (`fleetd archive` and `fleetd unarchive`, #11410):

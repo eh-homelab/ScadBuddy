@@ -553,11 +553,24 @@ func TestAPersonListsTheEndedSessionsOfTheirMachines(t *testing.T) {
 	other := "6" + machineID[1:]
 	expect(t, len(list("?machine_id="+machineID, f.cookie)), 2)
 	expect(t, len(list("?machine_id="+other, f.cookie)), 0)
-	expect(t, len(list("", signIn(f.api, "user:https://idp.example#bob"))), 0)
+	bob := signIn(f.api, "user:https://idp.example#bob")
+	expect(t, len(list("", bob)), 0)
 	expect(t, f.do("GET", base, "", bearer(f.fleetToken)).status, 403)
-	for _, bad := range []string{"?limit=0", "?limit=201", "?archived=maybe", "?machine_id=nope"} {
+	for _, bad := range []string{"?limit=0", "?limit=201", "?archived=maybe", "?machine_id=nope", "?q=%00", "?q=" + strings.Repeat("a+", 17)} {
 		expect(t, f.do("GET", base+bad, "", cookie(f.cookie)).status, 422)
 	}
+
+	// #11597: a search reads both lists, by the whole id, its handle or any other words of the row.
+	archive("true")
+	for _, q := range []string{older, strings.ToUpper(older[:8]), "older+devbox", "n-" + older[:4] + "+scadbuddy"} {
+		expect(t, strings.Join(list("?q="+q, f.cookie), " "), older)
+	}
+	expect(t, len(list("?q=devbox", f.cookie)), 2)
+	expect(t, len(list("?q=devbox+nowhere", f.cookie)), 0)
+	expect(t, len(list("?q=%25", f.cookie)), 0)
+	expect(t, len(list("?archived=false&q="+older, f.cookie)), 0)
+	expect(t, len(list("?q="+older, bob)), 0)
+	archive("false")
 
 	// A session that runs again leaves the list.
 	expect(t, f.rotator("PUT", onMachine+newer, sessionBody("pid", 7)).status, 200)
