@@ -100,6 +100,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Final
 
+from scadbuddy.core.pg_events import mark_visitor
 from scadbuddy.core.proxies import client_key
 from scadbuddy.orders.store import Conn
 from scadbuddy.orders.storefront.visitors import VISITOR_ID
@@ -405,7 +406,7 @@ def _customer(conn: Conn, address: str) -> str:
     if len(found) == 1:
         return str(found[0]["id"])
     # The new customer's event says a visitor made it, so no flow starts on it (#5282).
-    conn.execute("SELECT set_config('scadbuddy.visitor', '1', true)")
+    mark_visitor(conn)
     made = conn.execute(
         "INSERT INTO customers (display_name) VALUES (%s) RETURNING id", (address,)
     ).fetchone()
