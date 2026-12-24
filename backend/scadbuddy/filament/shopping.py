@@ -1,4 +1,4 @@
-"""The shopping list's one Python write (#6266, epic #6260, spec §5.8; R-K3-7 of #9006).
+"""The shopping list's one Python writer (#6266, epic #6260, spec §5.8; R-K3-7 of #9006).
 scadbuddy-core owns the list (`tools/go/core/internal/inventory/store/shopping.go`, the
 routes `/inventory/shopping-list` and `/filament/shopping-list`). A row is text, not a join:
 it keeps its material, subtype, brand and colour name when its type is archived.
@@ -6,6 +6,8 @@ it keeps its material, subtype, brand and colour name when its type is archived.
 An empty spool adds its type (#6868): `add_for_empty_on` runs in the transaction of the
 ledger write that moved the spool into empty (`ledger.record`), so the item is added with
 that write or not at all. It orders nothing: spec §2 keeps reorder automation out.
+The undo of an archive takes that item off again in its own transaction, for the same reason
+(#11547, `remove_for_undo_on`).
 """
 
 from __future__ import annotations
@@ -143,3 +145,13 @@ def _add_for_empty(
     ).fetchone()
     assert added is not None
     return pm.ShoppingItem.model_validate(added)
+
+
+def remove_for_undo_on(conn: Conn, spool_id: UUID, *, since: datetime) -> None:
+    """Take off the list the item that the spool's archive at ``since`` added, on ``conn``'s
+    transaction (#11547). Only a ``pending`` one: an item someone ordered stays."""
+    conn.execute(
+        "DELETE FROM shopping_items WHERE empty_spool_id = %s AND status = 'pending'"
+        " AND created_at >= %s",
+        (spool_id, since),
+    )

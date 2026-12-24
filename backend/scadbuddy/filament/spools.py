@@ -44,6 +44,7 @@ from scadbuddy.filament.insert_weights import check_on, forget_spool_on
 from scadbuddy.filament.invoice_money import unit_cost
 from scadbuddy.filament.locations import LocationStore
 from scadbuddy.filament.rfid_push import enqueue_tag, link_origin
+from scadbuddy.filament.shopping import remove_for_undo_on
 from scadbuddy.filament.types import (
     PresetUnknownError,
     TypeRowsDuplicateError,
@@ -1665,11 +1666,7 @@ class FilamentSpoolStore:
             self._archive(conn, current, False, actor, data=undone)
             if unbound is not None:
                 self._rebind_on(conn, spool_id, unbound.data.get("tag_id"), actor)
-            conn.execute(
-                "DELETE FROM shopping_items WHERE empty_spool_id = %s AND status = 'pending'"
-                " AND created_at >= %s",
-                (spool_id, current["archived_at"]),
-            )
+            remove_for_undo_on(conn, spool_id, since=current["archived_at"])
             ledger.refresh_derived(conn, spool_id)
             return self._spool(conn, spool_id, defaults, self._clock())
 
