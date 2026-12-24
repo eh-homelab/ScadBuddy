@@ -285,6 +285,29 @@ func TestScan(t *testing.T) {
 	}
 }
 
+// #11596: a session a program runs through pipes carries that program's pane in its environment.
+// It has no terminal of its own, so its row names no pane and nothing types into that one.
+func TestAPipedSessionHasNoPane(t *testing.T) {
+	for _, tc := range []struct{ entrypoint, pane string }{{"cli", "%11"}, {"", "%11"}, {"sdk-cli", ""}, {"sdk-py", ""}} {
+		cfg, proc, cwd := t.TempDir(), t.TempDir(), t.TempDir()
+		write(t, filepath.Join(proc, "100", "stat"), fakeStat(100, "5000"))
+		write(t, filepath.Join(proc, "100", "environ"), "TMUX=/tmp/tmux-1000/default,1,0\x00TMUX_PANE=%11\x00")
+		b, _ := json.Marshal(map[string]any{"pid": 100, "sessionId": sessionLive, "cwd": cwd, "procStart": "5000",
+			"kind": "interactive", "entrypoint": tc.entrypoint})
+		write(t, filepath.Join(cfg, "sessions", "100.json"), string(b))
+		rows := Scan(context.Background(), Options{ConfigDirs: []string{cfg}, ProcRoot: proc, GitTimeout: 5 * time.Second})
+		if len(rows) != 1 {
+			t.Fatalf("entrypoint %q: rows %+v, want one", tc.entrypoint, rows)
+		}
+		if got := rows[0].TmuxPane; got != tc.pane {
+			t.Errorf("entrypoint %q: pane %q, want %q", tc.entrypoint, got, tc.pane)
+		}
+		if got := rows[0].TerminalPID(proc) != 0; got != (tc.pane != "") {
+			t.Errorf("entrypoint %q: has a terminal process: %v", tc.entrypoint, got)
+		}
+	}
+}
+
 // A `claude --resume` in a tmux pane that has written no session file is a waiting row, so its
 // question can be answered from the Fleet page. One that asks nobody anything gets none.
 func TestScanShowsAResumeThatWaitsForAnAnswer(t *testing.T) {

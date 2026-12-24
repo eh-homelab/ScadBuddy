@@ -69,7 +69,9 @@ After fleetd rotates a config dir's login (§6.6), and only while core's setting
 each live session of that dir that runs in tmux. It reads the setting at start and at each
 rescan, as `fleet_capture_logins`. For each session it reads `TMUX` and `TMUX_PANE` from
 `/proc/<pid>/environ`, checks with `tmux -S <socket> list-panes -a` that the pane exists and
-that its process is the session's process or one of its parents, and sends the keys. The
+that its process is the session's process or one of its parents, and sends the keys. A session that a
+`claude remote-control` server or the Agent SDK runs has the pane of that program in its environment;
+it counts as not in tmux, so nothing is typed into that program's window (#11596). The
 result per session is `sent`, `not-in-tmux` (no keystrokes) or `failed`. fleetd stores them
 on the rotation, `PUT …/rotations/{id}/remote-control`, in the new column
 `fleet_rotations.remote_control` (beside `sessions`, the continue's check, which keeps its

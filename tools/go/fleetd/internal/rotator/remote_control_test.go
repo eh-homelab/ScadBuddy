@@ -23,9 +23,9 @@ type typed struct {
 	answers map[int]string
 }
 
-func (k *typed) control(_ context.Context, pid int) string {
-	k.pids = append(k.pids, pid)
-	return k.answers[pid]
+func (k *typed) control(_ context.Context, row discover.Row) string {
+	k.pids = append(k.pids, row.PID)
+	return k.answers[row.PID]
 }
 
 func (e *env) liveRows() []discover.Row {

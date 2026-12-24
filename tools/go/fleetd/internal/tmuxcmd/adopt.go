@@ -76,7 +76,7 @@ func (r *Runner) attach(ctx context.Context, row discover.Row, name, claude stri
 func (r *Runner) move(ctx context.Context, row discover.Row, name, claude string, stopWork bool) Result {
 	// A session with another entrypoint, or no terminal, is run by a program that talks to it
 	// through pipes (the Agent SDK, `claude remote-control`): that program would start it again.
-	if (row.Entrypoint != "" && row.Entrypoint != "cli") || !tmux.HasTerminal(r.o.ProcRoot, row.PID) {
+	if discover.Piped(row.Entrypoint) || !tmux.HasTerminal(r.o.ProcRoot, row.PID) {
 		return failed("no-terminal")
 	}
 	flags, ok := resumeFlags(tmux.Argv(r.o.ProcRoot, row.PID), row.Cwd)
