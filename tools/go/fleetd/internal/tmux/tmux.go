@@ -157,6 +157,7 @@ type Clients struct {
 	// Resuming are the running `claude --resume <session> …` processes in a tmux pane by the
 	// session they name. Before Claude Code opens an old, long conversation it may ask how to
 	// resume it, and has written no session file yet: only its command line names the session.
+	// One in print mode asks nothing and is left out.
 	Resuming map[string]int
 }
 
@@ -176,16 +177,34 @@ func ReadClients(procRoot string) Clients {
 		if len(argv) < 3 || filepath.Base(argv[0]) != "claude" {
 			continue
 		}
+		attach := argv[1] == "attach" && len(argv) == 3
+		if !attach && (argv[1] != "--resume" || printMode(argv[3:])) {
+			continue
+		}
 		_, inPane := PaneOf(procRoot, pid)
 		switch {
 		// One in tmux wins over one that is not, whichever /proc lists last.
-		case argv[1] == "attach" && len(argv) == 3 && (inPane || c.Attached[argv[2]] == 0):
+		case attach && (inPane || c.Attached[argv[2]] == 0):
 			c.Attached[argv[2]] = pid
-		case argv[1] == "--resume" && inPane:
+		case !attach && inPane:
 			c.Resuming[strings.ToLower(argv[2])] = pid
 		}
 	}
 	return c
+}
+
+// printMode is whether args run Claude Code without its screen (-p, --print): it answers once and
+// exits, and asks nobody anything.
+func printMode(args []string) bool {
+	for _, a := range args {
+		switch a {
+		case "--":
+			return false
+		case "-p", "--print":
+			return true
+		}
+	}
+	return false
 }
 
 // AttachClients are the running `claude attach <job>` processes by the job they name. A background
