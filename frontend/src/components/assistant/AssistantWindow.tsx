@@ -68,7 +68,13 @@ function useHostLocation(host: AssistantHost | null): Location {
     if (!host) return
     const read = () => setLocation(host.location())
     read()
-    return host.subscribe(read)
+    const stop = host.subscribe(read)
+    // A closing window runs no cleanup, and the page would hold on to it by this listener.
+    window.addEventListener('pagehide', stop)
+    return () => {
+      window.removeEventListener('pagehide', stop)
+      stop()
+    }
   }, [host])
   return location
 }

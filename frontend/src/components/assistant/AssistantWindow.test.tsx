@@ -47,6 +47,7 @@ function fakeHost(chat: ChatHandover | null = null, tabId = 'tab-of-the-page') {
   return {
     host,
     popouts,
+    listeners,
     go(pathname: string) {
       where = at(pathname)
       for (const listener of listeners) listener()
@@ -132,12 +133,15 @@ describe('the assistant’s own window (#11491)', () => {
   })
 
   it('leaves the chat with the page, and its size with the browser, as it goes', async () => {
-    const { host } = fakeHost()
+    const { host, listeners } = fakeHost()
     openFrom(host)
     const user = userEvent.setup()
     render(<AssistantWindow assistantTransport={factory} />)
     await user.type(await composer(), 'half a thought')
+    expect(listeners.size).toBe(1)
     fireLeave()
+    // Nothing of the closed window is left with the page.
+    expect(listeners.size).toBe(0)
     expect(host.keep).toHaveBeenCalledWith(window, chat({ draft: 'half a thought' }))
     expect(readWindowSize()).toEqual({ width: window.innerWidth, height: window.innerHeight })
   })
