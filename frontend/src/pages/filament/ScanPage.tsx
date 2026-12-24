@@ -2,7 +2,7 @@ import { ChevronDownIcon, CopyIcon, NfcIcon } from 'lucide-react'
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { ApiError } from '../../api/client'
-import { postTagRead, type TagReadIn, type TagReadResult } from '../../api/filament'
+import { getSpool, postTagRead, type TagReadIn, type TagReadResult } from '../../api/filament'
 import { scanImageUrl } from '../../api/scan'
 import { PHONE_METHODS, usePhones, type Phones } from '../../components/devices/phoneReads'
 import { UseMyPhone } from '../../components/devices/UseMyPhone'
@@ -13,35 +13,22 @@ import { NfcJobBanner } from '../../components/filament/scan/NfcJobBanner'
 import { OpenPrintTagFields, type OpenPrintTag } from '../../components/filament/scan/OpenPrintTagFields'
 import { WriteConsumedWeight } from '../../components/filament/scan/WriteConsumedWeight'
 import { DecodedFields, NewTag } from '../../components/filament/scan/NewTag'
-import type { HeldPhotos } from '../../components/filament/scan/PhotoButtons'
 import { ScanCameraProvider } from '../../components/filament/scan/ScanCameraProvider'
 import { ScanCode } from '../../components/filament/scan/ScanCode'
+import { keepReads, keptReads, type ReadEntry, useShowCard } from '../../components/filament/scan/scanLog'
+import { ScanLogRow, SpoolChips, ThingChips } from '../../components/filament/scan/ScanLogRow'
 import { type ReadScan, scanOfRead, useScanCamera } from '../../components/filament/scan/scanCamera'
 import { ScanRouterContext, useScanRouter, useScanRouterState } from '../../components/filament/scan/scanRouter'
 import { type ScanSpool, ScanSpoolContext, spoolOfResolved, useScanSpool } from '../../components/filament/scan/scanSpool'
 import { codeLabel } from '../../lib/resolvedCode'
 import { hitOfTagRead } from '../../lib/scanOutcome'
 import { takeMifare } from '../../lib/nativeMifare'
-import { chipFields, NfcSession, nfcRefusal, nfcSupport, type Reading, type TagInfo, type WireRecord } from '../../lib/webNfc'
+import { chipFields, NfcSession, nfcRefusal, nfcSupport, type Reading, type WireRecord } from '../../lib/webNfc'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import { cn } from '@/lib/utils'
-
-/** One read of this session: the tap and what the server answered. */
-interface Entry {
-  key: number
-  at: Date
-  uid: string
-  records: WireRecord[]
-  result: TagReadResult
-  held: HeldPhotos
-  /** The tag's chip and capacity, when the ScadBuddy app read them (#8362). */
-  tag?: TagInfo
-  /** The code scan of the photo taken with the tap, for its thumbnail (#8271). */
-  photo?: string
-}
 
 const timeOf = (at: Date) => at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
 const outcomeOf = (result: TagReadResult) =>
@@ -264,7 +251,7 @@ function Unsupported({ embedded }: { embedded: boolean }) {
 }
 
 /** Every read of this UID, with the change; the others as they are. */
-const forTag = (entries: Entry[], uid: string, change: Partial<Entry>) => entries.map((one) => (one.uid === uid ? { ...one, ...change } : one))
+const forTag = (entries: ReadEntry[], uid: string, change: Partial<ReadEntry>) => entries.map((one) => (one.uid === uid ? { ...one, ...change } : one))
 
 /** Screens 1 to 3. `primary`: Web NFC is the page's primary way, so its Scan button is filled. */
 function Scanner({ toggleSlot, primary }: { toggleSlot: HTMLElement | null; primary: boolean }) {
@@ -276,10 +263,12 @@ function Scanner({ toggleSlot, primary }: { toggleSlot: HTMLElement | null; prim
   )
   const [starting, setStarting] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [entries, setEntries] = useState<Entry[]>([])
+  const [entries, setEntries] = useState<ReadEntry[]>(keptReads)
   const [openKey, setOpenKey] = useState<number | null>(null)
   const [announcement, setAnnouncement] = useState('')
-  const nextKey = useRef(0)
+  // The log is newest first, so its first row has the highest key.
+  const nextKey = useRef(entries[0]?.key ?? 0)
+  const { card, show } = useShowCard()
   const camera = useScanCamera()
   const router = useScanRouter()
   // Taps whose photo, place or answer the page still waits for.
@@ -351,6 +340,25 @@ function Scanner({ toggleSlot, primary }: { toggleSlot: HTMLElement | null; prim
     }
   }, [session])
 
+  // #11551: the log outlives the page, as its links leave it.
+  useEffect(() => keepReads(entries), [entries])
+  // A spool may have moved, or been weighed, since the page was left: each one is read again, once.
+  useEffect(() => {
+    let alive = true
+    for (const id of new Set(keptReads().flatMap((one) => (one.result.spool ? [one.result.spool.id] : [])))) {
+      getSpool(id).then(
+        (spool) => {
+          if (alive) setEntries((now) => now.map((one) => (one.result.spool?.id === id ? { ...one, result: { ...one.result, spool } } : one)))
+        },
+        // The log keeps what it knew; the spool's own page says what became of it.
+        () => undefined,
+      )
+    }
+    return () => {
+      alive = false
+    }
+  }, [])
+
   async function start() {
     if (scanning || starting) return
     setStarting(true)
@@ -375,7 +383,7 @@ function Scanner({ toggleSlot, primary }: { toggleSlot: HTMLElement | null; prim
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  const update = (key: number, change: Partial<Entry>) => setEntries((now) => now.map((one) => (one.key === key ? { ...one, ...change } : one)))
+  const update = (key: number, change: Partial<ReadEntry>) => setEntries((now) => now.map((one) => (one.key === key ? { ...one, ...change } : one)))
   /**
    * A new answer for one read (a bind, a weighing) is the answer for every read of the same tag
    * this session: an older read of it must not offer "Create" again, nor show old grams.
@@ -391,7 +399,7 @@ function Scanner({ toggleSlot, primary }: { toggleSlot: HTMLElement | null; prim
    * newest read, or adds the tag as a read when the list has none, and the tag `from` read is
    * looked up again, as it no longer holds the spool.
    */
-  const written = (from: Entry, uid: string, records: WireRecord[], result: TagReadResult) => {
+  const written = (from: ReadEntry, uid: string, records: WireRecord[], result: TagReadResult) => {
     if (from.uid === uid) {
       setEntries((now) => forTag(now, uid, { records, result }))
       return
@@ -433,19 +441,21 @@ function Scanner({ toggleSlot, primary }: { toggleSlot: HTMLElement | null; prim
         {announcement}
       </p>
       <NfcJobBanner session={session} onAnnounce={setAnnouncement} />
-      {/* A tag no spool holds shows its Bambu fields in the New tag card, below the spools it may belong to (#8472). */}
-      {opened?.result.bambu && opened.result.next !== 'bind_or_create' && <BambuFields bambu={opened.result.bambu as BambuTag} />}
-      {opened?.result.openprinttag && opened.result.next !== 'bind_or_create' && <OpenPrintTagFields tag={opened.result.openprinttag as unknown as OpenPrintTag} />}
       {opened && (
-        <ReadView
-          key={opened.key}
-          entry={opened}
-          session={session}
-          onChange={(change) => update(opened.key, change)}
-          onResult={(result) => answer(opened.key, result)}
-          onWritten={(uid, records, result) => written(opened, uid, records, result)}
-          onAnnounce={setAnnouncement}
-        />
+        <div ref={card} tabIndex={-1} className="flex scroll-mt-14 flex-col gap-5 outline-none">
+          {/* A tag no spool holds shows its Bambu fields in the New tag card, below the spools it may belong to (#8472). */}
+          {opened.result.bambu && opened.result.next !== 'bind_or_create' && <BambuFields bambu={opened.result.bambu as BambuTag} />}
+          {opened.result.openprinttag && opened.result.next !== 'bind_or_create' && <OpenPrintTagFields tag={opened.result.openprinttag as unknown as OpenPrintTag} />}
+          <ReadView
+            key={opened.key}
+            entry={opened}
+            session={session}
+            onChange={(change) => update(opened.key, change)}
+            onResult={(result) => answer(opened.key, result)}
+            onWritten={(uid, records, result) => written(opened, uid, records, result)}
+            onAnnounce={setAnnouncement}
+          />
+        </div>
       )}
       <section aria-labelledby="scan-reads" className="flex flex-col gap-2">
         <div className="flex items-baseline justify-between gap-3">
@@ -464,26 +474,33 @@ function Scanner({ toggleSlot, primary }: { toggleSlot: HTMLElement | null; prim
         ) : (
           <ul aria-label="This session's reads" className="flex flex-col divide-y divide-border rounded-lg border border-border">
             {entries.map((entry) => (
-              <li key={entry.key}>
-                <button
-                  type="button"
-                  aria-current={entry.key === openKey ? 'true' : undefined}
-                  onClick={() => setOpenKey(entry.key)}
-                  className="grid min-h-12 w-full grid-cols-[auto_auto_1fr_auto] items-center gap-3 px-3 py-2 text-left hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring aria-[current=true]:bg-muted"
-                >
-                  {/* The photo taken with the tap; a tap with none shows the NFC mark in the same place. */}
-                  {entry.photo ? (
-                    <img src={scanImageUrl(entry.photo)} alt="" className="size-8 rounded-md bg-muted object-cover" />
+              <ScanLogRow
+                key={entry.key}
+                time={timeOf(entry.at)}
+                note={entry.uid || '—'}
+                outcome={outcomeOf(entry.result)}
+                current={entry.key === openKey}
+                onDetails={() => {
+                  setOpenKey(entry.key)
+                  show()
+                }}
+                picture={
+                  // The photo taken with the tap; a tap with none shows the NFC mark in the same place.
+                  entry.photo ? (
+                    <img src={scanImageUrl(entry.photo)} alt="" className="size-8 shrink-0 rounded-md bg-muted object-cover" />
                   ) : (
-                    <span aria-hidden="true" className="flex size-8 items-center justify-center rounded-md bg-muted text-muted-foreground">
+                    <span aria-hidden="true" className="flex size-8 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
                       <NfcIcon className="size-4" />
                     </span>
-                  )}
-                  <span className="tabular-nums text-muted-foreground">{timeOf(entry.at)}</span>
-                  <span className="min-w-0 truncate tabular-nums">{entry.uid || '—'}</span>
-                  <span className="font-medium">{outcomeOf(entry.result)}</span>
-                </button>
-              </li>
+                  )
+                }
+              >
+                {entry.result.spool ? (
+                  <SpoolChips id={entry.result.spool.id} label={outcomeOf(entry.result)} spool={entry.result.spool} />
+                ) : entry.result.resolved ? (
+                  <ThingChips resolved={entry.result.resolved} />
+                ) : null}
+              </ScanLogRow>
             ))}
           </ul>
         )}
@@ -532,9 +549,9 @@ function ReadView({
   onWritten,
   onAnnounce,
 }: {
-  entry: Entry
+  entry: ReadEntry
   session: NfcSession
-  onChange: (change: Partial<Entry>) => void
+  onChange: (change: Partial<ReadEntry>) => void
   onResult: (result: TagReadResult) => void
   onWritten: (uid: string, records: WireRecord[], result: TagReadResult) => void
   onAnnounce: (text: string) => void
