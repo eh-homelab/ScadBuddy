@@ -34,11 +34,17 @@ const rec = (p) => p.getByTestId('recorded-player')
 const at = async (p, t) => { await p.locator('[data-testid=recorded-player][data-state=playing]').waitFor(); await rec(p).locator('video').evaluate((v, t) => { v.pause(); v.currentTime = t }, t); await p.waitForTimeout(500) }
 const float = async (p) => { await p.getByRole('button', { name: 'Mini player' }).first().click(); await p.getByTestId('mini-player').waitFor() }
 const go = async (p, phone, name) => { if (phone) await p.getByRole('button', { name: /navigation|sidebar/i }).first().click(); await p.getByRole('navigation', { name: 'Main' }).getByRole('link', { name, exact: true }).click(); await p.waitForTimeout(700) }
+const upload = async (p) => {
+  const sec = p.getByRole('region', { name: 'Photos and videos' })
+  await sec.getByLabel('Choose files').setInputFiles('src/mocks/footage-whole.mp4')
+  const g = sec.getByRole('group', { name: 'footage-whole.mp4' })
+  await g.waitFor(); await g.locator('video').evaluate((v) => { v.currentTime = 6 }); await g.scrollIntoViewIfNeeded(); await p.waitForTimeout(900)
+}
 await Promise.all([
-  shot('mini-library', { path: REC }, async (p) => { await at(p, 9); await float(p); await go(p, false, 'Library') }),
-  shot('mini-history-light', { path: REC, scheme: 'light' }, async (p) => { await at(p, 9); await float(p); await go(p, false, 'History') }),
-  shot('mini-phone', { path: REC, phone: true }, async (p) => { await at(p, 9); await float(p); await go(p, true, 'Library') }),
-  shot('mini-phone-camera', { path: SPARE, phone: true, scheme: 'light' }, async (p) => { await ready(p); await float(p); await go(p, true, 'Models') }),
+  shot('ontop-orders', { path: REC }, async (p) => { await at(p, 9); await float(p); await go(p, false, 'Orders') }),
+  shot('upload-desktop', { path: '/history/35' }, upload),
+  shot('upload-phone', { path: '/history/35', phone: true, scheme: 'light' }, upload),
+  shot('dialog-timelapse', { path: '/history/35' }, async (p) => { await p.getByRole('button', { name: /^Timelapse, .* open$/ }).click(); const v = p.getByRole('dialog').locator('video'); await v.waitFor(); await v.evaluate((v) => { v.currentTime = 6 }); await p.waitForTimeout(900) }),
 ])
 await b.close()
 console.log(errors.length ? 'PROBLEMS\n' + errors.join('\n') : 'no page errors')
