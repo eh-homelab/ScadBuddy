@@ -146,7 +146,7 @@ test.describe('the live camera (#7330)', () => {
 
 /**
  * #11644 — full screen and zoom. The mocked cameras show one frame
- * (`src/mocks/features/camera.ts` `CAMERA_FRAMES_KEY`); as in a Tesla, the player starts at
+ * (`src/mocks/footage.ts`); as in a Tesla, the player starts at
  * MJPEG, so the frame is there at once.
  */
 test.describe('full screen and zoom on a camera (#11644)', () => {
@@ -157,7 +157,7 @@ test.describe('full screen and zoom on a camera (#11644)', () => {
   })
   test.beforeEach(async ({ page }) => {
     await remember(page)
-    await page.addInitScript(() => localStorage.setItem('sb-mock-camera-frames', '1'))
+    await page.addInitScript(() => localStorage.setItem('sb-mock-footage', '1'))
   })
 
   const scale = async (player: Locator) =>
