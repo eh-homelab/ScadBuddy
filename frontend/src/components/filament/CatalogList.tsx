@@ -20,15 +20,20 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { TD, TH } from './formClasses'
 import { RgbaColourField } from './RgbaColourField'
+import { COLOUR_FAMILIES, colourFamily, familyLabel, sortByColour } from '../../lib/colourOrder'
 import { parseRgba } from '../../lib/rgba'
 import { RgbaSwatch } from './RgbaSwatch'
 import { CATALOGS, type Field } from './catalogs'
 import { ColourSources } from './ColourSources'
+import { FilterChips } from './FilterChips'
 
 type Row = { id: string; name: string; sort_order: number; archived_at: string | null; missing_properties?: string[]; invalid_properties?: string[] } & Record<string, unknown>
 type Value = string | boolean | null
 /** `basisPicked`: the person chose the colour's basis in this form, so a hex change keeps it. */
 type Draft = { id: string | null; name: string; values: Record<string, Value>; basisPicked?: boolean }
+
+/** What a colour's row shows of its colour (#11628). */
+const lookOf = (row: Row) => ({ rgba: typeof row.rgba === 'string' ? row.rgba : null, extra: Array.isArray(row.extra_colours) ? (row.extra_colours as string[]) : null })
 
 const NONE = '__none'
 /** #6907: the most rows the table draws; a synced colour catalog holds thousands, so a search narrows it. */
@@ -144,7 +149,19 @@ export function CatalogList({ kind }: { kind: CatalogKind }) {
   // A catalog where every row is drawn and may be re-ordered; colours are searched instead.
   const searched = kind === 'colours'
   // The rows the Incomplete filter keeps; the footer and empty state count these (#7703).
-  const visible = rows?.filter((row) => !onlyIncomplete || isIncomplete(row)) ?? []
+  const complete = rows?.filter((row) => !onlyIncomplete || isIncomplete(row)) ?? []
+  // #11628: the colours in the order of `lib/colourOrder.ts`, and the ones of one family, in the address as the other filters are.
+  const byColour = searched && params.get('sort') === 'colour'
+  const families = searched ? COLOUR_FAMILIES.filter(([family]) => complete.some((row) => colourFamily(lookOf(row)) === family)) : []
+  const family = families.find(([one]) => one === params.get('family'))?.[0] ?? null
+  const inFamily = family === null ? complete : complete.filter((row) => colourFamily(lookOf(row)) === family)
+  const visible = byColour ? sortByColour(inFamily, lookOf) : inFamily
+  const setParam = (key: string, value: string | null) => {
+    const next = new URLSearchParams(params)
+    if (value === null) next.delete(key)
+    else next.set(key, value)
+    setParams(next, { replace: true })
+  }
 
   useEffect(() => {
     if (!searched) return
@@ -438,6 +455,12 @@ export function CatalogList({ kind }: { kind: CatalogKind }) {
           />
           Incomplete
         </label>
+        {searched && (
+          <label className="flex items-center gap-2 text-[13px] text-muted-foreground">
+            <Checkbox checked={byColour} aria-label="Sort by colour" onCheckedChange={(on) => setParam('sort', on === true ? 'colour' : null)} />
+            Sort by colour
+          </label>
+        )}
         <Button type="button" size="sm" variant="ghost" className="ml-auto" aria-expanded={editingKeys} onClick={() => setEditingKeys((open) => !open)}>
           Property keys
         </Button>
@@ -466,6 +489,7 @@ export function CatalogList({ kind }: { kind: CatalogKind }) {
           onChange={(event) => setSearch(event.target.value)}
         />
       )}
+      {families.length > 1 && <FilterChips label="Colour family" choices={families} value={family} onChange={(next) => setParam('family', next)} />}
       {addError && (
         <p role="alert" className="text-[13px] text-warn">
           {addError}
@@ -566,7 +590,7 @@ export function CatalogList({ kind }: { kind: CatalogKind }) {
               {searched && visible.length > SHOWN_MAX && (
                 <tr className="border-t">
                   <td colSpan={4} className="px-2 py-3 text-muted-foreground">
-                    Showing {SHOWN_MAX.toLocaleString()} of {visible.length.toLocaleString()} {onlyIncomplete ? 'incomplete ' : ''}colours. Search to narrow the list.
+                    Showing {SHOWN_MAX.toLocaleString()} of {visible.length.toLocaleString()} {onlyIncomplete ? 'incomplete ' : ''}{family ? `${familyLabel(family).toLowerCase()} ` : ''}colours. Search{family ? '' : ' or pick a family'} to narrow the list.
                   </td>
                 </tr>
               )}
