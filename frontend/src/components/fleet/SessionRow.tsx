@@ -14,10 +14,11 @@ import { RefreshControl } from './RefreshControl'
 import { SelectRow, type Picks } from './SelectRow'
 import { SessionSummary } from './SessionSummary'
 import { SessionRefs } from './session/SessionRefs'
+import { CopyControl } from './CopyControl'
 import { AdoptControl, SendControl, lastCommand } from './TmuxControls'
 import { credentialText, isLive, sessionLabel } from './fleetView'
 import { ROW_ACTIONS } from './rowActions'
-import { STATE_LABEL, adoptHosts, isLimited, placeOf, sessionName, sessionState, terminalAccess, typeHosts, type SessionState } from './sessionList'
+import { STATE_LABEL, adoptHosts, copyHosts, isLimited, placeOf, sessionName, sessionState, terminalAccess, typeHosts, type SessionState } from './sessionList'
 import { UploadsBadge } from './UploadsMark'
 import { useAskedPushes } from './useAskedPushes'
 
@@ -50,8 +51,9 @@ const STATE_TITLE: Partial<Record<SessionState, string>> = {
  * One session of the Fleet page's list: its name, what it is doing and where, a badge when files of it
  * are not in ScadBuddy yet (`UploadsBadge`), and every action on it,
  * in one place on each row, with a checkbox for the bulk ones (`BulkBar`). "Refresh" gets the files its machine has not sent yet (`RefreshControl`),
- * and the row then says where that stands. "Terminal" opens the session's page at its terminal; a
- * session with none offers "Adopt" (`AdoptControl`), or says why it cannot. "Details" folds out what each machine reported.
+ * and the row then says where that stands. "Open terminal" opens the session's page at its terminal, for
+ * a session outside tmux once fleetd brought it in (`AdoptControl`); one that a program runs says so and
+ * offers "Open a copy" (`CopyControl`), and any other says why it has none (#11599). "Details" folds out what each machine reported.
  */
 export function SessionRow({
   session,
@@ -86,6 +88,7 @@ export function SessionRow({
   const page = `/fleet/sessions/${session.session_id}`
   const terminal = terminalAccess(session, tmux)
   const adoptable = terminal?.open ? [] : adoptHosts(session, tmux)
+  const copyable = terminal?.open ? [] : copyHosts(session, tmux)
 
   return (
     <li className={cn('relative flex flex-col gap-3 px-4 py-3', picks.picked.has(session.session_id) && 'bg-muted/50')}>
@@ -120,6 +123,8 @@ export function SessionRow({
                 <SessionSummary session={session} onSaved={onSummary} />
               </div>
             )}
+            {/* In the open, not only for a pointer: why there is no terminal to press. */}
+            {terminal && !terminal.open && adoptable.length === 0 && <p className="text-xs text-muted-foreground">{terminal.why}</p>}
             {session.hosts.map((host) => (
               <PushNote key={host.machine.id} push={pushes[host.machine.id]} hostname={host.machine.hostname} />
             ))}
@@ -128,9 +133,9 @@ export function SessionRow({
         <div role="group" aria-label={`Actions on session ${label}`} className={cn(ROW_ACTIONS, 'pl-10 lg:shrink-0 lg:justify-end lg:pl-0 phone:-mx-2 phone:pl-0')}>
           {terminal?.open && (
             <Button asChild variant="outline" size="xs">
-              <Link to={`${page}?tab=terminal`} aria-label={`Terminal of session ${label}`}>
+              <Link to={`${page}?tab=terminal`} aria-label={`Open terminal of session ${label}`}>
                 <SquareTerminalIcon aria-hidden="true" />
-                Terminal
+                Open terminal
               </Link>
             </Button>
           )}
@@ -145,9 +150,21 @@ export function SessionRow({
               status={host.status}
               last={lastCommand(tmux, 'adopt', session.session_id, host.machine.id)}
               onCommand={onCommand}
+              terminal={`${page}?tab=terminal`}
             />
           ))}
-          {terminal && !terminal.open && adoptable.length === 0 && (
+          {copyable.map((host) => (
+            <CopyControl
+              key={host.machine.id}
+              label={label}
+              hostname={host.machine.hostname}
+              sessionId={session.session_id}
+              machineId={host.machine.id}
+              last={lastCommand(tmux, 'copy', session.session_id, host.machine.id)}
+              onCommand={onCommand}
+            />
+          ))}
+          {terminal && !terminal.open && adoptable.length === 0 && copyable.length === 0 && (
             <Link
               to={`${page}?tab=terminal`}
               title={terminal.why}

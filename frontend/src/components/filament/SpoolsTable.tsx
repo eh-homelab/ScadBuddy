@@ -3,6 +3,7 @@ import { Fragment } from 'react'
 import { CheckTray, type TrayCheck } from './CheckTray'
 import { EntityLink } from './EntityLink'
 import { NeedsDrying } from './NeedsDrying'
+import { SpoolGroupLabel } from './SpoolGroupLabel'
 import { SpoolLink } from './SpoolLink'
 import type { Spool } from '../../api/filament'
 import { Badge } from '@/components/ui/badge'
@@ -162,7 +163,7 @@ export function SpoolsTable({ groups, columns, sort, onSort, selected, onSelect,
               {group.label && (
                 <tr className="border-t bg-muted/30">
                   <th scope="rowgroup" colSpan={columns.length + 2} className="px-2 py-1 text-[12px] font-medium">
-                    {group.label} <span className="font-normal text-muted-foreground tabular-nums">{group.spools.length}</span>
+                    <SpoolGroupLabel group={group} />
                   </th>
                 </tr>
               )}

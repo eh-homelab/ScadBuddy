@@ -4,7 +4,8 @@ package rotator
 // answers with its rescan poll (rescan.go). A login they chose: fleetd moves each config dir to it by
 // the rotation's own path (move), then tells core what came of each (POST
 // …/machines/{machine_id}/login-choice). It is one move: a later rate limit rotates the dir as any
-// other. A lock is core's to keep: it answers a locked machine's rotation with no login (LeaseAnswer.Locked),
+// other. The login may be at its usage limit (#11623): the dir then stays on it until a session meets
+// that limit. A lock is core's to keep: it answers a locked machine's rotation with no login (LeaseAnswer.Locked),
 // or with one of the logins the machine is locked to (#11548), and fleetd only looks again at once when
 // the machine is unlocked or that set changed.
 
@@ -29,7 +30,7 @@ const (
 	choiceAlready = "already"
 	// choiceNotInPool: the dir's own login is not in the pool, so a move would lose its only copy.
 	choiceNotInPool = "not-in-pool"
-	// choiceUnusable: the login was disabled, cooled down or deleted after the person chose it.
+	// choiceUnusable: the login was disabled or deleted after the person chose it.
 	choiceUnusable = "unusable"
 	// choiceNoRotate: fleetd runs with --no-rotate, and changes no login.
 	choiceNoRotate = "no-rotate"

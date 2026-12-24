@@ -29,6 +29,7 @@ from scadbuddy.printers.nozzle_mapping import (
 from scadbuddy.printers.status import status_from_report
 from scadbuddy.rack.rank import eligible, manual_for, rack_positions
 from tests.printers.test_status import row
+from tests.support.h3c import h3c_3mf
 from tests.support.sliced3mf import with_corrupt_member
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -581,3 +582,23 @@ def test_the_lan_pick_names_each_slot_glow_was_not_checked_on() -> None:
     glow = [w.message for w in chosen.warnings if w.kind == "rack-glow-unchecked"]
     assert len(glow) == 4
     assert all("has no spool chosen" in message for message in glow)
+
+
+# The H3C (#10333): its AMS slots pick the hotends.
+
+
+def test_an_h3c_file_says_which_nozzle_each_filament_is_for() -> None:
+    """A plate the pinned slicer made for the H3C (`tests/support/h3c.py`): one extruder, so
+    the plan is ``direct``, and its two filaments are sliced for different flows."""
+    plan = read_rack_plan(io.BytesIO(h3c_3mf()), 1)
+    assert plan is not None and plan.direct
+    assert [
+        (f.slot_id, f.group.nozzle_diameter, f.group.volume_type)
+        for f in plan.filaments
+        if f.group is not None
+    ] == [(1, "0.40", "Standard"), (2, "0.40", "High Flow")]
+
+
+def test_an_h2c_file_is_not_direct() -> None:
+    plan = read_rack_plan(sliced(), 1)
+    assert plan is not None and not plan.direct

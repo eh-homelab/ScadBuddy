@@ -583,6 +583,9 @@ class NozzleRackSlot(NozzleInfo):
     """A slot of an H2-series nozzle rack — what ``nozzle_rack_choice`` picks from."""
 
     id: int = 0
+    #: The hotend's place on the rack from 0, the one on the carriage (``id`` 0) too; an H3C
+    #: reports one on every hotend. ``None`` when the report gives none.
+    addr_id: int | None = None
     wear: int | None = None
     stat: int | None = None
     filament_type: str = ""

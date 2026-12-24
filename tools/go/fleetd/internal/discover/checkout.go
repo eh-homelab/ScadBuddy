@@ -68,6 +68,12 @@ func madeAgain(dir string, entries []os.DirEntry) bool {
 	return false
 }
 
+// isMadeAgain is madeAgain of a dir that is not read yet.
+func isMadeAgain(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	return err == nil && madeAgain(dir, entries)
+}
+
 // fileStamp says a file did not change.
 type fileStamp struct {
 	size, ino int64
@@ -104,11 +110,10 @@ func (c *checkout) hasAll(dir, rel string) bool {
 			return err
 		}
 		if e.IsDir() {
-			entries, err := os.ReadDir(path)
-			if err == nil && (slices.Contains(packageDirs, e.Name()) || madeAgain(path, entries)) {
+			if slices.Contains(packageDirs, e.Name()) || isMadeAgain(path) {
 				return fs.SkipDir
 			}
-			return err
+			return nil
 		}
 		if !e.Type().IsRegular() {
 			return nil
@@ -231,7 +236,8 @@ func pushedFiles(ctx context.Context, dir string, timeout time.Duration, old map
 			pushed[rel] = was
 			continue
 		}
-		if time.Since(st.ModTime()) < settled {
+		// A time to come is not a change of a moment ago: a write would set it to now.
+		if since := time.Since(st.ModTime()); since >= 0 && since < settled {
 			good = settled // read again at the next scan after that
 			continue
 		}

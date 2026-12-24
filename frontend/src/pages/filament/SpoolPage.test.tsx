@@ -9,6 +9,7 @@ import { H2C, L, spoolId, T, TAG } from '../../mocks/features/filament/seed'
 import { INVOICE, LINE, SUPPLIER } from '../../mocks/features/purchasingSeed'
 import { ORDER_CLOSED } from '../../mocks/features/orders/state'
 import { mockSettings, setMockSettings } from '../../mocks/handlers'
+import { getToasts } from '../../lib/toast'
 import { server } from '../../mocks/server'
 import { entityMock, seedEntityProperties } from '../../mocks/features/entities'
 import { rememberAdvanced } from '../../test/advanced'
@@ -93,7 +94,7 @@ describe('the spool page', () => {
     await user.click(within(within(dialog).getByRole('radiogroup', { name: 'What happened to S-7?' })).getByRole('radio', { name: 'I don’t know' }))
     await user.click(within(dialog).getByRole('button', { name: 'Put in box' }))
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Dry box' })).toBeNull())
-    expect(screen.getByText('Put S-11 in Dry box 2')).toBeInTheDocument()
+    expect(getToasts().at(-1)).toMatchObject({ title: 'Put S-11 in Dry box 2', actions: [{ label: 'Undo' }] })
     expect(await getSpool(spoolId(7))).toMatchObject({ archived_at: null, location_id: null })
   })
 

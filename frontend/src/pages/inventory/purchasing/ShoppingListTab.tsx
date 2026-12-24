@@ -3,7 +3,10 @@ import { listTypes, type SpoolType } from '../../../api/filament'
 import { addShopping, clearShopping, listShopping, patchShopping, removeShopping, type ShoppingItem, type ShoppingItemCreate } from '../../../api/purchasing'
 import { AppLink } from '../../../components/AppLink'
 import { TD, TH } from '../../../components/filament/formClasses'
+import { ColourSortHeader } from '../../../components/filament/ColourSortHeader'
 import { RgbaSwatch } from '../../../components/filament/RgbaSwatch'
+import { sortByColour } from '../../../lib/colourOrder'
+import { ariaSortOf, type ColourSort } from '../../../lib/colourSort'
 import { EntityLink } from '../../../components/filament/EntityLink'
 import { filamentLinks } from '../../../lib/filamentLinks'
 import { inventoryPaths } from '../../../lib/inventoryLinks'
@@ -97,7 +100,15 @@ export function ShoppingListTab() {
   }, [load])
 
   const typeById = useMemo(() => new Map(types.map((type) => [type.id, type])), [types])
-  const shown = useMemo(() => pendingFirst(items ?? []), [items])
+  /** #11628: the Colour header's sort; what is bought stays below what is not. */
+  const [sort, setSort] = useState<ColourSort>(null)
+  const shown = useMemo(() => {
+    const lookOf = (item: ShoppingItem) => {
+      const type = item.type_id ? typeById.get(item.type_id) : undefined
+      return { rgba: type?.rgba, extra: type?.extra_colours }
+    }
+    return pendingFirst(sort ? sortByColour(items ?? [], lookOf, sort === '-colour') : (items ?? []))
+  }, [items, sort, typeById])
   const hasPurchased = shown.some((item) => item.status === 'purchased')
 
   async function run(action: () => Promise<unknown>, fallback: string) {
@@ -274,7 +285,9 @@ export function ShoppingListTab() {
                 <th scope="col" className={TH}>Item</th>
                 <th scope="col" className={TH}>Subtype</th>
                 <th scope="col" className={TH}>Brand</th>
-                <th scope="col" className={TH}>Colour</th>
+                <th scope="col" aria-sort={ariaSortOf(sort)} className={TH}>
+                  <ColourSortHeader sort={sort} onSort={setSort} />
+                </th>
                 <th scope="col" className={`${TH} text-right`}>Packs</th>
                 <th scope="col" className={TH}>Note</th>
                 <th scope="col" className={TH}>Status</th>

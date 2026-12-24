@@ -120,6 +120,11 @@ class SlicedRack(BaseModel):
 
     slot_groups: list[int]
     filaments: list[FilamentRequirement]
+    #: The file is for a printer whose one extruder is the rack (the H3C, #10333): its AMS
+    #: slots pick the hotends (`rack/direct.py`), so no ``nozzle_mapping`` is ever sent for
+    #: it, and ``filaments`` only say which nozzle each is sliced for. Off in a history from
+    #: before it.
+    direct: bool = False
 
     @property
     def fixed_groups(self) -> set[int]:
@@ -267,6 +272,7 @@ def _plan(archive: zipfile.ZipFile, plate_id: int | None) -> SlicedRack | None:
     return SlicedRack(
         slot_groups=[slots.get(slot, -1) for slot in range(1, max(slots) + 1)],
         filaments=sorted(filaments, key=lambda f: f.slot_id),
+        direct=len(settings["extruder_max_nozzle_count"]) == 1,
     )
 
 

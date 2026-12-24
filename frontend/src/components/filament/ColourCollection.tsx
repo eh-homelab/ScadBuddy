@@ -3,12 +3,16 @@ import { useState } from 'react'
 import { listCatalog, listSpools, type CatalogRows, type Spool } from '../../api/filament'
 import { filamentLinks } from '../../lib/filamentLinks'
 import { failure } from '../../lib/mediaFiles'
+import { sortByColour } from '../../lib/colourOrder'
+import { useSortByColour } from '../../lib/colourSort'
 import { useAsync } from '../../lib/useAsync'
 import { cn } from '@/lib/utils'
 import { AppLink } from '../AppLink'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { RgbaSwatch } from './RgbaSwatch'
+import { spoolLook } from './spoolsQuery'
 import { brandKeys, collection, spoolLines, type Line } from './colourCollection'
 
 type Colour = CatalogRows['colours']
@@ -48,6 +52,8 @@ function Lines() {
   // Ruling 10: the whole colour catalog, once; `q` would drop a colour with no material name.
   const colours = useAsync(() => listCatalog('colours'), [])
   const [chosen, setChosen] = useState<string | null>(null)
+  /** #11628: by colour, or by name. */
+  const [byColour, setByColour] = useSortByColour('collection')
 
   const failed = spools.error ? { what: 'Your spools', error: spools.error } : brands.error ? { what: 'The brands', error: brands.error } : null
   if (failed) {
@@ -87,6 +93,10 @@ function Lines() {
             </SelectContent>
           </Select>
         </label>
+        <label className="flex items-center gap-2 text-muted-foreground">
+          <Checkbox checked={byColour} aria-label="Sort by colour" onCheckedChange={(on) => setByColour(on === true)} />
+          Sort by colour
+        </label>
         <Button type="button" size="xs" variant="ghost" onClick={readAgain} className="ml-auto">
           <RefreshCwIcon aria-hidden="true" />
           Read again
@@ -99,14 +109,19 @@ function Lines() {
       ) : !colours.data ? (
         <p className="text-muted-foreground">Loading the colours…</p>
       ) : (
-        <LineColours line={line} colours={colours.data} brands={brandKeys(brand ?? { name: line.brand })} />
+        <LineColours line={line} colours={colours.data} brands={brandKeys(brand ?? { name: line.brand })} byColour={byColour} />
       )}
     </div>
   )
 }
 
-function LineColours({ line, colours, brands }: { line: Line; colours: readonly Colour[]; brands: Set<string> }) {
-  const { owned, missing, uncatalogued } = collection(line, colours, brands)
+const lookOf = (colour: Colour) => ({ rgba: colour.rgba, extra: colour.extra_colours })
+
+function LineColours({ line, colours, brands, byColour }: { line: Line; colours: readonly Colour[]; brands: Set<string>; byColour: boolean }) {
+  const found = collection(line, colours, brands)
+  const owned = byColour ? sortByColour(found.owned, (one) => lookOf(one.colour)) : found.owned
+  const missing = byColour ? sortByColour(found.missing, lookOf) : found.missing
+  const uncatalogued = byColour ? sortByColour(found.uncatalogued, spoolLook) : found.uncatalogued
   const total = owned.length + missing.length
   return (
     <div className="flex flex-col gap-3">
