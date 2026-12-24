@@ -1,4 +1,5 @@
-"""`scadbuddy_row_event` (#11613): a row's change is an event in the writer's transaction."""
+"""`scadbuddy_row_event` (#11613): a row's change leaves an event in the writer's transaction,
+and the relay moves it to the log."""
 
 from __future__ import annotations
 
@@ -8,6 +9,7 @@ from typing import Any
 import pytest
 
 from scadbuddy.core.events import OpaqueEvent, decode_event
+from scadbuddy.core.pg_events import hold_event_log
 from scadbuddy.flow_triggers.events import trigger_event
 from tests.conftest import PgPool
 
@@ -16,6 +18,7 @@ pytestmark = pytest.mark.requires_postgres
 
 def _seq(pool: PgPool) -> int:
     with pool.connection() as conn:
+        conn.execute("SELECT scadbuddy_relay_events(1000)")
         row = conn.execute("SELECT coalesce(max(seq), 0) AS n FROM events").fetchone()
     assert row is not None
     return int(row["n"])
@@ -23,6 +26,7 @@ def _seq(pool: PgPool) -> int:
 
 def _after(pool: PgPool, seq: int) -> list[dict[str, Any]]:
     with pool.connection() as conn:
+        conn.execute("SELECT scadbuddy_relay_events(1000)")
         rows = conn.execute(
             "SELECT payload FROM events WHERE seq > %s ORDER BY seq", (seq,)
         ).fetchall()
@@ -121,6 +125,40 @@ def test_a_status_is_told_when_the_row_gets_it(pg_pool: PgPool) -> None:
         ("updated", None, ["id"]),
         ("deleted", None, []),
     ]
+
+
+def test_a_writer_never_waits_for_the_log(pg_pool: PgPool) -> None:
+    """One transaction holds the log's lock and then writes a row that another holds. The
+    other commits, as its event waits outside the log, so neither waits for the other."""
+    _customer(pg_pool, "c1")
+    before = _seq(pg_pool)
+    update = "UPDATE customers SET notes = %s WHERE id = 'c1'"
+    with (
+        pg_pool.connection() as rows_first,
+        pg_pool.connection() as log_first,
+        log_first.transaction(),
+    ):
+        hold_event_log(log_first)
+        with rows_first.transaction():
+            rows_first.execute("SET LOCAL lock_timeout = '2s'")
+            rows_first.execute(update, ("one",))
+        log_first.execute(update, ("two",))
+    assert _said(_after(pg_pool, before)) == [("c1", "updated", ["notes"])] * 2
+
+
+def test_the_relay_moves_the_oldest_first_and_keeps_their_times(pg_pool: PgPool) -> None:
+    before = _seq(pg_pool)
+    for customer_id in ("c1", "c2", "c3"):
+        _customer(pg_pool, customer_id)
+    with pg_pool.connection() as conn:
+        left = conn.execute("SELECT to_jsonb(at) AS at FROM event_outbox ORDER BY id").fetchall()
+        moved = conn.execute("SELECT scadbuddy_relay_events(2) AS n").fetchone()
+        waiting = conn.execute("SELECT fields FROM event_outbox").fetchall()
+    assert moved == {"n": 2}
+    assert [row["fields"]["customer_id"] for row in waiting] == ["c3"]
+    events = _after(pg_pool, before)
+    assert [event["customer_id"] for event in events] == ["c1", "c2", "c3"]
+    assert [event["at"] for event in events] == [row["at"] for row in left]
 
 
 def test_a_flow_can_start_on_it_but_not_on_a_visitors_write(pg_pool: PgPool) -> None:

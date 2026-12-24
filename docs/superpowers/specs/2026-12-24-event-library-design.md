@@ -56,9 +56,14 @@ part's name.
   not name as a fact, and facts are ids and statuses: a reader reads the row through its API,
   as for every kind. A fact named `status` holds the status the row just got and is null when
   the status did not change, so a trigger that matches on it fires once.
-- **When:** a deferred constraint trigger, so it runs at commit. The event log's lock is then
-  the last lock the transaction takes (`core/pg_events.py` "Lock order"). An update that
-  changes nothing, or only `updated_at` and the quiet columns, raises nothing.
+- **When:** a deferred constraint trigger, so it runs at commit. An update that changes
+  nothing, or only `updated_at` and the quiet columns, raises nothing.
+- **How it reaches the log:** the trigger leaves the event in `event_outbox`, in the writer's
+  transaction, and each API replica's bus moves the waiting events to the log in transactions
+  of its own (`scadbuddy_relay_events`, `core/pg_events.py`). A trigger that published to the
+  log itself would take the log's lock after the transaction's rows. Writers that publish
+  first (`bus.HoldLog`, `hold_event_log`) take that lock before their rows, so the two would
+  deadlock over a row both write.
 - **Parts:** a customer's contact raises `customer.changed` with `changed: ["contacts"]`, once
   in a transaction, and not when the customer's own row raised its event there.
 - **Visitors:** a transaction that a storefront visitor's request opens sets

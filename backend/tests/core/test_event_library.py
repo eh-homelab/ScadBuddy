@@ -93,7 +93,7 @@ def test_the_kinds_postgres_publishes_are_in_the_library(pg_pool: PgPool) -> Non
     found = {
         kind
         for row in rows
-        for kind in re.findall(r"scadbuddy_publish_event\('([^']+)'", row["prosrc"])
+        for kind in re.findall(r"scadbuddy_(?:publish|leave)_event\('([^']+)'", row["prosrc"])
     }
     assert "spool.changed" in found
     assert sorted(found - set(ENTRIES)) == []
