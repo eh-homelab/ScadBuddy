@@ -102,7 +102,7 @@ type Options struct {
 	ConfigDir string
 	// Off (fleetd --no-tmux) fails every command with reason tmux-off and types nothing.
 	Off bool
-	// Rows are the live sessions of the last scan.
+	// Rows are the live sessions of the last scan, nil until one ended.
 	Rows func() []discover.Row
 	// LookPath finds a binary on PATH (exec.LookPath unless a test sets it).
 	LookPath func(string) (string, error)
@@ -143,7 +143,9 @@ func (r *Runner) Run(ctx context.Context, waiting int64) {
 			delete(r.unsent, id)
 		}
 	}
-	if waiting <= 0 {
+	if waiting <= 0 || r.o.Rows() == nil {
+		// Before the first scan ends no session is known, and a send or an adopt would fail as if
+		// its session had ended. The commands wait for the next call.
 		return
 	}
 	list, err := r.o.Core.Commands(ctx)

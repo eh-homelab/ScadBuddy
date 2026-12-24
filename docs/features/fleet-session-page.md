@@ -7,9 +7,9 @@ The Fleet session page (`/fleet/sessions/<session_id>`,
 the fleet to the person who owns it. Each session row on the Fleet page links to it. The
 address's `?tab=` names the tab it opens on (`?tab=terminal` for the terminal), and the page keeps
 the shown tab there; with no `?tab=`, or one it does not know, it opens on Messages. Under its
-title it links the five issues and pull requests the session named most, and "All" opens the rest
-by repository, the latest named first, with a filter (`components/fleet/session/SessionRefs.tsx`;
-a row's details on the Fleet page show the same). It has these tabs:
+title it links the issues and pull requests the session named most
+(`components/fleet/session/SessionRefs.tsx`, `REFS_SHOWN` of them), and "All" opens the rest by
+repository, the latest named first, with a filter (a row's details on the Fleet page show the same). It has these tabs:
 
 - **Messages**: what the person and the assistant wrote, and each tool call as one line. The
   call's result, its changes (for an edit) and its subagent's messages fold under it. The page
@@ -50,7 +50,7 @@ a row's details on the Fleet page show the same). It has these tabs:
     wheel scrolls back, and a drag copies
     (fleetd's [`internal/terminal/keys.go`](../../tools/go/fleetd/internal/terminal/keys.go)).
     tmux hands the copied text over as OSC 52, and the page puts it on the clipboard when the
-    person used that terminal in the last 3 seconds. It never answers a request to read the
+    person used that terminal within `LiveTerminal.tsx` `COPY_MS`. It never answers a request to read the
     clipboard. Ctrl+V pastes, and Ctrl+C copies while text is selected with Shift held. The terminal takes the size of
     the tab and sends a `resize` frame when it changes and once core says the terminal is open. One
     status line follows core's `state` frames: connecting, waiting for fleetd to attach the pane,

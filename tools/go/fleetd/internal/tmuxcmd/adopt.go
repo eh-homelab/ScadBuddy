@@ -152,12 +152,18 @@ func (r *Runner) opened(ctx context.Context, row discover.Row, name string, old 
 		}
 		return false
 	}
-	if !r.wait(r.o.Waits.Open, shows) {
-		// Claude Code may be at a question it asks before it opens a conversation. The tmux session
-		// stays, for the person to answer it there.
-		return Result{Result: "failed", Reason: "not-seen-in-tmux", TmuxSession: name}
+	if r.wait(r.o.Waits.Open, shows) {
+		return Result{Result: "done", TmuxSession: name}
 	}
-	return Result{Result: "done", TmuxSession: name}
+	if pid := tmux.ReadClients(r.o.ProcRoot).Resuming[row.SessionID]; pid > 0 && pid != old {
+		// It runs there and has not opened the conversation: it asks something first. The scan
+		// reports such a session with its pane, so the person answers it on the page.
+		if _, err := tmux.Find(ctx, r.o.Tmux, r.o.ProcRoot, pid); err == nil {
+			return Result{Result: "done", TmuxSession: name}
+		}
+	}
+	// Claude Code did not stay open. The tmux session stays, and shows why.
+	return Result{Result: "failed", Reason: "not-seen-in-tmux", TmuxSession: name}
 }
 
 // ended is whether the process that started at start no longer runs: it is gone, or a zombie its

@@ -217,8 +217,9 @@ function TerminalSocket({
     // xterm.js would send both as control characters; Ctrl+C with no selection still goes.
     term.attachCustomKeyEventHandler((event) => {
       if (event.type !== 'keydown' || !event.ctrlKey || event.shiftKey || event.altKey || event.metaKey) return true
-      if (event.key === 'v') return false
-      if (event.key === 'c' && term.hasSelection()) {
+      const letter = event.key.toLowerCase() // Caps Lock gives a capital.
+      if (letter === 'v') return false
+      if (letter === 'c' && term.hasSelection()) {
         event.preventDefault()
         void copy(term.getSelection())
         term.clearSelection()
@@ -242,6 +243,7 @@ function TerminalSocket({
     container.addEventListener('keydown', pressed, true)
     container.addEventListener('pointerdown', pressed, true)
     window.addEventListener('pointerup', released, true)
+    window.addEventListener('pointercancel', released, true)
     const osc = term.parser.registerOscHandler(52, (data) => {
       const text = copiedText(data)
       if (text !== undefined && performance.now() - used < COPY_MS) void copy(text)
@@ -273,6 +275,7 @@ function TerminalSocket({
       container.removeEventListener('keydown', pressed, true)
       container.removeEventListener('pointerdown', pressed, true)
       window.removeEventListener('pointerup', released, true)
+      window.removeEventListener('pointercancel', released, true)
       osc.dispose()
       typed.dispose()
       resized.dispose()
