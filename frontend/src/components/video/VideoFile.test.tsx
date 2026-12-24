@@ -125,6 +125,23 @@ describe('the controls of a timelapse (#11644)', () => {
     expect(controls.getByRole('slider', { name: 'Seek' })).toHaveAttribute('aria-valuetext', '1:55 of 2:05')
   })
 
+  it('goes on after a drag that ends where it began', () => {
+    const { video, controls } = show(100)
+    video.currentTime = 12
+    const line = controls.getByRole('slider', { name: 'Seek' }).closest<HTMLElement>('[data-slot="slider"]')!
+    line.getBoundingClientRect = () => new DOMRect(0, 0, 100, 10)
+    line.hasPointerCapture = () => true
+    const at = (clientX: number) => ({ pointerId: 1, button: 0, clientX, clientY: 5 })
+    fireEvent.pointerDown(line, at(12))
+    fireEvent.pointerMove(line, at(40))
+    expect(video.currentTime).toBe(40)
+    fireEvent.pointerMove(line, at(12))
+    fireEvent.pointerUp(line, at(12))
+    fireEvent.lostPointerCapture(line, at(12))
+    act(() => void (video.currentTime = 30))
+    expect(controls.getByRole('slider', { name: 'Seek' })).toHaveAttribute('aria-valuetext', '0:30 of 1:40')
+  })
+
   it('offers its speeds', async () => {
     const user = userEvent.setup()
     const { video, controls } = show()

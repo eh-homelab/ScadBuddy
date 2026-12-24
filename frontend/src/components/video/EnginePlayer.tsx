@@ -12,8 +12,8 @@ export type EngineView<E extends VideoEngine> = ComponentType<FrameOptions & { e
 export function EngineStage({ engine }: { engine: VideoEngine }) {
   const place = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
-    // Moved only when it is elsewhere: a move pauses a video.
-    if (place.current && engine.stage.parentElement !== place.current) place.current.append(engine.stage)
+    // Moved only when it is elsewhere: a move pauses a video. In place of the last engine's.
+    if (place.current && engine.stage.parentElement !== place.current) place.current.replaceChildren(engine.stage)
     engine.moved()
   }, [engine])
   return <div ref={place} className="size-full" />
@@ -21,7 +21,7 @@ export function EngineStage({ engine }: { engine: VideoEngine }) {
 
 /**
  * #11644 — a page's player: makes the engine, shows it in its view, and ends it when it leaves
- * the page. "Mini player" hands the engine to the mini player (`FloatingPlayer.tsx`), which
+ * the page. "Mini player" hands the engine to the mini player (`MiniPlayer.tsx`), which
  * outlives the page; meanwhile this shows where the video is, and brings it back.
  */
 export function EnginePlayer<E extends VideoEngine>({
@@ -41,7 +41,7 @@ export function EnginePlayer<E extends VideoEngine>({
   onEngine?: (engine: E | null) => void
   className?: string
 }) {
-  const [own, setOwn] = useState<E | null>(null)
+  const [held, setHeld] = useState<{ id: string; engine: E } | null>(null)
   const root = useRef<HTMLDivElement>(null)
   const back = useRef<HTMLButtonElement>(null)
   const returned = useRef<E | null>(null)
@@ -55,19 +55,24 @@ export function EnginePlayer<E extends VideoEngine>({
   const now = useFollowed(floating)
   const canFloat = useFollowed(floatable)
   const away = now?.id === id
+  // Not the last id's: that one has ended, or floats.
+  const own = held?.id === id ? held.engine : null
   // One id is one kind of video, so what floats under it is an E.
   const engine = away ? (now.engine as E) : own
 
   useLayoutEffect(() => {
     if (away) {
       if (follow.current) back.current?.focus({ preventScroll: true })
+      follow.current = false
+      // It may come back as another player's engine: two on a page can show one video.
+      setHeld(null)
       return awaitFloating(id, (engine) => {
         returned.current = engine as E
       })
     }
     const mine = returned.current ?? make.current()
     returned.current = null
-    setOwn(mine)
+    setHeld({ id, engine: mine })
     return () => {
       if (floating.get()?.engine !== mine) mine.destroy()
     }

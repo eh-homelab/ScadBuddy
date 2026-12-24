@@ -110,7 +110,8 @@ export function createLiveEngine(printerId: string, onState?: (state: LiveState)
     stage: makeStage(video, image),
     video,
     now,
-    ...carryOn(video),
+    // Nobody pauses a live camera.
+    ...carryOn(video, () => true),
     retry: () => {
       stop()
       stop = start()
