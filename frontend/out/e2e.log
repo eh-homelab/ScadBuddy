@@ -1,0 +1,67 @@
+
+Running 12 tests using 3 workers
+
+  ✓   2 [chromium] › e2e/camera-live.spec.ts:88:5 › the live camera (#7330) › in a Tesla › the player goes straight to MJPEG, as the car blocks video in Drive (#10736) (4.0s)
+  ✓   1 [chromium] › e2e/camera-live.spec.ts:110:3 › the live camera (#7330) › closing the dialog stops the HLS reads (6.5s)
+  ✓   4 [chromium] › e2e/camera-live.spec.ts:129:3 › the live camera (#7330) › turning a printer's recording off in Settings takes its live view off its page (#8231) (2.7s)
+  ✓   6 [chromium] › e2e/camera-live.spec.ts:203:3 › full screen and zoom on a camera (#11644) › a History row's camera covers Bambuddy's frame, above the rows around it, and zooms there (2.2s)
+  ✓   5 [chromium] › e2e/camera-live.spec.ts:166:3 › full screen and zoom on a camera (#11644) › the page keeps the wheel until the picture is zoomed, and full screen keeps the stream and the zoom (2.7s)
+  ✓   8 [chromium] › e2e/mini-player.spec.ts:59:1 › it moves to a corner, fills the screen and keeps clear of the assistant (3.3s)
+  ✓   7 [chromium] › e2e/mini-player.spec.ts:30:1 › a recording plays on from page to page at its place and speed, and comes back to its own (3.5s)
+  ✓   9 [chromium] › e2e/mini-player.spec.ts:103:3 › on a phone, as in a Tesla, whose cameras play MJPEG › a live camera floats with the stream it has, leaves the page usable, and ends when closed (2.5s)
+  ✘  11 [chromium] › e2e/video-controls.spec.ts:70:1 › a timelapse plays from its file and ends with Play (1.5s)
+  ✓  12 [chromium] › e2e/video-controls.spec.ts:89:3 › on a phone › the controls fit and are big enough for a finger (1.6s)
+  ✘  10 [chromium] › e2e/video-controls.spec.ts:27:1 › a recording plays, seeks, changes speed and keeps its place in full screen (7.0s)
+  ✓   3 [chromium] › e2e/camera-live.spec.ts:28:3 › the live camera (#7330) › falls back to HLS, shows the feed states, and Reconnect posts once (1.0m)
+
+
+  1) [chromium] › e2e/video-controls.spec.ts:27:1 › a recording plays, seeks, changes speed and keeps its place in full screen 
+
+    Error: expect(received).toBeCloseTo(expected, precision)
+
+    Expected: 15
+    Received: 0
+
+    Expected precision:    0
+    Expected difference: < 0.5
+    Received difference:   15
+
+    Call Log:
+    - Timeout 5000ms exceeded while waiting on the predicate
+
+      36 |   await page.keyboard.press('End')
+      37 |   await page.keyboard.press('PageDown')
+    > 38 |   await expect.poll(() => time(player)).toBeCloseTo(15, 0)
+         |                                         ^
+      39 |   await player.focus()
+      40 |   for (let i = 0; i < 5; i++) await page.keyboard.press('ArrowLeft')
+      41 |   await expect.poll(() => time(player)).toBeCloseTo(10, 0)
+        at /home/runner/work/ScadBuddy/ScadBuddy/frontend/e2e/video-controls.spec.ts:38:41
+
+    Error Context: test-results/video-controls-a-recording-17d7b-ps-its-place-in-full-screen-chromium/error-context.md
+
+  2) [chromium] › e2e/video-controls.spec.ts:70:1 › a timelapse plays from its file and ends with Play 
+
+    Error: locator.click: Error: strict mode violation: getByTestId('recording-timelapse').getByTestId('video-file').getByRole('button', { name: 'Play' }) resolved to 2 elements:
+        1) <button data-slot="button" data-size="icon-sm" data-variant="outline" aria-label="Mini player" title="Mini player: keeps playing on other pages" class="group/button inline-flex shrink-0 items-center justify-center border bg-clip-padding text-sm font-medium whitespace-nowrap transition-all outline-none select-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 active:not-aria-[haspopup]:translate-y-px disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destru…>…</button> aka getByTestId('video-file').getByRole('button', { name: 'Mini player' })
+        2) <button title="Play" data-size="icon" aria-label="Play" data-slot="button" data-variant="ghost" class="group/button inline-flex shrink-0 items-center justify-center rounded-lg border border-transparent bg-clip-padding text-sm font-medium whitespace-nowrap transition-all outline-none select-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 active:not-aria-[haspopup]:translate-y-px disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:…>…</button> aka getByRole('button', { name: 'Play', exact: true })
+
+    Call log:
+      - waiting for getByTestId('recording-timelapse').getByTestId('video-file').getByRole('button', { name: 'Play' })
+
+
+      78 |     video.currentTime = 15
+      79 |   })
+    > 80 |   await player.getByRole('button', { name: 'Play' }).click()
+         |                                                      ^
+      81 |   await expect(player.getByRole('button', { name: 'Pause' })).toBeVisible()
+      82 |   await expect(player.getByTestId('video-time')).toContainText('0:16 / 0:16')
+      83 |   await expect(player.getByRole('button', { name: 'Play' })).toBeVisible()
+        at /home/runner/work/ScadBuddy/ScadBuddy/frontend/e2e/video-controls.spec.ts:80:54
+
+    Error Context: test-results/video-controls-a-timelapse-31587-its-file-and-ends-with-Play-chromium/error-context.md
+
+  2 failed
+    [chromium] › e2e/video-controls.spec.ts:27:1 › a recording plays, seeks, changes speed and keeps its place in full screen 
+    [chromium] › e2e/video-controls.spec.ts:70:1 › a timelapse plays from its file and ends with Play 
+  10 passed (1.0m)

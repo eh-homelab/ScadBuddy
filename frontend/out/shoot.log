@@ -1,0 +1,9 @@
+PROBLEMS
+mini-phone-camera: locator.click: Timeout 20000ms exceeded.
+Call log:
+  - waiting for getByRole('button', { name: /Toggle Sidebar/i }).first()
+
+mini-phone: locator.click: Timeout 20000ms exceeded.
+Call log:
+  - waiting for getByRole('button', { name: /Toggle Sidebar/i }).first()
+
