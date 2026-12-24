@@ -99,6 +99,8 @@ export const PAGES = [
   '/fleet',
   // One fleet session (#9414), the mock's session with stored messages (src/mocks/features/fleetSession.ts).
   '/fleet/sessions/c8b24e1d-2d5f-4b20-a63e-32f21dc29980',
+  // One recorded shell of a fleet machine (#11495), the mocked build's own (src/mocks/features/fleetShells.ts).
+  '/fleet/shells/5e110000-0000-4000-8000-000000000001',
   // The Inventory area (#7067), with the mock's seeded items (src/mocks/features/inventorySeed.ts).
   '/inventory',
   '/inventory/kinds',
