@@ -187,6 +187,7 @@ describe('TurnRunner', () => {
     ["http_request's tier (#2171)", { access: [{ source: 'builtin:http', item: 'http_request', access: 'outward', updated_by: 'test' }] }, 'httpTier'],
     ["a package's allow_refused approval", { allowRefused: true }, 'allowedPackageHashes'],
     ['the Hindsight recall query cap', { recallMaxQueryChars: 12 }, 'recallMaxQueryChars'],
+    ['the Hindsight recall switch (#11559)', { recallEnabled: false }, 'recallEnabled'],
     ["a ScadBuddy tool's loading (#838)", { toolLoadings: { list_models: 'searchable' } }, 'toolLoadings'],
   ])('fingerprints %s', async (_what, changed, field) => {
     const base = await turnRunnerForTest()
