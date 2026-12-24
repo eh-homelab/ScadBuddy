@@ -116,11 +116,22 @@ describe('madeAgain', () => {
         'scratchpad/check/modules.txt',
         'scratchpad/check/github.com/a/b/b.go',
         'scratchpad/notes/modules.txt',
+        'scratchpad/mine/modules.txt',
+        'scratchpad/mine/my.project/a.txt',
+        'scratchpad/mine/todo.txt',
         'scratchpad/repo/.git/HEAD',
         'scratchpad/repo/vendor/modules.txt',
         'scratchpad/repo/vendor/github.com/a/b/patched.go',
       ),
-    ).toEqual(['scratchpad/notes/modules.txt', 'scratchpad/repo/.git/HEAD', 'scratchpad/repo/vendor/modules.txt', 'scratchpad/repo/vendor/github.com/a/b/patched.go'])
+    ).toEqual([
+      'scratchpad/notes/modules.txt',
+      'scratchpad/mine/modules.txt',
+      'scratchpad/mine/my.project/a.txt',
+      'scratchpad/mine/todo.txt',
+      'scratchpad/repo/.git/HEAD',
+      'scratchpad/repo/vendor/modules.txt',
+      'scratchpad/repo/vendor/github.com/a/b/patched.go',
+    ])
   })
 
   it("keeps a person's uploads, but for node_modules", () => {

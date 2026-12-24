@@ -100,10 +100,10 @@ func isGoVendor(dir string, entries []os.DirEntry) bool {
 	return false
 }
 
-// isMadeAgain is madeAgain of a dir that is not read yet.
-func isMadeAgain(dir string) bool {
+// isMadeAgain is madeAgain of a dir that is not read yet, or, in no checkout, isGoVendor.
+func isMadeAgain(dir string, inCheckout bool) bool {
 	entries, err := os.ReadDir(dir)
-	return err == nil && madeAgain(dir, entries)
+	return err == nil && (madeAgain(dir, entries) || !inCheckout && isGoVendor(dir, entries))
 }
 
 // fileStamp says a file did not change.
@@ -142,7 +142,7 @@ func (c *checkout) hasAll(dir, rel string) bool {
 			return err
 		}
 		if e.IsDir() {
-			if slices.Contains(packageDirs, e.Name()) || isMadeAgain(path) {
+			if slices.Contains(packageDirs, e.Name()) || isMadeAgain(path, true) {
 				return fs.SkipDir
 			}
 			return nil

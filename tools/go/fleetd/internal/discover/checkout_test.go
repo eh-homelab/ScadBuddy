@@ -246,7 +246,13 @@ func TestScanLeavesOutAGoVendorDirOutsideACheckout(t *testing.T) {
 	if got := listed(s, "scratchpad"); got != want {
 		t.Fatalf("listed %q, want %q", got, want)
 	}
-	// Nor does one in the scratchpad itself hide the session's files.
+	// Nor does one below the deepest dir of the walk count as a file core cannot take.
+	vendor(filepath.Join(pad, "1/2/3/4/5/6/7/8", "check"))
+	listed(s, "scratchpad")
+	if n := s.unsendable[sessionLive]; n != 0 {
+		t.Fatalf("%d unsendable with a deep vendor dir", n)
+	}
+	// One in the scratchpad itself does not hide the session's files.
 	vendor(pad)
 	if got := listed(s, "scratchpad"); !strings.Contains(got, "copy/main.go") {
 		t.Fatalf("listed %q with a vendor dir at the top", got)
