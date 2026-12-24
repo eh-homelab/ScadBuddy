@@ -273,10 +273,7 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 		// pgx's parse errors can quote the DSN: say which variable, not what it holds.
 		return errors.New("SCADBUDDY_DATABASE_URL is not a Postgres URL")
 	}
-	config.MaxConns = poolMax
-	config.MaxConnIdleTime = time.Minute
-	config.ConnConfig.ConnectTimeout = 5 * time.Second
-	config.ConnConfig.RuntimeParams["application_name"] = "scadbuddy-core"
+	configurePool(config)
 	if tel.Tracer() != nil || tel.Meter() != nil {
 		config.ConnConfig.Tracer = pgxtrace.New(tel.Tracer(), tel.Meter())
 	}
@@ -642,6 +639,19 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 		}
 		tel.Shutdown(drain)
 	})
+}
+
+// configurePool sets what every connection of core's pool runs with. JIT is off: core's
+// queries are short reads and writes, and Postgres compiles a query by its estimated cost,
+// not its size. The library search's estimate is far above jit_above_cost, so each search
+// spent most of its time compiling (#11571), and a compile does not stop for a cancelled
+// request: it held one of the poolMax connections until it was done.
+func configurePool(config *pgxpool.Config) {
+	config.MaxConns = poolMax
+	config.MaxConnIdleTime = time.Minute
+	config.ConnConfig.ConnectTimeout = 5 * time.Second
+	config.ConnConfig.RuntimeParams["application_name"] = "scadbuddy-core"
+	config.ConnConfig.RuntimeParams["jit"] = "off"
 }
 
 // namesArea says whether the comma-separated areas name area.
