@@ -2456,6 +2456,10 @@ each request). On any other backend it answers 409 `library_not_native`, and a c
 Python's name-only `GET /api/v1/print/library/search`, as it does on the 404 with no reason
 of a deployment without the area. Bambuddy's library keeps that name-only search.
 
+Core's connections run with `jit=off` (`main.go` `configurePool`, #11571): the search's estimated
+cost is far above Postgres' `jit_above_cost`, so each search was compiled for longer than it
+ran, and a compile does not stop when the browser drops the request.
+
 | Parameter | What |
 |---|---|
 | `q` | 1 to `QueryMax` characters, at most `WordsMax` words. The database lowers it, and it is cut at Python's separators (space, `_`, `-`, `.`, `(`, `)`, `[`, `]`). No word is a 422 |

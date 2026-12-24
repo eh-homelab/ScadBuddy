@@ -42,3 +42,15 @@ func TestTheLibrarySearchAreaRanksTheNativeLibrary(t *testing.T) {
 		t.Errorf("without the area: %d, not Python's", status)
 	}
 }
+
+// The library search was compiled before each run, for longer than it ran (#11571).
+func TestCorePoolRunsWithoutJIT(t *testing.T) {
+	pool := testdb.NewWith(t, configurePool)
+	var jit, app string
+	if err := pool.QueryRow(t.Context(), `SELECT current_setting('jit'), current_setting('application_name')`).Scan(&jit, &app); err != nil {
+		t.Fatal(err)
+	}
+	if jit != "off" || app != "scadbuddy-core" {
+		t.Fatalf("jit %q, application_name %q", jit, app)
+	}
+}
