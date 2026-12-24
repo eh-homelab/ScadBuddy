@@ -316,8 +316,9 @@ func TestGitHubWriter(t *testing.T) {
 	}
 }
 
-// TestNoCoreImports: sbfleet and the binary reach core only over HTTP. The one other module
-// of the repo they use is telemetry, the OpenTelemetry setup every Go module shares.
+// TestNoCoreImports: sbfleet and the binary reach core only over HTTP. The other modules of the
+// repo they use are telemetry, the OpenTelemetry setup every Go module shares, and claudecreds,
+// whose reading of a usage limit's text ghrotate uses.
 func TestNoCoreImports(t *testing.T) {
 	out, err := exec.Command("go", "list", "-deps", "./...").CombinedOutput()
 	if err != nil {
@@ -330,7 +331,7 @@ func TestNoCoreImports(t *testing.T) {
 			continue
 		}
 		mod, _, _ := strings.Cut(rest, "/")
-		if mod != "fleet" && mod != "fleetchat" && mod != "telemetry" {
+		if mod != "fleet" && mod != "fleetchat" && mod != "telemetry" && mod != "claudecreds" {
 			t.Errorf("fleet depends on %s", pkg)
 		}
 	}

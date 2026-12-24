@@ -37,8 +37,9 @@ const (
 type Proof string
 
 const (
-	// ProofKubernetes is a projected ServiceAccount token (ServiceAccount scadbuddy-fleet,
-	// audience scadbuddy), read again before each exchange: the kubelet rotates it.
+	// ProofKubernetes is a projected ServiceAccount token (ServiceAccount scadbuddy-fleet, or
+	// scadbuddy-fleet-rotator for the secret worker; audience scadbuddy), read again before each
+	// exchange: the kubelet rotates it.
 	ProofKubernetes Proof = "urn:ietf:params:oauth:token-type:jwt"
 	// ProofBootstrap is a random secret of at least 32 characters (compose, a laptop),
 	// whose hash the API holds as the file "fleet" in SCADBUDDY_SERVICE_BOOTSTRAP_DIR.
@@ -47,7 +48,8 @@ const (
 
 var credentialPattern = regexp.MustCompile(`^sbsvc_[0-9a-f]{16}\.[A-Za-z0-9_-]{43}$`)
 
-// Exchange holds the `fleet` service credential. It exchanges the proof at core's
+// Exchange holds a service credential: `fleet`'s, or with As another caller's (the secret
+// worker's `fleet-rotator`). It exchanges the proof at core's
 // POST /api/v1/auth/service-token, renews at half-life, and exchanges again when a
 // request is refused with the credential (Invalidate). Pass Token to NewStore and NewBus
 // and Invalidate to them with OnUnauthorized. It never logs the proof or the credential.

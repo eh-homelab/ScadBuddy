@@ -276,6 +276,22 @@ func notInstalled(err error) error {
 	return err
 }
 
+// Final is whether err says that GitHub refused a call for good: a 4xx answer other than a time-out
+// or a rate limit. A call that got no answer or a 5xx one can pass when it is sent again.
+func Final(err error) bool {
+	var refused *statusError
+	if !errors.As(err, &refused) || refused.status < 400 || refused.status >= 500 {
+		return false
+	}
+	switch refused.status {
+	case http.StatusRequestTimeout, http.StatusTooManyRequests:
+		return false
+	case http.StatusForbidden:
+		return !strings.Contains(strings.ToLower(refused.msg), "rate limit")
+	}
+	return true
+}
+
 // UpdatedAt reads when the target's secret was last written. A secret that does not exist
 // is ErrNotFound.
 func (w *Writer) UpdatedAt(ctx context.Context, t Target) (time.Time, error) {
@@ -298,22 +314,28 @@ func (w *Writer) UpdatedAt(ctx context.Context, t Target) (time.Time, error) {
 	return s.UpdatedAt, nil
 }
 
-// installationToken mints a token for this one call: only the secrets permission the
-// target needs, at level ("read" or "write"), and for a repository target only that
-// repository. An organisation permission grants no repository's contents, so an
+// installationToken mints a token for one call on the target's secret: only the secrets
+// permission the target needs, at level ("read" or "write"), and for a repository target only
+// that repository. An organisation permission grants no repository's contents, so an
 // organisation target's token names no repository.
-// https://docs.github.com/en/rest/apps/apps#create-an-installation-access-token-for-an-app
 func (w *Writer) installationToken(ctx context.Context, t Target, level string) (string, error) {
+	if t.org() {
+		return w.mint(ctx, "", map[string]string{"organization_secrets": level})
+	}
+	return w.mint(ctx, t.Repo, map[string]string{"secrets": level})
+}
+
+// mint mints an installation token that holds the permissions asked for and no other, for repo
+// alone, or for no repository when repo is empty.
+// https://docs.github.com/en/rest/apps/apps#create-an-installation-access-token-for-an-app
+func (w *Writer) mint(ctx context.Context, repo string, asked map[string]string) (string, error) {
 	jwt, err := w.appJWT()
 	if err != nil {
 		return "", err
 	}
-	body := map[string]any{}
-	if t.org() {
-		body["permissions"] = map[string]string{"organization_secrets": level}
-	} else {
-		body["permissions"] = map[string]string{"secrets": level}
-		body["repositories"] = []string{t.Repo}
+	body := map[string]any{"permissions": asked}
+	if repo != "" {
+		body["repositories"] = []string{repo}
 	}
 	var answer struct {
 		Token        string            `json:"token"`
@@ -330,24 +352,16 @@ func (w *Writer) installationToken(ctx context.Context, t Target, level string) 
 		return "", errors.New("ghsecrets: GitHub's token answer has no token")
 	}
 	// Refuse a token that holds more than was asked (GitHub can add metadata at read).
-	asked := "secrets"
-	if t.org() {
-		asked = "organization_secrets"
-	}
 	for p, l := range answer.Permissions {
-		switch {
-		case p == "metadata" && l == "read":
-		case p == asked && l == level:
-		default:
+		if asked[p] != l && (p != "metadata" || l != "read") {
 			return "", fmt.Errorf("ghsecrets: GitHub's token holds the permission %q at %q, which was not asked for", p, l)
 		}
 	}
-	if !t.org() && (len(answer.Repositories) != 1 || !strings.EqualFold(answer.Repositories[0].Name, t.Repo)) {
+	if repo != "" && (len(answer.Repositories) != 1 || !strings.EqualFold(answer.Repositories[0].Name, repo)) {
 		return "", fmt.Errorf("ghsecrets: GitHub's token names %d repositories, not only the one asked for", len(answer.Repositories))
 	}
-	// An organisation token was asked for no repository; one scoped to repositories is
-	// not the token asked for.
-	if t.org() && len(answer.Repositories) > 0 {
+	// A token asked for no repository; one scoped to repositories is not the token asked for.
+	if repo == "" && len(answer.Repositories) > 0 {
 		return "", fmt.Errorf("ghsecrets: GitHub's organisation token names %d repositories, but none was asked for", len(answer.Repositories))
 	}
 	return answer.Token, nil
@@ -379,17 +393,24 @@ func (w *Writer) appJWT() (string, error) {
 // names the method, the path and the status, and GitHub's message; never a header or a
 // body that was sent.
 func (w *Writer) do(ctx context.Context, bearer, method, path string, in, out any, ok ...int) error {
+	_, err := w.send(ctx, bearer, method, path, "", in, out, ok...)
+	return err
+}
+
+// send is do, with If-None-Match when etag is not empty. It answers the answer's ETag; a 304 is
+// ErrNotModified.
+func (w *Writer) send(ctx context.Context, bearer, method, path, etag string, in, out any, ok ...int) (string, error) {
 	var body io.Reader
 	if in != nil {
 		data, err := json.Marshal(in)
 		if err != nil {
-			return err
+			return "", err
 		}
 		body = bytes.NewReader(data)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, w.cfg.BaseURL+path, body)
 	if err != nil {
-		return fmt.Errorf("ghsecrets: %s %s: %w", method, path, err)
+		return "", fmt.Errorf("ghsecrets: %s %s: %w", method, path, err)
 	}
 	req.Header.Set("Authorization", "Bearer "+bearer)
 	req.Header.Set("Accept", "application/vnd.github+json")
@@ -397,26 +418,32 @@ func (w *Writer) do(ctx context.Context, bearer, method, path string, in, out an
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	if etag != "" {
+		req.Header.Set("If-None-Match", etag)
+	}
 	resp, err := w.http.Do(req)
 	if err != nil {
 		// A *url.Error names the URL only; the request's headers stay out of it.
-		return fmt.Errorf("ghsecrets: %w", err)
+		return "", fmt.Errorf("ghsecrets: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer))
 	if err != nil {
-		return fmt.Errorf("ghsecrets: %s %s: read the answer: %w", method, path, err)
+		return "", fmt.Errorf("ghsecrets: %s %s: read the answer: %w", method, path, err)
 	}
 	for _, code := range ok {
 		if resp.StatusCode == code {
 			if out == nil {
-				return nil
+				return resp.Header.Get("ETag"), nil
 			}
 			if err := json.Unmarshal(data, out); err != nil {
-				return fmt.Errorf("ghsecrets: %s %s: the answer is not the JSON expected", method, path)
+				return "", fmt.Errorf("ghsecrets: %s %s: the answer is not the JSON expected", method, path)
 			}
-			return nil
+			return resp.Header.Get("ETag"), nil
 		}
+	}
+	if resp.StatusCode == http.StatusNotModified && etag != "" {
+		return etag, ErrNotModified
 	}
 	var problem struct {
 		Message string `json:"message"`
@@ -433,7 +460,7 @@ func (w *Writer) do(ctx context.Context, bearer, method, path string, in, out an
 	}
 	err = &statusError{resp.StatusCode, fmt.Sprintf("ghsecrets: %s %s: GitHub answered %d %q", method, path, resp.StatusCode, msg)}
 	if resp.StatusCode == http.StatusNotFound {
-		return errors.Join(ErrNotFound, err)
+		return "", errors.Join(ErrNotFound, err)
 	}
-	return err
+	return "", err
 }

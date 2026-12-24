@@ -58,6 +58,10 @@ type Revealed struct {
 // holds a usable one.
 var ErrNotWanted = errors.New("the target wants no credential")
 
+// ErrNotTheRotators says that a run's job started before the rotator first set the secret, so its
+// limit is of a credential that is not the pool's.
+var ErrNotTheRotators = errors.New("the job read a value that the rotator had not set")
+
 // ErrNotClaimed says that this worker's claim of a target ended.
 var ErrNotClaimed = errors.New("the target's claim is not this worker's")
 
@@ -86,6 +90,8 @@ func (t *Targets) call(ctx context.Context, method, route string, body map[strin
 			return errors.Join(ErrNotWanted, err)
 		case "not-claimed":
 			return errors.Join(ErrNotClaimed, err)
+		case "not-the-rotators":
+			return errors.Join(ErrNotTheRotators, err)
 		}
 	}
 	return err
@@ -135,6 +141,43 @@ func (t *Targets) Observed(ctx context.Context, id string, updatedAt *time.Time)
 // installation does not cover the target.
 func (t *Targets) Failed(ctx context.Context, id, message string, lost bool) (Target, error) {
 	return t.one(ctx, http.MethodPost, id, "failed", map[string]any{"error": message, "lost": lost})
+}
+
+// Attempt names one attempt of a GitHub Actions run of a target's workflows.
+type Attempt struct {
+	Repo   string `json:"repo"`
+	RunID  int64  `json:"run_id"`
+	Number int    `json:"run_attempt"`
+}
+
+func (a Attempt) body() map[string]any {
+	return map[string]any{"repo": a.Repo, "run_id": a.RunID, "run_attempt": a.Number}
+}
+
+// Limited tells core that a run failed on a usage limit that ends at resetAt, in a job that started
+// at startedAt. Core cools the credential that the job read, and answers the target.
+func (t *Targets) Limited(ctx context.Context, id string, a Attempt, startedAt, resetAt time.Time) (Target, error) {
+	body := a.body()
+	body["started_at"], body["reset_at"] = startedAt.UTC().Format(time.RFC3339), resetAt.UTC().Format(time.RFC3339)
+	return t.one(ctx, http.MethodPost, id, "runs", body)
+}
+
+// Reruns asks core which runs to re-run now, each let go once, and which re-runs to look at.
+func (t *Targets) Reruns(ctx context.Context, id string) (rerun, check []Attempt, err error) {
+	var out struct {
+		Rerun []Attempt `json:"rerun"`
+		Check []Attempt `json:"check"`
+	}
+	err = t.call(ctx, http.MethodPost, "/"+url.PathEscape(id)+"/reruns", map[string]any{}, &out)
+	return out.Rerun, out.Check, err
+}
+
+// RanAgain tells core what the re-run of an attempt came to: passed, failed, limited, superseded or
+// refused, or unsent when the call failed on the way, so that core lets the attempt go again.
+func (t *Targets) RanAgain(ctx context.Context, id string, a Attempt, outcome string) error {
+	body := a.body()
+	body["outcome"] = outcome
+	return t.call(ctx, http.MethodPut, "/"+url.PathEscape(id)+"/runs", body, nil)
 }
 
 // Installation tells core that the GitHub App lost or gained repos of owner, or with repos nil the

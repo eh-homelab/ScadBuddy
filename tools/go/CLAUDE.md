@@ -56,7 +56,7 @@ CI sets `SCADBUDDY_TEST_POSTGRES_REQUIRED`). The Go toolchain is pinned in these
   App's Actions secret writer, #8012: a token scoped to each write, a sealed-box `PUT`, and
   the secret's `updated_at`; it imports nothing else from this
   repo, so fleetd can reuse it), `ghrotate` (the GitHub secret worker, #8194: the same binary as
-  its own process, chosen by `FLEETCHAT_ROTATOR_TOKEN_FILE`, the only holder of the App's key), `ghwebhook` (the App's webhook receiver at
+  its own process, chosen by `FLEETCHAT_ROTATOR_TOKEN_FILE` or `FLEETCHAT_ROTATOR_CREDENTIAL_FILE`, the only holder of the App's key; it also re-runs the workflow runs that failed on a usage limit, #8013), `ghwebhook` (the App's webhook receiver at
   `/github/webhook`, #8014: POST only, `X-Hub-Signature-256` first, installation events
   logged, counted and told to core) and the server binary (`/mcp`, `/api/sessions`, `/api/rotations`, `/api/continue`, `/api/channels`, `/api/messages`, `/healthz`, `FLEETCHAT_*` settings;
   README there).

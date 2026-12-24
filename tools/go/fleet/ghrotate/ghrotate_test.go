@@ -35,6 +35,16 @@ type rig struct {
 	failed             string
 	lost               bool
 	overwriteOnObserve bool
+
+	// runs is what GitHub lists as failed, and ran the runs it reads one by one.
+	runs               []ghsecrets.Run
+	ran                map[int64]ghsecrets.Run
+	failures           map[int64][]ghsecrets.Failure
+	runsErr, jobsErr   error
+	limitErr, rerunErr error
+	readRunErr         error
+	again, check       []sbfleet.Attempt
+	resets             time.Time
 }
 
 func ptr[T any](v T) *T { return &v }
@@ -119,7 +129,60 @@ func (c *fakeCore) Failed(_ context.Context, id, message string, lost bool) (sbf
 	return c.target, nil
 }
 
+func (c *fakeCore) Limited(_ context.Context, id string, a sbfleet.Attempt, started, reset time.Time) (sbfleet.Target, error) {
+	(*rig)(c).call("limited %s %d/%d %s", id, a.RunID, a.Number, started.Format(time.TimeOnly))
+	c.resets = reset
+	if c.limitErr == nil {
+		c.target.GitHub.Wants = ptr("credential-cooling-down")
+	}
+	return c.target, c.limitErr
+}
+
+func (c *fakeCore) Reruns(context.Context, string) (rerun, check []sbfleet.Attempt, err error) {
+	rerun, check, c.again = c.again, c.check, nil
+	return rerun, check, c.coreErr
+}
+
+func (c *fakeCore) RanAgain(_ context.Context, id string, a sbfleet.Attempt, outcome string) error {
+	(*rig)(c).call("%s %s %d/%d", outcome, id, a.RunID, a.Number)
+	c.check = nil
+	return nil
+}
+
 type fakeGitHub rig
+
+func (g *fakeGitHub) FailedRuns(_ context.Context, owner, repo, file, etag string) ([]ghsecrets.Run, string, error) {
+	if g.runsErr != nil {
+		return nil, "", g.runsErr
+	}
+	now := fmt.Sprint(g.runs)
+	if etag == now {
+		return nil, etag, ghsecrets.ErrNotModified
+	}
+	(*rig)(g).call("list %s/%s %s", owner, repo, file)
+	return g.runs, now, nil
+}
+
+func (g *fakeGitHub) ReadRun(_ context.Context, _, _ string, id int64) (ghsecrets.Run, error) {
+	if g.readRunErr != nil {
+		return ghsecrets.Run{}, g.readRunErr
+	}
+	run, ok := g.ran[id]
+	if !ok {
+		return run, ghsecrets.ErrNotFound
+	}
+	return run, nil
+}
+
+func (g *fakeGitHub) Failures(_ context.Context, r ghsecrets.Run) ([]ghsecrets.Failure, error) {
+	(*rig)(g).call("errors of %d/%d", r.ID, r.Attempt)
+	return g.failures[r.ID], g.jobsErr
+}
+
+func (g *fakeGitHub) Rerun(_ context.Context, r ghsecrets.Run) error {
+	(*rig)(g).call("rerun %d/%d", r.ID, r.Attempt)
+	return g.rerunErr
+}
 
 func (g *fakeGitHub) Set(_ context.Context, t ghsecrets.Target, value []byte) error {
 	(*rig)(g).call("set %s", t)
