@@ -20,11 +20,11 @@ async function withNfc(page: Page) {
       const records = url ? [{ recordType: 'url', data: new DataView(new TextEncoder().encode(url).buffer) }] : []
       for (const reader of readers) reader.dispatchEvent(Object.assign(new Event('reading'), { serialNumber, message: { records } }))
     }
-    Object.assign(window, { NDEFReader: Reader, tapTag })
+    Object.assign(globalThis, { NDEFReader: Reader, tapTag })
   })
 }
 const tap = (page: Page, serial: string, url?: string) =>
-  page.evaluate(([s, u]) => (window as unknown as { tapTag: (s: string, u?: string) => void }).tapTag(s!, u), [serial, url])
+  page.evaluate(([s, u]) => (globalThis as unknown as { tapTag: (s: string, u?: string) => void }).tapTag(s!, u), [serial, url])
 
 test('the log opens the spool, its type and its place, and is there after Back', async ({ page }) => {
   await withNfc(page)

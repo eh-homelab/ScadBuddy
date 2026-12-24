@@ -38,7 +38,7 @@ const ICON: Record<Exclude<Resolved['kind'], 'spool'>, LucideIcon> = {
  * `spool` is the row when the read answered it; a code names only the id, so the row is read here.
  */
 export function SpoolChips({ id, label, spool }: { id: string; label: string; spool?: Spool | null }) {
-  const read = useAsync(() => (spool ? Promise.resolve(spool) : getSpool(id)), [id, spool])
+  const read = useAsync(() => (spool ? Promise.resolve(spool) : getSpool(id)), [id, !spool])
   const row = spool ?? read.data
   const rgba = row?.effective?.rgba ?? row?.rgba
   const filament = [row?.names?.brand, row?.names?.material, row?.names?.subtype].filter(Boolean).join(' ')
