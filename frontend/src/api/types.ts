@@ -932,12 +932,14 @@ export interface ImageSettings {
 }
 
 /**
- * The longest automatic Hindsight recall query, in characters (`GET/PUT
- * /api/v1/ai/settings/memory`, agent `src/routes/memorySettings.ts`): the Claude Code
- * Hindsight plugin's `recallMaxQueryChars`. `0` sends the whole query; `default` and `max`
- * come from the agent, and the PUT sends `recall_max_query_chars` only.
+ * The automatic Hindsight recall (`GET/PUT /api/v1/ai/settings/memory`, agent
+ * `src/routes/memorySettings.ts`). `recall_enabled` is whether memories are added to a
+ * message at all (#11559); `recall_max_query_chars` is the longest recall query, the Claude
+ * Code Hindsight plugin's `recallMaxQueryChars`, and `0` sends the whole query. `default` and
+ * `max` come from the agent; the PUT sends one or both of the other two.
  */
 export interface MemorySettings {
+  recall_enabled: boolean
   recall_max_query_chars: number
   default: number
   max: number

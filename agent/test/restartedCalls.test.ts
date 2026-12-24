@@ -307,6 +307,7 @@ function assembly(sessionStore: SessionStore): AssembledTurn {
       servedBuiltins: [],
       backgroundTasks: false,
       recallMaxQueryChars: null,
+      recallEnabled: null,
       transientRetries: null,
     },
     slot: createTurnSlot(),
