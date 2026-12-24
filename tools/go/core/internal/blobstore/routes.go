@@ -132,7 +132,7 @@ const (
 var FleetKinds = map[string]int64{TranscriptKind: TranscriptChunkMax, FileKind: FileMax}
 
 // ShellKind is a part of a recorded shell (#11495, internal/fleet/shell_record.go), whole lines of
-// asciicast v3, which core stores itself (PutNamed) at fleet/shells/<shell>/<offset>-<size>.cast.
+// asciicast v3, which core stores itself (PutNamed) at fleet/shells/<shell>/<offset>-<size>-<sha>.cast.
 const ShellKind = "fleet_shell"
 
 // ShellPartMax is the most bytes one part holds, as a transcript chunk.

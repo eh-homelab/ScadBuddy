@@ -1,7 +1,7 @@
 -- A machine's recorded shells (#11495, tools/go/core/internal/fleet/shell.go): a shell or a command
 -- that a person opened on a fleet machine from the Fleet page, which fleetd runs in tmux and
 -- records. The recording's bytes are blobs of kind fleet_shell at
--- fleet/shells/<id>/<offset>-<size>.cast, never rows. machine_id has no foreign key: a machine a person
+-- fleet/shells/<id>/<offset>-<size>-<sha>.cast, never rows. machine_id has no foreign key: a machine a person
 -- forgets leaves its recordings to the person who opened them and to the retention.
 CREATE TABLE fleet_shells (
   id uuid PRIMARY KEY,

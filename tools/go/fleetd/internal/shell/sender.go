@@ -12,7 +12,7 @@ import (
 
 const (
 	// chunkMax is the most bytes of a recording one request carries, unless one event is longer.
-	// Core takes up to its shellChunkMax (tools/go/core/internal/fleet/shell_record.go), which one
+	// Core takes up to its shellTextMax (tools/go/core/internal/fleet/shell_record.go), which one
 	// read of the PTY (readSize) never passes however it is escaped.
 	chunkMax = 256 << 10
 	// flushAfter is how long the first new byte waits for more before it is sent.
@@ -117,8 +117,9 @@ type clock struct {
 
 // send streams the recording to core until ended gives how the shell ended and core has the rest,
 // or endFor has passed since, or core refuses it for good. stop is called once core says that a
-// person stopped the shell. screen is the terminal as it is now (cast.resume).
-func send(ctx context.Context, core Core, c *cast, clk clock, ended <-chan End, stop func(), screen func() []byte) {
+// person stopped the shell. refused is called when core refuses the recording of a shell that still
+// runs: nobody could read or stop it from then on, so the caller ends it. screen is the terminal as it is now (cast.resume).
+func send(ctx context.Context, core Core, c *cast, clk clock, ended <-chan End, stop, refused func(), screen func() []byte) {
 	var (
 		end      *End
 		deadline <-chan time.Time
@@ -171,6 +172,9 @@ func send(ctx context.Context, core Core, c *cast, clk clock, ended <-chan End, 
 		case err == nil:
 		case forGood(err):
 			c.giveUp()
+			if end == nil {
+				refused()
+			}
 			return
 		default:
 			wait, retry = retry, min(retry*2, retryMax)

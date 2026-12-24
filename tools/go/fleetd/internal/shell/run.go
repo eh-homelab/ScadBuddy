@@ -68,10 +68,14 @@ func Run(ctx context.Context, o Options) (int, error) {
 	var stopOnce sync.Once
 	var stopped, hungUp = make(chan struct{}), make(chan struct{})
 	stop := func() { stopOnce.Do(func() { close(stopped) }) }
+	refused := func() {
+		fmt.Fprint(o.Out, "\r\nfleetd: ScadBuddy no longer takes this shell's recording, so the shell ends\r\n")
+		stop()
+	}
 	ended := make(chan End, 1)
 	var sending sync.WaitGroup
 	sending.Go(func() {
-		send(ctx, o.Core, c, clock{time.Now, time.After}, ended, stop, func() []byte { return screen(ctx, o) })
+		send(ctx, o.Core, c, clock{time.Now, time.After}, ended, stop, refused, func() []byte { return screen(ctx, o) })
 	})
 
 	tty, err := pty.StartWithSize(cmd, &pty.Winsize{Cols: uint16(size.Cols), Rows: uint16(size.Rows)})

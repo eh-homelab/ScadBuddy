@@ -743,8 +743,9 @@ its own that a stop, restart or update of `fleetd run` does not touch:
    asciicast v3, and sends what is new to core about every second. Nothing goes to the disk. While
    core is away, up to 16 MiB waits in memory; past that, output is left out of the recording (the
    shell itself never waits), and a marker says how much. The end is tried for 2 minutes.
-4. It ends the process when a person asks core to stop the shell, or tmux closes the pane: SIGHUP
-   and SIGTERM to its process group, then SIGKILL after 5 seconds.
+4. It ends the process when a person asks core to stop the shell, tmux closes the pane, or core
+   refuses the recording for good (such as for a shell deleted while the machine slept), since
+   nobody could read or stop it from then on: SIGHUP and SIGTERM to its process group, then SIGKILL after 5 seconds.
 
 `--no-tmux` refuses shells. No log line holds a command, output or input.
 
