@@ -16,7 +16,7 @@ import (
 // sweep deleted, with no upload since, by id after `after`. fleetd sends no file of one of them
 // again while the session has ended. The list is empty while both limits are off (Limits.Off):
 // uploads are then kept forever, so fleetd sends what a sweep deleted earlier again. The
-// machine's token or proof must own the machine.
+// machine's token must own the machine.
 func SweptRoutes(pool *pgxpool.Pool) []crud.Route {
 	return []crud.Route{{Method: "GET", Path: "/machines/{machine_id}/swept-sessions",
 		Handle: func(r *http.Request, p crud.Params) (any, error) { return swept(r, p, pool) }}}

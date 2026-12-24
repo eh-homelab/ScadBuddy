@@ -31,6 +31,8 @@ from scadbuddy.store.content_models import BlobMissingError, BlobScope
 from scadbuddy.store.s3 import (
     CONNECT_BACKOFF,
     KEEPALIVE_S,
+    PARTS_AT_ONCE,
+    PARTS_IN_FLIGHT,
     STAGED_PUT_HEADERS,
     S3ContentBackend,
     connect_failed,
@@ -206,6 +208,104 @@ async def test_a_file_over_the_multipart_threshold_round_trips(
         await backend.aclose()
 
 
+def _part_calls(
+    client: Any, monkeypatch: pytest.MonkeyPatch, *, delay: dict[int, float] | None = None
+) -> list[int]:
+    """Watch ``client``'s part uploads: how many were in flight as each began. ``delay`` holds
+    a part number's upload back."""
+    upload_part = client.upload_part
+    in_flight = 0
+    seen: list[int] = []
+
+    async def watched(**kwargs: Any) -> Any:
+        nonlocal in_flight
+        in_flight += 1
+        seen.append(in_flight)
+        try:
+            await asyncio.sleep((delay or {}).get(kwargs["PartNumber"], 0.05))
+            return await upload_part(**kwargs)
+        finally:
+            in_flight -= 1
+
+    monkeypatch.setattr(client, "upload_part", watched)
+    return seen
+
+
+@pytest.mark.parametrize("as_bytes", [False, True])
+async def test_parts_go_up_together_and_land_in_order(
+    s3: S3Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, as_bytes: bool
+) -> None:
+    """#11639: one slow connection holds back one part, not the file."""
+    backend = S3ContentBackend(s3, multipart_threshold=5 << 20, part_size=5 << 20)
+    data = os.urandom((21 << 20) + 7)
+    f = tmp_path / "big"
+    f.write_bytes(data)
+    try:
+        # The first part is the last to end, so the parts finish out of order.
+        seen = _part_calls(await backend.client(), monkeypatch, delay={1: 0.4})
+        with f.open("rb") as fh:
+            key = await backend.upload("piece", data if as_bytes else fh, name="p", scope=SCOPE)
+        assert len(seen) == 5
+        assert max(seen) == PARTS_AT_ONCE
+        assert b"".join([c async for c in backend.download(key)]) == data
+    finally:
+        await backend.aclose()
+
+
+async def test_uploads_together_hold_a_bounded_number_of_parts(
+    s3: S3Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend = S3ContentBackend(s3, multipart_threshold=5 << 20, part_size=5 << 20)
+    try:
+        client: Any = await backend.client()
+        seen = _part_calls(client, monkeypatch)
+        await asyncio.gather(
+            *(
+                backend.upload("piece", os.urandom(16 << 20), name=f"p{n}", scope=SCOPE)
+                for n in range(3)
+            )
+        )
+        assert len(seen) == 12
+        assert max(seen) == PARTS_IN_FLIGHT
+        # Room is left for the store's other requests.
+        assert client.meta.config.max_pool_connections > PARTS_IN_FLIGHT
+    finally:
+        await backend.aclose()
+
+
+async def test_no_part_is_still_being_sent_when_a_failed_upload_is_aborted(
+    s3: S3Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A part that lands after the abort would be kept, and billed, with no upload to end."""
+    backend = S3ContentBackend(s3, multipart_threshold=5 << 20, part_size=5 << 20)
+    client: Any = await backend.client()
+    abort = client.abort_multipart_upload
+    sending: set[int] = set()
+    at_abort: list[set[int]] = []
+
+    async def part(**kwargs: Any) -> Any:
+        number = kwargs["PartNumber"]
+        sending.add(number)
+        try:
+            await asyncio.sleep(0.05 if number == 2 else 30)
+            raise RuntimeError("part lost")
+        finally:
+            sending.discard(number)
+
+    async def aborted(**kwargs: Any) -> Any:
+        at_abort.append(set(sending))
+        return await abort(**kwargs)
+
+    monkeypatch.setattr(client, "upload_part", part)
+    monkeypatch.setattr(client, "abort_multipart_upload", aborted)
+    try:
+        with pytest.raises(RuntimeError, match="part lost"):
+            await backend.upload("piece", os.urandom(16 << 20), name="p", scope=SCOPE)
+        assert at_abort == [set()]
+    finally:
+        await backend.aclose()
+
+
 async def test_a_small_file_round_trips(s3: S3Settings, tmp_path: Path) -> None:
     backend = S3ContentBackend(s3)
     f = tmp_path / "small"
@@ -262,7 +362,7 @@ async def _failing_multipart(
     f.write_bytes(os.urandom(11 << 20))
     with f.open("rb") as fh, pytest.raises(RuntimeError, match="part lost"):
         await backend.upload("piece", fh, name="piece.zip", scope=SCOPE)
-    assert calls == 2
+    assert calls >= 2  # the parts are sent together, so the third may have gone too
     return backend
 
 

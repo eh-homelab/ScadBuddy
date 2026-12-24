@@ -407,8 +407,8 @@ settings and the webhook secret.
 | `-github-app-key-file` | `FLEETCHAT_GITHUB_APP_KEY_FILE` | required: the App's private key (PEM), read once, at start |
 | `-github-api-url` | `FLEETCHAT_GITHUB_API_URL` | `https://api.github.com` (another one is for tests) |
 
-There is no bootstrap setting: a `fleet-rotator` bootstrap proof names a machine, and core refuses
-the GitHub targets to a credential that names one.
+There is no bootstrap setting: the API mints a `fleet-rotator` credential for the worker's
+ServiceAccount alone (`backend/scadbuddy/auth/exchange.py` `CLUSTER_ONLY_CALLERS`).
 
 ## Deploying
 

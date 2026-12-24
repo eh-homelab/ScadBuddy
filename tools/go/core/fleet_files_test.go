@@ -58,12 +58,10 @@ func newFilesAPIIn(t *testing.T, areas string) *filesAPI {
 	bucket := &objects{kept: map[string][]byte{}}
 	store := httptest.NewServer(bucket)
 	t.Cleanup(store.Close)
-	bootstrap := t.TempDir()
 	env := map[string]string{
 		"SCADBUDDY_STORE_BACKEND": "s3", "SCADBUDDY_STORE_S3_ENDPOINT": store.URL,
 		"SCADBUDDY_STORE_S3_BUCKET": "b", "SCADBUDDY_STORE_S3_PREFIX": "t",
 		"SCADBUDDY_STORE_S3_ACCESS_KEY_ID": "k", "SCADBUDDY_STORE_S3_SECRET_ACCESS_KEY": "s",
-		"SCADBUDDY_SERVICE_BOOTSTRAP_DIR": bootstrap,
 	}
 	lookupEnv := func(name string) (string, bool) { v, ok := env[name]; return v, ok }
 	router, err := newRouter(pool, http.NotFoundHandler(), keys, areas, "", callerPackages, nil, lookupEnv, nil,
@@ -73,7 +71,7 @@ func newFilesAPIIn(t *testing.T, areas string) *filesAPI {
 	}
 	server := httptest.NewServer(router)
 	t.Cleanup(server.Close)
-	a := &api{t: t, pool: pool, url: server.URL, bootstrap: bootstrap}
+	a := &api{t: t, pool: pool, url: server.URL}
 	a.token = a.credential("agent", "api", "crud.agent")
 	f := &filesAPI{api: a, bucket: bucket, session: uuid(), blobs: blobstore.New(pool, keys, lookupEnv, nil)}
 	f.fleetToken, _ = accessToken(a, "fleet")
@@ -354,9 +352,9 @@ func TestTheFleetTokenWritesAndNeverReads(t *testing.T) {
 		expect(t, got.status, 403)
 		expect(t, got.body["reason"], "out_of_scope")
 	}
-	// A proof writes too, and reads nothing either.
-	proof := rotatorCredential(f.api, "devbox")
-	expect(t, f.do("GET", filesBase+"/sessions", "", bearer(proof)).status, 403)
+	// Nor does the in-cluster worker's credential.
+	worker := f.credential("fleet-rotator", "crud.fleet-rotator")
+	expect(t, f.do("GET", filesBase+"/sessions", "", bearer(worker)).status, 403)
 }
 
 func TestOnlyThePersonAndThoseTheyGrantRead(t *testing.T) {
@@ -556,7 +554,7 @@ func TestAPersonListsTheEndedSessionsOfTheirMachines(t *testing.T) {
 	bob := signIn(f.api, "user:https://idp.example#bob")
 	expect(t, len(list("", bob)), 0)
 	expect(t, f.do("GET", base, "", bearer(f.fleetToken)).status, 403)
-	for _, bad := range []string{"?limit=0", "?limit=201", "?archived=maybe", "?machine_id=nope", "?q=%00", "?q=" + strings.Repeat("a+", 17)} {
+	for _, bad := range []string{"?limit=0", "?limit=201", "?archived=maybe", "?machine_id=nope", "?q=%00", "?q=%ff", "?q=" + strings.Repeat("a+", 17)} {
 		expect(t, f.do("GET", base+bad, "", cookie(f.cookie)).status, 422)
 	}
 
@@ -565,7 +563,8 @@ func TestAPersonListsTheEndedSessionsOfTheirMachines(t *testing.T) {
 	for _, q := range []string{older, strings.ToUpper(older[:8]), "older+devbox", "n-" + older[:4] + "+scadbuddy"} {
 		expect(t, strings.Join(list("?q="+q, f.cookie), " "), older)
 	}
-	expect(t, len(list("?q=devbox", f.cookie)), 2)
+	// The most recently seen first, whichever of them is archived.
+	expect(t, strings.Join(list("?q=devbox", f.cookie), " "), newer+" "+older)
 	expect(t, len(list("?q=devbox+nowhere", f.cookie)), 0)
 	expect(t, len(list("?q=%25", f.cookie)), 0)
 	expect(t, len(list("?archived=false&q="+older, f.cookie)), 0)

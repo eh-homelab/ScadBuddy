@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Link } from 'react-router'
 import { ApiError } from '../../api/client'
+import type { FleetTmux, TmuxCommand } from '../../api/fleetTmux'
 import { ENDED_MAX, type ArchiveMark, type EndedSession } from '../../api/fleetArchive'
 import { formatFullTime, timeAgo } from '../../lib/format'
 import { Button } from '../ui/button'
@@ -10,8 +11,10 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs'
 import { ArchiveControl } from './ArchiveControl'
 import { PushNote } from './PushNote'
 import { RefreshControl } from './RefreshControl'
+import { RestartControl } from './RestartControl'
+import { lastCommand } from './TmuxControls'
 import { ROW_ACTIONS } from './rowActions'
-import { placeOf } from './sessionList'
+import { isPiped, mayReopen, placeOf } from './sessionList'
 import { UploadsBadge } from './UploadsMark'
 import { SelectAll, SelectRow, type Picks } from './SelectRow'
 import { endedKey, endedKeys } from './bulk'
@@ -30,13 +33,25 @@ const LABELS = {
 
 /**
  * #11414 — the Fleet page's ended sessions, from core (the fleet server's list leaves them out):
- * the ones not archived or the archived ones, each with "Refresh" (`RefreshControl`) and "Archive" or
- * "Unarchive" (`ArchiveControl`), a badge when files of it are only on its machine (`UploadsBadge`, #11588), and on an archived one where its files are (`PushNote`, #11410). A line counts
+ * the ones not archived or the archived ones, each with "Restart" (`RestartControl`, #11598) where the person may
+ * command its machine, "Refresh" (`RefreshControl`) and "Archive" or
+ * "Unarchive" (`ArchiveControl`), a badge when files of it are only on its machine (`UploadsBadge`, #11588), and on an
+ * archived one where its files are (`PushNote`, #11410). A line counts
  * the archived ones whose files are late, in either view. The page holds the read (`useEndedSessions`),
  * because its bulk actions reach the rows ticked here too. While the page's search holds text, the
  * section lists the ended sessions that match it, archived or not (#11597). Core with no such route shows no section.
  */
-export function EndedSessions({ ended, picks }: { ended: Ended; picks: Picks }) {
+export function EndedSessions({
+  ended,
+  picks,
+  tmux,
+  onCommand,
+}: {
+  ended: Ended
+  picks: Picks
+  tmux: FleetTmux | undefined
+  onCommand: (command: TmuxCommand) => void
+}) {
   const { view, text, page, error, busy, limit, showMore, reload, refreshed } = ended
   const [said, setSaid] = useState('')
 
@@ -86,7 +101,7 @@ export function EndedSessions({ ended, picks }: { ended: Ended; picks: Picks }) 
           <SelectAll label={labels.all} keys={page.sessions.map(endedKey)} picks={picks} />
           <ul aria-label={labels.list} className="flex flex-col divide-y divide-line">
             {page.sessions.map((session) => (
-              <EndedRow key={endedKey(session)} session={session} picks={picks} onChanged={changed} onAsked={(asked) => refreshed([asked])} />
+              <EndedRow key={endedKey(session)} session={session} picks={picks} onChanged={changed} onAsked={(asked) => refreshed([asked])} tmux={tmux} onCommand={onCommand} />
             ))}
           </ul>
         </div>
@@ -139,9 +154,13 @@ function EndedRow({
   picks,
   onChanged,
   onAsked,
+  tmux,
+  onCommand,
 }: {
   session: EndedSession
   picks: Picks
+  tmux: FleetTmux | undefined
+  onCommand: (command: TmuxCommand) => void
   onChanged: (mark: ArchiveMark) => void
   onAsked: (asked: AskedPush) => void
 }) {
@@ -177,6 +196,19 @@ function EndedRow({
         </div>
       </div>
       <div role="group" aria-label={`Actions on session ${label}`} className={cn(ROW_ACTIONS, 'pl-5 lg:shrink-0 lg:justify-end lg:pl-0 phone:-ml-2 phone:pl-0')}>
+        {mayReopen(tmux, session.machine_id) && (
+          <RestartControl
+            label={label}
+            hostname={session.hostname}
+            sessionId={session.session_id}
+            machineId={session.machine_id}
+            live={false}
+            piped={isPiped(session)}
+            last={lastCommand(tmux, 'restart', session.session_id, session.machine_id)}
+            onCommand={onCommand}
+            terminal={`/fleet/sessions/${session.session_id}?tab=terminal`}
+          />
+        )}
         <RefreshControl sessionId={session.session_id} machineId={session.machine_id} hostname={session.hostname} onAsked={(machineId, push) => onAsked({ sessionId: session.session_id, machineId, push })} />
         <ArchiveControl sessionId={session.session_id} machineId={session.machine_id} hostname={session.hostname} archived={session.archived_at !== null} onChanged={onChanged} />
       </div>

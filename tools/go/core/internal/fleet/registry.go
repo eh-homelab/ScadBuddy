@@ -2,8 +2,8 @@ package fleet
 
 // The session registry (spec 2026-11-26-fleet-session-registry-and-rotator-design §6.3,
 // #7985): the machines that run Claude Code sessions, and where each session runs. Caller
-// `fleet-rotator` (the machine service) writes it, with a `fleet` access token (#8041) or a
-// machine's bootstrap proof (#8003); caller `fleet` (the chat server) reads it.
+// `fleet-rotator` (the machine service) writes it, with a `fleet` access token (#8041);
+// caller `fleet` (the chat server) reads it.
 // A read gives a credential's id, name, kind and last 4 characters, never its secret.
 
 import (
@@ -99,49 +99,33 @@ func remoteProblem(remote string) string {
 	return ""
 }
 
-// owner is who may write a machine's rows: a fleet access token's id (#8041), or the
-// machine of a credential's bootstrap proof (fleet-rotator.<machine>, #8003). Exactly one is
-// set; a credential that names no machine is a 403. principal is a token's person.
+// owner is who may write a machine's rows: a fleet access token (#8041), by its id, and that
+// token's person. A machine's row holds the token's id alone.
 type owner struct {
-	proof, token *string
-	principal    string
+	token     string
+	principal string
 }
 
+// ownerOf is the request's fleet token. A service credential names no machine: caller
+// fleet-rotator's is the in-cluster worker's (#8194), which writes none.
 func ownerOf(r *http.Request) (owner, error) {
 	if c := auth.CallerOf(r.Context()); c.Kind == auth.KindToken && c.TokenID != "" {
-		return owner{token: &c.TokenID, principal: c.Principal}, nil
-	}
-	if s := crud.ServiceOf(r); s != nil && s.Machine != "" {
-		return owner{proof: &s.Machine}, nil
+		return owner{token: c.TokenID, principal: c.Principal}, nil
 	}
 	return owner{}, httpx.WithReason(http.StatusForbidden,
 		"this credential names no machine: use the machine's fleet access token", "no-machine")
 }
 
-// MachineOwner is the request's machine credential, as a machine's row names its owner: a
-// bootstrap proof's machine or a fleet access token's id. A credential that names no machine is
-// 403 no-machine.
-func MachineOwner(r *http.Request) (proof, token *string, err error) {
+// MachineToken is the id of the request's fleet token, as a machine's row names its owner. A
+// credential that names no machine is 403 no-machine.
+func MachineToken(r *http.Request) (string, error) {
 	own, err := ownerOf(r)
-	return own.proof, own.token, err
+	return own.token, err
 }
 
-// proofPrincipal owns the sessions of machines that bootstrap proofs registered: those
-// proofs are the deployment's own, one per machine, and no person's (#8367 retires them), so
-// their sessions move between those machines and no person reads them.
-const proofPrincipal = "bootstrap-proof"
-
-// who is the principal a session the owner writes first belongs to (#8612): its token's
-// person, or proofPrincipal.
-func (o owner) who() string {
-	if o.token != nil {
-		return o.principal
-	}
-	if o.proof != nil {
-		return proofPrincipal
-	}
-	return ""
-}
+// ownerColumn is a machine row's owner, the id of the token that registered it. A row with none
+// reads as "", which is no token's id, so no token owns it.
+const ownerColumn = `coalesce(token_id, '')`
 
 func anotherPersonsSession() error {
 	return httpx.WithReason(http.StatusForbidden,
@@ -152,7 +136,7 @@ func anotherPersonsSession() error {
 // another principal. A machine of the same principal may write it: a session moves. The
 // owner row is held FOR KEY SHARE until the transaction ends.
 func claim(ctx context.Context, tx pgx.Tx, session string, own owner) error {
-	who := own.who()
+	who := own.principal
 	if who == "" {
 		return anotherPersonsSession()
 	}
@@ -171,11 +155,11 @@ func claim(ctx context.Context, tx pgx.Tx, session string, own owner) error {
 	return nil
 }
 
-func same(a, b *string) bool { return (a == nil) == (b == nil) && (a == nil || *a == *b) }
-
-func anotherProof() error {
+// anotherToken is the 403 for a machine that another token registered. Its reason is older than
+// the tokens (#8041), and stays as fleetd knows it.
+func anotherToken() error {
 	return httpx.WithReason(http.StatusForbidden,
-		"another machine's token or proof registered that machine", "machine-of-another-proof")
+		"another machine's token registered that machine", "machine-of-another-proof")
 }
 
 // tokenLive is the 403 for a token of the machine's person while the token that registered
@@ -192,14 +176,6 @@ func anotherPerson() error {
 		"another person's token registered that machine", "machine-of-another-person")
 }
 
-// proofOwner is the 403 for a token on a machine a bootstrap proof registered.
-func proofOwner() error {
-	return httpx.WithReason(http.StatusForbidden,
-		"a bootstrap proof registered that machine, and no token takes over a proof's machine: "+
-			"a person forgets the machine with DELETE /api/v1/fleet/machines/{machine_id} (the setting "+
-			"fleet_forget_any_machine must be on), and fleetd registers it again", "machine-of-a-proof")
-}
-
 // unknownOwner is the 403 for a machine whose token row is gone: its person is unknown, so
 // no token takes it over.
 func unknownOwner() error {
@@ -212,7 +188,7 @@ func unknownOwner() error {
 // MachinePattern is a machine id's form, for the rotator's routes in other packages.
 var MachinePattern = machinePattern
 
-// OwnMachine is nil when the request's fleet token or bootstrap proof owns machine id: the
+// OwnMachine is nil when the request's fleet token owns machine id: the
 // rotator's lease, event and rotation routes (#7984) bind each write to the caller's machine.
 // It takes the row's KEY SHARE lock in tx, so the row cannot move to another owner before tx
 // ends. An unknown machine is 404 unknown-machine; another owner's is 403.
@@ -221,9 +197,9 @@ func OwnMachine(ctx context.Context, tx pgx.Tx, r *http.Request, id string) erro
 	if err != nil {
 		return err
 	}
-	var row owner
-	err = tx.QueryRow(ctx, `SELECT proof_name, token_id FROM fleet_machines WHERE id = $1 FOR KEY SHARE`,
-		id).Scan(&row.proof, &row.token)
+	var owned string
+	err = tx.QueryRow(ctx, `SELECT `+ownerColumn+` FROM fleet_machines WHERE id = $1 FOR KEY SHARE`,
+		id).Scan(&owned)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return httpx.WithReason(http.StatusNotFound,
 			"no fleet machine has that id: register it first", "unknown-machine")
@@ -231,23 +207,19 @@ func OwnMachine(ctx context.Context, tx pgx.Tx, r *http.Request, id string) erro
 	if err != nil {
 		return err
 	}
-	if !same(row.proof, own.proof) || !same(row.token, own.token) {
-		return anotherProof()
+	if owned != own.token {
+		return anotherToken()
 	}
 	return nil
 }
 
 // Principal is who an audit row names for the request's machine credential: a fleet token's
-// person and the token's id, or the fleet-rotator service and its proof's machine.
+// person and the token's id, or the fleet-rotator service.
 func Principal(r *http.Request) (kind, id, label string) {
 	if c := auth.CallerOf(r.Context()); c.Kind == auth.KindToken && c.TokenID != "" {
 		return "person", c.Principal, "fleet token " + c.TokenID
 	}
-	machine := ""
-	if s := crud.ServiceOf(r); s != nil {
-		machine = s.Machine
-	}
-	return "service", RotatorCaller, "fleet-rotator " + machine
+	return "service", RotatorCaller, RotatorCaller
 }
 
 // RegistryReads are caller fleet's registry routes, under /api/v1/internal/crud/fleet.
@@ -295,14 +267,10 @@ type registryWriter struct {
 	Fleet
 }
 
-// putMachine registers the machine under the caller's token or proof name, or refreshes its
-// facts and last_seen. A machine another token or proof registered is a 403, unless its
-// owner is dead: a token's machine moves to a new token of the same person once the old
-// token is revoked or expired. A proof never takes another proof's machine, dead or not
-// (403 machine-of-another-proof): nothing links two proofs, so a machine provisioned again
-// under a new proof name is forgotten first (DELETE /api/v1/fleet/machines/{machine_id}). A token never takes a
-// proof's machine (403 machine-of-a-proof), and a proof never takes a token's machine. The
-// row is locked while this decides.
+// putMachine registers the machine under the caller's token, or refreshes its facts and
+// last_seen. A machine another token registered is a 403, unless that token is dead: once it is
+// revoked or expired, the machine moves to a new token of the same person. The row is locked
+// while this decides.
 func (f *registryWriter) putMachine(r *http.Request, p crud.Params) (any, error) {
 	own, err := ownerOf(r)
 	if err != nil {
@@ -326,20 +294,20 @@ func (f *registryWriter) putMachine(r *http.Request, p crud.Params) (any, error)
 	ctx := r.Context()
 	var m machine
 	err = pgx.BeginFunc(ctx, f.Pool, func(tx pgx.Tx) error {
-		var row owner
+		var owned string
 		// Twice at most: a row deleted between the insert and the lock is inserted again.
 		for try := 0; ; try++ {
 			err := tx.QueryRow(ctx, `INSERT INTO fleet_machines AS m
-					(id, hostname, os, os_user, service_version, proof_name, token_id)
-					VALUES ($1, $2, $3, $4, $5, $6, $7)
+					(id, hostname, os, os_user, service_version, token_id)
+					VALUES ($1, $2, $3, $4, $5, $6)
 				ON CONFLICT (id) DO NOTHING
-				RETURNING `+machineColumns, id, hostname, os, user, version, own.proof, own.token).Scan(m.targets()...)
+				RETURNING `+machineColumns, id, hostname, os, user, version, own.token).Scan(m.targets()...)
 			if !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
 			// The row exists: lock it, then decide whether the caller may write it.
-			err = tx.QueryRow(ctx, `SELECT proof_name, token_id FROM fleet_machines WHERE id = $1 FOR UPDATE`,
-				id).Scan(&row.proof, &row.token)
+			err = tx.QueryRow(ctx, `SELECT `+ownerColumn+` FROM fleet_machines WHERE id = $1 FOR UPDATE`,
+				id).Scan(&owned)
 			if err == nil {
 				break
 			}
@@ -351,13 +319,13 @@ func (f *registryWriter) putMachine(r *http.Request, p crud.Params) (any, error)
 					"the machine's row changed while it was written: send it again", "machine-changed")
 			}
 		}
-		if err := f.mayTake(ctx, tx, row, own); err != nil {
+		if err := f.mayTake(ctx, tx, owned, own); err != nil {
 			return err
 		}
 		return tx.QueryRow(ctx, `UPDATE fleet_machines AS m SET hostname = $2, os = $3, os_user = $4,
-				service_version = $5, proof_name = $6, token_id = $7, last_seen = now(), updated_at = now()
+				service_version = $5, token_id = $6, last_seen = now(), updated_at = now()
 			WHERE id = $1
-			RETURNING `+machineColumns, id, hostname, os, user, version, own.proof, own.token).Scan(m.targets()...)
+			RETURNING `+machineColumns, id, hostname, os, user, version, own.token).Scan(m.targets()...)
 	})
 	if err != nil {
 		return nil, err
@@ -365,26 +333,18 @@ func (f *registryWriter) putMachine(r *http.Request, p crud.Params) (any, error)
 	return m, nil
 }
 
-// mayTake is nil when own may write a machine row owns: own is row's owner, or row's owner
-// is dead and own may take its place.
-func (f *registryWriter) mayTake(ctx context.Context, tx pgx.Tx, row, own owner) error {
-	if same(row.proof, own.proof) && same(row.token, own.token) {
+// mayTake is nil when own may write a machine that the token owned registered: own is that
+// token, or that token is dead and own is its person's.
+func (f *registryWriter) mayTake(ctx context.Context, tx pgx.Tx, owned string, own owner) error {
+	if owned == own.token {
 		return nil
-	}
-	if own.token == nil {
-		// A proof never takes another owner's machine: nothing links two proofs.
-		return anotherProof()
-	}
-	if row.proof != nil {
-		// A proof has no person, so no token can show it is the machine's: fail closed.
-		return proofOwner()
 	}
 	var (
 		principal string
 		dead      bool
 	)
 	err := tx.QueryRow(ctx, `SELECT principal, revoked_at IS NOT NULL OR expires_at <= now()
-		FROM personal_access_tokens WHERE id = $1`, *row.token).Scan(&principal, &dead)
+		FROM personal_access_tokens WHERE id = $1`, owned).Scan(&principal, &dead)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return unknownOwner()
 	}
@@ -402,8 +362,7 @@ func (f *registryWriter) mayTake(ctx context.Context, tx pgx.Tx, row, own owner)
 
 // putSession writes the session's row on the machine whole: an optional field left out is
 // cleared. One session id can run on several machines at once, so each machine has a row of
-// its own, and a caller writes only the rows of machines registered to its token or proof
-// (403). It
+// its own, and a caller writes only the rows of machines registered to its token (403). It
 // makes the session's fleet agent as touch does, when there is none. A new row is linked to
 // the newest row of the same machine, pid and proc_start (the session before a /clear).
 func (f *Fleet) putSession(r *http.Request, p crud.Params) (any, error) {
@@ -472,9 +431,9 @@ func (f *Fleet) putSession(r *http.Request, p crud.Params) (any, error) {
 	}
 	ctx := r.Context()
 	err = pgx.BeginFunc(ctx, f.Pool, func(tx pgx.Tx) error {
-		var row owner
-		err := tx.QueryRow(ctx, `SELECT proof_name, token_id FROM fleet_machines WHERE id = $1 FOR KEY SHARE`,
-			machineID).Scan(&row.proof, &row.token)
+		var owned string
+		err := tx.QueryRow(ctx, `SELECT `+ownerColumn+` FROM fleet_machines WHERE id = $1 FOR KEY SHARE`,
+			machineID).Scan(&owned)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return httpx.WithReason(http.StatusNotFound,
 				"no fleet machine has that id: register it first", "unknown-machine")
@@ -482,8 +441,8 @@ func (f *Fleet) putSession(r *http.Request, p crud.Params) (any, error) {
 		if err != nil {
 			return err
 		}
-		if !same(row.proof, own.proof) || !same(row.token, own.token) {
-			return anotherProof()
+		if owned != own.token {
+			return anotherToken()
 		}
 		if err := claim(ctx, tx, session, own); err != nil {
 			return err
