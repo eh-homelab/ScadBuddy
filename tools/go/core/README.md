@@ -750,8 +750,8 @@ pool credential to a repository's workflows.
 
 Caller `fleet-rotator` reads `GET …/fleet-rotator/targets`: a machine's token gets that
 machine's `machine_login` targets, and a credential that names no machine, the in-cluster worker's,
-gets the `github_secret` ones. Only that worker sets a secret. Its routes take no `fleet` token, and a
-credential that names a machine is 403 `not-in-cluster`:
+gets the `github_secret` ones. Only that worker sets a secret. Its routes take no `fleet` token, only the
+worker's service credential:
 
 - `POST /targets/claims` `{worker}` claims every enabled target that no other worker holds and answers
   them. `worker` is a random id of the process. A claim ends `targetClaim` after the worker's last call
