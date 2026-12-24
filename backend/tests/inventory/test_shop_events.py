@@ -61,9 +61,9 @@ def test_the_move_kinds_are_the_ones_scadbuddy_makes(pg_pool: PgPool) -> None:
 
 CUSTOMER = "INSERT INTO customers (id, display_name) VALUES ('c1', 'Ada')"
 ORDER = (
-    "INSERT INTO orders (id, number, status, currency, source, created_by, customer_id, submitted_at)"
-    " SELECT '{0}', CASE WHEN {2} IS NOT NULL THEN '{0}' END, 'draft', 'USD', '{1}', '{{}}',"
-    " {2},"
+    "INSERT INTO orders (id, number, status, currency, source, created_by, customer_id,"
+    " submitted_at)"
+    " SELECT '{0}', CASE WHEN {2} IS NOT NULL THEN '{0}' END, 'draft', 'USD', '{1}', '{{}}', {2},"
     " CASE WHEN {2} IS NOT NULL THEN now() END"
 )
 LINE = (
