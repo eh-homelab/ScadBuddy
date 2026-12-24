@@ -1474,7 +1474,7 @@ for the spool, the phone app, a typed code, the camera, an attached photo or a t
 dialog's picker"); for the place, a tag tap, a QR code (the camera, or a photo the server reads)
 or a pick by hand.
 No step has a default answer. When both are named, "Move" sends one
-`POST /filament/spools/{id}/move`. A log under the steps lists each move of this visit.
+`POST /filament/spools/{id}/move`. A log under the steps lists each move of this visit. Each spool and place in it links to its page (#11551), and the list stays for as long as the tab is open (`frontend/src/lib/swapLog.ts`). While a spool or a dry box still waits, leaving the page asks first, because the page forgets the swap.
 
 - **The stale rule.** Each move sends `expected_location_id`: the place the spool was in when the
   person named it, or `null` for no place. When the spool is somewhere else by then, or archived,
