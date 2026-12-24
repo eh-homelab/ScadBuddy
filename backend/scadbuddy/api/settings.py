@@ -1013,7 +1013,8 @@ LABEL_PRINTER = frozenset({"filament_label_server_url"})
 #: agent widens its own access to a payer's details.
 WEBHOOK_READERS = frozenset({"payment_webhook_readers"})
 #: The fleet's tmux switches (#9413): a send types a person's text into a machine's terminal,
-#: and a shell runs any command there, so they are a person's to change, and no agent turns them on for itself.
+#: and a shell runs any command there, so they are a person's to change, and no agent turns
+#: them on for itself.
 FLEET_TMUX = frozenset(
     {
         "fleet_remote_control_after_rotation",

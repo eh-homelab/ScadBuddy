@@ -633,7 +633,7 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             " page, as the user the machine's service runs as. It can do anything that user can."
             " Each shell is recorded: what it shows, and what is typed when the person asks for"
             " that. The recording is kept with the sessions' uploads and their limits. With"
-            " \"Let anyone use any fleet machine's tmux\" also on, every person signed in gets a"
+            ' "Let anyone use any fleet machine\'s tmux" also on, every person signed in gets a'
             " shell on every machine. Off, no shell opens or starts and open terminals close; a"
             " shell that runs goes on, and can still be stopped.",
         ),

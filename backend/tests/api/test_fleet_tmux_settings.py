@@ -1,5 +1,5 @@
-"""#9413, #11495: the fleet's tmux switches. Each is stored only and off by default, core reads its row
-as JSON `true`, and only a person changes it: send is remote code execution on a machine by
+"""#9413, #11495: the fleet's tmux switches. Each is stored only and off by default, core reads
+its row as JSON `true`, and only a person changes it: send is remote code execution on a machine by
 design, so no agent turns it on for itself."""
 
 from __future__ import annotations
