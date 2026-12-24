@@ -223,3 +223,42 @@ describe('the Spools tab', () => {
     expect(spoolRows(await table()).length).toBe(rows.length - 1)
   })
 })
+
+describe('colours on the Spools tab (#11628)', () => {
+  const colourOf = (row: HTMLElement) => row.querySelector('[data-colour]')!.getAttribute('data-colour')
+
+  it('sorts the table by the colour itself, and reverses it', async () => {
+    const { user } = render()
+    await user.click(within(await table()).getByRole('button', { name: 'Colour' }))
+    // Red, orange, yellow, green, blue, pink, white, grey, black, then the clear ones.
+    const inOrder = ['10', '2', '9', '11', '6', '3', '1', '7', '4', '5', '8']
+    expect(spoolRows(await table()).map((row) => row.dataset.spool)).toEqual(inOrder)
+    await user.click(within(await table()).getByRole('button', { name: 'Colour' }))
+    expect(spoolRows(await table()).map((row) => row.dataset.spool)).toEqual([...inOrder].reverse())
+  })
+
+  it('groups by colour family from the Group menu, and keeps it in the address', async () => {
+    const { user } = renderPage(<><SpoolsTab /><Where /></>, { route: '/filament/spools' })
+    await table()
+    await user.click(screen.getByRole('button', { name: 'Group: No grouping' }))
+    await user.click(await screen.findByRole('menuitemradio', { name: 'Colour family' }))
+    const heads = within(await table()).getAllByRole('rowheader').map((head) => head.textContent)
+    expect(heads.slice(0, 3)).toEqual(['Red 1', 'Orange 1', 'Yellow 1'])
+    expect(heads.at(-1)).toBe('Clear 2')
+    expect(screen.getByTestId('where')).toHaveTextContent('?group=family')
+  })
+
+  it('groups the cards by hex, each group with its swatch, and sorts the cards from the Sort menu', async () => {
+    const { user } = render('/filament/spools?view=cards&group=colour')
+    const red = await screen.findByRole('region', { name: '#C0392B, Red' })
+    expect(colourOf(within(red).getByRole('heading'))).toBe('#C0392BFF')
+    await user.click(screen.getByRole('button', { name: 'Group: Colour' }))
+    await user.click(await screen.findByRole('menuitemradio', { name: 'No grouping' }))
+    await user.click(screen.getByRole('button', { name: 'Sort: Spool number' }))
+    await user.click(await screen.findByRole('menuitemradio', { name: 'Colour' }))
+    const cards = () => within(screen.getByRole('region', { name: 'Spools' })).getAllByRole('listitem').map((card) => card.dataset.spool)
+    await waitFor(() => expect(cards()[0]).toBe('10'))
+    await user.click(screen.getByRole('button', { name: 'Reverse the order' }))
+    await waitFor(() => expect(cards().at(-1)).toBe('10'))
+  })
+})

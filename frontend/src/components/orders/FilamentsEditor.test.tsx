@@ -8,6 +8,7 @@ import { server } from '../../mocks/server'
 import { mockSettings, resetMockState, setMockSettings } from '../../mocks/handlers'
 import { entityMock } from '../../mocks/features/entities'
 import { FILAMENT_PLA, seedOrders, state as orders } from '../../mocks/features/orders/state'
+import { sortByColour } from '../../lib/colourOrder'
 import { renderPage } from '../../test/utils'
 import { FilamentsEditor } from './FilamentsEditor'
 
@@ -368,5 +369,28 @@ describe('FilamentsEditor (#4250)', () => {
     expect(alert).toHaveTextContent('A type already has that code.')
     expect(within(dialog).getByLabelText('mpn')).not.toHaveAttribute('aria-invalid')
     expect((await listCatalog('brands', { includeArchived: true })).map((one) => one.name)).not.toContain('Yonder')
+  })
+})
+
+describe('FilamentsEditor by colour (#11628)', () => {
+  beforeEach(() => resetMockState())
+
+  it('sorts from the Colour header, reverses, then goes back to the order of the book', async () => {
+    await api.createFilament({ material: 'ABS', subtype: null, brand: null, colour_name: 'Red', colour: '#C0392B', alpha: 255, cost_per_kg: '20', density_g_cm3: null })
+    const { user } = renderPage(<FilamentsEditor />)
+    const table = await screen.findByRole('table', { name: 'Filaments' })
+    await within(table).findByText(/Sunflower Yellow/)
+    const hexes = () => within(table).getAllByText(/^#[0-9A-F]{6,8}$/).map((cell) => cell.textContent)
+    const own = hexes()
+    const sorted = sortByColour(own, (rgba) => ({ rgba }))
+    expect(sorted).not.toEqual(own)
+    const header = within(table).getByRole('button', { name: 'Colour' })
+    await user.click(header)
+    expect(hexes()).toEqual(sorted)
+    expect(within(table).getByRole('columnheader', { name: 'Colour' })).toHaveAttribute('aria-sort', 'ascending')
+    await user.click(header)
+    expect(hexes()).toEqual([...sorted].reverse())
+    await user.click(header)
+    expect(hexes()).toEqual(own)
   })
 })

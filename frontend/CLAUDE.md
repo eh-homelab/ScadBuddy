@@ -745,7 +745,7 @@ same way, `vite.config.ts`).
   (#7151, `tagsBySpool`), and each spool's and type's property values (#7026; a spool also by its type's, and a `key:value` token equals one key's whole value, GTIN-14 for digits, #8372; with `from=scan` the Spools tab shows no rows until the list and both property reads settle, then opens a single match),
   read by `readKindPropertyTexts` on every load of the tab's list; a failed reload keeps the values it had); when any search matches spools that the list filters hide, the tab names those filters ("Spools match, but these filters hide them: …") and offers a "Clear filters" button (#8411), and every Filament tab has the quick find
   (`FilamentQuickFind`, Ctrl+K or ⌘K: spools and types in groups, Enter opens one), which shares the
-  colour picker's remembered filters (`lib/filamentPickerFilters.ts`). The agent's
+  colour picker's remembered filters (`lib/filamentPickerFilters.ts`). Sort by colour (#11628): `lib/colourOrder.ts` is the grids' one colour order and the colour families, worked out from the hex, and `lib/colourSort.ts` and `components/filament/ColourSortHeader.tsx` are its header and its remembered switch (`docs/features/spools-and-filament.md` "Sort and group by colour"). The agent's
   `filament_spool_list` and `filament_type_list` `q` run a copy (`agent/src/tools/filamentSearch.ts`), which matches property values too; both tests run `test-fixtures/filament/search-vectors.json`. The price book is edited on Filament → Types, not in Settings; the ledger
   tab asks `GET /filament/events` with `since` and `until`. Settings › Filament keeps the
   configuration a spool falls back on (`pages/settings/sections/filament.tsx`, section `filament`,
