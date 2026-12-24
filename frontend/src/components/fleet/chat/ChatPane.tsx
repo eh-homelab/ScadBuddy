@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { ArrowLeftIcon, ArrowRightIcon, ExternalLinkIcon, FilterIcon, SearchIcon, XIcon } from 'lucide-react'
 import type { ChatMessage, ChatPage, ChatPageOptions, ChatSender } from '../../../api/fleetChat'
@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
 import { cn } from '@/lib/utils'
 import { channelLabel, dayLabel, senderName, senderPage, senderPlace, startsRun, textParts } from './chatText'
+import { useStayAtEnd } from '../useStayAtEnd'
 import { useChatFeed } from './useChatFeed'
 
 const SEARCH_MS = 250
@@ -67,39 +68,11 @@ export function ChatPane({
     useCallback((before: number | undefined, signal: AbortSignal) => read({ before, q: searched }, signal), [read, searched]),
   )
   const { messages, error } = feed
-  const scroller = useRef<HTMLDivElement>(null)
-  const below = useRef<number | null>(null)
-
-  // Newest at the bottom: a first page or a new message keeps the pane on the newest one, unless
-  // the person scrolled up; an older page keeps the message they were reading in place.
-  useLayoutEffect(() => {
-    const el = scroller.current
-    if (!el || !messages) return
-    el.scrollTop = below.current === null ? el.scrollHeight : el.scrollHeight - el.clientHeight - below.current
-  }, [messages])
-  // On a phone the pane is hidden while the list shows: it has no height to scroll then, and nobody sees its messages.
-  const [visible, setVisible] = useState(true)
-  useEffect(() => {
-    const el = scroller.current
-    if (!el) return
-    const observer = new ResizeObserver(([entry]) => {
-      setVisible(entry!.contentRect.height > 0)
-      if (below.current === null) el.scrollTop = el.scrollHeight
-    })
-    observer.observe(el)
-    return () => observer.disconnect()
-  }, [])
+  const { scroller, onScroll, visible, toEnd } = useStayAtEnd(messages)
   const newest = searched || only || !visible ? undefined : messages?.at(-1)?.seq
   useEffect(() => {
     if (newest !== undefined) onNewest?.(newest)
   }, [newest, onNewest])
-
-  const onScroll = () => {
-    const el = scroller.current
-    if (!el?.clientHeight) return
-    const gap = el.scrollHeight - el.clientHeight - el.scrollTop
-    below.current = gap < 24 ? null : gap
-  }
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -137,7 +110,7 @@ export function ChatPane({
             placeholder="Search the messages"
             value={text}
             onChange={(event) => {
-              below.current = null
+              toEnd()
               setText(event.target.value)
             }}
           />

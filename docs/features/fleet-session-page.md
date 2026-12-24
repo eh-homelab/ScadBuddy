@@ -12,9 +12,10 @@ title it links the issues and pull requests the session named most
 repository, the latest named first, with a filter (a row's details on the Fleet page show the same). It has these tabs:
 
 - **Messages**: what the person and the assistant wrote, and each tool call as one line. The
-  call's result, its changes (for an edit) and its subagent's messages fold under it. The page
-  reads the transcript page by page ("Show more") and, once it holds the last page, reads on
-  when new bytes come. The tab keeps what it read while another tab is shown.
+  call's result, its changes (for an edit) and its subagent's messages fold under it. The
+  tab opens at the newest message (#11673), in a pane that stays there as new ones come in, unless
+  the person scrolled up. "Show older messages" at its top reads back a page
+  (`GET …/events?before=`). The tab keeps what it read while another tab is shown.
 - **Touched**: each file the session read or changed, with the tools and their counts. "Show
   changes" draws the Edit, MultiEdit, Write and NotebookEdit changes of a file as a line diff,
   built from the calls' input. An open row reads the changes again when the file's counts

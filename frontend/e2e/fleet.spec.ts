@@ -53,6 +53,17 @@ test('the chat fits a phone, on the fleet page and on a session page', async ({ 
   expect(await session.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0)
 })
 
+// #11673 — a session's messages open at the newest one, and a result opened there stays in view.
+test('a session page opens its messages at the newest one', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 600 })
+  await page.goto('/fleet/sessions/c8b24e1d-2d5f-4b20-a63e-32f21dc29980')
+  const pane = page.getByRole('region', { name: 'The session’s messages' })
+  await expect(pane.getByRole('listitem').last()).toBeVisible()
+  await expect.poll(() => pane.evaluate((el) => el.scrollHeight > el.clientHeight && el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(1)
+  const session = page.getByTestId('fleet-session-page')
+  expect(await session.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0)
+})
+
 // Every row carries its actions: Refresh gets the missing files there, and the pages at a phone's
 // width stay inside the screen.
 test('the fleet page refreshes a session from its row, and keeps its filters over a session page', async ({ page }) => {

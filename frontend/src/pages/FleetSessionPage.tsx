@@ -122,7 +122,7 @@ export function FleetSessionPage() {
               </TabsTrigger>
             ))}
           </TabsList>
-          {/* Kept mounted while hidden, so the pages read with "Show more" and the open subagents stay. */}
+          {/* Kept mounted while hidden, so the pages read with "Show older messages" and the open subagents stay. */}
           <TabsContent value="messages" forceMount hidden={tab !== 'messages'} className="pt-4">
             <SessionMessages key={id} sessionId={id} signal={signal} />
           </TabsContent>

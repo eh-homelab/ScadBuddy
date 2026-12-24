@@ -105,6 +105,74 @@ func TestASessionTranscriptReadsAsPagedEvents(t *testing.T) {
 	expect(t, f.page("/events?path=uploads/x.png", cookie(f.cookie)).status, 422)
 }
 
+// #11673: the transcript reads back from its end, a page at a time, and on from there.
+func TestASessionTranscriptReadsBackFromItsEnd(t *testing.T) {
+	f := newFilesAPI(t)
+	one, two := fixtureChunks(t)
+	expect(t, f.upload("transcript.jsonl", 0, 0, one, "").status, 200)
+	whole := kindsOf(f.page("/events", cookie(f.cookie)).body["events"].([]any))
+
+	var back []string
+	before, next := "end", ""
+	for range 10 {
+		page := f.page("/events?limit=2&before="+before, cookie(f.cookie))
+		expect(t, page.status, 200)
+		if next == "" {
+			next = page.body["next"].(string)
+			expect(t, next, "0:"+strconv.Itoa(len(one)))
+			expect(t, page.body["more"], false)
+		}
+		back = append(kindsOf(page.body["events"].([]any)), back...)
+		before = page.body["prev"].(string)
+		if page.body["earlier"] == false {
+			break
+		}
+	}
+	expect(t, back, whole)
+	expect(t, before, "0:0")
+
+	// What comes in later reads on from the first page's end.
+	expect(t, f.upload("transcript.jsonl", 0, int64(len(one)), two, "").status, 200)
+	rest := f.page("/events?after="+next, cookie(f.cookie))
+	expect(t, kindsOf(rest.body["events"].([]any)), []string{"tool_call:Agent", "tool_result:", "person:", "notice:"})
+	expect(t, kindsOf(f.page("/events?before=end&limit=1", cookie(f.cookie)).body["events"].([]any)), []string{"notice:"})
+
+	// A cursor of another generation starts at the end.
+	expect(t, f.page("/events?before=7:10", cookie(f.cookie)).body["restarted"], true)
+	expect(t, f.page("/events?before=nope", cookie(f.cookie)).status, 422)
+	expect(t, f.page("/events?before=end&after=0:0", cookie(f.cookie)).status, 422)
+}
+
+// A page reads back past lines longer than its first read, over chunks (each holds whole lines).
+func TestATranscriptReadsBackOverLongLinesAndChunks(t *testing.T) {
+	f := newFilesAPI(t)
+	line := func(text string) string {
+		return `{"type":"assistant","uuid":"` + uuid() + `","timestamp":"2026-12-01T00:00:00Z","message":{"role":"assistant","content":[{"type":"text","text":"` + text + `"}]}}` + "\n"
+	}
+	at := int64(0)
+	for _, chunk := range []string{line("first") + line("second"), line("long " + strings.Repeat("x", 600<<10)), line("fourth"), line("last")} {
+		expect(t, f.upload("transcript.jsonl", 0, at, []byte(chunk), "").status, 200)
+		at += int64(len(chunk))
+	}
+	texts := func(page answer) []string {
+		out := []string{}
+		for _, e := range page.body["events"].([]any) {
+			out = append(out, strings.Fields(e.(map[string]any)["text"].(string))[0])
+		}
+		return out
+	}
+	page := f.page("/events?before=end&limit=2", cookie(f.cookie))
+	expect(t, texts(page), []string{"fourth", "last"})
+	expect(t, page.body["earlier"], true)
+	expect(t, page.body["next"], "0:"+strconv.FormatInt(at, 10))
+	page = f.page("/events?limit=1&before="+page.body["prev"].(string), cookie(f.cookie))
+	expect(t, texts(page), []string{"long"})
+	expect(t, page.body["more"], true)
+	page = f.page("/events?limit=500&before="+page.body["prev"].(string), cookie(f.cookie))
+	expect(t, texts(page), []string{"first", "second"})
+	expect(t, page.body["earlier"], false)
+}
+
 // The agent's tool result names its subagent's transcript, which reads with ?path=.
 func TestASubagentTranscriptReadsUnderItsCall(t *testing.T) {
 	f := newFilesAPI(t)
