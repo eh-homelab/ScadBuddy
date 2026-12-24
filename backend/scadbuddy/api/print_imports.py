@@ -96,8 +96,9 @@ from scadbuddy.print_library.store import NativeFile
 from scadbuddy.print_watch.component import AutoImportsDep
 from scadbuddy.print_watch.lan import INBOX_FOLDER
 from scadbuddy.print_watch.lan_store import (
+    FILE_GONE,
+    MODEL_GONE,
     LanImportLinkedError,
-    LanImportNoFileError,
     LanPrintRecord,
 )
 from scadbuddy.print_watch.store import (
@@ -574,9 +575,16 @@ def _lan_linked(error: LanImportLinkedError, *, made: str | None = None) -> ApiE
     )
 
 
+#: Why a print has no source when its record no longer says.
+NO_KEPT_FILE = "the print watcher kept no file for this print"
+
+
 def _kept_source(record: LanPrintRecord) -> FoundSource:
     if record.source is None:
-        return FoundSource(kind="printer", available=False, reason=record.reason)
+        # A record whose target went says that as its reason, which is not why the watcher
+        # kept no file; a dismissed one may give none.
+        why = None if record.reason in (MODEL_GONE, FILE_GONE) else record.reason
+        return FoundSource(kind="printer", available=False, reason=why or NO_KEPT_FILE)
     return FoundSource(
         kind="library",
         name=record.filename,
@@ -603,7 +611,9 @@ async def _new_model_refusal(library: PrintLibrary, record: LanPrintRecord) -> A
     source = _kept_source(record)
     if not source.available:
         return ApiError(
-            status.HTTP_409_CONFLICT, str(LanImportNoFileError(record.id, record.reason))
+            status.HTTP_409_CONFLICT,
+            "a new model is made from the print's 3MF, and the print watcher kept none: link"
+            " the print to a model that exists or to a library file",
         )
     if source.sliced:
         return ApiError(
@@ -633,7 +643,8 @@ def _kept_file_gone(name: str | None) -> ApiError:
         "LAN-only printer's (#11567). Its one source is the printer file the watcher kept "
         "in ScadBuddy's own library, or why it kept none (`reason`); the models and library "
         "files the job's name suggests come with it. `new_model_refusal` says why no new "
-        "model can be made from the kept file, when none can: a sliced file has no meshes. "
+        "model can be made from the kept file, when none can: a sliced file has no meshes, "
+        "or no file was kept. "
         "It reaches no printer and no Bambuddy. 404 when there is no such record."
     ),
 )
@@ -756,10 +767,11 @@ async def _lan_new_model(
         "record becomes `linked`, with `matched_by` `import`. Such a print has no Bambuddy "
         "archive: its one source is the printer file the watcher kept in ScadBuddy's own "
         "library, so there is no `source` to choose, and no printer is reached. An inbox or "
-        "a dismissed print can be linked; one linked to the same target already gives the "
-        "same answer. 404 when there is no such record or no such model; 409 when the "
-        "watcher kept no 3MF for it (a link needs the file), or when it is linked to "
-        "another target that is there."
+        "a dismissed print can be linked, and so can one the watcher kept no 3MF for "
+        "(#11637), to a model that exists or a library file; one linked to the same target "
+        "already gives the same answer. 404 when there is no such record or no such model; "
+        "409 for a `new_model` when the watcher kept no 3MF to make it from, or when the "
+        "print is linked to another target that is there."
     ),
 )
 async def link_lan_auto_import(
@@ -798,8 +810,6 @@ async def link_lan_auto_import(
         row = await store.lan.link(record_id, target, catalogue.exists)
     except LanImportLinkedError as error:
         raise _lan_linked(error, made=made) from None
-    except LanImportNoFileError as error:
-        raise ApiError(status.HTTP_409_CONFLICT, str(error)) from None
     except ImportTargetGoneError as error:
         # A per-print copy stands: it has no replacement to look for.
         replacement = (
