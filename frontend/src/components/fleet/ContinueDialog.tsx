@@ -26,7 +26,7 @@ import { Textarea } from '@/components/ui/textarea'
 export const CONTINUE_TEXT = 'The Claude login may have changed. Continue the task you were doing.'
 
 /** The most characters a message may have (core's `ContinueTextMax`). */
-const CONTINUE_TEXT_MAX = 4000
+export const CONTINUE_TEXT_MAX = 4000
 
 /** What a continue button asks to send, and how the dialog names its target. */
 export interface ContinueAsk {
