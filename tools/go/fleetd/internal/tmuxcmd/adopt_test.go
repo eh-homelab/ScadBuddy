@@ -232,6 +232,18 @@ func TestAnAdoptNeverOpensASecondProcessBesideOneThatDoesNotEnd(t *testing.T) {
 	}
 }
 
+func TestAnAdoptThatMayNotEndTheProcessLeavesItAlone(t *testing.T) {
+	w := newAdoptWorld(t)
+	w.r.o.End = func(int) error { return syscall.EPERM }
+	old := w.start(false, nil)
+	if got := w.adopt(false); got.Reason != "end-refused" {
+		t.Fatalf("adopt: %+v", got)
+	}
+	if left := tmuxSessions(); !alive(old) || left != "" {
+		t.Fatalf("alive %v, tmux %q", alive(old), left)
+	}
+}
+
 func TestAnAdoptRefusesWhatItCannotBringBack(t *testing.T) {
 	for name, c := range map[string]struct {
 		piped  bool

@@ -103,9 +103,10 @@ func (r *Runner) move(ctx context.Context, row discover.Row, name, claude string
 		return giveUp(reason)
 	}
 	if err := r.o.End(row.PID); err != nil {
-		return giveUp("not-ended")
+		return giveUp("end-refused")
 	}
 	if !r.wait(r.o.Waits.End, func() bool { return ended(r.o.ProcRoot, row.PID, row.ProcStart) }) {
+		// It was asked to end and may still do so. The page says how to open it again then.
 		return giveUp("not-ended")
 	}
 	line := tmux.Quote(claude) + " --resume " + tmux.Quote(row.SessionID)

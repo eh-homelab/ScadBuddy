@@ -140,6 +140,7 @@ let edits: Record<string, EditAt[]> = {}
 let content: Record<string, string> = {}
 let files: SessionFile[] = []
 let inTmux = true
+let hostFacts: Pick<SessionHost, 'kind' | 'entrypoint' | 'status'> = {}
 
 export function reset() {
   transcripts = { 'transcript.jsonl': [...SEED], [SUBAGENT]: [...SUBAGENT_SEED] }
@@ -149,8 +150,14 @@ export function reset() {
   content = { ...CONTENT }
   files = [...FILES]
   inTmux = true
+  hostFacts = {}
 }
 reset()
+
+/** What Claude Code says of the session on its machine: its kind, entrypoint and status. */
+export function hostSays(facts: Pick<SessionHost, 'kind' | 'entrypoint' | 'status'>) {
+  hostFacts = facts
+}
 
 /** The touches read answers the session's host with no tmux pane. */
 export function notInTmux() {
@@ -211,7 +218,7 @@ export const handlers = [
     if (params.sessionId !== FLEET_SESSION_ID) return notFound()
     const left = pending
     pending = Math.max(0, pending - 1)
-    return HttpResponse.json({ session_id: FLEET_SESSION_ID, touches: left > 0 ? touches.slice(0, 1) : touches, more: false, refs: REFS, hosts: HOSTS.map((host) => ({ ...host, tmux_pane: inTmux ? host.tmux_pane : null, live: !hasEnded(FLEET_SESSION_ID, host.machine_id), archived_at: archivedAt(FLEET_SESSION_ID, host.machine_id), push: pushOf(FLEET_SESSION_ID, host.machine_id) })), pending_chunks: left })
+    return HttpResponse.json({ session_id: FLEET_SESSION_ID, touches: left > 0 ? touches.slice(0, 1) : touches, more: false, refs: REFS, hosts: HOSTS.map((host) => ({ ...host, ...hostFacts, tmux_pane: inTmux ? host.tmux_pane : null, live: !hasEnded(FLEET_SESSION_ID, host.machine_id), archived_at: archivedAt(FLEET_SESSION_ID, host.machine_id), push: pushOf(FLEET_SESSION_ID, host.machine_id) })), pending_chunks: left })
   }),
   http.get(`${base}/touches/edits`, ({ params, request }) => {
     if (params.sessionId !== FLEET_SESSION_ID) return notFound()

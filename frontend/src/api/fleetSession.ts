@@ -113,6 +113,10 @@ export interface SessionHost {
   config_dir: string
   /** The tmux pane fleetd saw the session in; null when none. */
   tmux_pane: string | null
+  /** What Claude Code says of the session, as `FleetHost`'s; left out by an older core. */
+  kind?: string | null
+  entrypoint?: string | null
+  status?: string | null
   credential_id: string | null
   /** The login by its non-secret columns; null for none, a removed one or an agent-only one. */
   credential: FleetCredential | null

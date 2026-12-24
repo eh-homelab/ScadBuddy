@@ -43,7 +43,7 @@ export const REASON_TEXT: Record<string, string> = {
   'no-terminal': 'another program runs it with no terminal, so there is none to bring into tmux',
   'launch-flags': 'it was started with options fleetd cannot give it again, so it was left as it is',
   'dir-gone': 'its folder is gone',
-  'not-ended': 'it did not close, so it was left where it is',
+  'end-refused': 'the machine did not let fleetd close it, so it was left as it is',
   // The live terminal's close reasons (#11247, `api/fleetTerminal.ts`).
   'unknown-session': 'the session has no record on this machine',
   'machine-offline': 'the machine is offline: its fleetd is not connected',
@@ -97,6 +97,11 @@ function adoptText(command: TmuxCommand): ReturnType<typeof commandText> {
     default:
       if (command.reason === 'not-seen-in-tmux')
         return { text: `Opened in tmux, but it may be waiting at a question there. On the machine, run: tmux attach -t ${name}`, tone: 'warn' }
+      if (command.reason === 'not-ended')
+        return {
+          text: `Not adopted: it had not closed after 15 seconds. If it closes later, run on the machine: claude --resume ${command.session_id ?? ''}`,
+          tone: 'warn',
+        }
       if (command.reason === 'ended-not-opened')
         return { text: `Closed, but tmux did not open it again. On the machine, run: claude --resume ${command.session_id ?? ''}`, tone: 'warn' }
       return { text: `Not adopted: ${command.reason ? (REASON_TEXT[command.reason] ?? command.reason) : 'no reason given'}`, tone: 'warn' }

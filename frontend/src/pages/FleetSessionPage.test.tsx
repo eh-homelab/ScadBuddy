@@ -6,7 +6,7 @@ import { refusedForGood } from '../api/fleetTmux'
 import { resetRealtime } from '../lib/realtime'
 import { LAPTOP } from '../mocks/features/fleet'
 import { answerPush, endFleetSession, endedSession } from '../mocks/features/fleetArchive'
-import { FLEET_SESSION_ID, addFleetSessionEdit, addFleetSessionFile, appendFleetSessionEvents, growFleetSessionFile, notInTmux, setPendingChunks } from '../mocks/features/fleetSession'
+import { FLEET_SESSION_ID, addFleetSessionEdit, addFleetSessionFile, appendFleetSessionEvents, growFleetSessionFile, hostSays, notInTmux, setPendingChunks } from '../mocks/features/fleetSession'
 import { notAPerson, paneCaptureViews, paneCaptures, putInTmux, ranTmuxCommand, refuseTmux, setFleetTmux, setPaneCapture, terminalOpens, tmuxCommands } from '../mocks/features/fleetTmux'
 import { server } from '../mocks/server'
 import { renderPage } from '../test/utils'
@@ -397,6 +397,24 @@ it('adopts a session outside tmux from its Terminal tab, and shows its pane once
   ranTmuxCommand(tmuxCommands()[0]!.id, 'done')
   expect(await screen.findByLabelText(/^The tmux pane of session/, {}, { timeout: 5_000 })).toHaveTextContent('> run the tests')
   expect(within(host).queryByRole('button', { name: /^Adopt/ })).not.toBeInTheDocument()
+})
+
+it('asks on the Terminal tab before it adopts a working session, and says why a piped one has no terminal', async () => {
+  setFleetTmux({ spawn: true, send: true })
+  notInTmux()
+  hostSays({ kind: 'interactive', entrypoint: 'cli', status: 'busy' })
+  const { user, unmount } = open()
+  await user.click(await screen.findByRole('tab', { name: 'Terminal' }))
+  await user.click(await screen.findByRole('button', { name: /^Adopt session / }))
+  expect(await screen.findByRole('dialog')).toHaveTextContent('Claude is working in it, and that turn stops.')
+  expect(tmuxCommands()).toHaveLength(0)
+  unmount()
+
+  hostSays({ kind: 'interactive', entrypoint: 'sdk-cli', status: 'idle' })
+  const again = open()
+  await again.user.click(await screen.findByRole('tab', { name: 'Terminal' }))
+  expect(await screen.findByText(/^Another program runs it/)).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: /^Adopt session / })).not.toBeInTheDocument()
 })
 
 it('shows no terminal where the person may not send, and says why', async () => {

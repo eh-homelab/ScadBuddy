@@ -71,8 +71,8 @@ tabs:
     offline.
   - A live session in no tmux pane has "Adopt" here, as on the Fleet page's list
     ([agent-fleet-chat.md](agent-fleet-chat.md)), while `fleet_tmux_spawn` and `fleet_tmux_send` are on.
-    The page does not know the session's status, so it asks only after fleetd found it working. Its
-    pane then shows here without a reload.
+    A session that another program runs with no terminal says so instead. The adopted session's pane
+    shows here without a reload.
   - With both settings off, the tab shows no terminal and says which settings turn one on.
 
 Above the tabs, the page shows where the session ran (each host's machine, directory, branch and
