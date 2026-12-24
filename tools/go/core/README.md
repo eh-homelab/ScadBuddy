@@ -830,10 +830,10 @@ machine; else only the person whose token registered it, 403 `tmux-not-allowed`)
   `unknown-session`, 422 `session-not-live`, 409 `already-in-tmux`, 422 `no-terminal` (an entrypoint
   other than `cli`) and 409 `adopt-waiting` (one of that session still waits). Audit
   `fleet.tmux-adopt`.
-- `GET /api/v1/fleet/tmux` (class `person`): `{spawn, send, terminal, shell, commandable, machines: [{machine_id, dirs}],
+- `GET /api/v1/fleet/tmux` (class `person`): `{spawn, send, terminal, shell, commandable, machines: [{machine_id, hostname, last_seen, dirs}],
   panes: [{machine_id, session_id, pane}], commands, remote_control: [{rotation_id, sessions}]}`,
   the machines the person may command (their token registered it, or `fleet_tmux_any_person`
-  is on), `terminal` and `shell`, whether `fleet_tmux_terminal` and `fleet_tmux_shell` are on, the newest commands but captures, with no text, and the last week's Remote Control
+  is on), `terminal`, whether `fleet_tmux_terminal` is on, `shell`, whether `fleet_tmux_shell` is on and the caller is a person signed in themselves, the newest commands but captures, with no text, and the last week's Remote Control
   results.
 
 A machine holds at most `commandsWaitingMax` pending commands (409 `too-many-commands`). A

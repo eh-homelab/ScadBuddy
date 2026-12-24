@@ -26,8 +26,17 @@ export type TerminalFrame =
 
 /** The terminal socket's URL, on the page's own origin (ws: or wss: as the page is served). */
 export function terminalURL(sessionId: string, machineId: string, cols: number, rows: number): string {
-  const url = new URL(`/api/v1/fleet/sessions/${encodeURIComponent(sessionId)}/terminal`, window.location.href)
+  return socketURL(`/api/v1/fleet/sessions/${encodeURIComponent(sessionId)}/terminal`, { machine_id: machineId, cols: String(cols), rows: String(rows) })
+}
+
+/** The socket of a recorded shell's terminal (#11495), which starts the shell when nothing has yet. */
+export function shellTerminalURL(shellId: string, cols: number, rows: number): string {
+  return socketURL(`/api/v1/fleet/shells/${encodeURIComponent(shellId)}/terminal`, { cols: String(cols), rows: String(rows) })
+}
+
+function socketURL(path: string, query: Record<string, string>): string {
+  const url = new URL(path, window.location.href)
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
-  url.search = new URLSearchParams({ machine_id: machineId, cols: String(cols), rows: String(rows) }).toString()
+  url.search = new URLSearchParams(query).toString()
   return url.toString()
 }

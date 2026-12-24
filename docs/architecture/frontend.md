@@ -41,7 +41,7 @@ Activity (both imported eagerly, `src/App.tsx:6-7`) is a lazily loaded chunk
 | `/filament/spools`, `/filament/types`, `/filament/presets`, `/filament/tags`, `/filament/locations`, `/filament/catalog`, `/filament/metrics`, `/filament/ledger` | `FilamentPage`, one tab per path (`src/pages/filament/tabs.ts`); `/filament` redirects to `/filament/spools`, and `/filament/suppliers`, `/filament/invoices` and `/filament/shopping-list` to the inventory's | [spools and filament](../features/spools-and-filament.md) |
 | `/filament/spools/:id`, `/filament/types/:id`, `/filament/presets/:id`, `/filament/locations/:id`, `/filament/labels`, `/filament/swap` | `SpoolPage`, `TypePage`, `PresetPage`, `LocationPage`, `LabelsPage`, `SwapPage` | [spools and filament](../features/spools-and-filament.md) |
 | `/devices` | `DevicesPage`: the paired phones | [spools and filament](../features/spools-and-filament.md) |
-| `/fleet`, `/fleet/sessions/:id` | `FleetPage`, `FleetSessionPage` | [fleet chat](../features/agent-fleet-chat.md), [fleet session page](../features/fleet-session-page.md) |
+| `/fleet`, `/fleet/sessions/:id`, `/fleet/shells/:id` | `FleetPage`, `FleetSessionPage`, `FleetShellPage` | [fleet chat](../features/agent-fleet-chat.md), [fleet session page](../features/fleet-session-page.md), [fleet shells](../features/fleet-shell.md) |
 | `/station`, `/station/:place`, `/x/:code` | `StationPage`, `CodePage` | [flows](../features/flows.md) |
 | `/edit/:outputId` | `EditPage` | [Arrange](../features/arrange-and-plates.md) |
 | `/library/*` | `LibraryPage` | [print library](../features/print-library.md) |

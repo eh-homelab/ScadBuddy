@@ -50,6 +50,7 @@ let spawn = false
 let send = false
 let terminal = false
 let shell = false
+let idle = false
 let refuse = false
 let anonymous = false
 let paneSessions = new Set([PANE_SESSION])
@@ -78,6 +79,7 @@ export function reset() {
   send = false
   terminal = false
   shell = false
+  idle = false
   refuse = false
   anonymous = false
   paneSessions = new Set([PANE_SESSION])
@@ -180,6 +182,21 @@ export function setFleetTmux(on: { spawn?: boolean; send?: boolean; terminal?: b
   send = on.send ?? send
   terminal = on.terminal ?? terminal
   shell = on.shell ?? shell
+}
+
+/** A machine that reports no session. */
+export const IDLE_MACHINE = { ...BUILDER, id: 'c'.repeat(64), hostname: 'quiet-01' }
+
+/** Adds `IDLE_MACHINE` to the tmux read, as core lists each registered machine. */
+export function addIdleMachine() {
+  idle = true
+}
+
+/** Whether core opens a shell on the machine: why not, or undefined. */
+export function shellRefusal(machineId: string): 'unknown-machine' | 'tmux-off' | 'tmux-not-allowed' | undefined {
+  if (!machineIds.has(machineId) && !(idle && machineId === IDLE_MACHINE.id)) return 'unknown-machine'
+  if (!shell) return 'tmux-off'
+  return refuse ? 'tmux-not-allowed' : undefined
 }
 
 export function refuseTmux() {
@@ -326,8 +343,11 @@ export const handlers = [
       send,
       terminal,
       shell,
-      commandable: refuse ? [] : [...machineIds],
-      machines: [...machineIds].map((id) => ({ machine_id: id, dirs: dirsOf(id) })),
+      commandable: refuse ? [] : [...machineIds, ...(idle ? [IDLE_MACHINE.id] : [])],
+      machines: [
+        ...[LAPTOP, BUILDER].map((machine) => ({ machine_id: machine.id, hostname: machine.hostname, last_seen: machine.last_seen, dirs: dirsOf(machine.id) })),
+        ...(idle ? [{ machine_id: IDLE_MACHINE.id, hostname: IDLE_MACHINE.hostname, last_seen: IDLE_MACHINE.last_seen, dirs: [] }] : []),
+      ],
       panes: [...paneSessions].map((sessionId, index) => ({ machine_id: LAPTOP.id, session_id: sessionId, pane: `%${index + 4}` })),
       commands,
       remote_control: [

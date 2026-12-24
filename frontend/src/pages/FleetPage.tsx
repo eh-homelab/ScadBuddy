@@ -35,6 +35,8 @@ import { FleetChat } from '../components/fleet/FleetChat'
 import { EndedSessions } from '../components/fleet/EndedSessions'
 import { readFleetRescans, type FleetRescan } from '../api/fleetRescan'
 import type { FleetTmux, RemoteControlResult, TmuxCommand } from '../api/fleetTmux'
+import { ShellControl } from '../components/fleet/shell/ShellControl'
+import { ShellList } from '../components/fleet/shell/ShellList'
 import { NewSessionControl, RemoteControlChips } from '../components/fleet/TmuxControls'
 import { useFleetTmux } from '../components/fleet/useFleetTmux'
 import { PageLoading } from '../components/PageState'
@@ -58,7 +60,8 @@ export const FLEET_POLL_MS = 30_000
  * login rotations with their checks, read from the fleet's own HTTP API (`api/fleet.ts`),
  * never from core's tables. It reads again on "Reload list" and every `FLEET_POLL_MS` while the
  * tab is shown. Each machine has "Check logins" (`RescanControl`, #9297), core's request that the
- * machine's fleetd look at its logins again, and with the tmux settings on (#9413) "New session".
+ * machine's fleetd look at its logins again, with the tmux settings on (#9413) "New session", and
+ * with shells on (#11495) "Shell", also on a machine with no session. `ShellList` lists the shells.
  *
  * The sessions (`SessionRow`) show what each is doing and where, what waits on the person first
  * (`listOrder`), and each row has the actions that apply to its session: "Terminal", "Type",
@@ -275,6 +278,9 @@ function SessionsArea({
   const states = stateCounts(found, state)
   const shown = listOrder(state ? found.filter((session) => sessionState(session) === state) : found)
   const dirsOf = new Map(tmux?.spawn ? tmux.machines.map((machine) => [machine.machine_id, machine.dirs]) : [])
+  const shellOn = (machineId: string) => tmux?.shell === true && tmux.commandable.includes(machineId)
+  // The machines a shell opens on that the sessions do not name.
+  const idle = tmux?.machines.filter((machine) => machine.hostname && shellOn(machine.machine_id) && !machines.some((known) => known.id === machine.machine_id)) ?? []
 
   return (
     <>
@@ -282,7 +288,7 @@ function SessionsArea({
         <h2 id="fleet-machines" className="font-medium">
           Machines
         </h2>
-        {machines.length === 0 ? (
+        {machines.length === 0 && idle.length === 0 ? (
           <p className="text-muted-foreground">No machine reports a running session.</p>
         ) : (
           <ul aria-label="Machines" className="flex flex-col divide-y divide-line rounded-lg border border-line">
@@ -308,12 +314,29 @@ function SessionsArea({
                       onCommand={onCommand}
                     />
                   )}
+                  {shellOn(machine.id) && (
+                    <ShellControl hostname={machine.hostname} machineId={machine.id} dirs={tmux?.machines.find((known) => known.machine_id === machine.id)?.dirs ?? []} />
+                  )}
+                </div>
+              </li>
+            ))}
+            {idle.map((machine) => (
+              <li key={machine.machine_id} className="flex flex-col gap-x-6 gap-y-1 px-4 py-2 lg:flex-row lg:items-center">
+                <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
+                  <h3 className="text-sm font-medium text-foreground">{machine.hostname}</h3>
+                  <span>No session here</span>
+                  {machine.last_seen && <span title={formatFullTime(Date.parse(machine.last_seen))}>Seen {timeAgo(machine.last_seen)}</span>}
+                </div>
+                <div className={cn(ROW_ACTIONS, '-ml-2 lg:ml-auto lg:shrink-0')}>
+                  <ShellControl hostname={machine.hostname!} machineId={machine.machine_id} dirs={machine.dirs} />
                 </div>
               </li>
             ))}
           </ul>
         )}
       </section>
+
+      <ShellList readAt={readAt} />
 
       <section aria-labelledby="fleet-sessions" className="flex flex-col gap-3">
         <h2 id="fleet-sessions" className="font-medium">

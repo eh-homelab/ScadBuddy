@@ -37,7 +37,7 @@ tabs:
 - **Terminal**: for each machine, the session's tmux window.
   - With the setting `fleet_tmux_terminal` on, it is a live terminal
     ([#11247](https://github.com/eh-homelab/ScadBuddy/issues/11247),
-    `components/fleet/session/LiveTerminal.tsx`): [xterm.js](https://xtermjs.org/) with its fit
+    `components/fleet/session/LiveTerminal.tsx`, which draws a machine's shell too, [fleet-shell.md](fleet-shell.md)): [xterm.js](https://xtermjs.org/) with its fit
     addon, over core's WebSocket `GET /api/v1/fleet/sessions/{session_id}/terminal` on the page's
     own origin (`api/fleetTerminal.ts` `terminalURL`). Once core says the terminal is open, keys go
     to the session as typed, as binary messages of at most `MESSAGE_BYTES_MAX` bytes, so a long

@@ -681,10 +681,13 @@ type paneOf struct {
 	Pane      string `json:"pane"`
 }
 
-// machineDirs are a machine's known directories, for the spawn's picker.
+// machineDirs are a machine's known directories, for the pickers of a spawn and a shell, with its
+// name and when it last reported: a machine with no session takes a shell too (#11495).
 type machineDirs struct {
-	MachineID string   `json:"machine_id"`
-	Dirs      []string `json:"dirs"`
+	MachineID string    `json:"machine_id"`
+	Hostname  string    `json:"hostname"`
+	LastSeen  crud.Time `json:"last_seen"`
+	Dirs      []string  `json:"dirs"`
 }
 
 // rotationControl is one rotation's Remote Control result.
@@ -693,7 +696,8 @@ type rotationControl struct {
 	Sessions   json.RawMessage `json:"sessions"`
 }
 
-// read is the Fleet page's view: {spawn, send, terminal, shell} (the settings), the machines the person may give
+// read is the Fleet page's view: {spawn, send, terminal} (the settings), {shell} (its setting is on,
+// and the caller is a person signed in themselves, as a shell's routes ask), the machines the person may give
 // commands (`commandable`, mayCommand's person rule), each machine's known directories, each live
 // session's pane, the newest commands (never a text), and the Remote Control results of the last
 // week's rotations.
@@ -735,17 +739,22 @@ func (s *tmuxCommands) read(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	ids, err := queryAll(ctx, s.Pool, pgx.RowTo[string], `SELECT id FROM fleet_machines ORDER BY id`)
-	if err != nil {
-		return nil, err
-	}
 	all, err := knownDirsOf(ctx, s.Pool, "")
 	if err != nil {
 		return nil, err
 	}
-	machines := []machineDirs{}
-	for _, id := range ids {
-		machines = append(machines, machineDirs{MachineID: id, Dirs: dirsOf(all, id)})
+	machines, err := queryAll(ctx, s.Pool, func(row pgx.CollectableRow) (machineDirs, error) {
+		var m machineDirs
+		var seen time.Time
+		err := row.Scan(&m.MachineID, &m.Hostname, &seen)
+		m.LastSeen, m.Dirs = *crud.TimeOf(&seen), dirsOf(all, m.MachineID)
+		return m, err
+	}, `SELECT id, hostname, last_seen FROM fleet_machines ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	if machines == nil {
+		machines = []machineDirs{}
 	}
 	panes, err := queryAll(ctx, s.Pool, func(row pgx.CollectableRow) (paneOf, error) {
 		var p paneOf
@@ -781,7 +790,7 @@ func (s *tmuxCommands) read(r *http.Request) (any, error) {
 	if controls == nil {
 		controls = []rotationControl{}
 	}
-	return map[string]any{"spawn": spawnOn, "send": sendOn, "terminal": terminalOn, "shell": shellOn, "commandable": commandable, "machines": machines, "panes": panes,
+	return map[string]any{"spawn": spawnOn, "send": sendOn, "terminal": terminalOn, "shell": shellOn && auth.CallerOf(ctx).SignedIn(), "commandable": commandable, "machines": machines, "panes": panes,
 		"commands": commands, "remote_control": controls}, nil
 }
 
