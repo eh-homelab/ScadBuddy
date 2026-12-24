@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -159,7 +160,8 @@ func (s *Snippets) list(r *http.Request) (any, error) {
 	return map[string]any{"snippets": out}, nil
 }
 
-// readSnippet reads {name, command, note?, run_now?}. The command takes a shell's rules.
+// readSnippet reads {name, command, note?, run_now?}. The command takes a shell's rules, and one of
+// several lines always runs: the page cannot fill it in.
 func readSnippet(r *http.Request) (snippet, error) {
 	b, err := crud.ReadBody(r, "name", "command", "note", "run_now")
 	if err != nil {
@@ -177,6 +179,9 @@ func readSnippet(r *http.Request) (snippet, error) {
 		if problem := SendTextProblem(text); problem != "" {
 			b.Fail([]string{field}, "Value error, "+problem)
 		}
+	}
+	if !s.RunNow && strings.ContainsAny(strings.TrimSpace(s.Command), "\r\n") {
+		b.Fail([]string{"run_now"}, "Value error, a command of several lines cannot only be filled in: each line could run as it is typed")
 	}
 	return s, b.Err()
 }
