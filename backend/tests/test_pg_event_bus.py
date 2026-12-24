@@ -135,6 +135,27 @@ async def test_each_replica_hears_each_event_exactly_once(
 
 
 @pytest.mark.requires_postgres
+async def test_a_row_event_is_heard_once_from_any_replica(
+    make_bus: BusFactory, pg_conninfo: str
+) -> None:
+    """Every replica's relay is told of the waiting event; one moves it."""
+    insert = "INSERT INTO customers (id, display_name) VALUES (%s, 'Ada')"
+    async with await psycopg.AsyncConnection.connect(pg_conninfo, autocommit=True) as conn:
+        await conn.execute(insert, ("before",))
+        a, b = await make_bus(), await make_bus()
+        on_a, on_b = a.subscribe(), b.subscribe()
+        await conn.execute(insert, ("after",))
+        for subscription in (on_a, on_b):
+            heard = [await _next(subscription)]
+            heard += await _quiet(subscription)
+            assert [e.payload["customer_id"] for e in heard if isinstance(e, OpaqueEvent)][-1:] == [
+                "after"
+            ]
+        cursor = await conn.execute("SELECT count(*) FROM events WHERE kind = 'customer.changed'")
+        assert await cursor.fetchone() == (2,)
+
+
+@pytest.mark.requires_postgres
 async def test_publishing_from_a_worker_thread_never_blocks_the_caller(
     make_bus: BusFactory,
 ) -> None:

@@ -2,8 +2,48 @@
 -- table joins the bus with a CREATE TRIGGER and an entry in its feature's `event_kinds.py`
 -- (docs/superpowers/specs/2026-12-24-event-library-design.md).
 --
--- `scadbuddy_row_event(kind, facts, quiet, part)` publishes `kind` (`scadbuddy_publish_event`)
--- in the writer's own transaction, so no writer, Python's or Go's, can skip it:
+-- A row's event waits in `event_outbox`, written in the writer's own transaction, so no
+-- writer, Python's or Go's, can skip it and a rolled-back change raises nothing.
+-- `scadbuddy_relay_events` then moves it to the log. The writer never takes the log's lock:
+-- some writers take that lock before their rows (`core/pg_events.py` "Lock order"), and a
+-- trigger that took it at commit, after its rows, would deadlock with one of them.
+CREATE TABLE event_outbox (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  kind text NOT NULL,
+  fields jsonb NOT NULL
+);
+
+-- Leave an event for the log. The NOTIFY wakes the relay when the transaction commits.
+CREATE FUNCTION scadbuddy_leave_event(kind text, fields jsonb) RETURNS void
+LANGUAGE sql AS $$
+  INSERT INTO event_outbox (kind, fields) VALUES (kind, fields);
+  SELECT pg_notify('scadbuddy_event_outbox', '');
+$$;
+
+-- Move the oldest `most` waiting events to the log, and return how many moved. The log's lock
+-- comes first, so two relays take turns. Each event keeps the time it was left at.
+CREATE FUNCTION scadbuddy_relay_events(most integer) RETURNS integer
+LANGUAGE plpgsql AS $$
+DECLARE
+  v_event record;
+  v_moved integer := 0;
+BEGIN
+  PERFORM pg_advisory_xact_lock(5999710890064498260);
+  FOR v_event IN
+    WITH moved AS (
+      DELETE FROM event_outbox WHERE id IN (SELECT id FROM event_outbox ORDER BY id LIMIT most)
+      RETURNING *)
+    SELECT * FROM moved ORDER BY id
+  LOOP
+    PERFORM scadbuddy_publish_event(v_event.kind, v_event.fields || jsonb_build_object('at', v_event.at));
+    v_moved := v_moved + 1;
+  END LOOP;
+  RETURN v_moved;
+END
+$$;
+
+-- `scadbuddy_row_event(kind, facts, quiet, part)` leaves an event of `kind` for a row's change:
 --   facts  a JSON object, each fact's name to the column that holds it: ids and statuses.
 --          It names the row's own id as `<thing>_id`, the kind being `<thing>.<what>`. A fact
 --          named `status` holds the status the row just got, and null when it kept its own.
@@ -16,8 +56,7 @@
 -- It never carries a value of a column that `facts` does not name.
 --
 -- Use it in a deferred constraint trigger: it then runs at commit, after the transaction's
--- other writes, so the event log's lock is the last lock it takes and cannot deadlock with a
--- row another publisher holds (`core/pg_events.py` "Lock order").
+-- other writes, so a row and its parts are one event.
 CREATE FUNCTION scadbuddy_row_event() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE
@@ -70,7 +109,7 @@ BEGIN
   IF current_setting('scadbuddy.visitor', true) = '1' THEN
     v_facts := v_facts || '{"visitor": true}'::jsonb;
   END IF;
-  PERFORM scadbuddy_publish_event(v_kind, v_facts);
+  PERFORM scadbuddy_leave_event(v_kind, v_facts);
   RETURN NULL;
 END
 $$;

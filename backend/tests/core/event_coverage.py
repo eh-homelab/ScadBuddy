@@ -154,7 +154,7 @@ GAPS: dict[int, str] = {
 #: Tables that need no event, by the reason.
 SILENT: dict[str, str] = {
     "The event log itself, its readers' cursors and the tables built from it": """
-        entity_property_history entity_property_schema_history event_subscribers events
+        entity_property_history entity_property_schema_history event_outbox event_subscribers events
         finder_definition_history
     """,
     "Migration ledgers and reports, and tables a migration retired": """
