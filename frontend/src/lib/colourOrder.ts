@@ -57,14 +57,14 @@ function oklch(rgba: string): { l: number; c: number; h: number } {
  * The family of one solid colour. The limits were set on Bambuddy's default colour catalog
  * (`backend/app/core/catalog_defaults.py` of https://github.com/maziggy/bambuddy, read
  * 2026-12-24): of the 520 colours whose name says one family ("Bambu Green"), this gives the
- * named family for 475. The rest sit on a border, such as a "Bone White" that is a light grey.
+ * named family for 477. The rest sit on a border, such as a "Bone White" that is a light grey.
  */
 function solidFamily({ l, c, h }: { l: number; c: number; h: number }): ColourFamily {
   if (l < 0.2 || (l < 0.38 && c < 0.03)) return 'black'
   if (c < 0.02 || (c < 0.03 && (h < 20 || h >= 75))) return l >= 0.88 ? 'white' : 'grey'
   if (l >= 0.93 && c < 0.045) return 'white'
   if (h >= 345 || h < 12) return l >= 0.57 ? 'pink' : 'red'
-  if (h < 38) return l >= 0.72 ? 'pink' : c < 0.1 ? 'brown' : 'red'
+  if (h < 38) return l >= 0.72 || (h < 20 && l >= 0.64) ? 'pink' : c < 0.1 ? 'brown' : 'red'
   if (h < 75) return (l < 0.62 && c < 0.135) || c < 0.085 ? 'brown' : 'orange'
   if (h < 111) return l < 0.62 || (c < 0.075 && l < 0.85) ? 'brown' : 'yellow'
   if (h < 195) return 'green'

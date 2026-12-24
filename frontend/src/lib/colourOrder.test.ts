@@ -19,6 +19,8 @@ describe('a colour family', () => {
     ['#0086D6', 'blue'],
     ['#5E43B7', 'purple'],
     ['#F5547C', 'pink'],
+    ['#F55A74', 'pink'],
+    ['#D32941', 'red'],
     ['#9D432C', 'red'],
     ['#6F5034', 'brown'],
     ['#FFFFFF', 'white'],
