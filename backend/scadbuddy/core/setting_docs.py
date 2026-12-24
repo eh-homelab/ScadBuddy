@@ -123,7 +123,8 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
         ),
         "camera_timelapses_at_once": SettingDoc(
             "Most print timelapses made at once",
-            "Making a timelapse is the one camera job that encodes video. The others wait"
+            "Making a timelapse encodes video; a print's MP4 is copied. The timelapses past"
+            " this number wait"
             " for their turn. Each camera recorder makes one at a time, so a number above"
             " the count of recorders adds nothing. A lower number applies to the next"
             " timelapse; the ones being made finish. 1 to 16.",
