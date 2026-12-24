@@ -80,7 +80,7 @@ fleetd version
 | Flag | Meaning |
 |---|---|
 | `--api` | ScadBuddy's API root, like `https://host/api/v1`. Default `$FLEETD_API`, else the deployed ScadBuddy. It must be https. Plain http is allowed only to localhost (`localhost`, `127.0.0.1`, `::1`). |
-| `--token-file` | A file that holds a personal access token of scope `fleet` (#8041). fleetd sends it as `Authorization: Bearer`. It reads the file again for each request. Default `$FLEETD_TOKEN_FILE`. `run` needs it. Use one token per machine: core records the token that registered a machine first and refuses another token's writes to it while that token lives (403 `machine-token-live` for a token of the same person). To replace a token, revoke the old one (or let it expire) and put a new `fleet` token of the same person in the file, with no restart: core moves the machine to it at fleetd's next machine `PUT`, at most `--refresh` later; until then session writes get 403. A token of another person never takes the machine (403 `machine-of-another-person`), nor does any token while the old token lives. A machine a bootstrap proof registered never moves to a token (403 `machine-of-a-proof`), nor to another proof, even when the old proof is dead (403 `machine-of-another-proof`): nothing links two proofs. A machine provisioned again, under a token or a new proof name, is forgotten first with core's `DELETE /api/v1/fleet/machines/{machine_id}` (or it keeps its old proof file name). If the old token was deleted, core cannot tell whose the machine was and refuses every token (403 `machine-of-unknown-owner`); a person forgets the machine with that route, with the setting `fleet_forget_any_machine` on (core's README, "Area `fleet-logins`"), and fleetd registers it again at its next machine `PUT`. A revoked token gets 401; a `read` or `write` token gets 403 `out_of_scope` (core's README, "fleet-rotator"). |
+| `--token-file` | A file that holds a personal access token of scope `fleet` (#8041). fleetd sends it as `Authorization: Bearer`. It reads the file again for each request. Default `$FLEETD_TOKEN_FILE`. `run` needs it. Use one token per machine: core records the token that registered a machine first and refuses another token's writes to it while that token lives (403 `machine-token-live` for a token of the same person). To replace a token, revoke the old one (or let it expire) and put a new `fleet` token of the same person in the file, with no restart: core moves the machine to it at fleetd's next machine `PUT`, at most `--refresh` later; until then session writes get 403. A token of another person never takes the machine (403 `machine-of-another-person`), nor does any token while the old token lives. If the old token was deleted, core cannot tell whose the machine was and refuses every token (403 `machine-of-unknown-owner`); a person forgets the machine with core's `DELETE /api/v1/fleet/machines/{machine_id}`, with the setting `fleet_forget_any_machine` on (core's README, "Area `fleet-logins`"), and fleetd registers it again at its next machine `PUT`. A revoked token gets 401; a `read` or `write` token gets 403 `out_of_scope` (core's README, "fleet-rotator"). |
 | `--config-dir` | A Claude Code config dir to watch. Give it again for each other dir. Default `$CLAUDE_CONFIG_DIR`, else `~/.claude`. |
 | `--interval` | How often `run` scans. Default `10s`. |
 | `--refresh` | How often `run` sends every live row again, changed or not, so the registry's `last_seen` stays fresh. A row core refused with 422 waits until it changes. Default `5m`. |
@@ -162,6 +162,8 @@ a claude.ai address.
    the sessions that had ended before its first scan, thousands on some machines, are all sent
    again after each restart. They wait for everything else: at most 20 of them go after each scan,
    the last written first, once the uploads have the scan, and a change ends their turn after 2 s.
+   Their files do not wait for that: `sessions-known.json` (see "What it writes") says which sessions core
+   took a row of in an earlier run, and only the others' files wait for their row (#11565).
    A session that ends later is news and does not wait behind them. Such a row has no git facts (worktree root, HEAD, remote): core keeps the ones a
    live row sent before, so a session first seen ended never has them. A row core refuses waits `--refresh` before it is tried again; one refused with 422 waits until it changes. A transcript's
    `{"type":"continued-in","continuedInSessionId":…}` entry, in its last 64 KiB, is sent as
@@ -186,28 +188,27 @@ a claude.ai address.
    a pass (the rest go at the next pass: a clone in a scratchpad can be a hundred thousand files, #11541),
    then those an ended session changed in the last 10 minutes, so a session
    too short to be seen live does not wait for the backfill, all with no rate or commit limit; the other ended ones follow at `--backfill-rate`,
-   for at most a minute a pass from when the pass reaches them, checked before each chunk. Among
+   for at most two minutes a pass from when the pass reaches them, checked before each chunk. Among
    the files of one of these steps the sessions take turns, a file each and a session's own transcript first, so
    one with very many files holds no other back. A newer scan that comes meanwhile has its
    files that go first sent at once, between the backfill's writes and during its waits, and the
-   minute goes on after them; a long transcript goes on from core's offset at the next pass. The rate
+   two minutes go on after them; a long transcript goes on from core's offset at the next pass. The rate
    is charged only for bytes that are PUT, after core began the upload, and the ended ones'
    commits are capped at `--backfill-commits`, a live commit counted too. The backfill gives way to core (#9108): after
-   an answer of core's that took 500 ms or more, the next backfill write waits four times that
-   answer's time (a file that needs no write does not wait); after a 5xx or a 429 (from core or the blob store) it waits 5 s, twice as
+   an answer of core's that took 500 ms or more, the next backfill write waits as long as that
+   answer took (a file that needs no write does not wait); after a 5xx or a 429 (from core or the blob store) it waits 5 s, twice as
    long for each such answer in a row up to 5 minutes, or the answer's `Retry-After` when that
    is longer (up to 10 minutes), and that write is not tried again in place. A wait that
-   ends past the pass's minute of backfill ends the backfill for that pass. A live file's
+   ends past the pass's backfill time ends the backfill for that pass. A live file's
    writes never wait for this; a live write that core answers with a 5xx or a 429 is tried
    again after its `Retry-After`, up to 30 s, when that is longer than the usual 1 s, 2 s,
-   4 s. A session's files
-   wait until core took its row in this run (step 3 or 4), unless core already holds a file
-   of the session, so the first backfill sends no upload that core would answer 404
+   4 s. A session's files wait until core took its row, in this run (step 3 or 4) or in an
+   earlier one (`sessions-known.json`), unless core already holds a file of the session, so the first backfill sends no upload that core would answer 404
    `unknown-session`. A session core still has no row of (404 `unknown-session`) is left for
    a minute. Core refuses a file for good with a 4xx that is not a 429, a 409 `file-busy`, a
    401 or a 403 about the credential. A 403 refuses for good only when it names the owner of
    the session or the machine (`session-of-another-person`, `machine-of-another-person`,
-   `machine-of-a-proof`, `machine-of-unknown-owner`). A 401, and any other 403 (no reason,
+   `machine-of-unknown-owner`). A 401, and any other 403 (no reason,
    `out_of_scope`, or `machine-of-another-proof` until core moves the machine to a new token),
    is about the credential: fleetd tries the file again at the next pass. Every other file
    of the pass sends the same credential, so such an answer ends the pass, for a live file
@@ -282,11 +283,13 @@ what can be had again (#11595, `internal/discover/checkout.go`), and counts none
 - a dir with a valid `CACHEDIR.TAG`, which cargo, uv, pytest and other tools write in their caches and build
   output, and a dir named `target` with cargo's `.rustc_info.json`. The tag is not looked at in `scratchpad/`
   and `tasks/` themselves;
+- outside a git checkout, a dir that `go mod vendor` or `go work vendor` wrote: its `modules.txt` names modules, and
+  the first package it names is a dir there. A file a session changed in such a dir is left out too;
 - in a git checkout or worktree, a file whose content is the content its path has in a commit that is on a remote
   (a remote-tracking ref) on another machine. A file that is changed, staged, new, ignored, or committed and
   not pushed is uploaded, and so is `.git`. fleetd reads that again when the checkout's `HEAD` or index changes, and
   after an hour, so a file can stay listed for up to an hour after a push. A copy of a repo without its `.git` is
-  uploaded whole, because nothing says what the session changed in it.
+  uploaded but for the dirs above, because nothing says what the session changed in it.
 
 What was uploaded before stays in core. fleetd and `git` read the checkout's git dir for this (`HEAD`, `index`, refs and
 objects), which for a worktree is the one its `.git` file names, outside the walked dir. Apart from that, in the walked dirs it follows no symlink and
@@ -836,6 +839,10 @@ When uploads are on, `uploads-done.json` (0600) in `--state-dir`: each file that
 core, by session and path, with its size, mtime and inode then, and core's generation,
 offset and SHA-256 of it (see "What `run` does", step 5). fleetd writes it at most once a
 minute while it changes, and when the uploads stop. It holds no file's bytes.
+
+`sessions-known.json` (0600) in `--state-dir`: the machine's id and the ids of its sessions that core took a
+registry row of. fleetd writes it at most once a minute while it changes. Without it, a restart holds a session's
+files back until its row went out again.
 
 To turn rotation off, add `--no-rotate` to the unit's `ExecStart`.
 

@@ -158,8 +158,8 @@ func TestThePersonWhoOwnsTheSessionEditsItsSummary(t *testing.T) {
 // carries no summary field.
 func TestFleetdSetsNoSummary(t *testing.T) {
 	s := newSummaryAPI(t)
-	rotator := rotatorCredential(s.api, "devbox")
-	for name, token := range map[string]string{"a fleet token": s.machineToken, "a proof": rotator} {
+	worker := s.credential("fleet-rotator", "crud.fleet-rotator")
+	for name, token := range map[string]string{"a fleet token": s.machineToken, "the in-cluster worker": worker} {
 		got := s.do("PUT", fleetBase+"/sessions/"+s.session+"/summary", object("text", "x"), bearer(token))
 		if got.status != 403 {
 			t.Errorf("%s: %d %s", name, got.status, got.raw)

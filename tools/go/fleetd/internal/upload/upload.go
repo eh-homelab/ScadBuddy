@@ -35,13 +35,13 @@ import (
 	"log/slog"
 	"maps"
 	"os"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/discover"
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/registry"
+	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/statefile"
 )
 
 // API is core's session files routes and the blob store's presigned PUT.
@@ -62,7 +62,7 @@ const (
 	DefaultIdle = 10 * time.Minute
 	// DefaultBackfillTurn is how long one pass backfills ended sessions before it ends, from
 	// when it reaches them. The time a newer scan's files take in between is not counted (newer).
-	DefaultBackfillTurn = time.Minute
+	DefaultBackfillTurn = 2 * time.Minute
 	// DefaultLiveFilesTurn is how long one pass sends the live sessions' files that are no
 	// transcript, a newer scan's included. A scratchpad can hold a hundred thousand of them (a
 	// clone, a build's cache): with no turn a pass lasts for hours, and until it ends no ended
@@ -86,9 +86,10 @@ const (
 	DefaultCommitsPerMinute = 12
 	// slowAnswer is how long one of core's answers takes before the backfill gives way to
 	// it: the next backfill write waits slowFactor times that answer's time, so the backfill
-	// takes at most a fifth of a slow core's time.
+	// takes at most half of a slow core's time. A commit takes seconds even with little else to
+	// do, as core reads and writes the blob store for it, so a longer wait costs days.
 	slowAnswer = 500 * time.Millisecond
-	slowFactor = 4
+	slowFactor = 1
 	// overloadMin and overloadMax bound the backfill's pause after a 5xx or a 429 from core,
 	// which doubles with each one in a row. A longer Retry-After is waited for, up to
 	// retryAfterMax.
@@ -118,7 +119,7 @@ type Options struct {
 	BackfillTurn time.Duration
 	// LiveFilesTurn is DefaultLiveFilesTurn when 0.
 	LiveFilesTurn time.Duration
-	// Known is whether core took the session's row in this run (report.Reporter.Sent). A
+	// Known is whether core took the session's row (report.Reporter.Sent). A
 	// session it does not name, and of which core holds no file, is not read or sent: core
 	// would answer 404 unknown-session. Nil takes every session as known.
 	Known func(session string) bool
@@ -860,34 +861,13 @@ func (u *Uploader) save() {
 	}
 	b, err := json.Marshal(out)
 	if err == nil {
-		err = writeFile(u.o.DoneFile, b)
+		err = statefile.Write(u.o.DoneFile, b)
 	}
 	if err != nil {
 		slog.Warn("fleetd: writing the uploaded files' stats failed", "err", err)
 		return
 	}
 	u.dirty, u.lastSave = false, u.now()
-}
-
-// writeFile replaces path with b (mode 0600, its dir 0700), by a rename.
-func writeFile(path string, b []byte) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(b); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), path)
 }
 
 func stampOf(st os.FileInfo) stamp {
@@ -1150,7 +1130,6 @@ func refused(err error) bool {
 var ownerRefusals = map[string]bool{
 	"session-of-another-person": true,
 	"machine-of-another-person": true,
-	"machine-of-a-proof":        true,
 	"machine-of-unknown-owner":  true,
 }
 

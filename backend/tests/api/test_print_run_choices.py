@@ -2564,6 +2564,7 @@ def test_the_check_gives_the_runs_choice_refusal_word_for_word(
     assert check.json() == {
         "errors": [run.json()["detail"]],
         "start_refusal": None,
+        "start_errors": [],
         "unknown_trays": [],
         "warnings": [],
         "rack": None,

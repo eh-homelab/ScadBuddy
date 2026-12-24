@@ -761,12 +761,14 @@ describe('PrintDetailPage (#311)', () => {
     expect(screen.queryByTestId('plate-scene')).not.toBeInTheDocument()
   })
 
-  it('plays the timelapse in a native video from the proxy, and its frames seek it', async () => {
+  it('plays the timelapse from the proxy, and its frames seek it', async () => {
     const { user } = render(35)
     const timelapse = await section('Timelapse')
     const video = timelapse.querySelector('video') as HTMLVideoElement
     expect(video).toHaveAttribute('src', '/api/v1/prints/35/timelapse')
-    expect(video).toHaveAttribute('controls')
+    // ScadBuddy's own controls, not the browser's, which a zoom would scale (#11644).
+    expect(video).not.toHaveAttribute('controls')
+    expect(within(timelapse).getByRole('button', { name: 'Play' })).toBeEnabled()
     expect(video).toHaveAttribute('playsinline')
     // #2512 — the still by URL, never base64 in the detail's JSON.
     expect(video).toHaveAttribute('poster', '/api/v1/prints/35/timelapse/frames/0')

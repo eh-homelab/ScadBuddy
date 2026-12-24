@@ -71,6 +71,29 @@ test.describe('print dialog', () => {
     await expect(dialog.getByTestId('queued-items')).toContainText('Queue #')
   })
 
+  test('slices again for each filament picked, and on the button (#11630)', async ({ page }) => {
+    const spools: number[] = []
+    page.on('request', (request) => {
+      if (request.method() !== 'POST' || !new URL(request.url()).pathname.endsWith('/preview-slice')) return
+      const body = request.postDataJSON() as { filament_plan: { slots: { slot_id: number; spool_id: number }[] } }
+      spools.push(body.filament_plan.slots.find((slot) => slot.slot_id === 2)!.spool_id)
+    })
+    const dialog = await openDialog(page)
+    const summary = dialog.getByTestId('slice-summary')
+    const again = summary.getByRole('button', { name: 'Slice again' })
+    await expect(again).toBeEnabled({ timeout: 15_000 })
+    expect(spools).toEqual([27])
+
+    await dialog.getByTestId('change-slot-2').click()
+    await dialog.getByTestId('filament-slot-2').getByTestId('spool-22').check()
+    await expect(summary.getByTestId('slice-status')).toBeVisible()
+    await expect.poll(() => spools, { timeout: 15_000 }).toEqual([27, 22])
+
+    await expect(again).toBeEnabled({ timeout: 15_000 })
+    await again.click()
+    await expect.poll(() => spools, { timeout: 15_000 }).toEqual([27, 22, 22])
+  })
+
   test('lists the checks, previews a fix, suppresses one, and still prints', async ({ page }) => {
     const dialog = await openDialog(page)
     const checks = dialog.getByTestId('print-checks')

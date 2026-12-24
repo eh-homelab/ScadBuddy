@@ -96,7 +96,7 @@ sessions from the browser." The owner chose the live relay (approach A in §3).
 
 fleetd keeps one WebSocket open to core, `GET
 /api/v1/internal/crud/fleet-rotator/machines/{machine_id}/terminal-control`, with the
-machine's token or proof, as on the other `fleet-rotator` routes (another machine's token is
+machine's token, as on the other `fleet-rotator` routes (another machine's token is
 403). It reconnects with backoff. Core records which pod holds each machine's control socket
 and how other pods reach that pod (§7.3). The socket carries only small JSON frames: "open
 terminal T for pane P with secret S", "close T", and fleetd's answers. No terminal bytes go

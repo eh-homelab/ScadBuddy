@@ -7,6 +7,7 @@ import { downloadUrl } from '../../lib/embed'
 import { useSubscription } from '../../lib/realtime'
 import { entityApi, type EntityAttachment } from '../entities/api'
 import { Spinner } from '../ui/spinner'
+import { VideoFile } from '../video/VideoFile'
 import { Button } from '@/components/ui/button'
 
 function problemText(cause: unknown, fallback: string): string {
@@ -130,12 +131,9 @@ export function RecordingTimelapse({ recording }: { recording: PrintRecording })
 
       {status === 'done' && file && (
         <figure className="space-y-1">
-          <video
-            controls
-            preload="metadata"
+          <VideoFile
             src={entityApi.attachmentUrl(`print_recording:${recording.id}`, file.id)}
-            aria-label={`Timelapse of ${current.subtask_name || 'the print'}`}
-            className="aspect-video w-full rounded-lg bg-black"
+            label={`Timelapse of ${current.subtask_name || 'the print'}`}
           />
           <figcaption className="sb-num text-xs text-muted-foreground">
             {file.caption || file.filename}, {megabytes(file.size_bytes)}

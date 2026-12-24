@@ -538,7 +538,7 @@ class ContentStore:
         async def keep() -> None:
             try:
                 await traced_thread("store.keep_download", copy)
-            except OSError:
+            except Exception:  # nobody waits for this task, so any failure is logged here
                 logger.warning(
                     "could not keep an uploaded blob", extra={"sha256": sha}, exc_info=True
                 )

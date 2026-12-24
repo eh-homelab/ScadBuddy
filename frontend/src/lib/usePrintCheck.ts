@@ -22,6 +22,8 @@ export interface PrintCheckState {
   /** The request as it stands now, serialised once: a key for what was asked, or `null`. */
   request: string | null
   error: Error | undefined
+  /** A check is being read, a repeated one of the same choices too (#11630). */
+  reading: boolean
   /** Read the verdict again, as after a failed read. */
   reload: () => void
   /**
@@ -181,6 +183,7 @@ export function usePrintCheck(
     current: !state.error && answer?.request === wanted,
     request: wanted,
     error: state.error,
+    reading: state.loading,
     reload: state.reload,
     processValuesRead: processRead,
     processPartSettings: values?.verdict.process_part_settings ?? null,

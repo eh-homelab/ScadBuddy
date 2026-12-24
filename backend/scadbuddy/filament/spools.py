@@ -1625,7 +1625,8 @@ class FilamentSpoolStore:
         spool. A restore keeps the archive's zero reading; this also takes back what the
         archive did beside it: its ``non_print_waste`` event is deleted, so the spool has the
         grams it had and no figure counts the waste, its tag goes back on it unless another
-        spool has it now, and the pending shopping item it added goes. A final weighing stays:
+        spool has it now, and the pending shopping item it added goes, unless the spool is
+        still empty (a final weighing of 0 g). A final weighing stays:
         it is a reading. The ``restored`` event keeps what was undone (``data.undoes``, the
         ``archived`` event's id, and ``data.waste_g``).
 
@@ -1660,14 +1661,20 @@ class FilamentSpoolStore:
             unbound = before.pop() if before and before[-1].kind == "tag_unbound" else None
             if unbound is not None and unbound.data.get("reason") != "archived":
                 unbound = None
-            if last.data.get("non_print_waste_g") and before[-1].kind == ledger.NON_PRINT_WASTE:
+            if (
+                last.data.get("non_print_waste_g")
+                and before
+                and before[-1].kind == ledger.NON_PRINT_WASTE
+            ):
                 undone["waste_g"] = ledger.waste_grams(before[-1])
                 conn.execute("DELETE FROM filament_spool_events WHERE id = %s", (before[-1].id,))
             self._archive(conn, current, False, actor, data=undone)
             if unbound is not None:
                 self._rebind_on(conn, spool_id, unbound.data.get("tag_id"), actor)
-            remove_for_undo_on(conn, spool_id, since=current["archived_at"])
-            ledger.refresh_derived(conn, spool_id)
+            # A spool that the final weighing emptied is still empty, so its item stays.
+            now = ledger.refresh_derived(conn, spool_id)
+            if now is None or now.grams_left is None or now.grams_left > 0:
+                remove_for_undo_on(conn, spool_id, since=current["archived_at"])
             return self._spool(conn, spool_id, defaults, self._clock())
 
     @staticmethod

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -208,7 +209,10 @@ func TestAPlanWaitsForItsTurnAndStaysPending(t *testing.T) {
 	footageSeed(t, pool)
 	over := map[string]bool{}
 	var asked []string
+	var mu sync.Mutex
 	a := &TimelapseActivities{Pool: pool, over: func(_ context.Context, id string) bool {
+		mu.Lock()
+		defer mu.Unlock()
 		asked = append(asked, id)
 		return over[id]
 	}}
@@ -572,10 +576,11 @@ func TestAMakeOutlivesARolloutOfTheRecorders(t *testing.T) {
 	env.RegisterActivityWithOptions(func(context.Context, AttachAsk) (Attached, error) { return Attached{}, nil },
 		activityOptions(AttachActivity))
 	env.OnActivity(PlanActivity, mock.Anything, mock.Anything).Return(TimelapsePlan{RecordingID: done}, nil)
-	// Three recorders stopped in turn, and one more stop while a try waited.
+	// Three recorders stopped in turn, then core at some deploys (the test environment stops at 10
+	// tries of any activity).
 	tries := 0
 	env.OnActivity(MakeActivity, mock.Anything, mock.Anything).Return(func(context.Context, MakeAsk) (MadeTimelapse, error) {
-		if tries++; tries <= 4 {
+		if tries++; tries <= 9 {
 			return MadeTimelapse{}, errors.New("camera_timelapse: the recorder stopped")
 		}
 		return MadeTimelapse{}, nil
@@ -583,14 +588,53 @@ func TestAMakeOutlivesARolloutOfTheRecorders(t *testing.T) {
 	env.OnActivity(DoneActivity, mock.Anything, mock.Anything).Return(nil).Once()
 	began := env.Now()
 	env.ExecuteWorkflow(TimelapseWorkflowName, TimelapseInput{RecordingID: done, RunID: run1, LibraryQueue: "library"})
-	if err := env.GetWorkflowError(); err != nil || tries != 5 {
+	if err := env.GetWorkflowError(); err != nil || tries != 10 {
 		t.Fatal(err, tries)
 	}
-	// The tries cover a rollout of three recorders (a few minutes).
-	if waited := env.Now().Sub(began); waited < 5*time.Minute {
+	if waited := env.Now().Sub(began); waited < 30*time.Minute {
 		t.Fatal(waited)
 	}
 	env.AssertExpectations(t)
+}
+
+func TestAMakeFailsOnlyOnTheRecordersOwnAnswer(t *testing.T) {
+	pool := seed(t)
+	footageSeed(t, pool)
+	key, _ := PresignKey(strings.Repeat("k", MinPresignSecret))
+	var answer error
+	runs := 0
+	a := &TimelapseActivities{Pool: pool, Key: key, pause: time.Millisecond, execute: func(context.Context, string, map[string]any, any) error {
+		runs++
+		return fmt.Errorf("camera_timelapse: %w", answer)
+	}}
+	pending(t, a, done, run1)
+	if _, err := a.Plan(t.Context(), PlanAsk{RecordingID: done, RunID: run1}); err != nil {
+		t.Fatal(err)
+	}
+	var suite testsuite.WorkflowTestSuite
+	env := suite.NewTestActivityEnvironment()
+	env.RegisterActivityWithOptions(a.Make, activityOptions(MakeActivity))
+	try := func() *temporal.ApplicationError {
+		t.Helper()
+		runs = 0
+		_, err := env.ExecuteActivity(MakeActivity, MakeAsk{RecordingID: done, RunID: run1})
+		var failed *temporal.ApplicationError
+		if !errors.As(err, &failed) {
+			t.Fatal(err)
+		}
+		return failed
+	}
+	// The recorder cannot make it: asked again, each time freshly sealed, then failed for good.
+	answer = temporal.NewApplicationError("no layer change has footage after it", "timelapse_failed")
+	if got := try(); got.Type() != "timelapse_failed" || !got.NonRetryable() || runs != recorderTries ||
+		!strings.Contains(got.Message(), "no layer change has footage") {
+		t.Fatal(got, runs)
+	}
+	// A recorder that stopped is no answer: the activity is tried again.
+	answer = errors.New("activity heartbeat timeout")
+	if got := try(); got.NonRetryable() || runs != 1 {
+		t.Fatal(got, runs)
+	}
 }
 
 func TestDoneAndFailedWriteTheStatusAndTheEvent(t *testing.T) {
