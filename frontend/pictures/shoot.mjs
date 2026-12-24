@@ -15,7 +15,7 @@ const shot = async (name, { phone = false, scheme = 'dark', path, view }, act) =
     p.on('pageerror', (e) => errors.push(name + ': ' + e.message))
     await p.addInitScript((view) => {
       localStorage.setItem('scadbuddy.printers.camera', 'shown')
-      localStorage.setItem('sb-mock-camera-frames', '1')
+      localStorage.setItem('sb-mock-footage', '1')
       if (view) localStorage.setItem('scadbuddy.prints.jobView', view)
     }, view)
     await p.goto('http://127.0.0.1:4173' + path)
