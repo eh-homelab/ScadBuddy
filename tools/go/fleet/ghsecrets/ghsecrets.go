@@ -28,6 +28,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -128,6 +129,9 @@ type Writer struct {
 	cfg  Config
 	http *http.Client
 	log  *slog.Logger
+	// lists are the tokens that FailedRuns lists with, by repository (runs.go).
+	listsMu sync.Mutex
+	lists   map[string]listToken
 }
 
 // New returns a Writer. Nothing is sent until the first call.

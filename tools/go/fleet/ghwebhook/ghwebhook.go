@@ -164,7 +164,12 @@ func (p payload) changes(event string) []Installation {
 		case "deleted", "suspend":
 			return []Installation{{Owner: owner, Lost: true}}
 		case "created", "unsuspend", "new_permissions_accepted":
-			return []Installation{{Owner: owner}}
+			// An installation on selected repositories covers those alone.
+			i := Installation{Owner: owner}
+			if p.Installation.RepositorySelection == "selected" {
+				i.Repos = names(p.Repositories)
+			}
+			return []Installation{i}
 		}
 		return nil
 	}
@@ -189,6 +194,7 @@ type payload struct {
 			ID    int64  `json:"id"`
 			Login string `json:"login"`
 		} `json:"account"`
+		RepositorySelection string `json:"repository_selection"`
 	} `json:"installation"`
 	Repositories        []repo `json:"repositories"`
 	RepositorySelection string `json:"repository_selection"`

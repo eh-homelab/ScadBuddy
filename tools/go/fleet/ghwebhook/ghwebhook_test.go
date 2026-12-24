@@ -167,6 +167,7 @@ func TestInstallationEvents(t *testing.T) {
 
 func TestTheHostIsToldWhatTheAppLostOrGained(t *testing.T) {
 	account := `"installation":{"id":9,"account":{"id":5,"login":"acme"}}`
+	selected := `"installation":{"id":9,"account":{"id":5,"login":"acme"},"repository_selection":"selected"}`
 	for name, tc := range map[string]struct {
 		event, body string
 		want        []Installation
@@ -175,8 +176,14 @@ func TestTheHostIsToldWhatTheAppLostOrGained(t *testing.T) {
 		"suspended":   {"installation", `{"action":"suspend",` + account + `}`, []Installation{{"acme", nil, true}}},
 		"unsuspended": {"installation", `{"action":"unsuspend",` + account + `}`, []Installation{{"acme", nil, false}}},
 		"created":     {"installation", `{"action":"created",` + account + `,"repositories":[{"id":1,"name":"a"}]}`, []Installation{{"acme", nil, false}}},
-		"another":     {"installation", `{"action":"new_thing",` + account + `}`, nil},
-		"no account":  {"installation", `{"action":"deleted","installation":{"id":9}}`, nil},
+		"created on selected repositories": {"installation", `{"action":"created",` + selected + `,"repositories":[{"id":1,"name":"a"}]}`,
+			[]Installation{{"acme", []string{"a"}, false}}},
+		"unsuspended with none selected": {"installation", `{"action":"unsuspend",` + selected + `}`,
+			[]Installation{{"acme", []string{}, false}}},
+		"suspended on selected repositories": {"installation", `{"action":"suspend",` + selected + `,"repositories":[{"id":1,"name":"a"}]}`,
+			[]Installation{{"acme", nil, true}}},
+		"another":    {"installation", `{"action":"new_thing",` + account + `}`, nil},
+		"no account": {"installation", `{"action":"deleted","installation":{"id":9}}`, nil},
 		"repositories": {"installation_repositories", `{"action":"removed",` + account +
 			`,"repositories_removed":[{"id":1,"name":"a"},{"id":2,"name":"b"}],"repositories_added":[{"id":3,"name":"c"}]}`,
 			[]Installation{{"acme", []string{"a", "b"}, true}, {"acme", []string{"c"}, false}}},

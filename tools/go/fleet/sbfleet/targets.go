@@ -114,10 +114,13 @@ func (t *Targets) Claim(ctx context.Context) ([]Target, error) {
 	return out.Targets, err
 }
 
-// Credential asks core for the credential the target is to be set to.
-func (t *Targets) Credential(ctx context.Context, id string) (Revealed, error) {
+// Credential asks core for the credential the target is to be set to. updatedAt is the secret's at
+// GitHub just before, nil when the secret does not exist: core refuses with ErrNotWanted when it is
+// someone else's write.
+func (t *Targets) Credential(ctx context.Context, id string, updatedAt *time.Time) (Revealed, error) {
 	var out Revealed
-	err := t.call(ctx, http.MethodPost, "/"+url.PathEscape(id)+"/credential", map[string]any{}, &out)
+	err := t.call(ctx, http.MethodPost, "/"+url.PathEscape(id)+"/credential",
+		map[string]any{"secret_updated_at": stamp(updatedAt)}, &out)
 	return out, err
 }
 
@@ -130,11 +133,15 @@ func (t *Targets) Record(ctx context.Context, id string, set Revealed, updatedAt
 
 // Observed tells core the secret's updated_at at GitHub now, nil when the secret does not exist.
 func (t *Targets) Observed(ctx context.Context, id string, updatedAt *time.Time) (Target, error) {
-	var at any
-	if updatedAt != nil {
-		at = updatedAt.UTC().Format(time.RFC3339Nano)
+	return t.one(ctx, http.MethodPost, id, "observed", map[string]any{"secret_updated_at": stamp(updatedAt)})
+}
+
+// stamp is at as core reads a time, null for nil.
+func stamp(at *time.Time) any {
+	if at == nil {
+		return nil
 	}
-	return t.one(ctx, http.MethodPost, id, "observed", map[string]any{"secret_updated_at": at})
+	return at.UTC().Format(time.RFC3339Nano)
 }
 
 // Failed tells core that a call to GitHub for the target failed. lost says that the App's

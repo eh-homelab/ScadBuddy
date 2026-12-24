@@ -57,11 +57,39 @@ func repoPath(owner, repo string) string {
 	return "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo)
 }
 
+// listTokenLife is how long FailedRuns keeps a token: GitHub's end after an hour.
+const listTokenLife = 50 * time.Minute
+
+type listToken struct {
+	token string
+	until time.Time
+}
+
+// listToken is the token that lists repo's runs, `actions: read` alone. It is kept, since GitHub's
+// answers vary by the Authorization header: another token's ETag may never match.
+func (w *Writer) listToken(ctx context.Context, repo string) (string, error) {
+	w.listsMu.Lock()
+	defer w.listsMu.Unlock()
+	if held := w.lists[repo]; w.cfg.Now().Before(held.until) {
+		return held.token, nil
+	}
+	until := w.cfg.Now().Add(listTokenLife)
+	token, err := w.mint(ctx, repo, map[string]string{"actions": "read"})
+	if err != nil {
+		return "", err
+	}
+	if w.lists == nil {
+		w.lists = map[string]listToken{}
+	}
+	w.lists[repo] = listToken{token, until}
+	return token, nil
+}
+
 // FailedRuns lists the newest failed runs of a workflow (its file's name). etag is the one the last
 // call answered: a list that has not changed since is ErrNotModified.
 // https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-workflow
 func (w *Writer) FailedRuns(ctx context.Context, owner, repo, file, etag string) ([]Run, string, error) {
-	token, err := w.mint(ctx, repo, map[string]string{"actions": "read"})
+	token, err := w.listToken(ctx, repo)
 	if err != nil {
 		return nil, "", err
 	}
@@ -71,6 +99,11 @@ func (w *Writer) FailedRuns(ctx context.Context, owner, repo, file, etag string)
 	etag, err = w.send(ctx, token, http.MethodGet, fmt.Sprintf("%s/actions/workflows/%s/runs?status=failure&per_page=%d",
 		repoPath(owner, repo), url.PathEscape(file), runsPage), etag, nil, &answer, http.StatusOK)
 	if err != nil {
+		if !errors.Is(err, ErrNotModified) {
+			w.listsMu.Lock()
+			delete(w.lists, repo) // GitHub may have ended it
+			w.listsMu.Unlock()
+		}
 		return nil, etag, err
 	}
 	runs := make([]Run, len(answer.Runs))

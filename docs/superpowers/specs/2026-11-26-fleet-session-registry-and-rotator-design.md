@@ -605,7 +605,8 @@ the workflows that read it move to the next account as the machines do.
   a worker that stops between the write and its record.
 - **(call)** A secret that someone else wrote or deleted is left alone until a person resumes the
   target, so the rotator does not replace a value a person set by hand. The one exception is a value set
-  after a worker stopped between its write and its record: core cannot tell the two writes apart.
+  in the minutes after a worker stopped between its write and its record: core cannot tell the two
+  writes apart.
 - **(call)** The worker (#8194) is a process of its own of the fleet image, never the chat server's:
   anything on the LAN may call the chat server, while the worker holds the App's key and gets
   credentials. It takes no request but `/healthz` (`tools/go/fleet/README.md`, "The secret worker").

@@ -30,6 +30,7 @@ type rig struct {
 	// secretAt is GitHub's updated_at of the secret, zero when it does not exist.
 	secretAt           time.Time
 	setErr, readErr    error
+	readBackErr        error // of the read after a write
 	claimErr, coreErr  error
 	recordErr          error
 	failed             string
@@ -92,6 +93,14 @@ func (r *rig) held() {
 	r.secretAt = r.now
 }
 
+// shown is a secret's updated_at as the calls show it.
+func shown(at *time.Time) string {
+	if at == nil {
+		return "gone"
+	}
+	return at.Format(time.TimeOnly)
+}
+
 type fakeCore rig
 
 func (c *fakeCore) Claim(context.Context) ([]sbfleet.Target, error) {
@@ -101,8 +110,8 @@ func (c *fakeCore) Claim(context.Context) ([]sbfleet.Target, error) {
 	return []sbfleet.Target{c.target}, nil
 }
 
-func (c *fakeCore) Credential(_ context.Context, id string) (sbfleet.Revealed, error) {
-	(*rig)(c).call("credential %s", id)
+func (c *fakeCore) Credential(_ context.Context, id string, at *time.Time) (sbfleet.Revealed, error) {
+	(*rig)(c).call("credential %s %s", id, shown(at))
 	return c.next, c.coreErr
 }
 
@@ -112,11 +121,7 @@ func (c *fakeCore) Record(_ context.Context, id string, set sbfleet.Revealed, at
 }
 
 func (c *fakeCore) Observed(_ context.Context, id string, at *time.Time) (sbfleet.Target, error) {
-	seen := "gone"
-	if at != nil {
-		seen = at.Format(time.TimeOnly)
-	}
-	(*rig)(c).call("observed %s %s", id, seen)
+	(*rig)(c).call("observed %s %s", id, shown(at))
 	if c.overwriteOnObserve {
 		c.target.GitHub.OverwrittenAt, c.target.GitHub.Wants = ptr(c.now), nil
 	}
@@ -197,6 +202,9 @@ func (g *fakeGitHub) Set(_ context.Context, t ghsecrets.Target, value []byte) er
 
 func (g *fakeGitHub) UpdatedAt(_ context.Context, t ghsecrets.Target) (time.Time, error) {
 	(*rig)(g).call("read %s", t)
+	if n := len(g.calls); g.readBackErr != nil && n > 1 && strings.HasPrefix(g.calls[n-2], "set ") {
+		return time.Time{}, g.readBackErr
+	}
 	if g.readErr != nil {
 		return time.Time{}, g.readErr
 	}
@@ -210,7 +218,8 @@ const widgets = "repo acme/widgets secret CLAUDE_CODE_OAUTH_TOKEN"
 
 func TestAFirstSetIsWrittenAndRecordedWithGitHubsTime(t *testing.T) {
 	r := newRig(t)
-	r.want(r.step(), "credential t1", "set "+widgets, "read "+widgets, "record t1 c1 3 01:00:00")
+	r.want(r.step(), "read "+widgets, "observed t1 gone", "credential t1 gone", "set "+widgets, "read "+widgets,
+		"record t1 c1 3 01:00:00")
 
 	// Then the secret is only read, once a check.
 	r.held()
@@ -227,7 +236,7 @@ func TestARotationReadsTheSecretFirst(t *testing.T) {
 	// It wants another credential before its next check: it does not wait for that.
 	r.target.GitHub.Wants, r.next.Credential.ID = ptr("credential-cooling-down"), "c2"
 	r.now = r.now.Add(Every)
-	r.want(r.step(), "read "+widgets, "observed t1 01:00:00", "credential t1", "set "+widgets, "read "+widgets,
+	r.want(r.step(), "read "+widgets, "observed t1 01:00:00", "credential t1 01:00:00", "set "+widgets, "read "+widgets,
 		"record t1 c2 3 01:02:00")
 }
 
@@ -265,11 +274,11 @@ func TestAnEmptyPoolIsAskedAgainWhenOneRecovers(t *testing.T) {
 			if tc.in != nil {
 				r.next.RecoversAt = ptr(r.now.Add(*tc.in))
 			}
-			r.want(r.step(), "credential t1")
+			r.want(r.step(), "read "+widgets, "observed t1 gone", "credential t1 gone")
 			r.now = r.now.Add(tc.wait - time.Second)
 			r.want(r.step())
 			r.now = r.now.Add(time.Second)
-			r.want(r.step(), "credential t1")
+			r.want(r.step(), "read "+widgets, "observed t1 gone", "credential t1 gone")
 		})
 	}
 }
@@ -281,13 +290,13 @@ func TestAFailureIsToldToCoreAndWaits(t *testing.T) {
 		lost  bool
 	}{
 		"the write": {func(r *rig) { r.setErr = errors.New("GitHub answered 500\nretry") },
-			[]string{"credential t1", "set " + widgets, "failed t1"}, false},
+			[]string{"read " + widgets, "observed t1 gone", "credential t1 gone", "set " + widgets, "failed t1"}, false},
 		"no installation": {func(r *rig) { r.setErr = errors.Join(ghsecrets.ErrNotInstalled, errors.New("422")) },
-			[]string{"credential t1", "set " + widgets, "failed t1"}, true},
+			[]string{"read " + widgets, "observed t1 gone", "credential t1 gone", "set " + widgets, "failed t1"}, true},
 		"no such repository": {func(r *rig) { r.setErr = errors.Join(ghsecrets.ErrNotFound, errors.New("404")) },
-			[]string{"credential t1", "set " + widgets, "failed t1"}, true},
-		"the read after the write": {func(r *rig) { r.readErr = errors.New("GitHub answered 502") },
-			[]string{"credential t1", "set " + widgets, "read " + widgets, "failed t1"}, false},
+			[]string{"read " + widgets, "observed t1 gone", "credential t1 gone", "set " + widgets, "failed t1"}, true},
+		"the read before the write": {func(r *rig) { r.readErr = errors.New("GitHub answered 502") },
+			[]string{"read " + widgets, "failed t1"}, false},
 		"an uninstalled App before a check": {func(r *rig) {
 			r.held()
 			r.readErr = errors.Join(ghsecrets.ErrNotInstalled, ghsecrets.ErrNotFound)
@@ -311,14 +320,22 @@ func TestAFailureIsToldToCoreAndWaits(t *testing.T) {
 func TestCoresRefusals(t *testing.T) {
 	r := newRig(t)
 	r.coreErr = sbfleet.ErrNotWanted
-	r.want(r.step(), "credential t1")
+	r.want(r.step(), "read "+widgets, "observed t1 gone", "credential t1 gone")
 	// A write that core did not record is written again: core keeps it pending.
 	r.coreErr, r.recordErr = nil, errors.New("core answered 503")
-	r.want(r.step(), "credential t1", "set "+widgets, "read "+widgets, "record t1 c1 3 01:00:00")
+	r.want(r.step(), "read "+widgets, "observed t1 gone", "credential t1 gone", "set "+widgets, "read "+widgets,
+		"record t1 c1 3 01:00:00")
 	r.want(r.step())
 	r.now = r.now.Add(retryAfter)
 	r.recordErr = nil
-	r.want(r.step(), "credential t1", "set "+widgets, "read "+widgets, "record t1 c1 3 01:05:00")
+	// Core learns the time of the write it did not record.
+	r.want(r.step(), "read "+widgets, "observed t1 01:00:00", "credential t1 01:00:00", "set "+widgets, "read "+widgets,
+		"record t1 c1 3 01:05:00")
+
+	// Nor is one that the worker could not read back recorded.
+	r.now, r.readBackErr = r.now.Add(Every), errors.New("GitHub answered 502")
+	r.want(r.step(), "read "+widgets, "observed t1 01:05:00", "credential t1 01:05:00", "set "+widgets, "read "+widgets,
+		"failed t1")
 
 	r.claimErr = errors.New("core is down")
 	r.want(r.step())

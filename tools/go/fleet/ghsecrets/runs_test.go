@@ -116,6 +116,41 @@ func TestRuns(t *testing.T) {
 	}
 }
 
+func TestTheListKeepsItsTokenWhileItWorks(t *testing.T) {
+	var minted int
+	status, now := 200, time.Date(2026, 12, 24, 1, 0, 0, 0, time.UTC)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "POST" {
+			minted++
+			w.WriteHeader(201)
+			_, _ = io.WriteString(w, `{"token":"`+ghToken+`","permissions":{"actions":"read"},"repositories":[{"name":"widgets"}]}`)
+			return
+		}
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	t.Cleanup(srv.Close)
+	w, err := New(Config{AppID: appID, InstallationID: installationID, PrivateKey: testKey(t), BaseURL: srv.URL,
+		Logger: slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := func(want int) {
+		t.Helper()
+		_, _, _ = w.FailedRuns(context.Background(), "acme", "widgets", "claude.yml", "")
+		if minted != want {
+			t.Errorf("minted %d tokens, want %d", minted, want)
+		}
+	}
+	list(1)
+	list(1)
+	now = now.Add(listTokenLife)
+	list(2)
+	status = 401
+	list(2)
+	list(3)
+}
+
 func TestFinal(t *testing.T) {
 	answer := func(status int, msg string) error { return &statusError{status, msg} }
 	for err, want := range map[error]bool{

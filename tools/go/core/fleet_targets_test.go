@@ -98,7 +98,25 @@ func (l *targets) claim(worker string) []any {
 
 func (l *targets) reveal(id string) answer {
 	l.t.Helper()
-	return l.worker("POST", "/"+id+"/credential", object("worker", workerOne), 200)
+	return l.ask(id, l.known(id), 200)
+}
+
+// ask asks for the target's credential with the secret's updated_at, nil when it does not exist.
+func (l *targets) ask(id string, updatedAt any, status int) answer {
+	l.t.Helper()
+	return l.worker("POST", "/"+id+"/credential", mustJSON(map[string]any{"worker": workerOne,
+		"secret_updated_at": updatedAt}), status)
+}
+
+// known is the secret's updated_at as core last knew it, nil for none: what GitHub answers while
+// no one else writes it.
+func (l *targets) known(id string) any {
+	l.t.Helper()
+	if at := l.text(`SELECT COALESCE(to_char(COALESCE(pending_seen_at, secret_updated_at) AT TIME ZONE 'UTC',
+		'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), '') FROM fleet_rotation_targets WHERE id = $1`, id); at != "" {
+		return at
+	}
+	return nil
 }
 
 const setTime = "2026-12-24T01:02:03Z"
@@ -229,7 +247,7 @@ func TestTheWorkerSetsATargetAndRecordsIt(t *testing.T) {
 		[]any{first, nil, setTime})
 	last := targetOf(done)["last_rotation"].(map[string]any)
 	expect(t, []any{last["from_credential_id"], last["to_credential_id"], last["reason"]}, []any{nil, first, "first-set"})
-	l.refused(l.worker("POST", "/"+id+"/credential", object("worker", workerOne), 409), 409, "not-wanted")
+	l.refused(l.ask(id, l.known(id), 409), 409, "not-wanted")
 	// Recording it twice records nothing new.
 	l.refused(l.record(id, got, setTime, 409), 409, "not-pending")
 
@@ -316,9 +334,9 @@ func TestAnUnfinishedSetIsWrittenAgain(t *testing.T) {
 	l.claim(workerOne)
 	l.reveal(id)
 	// The worker wrote it to GitHub, then stopped before it recorded the write.
-	expect(t, githubOf(l.observe(id, "2026-12-24T05:00:00Z"))["overwritten_at"], nil)
+	expect(t, githubOf(l.observe(id, inTime(0)))["overwritten_at"], nil)
 	expect(t, l.claim(workerOne)[0].(map[string]any)["github"].(map[string]any)["wants"], "unfinished-set")
-	got := l.reveal(id)
+	got := l.ask(id, inTime(0), 200)
 	expect(t, []any{got.body["credential"].(map[string]any)["id"], got.body["reason"]}, []any{first, "first-set"})
 	l.record(id, got, setTime, 200)
 
@@ -328,6 +346,71 @@ func TestAnUnfinishedSetIsWrittenAgain(t *testing.T) {
 	expect(t, l.reveal(id).body["credential"].(map[string]any)["id"], first)
 	l.cool(first)
 	expect(t, l.reveal(id).body["credential"].(map[string]any)["id"], second)
+}
+
+func TestAPersonsWriteOverAnUnfinishedSetIsLeftAlone(t *testing.T) {
+	hour := time.Hour
+	for name, c := range map[string]struct {
+		before, after any // the secret's updated_at at the reveal, and later
+		mine          bool
+	}{
+		"not written":             {inTime(-hour), nil, true}, // after: the same as before
+		"never there":             {nil, nil, true},
+		"the worker's own":        {inTime(-hour), inTime(time.Second), true},
+		"a person's, later":       {inTime(-hour), inTime(hour), false},
+		"a person's first, later": {nil, inTime(hour), false},
+		"a person's, before it":   {inTime(-hour), inTime(-hour / 2), false},
+		"a person deleted it":     {inTime(-hour), "gone", false},
+	} {
+		for how, look := range map[string]func(l *targets, id string, at any){
+			"observed": func(l *targets, id string, at any) { l.observe(id, at) },
+			"asked": func(l *targets, id string, at any) {
+				status := 409
+				if c.mine {
+					status = 200
+				}
+				l.ask(id, at, status)
+			},
+		} {
+			t.Run(name+", "+how, func(t *testing.T) {
+				l := newTargets(t)
+				l.oauthToken("AAAA")
+				id := l.target()
+				l.claim(workerOne)
+				l.ask(id, c.before, 200)
+				after := c.after
+				switch after {
+				case nil:
+					after = c.before
+				case "gone":
+					after = nil
+				}
+				look(l, id, after)
+				over := l.count(`SELECT count(*) FROM fleet_rotation_targets WHERE overwritten_at IS NOT NULL`) == 1
+				expect(t, []any{over, l.audits("fleet.target-overwritten") == 1}, []any{!c.mine, !c.mine})
+				if c.mine {
+					return
+				}
+				// A person's resume lets the rotator write over it.
+				l.person("POST", "/"+id+"/resume", "", 200)
+				l.ask(id, after, 200)
+			})
+		}
+	}
+}
+
+func TestAWorkerThatAsksWithoutObservingReplacesNoOnesSecret(t *testing.T) {
+	l := newTargets(t)
+	first := l.oauthToken("AAAA")
+	l.oauthToken("BBBB")
+	id := l.target()
+	l.set(id)
+	l.cool(first)
+	got := l.worker("POST", "/"+id+"/credential", object("worker", workerOne), 422)
+	noSecret(t, got)
+	l.refused(l.ask(id, "2026-12-24T09:00:00Z", 409), 409, "not-wanted")
+	expect(t, l.count(`SELECT count(*) FROM fleet_rotation_targets WHERE overwritten_at IS NOT NULL`), 1)
+	expect(t, l.audits("fleet.target-overwritten"), 1)
 }
 
 func TestOneWorkerHoldsATarget(t *testing.T) {
@@ -343,7 +426,7 @@ func TestOneWorkerHoldsATarget(t *testing.T) {
 	expect(t, held[0]+held[1], 1)
 	l.sql(`UPDATE fleet_rotation_targets SET claimed_by = $1`, workerOne)
 	for _, call := range [][3]string{
-		{"POST", "/credential", object("worker", workerTwo)},
+		{"POST", "/credential", object("worker", workerTwo, "secret_updated_at", nil)},
 		{"PUT", "/credential", object("worker", workerTwo, "credential_id", "x", "epoch", 0, "secret_updated_at", setTime)},
 		{"POST", "/observed", object("worker", workerTwo, "secret_updated_at", nil)},
 		{"POST", "/failed", object("worker", workerTwo, "error", "no")},
@@ -352,7 +435,7 @@ func TestOneWorkerHoldsATarget(t *testing.T) {
 	}
 	// A worker that stopped holds nothing once its claim ended.
 	l.sql(`UPDATE fleet_rotation_targets SET claimed_until = now() - interval '1 second'`)
-	l.refused(l.worker("POST", "/"+id+"/credential", object("worker", workerOne), 409), 409, "not-claimed")
+	l.refused(l.ask(id, l.known(id), 409), 409, "not-claimed")
 	expect(t, len(l.claim(workerTwo)), 1)
 }
 
@@ -365,7 +448,7 @@ func TestATargetThatIsOffRevealsNothing(t *testing.T) {
 	l.person("PUT", "/"+id, object("enabled", true), 200)
 	expect(t, len(l.claim(workerOne)), 1)
 	l.person("PUT", "/"+id, object("enabled", false), 200)
-	l.refused(l.worker("POST", "/"+id+"/credential", object("worker", workerOne), 409), 409, "not-wanted")
+	l.refused(l.ask(id, l.known(id), 409), 409, "not-wanted")
 	expect(t, l.audits("fleet.target-reveal"), 0)
 }
 
@@ -389,7 +472,7 @@ func TestASecretSomeoneElseWroteIsLeftAlone(t *testing.T) {
 			// It is not written again, whatever its credential does, until a person says so.
 			l.oauthToken("BBBB")
 			l.cool(first)
-			l.refused(l.worker("POST", "/"+id+"/credential", object("worker", workerOne), 409), 409, "not-wanted")
+			l.refused(l.ask(id, l.known(id), 409), 409, "not-wanted")
 			resumed := githubOf(l.person("POST", "/"+id+"/resume", "", 200))
 			expect(t, []any{resumed["overwritten_at"], resumed["wants"]}, []any{nil, "credential-cooling-down"})
 			expect(t, l.audits("fleet.target-resume"), 1)
@@ -432,12 +515,14 @@ func TestALostInstallationBreaksItsTargets(t *testing.T) {
 	}
 	expect(t, event(object("owner", "Acme", "repos", []string{"Widgets", "unknown"}, "lost", true)), []any{widgets})
 	l.claim(workerOne)
-	l.refused(l.worker("POST", "/"+widgets+"/credential", object("worker", workerOne), 409), 409, "not-wanted")
+	l.refused(l.ask(widgets, nil, 409), 409, "not-wanted")
 	expect(t, len(event(object("owner", "acme", "repos", nil, "lost", true))), 2)
 	expect(t, broken(), []string{org, gears, widgets})
-	expect(t, len(event(object("owner", "acme", "repos", []string{}, "lost", false))), 0)
+	// Any part of the account back means that the App has the account, so its own secrets too.
+	expect(t, event(object("owner", "acme", "repos", []string{}, "lost", false)), []any{org})
 	expect(t, event(object("owner", "acme", "repos", []string{"gears"}, "lost", false)), []any{gears})
-	expect(t, len(event(object("owner", "acme", "repos", nil, "lost", false))), 2)
+	expect(t, broken(), []string{widgets})
+	expect(t, event(object("owner", "acme", "repos", nil, "lost", false)), []any{widgets})
 	expect(t, len(broken()), 0)
 	_ = other
 

@@ -781,8 +781,9 @@ credential that names a machine is 403 `not-in-cluster`:
   them. `worker` is a random id of the process. A claim ends `targetClaim` after the worker's last call
   on the target; without it each route below is 409 `not-claimed`. So two replicas never write one
   secret at once.
-- `POST /targets/{id}/credential` `{worker}` is the one answer with a secret: `{credential, epoch,
-  reason, secret, recovers_at}`. Core, not the worker, decides that a target moves: `github.wants` says
+- `POST /targets/{id}/credential` `{worker, secret_updated_at}` is the one answer with a secret:
+  `{credential, epoch, reason, secret, recovers_at}`. `secret_updated_at` is what the worker read at
+  GitHub just before (null when the secret does not exist), compared as `observed` does below. Core, not the worker, decides that a target moves: `github.wants` says
   why (`first-set`, `unfinished-set`, `credential-cooling-down`, `credential-disabled`,
   `credential-gone`, `credential-kind-changed`, or `set-again` when the credential's row, its
   visibility or a resume asks for the same one anew), and a target that wants nothing is 409
@@ -798,9 +799,10 @@ credential that names a machine is 403 `not-in-cluster`:
 - `POST /targets/{id}/observed` `{worker, secret_updated_at}` (null when the secret is gone): GitHub
   sends no event for a secret's change, so a time other than the recorded one means that someone else
   wrote or deleted it. The target is then overwritten and core reveals nothing for it, so the rotator
-  never replaces a person's secret, until a person resumes it. One case is not found: a secret that
-  someone wrote after a worker stopped between its write and its record. Core cannot tell that write
-  from the worker's own, and the unfinished set goes over it.
+  never replaces a person's secret, until a person resumes it. While a credential is pending, core
+  compares with the time the worker gave when it asked, and takes a write within `ownWrite` of that
+  for the worker's own. So one case is not found: a secret that someone wrote in the minutes after a
+  worker stopped between its write and its record.
 - `POST /targets/{id}/failed` `{worker, error, lost?}` keeps GitHub's last error. With `lost` the App's
   installation does not cover the target, which breaks it.
 - `POST /targets/{id}/runs` `{worker, repo, run_id, run_attempt, started_at, reset_at}` (#8013;
@@ -825,7 +827,8 @@ A target's `github.last_limited_run` is the newest of these.
 Caller `fleet` has `GET …/fleet/targets`, every target with credential names only, and `POST
 …/fleet/targets/installation` `{owner, repos, lost}`, what the App's signed webhook said: the App lost
 or gained an account (`repos` null) or some of its repositories. A lost target is broken, and core
-reveals nothing for it until the App has it again or a person resumes it.
+reveals nothing for it until the App has it again or a person resumes it. An organisation secret is
+lost only with the account, and any repository gained brings it back.
 
 The `ai_audit` actions are `fleet.target-add`, `fleet.target-change`, `fleet.target-resume`,
 `fleet.target-delete`, `fleet.target-reveal`, `fleet.target-set`, `fleet.target-overwritten`,

@@ -45,7 +45,7 @@ func TestTargets(t *testing.T) {
 		"PUT " + base + `/t1/runs {"outcome":"passed","repo":"widgets","run_attempt":2,"run_id":42,"worker":"` + worker + `"}`: func() error { return c.RanAgain(ctx, "t1", Attempt{"widgets", 42, 2}, "passed") },
 		"POST " + base + `/t1/reruns {"worker":"` + worker + `"}`:                                                              func() error { _, _, err := c.Reruns(ctx, "t1"); return err },
 		"POST " + base + `/claims {"worker":"` + worker + `"}`:                                                                 func() error { _, err := c.Claim(ctx); return err },
-		"POST " + base + `/t1/credential {"worker":"` + worker + `"}`:                                                          func() error { _, err := c.Credential(ctx, "t1"); return err },
+		"POST " + base + `/t1/credential {"secret_updated_at":null,"worker":"` + worker + `"}`:                                 func() error { _, err := c.Credential(ctx, "t1", nil); return err },
 		"POST /api/v1/internal/crud/fleet/targets/installation " + `{"lost":true,"owner":"acme","repos":null}`: func() error {
 			return NewRegistry(srv.URL, token).Installation(ctx, "acme", nil, true)
 		},
@@ -60,14 +60,14 @@ func TestTargets(t *testing.T) {
 	}
 
 	answer = `{"credential":null,"epoch":null,"reason":null,"secret":null,"recovers_at":"2026-12-24T05:00:00+00:00"}`
-	got, err := c.Credential(ctx, "t1")
+	got, err := c.Credential(ctx, "t1", nil)
 	if err != nil || got.Credential != nil || got.RecoversAt == nil || got.RecoversAt.Hour() != 5 {
 		t.Errorf("none usable: %+v %v", got, err)
 	}
 	status = 409
 	for reason, want := range map[string]error{"not-wanted": ErrNotWanted, "not-claimed": ErrNotClaimed, "not-the-rotators": ErrNotTheRotators} {
 		answer = `{"detail":"no","reason":"` + reason + `"}`
-		if _, err := c.Credential(ctx, "t1"); !errors.Is(err, want) {
+		if _, err := c.Credential(ctx, "t1", nil); !errors.Is(err, want) {
 			t.Errorf("%s: %v", reason, err)
 		}
 	}

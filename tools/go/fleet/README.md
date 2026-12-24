@@ -216,7 +216,8 @@ this repository, so fleetd can use it later. `ghrotate` calls it; no HTTP route 
 
 - For the runs of the workflows that read a secret (`runs.go`, #8013), each with a token of its own
   for that one repository: `FailedRuns` (a workflow's newest failed runs, with the last answer's
-  ETag; `actions: read`), `ReadRun` (`actions: read`), `Failures` (the errors that an attempt's
+  ETag, and one token kept for `listTokenLife` since an ETag may hold for its token alone;
+  `actions: read`), `ReadRun` (`actions: read`), `Failures` (the errors that an attempt's
   failed jobs reported, from their check runs' failure annotations; `actions: read` and `checks:
   read`) and `Rerun` (`rerun-failed-jobs`; `actions: write`). `Final(err)` is whether GitHub refused a
   call for good, so that the same call would be refused again. It never reads a job's log: GitHub
@@ -241,9 +242,9 @@ the value to GitHub and says what it wrote. `Worker.Step` runs at the start and 
 3. A target that wants nothing has its secret's `updated_at` read every `checkEvery` and sent to
    core, which finds a write or a delete by someone else.
 4. A target that wants a credential has that read first, so a value that someone else set is not
-   replaced. Then the worker asks core for the credential, sets the secret, reads the secret's
-   new `updated_at` and records the write. The first set has nothing to compare: adding a
-   target lets the rotator replace what the secret held.
+   replaced. Then the worker asks core for the credential with that same time, sets the secret,
+   reads the secret's new `updated_at` and records the write. The first set has nothing to
+   compare: adding a target lets the rotator replace what the secret held.
 5. With no usable credential the target keeps what it holds, and the worker asks again when one
    recovers, within `noneMin` and `noneMax`. A refusal by GitHub goes to core as the target's
    last error and waits `retryAfter`; a target that the App is not installed on, or whose
@@ -275,8 +276,8 @@ For a target that was set and names its `workflows`, each step also does this (`
    another reason), `limited` (step 2 again), `superseded` or `refused`.
 
 A list or a read of a run that fails is logged and tried again at the next step; none of this stops
-the secret from being set. The counter `fleet.github.runs` has the attribute `event`: `limited`, `rerun`, or a
-re-run's outcome.
+the secret from being set. The counter `fleet.github.runs` has the attribute `event`: `limited`,
+`rerun`, a re-run's outcome, or `unsent`.
 
 ## Package `ghwebhook`
 
@@ -308,8 +309,8 @@ counter `fleet.github.webhook.installation_events` has the attributes `event` an
 `new_permissions_accepted`, a repository added). The server passes it to core
 (`Registry.Installation`), which marks the account's or the repositories' targets broken, or
 clears that mark. The names go there only, never to the log. GitHub does not send a failed
-delivery again by itself, but a lost target also breaks at the worker's next token. So does a
-target of a repository that the App still lacks after an account's gain cleared its mark.
+delivery again by itself, but a lost target also breaks at the worker's next token. An
+installation on selected repositories (`repository_selection`) gains only those the event lists.
 
 ## Binary
 

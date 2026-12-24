@@ -552,9 +552,8 @@ func (s *Store) putTarget(r *http.Request, c auth.Caller) (any, error) {
 
 // resumeTarget is a person's word that the rotator may write a target again after it stopped:
 // the App lost its repository (which the App's having it again ends too, see installation), or
-// someone else wrote the secret. The worker then sets the secret
-// anew, over what is there: the recorded updated_at goes, so that value is not taken for a new
-// write by someone else.
+// someone else wrote the secret. The worker then sets the secret anew, over what is there: what core
+// knows of the last write goes, so that value is not taken for a new write by someone else.
 func (s *Store) resumeTarget(r *http.Request, c auth.Caller) (any, error) {
 	id, err := targetID(r)
 	if err != nil {
@@ -568,7 +567,7 @@ func (s *Store) resumeTarget(r *http.Request, c auth.Caller) (any, error) {
 		}
 		if _, err := tx.Exec(ctx, `UPDATE fleet_rotation_targets SET broken_at = NULL, broken_reason = NULL,
 			overwritten_at = NULL, last_error = NULL, last_error_at = NULL, credential_epoch = NULL,
-			secret_updated_at = NULL, updated_at = now() WHERE id = $1`, id); err != nil {
+			secret_updated_at = NULL, pending_at = NULL, pending_seen_at = NULL, updated_at = now() WHERE id = $1`, id); err != nil {
 			return err
 		}
 		var err error
@@ -609,7 +608,8 @@ func (s *Store) deleteTarget(r *http.Request, c auth.Caller) (any, error) {
 // installation records what the GitHub App's webhook said of an installation (the fleet server's
 // ghwebhook checked its signature): the App lost or gained an account (repos null) or some of its
 // repositories. A lost target is broken, so core reveals no credential for it; one gained back is
-// not. An organisation secret is lost only with the whole account.
+// not. An organisation secret is lost only with the whole account, and is back with any part of it:
+// a repository of the installation means that the App has the account.
 func (s *Store) installation(r *http.Request, _ crud.Params) (any, error) {
 	b, err := crud.ReadBody(r, "owner", "repos", "lost")
 	if err != nil {
@@ -631,13 +631,12 @@ func (s *Store) installation(r *http.Request, _ crud.Params) (any, error) {
 	changed := []string{}
 	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		sql := `UPDATE fleet_rotation_targets SET broken_at = NULL, broken_reason = NULL, updated_at = now()
-			WHERE broken_at IS NOT NULL`
+			WHERE broken_at IS NOT NULL AND ($2::text[] IS NULL OR repo IS NULL OR lower(repo) = ANY($2))`
 		if lost {
 			sql = `UPDATE fleet_rotation_targets SET broken_at = now(), broken_reason = '` + brokenAppLost + `',
-				updated_at = now() WHERE broken_at IS NULL`
+				updated_at = now() WHERE broken_at IS NULL AND ($2::text[] IS NULL OR lower(repo) = ANY($2))`
 		}
-		found, err := tx.Query(ctx, sql+` AND lower(owner) = lower($1) AND ($2::text[] IS NULL OR lower(repo) = ANY($2))
-			RETURNING id::text`, owner, repos)
+		found, err := tx.Query(ctx, sql+` AND lower(owner) = lower($1) RETURNING id::text`, owner, repos)
 		if err != nil {
 			return err
 		}
