@@ -71,6 +71,10 @@ export function VideoFrame({ label, children, overlay, actions, playback, classN
   const viewport = useRef<HTMLDivElement>(null)
   const stage = useRef<HTMLDivElement>(null)
   const [portal, setPortal] = useState<HTMLElement | null>(null)
+  const hold = useCallback((element: HTMLDivElement | null) => {
+    frame.current = element
+    setPortal(element)
+  }, [])
 
   const { mode, toggle } = useFullscreen(frame)
   const full = mode !== null
@@ -167,10 +171,7 @@ export function VideoFrame({ label, children, overlay, actions, playback, classN
     <div ref={holder} className="w-full" style={full ? { height } : undefined}>
       <div
         {...props}
-        ref={(element) => {
-          frame.current = element
-          setPortal(element)
-        }}
+        ref={hold}
         role="group"
         aria-label={label}
         aria-keyshortcuts={playback ? 'Space F + - 0' : 'F + - 0'}
