@@ -10,6 +10,7 @@ import { GripVerticalIcon, XIcon } from 'lucide-react'
 import { Link } from 'react-router'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
+import { isSignedOut, subscribeSignedOut } from '../../lib/signedOut'
 import { ErrorBoundary } from '../ErrorBoundary'
 import { useFollowed } from './engine'
 import { closeFloating, floatable, floating, type FloatingVideo } from './floating'
@@ -58,6 +59,8 @@ export function MiniPlayer() {
       closeFloating()
     }
   }, [])
+  // A camera does not stream on behind "Sign in".
+  useEffect(() => subscribeSignedOut(() => isSignedOut() && closeFloating()), [])
   // Keyed, so a video that takes another's place starts with a view of its own.
   return video && <Mini key={video.id} video={video} />
 }
@@ -203,11 +206,9 @@ function Mini({ video }: { video: FloatingVideo }) {
       </div>
       <ErrorBoundary
         name="mini-player"
-        fallback={() => (
-          <p role="alert" className="p-3 text-xs text-muted-foreground">
-            The mini player stopped working. Close it to go on.
-          </p>
-        )}
+        fallback={() => null}
+        // Its stream would go on with nothing to show it.
+        onError={closeFloating}
       >
         {video.render({ className: 'rounded-t-none rounded-b-[calc(var(--radius-xl)-1px)] border-0' })}
       </ErrorBoundary>

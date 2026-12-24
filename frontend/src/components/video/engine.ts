@@ -70,12 +70,15 @@ export function makeImage(alt: string): HTMLImageElement {
   return image
 }
 
-/** {@link VideoEngine} `moving` and `moved` for a `<video>`. */
-export function carryOn(video: HTMLVideoElement): Pick<VideoEngine, 'moving' | 'moved'> {
+/**
+ * {@link VideoEngine} `moving` and `moved` for a `<video>`. `starting` is whether one that has not
+ * played yet is about to by itself: it says `paused` until then, and a move ends its `autoplay`.
+ */
+export function carryOn(video: HTMLVideoElement, starting: () => boolean = () => false): Pick<VideoEngine, 'moving' | 'moved'> {
   let played = false
   return {
     moving: () => {
-      played = !video.paused && !video.ended
+      played = (!video.paused && !video.ended) || starting()
     },
     moved: () => {
       if (played && video.paused) void video.play()?.catch(() => undefined)
