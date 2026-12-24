@@ -92,6 +92,7 @@ export async function warmHarness(db: Throwaway, options: WarmHarnessOptions = {
     builtinTools: [],
     nativeTools: [],
     recallMaxQueryChars: null,
+    recallEnabled: null,
     transientRetries: null,
     servedBuiltins: [],
     backgroundTasks: false,

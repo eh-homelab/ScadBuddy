@@ -111,6 +111,7 @@ describe.skipIf((!TEST_DATABASE_URL) || AGENT_SESSIONS_SKIP !== '')(`the warm ca
         builtinTools: [],
         nativeTools: [],
         recallMaxQueryChars: null,
+        recallEnabled: null,
         transientRetries: null,
         servedBuiltins: [],
         backgroundTasks: false,
