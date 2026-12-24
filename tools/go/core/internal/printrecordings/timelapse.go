@@ -75,14 +75,17 @@ const (
 	defaultFPS = 30
 	// timelapseTimeout bounds one make: the recorders decode the windows after each layer
 	// change of a print of up to MaxVideo.
-	timelapseTimeout = 6 * time.Hour
+	timelapseTimeout = 48 * time.Hour
 	timelapseBeat    = 2 * time.Minute
-	// makeTries and makeRetry spread the make's tries over about 25 minutes: a rollout of the
-	// recorders stops each in turn, and a make moved to the next one may be stopped there too
-	// (#11627).
-	makeTries    = 7
+	// makeWait bounds a make with its retries. Their count has no bound: each deploy stops core,
+	// and a rollout of the recorders stops each in turn, several times in a long make (#11627,
+	// #11656).
+	makeWait     = 72 * time.Hour
 	makeRetry    = 30 * time.Second
 	makeRetryMax = 10 * time.Minute
+	// recorderTries is how often the recorders may answer that they cannot make the file before
+	// the timelapse fails.
+	recorderTries = 3
 	// beatEvery is how often the make heartbeats while the recorders work.
 	beatEvery = 30 * time.Second
 	// timelapseURLLife is how long the recorder's GET of the file holds: core reads it at once.
@@ -250,10 +253,11 @@ func TimelapseWorkflow(ctx workflow.Context, in TimelapseInput) error {
 		RetryPolicy:            &temporal.RetryPolicy{MaximumInterval: time.Minute, NonRetryableErrorTypes: stop},
 	})
 	making := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
-		StartToCloseTimeout: timelapseTimeout,
-		HeartbeatTimeout:    timelapseBeat,
+		StartToCloseTimeout:    timelapseTimeout,
+		ScheduleToCloseTimeout: makeWait,
+		HeartbeatTimeout:       timelapseBeat,
 		RetryPolicy: &temporal.RetryPolicy{InitialInterval: makeRetry, MaximumInterval: makeRetryMax,
-			MaximumAttempts: makeTries, NonRetryableErrorTypes: stop},
+			NonRetryableErrorTypes: stop},
 	})
 	attach := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
 		TaskQueue:              in.LibraryQueue,
@@ -488,7 +492,8 @@ func (a *TimelapseActivities) Make(ctx context.Context, ask MakeAsk) (MadeTimela
 	id := "camera-timelapse-" + plan.TimelapseID[:40]
 	var answer timelapseAnswer
 	opened := false
-	for range exportTries {
+	refused := 0
+	for tries := 0; tries < exportTries; {
 		plain := timelapsePlain{RecordingID: plan.RecordingID, TimelapseID: plan.TimelapseID, Dir: plan.Dir,
 			Segments: plan.Segments, Layers: plan.Layers, FPS: plan.FPS, Filename: plan.Filename,
 			ExpiresS: int(timelapseURLLife / time.Second), IssuedAt: time.Now().Unix()}
@@ -503,8 +508,16 @@ func (a *TimelapseActivities) Make(ctx context.Context, ask MakeAsk) (MadeTimela
 		if err := a.beating(ctx, func(ctx context.Context) error {
 			return run(ctx, id, map[string]any{"v": 1, "sealed": sealed}, &envelope)
 		}); err != nil {
-			return MadeTimelapse{}, err
+			why, isRefusal := recorderRefusal(err)
+			if !isRefusal {
+				return MadeTimelapse{}, err
+			}
+			if refused++; refused >= recorderTries {
+				return MadeTimelapse{}, refuse("the recorders could not make the timelapse: "+why, "timelapse_failed")
+			}
+			continue
 		}
+		tries++
 		if openTimelapseAnswer(a.Key, nonce, envelope.Sealed, &answer) == nil {
 			opened = true
 			break
@@ -551,6 +564,16 @@ func (a *TimelapseActivities) Make(ctx context.Context, ask MakeAsk) (MadeTimela
 		return MadeTimelapse{}, refuse("no run is making this recording's timelapse", "not_running")
 	}
 	return made, nil
+}
+
+// recorderRefusal is a recorder's own answer that it could not make the file
+// (activities.py `timelapse_failed`, `invalid_input`), not a stop or a lost recorder.
+func recorderRefusal(err error) (string, bool) {
+	var refused *temporal.ApplicationError
+	if !errors.As(err, &refused) || (refused.Type() != "timelapse_failed" && refused.Type() != "invalid_input") {
+		return "", false
+	}
+	return refused.Message(), true
 }
 
 // beating runs call while the activity heartbeats every beatEvery.
