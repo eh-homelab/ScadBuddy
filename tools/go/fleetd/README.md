@@ -705,10 +705,12 @@ session, a one-time secret and the size) and `close`. For each `open`, fleetd:
 1. Finds the session's pane as a send does. It refuses a terminal id that is not a lower-case
    UUID, and drops a second `open` of a terminal it holds.
 2. Makes the viewer session `fleet-view-<first 12 hex of the terminal id>` on the pane's tmux
-   server: it links in the session's window and holds no other, with `prefix None`,
-   `prefix2 None` and `mouse off`, so the browser cannot reach the work session's other
-   windows or tmux's prompt (`internal/terminal` `MakeViewer`). The work session's options do
-   not change, and fleetd does not zoom the pane.
+   server: it links in the session's window and holds no other (`internal/terminal`
+   `MakeViewer`). Its keys are in two key tables of its own, named after the work session's
+   prefix (`bindKeys`): the prefix works for panes, layouts, zoom, copy mode and paste, and the
+   mouse scrolls, selects and copies. The keys that would switch windows or sessions, or open
+   tmux's prompt or menus, only say that they do not work there. The work session's options and
+   the person's key tables do not change, and fleetd does not zoom the pane.
 3. Runs `tmux attach-session` on the viewer in a PTY of the browser's size, with
    `TERM=xterm-256color`, and sets `destroy-unattached on` on the viewer once it is attached
    (`AttachArgs`), so the viewer ends with its client.

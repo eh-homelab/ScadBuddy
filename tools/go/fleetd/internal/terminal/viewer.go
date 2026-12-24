@@ -6,6 +6,7 @@
 // `link-window` the same window id is in the work session and in the viewer, `prefix` and
 // `mouse` set on the viewer leave the work session's values alone, and the viewer ends when its
 // one window ends. History comes from `capture-pane`, not copy mode, and fleetd does not zoom the pane.
+// The viewer's keys and mouse are its own (keys.go).
 package terminal
 
 import (
@@ -38,8 +39,8 @@ func ViewerName(terminalID string) (string, error) {
 }
 
 // MakeViewer creates the viewer session name on p's server, sized cols by rows. It holds only
-// the window of pane p, and its prefix, prefix2 and mouse options are set. destroy-unattached is
-// not: tmux ends a detached session with that option at once, so AttachArgs sets it when a
+// the window of pane p, and its keys and mouse are set (keys.go). destroy-unattached is
+// not set: tmux ends a detached session with that option at once, so AttachArgs sets it when a
 // client attaches. A failed call kills what it made.
 func MakeViewer(ctx context.Context, r tmux.Runner, p tmux.Pane, name string, cols, rows int) (err error) {
 	run := func(args ...string) ([]byte, error) {
@@ -64,7 +65,11 @@ func MakeViewer(ctx context.Context, r tmux.Runner, p tmux.Pane, name string, co
 	if _, err = run("kill-window", "-t", "="+name+":^"); err != nil {
 		return err
 	}
-	for _, o := range [][2]string{{"prefix", "None"}, {"prefix2", "None"}, {"mouse", "off"}} {
+	table, err := bindKeys(run, p)
+	if err != nil {
+		return fmt.Errorf("bind the viewer's keys: %w", err)
+	}
+	for _, o := range [][2]string{{"prefix", "None"}, {"prefix2", "None"}, {"key-table", table}, {"mouse", "on"}} {
 		if _, err = run("set-option", "-t", "="+name+":", o[0], o[1]); err != nil {
 			return fmt.Errorf("set %s: %w", o[0], err)
 		}

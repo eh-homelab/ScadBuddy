@@ -76,6 +76,24 @@ function keyBytes(key: BarKey, applicationCursor: boolean): string {
   }
 }
 
+/** How long after a key or a mouse button in the terminal a copy from tmux may set the clipboard. */
+const COPY_MS = 3_000
+
+/**
+ * The text of an OSC 52 that sets the clipboard (`<targets>;<base64>`), undefined for one that
+ * asks for the clipboard (`?`) or does not decode. The page never answers such a question: the
+ * session must not read what the person copied elsewhere.
+ */
+function copiedText(data: string): string | undefined {
+  const base64 = data.slice(data.indexOf(';') + 1)
+  if (base64 === '' || base64 === '?') return undefined
+  try {
+    return new TextDecoder().decode(Uint8Array.from(atob(base64), (char) => char.charCodeAt(0)))
+  } catch {
+    return undefined
+  }
+}
+
 const capitalized = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
 
 function statusOf(status: Phase, hostname: string): { text: string; tone: 'quiet' | 'ok' | 'warn' } {
@@ -96,8 +114,9 @@ function statusOf(status: Phase, hostname: string): { text: string; tone: 'quiet
 /**
  * #11247 — the session's tmux window as a live terminal (xterm.js, sized to the tab by its fit
  * addon), over core's terminal socket. Keys go to the session as typed; the size follows the tab.
- * "History" reads the pane's scrollback read-only. A closed terminal stays closed until the person
- * presses Reconnect. On a touch screen the key bar adds the keys its keyboard lacks.
+ * tmux's prefix and the mouse work on the session's window (fleetd's `internal/terminal/keys.go`),
+ * and what a drag copies there reaches the clipboard. "History" reads the pane's scrollback
+ * read-only. A closed terminal stays closed until the person presses Reconnect. On a touch screen the key bar adds the keys its keyboard lacks.
  */
 export function LiveTerminal({ sessionId, host }: { sessionId: string; host: SessionHost }) {
   const machineId = host.machine_id
@@ -111,7 +130,7 @@ export function LiveTerminal({ sessionId, host }: { sessionId: string; host: Ses
   const [attempt, setAttempt] = useState(0)
   const [status, setStatus] = useState<Phase>({ phase: 'dialing' })
   const [history, setHistory] = useState<{ text?: string } | undefined>()
-  const [pasteProblem, setPasteProblem] = useState<string | undefined>()
+  const [clipboardProblem, setClipboardProblem] = useState<string | undefined>()
   const coarse = useMediaQuery('(pointer: coarse)')
 
   const setCtrl = (held: boolean) => {
@@ -140,6 +159,45 @@ export function LiveTerminal({ sessionId, host }: { sessionId: string; host: Ses
       }
       if (openRef.current) sendBytes(socketRef.current, bytes)
     })
+    const copy = (text: string) =>
+      navigator.clipboard.writeText(text).then(
+        () => setClipboardProblem(undefined),
+        (cause: unknown) => setClipboardProblem(`Could not copy: ${cause instanceof Error ? cause.message : String(cause)}`),
+      )
+    // Ctrl+V pastes and, with a selection, Ctrl+C copies, as everywhere else in the browser.
+    // xterm.js would send both as control characters; Ctrl+C with no selection still goes.
+    term.attachCustomKeyEventHandler((event) => {
+      if (event.type !== 'keydown' || !event.ctrlKey || event.shiftKey || event.altKey || event.metaKey) return true
+      if (event.key === 'v') return false
+      if (event.key === 'c' && term.hasSelection()) {
+        event.preventDefault()
+        void copy(term.getSelection())
+        term.clearSelection()
+        return false
+      }
+      return true
+    })
+    // tmux hands a drag's text to the terminal as OSC 52. Every viewer of the pane gets it, so it
+    // sets the clipboard only of the page the person has just used.
+    let used = -Infinity
+    let held = false
+    const pressed = (event: Event) => {
+      used = performance.now()
+      if (event.type === 'pointerdown') held = true
+    }
+    // A drag may end outside the terminal.
+    const released = () => {
+      if (held) used = performance.now()
+      held = false
+    }
+    container.addEventListener('keydown', pressed, true)
+    container.addEventListener('pointerdown', pressed, true)
+    window.addEventListener('pointerup', released, true)
+    const osc = term.parser.registerOscHandler(52, (data) => {
+      const text = copiedText(data)
+      if (text !== undefined && performance.now() - used < COPY_MS) void copy(text)
+      return true
+    })
     // A paste from the keyboard or a menu goes through `pasteSafe` too. This listener runs
     // before xterm.js's own, on its textarea, which then never sees the event.
     const pasted = (event: ClipboardEvent) => {
@@ -163,6 +221,10 @@ export function LiveTerminal({ sessionId, host }: { sessionId: string; host: Ses
       cancelAnimationFrame(frame)
       observer.disconnect()
       container.removeEventListener('paste', pasted, true)
+      container.removeEventListener('keydown', pressed, true)
+      container.removeEventListener('pointerdown', pressed, true)
+      window.removeEventListener('pointerup', released, true)
+      osc.dispose()
       typed.dispose()
       resized.dispose()
       term.dispose()
@@ -236,10 +298,10 @@ export function LiveTerminal({ sessionId, host }: { sessionId: string; host: Ses
   const paste = async () => {
     try {
       const text = await navigator.clipboard.readText()
-      setPasteProblem(undefined)
+      setClipboardProblem(undefined)
       termRef.current?.paste(pasteSafe(text))
     } catch (cause) {
-      setPasteProblem(`Could not read the clipboard: ${cause instanceof Error ? cause.message : String(cause)}`)
+      setClipboardProblem(`Could not read the clipboard: ${cause instanceof Error ? cause.message : String(cause)}`)
     }
     termRef.current?.focus()
   }
@@ -274,10 +336,16 @@ export function LiveTerminal({ sessionId, host }: { sessionId: string; host: Ses
       >
         <div ref={containerRef} className="h-full w-full overflow-hidden" />
       </div>
+      {!coarse && (
+        <p className="text-xs text-muted-foreground">
+          tmux’s prefix (Ctrl+B unless your tmux.conf changes it) works for panes, zoom and scrolling. The wheel scrolls back and q returns. Drag to copy; hold
+          Shift to select as in the browser.
+        </p>
+      )}
       {coarse && <TerminalKeys ctrl={ctrl} onCtrl={(held) => (setCtrl(held), termRef.current?.focus())} onKey={key} onPaste={() => void paste()} disabled={!open} />}
-      {pasteProblem && (
+      {clipboardProblem && (
         <p role="alert" className="text-xs text-warn">
-          {pasteProblem}
+          {clipboardProblem}
         </p>
       )}
       <HistoryDialog hostname={host.hostname} history={history} live={open} onClose={() => setHistory(undefined)} />
