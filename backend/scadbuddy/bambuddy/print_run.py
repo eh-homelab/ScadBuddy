@@ -1649,9 +1649,9 @@ def native_not_loaded(plan: FilamentPlan, printer_name: str | None) -> list[str]
     return [not_loaded_refusal(number, printer_name) for number in unheld_numbers(plan)]
 
 
-#: The models no print is started on through Bambuddy. Over the LAN ScadBuddy maps the H3C's
-#: trays and hotends itself (`printers/ams_mapping.py`, `rack/direct.py`, #10333); Bambuddy
-#: picks its own, which nobody has tried on an H3C from here.
+#: The models on which no file that ScadBuddy slices is started through Bambuddy. Over the
+#: LAN ScadBuddy maps the H3C's trays and hotends itself (`printers/ams_mapping.py`,
+#: `rack/direct.py`, #10333); Bambuddy picks its own, which nobody has tried on an H3C from here.
 NO_BAMBUDDY_START = frozenset({"H3C"})
 
 

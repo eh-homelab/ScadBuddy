@@ -344,8 +344,9 @@ Top to bottom, the dialog is:
   Settings printer that is no longer active. Presets are resolved for the H2C and
   the H3C; printing on any other model is refused before anything is sliced. On the H3C
   each AMS-3H slot feeds one hotend of its own, so Print is held, and the dialog names the
-  slot, when a chosen slot's hotend is not of the size and flow the print is sliced for. An
-  H3C prints over the LAN only, from its AMS-3H, not from an external spool.
+  slot, when a chosen slot's hotend is not of the size and flow the print is sliced for. A
+  print ScadBuddy slices for an H3C starts over the LAN only, from its AMS-3H, not from an
+  external spool.
   When the chosen printer is not idle, a notice in the dialog says what it does
   (the job, its progress and the time left) and what **Print** does meanwhile. The notice
   follows the printer while the dialog is open.
