@@ -1,7 +1,9 @@
 // Package report sends the registry rows that changed since they were last sent, and every
 // live row again after the refresh interval, so core's last_seen stays fresh. A row of an
-// ended session (#8612) is sent once, and again only when it changes, at most endedPerScan
-// a scan after the live ones, so a machine's history reaches core without a burst. A row
+// ended session (#8612) is sent once, and again only when it changes. The sessions that had
+// ended before the first Report, thousands after each restart, wait for Backlog, at most
+// endedPerScan a scan, so a machine's history reaches core without a burst and holds up no
+// news. A row
 // core refused with 422, live or ended, is not sent again until it changes. Sent says which
 // sessions core took a row of in this run, so the uploads wait for a session's row.
 package report
@@ -11,6 +13,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -51,10 +54,19 @@ type Reporter struct {
 
 	machineAt time.Time // zero: send the machine
 	rows      map[string]sent
+	// backlog is the sessions that had ended before the first Report and that core has taken no
+	// row of in this run, each with its time in changed; nil before that Report. Only Backlog
+	// sends them.
+	backlog map[string]time.Time
+	changed map[string]time.Time // NewestFirst's
+	// waiting is the last Report's rows of backlog's sessions, less those Backlog has tried
+	// since; left is how many more Backlog may send before the next Report.
+	waiting []discover.Row
+	left    int
 	// failedAt is when an ended session's row last failed: it waits a refresh interval, so
 	// one core refuses for good never takes every scan's turn.
 	failedAt map[string]time.Time
-	// endedPerScan caps the ended rows sent in one scan.
+	// endedPerScan caps the backlog's rows sent in one scan.
 	endedPerScan int
 	refused      map[string]refusal // by session: a row core refused with 422
 	missing      bool               // a route-missing 404 was logged and nothing succeeded since
@@ -80,7 +92,7 @@ func (r *Reporter) Sent(session string) bool {
 	return r.acked[session]
 }
 
-// DefaultEndedPerScan is how many ended sessions' rows one scan sends at most.
+// DefaultEndedPerScan is how many of the backlog's rows go out after one scan at most.
 const DefaultEndedPerScan = 20
 
 // New is a Reporter of machine's rows to reg.
@@ -97,7 +109,8 @@ func New(reg Registry, machine discover.Machine, refresh time.Duration) *Reporte
 		}}
 }
 
-// Report sends the machine when due and each row that changed or is due. A route-missing
+// Report sends the machine when due and each row that changed or is due, and leaves the
+// backlog's to Backlog. A route-missing
 // 404 stops the scan: the rows not sent are tried again at the next one, and it is logged
 // once until a send succeeds. An unknown-machine 404 registers the machine and sends the row
 // once more; a failed registration stops the scan as a failed machine send does, so a machine
@@ -119,9 +132,18 @@ func (r *Reporter) Report(ctx context.Context, rows []discover.Row) error {
 			return r.failed(err)
 		}
 	}
+	r.waiting, r.left = nil, r.endedPerScan
+	if r.backlog == nil {
+		r.backlog = map[string]time.Time{}
+		for _, row := range rows {
+			if !row.Live {
+				r.backlog[row.SessionID] = r.changed[row.SessionID]
+			}
+		}
+		r.changed = nil
+	}
 	live := make(map[string]bool, len(rows))
 	var firstErr error
-	ended := 0
 	for _, row := range rows {
 		live[row.SessionID] = true
 		if f, ok := r.refused[row.SessionID]; ok && f.row == row {
@@ -139,52 +161,19 @@ func (r *Reporter) Report(ctx context.Context, rows []discover.Row) error {
 			if at, failed := r.failedAt[row.SessionID]; failed && now.Sub(at) < r.refresh {
 				continue
 			}
-			if ended >= r.endedPerScan {
+			if _, ok := r.backlog[row.SessionID]; ok {
+				r.waiting = append(r.waiting, row)
 				continue
 			}
-			ended++
 		}
-		err := r.putSession(ctx, row)
-		if errors.Is(err, registry.ErrUnknownMachine) {
-			if merr := r.putMachine(ctx, now); merr != nil {
-				return r.failed(merr)
-			}
-			err = r.putSession(ctx, row)
+		err, stop := r.send(ctx, row, now)
+		if stop {
+			r.waiting = nil // the next Report sends the machine and lists them again
+			return err
 		}
-		if errors.Is(err, registry.ErrRouteMissing) {
-			return r.failed(err)
+		if firstErr == nil {
+			firstErr = err
 		}
-		var problem *registry.ProblemError
-		if errors.As(err, &problem) && problem.Status == http.StatusUnprocessableEntity {
-			r.Last.Failed++
-			delete(r.rows, row.SessionID)
-			r.refused[row.SessionID] = refusal{row: row, reason: err}
-			r.logRefused(row.SessionID, err)
-			if firstErr == nil {
-				firstErr = err
-			}
-			continue
-		}
-		if err != nil {
-			r.Last.Failed++
-			delete(r.rows, row.SessionID)
-			if !row.Live {
-				r.failedAt[row.SessionID] = now
-			}
-			slog.Warn("fleetd: sending a session failed", "session", row.SessionID, "err", err)
-			if firstErr == nil {
-				firstErr = err
-			}
-			continue
-		}
-		r.missing = false
-		r.Last.Sent++
-		delete(r.failedAt, row.SessionID)
-		r.rows[row.SessionID] = sent{row: row, at: now}
-		delete(r.refused, row.SessionID)
-		r.ackMu.Lock()
-		r.acked[row.SessionID] = true
-		r.ackMu.Unlock()
 	}
 	// A session gone from the scan is forgotten, so it is sent whole if it comes back.
 	for id := range r.rows {
@@ -202,7 +191,82 @@ func (r *Reporter) Report(ctx context.Context, rows []discover.Row) error {
 			delete(r.refused, id)
 		}
 	}
+	for id := range r.backlog {
+		if !live[id] {
+			delete(r.backlog, id) // news if it comes back
+		}
+	}
+	slices.SortStableFunc(r.waiting, func(a, b discover.Row) int {
+		return r.backlog[b.SessionID].Compare(r.backlog[a.SessionID])
+	})
 	return firstErr
+}
+
+// NewestFirst has Backlog send the sessions with the latest time first: one that ended while
+// fleetd did not run still shows live in core until its row is sent. Call it before the first
+// Report.
+func (r *Reporter) NewestFirst(changed map[string]time.Time) { r.changed = changed }
+
+// Waiting is whether Backlog has a row to send before the next Report.
+func (r *Reporter) Waiting() bool { return len(r.waiting) > 0 && r.left > 0 }
+
+// Backlog sends the rows of sessions that had ended before the first Report and that core has
+// taken no row of in this run, one at a time until due says a scan is, and at most endedPerScan
+// after one Report. It answers how many core took and how many failed. A row that fails is
+// tried again as Report says of an ended one.
+func (r *Reporter) Backlog(ctx context.Context, due func() bool) (sent, failed int) {
+	before := r.Last
+	for r.Waiting() && ctx.Err() == nil && !due() {
+		row := r.waiting[0]
+		r.waiting = r.waiting[1:]
+		r.left--
+		if _, stop := r.send(ctx, row, r.now()); stop {
+			r.waiting = nil
+		}
+	}
+	return r.Last.Sent - before.Sent, r.Last.Failed - before.Failed
+}
+
+// send puts one row and keeps what came of it. stop is whether no other row is to be tried
+// before the next Report: core has no registry route, or refused the machine.
+func (r *Reporter) send(ctx context.Context, row discover.Row, now time.Time) (err error, stop bool) {
+	err = r.putSession(ctx, row)
+	if errors.Is(err, registry.ErrUnknownMachine) {
+		if merr := r.putMachine(ctx, now); merr != nil {
+			return r.failed(merr), true
+		}
+		err = r.putSession(ctx, row)
+	}
+	if errors.Is(err, registry.ErrRouteMissing) {
+		return r.failed(err), true
+	}
+	var problem *registry.ProblemError
+	if errors.As(err, &problem) && problem.Status == http.StatusUnprocessableEntity {
+		r.Last.Failed++
+		delete(r.rows, row.SessionID)
+		r.refused[row.SessionID] = refusal{row: row, reason: err}
+		r.logRefused(row.SessionID, err)
+		return err, false
+	}
+	if err != nil {
+		r.Last.Failed++
+		delete(r.rows, row.SessionID)
+		if !row.Live {
+			r.failedAt[row.SessionID] = now
+		}
+		slog.Warn("fleetd: sending a session failed", "session", row.SessionID, "err", err)
+		return err, false
+	}
+	r.missing = false
+	r.Last.Sent++
+	delete(r.failedAt, row.SessionID)
+	delete(r.backlog, row.SessionID)
+	r.rows[row.SessionID] = sent{row: row, at: now}
+	delete(r.refused, row.SessionID)
+	r.ackMu.Lock()
+	r.acked[row.SessionID] = true
+	r.ackMu.Unlock()
+	return nil, false
 }
 
 // putSession sends row, without its tmux_pane while core does not know the field. A 422 that

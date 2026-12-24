@@ -3,6 +3,7 @@ package upload
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -314,5 +315,104 @@ func TestThePushesAreOptional(t *testing.T) {
 	pass(t, u)
 	if len(u.asked) != 0 {
 		t.Fatalf("a core without the route still asks %v", u.asked)
+	}
+}
+
+// A person's archive is answered soon on a machine whose live sessions keep the uploader busy: the
+// live files that are left wait once a scan can answer it, and that pass begins with it.
+func TestAnArchiveDoesNotWaitForTheLiveFiles(t *testing.T) {
+	core, u, at, _ := newPushCore(t)
+	core.slow = 2 * time.Second
+	start := *at
+	dir := t.TempDir()
+	mine := of(file(t, dir, "transcript.jsonl", "{}\n", false, time.Hour), sessionB)
+	files := []discover.File{mine}
+	for i := range 30 {
+		files = append(files, file(t, dir, fmt.Sprintf("uploads/live-%02d.txt", i), fmt.Sprint(i), true, 0))
+	}
+	var asked, scan time.Time
+	u.sent = func(discover.File) {
+		if asked.IsZero() && u.now().Sub(start) > 20*time.Second {
+			asked = u.now()
+			core.pushes = []registry.Push{{ID: 7, SessionID: sessionB}}
+		}
+	}
+	u.o.Rescan = func() { scan = u.now().Add(5 * time.Second) }
+	u.next = func() (discover.Result, bool) {
+		if scan.IsZero() || u.now().Before(scan) {
+			return discover.Result{}, false
+		}
+		at := scan
+		scan = time.Time{}
+		return discover.Result{Files: files, FullAt: at}, true
+	}
+	pass(t, u, files...)
+	next, ok := u.take()
+	if !ok {
+		t.Fatalf("the pass went on for %v past a scan that could answer the archive", u.now().Sub(asked))
+	}
+	u.fullAt = next.FullAt
+	u.sent = func(f discover.File) {
+		if f.Live && len(core.answers) == 0 {
+			t.Errorf("%s went before the archive's answer", f.Path)
+		}
+	}
+	pass(t, u, next.Files...)
+	if core.last() != (answered{7, 1, 0}) {
+		t.Fatalf("answers %v", core.answers)
+	}
+	for _, f := range files {
+		if core.states[f.Path] == nil {
+			t.Errorf("%s is not in core", f.Path)
+		}
+	}
+}
+
+// The files of a session with many of them go ahead of the live ones for askedTurn only.
+func TestALargeArchiveLeavesTheLiveFilesTheirTurn(t *testing.T) {
+	core, u, at, _ := newPushCore(t)
+	core.slow = 2 * time.Second
+	core.pushes = []registry.Push{{ID: 7, SessionID: sessionB}}
+	dir := t.TempDir()
+	live := file(t, dir, "uploads/live.txt", "live", true, 0)
+	files := []discover.File{live}
+	for i := range 30 {
+		files = append(files, of(file(t, dir, fmt.Sprintf("uploads/mine-%02d.txt", i), fmt.Sprint(i), false, time.Hour), sessionB))
+	}
+	start := *at
+	u.fullAt = at.Add(time.Second)
+	u.sent = func(f discover.File) {
+		if d := u.now().Sub(start); f.Path == live.Path && (d < askedTurn || d > askedTurn+10*time.Second) {
+			t.Errorf("the live file went after %v", d)
+		}
+	}
+	pass(t, u, files...)
+	if core.last() != (answered{7, 30, 0}) || core.states[live.Path] == nil {
+		t.Fatalf("answers %v", core.answers)
+	}
+}
+
+// An archive ends the pass from within the live files that a newer scan lists during the backfill,
+// too: on a busy machine these follow one another for minutes.
+func TestAnArchiveDoesNotWaitForANewerScansLiveFiles(t *testing.T) {
+	core, u, at, _ := newPushCore(t)
+	core.slow = 2 * time.Second
+	dir := t.TempDir()
+	old := file(t, dir, "uploads/old.txt", "old", false, time.Hour)
+	var live []discover.File
+	for i := range 30 {
+		live = append(live, file(t, dir, fmt.Sprintf("uploads/live-%02d.txt", i), fmt.Sprint(i), true, 0))
+	}
+	scanned(u, *at, append(live, old)...)
+	var asked time.Time
+	u.sent = func(f discover.File) {
+		if f.Path == live[2].Path {
+			asked = u.now()
+			core.pushes = []registry.Push{{ID: 7, SessionID: sessionB}}
+		}
+	}
+	pass(t, u, old)
+	if d := u.now().Sub(asked); asked.IsZero() || d > 20*time.Second {
+		t.Fatalf("the pass went on for %v after the archive", d)
 	}
 }

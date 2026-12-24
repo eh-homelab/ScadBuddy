@@ -14,7 +14,8 @@
 // session waits until core has its row (Options.Known), and a live file core refused for good
 // waits until it changes. An ended session whose uploads core's retention deleted is not sent
 // again (swept.go, #9617). A session core asks the files of, for a person who archived or refreshed
-// it, goes right after the live ones, as they go (asked.go, #11410). Uploads are off by default:
+// it, goes before them once a scan can answer for it, with no limit either (asked.go, #11410).
+// Uploads are off by default:
 // Enabled reads core's setting at start, and Run stops for the run at core's 409 uploads-off.
 package upload
 
@@ -57,8 +58,8 @@ const (
 	// DefaultBackfillTurn is how long one pass backfills ended sessions before it ends, from
 	// when it reaches them. The time a newer scan's files take in between is not counted (newer).
 	DefaultBackfillTurn = time.Minute
-	// unknownWait is how long a session core has no row of is left alone: its row is sent a
-	// few at a time (report.DefaultEndedPerScan).
+	// unknownWait is how long a session core has no row of is left alone: after a restart its row
+	// is sent a few at a time (report.Reporter.Backlog).
 	unknownWait = time.Minute
 	// refusedWait is how long an ended file core refused for good (a 4xx) is left alone, so
 	// it is not retried and logged at every pass.
@@ -159,6 +160,8 @@ type Uploader struct {
 	// next takes the newest scan when one is there and never waits: Run's scans during a pass.
 	// Nil has none.
 	next func() (discover.Result, bool)
+	// ahead is a scan next gave that no pass has taken yet (peek).
+	ahead *discover.Result
 	// The pass's own: files is what it lists, of the newest scan it took (list, newer); an ended
 	// session's file that changed after recent goes with the live ones; turn is when its backfill
 	// ends; failed is the first failure of a live file, which the pass answers; stopped is what
@@ -295,17 +298,19 @@ func (u *Uploader) Run(ctx context.Context, scans <-chan discover.Result) {
 	}
 	pause := time.Duration(0)
 	for {
-		var list []discover.File
-		select {
-		case <-ctx.Done():
-			return
-		case scan, ok := <-scans:
-			if !ok {
+		scan, ok := u.take()
+		if !ok {
+			select {
+			case <-ctx.Done():
 				return
+			case scan, ok = <-scans:
+				if !ok {
+					return
+				}
 			}
-			list, u.fullAt, u.unsendable = scan.Files, scan.FullAt, scan.Unsendable
 		}
-		err := u.Pass(ctx, list)
+		u.fullAt, u.unsendable = scan.FullAt, scan.Unsendable
+		err := u.Pass(ctx, scan.Files)
 		if u.dirty && u.now().Sub(u.lastSave) >= saveEvery {
 			u.save()
 		}
@@ -325,8 +330,8 @@ func (u *Uploader) Run(ctx context.Context, scans <-chan discover.Result) {
 	}
 }
 
-// Pass sends what core lacks of files, the live sessions' first, then those of the sessions
-// core asks for, and tells core where these stand (asked.go). It answers the first
+// Pass sends what core lacks of files, those of the sessions core asks for first once the scan can
+// answer for them, then the live sessions', and tells core where the asked ones stand (asked.go). It answers the first
 // failure of a live file, or of the pass itself, that is not one to try at the next pass; an
 // ended file's failure is logged only, so one bad old file never slows the live uploads. It
 // answers ErrUploadsOff at once. A refusal of the credential (see credential) ends the pass
@@ -373,10 +378,26 @@ func (u *Uploader) sendAll(ctx context.Context) error {
 	// The backfill's turn starts when the pass reaches it: the live uploads before it can take
 	// longer than the turn, and would leave a busy machine's ended sessions unsent for good.
 	u.turn = time.Time{}
-	backfill := false
+	if err := u.sendReady(ctx, files); err != nil {
+		return err
+	}
+	backfill, dropped := false, false
 	for _, f := range files {
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if f.Live {
+			// A person waits for an asked session's answer: the pass ends as soon as a scan
+			// can give it. The live files left are the next pass's.
+			dropped = u.readAsked(ctx) || dropped
+			if u.canAnswer() {
+				break
+			}
+			if dropped && u.askedFor(f) {
+				continue
+			}
+		} else if dropped {
+			break // the next pass reads core's states of the sessions readAsked dropped
 		}
 		if !backfill && !u.first(f) {
 			// The asked sessions' files are behind it: core hears of them before the turn, and
@@ -412,6 +433,53 @@ func (u *Uploader) sendAll(ctx context.Context) error {
 	return u.failed
 }
 
+// sendReady sends the files of the asked sessions that the pass's scan can answer for, for
+// askedTurn at most, and answers for them.
+func (u *Uploader) sendReady(ctx context.Context, files []discover.File) error {
+	end := u.now().Add(askedTurn)
+	found := false
+	for _, f := range files {
+		if !u.ready(f) {
+			continue
+		}
+		found = true
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if !u.now().Before(end) {
+			return nil // the rest after the live files
+		}
+		if err := u.one(ctx, f); err != nil {
+			return err
+		}
+	}
+	if found {
+		u.answerAsked(ctx, files)
+	}
+	return nil
+}
+
+// peek keeps the newest scan in ahead, if one is there, until take has it.
+func (u *Uploader) peek() {
+	if u.next == nil {
+		return
+	}
+	if scan, ok := u.next(); ok {
+		u.ahead = &scan
+	}
+}
+
+// take is the newest scan no pass has had, if there is one.
+func (u *Uploader) take() (discover.Result, bool) {
+	u.peek()
+	if u.ahead == nil {
+		return discover.Result{}, false
+	}
+	scan := *u.ahead
+	u.ahead = nil
+	return scan, true
+}
+
 // news is newer, whose error ends the pass at the backfill's next file or write.
 func (u *Uploader) news(ctx context.Context) {
 	if u.stopped == nil {
@@ -428,7 +496,7 @@ func (u *Uploader) newer(ctx context.Context) error {
 	if u.next == nil || u.failed != nil {
 		return nil
 	}
-	scan, ok := u.next()
+	scan, ok := u.take()
 	if !ok {
 		return nil
 	}
@@ -446,6 +514,9 @@ func (u *Uploader) newer(ctx context.Context) error {
 	for _, f := range first {
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if u.readAsked(ctx) || u.canAnswer() {
+			return errTurnOver // as in sendAll: a person waits
 		}
 		if err := u.one(ctx, f); err != nil {
 			return err
