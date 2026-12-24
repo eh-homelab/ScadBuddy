@@ -10,6 +10,7 @@ import { WritePlaceTag } from '../../components/filament/WritePlaceTag'
 import { WriteTag } from '../../components/filament/scan/WriteTag'
 import { openExternal } from '../../lib/embed'
 import { spoolCode } from '../../lib/homeReturns'
+import { offerUndo } from '../../lib/undo'
 import { KINDS_WAIT_MS, afterMove, isWaiting, moveFirst, nameTarget, reread, takeOutFirst, type Chain, type Held, type Next, type Waiting } from '../../lib/swapChain'
 import { NfcSession, nfcSupport } from '../../lib/webNfc'
 import { Button } from '@/components/ui/button'
@@ -195,6 +196,14 @@ export function SwapPage() {
       // The server's name of the place the spool is in now.
       note(`${code} → ${next.target === null ? 'no place' : (moved.names?.location ?? placeName(next.target))}`)
       if (archives) note(`${archives} archived`)
+      offerUndo(
+        `Moved ${code}`,
+        [
+          ...(archives && next.expectedOccupantId ? [{ kind: 'archive' as const, spoolId: next.expectedOccupantId }] : []),
+          { kind: 'move', spoolId: next.spoolId, from: next.expectedLocationId, to: next.target },
+        ],
+        (whole) => note(whole ? `${code} is back in ${placeName(next.expectedLocationId)}` : `${code}: the undo stopped`),
+      )
       movedInto(next.target)
       const after = afterMove(chainRef.current, moved)
       setChain(after.chain)

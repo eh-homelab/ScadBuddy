@@ -35,7 +35,8 @@ import {
 import { ArchiveSpoolDialog } from '../../components/filament/ArchiveSpoolDialog'
 import { ByCode } from '../../components/filament/ByCode'
 import { HomeReturnDialog } from '../../components/filament/HomeReturnDialog'
-import { homeReturnTitle, useHomeReturns } from '../../lib/homeReturns'
+import { homeReturnTitle, spoolCode, useHomeReturns } from '../../lib/homeReturns'
+import { offerUndo } from '../../lib/undo'
 import { NeedsYouContext } from '../../lib/needsYou'
 import { ClosingSummary } from '../../components/filament/ClosingSummary'
 import { weighingCause } from '../../components/filament/driftCause'
@@ -906,12 +907,15 @@ function SpoolForm() {
             spool={saved}
             open={homeOpen}
             onOpenChange={setHomeOpen}
-            onDone={(done) => {
+            onDone={(done, steps) => {
+              const after = () => {
+                needsYou?.refresh()
+                refreshAwaiting()
+                void reload(true).catch((cause: unknown) => setError(message(cause)))
+              }
               setHomeOpen(false)
-              setNotice(done)
-              needsYou?.refresh()
-              refreshAwaiting()
-              void reload(true).catch((cause: unknown) => setError(message(cause)))
+              after()
+              offerUndo(done, steps, after)
             }}
           />
         </section>
@@ -1071,7 +1075,10 @@ function SpoolForm() {
                         setArchiveOpen(false)
                         // #7684: a respooled spool goes on as a new one, its final filament as the new spool's grams.
                         if (continueWithGrams != null) guard.leaveTo(filamentLinks.continueSpool(archived.id, continueWithGrams))
-                        else void reload(true)
+                        else {
+                          void reload(true)
+                          offerUndo(`Archived ${spoolCode(archived)}`, [{ kind: 'archive', spoolId: archived.id }], () => void reload(true))
+                        }
                       }}
                     />
                   </>

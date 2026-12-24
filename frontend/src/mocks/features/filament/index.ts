@@ -475,10 +475,10 @@ const FIELDS = {
   kValue: ['printer_id', 'extruder', 'nozzle_diameter', 'nozzle_type', 'k_value', 'name', 'cali_idx', 'setting_id'],
   typeCreate: ['code', 'material_id', 'subtype_id', 'brand_id', 'category_id', 'effect_id', 'insert_type_id', 'rgba', 'colour_name', 'extra_colours', 'diameter_mm', 'density_g_cm3', 'cost_per_kg', 'lead_time_days', 'safety_margin_days', 'label_weight_g', 'low_stock_pct', 'nozzle_temp_min', 'nozzle_temp_max', 'bed_temp_min', 'bed_temp_max', 'drying_temp_c', 'drying_hours', 'tdfp_id', 'note'],
   spoolCreate: ['type_id', 'brand_id', 'material_id', 'subtype_id', 'category_id', 'effect_id', 'colour_name', 'rgba', 'extra_colours', 'diameter_mm', 'density_g_cm3', 'nozzle_temp_min', 'nozzle_temp_max', 'bed_temp_min', 'bed_temp_max', 'drying_temp_c', 'drying_hours', 'label_weight_g', 'insert_type_id', 'low_stock_pct', 'cost_per_kg', 'weight_locked', 'note', 'grams_left', 'added_full'],
-  move: ['location_id', 'if_occupied', 'answers', 'expected_occupant_id', 'expected_location_id'],
+  move: ['location_id', 'if_occupied', 'answers', 'expected_occupant_id', 'expected_location_id', 'reopens'],
   csvImport: ['rows', 'dry_run'],
   proposalPick: ['brand_id', 'material_id', 'subtype_id', 'rgba', 'label_weight_g', 'material_number', 'code', 'spool_ids'],
-  archive: ['archived', 'reason', 'final_reading_g', 'final_grams'],
+  archive: ['archived', 'reason', 'final_reading_g', 'final_grams', 'undo'],
   tag: ['tag_uid', 'tray_uuid', 'kind', 'override'],
   event: ['kind', 'source', 'at', 'grams', 'reading_g', 'resolution', 'temp_c', 'hours', 'note'],
   locationCreate: ['name', 'kind_id', 'parent_id', 'identifier', 'capacity', 'printer_id', 'ams_id', 'tray_id', 'note', 'sort_order', 'station'],
@@ -1272,6 +1272,20 @@ function setArchived(
   const by = auto ? { actor: AUTO_ARCHIVE_ACTOR } : {}
   const marks = auto ? { auto: true, trigger: { kind: 'weighed', event_id: auto.weighed.id } } : {}
   addEvent(row.id, 'archived', { ...by, data: { ...closing, non_print_waste_g: waste, ...marks } })
+}
+
+/** `spools.py` `undo_archive` (#11547): the archive taken back with its waste and its tag. */
+function undoArchive(at: number) {
+  const id = state.spools[at]!.id
+  const last = state.events.filter((event) => event.spool_id === id).at(-1)!
+  const waste = state.events.filter((event) => event.spool_id === id && event.kind === 'non_print_waste').at(-1)
+  if (last.data?.non_print_waste_g != null && waste) {
+    state.events = state.events.filter((event) => event !== waste)
+    state.spools[at] = { ...state.spools[at]!, grams_left: waste.grams_before ?? null }
+  }
+  setArchived(at, false)
+  const tag = state.bindings.filter((one) => one.spool_id === id && one.reason === 'archived').at(-1)
+  if (tag && !openBinding(tag.tag_id)) Object.assign(tag, { unbound_at: null, reason: null })
 }
 
 /** `spools.py` `AUTO_ARCHIVE_ACTOR`: who a weighing's archive is booked by (#9437). */
@@ -3269,7 +3283,12 @@ export const handlers = [
     if (body.final_reading_g != null && body.final_grams != null && body.final_reading_g < body.final_grams) {
       return problem(422, 'body: Value error, final_reading_g is below final_grams')
     }
+    if (archived && body.undo) return problem(422, 'body: Value error, undo goes with archived: false')
     const row = state.spools[at]!
+    if (body.undo) {
+      const last = state.events.filter((event) => event.spool_id === row.id).at(-1)
+      if (!row.archived_at || last?.kind !== 'archived') return problem(409, 'the spool changed after its archive, so the archive can not be undone', { code: 'undo_stale' })
+    }
     const taken = archived ? null : boxTaken(row)
     if (taken) return taken
     let finalFilament: number | null = null
@@ -3279,7 +3298,8 @@ export const handlers = [
       if (weighed instanceof Response) return weighed
       finalFilament = weighed.grams_after ?? null
     }
-    setArchived(at, archived, body.reason ?? null, finalFilament, 'archive')
+    if (body.undo) undoArchive(at)
+    else setArchived(at, archived, body.reason ?? null, finalFilament, 'archive')
     return HttpResponse.json(view(state.spools[at]!))
   }),
   // #7684 — `GET /filament/spools/{id}/closing`: the archive dialog's preview, reads only.
@@ -3453,7 +3473,7 @@ export const handlers = [
     const sent = await request.json()
     const extra = extraKeys(sent, FIELDS.move)
     if (extra) return extra
-    const { location_id, if_occupied, answers, expected_occupant_id, expected_location_id } = sent as S['SpoolMove']
+    const { location_id, if_occupied, answers, expected_occupant_id, expected_location_id, reopens } = sent as S['SpoolMove']
     // `homes.py` `ExpectedOccupantRequiredError`: a replace names the box's spool it expects.
     if (if_occupied === 'replace' && expected_occupant_id == null) {
       return problem(422, "a replace must name the box's spool it expects in expected_occupant_id", { code: 'expected_occupant_required' })
@@ -3490,6 +3510,12 @@ export const handlers = [
       const home = location_id && isDryBox(location_id) ? location_id : (row.home_location_id ?? null)
       state.spools[at] = { ...row, location_id, home_location_id: home, home_asked_at: null, updated_at: now() }
       addEvent(row.id, 'moved', { data: { from: row.location_id, to: location_id } })
+    }
+    // #11547 `homes.py` `move_into`: the prompt opens again only for a spool in no place whose home is a dry box.
+    const reopened = reopens ? state.spools.findIndex((one) => one.id === reopens) : -1
+    if (reopened >= 0) {
+      const asked = state.spools[reopened]!
+      if (!asked.location_id && !asked.archived_at && asked.home_location_id && isDryBox(asked.home_location_id)) state.spools[reopened] = { ...asked, home_asked_at: now() }
     }
     announceNeedsYou('home_returns')
     return HttpResponse.json(view(state.spools[at]!))

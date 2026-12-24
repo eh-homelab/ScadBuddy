@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { archiveSpool, getLocation, getSpool, moveSpool, upsertLocation } from '../../api/filament'
 import { L, LK, spoolId } from '../../mocks/features/filament/seed'
 import { resetMockState } from '../../mocks/handlers'
+import { getToasts } from '../../lib/toast'
 import { server } from '../../mocks/server'
 import { installNdefStub } from '../../test/ndefStub'
 import { KINDS_WAIT_MS } from '../../lib/swapChain'
@@ -143,6 +144,13 @@ describe('SwapPage (#7168)', () => {
     await waitFor(() => expect(within(logOf()).getByText('S-6 → Dry box B')).toBeInTheDocument())
     expect(sent.at(-1)).toEqual({ spool: spoolId(6), body: { location_id: b, if_occupied: 'replace', expected_occupant_id: spoolId(9), expected_location_id: a } })
     expect((await getSpool(spoolId(9))).archived_at).not.toBeNull()
+    // #11547: one undo takes back the move and the archive.
+    const done = getToasts().at(-1)!
+    expect(done.title).toBe('Moved S-6')
+    done.actions![0]!.onClick!()
+    await waitFor(() => expect(within(logOf()).getByText('S-6 is back in Dry box A')).toBeInTheDocument())
+    expect((await getSpool(spoolId(6))).location_id).toBe(a)
+    expect(await getSpool(spoolId(9))).toMatchObject({ location_id: b, archived_at: null })
   })
 
   it('moves the box’s spool first, then sends the waiting move by itself', async () => {

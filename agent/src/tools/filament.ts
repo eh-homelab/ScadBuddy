@@ -1398,6 +1398,9 @@ const tools: Tool[] = [
       '`no_empty_weight` or `reading_below_empty` archives nothing; a restore takes no reason or reading. ' +
       'A restore of a spool whose place is a dry box that another spool holds is a 409 `box_full` naming that spool ' +
       '(`occupant_id`) and restores nothing; tell the user. ' +
+      '`archived: false` with `undo: true` takes an archive back when the user says it was a mistake: the spool has the ' +
+      'grams it had, and its waste, its tag and the shopping item it added are as before the archive. It works only while ' +
+      'nothing else is booked on the spool (409 `undo_stale`); a plain restore keeps 0 g. ' +
       'Only what the user says. Writes ScadBuddy; with tag sync on (filament_sync.tags), ' +
       "the archived spool's tag is then cleared in Bambuddy.",
     input: z.object({
@@ -1406,12 +1409,13 @@ const tools: Tool[] = [
       reason: z.enum(['finished', 'respooled', 'damaged', 'other']).optional().describe('Why it is archived'),
       final_reading_g: z.number().min(0).max(1_000_000).optional().describe('The scale reading with the spool, at the end'),
       final_grams: z.number().min(0).max(1_000_000).optional().describe('The filament left at the end'),
+      undo: z.boolean().optional().describe('With `archived: false`: take the archive back with all it booked'),
     }),
     risk: 'write',
     source: SOURCE,
     routes: ['POST /api/v1/filament/spools/{spool_id}/archive'],
     summarize: ({ spool_id, archived, reason }) => `${archived ? 'Archive' : 'Restore'} spool ${spool_id}${reason ? ` (${reason})` : ''}`,
-    handler: async ({ spool_id, archived, reason, final_reading_g, final_grams }, { backend }) =>
+    handler: async ({ spool_id, archived, reason, final_reading_g, final_grams, undo }, { backend }) =>
       json(
         await ok(
           backend.POST('/api/v1/filament/spools/{spool_id}/archive', {
@@ -1421,6 +1425,7 @@ const tools: Tool[] = [
               ...(reason !== undefined ? { reason } : {}),
               ...(final_reading_g !== undefined ? { final_reading_g } : {}),
               ...(final_grams !== undefined ? { final_grams } : {}),
+              ...(undo !== undefined ? { undo } : {}),
             },
           }),
           `archive spool ${spool_id}`,
@@ -2639,7 +2644,8 @@ const tools: Tool[] = [
       'the box stays empty, send the unloaded spool as both `spool_id` and `answers`, with `location_id` `null`. A replace must send ' +
       "`expected_occupant_id`: the occupant you read from the box (filament_location_get's `spools`, or the 409's " +
       '`occupant_id`) and told the user about, never a guess. A box that holds another spool by then is a 409 ' +
-      '`box_full` naming it, and nothing is archived. Only what the user says. Writes ScadBuddy only.',
+      '`box_full` naming it, and nothing is archived. To undo an answer, move each spool back and send the unloaded ' +
+      'spool as `reopens`: its prompt opens again. Only what the user says. Writes ScadBuddy only.',
     input: z
       .object({
         spool_id: z.string().uuid(),
@@ -2647,6 +2653,7 @@ const tools: Tool[] = [
         if_occupied: z.enum(['refuse', 'replace']).optional(),
         answers: z.string().uuid().optional(),
         expected_occupant_id: z.string().uuid().optional(),
+        reopens: z.string().uuid().optional(),
       })
       .refine((o) => o.if_occupied !== 'replace' || o.expected_occupant_id !== undefined, {
         message: "a replace must name the box's spool it expects in expected_occupant_id",
@@ -2661,7 +2668,7 @@ const tools: Tool[] = [
         : if_occupied === 'replace'
           ? `Move spool ${spool_id} to ${location_id}, archiving the spool there`
           : `Move spool ${spool_id} to ${location_id}`,
-    handler: async ({ spool_id, location_id, if_occupied, answers, expected_occupant_id }, { backend }) =>
+    handler: async ({ spool_id, location_id, if_occupied, answers, expected_occupant_id, reopens }, { backend }) =>
       json(
         await ok(
           backend.POST('/api/v1/filament/spools/{spool_id}/move', {
@@ -2671,6 +2678,7 @@ const tools: Tool[] = [
               ...(if_occupied === undefined ? {} : { if_occupied }),
               ...(answers === undefined ? {} : { answers }),
               ...(expected_occupant_id === undefined ? {} : { expected_occupant_id }),
+              ...(reopens === undefined ? {} : { reopens }),
             },
           }),
           `move spool ${spool_id}`,

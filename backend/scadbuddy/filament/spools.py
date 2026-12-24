@@ -210,6 +210,14 @@ class ReadingBelowEmptyError(ValueError):
         super().__init__("the reading is below the spool's empty weight")
 
 
+class ArchiveUndoStaleError(ValueError):
+    """The spool's archive is not the last thing booked on it any more (#11547), so it can
+    not be undone; a restore still puts the spool back, at 0 g."""
+
+    def __init__(self) -> None:
+        super().__init__("the spool changed after its archive, so the archive can not be undone")
+
+
 class NoBelowLabelError(ValueError):
     """A weighing sent with a ``resolution`` the insert weight check does not offer now
     (#7683): ``reason`` is the check's answer (``below_label`` when it offered others)."""
@@ -1611,6 +1619,87 @@ class FilamentSpoolStore:
             self._close_on(conn, current, reason, final, before, actor, cause or "archive")
         return self._spool(conn, spool_id, defaults, self._clock())
 
+    def undo_archive(self, spool_id: UUID, *, actor: str) -> m.Spool | None:
+        """Take back a person's archive as if it had not been (#11547); ``None`` for no such
+        spool. A restore keeps the archive's zero reading; this also takes back what the
+        archive did beside it: its ``non_print_waste`` event is deleted, so the spool has the
+        grams it had and no figure counts the waste, its tag goes back on it unless another
+        spool has it now, and the pending shopping item it added goes. A final weighing stays:
+        it is a reading. The ``restored`` event keeps what was undone (``data.undoes``, the
+        ``archived`` event's id, and ``data.waste_g``).
+
+        `ArchiveUndoStaleError` when the newest event is not the ``archived`` one (or a spool
+        continues it), `BoxFullError` when another spool is in its box now."""
+        defaults = self._defaults()
+        with self._pool.connection() as conn, conn.transaction():
+            # The tag before the spool, as every writer of bindings takes them.
+            conn.execute(
+                "SELECT t.id FROM filament_tags t WHERE t.id IN (SELECT tag_id"
+                " FROM filament_tag_bindings WHERE spool_id = %s) ORDER BY t.id FOR UPDATE",
+                (spool_id,),
+            )
+            current = conn.execute(
+                f"SELECT {_SPOOL_COLUMNS} FROM filament_spools WHERE id = %s FOR UPDATE",
+                (spool_id,),
+            ).fetchone()
+            if current is None:
+                return None
+            history = sorted(ledger.events(conn, spool_id), key=lambda e: e.seq)
+            last = history[-1] if history else None
+            if (
+                current["archived_at"] is None
+                or last is None
+                or last.kind != "archived"
+                or "continued_as" in last.data
+            ):
+                raise ArchiveUndoStaleError()
+            undone: dict[str, Any] = {"undoes": str(last.id)}
+            # What the archive booked just before itself: the tag it took off, then the waste.
+            before = history[:-1]
+            unbound = before.pop() if before and before[-1].kind == "tag_unbound" else None
+            if unbound is not None and unbound.data.get("reason") != "archived":
+                unbound = None
+            if last.data.get("non_print_waste_g") and before[-1].kind == ledger.NON_PRINT_WASTE:
+                undone["waste_g"] = ledger.waste_grams(before[-1])
+                conn.execute("DELETE FROM filament_spool_events WHERE id = %s", (before[-1].id,))
+            self._archive(conn, current, False, actor, data=undone)
+            if unbound is not None:
+                self._rebind_on(conn, spool_id, unbound.data.get("tag_id"), actor)
+            conn.execute(
+                "DELETE FROM shopping_items WHERE empty_spool_id = %s AND status = 'pending'"
+                " AND created_at >= %s",
+                (spool_id, current["archived_at"]),
+            )
+            ledger.refresh_derived(conn, spool_id)
+            return self._spool(conn, spool_id, defaults, self._clock())
+
+    @staticmethod
+    def _rebind_on(conn: Conn, spool_id: UUID, tag_id: object, actor: str) -> None:
+        """Put the tag an archive took off back on the spool, with the flag its binding had;
+        nothing when the tag is on a spool again. The tag's row is locked."""
+        was = conn.execute(
+            "SELECT b.tag_id, b.override FROM filament_tag_bindings b"
+            " WHERE b.spool_id = %s AND b.tag_id = %s AND b.reason = 'archived'"
+            " AND NOT EXISTS (SELECT 1 FROM filament_tag_bindings o"
+            " WHERE o.tag_id = b.tag_id AND o.unbound_at IS NULL)"
+            " ORDER BY b.unbound_at DESC LIMIT 1",
+            (spool_id, tag_id),
+        ).fetchone()
+        if was is None:
+            return
+        conn.execute(
+            "INSERT INTO filament_tag_bindings (tag_id, spool_id, override) VALUES (%s, %s, %s)",
+            (was["tag_id"], spool_id, was["override"]),
+        )
+        ledger.record(
+            conn,
+            spool_id,
+            "tag_bound",
+            actor=actor,
+            data={"tag_id": was["tag_id"], "override": was["override"]},
+        )
+        enqueue_tag(conn, was["tag_id"])
+
     def _close_on(
         self,
         conn: Conn,
@@ -2333,7 +2422,8 @@ class FilamentSpoolStore:
         data: dict[str, Any] | None = None,
     ) -> None:
         """Archive or restore the locked row ``current``. ``data`` is the ``archived``
-        event's closing (`ledger.closing`, #7684); a restore carries none. A restore into
+        event's closing (`ledger.closing`, #7684); a restore carries none, but an undo
+        (`undo_archive`) what it undid. A restore into
         a dry box another spool holds is `BoxFullError`, and nothing is written (#7167).
 
         `bulk_archive` restores many spools: it locks every spool first, in id order,
@@ -2389,7 +2479,7 @@ class FilamentSpoolStore:
             "archived" if archived else "restored",
             actor=actor,
             at=at,
-            data=data if archived else None,
+            data=data,
         )
 
     @staticmethod

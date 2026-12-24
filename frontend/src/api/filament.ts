@@ -200,7 +200,8 @@ export const patchSpool = (id: string, body: SpoolPatch) => request<Spool>(`${BA
 /**
  * `archived: false` restores it. An archive (#7684) names its `reason` and may send the final
  * weighing (`final_reading_g` with the spool, or `final_grams` of filament), booked just before
- * the `archived` event, whose `data` keeps the closing.
+ * the `archived` event, whose `data` keeps the closing. `archived: false` with `undo` takes the
+ * archive back with all it booked (#11547); a 409 `undo_stale` once the spool changed since.
  */
 export const archiveSpool = (id: string, body: SpoolArchive = { archived: true }) =>
   request<Spool>(`${BASE}/spools/${seg(id)}/archive`, json('POST', body))
@@ -464,9 +465,10 @@ export const acceptInsertWeight = (spoolId: string, readingG: number, newEmptyWe
  * prompt this move answers: its `home_asked_at` clears (404 for no such spool, 422
  * `not_its_home` when its home is not `locationId`). `expectedOccupantId` is the box's spool the
  * person saw: a replace finds another there and is a 409 `box_full` naming it, archiving nothing.
+ * `reopens` (#11547) is the undo of an answer: that unloaded spool's prompt opens again.
  */
 /** A replace names the box's spool it expects; without it the server answers 422 `expected_occupant_required` (#7167). */
-type MoveOptions = { answers?: string; expectedLocationId?: string | null } & ({ ifOccupied?: 'refuse'; expectedOccupantId?: string } | { ifOccupied: 'replace'; expectedOccupantId: string })
+type MoveOptions = { answers?: string; expectedLocationId?: string | null; reopens?: string } & ({ ifOccupied?: 'refuse'; expectedOccupantId?: string } | { ifOccupied: 'replace'; expectedOccupantId: string })
 
 export const moveSpool = (id: string, locationId: string | null, options: MoveOptions = {}) =>
   request<Spool>(
@@ -477,6 +479,7 @@ export const moveSpool = (id: string, locationId: string | null, options: MoveOp
       ...(options.answers ? { answers: options.answers } : {}),
       ...(options.expectedOccupantId ? { expected_occupant_id: options.expectedOccupantId } : {}),
       ...(options.expectedLocationId !== undefined ? { expected_location_id: options.expectedLocationId } : {}),
+      ...(options.reopens ? { reopens: options.reopens } : {}),
     }),
   )
 

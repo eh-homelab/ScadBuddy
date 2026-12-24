@@ -544,7 +544,7 @@ same way, `vite.config.ts`).
   a slot from `useUnknownSpools` opens `UnknownSpoolDialog` with `named` (no picker), another place or "I don't know"
   moves it out first (`takeOut`), "still in the box" moves nothing in, and only "It is empty, so remove it" sends `replace` with
   `expected_occupant_id` (the box's spool it showed; a replace without it is a 422 `expected_occupant_required`). Never make
-  `replace` the default again. A 409 `box_full` reads the box again, and a new occupant is asked about afresh. "Leave <box> empty" moves the unloaded spool to no place with itself in `answers`. `IdentifySpool` calls `onIdentified(null)` whenever no spool is named any more (a
+  `replace` the default again. A 409 `box_full` reads the box again, and a new occupant is asked about afresh. "Leave <box> empty" moves the unloaded spool to no place with itself in `answers`. A new act on a spool's place or archive offers its undo with `lib/undo.ts` `offerUndo`: the steps done, in order. `IdentifySpool` calls `onIdentified(null)` whenever no spool is named any more (a
   new way, an edited code, a failed lookup or read), and a tag's new spool is made through
   `scan/useSpoolFromTag.ts`, which the scan page's `NewTag` shares (required properties; a failed
   bind keeps the made spool). The archive dialog says the grams it books as

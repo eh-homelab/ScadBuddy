@@ -62,6 +62,8 @@ interface Target {
   /** Link spool restores it first, because the resolve refuses an archived spool (409 `spool_archived`). */
   archived: boolean
   from: 'suggested' | 'other'
+  /** The place it was in when it was named; null for none. */
+  placeId: string | null
 }
 
 /**
@@ -95,7 +97,8 @@ export function UnknownSpoolDialog({
   gone?: boolean
   open: boolean
   onOpenChange: (open: boolean) => void
-  onResolved: (resolved: UnknownTrayResolved) => void
+  /** `from` is the place the spool was in before (null: none); left out when the spool was archived. */
+  onResolved: (resolved: UnknownTrayResolved, from?: string | null) => void
   /** The page's `nfcSupport()`, as the other `IdentifySpool` callers pass it; asked once when not given. */
   nfc?: ReturnType<typeof nfcSupport>
   /** The spool the person already named for this tray; the dialog offers no other. */
@@ -126,7 +129,7 @@ function UnknownSpoolForm({
   busy: boolean
   setBusy: (busy: boolean) => void
   onOpenChange: (open: boolean) => void
-  onResolved: (resolved: UnknownTrayResolved) => void
+  onResolved: (resolved: UnknownTrayResolved, from?: string | null) => void
   nfc?: ReturnType<typeof nfcSupport>
   named?: Spool
 }) {
@@ -183,8 +186,9 @@ function UnknownSpoolForm({
       spools: tray.candidates.map(pinnedOf),
       onPick: (one) => {
         picks.current += 1
-        const emptyWeightG = tray.candidates.find((candidate) => candidate.spool_id === one.id)?.empty_weight_g ?? null
-        choose({ spoolId: one.id, code: one.code, labelWeightG: one.labelWeightG, emptyWeightG, archived: false, from: 'suggested' })
+        const candidate = tray.candidates.find((each) => each.spool_id === one.id)
+        const emptyWeightG = candidate?.empty_weight_g ?? null
+        choose({ spoolId: one.id, code: one.code, labelWeightG: one.labelWeightG, emptyWeightG, archived: false, from: 'suggested', placeId: candidate?.place_id ?? null })
       },
     }),
     [tray, choose],
@@ -224,6 +228,7 @@ function UnknownSpoolForm({
           emptyWeightG,
           archived: spool.archived_at != null,
           from: 'other',
+          placeId: spool.location_id ?? null,
         })
       })
     },
@@ -260,7 +265,8 @@ function UnknownSpoolForm({
       const grams = Number(trimmedWeight)
       const weight = asFilament ? { net_weight_g: grams } : { reading_g: grams }
       const resolved = await resolveUnknownTray(tray.id, { spool_id: chosen.spoolId, ...weight, seen_at: tray.seen_at })
-      onResolved(resolved)
+      // A restored spool has no undo here: `from` is left out.
+      onResolved(resolved, chosen.archived ? undefined : chosen.placeId)
     } catch (cause) {
       if (problemCode(cause) === 'no_empty_weight') {
         setNoEmpty(true)

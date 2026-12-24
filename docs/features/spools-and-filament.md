@@ -1175,6 +1175,17 @@ the unloaded spool then answers its own prompt: a move to no place (`location_id
 `answers` is the spool itself clears `home_asked_at`. Any other spool in `answers` with no place is
 a 422 `not_its_home`.
 
+Every answer can be undone (#11547, `frontend/src/lib/undo.ts`). The toast that says what was done
+has an "Undo" for `UNDO_MS`, and so have the toasts of a linked unknown spool, a move on the Swap
+page and an archive on the spool's page. The undo takes the steps back newest first, and each names
+where the spool is now, so a spool that has gone on since is refused and stays where it is. The
+moves are plain moves back. `reopens` on the move opens the unloaded spool's prompt again, while it
+is in no place. `archived: false` with `undo: true` takes an archive back with all it booked
+(`FilamentSpoolStore.undo_archive`): the `non_print_waste` event is deleted, the tag goes back
+unless another spool has it, and the pending shopping item it added goes. It is a 409 `undo_stale`
+once anything else is booked on the spool. A weight given while linking a spool stays, since it is a
+reading.
+
 With `if_occupied: replace`, the box's own spool is archived
 at 0 g first and its grams are booked as non-print waste (`cause` `replaced`), in one
 transaction. A box's spool that left the box before the replace locked it is not archived.

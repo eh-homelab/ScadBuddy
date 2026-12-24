@@ -82,6 +82,7 @@ def _move(
     *,
     expected_location_id: UUID | None = None,
     check_location: bool = False,
+    reopens: UUID | None = None,
 ) -> m.SpoolEvent | None:
     return homes.move(
         FilamentSpoolStore(pool),
@@ -92,6 +93,7 @@ def _move(
         expected_occupant_id=expected,
         expected_location_id=expected_location_id,
         check_location=check_location,
+        reopens=reopens,
         actor="ann",
     )
 
@@ -239,6 +241,36 @@ def test_the_box_stays_empty_answers_the_prompt(pg_pool: PgPool) -> None:
     assert row["home_asked_at"] is None and row["location_id"] is None
     assert row["home_location_id"] == box
     assert FilamentSpoolStore(pg_pool).list(awaiting_home=True) == []
+
+
+def test_undoing_a_replace_puts_both_spools_back(pg_pool: PgPool) -> None:
+    """#11547: the spool out of the box, its old spool back in with its grams, and the prompt
+    open again."""
+    box = _place(pg_pool, "Box X", "Dry box", 1)
+    asked, old = _spool(pg_pool), _spool(pg_pool, 80)
+    LocationStore(pg_pool).move(asked, box, actor="ann")
+    _ask(pg_pool, asked)
+    LocationStore(pg_pool).move(old, box, actor="ann")
+    _move(pg_pool, asked, box, "replace", answers=asked, expected=old)
+    store = FilamentSpoolStore(pg_pool)
+    # The box holds the new spool, so the old one can not come back yet.
+    with pytest.raises(BoxFullError):
+        store.undo_archive(old, actor="ann")
+    _move(pg_pool, asked, None, "refuse", reopens=asked)
+    assert store.undo_archive(old, actor="ann") is not None
+    row = _row(pg_pool, old)
+    assert row["location_id"] == box and row["archived_at"] is None and row["grams_left"] == 80
+    assert [s.id for s in store.list(awaiting_home=True)] == [asked]
+
+
+def test_reopens_only_a_spool_in_no_place(pg_pool: PgPool) -> None:
+    box, shelf = _place(pg_pool, "Box Y", "Dry box", 1), _place(pg_pool, "Shelf Y", "Shelf", None)
+    spool, homeless = _spool(pg_pool), _spool(pg_pool)
+    LocationStore(pg_pool).move(spool, box, actor="ann")
+    _move(pg_pool, spool, shelf, "refuse", reopens=spool)
+    assert _row(pg_pool, spool)["home_asked_at"] is None
+    _move(pg_pool, homeless, None, "refuse", reopens=homeless)
+    assert _row(pg_pool, homeless)["home_asked_at"] is None
 
 
 def test_answers_names_a_spool_whose_home_is_another_place(pg_pool: PgPool) -> None:

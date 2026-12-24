@@ -1,6 +1,6 @@
 import { Suspense, lazy, useCallback, useState, type ReactNode } from 'react'
 import type { Spool } from '../../api/filament'
-import { toast } from '../../lib/toast'
+import { offerUndo } from '../../lib/undo'
 
 // The shell is on every page: the dialog loads only when a person opens one.
 const HomeReturnDialog = lazy(async () => ({ default: (await import('./HomeReturnDialog')).HomeReturnDialog }))
@@ -25,11 +25,14 @@ export function useHomeReturnDialog(refresh: () => void): {
         spool={opened.spool}
         open
         onOpenChange={close}
-        onDone={(done) => {
+        onDone={(done, steps) => {
           setOpened(null)
-          refresh()
-          toast({ title: done })
-          opened.after?.()
+          const after = () => {
+            refresh()
+            opened.after?.()
+          }
+          after()
+          offerUndo(done, steps, after)
         }}
       />
     </Suspense>

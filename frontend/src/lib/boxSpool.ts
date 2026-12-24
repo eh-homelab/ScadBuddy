@@ -1,6 +1,7 @@
 import { colourDistance } from '../storefront/closestColour'
 import type { ApiError } from '../api/client'
 import { moveSpool, staleOf, type LocationDetail, type Spool } from '../api/filament'
+import type { DoneStep } from './undo'
 import { problemCode, type UnknownSpoolTray } from '../api/unknownTrays'
 
 /**
@@ -55,16 +56,20 @@ export class NotTakenOutError extends Error {}
 /**
  * Moves the box's spool out of `box`, to `to` (null: no place), with its grams. When `to` is a dry
  * box that holds `chosen` (the two spools change boxes), `chosen` comes out first: it goes into
- * `box` next. A spool that already left the box is `NotTakenOutError`, as is a full place.
+ * `box` next. Each move that went through is added to `done`. A spool that already left the box is `NotTakenOutError`, as is a full place.
  */
-export async function takeOut(held: BoxSpool, box: LocationDetail, to: LocationDetail | null, chosen: Spool | null): Promise<void> {
-  const out = () => moveSpool(held.id, to?.id ?? null, { ifOccupied: 'refuse', expectedLocationId: box.id })
+export async function takeOut(held: BoxSpool, box: LocationDetail, to: LocationDetail | null, chosen: Spool | null, done: DoneStep[]): Promise<void> {
+  const out = async () => {
+    await moveSpool(held.id, to?.id ?? null, { ifOccupied: 'refuse', expectedLocationId: box.id })
+    done.push({ kind: 'move', spoolId: held.id, from: box.id, to: to?.id ?? null })
+  }
   try {
     try {
       await out()
     } catch (cause) {
       if (!chosen || problemCode(cause) !== 'box_full' || (cause as ApiError).problem.occupant_id !== chosen.id) throw cause
       await moveSpool(chosen.id, null, { ifOccupied: 'refuse', expectedLocationId: to!.id })
+      done.push({ kind: 'move', spoolId: chosen.id, from: to!.id, to: null })
       await out()
     }
   } catch (cause) {

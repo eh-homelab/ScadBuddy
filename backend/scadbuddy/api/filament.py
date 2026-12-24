@@ -189,6 +189,7 @@ from scadbuddy.filament.rfid_slots import ROUTE_BUDGET_S, reconcile_slots_now, s
 from scadbuddy.filament.sb_presets import PresetImport, import_from_bambuddy
 from scadbuddy.filament.sensors import SensorBandError
 from scadbuddy.filament.spools import (
+    ArchiveUndoStaleError,
     ContinuedFromNotArchivedError,
     ContinuedFromTakenError,
     NoBelowLabelError,
@@ -1769,13 +1770,25 @@ async def closing_preview(
         "it `reading_below_empty`; nothing is archived then. A restore with a reason or a "
         "reading is a 422. A spool already archived takes nothing. 404 for no such spool. "
         "A restore of a spool whose place is a dry box that another spool holds is a 409 "
-        "with `code` `box_full` and `occupant_id`; nothing is written (#7167)."
+        "with `code` `box_full` and `occupant_id`; nothing is written (#7167). "
+        "`archived: false` with `undo: true` takes the archive back with all it booked "
+        "(#11547): the spool has the grams it had, its `non_print_waste` event is gone, its "
+        "tag is on it again unless another spool has it, and the pending shopping item it "
+        "added is gone. The `restored` event names it in `data.undoes`. 409 with `code` "
+        "`undo_stale` once anything else is booked on the spool; a restore still works then."
     ),
 )
 async def archive_spool(
     filament: FilamentDep, caller: CallerDep, spool_id: UUID, body: m.SpoolArchive
 ) -> m.Spool:
     try:
+        if body.undo:
+            undone = await asyncio.to_thread(
+                filament.spools.undo_archive, spool_id, actor=actor(caller)
+            )
+            if undone is None:
+                raise _no_spool(spool_id)
+            return undone
         changed = await asyncio.to_thread(
             filament.spools.archive,
             spool_id,
@@ -1785,6 +1798,8 @@ async def archive_spool(
             final_reading_g=body.final_reading_g,
             final_grams=body.final_grams,
         )
+    except ArchiveUndoStaleError as exc:
+        raise ApiError(status.HTTP_409_CONFLICT, str(exc), code="undo_stale") from None
     except NoEmptyWeightError as exc:
         raise ApiError(
             status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc), code="no_empty_weight"
@@ -3605,7 +3620,9 @@ MOVE_STALE = "move_stale"
         "the caller read the spool (`null`: in no place), checked only when the body sends "
         "it: a spool that is in another place or is archived by then is a 409 with `code` "
         "`move_stale`, `location_id` (where it is now, or null) and `archived`, and nothing "
-        "is archived or moved (#7168). A move that meets a concurrent change "
+        "is archived or moved (#7168). `reopens` names an unloaded spool whose home-return "
+        "prompt opens again, the undo of an answer (#11547): only while it is in no place and "
+        "its home is a dry box. A move that meets a concurrent change "
         "to the same spools (a tag bind) is a 409 with `code` `move_conflict`: nothing is "
         "written, and the caller may try again."
     ),
@@ -3624,6 +3641,7 @@ async def move_spool(
             expected_occupant_id=body.expected_occupant_id,
             expected_location_id=body.expected_location_id,
             check_location="expected_location_id" in body.model_fields_set,
+            reopens=body.reopens,
             actor=actor(caller),
         )
     except LookupError as exc:

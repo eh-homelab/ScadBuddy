@@ -912,6 +912,9 @@ class SpoolMove(_In):
     #: checked only when the body sends the key: a spool that is in another place, or is
     #: archived, by then is a 409 ``move_stale``, and nothing is archived or moved.
     expected_location_id: UUID | None = None
+    #: The unloaded spool whose home-return prompt opens again (#11547): the undo of an
+    #: answer. It opens only while that spool is in no place and its home is a dry box.
+    reopens: UUID | None = None
 
 
 # -- spool types ----------------------------------------------------------------------
@@ -2163,9 +2166,14 @@ class SpoolArchive(_In):
     reason: ArchiveReason | None = None
     final_reading_g: Grams | None = None
     final_grams: Grams | None = None
+    #: With ``archived: false``: take the archive back with all it booked (#11547,
+    #: `FilamentSpoolStore.undo_archive`), not only put the spool back.
+    undo: bool = False
 
     @model_validator(mode="after")
     def _fits(self) -> SpoolArchive:
+        if self.archived and self.undo:
+            raise ValueError("undo goes with archived: false")
         if not self.archived and (
             self.reason is not None
             or self.final_reading_g is not None

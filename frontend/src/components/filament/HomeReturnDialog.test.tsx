@@ -5,7 +5,9 @@ import { getSpool, listSpoolEvents, moveSpool } from '../../api/filament'
 import { seedHomeReturn } from '../../mocks/features/filament'
 import { seedUnknownTray } from '../../mocks/features/filament/unknownTrays'
 import { L, spoolId } from '../../mocks/features/filament/seed'
+import { undoSteps, type DoneStep } from '../../lib/undo'
 import { resetMockState } from '../../mocks/handlers'
+import { getToasts } from '../../lib/toast'
 import { server } from '../../mocks/server'
 import { installNdefStub } from '../../test/ndefStub'
 import { NeedsYouHarness } from '../../test/needsYou'
@@ -190,7 +192,7 @@ describe('HomeReturnDialog (#7167)', () => {
     expect(within(dialog).getByRole('button', { name: 'Link S-9…' })).toBeEnabled()
     await user.click(within(question).getByRole('radio', { name: 'I don’t know' }))
     await user.click(within(dialog).getByRole('button', { name: 'Put in box' }))
-    await waitFor(() => expect(onDone).toHaveBeenCalledWith('Put S-11 in Dry box 2'))
+    await waitFor(() => expect(onDone).toHaveBeenCalledWith('Put S-11 in Dry box 2', expect.anything()))
     expect((await getSpool(spoolId(11))).location_id).toBe(box)
     expect((await getSpool(spoolId(9))).location_id).toBeNull()
   })
@@ -202,7 +204,7 @@ describe('HomeReturnDialog (#7167)', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Leave Dry box 2 empty' }))
     expect(within(dialog).getByText('Dry box 2 stays empty.')).toBeInTheDocument()
     await user.click(within(dialog).getByRole('button', { name: 'Leave box empty' }))
-    await waitFor(() => expect(onDone).toHaveBeenCalledWith('Dry box 2 is empty'))
+    await waitFor(() => expect(onDone).toHaveBeenCalledWith('Dry box 2 is empty', expect.anything()))
     expect(sent).toEqual([{ spool: spoolId(11), body: { location_id: null, if_occupied: 'refuse', answers: spoolId(11), expected_location_id: null } }])
     expect(await getSpool(spoolId(11))).toMatchObject({ location_id: null, home_asked_at: null })
   })
@@ -212,9 +214,48 @@ describe('HomeReturnDialog (#7167)', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Leave Dry box 2 empty' }))
     await say(user, dialog, 'S-7', 'It is empty, so remove it')
     await user.click(within(dialog).getByRole('button', { name: 'Leave box empty' }))
-    await waitFor(() => expect(onDone).toHaveBeenCalledWith('Dry box 2 is empty'))
+    await waitFor(() => expect(onDone).toHaveBeenCalledWith('Dry box 2 is empty', expect.anything()))
     expect((await getSpool(spoolId(7))).archived_at).not.toBeNull()
     expect((await getSpool(spoolId(11))).home_asked_at).toBeNull()
+  })
+
+  it.each([
+    ['I don’t know', 'S-11'],
+    ['It is empty, so remove it', 'S-11'],
+    ['It is still in Dry box 2', 'S-11'],
+    ['It is empty, so remove it', 'S-9'],
+    ['I don’t know', null],
+    ['It is empty, so remove it', null],
+  ])('undoes “%s” with %s going in: every spool and the prompt are as they were (#11547)', async (answer, goesIn) => {
+    const ids = [spoolId(7), spoolId(9), spoolId(11)]
+    const state = async () => (await Promise.all(ids.map((id) => getSpool(id)))).map((one) => ({ at: one.location_id ?? null, left: one.grams_left, archived: one.archived_at != null, asked: one.home_asked_at != null }))
+    const { user, dialog, onDone } = await show()
+    const before = await state()
+    if (goesIn) await pick(user, dialog, goesIn)
+    else await user.click(within(dialog).getByRole('button', { name: 'Leave Dry box 2 empty' }))
+    await say(user, dialog, 'S-7', answer)
+    await user.click(within(dialog).getByRole('button', { name: /^(Put in box|Leave box empty|Keep S-7 in box)$/ }))
+    await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1))
+    expect(await state()).not.toEqual(before)
+    await undoSteps(onDone.mock.calls[0]![1] as DoneStep[])
+    expect(await state()).toEqual(before)
+    expect((await listSpoolEvents(spoolId(7))).some((event) => event.kind === 'non_print_waste')).toBe(false)
+  })
+
+  it('undoes a link with the put that followed it (#11547)', async () => {
+    seedUnknownTray()
+    const { user, dialog, box, onDone } = await show()
+    await pick(user, dialog, 'S-11')
+    await say(user, dialog, 'S-7', /^It is in 3DP-31B-598 AMS-A slot 2/)
+    await user.click(within(dialog).getByRole('button', { name: 'Link S-7…' }))
+    const link = await screen.findByRole('dialog', { name: 'Unknown spool in 3DP-31B-598 AMS-A slot 2' })
+    await user.click(await within(link).findByRole('button', { name: 'Link with 300 g of filament' }))
+    await within(dialog).findByText('Dry box 2 is empty.')
+    await user.click(within(dialog).getByRole('button', { name: 'Put in box' }))
+    await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1))
+    await undoSteps(onDone.mock.calls[0]![1] as DoneStep[])
+    expect((await getSpool(spoolId(7))).location_id).toBe(box)
+    expect(await getSpool(spoolId(11))).toMatchObject({ location_id: null, home_asked_at: expect.any(String) })
   })
 
   it('puts a spool into an empty box with refuse', async () => {
@@ -306,6 +347,12 @@ describe('HomeReturnDialog (#7167)', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Put in box' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     await waitFor(() => expect(screen.queryAllByTestId('needs-you-item').filter((one) => one.dataset.kind === 'home-return')).toHaveLength(0))
+    // #11547: the toast offers the undo, which opens the prompt again.
+    const done = getToasts().at(-1)!
+    expect(done.title).toBe('Put S-7 in Dry box 2')
+    expect(done.actions?.[0]?.label).toBe('Undo')
+    done.actions![0]!.onClick!()
+    await waitFor(() => expect(screen.queryAllByTestId('needs-you-item').filter((one) => one.dataset.kind === 'home-return')).toHaveLength(1))
   })
 
   it('in a frame, offers no tag way and no camera, and asks once (review 3)', async () => {
