@@ -1,4 +1,5 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
+import { bambuddyFrame } from './bambuddyFrame'
 
 /**
  * #7330 — a printer's live camera view on `/printers/<id>` against the msw mocks (`src/mocks/features/camera.ts`):
@@ -140,5 +141,84 @@ test.describe('the live camera (#7330)', () => {
     const card = page.getByRole('region', { name: 'Spare', exact: true })
     await expect(card).toBeVisible()
     await expect(card.getByTestId('live-player')).toHaveCount(0)
+  })
+})
+
+/**
+ * #11644 — full screen and zoom. The mocked cameras show one frame
+ * (`src/mocks/features/camera.ts` `CAMERA_FRAMES_KEY`); as in a Tesla, the player starts at
+ * MJPEG, so the frame is there at once.
+ */
+test.describe('full screen and zoom on a camera (#11644)', () => {
+  test.skip(!!process.env.E2E_BASE_URL, 'msw-backed; the real stack has no camera')
+  test.use({
+    userAgent:
+      'Mozilla/5.0 (X11; GNU/Linux) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0 Safari/537.36 Tesla/2025.20',
+  })
+  test.beforeEach(async ({ page }) => {
+    await remember(page)
+    await page.addInitScript(() => localStorage.setItem('sb-mock-camera-frames', '1'))
+  })
+
+  const scale = async (player: Locator) =>
+    Number(/scale\(([\d.]+)\)/.exec((await player.getByTestId('video-stage').getAttribute('style')) ?? '')?.[1])
+
+  test('the page keeps the wheel until the picture is zoomed, and full screen keeps the stream and the zoom', async ({ page }) => {
+    await page.setViewportSize({ width: 1100, height: 500 })
+    const streams: string[] = []
+    page.on('request', (request) => {
+      if (new URL(request.url()).pathname.endsWith('/mjpeg')) streams.push(request.url())
+    })
+    await page.goto(SPARE_PATH)
+    const player = page.getByTestId('live-player')
+    await expect(player.getByText('Connecting')).toBeHidden()
+    const docked = (await player.boundingBox())!
+
+    await player.hover()
+    await page.mouse.wheel(0, 60)
+    await expect.poll(async () => (await player.boundingBox())!.y).toBeLessThan(docked.y)
+    expect(await scale(player)).toBe(1)
+
+    await page.keyboard.down('Control')
+    await page.mouse.wheel(0, -30)
+    await page.keyboard.up('Control')
+    await expect.poll(() => scale(player)).toBeGreaterThan(1)
+    const zoom = await scale(player)
+
+    await player.getByRole('button', { name: 'Full screen', exact: true }).click()
+    await expect(player.getByRole('button', { name: 'Exit full screen' })).toBeVisible()
+    expect(await page.evaluate('document.fullscreenElement?.dataset.testid')).toBe('live-player')
+    await expect(player.getByText('MJPEG', { exact: true })).toBeVisible()
+    await expect.poll(() => scale(player)).toBe(zoom)
+    await expect.poll(async () => (await player.boundingBox())!.width).toBe(1100)
+
+    await player.getByRole('button', { name: 'Exit full screen' }).click()
+    await expect.poll(async () => (await player.boundingBox())!.width).toBe(docked.width)
+    await player.getByRole('button', { name: /^Show the whole picture/ }).click()
+    await expect.poll(() => scale(player)).toBe(1)
+    expect(streams).toHaveLength(1)
+  })
+
+  test("a History row's camera covers Bambuddy's frame, above the rows around it, and zooms there", async ({ page, baseURL }) => {
+    await page.addInitScript(() => localStorage.setItem('scadbuddy.prints.jobView', 'camera'))
+    const frame = await bambuddyFrame(page, baseURL, '/history')
+    const player = frame.getByRole('group', { name: 'Camera of 3DP-77A-114' }).first()
+    await expect(player).toBeVisible({ timeout: 15_000 })
+    await expect(player.getByRole('button', { name: 'Zoom in' })).toHaveCount(0)
+
+    await player.getByRole('button', { name: 'Full screen', exact: true }).click()
+    const window = page.viewportSize()!
+    await expect.poll(() => player.boundingBox()).toEqual({ x: 0, y: 0, ...window })
+    // On top: the picture is what a click in each corner's place would reach.
+    for (const position of [{ x: 8, y: 8 }, { x: window.width - 8, y: 60 }, { x: 8, y: window.height - 8 }]) {
+      await player.click({ position, trial: true })
+    }
+    await player.getByRole('button', { name: 'Zoom in' }).click()
+    await expect.poll(() => scale(player)).toBe(1.5)
+    // The row's camera plays only while the row is on screen, which full screen must not end.
+    await expect(player.getByRole('img', { name: 'Live camera of 3DP-77A-114' })).toBeVisible()
+
+    await page.keyboard.press('Escape')
+    await expect.poll(async () => (await player.boundingBox())!.width).toBeLessThan(200)
   })
 })
