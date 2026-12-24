@@ -151,7 +151,7 @@ function EndedRow({
           <PushNote push={session.push} hostname={session.hostname} />
         </div>
       </div>
-      <div role="group" aria-label={`Actions on session ${label}`} className={cn(ROW_ACTIONS, 'pl-5 lg:shrink-0 lg:justify-end lg:pl-0')}>
+      <div role="group" aria-label={`Actions on session ${label}`} className={cn(ROW_ACTIONS, 'pl-5 lg:shrink-0 lg:justify-end lg:pl-0 phone:-ml-2 phone:pl-0')}>
         <RefreshControl sessionId={session.session_id} machineId={session.machine_id} hostname={session.hostname} onAsked={(machineId, push) => onAsked({ sessionId: session.session_id, machineId, push })} />
         <ArchiveControl sessionId={session.session_id} machineId={session.machine_id} hostname={session.hostname} archived={session.archived_at !== null} onChanged={onChanged} />
       </div>

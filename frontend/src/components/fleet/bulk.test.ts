@@ -36,7 +36,7 @@ it('types into a session only where it has a pane on a machine the person may co
   expect(planBulk('type', rows, { ...tmux, commandable: [laptop!, builder!] }).targets.map((each) => each.name)).toEqual(['c8b24e1d on newoldboy', 'c8b24e1d on builder-01'])
   expect(planBulk('type', rows, { ...tmux, commandable: [] }).skipped).toEqual([{ key: session.session_id, name: 'c8b24e1d', why: 'Not your machine' }])
   expect(planBulk('type', rows, { ...tmux, send: false })).toMatchObject({ sessions: 0, skipped: [{ why: 'Typing is off in Settings' }] })
-  expect(planBulk('type', rows, undefined).skipped[0]!.why).toBe('Terminals not read yet')
+  expect(planBulk('type', rows, undefined).skipped[0]!.why).toBe('Terminals not read')
 })
 
 it('gives up on a machine whose queue stays full, and then does not wait for its other texts', async () => {

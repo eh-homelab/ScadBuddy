@@ -354,7 +354,7 @@ export const handlers = [
         {
           rotation_id: FLEET_ROTATIONS[0]!.id,
           sessions: [
-            { session_id: PANE_SESSION, result: 'sent', at: FLEET_ROTATIONS[0]!.verified_at },
+            { session_id: FLEET_SESSIONS[0]!.session_id, result: 'sent', at: FLEET_ROTATIONS[0]!.verified_at },
             { session_id: FLEET_SESSIONS[1]!.session_id, result: 'not-in-tmux', at: FLEET_ROTATIONS[0]!.verified_at },
           ],
         },
