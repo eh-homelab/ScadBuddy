@@ -324,14 +324,14 @@ it('shows a fleet server failure with its detail', async () => {
 
 it('says when the fleet server has no rotations route yet', async () => {
   setRotationsAbsent()
-  renderPage(<FleetPage />)
+  renderPage(<FleetPage />, { route: '/fleet?view=rotations' })
   await sessionList()
   expect(await screen.findByText('This fleet server does not list rotations yet.')).toBeInTheDocument()
   expect(screen.queryByRole('heading', { name: 'The fleet is reachable on the LAN host only' })).not.toBeInTheDocument()
 })
 
 it('lists the rotations newest first with the logins, reason, times and each session check', async () => {
-  renderPage(<FleetPage />)
+  renderPage(<FleetPage />, { route: '/fleet?view=rotations' })
   const list = await screen.findByRole('list', { name: 'Rotations, newest first' })
   const items = within(list).getAllByRole('listitem').filter((item) => item.parentElement === list)
   expect(items).toHaveLength(3)
@@ -362,6 +362,7 @@ it('pages the sessions by limit and the rotations by after', async () => {
   await waitFor(async () => expect(rows(await sessionList())).toHaveLength(SESSIONS_PAGE + 10))
   expect(screen.queryByRole('button', { name: 'Show more sessions' })).not.toBeInTheDocument()
 
+  await user.click(screen.getByRole('tab', { name: 'Rotations' }))
   const rotations = await screen.findByRole('list', { name: 'Rotations, newest first' })
   expect(within(rotations).getAllByRole('listitem')).toHaveLength(ROTATIONS_PAGE)
   await user.click(screen.getByRole('button', { name: 'Show older rotations' }))
@@ -378,7 +379,7 @@ it('pages the sessions by limit and the rotations by after', async () => {
 
 it('shows the fleet server’s detail when "Show older rotations" answers a JSON 404', async () => {
   setFleetRotations(manyRotations(ROTATIONS_PAGE + 5))
-  const { user } = renderPage(<FleetPage />)
+  const { user } = renderPage(<FleetPage />, { route: '/fleet?view=rotations' })
   const rotations = await screen.findByRole('list', { name: 'Rotations, newest first' })
   // The fleet no longer holds the last rotation shown, so `after` names no rotation.
   setFleetRotations(manyRotations(ROTATIONS_PAGE - 1))
@@ -391,8 +392,10 @@ it('shows the fleet server’s detail when "Show older rotations" answers a JSON
 it('shows no read time when every read failed', async () => {
   const failed = () => HttpResponse.json({ status: 502, detail: 'the fleet could not be read' }, { status: 502, headers: { 'Content-Type': 'application/problem+json' } })
   server.use(http.get('/fleet/api/sessions', failed), http.get('/fleet/api/rotations', failed))
-  renderPage(<FleetPage />)
-  await waitFor(() => expect(screen.getAllByRole('alert')).toHaveLength(2))
+  const { user } = renderPage(<FleetPage />)
+  expect(await screen.findByText('Could not read the sessions: the fleet could not be read')).toBeInTheDocument()
+  await user.click(screen.getByRole('tab', { name: 'Rotations' }))
+  expect(await screen.findByText('Could not read the rotations: the fleet could not be read')).toBeInTheDocument()
   expect(screen.queryByText(/^Read /)).not.toBeInTheDocument()
 })
 
@@ -491,6 +494,8 @@ it('renders the fleet’s text as text, never as HTML', async () => {
   expect(within(list).getByText('<i>n</i>')).toBeInTheDocument()
   await user.click(within(list).getByRole('button', { name: /^Details of session / }))
   expect(within(list).getByText('<script>x()</script>')).toBeInTheDocument()
+  expect(container.querySelector('img, script, b, i')).toBeNull()
+  await user.click(screen.getByRole('tab', { name: 'Rotations' }))
   expect(await screen.findByText('<u>why</u>')).toBeInTheDocument()
   expect(container.querySelector('img, script, b, i, u')).toBeNull()
 })
@@ -1225,9 +1230,10 @@ it('links each session to its page (#9414)', async () => {
 })
 
 it('shows no tmux control while the tmux settings are off (#9413)', async () => {
-  renderPage(<FleetPage />)
-  await sessionList()
+  const { user } = renderPage(<FleetPage />, { route: '/fleet?view=rotations' })
   await screen.findByRole('list', { name: 'Remote Control' })
+  await user.click(screen.getByRole('tab', { name: 'Sessions' }))
+  await sessionList()
   expect(screen.queryByRole('button', { name: /^New session on / })).not.toBeInTheDocument()
   expect(screen.queryByRole('button', { name: /^Type into session / })).not.toBeInTheDocument()
 })
@@ -1347,7 +1353,7 @@ it('says why core refused a session (#9413)', async () => {
 })
 
 it('shows what fleetd did with /remote-control after a rotation (#9413)', async () => {
-  renderPage(<FleetPage />)
+  renderPage(<FleetPage />, { route: '/fleet?view=rotations' })
   const chips = await screen.findByRole('list', { name: 'Remote Control' })
   expect(within(chips).getByText(/Remote Control typed/)).toHaveTextContent('3c9bebac Remote Control typed')
   expect(within(chips).getByText(/Not in tmux/)).toHaveTextContent('c8b24e1d Not in tmux')

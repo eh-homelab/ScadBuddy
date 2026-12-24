@@ -97,7 +97,7 @@ it('ticks every row a list shows, and leaves alone the ticked ones that a filter
   await user.click(again)
   expect(within(bar()).queryByText(/selected$/)).not.toBeInTheDocument()
 
-  await user.click(screen.getByRole('button', { name: 'Ended 2' }))
+  await user.click(await screen.findByRole('button', { name: 'Ended 2' }))
   await user.click(screen.getByRole('checkbox', { name: 'Select all sessions shown' }))
   expect(within(bar()).getByText('2 selected')).toBeInTheDocument()
 })

@@ -35,7 +35,7 @@ import { ROW_ACTIONS } from '../components/fleet/rowActions'
 import { FILTER_LABEL, LIST_FILTERS, listOrder, matching, matchingEnded, pickedState, sessionState, stateCounts } from '../components/fleet/sessionList'
 import { MachineLoginControl, MachineLoginStatus } from '../components/fleet/MachineLoginControl'
 import { RescanControl } from '../components/fleet/RescanControl'
-import { FleetChat } from '../components/fleet/FleetChat'
+import { FleetChat } from '../components/fleet/chat/FleetChat'
 import { EndedRow } from '../components/fleet/EndedRow'
 import { ApiError } from '../api/client'
 import { ENDED_MAX, type ArchiveMark, type ArchivePush } from '../api/fleetArchive'
@@ -50,6 +50,7 @@ import { useEndedSessions, type AskedPush } from '../components/fleet/useEndedSe
 import { useFleetTmux } from '../components/fleet/useFleetTmux'
 import { useMachineLogins } from '../components/fleet/useMachineLogins'
 import { PageLoading } from '../components/PageState'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs'
 import { Spinner } from '../components/ui/spinner'
 import { formatFullTime, timeAgo } from '../lib/format'
 import { useDebounced } from '../lib/useDebounced'
@@ -65,6 +66,14 @@ export const SESSIONS_PAGE = 100
 export const ROTATIONS_PAGE = 20
 /** How often the page reads the fleet again while the tab is shown. */
 export const FLEET_POLL_MS = 30_000
+/** The page's views, in the address (`view`), Sessions without one (#11663). */
+const VIEWS = [
+  { value: 'sessions', label: 'Sessions' },
+  { value: 'chat', label: 'Chat' },
+  { value: 'rotations', label: 'Rotations' },
+] as const
+type View = (typeof VIEWS)[number]['value']
+
 /** How long the search rests before the ended sessions are searched in core. */
 const SEARCH_MS = 250
 
@@ -86,13 +95,26 @@ const SEARCH_MS = 250
  * session that is not live. A session's person edits or clears its summary on its row
  * (`SessionSummary`, #8613). The ended ones (`EndedRow`, #11414) are in the same list, from core, and the
  * filters and the search reach them too (#11597, #11662). Each row has a checkbox, and `BulkBar`
- * (#11536) refreshes, continues, types into or archives the ticked ones. The Chat (`FleetChat`, #9465) shows fleet chat's channels
- * and their messages, and a rotation shows what fleetd did with `/remote-control`. Every text from the
+ * (#11536) refreshes, continues, types into or archives the ticked ones. The page has three views (`VIEWS`): the machines and sessions, the
+ * Chat (`FleetChat`, #9465, #11663), which gets the height of the window, and the rotations. A rotation shows what fleetd did with `/remote-control`. Every text from the
  * fleet is rendered as text.
  */
 export function FleetPage() {
   const fleet = useFleet()
   const [ask, setAsk] = useState<ContinueAsk | null>(null)
+  const [params, setParams] = useSearchParams()
+  const view: View = VIEWS.find((each) => each.value === params.get('view'))?.value ?? 'sessions'
+  const setView = (next: View) =>
+    setParams(
+      (now) => {
+        const kept = new URLSearchParams(now)
+        if (next === 'sessions') kept.delete('view')
+        else kept.set('view', next)
+        return kept
+      },
+      { replace: true },
+    )
+  const chatting = view === 'chat' && !fleet.absent && !fleet.signIn
 
   useEffect(() => {
     if (fleet.absent) setAsk(null)
@@ -100,13 +122,13 @@ export function FleetPage() {
 
   return (
     <div className="h-full overflow-y-auto" data-testid="fleet-page">
-      <div className="mx-auto flex w-full max-w-page min-w-0 flex-col gap-8 px-4 py-6">
-        <header className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+      <div className={cn('mx-auto flex w-full max-w-page min-w-0 flex-col px-4 py-6', chatting ? 'h-full gap-4 pb-4' : 'gap-8')}>
+        <header className={cn('flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between', chatting && 'phone:hidden')}>
           <div className="flex min-w-0 flex-col gap-1">
             <h1 className="text-lg font-semibold tracking-tight">Fleet</h1>
             <p className="max-w-prose text-muted-foreground">The Claude Code sessions each machine reports, and the logins the machines moved between.</p>
           </div>
-          {!fleet.absent && (
+          {!fleet.absent && !chatting && (
             <div className="flex items-center gap-3">
               {fleet.readAt !== undefined && (
                 <span role="status" className="text-xs text-muted-foreground" title={formatFullTime(fleet.readAt)}>
@@ -142,38 +164,51 @@ export function FleetPage() {
         ) : fleet.sessions === undefined && fleet.sessionsError === undefined ? (
           <PageLoading label="Loading the fleet" rows={3} />
         ) : (
-          <>
-            {fleet.sessionsError && (
-              <div role="alert" className="flex flex-col items-start gap-2">
-                <p className="text-warn">Could not read the sessions: {fleet.sessionsError.message}</p>
-                {!fleet.sessions && (
-                  <Button type="button" variant="outline" size="sm" onClick={fleet.refreshNow}>
-                    Try again
-                  </Button>
+          <Tabs value={view} onValueChange={(next) => setView(next as View)} className={cn(chatting ? 'min-h-0 flex-1 gap-4' : 'gap-6')}>
+            <TabsList aria-label="Fleet views">
+              {VIEWS.map((each) => (
+                <TabsTrigger key={each.value} value={each.value}>
+                  {each.label}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+            <TabsContent value="sessions" className="flex flex-col gap-8">
+                {fleet.sessionsError && (
+                  <div role="alert" className="flex flex-col items-start gap-2">
+                    <p className="text-warn">Could not read the sessions: {fleet.sessionsError.message}</p>
+                    {!fleet.sessions && (
+                      <Button type="button" variant="outline" size="sm" onClick={fleet.refreshNow}>
+                        Try again
+                      </Button>
+                    )}
+                  </div>
                 )}
-              </div>
-            )}
-            {fleet.sessions && (
-              <SessionsArea
-                page={fleet.sessions}
-                limit={fleet.limit}
-                onMore={fleet.moreSessions}
-                loadingMore={fleet.sessionsBusy}
-                onContinue={setAsk}
-                onSummary={fleet.patchSummary}
-                readAt={fleet.readAt}
-                rescans={fleet.rescans}
-                onRescan={fleet.setRescan}
-                tmux={fleet.tmux}
-                onCommand={fleet.addCommand}
-                logins={fleet.logins}
-                onLogin={fleet.setMachineLogin}
-                uploads={fleet.uploads}
-              />
-            )}
-            <FleetChat sessions={fleet.sessions?.sessions ?? []} readAt={fleet.readAt} />
-            <RotationsArea fleet={fleet} sessions={fleet.sessions?.sessions ?? []} />
-          </>
+                {fleet.sessions && (
+                  <SessionsArea
+                    page={fleet.sessions}
+                    limit={fleet.limit}
+                    onMore={fleet.moreSessions}
+                    loadingMore={fleet.sessionsBusy}
+                    onContinue={setAsk}
+                    onSummary={fleet.patchSummary}
+                    readAt={fleet.readAt}
+                    rescans={fleet.rescans}
+                    onRescan={fleet.setRescan}
+                    tmux={fleet.tmux}
+                    onCommand={fleet.addCommand}
+                    logins={fleet.logins}
+                    onLogin={fleet.setMachineLogin}
+                    uploads={fleet.uploads}
+                  />
+                )}
+            </TabsContent>
+            <TabsContent value="chat" className="flex min-h-0 flex-1 flex-col gap-3">
+              <FleetChat />
+            </TabsContent>
+            <TabsContent value="rotations">
+              <RotationsArea fleet={fleet} sessions={fleet.sessions?.sessions ?? []} />
+            </TabsContent>
+          </Tabs>
         )}
         <ContinueDialog ask={fleet.absent ? null : ask} onClose={() => setAsk(null)} />
       </div>

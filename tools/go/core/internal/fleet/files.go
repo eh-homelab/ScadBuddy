@@ -194,8 +194,8 @@ func (f *Files) Writes() []crud.Route {
 	}
 }
 
-// Public are the read routes (class fleet.transcripts), and the archive mark, the refresh, the
-// ended sessions and the grants (class person).
+// Public are the read routes (class fleet.transcripts), a session's chat among them, and the archive
+// mark, the refresh, the ended sessions, fleet chat's channels (person_chat.go) and the grants (class person).
 func (f *Files) Public() []auth.Public {
 	read := func(pattern string, h http.Handler) auth.Public {
 		path := strings.TrimPrefix(pattern, "GET ")
@@ -213,6 +213,11 @@ func (f *Files) Public() []auth.Public {
 		read("GET /api/v1/fleet/sessions/{session_id}/events", crud.Serve(f.events, 0)),
 		read("GET /api/v1/fleet/sessions/{session_id}/touches", crud.Serve(f.touches, 0)),
 		read("GET /api/v1/fleet/sessions/{session_id}/touches/edits", crud.Serve(f.edits, 0)),
+		read("GET /api/v1/fleet/sessions/{session_id}/chats", crud.Serve(f.sessionChats, 0)),
+		read("GET /api/v1/fleet/sessions/{session_id}/chat", crud.Serve(f.sessionChat, 0)),
+		person("GET", "/api/v1/fleet/chat/channels", f.chatChannels),
+		person("GET", "/api/v1/fleet/chat/members", f.chatMembers),
+		person("GET", "/api/v1/fleet/chat/messages", f.chatMessages),
 		person("PUT", "/api/v1/fleet/machines/{machine_id}/sessions/{session_id}/archived", f.archive),
 		person("POST", "/api/v1/fleet/machines/{machine_id}/sessions/{session_id}/refresh", f.refresh),
 		person("GET", "/api/v1/fleet/ended-sessions", f.ended),
