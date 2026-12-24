@@ -88,12 +88,18 @@ export const handlers = [
     if (refused === 403) return problem(403, 'only a person signed in themselves may do this', 'not_a_person')
     if (refused === 404) return HttpResponse.json({ detail: 'Not Found' }, { status: 404 })
     const query = new URL(request.url).searchParams
+    const words = (query.get('q') ?? '').toLowerCase().split(/\s+/).filter(Boolean)
+    const both = words.length > 0 && !query.has('archived')
     const archived = query.get('archived') === 'true'
     const limit = Number(query.get('limit') ?? 50)
     const machine = query.get('machine_id')
     const rows = ended
-      .filter((row) => !running.has(row.session_id) && (row.archived_at !== null) === archived && (!machine || row.machine_id === machine))
-      .sort((a, b) => (b.archived_at ?? b.last_seen).localeCompare(a.archived_at ?? a.last_seen))
+      .filter((row) => !running.has(row.session_id) && (both || (row.archived_at !== null) === archived) && (!machine || row.machine_id === machine))
+      .filter((row) => {
+        const all = [row.session_id, row.name, row.summary, row.cwd, row.git_branch, row.hostname].filter(Boolean).join('\n').toLowerCase()
+        return words.every((word) => all.includes(word))
+      })
+      .sort((a, b) => (both ? b.last_seen.localeCompare(a.last_seen) : (b.archived_at ?? b.last_seen).localeCompare(a.archived_at ?? a.last_seen)))
     const unsent = ended.filter((row) => row.archived_at && row.push && ['left', 'silent'].includes(pushState(row.push)) && (!machine || row.machine_id === machine)).length
     return HttpResponse.json({ sessions: rows.slice(0, limit), more: rows.length > limit, unsent })
   }),
