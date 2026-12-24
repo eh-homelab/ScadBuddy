@@ -25,6 +25,15 @@ function Chip({ to, icon, children }: { to: string; icon: ReactNode; children: R
 
 const mark = (Icon: LucideIcon) => <Icon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
 
+/** A spool or a place by its id, as a link to its page: the logs' links with nothing to read first. */
+export function EntityChip({ kind, id, children }: { kind: 'spool' | 'location'; id: string; children: string }) {
+  return (
+    <Chip to={kind === 'spool' ? filamentLinks.spool(id) : filamentLinks.location(id)} icon={mark(kind === 'spool' ? SpoolIcon : MapPinIcon)}>
+      <span className="min-w-0 break-words tabular-nums">{children}</span>
+    </Chip>
+  )
+}
+
 const ICON: Record<Exclude<Resolved['kind'], 'spool'>, LucideIcon> = {
   location: MapPinIcon,
   item_kind: BoxesIcon,

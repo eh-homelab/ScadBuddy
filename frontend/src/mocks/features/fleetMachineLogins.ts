@@ -30,6 +30,7 @@ const machine = (from: { id: string; hostname: string }, holds: MachineLogin['ho
   hostname: from.hostname,
   allowed: true,
   locked: false,
+  lock_to: [],
   locked_at: null,
   choice: null,
   holds,
@@ -103,7 +104,7 @@ export const handlers = [
 
   http.put('/api/v1/fleet/machines/:machineId/login', async ({ params, request }) => {
     const id = String(params.machineId)
-    const body = (await request.json()) as { credential_id?: string; locked?: boolean }
+    const body = (await request.json()) as { credential_id?: string; locked?: boolean; lock_to?: string[] }
     changes.push({ machineId: id, body })
     const known = machines.find((each) => each.machine_id === id)
     if (!known) return problem(404, 'no fleet machine has that id', 'unknown-machine')
@@ -114,9 +115,13 @@ export const handlers = [
       if (chosen.state === 'cooling_down') return problem(409, "that login's account reached its usage limit", 'login-cooling-down')
       if (chosen.state === 'disabled') return problem(409, 'that login is disabled', 'login-disabled')
     }
+    const locked = body.locked ?? known.locked
+    const lockTo = locked ? (body.lock_to ?? known.lock_to) : []
+    const onto = chosen?.id ?? (known.choice?.pending ? known.choice.credential_id : undefined)
+    if (onto && lockTo.length > 0 && !lockTo.includes(onto)) return problem(409, 'the login chosen for that machine is not one of the logins it is locked to', 'login-outside-lock')
     const next: MachineLogin = {
       ...known,
-      ...(body.locked !== undefined && body.locked !== known.locked ? { locked: body.locked, locked_at: new Date().toISOString() } : {}),
+      ...(locked !== known.locked || body.lock_to ? { locked, lock_to: lockTo, locked_at: new Date().toISOString() } : {}),
       ...(chosen
         ? {
             choice: {

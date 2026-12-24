@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import type { TagReadResult } from '../../../api/filament'
 import type { CodeScan } from '../../../api/scan'
+import { keptLog } from '../../../lib/keptLog'
 import type { TagInfo, WireRecord } from '../../../lib/webNfc'
 import type { HeldPhotos } from './PhotoButtons'
 
@@ -18,29 +19,9 @@ export interface ReadEntry {
   photo?: string
 }
 
-/** How many reads, and how many code scans, the tab keeps for the next visit to the page. */
-export const KEPT_MAX = 50
-
-/**
- * #11551 — the Scan page's log, kept for as long as the tab is open: a row's links leave the
- * page, so the log must still be there when the person comes back. In memory only, as a read
- * holds the tag's bytes and photos not yet sent; a reload starts a new log.
- */
-let reads: ReadEntry[] = []
-let scans: CodeScan[] = []
-
-export const keptReads = () => reads
-export const keepReads = (now: ReadEntry[]) => {
-  reads = now.slice(0, KEPT_MAX)
-}
-export const keptScans = () => scans
-export const keepScans = (now: CodeScan[]) => {
-  scans = now.slice(0, KEPT_MAX)
-}
-export const resetScanLogForTests = () => {
-  reads = []
-  scans = []
-}
+/** #11551 — the Scan page's log: its tag reads ("This session's reads") and its photos ("Codes scanned"). */
+export const readLog = keptLog<ReadEntry>()
+export const codeScanLog = keptLog<CodeScan>()
 
 /**
  * Brings the card that a row's "Details" opened into view, and the focus to it: the card is above

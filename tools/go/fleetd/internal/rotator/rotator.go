@@ -177,9 +177,10 @@ type Rotator struct {
 	rescans chan chan struct{}
 	// work is what hear has Run do (onLoop).
 	work chan func(context.Context)
-	// locked is whether a person locked the machine, and choice the login choice being run, both as
-	// hear last read them, on the goroutine of WatchRescans.
+	// locked is whether a person locked the machine, lockTo the logins it still rotates among, and
+	// choice the login choice being run, all as hear last read them, on the goroutine of WatchRescans.
 	locked bool
+	lockTo []string
 	choice *choiceRun
 	// remoteControl is core's setting fleet_remote_control_after_rotation, from the start read
 	// and each rescan (SetRemoteControl).
@@ -1096,9 +1097,8 @@ func (r *Rotator) maybeInstall(ctx context.Context, d *dir) {
 func (r *Rotator) give(ctx context.Context, d *dir, chosen string) string {
 	d.lastAttempt = r.now()
 	ans, err := r.ask(ctx, d, nil, chosen)
-	if reasonOf(err) == "login-unusable" {
-		r.ok()
-		return choiceUnusable
+	if result, ok := r.choiceRefused(err); ok {
+		return result
 	}
 	if err != nil {
 		r.failed(d, "asking for a lease", err)
@@ -1170,6 +1170,21 @@ func (r *Rotator) ask(ctx context.Context, d *dir, replacing *Held, chosen strin
 		return r.o.Core.LeaseChosen(ctx, d.path, replacing, chosen)
 	}
 	return r.o.Core.Lease(ctx, d.path, replacing)
+}
+
+// choiceRefused tells whether core refused the login a person chose, and what that makes of the choice:
+// "" when a later choice replaced it, which fleetd hears of at its next poll.
+func (r *Rotator) choiceRefused(err error) (string, bool) {
+	switch reasonOf(err) {
+	case "login-unusable":
+		r.ok()
+		return choiceUnusable, true
+	case "not-chosen":
+		r.ok()
+		slog.Info("fleetd: a later choice replaced the login a person chose for this machine")
+		return "", true
+	}
+	return "", false
 }
 
 // notChosen releases a login that is not the chosen one, and tells whether it was: core answers a
@@ -1313,9 +1328,8 @@ func (r *Rotator) move(ctx context.Context, d *dir, chosen string) string {
 		r.leaseLost(d)
 		return ""
 	}
-	if reasonOf(err) == "login-unusable" {
-		r.ok()
-		return choiceUnusable
+	if result, ok := r.choiceRefused(err); ok {
+		return result
 	}
 	if err != nil {
 		r.failed(d, "asking for the next lease", err)
@@ -1445,7 +1459,7 @@ func (r *Rotator) wait(d *dir, ans LeaseAnswer) {
 	}
 	what := "no Claude login in the pool is usable; waiting"
 	if ans.Locked {
-		what = "a person locked this machine to its login, so core gives the dir no other; waiting"
+		what = "a person locked this machine, and core has no login it may give the dir; waiting"
 	}
 	slog.Info("fleetd: "+what, "config_dir", d.path, "until", d.waitUntil.UTC().Format(time.RFC3339))
 }

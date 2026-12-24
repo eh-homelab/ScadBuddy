@@ -1,6 +1,6 @@
 /**
  * A person chooses the Claude login of a fleet machine (#11537) and locks the machine to it, so that
- * no rotation moves it (#11538): core's `GET /api/v1/fleet/machine-logins` and
+ * no rotation moves it (#11538), or only among a set of logins (#11548): core's `GET /api/v1/fleet/machine-logins` and
  * `PUT /api/v1/fleet/machines/{machine_id}/login` (`tools/go/core/internal/secrets/fleet_machine_login.go`).
  * Python does not serve them, so they are not in `schema.d.ts`. They take the class `person`. The
  * machine's fleetd runs a choice at its next read; core itself keeps the lock.
@@ -29,6 +29,8 @@ export interface MachineLogin {
   /** Whether the person may change it: their token registered the machine, or `fleet_login_any_machine` is on. */
   allowed: boolean
   locked: boolean
+  /** The logins a locked machine still rotates among. None: no rotation moves it. */
+  lock_to: string[]
   locked_at: string | null
   /** The last login a person chose, or null. */
   choice: {
@@ -54,7 +56,7 @@ export function readMachineLogins(signal?: AbortSignal): Promise<MachineLogins> 
   return request('/fleet/machine-logins', { signal })
 }
 
-/** Chooses the machine's login, locks or unlocks it, or both. It answers the machine as it stands. */
-export function setMachineLogin(machineId: string, change: { credential_id?: string; locked?: boolean }): Promise<MachineLogin> {
+/** Chooses the machine's login, locks or unlocks it, sets the logins it is locked to, or all three. It answers the machine as it stands. */
+export function setMachineLogin(machineId: string, change: { credential_id?: string; locked?: boolean; lock_to?: string[] }): Promise<MachineLogin> {
   return request(`/fleet/machines/${encodeURIComponent(machineId)}/login`, { method: 'PUT', body: JSON.stringify(change) })
 }

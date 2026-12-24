@@ -15,11 +15,12 @@ import { WriteConsumedWeight } from '../../components/filament/scan/WriteConsume
 import { DecodedFields, NewTag } from '../../components/filament/scan/NewTag'
 import { ScanCameraProvider } from '../../components/filament/scan/ScanCameraProvider'
 import { ScanCode } from '../../components/filament/scan/ScanCode'
-import { keepReads, keptReads, type ReadEntry, useShowCard } from '../../components/filament/scan/scanLog'
+import { readLog, type ReadEntry, useShowCard } from '../../components/filament/scan/scanLog'
 import { ScanLogRow, SpoolChips, ThingChips } from '../../components/filament/scan/ScanLogRow'
 import { type ReadScan, scanOfRead, useScanCamera } from '../../components/filament/scan/scanCamera'
 import { ScanRouterContext, useScanRouter, useScanRouterState } from '../../components/filament/scan/scanRouter'
 import { type ScanSpool, ScanSpoolContext, spoolOfResolved, useScanSpool } from '../../components/filament/scan/scanSpool'
+import { useKeptLog } from '../../lib/keptLog'
 import { codeLabel } from '../../lib/resolvedCode'
 import { hitOfTagRead } from '../../lib/scanOutcome'
 import { takeMifare } from '../../lib/nativeMifare'
@@ -263,7 +264,8 @@ function Scanner({ toggleSlot, primary }: { toggleSlot: HTMLElement | null; prim
   )
   const [starting, setStarting] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [entries, setEntries] = useState<ReadEntry[]>(keptReads)
+  // #11551: the log outlives the page, as its links leave it.
+  const entries = useKeptLog(readLog)
   const [openKey, setOpenKey] = useState<number | null>(null)
   const [announcement, setAnnouncement] = useState('')
   // The log is newest first, so its first row has the highest key.
@@ -317,7 +319,7 @@ function Scanner({ toggleSlot, primary }: { toggleSlot: HTMLElement | null; prim
         ({ result, scanId }) => {
           if (!alive) return
           const key = (nextKey.current += 1)
-          setEntries((now) => [{ key, at: new Date(), uid: reading.uid, records: reading.records, result, held: {}, ...(reading.tag ? { tag: reading.tag } : {}), ...(scanId ? { photo: scanId } : {}) }, ...now])
+          readLog.set((now) => [{ key, at: new Date(), uid: reading.uid, records: reading.records, result, held: {}, ...(reading.tag ? { tag: reading.tag } : {}), ...(scanId ? { photo: scanId } : {}) }, ...now])
           setOpenKey(key)
           setError(null)
           // The read's number makes each announcement new: a live region says nothing when its text stays the same.
@@ -340,15 +342,16 @@ function Scanner({ toggleSlot, primary }: { toggleSlot: HTMLElement | null; prim
     }
   }, [session])
 
-  // #11551: the log outlives the page, as its links leave it.
-  useEffect(() => keepReads(entries), [entries])
   // A spool may have moved, or been weighed, since the page was left: each one is read again, once.
   useEffect(() => {
     let alive = true
-    for (const id of new Set(keptReads().flatMap((one) => (one.result.spool ? [one.result.spool.id] : [])))) {
+    const before = new Map(readLog.get().map((one) => [one.key, one.result.spool]))
+    for (const id of new Set([...before.values()].flatMap((spool) => (spool ? [spool.id] : [])))) {
       getSpool(id).then(
         (spool) => {
-          if (alive) setEntries((now) => now.map((one) => (one.result.spool?.id === id ? { ...one, result: { ...one.result, spool } } : one)))
+          // A weighing or a bind made here meanwhile is newer than this read.
+          const unchanged = (one: ReadEntry) => one.result.spool?.id === id && one.result.spool === before.get(one.key)
+          if (alive) readLog.set((now) => now.map((one) => (unchanged(one) ? { ...one, result: { ...one.result, spool } } : one)))
         },
         // The log keeps what it knew; the spool's own page says what became of it.
         () => undefined,
@@ -383,13 +386,13 @@ function Scanner({ toggleSlot, primary }: { toggleSlot: HTMLElement | null; prim
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  const update = (key: number, change: Partial<ReadEntry>) => setEntries((now) => now.map((one) => (one.key === key ? { ...one, ...change } : one)))
+  const update = (key: number, change: Partial<ReadEntry>) => readLog.set((now) => now.map((one) => (one.key === key ? { ...one, ...change } : one)))
   /**
    * A new answer for one read (a bind, a weighing) is the answer for every read of the same tag
    * this session: an older read of it must not offer "Create" again, nor show old grams.
    */
   const answer = (key: number, result: TagReadResult) =>
-    setEntries((now) => {
+    readLog.set((now) => {
       const uid = now.find((one) => one.key === key)?.uid
       return uid ? forTag(now, uid, { result }) : now.map((one) => (one.key === key ? { ...one, result } : one))
     })
@@ -401,22 +404,22 @@ function Scanner({ toggleSlot, primary }: { toggleSlot: HTMLElement | null; prim
    */
   const written = (from: ReadEntry, uid: string, records: WireRecord[], result: TagReadResult) => {
     if (from.uid === uid) {
-      setEntries((now) => forTag(now, uid, { records, result }))
+      readLog.set((now) => forTag(now, uid, { records, result }))
       return
     }
     // `entries` is newest first, so the first read of the UID is its newest.
     const listed = entries.find((one) => one.uid === uid)
     if (listed) {
-      setEntries((now) => forTag(now, uid, { records, result }))
+      readLog.set((now) => forTag(now, uid, { records, result }))
       setOpenKey(listed.key)
     } else {
       const key = (nextKey.current += 1)
-      setEntries((now) => [{ key, at: new Date(), uid, records, result, held: {} }, ...now])
+      readLog.set((now) => [{ key, at: new Date(), uid, records, result, held: {} }, ...now])
       setOpenKey(key)
     }
     // A lookup of a tag read before, not a tap: no scan history row.
     postTagRead({ uid: from.uid || null, tag_type: null, records: from.records, tap: false }).then(
-      (old) => setEntries((now) => forTag(now, from.uid, { result: old })),
+      (old) => readLog.set((now) => forTag(now, from.uid, { result: old })),
       (cause: unknown) => setError(`ScadBuddy could not look up the old tag again: ${cause instanceof ApiError ? cause.detail : 'read it again'}.`),
     )
   }
