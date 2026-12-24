@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import source from '../public/push-sw.js?raw'
+import { POPOUT_PATH } from './components/assistant/popout'
 
 // #9889: the push service worker (public/push-sw.js) shows a flow task's confirm button and
 // answers the task from the worker with the person's session.
@@ -142,7 +143,7 @@ describe('the push service worker and a flow task', () => {
     const sw = boot(() => Promise.resolve({ ok: true }))
     await sw.run('push', push({ request_id: 'approval:a1', session_id: 's1', reason: 'approval' }))
     const click = () => sw.run('notificationclick', { notification: { close: vi.fn(), data: sw.shown[0]!.options['data'] }, action: '' })
-    const chat = { url: 'https://sb.example/assistant', focus: vi.fn(), postMessage: vi.fn() }
+    const chat = { url: `https://sb.example${POPOUT_PATH}`, focus: vi.fn(), postMessage: vi.fn() }
     sw.setWindows([chat, sw.tab])
     await click()
     expect(sw.posted).toEqual([{ type: 'scadbuddy.openSession', sessionId: 's1' }])

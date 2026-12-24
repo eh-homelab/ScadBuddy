@@ -124,6 +124,8 @@ export function useAssistantPopout(handlers: Handlers): AssistantPopout {
   const latest = useLatest({ location, navigate, chat, handlers })
   const current = useRef<{ win: Window; popout: PopoutWindow | null } | null>(null)
   const listeners = useRef(new Set<() => void>())
+  /** A session asked for while the window was still loading, opened once it is up. */
+  const asked = useRef<string | null>(null)
 
   useEffect(() => {
     for (const listener of listeners.current) {
@@ -155,6 +157,8 @@ export function useAssistantPopout(handlers: Handlers): AssistantPopout {
       attach: (win, popout) => {
         current.current = { win, popout }
         setOpen(true)
+        if (asked.current !== null) popout.openSession(asked.current)
+        asked.current = null
         latest.current.handlers.onAttach()
       },
       keep: (win, kept) => {
@@ -204,6 +208,7 @@ export function useAssistantPopout(handlers: Handlers): AssistantPopout {
       return false
     }
     current.current = { win, popout: null }
+    asked.current = null
     setChat(leaving)
     setOpen(true)
     return true
@@ -213,9 +218,8 @@ export function useAssistantPopout(handlers: Handlers): AssistantPopout {
     const now = current.current
     if (!now || now.win.closed) return false
     if (sessionId !== undefined) {
-      // Still loading: it takes up the chat it is given, so give it this session.
       if (now.popout) now.popout.openSession(sessionId)
-      else setChat((was) => (was ? { ...was, sessionId } : was))
+      else asked.current = sessionId
     }
     now.win.focus()
     return true
