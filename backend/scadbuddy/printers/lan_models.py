@@ -38,8 +38,12 @@ class ProjectFile(BaseModel):
     md5: str
     #: Bed levelling, flow dynamics, nozzle offset and vibration calibration (#8725).
     calibrations: LanCalibrations = Field(default_factory=LanCalibrations)
-    #: Whether the printer has two nozzles: only such a printer takes nozzle offset
-    #: calibration (`lan.calibration_fields`).
+    #: Each filament slot's ``{ams_id, slot_id}`` (`ams_mapping.AmsSlot`), sent only to a
+    #: printer whose AMS slots each feed one hotend (the H3C's AMS-3H, `rack/direct.py`);
+    #: ``None`` sends no field, as to an H2C.
+    ams_mapping2: list[dict[str, int]] | None = None
+    #: Whether the printer has more than one hotend to line up, two nozzles or a direct
+    #: rack: only such a printer takes nozzle offset calibration (`lan.calibration_fields`).
     dual_nozzle: bool = False
     #: One physical nozzle id per filament slot on a rack printer
     #: (`printers.nozzle_mapping`); ``None`` sends no field, and the firmware picks.

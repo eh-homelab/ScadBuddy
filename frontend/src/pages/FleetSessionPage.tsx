@@ -4,15 +4,18 @@ import { ArrowLeftIcon } from 'lucide-react'
 import { ApiError } from '../api/client'
 import { fleetSessionTopic, readSessionFiles, readSessionTouches, type SessionFile, type SessionHost, type TouchesPage } from '../api/fleetSession'
 import { pushState, type ArchiveMark, type ArchivePush } from '../api/fleetArchive'
+import { isOld, uploadsState } from '../api/fleetUploads'
 import { ArchiveControl } from '../components/fleet/ArchiveControl'
 import { PushNote } from '../components/fleet/PushNote'
 import { RefreshControl } from '../components/fleet/RefreshControl'
+import { SessionChat } from '../components/fleet/chat/SessionChat'
 import { SessionContext } from '../components/fleet/session/SessionContext'
 import { SessionFiles } from '../components/fleet/session/SessionFiles'
 import { SessionMessages } from '../components/fleet/session/SessionMessages'
 import { SessionRefs } from '../components/fleet/session/SessionRefs'
 import { SessionTerminal } from '../components/fleet/session/SessionTerminal'
 import { SessionTouched } from '../components/fleet/session/SessionTouched'
+import { UploadsNote } from '../components/fleet/UploadsMark'
 import { useFleetTmux } from '../components/fleet/useFleetTmux'
 import { PageProblem } from '../components/PageState'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs'
@@ -23,12 +26,15 @@ import { useSubscription } from '../lib/realtime'
 export const TOUCHES_RECOUNT_MS = 1_500
 /** How soon the touches are read again while an archived or refreshed session's files are being sent (#11410). */
 export const PUSH_REREAD_MS = 5_000
+/** How soon the touches are read again while the session has files to upload (#11588): fleetd says at most this often what is left. A machine that stopped saying it is not waited for. */
+export const UPLOADS_REREAD_MS = 15_000
 
 /** The page's tabs. */
 const TABS = [
   { value: 'messages', label: 'Messages' },
   { value: 'touched', label: 'Touched' },
   { value: 'files', label: 'Files' },
+  { value: 'chat', label: 'Chat' },
   { value: 'context', label: 'Context' },
   { value: 'terminal', label: 'Terminal' },
 ] as const
@@ -39,7 +45,8 @@ const isTab = (value: string | null): value is Tab => TABS.some((t) => t.value =
 
 /**
  * #9414 — one fleet session at `/fleet/sessions/:id`: its messages (paged, and read on as new
- * transcript chunks come), what it touched with each edited file's changes, its files, and its
+ * transcript chunks come), what it touched with each edited file's changes, its files, the chats it is in
+ * (`SessionChat`, #11664), and its
  * context (each machine's directory, login and that login's rotations, from the touches read, with
  * "Type" and "Start Remote Control" where the person may send), and its tmux pane (#9904, live
  * since #11247), read only while that tab is open. The shown tab is the address's `?tab=`
@@ -145,6 +152,9 @@ export function FleetSessionPage() {
               </p>
             )}
           </TabsContent>
+          <TabsContent value="chat" className="pt-4">
+            <SessionChat key={id} sessionId={id} />
+          </TabsContent>
           <TabsContent value="context" className="flex flex-col gap-6 pt-4">
             {touches.error ? (
               <p role="alert" className="text-warn">
@@ -178,7 +188,10 @@ export function FleetSessionPage() {
   )
 }
 
-/** Where the session ran: the machine, its directory, branch and head, with "Refresh" and, once it ended there, "Archive" or "Unarchive" (#11414), and where its files are after either (#11410). */
+/** When the session was last seen on a machine where it ended (`uploadsState`). */
+const endedAt = (host: SessionHost) => (host.live ? undefined : host.last_seen)
+
+/** Where the session ran: the machine, its directory, branch and head, with "Refresh" and, once it ended there, "Archive" or "Unarchive" (#11414), where its files are after either (#11410), and else how many are not uploaded yet (#11588). */
 function HostLine({
   sessionId,
   host,
@@ -190,8 +203,10 @@ function HostLine({
   onArchived: (mark: ArchiveMark) => void
   onRefreshed: (machineId: string, push: ArchivePush | null) => void
 }) {
+  // The count is newer than what a push last answered, but while one runs its answer is awaited, and what is not known the push may say.
+  const pushing = host.push && (pushState(host.push) === 'sending' || !host.uploads || uploadsState(host.uploads, endedAt(host)) === 'unknown')
   return (
-    <div className="flex flex-wrap items-start justify-between gap-x-4">
+    <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1">
       <dl aria-label={`On ${host.hostname}`} className="flex flex-wrap gap-x-5 gap-y-1 text-sm">
         <div className="flex gap-1.5">
           <dt className="text-muted-foreground">Machine</dt>
@@ -234,12 +249,16 @@ function HostLine({
           <ArchiveControl sessionId={sessionId} machineId={host.machine_id} hostname={host.hostname} archived={host.archived_at !== null} onChanged={onArchived} />
         )}
       </div>
-      <PushNote push={host.push} hostname={host.hostname} className="basis-full" />
+      {pushing ? (
+        <PushNote push={host.push} hostname={host.hostname} className="basis-full" />
+      ) : (
+        <UploadsNote uploads={host.uploads} hostname={host.hostname} endedAt={endedAt(host)} className="basis-full" />
+      )}
     </div>
   )
 }
 
-/** The touches, read at start, on each signal, and again soon while core still counts stored chunks or a machine sends the session's files. */
+/** The touches, read at start, on each signal, and again soon while core still counts stored chunks, a machine sends the session's files, or files wait. */
 function useTouches(sessionId: string, signal: number) {
   const [page, setPage] = useState<TouchesPage>()
   const [error, setError] = useState<Error>()
@@ -260,8 +279,9 @@ function useTouches(sessionId: string, signal: number) {
   }, [sessionId, signal, recount])
   const counting = (page?.pending_chunks ?? 0) > 0
   const sending = page?.hosts.some((host) => host.push && pushState(host.push) === 'sending') ?? false
-  const again = counting ? TOUCHES_RECOUNT_MS : sending ? PUSH_REREAD_MS : undefined
-  // Each answer sets a new timer while core still counts or files are being sent, a failed one too (#9451).
+  const waiting = page?.hosts.some((host) => host.uploads && uploadsState(host.uploads, endedAt(host)) === 'waiting' && !isOld(host.uploads)) ?? false
+  const again = counting ? TOUCHES_RECOUNT_MS : sending ? PUSH_REREAD_MS : waiting ? UPLOADS_REREAD_MS : undefined
+  // Each answer sets a new timer while core still counts or files wait or are being sent, a failed one too (#9451).
   useEffect(() => {
     if (again === undefined) return
     const timer = setTimeout(() => setRecount((n) => n + 1), again)

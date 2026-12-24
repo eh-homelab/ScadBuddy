@@ -31,15 +31,27 @@ Trays are numbered as ``bambuddy/trays.py`` numbers them: ``(ams_id, tray_id)`` 
 either is sent as 255, as Bambuddy does: the printer reports 254 for its one holder,
 and Bambu Studio sends 255.
 
+The H3C's AMS-3H (unit 32, #10333) is told by its reported type, not its id. Slot ``k`` is
+the global tray ``28 + k`` (`ams_types.rack_tray`) in the flat array and ``{ams_id: 32,
+slot_id: k}`` in ``ams_mapping2``. Bambu Studio sends both (``get_ams_mapping_result``,
+``src/slic3r/GUI/SelectMachine.cpp`` at ``v02.09.02.65``; the tray from ``GetTrayId``,
+``DevFilaSystem.cpp``), and so does Bambuddy v1.4.0 to an H3C (``bambu_mqtt.py`` at
+``a3b38bce``, the ``ams_mapping2.append`` of a ``rack_slot``). The slot is also the hotend it
+prints from (`rack/direct.py`). Not measured on the H3C yet: no print has been started on it
+from here.
+
 Not yet measured on a printer: the plan's Task 7 Step 1 (one two-filament plate sent
 from Bambu Studio over LAN, its ``project_file`` captured) happens in Task 8's session
 at the H2C with the user. Until then this encoding rests on the two sources above.
 """
 
+from collections.abc import Mapping
+
 from pydantic import BaseModel
 
 from scadbuddy.bambuddy.filaments import FilamentPlan
 from scadbuddy.bambuddy.trays import EXTERNAL, tray_of_spool_id
+from scadbuddy.printers.ams_types import AmsType, rack_tray
 
 #: ``ams_mapping2``'s "no tray feeds this slot" (Bambu Studio's ``0xff``).
 UNMAPPED = 255
@@ -55,6 +67,9 @@ HT_IDS = range(128, 136)
 #: and the flat value the local slot (``bambu_mqtt.py:115``, ``:158-179``, ``:6020-6027``).
 AMS_LITE_ID = 16
 TRAYS_PER_AMS = 4
+#: The AMS-3H's slots, one per hotend of the H3C's rack. The AMS-3P's are not mapped: no
+#: report has shown which hotend its slots feed (`rack/direct.py` ``DIRECT_TYPES``).
+AMS_3H_SLOTS = 9
 
 
 class AmsSlot(BaseModel):
@@ -72,7 +87,15 @@ class AmsMapping(BaseModel):
     use_ams: bool
 
 
-def _slot(ams_id: int, tray_id: int, *, dual_nozzle: bool) -> tuple[int, AmsSlot]:
+def _slot(
+    ams_id: int, tray_id: int, *, dual_nozzle: bool, ams_type: int | None, direct_rack: bool
+) -> tuple[int, AmsSlot]:
+    if ams_type == AmsType.ZMULTI_A and 0 <= tray_id < AMS_3H_SLOTS:
+        tray = rack_tray(ams_type, tray_id)
+        assert tray is not None
+        return tray, AmsSlot(ams_id=ams_id, slot_id=tray_id)
+    if direct_rack:
+        raise ValueError(f"AMS {ams_id} tray {tray_id} is no slot of the AMS-3H")
     if ams_id == EXTERNAL and tray_id in (0, 1):
         side = VIRTUAL_TRAY_DEPUTY_ID + tray_id if dual_nozzle else VIRTUAL_TRAY_MAIN_ID
         return -1, AmsSlot(ams_id=side, slot_id=0)
@@ -91,6 +114,7 @@ def ams_mapping(
     *,
     dual_nozzle: bool,
     printer_has_ams: bool,
+    ams_types: Mapping[int, int | None] | None = None,
 ) -> AmsMapping:
     """The mapping for ``plan``'s trays.
 
@@ -108,7 +132,13 @@ def ams_mapping(
     tray, so a plan that maps nothing on an AMS printer has it true (the vector "an
     AMS printer, nothing mapped", #4177). A positive (inventory) spool id raises
     ``ValueError``: a native plan is trays only. A ``project_filament_count`` below 1
-    also raises ``ValueError``: every project has a filament slot (#4204)."""
+    also raises ``ValueError``: every project has a filament slot (#4204).
+
+    ``ams_types`` is each reported unit's type by its id (`AmsUnit.ams_type`). With an
+    AMS-3H among them every tray must be one of its slots: which hotend another tray would
+    print from is not known (#10333)."""
+    types = ams_types or {}
+    direct_rack = AmsType.ZMULTI_A in types.values()
     count = project_filament_count
     if count < 1:
         raise ValueError(f"a project has at least one filament slot, not {count}")
@@ -128,7 +158,12 @@ def ams_mapping(
                 f"spool {choice.spool_id} is an inventory spool; a native print takes a tray"
             )
         index = choice.slot_id - 1
-        flat[index], detail[index] = _slot(*tray, dual_nozzle=dual_nozzle)
+        flat[index], detail[index] = _slot(
+            *tray,
+            dual_nozzle=dual_nozzle,
+            ams_type=types.get(tray[0]),
+            direct_rack=direct_rack,
+        )
         if tray[0] == EXTERNAL:
             has_external = True
         elif not printer_has_ams:

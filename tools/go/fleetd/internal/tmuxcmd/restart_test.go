@@ -92,6 +92,10 @@ func TestARestartAsksBeforeItStopsWork(t *testing.T) {
 	if got := w.restart(true); got.Result != "done" || alive(old) {
 		t.Fatalf("confirmed restart: %+v, alive %v", got, alive(old))
 	}
+	// It ran outside tmux, and runs in it now.
+	if rows := w.rows(); len(rows) != 1 || rows[0].TmuxPane == "" {
+		t.Fatalf("rows %+v", rows)
+	}
 }
 
 func TestARestartOfASessionThatEndedSinceTheScanOpensIt(t *testing.T) {

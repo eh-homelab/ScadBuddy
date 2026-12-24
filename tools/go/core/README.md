@@ -934,9 +934,10 @@ locked?, lock_to?}` (at least one; class `person`, `internal/secrets/fleet_machi
 `20261224T1433Z_fleet_machine_logins.sql`, one row per machine that a person set something for). It
 is guarded as the rescan is: the person whose token registered the machine, or every person while the
 setting `fleet_login_any_machine` (Settings › System › Administration; off by default) is on, else
-403 `login-not-allowed`. A login that the machine could not use now is refused, and the lock sent
-with it is not set: 404 `unknown-credential`, 409 `login-disabled`, `login-cooling-down`,
-`credential-sealed` or `machine-bound` (captured on another machine). It writes the audits
+403 `login-not-allowed`. A login that the machine could not use is refused, and the lock sent
+with it is not set: 404 `unknown-credential`, 409 `login-disabled`, `credential-sealed` or
+`machine-bound` (captured on another machine). One at its usage limit is taken (#11623), though no
+rotation picks it: the person may know that it works again, and Claude has the last word. It writes the audits
 `fleet.choose-login`, `fleet.lock-machine` and `fleet.unlock-machine`. `GET
 /api/v1/fleet/machine-logins` (class `person`) answers `{machines, logins}`: each machine's `allowed`,
 `locked`, `lock_to`, last `choice` and what each config dir `holds`, and the pool's fleet logins with their
@@ -959,8 +960,8 @@ config dir, and records what came of it with `POST …/fleet-rotator/machines/{m
 `failed`. A `seq` already recorded, or one that a later choice replaced, changes nothing; one past the
 last is 409 `unknown-choice`. `POST /leases` takes as `chosen` only the login of the machine's waiting
 choice (409 `not-chosen`), so a machine's token never picks a login for itself, and answers 409
-`login-unusable` when no machine could use it by then. It is one move: a later rate limit rotates an
-unlocked machine as any other.
+`login-unusable` when it is gone, disabled, sealed or another machine's by then. It is one move: a
+later rate limit rotates an unlocked machine as any other.
 
 A chosen login that no one uses is leased. One in use is shared, and a lease that another config dir
 has of it becomes a shared use first (audit `fleet.share`): core takes no shared write-back to a
@@ -1013,7 +1014,7 @@ machine; else only the person whose token registered it, 403 `tmux-not-allowed`)
   on, also at the claim, and the person check. `stop_work` (default false) is the person's word that
   running work may stop; without it fleetd reopens only an idle session. Refused: 404
   `unknown-session`, 422 `session-not-live`, 409 `already-in-tmux`, 422 `no-terminal` (an entrypoint
-  other than `cli`) and 409 `adopt-waiting` (an adopt or a restart of that session still waits). Audit
+  other than `cli`) and 409 `adopt-waiting` (an adopt, a restart or a copy of that session still waits). Audit
   `fleet.tmux-adopt`.
 - `POST /api/v1/fleet/sessions/{session_id}/tmux-restart {machine_id, stop_work?}` (class `person`,
   migration `20261224T1825Z_fleet_tmux_restart.sql`, spec §5c, #11598): fleetd opens the session's
@@ -1311,7 +1312,8 @@ sets and clears the archive mark, `PUT /api/v1/fleet/machines/{machine_id}/sessi
 `{archived}` (on a machine of theirs, else 404 `unknown-session`), refreshes one session's files,
 `POST …/sessions/{session_id}/refresh` (the same machines), lists the ended sessions of their machines,
 `GET /api/v1/fleet/ended-sessions?archived=&machine_id=&q=&limit=` (#11414; `q` finds them by id, name,
-summary, repository, directory, branch or machine, archived or not unless `archived` is given, #11597), and manages the grants:
+summary, repository, directory, branch or machine, archived or not unless `archived` is given, #11597; `counts` is how many are `open` and `archived` past the
+page too, #11662), and manages the grants:
 `GET /api/v1/fleet/transcript-grants`, `PUT` and `DELETE …/transcript-grants/{caller}` (idempotent;
 `fleet-rotator` is 422 `write-only`). A machine sets and clears the mark of its own sessions
 too (`fleetd archive` and `fleetd unarchive`, #11410):
@@ -1338,8 +1340,31 @@ archive's and the refresh's answer, in `GET …/fleet-rotator/machines/{machine_
 touches read; the last three are null until fleetd answers. A machine that is off never answers, and
 its sessions can be archived all the same.
 
+Core also keeps, for every session, how many of its files are only on its machine (#11588,
+`internal/fleet/unsent.go`), because it never sees a file that was not sent. fleetd counts after an
+upload pass and tells the sessions whose count changed:
+`PUT …/fleet-rotator/machines/{machine_id}/unsent-files {sessions: [{session_id, files, unsent, held}], done}`
+(at most `unsentMax` sessions a write; `held` of the unsent ones are not sent as they are: too large, refused, or
+swept). It answers `{unknown}`, the sessions named that the machine has no row of yet. Only a session
+with an unsent file keeps a row (`fleet_session_unsent`), and `done` sets when the machine last told
+(`fleet_unsent_counts`). fleetd reads what core holds with `GET …/unsent-files?after=&limit=`
+(`{sessions, more}`) at its start, so a restart writes only what differs. Both are 503 `not-migrated` until the
+API has applied the tables' migration. A person sees it as `uploads: {counted_at, files, unsent, held}` on a row of the
+ended sessions, on a host of the touches read, and for the live sessions of their machines in
+`GET /api/v1/fleet/uploads` (`{uploads: [{session_id, machine_id, uploads}]}`, class `person`).
+`counted_at` is null while the machine never told: nothing is known then. `files` is null when every file was sent.
+
+A person reads fleet chat with names here (#11663, #11664, `internal/fleet/person_chat.go`), as no agent. Class `person`:
+`GET /api/v1/fleet/chat/channels` (each with its `members` and `running` counts and its `last` message, cut to 160
+characters), `GET /api/v1/fleet/chat/members?channel=` and
+`GET /api/v1/fleet/chat/messages?channel=&from=&q=&before=&limit=` (`from` a session's id, `q` words that all must be in the
+text). By the rule of a session's transcript: `GET /api/v1/fleet/sessions/{session_id}/chats` (`{channels, direct}`, each channel
+with the session's `posts`) and `GET …/sessions/{session_id}/chat?direct=&q=&before=&limit=`, what the session sent, the direct
+messages to it and the posts that name its handle. A direct message between two other sessions never shows. A sender is
+`{handle, session_id, name, git_remote, cwd}`, from its session's newest row, also once that ended.
+
 The ended sessions are `{sessions: [{session_id, machine_id, hostname, name, summary, cwd, git_branch,
-last_seen, archived_at, push}], more, unsent}`, a row per session and machine (`unsent` counts the
+last_seen, archived_at, push, uploads}], more, unsent}`, a row per session and machine (`unsent` counts the
 archived ones asked for their files at least `pushSlow` ago and not all sent): with `archived=true` the archived
 ones, the latest archived first, else the others, the most recently seen first; at most `limit` (50,
 at most 200), `more` past that.

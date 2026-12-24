@@ -19,7 +19,7 @@ export function RestartControl({
   hostname,
   sessionId,
   machineId,
-  live,
+  live: seenLive,
   status,
   piped,
   last,
@@ -41,7 +41,11 @@ export function RestartControl({
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
-  const under = last !== undefined && (isOpen(last) || (isSettling(last) && !live))
+  // fleetd found an ended one running again, and working: the next press asks as for a live one.
+  const foundWorking = last?.state === 'failed' && last.reason === 'working'
+  const live = seenLive || foundWorking
+  const idle = status === 'idle' && !foundWorking
+  const under = last !== undefined && (isOpen(last) || (isSettling(last) && !seenLive))
 
   const restart = (stopWork: boolean) => {
     setBusy(true)
@@ -94,7 +98,7 @@ export function RestartControl({
             </DialogTitle>
             <DialogDescription>
               {live
-                ? `${status === 'idle' ? 'It is idle, so nothing is lost.' : (STOPS[status ?? ''] ?? 'It may be working, and that work stops.')} fleetd closes it on ${hostname} and opens the same conversation again in a new tmux session.`
+                ? `${idle ? 'It is idle, so nothing is lost.' : (STOPS[status ?? ''] ?? 'It may be working, and that work stops.')} fleetd closes it on ${hostname} and opens the same conversation again in a new tmux session.`
                 : 'A program such as Remote Control ran this session, and could open it again too when it starts in the same folder. Two copies would mix up one conversation, so restart it here only if you go on with it here.'}
             </DialogDescription>
           </DialogHeader>

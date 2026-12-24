@@ -9,6 +9,7 @@ import (
 	"log"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -673,5 +674,21 @@ func TestStartRotatorLogsThatTmuxCommandsAreOffWithTheRotator(t *testing.T) {
 	}
 	if !logs.has(tmuxCommandsOff) {
 		t.Fatalf("no %q line in %v", tmuxCommandsOff, logs.msgs)
+	}
+}
+
+// Its process names the pane its daemon was started from: only its attach client's pane is its own (#11596).
+func TestARotationTypesNothingIntoTheDaemonsPaneOfABackgroundSession(t *testing.T) {
+	cmd := exec.Command("sleep", "30")
+	cmd.Env = append(os.Environ(), "TMUX=/tmp/none/default,1,0", "TMUX_PANE=%11")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	none := func() []discover.Row { return nil }
+	control, _ := tmuxHooks(config{}, nil, "", none, none)
+	row := discover.Row{Live: true, PID: cmd.Process.Pid, Kind: discover.KindBackground, Job: "no-such-job", Entrypoint: "cli"}
+	if got := control(context.Background(), row); got != "not-in-tmux" {
+		t.Fatalf("typed into the daemon's pane: %q", got)
 	}
 }

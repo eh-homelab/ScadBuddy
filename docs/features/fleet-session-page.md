@@ -23,6 +23,8 @@ repository, the latest named first, with a filter (a row's details on the Fleet 
   text (its first `TEXT_SHOWN_MAX` bytes; the rest is not downloaded) and a picture as a
   picture; every file has a download link. A shown text file is read again when fleetd uploads
   more of it.
+- **Chat** ([#11664](https://github.com/eh-homelab/ScadBuddy/issues/11664)): the fleet chat that concerns the
+  session, its direct messages and the channels it is in ([agent-fleet-chat.md](agent-fleet-chat.md)).
 - **Context** ([#9518](https://github.com/eh-homelab/ScadBuddy/issues/9518)): for each machine
   the session ran on, the machine (a link to the Fleet page), the directory, the repository,
   branch and head (links to GitHub when the remote is a GitHub one), the config dir, the login
@@ -89,17 +91,38 @@ Above the tabs, the page shows where the session ran (each host's machine, direc
 head) and the `owner/repo#N` references it named, each linked to GitHub. For a machine where the
 session ended, it also shows whether the session is archived there and offers "Archive" or
 "Unarchive" ([#11414](https://github.com/eh-homelab/ScadBuddy/issues/11414)). The Fleet page's
-section "Ended sessions" lists the ended sessions of the person's machines with the same buttons,
-the ones not archived and the archived ones apart. The mark is ScadBuddy's own, per machine: it
+list has the ended sessions of the person's machines after the running ones, with the same buttons, and shows
+the archived ones when they are asked for ([#11662](https://github.com/eh-homelab/ScadBuddy/issues/11662)). The mark is ScadBuddy's own, per machine: it
 stops and deletes nothing, and it does not archive the session on claude.ai. An archived session
 stays readable, and it is no longer archived once it runs again.
 
 Archiving asks the machine's fleetd to send the session's unsent files before the other ended
 sessions' ([#11410](https://github.com/eh-homelab/ScadBuddy/issues/11410)). Beside the mark, both
 pages say where the files are (`frontend/src/components/fleet/PushNote.tsx`): all in ScadBuddy,
-being sent, some still only on the machine, or not confirmed, as for a machine that is off. The
+being sent, some not confirmed yet, or none confirmed, as for a machine that is off. A refresh or an
+archive makes fleetd compare every file with ScadBuddy's again, and a file it has not compared yet is not
+confirmed, also when ScadBuddy has it. fleetd counts only the files it uploads: `tools/go/fleetd/README.md`, "What
+it uploads", says what it leaves out. The
 mark does not wait for the push. The Fleet page also counts the archived sessions whose files are
 late (`pushSlow` in `tools/go/core/internal/fleet/archive_push.go`).
+
+Every session says whether its files are in ScadBuddy, archived or not
+([#11588](https://github.com/eh-homelab/ScadBuddy/issues/11588),
+`frontend/src/components/fleet/UploadsMark.tsx`). On the Fleet page a row of a running or an ended session has a
+badge, and a session whose files are all in ScadBuddy has none. The session's page says it in a sentence for each
+machine, in that case too. The states (`frontend/src/api/fleetUploads.ts` `uploadsState`):
+
+- **Not uploaded**: how many files the machine still has to send.
+- **Won't upload**: only files that fleetd does not send as they are: too large, refused by core, or of an
+  ended session whose uploads the retention deleted.
+- **Not known**: the machine never told its counts (an older fleetd, or uploads that are off), or told
+  them longer ago than `UPLOADS_OLD_MS` (it is off, say). It never reads as uploaded. Files that were left at
+  the last count still show, with how old that count is, and a session that ended before the last count
+  keeps what it said.
+
+fleetd counts after each upload pass and tells core only the sessions whose count changed
+(`tools/go/fleetd/internal/upload/unsent.go`), so a badge can lag by a pass. Core stores counts only, so
+the pages say how many files wait, not which.
 
 ## How it works
 

@@ -358,7 +358,11 @@ def _offered_side(status: PrinterStatus | None, nozzles: Sequence[NozzleChoice])
 
 
 def slicer_nozzle_stats(
-    status: PrinterStatus | None, nozzles: Sequence[NozzleChoice], *, one_extruder: bool = False
+    status: PrinterStatus | None,
+    nozzles: Sequence[NozzleChoice],
+    *,
+    one_extruder: bool = False,
+    fitting: int = 0,
 ) -> list[str] | None:
     """``extruder_nozzle_stats`` naming only the side that has a nozzle of the chosen
     size (#834), each side by the flow chosen for it (#484).
@@ -396,9 +400,15 @@ def slicer_nozzle_stats(
     file laid out for two extruders states, whose first can say "no nozzle": the slicer
     reads an entry per extruder in order (``PrintConfig.cpp`` ``get_extruder_nozzle_stats``
     at v02.09.02.65), so that would be the one extruder's.
+
+    That entry's count is ``fitting`` (`rack.direct.fitting_hotends`), at least 1: how many
+    of the H3C's hotends are of that size and flow. The slicer gives each filament a hotend
+    of its own there, and those past the count the other flow. Measured with the CLI of
+    v02.09.02.65 on 2026-12-24 on a two-colour file for the 0.4 mm preset: ``High Flow#1``
+    sliced one filament High Flow and the other Standard, ``High Flow#2`` both High Flow.
     """
     if one_extruder:
-        return [f"{VOLUME_TYPE[_flows(nozzles)[RIGHT]]}#1"]
+        return [f"{VOLUME_TYPE[_flows(nozzles)[RIGHT]]}#{max(1, fitting)}"]
     offer = _offer(status, nozzles)
     if offer is None:
         return None

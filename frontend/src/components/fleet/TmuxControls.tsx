@@ -36,9 +36,9 @@ export const REASON_TEXT: Record<string, string> = {
   'tmux-not-allowed': 'the person who asked may no longer give this machine tmux commands',
   'no-text': 'the send reached fleetd with no text or no session',
   'no-dir': 'the session reached fleetd with no directory or no name',
-  'unknown-kind': 'the service on this machine is too old for this. It updates itself within 15 minutes',
+  'unknown-kind': 'the service on this machine is too old for this. Try again once it has updated itself',
   'no-session': 'the capture reached fleetd with no session',
-  // An adopt's and a restart's (`tools/go/fleetd/internal/tmuxcmd/adopt.go`, `restart.go`).
+  // An adopt's, a restart's and a copy's (`tools/go/fleetd/internal/tmuxcmd/adopt.go`, `restart.go`).
   'no-conversation': 'its conversation is not saved on that machine',
   'already-running': 'it already runs on that machine',
   'background-session': 'it runs in the background. Open its terminal instead',

@@ -19,7 +19,7 @@ export const SUGGESTED_FILES: Record<number, { id: number; filename: string; fol
   9104: [{ id: 1_000_000_501, filename: 'benchy_hull.3mf', folder_id: null }],
 }
 /** #6394 — the native library files an import may target. */
-const NATIVE_FILES = new Set([1_000_000_501, 1_000_000_502])
+const NATIVE_FILES = new Set([1_000_000_501, 1_000_000_502, 1_000_000_503])
 
 /** The prints the imports added, so `reset` takes them out again. */
 const added: PrintDetail[] = []
@@ -57,8 +57,9 @@ function linkedSlug(archive: PastPrint): string | null {
   return archiveImports.get(archive.id) ?? null
 }
 
-function suggested(archive: PastPrint): { slug: string; name: string }[] {
-  const words = new Set((archive.print_name ?? '').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean))
+/** The models a job's name suggests. */
+export function suggestedModels(job: string): { slug: string; name: string }[] {
+  const words = new Set(job.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean))
   return mockModels()
     .filter((m) => m.slug.split('-').every((part) => words.has(part)))
     .slice(0, 5)
@@ -89,15 +90,20 @@ function importedPrint(archive: PastPrint, slug: string | null, record: Imported
 /** #7335 — the 404 of a library file that is gone (backend `api/print_imports.py`). */
 const LIBRARY_FILE_GONE = 'https://scadbuddy.dev/problems/print-imports/library-file-gone'
 
+/** The refusal of a library file an import may not target; null for one it may. */
+export function libraryFileRefused(id: number) {
+  if (NATIVE_FILES.has(id)) return null
+  return HttpResponse.json(
+    { type: LIBRARY_FILE_GONE, title: 'Not Found', status: 404, detail: `library file ${id} was deleted or replaced in ScadBuddy's library: choose the file again`, file_id: id, replacement: null },
+    { status: 404 },
+  )
+}
+
 export const handlers = [
   http.get('/api/v1/print-imports/library-files/:fileId', ({ params }) => {
     const id = Number(params['fileId'])
-    if (!NATIVE_FILES.has(id)) {
-      return HttpResponse.json(
-        { type: LIBRARY_FILE_GONE, title: 'Not Found', status: 404, detail: `library file ${id} was deleted or replaced in ScadBuddy's library: choose the file again`, file_id: id, replacement: null },
-        { status: 404 },
-      )
-    }
+    const refused = libraryFileRefused(id)
+    if (refused) return refused
     const known = Object.values(SUGGESTED_FILES).flat().find((f) => f.id === id)
     return HttpResponse.json({ id, filename: known?.filename ?? `file-${id}.3mf`, folder_id: known?.folder_id ?? null })
   }),
@@ -128,7 +134,7 @@ export const handlers = [
       imported: null,
       // The route lists a linked print's places too: a mesh model may still open its file (#6916).
       sources: sourcesOf(archive, printer),
-      suggested_models: suggested(archive),
+      suggested_models: suggestedModels(archive.print_name ?? ''),
       suggested_library_files: SUGGESTED_FILES[archive.id] ?? [],
     } satisfies PrintSources)
   }),

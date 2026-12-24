@@ -530,6 +530,14 @@ func TestAPersonListsTheEndedSessionsOfTheirMachines(t *testing.T) {
 	expect(t, row["name"], "n-"+newer[:4])
 	expect(t, row["cwd"], "/home/elan/repos/ScadBuddy")
 	expect(t, row["archived_at"], nil)
+	// #11662: how many of each kind there are, past the page too, for the machine and the words.
+	counts := func(query string, open, archived float64) {
+		t.Helper()
+		got := f.do("GET", base+query, "", cookie(f.cookie)).body["counts"].(map[string]any)
+		expect(t, got["open"], open)
+		expect(t, got["archived"], archived)
+	}
+	counts("?limit=1", 2, 0)
 
 	// An archived one moves to the archived list, and back.
 	archive := func(value string) {
@@ -539,6 +547,10 @@ func TestAPersonListsTheEndedSessionsOfTheirMachines(t *testing.T) {
 	archive("true")
 	expect(t, strings.Join(list("", f.cookie), " "), newer)
 	expect(t, strings.Join(list("?archived=true", f.cookie), " "), older)
+	counts("", 1, 1)
+	counts("?archived=true", 1, 1)
+	counts("?q="+newer, 1, 0)
+	counts("?machine_id=6"+machineID[1:], 0, 0)
 	got = f.do("GET", base+"?archived=true", "", cookie(f.cookie))
 	row = got.body["sessions"].([]any)[0].(map[string]any)
 	expect(t, row["summary"], "the older one")
@@ -556,7 +568,7 @@ func TestAPersonListsTheEndedSessionsOfTheirMachines(t *testing.T) {
 	bob := signIn(f.api, "user:https://idp.example#bob")
 	expect(t, len(list("", bob)), 0)
 	expect(t, f.do("GET", base, "", bearer(f.fleetToken)).status, 403)
-	for _, bad := range []string{"?limit=0", "?limit=201", "?archived=maybe", "?machine_id=nope", "?q=%00", "?q=" + strings.Repeat("a+", 17)} {
+	for _, bad := range []string{"?limit=0", "?limit=201", "?archived=maybe", "?machine_id=nope", "?q=%00", "?q=%ff", "?q=" + strings.Repeat("a+", 17)} {
 		expect(t, f.do("GET", base+bad, "", cookie(f.cookie)).status, 422)
 	}
 
@@ -565,7 +577,8 @@ func TestAPersonListsTheEndedSessionsOfTheirMachines(t *testing.T) {
 	for _, q := range []string{older, strings.ToUpper(older[:8]), "older+devbox", "n-" + older[:4] + "+scadbuddy"} {
 		expect(t, strings.Join(list("?q="+q, f.cookie), " "), older)
 	}
-	expect(t, len(list("?q=devbox", f.cookie)), 2)
+	// The most recently seen first, whichever of them is archived.
+	expect(t, strings.Join(list("?q=devbox", f.cookie), " "), newer+" "+older)
 	expect(t, len(list("?q=devbox+nowhere", f.cookie)), 0)
 	expect(t, len(list("?q=%25", f.cookie)), 0)
 	expect(t, len(list("?archived=false&q="+older, f.cookie)), 0)

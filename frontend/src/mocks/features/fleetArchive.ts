@@ -1,6 +1,7 @@
 import { HttpResponse, http } from 'msw'
 import { PUSH_SLOW_MS, pushState, type ArchivePush, type EndedSession } from '../../api/fleetArchive'
 import { BUILDER, LAPTOP } from './fleet'
+import { uploadsOf } from './fleetUploads'
 
 /**
  * #11414 — core's ended sessions and archive mark (`tools/go/core/internal/fleet/files.go`). It
@@ -28,6 +29,9 @@ export const endedSession = (session_id: string, over: Partial<EndedSession> = {
   push: null,
   ...over,
 })
+
+/** Every mocked ended session's repository, which core searches and does not answer. */
+const GIT_REMOTE = 'https://github.com/eh-homelab/ScadBuddy'
 
 const seed = (): EndedSession[] => [
   endedSession('e1a7c0de-1111-4000-8000-000000000001', {
@@ -93,15 +97,18 @@ export const handlers = [
     const archived = query.get('archived') === 'true'
     const limit = Number(query.get('limit') ?? 50)
     const machine = query.get('machine_id')
-    const rows = ended
-      .filter((row) => !running.has(row.session_id) && (both || (row.archived_at !== null) === archived) && (!machine || row.machine_id === machine))
+    const matches = ended
+      .filter((row) => !running.has(row.session_id) && (!machine || row.machine_id === machine))
       .filter((row) => {
-        const all = [row.session_id, row.name, row.summary, row.cwd, row.git_branch, row.hostname].filter(Boolean).join('\n').toLowerCase()
+        const all = [row.session_id, row.name, row.summary, GIT_REMOTE, row.cwd, row.git_branch, row.hostname].filter(Boolean).join('\n').toLowerCase()
         return words.every((word) => all.includes(word))
       })
+    const counts = { open: matches.filter((row) => row.archived_at === null).length, archived: matches.filter((row) => row.archived_at !== null).length }
+    const rows = matches
+      .filter((row) => both || (row.archived_at !== null) === archived)
       .sort((a, b) => (both ? b.last_seen.localeCompare(a.last_seen) : (b.archived_at ?? b.last_seen).localeCompare(a.archived_at ?? a.last_seen)))
     const unsent = ended.filter((row) => row.archived_at && row.push && ['left', 'silent'].includes(pushState(row.push)) && (!machine || row.machine_id === machine)).length
-    return HttpResponse.json({ sessions: rows.slice(0, limit), more: rows.length > limit, unsent })
+    return HttpResponse.json({ sessions: rows.slice(0, limit).map((row) => ({ ...row, uploads: uploadsOf(row.session_id, row.machine_id) })), more: rows.length > limit, unsent, counts })
   }),
 
   http.put('/api/v1/fleet/machines/:machineId/sessions/:sessionId/archived', async ({ params, request }) => {

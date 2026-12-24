@@ -1466,3 +1466,19 @@ describe('IdentifySpool remembered way (#8704)', () => {
     })
   })
 })
+
+describe('"Pick by hand" by colour (#11628)', () => {
+  beforeEach(() => window.localStorage.clear())
+  afterEach(() => window.localStorage.clear())
+
+  it('sorts the spools by colour, and remembers it for the next picker', async () => {
+    const { user, unmount } = renderPage(<HandWay onIdentified={() => undefined} />)
+    const first = async () => (await screen.findAllByRole('radio', { name: /^S-/ }))[0]!
+    expect(await first()).toHaveAccessibleName(/^S-1 /)
+    await user.click(screen.getByRole('switch', { name: 'Sort by colour' }))
+    expect(await first()).toHaveAccessibleName(/^S-10 Red/)
+    unmount()
+    renderPage(<HandWay onIdentified={() => undefined} />)
+    expect(await first()).toHaveAccessibleName(/^S-10 Red/)
+  })
+})
