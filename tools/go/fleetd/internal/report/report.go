@@ -5,20 +5,25 @@
 // endedPerScan a scan, so a machine's history reaches core without a burst and holds up no
 // news. A row
 // core refused with 422, live or ended, is not sent again until it changes. Sent says which
-// sessions core took a row of in this run, so the uploads wait for a session's row.
+// sessions core took a row of, so the uploads wait for a session's row, and Keep keeps them across
+// a restart, so only a session core never took a row of waits for Backlog (#11565).
 package report
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io/fs"
 	"log/slog"
 	"net/http"
+	"os"
 	"slices"
 	"sync"
 	"time"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/discover"
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/registry"
+	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/statefile"
 )
 
 // Registry is core's registry routes.
@@ -79,13 +84,80 @@ type Reporter struct {
 	// Last is the last Report's counts.
 	Last Result
 
-	// acked is each session core took a row of in this run. It only grows: core keeps a
-	// session's row when the session leaves the scan.
+	// acked is each session core took a row of, in this run or in an earlier one (Keep). In a run it
+	// only grows: core keeps a session's row when the session leaves the scan.
 	ackMu sync.Mutex
 	acked map[string]bool
+	// keep is Keep's path, "" for none; dirty is whether acked changed since it was written there, at
+	// savedAt.
+	keep    string
+	dirty   bool
+	savedAt time.Time
 }
 
-// Sent is whether core took a row of session in this run. It is safe for concurrent use.
+// saveEvery is how often Report writes Keep's file while it changes.
+const saveEvery = time.Minute
+
+// kept is Keep's file: the machine whose rows core took, and their sessions.
+type kept struct {
+	Machine  string   `json:"machine"`
+	Sessions []string `json:"sessions"`
+}
+
+// Keep takes the sessions that path says core took a row of, and has Report write them there. Their
+// rows go out again as after any restart. When core has lost one since, its answer to the first upload
+// says so (unknown-session), and the uploads wait for the row. Call it before the first Report.
+func (r *Reporter) Keep(path string) {
+	r.keep = path
+	b, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	var was kept
+	if err == nil {
+		err = json.Unmarshal(b, &was)
+	}
+	if err != nil {
+		slog.Warn("fleetd: reading which sessions core has failed; their files wait until their rows went out again", "err", err)
+		return
+	}
+	if was.Machine != r.machine.ID {
+		return
+	}
+	r.ackMu.Lock()
+	defer r.ackMu.Unlock()
+	for _, id := range was.Sessions {
+		r.acked[id] = true
+	}
+}
+
+// save writes Keep's file when it changed, with the sessions of this scan only.
+func (r *Reporter) save(here map[string]bool, now time.Time) {
+	if r.keep == "" || !r.dirty || now.Sub(r.savedAt) < saveEvery {
+		return
+	}
+	r.savedAt = now
+	out := kept{Machine: r.machine.ID}
+	r.ackMu.Lock()
+	for id := range r.acked {
+		if here[id] {
+			out.Sessions = append(out.Sessions, id)
+		}
+	}
+	r.ackMu.Unlock()
+	slices.Sort(out.Sessions)
+	b, err := json.Marshal(out)
+	if err == nil {
+		err = statefile.Write(r.keep, b)
+	}
+	if err != nil {
+		slog.Warn("fleetd: writing which sessions core has failed", "err", err)
+		return
+	}
+	r.dirty = false
+}
+
+// Sent is whether core took a row of session. It is safe for concurrent use.
 func (r *Reporter) Sent(session string) bool {
 	r.ackMu.Lock()
 	defer r.ackMu.Unlock()
@@ -196,6 +268,7 @@ func (r *Reporter) Report(ctx context.Context, rows []discover.Row) error {
 			delete(r.backlog, id) // news if it comes back
 		}
 	}
+	r.save(live, now)
 	slices.SortStableFunc(r.waiting, func(a, b discover.Row) int {
 		return r.backlog[b.SessionID].Compare(r.backlog[a.SessionID])
 	})
@@ -265,6 +338,7 @@ func (r *Reporter) send(ctx context.Context, row discover.Row, now time.Time) (e
 	r.rows[row.SessionID] = sent{row: row, at: now}
 	delete(r.refused, row.SessionID)
 	r.ackMu.Lock()
+	r.dirty = r.dirty || !r.acked[row.SessionID]
 	r.acked[row.SessionID] = true
 	r.ackMu.Unlock()
 	return nil, false
