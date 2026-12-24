@@ -46,7 +46,7 @@ const (
 // Core is the worker's side of core's target routes (sbfleet.Targets).
 type Core interface {
 	Claim(ctx context.Context) ([]sbfleet.Target, error)
-	Credential(ctx context.Context, id string) (sbfleet.Revealed, error)
+	Credential(ctx context.Context, id string, updatedAt *time.Time) (sbfleet.Revealed, error)
 	Record(ctx context.Context, id string, set sbfleet.Revealed, updatedAt time.Time) (sbfleet.Target, error)
 	Observed(ctx context.Context, id string, updatedAt *time.Time) (sbfleet.Target, error)
 	Failed(ctx context.Context, id, message string, lost bool) (sbfleet.Target, error)
@@ -182,7 +182,7 @@ func (w *Worker) target(ctx context.Context, t sbfleet.Target) sbfleet.Target {
 	}
 	if t.GitHub.Wants == nil {
 		if t.CredentialID != nil && !now.Before(w.checks[t.ID]) {
-			seen, ok := w.check(ctx, t)
+			seen, _, ok := w.check(ctx, t)
 			if ok {
 				w.checks[t.ID] = now.Add(checkEvery)
 			}
@@ -191,18 +191,17 @@ func (w *Worker) target(ctx context.Context, t sbfleet.Target) sbfleet.Target {
 		return t
 	}
 	// Read the secret just before its write, so that a value someone else set since the last
-	// check is not replaced. A first or an unfinished set has nothing to compare (core says so).
-	if t.CredentialID != nil {
-		seen, ok := w.check(ctx, t)
-		if !ok || seen.GitHub.Wants == nil {
-			return seen
-		}
+	// check is not replaced.
+	seen, at, ok := w.check(ctx, t)
+	if !ok || seen.GitHub.Wants == nil {
+		return seen
 	}
-	return w.set(ctx, t)
+	return w.set(ctx, seen, at)
 }
 
-// check tells core the secret's updated_at, and answers the target as core then sees it.
-func (w *Worker) check(ctx context.Context, t sbfleet.Target) (sbfleet.Target, bool) {
+// check tells core the secret's updated_at, nil when the secret does not exist, and answers it with
+// the target as core then sees it.
+func (w *Worker) check(ctx context.Context, t sbfleet.Target) (sbfleet.Target, *time.Time, bool) {
 	at, err := w.github.UpdatedAt(ctx, secret(t))
 	seen := &at
 	if errors.Is(err, ghsecrets.ErrNotFound) && !errors.Is(err, ghsecrets.ErrNotInstalled) {
@@ -210,24 +209,24 @@ func (w *Worker) check(ctx context.Context, t sbfleet.Target) (sbfleet.Target, b
 	}
 	if err != nil {
 		w.failed(ctx, t, "read the secret", err)
-		return t, false
+		return t, nil, false
 	}
 	out, err := w.core.Observed(ctx, t.ID, seen)
 	if err != nil {
 		w.refused(ctx, t, err)
-		return t, false
+		return t, nil, false
 	}
 	if out.GitHub.OverwrittenAt != nil {
 		w.log.WarnContext(ctx, "github targets: someone else wrote the secret, so the rotator leaves it alone",
 			"target", t.ID, "secret", secret(t).String())
 	}
-	return out, true
+	return out, seen, true
 }
 
-// set asks core for the target's credential, writes it to GitHub and records the write. It answers
-// the target as core then sees it.
-func (w *Worker) set(ctx context.Context, t sbfleet.Target) sbfleet.Target {
-	got, err := w.core.Credential(ctx, t.ID)
+// set asks core for the target's credential, writes it to GitHub and records the write. seen is the
+// secret's updated_at just before. It answers the target as core then sees it.
+func (w *Worker) set(ctx context.Context, t sbfleet.Target, seen *time.Time) sbfleet.Target {
+	got, err := w.core.Credential(ctx, t.ID, seen)
 	if errors.Is(err, sbfleet.ErrNotWanted) {
 		return t
 	}

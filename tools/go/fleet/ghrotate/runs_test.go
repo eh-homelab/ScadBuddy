@@ -40,7 +40,7 @@ func TestALimitedRunMovesTheSecretAndIsRunAgain(t *testing.T) {
 	r.fails(r.run(42, 1), limitText)
 	r.next.Credential.ID = "c2"
 	r.want(r.step(), "list acme/widgets claude.yml", "errors of 42/1", "limited t1 42/1 00:51:00",
-		"read "+widgets, "observed t1 01:00:00", "credential t1", "set "+widgets, "read "+widgets, "record t1 c2 3 01:00:00")
+		"read "+widgets, "observed t1 01:00:00", "credential t1 01:00:00", "set "+widgets, "read "+widgets, "record t1 c2 3 01:00:00")
 	if want := time.Date(2026, 12, 24, 3, 20, 0, 0, time.UTC); !r.resets.Equal(want) {
 		t.Errorf("resets %s, want %s", r.resets, want)
 	}
@@ -133,7 +133,7 @@ func TestWhatGitHubRefusesIsTriedAgain(t *testing.T) {
 	r.want(r.step(), "errors of 42/1", "limited t1 42/1 00:51:00")
 	r.limitErr, r.next = nil, sbfleet.Revealed{}
 	r.now = r.now.Add(retryAfter)
-	r.want(r.step(), "errors of 42/1", "limited t1 42/1 00:51:00", "read "+widgets, "observed t1 01:00:00", "credential t1")
+	r.want(r.step(), "errors of 42/1", "limited t1 42/1 00:51:00", "read "+widgets, "observed t1 01:00:00", "credential t1 01:00:00")
 }
 
 func TestUsageLimit(t *testing.T) {

@@ -4,15 +4,17 @@ package secrets
 // 2026-11-26-fleet-session-registry-and-rotator-design §6.9). The worker
 //
 //  1. claims the targets it works on, so two replicas never write one secret at once;
-//  2. asks for a credential when a target wants one: the one answer here with a secret;
+//  2. reads the secret's updated_at and asks with it for a credential when a target wants one: the
+//     one answer here with a secret;
 //  3. writes it to GitHub, and records the write with the updated_at GitHub then gives;
 //  4. reports the updated_at it reads later, by which core finds that someone else wrote it.
 //
 // Between 2 and 3 the credential is the target's pending one. A worker that stops there leaves
-// the target wanting "unfinished-set", so the next one writes it again, and core never takes that
-// first write for someone else's.
+// the target wanting "unfinished-set", so the next one writes it again. Core takes a write soon
+// after step 2 (ownWrite) for the worker's own, and any other for someone else's.
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -29,6 +31,13 @@ import (
 
 // targetClaim is how long a worker's claim lasts after its last call on the target.
 const targetClaim = "5 minutes"
+
+// ownWrite is how long after core revealed a credential a write of the secret counts as the
+// worker's: it writes at once, within its claim. clockSkew is how far GitHub's clock may be behind.
+const (
+	ownWrite  = targetClaim
+	clockSkew = "1 minute"
+)
 
 // workerID names one worker process: a random id it makes at start.
 var workerID = regexp.MustCompile(`^[A-Za-z0-9_-]{16,64}$`)
@@ -108,21 +117,27 @@ func heldTarget(r *http.Request, tx pgx.Tx, id, worker string) (*target, error) 
 // revealForTarget picks the credential a target is to be set to, and answers its secret: the
 // pending one when it is still usable, else the one it holds (a set-again), else the first usable
 // one by priority. A target that wants nothing is 409 not-wanted: core decides when a target
-// moves, never the worker. With none usable it answers no credential and recovers_at, and the
-// target keeps what it holds.
+// moves, never the worker. secret_updated_at is what the worker read just before, null when the
+// secret does not exist: a value that someone else wrote is marked so (markOverwritten) and answers
+// not-wanted too. With none usable it answers no credential and recovers_at, and the target keeps
+// what it holds.
 func (s *Store) revealForTarget(r *http.Request, p crud.Params) (any, error) {
 	id, err := p.UUID("id")
 	if err != nil {
 		return nil, err
 	}
-	b, err := crud.ReadBody(r, "worker")
+	b, err := crud.ReadBody(r, "worker", "secret_updated_at")
 	if err != nil {
 		return nil, err
 	}
 	worker := b.Match("worker", 16, 64, workerID)
+	updated := readUpdatedAt(b)
 	if err := b.Err(); err != nil {
 		return nil, err
 	}
+	notWanted := httpx.WithReason(http.StatusConflict,
+		"the target is off, stopped, or holds a usable credential: it wants none", "not-wanted")
+	overwritten := false
 	ctx, kek := r.Context(), s.Keys.Current
 	out := struct {
 		Credential *credentialName `json:"credential"`
@@ -138,8 +153,10 @@ func (s *Store) revealForTarget(r *http.Request, p crud.Params) (any, error) {
 			return err
 		}
 		if t.GitHub.Wants == nil {
-			return httpx.WithReason(http.StatusConflict,
-				"the target is off, stopped, or holds a usable credential: it wants none", "not-wanted")
+			return notWanted
+		}
+		if overwritten, err = markOverwritten(ctx, tx, t.GitHub, id, updated); err != nil || overwritten {
+			return err
 		}
 		got, err := pick(ctx, tx, `SELECT `+columns+`, secret_sealed, dek_sealed FROM ai_credentials c
 			WHERE `+usableToken+` ORDER BY
@@ -169,8 +186,9 @@ func (s *Store) revealForTarget(r *http.Request, p crud.Params) (any, error) {
 		// An unfinished set keeps its first reason, which the rotation records.
 		reason := t.GitHub.Wants
 		if err := tx.QueryRow(ctx, `UPDATE fleet_rotation_targets SET pending_credential_id = $2, pending_epoch = $3,
-			pending_reason = COALESCE(pending_reason, $4), updated_at = now() WHERE id = $1 RETURNING pending_reason`,
-			id, got.ID, got.Epoch, *reason).Scan(&reason); err != nil {
+			pending_reason = COALESCE(pending_reason, $4), pending_at = now(), pending_seen_at = $5, updated_at = now()
+			WHERE id = $1 RETURNING pending_reason`,
+			id, got.ID, got.Epoch, *reason, updated).Scan(&reason); err != nil {
 			return err
 		}
 		out.Credential = &credentialName{ID: got.ID, Name: got.Name, Kind: got.Kind, Last4: got.Last4}
@@ -180,6 +198,9 @@ func (s *Store) revealForTarget(r *http.Request, p crud.Params) (any, error) {
 	})
 	if err != nil {
 		return nil, err
+	}
+	if overwritten {
+		return nil, notWanted
 	}
 	if sealErr != nil {
 		return nil, httpx.WithReason(http.StatusConflict, sealErr.Error(), credentialSealed)
@@ -217,7 +238,7 @@ func (s *Store) recordSet(r *http.Request, p crud.Params) (any, error) {
 		var reason string
 		found, err := tx.Query(ctx, `UPDATE fleet_rotation_targets n SET credential_id = n.pending_credential_id,
 			credential_epoch = n.pending_epoch, set_at = now(), secret_updated_at = $4, pending_credential_id = NULL,
-			pending_epoch = NULL, pending_reason = NULL, last_error = NULL, last_error_at = NULL, updated_at = now()
+			pending_epoch = NULL, pending_reason = NULL, pending_at = NULL, pending_seen_at = NULL, last_error = NULL, last_error_at = NULL, updated_at = now()
 			FROM fleet_rotation_targets o WHERE n.id = $1 AND o.id = n.id AND n.pending_credential_id = $2
 			AND n.pending_epoch = $3 RETURNING o.pending_reason`, id, credential, epoch, updated)
 		if err != nil {
@@ -249,11 +270,42 @@ func (s *Store) recordSet(r *http.Request, p crud.Params) (any, error) {
 	return map[string]any{"target": out}, nil
 }
 
+// readUpdatedAt reads the secret's updated_at at GitHub, which the worker must give: null when the
+// secret does not exist.
+func readUpdatedAt(b *crud.Body) *time.Time {
+	if !b.Present("secret_updated_at") {
+		b.Fail([]string{"secret_updated_at"}, "give the secret's updated_at, or null when it does not exist")
+	}
+	return b.OptTime("secret_updated_at")
+}
+
+// markOverwritten compares the updated_at that GitHub gives the target's secret now, null when it
+// does not exist, with the last write that core knows of, and marks the target overwritten when
+// someone else wrote or deleted it since. GitHub sends no event for a secret's change. With a
+// credential pending, a write soon after its reveal is the worker's own. A target that was never
+// set, or that a person resumed, has nothing to compare.
+func markOverwritten(ctx context.Context, tx pgx.Tx, g *githubTarget, id string, updated *time.Time) (bool, error) {
+	tag, err := tx.Exec(ctx, `UPDATE fleet_rotation_targets SET overwritten_at = now(), updated_at = now()
+		WHERE id = $1 AND overwritten_at IS NULL AND CASE WHEN pending_credential_id IS NULL
+			THEN secret_updated_at IS NOT NULL AND secret_updated_at IS DISTINCT FROM $2::timestamptz
+			ELSE pending_at IS NOT NULL AND pending_seen_at IS DISTINCT FROM $2::timestamptz
+				AND ($2::timestamptz BETWEEN pending_at - interval '`+clockSkew+`' AND pending_at + interval '`+ownWrite+`')
+					IS NOT TRUE
+			END`, id, updated)
+	if err != nil || tag.RowsAffected() == 0 {
+		return false, err
+	}
+	what := "it is gone at GitHub"
+	if updated != nil {
+		what = "someone else wrote it at " + orNone(iso(updated))
+	}
+	return true, workerAudit(ctx, tx, fleet.RotatorCaller, "fleet.target-overwritten", "ok",
+		fmt.Sprintf("%s: %s, so the rotator leaves it alone", g, what))
+}
+
 // observeTarget takes the updated_at that GitHub gives the target's secret now, null when the
-// secret does not exist. GitHub sends no event for a secret's change, so a time that is not the
-// one of the last recorded write says that someone else wrote or deleted it. The target is then
-// overwritten: core reveals no credential for it, and so never replaces a person's secret, until a
-// person resumes it. A target with an unfinished set, or none yet, has no time to compare.
+// secret does not exist. A target that someone else wrote is then overwritten: core reveals no
+// credential for it, and so never replaces a person's secret, until a person resumes it.
 func (s *Store) observeTarget(r *http.Request, p crud.Params) (any, error) {
 	id, err := p.UUID("id")
 	if err != nil {
@@ -264,37 +316,22 @@ func (s *Store) observeTarget(r *http.Request, p crud.Params) (any, error) {
 		return nil, err
 	}
 	worker := b.Match("worker", 16, 64, workerID)
-	updated := b.OptTime("secret_updated_at")
-	if !b.Present("secret_updated_at") {
-		b.Fail([]string{"secret_updated_at"}, "give the secret's updated_at, or null when it does not exist")
-	}
+	updated := readUpdatedAt(b)
 	if err := b.Err(); err != nil {
 		return nil, err
 	}
 	ctx := r.Context()
 	var out *target
 	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-		if _, err := heldTarget(r, tx, id, worker); err != nil {
-			return err
-		}
-		tag, err := tx.Exec(ctx, `UPDATE fleet_rotation_targets SET overwritten_at = now(), updated_at = now()
-			WHERE id = $1 AND overwritten_at IS NULL AND pending_credential_id IS NULL
-			AND secret_updated_at IS NOT NULL AND secret_updated_at IS DISTINCT FROM $2::timestamptz`, id, updated)
+		was, err := heldTarget(r, tx, id, worker)
 		if err != nil {
 			return err
 		}
-		if out, err = oneTarget(ctx, tx, id); err != nil {
+		if _, err := markOverwritten(ctx, tx, was.GitHub, id, updated); err != nil {
 			return err
 		}
-		if tag.RowsAffected() == 0 {
-			return nil
-		}
-		what := "someone else wrote it at " + orNone(iso(updated))
-		if updated == nil {
-			what = "it is gone at GitHub"
-		}
-		return workerAudit(ctx, tx, fleet.RotatorCaller, "fleet.target-overwritten", "ok",
-			fmt.Sprintf("%s: %s, so the rotator leaves it alone", out.GitHub, what))
+		out, err = oneTarget(ctx, tx, id)
+		return err
 	})
 	if err != nil {
 		return nil, err
