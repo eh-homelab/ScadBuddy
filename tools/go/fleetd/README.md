@@ -306,7 +306,8 @@ A person can refresh one session on ScadBuddy's session page. Core then lists it
 sessions' pushes ("Archive and unarchive"): fleetd reads core's states of its files again
 (`GET …/machines/{machine_id}/files?session_id=`, not every session's, which can take minutes), compares
 each file with them, and sends what core lacks as for an archived one, with no
-backfill limit. A session core's retention swept is sent again by a refresh or an archive after that.
+backfill limit. A session with very many files takes several passes: in each, its files have 30 seconds of their own and
+then share the live files' minute, so the ended sessions still get their turn (#11651), and core hears the new count. A session core's retention swept is sent again by a refresh or an archive after that.
 
 Core deletes old uploads only while a limit is set (core's README, "Retention (#9617)"). fleetd reads core's
 `GET …/machines/{machine_id}/swept-sessions` at a pass, at most every 30 minutes

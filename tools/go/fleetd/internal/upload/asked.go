@@ -31,8 +31,8 @@ const askedEvery = 10 * time.Second
 const askedTurn = 30 * time.Second
 
 // push is a session core asks the files of. Its files go before the live sessions' once a scan can
-// count them (ready), for askedTurn a pass, and else right after them, with none of the backfill's
-// limits.
+// count them (ready), for askedTurn a pass, and the rest in the live files' turn (liveFile), with none
+// of the backfill's limits.
 type push struct {
 	id int64
 	// since is when the uploader first read it: a scan from before then says nothing of its
@@ -96,8 +96,11 @@ func (u *Uploader) canAnswer() bool {
 }
 
 // liveFile is whether f waits for a pass's turn of the live sessions' files (Options.LiveFilesTurn):
-// any but a transcript, and but an asked session's.
-func (u *Uploader) liveFile(f discover.File) bool { return f.Live && !f.Transcript && !u.askedFor(f) }
+// any of theirs but a transcript, and an asked session's after its own turn (sendReady), so an asked
+// session with very many files holds the backfill back no longer than a live one does.
+func (u *Uploader) liveFile(f discover.File) bool {
+	return !u.inReady && !f.Transcript && (f.Live || u.askedFor(f))
+}
 
 // liveOver is whether the pass's turn of the live sessions' files is over.
 func (u *Uploader) liveOver() bool { return u.liveSpent >= u.o.LiveFilesTurn }
