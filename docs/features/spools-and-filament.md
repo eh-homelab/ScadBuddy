@@ -1167,7 +1167,9 @@ the shelf with no prompt, and its home stays the same.
 - **It is in another place:** the person names the place, and the spool moves there with its grams.
   When that place is a box that holds the spool that goes in, the two change places.
 - **It is still in the box:** nothing goes in, and the prompt is answered.
-- **It is empty, so remove it:** the only answer that archives it, with `if_occupied: replace`.
+- **It is empty, so remove it:** the only answer that archives it: with `if_occupied: replace` when
+  a spool goes in, or a plain archive (reason `finished`, its grams booked as non-print waste) when
+  the box is left empty.
 - **I don't know:** it goes to no place and keeps its grams.
 
 "Leave <box> empty" names no spool. A spool in the box's record is asked about all the same, and

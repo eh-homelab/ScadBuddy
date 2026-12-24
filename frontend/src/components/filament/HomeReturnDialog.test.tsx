@@ -219,6 +219,18 @@ describe('HomeReturnDialog (#7167)', () => {
     expect((await getSpool(spoolId(11))).home_asked_at).toBeNull()
   })
 
+  it('archives nothing when the box’s spool left before the box is left empty (#11547)', async () => {
+    const { user, dialog, onDone } = await show()
+    await user.click(within(dialog).getByRole('button', { name: 'Leave Dry box 2 empty' }))
+    await say(user, dialog, 'S-7', 'It is empty, so remove it')
+    // S-7 leaves the box before the click.
+    await moveSpool(spoolId(7), L.SHELF_A)
+    await user.click(within(dialog).getByRole('button', { name: 'Leave box empty' }))
+    expect(await within(dialog).findByText('S-7 is not in Dry box 2 any more. Check what happens, then try again.')).toBeInTheDocument()
+    expect(onDone).not.toHaveBeenCalled()
+    expect(await getSpool(spoolId(7))).toMatchObject({ archived_at: null, location_id: L.SHELF_A, grams_left: 300 })
+  })
+
   it.each([
     ['I don’t know', 'S-11'],
     ['It is empty, so remove it', 'S-11'],

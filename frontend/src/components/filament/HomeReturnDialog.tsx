@@ -182,6 +182,8 @@ function HomeReturnForm({
       }
       if (!chosen) {
         if (other && settled?.kind === 'used_up') {
+          // An archive names no place, so look first: a spool that left the box meanwhile may be in a printer.
+          if ((await getSpool(other.id)).location_id !== box.id) throw new NotTakenOutError(`${other.code} is not in ${box.name} any more. Check what happens, then try again.`)
           await archiveSpool(other.id, { archived: true, reason: 'finished' })
           steps.current.push({ kind: 'archive', spoolId: other.id })
           out = true
