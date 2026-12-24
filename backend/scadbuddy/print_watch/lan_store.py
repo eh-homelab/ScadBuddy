@@ -105,17 +105,6 @@ class LanImportLinkedError(Exception):
         self.subject = subject
 
 
-class LanImportNoFileError(Exception):
-    """A link of a record whose 3MF the watcher did not keep: a link needs the file."""
-
-    def __init__(self, record_id: int, reason: str | None) -> None:
-        super().__init__(
-            f"LAN print {record_id} has no kept 3MF"
-            + (f" ({reason})" if reason else "")
-            + ": a link needs the file"
-        )
-
-
 def _held(
     conn: Connection[DictRow], row: LanImport, exists: Callable[[str], bool]
 ) -> PrintSubject | None:
@@ -200,10 +189,10 @@ class LanImportStore:
         (``matched_by`` ``import``: a person's or the assistant's link) and rewrite its
         activity row in the same transaction. None when there is no such record. A record
         linked to ``target`` already is answered as it is. `LanImportLinkedError` when it
-        is linked to another target that is there; `LanImportNoFileError` when the watcher
-        kept no 3MF for it; `ImportTargetGoneError` when a library file cannot be a target
-        (`require_import_target`, as an archive's import checks it). A dismissed record can
-        be linked."""
+        is linked to another target that is there; `ImportTargetGoneError` when a library
+        file cannot be a target (`require_import_target`, as an archive's import checks it).
+        A dismissed record can be linked, and so can one the watcher kept no 3MF for
+        (#11637): the target is there already, so the link reads no file."""
         return await asyncio.to_thread(self._link, record_id, target, exists)
 
     def _page(
@@ -303,8 +292,6 @@ class LanImportStore:
                 return row
             if held is not None:
                 raise LanImportLinkedError(record_id, held)
-            if row.source is None:
-                raise LanImportNoFileError(record_id, row.reason)
             if target.file_id is not None:
                 require_import_target(conn, target.file_id)
             return self._update(

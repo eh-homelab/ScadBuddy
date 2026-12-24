@@ -443,6 +443,7 @@ func run(cfg config, stderr io.Writer) int {
 		}()
 	}
 	rep := report.New(client, m, cfg.Refresh)
+	rep.Keep(filepath.Join(cfg.StateDir, "sessions-known.json"))
 	scanner := discover.NewScanner(scanOptions(cfg))
 	// A session's files wait until core took its row (rep.Sent), so the first backfill sends
 	// no begin that core answers 404 unknown-session.

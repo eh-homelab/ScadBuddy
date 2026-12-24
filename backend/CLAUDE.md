@@ -1771,7 +1771,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `FallbackMisses`). The pack is staged in the pod's cache, not beside the image's bundle. `factory.py` builds the `StoreBundle` that
   wires them, reading `store_backend` (a stored setting) at start, through `backends.py`
   (`build_backend`, and `UnrecordedSweeper`, the sweep of objects an upload left without a
-  row). `s3.py` is `S3ContentBackend` (`store_backend` `s3`, multipart above 64 MiB).
+  row). `s3.py` is `S3ContentBackend` (`store_backend` `s3`, above 8 MiB in parts, four at a time, #11639).
   `migrate.py` and `workflows/store_migration.py` copy blobs between backends in two
   phases (copy and record, then flip `store_backend` and restart; `api/store.py`
   `/store/migrate`). `api_uploads.py` (#8584) is the render worker's upload of its pieces and
@@ -2050,8 +2050,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `POST …/lan/{id}/link` lock the row and rewrite its activity row in the same transaction;
   a person or an agent may call them. #11567: a link takes the targets Import print takes
   (`ImportTarget`: `slug`, `new_model` made from the kept file, or `library_file_id`, with
-  the same refusals; `matched_by` `import`; 409 for no kept file or a record linked to
-  another target that is there), and `GET …/lan/{id}/sources` answers for the dialog what
+  the same refusals; `matched_by` `import`; 409 for a record linked to another target that
+  is there; with no kept file only `new_model` is refused, #11637), and `GET …/lan/{id}/sources` answers for the dialog what
   `GET /print-imports/{archive_id}/sources` does, with the kept file as the one source. A
   library file target is `linked_library_file_id` (`library_file_id` is the kept file; the
   table's check allows one target); while that file is in the trash or purged the record is
