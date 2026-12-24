@@ -99,6 +99,9 @@ const (
 	// recorderTries is how often the recorders may answer that they cannot make the file before
 	// the timelapse fails.
 	recorderTries = 3
+	// refusalPause is the wait after such an answer: a recorder short of memory, or one that
+	// refused a request sealed too long ago, may take the next one.
+	refusalPause = time.Minute
 	// beatEvery is how often the make heartbeats while the recorders work.
 	beatEvery = 30 * time.Second
 	// timelapseURLLife is how long the recorder's GET of the file holds: core reads it at once.
@@ -230,6 +233,8 @@ type TimelapseActivities struct {
 	execute func(ctx context.Context, id string, input map[string]any, out any) error
 	publish func(ctx context.Context, key, name string, file io.ReadSeeker) error
 	beat    time.Duration
+	// pause replaces refusalPause, for a test.
+	pause time.Duration
 	// record replaces activity.RecordHeartbeat in tests: the test environment throttles
 	// heartbeats at the SDK's 30 s default, whatever the worker options say.
 	record func(ctx context.Context, details ...any)
@@ -626,6 +631,9 @@ func (a *TimelapseActivities) Make(ctx context.Context, ask MakeAsk) (MadeTimela
 			if refused++; refused >= recorderTries {
 				return MadeTimelapse{}, refuse("the recorders could not make the timelapse: "+why, "timelapse_failed")
 			}
+			if err := a.beating(ctx, a.pauseAfterRefusal); err != nil {
+				return MadeTimelapse{}, err
+			}
 			continue
 		}
 		tries++
@@ -675,6 +683,20 @@ func (a *TimelapseActivities) Make(ctx context.Context, ask MakeAsk) (MadeTimela
 		return MadeTimelapse{}, refuse("no run is making this recording's timelapse", "not_running")
 	}
 	return made, nil
+}
+
+// pauseAfterRefusal waits refusalPause, or less for a test.
+func (a *TimelapseActivities) pauseAfterRefusal(ctx context.Context) error {
+	wait := refusalPause
+	if a.pause > 0 {
+		wait = a.pause
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(wait):
+		return nil
+	}
 }
 
 // recorderRefusal is a recorder's own answer that it could not make the file
