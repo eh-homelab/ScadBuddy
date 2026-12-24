@@ -129,5 +129,4 @@ saved command can hold a secret. The most used come first.
 ## 11. The parts
 
 1. Core and fleetd: the setting, the shell, its recording and its retention.
-2. The page: "Shell" on a machine, the terminal, the playback.
-3. The snippets.
+2. The page: "Shell" on a machine, the terminal, the playback; and the snippets.
