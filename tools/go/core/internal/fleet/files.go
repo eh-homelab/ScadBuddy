@@ -272,7 +272,7 @@ func scanState(row pgx.CollectableRow) (fileState, error) {
 // SHARE so the machine cannot move meanwhile.
 func owns(ctx context.Context, tx pgx.Tx, machineID string, own owner) error {
 	var owned string
-	err := tx.QueryRow(ctx, `SELECT `+ownerColumn+` FROM fleet_machines WHERE id = $1 FOR KEY SHARE`,
+	err := tx.QueryRow(ctx, `SELECT token_id FROM fleet_machines WHERE id = $1 FOR KEY SHARE`,
 		machineID).Scan(&owned)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return httpx.WithReason(http.StatusNotFound, "no fleet machine has that id: register it first", "unknown-machine")

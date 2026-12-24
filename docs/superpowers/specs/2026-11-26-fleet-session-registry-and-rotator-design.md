@@ -326,7 +326,7 @@ to a working one. a lease should be optional"):
 - Tables (each with `created_at`, and `updated_at` where the row changes, #7968):
   - `fleet_machines`: id (the hash of `/etc/machine-id` and the user, never the raw id)
     **(call)**, the id of the `fleet` token that registered it (§6.2,
-    `token_id`, #8041; nothing reads #8003's `proof_name` since #8367, which drops it), hostname, OS, user, service version, first and last seen.
+    `token_id`, #8041; #8367 dropped #8003's `proof_name`), hostname, OS, user, service version, first and last seen.
   - `fleet_session_hosts`: `session_id` (a fleet agent), machine, pid, `procStart`, cwd, config
     dir, transcript path, git remote, branch, worktree root and HEAD, Claude Code version,
     kind, entrypoint, name, status, the credential in use (id), the account uuid, the last rate
