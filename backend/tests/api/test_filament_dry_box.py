@@ -200,6 +200,36 @@ def test_an_answer_for_another_home_is_a_422(client: TestClient) -> None:
     assert client.get(f"{SPOOLS}/{other['id']}").json()["location_id"] is None
 
 
+def test_the_box_stays_empty_and_the_prompt_opens_again(client: TestClient) -> None:
+    """#11547: "Leave the box empty" answers with no place, and its undo asks again."""
+    box, asked, other = _box(client, "Box W"), _spool(client), _spool(client)
+    client.post(f"{SPOOLS}/{asked['id']}/move", json={"location_id": box["id"]})
+    _asked(client, asked)
+    move = f"{SPOOLS}/{asked['id']}/move"
+    refused = client.post(
+        f"{SPOOLS}/{other['id']}/move", json={"location_id": None, "answers": asked["id"]}
+    )
+    assert refused.status_code == 422 and refused.json()["code"] == "not_its_home"
+    assert client.post(move, json={"location_id": None, "answers": asked["id"]}).is_success
+    assert client.get(SPOOLS, params={"awaiting_home": "true"}).json() == []
+    assert client.post(move, json={"location_id": None, "reopens": asked["id"]}).is_success
+    waiting = client.get(SPOOLS, params={"awaiting_home": "true"}).json()
+    assert [s["id"] for s in waiting] == [asked["id"]]
+
+
+def test_an_archive_is_undone_once(client: TestClient) -> None:
+    spool = _spool(client)
+    archive = f"{SPOOLS}/{spool['id']}/archive"
+    stale = client.post(archive, json={"archived": False, "undo": True})
+    assert stale.status_code == 409 and stale.json()["code"] == "undo_stale"
+    assert client.post(archive, json={"archived": True, "undo": True}).status_code == 422
+    assert client.post(archive, json={"archived": True, "reason": "finished"}).is_success
+    back = client.post(archive, json={"archived": False, "undo": True})
+    assert back.status_code == 200, back.text
+    assert back.json()["archived_at"] is None
+    assert back.json()["grams_left"] == spool["grams_left"]
+
+
 @pytest.mark.parametrize("value", ["assume_new", "keep", "", "REPLACE"])
 def test_an_unknown_if_occupied_is_a_422(client: TestClient, value: str) -> None:
     box = _box(client, "Box S")
