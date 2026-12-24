@@ -934,9 +934,10 @@ locked?, lock_to?}` (at least one; class `person`, `internal/secrets/fleet_machi
 `20261224T1433Z_fleet_machine_logins.sql`, one row per machine that a person set something for). It
 is guarded as the rescan is: the person whose token registered the machine, or every person while the
 setting `fleet_login_any_machine` (Settings › System › Administration; off by default) is on, else
-403 `login-not-allowed`. A login that the machine could not use now is refused, and the lock sent
-with it is not set: 404 `unknown-credential`, 409 `login-disabled`, `login-cooling-down`,
-`credential-sealed` or `machine-bound` (captured on another machine). It writes the audits
+403 `login-not-allowed`. A login that the machine could not use is refused, and the lock sent
+with it is not set: 404 `unknown-credential`, 409 `login-disabled`, `credential-sealed` or
+`machine-bound` (captured on another machine). One at its usage limit is taken (#11623), though no
+rotation picks it: the person may know that it works again, and Claude has the last word. It writes the audits
 `fleet.choose-login`, `fleet.lock-machine` and `fleet.unlock-machine`. `GET
 /api/v1/fleet/machine-logins` (class `person`) answers `{machines, logins}`: each machine's `allowed`,
 `locked`, `lock_to`, last `choice` and what each config dir `holds`, and the pool's fleet logins with their
@@ -959,8 +960,8 @@ config dir, and records what came of it with `POST …/fleet-rotator/machines/{m
 `failed`. A `seq` already recorded, or one that a later choice replaced, changes nothing; one past the
 last is 409 `unknown-choice`. `POST /leases` takes as `chosen` only the login of the machine's waiting
 choice (409 `not-chosen`), so a machine's token never picks a login for itself, and answers 409
-`login-unusable` when no machine could use it by then. It is one move: a later rate limit rotates an
-unlocked machine as any other.
+`login-unusable` when it is gone, disabled, sealed or another machine's by then. It is one move: a
+later rate limit rotates an unlocked machine as any other.
 
 A chosen login that no one uses is leased. One in use is shared, and a lease that another config dir
 has of it becomes a shared use first (audit `fleet.share`): core takes no shared write-back to a
@@ -1013,8 +1014,19 @@ machine; else only the person whose token registered it, 403 `tmux-not-allowed`)
   on, also at the claim, and the person check. `stop_work` (default false) is the person's word that
   running work may stop; without it fleetd reopens only an idle session. Refused: 404
   `unknown-session`, 422 `session-not-live`, 409 `already-in-tmux`, 422 `no-terminal` (an entrypoint
-  other than `cli`) and 409 `adopt-waiting` (one of that session still waits). Audit
+  other than `cli`) and 409 `adopt-waiting` (an adopt, a restart or a copy of that session still waits). Audit
   `fleet.tmux-adopt`.
+- `POST /api/v1/fleet/sessions/{session_id}/tmux-restart {machine_id, stop_work?}` (class `person`,
+  migration `20261224T1825Z_fleet_tmux_restart.sql`, spec §5c, #11598): fleetd opens the session's
+  conversation again in a new tmux session, one that ended or one that still runs in a terminal, a tmux
+  pane included. Settings, person check and `stop_work` are the adopt's. Refused: 404
+  `unknown-session`, 422 `no-terminal` (live, with an entrypoint other than `cli`), 422
+  `background-session` (live, kind `bg`), 409 `live-elsewhere` (it runs on another machine) and 409
+  `restart-waiting`. Audit `fleet.tmux-restart`.
+- `POST /api/v1/fleet/sessions/{session_id}/tmux-copy {machine_id}` (class `person`, migration
+  `20261224T1835Z_fleet_tmux_copy.sql`, spec §5d, #11599): fleetd opens a copy of the session's conversation in a
+  new tmux session, as the session `copy_session_id` that core names, and the session goes on. Settings and
+  person check are the adopt's. Refused: 404 `unknown-session` and 409 `copy-waiting`. Audit `fleet.tmux-copy`.
 - `GET /api/v1/fleet/tmux` (class `person`): `{spawn, send, terminal, shell, commandable, machines: [{machine_id, hostname, last_seen, dirs}],
   panes: [{machine_id, session_id, pane}], commands, remote_control: [{rotation_id, sessions}]}`,
   the machines the person may command (their token registered it, or `fleet_tmux_any_person`

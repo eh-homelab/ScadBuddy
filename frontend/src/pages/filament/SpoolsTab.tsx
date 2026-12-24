@@ -1,4 +1,4 @@
-import { ArrowLeftRightIcon, CalendarClockIcon, Columns3Icon, DownloadIcon, RefreshCwIcon, LayoutGridIcon, PlusIcon, Rows3Icon, UploadIcon } from 'lucide-react'
+import { ArrowDownIcon, ArrowLeftRightIcon, ArrowUpIcon, CalendarClockIcon, Columns3Icon, DownloadIcon, RefreshCwIcon, LayoutGridIcon, PlusIcon, Rows3Icon, UploadIcon } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router'
 import { ApiError } from '../../api/client'
@@ -25,6 +25,7 @@ import {
   rememberingSpoolsView,
   rememberSpoolsView,
   setRememberingSpoolsView,
+  SORTABLE,
   sortSpools,
   storeColumns,
   writeQuery,
@@ -72,11 +73,16 @@ const STATUSES: { id: SpoolsStatus; title: string }[] = [
 ]
 const GROUPS: { id: SpoolsGroup; title: string }[] = [
   { id: 'none', title: 'No grouping' },
+  { id: 'colour', title: 'Colour' },
+  { id: 'family', title: 'Colour family' },
   { id: 'material', title: 'Material' },
   { id: 'brand', title: 'Brand' },
   { id: 'type', title: 'Type' },
   { id: 'location', title: 'Location' },
 ]
+
+/** A column's name where it stands alone, in a menu. */
+const columnTitle = (column: ColumnId) => (column === 'number' ? 'Spool number' : COLUMN_TITLES[column])
 
 /** Each filter a chip shows and clears. */
 const CHIPS: { key: keyof SpoolsQuery; title: (q: SpoolsQuery, place: string) => string }[] = [
@@ -330,6 +336,8 @@ export function SpoolsTab() {
     [q.q, shown.length, data, withoutFilters, searchDocOf],
   )
   const groups = useMemo(() => groupSpools(shown, q.group, typeCodes), [shown, q.group, typeCodes])
+  const descending = q.sort.startsWith('-')
+  const sortedBy = (descending ? q.sort.slice(1) : q.sort) as ColumnId
   const chosen = shown.filter((spool) => selected.has(spool.id))
 
   // #8372: a scan-made search (`from=scan`) waits for the list and both property reads. It does not
@@ -536,6 +544,30 @@ export function SpoolsTab() {
             </DropdownMenuRadioGroup>
           </DropdownMenuContent>
         </DropdownMenu>
+        {/* #11628: the cards have no headers to sort by. */}
+        {q.view === 'cards' && (
+          <div className="inline-flex">
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button size="sm" variant="outline" className="rounded-r-none">
+                  Sort: {columnTitle(sortedBy)}
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start">
+                <DropdownMenuRadioGroup value={sortedBy} onValueChange={(column) => update({ sort: column })}>
+                  {SORTABLE.map((column) => (
+                    <DropdownMenuRadioItem key={column} value={column}>
+                      {columnTitle(column)}
+                    </DropdownMenuRadioItem>
+                  ))}
+                </DropdownMenuRadioGroup>
+              </DropdownMenuContent>
+            </DropdownMenu>
+            <Button size="icon-sm" variant="outline" className="-ml-px rounded-l-none" aria-label="Reverse the order" aria-pressed={descending} onClick={() => update({ sort: descending ? sortedBy : `-${sortedBy}` })}>
+              {descending ? <ArrowDownIcon /> : <ArrowUpIcon />}
+            </Button>
+          </div>
+        )}
         {q.view === 'table' && (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -553,7 +585,7 @@ export function SpoolsTab() {
                   onSelect={(event) => event.preventDefault()}
                   onCheckedChange={(on) => setColumns(COLUMN_IDS.filter((id) => (id === column ? on : q.columns.includes(id))))}
                 >
-                  {column === 'number' ? 'Spool number' : COLUMN_TITLES[column]}
+                  {columnTitle(column)}
                 </DropdownMenuCheckboxItem>
               ))}
             </DropdownMenuContent>

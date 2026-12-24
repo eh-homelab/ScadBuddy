@@ -218,6 +218,51 @@ func TestAnotherHoldingThanTheChosenOneIsReleased(t *testing.T) {
 	}
 }
 
+// A login chosen at its usage limit (#11623) is kept, though core answers its adoption withheld at a
+// restart, until a session meets the limit. From there it rotates as any other, after a restart too.
+func TestAChosenLoginAtItsLimitIsKeptUntilASessionMeetsIt(t *testing.T) {
+	e := newEnv(t, true)
+	e.core.shared["new"] = true
+	r := e.rotator()
+	e.start(r)
+	e.run(r)
+	e.core.set(func() { e.core.say = choose("new") })
+	e.listen(r)
+	if e.result() != choiceMoved || e.login() != newLogin || !e.state0().Lease.Chosen {
+		t.Fatalf("result %q, state %+v", e.result(), e.state0().Lease)
+	}
+	e.core.set(func() {
+		e.core.say, e.core.leases = nil, []string{"third"}
+		e.core.withheld["new"] = clockStart.Add(time.Hour).Format(time.RFC3339)
+	})
+	restarted := func() *Rotator {
+		r := e.rotator()
+		for range 2 {
+			e.clock.add(RotateEvery)
+			r.Step(context.Background(), e.rows())
+		}
+		return r
+	}
+	restarted().Close()
+	if e.login() != newLogin {
+		t.Fatalf("a restart moved the dir off the chosen login: %v", e.core.keys())
+	}
+
+	e.core.set(func() { e.core.locked, e.core.recoversAt = true, clockStart.Add(time.Hour).Format(time.RFC3339) })
+	r = restarted()
+	e.appendLine(usageLimitLine, limitUUID, e.clock.now())
+	r.Step(context.Background(), e.rows())
+	if e.login() != newLogin || e.state0().Lease.Chosen {
+		t.Fatalf("login %s, state %+v", e.login(), e.state0().Lease)
+	}
+	r.Close()
+	e.core.set(func() { e.core.locked, e.core.recoversAt = false, "" })
+	restarted().Close()
+	if e.login() != thirdLogin {
+		t.Fatalf("the dir stayed at the limit a session met: %v", e.core.keys())
+	}
+}
+
 func TestNoRotateRunsNoChoice(t *testing.T) {
 	e := newEnv(t, true)
 	e.opts.NoRotate = true

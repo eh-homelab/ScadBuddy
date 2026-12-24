@@ -34,6 +34,7 @@ def test_the_vectors(vector: dict[str, Any]) -> None:
         vector["filament_count"],
         dual_nozzle=vector["dual_nozzle"],
         printer_has_ams=vector.get("printer_has_ams", True),
+        ams_types={int(unit): kind for unit, kind in vector.get("ams_types", {}).items()},
     )
     assert mapping == AmsMapping(
         ams_mapping=vector["ams_mapping"],
@@ -118,3 +119,34 @@ def test_a_slot_chosen_twice_is_refused() -> None:
 def test_a_tray_no_printer_has_is_refused(ams_id: int, tray_id: int, dual_nozzle: bool) -> None:
     with pytest.raises(ValueError, match="no such tray"):
         ams_mapping(_plan((1, ams_id, tray_id)), 1, dual_nozzle=dual_nozzle, printer_has_ams=True)
+
+
+@pytest.mark.parametrize(
+    ("ams_id", "tray_id", "types"),
+    [
+        (32, 9, {32: 6}),
+        (32, 0, {32: 7}),
+        (32, 0, {32: None}),
+        (EXTERNAL, 0, {32: 6}),
+        (0, 0, {0: 1, 32: 6}),
+    ],
+    ids=[
+        "AMS-3H slot 10",
+        "the AMS-3P, whose hotends are not known",
+        "unit 32 of no reported type",
+        "an external spool beside an AMS-3H",
+        "a regular AMS beside an AMS-3H",
+    ],
+)
+def test_a_tray_whose_hotend_is_not_known_is_refused(
+    ams_id: int, tray_id: int, types: dict[int, int | None]
+) -> None:
+    """#10333: on the H3C the tray decides the hotend, so none is guessed."""
+    with pytest.raises(ValueError, match="AMS"):
+        ams_mapping(
+            _plan((1, ams_id, tray_id)),
+            1,
+            dual_nozzle=False,
+            printer_has_ams=True,
+            ams_types=types,
+        )
