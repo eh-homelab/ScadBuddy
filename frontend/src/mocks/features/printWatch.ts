@@ -47,10 +47,13 @@ function watcherRows(): AutoImport[] {
 export const LAN_PRINTER = { id: '00000000-0000-4000-8000-0000000000aa', name: 'Garage' }
 export const NO_FILE = 'no source had the 3MF (printer: not allowed in Settings)'
 
+export const LAN_NO_FILE_REFUSAL =
+  "a new model is made from the print's 3MF, and the print watcher kept none: link the print to a model that exists or to a library file"
+
 /**
  * #6041 — the watcher's records of prints on LAN-only printers (`GET /print-imports/auto/lan`):
  * record 7 (cube), kept from the printer and in the inbox, and record 6 (vase), with no file
- * kept, so a link refuses it (409). The library file `LAN_SUGGESTED_FILE` has the cube's name
+ * kept, so it makes no new model (409, #11637). The library file `LAN_SUGGESTED_FILE` has the cube's name
  * (#11567). Their ids are their own, apart from the archive ids.
  */
 export const LAN_SUGGESTED_FILE = { id: 1_000_000_503, filename: 'cube.3mf', folder_id: null }
@@ -179,7 +182,7 @@ export const handlers = [
       ],
       new_model_refusal:
         row.source == null
-          ? `LAN print ${id} has no kept 3MF (${row.reason}): a link needs the file`
+          ? LAN_NO_FILE_REFUSAL
           : sliced
             ? `${row.filename} is a sliced file, which has no meshes to open as a model: link the print to a model that exists or to a library file`
             : null,
@@ -201,8 +204,7 @@ export const handlers = [
     if (row.state === 'linked' && (row.slug ?? null) === slug && (row.linked_library_file_id ?? null) === file)
       return HttpResponse.json(row satisfies LanPrintRecord)
     if (row.state === 'linked') return linkedRefusal(row)
-    if (row.source == null)
-      return problem(409, 'Conflict', `LAN print ${id} has no kept 3MF (${row.reason}): a link needs the file`)
+    if (target.new_model && row.source == null) return problem(409, 'Conflict', LAN_NO_FILE_REFUSAL)
     if (target.new_model && slug) {
       const base = mockModels()[0]
       if (!base) throw new Error('the model fixtures are empty')

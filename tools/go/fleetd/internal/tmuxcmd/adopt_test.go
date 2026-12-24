@@ -56,7 +56,8 @@ func standIn(args []string) {
 	if !asks && (len(args) == 0 || args[0] != "attach") {
 		id := session
 		for i, a := range args {
-			if a == "--resume" {
+			// A copy (--fork-session) comes after --resume and runs as its own session.
+			if a == "--resume" || a == "--session-id" {
 				id = args[i+1]
 			}
 		}
@@ -343,6 +344,24 @@ func TestAnAdoptRefusesWhatItCannotBringBack(t *testing.T) {
 	w := newAdoptWorld(t)
 	if got := w.adopt(true); got.Reason != "session-not-live" {
 		t.Fatalf("no session: %+v", got)
+	}
+}
+
+// Its process inherits the pane of the `claude remote-control` that runs it, which is not its own (#11596).
+func TestAnAdoptOfASessionAProgramRunsSaysItHasNoTerminal(t *testing.T) {
+	w := newAdoptWorld(t)
+	old := w.start(true, []string{"TMUX=/tmp/none/default,1,0", "TMUX_PANE=%11"})
+	path := filepath.Join(w.home, ".claude", "sessions", strconv.Itoa(old.Process.Pid)+".json")
+	b, err := json.Marshal(map[string]any{"pid": old.Process.Pid, "procStart": startOf(old.Process.Pid), "sessionId": session,
+		"cwd": w.dir, "kind": "interactive", "entrypoint": "sdk-cli", "status": "idle"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.adopt(true); got.Reason != "no-terminal" || !alive(old) {
+		t.Fatalf("adopt: %+v, alive %v", got, alive(old))
 	}
 }
 

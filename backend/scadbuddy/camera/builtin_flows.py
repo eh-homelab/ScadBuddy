@@ -51,6 +51,22 @@ PRINT_TIMELAPSE = "print-timelapse"
 TIMELAPSE_POLL_S = 60
 #: The most reads: a timelapse that takes longer is left to its workflow.
 TIMELAPSE_POLLS = 6 * 60
+#: The waits, in seconds, before a camera flow asks again for a call that failed (#11657).
+ASK_AGAIN_S = (30, 120, 600)
+#: Put after `DATA_SOURCE` in both scripts: a call's data, asked for again when it failed with
+#: no refusal (an HTTP 4xx), such as an agent replica that stopped at a deploy. Every tool
+#: these flows call is safe to repeat.
+ASK_SOURCE = f"""\
+async def ask(name, args):
+    for wait in {ASK_AGAIN_S}:
+        try:
+            return data(await tool(name, args))
+        except Exception as err:
+            if "failed (HTTP 4" in str(err):
+                raise
+        await sleep(wait)
+    return data(await tool(name, args))
+"""
 #: Seconds the flow waits past the tail, so the last segment is uploaded and indexed.
 INDEX_MARGIN_S = 30
 NO_INPUTS: dict[str, Any] = {"type": "object", "properties": {}, "additionalProperties": False}
@@ -66,18 +82,20 @@ DEFAULT_TAIL_S = 60
 
 {DATA_SOURCE}
 
+{ASK_SOURCE}
+
 async def main():
     event = await bus_event()
     if event is None or event["kind"] != "print.recording.ended":
         return {{"outcome": "no_recording"}}
     recording_id = event["facts"]["recording_id"]
     # The segments after the end come in over the tail (camera_print_tail_seconds).
-    tail = data(await tool("get_settings", {{}})).get("camera_print_tail_seconds")
+    tail = (await ask("get_settings", {{}})).get("camera_print_tail_seconds")
     if not isinstance(tail, int) or tail < 0:
         tail = DEFAULT_TAIL_S
     await sleep(tail + INDEX_MARGIN_S)
     # Idempotent: a recording produced with these bounds is answered as it is.
-    video = data(await tool("print_video_produce", {{"recording_id": recording_id}}))
+    video = await ask("print_video_produce", {{"recording_id": recording_id}})
     return {{"outcome": "produced", "recording_id": recording_id, "video_to": video["video_to"]}}
 
 
@@ -112,17 +130,19 @@ POLLS = {TIMELAPSE_POLLS}
 
 {DATA_SOURCE}
 
+{ASK_SOURCE}
+
 async def main():
     event = await bus_event()
     if event is None or event["kind"] != "print.video.produced":
         return {{"outcome": "no_video"}}
     recording_id = event["facts"]["recording_id"]
     # Idempotent: a timelapse being made is joined, a made one is answered as it is.
-    await tool("print_timelapse_make", {{"recording_id": recording_id}})
+    await ask("print_timelapse_make", {{"recording_id": recording_id}})
     status = "pending"
     for _ in range(POLLS):
         await sleep(POLL_S)
-        recording = data(await tool("get_print_recording", {{"recording_id": recording_id}}))
+        recording = await ask("get_print_recording", {{"recording_id": recording_id}})
         status = recording["timelapse_status"]
         if status in ("done", "failed"):
             break

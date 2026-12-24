@@ -30,6 +30,9 @@ export const endedSession = (session_id: string, over: Partial<EndedSession> = {
   ...over,
 })
 
+/** Every mocked ended session's repository, which core searches and does not answer. */
+const GIT_REMOTE = 'https://github.com/eh-homelab/ScadBuddy'
+
 const seed = (): EndedSession[] => [
   endedSession('e1a7c0de-1111-4000-8000-000000000001', {
     name: 'label-print',
@@ -97,7 +100,7 @@ export const handlers = [
     const rows = ended
       .filter((row) => !running.has(row.session_id) && (both || (row.archived_at !== null) === archived) && (!machine || row.machine_id === machine))
       .filter((row) => {
-        const all = [row.session_id, row.name, row.summary, row.cwd, row.git_branch, row.hostname].filter(Boolean).join('\n').toLowerCase()
+        const all = [row.session_id, row.name, row.summary, GIT_REMOTE, row.cwd, row.git_branch, row.hostname].filter(Boolean).join('\n').toLowerCase()
         return words.every((word) => all.includes(word))
       })
       .sort((a, b) => (both ? b.last_seen.localeCompare(a.last_seen) : (b.archived_at ?? b.last_seen).localeCompare(a.archived_at ?? a.last_seen)))

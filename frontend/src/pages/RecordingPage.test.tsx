@@ -99,8 +99,8 @@ describe('RecordingPage (#7329)', () => {
       const section = await screen.findByRole('region', { name: 'Timelapse' })
       await user.click(within(section).getByRole('button', { name: 'Make the timelapse' }))
       // The mock makes it a moment later and announces it.
-      const video = await within(section).findByLabelText('Timelapse of name-keychain-reagan')
-      expect(video.getAttribute('src')).toContain(`/entities/print_recording%3A${RECORDING.ARCHIVED}/attachments/`)
+      const player = await within(section).findByRole('group', { name: 'Timelapse of name-keychain-reagan' })
+      expect(player.querySelector('video')!.getAttribute('src')).toContain(`/entities/print_recording%3A${RECORDING.ARCHIVED}/attachments/`)
       expect(within(section).getByText(/112 frames/)).toBeInTheDocument()
       expect(within(section).getByRole('button', { name: 'Download timelapse' })).toBeEnabled()
       await user.click(within(section).getByRole('button', { name: 'Make the timelapse again' }))

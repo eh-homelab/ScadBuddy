@@ -395,13 +395,6 @@ class CameraActivities:
         except Exception as error:
             logger.warning("the timelapse sweep failed: %s", type(error).__name__)
         segments = [Segment(s.name, s.start_ms, s.duration_ms) for s in ask.segments]
-        urls = dict(
-            zip(
-                [s.name for s in segments],
-                self._signed_urls(folder, [s.name for s in segments]),
-                strict=True,
-            )
-        )
         # The file is uploaded under a working key, then copied to ``target`` with its
         # metadata, so ``target`` exists only whole and with what `_made` reads.
         working = target.removesuffix(".mp4") + ".part"
@@ -415,7 +408,8 @@ class CameraActivities:
                 picks = await build_timelapse(
                     ask.layers,
                     segments,
-                    lambda segment: urls[segment.name],
+                    # Signed at each read: a long print's make outlives a URL (#11656).
+                    lambda segment: self._signed_urls(folder, [segment.name])[0],
                     ffmpeg=self._ffmpeg,
                     fps=ask.fps,
                     sink=parts.add,

@@ -1,4 +1,4 @@
-import { Fragment, Suspense, lazy, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Fragment, Suspense, lazy, useMemo, useState, type ReactNode } from 'react'
 import { ArrowRightIcon, ChevronRightIcon, ExternalLinkIcon, PackageIcon, PrinterIcon, SlidersHorizontalIcon, TriangleAlertIcon } from 'lucide-react'
 import { Link, useParams } from 'react-router'
 import { api, ApiError } from '../api/client'
@@ -19,6 +19,8 @@ import { PrintStatus } from '../components/prints/PrintStatus'
 import { DELETED_STATUS, isUnfinished, statusLabel } from '../components/prints/status'
 import { Hint } from '../components/Hint'
 import { Spinner } from '../components/ui/spinner'
+import { VideoFile } from '../components/video/VideoFile'
+import { seek } from '../components/video/usePlayback'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -30,7 +32,7 @@ import { modelPath } from '../lib/deeplink'
 import { USER_ONLY } from '../agent/dom'
 import { AttachToOrderItem } from '../components/orders/AttachToOrderItem'
 import { bambuddyLink } from '../lib/bambuddyLinks'
-import { isEmbedded, openExternal } from '../lib/embed'
+import { openExternal } from '../lib/embed'
 import { formatBytes, formatDuration, normalizeHex } from '../lib/format'
 import type { PrintSource } from '../lib/printSource'
 import { useAsync } from '../lib/useAsync'
@@ -565,7 +567,7 @@ function PlateView({
 
 function TimelapseSection({ print, onPulled }: { print: PrintDetail; onPulled: () => void }) {
   const timelapse = print.media.timelapse
-  const video = useRef<HTMLVideoElement>(null)
+  const [video, setVideo] = useState<HTMLVideoElement | null>(null)
   const [looking, setLooking] = useState(false)
   const [onPrinter, setOnPrinter] = useState<PrinterMedia | null>(null)
   const [pulling, setPulling] = useState<string | null>(null)
@@ -608,17 +610,11 @@ function TimelapseSection({ print, onPulled }: { print: PrintDetail; onPulled: (
     const frames = stills.data?.frames ?? []
     return (
       <Section title="Timelapse">
-        {/* Native controls against the Range proxy: a seek fetches only those bytes.
-            No fullscreen control inside Bambuddy's frame, which does not grant it. */}
-        <video
-          ref={video}
+        <VideoFile
+          onVideo={setVideo}
           src={timelapse.url}
           poster={timelapse.poster_url}
-          controls
-          controlsList={isEmbedded() ? 'nofullscreen' : undefined}
-          playsInline
-          preload="metadata"
-          className="aspect-video w-full rounded-lg bg-black"
+          label={`Timelapse of ${print.output_name ?? `print ${print.archive_id}`}`}
         />
         {info && (
           <p className="sb-num mt-1.5 text-xs text-muted-foreground">
@@ -633,7 +629,7 @@ function TimelapseSection({ print, onPulled }: { print: PrintDetail; onPulled: (
                   variant="ghost"
                   aria-label={`Go to ${clock(frame.timestamp)}`}
                   onClick={() => {
-                    if (video.current) video.current.currentTime = frame.timestamp
+                    if (video) seek(video, frame.timestamp)
                   }}
                   className="h-auto overflow-hidden rounded-md p-0"
                 >

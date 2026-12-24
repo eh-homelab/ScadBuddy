@@ -16,8 +16,9 @@
 // session waits until core has its row (Options.Known), and a live file core refused for good
 // waits until it changes. An ended session whose uploads core's retention deleted is not sent
 // again (swept.go, #9617). A session core asks the files of, for a person who archived or refreshed
-// it, goes before them once a scan can answer for it, with no limit either (asked.go, #11410). After
-// a pass core hears which sessions still have files that it does not hold (unsent.go, #11588).
+// it, goes before them once a scan can answer for it, for a turn of its own, and then shares the live
+// files' turn (asked.go, #11410). After a pass core hears which sessions still have files that it does
+// not hold (unsent.go, #11588).
 // Uploads are off by default:
 // Enabled reads core's setting at start, and Run stops for the run at core's 409 uploads-off.
 package upload
@@ -34,13 +35,13 @@ import (
 	"log/slog"
 	"maps"
 	"os"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/discover"
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/registry"
+	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/statefile"
 )
 
 // API is core's session files routes and the blob store's presigned PUT.
@@ -117,7 +118,7 @@ type Options struct {
 	BackfillTurn time.Duration
 	// LiveFilesTurn is DefaultLiveFilesTurn when 0.
 	LiveFilesTurn time.Duration
-	// Known is whether core took the session's row in this run (report.Reporter.Sent). A
+	// Known is whether core took the session's row (report.Reporter.Sent). A
 	// session it does not name, and of which core holds no file, is not read or sent: core
 	// would answer 404 unknown-session. Nil takes every session as known.
 	Known func(session string) bool
@@ -190,7 +191,8 @@ type Uploader struct {
 	files           []discover.File
 	sending         string
 	recent, turn    time.Time
-	liveSpent       time.Duration // on the live sessions' files that are no transcript (liveFile)
+	liveSpent       time.Duration // on the files that wait for the live files' turn (liveFile)
+	inReady         bool          // sendReady runs: its own turn, not the live files'
 	failed, stopped error
 	// calm is when the backfill may write to core again after a slow or overloaded answer
 	// (see answered); overload is the pause after the last 5xx or 429 in a row.
@@ -459,6 +461,8 @@ func (u *Uploader) sendAll(ctx context.Context) error {
 // sendReady sends the files of the asked sessions that the pass's scan can answer for, for
 // askedTurn at most, and answers for them.
 func (u *Uploader) sendReady(ctx context.Context, files []discover.File) error {
+	u.inReady = true
+	defer func() { u.inReady = false }()
 	end := u.now().Add(askedTurn)
 	found := false
 	for _, f := range files {
@@ -856,34 +860,13 @@ func (u *Uploader) save() {
 	}
 	b, err := json.Marshal(out)
 	if err == nil {
-		err = writeFile(u.o.DoneFile, b)
+		err = statefile.Write(u.o.DoneFile, b)
 	}
 	if err != nil {
 		slog.Warn("fleetd: writing the uploaded files' stats failed", "err", err)
 		return
 	}
 	u.dirty, u.lastSave = false, u.now()
-}
-
-// writeFile replaces path with b (mode 0600, its dir 0700), by a rename.
-func writeFile(path string, b []byte) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(b); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), path)
 }
 
 func stampOf(st os.FileInfo) stamp {
@@ -1146,7 +1129,6 @@ func refused(err error) bool {
 var ownerRefusals = map[string]bool{
 	"session-of-another-person": true,
 	"machine-of-another-person": true,
-	"machine-of-a-proof":        true,
 	"machine-of-unknown-owner":  true,
 }
 

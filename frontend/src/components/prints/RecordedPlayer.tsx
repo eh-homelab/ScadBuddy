@@ -1,9 +1,12 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type Hls from 'hls.js'
 import { LoaderCircleIcon, RotateCwIcon, VideoOffIcon } from 'lucide-react'
 import { hlsLoader } from './hlsLoader'
+import { VideoFrame } from '../video/VideoFrame'
 import { Button } from '@/components/ui/button'
-import { cn } from '@/lib/utils'
+
+/** A print takes hours: its footage plays up to as fast as Chromium allows (16 times). */
+const SPEEDS = [0.5, 1, 2, 4, 8, 16] as const
 
 type PlayerState = 'loading' | 'playing' | 'failed'
 
@@ -50,6 +53,11 @@ export function RecordedPlayer({
   className?: string
 }) {
   const video = useRef<HTMLVideoElement>(null)
+  const [shown, setShown] = useState<HTMLVideoElement | null>(null)
+  const show = useCallback((element: HTMLVideoElement | null) => {
+    video.current = element
+    setShown(element)
+  }, [])
   const [state, setState] = useState<PlayerState>('loading')
   const [problem, setProblem] = useState<string | null>(null)
   const [at, setAt] = useState<Date | null>(null)
@@ -76,6 +84,7 @@ export function RecordedPlayer({
         if (!over) setProblem(detail)
       })
     }
+    // `loadeddata` too: a browser that refuses to start it by itself shows its first frame.
     const onPlaying = () => setState('playing')
     const onTime = () => {
       const date = hls?.playingDate ?? (element as SafariVideo).getStartDate?.()
@@ -84,6 +93,7 @@ export function RecordedPlayer({
       setAt(hls ? date : new Date(date.getTime() + element.currentTime * 1000))
     }
     element.addEventListener('playing', onPlaying)
+    element.addEventListener('loadeddata', onPlaying)
     element.addEventListener('timeupdate', onTime)
     element.addEventListener('error', fail)
 
@@ -117,6 +127,7 @@ export function RecordedPlayer({
       hls?.destroy()
       hls = null
       element.removeEventListener('playing', onPlaying)
+      element.removeEventListener('loadeddata', onPlaying)
       element.removeEventListener('timeupdate', onTime)
       element.removeEventListener('error', fail)
       element.removeAttribute('src')
@@ -124,43 +135,52 @@ export function RecordedPlayer({
   }, [src, attempt])
 
   return (
-    <div
-      className={cn('relative aspect-video w-full overflow-hidden rounded-lg border bg-muted', className)}
+    <VideoFrame
+      label={label}
+      className={className}
+      playback={{ video: shown, speeds: SPEEDS }}
       data-testid="recorded-player"
       data-state={state}
+      overlay={
+        <>
+          {at && state !== 'failed' && (
+            <span
+              className="sb-num pointer-events-none absolute top-2 left-2 rounded bg-background/80 px-1.5 py-0.5 text-[10.5px] font-medium text-muted-foreground backdrop-blur-sm"
+              data-testid="recorded-clock"
+            >
+              {clock(at)}
+            </span>
+          )}
+          {state === 'failed' ? (
+            <div
+              className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-muted p-4 text-center"
+              role="status"
+            >
+              <VideoOffIcon aria-hidden="true" className="size-6 text-muted-foreground" />
+              <p className="text-sm font-medium">The footage could not be played</p>
+              <p className="max-w-xs text-xs text-muted-foreground">
+                {problem ?? 'The playlist or its video did not load.'}
+              </p>
+              <Button variant="outline" size="sm" onClick={() => setAttempt((count) => count + 1)}>
+                <RotateCwIcon aria-hidden="true" />
+                Try again
+              </Button>
+            </div>
+          ) : (
+            state === 'loading' && (
+              <div
+                className="pointer-events-none absolute inset-0 flex items-center justify-center gap-2 bg-muted text-xs text-muted-foreground"
+                role="status"
+              >
+                <LoaderCircleIcon aria-hidden="true" className="size-4 motion-safe:animate-spin" />
+                Loading the footage
+              </div>
+            )
+          )}
+        </>
+      }
     >
-      <video ref={video} muted playsInline autoPlay controls aria-label={label} className="size-full object-contain" />
-      {at && state !== 'failed' && (
-        <span
-          className="sb-num absolute top-2 left-2 rounded bg-background/80 px-1.5 py-0.5 text-[10.5px] font-medium text-muted-foreground backdrop-blur-sm"
-          data-testid="recorded-clock"
-        >
-          {clock(at)}
-        </span>
-      )}
-      {state === 'failed' ? (
-        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 p-4 text-center" role="status">
-          <VideoOffIcon aria-hidden="true" className="size-6 text-muted-foreground" />
-          <p className="text-sm font-medium">The footage could not be played</p>
-          <p className="max-w-xs text-xs text-muted-foreground">
-            {problem ?? 'The playlist or its video did not load.'}
-          </p>
-          <Button variant="outline" size="sm" onClick={() => setAttempt((count) => count + 1)}>
-            <RotateCwIcon aria-hidden="true" />
-            Try again
-          </Button>
-        </div>
-      ) : (
-        state === 'loading' && (
-          <div
-            className="pointer-events-none absolute inset-0 flex items-center justify-center gap-2 text-xs text-muted-foreground"
-            role="status"
-          >
-            <LoaderCircleIcon aria-hidden="true" className="size-4 motion-safe:animate-spin" />
-            Loading the footage
-          </div>
-        )
-      )}
-    </div>
+      <video ref={show} muted playsInline autoPlay className="size-full object-contain" />
+    </VideoFrame>
   )
 }

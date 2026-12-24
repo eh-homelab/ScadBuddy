@@ -372,7 +372,40 @@ func TestAnArchiveDoesNotWaitForTheLiveFiles(t *testing.T) {
 	}
 }
 
-// The files of a session with many of them go ahead of the live ones for askedTurn only.
+// The files of a session with many of them go ahead of the live ones for askedTurn only, and then share
+// the live files' turn, so the backfill gets its own in the same pass, whether the session runs or ended.
+func TestALargeRefreshLeavesTheBackfillItsTurn(t *testing.T) {
+	for _, live := range []bool{true, false} {
+		core, u, at, _ := newPushCore(t)
+		core.slow = 2 * time.Second
+		core.pushes = []registry.Push{{ID: 7, SessionID: sessionB}}
+		dir := t.TempDir()
+		old := file(t, dir, "uploads/old.txt", "old", false, time.Hour)
+		files := []discover.File{old}
+		for i := range 60 { // a begin and a commit each: 4 minutes
+			files = append(files, of(file(t, dir, fmt.Sprintf("uploads/mine-%02d.txt", i), fmt.Sprint(i), live, time.Hour), sessionB))
+		}
+		start := *at
+		u.fullAt = at.Add(time.Second)
+		u.sent = func(f discover.File) {
+			if d, most := u.now().Sub(start), askedTurn+u.o.LiveFilesTurn+20*time.Second; f.Path == old.Path && d > most {
+				t.Errorf("live %v: the backfill's file went after %v, want %v at most", live, d, most)
+			}
+		}
+		pass(t, u, files...)
+		if got := core.last(); core.states[old.Path] == nil || got.files != 60 || got.unsent == 0 || got.unsent > 45 {
+			t.Fatalf("live %v: answers %v after one pass", live, core.answers)
+		}
+		for range 3 {
+			pass(t, u, files...)
+		}
+		if core.last() != (answered{7, 60, 0}) {
+			t.Fatalf("live %v: answers %v", live, core.answers)
+		}
+	}
+}
+
+// The live files wait for askedTurn, and no longer.
 func TestALargeArchiveLeavesTheLiveFilesTheirTurn(t *testing.T) {
 	core, u, at, _ := newPushCore(t)
 	core.slow = 2 * time.Second
@@ -390,6 +423,7 @@ func TestALargeArchiveLeavesTheLiveFilesTheirTurn(t *testing.T) {
 			t.Errorf("the live file went after %v", d)
 		}
 	}
+	pass(t, u, files...)
 	pass(t, u, files...)
 	if core.last() != (answered{7, 30, 0}) || core.states[live.Path] == nil {
 		t.Fatalf("answers %v", core.answers)

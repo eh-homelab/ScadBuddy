@@ -25,6 +25,7 @@ URL reaches a log or an error: ffmpeg's own output is dropped.
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
@@ -56,6 +57,10 @@ STILL_KEPT: Final = 8
 SPREAD_KEPT: Final = 16
 #: The most layer changes the park's look is found from, spread over the print.
 LOOK_LAYERS: Final = 60
+#: The seconds before each new try of a read that failed (#11656).
+READ_RETRY_S: tuple[float, ...] = (1, 5, 15)
+
+logger = logging.getLogger(__name__)
 
 Frames = npt.NDArray[np.uint8]
 
@@ -331,6 +336,18 @@ async def run_ffmpeg(argv: list[str], what: str) -> bytes:
     return out
 
 
+async def read_bucket(argv: Callable[[], list[str]], what: str) -> bytes:
+    """`run_ffmpeg` of a read from the bucket, tried again after each of `READ_RETRY_S`: a long
+    print takes thousands of reads. ``argv`` is asked for at each try, so its URL is fresh."""
+    for wait in READ_RETRY_S:
+        try:
+            return await run_ffmpeg(argv(), what)
+        except ExportFailedError as failure:
+            logger.info("%s; trying again in %s s", failure, wait)
+            await asyncio.sleep(wait)
+    return await run_ffmpeg(argv(), what)
+
+
 async def build_timelapse(
     layers: Sequence[int],
     segments: Sequence[Segment],
@@ -346,7 +363,7 @@ async def build_timelapse(
     to the disk: each frame goes from its read's stdout to the encoder's stdin."""
 
     async def decode(segment: Segment) -> Frames:
-        raw = await run_ffmpeg(decode_argv(ffmpeg, url_of(segment)), "a segment's decode")
+        raw = await read_bucket(lambda: decode_argv(ffmpeg, url_of(segment)), "a segment's decode")
         size = THUMB_W * THUMB_H
         count = len(raw) // size
         return np.frombuffer(raw[: count * size], dtype=np.uint8).reshape(count, THUMB_H, THUMB_W)
@@ -366,12 +383,15 @@ async def build_timelapse(
     assert encoder.stdin is not None and encoder.stdout is not None
     stdin, stdout = encoder.stdin, encoder.stdout
 
+    async def read_frame(pick: Pick) -> bytes:
+        return await read_bucket(
+            lambda: frame_argv(ffmpeg, url_of(pick.segment), pick.frame), "a frame's read"
+        )
+
     async def feed() -> None:
         try:
             for pick in picks:
-                jpeg = await run_ffmpeg(
-                    frame_argv(ffmpeg, url_of(pick.segment), pick.frame), "a frame's read"
-                )
+                jpeg = await read_frame(pick)
                 if not jpeg:
                     raise ExportFailedError("ffmpeg read no frame")
                 stdin.write(jpeg)

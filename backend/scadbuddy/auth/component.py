@@ -87,9 +87,7 @@ class AuthComponent:
         if review is not None:
             self.verifiers["k8s"] = review
         if settings.service_bootstrap_dir is not None:
-            bootstrap = BootstrapVerifier.from_dir(settings.service_bootstrap_dir)
-            self.verifiers["bootstrap"] = bootstrap
-            self._credentials.machine_present = bootstrap.has_machine
+            self.verifiers["bootstrap"] = BootstrapVerifier.from_dir(settings.service_bootstrap_dir)
 
     def _open(self) -> None:
         with self._lock:

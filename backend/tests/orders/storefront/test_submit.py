@@ -6,6 +6,7 @@ link and queues its mail, in one transaction."""
 from __future__ import annotations
 
 import base64
+import json
 import os
 import threading
 from collections.abc import Iterator
@@ -17,8 +18,10 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
+from scadbuddy.core.events import decode_event
 from scadbuddy.core.settings import Settings
 from scadbuddy.crud.idempotency import KEY_PROBLEM
+from scadbuddy.flow_triggers.events import trigger_event
 from scadbuddy.main import create_app
 from scadbuddy.orders.lifecycle import Lifecycle, LifecycleError
 from scadbuddy.orders.models import AddressInput, ContactInput, Customer
@@ -180,6 +183,36 @@ def test_a_new_customer_is_made_with_the_name_and_the_email(
     assert [(c.kind, c.value, c.primary) for c in customer.contacts] == [
         ("email", "ada@example.com", True)
     ]
+
+
+@pytest.mark.parametrize("account", [False, True])
+def test_a_submits_customer_events_say_a_visitor_made_them(
+    api: TestClient, crud: CrudCaller, owner_lifecycle: Lifecycle, listing: Listing, account: bool
+) -> None:
+    """A visitor starts none of the owner's flows (#5282): a new customer, or an address
+    added to the account's."""
+    owner_lifecycle.rules = rules(options=(POST,))
+    draft = draft_of(crud, listing)
+    session = signed_in(api, "grace@example.com", TOKEN_A)[0] if account else None
+    rows(api, "SELECT scadbuddy_relay_events(1000)")
+    [last] = rows(api, "SELECT coalesce(max(seq), 0) AS seq FROM events")
+    r = crud.post(
+        "/draft/submit",
+        json=submit_body(draft, shipping_option_id="post", address=ADDRESS),
+        key="s1",
+        session=session,
+    )
+    assert r.status_code == 200, r.text
+    rows(api, "SELECT scadbuddy_relay_events(1000)")
+    events = rows(
+        api,
+        "SELECT payload FROM events WHERE seq > %s AND kind = 'customer.changed'",
+        last["seq"],
+    )
+    said = [(e["payload"]["action"], e["payload"].get("visitor")) for e in events]
+    assert said == [("updated" if account else "created", True)]
+    for event in events:
+        assert trigger_event(decode_event(json.dumps(event["payload"]))) is None
 
 
 def _unchanged(api: TestClient, customer: Customer) -> None:

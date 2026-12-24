@@ -5,6 +5,7 @@ import { THUMBNAILED } from '../../components/entities/attachmentMedia'
 import { parts, sha256, sniff } from './orders/attachments'
 import { itemSchemaOf, itemsTypedLike } from './inventory'
 import { BROWSER, newId, now, problem, state as orders } from './orders/state'
+import { footageFile, hasFootage } from '../footage'
 import { AT, T } from './filament/seed'
 
 /**
@@ -424,6 +425,7 @@ export const handlers = [
     const attachment = found(request, refOf(params), String(params.id))
     if (attachment instanceof Response) return attachment
     const download = new URL(request.url).searchParams.get('download') === 'true'
+    if (hasFootage() && attachment.kind === 'video' && !download) return footageFile(request)
     const file = entityMock.files.get(attachment.id) ?? orders.files[attachment.id] ?? new Blob([])
     return new HttpResponse(file, { headers: { 'Content-Type': download ? 'application/octet-stream' : attachment.media_type } })
   }),
