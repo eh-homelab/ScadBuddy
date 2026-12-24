@@ -345,10 +345,13 @@ function Scanner({ toggleSlot, primary }: { toggleSlot: HTMLElement | null; prim
   // A spool may have moved, or been weighed, since the page was left: each one is read again, once.
   useEffect(() => {
     let alive = true
-    for (const id of new Set(keptReads().flatMap((one) => (one.result.spool ? [one.result.spool.id] : [])))) {
+    const before = new Map(keptReads().map((one) => [one.key, one.result.spool]))
+    for (const id of new Set([...before.values()].flatMap((spool) => (spool ? [spool.id] : [])))) {
       getSpool(id).then(
         (spool) => {
-          if (alive) setEntries((now) => now.map((one) => (one.result.spool?.id === id ? { ...one, result: { ...one.result, spool } } : one)))
+          // A weighing or a bind made here meanwhile is newer than this read.
+          const unchanged = (one: ReadEntry) => one.result.spool?.id === id && one.result.spool === before.get(one.key)
+          if (alive) setEntries((now) => now.map((one) => (unchanged(one) ? { ...one, result: { ...one.result, spool } } : one)))
         },
         // The log keeps what it knew; the spool's own page says what became of it.
         () => undefined,

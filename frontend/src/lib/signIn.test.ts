@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { HttpResponse, http } from 'msw'
+import type { CodeScan } from '../api/scan'
+import { keepReads, keepScans, keptReads, keptScans, type ReadEntry } from '../components/filament/scan/scanLog'
 import { mockLoginEnabled, mockSignedIn } from '../mocks/features/auth'
 import { server } from '../mocks/server'
 import { CrossSiteFrameError, SIGNED_IN, SIGN_IN_FAILED, SignInBlockedError, refreshAuthSession, signIn, signOut } from './signIn'
+import { keepSwaps, keptSwaps } from './swapLog'
 
 // #4975 — signing in from inside Bambuddy's frame (spec 2026-11-01 §6.2).
 
@@ -85,6 +88,15 @@ describe('signOut', () => {
   afterEach(() => {
     vi.unstubAllGlobals()
     Reflect.deleteProperty(navigator, 'serviceWorker')
+  })
+
+  it("forgets the Scan and Swap pages' logs, as the page is not loaded again (#11551)", async () => {
+    mockSignedIn()
+    keepScans([{ id: 'one' } as CodeScan])
+    keepReads([{ key: 1 } as ReadEntry])
+    keepSwaps([{ key: 1, parts: ['S-3'] }])
+    await signOut()
+    expect([keptScans(), keptReads(), keptSwaps()]).toEqual([[], [], []])
   })
 
   it("forgets this browser's push subscription before the session ends, so the next person's is not refused (#815)", async () => {

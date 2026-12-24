@@ -1,7 +1,7 @@
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { listTags, moveSpool, postTagRead } from '../../api/filament'
+import { getSpool, listTags, moveSpool, postTagRead } from '../../api/filament'
 import { entityMock } from '../../mocks/features/entities'
 import { L, M, T, spoolId } from '../../mocks/features/filament/seed'
 import { seedNfcJob } from '../../mocks/features/filament/tags'
@@ -195,6 +195,38 @@ describe('the scan page (#7273)', () => {
       stub.tap({ serialNumber: '04:a2:00:11:22:33:44', records: [] })
       await waitFor(async () => expect(within(await log()).getAllByRole('listitem')).toHaveLength(3))
       expect(within(within(await log()).getAllByRole('listitem')[0]!).getByRole('button', { name: 'New tag' })).toHaveAttribute('aria-current', 'true')
+    })
+
+    it('keeps a weighing made while a kept spool is still being read again', async () => {
+      const { user } = openWithPages()
+      await scan(user)
+      stub.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
+      await user.click(await within(await log()).findByRole('link', { name: 'Spool #3' }))
+      const old = await getSpool(spoolId(3))
+      let release = () => {}
+      const held = new Promise<void>((resolve) => (release = resolve))
+      let answered = false
+      server.use(
+        http.get(
+          '/api/v1/filament/spools/:id',
+          async () => {
+            await held
+            answered = true
+            return HttpResponse.json(old)
+          },
+          { once: true },
+        ),
+      )
+      await user.click(await screen.findByRole('link', { name: 'Back to Scan' }))
+      await user.click(within(await log()).getByRole('button', { name: /^Details of Spool #3/ }))
+      const card = await screen.findByRole('region', { name: 'Spool #3' })
+      await user.type(await screen.findByLabelText('Gross weight (g)'), '1050')
+      await user.click(screen.getByRole('button', { name: 'Save weight' }))
+      expect(await within(card).findByText('800 g left')).toBeInTheDocument()
+      release()
+      await waitFor(() => expect(answered).toBe(true))
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(within(card).getByText('800 g left')).toBeInTheDocument()
     })
 
     it('brings the card into view from "Details", and from the row of a new tag', async () => {

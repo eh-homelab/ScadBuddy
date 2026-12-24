@@ -2,8 +2,10 @@ import { useEffect, useSyncExternalStore } from 'react'
 import { api } from '../api/client'
 import { disableWebPush } from '../agent/webPush'
 import type { AuthSessionView } from '../api/types'
+import { forgetScanLog } from '../components/filament/scan/scanLog'
 import { isEmbedded, openExternal } from './embed'
 import { clearSignedOut, noteSignedOut, resetSignedOut, setEnforced } from './signedOut'
+import { forgetSwaps } from './swapLog'
 
 // #4975 — signing in (spec 2026-11-01 §5.1, §6.2). In a top-level tab the page navigates to
 // the login; inside Bambuddy's frame it opens a popup, which the sandbox lets escape, and
@@ -176,6 +178,9 @@ export async function signOut(): Promise<void> {
   // #815: while the session still stands, so the agent takes the DELETE as this person's.
   await disableWebPush()
   const { end_session_url: next } = await api.logout()
+  // #11551: the Scan and Swap pages' logs outlive their page, but not the person.
+  forgetScanLog()
+  forgetSwaps()
   await refreshAuthSession()
   if (next) openExternal(next)
 }

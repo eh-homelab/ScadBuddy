@@ -17,6 +17,7 @@ export const keptSwaps = () => rows
 export const keepSwaps = (now: SwapRow[]) => {
   rows = now.slice(0, 50)
 }
-export const resetSwapLogForTests = () => {
+/** At a sign-out: the page is not loaded again, and the next person's list is their own. */
+export const forgetSwaps = () => {
   rows = []
 }

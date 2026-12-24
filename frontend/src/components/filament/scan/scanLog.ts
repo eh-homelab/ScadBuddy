@@ -37,7 +37,8 @@ export const keptScans = () => scans
 export const keepScans = (now: CodeScan[]) => {
   scans = now.slice(0, KEPT_MAX)
 }
-export const resetScanLogForTests = () => {
+/** At a sign-out: the page is not loaded again, and the next person's log is their own. */
+export const forgetScanLog = () => {
   reads = []
   scans = []
 }
