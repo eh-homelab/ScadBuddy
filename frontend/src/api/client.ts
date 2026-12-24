@@ -3824,13 +3824,13 @@ export const api = {
       body: JSON.stringify(changes),
     }),
 
-  /** The automatic Hindsight recall query's cap, in characters, served by the agent service. */
+  /** The automatic Hindsight recall: on or off, and its query's cap in characters. Served by the agent service. */
   getMemorySettings: () => request<MemorySettings>('/ai/settings/memory'),
 
-  putMemorySettings: (recallMaxQueryChars: number) =>
+  putMemorySettings: (changes: { recall_enabled?: boolean; recall_max_query_chars?: number }) =>
     request<MemorySettings>('/ai/settings/memory', {
       method: 'PUT',
-      body: JSON.stringify({ recall_max_query_chars: recallMaxQueryChars }),
+      body: JSON.stringify(changes),
     }),
 
   /** #815 — the push services the agent may send Web Push to. */

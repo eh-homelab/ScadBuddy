@@ -1,9 +1,9 @@
-import { FleetContinueTimeoutError, FleetContinueTooSoonError, FleetUnknownTargetError, continueFleet, type FleetSession } from '../../api/fleet'
+import { FleetContinueTimeoutError, FleetContinueTooSoonError, FleetUnknownTargetError, continueFleet, type FleetHost, type FleetSession } from '../../api/fleet'
 import { refreshSession, setSessionArchived, type ArchiveMark, type ArchivePush, type EndedSession } from '../../api/fleetArchive'
 import { sendFleetText, type FleetTmux, type TmuxCommand } from '../../api/fleetTmux'
 import { ApiError } from '../../api/client'
 import { isLive } from './fleetView'
-import { sessionState, sessionTitle, terminalAccess } from './sessionList'
+import { sessionState, sessionTitle, terminalAccess, typeHosts } from './sessionList'
 
 /**
  * #11536 — the Fleet page's bulk actions, apart from the page so they test alone: which of the ticked
@@ -50,6 +50,8 @@ export interface BulkPlan {
   waiting: string[]
 }
 
+const place = (host: FleetHost) => ({ machineId: host.machine.id, hostname: host.machine.hostname })
+
 /** What an action does with one row: the machines it goes to, or why it does not. */
 function reach(action: BulkAction, row: BulkRow, tmux: FleetTmux | undefined): { machineId: string; hostname: string }[] | string {
   if (row.ended) {
@@ -59,10 +61,9 @@ function reach(action: BulkAction, row: BulkRow, tmux: FleetTmux | undefined): {
     return 'Ended'
   }
   const session = row.running
-  const hosts = session.hosts.map((host) => ({ machineId: host.machine.id, hostname: host.machine.hostname }))
   switch (action) {
     case 'refresh':
-      return hosts
+      return session.hosts.map(place)
     case 'archive':
       return 'Not ended'
     case 'continue':
@@ -71,7 +72,7 @@ function reach(action: BulkAction, row: BulkRow, tmux: FleetTmux | undefined): {
       const terminal = terminalAccess(session, tmux)
       if (!terminal) return tmux ? 'Typing is off in Settings' : 'Terminals not read'
       if (!terminal.open) return terminal.short
-      return hosts.filter(({ machineId }) => tmux!.commandable.includes(machineId) && tmux!.panes.some((pane) => pane.session_id === session.session_id && pane.machine_id === machineId))
+      return typeHosts(session, tmux).map(place)
     }
   }
 }

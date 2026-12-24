@@ -88,7 +88,7 @@ const SYNC_ROWS: Record<SyncKind, { label: string; help: string }> = {
   },
   weights: {
     label: 'Weights',
-    help: 'Weight readings, scale weighings, dryings and the weight lock of spools ScadBuddy already tracks. A new spool still gets its first Bambuddy weight reading.',
+    help: 'Weight readings, scale weighings, dryings and the weight lock of spools ScadBuddy already tracks. A new spool still gets its first Bambuddy weight reading. In any direction, the grams Bambuddy counts for each print come off the linked spool, unless spools and weights are both off.',
   },
   tags: {
     label: 'Tags',

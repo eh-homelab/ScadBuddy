@@ -343,9 +343,11 @@ minutes of each other. It runs with the area `unknown-trays` and `SCADBUDDY_TEMP
   again after a wait that doubles, up to `eventrules.MaxBackoff`.
 - **The workflow** `event_rules.window` (`workflow.go`) keeps the events of the rule's window,
   drops one it had by its `seq`, and runs the activity `event_rules.match` after each signal. It
-  ends when no event came for a window's length.
+  ends when no event came for a window's length, after one more look when the last one failed.
 - **The activity** saves the rule's new matches in `event_offers`, writes which offers stand, and
-  publishes `needs_you.changed` of the rule's source when those changed. Without Temporal nothing
+  publishes `needs_you.changed` of the rule's source when those changed. An offer that ends with no
+  event of the rule (it is older than `Keep`) publishes nothing: the list leaves it out, and an open
+  page drops it at its fallback read (`frontend/src/lib/followedRead.ts`). Without Temporal nothing
   new is matched.
 - **A new rule** is an `eventrules.Rule` in `main.go`'s `rules`, a package that gives it, and a
   route that lists its offers (`Offers.List`, `Offers.Dismiss`).
@@ -928,7 +930,7 @@ fleetd sends it every `--interval`; it also clears expired sends' texts, "tmux c
 
 A person chooses the login a fleet machine uses (#11537) and locks the machine to it, so that no
 rotation moves it (#11538), with `PUT /api/v1/fleet/machines/{machine_id}/login {credential_id?,
-locked?}` (at least one; class `person`, `internal/secrets/fleet_machine_login.go`, migration
+locked?, lock_to?}` (at least one; class `person`, `internal/secrets/fleet_machine_login.go`, migration
 `20261224T1433Z_fleet_machine_logins.sql`, one row per machine that a person set something for). It
 is guarded as the rescan is: the person whose token registered the machine, or every person while the
 setting `fleet_login_any_machine` (Settings › System › Administration; off by default) is on, else
@@ -937,12 +939,21 @@ with it is not set: 404 `unknown-credential`, 409 `login-disabled`, `login-cooli
 `credential-sealed` or `machine-bound` (captured on another machine). It writes the audits
 `fleet.choose-login`, `fleet.lock-machine` and `fleet.unlock-machine`. `GET
 /api/v1/fleet/machine-logins` (class `person`) answers `{machines, logins}`: each machine's `allowed`,
-`locked`, last `choice` and what each config dir `holds`, and the pool's fleet logins with their
+`locked`, `lock_to`, last `choice` and what each config dir `holds`, and the pool's fleet logins with their
 `state` (`ready`, `cooling_down`, `disabled`, `sealed`), `recovers_at` and `only_machine_id`, never a
 secret or an email.
 
+**A set** (#11548, migration `20261224T1540Z_fleet_machine_login_sets.sql`): `lock_to` names the logins
+that a locked machine still rotates among, at most 100. With none (`[]`) no rotation moves it. A request
+with no `lock_to` keeps the set, an unlock ends it, and a set for a machine that is not locked is 422.
+A login that is disabled or at its limit may be in it, for later; one captured on another machine is 409
+`machine-bound`, and an unknown one 404 `unknown-credential`. A login chosen for the machine that is
+outside its set is 409 `login-outside-lock`: send the choice and the new set together. `POST /leases`
+picks only from the set, by the pool's order, and answers `locked: true` with the set's first
+`recovers_at` when none of it is usable.
+
 **A choice** is a number on the machine's row, as a rescan is. fleetd reads it with its rescan poll
-(`login: {locked, seq, chosen}`, `chosen` null once it ran), asks `POST /leases` with `chosen` for each
+(`login: {locked, lock_to, seq, chosen}`, `chosen` null once it ran), asks `POST /leases` with `chosen` for each
 config dir, and records what came of it with `POST …/fleet-rotator/machines/{machine_id}/login-choice
 {seq, results: [{config_dir, result}]}`: `moved`, `already`, `not-in-pool`, `unusable`, `no-rotate` or
 `failed`. A `seq` already recorded, or one that a later choice replaced, changes nothing; one past the
@@ -2490,6 +2501,10 @@ native library (`settings` row `library_backend`, else `SCADBUDDY_LIBRARY_BACKEN
 each request). On any other backend it answers 409 `library_not_native`, and a client uses
 Python's name-only `GET /api/v1/print/library/search`, as it does on the 404 with no reason
 of a deployment without the area. Bambuddy's library keeps that name-only search.
+
+Core's connections run with `jit=off` (`main.go` `configurePool`, #11571): the search's estimated
+cost is far above Postgres' `jit_above_cost`, so each search was compiled for longer than it
+ran, and a compile does not stop when the browser drops the request.
 
 | Parameter | What |
 |---|---|

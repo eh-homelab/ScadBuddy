@@ -108,6 +108,14 @@ export function terminalAccess(session: FleetSession, tmux: FleetTmux | undefine
   return { open: true }
 }
 
+/** The machines where "Type" reaches the session: it is in a tmux pane there, the person may command the machine, and typing is on. */
+export function typeHosts(session: FleetSession, tmux: FleetTmux | undefined): FleetHost[] {
+  if (!tmux?.send) return []
+  return session.hosts.filter(
+    (host) => tmux.commandable.includes(host.machine.id) && tmux.panes.some((pane) => pane.session_id === session.session_id && pane.machine_id === host.machine.id),
+  )
+}
+
 /** Why a piped session has no terminal, on the list and on the session's page. */
 export const PIPED_WHY =
   'Another program runs it, such as a Remote Control server or the Agent SDK, so it has no terminal to show or to bring into tmux.'

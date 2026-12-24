@@ -70,12 +70,13 @@ export const KIND_TEXT: Record<SpoolEvent['kind'], string> = {
 }
 
 /**
- * What one event is called: its `KIND_TEXT`, but "Sent to Bambuddy" for the `synced_from_bb`
- * event the push books of its own write (`data.pushed`, `bb_sync_results.py`).
+ * What one event is called: `fallback`, a page's own name for the kind, else its `KIND_TEXT`.
+ * A `synced_from_bb` event always says which way it went: "Sent to Bambuddy" for the one the
+ * push books of its own write (`data.pushed`, `bb_sync_results.py`).
  */
-export function eventTitle(event: Pick<SpoolEvent, 'kind' | 'data'>): string {
-  if (event.kind === 'synced_from_bb' && (event.data as { pushed?: unknown }).pushed === true) return 'Sent to Bambuddy'
-  return KIND_TEXT[event.kind] ?? event.kind.replace(/_/g, ' ')
+export function eventTitle(event: Pick<SpoolEvent, 'kind' | 'data'>, fallback?: string): string {
+  if (event.kind === 'synced_from_bb') return (event.data as { pushed?: unknown }).pushed === true ? 'Sent to Bambuddy' : KIND_TEXT.synced_from_bb
+  return fallback ?? KIND_TEXT[event.kind] ?? event.kind.replace(/_/g, ' ')
 }
 
 /** The names of the fields an `edited` event can change, as the spool page labels them. */
