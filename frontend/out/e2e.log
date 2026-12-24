@@ -1,0 +1,35 @@
+
+Running 2 tests using 2 workers
+
+  ✓  2 [chromium] › e2e/camera-live.spec.ts:166:3 › full screen and zoom on a camera (#11644) › the page keeps the wheel until the picture is zoomed, and full screen keeps the stream and the zoom (2.6s)
+  ✘  1 [chromium] › e2e/camera-live.spec.ts:202:3 › full screen and zoom on a camera (#11644) › a History row's camera covers Bambuddy's frame, above the rows around it, and zooms there (15.6s)
+
+
+  1) [chromium] › e2e/camera-live.spec.ts:202:3 › full screen and zoom on a camera (#11644) › a History row's camera covers Bambuddy's frame, above the rows around it, and zooms there 
+
+    Error: expect(locator).toBeVisible() failed
+
+    Locator: locator('iframe').contentFrame().getByRole('group', { name: 'Camera of 3DP-77A-114' }).first()
+    Expected: visible
+    Timeout: 15000ms
+    Error: element(s) not found
+
+    Call log:
+      - Expect "toBeVisible" locator('iframe').contentFrame().getByRole('group', { name: 'Camera of 3DP-77A-114' }).first() with timeout 15000ms
+      - waiting for locator('iframe').contentFrame().getByRole('group', { name: 'Camera of 3DP-77A-114' }).first()
+
+
+      204 |     const frame = await bambuddyFrame(page, baseURL, '/history')
+      205 |     const player = frame.getByRole('group', { name: 'Camera of 3DP-77A-114' }).first()
+    > 206 |     await expect(player).toBeVisible({ timeout: 15_000 })
+          |                          ^
+      207 |     await expect(player.getByRole('button', { name: 'Zoom in' })).toHaveCount(0)
+      208 |
+      209 |     await player.getByRole('button', { name: 'Full screen', exact: true }).click()
+        at /home/runner/work/ScadBuddy/ScadBuddy/frontend/e2e/camera-live.spec.ts:206:26
+
+    Error Context: test-results/camera-live-full-screen-an-012e3-s-around-it-and-zooms-there-chromium/error-context.md
+
+  1 failed
+    [chromium] › e2e/camera-live.spec.ts:202:3 › full screen and zoom on a camera (#11644) › a History row's camera covers Bambuddy's frame, above the rows around it, and zooms there 
+  1 passed (16.4s)

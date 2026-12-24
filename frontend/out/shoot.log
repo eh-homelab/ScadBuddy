@@ -1,0 +1,5 @@
+PROBLEMS
+history-phone: locator.waitFor: Timeout 20000ms exceeded.
+Call log:
+  - waiting for getByRole('group', { name: 'Camera of 3DP-77A-114' }).first() to be visible
+
