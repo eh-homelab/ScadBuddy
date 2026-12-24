@@ -69,7 +69,11 @@ test('the fleet page chooses and locks a machine’s login', async ({ page }) =>
   await row.getByRole('button', { name: 'Login on newoldboy' }).click()
   const dialog = page.getByRole('dialog', { name: 'Login on newoldboy' })
   await dialog.getByRole('combobox', { name: 'Login' }).click()
-  await expect(page.getByRole('option', { name: /^Team/ })).toBeDisabled()
+  // #11623 — a login at its usage limit can be picked, with a note on what follows.
+  await page.getByRole('option', { name: /^Team/ }).click()
+  await expect(dialog.getByRole('note').filter({ hasText: 'This login is at its usage limit' })).toBeVisible()
+  expect(await dialog.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0)
+  await dialog.getByRole('combobox', { name: 'Login' }).click()
   await page.getByRole('option', { name: /^Weekend/ }).click()
   await dialog.getByRole('switch', { name: 'Lock this machine to its login' }).click()
   await dialog.getByRole('checkbox', { name: /Spare/ }).click()
