@@ -260,7 +260,13 @@ func TestAMachineLockedToASetRotatesOnlyAmongIt(t *testing.T) {
 	// At the limit it takes the one of the set, though another is next by priority.
 	cool(first, "2099-01-02T00:00:00Z")
 	replacing := map[string]any{"credential_id": first, "lease_epoch": epoch}
+	// Nor the one outside the set that core gave it before, in an answer that never arrived.
+	l.sql(`UPDATE ai_credentials SET leased_to = $2, lease_dir = $3, leased_at = now(),
+		lease_expires_at = now() + interval '1 hour' WHERE id = $1`, second, machineID, homeDir)
 	moved := l.asks(200, map[string]any{"replacing": replacing})
+	// Asked again, it is answered the one of the set, not another.
+	expect(t, leaseOf(t, l.asks(200, map[string]any{"replacing": replacing}))["credential"].(map[string]any)["id"], third)
+	expect(t, l.audits("fleet.release"), 1)
 	expect(t, []any{leaseOf(t, moved)["credential"].(map[string]any)["id"], moved.body["locked"]}, []any{third, false})
 	l.rotator("DELETE", "/leases/"+first+"?machine_id="+machineID+"&lease_epoch="+jsonNumber(epoch.(float64)), "", 200)
 

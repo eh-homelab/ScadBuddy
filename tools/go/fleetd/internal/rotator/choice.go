@@ -95,7 +95,7 @@ func (r *Rotator) hear(ctx context.Context, core RescanCore, say *LoginSay) {
 			r.Step(ctx, r.rows)
 		})
 	}
-	if say.Locked && !r.locked && !among {
+	if say.Locked && len(say.LockTo) == 0 && (!r.locked || len(r.lockTo) > 0) {
 		slog.Info("fleetd: a person locked this machine to its login: core gives it no other")
 	}
 	r.locked, r.lockTo = say.Locked, say.LockTo

@@ -79,7 +79,7 @@ export function MachineLoginControl({ machine, logins, onChanged }: { machine: M
   const known = (id: string) => logins.logins.some((login) => login.id === id)
   const set = locked ? lockSet(on, ticked.filter(known)).filter(known) : []
   const lock = locked !== machine.locked
-  const reset = locked && !sameSet(set, machine.lock_to)
+  const reset = locked && !sameSet(set, machine.lock_to.filter(known))
   const sharedWith = picked ? otherUsers(picked, machine, logins.machines) : []
   // The other logins this machine could rotate to: not one captured on another machine.
   const others = logins.logins.filter((login) => !on.includes(login.id) && (!login.only_machine_id || login.only_machine_id === machine.machine_id))
