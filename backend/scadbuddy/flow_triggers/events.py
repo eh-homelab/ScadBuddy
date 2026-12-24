@@ -72,12 +72,15 @@ class TriggerEvent(NamedTuple):
 def _registered(event: AnyEvent) -> TriggerEvent | None:
     """An event of a registered kind with ``facts`` (spec 2026-12-14 §3.5): an opaque one's
     payload, or a typed one's fields, less the envelope. None for an unregistered kind, a
-    payload that does not read, or a ``requires_match`` fact whose value no trigger may
-    match."""
+    payload that does not read, a storefront visitor's write, or a ``requires_match`` fact
+    whose value no trigger may match."""
     spec = event_kinds().get(event.kind)
     if spec is None or spec.facts is None:
         return None
     payload = event.payload if isinstance(event, OpaqueEvent) else event.model_dump(mode="json")
+    if payload.get("visitor") is True:
+        # A storefront visitor's request wrote it (#5282): a visitor never starts the owner's flows.
+        return None
     body = {name: value for name, value in payload.items() if name not in ENVELOPE_KEYS}
     try:
         facts = spec.facts.model_validate(body).model_dump(mode="json")

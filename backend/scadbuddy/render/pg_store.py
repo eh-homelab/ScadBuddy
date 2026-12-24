@@ -92,6 +92,10 @@ def migrate(conn: Connection[Any], migrations: tuple[Migration, ...] = MIGRATION
     applied: list[str] = []
     with conn.transaction():
         conn.execute("SELECT pg_advisory_xact_lock(%s)", (MIGRATION_LOCK,))
+        # Every file runs in this one transaction. A deferred trigger that a file's write
+        # leaves pending (`scadbuddy_row_event`, needs you) would refuse a later ALTER TABLE
+        # of its table, so each fires with its statement here.
+        conn.execute("SET CONSTRAINTS ALL IMMEDIATE")
         _ensure_ledger(conn)
         ids = conn.cursor(row_factory=tuple_row).execute("SELECT id FROM scadbuddy_migrations")
         done = {row[0] for row in ids}

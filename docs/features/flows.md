@@ -552,8 +552,12 @@ Design: [event kind registry](../superpowers/specs/2026-12-14-event-kind-registr
 An event trigger names a kind. Each feature registers its kinds as `EVENT_KINDS` in its own
 `event_kinds.py`: `backend/scadbuddy/flow_triggers/event_kinds.py` for `render.finished`,
 `model.changed`, `print.finished`, `print.failed`, `order.changed`, `order_item.changed`,
-`print.blocked` and `print.unblocked`, and `backend/scadbuddy/filament/event_kinds.py` for
-`spool.changed`, `spool_type.changed` and `price_settings.changed`. The registry
+`print.blocked` and `print.unblocked`, `backend/scadbuddy/filament/event_kinds.py` for
+`spool.changed`, `spool_type.changed` and `price_settings.changed`, and
+`backend/scadbuddy/orders/event_kinds.py` for `customer.changed`. The event library
+(`backend/scadbuddy/core/event_library.py`,
+[spec](../superpowers/specs/2026-12-24-event-library-design.md)) lists every kind on the bus,
+those that no flow starts on too, with its area and what it means. The registry
 (`backend/scadbuddy/core/event_kinds.py`: `EventKindSpec`, `event_kinds()`, `SUBJECT_KINDS`,
 `catalog()`) holds, for each kind, its label, its facts model, the subjects a trigger may
 narrow to, the facts `match` may name with their values, and the facts a trigger must match
@@ -588,6 +592,13 @@ with its tools.
   fires only triggers with no subject.
 - `price_settings.changed` (fact `name`; no subject): `match` may name `name`, one of
   `filament/event_kinds.py` `PRICE_SETTING_NAMES`.
+
+**Row events (#11613).** `customer.changed` (facts `customer_id`, `action`, `changed`; subject
+`customer`) is raised by the Postgres trigger function `scadbuddy_row_event` in the writer's
+transaction. `action` is `created`, `updated`, `archived`, `restored` or `deleted`, and `match`
+may name it. `changed` names an update's columns, or the part of the customer that changed
+(`contacts`, `addresses`), never a value. A payload with `visitor: true` was written by a
+storefront visitor's request and fires no trigger.
 
 **When each kind fires.**
 

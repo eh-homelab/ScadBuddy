@@ -404,6 +404,8 @@ def _customer(conn: Conn, address: str) -> str:
     ).fetchall()
     if len(found) == 1:
         return str(found[0]["id"])
+    # The new customer's event says a visitor made it, so no flow starts on it (#5282).
+    conn.execute("SELECT set_config('scadbuddy.visitor', '1', true)")
     made = conn.execute(
         "INSERT INTO customers (display_name) VALUES (%s) RETURNING id", (address,)
     ).fetchone()

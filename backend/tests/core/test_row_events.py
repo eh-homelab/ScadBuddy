@@ -1,0 +1,123 @@
+"""`scadbuddy_row_event` (#11613): a row's change is an event in the writer's transaction."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import pytest
+
+from scadbuddy.core.events import OpaqueEvent, decode_event
+from scadbuddy.flow_triggers.events import trigger_event
+from tests.conftest import PgPool
+
+pytestmark = pytest.mark.requires_postgres
+
+
+def _seq(pool: PgPool) -> int:
+    with pool.connection() as conn:
+        row = conn.execute("SELECT coalesce(max(seq), 0) AS n FROM events").fetchone()
+    assert row is not None
+    return int(row["n"])
+
+
+def _after(pool: PgPool, seq: int) -> list[dict[str, Any]]:
+    with pool.connection() as conn:
+        rows = conn.execute(
+            "SELECT payload FROM events WHERE seq > %s ORDER BY seq", (seq,)
+        ).fetchall()
+    return [r["payload"] for r in rows]
+
+
+def _said(payloads: list[dict[str, Any]]) -> list[tuple[str, str, list[str]]]:
+    return [(p["customer_id"], p["action"], p["changed"]) for p in payloads]
+
+
+def _customer(pool: PgPool, customer_id: str) -> None:
+    with pool.connection() as conn:
+        conn.execute("INSERT INTO customers (id, display_name) VALUES (%s, 'Ada')", (customer_id,))
+
+
+CONTACT = (
+    "INSERT INTO customer_contacts (customer_id, kind, value, position)"
+    " VALUES (%s, 'phone', %s, %s)"
+)
+
+
+def test_a_new_row_is_one_event_with_its_parts(pg_pool: PgPool) -> None:
+    before = _seq(pg_pool)
+    with pg_pool.connection() as conn, conn.transaction():
+        conn.execute("INSERT INTO customers (id, display_name) VALUES ('c1', 'Ada')")
+        conn.execute(CONTACT, ("c1", "1", 0))
+        conn.execute("UPDATE customers SET updated_at = now() + interval '1 s' WHERE id = 'c1'")
+    (event,) = _after(pg_pool, before)
+    assert event["kind"] == "customer.changed"
+    assert _said([event]) == [("c1", "created", [])]
+    assert event["retention_seconds"] == 30 * 86400
+
+
+def test_a_rolled_back_change_raises_nothing(pg_pool: PgPool) -> None:
+    before = _seq(pg_pool)
+    with pg_pool.connection() as conn, conn.transaction(force_rollback=True):
+        conn.execute("INSERT INTO customers (id, display_name) VALUES ('c1', 'Ada')")
+    assert _after(pg_pool, before) == []
+
+
+def test_an_update_names_its_columns_and_no_value(pg_pool: PgPool) -> None:
+    _customer(pg_pool, "c1")
+    before = _seq(pg_pool)
+    with pg_pool.connection() as conn:
+        conn.execute("UPDATE customers SET notes = 'call after six', company = 'X'")
+        conn.execute("UPDATE customers SET notes = notes, updated_at = now()")
+        conn.execute("UPDATE customers SET archived_at = now()")
+        conn.execute("UPDATE customers SET archived_at = NULL")
+        conn.execute("DELETE FROM customers")
+    events = _after(pg_pool, before)
+    assert _said(events) == [
+        ("c1", "updated", ["company", "notes"]),
+        ("c1", "archived", ["archived_at"]),
+        ("c1", "restored", ["archived_at"]),
+        ("c1", "deleted", []),
+    ]
+    assert "call after six" not in str(events)
+
+
+def test_a_part_tells_of_its_row_once_in_a_transaction(pg_pool: PgPool) -> None:
+    _customer(pg_pool, "c1")
+    _customer(pg_pool, "c2")
+    before = _seq(pg_pool)
+    with pg_pool.connection() as conn, conn.transaction():
+        for position in range(3):
+            conn.execute(CONTACT, ("c1", str(position), position))
+        conn.execute(CONTACT, ("c2", "9", 0))
+    assert _said(_after(pg_pool, before)) == [
+        ("c1", "updated", ["contacts"]),
+        ("c2", "updated", ["contacts"]),
+    ]
+    before = _seq(pg_pool)
+    with pg_pool.connection() as conn:
+        conn.execute("DELETE FROM customers WHERE id = 'c1'")
+    assert _said(_after(pg_pool, before)) == [("c1", "deleted", [])]
+
+
+def test_a_flow_can_start_on_it_but_not_on_a_visitors_write(pg_pool: PgPool) -> None:
+    before = _seq(pg_pool)
+    _customer(pg_pool, "c1")
+    with pg_pool.connection() as conn, conn.transaction():
+        conn.execute("SELECT set_config('scadbuddy.visitor', '1', true)")
+        conn.execute("INSERT INTO customers (id, display_name) VALUES ('c2', 'Bo')")
+    _customer(pg_pool, "c3")
+    mine, visitors, next_one = _after(pg_pool, before)
+    found = trigger_event(_decoded(mine))
+    assert found is not None
+    assert found.subjects == {"customer": "c1"}
+    assert found.facts["action"] == "created"
+    assert visitors["visitor"] is True
+    assert trigger_event(_decoded(visitors)) is None
+    assert "visitor" not in next_one, "the mark ends with its transaction"
+
+
+def _decoded(payload: dict[str, Any]) -> OpaqueEvent:
+    event = decode_event(json.dumps(payload))
+    assert isinstance(event, OpaqueEvent)
+    return event

@@ -2,6 +2,7 @@
 
 These notes cover `backend/`; paths are repo-relative; the root CLAUDE.md has the repo-wide rules (migrations, CI, PR conventions, OpenSCAD facts).
 
+- Events: a table that a migration adds is listed in `tests/core/event_coverage.py`, under the event kind that announces it or the reason it needs none; `tests/core/test_event_library.py` fails until it is. Raise one with the trigger function `scadbuddy_row_event` and a `row_event` entry in the feature's `event_kinds.py` (docs/superpowers/specs/2026-12-24-event-library-design.md, "Add an event").
 - Migrations: see root "Migrations (#491)". Generated API files: see root "Generated API files".
 - Real `openscad` only in the image, and the verified OpenSCAD facts: root "Verified OpenSCAD facts".
 - The frontend side of orders and activity: frontend/CLAUDE.md. The agent's side (tools): agent/CLAUDE.md.
