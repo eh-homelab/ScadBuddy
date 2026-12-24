@@ -47,7 +47,7 @@ type unsentCount struct {
 	Held      int64  `json:"held"`
 }
 
-// UnsentRoutes are fleetd's side of the counts, for the machine's own token or proof:
+// UnsentRoutes are fleetd's side of the counts, for the machine's own token:
 //
 //	GET …/fleet-rotator/machines/{machine_id}/unsent-files?after=<session id>&limit=<n>
 //	PUT …/fleet-rotator/machines/{machine_id}/unsent-files {sessions: [{session_id, files, unsent, held}], done}

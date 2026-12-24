@@ -85,6 +85,73 @@ async def test_print_video_waits_the_tail_then_produces_the_video() -> None:
     assert result == {"outcome": "produced", "recording_id": RECORDING, "video_to": "t"}
 
 
+def _failing(answers: list[Any], calls: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Host functions for a produced video's event; each tool call takes the next of
+    ``answers``, and an exception among them is raised."""
+    left = list(answers)
+
+    async def bus_event() -> dict[str, Any]:
+        return {"kind": "print.video.produced", "facts": {"recording_id": RECORDING}}
+
+    async def sleep(seconds: float) -> None:
+        calls.append(("sleep", seconds))
+
+    async def tool(name: str, args: dict[str, Any]) -> str:
+        calls.append((name, args))
+        answer = left.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return tool_answer(name, answer)
+
+    return {"bus_event": bus_event, "sleep": sleep, "tool": tool}
+
+
+LOST = "ToolFailedError: print_timelapse_make may have run: the agent replica that took it stopped"
+
+
+async def test_a_camera_flow_asks_again_for_a_call_that_was_lost() -> None:
+    """An agent replica stops at each deploy; the call it took is safe to repeat (#11657)."""
+    calls: list[tuple[str, Any]] = []
+    done = {"id": RECORDING, "timelapse_status": "done"}
+    lookup = _failing([Exception(LOST), Exception(LOST), {"id": RECORDING}, done], calls)
+    async with pydantic_monty.AsyncMonty() as pool, pool.checkout() as session:
+        result = await session.feed_run(
+            builtin_flows.print_timelapse_flow().script, external_lookup=cast(Any, lookup)
+        )
+    make = ("print_timelapse_make", {"recording_id": RECORDING})
+    assert calls == [
+        make,
+        ("sleep", builtin_flows.ASK_AGAIN_S[0]),
+        make,
+        ("sleep", builtin_flows.ASK_AGAIN_S[1]),
+        make,
+        ("sleep", builtin_flows.TIMELAPSE_POLL_S),
+        ("get_print_recording", {"recording_id": RECORDING}),
+    ]
+    assert result == {"outcome": "done", "recording_id": RECORDING}
+
+
+@pytest.mark.parametrize(
+    ("failures", "asked"),
+    [
+        (["ToolFailedError: make the timelapse failed (HTTP 422, no_layers)"], 1),
+        ([LOST] * (len(builtin_flows.ASK_AGAIN_S) + 1), len(builtin_flows.ASK_AGAIN_S) + 1),
+    ],
+    ids=["refused", "lost every time"],
+)
+async def test_a_camera_flow_fails_on_a_refusal_or_when_every_call_is_lost(
+    failures: list[str], asked: int
+) -> None:
+    calls: list[tuple[str, Any]] = []
+    lookup = _failing([Exception(text) for text in failures], calls)
+    async with pydantic_monty.AsyncMonty() as pool, pool.checkout() as session:
+        with pytest.raises(pydantic_monty.MontyRuntimeError, match=r"ToolFailedError"):
+            await session.feed_run(
+                builtin_flows.print_timelapse_flow().script, external_lookup=cast(Any, lookup)
+            )
+    assert [name for name, _ in calls].count("print_timelapse_make") == asked
+
+
 async def test_print_video_ends_quietly_without_a_recording_event() -> None:
     result, calls = await _print_video_in_monty(None, {})
     assert result == {"outcome": "no_recording"}

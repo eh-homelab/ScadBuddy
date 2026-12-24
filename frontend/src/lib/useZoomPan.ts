@@ -45,8 +45,8 @@ export interface ZoomPan {
   pan: (dx: number, dy: number) => void
   /** Holds the offset in bounds again, once the picture's own size is known or changes. */
   refit: () => void
-  /** Whether the last press was a drag or a pinch, whose click is no click on the picture. */
-  dragged: () => boolean
+  /** The last press: a drag's or a pinch's click is no click on the picture. */
+  pressed: () => { dragged: boolean; touch: boolean }
   /** For the box, the element `boxRef` names. */
   handlers: {
     onPointerDown: (event: ReactPointerEvent<HTMLElement>) => void
@@ -71,7 +71,7 @@ export function useZoomPan(boxRef: RefObject<HTMLElement | null>, { ratio, inPag
   const latest = useRef<ZoomView>(FIT)
   const pointers = useRef(new Map<number, Point>())
   const pinch = useRef<{ distance: number; mid: Point } | null>(null)
-  const press = useRef<{ from: Point; dragged: boolean }>({ from: { x: 0, y: 0 }, dragged: false })
+  const press = useRef({ from: { x: 0, y: 0 }, dragged: false, touch: false })
   const tap = useRef<{ at: number; where: Point } | null>(null)
   const doubleTapped = useRef(0)
   const readRatio = useRef(ratio)
@@ -119,7 +119,7 @@ export function useZoomPan(boxRef: RefObject<HTMLElement | null>, { ratio, inPag
       void change((current, size) => boundedView({ ...current, x: current.x + dx, y: current.y + dy }, size)),
     [change],
   )
-  const dragged = useCallback(() => press.current.dragged, [])
+  const pressed = useCallback(() => ({ dragged: press.current.dragged, touch: press.current.touch }), [])
 
   useEffect(() => {
     if (!enabled) reset()
@@ -192,7 +192,7 @@ export function useZoomPan(boxRef: RefObject<HTMLElement | null>, { ratio, inPag
         if (!enabled || (event.pointerType === 'mouse' && event.button !== 0)) return
         event.currentTarget.setPointerCapture?.(event.pointerId)
         const at = { x: event.clientX, y: event.clientY }
-        if (pointers.current.size === 0) press.current = { from: at, dragged: false }
+        if (pointers.current.size === 0) press.current = { from: at, dragged: false, touch: event.pointerType === 'touch' }
         else press.current.dragged = true
         pointers.current.set(event.pointerId, at)
         pinch.current = spread()
@@ -258,7 +258,7 @@ export function useZoomPan(boxRef: RefObject<HTMLElement | null>, { ratio, inPag
     reset,
     pan,
     refit,
-    dragged,
+    pressed,
     handlers,
     touchAction: !enabled ? undefined : inPage && !zoomed ? 'pan-x pan-y' : 'none',
     transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})`,

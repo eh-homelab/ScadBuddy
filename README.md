@@ -902,7 +902,7 @@ database (render, print, projects and the agent, #5299 step 12):
 | Proof | On the caller | On the API |
 |---|---|---|
 | Kubernetes | `SCADBUDDY_SERVICE_TOKEN_FILE`: a projected ServiceAccount token, audience `scadbuddy`, from a projected volume (not `subPath`) | `SCADBUDDY_SERVICE_ACCOUNT_NAMESPACE` (e.g. `bambuddy`); the API asks the apiserver with a TokenReview, with its own token, and reads the cluster's issuer discovery and JWKS. The API needs two roles: `system:auth-delegator` (TokenReview) and `system:service-account-issuer-discovery` (the discovery and the JWKS). A default ClusterRoleBinding [gives the second to every ServiceAccount](https://kubernetes.io/docs/tasks/configure-pod-container/configure-service-account/#service-account-issuer-discovery) (`system:serviceaccounts`); an explicit binding to the API's ServiceAccount (eh-homelab/clusters#3246) keeps the JWKS read from depending on that default |
-| Bootstrap (compose, a laptop) | `SCADBUDDY_SERVICE_BOOTSTRAP_FILE`: its random secret, at least 32 characters | `SCADBUDDY_SERVICE_BOOTSTRAP_DIR`: one file per caller, named after it (`render`, `print`, `projects`, `agent` …); the fleet's machine service has one per machine, `fleet-rotator.<machine>`, so one machine can be revoked alone; only the hashes are kept |
+| Bootstrap (compose, a laptop) | `SCADBUDDY_SERVICE_BOOTSTRAP_FILE`: its random secret, at least 32 characters | `SCADBUDDY_SERVICE_BOOTSTRAP_DIR`: one file per caller, named after it (`render`, `print`, `projects`, `agent` …); only the hashes are kept. A file named `fleet-rotator` or `fleet-rotator.<machine>` is skipped with a warning: a fleet machine uses an access token of scope `fleet`, and the GitHub secret worker its ServiceAccount |
 
 The API takes a proof only when its own variable is set. The ServiceAccounts it maps are
 `scadbuddy-render` (caller `render`), `scadbuddy-print`, `scadbuddy-projects`,
@@ -1764,7 +1764,7 @@ workers restart.
   `s3:ListBucket` on the bucket: without `ListBucket` a `HEAD` of a missing object is a
   403, which the backend surfaces as an error, not a miss
   ([S3's HeadObject permissions](https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadObject.html)).
-  Uploads above 64 MiB go as multipart ([S3's limits](https://docs.aws.amazon.com/AmazonS3/latest/userguide/qfacts.html)).
+  Uploads above 8 MiB go as multipart, in 8 MiB parts sent four at a time (`backend/scadbuddy/store/s3.py` `MULTIPART_THRESHOLD`, `PART_SIZE`, `PARTS_AT_ONCE`; [S3's limits](https://docs.aws.amazon.com/AmazonS3/latest/userguide/qfacts.html)).
   An object whose upload never got a row (a crash between the two) is removed by the
   blob sweep once it is older than `SCADBUDDY_JOB_TTL` (a day while it is 0, which keeps renders forever).
 

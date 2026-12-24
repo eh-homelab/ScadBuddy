@@ -276,7 +276,7 @@ func TestARotationIsRecordedAndChecked(t *testing.T) {
 	expect(t, []any{missing.status, missing.body["reason"]}, []any{404, "unknown-rotation"})
 }
 
-// A token or proof uses these routes for its own machines only.
+// A token uses these routes for its own machines only, and a service credential for none.
 func TestTheRoutesAreBoundToTheCallersMachine(t *testing.T) {
 	l := newLogins(t)
 	id := l.add(loginOf(accountA, "mine-AAAA"))
@@ -285,9 +285,11 @@ func TestTheRoutesAreBoundToTheCallersMachine(t *testing.T) {
 	expect(t, l.do("PUT", rotatorBase+"/machines/"+laptop, machineBody(), bearer(theirs)).status, 200)
 	epoch := leaseOf(t, l.lease())["lease_epoch"].(float64)
 	rotation := l.rotator("POST", "/rotations", object("machine_id", machineID, "reason", "rate_limit"), 201).body["id"].(string)
-	proof := rotatorCredential(l.api, "devbox")
+	worker := l.credential("fleet-rotator", "crud.fleet-rotator")
 
-	for who, token := range map[string]string{"another token": theirs, "a bootstrap proof": proof} {
+	for who, by := range map[string]struct{ token, reason string }{
+		"another token": {theirs, "machine-of-another-proof"}, "the in-cluster worker": {worker, "no-machine"},
+	} {
 		for name, c := range map[string]struct{ method, path, body string }{
 			"lease":     {"POST", "/leases", object("machine_id", machineID, "config_dir", homeDir)},
 			"write":     {"PUT", "/leases/" + id, `{"machine_id":"` + machineID + `","lease_epoch":` + jsonNumber(epoch) + `,"login":` + loginOf(accountA, "x-XXXX") + `}`},
@@ -296,8 +298,8 @@ func TestTheRoutesAreBoundToTheCallersMachine(t *testing.T) {
 			"rotation":  {"POST", "/rotations", object("machine_id", machineID, "reason", "x")},
 			"its check": {"PUT", "/rotations/" + rotation, object("sessions", []any{})},
 		} {
-			got := l.do(c.method, rotatorBase+c.path, c.body, bearer(token))
-			if got.status != 403 || got.body["reason"] != "machine-of-another-proof" {
+			got := l.do(c.method, rotatorBase+c.path, c.body, bearer(by.token))
+			if got.status != 403 || got.body["reason"] != by.reason {
 				t.Errorf("%s, %s: %d %s", who, name, got.status, got.raw)
 			}
 		}

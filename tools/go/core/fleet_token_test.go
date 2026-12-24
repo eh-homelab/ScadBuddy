@@ -6,8 +6,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -51,7 +49,7 @@ func TestAFleetTokenUsesEveryRotatorRoute(t *testing.T) {
 	if got := put("/machines/"+machineID, machineBody()); got.status != 200 {
 		t.Fatalf("PUT machine: %d %s", got.status, got.raw)
 	}
-	expect(t, a.count(`SELECT count(*) FROM fleet_machines WHERE token_id = '`+id+`' AND proof_name IS NULL`), 1)
+	expect(t, a.count(`SELECT count(*) FROM fleet_machines WHERE token_id = '`+id+`'`), 1)
 	// A second PUT from the same token refreshes the row.
 	if got := put("/machines/"+machineID, machineBody()); got.status != 200 {
 		t.Fatalf("PUT machine again: %d %s", got.status, got.raw)
@@ -125,7 +123,7 @@ func TestARevokedOrUnknownFleetTokenIsUnauthorized(t *testing.T) {
 }
 
 // One token is one machine: the token that registered a machine first owns it, and another
-// token, or a machine's bootstrap proof, cannot write it. Nor can that token write another's.
+// token cannot write it. Nor can that token write another's.
 func TestAMachineBelongsToItsToken(t *testing.T) {
 	g := newRegistry(t)
 	mine, _ := accessToken(g.api, "fleet")
@@ -138,30 +136,13 @@ func TestAMachineBelongsToItsToken(t *testing.T) {
 	expect(t, put("/machines/"+laptopID, machineBody(), theirs).status, 200)
 
 	stolen := object("hostname", "stolen", "os", "linux", "os_user", "u", "service_version", "1")
-	// The other token is the same person's and lives: machine-token-live. A proof never
-	// takes a token's machine: machine-of-another-proof.
-	for name, c := range map[string]struct{ token, reason string }{
-		"another token":     {theirs, "machine-token-live"},
-		"a bootstrap proof": {g.rotatorToken, "machine-of-another-proof"},
-	} {
-		token := c.token
-		got := put("/machines/"+machineID, stolen, token)
-		if got.status != 403 || got.body["reason"] != c.reason {
-			t.Errorf("%s takes the machine over: %d %s", name, got.status, got.raw)
-		}
-		got = put(onMachine+uuid(), sessionBody(), token)
-		if got.status != 403 || got.body["reason"] != "machine-of-another-proof" {
-			t.Errorf("%s writes the machine's session: %d %s", name, got.status, got.raw)
-		}
-	}
+	// The other token is the same person's, and the one that registered the machine lives.
+	got := put("/machines/"+machineID, stolen, theirs)
+	expect(t, []any{got.status, got.body["reason"]}, []any{403, "machine-token-live"})
+	got = put(onMachine+uuid(), sessionBody(), theirs)
+	expect(t, []any{got.status, got.body["reason"]}, []any{403, "machine-of-another-proof"})
 	expect(t, g.count(`SELECT count(*) FROM fleet_machines WHERE hostname = 'stolen'`), 0)
 	expect(t, g.count(`SELECT count(*) FROM fleet_session_hosts`), 0)
-
-	// A machine a proof registered is not a token's either.
-	g.write("/machines/"+strings.Repeat("2", 64), machineBody(), 200)
-	got := put("/machines/"+strings.Repeat("2", 64), stolen, mine)
-	expect(t, got.status, 403)
-	expect(t, got.body["reason"], "machine-of-a-proof")
 }
 
 // A machine moves to a new token only when its owner is dead: a token's machine to a new
@@ -187,7 +168,7 @@ func TestAMachineMovesToItsPersonsNewToken(t *testing.T) {
 			if got := put(fresh); got.status != 200 {
 				t.Fatalf("the new token: %d %s", got.status, got.raw)
 			}
-			expect(t, a.count(`SELECT count(*) FROM fleet_machines WHERE token_id = $1 AND proof_name IS NULL`, freshID), 1)
+			expect(t, a.count(`SELECT count(*) FROM fleet_machines WHERE token_id = $1`, freshID), 1)
 			if got := a.do("PUT", rotatorBase+onMachine+uuid(), sessionBody(), bearer(fresh)); got.status != 200 {
 				t.Fatalf("the new token's session: %d %s", got.status, got.raw)
 			}
@@ -224,38 +205,6 @@ func TestAMachineOfAForgottenTokenIsRefused(t *testing.T) {
 	expect(t, got.status, 403)
 	expect(t, got.body["reason"], "machine-of-unknown-owner")
 	expect(t, a.count(`SELECT count(*) FROM fleet_machines WHERE token_id = $1`, oldID), 1)
-}
-
-// A proof has no person, so no token takes its machine, even once the proof file is gone.
-func TestATokenNeverTakesAProofsMachine(t *testing.T) {
-	g := newRegistry(t)
-	token, id := accessToken(g.api, "fleet")
-	put := func(tok string) answer {
-		return g.do("PUT", rotatorBase+"/machines/"+machineID, machineBody(), bearer(tok))
-	}
-	g.write("/machines/"+machineID, machineBody(), 200)
-	got := put(token)
-	expect(t, got.status, 403)
-	expect(t, got.body["reason"], "machine-of-a-proof")
-	if err := os.Remove(filepath.Join(g.bootstrap, "fleet-rotator.devbox")); err != nil {
-		t.Fatal(err)
-	}
-	got = put(token)
-	expect(t, got.status, 403)
-	expect(t, got.body["reason"], "machine-of-a-proof")
-	expect(t, g.count(`SELECT count(*) FROM fleet_machines WHERE token_id = $1`, id), 0)
-}
-
-func TestAProofNeverTakesATokensMachine(t *testing.T) {
-	g := newRegistry(t)
-	token, id := accessToken(g.api, "fleet")
-	expect(t, g.do("PUT", rotatorBase+"/machines/"+machineID, machineBody(), bearer(token)).status, 200)
-	// Even with the token dead, the proof is refused.
-	g.sql(`UPDATE personal_access_tokens SET revoked_at = now() WHERE id = $1`, id)
-	got := g.do("PUT", rotatorBase+"/machines/"+machineID, machineBody(), bearer(g.rotatorToken))
-	expect(t, got.status, 403)
-	expect(t, got.body["reason"], "machine-of-another-proof")
-	expect(t, g.count(`SELECT count(*) FROM fleet_machines WHERE token_id = $1 AND proof_name IS NULL`, id), 1)
 }
 
 // Two new tokens of the same person race for a dead token's machine: the row lock lets one
