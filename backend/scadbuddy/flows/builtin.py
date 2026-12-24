@@ -56,7 +56,7 @@ _CALL = re.compile(r"""\b(queue_print|arrange|agent)\s*\(|\btool\(\s*["']([A-Za-
 
 #: `data(text)`, the source of a built-in script's reader of a `tool(...)` answer. The agent
 #: wraps each answer as `{"untrusted_data": {"tool", "source", "content"}}`, where `content`
-#: is the answer's JSON already parsed, or its text when it is not JSON
+#: is the answer already parsed when it is a JSON object or array, else its text
 #: (`agent/src/safety/untrusted.ts` `wrapUntrustedText`; the shape both sides test is
 #: `test-fixtures/flows/tool-answer-envelopes.json`, #11558).
 DATA_SOURCE = '''\
