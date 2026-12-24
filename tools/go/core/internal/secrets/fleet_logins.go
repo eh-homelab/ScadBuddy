@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -362,6 +363,19 @@ func (s *Store) lease(r *http.Request, _ crud.Params) (any, error) {
 				out.RecoversAt = iso(at)
 			}
 			return nil
+		}
+		if locked && len(only) > 0 && replacing != nil {
+			// A successor from outside the set, given before the lock in an answer that never
+			// arrived: release it, so the rotation takes one of the set.
+			var inSet []holding
+			for _, h := range others {
+				if slices.Contains(only, h.id) {
+					inSet = append(inSet, h)
+				} else if err := releaseUnheard(ctx, tx, r, machine, dir, h); err != nil {
+					return err
+				}
+			}
+			others = inSet
 		}
 		var (
 			got   *row
