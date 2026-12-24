@@ -34,6 +34,7 @@ export const PAGES = [
   '/workflows',
   '/workflows/flows',
   '/workflows/flows/def-swap',
+  '/workflows/events',
   '/workflows/runs/run-done',
   '/settings',
   '/settings/tools/builtin',

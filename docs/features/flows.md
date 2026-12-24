@@ -572,6 +572,12 @@ the registry before it listens, so the API stops at start.
   (gitignored). The trigger editor (`frontend/src/components/flows/Triggers.tsx`) and the
   descriptions of the agent's trigger tools (`agent/src/tools/flowTriggers.ts`) read it, so
   a kind a feature registers needs no edit there.
+- The event library is beside it, as `EventTiming["x-sb-event-library"]`, and in `frontend` as
+  `src/api/eventLibrary.json` (gitignored). Workflows' Events tab (`/workflows/events`,
+  `frontend/src/components/flows/EventLibrary.tsx`, #11614) lists it by area, with a search.
+  Start a flow on an event asks for the flow, then opens that flow's page with a new trigger
+  set to the event (`?on=<kind>`). An event that starts no flow says so, or names the kind to
+  use instead.
 - A kind with a facts model is an opaque bus event: `flow_triggers/events.py`
   `trigger_event` strips the envelope keys, validates the rest as the facts, and keys the
   fire `event:<event id>`. A payload that does not read fires nothing. A kind with
