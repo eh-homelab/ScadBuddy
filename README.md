@@ -1763,7 +1763,7 @@ workers restart.
   `s3:ListBucket` on the bucket: without `ListBucket` a `HEAD` of a missing object is a
   403, which the backend surfaces as an error, not a miss
   ([S3's HeadObject permissions](https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadObject.html)).
-  Uploads above 64 MiB go as multipart ([S3's limits](https://docs.aws.amazon.com/AmazonS3/latest/userguide/qfacts.html)).
+  Uploads above 8 MiB go as multipart, in 8 MiB parts sent four at a time (`backend/scadbuddy/store/s3.py` `MULTIPART_THRESHOLD`, `PART_SIZE`, `PARTS_AT_ONCE`; [S3's limits](https://docs.aws.amazon.com/AmazonS3/latest/userguide/qfacts.html)).
   An object whose upload never got a row (a crash between the two) is removed by the
   blob sweep once it is older than `SCADBUDDY_JOB_TTL` (a day while it is 0, which keeps renders forever).
 
