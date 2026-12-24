@@ -565,7 +565,8 @@ func TestAPersonListsTheEndedSessionsOfTheirMachines(t *testing.T) {
 	for _, q := range []string{older, strings.ToUpper(older[:8]), "older+devbox", "n-" + older[:4] + "+scadbuddy"} {
 		expect(t, strings.Join(list("?q="+q, f.cookie), " "), older)
 	}
-	expect(t, len(list("?q=devbox", f.cookie)), 2)
+	// The most recently seen first, whichever of them is archived.
+	expect(t, strings.Join(list("?q=devbox", f.cookie), " "), newer+" "+older)
 	expect(t, len(list("?q=devbox+nowhere", f.cookie)), 0)
 	expect(t, len(list("?q=%25", f.cookie)), 0)
 	expect(t, len(list("?archived=false&q="+older, f.cookie)), 0)

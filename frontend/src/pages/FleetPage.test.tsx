@@ -1392,6 +1392,11 @@ it('finds an ended session by its whole id or its handle, archived or not, and l
   expect(within(region).queryByRole('tab')).not.toBeInTheDocument()
   expect(screen.getByRole('link', { name: 'See the ended session that does' })).toHaveAttribute('href', '#fleet-ended')
   await user.clear(search)
+  // Until core answered for these words, the page counts no ended session as a match.
+  await user.type(search, 'nowhere')
+  expect(screen.getByText('No running session matches “nowhere”.')).toBeInTheDocument()
+  expect(screen.queryByRole('link', { name: /^See the .*ended session/ })).not.toBeInTheDocument()
+  await user.clear(search)
   await user.type(search, 'E1A7C0DE')
   expect(await within(region).findByRole('link', { name: 'label-print' })).toBeInTheDocument()
   await user.type(search, ' nowhere')
