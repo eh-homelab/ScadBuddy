@@ -6,8 +6,8 @@ it keeps its material, subtype, brand and colour name when its type is archived.
 An empty spool adds its type (#6868): `add_for_empty_on` runs in the transaction of the
 ledger write that moved the spool into empty (`ledger.record`), so the item is added with
 that write or not at all. It orders nothing: spec §2 keeps reorder automation out.
-The undo of an archive takes that item off again in its own transaction, for the same reason
-(#11547, `remove_for_undo_on`).
+The undo of an archive takes that item off again in its own transaction, for the same reason,
+unless the spool is still empty (#11547, `remove_for_undo_on`).
 """
 
 from __future__ import annotations
