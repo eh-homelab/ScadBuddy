@@ -556,7 +556,7 @@ func TestAPersonListsTheEndedSessionsOfTheirMachines(t *testing.T) {
 	bob := signIn(f.api, "user:https://idp.example#bob")
 	expect(t, len(list("", bob)), 0)
 	expect(t, f.do("GET", base, "", bearer(f.fleetToken)).status, 403)
-	for _, bad := range []string{"?limit=0", "?limit=201", "?archived=maybe", "?machine_id=nope", "?q=%00", "?q=" + strings.Repeat("a+", 17)} {
+	for _, bad := range []string{"?limit=0", "?limit=201", "?archived=maybe", "?machine_id=nope", "?q=%00", "?q=%ff", "?q=" + strings.Repeat("a+", 17)} {
 		expect(t, f.do("GET", base+bad, "", cookie(f.cookie)).status, 422)
 	}
 

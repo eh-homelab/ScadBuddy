@@ -431,7 +431,7 @@ function SessionsArea({
             {shown.length === 0 ? (
               <p className="text-muted-foreground">
                 {state && found.length > 0 ? `No session here is under “${STATE_LABEL[state]}” now.` : `No running session matches “${text}”.`}
-                {endedFound > 0 && (
+                {!(state && found.length > 0) && endedFound > 0 && (
                   <>
                     {' '}
                     <a href="#fleet-ended" className="font-medium text-primary underline underline-offset-4">
