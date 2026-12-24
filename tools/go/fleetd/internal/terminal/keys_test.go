@@ -2,6 +2,7 @@ package terminal
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"strings"
 	"sync"
@@ -24,8 +25,13 @@ type client struct {
 // attach makes a viewer of p, 80 by 24, and attaches a client to it.
 func attach(t *testing.T, r tmux.Runner, p tmux.Pane) *client {
 	t.Helper()
+	return attachTo(t, r, p, MakeViewer)
+}
+
+func attachTo(t *testing.T, r tmux.Runner, p tmux.Pane, view func(context.Context, tmux.Runner, tmux.Pane, string, int, int) error) *client {
+	t.Helper()
 	name := viewerName(t)
-	if err := MakeViewer(t.Context(), r, p, name, 80, 24); err != nil {
+	if err := view(t.Context(), r, p, name, 80, 24); err != nil {
 		t.Fatal(err)
 	}
 	pty, err := AttachTmux(t.Context(), p.Socket, name, 80, 24)
@@ -87,6 +93,23 @@ func TestPrefixKeysWorkOnPanes(t *testing.T) {
 	c.until("the first pane is active again", func() bool { return c.pane("#{pane_active}") == "1" })
 	c.press("\x02z")
 	c.until("the pane is zoomed", func() bool { return c.pane("#{window_zoomed_flag}") == "1" })
+}
+
+// A second pane of a recorded shell would be neither recorded nor stopped.
+func TestARecordedShellHasOnePane(t *testing.T) {
+	for _, key := range []string{"%", `"`, "c"} {
+		t.Run(key, func(t *testing.T) {
+			r, p, _ := server(t)
+			c := attachTo(t, r, p, MakeShellViewer)
+			c.press("\x02" + key)
+			c.until("the message shows", func() bool { return strings.Contains(c.shown(), otherShellKey) })
+			if n := c.pane("#{window_panes}"); n != "1" {
+				t.Errorf("%s panes, want 1", n)
+			}
+			c.press("\x02[")
+			c.until("copy mode is on", func() bool { return c.pane("#{pane_in_mode}") == "1" })
+		})
+	}
 }
 
 func TestPrefixTwiceReachesTheProgram(t *testing.T) {

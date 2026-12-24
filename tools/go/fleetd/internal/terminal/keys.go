@@ -2,6 +2,7 @@ package terminal
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/tmux"
@@ -44,6 +45,18 @@ var viewerMouse = [][]string{
 		"copy-mode -H ; send-keys -X select-line ; run-shell -d 0.3 ; send-keys -X copy-pipe-and-cancel"},
 }
 
+// otherShellKey is otherKey for a recorded shell.
+const otherShellKey = "One recorded pane here: z and [ work, a split, windows and sessions do not"
+
+// shellKeys are viewerKeys without the ones that start a pane: a recorded shell's window has only
+// the pane that is recorded, and that a stop ends (#11495).
+var shellKeys = func() [][]string {
+	keys := slices.DeleteFunc(slices.Clone(viewerKeys), func(k []string) bool {
+		return slices.Contains(k, "split-window") || k[0] == "Any"
+	})
+	return append(keys, []string{"Any", "display-message", otherShellKey})
+}()
+
 // viewerKeys are the bindings after the prefix, tmux's own (3.4) for the same keys. A key that
 // repeats has "-r" first.
 var viewerKeys = [][]string{
@@ -84,17 +97,18 @@ var viewerKeys = [][]string{
 	{"Any", "display-message", otherKey},
 }
 
-// bindKeys binds the viewer's two key tables on the server run calls, for the prefix that pane p's
-// session has, and answers the name of the first one, the viewer's key-table option. The prefix
-// pressed twice goes to the pane, as tmux's does.
-func bindKeys(run func(args ...string) ([]byte, error), p tmux.Pane) (table string, err error) {
+// bindKeys binds the viewer's two key tables on the server run calls, with keys after the prefix
+// that pane p's session has, and answers the name of the first one, the viewer's key-table option. The prefix
+// pressed twice goes to the pane, as tmux's does. kind is in the tables' names: other keys are
+// other tables.
+func bindKeys(run func(args ...string) ([]byte, error), p tmux.Pane, kind string, keys [][]string) (table string, err error) {
 	prefix := defaultPrefix
 	if out, err := run("show-options", "-A", "-v", "-t", p.ID, "prefix"); err != nil {
 		return "", err
 	} else if key := strings.TrimSpace(string(out)); key != "None" && prefixPattern.MatchString(key) && !strings.HasSuffix(key, ";") {
 		prefix = key
 	}
-	table = viewerPrefix + "keys-" + prefix
+	table = viewerPrefix + kind + "-" + prefix
 	after := table + "-prefix"
 	args := []string{"bind-key", "-T", table, prefix, "switch-client", "-T", after}
 	bind := func(to string, words []string) {
@@ -110,7 +124,7 @@ func bindKeys(run func(args ...string) ([]byte, error), p tmux.Pane) (table stri
 	for _, m := range viewerMouse {
 		bind(table, m)
 	}
-	for _, k := range viewerKeys {
+	for _, k := range keys {
 		bind(after, k)
 	}
 	bind(after, []string{prefix, "send-keys", prefix})

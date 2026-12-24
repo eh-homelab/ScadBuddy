@@ -520,17 +520,9 @@ func (s *Shells) recording(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.read(ctx, "recording")
-	keys, size := make([]string, len(parts)), int64(0)
-	for i, p := range parts {
-		keys[i] = p.key
+	size := int64(0)
+	for _, p := range parts {
 		size += p.size
-	}
-	var blobs *blobstore.Reader
-	if len(parts) > 0 {
-		if blobs, err = s.Blobs.Reader(ctx, keys); err != nil {
-			fail(storeFailed(ctx, err))
-			return
-		}
 	}
 	h := w.Header()
 	h.Set("Content-Type", "application/x-asciicast")
@@ -543,25 +535,71 @@ func (s *Shells) recording(w http.ResponseWriter, r *http.Request) {
 		disposition = `attachment; filename="shell-` + id[:8] + `.cast"`
 	}
 	h.Set("Content-Disposition", disposition)
-	for i, key := range keys {
-		body, err := blobs.Open(ctx, key)
+	sent, tried := int64(0), int64(-1)
+	for sent < size {
+		n, err := s.stream(ctx, w, parts, sent, size)
+		sent += n
 		if err == nil {
-			_, err = io.Copy(w, body)
-			body.Close()
-		} else if i == 0 {
+			continue
+		}
+		// A merge may have replaced the parts since they were read: once per place, go on from there
+		// with the parts as they are now.
+		if ctx.Err() == nil && tried != sent {
+			tried = sent
+			if now, again := shellParts(ctx, s.Pool, id); again == nil && len(now) > 0 {
+				parts = now
+				continue
+			}
+		}
+		if sent == 0 {
 			for _, name := range []string{"Content-Length", "Content-Type", "Content-Disposition"} {
 				h.Del(name)
 			}
 			fail(storeFailed(ctx, err))
 			return
 		}
-		if err != nil {
-			if ctx.Err() == nil {
-				slog.ErrorContext(ctx, "a shell's recording broke off", "shell", id, "error", err.Error())
+		if ctx.Err() == nil {
+			slog.ErrorContext(ctx, "a shell's recording broke off", "shell", id, "error", err.Error())
+		}
+		panic(http.ErrAbortHandler)
+	}
+}
+
+// stream writes the recording's bytes from from up to size to w, and answers how many it wrote.
+func (s *Shells) stream(ctx context.Context, w io.Writer, parts []shellPart, from, size int64) (sent int64, err error) {
+	keys := make([]string, len(parts))
+	for i, p := range parts {
+		keys[i] = p.key
+	}
+	blobs, err := s.Blobs.Reader(ctx, keys)
+	if err != nil {
+		return 0, err
+	}
+	for _, p := range parts {
+		at := from + sent
+		if p.offset+p.size <= at || p.offset >= size {
+			continue
+		}
+		n, err := func() (int64, error) {
+			body, err := blobs.Open(ctx, p.key)
+			if err != nil {
+				return 0, err
 			}
-			panic(http.ErrAbortHandler)
+			defer body.Close()
+			if _, err := io.CopyN(io.Discard, body, at-p.offset); err != nil {
+				return 0, err
+			}
+			return io.CopyN(w, body, min(p.offset+p.size, size)-at)
+		}()
+		sent += n
+		if err != nil {
+			return sent, err
 		}
 	}
+	if from+sent < size {
+		return sent, errors.New("the parts end before the recording does")
+	}
+	return sent, nil
 }
 
 // shellPart is one blob of a recording.

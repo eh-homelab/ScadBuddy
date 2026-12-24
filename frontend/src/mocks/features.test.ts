@@ -18,8 +18,9 @@ describe('mock features', () => {
     const owner = new Map<string, number>()
     features.forEach((feature, index) => {
       for (const handler of feature.handlers) {
-        const info = 'info' in handler ? (handler.info as { method?: unknown; path?: unknown }) : {}
-        const route = `${String(info.method ?? 'WS')} ${String(info.path ?? handler)}`
+        // A WebSocket handler has no `info`: its address is in `url`, which its type hides.
+        const { info, url } = handler as unknown as { info?: { method: unknown; path: unknown }; url?: unknown }
+        const route = info ? `${String(info.method)} ${String(info.path)}` : `WS ${String(url)}`
         expect(owner.get(route) ?? index, route).toBe(index)
         owner.set(route, index)
       }

@@ -56,6 +56,10 @@ export const REASON_TEXT: Record<string, string> = {
   'unknown-machine': 'the machine is no longer registered',
   'message-too-big': 'a message was larger than the server takes',
   restarting: 'the server restarted; reconnect',
+  // A recorded shell's (#11495).
+  'unknown-shell': 'no shell you may open has that id',
+  'shell-ended': 'the shell has ended',
+  'fleetd-too-old': 'the service on this machine is too old to open shells. It updates itself within 15 minutes',
 }
 
 /** A command's state as a short sentence, and the tone it shows in. */

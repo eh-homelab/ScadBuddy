@@ -739,7 +739,8 @@ this machine from the Fleet page. It runs as the user fleetd runs as. An `open` 
 names the shell's id where a session's is. When the tmux session `fleet-shell-<first 12 hex of the
 id>` is not on the default server and `shell.start` is true, fleetd makes it, in the home directory
 or `shell.dir` (which must be under it, else `outside-home`), and then shows it as any live
-terminal. A shell whose session is gone is `shell-ended`.
+terminal, whose keys start no other pane (`MakeShellViewer`): the shell's own pane is the one that
+is recorded and that a stop ends. A shell whose session is gone is `shell-ended`.
 
 The pane's program is `fleetd shell --api … --token-file … <id>` (`internal/shell`), a process of
 its own that a stop, restart or update of `fleetd run` does not touch:

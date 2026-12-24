@@ -423,6 +423,8 @@ func TestCoreAwayTooLongLeavesAMarkedGapAndTheScreen(t *testing.T) {
 	for range 100 {
 		s.c.add(codeOutput, []byte(line))
 	}
+	// What is typed meanwhile is left out too, and is no missing output.
+	s.c.add(codeInput, []byte("typed"))
 	if n, _, gap := s.c.waiting(); n > 4<<10 || !gap {
 		t.Fatalf("%d bytes wait, gap %v", n, gap)
 	}

@@ -2,10 +2,10 @@ import { FitAddon } from '@xterm/addon-fit'
 import { Terminal } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
 import { HistoryIcon, RotateCwIcon } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import { USER_ONLY } from '../../../agent/dom'
 import type { SessionHost } from '../../../api/fleetSession'
-import { HISTORY_LINES_MAX, MESSAGE_BYTES_MAX, terminalURL, type TerminalFrame, type TerminalRequest } from '../../../api/fleetTerminal'
+import { HISTORY_LINES_MAX, MESSAGE_BYTES_MAX, shellTerminalURL, terminalURL, type TerminalFrame, type TerminalRequest } from '../../../api/fleetTerminal'
 import { useMediaQuery } from '../../../lib/useMediaQuery'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -13,11 +13,7 @@ import { cn } from '@/lib/utils'
 import { REASON_TEXT } from '../TmuxControls'
 import { cssOf, parseAnsi } from './ansi'
 import { TerminalKeys, type BarKey } from './TerminalKeys'
-
-/** The terminal's colors, as the read-only capture draws them. */
-const TERMINAL_BG = '#1e1e1e'
-const TERMINAL_FG = '#e5e5e5'
-const terminalColors = { '--terminal-bg': TERMINAL_BG, '--terminal-fg': TERMINAL_FG, backgroundColor: TERMINAL_BG, color: TERMINAL_FG } as React.CSSProperties
+import { TERMINAL_BG, TERMINAL_FG, terminalColors } from './terminalColors'
 
 /**
  * Where the socket is. `dialing`: no frame from core yet. `connecting`: core waits for fleetd to
@@ -96,14 +92,14 @@ function copiedText(data: string): string | undefined {
 
 const capitalized = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
 
-function statusOf(status: Phase, hostname: string): { text: string; tone: 'quiet' | 'ok' | 'warn' } {
+function statusOf(status: Phase, hostname: string, what: string): { text: string; tone: 'quiet' | 'ok' | 'warn' } {
   switch (status.phase) {
     case 'dialing':
       return { text: `Connecting to ${hostname}`, tone: 'quiet' }
     case 'connecting':
       return { text: `Waiting for fleetd on ${hostname} to attach the pane`, tone: 'quiet' }
     case 'open':
-      return { text: 'Live: what you type goes to the session', tone: 'ok' }
+      return { text: `Live: what you type goes to the ${what}`, tone: 'ok' }
     case 'closed':
       if (status.reason === UNREADABLE) return { text: 'The server sent a message the page could not read', tone: 'warn' }
       if (status.reason) return { text: capitalized(REASON_TEXT[status.reason] ?? status.reason), tone: 'warn' }
@@ -111,15 +107,68 @@ function statusOf(status: Phase, hostname: string): { text: string; tone: 'quiet
   }
 }
 
-/**
- * #11247 — the session's tmux window as a live terminal (xterm.js, sized to the tab by its fit
- * addon), over core's terminal socket. Keys go to the session as typed; the size follows the tab.
- * tmux's prefix and the mouse work on the session's window (fleetd's `internal/terminal/keys.go`),
- * and what a drag copies there reaches the clipboard. "History" reads the pane's scrollback
- * read-only. A closed terminal stays closed until the person presses Reconnect. On a touch screen the key bar adds the keys its keyboard lacks.
- */
+/** #11247 — a session's tmux window on one of its machines. */
 export function LiveTerminal({ sessionId, host }: { sessionId: string; host: SessionHost }) {
   const machineId = host.machine_id
+  const dial = useCallback((cols: number, rows: number) => terminalURL(sessionId, machineId, cols, rows), [sessionId, machineId])
+  return <TerminalSocket dial={dial} hostname={host.hostname} what="session" />
+}
+
+/**
+ * #11495 — a recorded shell. Its first terminal starts it. `onClosed` hears each close with core's
+ * reason, `shell-ended` once the shell is over. `handle` types a snippet into it.
+ */
+export function ShellTerminal({
+  shellId,
+  hostname,
+  onClosed,
+  handle,
+}: {
+  shellId: string
+  hostname: string
+  onClosed: (reason: string | undefined) => void
+  handle?: React.Ref<TerminalHandle>
+}) {
+  const dial = useCallback((cols: number, rows: number) => shellTerminalURL(shellId, cols, rows), [shellId])
+  return <TerminalSocket dial={dial} hostname={hostname} what="shell" onClosed={onClosed} handle={handle} />
+}
+
+/** What a page may do with a terminal it shows. */
+export interface TerminalHandle {
+  /**
+   * Pastes `command` as a person's paste would be, then presses Enter when `run`. Nothing is typed
+   * where the terminal is not open (`closed`), or where several lines are only to be filled in
+   * (`lines`): a program that does not take a paste as one runs each line as it arrives, and the
+   * page cannot tell, since tmux itself always takes one.
+   */
+  type: (command: string, run: boolean) => 'typed' | 'closed' | 'lines'
+}
+
+/**
+ * A tmux window as a live terminal (xterm.js, sized to the tab by its fit addon), over core's
+ * terminal socket at `dial`. Keys go to it as typed; the size follows the tab.
+ * tmux's prefix and the mouse work on the window (fleetd's `internal/terminal/keys.go`), and what a
+ * drag copies there reaches the clipboard. "History" reads the pane's scrollback read-only. A
+ * closed terminal stays closed until the person presses Reconnect. On a touch screen the key bar
+ * adds the keys its keyboard lacks.
+ */
+function TerminalSocket({
+  dial,
+  hostname,
+  what,
+  onClosed,
+  handle,
+}: {
+  dial: (cols: number, rows: number) => string
+  hostname: string
+  what: string
+  onClosed?: (reason: string | undefined) => void
+  handle?: React.Ref<TerminalHandle>
+}) {
+  const closedRef = useRef(onClosed)
+  useEffect(() => {
+    closedRef.current = onClosed
+  }, [onClosed])
   const containerRef = useRef<HTMLDivElement>(null)
   const termRef = useRef<Terminal | null>(null)
   const socketRef = useRef<WebSocket | null>(null)
@@ -237,10 +286,16 @@ export function LiveTerminal({ sessionId, host }: { sessionId: string; host: Ses
 
   useEffect(() => {
     const term = termRef.current!
-    const socket = new WebSocket(terminalURL(sessionId, machineId, term.cols, term.rows))
+    const socket = new WebSocket(dial(term.cols, term.rows))
     socket.binaryType = 'arraybuffer'
     socketRef.current = socket
     openRef.current = false
+    // Once per socket: from core's frame, or from the close where that frame did not come.
+    let told = false
+    const tell = (reason: string | undefined) => {
+      if (!told) closedRef.current?.(reason)
+      told = true
+    }
     socket.onmessage = (event: MessageEvent<string | ArrayBuffer>) => {
       if (typeof event.data !== 'string') {
         term.write(new Uint8Array(event.data))
@@ -261,6 +316,7 @@ export function LiveTerminal({ sessionId, host }: { sessionId: string; host: Ses
         openRef.current = frame.state === 'open'
         if (frame.state === 'closed') {
           setStatus({ phase: 'closed', reason: frame.reason })
+          tell(frame.reason)
           return
         }
         // A size change while the socket was not open was not sent: send the size once it is.
@@ -271,6 +327,7 @@ export function LiveTerminal({ sessionId, host }: { sessionId: string; host: Ses
     socket.onclose = (event) => {
       openRef.current = false
       setStatus((was) => (was.phase === 'closed' ? was : { phase: 'closed', reason: event.reason || undefined, code: event.code }))
+      tell(event.reason || undefined)
     }
     return () => {
       socket.onmessage = null
@@ -279,7 +336,24 @@ export function LiveTerminal({ sessionId, host }: { sessionId: string; host: Ses
       socketRef.current = null
       openRef.current = false
     }
-  }, [sessionId, machineId, attempt])
+  }, [dial, attempt])
+
+  useImperativeHandle(
+    handle,
+    () => ({
+      type: (command, run) => {
+        const term = termRef.current
+        if (!term || !openRef.current) return 'closed'
+        const text = pasteSafe(command).replace(/[\r\n]+$/, '')
+        if (!run && /[\r\n]/.test(text)) return 'lines'
+        term.paste(text)
+        if (run) sendBytes(socketRef.current, '\r')
+        term.focus()
+        return 'typed'
+      },
+    }),
+    [],
+  )
 
   const reconnect = () => {
     termRef.current?.reset()
@@ -309,7 +383,7 @@ export function LiveTerminal({ sessionId, host }: { sessionId: string; host: Ses
     termRef.current?.focus()
   }
 
-  const { text, tone } = statusOf(status, host.hostname)
+  const { text, tone } = statusOf(status, hostname, what)
   const open = status.phase === 'open'
   return (
     <div className="flex flex-col gap-2" {...USER_ONLY}>
@@ -333,7 +407,7 @@ export function LiveTerminal({ sessionId, host }: { sessionId: string; host: Ses
       {/* The padding is on the frame, so the fit addon sizes the terminal by its inner box. */}
       <div
         role="region"
-        aria-label={`Live terminal on ${host.hostname}`}
+        aria-label={`Live terminal on ${hostname}`}
         className={cn('h-[min(70vh,40rem)] rounded-sb p-2 font-mono transition-opacity', status.phase === 'closed' && 'opacity-60')}
         style={terminalColors}
       >
@@ -341,7 +415,7 @@ export function LiveTerminal({ sessionId, host }: { sessionId: string; host: Ses
       </div>
       {!coarse && (
         <p className="text-xs text-muted-foreground">
-          tmux’s prefix (Ctrl+B unless your tmux.conf changes it) works for panes, zoom and scrolling. The wheel scrolls back and q returns. Drag to copy; hold
+          tmux’s prefix (Ctrl+B unless your tmux.conf changes it) works for {what === 'shell' ? 'scrolling, not for more panes: only this one is recorded' : 'panes, zoom and scrolling'}. The wheel scrolls back and q returns. Drag to copy; hold
           Shift to select as in the browser.
         </p>
       )}
@@ -351,7 +425,7 @@ export function LiveTerminal({ sessionId, host }: { sessionId: string; host: Ses
           {clipboardProblem}
         </p>
       )}
-      <HistoryDialog hostname={host.hostname} history={history} live={open} onClose={() => setHistory(undefined)} />
+      <HistoryDialog hostname={hostname} history={history} live={open} onClose={() => setHistory(undefined)} />
     </div>
   )
 }

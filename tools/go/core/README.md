@@ -903,10 +903,10 @@ machine; else only the person whose token registered it, 403 `tmux-not-allowed`)
   `unknown-session`, 422 `session-not-live`, 409 `already-in-tmux`, 422 `no-terminal` (an entrypoint
   other than `cli`) and 409 `adopt-waiting` (one of that session still waits). Audit
   `fleet.tmux-adopt`.
-- `GET /api/v1/fleet/tmux` (class `person`): `{spawn, send, terminal, shell, commandable, machines: [{machine_id, dirs}],
+- `GET /api/v1/fleet/tmux` (class `person`): `{spawn, send, terminal, shell, commandable, machines: [{machine_id, hostname, last_seen, dirs}],
   panes: [{machine_id, session_id, pane}], commands, remote_control: [{rotation_id, sessions}]}`,
   the machines the person may command (their token registered it, or `fleet_tmux_any_person`
-  is on), `terminal` and `shell`, whether `fleet_tmux_terminal` and `fleet_tmux_shell` are on, the newest commands but captures, with no text, and the last week's Remote Control
+  is on), `terminal`, whether `fleet_tmux_terminal` is on, `shell`, whether `fleet_tmux_shell` is on and the caller is a person signed in themselves, the newest commands but captures, with no text, and the last week's Remote Control
   results.
 
 A machine holds at most `commandsWaitingMax` pending commands (409 `too-many-commands`). A
@@ -1264,6 +1264,25 @@ Each open, stop, delete and read of a recording is audited (`fleet.shell-open`, 
 shell's and the machine's id and an `action`: `opened`, `started`, `ended` or `deleted`. No event,
 audit row, log or metric holds a command, output or input. The metrics are
 `scadbuddy.fleet.shells.*`.
+
+##### Snippets
+
+A person's saved commands for these shells (`internal/fleet/snippets.go`, migration
+`20261224T0055Z_fleet_snippets.sql`). Only their owner sees them, and the routes take only a person
+signed in themselves. Core runs none: the page types a picked one into the shell's terminal.
+
+- `GET /api/v1/fleet/snippets` lists them, the most used first. `POST` writes one, and `PUT` and
+  `DELETE …/snippets/{snippet_id}` change and delete it (404 `unknown-snippet`): `{name, command,
+  note?, run_now?}`. `run_now` is true unless given; false means that a pick only fills it in. Two
+  of one person's names never differ only in case (409 `snippet-name`), and a person keeps at most
+  `snippetsMax` (409 `too-many-snippets`).
+- `POST …/snippets/{snippet_id}/used {ran?}` counts a pick, `ran` false when it was only filled in.
+
+The bus event `fleet.snippet` has the snippet's id and name and an `action`: `created`, `updated`,
+`deleted` or `used` (with `ran`). A create, change and delete is audited (`fleet.snippet-create`,
+`-update`, `-delete`), the command by its length and SHA-256. The metrics are
+`scadbuddy.fleet.snippets.operations` (by `operation`, and `ran` on a use) and
+`scadbuddy.fleet.snippets.saved`; no label names a person or a snippet.
 
 #### The session page's reads (#9414)
 

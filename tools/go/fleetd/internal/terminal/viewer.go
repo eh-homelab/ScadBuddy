@@ -42,7 +42,16 @@ func ViewerName(terminalID string) (string, error) {
 // the window of pane p, and its keys and mouse are set (keys.go). destroy-unattached is
 // not set: tmux ends a detached session with that option at once, so AttachArgs sets it when a
 // client attaches. A failed call kills what it made.
-func MakeViewer(ctx context.Context, r tmux.Runner, p tmux.Pane, name string, cols, rows int) (err error) {
+func MakeViewer(ctx context.Context, r tmux.Runner, p tmux.Pane, name string, cols, rows int) error {
+	return makeViewer(ctx, r, p, name, cols, rows, "keys", viewerKeys)
+}
+
+// MakeShellViewer is MakeViewer for the pane of a recorded shell, whose keys start no other pane.
+func MakeShellViewer(ctx context.Context, r tmux.Runner, p tmux.Pane, name string, cols, rows int) error {
+	return makeViewer(ctx, r, p, name, cols, rows, "shell-keys", shellKeys)
+}
+
+func makeViewer(ctx context.Context, r tmux.Runner, p tmux.Pane, name string, cols, rows int, kind string, keys [][]string) (err error) {
 	run := func(args ...string) ([]byte, error) {
 		return r.Run(ctx, nil, append([]string{"-S", p.Socket}, args...)...)
 	}
@@ -65,7 +74,7 @@ func MakeViewer(ctx context.Context, r tmux.Runner, p tmux.Pane, name string, co
 	if _, err = run("kill-window", "-t", "="+name+":^"); err != nil {
 		return err
 	}
-	table, err := bindKeys(run, p)
+	table, err := bindKeys(run, p, kind, keys)
 	if err != nil {
 		return fmt.Errorf("bind the viewer's keys: %w", err)
 	}

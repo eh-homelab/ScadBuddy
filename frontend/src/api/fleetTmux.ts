@@ -44,12 +44,12 @@ export interface FleetTmux {
   send: boolean
   /** Whether the setting `fleet_tmux_terminal` is on. */
   terminal: boolean
-  /** Whether the setting `fleet_tmux_shell` is on (#11495). Left out by an older core. */
+  /** Whether the person may open shells (#11495): `fleet_tmux_shell` is on and they are signed in themselves. Left out by an older core. */
   shell?: boolean
   /** The machines the person may give commands: their token registered it, or `fleet_tmux_any_person` is on. */
   commandable: string[]
-  /** The directories a spawn may use on each machine, newest first. */
-  machines: { machine_id: string; dirs: string[] }[]
+  /** The directories a spawn or a shell may use on each machine, newest first. An older core leaves out the name and time. */
+  machines: { machine_id: string; hostname?: string; last_seen?: string; dirs: string[] }[]
   /** The live sessions in a tmux pane. */
   panes: { machine_id: string; session_id: string; pane: string }[]
   /** The newest commands, newest first. */
