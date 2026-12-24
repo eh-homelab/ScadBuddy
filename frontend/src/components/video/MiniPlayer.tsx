@@ -151,6 +151,10 @@ function Mini({ video }: { video: FloatingVideo }) {
     // The button goes with the player: the focus goes to the page, not to the document's start.
     const page = box.current?.closest('main')
     closeFloating()
+    if (page && !page.hasAttribute('tabindex')) {
+      page.tabIndex = -1
+      page.addEventListener('blur', () => page.removeAttribute('tabindex'), { once: true })
+    }
     page?.focus({ preventScroll: true })
   }
 
