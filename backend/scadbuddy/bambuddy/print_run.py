@@ -1649,23 +1649,22 @@ def native_not_loaded(plan: FilamentPlan, printer_name: str | None) -> list[str]
     return [not_loaded_refusal(number, printer_name) for number in unheld_numbers(plan)]
 
 
-#: The models no print is started on, over the LAN or through Bambuddy. The H3C's trays and
-#: hotends are mapped (`printers/ams_mapping.py`, `rack/direct.py`, #10333), but no print
-#: from here has been confirmed on one, and a wrong hotend can hurt the machine. It comes
-#: off once a print has been.
-NO_START = frozenset({"H3C"})
+#: The models no print is started on through Bambuddy. Over the LAN ScadBuddy maps the H3C's
+#: trays and hotends itself (`printers/ams_mapping.py`, `rack/direct.py`, #10333); Bambuddy
+#: picks its own, which nobody has tried on an H3C from here.
+NO_BAMBUDDY_START = frozenset({"H3C"})
 
 
 def start_refusal(model: str | None, printer_name: str | None) -> str | None:
-    """Why a run of a file ScadBuddy slices cannot be started on this printer, whichever
-    way it goes, or ``None``. Only the start: slicing, a quote and the printer export need
-    no mapping."""
-    if resolver_model(model) not in NO_START:
+    """Why a run of a file ScadBuddy slices cannot be started on this printer through
+    Bambuddy, or ``None``. Only the start: slicing, a quote and the printer export need no
+    mapping."""
+    if resolver_model(model) not in NO_BAMBUDDY_START:
         return None
     name = printer_name or "this printer"
     return (
-        f"ScadBuddy can't start a print on {name} yet: starting is still off for a Bambu Lab "
-        f"{resolver_model(model)}. Slicing for it works. Print it from Bambu Studio."
+        f"ScadBuddy can't start a print on {name} through Bambuddy. Link the printer over the "
+        "LAN in Settings, Printers, and print it that way. Slicing for it works."
     )
 
 
@@ -1687,10 +1686,6 @@ def hotend_refusal(
         ],
     )
     return " ".join(refused) or None
-
-
-def _refusals(*found: str | None) -> str | None:
-    return " ".join(text for text in found if text) or None
 
 
 def chosen_numbers(spools: Iterable[tuple[int, int | None]], plan: FilamentPlan) -> list[int]:
@@ -2779,10 +2774,7 @@ async def _native_check(
     except RunRefusalError as error:
         return _refused_check(error)
     if source.is_sliced:
-        return PrintCheck(
-            start_refusal=start_refusal(prepared.printer_model, prepared.printer_name),
-            warnings=prepared.warnings + not_resliced(request.prime_tower),
-        )
+        return PrintCheck(warnings=prepared.warnings + not_resliced(request.prime_tower))
     with span("print_check.states_nozzles"):
         laid_out = await source.states_nozzles(None)
     # The trays are the choices (D1): no inventory to read, and none to plan from.
@@ -2900,12 +2892,11 @@ async def _native_check(
     )
     return PrintCheck(
         errors=[*errors, *repair_errors(repair), *tower_errors(tower)],
-        start_refusal=_refusals(
-            start_refusal(prepared.printer_model, prepared.printer_name),
-            hotend_refusal(prepared.printer_status, request.filament_plan, request.choices)
-            if laid_out
-            else None,
-        ),
+        start_refusal=hotend_refusal(
+            prepared.printer_status, request.filament_plan, request.choices
+        )
+        if laid_out
+        else None,
         objects=objects,
         warnings=[
             *clearance,

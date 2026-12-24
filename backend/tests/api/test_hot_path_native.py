@@ -387,7 +387,7 @@ def test_the_preview_slices_with_the_held_spools_own_preset(
     assert presets[0] == "Generic PLA @BBL H2C", presets
 
 
-def test_an_h3c_slices_with_its_own_presets_and_starts_no_print(
+def test_an_h3c_slices_with_its_own_presets(
     native_app: TestClient,
     model: str,
     fake_lan: FakeLan,
@@ -395,8 +395,7 @@ def test_an_h3c_slices_with_its_own_presets_and_starts_no_print(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The dialog of an H3C offers the H3C's presets, and the background slice takes them,
-    a spool's own H3C preset included. A print cannot be started on it yet (#10333): the
-    check says so apart from ``errors``, and the run is refused before it is recorded."""
+    a spool's own H3C preset included."""
     row = lan_row(native_app, fake_lan, model="H3C")
     spool = held_spool(native_app)
     filament: Filament = app_state(native_app).components.get(FILAMENT)
@@ -428,12 +427,7 @@ def test_an_h3c_slices_with_its_own_presets_and_starts_no_print(
     body = run_body(row, view["filaments"])
     checked = native_app.post(f"/api/v1/print/outputs/{output}/check", json=body)
     assert checked.status_code == 200, checked.text
-    refusal = checked.json()["start_refusal"]
-    assert (checked.json()["errors"], refusal) == (
-        [],
-        "ScadBuddy can't start a print on Fake H3C yet: starting is still off for a Bambu Lab "
-        "H3C. Slicing for it works. Print it from Bambu Studio.",
-    )
+    assert (checked.json()["errors"], checked.json()["start_refusal"]) == ([], None)
 
     _preview(native_app, output, body)
     (run,) = planned
@@ -447,10 +441,6 @@ def test_an_h3c_slices_with_its_own_presets_and_starts_no_print(
     assert [stated[0][key] for key in keys] == [["Standard"], ["Standard#1"], None]
     assert checked.json()["nozzle_plan"] is None
 
-    started = native_app.post(f"/api/v1/print/outputs/{output}/run", json=body, headers=press())
-    assert started.status_code == 422, started.text
-    assert started.json()["detail"] == refusal
-
 
 def test_an_h3cs_check_judges_the_hotend_each_slot_feeds(
     native_app: TestClient,
@@ -460,9 +450,9 @@ def test_an_h3cs_check_judges_the_hotend_each_slot_feeds(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """#10333: the AMS-3H's slot decides the hotend, so a slot that feeds another size than
-    the one chosen holds Print, and the run is refused before it is recorded, whether starts
-    are on (`print_run.NO_START`) or not. The slice states how many of the printer's hotends
-    fit, so every filament is sliced for the flow chosen."""
+    the one chosen holds Print, and the run is refused before it is recorded. The slice
+    states how many of the printer's hotends fit, so every filament is sliced for the flow
+    chosen."""
     h3c_state(fake_lan.printer.state, p2="HS01 0.2")
     row = lan_row(native_app, fake_lan, model="H3C")
     output = make_output(native_app, model)
@@ -496,11 +486,6 @@ def test_an_h3cs_check_judges_the_hotend_each_slot_feeds(
         "AMS-3H slot 2 feeds a 0.2 mm Standard hotend, and filament 2 is sliced for"
         " 0.4 mm Standard."
     )
-    off = refusal(chosen(0, 2))
-    assert off is not None and "yet" in off and "AMS-3H" not in off
-    assert refusal(chosen(0, 1)) == f"{off} {wrong}"
-
-    monkeypatch.setattr(print_run, "NO_START", frozenset())
     assert refusal(chosen(0, 2)) is None
     assert refusal(chosen(0, 1)) == wrong
     started = native_app.post(
@@ -1201,12 +1186,11 @@ def test_a_sliced_library_file_prints_natively_without_bambuddy(
 
 
 @NO_BAMBUDDY
-def test_an_h3cs_sliced_file_waits_for_starts_to_be_on_then_prints_from_its_slots(
-    native_app: TestClient, fake_lan: FakeLan, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_an_h3cs_sliced_file_prints_from_its_slots(
+    native_app: TestClient, fake_lan: FakeLan, tmp_path: Path
 ) -> None:
-    """#10333: a file sliced already is held on an H3C like any other while starts are off,
-    in the check and the run. With them on, the printer gets each filament's AMS-3H slot, and
-    a slot whose hotend is not the one the file was sliced for is refused before the start."""
+    """#10333: the printer gets each filament's AMS-3H slot, and a slot whose hotend is not
+    the one the file was sliced for is refused before the start."""
     h3c_state(fake_lan.printer.state, p5="HH01 0.4")
     row = lan_row(native_app, fake_lan, model="H3C")
     path = tmp_path / "two.gcode.3mf"
@@ -1227,12 +1211,8 @@ def test_an_h3cs_sliced_file_waits_for_starts_to_be_on_then_prints_from_its_slot
 
     checked = native_app.post(f"{base}/check", json=body(0, 4))
     assert checked.status_code == 200, checked.text
-    held = checked.json()["start_refusal"]
-    assert held is not None and "yet" in held
-    started = native_app.post(f"{base}/run", json=body(0, 4), headers=press())
-    assert (started.status_code, started.json()["detail"]) == (422, held)
+    assert checked.json()["start_refusal"] is None
 
-    monkeypatch.setattr(print_run, "NO_START", frozenset())
     wrong = native_app.post(f"{base}/run", json=body(0, 1), headers=press())
     assert wrong.status_code == 202, wrong.text
     failed = follow_run(native_app, wrong.json()["id"])
