@@ -1487,8 +1487,8 @@ def test_an_h3c_starts_no_print_through_bambuddy(client: TestClient, model: str)
     h3c_routes()
     sliced = slice_routes()
     refusal = (
-        "ScadBuddy can slice for Workshop, but can't start a print on a Bambu Lab H3C yet. "
-        "Print it from Bambu Studio."
+        "ScadBuddy can't start a print on Workshop yet: starting is still off for a Bambu Lab "
+        "H3C. Slicing for it works. Print it from Bambu Studio."
     )
 
     check = client.post(f"/api/v1/print/outputs/{output_id}/check", json=body())

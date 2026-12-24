@@ -95,6 +95,26 @@ func TestPrefixKeysWorkOnPanes(t *testing.T) {
 	c.until("the pane is zoomed", func() bool { return c.pane("#{window_zoomed_flag}") == "1" })
 }
 
+// A slow connection delivers keys a person pressed one by one in one write (#11605).
+func TestKeysThatArriveTogetherAreStillKeys(t *testing.T) {
+	r, p, _ := server(t)
+	c := attach(t, r, p)
+	c.press("a\x02%")
+	c.until("the window has two panes", func() bool { return c.pane("#{window_panes}") == "2" })
+}
+
+// A browser's paste comes in brackets, and none of it is a key.
+func TestAPasteHoldsNoKeys(t *testing.T) {
+	r, p, sock := server(t)
+	out(t, r, sock, "respawn-pane", "-k", "-t", p.ID, "cat -v")
+	c := attach(t, r, p)
+	c.press("\x1b[200~a\x02%b\x1b[201~")
+	c.until("the program got the paste", func() bool { return strings.Contains(c.ask("capture-pane", "-p", "-t", p.ID), "a^B%b") })
+	if n := c.pane("#{window_panes}"); n != "1" {
+		t.Errorf("%s panes, want 1", n)
+	}
+}
+
 // A second pane of a recorded shell would be neither recorded nor stopped.
 func TestARecordedShellHasOnePane(t *testing.T) {
 	for _, key := range []string{"%", `"`, "c"} {

@@ -493,7 +493,7 @@ func (r *Rotator) take(d *dir, l *Lease, stored string) {
 	h := heldLease{Held: l.Held, Epoch: l.Epoch, Since: r.now(), AccountUUID: accountOf(l),
 		OrganizationUUID: orgOf(l), StoredSHA: stored}
 	if d.st.Lease != nil && d.st.Lease.CredentialID == h.CredentialID {
-		h.Since = d.st.Lease.Since
+		h.Since, h.Chosen = d.st.Lease.Since, d.st.Lease.Chosen
 	}
 	d.st.Lease, d.st.LostStoredSHA = &h, ""
 	d.save()
@@ -889,6 +889,10 @@ func (r *Rotator) event(d *dir, sessionID string, ev claudecreds.Event) {
 	}
 	if ev.Kind == claudecreds.KindRateLimit && d.st.Lease != nil && id == d.st.Lease.CredentialID {
 		d.wantRotate = true
+		if d.st.Lease.Chosen {
+			d.st.Lease.Chosen = false
+			d.save()
+		}
 		// The check names and watches a session by its registry row's id, which core keeps
 		// host rows by and readTails reads answers by; the entry's own id only when the row's is
 		// not a UUID.
@@ -1118,7 +1122,7 @@ func (r *Rotator) give(ctx context.Context, d *dir, chosen string) string {
 	}
 	n := ans.Lease
 	next := heldLease{Held: n.Held, Epoch: n.Epoch, AccountUUID: accountOf(n), OrganizationUUID: orgOf(n),
-		StoredSHA: refreshSHA(n.Login)}
+		StoredSHA: refreshSHA(n.Login), Chosen: chosen != ""}
 	d.st.Next, d.st.NextLogin = &next, loginHash(n.Login)
 	d.save()
 	var stamp claudecreds.LoginStamp
@@ -1276,9 +1280,10 @@ func (r *Rotator) adopt(ctx context.Context, d *dir) {
 // withheldAdoption treats an adoption core answered withheld (the dir's login is cooling down,
 // or disabled) as a rate limit until its recovers_at: fleetd keeps the holding, so the dir's
 // refreshes are still written back and it can be released, and rotates the dir to a usable
-// login at the next attempt (#8751). Once recovers_at passes, the dir keeps its own login.
+// login at the next attempt (#8751). Once recovers_at passes, the dir keeps its own login. One that a
+// person chose while it cooled down stays until a session meets its limit (#11623).
 func (r *Rotator) withheldAdoption(d *dir, ans LeaseAnswer) {
-	if ans.Lease == nil || !ans.Lease.Withheld {
+	if ans.Lease == nil || !ans.Lease.Withheld || (d.st.Lease.Chosen && ans.RecoversAt != nil) {
 		return
 	}
 	d.wantRotate, d.coolUntil = true, time.Time{}
@@ -1349,7 +1354,7 @@ func (r *Rotator) move(ctx context.Context, d *dir, chosen string) string {
 	}
 	n := ans.Lease
 	next := heldLease{Held: n.Held, Epoch: n.Epoch, AccountUUID: accountOf(n), OrganizationUUID: orgOf(n),
-		StoredSHA: refreshSHA(n.Login)}
+		StoredSHA: refreshSHA(n.Login), Chosen: chosen != ""}
 	d.st.Next, d.st.NextLogin = &next, loginHash(n.Login)
 	d.save()
 	var wbErr error

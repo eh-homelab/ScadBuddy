@@ -167,8 +167,9 @@ printer's name and the job's name.
 
 - **Link…** opens Import print, with the same choices as for an archive: a model that
   exists, a new model from the 3MF, or a file in ScadBuddy's own library. Its one source is
-  the file that the watcher kept, so there is none to choose; with no kept file the dialog
-  says why, and the print cannot be linked. A sliced file makes no new model.
+  the file that the watcher kept, so there is none to choose. A print with no kept file can be
+  linked to a model or a library file, but makes no new model, and the dialog says why. A
+  sliced file makes no new model.
 - **Dismiss** takes the print out of the inbox.
 
 **A linked LAN-only print is not on the model's Prints tab, or in the library file's

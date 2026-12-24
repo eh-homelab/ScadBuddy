@@ -63,6 +63,7 @@ from tests.api.test_print_run_choices import follow_run
 from tests.api.test_send import BASE, configure, make_output
 from tests.support.fake_lan import FakeLan, needs_fake_lan
 from tests.support.fake_slicer import FakeSlicer, fake_slicer_worker
+from tests.support.h3c import h3c_3mf, h3c_state
 from tests.support.native_app import (
     TAGGED,
     UNTAGGED,
@@ -433,8 +434,8 @@ def test_an_h3c_slices_with_its_own_presets_and_starts_no_print(
     refusal = checked.json()["start_refusal"]
     assert (checked.json()["errors"], refusal) == (
         [],
-        "ScadBuddy can slice for Fake H3C, but can't start a print on a Bambu Lab H3C yet. "
-        "Print it from Bambu Studio.",
+        "ScadBuddy can't start a print on Fake H3C yet: starting is still off for a Bambu Lab "
+        "H3C. Slicing for it works. Print it from Bambu Studio.",
     )
 
     _preview(native_app, output, body)
@@ -499,6 +500,69 @@ def test_a_check_that_refuses_only_the_start_leaves_the_slice(
     refused = native_app.post(url, json={**body, "choices": choices}).json()
     assert refused["start_errors"] == [said["errors"][0]]
     assert len(refused["errors"]) == 2 and "No Such Process" in refused["errors"][1]
+
+
+def test_an_h3cs_check_judges_the_hotend_each_slot_feeds(
+    native_app: TestClient,
+    model: str,
+    fake_lan: FakeLan,
+    slicer: FakeSlicer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#10333: the AMS-3H's slot decides the hotend, so a slot that feeds another size than
+    the one chosen holds Print, and the run is refused before it is recorded, whether starts
+    are on (`print_run.NO_START`) or not. The slice states how many of the printer's hotends
+    fit, so every filament is sliced for the flow chosen."""
+    h3c_state(fake_lan.printer.state, p2="HS01 0.2")
+    row = lan_row(native_app, fake_lan, model="H3C")
+    output = make_output(native_app, model)
+    view = native_app.get(f"/api/v1/print/outputs/{output}/choices", params={"printer": row}).json()
+    stated: list[dict[str, Any]] = []
+    file_to_print = OutputSource.file_to_print
+
+    async def stated_spy(self: OutputSource, *args: Any, **kwargs: Any) -> Any:
+        stated.append(kwargs)
+        return await file_to_print(self, *args, **kwargs)
+
+    monkeypatch.setattr(OutputSource, "file_to_print", stated_spy)
+    body = run_body(row, view["filaments"])
+
+    def chosen(*slots: int) -> dict[str, Any]:
+        plan = [
+            {"slot_id": number, "spool_id": tray_spool_id(32, slot)}
+            for number, slot in enumerate(slots, start=1)
+        ]
+        return {**body, "filament_plan": {**body["filament_plan"], "slots": plan}}
+
+    def refusal(asked: dict[str, Any]) -> str | None:
+        checked = native_app.post(f"/api/v1/print/outputs/{output}/check", json=asked)
+        assert checked.status_code == 200, checked.text
+        assert checked.json()["errors"] == [], checked.text
+        assert checked.json()["rack"] is None
+        said: str | None = checked.json()["start_refusal"]
+        return said
+
+    wrong = (
+        "AMS-3H slot 2 feeds a 0.2 mm Standard hotend, and filament 2 is sliced for"
+        " 0.4 mm Standard."
+    )
+    off = refusal(chosen(0, 2))
+    assert off is not None and "yet" in off and "AMS-3H" not in off
+    assert refusal(chosen(0, 1)) == f"{off} {wrong}"
+
+    monkeypatch.setattr(print_run, "NO_START", frozenset())
+    assert refusal(chosen(0, 2)) is None
+    assert refusal(chosen(0, 1)) == wrong
+    started = native_app.post(
+        f"/api/v1/print/outputs/{output}/run", json=chosen(0, 1), headers=press()
+    )
+    assert started.status_code == 422, started.text
+    assert started.json()["detail"] == wrong
+    assert fake_lan.project_files() == []
+
+    _preview(native_app, output, chosen(0, 2))
+    # Nine hotends, less the 0.2 mm one and the TPU one.
+    assert stated[-1]["nozzle_stats"] == ["Standard#7"]
 
 
 def test_the_dialogs_tray_names_the_held_spools_preset(
@@ -1184,6 +1248,53 @@ def test_a_sliced_library_file_prints_natively_without_bambuddy(
     assert run["status"] == "succeeded", run
     assert run["result"]["path"] == "native"
     assert run["result"]["library_file_id"] == sliced.id
+
+
+@NO_BAMBUDDY
+def test_an_h3cs_sliced_file_waits_for_starts_to_be_on_then_prints_from_its_slots(
+    native_app: TestClient, fake_lan: FakeLan, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#10333: a file sliced already is held on an H3C like any other while starts are off,
+    in the check and the run. With them on, the printer gets each filament's AMS-3H slot, and
+    a slot whose hotend is not the one the file was sliced for is refused before the start."""
+    h3c_state(fake_lan.printer.state, p5="HH01 0.4")
+    row = lan_row(native_app, fake_lan, model="H3C")
+    path = tmp_path / "two.gcode.3mf"
+    path.write_bytes(h3c_3mf())
+    base = f"/api/v1/print/library/{_upload(native_app, path).id}"
+
+    def body(*slots: int) -> dict[str, Any]:
+        plan = [
+            {"slot_id": number, "spool_id": tray_spool_id(32, slot)}
+            for number, slot in enumerate(slots, start=1)
+        ]
+        return {
+            "printer": row,
+            "copies": 1,
+            "filament_plan": {"slots": plan},
+            "choices": {"nozzles": [{"size": "0.4"}], "tier": "standard"},
+        }
+
+    checked = native_app.post(f"{base}/check", json=body(0, 4))
+    assert checked.status_code == 200, checked.text
+    held = checked.json()["start_refusal"]
+    assert held is not None and "yet" in held
+    started = native_app.post(f"{base}/run", json=body(0, 4), headers=press())
+    assert (started.status_code, started.json()["detail"]) == (422, held)
+
+    monkeypatch.setattr(print_run, "NO_START", frozenset())
+    wrong = native_app.post(f"{base}/run", json=body(0, 1), headers=press())
+    assert wrong.status_code == 202, wrong.text
+    failed = follow_run(native_app, wrong.json()["id"])
+    assert failed["status"] == "failed" and "AMS-3H slot 2 feeds" in failed["error"]["detail"]
+    assert fake_lan.project_files() == []
+
+    right = native_app.post(f"{base}/run", json=body(0, 4), headers=press())
+    assert right.status_code == 202, right.text
+    assert follow_run(native_app, right.json()["id"])["status"] == "succeeded"
+    [sent] = fake_lan.project_files()
+    assert sent["ams_mapping"] == [28, 32]
+    assert sent["ams_mapping2"] == [{"ams_id": 32, "slot_id": 0}, {"ams_id": 32, "slot_id": 4}]
 
 
 @NO_BAMBUDDY

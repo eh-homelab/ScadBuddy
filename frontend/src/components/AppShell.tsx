@@ -12,6 +12,7 @@ import {
 import { NavLink, Outlet, matchPath, useLocation, useNavigate } from 'react-router'
 import {
   ActivityIcon,
+  BookOpenIcon,
   BoxIcon,
   BoxesIcon,
   LibraryBigIcon,
@@ -77,7 +78,7 @@ import { AssistantOpenerContext, type AssistantOpener } from '../agent/chat/open
 import type { ChatTransportFactory } from '../agent/chat/transport'
 import type { TabLinkFactory } from './AgentLink'
 import { useGlobalAgentTools } from '../agent/global'
-import { isEmbedded } from '../lib/embed'
+import { NEW_TAB, isEmbedded } from '../lib/embed'
 import { ErrorBoundary } from './ErrorBoundary'
 import { isChunkLoadError } from '../lib/frontendFailures'
 import { retryFailedPages } from '../lib/lazyRetry'
@@ -98,6 +99,7 @@ import { Separator } from '@/components/ui/separator'
 import {
   Sidebar,
   SidebarContent,
+  SidebarFooter,
   SidebarGroup,
   SidebarGroupContent,
   SidebarHeader,
@@ -146,6 +148,9 @@ const NAV = [
   { to: '/fleet', label: 'Fleet', end: true, icon: NetworkIcon },
   { to: '/settings', label: 'Settings', end: false, icon: SettingsIcon },
 ]
+
+// #11608 — the guide as it is on main: GitHub draws its pictures, and its links to other docs work.
+const USER_GUIDE = 'https://github.com/eh-homelab/ScadBuddy/blob/main/docs/user-guide.md'
 
 // #254 — this tab's socket to the agent, and the pairing prompt, while the assistant is
 // available; like the panel, loaded only then.
@@ -876,6 +881,19 @@ function AppSidebar({ embedded, needsYou }: { embedded: boolean; needsYou: numbe
           </SidebarGroupContent>
         </SidebarGroup>
       </SidebarContent>
+      {/* #11608 — below the scrolling pages, so it shows at any height. */}
+      <SidebarFooter>
+        <SidebarMenu>
+          <SidebarMenuItem>
+            <SidebarMenuButton asChild tooltip="User guide">
+              <a href={USER_GUIDE} {...NEW_TAB} onClick={followed}>
+                <BookOpenIcon aria-hidden="true" />
+                <span>User guide</span>
+              </a>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+        </SidebarMenu>
+      </SidebarFooter>
     </Sidebar>
   )
 }

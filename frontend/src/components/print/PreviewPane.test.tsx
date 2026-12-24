@@ -433,7 +433,7 @@ describe('PreviewPane: why the choices are not sliced (#11630)', () => {
 
   it('says the reason, and offers to check again', async () => {
     let checks = 0
-    holdPane({ hold: { kind: 'held', text: 'Slot 2 has no spool chosen.' }, onRecheck: () => (checks += 1) })
+    holdPane({ hold: { kind: 'held', text: 'Slot 2 has no spool chosen.', recheck: true }, onRecheck: () => (checks += 1) })
 
     expect(screen.getByTestId('slice-held')).toHaveTextContent('Not sliced yet. Slot 2 has no spool chosen.')
     await userEvent.click(screen.getByRole('button', { name: 'Check and slice' }))
@@ -445,7 +445,7 @@ describe('PreviewPane: why the choices are not sliced (#11630)', () => {
       slice: slice([{ slot_id: 1, grams: 14.5 }]),
       stale: true,
       sliceError: 'the last slice failed',
-      hold: { kind: 'held', text: 'Slot 2 has no spool chosen.' },
+      hold: { kind: 'held', text: 'Slot 2 has no spool chosen.', recheck: true },
       onRecheck: () => undefined,
       rechecking: true,
     })
@@ -464,9 +464,17 @@ describe('PreviewPane: why the choices are not sliced (#11630)', () => {
     expect(screen.getByRole('button', { name: 'Slice now' })).toBeDisabled()
   })
 
-  it('says the slice under way, not what held the one before', () => {
-    holdPane({ slicing: true, hold: { kind: 'wait', text: SLICE_CHECKING } })
+  it('offers no check where only a choice can end the hold', () => {
+    holdPane({ hold: { kind: 'held', text: 'No plate is chosen.' }, onRecheck: () => undefined })
+
+    expect(screen.queryByRole('button', { name: 'Check and slice' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Slice now' })).toBeDisabled()
+  })
+
+  it('says the slice under way, not what held the one before, and spins for one that started by itself', () => {
+    holdPane({ slicing: true, reslicing: false, hold: { kind: 'wait', text: SLICE_CHECKING } })
 
     expect(screen.getByTestId('slice-status')).toHaveTextContent('Slicing…')
+    expect(screen.getByRole('button', { name: 'Slice now' })).toHaveAttribute('aria-busy', 'true')
   })
 })

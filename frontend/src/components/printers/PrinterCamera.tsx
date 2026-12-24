@@ -11,6 +11,7 @@ import { rewindUrl } from '../../api/printRecordings'
 import { recordingsPath } from '../recordings/recordingText'
 import { LivePlayer } from '../prints/LivePlayer'
 import { RecordedPlayer } from '../prints/RecordedPlayer'
+import { VideoFrame } from '../video/VideoFrame'
 import { CameraRewind } from './CameraRewind'
 import type { NowCard } from '../prints/nowCards'
 
@@ -42,7 +43,7 @@ export function PrinterCamera({ printer, advanced = true }: { printer: PrinterNo
  * lives with {@link CameraFeeds}.
  */
 export function CameraStream({ printer }: { printer: PrinterNow }) {
-  if (printer.camera_live) return <LivePlayer key={printer.id} printerId={printer.id} />
+  if (printer.camera_live) return <LivePlayer key={printer.id} printerId={printer.id} label={`Live camera of ${printer.name}`} />
   if (printer.printer_id === null) return null
   return <CameraImage key={printer.id} printer={printer} bambuddyId={printer.printer_id} />
 }
@@ -71,38 +72,42 @@ function CameraImage({ printer, bambuddyId }: { printer: PrinterNow; bambuddyId:
   }, [])
   return (
     <div className="min-w-0">
-      {live ? (
-        <img
-          ref={dropStreamOnUnmount}
-          src={api.printerCameraStreamUrl(bambuddyId)}
-          alt={`Live camera of ${printer.name}`}
-          className="w-full rounded-lg border bg-muted"
-          onError={() => {
-            if (leaving.current) return
-            // A fresh snapshot each fallback: an old `?at=` may be a cached old frame.
-            setAt(Date.now())
-            setLive(false)
-          }}
-        />
-      ) : (
-        <>
+      <VideoFrame label={`Camera of ${printer.name}`}>
+        {live ? (
+          <img
+            ref={dropStreamOnUnmount}
+            src={api.printerCameraStreamUrl(bambuddyId)}
+            alt={`Live camera of ${printer.name}`}
+            draggable={false}
+            className="size-full object-contain"
+            onError={() => {
+              if (leaving.current) return
+              // A fresh snapshot each fallback: an old `?at=` may be a cached old frame.
+              setAt(Date.now())
+              setLive(false)
+            }}
+          />
+        ) : (
           <img
             src={api.printerCameraUrl(bambuddyId, at)}
             alt={`Camera snapshot of ${printer.name}`}
-            className="w-full rounded-lg border bg-muted"
+            draggable={false}
+            className="size-full object-contain"
           />
-          <p className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground" role="status">
-            The live stream stopped; this is a snapshot.
-            <Button variant="outline" size="sm" onClick={() => setAt(Date.now())}>
-              <RefreshCwIcon aria-hidden="true" />
-              Refresh
-            </Button>
-            <Button variant="outline" size="sm" onClick={() => setLive(true)}>
-              <VideoIcon aria-hidden="true" />
-              Try live again
-            </Button>
-          </p>
-        </>
+        )}
+      </VideoFrame>
+      {!live && (
+        <p className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground" role="status">
+          The live stream stopped; this is a snapshot.
+          <Button variant="outline" size="sm" onClick={() => setAt(Date.now())}>
+            <RefreshCwIcon aria-hidden="true" />
+            Refresh
+          </Button>
+          <Button variant="outline" size="sm" onClick={() => setLive(true)}>
+            <VideoIcon aria-hidden="true" />
+            Try live again
+          </Button>
+        </p>
       )}
     </div>
   )
@@ -126,7 +131,7 @@ function CameraLive({ printer, advanced }: { printer: PrinterNow; advanced: bool
       {rewound ? (
         <RecordedPlayer key={rewound.src} src={rewound.src} live={rewound.open} label={`Recorded camera of ${printer.name}`} />
       ) : (
-        <LivePlayer key={attempt} printerId={printer.id} />
+        <LivePlayer key={attempt} printerId={printer.id} label={`Live camera of ${printer.name}`} />
       )}
       <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[12.5px]" data-testid="printer-camera-status">
         <CameraFeeds printerId={printer.id} onReconnect={restart} advanced={advanced} />

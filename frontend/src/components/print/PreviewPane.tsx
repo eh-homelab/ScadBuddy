@@ -169,7 +169,7 @@ type Props = {
   canReslice?: boolean
   /** #11630 — why the choices on screen are not being sliced; `null` when nothing holds them. */
   hold?: SliceHold | null
-  /** Reads the check again: what the button does while `hold` is `held`. */
+  /** Reads the check again: what the button does while `hold` is one a `recheck` can end. */
   onRecheck?: (() => void) | null
   /** That check is being read. */
   rechecking?: boolean
@@ -453,7 +453,7 @@ export function PreviewPane({
         )}
         {onReslice && (
           <div className="mt-2">
-            {held !== null && onRecheck ? (
+            {held !== null && hold?.recheck && onRecheck ? (
               <ResliceButton
                 label="Check and slice"
                 hint="Check these choices again, and slice them if nothing holds them. Nothing is queued."

@@ -5,6 +5,8 @@ export interface SliceHold {
   /** `wait`: a slice follows by itself. `held`: something has to change first. */
   kind: 'wait' | 'held'
   text: string
+  /** Reading the check again can end it: a spool loaded meanwhile, a check that failed. */
+  recheck?: true
 }
 
 /**
@@ -43,8 +45,8 @@ export function sliceHoldOf(state: {
   if (state.noPlate) return { kind: 'held', text: 'No plate is chosen. Choose a plate to slice it.' }
   if (!state.bedChosen) return { kind: 'held', text: 'No plate type is chosen. Choose one to slice.' }
   if (state.checkFailed)
-    return { kind: 'held', text: 'The check of your choices did not run, so ScadBuddy cannot slice them yet.' }
+    return { kind: 'held', text: 'The check of your choices did not run, so ScadBuddy cannot slice them yet.', recheck: true }
   if (!state.checkCurrent) return { kind: 'wait', text: SLICE_CHECKING }
-  if (state.errors.length > 0) return { kind: 'held', text: state.errors.join(' ') }
+  if (state.errors.length > 0) return { kind: 'held', text: state.errors.join(' '), recheck: true }
   return state.settling ? { kind: 'wait', text: SLICE_SOON } : null
 }

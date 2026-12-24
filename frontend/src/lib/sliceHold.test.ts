@@ -40,9 +40,14 @@ describe('sliceHoldOf (#11630)', () => {
     [{ ready: false, filamentError: 'ReadTimeout' }, 'ScadBuddy could not read the filament inventory: ReadTimeout'],
     [{ noPlate: true, checkCurrent: false }, 'No plate is chosen. Choose a plate to slice it.'],
     [{ bedChosen: false, checkCurrent: false }, 'No plate type is chosen. Choose one to slice.'],
+  ])('is held by %o until the choice is made', (change, text) => {
+    expect(sliceHoldOf({ ...passed, ...change })).toEqual({ kind: 'held', text })
+  })
+
+  it.each([
     [{ checkFailed: true, checkCurrent: false }, 'The check of your choices did not run, so ScadBuddy cannot slice them yet.'],
     [{ errors: ['Slot 1 has no spool chosen.', 'Slot 2 has no spool chosen.'] }, 'Slot 1 has no spool chosen. Slot 2 has no spool chosen.'],
-  ])('is held by %o', (change, text) => {
-    expect(sliceHoldOf({ ...passed, ...change })).toEqual({ kind: 'held', text })
+  ])('is held by %o, which another check can end', (change, text) => {
+    expect(sliceHoldOf({ ...passed, ...change })).toEqual({ kind: 'held', text, recheck: true })
   })
 })

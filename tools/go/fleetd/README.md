@@ -95,7 +95,7 @@ fleetd version
 | `--wait` | `archive` only: how long to wait for `run` to send the sessions' unsent files (see "Archive and unarchive"). Default `2m`; `0` asks once. |
 | `--state-dir` | Where the rotator and the uploads keep their files (see "What it writes"). Default `$XDG_STATE_HOME/fleetd`, else `~/.local/state/fleetd`. |
 | `--no-rotate` | Turn the rotation off. fleetd then never leases, shares or adopts a login and never writes `.credentials.json` or `.claude.json`. It still sends credential events. A lease or shared use that an earlier run holds is still written back (and a lease renewed), so the pool keeps the live refresh token. |
-| `--no-tmux` | Type nothing into tmux: no `/remote-control` after a rotation, and every spawn, send, adopt and live terminal a person asks for fails with reason `tmux-off` (see "tmux sessions"). |
+| `--no-tmux` | Type nothing into tmux: no `/remote-control` after a rotation, and every spawn, send, adopt, restart and live terminal a person asks for fails with reason `tmux-off` (see "tmux sessions"). |
 | `--pprof` | Serve Go's pprof profiles at this address (see "Profiling"). Default `$FLEETD_PPROF`; off when empty. The host must be loopback (`127.0.0.1`, `::1` or `localhost`); `run` refuses any other address and exits. |
 
 ## Archive and unarchive
@@ -275,7 +275,21 @@ Paths are relative to the session, as core keeps them (core's README, "A session
 | `scratchpad/…`, `tasks/…` | `<tmp root>/<project slug>/<session>/scratchpad/` and `tasks/` |
 
 It never uploads `<config dir>/file-history/`, or a dir named `node_modules` in a walked dir, at
-any depth: installed packages are not the session's own files. In the walked dirs it follows no symlink and
+any depth: installed packages are not the session's own files. In `scratchpad/` and `tasks/` it also leaves out
+what can be had again (#11595, `internal/discover/checkout.go`), and counts none of it as unsent:
+
+- a dir named `site-packages` or `__pycache__`;
+- a dir with a valid `CACHEDIR.TAG`, which cargo, uv, pytest and other tools write in their caches and build
+  output, and a dir named `target` with cargo's `.rustc_info.json`. The tag is not looked at in `scratchpad/`
+  and `tasks/` themselves;
+- in a git checkout or worktree, a file whose content is the content its path has in a commit that is on a remote
+  (a remote-tracking ref) on another machine. A file that is changed, staged, new, ignored, or committed and
+  not pushed is uploaded, and so is `.git`. fleetd reads that again when the checkout's `HEAD` or index changes, and
+  after an hour, so a file can stay listed for up to an hour after a push. A copy of a repo without its `.git` is
+  uploaded whole, because nothing says what the session changed in it.
+
+What was uploaded before stays in core. fleetd and `git` read the checkout's git dir for this (`HEAD`, `index`, refs and
+objects), which for a worktree is the one its `.git` file names, outside the walked dir. Apart from that, in the walked dirs it follows no symlink and
 reads nothing outside the dir, at most 8 levels deep. A walked dir (`uploads/<session>`,
 `scratchpad`, `tasks`) and each dir above it under `<config dir>/uploads/` or the tmp root
 (`uploads/` itself, `<project slug>`, `<session>`) must be a dir and not a symlink, or it
@@ -292,7 +306,8 @@ A person can refresh one session on ScadBuddy's session page. Core then lists it
 sessions' pushes ("Archive and unarchive"): fleetd reads core's states of its files again
 (`GET …/machines/{machine_id}/files?session_id=`, not every session's, which can take minutes), compares
 each file with them, and sends what core lacks as for an archived one, with no
-backfill limit. A session core's retention swept is sent again by a refresh or an archive after that.
+backfill limit. A session with very many files takes several passes: in each, its files have 30 seconds of their own and
+then share the live files' minute, so the ended sessions still get their turn (#11651), and core hears the new count. A session core's retention swept is sent again by a refresh or an archive after that.
 
 Core deletes old uploads only while a limit is set (core's README, "Retention (#9617)"). fleetd reads core's
 `GET …/machines/{machine_id}/swept-sessions` at a pass, at most every 30 minutes
@@ -300,6 +315,13 @@ Core deletes old uploads only while a limit is set (core's README, "Retention (#
 has ended. A failed read keeps the last list. A 404 (a core without the route) is an empty list.
 A swept session that runs again is uploaded again, and so is one that leaves the list, which is empty
 while no limit is set.
+
+After a pass fleetd tells core how many files of each session are not in core
+(`PUT …/machines/{machine_id}/unsent-files`, #11588, `internal/upload/unsent.go`), and how many of those it does not
+send as they are (too large, refused or swept), for the badge on the session's row. It sends only the
+sessions whose count changed, at most every 15 s, and nothing but the time when none did for 5 minutes. At
+its start it reads the counts core holds, so a restart sends only what differs. It counts from a scan that lists the ended
+sessions' files. A core without the route (404) is asked again now and then.
 
 ## What it reads
 
@@ -440,7 +462,8 @@ registry `PUT` is under 15 minutes old) and its write-back follows the rules bel
   after the next refresh. An adoption core marks `withheld: true` (the row is cooling down, or a
   held one is disabled, #8751) is kept the same way, but fleetd treats it as a rate limit until
   its `recovers_at`: it rotates the dir to a usable login at the next attempt, and once
-  `recovers_at` passes the dir keeps its own.
+  `recovers_at` passes the dir keeps its own. A login that a person chose while it cooled down is the
+  exception ("A person's choice and lock", below).
 - A dir whose login is not the pool's (409 `not-held`) is captured when core's setting
   `fleet_capture_logins` read on at start or at the last rescan (below). Otherwise, or when the capture fails, it is
   left as it is. fleetd logs that once and asks again every 10 minutes, so a login added to the
@@ -511,7 +534,9 @@ README, "A person chooses and locks a machine's login").
   login gets the chosen one. A dir whose own login is not in the pool, and cannot be adopted or
   captured now, is left as it is (`not-in-pool`), since the move would replace that login's only
   copy. A dir that fails for a passing reason is tried again at each interval for
-  `choiceRetryFor`, then reported `failed`. With `--no-rotate` every dir is `no-rotate`.
+  `choiceRetryFor`, then reported `failed`. With `--no-rotate` every dir is `no-rotate`. The login may
+  be at its usage limit (#11623). A dir then stays on it, also when a restart adopts it `withheld`, until a
+  session meets that limit: an unlocked machine rotates from there, and a locked one waits.
 - `locked` is core's to keep: `POST /leases` gives a locked machine's rotation no login, and fleetd
   waits until core's `recovers_at`. Events, renewals and write-backs go on. When a read says the
   machine is unlocked, fleetd forgets the wait, and a dir at its limit rotates at once. So it does
@@ -702,9 +727,14 @@ ended, does fleetd list them
    started with (`flags.go`), and only while it is idle unless the person confirmed. It checks
    everything it can before it ends the process, and never opens the session while the old process
    lives. A session with no terminal of its own (`claude remote-control`, the Agent SDK) is refused.
+   A restart (`internal/tmuxcmd/restart.go`, the spec's §5c, #11598) opens a session's conversation again:
+   one that ended with `claude --resume <id>` in its folder, found by the last scan's ended sessions, and one
+   that runs in a terminal as an adopt does. It never resumes a session that a process runs.
+   A copy (§5d, #11599) runs `claude --resume <id> --fork-session --session-id <new>` there, which writes a
+   conversation of its own, so whoever runs the session keeps it.
 3. Reports `done` or `failed` with a reason code (`POST …/commands/{id}/result`): `not-in-tmux`,
    `pane-gone`, `no-tmux`, `name-taken`, `tmux-failed`, `session-not-live`, `outside-home`,
-   `no-claude` or `tmux-off`; for an adopt also `already-in-tmux`, `no-terminal`, `working`,
+   `no-claude` or `tmux-off`; for a restart also `no-conversation`, `already-running` or `background-session`; for a copy `no-conversation`, `dir-gone` or `not-seen-in-tmux`; for an adopt or a restart also `already-in-tmux`, `no-terminal`, `working`,
    `launch-flags`, `dir-gone`, `end-refused`, `not-ended`, `ended-not-opened` or `not-seen-in-tmux`. A capture's `done` carries the pane's text; a text over
    `CaptureTextMax` (`internal/tmuxcmd`, the bound core takes) keeps only its last whole lines. A report that fails is
    sent again at the next poll, except a capture's, which is dropped so the pane's text is not

@@ -16,7 +16,9 @@
 // session waits until core has its row (Options.Known), and a live file core refused for good
 // waits until it changes. An ended session whose uploads core's retention deleted is not sent
 // again (swept.go, #9617). A session core asks the files of, for a person who archived or refreshed
-// it, goes before them once a scan can answer for it, with no limit either (asked.go, #11410).
+// it, goes before them once a scan can answer for it, for a turn of its own, and then shares the live
+// files' turn (asked.go, #11410). After a pass core hears which sessions still have files that it does
+// not hold (unsent.go, #11588).
 // Uploads are off by default:
 // Enabled reads core's setting at start, and Run stops for the run at core's 409 uploads-off.
 package upload
@@ -168,6 +170,11 @@ type Uploader struct {
 	asked       map[string]*push
 	askedAt     time.Time
 	askedFailed bool
+	// told is each session's count that core holds, null until it is read; tellAt is when core may be
+	// told again, toldAt when it last was, and tellFailed whether that failed (unsent.go).
+	told           map[string]registry.Unsent
+	tellAt, toldAt time.Time
+	tellFailed     bool
 	// fullAt and unsendable are the last scan's Result.FullAt and Result.Unsendable.
 	fullAt     time.Time
 	unsendable map[string]int
@@ -184,7 +191,8 @@ type Uploader struct {
 	files           []discover.File
 	sending         string
 	recent, turn    time.Time
-	liveSpent       time.Duration // on the live sessions' files that are no transcript (liveFile)
+	liveSpent       time.Duration // on the files that wait for the live files' turn (liveFile)
+	inReady         bool          // sendReady runs: its own turn, not the live files'
 	failed, stopped error
 	// calm is when the backfill may write to core again after a slow or overloaded answer
 	// (see answered); overload is the pause after the last 5xx or 429 in a row.
@@ -374,6 +382,7 @@ func (u *Uploader) Pass(ctx context.Context, files []discover.File) error {
 	err := u.sendAll(ctx)
 	if ctx.Err() == nil && !errors.Is(err, ErrUploadsOff) {
 		u.answerAsked(ctx, u.files)
+		u.tellUnsent(ctx, u.files)
 		if u.o.Stands != nil {
 			u.o.Stands(u.standing(u.files))
 		}
@@ -452,6 +461,8 @@ func (u *Uploader) sendAll(ctx context.Context) error {
 // sendReady sends the files of the asked sessions that the pass's scan can answer for, for
 // askedTurn at most, and answers for them.
 func (u *Uploader) sendReady(ctx context.Context, files []discover.File) error {
+	u.inReady = true
+	defer func() { u.inReady = false }()
 	end := u.now().Add(askedTurn)
 	found := false
 	for _, f := range files {
