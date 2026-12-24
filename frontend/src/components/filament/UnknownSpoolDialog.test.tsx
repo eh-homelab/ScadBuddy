@@ -2,10 +2,12 @@ import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { bulkArchiveSpools, listSpools } from '../../api/filament'
+import { bulkArchiveSpools, getSpool, listSpools } from '../../api/filament'
 import type { UnknownSpoolTray } from '../../api/unknownTrays'
 import { listUnknownTrays } from '../../api/unknownTrays'
+import { seedHomeReturn } from '../../mocks/features/filament'
 import { spoolId } from '../../mocks/features/filament/seed'
+import { seedSlotOffer } from '../../mocks/features/filament/spoolOffers'
 import { resolvePendingOnce, resolveWritesOff, seedUnknownTray, type SeededTrayKind } from '../../mocks/features/filament/unknownTrays'
 import type { PrinterRow } from '../../api/types'
 import { amsSent, setAmsLoaded, setAmsTrayNow } from '../../mocks/features/printerAmsSlots'
@@ -15,7 +17,9 @@ import { server } from '../../mocks/server'
 import { NeedsYouContext, type NeedsYou } from '../../lib/needsYou'
 import { NO_MATERIAL } from '../../lib/unknownSpools'
 import { installNdefStub, type NdefStub } from '../../test/ndefStub'
+import { NeedsYouHarness } from '../../test/needsYou'
 import { renderPage } from '../../test/utils'
+import { NeedsYouList } from '../activity/NeedsYou'
 import { UnknownSpoolDialog } from './UnknownSpoolDialog'
 
 const RESOLVE = '/api/v1/filament/unknown-trays/:id/resolve'
@@ -721,5 +725,55 @@ describe('UnknownSpoolDialog (#7143)', () => {
     expect(dialog).toHaveClass('sm:max-w-xl', 'lg:max-w-4xl', 'xl:max-w-6xl')
     const swatch = within(dialog).getAllByTestId('rgba-swatch')[0] as HTMLElement
     expect(swatch.style.width).toBe('44px')
+  })
+})
+
+describe('UnknownSpoolDialog with an offer (#11554)', () => {
+  beforeEach(() => resetMockState())
+
+  /** S-11 came out of a slot, and an unknown spool showed in AMS-A slot 2: the tray's row, opened. */
+  async function offered() {
+    seedHomeReturn({ empty: true })
+    seedSlotOffer(11, seedUnknownTray())
+    const { user } = renderPage(
+      <NeedsYouHarness>
+        <NeedsYouList />
+      </NeedsYouHarness>,
+    )
+    const why = 'S-11 came out of 3DP-31B-598 AMS-A slot 1 shortly before a spool showed in AMS-A slot 2, so it may be that one.'
+    const row = (await screen.findByText(new RegExp(`^${why.replaceAll('.', '\\.')} Prints to`))).closest('article')!
+    // The offer stands in for S-11's own dry box question.
+    expect(screen.getAllByTestId('needs-you-item').filter((one) => one.dataset.kind === 'home-return')).toEqual([])
+    await user.click(within(row).getByRole('button', { name: 'Tell ScadBuddy which spool…' }))
+    const dialog = await screen.findByRole('dialog', { name: /^Unknown spool in/ })
+    expect(within(dialog).getByText(`${why} Pick another if that is wrong.`)).toBeInTheDocument()
+    return { user, dialog }
+  }
+
+  it('fills in the offered spool and its weight, first among the suggestions, and links it on one press', async () => {
+    const bodies = recorded()
+    const { user, dialog } = await offered()
+    await waitFor(() => expect(within(dialog).getByRole('status', { name: 'What happens' })).toHaveTextContent('S-11'))
+    const suggested = within(dialog).getByRole('radiogroup', { name: 'Suggested' })
+    const radios = within(suggested).getAllByRole('radio')
+    expect(radios[0]).toHaveAccessibleName(/^S-11\b/)
+    expect(radios[0]).toHaveAttribute('aria-checked', 'true')
+    expect(within(suggested).getAllByRole('radio', { name: /^S-11\b/ })).toHaveLength(1)
+    const left = Math.round((await getSpool(spoolId(11))).grams_left!)
+    expect(within(dialog).getByText(new RegExp(`S-11 has ${left} g on record`))).toBeInTheDocument()
+    expect(within(dialog).getByLabelText('Weight on the scale (g)')).not.toHaveValue('')
+    expect(bodies).toEqual([])
+    await user.click(within(dialog).getByRole('button', { name: /^Link (spool|with .* of filament)$/ }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(bodies).toEqual([expect.objectContaining({ spool_id: spoolId(11) })])
+  })
+
+  it('takes another suggestion', async () => {
+    const { user, dialog } = await offered()
+    await waitFor(() => expect(within(dialog).getByRole('status', { name: 'What happens' })).toHaveTextContent('S-11'))
+    const other = within(within(dialog).getByRole('radiogroup', { name: 'Suggested' })).getAllByRole('radio')[1]!
+    await user.click(other)
+    await waitFor(() => expect(within(dialog).getByRole('status', { name: 'What happens' })).not.toHaveTextContent('S-11'))
+    expect(within(dialog).queryByText(/S-11 has .* on record/)).toBeNull()
   })
 })
