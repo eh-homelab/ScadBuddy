@@ -18,13 +18,20 @@ print (`print_links._OWNER_ORDER` puts an import last).
 The printer is reached only when the request asks: ``printer=true`` on the sources, or a
 ``printer`` source on the import. These are a person's own calls from the page; the
 assistant's tools pin both to a person's approval (`agent/src/tools/pinnedOutward.ts`).
+
+A print on a printer with no Bambuddy link has no archive (#4699 phase 4). Its routes are
+under ``/print-imports/auto/lan``, and its link takes the same targets (#11567); its one
+source is the file the print watcher kept.
 """
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import io
+import zipfile
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager
 from typing import Annotated, Any, Self
 
 from fastapi import APIRouter, Path, Query, Response, status
@@ -52,6 +59,7 @@ from scadbuddy.bambuddy.client import BambuddyClient, client_for
 from scadbuddy.bambuddy.linking import link_archive
 from scadbuddy.bambuddy.models import ArchiveDetail
 from scadbuddy.bambuddy.print_import import (
+    SLICED_SUFFIX,
     FoundSource,
     ModelSuggestion,
     SourceChoice,
@@ -75,6 +83,7 @@ from scadbuddy.bambuddy.print_links import (
     PrintImport,
     PrintLinkStore,
 )
+from scadbuddy.bambuddy.print_source import MAX_DOWNLOAD_BYTES
 from scadbuddy.bambuddy.subject import PrintSubject
 from scadbuddy.core.problems import ApiError
 from scadbuddy.library.catalogue import Catalogue
@@ -83,7 +92,9 @@ from scadbuddy.operations.component import OperationsDep
 from scadbuddy.operations.store import Operation
 from scadbuddy.print_library.component import PrintLibrary, PrintLibraryDep
 from scadbuddy.print_library.ids import NATIVE_ID_BASE, is_native_id
+from scadbuddy.print_library.store import NativeFile
 from scadbuddy.print_watch.component import AutoImportsDep
+from scadbuddy.print_watch.lan import INBOX_FOLDER
 from scadbuddy.print_watch.lan_store import (
     LanImportLinkedError,
     LanImportNoFileError,
@@ -146,8 +157,7 @@ class NewModel(BaseModel):
     description: str = Field(default="", max_length=MAX_DESCRIPTION_CHARS)
 
 
-class ImportRequest(BaseModel):
-    source: SourceChoice
+class ImportTarget(BaseModel):
     #: What the print is imported onto, exactly one of: ``slug``, a model that exists;
     #: ``new_model``, a mesh model made from the source's 3MF; or ``library_file_id``
     #: (#6394), a file of ScadBuddy's own library that stands.
@@ -165,6 +175,10 @@ class ImportRequest(BaseModel):
         if sum(target is not None for target in named) != 1:
             raise ValueError("name exactly one of slug, new_model and library_file_id")
         return self
+
+
+class ImportRequest(ImportTarget):
+    source: SourceChoice
 
 
 class ImportedPrint(BaseModel):
@@ -194,28 +208,28 @@ def _owner(link: LinkedPrint) -> PrintOwner:
     )
 
 
-async def _file_suggestions(
-    library: PrintLibrary, archive: ArchiveDetail
-) -> list[LibraryFileSuggestion]:
-    """The native library's files the job's name suggests (#6394), by the same match as
+async def _file_suggestions(library: PrintLibrary, job: str | None) -> list[LibraryFileSuggestion]:
+    """The native library's files the name of a job suggests (#6394), by the same match as
     the models (`suggested_slugs`, on each file's name without its extensions)."""
     native = await library.serving_native()
     if native is None:
         return []
     rows = await asyncio.to_thread(native.rows.files, None, every_folder=True)
+    folders = await asyncio.to_thread(native.rows.folders)
+    # The print watcher names the files it keeps for their jobs, so its copy of this very
+    # print would come before the file the print is of (#11567).
+    kept = {f.id for f in folders if f.parent_id is None and f.name == INBOX_FOLDER}
     # A run's per-print copies and slices are ScadBuddy's working files, never offered.
-    files = {row.id: row for row in rows if row.print_subject is None}
-    found = suggested_files(
-        [(row.id, row.name) for row in files.values()], archive.print_name or archive.filename
-    )
+    files = {row.id: row for row in rows if row.print_subject is None and row.folder_id not in kept}
+    found = suggested_files([(row.id, row.name) for row in files.values()], job)
     return [
         LibraryFileSuggestion(id=i, filename=files[i].name, folder_id=files[i].folder_id)
         for i in found
     ]
 
 
-def _suggestions(catalogue: Catalogue, archive: ArchiveDetail) -> list[ModelSuggestion]:
-    slugs = suggested_slugs(catalogue.slugs(), archive.print_name or archive.filename)
+def _suggestions(catalogue: Catalogue, job: str | None) -> list[ModelSuggestion]:
+    slugs = suggested_slugs(catalogue.slugs(), job)
     if not slugs:
         return []
     records = {model.slug: model for model in catalogue.list_summaries(slugs)}
@@ -254,6 +268,7 @@ async def get_sources(
         await link_archive(client, uploads, links, archive)
         linked = await links.linked(archive_id)
         sources = await find_sources(client, archive, printer=printer)
+    job = archive.print_name or archive.filename
     return PrintSources(
         archive_id=archive_id,
         print_name=archive.print_name,
@@ -268,8 +283,8 @@ async def get_sources(
             else None
         ),
         sources=sources,
-        suggested_models=await asyncio.to_thread(_suggestions, catalogue, archive),
-        suggested_library_files=await _file_suggestions(library, archive),
+        suggested_models=await asyncio.to_thread(_suggestions, catalogue, job),
+        suggested_library_files=await _file_suggestions(library, job),
     )
 
 
@@ -472,9 +487,21 @@ async def dismiss_auto_import(archive_id: ArchiveIdPath, store: AutoImportsDep) 
 LanImportIdPath = Annotated[int, Path(ge=1, description="The LAN print record's id")]
 
 
-class LanLinkRequest(BaseModel):
-    #: A model that exists.
-    slug: str = Field(pattern=MODEL_ID_PATTERN, max_length=MAX_MODEL_ID_LENGTH)
+class LanPrintSources(BaseModel):
+    """What a LAN-only printer's print can be linked to (#11567): what `PrintSources` says
+    of an archive's."""
+
+    #: The print, as `GET /print-imports/auto/lan` lists it.
+    record: LanPrintRecord
+    #: Its one source: the library file the watcher kept, or why it kept none.
+    sources: list[FoundSource]
+    #: Why no new model can be made from the kept file; None when one can.
+    new_model_refusal: str | None
+    #: Models the job's name suggests; only a suggestion.
+    suggested_models: list[ModelSuggestion]
+    #: Files of ScadBuddy's own library the job's name suggests, without the watcher's own
+    #: copies; only a suggestion, and empty when that library does not serve.
+    suggested_library_files: list[LibraryFileSuggestion]
 
 
 @router.get(
@@ -489,9 +516,12 @@ class LanLinkRequest(BaseModel):
         "linked to a model (`linked`, with `matched_by`: an earlier import of the same "
         "file, the job's name, or `import`, a person's or the assistant's link), in the "
         "inbox, Unsorted imports (`inbox`, with `reason` and the models the job's name "
-        "suggests), or `dismissed`. A linked record whose model was deleted since is in "
-        "the inbox, with that as its `reason`. `slug` keeps only the records linked to "
-        "that model. Page with `before`, the last `id` read."
+        "suggests), or `dismissed`. A person's link can also be to a file of ScadBuddy's "
+        "own library, `linked_library_file_id` (`library_file_id` is the printer's file "
+        "the watcher kept). A linked record whose model or library file was deleted since "
+        "is in the inbox, with that as its `reason`. `slug` keeps only the records linked "
+        "to that model, `linked_library_file_id` those linked to that file. Page with "
+        "`before`, the last `id` read."
     ),
 )
 async def list_lan_auto_imports(
@@ -506,11 +536,118 @@ async def list_lan_auto_imports(
             description="Only the records linked to this model",
         ),
     ] = None,
+    linked_library_file_id: Annotated[
+        int | None,
+        Query(ge=NATIVE_ID_BASE, description="Only the records linked to this library file"),
+    ] = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     before: Annotated[int | None, Query(ge=1)] = None,
 ) -> list[LanPrintRecord]:
     slugs = await asyncio.to_thread(catalogue.slugs)
-    return await store.lan.page(state=state, limit=limit, before=before, slugs=slugs, slug=slug)
+    return await store.lan.page(
+        state=state,
+        limit=limit,
+        before=before,
+        slugs=slugs,
+        slug=slug,
+        file_id=linked_library_file_id,
+    )
+
+
+def _no_lan_print(record_id: int) -> ApiError:
+    return ApiError(status.HTTP_404_NOT_FOUND, f"the print watcher has no LAN print {record_id}")
+
+
+def _lan_linked(error: LanImportLinkedError, *, made: str | None = None) -> ApiError:
+    return ApiError(
+        status.HTTP_409_CONFLICT,
+        str(error)
+        + (
+            f"; the model {made!r} was made from its 3MF and stays, linked to no print"
+            if made is not None
+            else ""
+        ),
+        slug=error.subject.slug,
+        library_file_id=error.subject.file_id,
+    )
+
+
+def _kept_source(record: LanPrintRecord) -> FoundSource:
+    if record.source is None:
+        return FoundSource(kind="printer", available=False, reason=record.reason)
+    return FoundSource(
+        kind="library",
+        name=record.filename,
+        size=record.size,
+        available=True,
+        sliced=(record.filename or "").lower().endswith(SLICED_SUFFIX),
+        sha256=record.sha256,
+        library_file_id=record.library_file_id,
+        path=record.printer_path,
+        preselected=True,
+    )
+
+
+async def _kept_file(library: PrintLibrary, record: LanPrintRecord) -> NativeFile | None:
+    """The file the watcher kept, while it stands in ScadBuddy's own library."""
+    native = await library.serving_native()
+    if native is None or record.library_file_id is None:
+        return None
+    return await asyncio.to_thread(native.rows.file, record.library_file_id)
+
+
+async def _new_model_refusal(library: PrintLibrary, record: LanPrintRecord) -> ApiError | None:
+    """Why no mesh model can be made from a record's kept file; None when one can."""
+    source = _kept_source(record)
+    if not source.available:
+        return ApiError(
+            status.HTTP_409_CONFLICT, str(LanImportNoFileError(record.id, record.reason))
+        )
+    if source.sliced:
+        return ApiError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            f"{source.name} is a sliced file, which has no meshes to open as a model: link"
+            " the print to a model that exists or to a library file",
+        )
+    if await _kept_file(library, record) is None:
+        return ApiError(
+            status.HTTP_409_CONFLICT,
+            f"{source.name}, the file the print watcher kept, was deleted from ScadBuddy's"
+            " library: link the print to a model that exists or to a library file",
+        )
+    return None
+
+
+@router.get(
+    "/auto/lan/{record_id}/sources",
+    response_model=LanPrintSources,
+    summary="What a LAN-only printer's print can be linked to",
+    description=(
+        "What `GET /print-imports/{archive_id}/sources` says of an archive's print, for a "
+        "LAN-only printer's (#11567). Its one source is the printer file the watcher kept "
+        "in ScadBuddy's own library, or why it kept none (`reason`); the models and library "
+        "files the job's name suggests come with it. `new_model_refusal` says why no new "
+        "model can be made from the kept file, when none can: a sliced file has no meshes. "
+        "It reaches no printer and no Bambuddy. 404 when there is no such record."
+    ),
+)
+async def get_lan_sources(
+    record_id: LanImportIdPath,
+    store: AutoImportsDep,
+    catalogue: CatalogueDep,
+    library: PrintLibraryDep,
+) -> LanPrintSources:
+    record = await store.lan.one(record_id, catalogue.exists)
+    if record is None:
+        raise _no_lan_print(record_id)
+    refusal = await _new_model_refusal(library, record)
+    return LanPrintSources(
+        record=record,
+        sources=[_kept_source(record)],
+        new_model_refusal=refusal.detail if refusal is not None else None,
+        suggested_models=await asyncio.to_thread(_suggestions, catalogue, record.subtask_name),
+        suggested_library_files=await _file_suggestions(library, record.subtask_name),
+    )
 
 
 @router.post(
@@ -520,9 +657,9 @@ async def list_lan_auto_imports(
     description=(
         "Takes a LAN-only printer's inbox print (#4699) out of Unsorted imports: its "
         "record becomes `dismissed`. It reaches no printer, and the print can still be "
-        "linked to a model (`POST /print-imports/auto/lan/{record_id}/link`). A print "
-        "dismissed before gives the same answer. 404 when there is no such record; 409 "
-        "when the record is linked to a model that is there."
+        "linked (`POST /print-imports/auto/lan/{record_id}/link`). A print dismissed "
+        "before gives the same answer. 404 when there is no such record; 409 when the "
+        "record is linked to a model or a library file that is there."
     ),
 )
 async def dismiss_lan_auto_import(
@@ -531,42 +668,136 @@ async def dismiss_lan_auto_import(
     try:
         row = await store.lan.dismiss(record_id, catalogue.exists)
     except LanImportLinkedError as error:
-        raise ApiError(status.HTTP_409_CONFLICT, str(error), slug=error.slug) from None
+        raise _lan_linked(error) from None
     if row is None:
-        raise ApiError(status.HTTP_404_NOT_FOUND, f"the print watcher has no LAN print {record_id}")
+        raise _no_lan_print(record_id)
     return row
+
+
+async def _lan_new_model(
+    record_id: int,
+    new_model: NewModel,
+    response: Response,
+    store: AutoImportStore,
+    catalogue: Catalogue,
+    ops: OperationsDep,
+    library: PrintLibrary,
+    idempotency_key: str,
+) -> str | JSONResponse:
+    """Make the mesh model of a LAN-only printer's print from its kept file, as an archive's
+    import does; its slug, or the 202 while it is still being made."""
+    record = await store.lan.one(record_id, catalogue.exists)
+    if record is None:
+        raise _no_lan_print(record_id)
+    origin = {"lan_import_id": record_id}
+    # A resend after a lost answer links the model its first send made, while it exists.
+    first = await made_before(
+        ops,
+        response,
+        idempotency_key,
+        name=new_model.name,
+        description=new_model.description,
+        origin=origin,
+    )
+    if first is not None and catalogue.exists(first.slug):
+        return first.slug
+    # Refused before a model is made; `LanImportStore.link` checks again.
+    if record.slug is not None:
+        raise _lan_linked(LanImportLinkedError(record_id, PrintSubject.model(record.slug)))
+    if record.linked_library_file_id is not None:
+        owner = PrintSubject.library(record.linked_library_file_id)
+        raise _lan_linked(LanImportLinkedError(record_id, owner))
+    refusal = await _new_model_refusal(library, record)
+    if refusal is not None:
+        raise refusal
+    native = await library.serving_native()
+    assert native is not None and record.library_file_id is not None  # `_new_model_refusal`
+    data = bytearray()
+    async with aclosing(native.download_library_file(record.library_file_id)) as chunks:
+        async for chunk in chunks:
+            data += chunk
+            if len(data) > MAX_DOWNLOAD_BYTES:
+                raise ApiError(
+                    status.HTTP_413_CONTENT_TOO_LARGE,
+                    f"the file is larger than {MAX_DOWNLOAD_BYTES} bytes",
+                )
+    name = record.filename or f"lan-print-{record_id}.3mf"
+    if not zipfile.is_zipfile(io.BytesIO(data)):
+        raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, f"{name} is not a 3MF")
+    read = SourceFile(name=name, data=bytes(data), sha256=hashlib.sha256(data).hexdigest())
+    return await _new_model(ops, response, catalogue, idempotency_key, new_model, read, origin)
 
 
 @router.post(
     "/auto/lan/{record_id}/link",
     response_model=LanPrintRecord,
-    summary="Link a LAN-only printer's print to a model",
+    responses={**OPERATION_RESPONSES},
+    summary="Link a LAN-only printer's print to a model or a library file",
     description=(
-        "Links a LAN-only printer's print (#4699) to the model `slug`: its record becomes "
-        "`linked`, with `matched_by` `import`. Such a print has no Bambuddy archive, so "
-        "this is not Import print: its one source is the printer file the watcher kept in "
-        "ScadBuddy's own library, and nothing is read or copied. An inbox or a dismissed "
-        "print can be linked; one linked to `slug` already gives the same answer. 404 "
-        "when there is no such record or no such model; 409 when the watcher kept no 3MF "
-        "for it (a model link needs the file), or when it is linked to another model that "
-        "is there."
+        "Links a LAN-only printer's print (#4699) to exactly one target, as Import print "
+        "links an archive (#11567): `slug`, a model that exists; `new_model`, a mesh model "
+        "made from the kept 3MF (422 for a sliced file, which has no meshes; it needs an "
+        "`Idempotency-Key`, 428 without one, and answers 202 while the model is still being "
+        "made: send the same request again); or `library_file_id`, a file of ScadBuddy's "
+        "own library that stands (404 `library-file-gone` for a trashed or missing file, "
+        "naming the live file with the same bytes; 422 for a run's per-print copy). Its "
+        "record becomes `linked`, with `matched_by` `import`. Such a print has no Bambuddy "
+        "archive: its one source is the printer file the watcher kept in ScadBuddy's own "
+        "library, so there is no `source` to choose, and no printer is reached. An inbox or "
+        "a dismissed print can be linked; one linked to the same target already gives the "
+        "same answer. 404 when there is no such record or no such model; 409 when the "
+        "watcher kept no 3MF for it (a link needs the file), or when it is linked to "
+        "another target that is there."
     ),
 )
 async def link_lan_auto_import(
     record_id: LanImportIdPath,
-    body: LanLinkRequest,
+    body: ImportTarget,
+    response: Response,
     store: AutoImportsDep,
     catalogue: CatalogueDep,
-) -> LanPrintRecord:
-    await asyncio.to_thread(require_model_exists, catalogue, body.slug)
+    ops: OperationsDep,
+    library: PrintLibraryDep,
+    idempotency_key: IdempotencyKey = None,
+) -> LanPrintRecord | JSONResponse:
+    made: str | None = None
+    if body.slug is not None:
+        await asyncio.to_thread(require_model_exists, catalogue, body.slug)
+        target = PrintSubject.model(body.slug)
+    elif body.library_file_id is not None:
+        await _require_native_file(library, body.library_file_id)
+        target = PrintSubject.library(body.library_file_id)
+    else:
+        assert body.new_model is not None
+        if idempotency_key is None:
+            raise ApiError(
+                status.HTTP_428_PRECONDITION_REQUIRED,
+                KEY_REQUIRED_DETAIL,
+                type_=KEY_REQUIRED_PROBLEM,
+            )
+        new = await _lan_new_model(
+            record_id, body.new_model, response, store, catalogue, ops, library, idempotency_key
+        )
+        if isinstance(new, JSONResponse):
+            return new
+        made = new
+        target = PrintSubject.model(made)
     try:
-        row = await store.lan.link(record_id, body.slug, catalogue.exists)
+        row = await store.lan.link(record_id, target, catalogue.exists)
     except LanImportLinkedError as error:
-        raise ApiError(status.HTTP_409_CONFLICT, str(error), slug=error.slug) from None
+        raise _lan_linked(error, made=made) from None
     except LanImportNoFileError as error:
         raise ApiError(status.HTTP_409_CONFLICT, str(error)) from None
+    except ImportTargetGoneError as error:
+        # A per-print copy stands: it has no replacement to look for.
+        replacement = (
+            None if error.reason == PER_PRINT_COPY else await _replacement(library, error.file_id)
+        )
+        raise _target_refused(error, replacement) from None
     if row is None:
-        raise ApiError(status.HTTP_404_NOT_FOUND, f"the print watcher has no LAN print {record_id}")
+        raise _no_lan_print(record_id)
+    # Making the model may have answered 201; the link itself is a 200.
+    response.status_code = status.HTTP_200_OK
     return row
 
 

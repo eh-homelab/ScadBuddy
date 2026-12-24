@@ -11,6 +11,7 @@ import { folderLabel } from '../../lib/libraryTransfer'
 import { useAsync } from '../../lib/useAsync'
 import { isNativeFileId } from '../../lib/associations'
 import { BlobDownload } from '../BlobDownload'
+import { LanPrintsNote } from '../prints/LanPrintsNote'
 import { libraryPrintsPath, printLabel, printPath, printerLabel } from '../prints/prints'
 import { PrintStatus } from '../prints/PrintStatus'
 import { Swatch } from '../print/Swatch'
@@ -479,6 +480,7 @@ function Details({
               })}
             </ul>
           )}
+          {isNativeFileId(id) && <LanPrintsNote of={{ fileId: id }} />}
           <Link to={libraryPrintsPath(id)} className="text-sm text-primary underline-offset-4 hover:underline">
             All prints of this file
           </Link>

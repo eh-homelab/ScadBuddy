@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../../api/client'
 import type { AutoImport, LanPrintRecord, ModelSummary } from '../../api/types'
 import { addMockModel, mockModels, resetMockState } from '../../mocks/handlers'
-import { LAN_PRINTER, NO_FILE, NO_MODEL_MATCHED, NO_SOURCE, addLanRecord, lanRecords } from '../../mocks/features/printWatch'
+import { LAN_PRINTER, LAN_SUGGESTED_FILE, NO_FILE, NO_MODEL_MATCHED, NO_SOURCE, addLanRecord, lanRecords } from '../../mocks/features/printWatch'
 import { archiveImports } from '../../mocks/features/orders/pastPrints'
 import { server } from '../../mocks/server'
 import { selectOption } from '../../test/select'
@@ -48,8 +48,8 @@ describe('UnsortedImports', () => {
     expect(within(rows[0]!).getByText('cube')).toBeInTheDocument()
     expect(within(rows[0]!).getByText(/Garage/)).toBeInTheDocument()
     expect(within(rows[1]!).getByText(NO_FILE)).toBeInTheDocument()
-    // No Import print for them: a model picker only.
-    expect(within(rows[0]!).getByRole('button', { name: 'Link cube' })).toHaveTextContent('Link to model…')
+    // The same button as an archive's print (#11567).
+    expect(within(rows[0]!).getByRole('button', { name: 'Link cube' })).toHaveTextContent('Link…')
     // The archive list holds no LAN print.
     const archives = screen.getByRole('list', { name: 'Unsorted imports' })
     expect(within(archives).queryByTestId('unsorted-lan-7')).toBeNull()
@@ -73,32 +73,99 @@ describe('UnsortedImports', () => {
     expect(lanRecords().find((r) => r.id === 6)?.state).toBe('dismissed')
   })
 
+  /** Opens the dialog of a LAN-only printer's inbox print on ScadBuddy's own library, once its sources are read. */
+  async function openLan(id: number, name: string) {
+    const settings = api.getSettings
+    vi.spyOn(api, 'getSettings').mockImplementation(async () => ({ ...(await settings()), library_backend: 'native' }))
+    const { user } = renderPage(<UnsortedImports />)
+    const row = await screen.findByTestId(`unsorted-lan-${id}`)
+    await user.click(within(row).getByRole('button', { name: `Link ${name}` }))
+    const dialog = await screen.findByRole('dialog', { name: 'Import print' })
+    await within(dialog).findByRole('radiogroup', { name: 'Print of' })
+    return { user, dialog }
+  }
+
+  it('opens the same dialog for a LAN-only printer’s print, with the same choices (#11567)', async () => {
+    const getSources = vi.spyOn(api, 'getPrintSources')
+    const { dialog } = await openLan(7, 'cube')
+    expect(within(dialog).getByTestId('import-lan-print')).toHaveTextContent('cube · Garage')
+    const of = within(dialog).getByRole('radiogroup', { name: 'Print of' })
+    await within(of).findByRole('radio', { name: 'A file in the library' })
+    expect(within(of).getAllByRole('radio').map((radio) => radio.getAttribute('aria-label'))).toEqual([
+      'A model that exists',
+      'A new model from the 3MF',
+      'A file in the library',
+    ])
+    // Its one source is the file the watcher kept; neither Bambuddy nor the printer is asked.
+    const source = within(dialog).getByRole('radiogroup', { name: 'Source' })
+    expect(within(source).getByRole('radio', { name: 'Library file cube.gcode.3mf' })).toBeChecked()
+    expect(within(dialog).queryByRole('button', { name: 'Also look on the printer' })).toBeNull()
+    expect(getSources).not.toHaveBeenCalled()
+  })
+
+  it('links a LAN-only printer’s print to the library file its name suggests (#11567)', async () => {
+    const link = vi.spyOn(api, 'linkLanAutoImport')
+    const { user, dialog } = await openLan(7, 'cube')
+    await user.click(await within(dialog).findByRole('radio', { name: 'A file in the library' }))
+    await user.click(within(dialog).getByRole('button', { name: 'Import' }))
+    const done = await within(dialog).findByTestId('import-done')
+    expect(done).toHaveTextContent(`cube is now a print of library file ${LAN_SUGGESTED_FILE.id}`)
+    expect(within(done).getByRole('link', { name: 'See it in Activity' })).toHaveAttribute(
+      'href',
+      `/activity?kind=print_auto_import&subject=library%3A${LAN_SUGGESTED_FILE.id}&from=now-5y`,
+    )
+    expect(link).toHaveBeenCalledWith(7, { library_file_id: LAN_SUGGESTED_FILE.id })
+    await waitFor(() => expect(screen.queryByTestId('unsorted-lan-7')).toBeNull())
+    expect(lanRecords().find((r) => r.id === 7)).toMatchObject({ state: 'linked', linked_library_file_id: LAN_SUGGESTED_FILE.id })
+  })
+
+  it('asks for another file when a LAN-only print’s library file is gone (#11567)', async () => {
+    server.use(
+      http.post('/api/v1/print-imports/auto/lan/:id/link', () =>
+        HttpResponse.json(
+          {
+            type: 'https://scadbuddy.dev/problems/print-imports/library-file-gone',
+            title: 'Not Found',
+            status: 404,
+            detail: 'gone',
+            replacement: { id: 1_000_000_504, filename: 'cube_new.3mf', folder_id: null },
+          },
+          { status: 404, headers: { 'content-type': 'application/problem+json' } },
+        ),
+      ),
+    )
+    const read = vi.spyOn(api, 'getLanPrintSources')
+    const { user, dialog } = await openLan(7, 'cube')
+    await user.click(await within(dialog).findByRole('radio', { name: 'A file in the library' }))
+    await user.click(within(dialog).getByRole('button', { name: 'Import' }))
+    // The replacement is offered, never chosen, and the suggestions are read again.
+    const alert = await within(dialog).findByRole('alert')
+    expect(alert).toHaveTextContent('cube.3mf was deleted or replaced')
+    expect(within(alert).getByRole('button', { name: 'Use the new copy' })).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Import' })).toBeDisabled()
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2))
+    expect(screen.getByTestId('unsorted-lan-7')).toBeInTheDocument()
+  })
+
   it('links a LAN-only printer’s print to a model, and says it is in Activity', async () => {
     const link = vi.spyOn(api, 'linkLanAutoImport')
-    const getSources = vi.spyOn(api, 'getPrintSources')
-    const { user } = renderPage(<UnsortedImports />)
-    const row = await screen.findByTestId('unsorted-lan-7')
-    await user.click(within(row).getByRole('button', { name: 'Link cube' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Link to model' })
-    expect(within(dialog).getByTestId('lan-link-print')).toHaveTextContent('cube · Garage')
+    const { user, dialog } = await openLan(7, 'cube')
     // The job's name suggests the keychain: it is chosen.
     const suggested = await within(dialog).findByLabelText('Suggested models')
     expect(within(suggested).getByRole('button', { pressed: true })).toBeInTheDocument()
-    await user.click(within(dialog).getByRole('button', { name: 'Link' }))
-    const done = await within(dialog).findByTestId('lan-link-done')
+    await user.click(within(dialog).getByRole('button', { name: 'Import' }))
+    const done = await within(dialog).findByTestId('import-done')
     expect(done).toHaveTextContent('cube is now a print of name-keychain')
     expect(within(done).getByRole('link', { name: 'See it in Activity' })).toHaveAttribute(
       'href',
       '/activity?kind=print_auto_import&subject=model%3Aname-keychain&from=now-5y',
     )
-    expect(link).toHaveBeenCalledWith(7, 'name-keychain')
-    // No source step, and Bambuddy is never asked.
-    expect(getSources).not.toHaveBeenCalled()
+    expect(link).toHaveBeenCalledWith(7, { slug: 'name-keychain' })
     await waitFor(() => expect(screen.queryByTestId('unsorted-lan-7')).toBeNull())
     expect(lanRecords().find((r) => r.id === 7)).toMatchObject({ state: 'linked', matched_by: 'import' })
   })
 
-  it('links a LAN-only printer’s print to a model from the full list when its name suggests none (#6048)', async () => {
+  function addGizmo(filename: string) {
     addLanRecord({
       id: 8,
       printer_id: LAN_PRINTER.id,
@@ -108,42 +175,53 @@ describe('UnsortedImports', () => {
       state: 'inbox',
       source: 'printer',
       library_file_id: 1_000_000_042,
-      filename: 'gizmo.gcode.3mf',
+      filename,
       reason: NO_MODEL_MATCHED,
       suggested: [],
     })
+  }
+
+  it('links a LAN-only printer’s print to a model from the full list when its name suggests none (#6048)', async () => {
+    addGizmo('gizmo.gcode.3mf')
     const link = vi.spyOn(api, 'linkLanAutoImport')
     const models = vi.spyOn(api, 'listModels')
-    const { user } = renderPage(<UnsortedImports />)
-    const row = await screen.findByTestId('unsorted-lan-8')
-    await user.click(within(row).getByRole('button', { name: 'Link gizmo' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Link to model' })
+    const { user, dialog } = await openLan(8, 'gizmo')
     await waitFor(() => expect(models).toHaveBeenCalled())
     await models.mock.results[0]?.value
-    // Nothing is suggested, so nothing is chosen and Link waits for a pick.
+    // Nothing is suggested, so nothing is chosen and Import waits for a pick.
     expect(within(dialog).queryByLabelText('Suggested models')).toBeNull()
-    expect(within(dialog).getByRole('button', { name: 'Link' })).toBeDisabled()
+    expect(within(dialog).getByRole('button', { name: 'Import' })).toBeDisabled()
     const model = mockModels()[0] as ModelSummary
     await selectOption(user, within(dialog).getByRole('combobox', { name: 'Model to link' }), model.name)
-    await user.click(within(dialog).getByRole('button', { name: 'Link' }))
-    expect(await within(dialog).findByTestId('lan-link-done')).toHaveTextContent(`gizmo is now a print of ${model.slug}`)
-    expect(link).toHaveBeenCalledWith(8, model.slug)
+    await user.click(within(dialog).getByRole('button', { name: 'Import' }))
+    expect(await within(dialog).findByTestId('import-done')).toHaveTextContent(`gizmo is now a print of ${model.slug}`)
+    expect(link).toHaveBeenCalledWith(8, { slug: model.slug })
     expect(lanRecords().find((r) => r.id === 8)).toMatchObject({ state: 'linked', slug: model.slug })
   })
 
+  it('makes a new model from a LAN-only print’s kept file, unless it is sliced (#11567)', async () => {
+    addGizmo('gizmo.3mf')
+    const { user, dialog } = await openLan(8, 'gizmo')
+    await user.click(within(dialog).getByRole('radio', { name: 'A new model from the 3MF' }))
+    expect(within(dialog).getByRole('textbox', { name: 'Name' })).toHaveValue('gizmo')
+    await user.click(within(dialog).getByRole('button', { name: 'Import' }))
+    expect(await within(dialog).findByTestId('import-done')).toHaveTextContent(
+      'gizmo is now a print of gizmo, a new model made from its 3MF.',
+    )
+  })
+
+  it('says why a sliced kept file makes no new model (#11567)', async () => {
+    const { user, dialog } = await openLan(7, 'cube')
+    await user.click(within(dialog).getByRole('radio', { name: 'A new model from the 3MF' }))
+    expect(within(dialog).getByText(/cube\.gcode\.3mf is a sliced file/)).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Import' })).toBeDisabled()
+  })
+
   it('says why a LAN-only printer’s print with no kept file cannot be linked', async () => {
-    const models = vi.spyOn(api, 'listModels')
-    const { user } = renderPage(<UnsortedImports />)
-    const row = await screen.findByTestId('unsorted-lan-6')
-    await user.click(within(row).getByRole('button', { name: 'Link vase' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Link to model' })
-    // Wait for the models, then pick one.
-    await waitFor(() => expect(models).toHaveBeenCalled())
-    await models.mock.results[0]?.value
-    await selectOption(user, within(dialog).getByRole('combobox', { name: 'Model to link' }), (mockModels()[0] as ModelSummary).name)
-    await user.click(within(dialog).getByRole('button', { name: 'Link' }))
-    expect(await within(dialog).findByRole('alert')).toHaveTextContent('a model link needs the file')
-    expect(screen.getByTestId('unsorted-lan-6')).toBeInTheDocument()
+    const { dialog } = await openLan(6, 'vase')
+    expect(within(dialog).getByText(NO_FILE)).toBeInTheDocument()
+    expect(within(dialog).getByRole('radio', { name: "On the printer's storage" })).toBeDisabled()
+    expect(within(dialog).getByRole('button', { name: 'Import' })).toBeDisabled()
   })
 
   it('reads the next page of LAN-only printers’ prints by the record id', async () => {

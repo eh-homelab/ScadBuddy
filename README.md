@@ -165,24 +165,26 @@ printer's LAN watch sees the job start, and a workflow records the job while it 
 Unsorted imports lists these prints under "On printers with no Bambuddy link", with the
 printer's name and the job's name.
 
-- **Link to model…** opens a model picker only. There is no Import print for these
-  prints: their one source is the file that the watcher kept. The API refuses the link
-  (409) when the watcher kept no file.
+- **Link…** opens Import print, with the same choices as for an archive: a model that
+  exists, a new model from the 3MF, or a file in ScadBuddy's own library. Its one source is
+  the file that the watcher kept, so there is none to choose; with no kept file the dialog
+  says why, and the print cannot be linked. A sliced file makes no new model.
 - **Dismiss** takes the print out of the inbox.
 
-**A linked LAN-only print is not on the model's Prints tab.** That tab lists Bambuddy
-archives, and these prints have none. The print is in **Activity** (kind
-`print_auto_import`, subject `model:<slug>`; `frontend/src/components/prints/prints.ts`
-`lanPrintsActivityPath`). A model's Prints tab says so, with a link, when the model has
-such prints.
+**A linked LAN-only print is not on the model's Prints tab, or in the library file's
+prints.** Those list Bambuddy archives, and these prints have none. The print is in
+**Activity** (kind `print_auto_import`, subject `model:<slug>` or `library:<file id>`;
+`frontend/src/components/prints/prints.ts` `lanPrintsActivityPath`). Both lists say so, with
+a link, when the model or the file has such prints. A print whose model or library file is
+deleted goes back to Unsorted imports.
 
 ### The assistant
 
 The assistant reads the watcher's prints with `list_auto_imports` and
 `list_lan_auto_imports`. It takes a print out of the inbox with `dismiss_auto_import`
 or `dismiss_lan_auto_import`. It links an archive with `import_print`, and a LAN-only
-printer's print with `link_lan_auto_import` (`agent/src/tools/prints.ts`). It cannot
-change the watcher's settings.
+printer's print with `link_lan_auto_import`, onto what `get_lan_print_sources` suggests or
+the user names (`agent/src/tools/prints.ts`). It cannot change the watcher's settings.
 
 ## Running it
 

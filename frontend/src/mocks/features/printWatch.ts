@@ -1,7 +1,8 @@
 import { HttpResponse, http } from 'msw'
-import type { AutoImport, LanPrintRecord } from '../../api/types'
-import { mockModels, problem } from '../handlers'
+import type { AutoImport, LanPrintRecord, LanPrintSources, PrintTargetRequest } from '../../api/types'
+import { addMockModel, mockModels, problem } from '../handlers'
 import { archiveImports } from './orders/pastPrints'
+import { libraryFileRefused } from './printImports'
 
 /**
  * #4699 — the print watcher's records (`GET /print-imports/auto`) over the past prints of
@@ -49,8 +50,11 @@ export const NO_FILE = 'no source had the 3MF (printer: not allowed in Settings)
 /**
  * #6041 — the watcher's records of prints on LAN-only printers (`GET /print-imports/auto/lan`):
  * record 7 (cube), kept from the printer and in the inbox, and record 6 (vase), with no file
- * kept, so a link refuses it (409). Their ids are their own, apart from the archive ids.
+ * kept, so a link refuses it (409). The library file `LAN_SUGGESTED_FILE` has the cube's name
+ * (#11567). Their ids are their own, apart from the archive ids.
  */
+export const LAN_SUGGESTED_FILE = { id: 1_000_000_503, filename: 'cube.3mf', folder_id: null }
+
 function lanRows(): LanPrintRecord[] {
   return [
     {
@@ -100,6 +104,11 @@ export function addLanRecord(row: LanPrintRecord): void {
   lan = [...lan, row]
 }
 
+function linkedRefusal(row: LanPrintRecord) {
+  const of = row.slug ? `model '${row.slug}'` : `library file ${row.linked_library_file_id}`
+  return problem(409, 'Conflict', `LAN print ${row.id} is a print of ${of}, not in Unsorted imports`)
+}
+
 export const handlers = [
   http.get('/api/v1/print-imports/auto', ({ request }) => {
     const query = new URL(request.url).searchParams
@@ -132,11 +141,13 @@ export const handlers = [
     const query = new URL(request.url).searchParams
     const state = query.get('state')
     const slug = query.get('slug')
+    const file = query.get('linked_library_file_id')
     const before = Number(query.get('before') ?? 0)
     const limit = Number(query.get('limit') ?? 50)
     const listed = lan
       .filter((row) => state === null || row.state === state)
       .filter((row) => slug === null || (row.state === 'linked' && row.slug === slug))
+      .filter((row) => file === null || (row.state === 'linked' && String(row.linked_library_file_id) === file))
       .filter((row) => !before || row.id < before)
       .sort((a, b) => b.id - a.id)
       .slice(0, limit)
@@ -148,25 +159,64 @@ export const handlers = [
     const row = lan.find((r) => r.id === id)
     if (!row) return problem(404, 'Not Found', `the print watcher has no LAN print ${id}`)
     if (row.state === 'dismissed') return HttpResponse.json(row satisfies LanPrintRecord)
-    if (row.state === 'linked')
-      return problem(409, 'Conflict', `LAN print ${id} is a print of model '${row.slug}', not in Unsorted imports`)
+    if (row.state === 'linked') return linkedRefusal(row)
     const dismissed: LanPrintRecord = { ...row, state: 'dismissed', dismissed_at: new Date().toISOString() }
     lan = lan.map((r) => (r.id === id ? dismissed : r))
     return HttpResponse.json(dismissed satisfies LanPrintRecord)
   }),
 
-  http.post('/api/v1/print-imports/auto/lan/:id/link', async ({ params, request }) => {
+  http.get('/api/v1/print-imports/auto/lan/:id/sources', ({ params }) => {
     const id = Number(params['id'])
-    const { slug } = (await request.json()) as { slug: string }
-    if (!mockModels().some((m) => m.slug === slug)) return problem(404, 'Not Found', `no model named '${slug}'`)
     const row = lan.find((r) => r.id === id)
     if (!row) return problem(404, 'Not Found', `the print watcher has no LAN print ${id}`)
-    if (row.state === 'linked' && row.slug === slug) return HttpResponse.json(row satisfies LanPrintRecord)
-    if (row.state === 'linked')
-      return problem(409, 'Conflict', `LAN print ${id} is a print of model '${row.slug}', not in Unsorted imports`)
+    const sliced = (row.filename ?? '').endsWith('.gcode.3mf')
+    return HttpResponse.json({
+      record: row,
+      sources: [
+        row.source == null
+          ? { kind: 'printer', available: false, reason: row.reason, sliced: false, preselected: false }
+          : { kind: 'library', name: row.filename, library_file_id: row.library_file_id, available: true, sliced, preselected: true },
+      ],
+      new_model_refusal:
+        row.source == null
+          ? `LAN print ${id} has no kept 3MF (${row.reason}): a link needs the file`
+          : sliced
+            ? `${row.filename} is a sliced file, which has no meshes to open as a model: link the print to a model that exists or to a library file`
+            : null,
+      suggested_models: (row.suggested ?? []).flatMap((slug) => mockModels().filter((m) => m.slug === slug).map((m) => ({ slug, name: m.name }))),
+      suggested_library_files: row.subtask_name === 'cube' ? [LAN_SUGGESTED_FILE] : [],
+    } satisfies LanPrintSources)
+  }),
+
+  http.post('/api/v1/print-imports/auto/lan/:id/link', async ({ params, request }) => {
+    const id = Number(params['id'])
+    const target = (await request.json()) as PrintTargetRequest
+    if (target.slug != null && !mockModels().some((m) => m.slug === target.slug)) return problem(404, 'Not Found', `no model named '${target.slug}'`)
+    const refused = target.library_file_id != null ? libraryFileRefused(target.library_file_id) : null
+    if (refused) return refused
+    const row = lan.find((r) => r.id === id)
+    if (!row) return problem(404, 'Not Found', `the print watcher has no LAN print ${id}`)
+    const slug = target.new_model?.name.toLowerCase().replace(/[^a-z0-9]+/g, '-') ?? target.slug ?? null
+    const file = target.library_file_id ?? null
+    if (row.state === 'linked' && (row.slug ?? null) === slug && (row.linked_library_file_id ?? null) === file)
+      return HttpResponse.json(row satisfies LanPrintRecord)
+    if (row.state === 'linked') return linkedRefusal(row)
     if (row.source == null)
-      return problem(409, 'Conflict', `LAN print ${id} has no kept 3MF (${row.reason}): a model link needs the file`)
-    const linked: LanPrintRecord = { ...row, state: 'linked', slug, matched_by: 'import', reason: null, dismissed_at: null }
+      return problem(409, 'Conflict', `LAN print ${id} has no kept 3MF (${row.reason}): a link needs the file`)
+    if (target.new_model && slug) {
+      const base = mockModels()[0]
+      if (!base) throw new Error('the model fixtures are empty')
+      addMockModel({ ...base, slug, name: target.new_model.name })
+    }
+    const linked: LanPrintRecord = {
+      ...row,
+      state: 'linked',
+      slug,
+      linked_library_file_id: file,
+      matched_by: 'import',
+      reason: null,
+      dismissed_at: null,
+    }
     lan = lan.map((r) => (r.id === id ? linked : r))
     return HttpResponse.json(linked satisfies LanPrintRecord)
   }),

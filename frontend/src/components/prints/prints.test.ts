@@ -63,7 +63,7 @@ describe('the History paths', () => {
 
 describe('lanPrintsActivityPath', () => {
   it('lists every such print, not only the last seven days', () => {
-    const params = new URLSearchParams(lanPrintsActivityPath('name-keychain').split('?')[1])
+    const params = new URLSearchParams(lanPrintsActivityPath('model:name-keychain').split('?')[1])
     expect(Object.fromEntries(params)).toEqual({ kind: 'print_auto_import', subject: 'model:name-keychain', from: 'now-5y' })
   })
 })

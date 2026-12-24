@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import type { components } from '../api/schema.js'
-import { ACCEPTING_MS, command, isRunning } from './command.js'
+import { ACCEPTING_MS, command, type CommandHeaders, type FetchResult, isRunning } from './command.js'
 import { binary, binaryImage } from './binary.js'
 import { ok } from './call.js'
 import { slug } from './common.js'
@@ -17,6 +17,54 @@ const archiveId = z.number().int().min(1).describe("A Bambuddy print archive's i
 /** The route's default page (`api/print_imports.py` `list_auto_imports`). */
 const AUTO_IMPORTS_PAGE = 50
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'must be a day, YYYY-MM-DD')
+
+/** A mesh model to make from a print's 3MF (`api/print_imports.py` `NewModel`). */
+const newModel = z.object({ name: z.string().min(1).max(200), description: z.string().max(10_000).default('') })
+
+/** What import_print and link_lan_auto_import put a print on: exactly one of these. */
+type ImportTarget = { slug?: string; new_model?: z.infer<typeof newModel>; library_file_id?: number }
+
+function requireOneTarget({ slug: model, new_model, library_file_id }: ImportTarget): void {
+  if ([model, new_model, library_file_id].filter((t) => t !== undefined).length !== 1) {
+    throw new ToolError('give exactly one of slug, new_model and library_file_id')
+  }
+}
+
+function targetName({ slug: model, new_model, library_file_id }: ImportTarget): string {
+  if (model) return `model ${model}`
+  return library_file_id !== undefined ? `library file ${library_file_id}` : `a new model "${new_model?.name ?? ''}"`
+}
+
+/**
+ * Sends the request that links a print to its target. A route that answered at once answers the
+ * link, which has `field`. A slow new model answers 202 with the `mesh_model_create` operation,
+ * which `command` followed to its end: its result is the model, without `field`. The same request
+ * with the same key then reuses that operation's model and links the print
+ * (test/printImports.test.ts, "links a new model once its operation is done").
+ */
+async function linkPrint<T>(
+  ctx: ToolContext,
+  { print, label, tool, field }: { print: string; label: string; tool: string; field: string },
+  post: (headers: CommandHeaders) => Promise<FetchResult<T>>,
+): Promise<unknown> {
+  // One key for both sends, so the second finds the model the first made.
+  const keyed = { ...ctx, callKey: ctx.callKey ?? randomUUID() }
+  const first = await command(keyed, label, post)
+  if (isRunning(first)) {
+    return {
+      ...first,
+      next:
+        `The new model for ${print} is still being made. Follow it with get_operation; once it is done, ` +
+        `call ${tool} with the new model's slug.`,
+    }
+  }
+  if (field in (first as object)) return first
+  const linked = await command(keyed, label, post)
+  if (isRunning(linked) || !(field in (linked as object))) {
+    throw new ToolError(`the new model for ${print} was made, but the print was not linked: call ${tool} with its slug`)
+  }
+  return linked
+}
 
 type PrintAgain = components['schemas']['PrintAgain']
 
@@ -360,15 +408,19 @@ export const printHistoryTools: Tool[] = [
       'The prints the print watcher (#4699) recorded on printers with no Bambuddy link, newest record first. Such a ' +
       'print has no Bambuddy archive: each record has an `id` of its own, apart from the archive ids of ' +
       'list_auto_imports, and names its printer (`printer_id`, `printer_name`) and job (`subtask_name`). `state` ' +
-      'is `linked` (with `slug` and `matched_by`: an earlier import of the same file, the job\'s name, or `import`, ' +
-      'a link), `inbox` (Unsorted imports, with `reason` and the models the job\'s name suggests) or `dismissed`. ' +
-      '`slug` keeps only the records linked to that model; such a print is not in list_prints. To link an inbox ' +
-      'record, show the user the suggestions, then link_lan_auto_import (not import_print: there is no archive); ' +
+      'is `linked` (to a model, `slug`, or a library file, `linked_library_file_id`, with `matched_by`: an earlier ' +
+      'import of the same file, the job\'s name, or `import`, a link), `inbox` (Unsorted imports, with `reason` and ' +
+      'the models the job\'s name suggests) or `dismissed`. `library_file_id` is the printer\'s file the watcher ' +
+      'kept, not what the print is linked to. `slug` keeps only the records linked to that model, ' +
+      '`linked_library_file_id` those linked to that library file; such a print is not in list_prints. To link an ' +
+      'inbox record, show the user what get_lan_print_sources suggests, then link_lan_auto_import (not ' +
+      'import_print: there is no archive); ' +
       'to take one out of the inbox, dismiss_lan_auto_import. Answers `items`, and `next_cursor` when the page ' +
       'was full: pass it back as `cursor` for the next page.',
     input: z.object({
       state: z.enum(['linked', 'inbox', 'dismissed']).optional(),
       slug: slug.optional(),
+      linked_library_file_id: z.number().int().min(NATIVE_ID_BASE).optional().describe("A file of ScadBuddy's own library"),
       limit: z.number().int().min(1).max(200).optional(),
       cursor: z.string().regex(/^[1-9][0-9]{0,17}$/, 'must be a next_cursor from list_lan_auto_imports').optional(),
     }),
@@ -378,7 +430,7 @@ export const printHistoryTools: Tool[] = [
       state === 'inbox'
         ? "List the LAN-only printers' Unsorted imports"
         : 'List the prints the print watcher recorded on LAN-only printers',
-    handler: async ({ state, slug: model, limit, cursor }, { backend }) => {
+    handler: async ({ state, slug: model, linked_library_file_id, limit, cursor }, { backend }) => {
       const size = limit ?? AUTO_IMPORTS_PAGE
       const items = await ok(
         backend.GET('/api/v1/print-imports/auto/lan', {
@@ -386,6 +438,7 @@ export const printHistoryTools: Tool[] = [
             query: {
               ...(state === undefined ? {} : { state }),
               ...(model === undefined ? {} : { slug: model }),
+              ...(linked_library_file_id === undefined ? {} : { linked_library_file_id }),
               limit: size,
               ...(cursor === undefined ? {} : { before: Number(cursor) }),
             },
@@ -400,13 +453,36 @@ export const printHistoryTools: Tool[] = [
   }),
 
   defineTool({
+    name: 'get_lan_print_sources',
+    label: "Find a LAN-only print's link targets",
+    description:
+      "What a LAN-only printer's print (list_lan_auto_imports) can be linked to with link_lan_auto_import, as " +
+      "get_print_sources says of an archive's: the models and the files of ScadBuddy's own library its job's name " +
+      'suggests (`suggested_models`, `suggested_library_files`), and `new_model_refusal`, why no new model can be ' +
+      'made from its file, or null when one can. `sources` is its one source, the printer file the print watcher ' +
+      'kept, or why it kept none (`reason`); then it cannot be linked. It reaches no printer and no Bambuddy. 404 ' +
+      'for no such record.',
+    input: z.object({ id: z.number().int().min(1).describe("The record's id, as list_lan_auto_imports returns it") }),
+    risk: 'read',
+    routes: ['GET /api/v1/print-imports/auto/lan/{record_id}/sources'],
+    summarize: ({ id }) => `Find what LAN print ${id} can be linked to`,
+    handler: async ({ id }, { backend }) =>
+      json(
+        await ok(
+          backend.GET('/api/v1/print-imports/auto/lan/{record_id}/sources', { params: { path: { record_id: id } } }),
+          `find what LAN print ${id} can be linked to`,
+        ),
+      ),
+  }),
+
+  defineTool({
     name: 'dismiss_lan_auto_import',
     label: "Dismiss a LAN-only printer's unsorted print",
     description:
       "Take a LAN-only printer's print out of the Unsorted imports inbox (list_lan_auto_imports `state: inbox`): " +
       'its record becomes `dismissed`. It reaches no printer and no Bambuddy; link_lan_auto_import can still link ' +
       'it later. Dismiss only a print the user said is not worth keeping. A print dismissed before gives the same ' +
-      'answer; a print linked to a model that is there is refused (409), and no such record is 404.',
+      'answer; a print linked to a model or a library file that is there is refused (409), and no such record is 404.',
     input: z.object({ id: z.number().int().min(1).describe("The record's id, as list_lan_auto_imports returns it") }),
     risk: 'write',
     routes: ['POST /api/v1/print-imports/auto/lan/{record_id}/dismiss'],
@@ -422,32 +498,48 @@ export const printHistoryTools: Tool[] = [
 
   defineTool({
     name: 'link_lan_auto_import',
-    label: "Link a LAN-only printer's print to a model",
+    label: "Link a LAN-only printer's print",
     description:
-      "Link a LAN-only printer's print (list_lan_auto_imports) to the model `slug`: its record becomes `linked`, " +
-      'with `matched_by: import`. Its one source is the printer file the print watcher kept in ScadBuddy\'s own ' +
-      'library; nothing is read or copied, and no printer or Bambuddy is reached. An inbox or a dismissed print ' +
-      'can be linked; one linked to `slug` already gives the same answer. Refused (409) when the watcher kept no ' +
-      '3MF for it, or when it is linked to another model that is there; 404 for no such record or model. The ' +
-      "linked print is not on the model's Prints tab (list_prints): it is in Activity and list_lan_auto_imports " +
-      '`slug`. Link only to the model the user chose.',
+      "Link a LAN-only printer's print (list_lan_auto_imports) to what the user chose: its record becomes " +
+      '`linked`, with `matched_by: import`. Give exactly one target, as for import_print: a model that exists ' +
+      "(`slug`), a new mesh model made from the print's 3MF (`new_model: {name}`; refused for a sliced file, which " +
+      "has no meshes), or a file of ScadBuddy's own library that is not in the trash and is not a print run's " +
+      'per-print copy (`library_file_id`, an id of 1000000000 or more; #11567). get_lan_print_sources suggests ' +
+      "models and files by the job's name. Its one source is the printer file the print watcher kept in ScadBuddy's " +
+      'own library, so there is none to give, and no printer or Bambuddy is reached. An inbox or a dismissed print ' +
+      'can be linked; one linked to the same target already gives the same answer. Refused (409) when the watcher ' +
+      'kept no 3MF for it, or when it is linked to another target that is there; 404 for no such record, model or ' +
+      "file. The linked print is not on the model's Prints tab or in the library file's prints (list_prints): it is " +
+      'in Activity and list_lan_auto_imports.',
     input: z.object({
       id: z.number().int().min(1).describe("The record's id, as list_lan_auto_imports returns it"),
-      slug,
+      slug: slug.optional(),
+      new_model: newModel.optional(),
+      library_file_id: z
+        .number()
+        .int()
+        .min(NATIVE_ID_BASE)
+        .optional()
+        .describe("A file of ScadBuddy's own library to link to, in place of a model"),
     }),
     risk: 'write',
     routes: ['POST /api/v1/print-imports/auto/lan/{record_id}/link'],
-    summarize: ({ id, slug: model }) => `Link LAN print ${id} to ${model}`,
-    handler: async ({ id, slug: model }, { backend }) =>
-      json(
-        await ok(
-          backend.POST('/api/v1/print-imports/auto/lan/{record_id}/link', {
-            params: { path: { record_id: id } },
-            body: { slug: model },
-          }),
-          `link LAN print ${id} to ${model}`,
+    summarize: ({ id, ...target }) => `Link LAN print ${id} to ${targetName(target)}`,
+    handler: async ({ id, ...body }, ctx) => {
+      requireOneTarget(body)
+      return json(
+        await linkPrint(
+          ctx,
+          { print: `LAN print ${id}`, label: `link LAN print ${id}`, tool: 'link_lan_auto_import', field: 'subtask_name' },
+          (headers) =>
+            ctx.backend.POST('/api/v1/print-imports/auto/lan/{record_id}/link', {
+              params: { path: { record_id: id } },
+              body,
+              headers,
+            }),
         ),
-      ),
+      )
+    },
   }),
 
   defineTool({
@@ -474,9 +566,7 @@ export const printHistoryTools: Tool[] = [
         path: z.string().min(1).max(1024).optional(),
       }),
       slug: slug.optional(),
-      new_model: z
-        .object({ name: z.string().min(1).max(200), description: z.string().max(10_000).default('') })
-        .optional(),
+      new_model: newModel.optional(),
       library_file_id: z
         .number()
         .int()
@@ -488,42 +578,18 @@ export const printHistoryTools: Tool[] = [
     // Only a `printer` source needs the last two: read over FTP, kept in the library inbox.
     bambuddyScope: ['Read Status', 'Control Printer', 'Manage Library'],
     routes: ['POST /api/v1/print-imports/{archive_id}'],
-    summarize: ({ archive_id, source, slug: model, new_model, library_file_id }) =>
-      `Import print ${archive_id} from its ${source.kind} file onto ${
-        model
-          ? `model ${model}`
-          : library_file_id !== undefined
-            ? `library file ${library_file_id}`
-            : `a new model "${new_model?.name ?? ''}"`
-      }`,
+    summarize: ({ archive_id, source, ...target }) =>
+      `Import print ${archive_id} from its ${source.kind} file onto ${targetName(target)}`,
     handler: async ({ archive_id, ...body }, ctx) => {
-      const targets = [body.slug, body.new_model, body.library_file_id].filter((t) => t !== undefined)
-      if (targets.length !== 1) throw new ToolError('give exactly one of slug, new_model and library_file_id')
-      // One key for both sends below, so the second finds the model the first made.
-      const keyed = { ...ctx, callKey: ctx.callKey ?? randomUUID() }
-      const send = () =>
-        command(keyed, `import print ${archive_id}`, (headers) =>
-          ctx.backend.POST('/api/v1/print-imports/{archive_id}', { params: { path: { archive_id } }, body, headers }),
-        )
-      const first = await send()
-      if (isRunning(first)) {
-        return json({
-          ...first,
-          next:
-            `The new model for print ${archive_id} is still being made. Follow it with get_operation; once it is done, ` +
-            `call import_print with the new model's slug.`,
-        })
-      }
-      // A route that answered at once answers the import. A slow new model answers 202 with the
-      // `mesh_model_create` operation, which `command` followed to its end: its result is the model
-      // (no `archive_id`). The same request with the same key then reuses that operation's model
-      // and links the print (test/printImports.test.ts, "links a new model once its operation is done").
-      if ('archive_id' in (first as object)) return json(first)
-      const linked = await send()
-      if (isRunning(linked) || !('archive_id' in (linked as object))) {
-        throw new ToolError(`the new model for print ${archive_id} was made, but the print was not linked: call import_print with its slug`)
-      }
-      return json(linked)
+      requireOneTarget(body)
+      return json(
+        await linkPrint(
+          ctx,
+          { print: `print ${archive_id}`, label: `import print ${archive_id}`, tool: 'import_print', field: 'archive_id' },
+          (headers) =>
+            ctx.backend.POST('/api/v1/print-imports/{archive_id}', { params: { path: { archive_id } }, body, headers }),
+        ),
+      )
     },
   }),
 

@@ -98,7 +98,7 @@ NOT_SERVED = (
 CAPTURE_TIMEOUT = ATTEMPT_TIMEOUT - timedelta(minutes=1)
 
 LanState = Literal["linked", "inbox", "dismissed"]
-#: How a model was matched: as on the Bambuddy path, or a person's link (``import``).
+#: How the target was matched: as on the Bambuddy path, or a person's link (``import``).
 LanMatchedBy = Literal["earlier_import", "job_name", "import"]
 
 
@@ -126,9 +126,13 @@ class LanImport(BaseModel):
     subtask_name: str
     started_at: datetime
     state: LanState
+    #: What a linked record is a print of, exactly one of: a model (``slug``), or a file of
+    #: ScadBuddy's own library (#11567).
     slug: str | None = None
+    linked_library_file_id: int | None = None
     matched_by: LanMatchedBy | None = None
     source: Literal["printer"] | None = None
+    #: The file the watcher kept from the printer, in `INBOX_FOLDER`.
     library_file_id: int | None = None
     printer_path: str | None = None
     filename: str | None = None

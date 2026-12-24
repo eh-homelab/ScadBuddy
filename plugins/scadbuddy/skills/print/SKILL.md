@@ -289,7 +289,9 @@ The tools are in `agent/src/tools/prints.ts`.
   `get_print_sources` and `import_print`. To take one out of the inbox,
   `dismiss_auto_import`, only when the user says it is not worth keeping.
 - For a print on a LAN-only printer (no Bambuddy link, so no archive):
-  `list_lan_auto_imports`, `link_lan_auto_import` (never `import_print`) and
-  `dismiss_lan_auto_import`. A linked LAN-only print is not in `list_prints` or on the
-  model's Prints tab; it is in Activity (`backend/CLAUDE.md`, the print watcher's
-  phase 4 paragraph).
+  `list_lan_auto_imports`, then `get_lan_print_sources` for the models and library files
+  its job's name suggests, and `link_lan_auto_import` (never `import_print`) onto the
+  model, new model or library file the user chose, or `dismiss_lan_auto_import`. A linked
+  LAN-only print is not in `list_prints`, on the model's Prints tab or in the library
+  file's prints; it is in Activity (`backend/CLAUDE.md`, the print watcher's phase 4
+  paragraph).

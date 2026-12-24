@@ -13,6 +13,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from scadbuddy.bambuddy.subject import PrintSubject
 from scadbuddy.print_watch.component import AUTO_IMPORTS
 from scadbuddy.print_watch.lan import LanImport
 from scadbuddy.print_watch.lan_store import MODEL_GONE, LanImportLinkedError
@@ -228,7 +229,7 @@ def test_a_link_is_refused_with_no_file_no_model_no_record_or_another_model(
     # first link stays.
     store = state(client).components.get(AUTO_IMPORTS).lan
     with pytest.raises(LanImportLinkedError):
-        asyncio.run(store.link(taken, "other-model", lambda slug: True))
+        asyncio.run(store.link(taken, PrintSubject.model("other-model"), lambda slug: True))
     assert [row["slug"] for row in lan(client, state="linked")] == [model]
     # A record whose model is gone can be linked again.
     relinked = link(client, gone, model)

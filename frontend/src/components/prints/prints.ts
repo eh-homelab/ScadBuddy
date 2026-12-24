@@ -36,13 +36,14 @@ export function libraryPrintsPath(fileId: number): string {
 }
 
 /**
- * #6041 — the Activity list of a model's prints from LAN-only printers: each is a
- * `print_auto_import` row with the model as its subject. They have no Bambuddy archive, so
- * they are not on the model's Prints tab. `from=now-5y` lists them all: the page's own
- * range is the last seven days.
+ * #6041 — the Activity list of the prints from LAN-only printers of `subject`, a model
+ * (`model:<slug>`) or a library file (`library:<id>`, #11567): each is a `print_auto_import`
+ * row with that subject. They have no Bambuddy archive, so they are not in the model's or the
+ * file's list of prints. `from=now-5y` lists them all: the page's own range is the last seven
+ * days.
  */
-export function lanPrintsActivityPath(slug: string): string {
-  return `/activity?${new URLSearchParams({ kind: 'print_auto_import', subject: `model:${slug}`, from: 'now-5y' }).toString()}`
+export function lanPrintsActivityPath(subject: string): string {
+  return `/activity?${new URLSearchParams({ kind: 'print_auto_import', subject, from: 'now-5y' }).toString()}`
 }
 
 /** A printer Bambuddy gave no name for. */

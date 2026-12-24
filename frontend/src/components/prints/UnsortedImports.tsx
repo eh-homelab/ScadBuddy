@@ -1,15 +1,10 @@
-import { useMemo, useState } from 'react'
-import { Link } from 'react-router'
+import { useState } from 'react'
 import { ApiError, api } from '../../api/client'
 import type { AutoImport, ImportedPrint, LanPrintRecord } from '../../api/types'
-import { modelPath } from '../../lib/deeplink'
 import { timeAgo } from '../../lib/format'
 import { useAsync } from '../../lib/useAsync'
 import { ImportPrintDialog, type ImportStart } from './ImportPrintDialog'
-import { lanPrintsActivityPath } from './prints'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 
 /** The route's default page; "Show more" reads the next one (`before`, the last id read). */
 const PAGE = 50
@@ -108,9 +103,9 @@ function ShowMore({ inbox }: { inbox: Pick<Inbox<unknown>, 'full' | 'more' | 'sh
  *
  * #6041 — beside them, in a list of their own, the prints it recorded on LAN-only printers
  * (`GET /print-imports/auto/lan?state=inbox`), each with its printer's name and its job's
- * name. Such a print has no Bambuddy archive, so it has no Import print: "Link to model…"
- * picks a model only (its one source is the file the watcher kept), and "Dismiss" takes it
- * out of the inbox. Its ids are its own, so it pages apart from the archives.
+ * name. "Link" opens the same dialog with the same choices (#11567); such a print has no
+ * Bambuddy archive, so its one source is the file the watcher kept. "Dismiss" takes it out of
+ * the inbox. Its ids are its own, so it pages apart from the archives.
  *
  * Each list pages on its own (`useInbox`). The lists read ScadBuddy only, never Bambuddy, and
  * show nothing while both inboxes are empty. `version` reads them again (the page's own
@@ -136,7 +131,6 @@ export function UnsortedImports({
   )
   const [start, setStart] = useState<ImportStart | null>(null)
   const [open, setOpen] = useState(false)
-  const [linking, setLinking] = useState<LanPrintRecord | null>(null)
 
   const shown = archives.rows.length > 0 || archives.full || lan.rows.length > 0 || lan.full
   return (
@@ -179,7 +173,10 @@ export function UnsortedImports({
                   <LanInboxRow
                     key={row.id}
                     row={row}
-                    onLink={() => setLinking(row)}
+                    onLink={() => {
+                      setStart({ lan: row })
+                      setOpen(true)
+                    }}
                     onDismissed={() => lan.drop(row.id)}
                   />
                 ))}
@@ -197,13 +194,7 @@ export function UnsortedImports({
           setLinked((n) => n + 1)
           onImported?.(imported)
         }}
-      />
-      <LanLinkDialog
-        row={linking}
-        onOpenChange={(next) => {
-          if (!next) setLinking(null)
-        }}
-        onLinked={(row) => lan.drop(row.id)}
+        onLanLinked={(row) => lan.drop(row.id)}
       />
     </>
   )
@@ -228,13 +219,11 @@ function useDismiss(dismiss: () => Promise<unknown>, onDismissed: () => void) {
 
 function RowActions({
   name,
-  linkLabel,
   busy,
   onLink,
   onDismiss,
 }: {
   name: string
-  linkLabel: string
   busy: boolean
   onLink: () => void
   onDismiss: () => void
@@ -242,7 +231,7 @@ function RowActions({
   return (
     <div className="flex shrink-0 gap-2">
       <Button type="button" size="sm" variant="outline" onClick={onLink} disabled={busy} aria-label={`Link ${name}`}>
-        {linkLabel}
+        Link…
       </Button>
       <Button type="button" size="sm" variant="ghost" onClick={onDismiss} disabled={busy} aria-label={`Dismiss ${name}`}>
         Dismiss
@@ -283,7 +272,7 @@ function InboxRow({ row, onLink, onDismissed }: { row: AutoImport; onLink: () =>
         </span>
         <RowNotes reason={row.reason} suggested={row.suggested} error={dismiss.error} />
       </div>
-      <RowActions name={name} linkLabel="Link…" busy={dismiss.busy} onLink={onLink} onDismiss={() => void dismiss.run()} />
+      <RowActions name={name} busy={dismiss.busy} onLink={onLink} onDismiss={() => void dismiss.run()} />
     </li>
   )
 }
@@ -306,163 +295,10 @@ function LanInboxRow({ row, onLink, onDismissed }: { row: LanPrintRecord; onLink
       </div>
       <RowActions
         name={name}
-        linkLabel="Link to model…"
         busy={dismiss.busy}
         onLink={onLink}
         onDismiss={() => void dismiss.run()}
       />
     </li>
-  )
-}
-
-/**
- * #6041 — "Link to model…" for a LAN-only printer's print: a model picker only, the models
- * the job's name suggests first. There is no source step: the print's one source is the file
- * the watcher kept. A linked LAN print is not on the model's Prints tab (that list is
- * Bambuddy's archives); the answer says it is in Activity.
- */
-function LanLinkDialog({
-  row,
-  onOpenChange,
-  onLinked,
-}: {
-  row: LanPrintRecord | null
-  onOpenChange: (open: boolean) => void
-  onLinked: (row: LanPrintRecord) => void
-}) {
-  return (
-    <Dialog open={row !== null} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-lg">
-        <DialogHeader>
-          <DialogTitle>Link to model</DialogTitle>
-          <DialogDescription>
-            Link a print from a printer with no Bambuddy link to a model. Its 3MF is the file the print watcher kept.
-          </DialogDescription>
-        </DialogHeader>
-        {row && <LanLinkForm key={row.id} row={row} onClose={() => onOpenChange(false)} onLinked={onLinked} />}
-      </DialogContent>
-    </Dialog>
-  )
-}
-
-function LanLinkForm({
-  row,
-  onClose,
-  onLinked,
-}: {
-  row: LanPrintRecord
-  onClose: () => void
-  onLinked: (row: LanPrintRecord) => void
-}) {
-  const models = useAsync(() => api.listModels(), [])
-  const choices = useMemo(() => {
-    const all = models.data ?? []
-    const named = new Map(all.map((m) => [m.slug, m.name]))
-    const suggested = (row.suggested ?? []).filter((slug) => named.has(slug))
-    const first = new Set(suggested)
-    return {
-      suggested: suggested.map((slug) => ({ slug, name: named.get(slug) ?? slug })),
-      all: [
-        ...suggested.map((slug) => ({ slug, name: named.get(slug) ?? slug })),
-        ...all.filter((m) => !first.has(m.slug)).map((m) => ({ slug: m.slug, name: m.name })),
-      ],
-    }
-  }, [models.data, row.suggested])
-  const [target, setTarget] = useState<string | null>(null)
-  const slug = target ?? choices.suggested[0]?.slug ?? ''
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [done, setDone] = useState<LanPrintRecord | null>(null)
-
-  async function submit() {
-    setBusy(true)
-    setError(null)
-    try {
-      const linked = await api.linkLanAutoImport(row.id, slug)
-      setDone(linked)
-      onLinked(linked)
-    } catch (caught) {
-      setError(errorText(caught))
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  if (done?.slug) {
-    return (
-      <>
-        <div className="flex flex-col gap-2 text-sm" data-testid="lan-link-done">
-          <p>
-            {row.subtask_name} is now a print of{' '}
-            <Link className="underline" to={modelPath(done.slug)}>
-              {done.slug}
-            </Link>
-            .
-          </p>
-          <p className="text-[13px] text-subtle">
-            A print from a printer with no Bambuddy link is not on the model's Prints tab.{' '}
-            <Link className="underline" to={lanPrintsActivityPath(done.slug)}>
-              See it in Activity
-            </Link>
-            .
-          </p>
-        </div>
-        <DialogFooter>
-          <Button onClick={onClose}>Close</Button>
-        </DialogFooter>
-      </>
-    )
-  }
-
-  return (
-    <>
-      <div className="flex flex-col gap-2 text-sm">
-        <p data-testid="lan-link-print">
-          <span className="font-medium">{row.subtask_name}</span>
-          <span className="text-muted-foreground"> · {row.printer_name ?? 'a deleted printer'}</span>
-        </p>
-        {choices.suggested.length > 0 && (
-          <div className="flex flex-wrap gap-1" aria-label="Suggested models">
-            {choices.suggested.map((m) => (
-              <Button
-                key={m.slug}
-                type="button"
-                size="sm"
-                variant={m.slug === slug ? 'secondary' : 'outline'}
-                aria-pressed={m.slug === slug}
-                onClick={() => setTarget(m.slug)}
-              >
-                {m.name}
-              </Button>
-            ))}
-          </div>
-        )}
-        <Select value={slug} onValueChange={setTarget}>
-          <SelectTrigger aria-label="Model to link">
-            <SelectValue placeholder="Choose a model" />
-          </SelectTrigger>
-          <SelectContent>
-            {choices.all.map((m) => (
-              <SelectItem key={m.slug} value={m.slug}>
-                {m.name}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        {error && (
-          <span className="text-xs text-warn" role="alert">
-            {error}
-          </span>
-        )}
-      </div>
-      <DialogFooter>
-        <Button variant="outline" onClick={onClose}>
-          Cancel
-        </Button>
-        <Button onClick={() => void submit()} disabled={busy || slug === ''}>
-          {busy ? 'Linking…' : 'Link'}
-        </Button>
-      </DialogFooter>
-    </>
   )
 }
