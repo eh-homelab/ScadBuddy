@@ -209,7 +209,10 @@ func TestAPlanWaitsForItsTurnAndStaysPending(t *testing.T) {
 	footageSeed(t, pool)
 	over := map[string]bool{}
 	var asked []string
+	var mu sync.Mutex
 	a := &TimelapseActivities{Pool: pool, over: func(_ context.Context, id string) bool {
+		mu.Lock()
+		defer mu.Unlock()
 		asked = append(asked, id)
 		return over[id]
 	}}

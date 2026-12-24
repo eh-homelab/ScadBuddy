@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -402,8 +403,15 @@ func (a *TimelapseActivities) overRuns(ctx context.Context, atOnce int) ([]strin
 	if isOver == nil {
 		isOver = a.runOver
 	}
-	for _, r := range running {
-		if isOver(ctx, timelapseWorkflowID(r.RecordingID, r.RunID)) {
+	// Asked at once: one after another, they could take longer than the plan's attempt may.
+	ended := make([]bool, len(running))
+	var asks sync.WaitGroup
+	for i, r := range running {
+		asks.Go(func() { ended[i] = isOver(ctx, timelapseWorkflowID(r.RecordingID, r.RunID)) })
+	}
+	asks.Wait()
+	for i, r := range running {
+		if ended[i] {
 			over = append(over, r.RunID)
 		}
 	}
