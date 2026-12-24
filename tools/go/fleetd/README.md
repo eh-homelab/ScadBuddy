@@ -84,7 +84,7 @@ fleetd version
 | `--config-dir` | A Claude Code config dir to watch. Give it again for each other dir. Default `$CLAUDE_CONFIG_DIR`, else `~/.claude`. |
 | `--interval` | How often `run` scans. Default `10s`. |
 | `--refresh` | How often `run` sends every live row again, changed or not, so the registry's `last_seen` stays fresh. A row core refused with 422 waits until it changes. Default `5m`. |
-| `--backfill-rate` | Bytes a second for uploading the ended sessions' files. Default 1048576 (1 MiB/s); `0` is no cap. The live sessions' files are never capped. |
+| `--backfill-rate` | Bytes a second for uploading the ended sessions' files. Default 1048576 (1 MiB/s); `0` is no cap. The live sessions' files have no rate cap. |
 | `--backfill-commits` | Commits a minute for uploading the ended sessions' files (`…/files/commits`). Default 12; `0` is no cap. The live sessions' commits are never capped. |
 | `--tmp-root` | Claude Code's temporary dir, which holds each session's scratchpad and task outputs. Default `/tmp/claude-<uid>`. |
 | `--no-upload` | Upload no session files, whatever core's setting says (see "Uploads are off by default"). The scans and the registry rows still run. |
@@ -182,10 +182,13 @@ a claude.ai address.
    bytes to the presigned URL it answers (which carries no token), and `…/files/commits`;
    each is tried again on a transient failure, and core takes each chunk once, so a resend
    is safe. The files of an archived or refreshed session go first, once a scan can answer for it
-   ("Archive and unarchive"), then the live sessions' files, then those an ended session changed in the last 10 minutes, so a session
-   too short to be seen live does not wait for the backfill, all with no limit; the other ended ones follow at `--backfill-rate`,
-   for at most a minute a pass from when the pass reaches them (so live uploads that take longer
-   leave them their minute), checked before each chunk. A newer scan that comes meanwhile has its
+   ("Archive and unarchive"), then the live sessions' transcripts, then their other files for at most a minute
+   a pass (the rest go at the next pass: a clone in a scratchpad can be a hundred thousand files, #11541),
+   then those an ended session changed in the last 10 minutes, so a session
+   too short to be seen live does not wait for the backfill, all with no rate or commit limit; the other ended ones follow at `--backfill-rate`,
+   for at most a minute a pass from when the pass reaches them, checked before each chunk. Among
+   the files of one of these steps the sessions take turns, a file each and a session's own transcript first, so
+   one with very many files holds no other back. A newer scan that comes meanwhile has its
    files that go first sent at once, between the backfill's writes and during its waits, and the
    minute goes on after them; a long transcript goes on from core's offset at the next pass. The rate
    is charged only for bytes that are PUT, after core began the upload, and the ended ones'
