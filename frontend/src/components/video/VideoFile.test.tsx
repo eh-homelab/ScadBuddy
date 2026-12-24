@@ -19,6 +19,7 @@ function playable(video: HTMLVideoElement, seconds: number) {
       set: (to: number) => {
         at = to
         fireEvent(video, new Event('timeupdate'))
+        fireEvent(video, new Event('seeked'))
       },
     },
   })
@@ -110,6 +111,18 @@ describe('the controls of a timelapse (#11644)', () => {
     controls.getByRole('slider', { name: 'Seek' }).focus()
     await user.keyboard('{ArrowRight}')
     expect(video.currentTime).toBe(1)
+  })
+
+  it('keeps the line where it was put until the video has come to it', async () => {
+    const user = userEvent.setup()
+    const { video, controls } = show()
+    // A seek that takes a while: the video still says the old time.
+    let asked = 0
+    Object.defineProperty(video, 'currentTime', { configurable: true, get: () => 0, set: (to: number) => (asked = to) })
+    controls.getByRole('slider', { name: 'Seek' }).focus()
+    await user.keyboard('{End}{PageDown}')
+    expect(asked).toBe(115)
+    expect(controls.getByRole('slider', { name: 'Seek' })).toHaveAttribute('aria-valuetext', '1:55 of 2:05')
   })
 
   it('offers its speeds', async () => {

@@ -14,7 +14,7 @@ import { printersNowState } from './printersNow'
  * with the session in the `session` query key. The media playlist is live and has no
  * segment yet: hls.js
  * gives up on it, the player asks again each second, and moves on to MJPEG when its
- * `HLS_WAIT_MS` wait (`LivePlayer.tsx`) ends (#10736). The MJPEG route answers as Go core's
+ * `HLS_WAIT_MS` wait (`liveEngine.ts`) ends (#10736). The MJPEG route answers as Go core's
  * `internal/cameralive` does when the edge's transcoder shows no frame (504
  * `camera-live-no-frame`), so the player asks again each second and says "Camera unavailable"
  * when its `MJPEG_WAIT_MS` wait ends. A reconnect plays the relay's restart: the relay feed reports

@@ -5,7 +5,7 @@ import { bambuddyFrame } from './bambuddyFrame'
  * #7330 — a printer's live camera view on `/printers/<id>` against the msw mocks (`src/mocks/features/camera.ts`):
  * the mocked edge refuses the WHEP offer, as a network that blocks WebRTC's UDP leaves the
  * player, so it plays LL-HLS from the mocked playlist; the playlist never gets a segment, so
- * the player moves on to MJPEG after its `HLS_WAIT_MS` wait (`LivePlayer.tsx`, #10736). The
+ * the player moves on to MJPEG after its `HLS_WAIT_MS` wait (`liveEngine.ts`, #10736). The
  * mocked MJPEG route shows no frame either, so the player says "Camera unavailable" after its
  * `MJPEG_WAIT_MS` wait instead of spinning.
  *
