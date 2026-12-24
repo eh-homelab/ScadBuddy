@@ -32,12 +32,15 @@ const zoom = async (p, n) => { for (let i = 0; i < n; i++) await player(p).getBy
 const REC = '/recordings/20000000-0000-4000-8000-000000000002'
 const rec = (p) => p.getByTestId('recorded-player')
 const at = async (p, t) => { await p.locator('[data-testid=recorded-player][data-state=playing]').waitFor(); await rec(p).locator('video').evaluate((v, t) => { v.pause(); v.currentTime = t }, t); await p.waitForTimeout(500) }
+const float = async (p) => { await p.getByRole('button', { name: 'Mini player' }).first().click(); await p.getByTestId('mini-player').waitFor() }
+const go = async (p, phone, name) => { if (phone) await p.getByRole('button', { name: /Toggle Sidebar/i }).first().click(); await p.getByRole('navigation', { name: 'Main' }).getByRole('link', { name, exact: true }).click(); await p.waitForTimeout(700) }
 await Promise.all([
-  shot('recording', { path: REC }, (p) => at(p, 9)),
-  shot('recording-light', { path: REC, scheme: 'light' }, async (p) => { await at(p, 9); await rec(p).getByRole('button', { name: 'Zoom in' }).click() }),
-  shot('recording-full', { path: REC }, async (p) => { await at(p, 9); await rec(p).getByRole('button', { name: 'Full screen', exact: true }).click(); await rec(p).getByRole('combobox', { name: 'Speed' }).click() }),
-  shot('recording-phone', { path: REC, phone: true }, (p) => at(p, 9)),
-  shot('timelapse', { path: REC }, async (p) => { await p.getByRole('button', { name: 'Make the timelapse' }).click(); const f = p.getByTestId('video-file'); await f.waitFor(); await f.locator('video').evaluate((v) => { v.currentTime = 6 }); await f.scrollIntoViewIfNeeded() }),
+  shot('mini-library', { path: REC }, async (p) => { await at(p, 9); await float(p); await go(p, false, 'Library') }),
+  shot('mini-history-light', { path: REC, scheme: 'light' }, async (p) => { await at(p, 9); await float(p); await go(p, false, 'History') }),
+  shot('mini-page', { path: REC }, async (p) => { await at(p, 9); await float(p) }),
+  shot('mini-phone', { path: REC, phone: true }, async (p) => { await at(p, 9); await float(p); await go(p, true, 'Library') }),
+  shot('mini-phone-camera', { path: SPARE, phone: true, scheme: 'light' }, async (p) => { await ready(p); await float(p); await go(p, true, 'Models') }),
+  shot('camera-button', { path: SPARE }, ready),
 ])
 await b.close()
 console.log(errors.length ? 'PROBLEMS\n' + errors.join('\n') : 'no page errors')
