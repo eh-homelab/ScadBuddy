@@ -290,6 +290,11 @@ under its Camera | Model switch (`components/prints/JobMedia.tsx`, #9561), by th
   focus in the frame, F is full screen, + and - zoom, 0 shows the whole picture and the arrows
   move a zoomed one. A History row's camera is too narrow to zoom in place, so it zooms in full
   screen. Zoom enlarges the pixels that came: MJPEG is `SCADBUDDY_MJPEG_WIDTH` wide.
+  A recording (`RecordedPlayer.tsx`) and a timelapse (`video/VideoFile.tsx`: ScadBuddy's own and
+  Bambuddy's) have the same frame, with ScadBuddy's own controls under the picture
+  (`video/VideoControls.tsx`): play or pause, a line to seek on, the time and the speed, up to 16
+  times for a recording. The browser's own are part of the `<video>`, so a zoom would scale them.
+  Space plays or pauses, and Left and Right seek while the whole picture shows.
 - **MJPEG** (#10736). `GET /api/v1/camera/live/{printer_id}/mjpeg` is Go core's
   (`tools/go/core/internal/cameralive`, area `camera-live-mjpeg`), on the API's origin with the
   same session cookie as the HLS route. Core checks that the printer is recorded with the rule
@@ -617,7 +622,10 @@ as an H.264 MP4. Bambuddy and the printer's own timelapse take no part in it.
   plan from the database (the video's segments, the layer changes, the frame rate), checks
   it, and starts the recorders' activity `camera_timelapse` (`camera/activities.py`, sealed
   as `camera_export` is, `presign_seal.py` `TIMELAPSE`). The recorder makes the file and
-  answers a presigned GET of it; core reads the file, checks its SHA-256, keeps it as the
+  answers a presigned GET of it. `camera_timelapse` has one attempt, since a retry would repeat
+  a sealed request past its skew; the make tries again with a fresh one, up to 7 times over
+  about 25 minutes of waits, so a rollout of the recorders does not fail it (#11627). Core
+  reads the file, checks its SHA-256, keeps it as the
   blob `attachment-<sha256>` and records it on the recording's row (`timelapse_sha256`,
   `timelapse_bytes`, `timelapse_frames`, `timelapse_parked`, `timelapse_filename`).
   `print_timelapse_attach` (Python, `camera/timelapse_attach.py`) makes it the recording's

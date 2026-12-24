@@ -206,7 +206,10 @@ test.describe('full screen and zoom on a camera (#11644)', () => {
     // List rows, whose camera is too narrow to zoom in place.
     await frame.getByRole('radio', { name: 'List', exact: true }).click()
     // A row's camera plays only on screen.
-    await frame.getByText('Camera paused off screen').first().scrollIntoViewIfNeeded()
+    await frame
+      .getByText('Camera paused off screen')
+      .first()
+      .evaluate((row) => (row as unknown as { scrollIntoView: () => void }).scrollIntoView())
     const player = frame.getByRole('group', { name: /^Camera of/ }).first()
     await expect(player).toBeVisible({ timeout: 15_000 })
     await player.scrollIntoViewIfNeeded()

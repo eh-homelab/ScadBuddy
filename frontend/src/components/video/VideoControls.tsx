@@ -1,0 +1,94 @@
+import { useState } from 'react'
+import { PauseIcon, PlayIcon } from 'lucide-react'
+import { Button } from '@/components/ui/button'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Slider } from '@/components/ui/slider'
+import { clockText, seek, setSpeed, togglePlay, type Playback } from './usePlayback'
+
+const speedText = (speed: number) => `${speed}×`
+
+/**
+ * #11644 — the controls under a recording or a timelapse: play or pause, a line to seek on, the
+ * time and the speed. They are ScadBuddy's own because the browser's are part of the `<video>`:
+ * a zoom would scale them, and a drag on them would move the picture.
+ */
+export function VideoControls({
+  video,
+  playback,
+  speeds,
+}: {
+  video: HTMLVideoElement | null
+  playback: Playback
+  speeds: readonly number[]
+}) {
+  // Where a drag on the line is: the video follows it one seek at a time.
+  const [dragged, setDragged] = useState<number | null>(null)
+  const { playing, end, speed } = playback
+  const at = dragged ?? Math.min(playback.at, end)
+  const known = end > 0
+  return (
+    <div
+      role="group"
+      aria-label="Playback"
+      data-testid="video-controls"
+      className="@container shrink-0 border-t bg-card text-card-foreground"
+    >
+      <div className="flex items-center gap-2 px-1.5 py-1">
+        <Button
+          variant="ghost"
+          size="icon"
+          onClick={() => video && togglePlay(video)}
+          disabled={!video}
+          aria-label={playing ? 'Pause' : 'Play'}
+          title={playing ? 'Pause' : 'Play'}
+          className="pointer-coarse:size-11"
+        >
+          {playing ? <PauseIcon aria-hidden="true" /> : <PlayIcon aria-hidden="true" />}
+        </Button>
+        <Slider
+          thumbLabel="Seek"
+          thumbValueText={known ? `${clockText(at)} of ${clockText(end)}` : 'Not loaded'}
+          min={0}
+          max={known ? end : 1}
+          step={end < 60 ? 0.1 : 1}
+          value={[known ? at : 0]}
+          disabled={!known}
+          onValueChange={([to]) => {
+            if (to === undefined || !video) return
+            setDragged(to)
+            // The next seek waits for the last one's picture.
+            if (!video.seeking) seek(video, to)
+          }}
+          onValueCommit={([to]) => {
+            setDragged(null)
+            if (to !== undefined && video) seek(video, to)
+          }}
+          className="min-w-0 flex-1 pointer-coarse:h-11"
+        />
+        <span className="sb-num shrink-0 text-xs text-muted-foreground tabular-nums" data-testid="video-time">
+          <span className="text-foreground">{clockText(at)}</span>
+          <span className="hidden @[17rem]:inline"> / {clockText(end)}</span>
+        </span>
+        <div className="hidden @[17rem]:block">
+          <Select
+            value={String(speed)}
+            onValueChange={(next) => {
+              if (video) setSpeed(video, Number(next))
+            }}
+          >
+            <SelectTrigger size="sm" aria-label="Speed" className="tabular-nums pointer-coarse:h-11!">
+              <SelectValue>{speedText(speed)}</SelectValue>
+            </SelectTrigger>
+            <SelectContent align="end">
+              {speeds.map((one) => (
+                <SelectItem key={one} value={String(one)}>
+                  {speedText(one)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+      </div>
+    </div>
+  )
+}
