@@ -538,7 +538,8 @@ func (s *Store) putTarget(r *http.Request, c auth.Caller) (any, error) {
 
 // resumeTarget is a person's word that the rotator may write a target again after it stopped:
 // the App lost its repository, or someone else wrote the secret. The worker then sets the secret
-// anew, over what is there.
+// anew, over what is there: the recorded updated_at goes, so that value is not taken for a new
+// write by someone else.
 func (s *Store) resumeTarget(r *http.Request, c auth.Caller) (any, error) {
 	id, err := targetID(r)
 	if err != nil {
@@ -552,7 +553,7 @@ func (s *Store) resumeTarget(r *http.Request, c auth.Caller) (any, error) {
 		}
 		if _, err := tx.Exec(ctx, `UPDATE fleet_rotation_targets SET broken_at = NULL, broken_reason = NULL,
 			overwritten_at = NULL, last_error = NULL, last_error_at = NULL, credential_epoch = NULL,
-			updated_at = now() WHERE id = $1`, id); err != nil {
+			secret_updated_at = NULL, updated_at = now() WHERE id = $1`, id); err != nil {
 			return err
 		}
 		var err error

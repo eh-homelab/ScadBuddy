@@ -404,6 +404,14 @@ func TestAResumeSetsTheSecretAgain(t *testing.T) {
 	l.set(id)
 	l.observe(id, "2026-12-24T09:00:00Z")
 	expect(t, githubOf(l.person("POST", "/"+id+"/resume", "", 200))["wants"], "set-again")
+	// The worker reads the secret before it writes: the value the person resumed over is not a
+	// new overwrite.
+	got := githubOf(l.observe(id, "2026-12-24T09:00:00Z"))
+	expect(t, []any{got["overwritten_at"], got["wants"]}, []any{nil, "set-again"})
+	l.set(id)
+	if githubOf(l.observe(id, "2026-12-24T10:00:00Z"))["overwritten_at"] == nil {
+		t.Fatal("an overwrite after the resume was not found")
+	}
 }
 
 func TestALostInstallationBreaksItsTargets(t *testing.T) {
