@@ -188,18 +188,18 @@ a claude.ai address.
    a pass (the rest go at the next pass: a clone in a scratchpad can be a hundred thousand files, #11541),
    then those an ended session changed in the last 10 minutes, so a session
    too short to be seen live does not wait for the backfill, all with no rate or commit limit; the other ended ones follow at `--backfill-rate`,
-   for at most a minute a pass from when the pass reaches them, checked before each chunk. Among
+   for at most two minutes a pass from when the pass reaches them, checked before each chunk. Among
    the files of one of these steps the sessions take turns, a file each and a session's own transcript first, so
    one with very many files holds no other back. A newer scan that comes meanwhile has its
    files that go first sent at once, between the backfill's writes and during its waits, and the
-   minute goes on after them; a long transcript goes on from core's offset at the next pass. The rate
+   two minutes go on after them; a long transcript goes on from core's offset at the next pass. The rate
    is charged only for bytes that are PUT, after core began the upload, and the ended ones'
    commits are capped at `--backfill-commits`, a live commit counted too. The backfill gives way to core (#9108): after
-   an answer of core's that took 500 ms or more, the next backfill write waits four times that
-   answer's time (a file that needs no write does not wait); after a 5xx or a 429 (from core or the blob store) it waits 5 s, twice as
+   an answer of core's that took 500 ms or more, the next backfill write waits as long as that
+   answer took (a file that needs no write does not wait); after a 5xx or a 429 (from core or the blob store) it waits 5 s, twice as
    long for each such answer in a row up to 5 minutes, or the answer's `Retry-After` when that
    is longer (up to 10 minutes), and that write is not tried again in place. A wait that
-   ends past the pass's minute of backfill ends the backfill for that pass. A live file's
+   ends past the pass's backfill time ends the backfill for that pass. A live file's
    writes never wait for this; a live write that core answers with a 5xx or a 429 is tried
    again after its `Retry-After`, up to 30 s, when that is longer than the usual 1 s, 2 s,
    4 s. A session's files
