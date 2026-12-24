@@ -30,8 +30,8 @@ import logging
 from typing import Any
 
 from scadbuddy.flow_triggers.store import TriggerStore
+from scadbuddy.flows.builtin import DATA_SOURCE, BuiltinFlow, ensure_builtin, move_builtin_triggers
 from scadbuddy.flows.builtin import NEWER_NOTICE as NEWER_NOTICE
-from scadbuddy.flows.builtin import BuiltinFlow, ensure_builtin, move_builtin_triggers
 from scadbuddy.flows.builtin import script_calls as script_calls
 from scadbuddy.flows.builtin import unread_tool_calls as unread_tool_calls
 from scadbuddy.flows.definitions import FlowDefinitions
@@ -82,7 +82,8 @@ INPUTS_SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
 }
 
-SCRIPT = '''\
+SCRIPT = (
+    """\
 import asyncio
 import json
 
@@ -109,12 +110,9 @@ POLL_S = 300
 POLL_MAX_S = 3600
 
 
-def data(text):
-    """A tool's JSON answer, out of the untrusted-data envelope when it has one."""
-    value = json.loads(text)
-    if isinstance(value, dict) and "untrusted_data" in value:
-        value = json.loads(value["untrusted_data"]["content"])
-    return value
+"""
+    + DATA_SOURCE
+    + '''\
 
 
 async def ask(question):
@@ -385,6 +383,7 @@ async def main():
 
 asyncio.run(main())
 '''
+)
 
 
 def order_flow() -> BuiltinFlow:

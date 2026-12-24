@@ -5,6 +5,7 @@ when one ended in the window, and counted once beside BB's reading and SB's own 
 from __future__ import annotations
 
 import threading
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, cast
@@ -17,6 +18,7 @@ import respx
 from scadbuddy.bambuddy.linking import ARCHIVE_PAGE, MAX_ARCHIVE_PAGES
 from scadbuddy.bambuddy.models import Archive, SpoolUsage
 from scadbuddy.bambuddy.models import Spool as BbSpool
+from scadbuddy.core.settings import FilamentSync
 from scadbuddy.filament import bambuddy_usage, bb_pull_run, capture, ledger
 from scadbuddy.filament.bambuddy_pull import EVERY, pull
 from scadbuddy.filament.bambuddy_usage import book_usage
@@ -28,6 +30,7 @@ from scadbuddy.filament.bb_pull_models import (
     UsageBooked,
     UsageMark,
 )
+from scadbuddy.filament.bb_sync_models import BbWriteResult
 from scadbuddy.filament.bb_sync_nudge import instance_for
 from scadbuddy.filament.bb_sync_results import reset_links
 from scadbuddy.filament.catalog import CatalogStore
@@ -35,6 +38,7 @@ from scadbuddy.filament.component import Filament
 from scadbuddy.filament.inventory import FilamentInventory
 from scadbuddy.filament.locations import LocationStore
 from scadbuddy.filament.metrics_store import MetricsSettings, MetricsStore
+from scadbuddy.filament.models import SpoolEventAdd
 from scadbuddy.filament.presets import PoolSpoolPresets
 from scadbuddy.filament.rfid_mode import RfidModeStore
 from scadbuddy.filament.sensors import SensorStore
@@ -42,7 +46,9 @@ from scadbuddy.filament.spools import FilamentSpoolStore
 from scadbuddy.filament.types import SpoolTypeStore
 from scadbuddy.library.settings_store import StoredSettings
 from tests.conftest import PgPool
-from tests.filament.pull_support import read_and_pull
+from tests.filament.pull_support import read_and_pull, scheduled_pull
+from tests.filament.test_bb_sync_plan import _plan, _snap
+from tests.filament.test_bb_sync_results import _apply
 
 pytestmark = pytest.mark.requires_postgres
 
@@ -1276,3 +1282,182 @@ def test_two_concurrent_bookings_count_each_new_unlinked_row_once(pg_pool: PgPoo
         answers = [future.result() for future in [pool.submit(book), pool.submit(book)]]
     assert sorted(a.unlinked for a in answers) == [0, 3]
     assert _mark(f) == (instance_for(BB), T1 + timedelta(minutes=2), 12)
+
+
+# -- #11521: a sync that only pushes -------------------------------------------------------
+
+#: ScadBuddy owns every data type: nothing is pulled.
+PUSH_ONLY = FilamentSync(
+    spools="sb_to_bb",
+    weights="sb_to_bb",
+    tags="sb_to_bb",
+    presets="sb_to_bb",
+    suppliers="sb_to_bb",
+    locations="sb_to_bb",
+)
+SETTINGS = StoredSettings(bambuddy_url=BB, bambuddy_api_key="k")
+
+
+async def _scheduled(
+    f: Filament, rows: list[SpoolUsage], archives: Sequence[dict[str, Any]] = ()
+) -> str:
+    """The Schedule's pull under `PUSH_ONLY`. respx refuses a read of anything but the usage
+    rows and the archives."""
+    with respx.mock(assert_all_called=False) as router:
+        router.get(f"{BB}/api/v1/inventory/usage").respond(
+            json=[row.model_dump(mode="json") for row in rows]
+        )
+        router.get(f"{BB}/api/v1/archives/").respond(json=list(archives))
+        return await scheduled_pull(f, lambda: SETTINGS, lambda: PUSH_ONLY)
+
+
+#: What a pull could write but a booking may not, whole.
+_PULLED_TABLES = (
+    "filament_bb_links",
+    "filament_bb_ignored",
+    "filament_bb_creates",
+    "filament_insert_types",
+    "filament_locations",
+    "filament_tag_bindings",
+    "suppliers",
+)
+#: The columns a print's grams move on the spool's own row.
+_USED_COLUMNS = frozenset({"grams_left", "last_used_at"})
+
+
+def _rest(pool: PgPool) -> dict[str, Any]:
+    """Every row of `_PULLED_TABLES`, and the spools less `_USED_COLUMNS`."""
+    with pool.connection() as conn:
+        held: dict[str, Any] = {
+            t: sorted(str(r) for r in conn.execute(f"SELECT * FROM {t}").fetchall())
+            for t in _PULLED_TABLES
+        }
+        spools = conn.execute("SELECT * FROM filament_spools ORDER BY id").fetchall()
+    held["filament_spools"] = [
+        {k: v for k, v in r.items() if k not in _USED_COLUMNS} for r in spools
+    ]
+    return held
+
+
+async def test_a_push_only_sync_books_a_print_and_changes_nothing_else(pg_pool: PgPool) -> None:
+    f = _filament(pg_pool)
+    spool = _linked(f)
+    before = _rest(pg_pool)
+    # Two runs of one print are two rows, and a BB spool SB never linked makes no spool.
+    again = T1 + timedelta(hours=3)
+    rows = [
+        usage(print_name="From Studio"),
+        usage(id=460, print_name="From Studio", weight_used=20.0, created_at=_naive(again)),
+        usage(id=9, spool_id=99),
+    ]
+    ended = {"id": 248, "printer_id": 1, "completed_at": _naive(T1 + timedelta(seconds=0.9))}
+    assert await _scheduled(f, rows, [ended]) == "pulled"
+    booked = {e.ref_id: (e.at, e.delta_g, e.data["bb_archive_id"]) for e in _usage_events(f, spool)}
+    assert booked == {"457": (T1, -75.1, 248), "460": (again, -20.0, None)}
+    assert _left(f, spool) == pytest.approx(900 - 95.1)
+    assert _rest(pg_pool) == before
+    # The next runs read the same rows and book none again.
+    assert await _scheduled(f, rows, [ended]) == "pulled"
+    assert len(_usage_events(f, spool)) == 2
+    assert _left(f, spool) == pytest.approx(900 - 95.1)
+
+
+async def test_a_push_only_sync_counts_scadbuddys_own_print_once(pg_pool: PgPool) -> None:
+    f = _filament(pg_pool)
+    spool = _linked(f)
+    plate: dict[str, Any] = {
+        "delta_g": -70.0,
+        "ref_kind": ledger.PRINT_RUN,
+        "ref_id": f"run-1/{JOB}/0",
+        "at": T1 + timedelta(seconds=1),
+        "data": {"job": JOB},
+    }
+    with f.spools.transaction() as conn:
+        ledger.record(conn, spool, "print_started", source="print_estimate", **plate)
+        ledger.record(conn, spool, "print_ended", source="print_actual", **plate)
+    assert _left(f, spool) == pytest.approx(900 - 70)
+    await _scheduled(f, [usage()])
+    # Bambuddy's grams stand in for the slicer's.
+    assert _left(f, spool) == pytest.approx(900 - 75.1)
+
+
+async def test_a_push_only_backlog_leaves_a_later_weighing_and_an_archived_spool(
+    pg_pool: PgPool,
+) -> None:
+    """The first run after an upgrade books old rows at their print's time."""
+    f = _filament(pg_pool)
+    weighed, archived = pull(f, [bb(), bb(id=8)], now=NOW).created_ids
+    f.spools.add_event(weighed, SpoolEventAdd(kind="weighed", grams=500), actor="ann")
+    f.spools.archive(archived, True, actor="ann")
+    await _scheduled(f, [usage(), usage(id=458, spool_id=8)])
+    (event,) = _usage_events(f, weighed)
+    assert event.at == T1
+    assert _left(f, weighed) == 500
+    assert _usage_events(f, archived) == []
+
+
+async def test_a_push_only_sync_reads_no_other_bambuddys_usage(pg_pool: PgPool) -> None:
+    """#6845 R-6845-5: the links belong to another Bambuddy than the configured one."""
+    f = _filament(pg_pool)
+    (spool,) = pull(f, [bb()], now=NOW, instance="0ld0ld0ld0ld").created_ids
+    with respx.mock() as router:
+        assert await scheduled_pull(f, lambda: SETTINGS, lambda: PUSH_ONLY) == "skipped"
+        assert not router.calls
+    assert _usage_events(f, spool) == []
+
+
+@pytest.mark.parametrize("booked_first", [True, False])
+@pytest.mark.parametrize("full", [True, False])
+async def test_the_push_and_the_booking_settle_on_one_count(
+    pg_pool: PgPool, booked_first: bool, full: bool
+) -> None:
+    """A print Bambuddy counted before SB booked it: a full pass that runs first writes SB's
+    older ``weight_used`` over Bambuddy's. The row stays, so its booking takes the grams off
+    SB's spool, and the next pass sends the new count: once on both sides, in either order,
+    also for a print Bambuddy counts on top of the overwritten value. An event-driven pass
+    (``full`` false) skips a value it already sent."""
+    f = _filament(pg_pool)
+    spool = _linked(f)
+    row = bb().model_dump(mode="json")
+    rows: list[SpoolUsage] = []
+
+    def push(full_pass: bool) -> list[float]:
+        """One pass on Bambuddy's row as it is; the ``weight_used`` it wrote."""
+        snap = _snap([row], full=full_pass, instance=instance_for(BB))
+        sync = PUSH_ONLY.model_copy(update={"suppliers": "off", "locations": "off"})
+        writes = [w for w in _plan(f, snap, sync).writes if w.op == "update"]
+        results = []
+        for write in writes:
+            assert isinstance(write.body, dict)
+            row.update(write.body, updated_at=_naive(datetime.now(UTC)))
+            results.append(
+                BbWriteResult(key=write.key, ok=True, bb_id=write.bb_id, answer=dict(row))
+            )
+        if writes:
+            _apply(f, writes, results, instance=instance_for(BB))
+        return [w.body["weight_used"] for w in writes if "weight_used" in w.body]  # type: ignore[call-overload]
+
+    def printed(row_id: int, grams: float) -> None:
+        """What Bambuddy writes as a print ends: the spool's count and the usage row."""
+        at = _naive(datetime.now(UTC))
+        row.update(weight_used=row["weight_used"] + grams, updated_at=at)
+        rows.append(usage(id=row_id, weight_used=grams, print_name="Studio", created_at=at))
+
+    f.spools.add_event(spool, SpoolEventAdd(kind="weighed", grams=880), actor="ann")
+    assert push(True) == [120.0]
+    printed(1, 30.0)
+    if booked_first:
+        await _scheduled(f, rows)
+        assert push(full) == []
+    else:
+        assert push(full) == ([120.0] if full else [])
+        printed(2, 5.0)
+        await _scheduled(f, rows)
+        assert push(full) == ([155.0] if full else [])
+    used = 150.0 if booked_first else 155.0
+    assert _left(f, spool) == pytest.approx(1000 - used)
+    assert row["weight_used"] == pytest.approx(used)
+    # Settled: neither side moves again.
+    await _scheduled(f, rows)
+    assert push(True) == []
+    assert _left(f, spool) == pytest.approx(1000 - used)

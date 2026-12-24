@@ -5,7 +5,6 @@ and a later build moves the build's own trigger to its newer version."""
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -29,6 +28,7 @@ from scadbuddy.flow_triggers.store import TriggerStore
 from scadbuddy.flows.builtin import NEWER_NOTICE, BuiltinFlow
 from scadbuddy.flows.definitions import FlowDefinitions
 from scadbuddy.flows.typecheck import MAX_SCRIPT_BYTES, check_script
+from tests.flows.tool_answers import tool_answer
 
 RECORDING = "0b5e2f4a-3c1d-4e6f-8a9b-1c2d3e4f5a6b"
 
@@ -63,9 +63,8 @@ async def _print_video_in_monty(
     async def tool(name: str, args: dict[str, Any]) -> str:
         calls.append((name, args))
         if name == "get_settings":
-            return json.dumps(settings)
-        envelope = {"untrusted_data": {"content": json.dumps({"id": RECORDING, "video_to": "t"})}}
-        return json.dumps(envelope)
+            return tool_answer(name, settings)
+        return tool_answer(name, {"id": RECORDING, "video_to": "t"})
 
     async with pydantic_monty.AsyncMonty() as pool, pool.checkout() as session:
         result = await session.feed_run(
@@ -109,8 +108,7 @@ async def _print_timelapse_in_monty(
     async def tool(name: str, args: dict[str, Any]) -> str:
         calls.append((name, args))
         status = left.pop(0) if name == "get_print_recording" else "pending"
-        body = {"id": RECORDING, "timelapse_status": status}
-        return json.dumps({"untrusted_data": {"content": json.dumps(body)}})
+        return tool_answer(name, {"id": RECORDING, "timelapse_status": status})
 
     async with pydantic_monty.AsyncMonty() as pool, pool.checkout() as session:
         result = await session.feed_run(

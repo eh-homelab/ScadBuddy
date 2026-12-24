@@ -94,4 +94,10 @@ describe('eventTitle', () => {
   it('names any other event by its kind', () => {
     expect(eventTitle(event({ kind: 'weighed' }))).toBe('Weighed')
   })
+
+  it("takes a page's own name for a kind, but not for a sync's direction", () => {
+    expect(eventTitle(event({ kind: 'loaded' }), 'Loaded')).toBe('Loaded')
+    expect(eventTitle(event({ kind: 'synced_from_bb' }), 'Synced with Bambuddy')).toBe('Synced from Bambuddy')
+    expect(eventTitle(event({ kind: 'synced_from_bb', data: { pushed: true } }), 'Synced with Bambuddy')).toBe('Sent to Bambuddy')
+  })
 })

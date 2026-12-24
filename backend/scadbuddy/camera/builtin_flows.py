@@ -33,6 +33,7 @@ from typing import Any
 from scadbuddy.flow_triggers.models import EventTiming, Trigger
 from scadbuddy.flow_triggers.store import TriggerStore
 from scadbuddy.flows.builtin import (
+    DATA_SOURCE,
     NEWER_NOTICE,
     BuiltinFlow,
     ensure_builtin,
@@ -63,13 +64,7 @@ INDEX_MARGIN_S = {INDEX_MARGIN_S}
 DEFAULT_TAIL_S = 60
 
 
-def data(text):
-    """A tool's JSON answer, out of the untrusted-data envelope when it has one."""
-    value = json.loads(text)
-    if isinstance(value, dict) and "untrusted_data" in value:
-        value = json.loads(value["untrusted_data"]["content"])
-    return value
-
+{DATA_SOURCE}
 
 async def main():
     event = await bus_event()
@@ -115,13 +110,7 @@ POLL_S = {TIMELAPSE_POLL_S}
 POLLS = {TIMELAPSE_POLLS}
 
 
-def data(text):
-    """A tool's JSON answer, out of the untrusted-data envelope when it has one."""
-    value = json.loads(text)
-    if isinstance(value, dict) and "untrusted_data" in value:
-        value = json.loads(value["untrusted_data"]["content"])
-    return value
-
+{DATA_SOURCE}
 
 async def main():
     event = await bus_event()

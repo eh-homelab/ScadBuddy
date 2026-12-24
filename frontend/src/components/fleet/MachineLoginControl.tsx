@@ -141,7 +141,7 @@ export function MachineLoginControl({ machine, logins, onChanged }: { machine: M
           >
             {!machine.allowed && (
               <p role="note" className="text-sm text-warn">
-                Only the person whose token registered this machine changes its login, unless “Anyone may choose any fleet machine&apos;s login” is on in Settings, Administration.
+                Only the person whose token registered this machine changes its login, unless “Let anyone choose any fleet machine&apos;s login” is on in Settings, Administration.
               </p>
             )}
             {own.length === 0 ? (

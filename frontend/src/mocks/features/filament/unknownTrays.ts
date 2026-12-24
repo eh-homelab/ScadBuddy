@@ -78,9 +78,9 @@ export function reset() {
   pendingNext = false
 }
 
-/** Puts the one unmatched tray (H2C, AMS-A slot 2) in the mock; returns it with its candidates. */
-export function seedUnknownTray(kind: SeededTrayKind = 'no-tag'): UnknownSpoolTray {
-  trays = [seededTray(kind)]
+/** Puts the one unmatched tray (H2C, AMS-A slot 2) in the mock, with `over` in place of its own values; returns it with its candidates. */
+export function seedUnknownTray(kind: SeededTrayKind = 'no-tag', over: Partial<UnknownSpoolTray> = {}): UnknownSpoolTray {
+  trays = [{ ...seededTray(kind), ...over }]
   announceNeedsYou('unknown_trays')
   return { ...trays[0]!, candidates: candidates() }
 }

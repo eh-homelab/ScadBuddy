@@ -1159,7 +1159,7 @@ it('changes no login of another person\'s machine (#11537)', async () => {
   const row = await machineRow(LAPTOP.hostname)
   await user.click(await within(row).findByRole('button', { name: `Login on ${LAPTOP.hostname}` }))
   const dialog = await screen.findByRole('dialog')
-  expect(within(dialog).getByRole('note')).toHaveTextContent(/Anyone may choose any fleet machine's login/)
+  expect(within(dialog).getByRole('note')).toHaveTextContent(/Let anyone choose any fleet machine's login/)
   expect(within(dialog).getByRole('combobox', { name: 'Login' })).toBeDisabled()
   expect(within(dialog).getByRole('switch')).toBeDisabled()
 })

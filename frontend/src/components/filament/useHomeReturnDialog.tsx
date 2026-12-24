@@ -1,6 +1,5 @@
 import { Suspense, lazy, useCallback, useState, type ReactNode } from 'react'
 import type { Spool } from '../../api/filament'
-import { spoolCode } from '../../lib/homeReturns'
 import { toast } from '../../lib/toast'
 
 // The shell is on every page: the dialog loads only when a person opens one.
@@ -26,10 +25,10 @@ export function useHomeReturnDialog(refresh: () => void): {
         spool={opened.spool}
         open
         onOpenChange={close}
-        onDone={(moved, box) => {
+        onDone={(done) => {
           setOpened(null)
           refresh()
-          toast({ title: `Put ${spoolCode(moved)} in ${box}` })
+          toast({ title: done })
           opened.after?.()
         }}
       />

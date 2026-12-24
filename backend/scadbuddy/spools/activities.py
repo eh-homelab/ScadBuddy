@@ -97,8 +97,9 @@ def filament_pull_activity(
     the pull reads (`bb_pull_apply.pull_start`) and has the print worker read it,
     through ``execute`` (`bb_pull_apply.execute_pull`: ``FilamentBbPull`` on the
     ``bambuddy`` queue, which sends what it read to the API's CRUD routes). With no
-    Bambuddy, or when no data type of ``filament_sync`` pulls (``sync`` reads it) and no
-    Home Assistant sensor is set up, it starts nothing and answers ``skipped``. Whenever
+    Bambuddy, or when ``filament_sync`` (``sync`` reads it) neither pulls a data type nor
+    books Bambuddy's usage rows and no Home Assistant sensor is set up, it starts nothing
+    and answers ``skipped``. Whenever
     Bambuddy is configured and a Home Assistant sensor is set up, the worker reads the
     sensors' states, even when nothing pulls. It answers the worker's ``pulled``,
     ``skipped`` or ``failed``, and ``failed`` when the settings could not be read or the run
