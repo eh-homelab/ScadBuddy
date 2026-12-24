@@ -172,6 +172,10 @@ func TestScanListsAFileThatJustChanged(t *testing.T) {
 		t.Fatalf("listed %q", got)
 	}
 	settle(t, repo)
+	ahead := time.Now().Add(24 * time.Hour)
+	if err := os.Chtimes(filepath.Join(repo, "a.go"), ahead, ahead); err != nil {
+		t.Fatal(err)
+	}
 	s.now = func() time.Time { return time.Now().Add(2 * settled) }
 	if got := listed(s, "scratchpad/r"); got != "" {
 		t.Fatalf("listed %q once settled", got)
@@ -195,6 +199,18 @@ func TestScanLeavesOutWhatIsMadeAgain(t *testing.T) {
 	want := "fake/CACHEDIR.TAG fake/mine mixed/.rustc_info.json mixed/mine target/mine"
 	if got := listed(s, "scratchpad"); got != want {
 		t.Fatalf("listed %q, want %q", got, want)
+	}
+	// Nor does a cache below the deepest dir of the walk count as a file core cannot take.
+	deep := filepath.Join(pad, "1/2/3/4/5/6/7/8")
+	write(t, filepath.Join(deep, "out", cacheTag), cacheSignature)
+	listed(s, "scratchpad")
+	if n := s.unsendable[sessionLive]; n != 0 {
+		t.Fatalf("%d unsendable with a deep cache", n)
+	}
+	write(t, filepath.Join(deep, "mine", "x"), "mine")
+	listed(s, "scratchpad")
+	if n := s.unsendable[sessionLive]; n != 1 {
+		t.Fatalf("%d unsendable with a deep dir of the session's own, want 1", n)
 	}
 	// A build into the scratchpad itself does not hide the session's files.
 	write(t, filepath.Join(pad, cacheTag), cacheSignature)

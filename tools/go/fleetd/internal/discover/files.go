@@ -550,7 +550,7 @@ func (s *Scanner) walk(ctx context.Context, id string, live bool, base, root, pr
 				}
 				if depth < walkDepth {
 					visit(path, rel+"/"+name, depth+1, repo, top)
-				} else if repo == nil || !repo.hasAll(path, in) {
+				} else if (given || !isMadeAgain(path)) && (repo == nil || !repo.hasAll(path, in)) {
 					unsendable(path, "its dir is too deep")
 				}
 			case st.Mode().IsRegular():
