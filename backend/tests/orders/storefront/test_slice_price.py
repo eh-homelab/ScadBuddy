@@ -450,6 +450,12 @@ def test_the_key_is_version_5_and_its_digests_are_pinned() -> None:
     )
 
 
+def test_a_price_on_another_printer_model_has_its_own_key() -> None:
+    """One preset can be both printers', so the slots alone do not tell the prices apart."""
+    assert price_key(**{**PINNED, "printer_model": "H3C"}) != price_key(**PINNED)
+    assert price_key(**{**PINNED, "printer_model": "H2C"}) == price_key(**PINNED)
+
+
 def test_two_subjects_of_one_file_and_one_setup_differ_only_by_their_kind() -> None:
     """#6710 §7.4: a template's render and a library file of the same bytes and setup
     are two prices; the same kind, bytes and setup are one (two listings of one file
