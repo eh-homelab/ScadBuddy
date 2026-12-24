@@ -77,10 +77,10 @@ test('a timelapse plays from its file and ends with Play', async ({ page }) => {
     video.muted = true
     video.currentTime = 15
   })
-  await player.getByRole('button', { name: 'Play' }).click()
+  await player.getByRole('button', { name: 'Play', exact: true }).click()
   await expect(player.getByRole('button', { name: 'Pause' })).toBeVisible()
   await expect(player.getByTestId('video-time')).toContainText('0:16 / 0:16')
-  await expect(player.getByRole('button', { name: 'Play' })).toBeVisible()
+  await expect(player.getByRole('button', { name: 'Play', exact: true })).toBeVisible()
 })
 
 test.describe('on a phone', () => {
