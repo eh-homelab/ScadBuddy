@@ -571,6 +571,29 @@ to a working one. a lease should be optional"):
   the minute is a 429 `continue-too-soon` with `retry_at` and `Retry-After`, and tells no one. Each
   continue is audited `fleet.continue-person` (`tools/go/core/README.md`, area `fleet`). The machine's continue is built (§6.7, #7990).
 
+### 6.9 GitHub Actions secrets as rotation targets
+
+The owner asked for this on 2026-11-26 (#7981 step 6): the rotator also keeps the secret
+`CLAUDE_CODE_OAUTH_TOKEN` of a GitHub repository or organisation set to a usable credential, so
+the workflows that read it move to the next account as the machines do.
+
+- **Targets (#8011).** A rotation target is a place a credential is set: `machine_login` (a machine's
+  config dir) or `github_secret`. The secrets are rows of `fleet_rotation_targets`. **(call)** A
+  `machine_login` has no row: its lease or shared use already says what it holds and since when, and
+  core reads the target from them, so no second copy goes stale when a lease ends on its own.
+- A `github_secret` takes `claude_oauth_token` rows, or `anthropic_api_key` rows if it says so, of
+  scope `fleet` or `both`. They take no lease: a token does not rotate when it is used, so one can be
+  set in several targets. Their cooldown is the pool's, shared as §1 says.
+- **(call)** A person adds each target, and it is off until a person turns it on.
+- **Who gets the secret.** Only a `fleet-rotator` credential that names no machine (§6.2), which one
+  worker in the cluster holds. No machine's token or proof, and never the chat server's caller `fleet`.
+- **(call)** Core decides when a target moves and to what; the worker only carries the value to GitHub
+  and says what it wrote. A claim per target keeps two replicas apart, and a pending credential covers
+  a worker that stops between the write and its record.
+- **(call)** A secret that someone else wrote or deleted is left alone until a person resumes the
+  target. The rotator never replaces a value a person set by hand.
+- The routes are in `tools/go/core/README.md`, "Rotation targets".
+
 ## 7. Deploying
 
 - The `fleet-rotator` routes must be reachable from the machines, on ScadBuddy's LAN host, with a
