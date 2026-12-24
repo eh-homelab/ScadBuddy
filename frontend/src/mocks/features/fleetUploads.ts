@@ -12,7 +12,7 @@ const B = '7f3a0c2d9e8b1a6f5c4d3e2b1a0f9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f'
 const at = (min: number) => new Date(Date.now() - min * 60_000).toISOString()
 const seed = (): Record<string, SessionUploads> => ({
   [`3c9bebac-e652-4625-a8da-5b721515d93c ${L}`]: { counted_at: at(0), files: 12, unsent: 3, held: 0 },
-  [`c8b24e1d-2d5f-4b20-a63e-32f21dc29980 ${L}`]: { counted_at: at(0), files: null, unsent: 0, held: 0 },
+  [`c8b24e1d-2d5f-4b20-a63e-32f21dc29980 ${L}`]: { counted_at: at(0), files: 27, unsent: 5, held: 1 },
   [`c8b24e1d-2d5f-4b20-a63e-32f21dc29980 ${B}`]: { counted_at: at(25), files: null, unsent: 0, held: 0 },
   [`5d1e9a04-0b7c-4c55-9e1f-2a3b4c5d6e7f ${B}`]: { counted_at: at(25), files: 9, unsent: 4, held: 0 },
   [`9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d ${L}`]: { counted_at: at(0), files: 9, unsent: 1, held: 1 },

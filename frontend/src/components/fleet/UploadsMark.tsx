@@ -29,7 +29,7 @@ export function UploadsBadge({ uploads, hostname, endedAt, many = false }: Props
   if (state === 'sent') return null
   const { icon: Icon, badge } = LOOK[state]
   return (
-    <Badge variant="outline" className={cn('sb-num h-auto min-h-5 max-w-full whitespace-normal', badge)} title={sentence(state, uploads, hostname)}>
+    <Badge variant="outline" className={cn('-my-0.5 h-auto min-h-5 max-w-full whitespace-normal tabular-nums', badge)} title={sentence(state, uploads, hostname)}>
       <Icon aria-hidden="true" data-icon="inline-start" />
       {short(state, uploads)}
       {many && ` on ${hostname}`}
