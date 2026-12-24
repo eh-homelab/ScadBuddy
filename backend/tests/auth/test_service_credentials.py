@@ -287,6 +287,7 @@ def test_the_migration_revokes_a_live_machine_proof(
     store: ServiceCredentialStore, pg_pool: PgPool
 ) -> None:
     migration = MIGRATIONS_DIR / "20261224T1520Z_retire_machine_proofs.sql"
+    # The database has the migration already: without its CHECK it is as one before it.
     with pg_pool.connection() as conn:
         conn.execute(
             "ALTER TABLE service_credentials DROP CONSTRAINT service_credentials_no_rotator_secret"

@@ -122,8 +122,10 @@ import type {
   LibraryFileSuggestion,
   PrintSources,
   PrintImportRequest,
+  PrintTargetRequest,
   AutoImport,
   LanPrintRecord,
+  LanPrintSources,
   ImportedPrint,
   TimelapseFrames,
   PrintPage,
@@ -1296,6 +1298,24 @@ async function followPrintRun(
   return run.result
 }
 
+/**
+ * Links a print ScadBuddy did not start to a model or a library file. A new model is made
+ * first, as an operation; its result is the model, not the link, so the same request goes
+ * again with the same key, which links the print to the model the key made. `field` is one
+ * the link's answer has and a model lacks.
+ */
+async function linkPrint<T extends object>(path: string, body: PrintTargetRequest, field: keyof T & string): Promise<T> {
+  const key = newRequestId()
+  const send = () => command<T | ModelSummary | null>(path, { method: 'POST', body: JSON.stringify(body) }, '/operations', key)
+  // An operation that succeeded with no result is not the link either (#5992).
+  const linked = (answer: T | ModelSummary | null): answer is T => answer !== null && typeof answer === 'object' && field in answer
+  const first = await send()
+  if (linked(first)) return first
+  const again = await send()
+  if (linked(again)) return again
+  throw new Error('The model was made, but the print was not linked to it: import it onto the model again.')
+}
+
 export const api = {
   // Flows (#1057): runs, and a person's answers and approvals for them. An answer or
   // a decision is an operation, keyed per call (`command`); a stale one is a 409
@@ -2226,24 +2246,9 @@ export const api = {
    */
   checkImportTarget: (fileId: number) => request<LibraryFileSuggestion>(`/print-imports/library-files/${fileId}`),
 
-  /**
-   * #4698 — links an unlinked print to a model. A new model is made first, as an
-   * operation; its result is the model, not the import, so the same request goes again
-   * with the same key, which links the print to the model the key made.
-   */
-  importPrint: async (archiveId: number, body: PrintImportRequest): Promise<ImportedPrint> => {
-    const key = newRequestId()
-    const send = () =>
-      command<ImportedPrint | ModelSummary | null>(`/print-imports/${archiveId}`, { method: 'POST', body: JSON.stringify(body) }, '/operations', key)
-    // An operation that succeeded with no result is not the import either (#5992).
-    const imported = (answer: ImportedPrint | ModelSummary | null): answer is ImportedPrint =>
-      answer !== null && typeof answer === 'object' && 'archive_id' in answer
-    const first = await send()
-    if (imported(first)) return first
-    const again = await send()
-    if (imported(again)) return again
-    throw new Error('The model was made, but the print was not linked to it: import it onto the model again.')
-  },
+  /** #4698 — links an unlinked print to a model or a library file (`linkPrint`). */
+  importPrint: (archiveId: number, body: PrintImportRequest) =>
+    linkPrint<ImportedPrint>(`/print-imports/${archiveId}`, body, 'archive_id'),
 
   /**
    * #4699 — the prints the print watcher took, newest archive first: `inbox` is Unsorted
@@ -2265,17 +2270,20 @@ export const api = {
   /**
    * #6041 — the prints the watcher recorded on LAN-only printers, newest record first. Their
    * ids are the records' own, so they page apart from the archives: `before`, the last `id`
-   * read. `slug` keeps only the records linked to that model.
+   * read. `slug` keeps only the records linked to that model, `linkedFile` those linked to
+   * that library file (#11567).
    */
   listLanAutoImports: ({
     state,
     slug,
+    linkedFile,
     limit,
     before,
-  }: { state?: LanPrintRecord['state']; slug?: string; limit?: number; before?: number } = {}) => {
+  }: { state?: LanPrintRecord['state']; slug?: string; linkedFile?: number; limit?: number; before?: number } = {}) => {
     const query = new URLSearchParams()
     if (state) query.set('state', state)
     if (slug) query.set('slug', slug)
+    if (linkedFile !== undefined) query.set('linked_library_file_id', String(linkedFile))
     if (limit !== undefined) query.set('limit', String(limit))
     if (before !== undefined) query.set('before', String(before))
     const tail = query.toString()
@@ -2286,12 +2294,12 @@ export const api = {
   dismissLanAutoImport: (recordId: number) =>
     request<LanPrintRecord>(`/print-imports/auto/lan/${recordId}/dismiss`, { method: 'POST' }),
 
-  /** #6041 — links a LAN-only printer's print to a model; its one source is the file the watcher kept. */
-  linkLanAutoImport: (recordId: number, slug: string) =>
-    request<LanPrintRecord>(`/print-imports/auto/lan/${recordId}/link`, {
-      method: 'POST',
-      body: JSON.stringify({ slug }),
-    }),
+  /** #11567 — what a LAN-only printer's print can be linked to, and its one source: the file the watcher kept. */
+  getLanPrintSources: (recordId: number) => request<LanPrintSources>(`/print-imports/auto/lan/${recordId}/sources`),
+
+  /** #6041, #11567 — links a LAN-only printer's print, as `importPrint` links an archive. */
+  linkLanAutoImport: (recordId: number, target: PrintTargetRequest) =>
+    linkPrint<LanPrintRecord>(`/print-imports/auto/lan/${recordId}/link`, target, 'subtask_name'),
 
   /** #311 — attaches a timelapse still on the printer to the print. */
   pullTimelapse: (archiveId: number, filename: string) =>

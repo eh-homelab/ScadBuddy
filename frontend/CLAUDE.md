@@ -478,7 +478,8 @@ same way, `vite.config.ts`).
   `refuseMachineLogins`, `setMachineLoginsAbsent`).
   Ended sessions (#11414, `components/fleet/EndedSessions.tsx`): the fleet server lists running
   sessions only, so this section reads core's `GET /api/v1/fleet/ended-sessions`
-  (`api/fleetArchive.ts`), not archived or archived, for the machine picked, again when the page
+  (`api/fleetArchive.ts`), not archived or archived, or while the page's search holds text the
+  ones of both kinds that match it (`q`, #11597), for the machine picked, again when the page
   reads the fleet and after each change. `components/fleet/ArchiveControl.tsx` ("Archive",
   "Unarchive") sets core's archive mark there and on the session page, for a host where the session
   ended. `components/fleet/RefreshControl.tsx` ("Refresh", on the session page for each host, live or
@@ -596,11 +597,14 @@ same way, `vite.config.ts`).
   alone" skips them by registry id (`print_auto_import_skip_lan_printers`, the registry's
   physical printers with no `bambuddy_printer_id`). Unsorted imports lists their inbox
   records in a second list (`GET /print-imports/auto/lan`), each with its printer's and
-  job's name, paged on its own (`useInbox`: the record ids are not archive ids). "Link to
-  model…" opens a model picker only (`LanLinkDialog`, no source step, no Import print), and
-  its answer says the print is in Activity (`prints.ts` `lanPrintsActivityPath`), as a
-  model's Prints tab does when the model has such a print (`PrintsPage.tsx`
-  `LanPrintsNote`).
+  job's name, paged on its own (`useInbox`: the record ids are not archive ids). "Link…"
+  opens `ImportPrintDialog` with `start` `{lan: row}` (#11567): the same targets as an
+  archive's (a model, a new model from the kept 3MF, or a library file; `PrintTargetForm`),
+  read from `GET /print-imports/auto/lan/{id}/sources`, with the file the watcher kept as the
+  one source. Its answer says the print is in Activity (`prints.ts`
+  `lanPrintsActivityPath`). A model's Prints tab, History filtered to a native library file
+  and that file's details say so too, when the model or the file has such a print
+  (`components/prints/LanPrintsNote.tsx`).
 - `frontend/src/pages/PrintersPage.tsx` and `components/printers/` — the Printers page (#8948):
   the printers as a row of links (`PrinterList`) over the selected printer's card (`/printers/<id>`): its live state (`PrinterLiveState`: job, plate, HMS errors, run controls), its camera behind a Show camera button (`cameraShown`, #10975), its nozzles and a swatch per AMS slot. The page's Advanced switch (`useAdvanced`, `PRINTERS_ADVANCED_KEY`) adds the camera's feed states, each slot's preset, the sensors fold and the hotend usage. `usePrinterAms` reads a
   printer's slots, `SlotDialog` sets a slot, `SlotActions` holds its commands and

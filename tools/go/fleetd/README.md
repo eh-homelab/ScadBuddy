@@ -275,7 +275,21 @@ Paths are relative to the session, as core keeps them (core's README, "A session
 | `scratchpad/…`, `tasks/…` | `<tmp root>/<project slug>/<session>/scratchpad/` and `tasks/` |
 
 It never uploads `<config dir>/file-history/`, or a dir named `node_modules` in a walked dir, at
-any depth: installed packages are not the session's own files. In the walked dirs it follows no symlink and
+any depth: installed packages are not the session's own files. In `scratchpad/` and `tasks/` it also leaves out
+what can be had again (#11595, `internal/discover/checkout.go`), and counts none of it as unsent:
+
+- a dir named `site-packages` or `__pycache__`;
+- a dir with a valid `CACHEDIR.TAG`, which cargo, uv, pytest and other tools write in their caches and build
+  output, and a dir named `target` with cargo's `.rustc_info.json`. The tag is not looked at in `scratchpad/`
+  and `tasks/` themselves;
+- in a git checkout or worktree, a file whose content is the content its path has in a commit that is on a remote
+  (a remote-tracking ref) on another machine. A file that is changed, staged, new, ignored, or committed and
+  not pushed is uploaded, and so is `.git`. fleetd reads that again when the checkout's `HEAD` or index changes, and
+  after an hour, so a file can stay listed for up to an hour after a push. A copy of a repo without its `.git` is
+  uploaded whole, because nothing says what the session changed in it.
+
+What was uploaded before stays in core. fleetd and `git` read the checkout's git dir for this (`HEAD`, `index`, refs and
+objects), which for a worktree is the one its `.git` file names, outside the walked dir. Apart from that, in the walked dirs it follows no symlink and
 reads nothing outside the dir, at most 8 levels deep. A walked dir (`uploads/<session>`,
 `scratchpad`, `tasks`) and each dir above it under `<config dir>/uploads/` or the tmp root
 (`uploads/` itself, `<project slug>`, `<session>`) must be a dir and not a symlink, or it
@@ -300,6 +314,13 @@ Core deletes old uploads only while a limit is set (core's README, "Retention (#
 has ended. A failed read keeps the last list. A 404 (a core without the route) is an empty list.
 A swept session that runs again is uploaded again, and so is one that leaves the list, which is empty
 while no limit is set.
+
+After a pass fleetd tells core how many files of each session are not in core
+(`PUT …/machines/{machine_id}/unsent-files`, #11588, `internal/upload/unsent.go`), and how many of those it does not
+send as they are (too large, refused or swept), for the badge on the session's row. It sends only the
+sessions whose count changed, at most every 15 s, and nothing but the time when none did for 5 minutes. At
+its start it reads the counts core holds, so a restart sends only what differs. It counts from a scan that lists the ended
+sessions' files. A core without the route (404) is asked again now and then.
 
 ## What it reads
 

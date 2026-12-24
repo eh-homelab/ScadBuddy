@@ -7,9 +7,10 @@ import { liveJobs, queueTail, startedOn, type LiveJob } from '../components/prin
 import { usePrintersNow } from '../components/printers/usePrintersNow'
 import { QueueNotes, usePrintQueue } from '../components/prints/PrintQueue'
 import { PrintHistory, PrintsPart, PrintsParts } from '../components/prints/PrintHistory'
-import { lanPrintsActivityPath } from '../components/prints/prints'
+import { LanPrintsNote } from '../components/prints/LanPrintsNote'
 import { UnsortedImports } from '../components/prints/UnsortedImports'
 import { recordingsPath } from '../components/recordings/recordingText'
+import { isNativeFileId } from '../lib/associations'
 import { modelPath } from '../lib/deeplink'
 import { nativeBackends } from '../lib/printerRegistry'
 import { isFiltered, parsePrintsQuery, readStoredPrintsView } from '../lib/printsQuery'
@@ -65,7 +66,8 @@ export function PrintsPage() {
   const jobs = useMemo(() => liveJobs(now.cards ?? [], queue.items ?? []), [now.cards, queue.items])
   // A filtered list shows no queued row (`historyParts`), so it says nothing of the queue.
   const [params] = useSearchParams()
-  const filtered = isFiltered(parsePrintsQuery(params))
+  const query = parsePrintsQuery(params)
+  const filtered = isFiltered(query)
   return (
     <div className="h-full overflow-y-auto">
       <div className="mx-auto max-w-page px-4 py-6">
@@ -95,6 +97,7 @@ export function PrintsPage() {
         <ImportPrintDialog open={importing} onOpenChange={setImporting} onImported={() => setImports((n) => n + 1)} />
         <UnsortedImports version={imports} onImported={() => setImports((n) => n + 1)} />
         <PrintersReadError error={now.error} />
+        {isNativeFileId(Number(query.file)) && <LanPrintsNote of={{ fileId: Number(query.file) }} />}
         {settled &&
           (list ? (
             <>
@@ -174,7 +177,7 @@ export function TemplatePrintsPage() {
           <h1 className="text-[13px] font-medium">Prints</h1>
         </div>
         <PrintersReadError error={now.error} />
-        <LanPrintsNote slug={slug} />
+        <LanPrintsNote of={{ slug }} />
         <PrintHistory key={slug} fixedSlug={slug} live={live} />
       </div>
     </div>
@@ -187,25 +190,6 @@ function PrintersReadError({ error }: { error: string | null }) {
   return (
     <p role="status" className="mb-3 text-[13px] text-subtle" data-testid="now-printing-error">
       Could not read the printers, so jobs printing now may be out of date or missing: {error}
-    </p>
-  )
-}
-
-/**
- * #6041 — a print on a LAN-only printer that is linked to this model has no Bambuddy archive,
- * so the history above does not list it. When the model has one, this says so and links to
- * Activity, where each is. A failed read shows nothing.
- */
-function LanPrintsNote({ slug }: { slug: string }) {
-  const linked = useAsync(() => api.listLanAutoImports({ state: 'linked', slug, limit: 1 }), [slug])
-  if (!linked.data?.length) return null
-  return (
-    <p className="mb-3 text-[13px] text-subtle" data-testid="lan-prints-note">
-      Prints from printers with no Bambuddy link are not listed here.{' '}
-      <Link className="underline" to={lanPrintsActivityPath(slug)}>
-        See them in Activity
-      </Link>
-      .
     </p>
   )
 }
