@@ -159,6 +159,8 @@ describe('HomeReturnDialog (#7167)', () => {
     expect(within(link).queryByRole('radiogroup')).toBeNull()
     expect(await within(link).findByText(/links? .*to this tray/)).toHaveTextContent('S-7')
     const weight = within(link).getByLabelText('Weight on the scale (g)')
+    // Its grams on record are filled in.
+    await waitFor(() => expect(weight).toHaveValue('300'))
     await user.clear(weight)
     // The mock knows no empty weight for S-7, so the number is the filament alone.
     await user.type(weight, '290')

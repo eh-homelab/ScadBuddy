@@ -1,5 +1,6 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { type CodeScan, type ScanSource, decodeScan, storeScanImage } from '../../../api/scan'
+import { useKeptLog } from '../../../lib/keptLog'
 import {
   type CameraState,
   type CapturedScan,
@@ -12,12 +13,14 @@ import {
   stillOf,
   whereNow,
 } from './scanCamera'
+import { codeScanLog } from './scanLog'
 
 /** The page's camera and its scans (#8155), for `ScanCode` and for any read that wants a photo (`useScanCamera`). */
 export function ScanCameraProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<CameraState>('off')
   const [reason, setReason] = useState<string | null>(null)
-  const [scans, setScans] = useState<CodeScan[]>([])
+  // #11551: the log outlives the page, as its links leave it.
+  const scans = useKeptLog(codeScanLog)
   const stream = useRef<MediaStream | null>(null)
   const video = useRef<HTMLVideoElement | null>(null)
   // The camera stops while the page is hidden, and starts again when it is shown.
@@ -106,7 +109,7 @@ export function ScanCameraProvider({ children }: { children: ReactNode }) {
     const place = given ?? whereNow()
     const image = await storeScanImage(still)
     const scan = await decodeScan({ key: image.key, source, location: await place })
-    setScans((now) => [scan, ...now])
+    codeScanLog.set((now) => [scan, ...now])
     return { key: image.key, mediaType: image.media_type, scan }
   }, [])
 
@@ -137,8 +140,8 @@ export function ScanCameraProvider({ children }: { children: ReactNode }) {
     [scanStill],
   )
 
-  const replace = useCallback((scan: CodeScan) => setScans((now) => now.map((one) => (one.id === scan.id ? scan : one))), [])
-  const forget = useCallback((id: string) => setScans((now) => now.filter((one) => one.id !== id)), [])
+  const replace = useCallback((scan: CodeScan) => codeScanLog.set((now) => now.map((one) => (one.id === scan.id ? scan : one))), [])
+  const forget = useCallback((id: string) => codeScanLog.set((now) => now.filter((one) => one.id !== id)), [])
 
   const value = useMemo<ScanCamera>(
     () => ({ state, reason, start, stop, bindVideo, capture, scanFile, scans, replace, forget }),

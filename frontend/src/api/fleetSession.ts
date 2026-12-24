@@ -10,6 +10,7 @@
 import type { ArchivePush } from './fleetArchive'
 import { API_BASE, request, requestRaw } from './client'
 import type { FleetCredential } from './fleet'
+import type { SessionUploads } from './fleetUploads'
 import type { RemoteControlResult } from './fleetTmux'
 
 /** The topic of a session's new transcript and file bytes (core `fleet.SessionTopicPrefix`). */
@@ -125,6 +126,8 @@ export interface SessionHost {
   archived_at: string | null
   /** The push of the archived session's files (#11410); null, or left out by an older core, when none was asked for. */
   push?: ArchivePush | null
+  /** How many of the session's files are only on the machine; left out by an older core. */
+  uploads?: SessionUploads | null
   first_seen: string
   last_seen: string
   /** The latest rotations of `config_dir` on this machine, the latest first. */

@@ -1,17 +1,22 @@
 import { act, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { listTags, postTagRead } from '../../api/filament'
+import { getSpool, listTags, moveSpool, postTagRead } from '../../api/filament'
+import { mockSignedIn } from '../../mocks/features/auth'
 import { entityMock } from '../../mocks/features/entities'
-import { L, M, spoolId } from '../../mocks/features/filament/seed'
+import { L, M, T, spoolId } from '../../mocks/features/filament/seed'
 import { seedNfcJob } from '../../mocks/features/filament/tags'
 import { OLD_PHONE, setDevices, setStepMs } from '../../mocks/features/devices'
 import { queueScanCodes } from '../../mocks/features/scan'
+import { codeScanLog } from '../../components/filament/scan/scanLog'
+import type { CodeScan } from '../../api/scan'
 import { resetRealtime } from '../../lib/realtime'
+import { signOut } from '../../lib/signIn'
 import { server } from '../../mocks/server'
 import { filamentLinks } from '../../lib/filamentLinks'
 import { installNdefStub, type NdefStub } from '../../test/ndefStub'
 import { HttpResponse, http } from 'msw'
-import { MemoryRouter, Route, Routes, useParams } from 'react-router'
+import { Link, MemoryRouter, Route, Routes, useLocation, useParams } from 'react-router'
 import { renderPage } from '../../test/utils'
 import { LOCATION_WAIT_MS, READ_PHOTO_WAIT_MS } from '../../components/filament/scan/scanCamera'
 import { LIST_POLL_MS } from '../../components/devices/useDevices'
@@ -125,6 +130,151 @@ describe('the scan page (#7273)', () => {
     await user.click(within(reads).getByRole('button', { name: /New tag/ }))
     expect(await screen.findByRole('link', { name: 'Make the spool by hand' })).toHaveAttribute('href', filamentLinks.newSpool)
     expect(screen.queryByRole('button', { name: 'Create a spool from this tag' })).toBeNull()
+  })
+
+  describe('the log (#11551)', () => {
+    /** The page with a stand-in for each page the log links to, so a tap and Back can be followed. */
+    function Away() {
+      const { pathname } = useLocation()
+      return (
+        <>
+          <h1>{`At ${pathname}`}</h1>
+          <Link to="/scan">Back to Scan</Link>
+        </>
+      )
+    }
+    const openWithPages = () => {
+      const user = userEvent.setup()
+      render(
+        <MemoryRouter initialEntries={['/scan']}>
+          <Routes>
+            <Route path="/scan" element={<ScanPage />} />
+            <Route path="*" element={<Away />} />
+          </Routes>
+        </MemoryRouter>,
+      )
+      return { user }
+    }
+    const log = () => screen.findByRole('list', { name: "This session's reads" })
+    const scan = async (user: ReturnType<typeof userEvent.setup>) => {
+      await user.click(screen.getByRole('button', { name: 'Scan' }))
+      await screen.findByRole('button', { name: 'Scanning — hold a tag to the phone' })
+    }
+
+    it("links a spool's page, its type's and its place's", async () => {
+      const { user } = openWithPages()
+      await scan(user)
+      stub.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
+      const row = within(await log()).getByRole('listitem')
+      expect(within(row).getByRole('link', { name: 'Spool #3' })).toHaveAttribute('href', filamentLinks.spool(spoolId(3)))
+      expect(within(row).getByRole('link', { name: /^Type .*PLA/ })).toHaveAttribute('href', filamentLinks.type(T.PINK))
+      await user.click(within(row).getByRole('link', { name: /^In / }))
+      expect(await screen.findByRole('heading', { name: `At ${filamentLinks.location(L.SHELF_A)}` })).toBeInTheDocument()
+    })
+
+    it("links a scanned place's page", async () => {
+      const { user } = openWithPages()
+      await scan(user)
+      stub.tap({ serialNumber: '04:0c:0c:0c:0c:0c:0c', records: [PLACE_LABEL] })
+      await user.click(within(await log()).getByRole('link', { name: /^Place L-4/ }))
+      expect(await screen.findByRole('heading', { name: `At ${filamentLinks.location(L.AMS_A1)}` })).toBeInTheDocument()
+    })
+
+    it('keeps the log for the way back, with the place each spool is in by then', async () => {
+      const { user } = openWithPages()
+      await scan(user)
+      stub.tap({ serialNumber: '04:0c:0c:0c:0c:0c:0c', records: [PLACE_LABEL] })
+      await within(await log()).findByText('Place L-4')
+      stub.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
+      await user.click(await within(await log()).findByRole('link', { name: 'Spool #3' }))
+      await screen.findByRole('heading', { name: `At ${filamentLinks.spool(spoolId(3))}` })
+      await moveSpool(spoolId(3), L.DRY_BOX)
+      await user.click(screen.getByRole('link', { name: 'Back to Scan' }))
+      const rows = within(await log()).getAllByRole('listitem')
+      expect(rows).toHaveLength(2)
+      await waitFor(() => expect(within(rows[0]!).getByRole('link', { name: /^In / })).toHaveAttribute('href', filamentLinks.location(L.DRY_BOX)))
+      // No card opens by itself, and the next read goes on top of the kept ones.
+      expect(screen.queryByRole('region', { name: 'Spool #3' })).toBeNull()
+      await scan(user)
+      stub.tap({ serialNumber: '04:a2:00:11:22:33:44', records: [] })
+      await waitFor(async () => expect(within(await log()).getAllByRole('listitem')).toHaveLength(3))
+      expect(within(within(await log()).getAllByRole('listitem')[0]!).getByRole('button', { name: 'New tag' })).toHaveAttribute('aria-current', 'true')
+    })
+
+    it('starts empty after a sign-out with the page open, and stays so for the next person', async () => {
+      mockSignedIn()
+      const { user } = openWithPages()
+      await scan(user)
+      act(() => codeScanLog.set(() => [{ id: 'one', at: '2026-12-24T10:00:00Z', codes: [], error: null, location: null } as unknown as CodeScan]))
+      stub.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
+      await screen.findByRole('region', { name: 'Spool #3' })
+      expect(screen.getByRole('list', { name: 'Codes scanned' })).toBeInTheDocument()
+      await act(() => signOut())
+      expect(screen.queryByRole('list', { name: "This session's reads" })).toBeNull()
+      expect(screen.queryByRole('list', { name: 'Codes scanned' })).toBeNull()
+      expect(screen.queryByRole('region', { name: 'Spool #3' })).toBeNull()
+      stub.tap({ serialNumber: '04:a2:00:11:22:33:44', records: [] })
+      expect(within(await log()).getAllByRole('listitem')).toHaveLength(1)
+      expect(within(await log()).getByRole('button', { name: 'New tag' })).toBeInTheDocument()
+    })
+
+    it('keeps a weighing made while a kept spool is still being read again', async () => {
+      const { user } = openWithPages()
+      await scan(user)
+      stub.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
+      await user.click(await within(await log()).findByRole('link', { name: 'Spool #3' }))
+      const old = await getSpool(spoolId(3))
+      let release = () => {}
+      const held = new Promise<void>((resolve) => (release = resolve))
+      let answered = false
+      server.use(
+        http.get(
+          '/api/v1/filament/spools/:id',
+          async () => {
+            await held
+            answered = true
+            return HttpResponse.json(old)
+          },
+          { once: true },
+        ),
+      )
+      await user.click(await screen.findByRole('link', { name: 'Back to Scan' }))
+      await user.click(within(await log()).getByRole('button', { name: /^Details of Spool #3/ }))
+      const card = await screen.findByRole('region', { name: 'Spool #3' })
+      await user.type(await screen.findByLabelText('Gross weight (g)'), '1050')
+      await user.click(screen.getByRole('button', { name: 'Save weight' }))
+      expect(await within(card).findByText('800 g left')).toBeInTheDocument()
+      release()
+      await waitFor(() => expect(answered).toBe(true))
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(within(card).getByText('800 g left')).toBeInTheDocument()
+    })
+
+    it('brings the card into view from "Details", and from the row of a new tag', async () => {
+      const seen: Element[] = []
+      Element.prototype.scrollIntoView = function () {
+        seen.push(this)
+      }
+      try {
+        const { user } = openWithPages()
+        await scan(user)
+        stub.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
+        await screen.findByRole('region', { name: 'Spool #3' })
+        stub.tap({ serialNumber: '04:a2:00:11:22:33:44', records: [] })
+        await screen.findByRole('link', { name: 'Make the spool by hand' })
+        // A read opens its card without moving the page.
+        expect(seen).toHaveLength(0)
+        await user.click(within(await log()).getByRole('button', { name: /^Details of Spool #3/ }))
+        expect(seen).toHaveLength(1)
+        expect(seen[0]).toHaveFocus()
+        expect(within(seen[0] as HTMLElement).getByRole('region', { name: 'Spool #3' })).toBeInTheDocument()
+        await user.click(within(await log()).getByRole('button', { name: 'New tag' }))
+        expect(seen).toHaveLength(2)
+        expect(within(seen[1] as HTMLElement).getByRole('link', { name: 'Make the spool by hand' })).toBeInTheDocument()
+      } finally {
+        Reflect.deleteProperty(Element.prototype, 'scrollIntoView')
+      }
+    })
   })
 
   it('opens a known tag on its spool card', async () => {

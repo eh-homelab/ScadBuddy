@@ -39,7 +39,7 @@ function seededTray(kind: SeededTrayKind = 'no-tag'): UnknownSpoolTray {
     place_name: null,
     place_code: null,
     material: 'PLA',
-    colour_rgba: '#D0AA30FF',
+    colour_rgba: '#FF0000FF',
     remain_pct: null,
     first_seen_at: '2026-11-26T09:00:00.000000Z',
     seen_at: SEEN_AT,

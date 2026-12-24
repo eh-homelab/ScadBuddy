@@ -468,6 +468,14 @@ same way, `vite.config.ts`).
   would take the send (`SessionContext.tsx` `controlsBlocked`, from the read's `send` and
   `commandable`). Mocks `src/mocks/features/fleetTmux.ts` (settings off until `setFleetTmux`;
   `ranTmuxCommand`, `paneLater`, `refuseTmux`, `putInTmux`, `notAPerson`).
+  A machine's login (#11537, #11538): `components/fleet/MachineLoginControl.tsx` shows the login each
+  machine uses, its lock and a choice that waits, and "Login" chooses one from a dropdown and locks the machine to
+  it, or to it and the logins ticked, among which it still rotates (#11548). It
+  leaves out the logins captured on other machines. The rules are in `components/fleet/machineLogin.ts`. `useMachineLogins.ts` reads core's `GET
+  /api/v1/fleet/machine-logins` (`api/fleetMachineLogins.ts`) with the page's reads, and every
+  `LOGINS_POLL_MS` while a choice waits for fleetd; a core that does not serve it shows no control.
+  Mocks `src/mocks/features/fleetMachineLogins.ts` (`ranLoginChoice`, `limitLogin`,
+  `refuseMachineLogins`, `setMachineLoginsAbsent`).
   Ended sessions (#11414, `components/fleet/EndedSessions.tsx`): the fleet server lists running
   sessions only, so this section reads core's `GET /api/v1/fleet/ended-sessions`
   (`api/fleetArchive.ts`), not archived or archived, for the machine picked, again when the page
@@ -476,7 +484,12 @@ same way, `vite.config.ts`).
   ended. `components/fleet/RefreshControl.tsx` ("Refresh", on the session page for each host, live or
   ended) asks the machine to send the session's missing files. `components/fleet/PushNote.tsx` says
   whether the files of an archived or refreshed session are in ScadBuddy or may be only on its
-  machine (#11410, `pushState`). A 404 hides the section (an older core). Mocks
+  machine (#11410, `pushState`). A 404 hides the section (an older core).
+  Both lists have a checkbox on each row and one for all shown (`components/fleet/SelectRow.tsx`), and
+  `components/fleet/BulkBar.tsx` (#11536) refreshes, continues, types into (`USER_ONLY`) or archives the ticked rows in view.
+  `components/fleet/bulk.ts` holds which rows an action reaches, by the rules of its row button, and why it skips the
+  others (`planBulk`), and sends the row button's own request for each session, `BULK_AT_ONCE` at a time; there is no bulk
+  route. A new row action's rule belongs in both places. The page holds the ended read (`useEndedSessions.ts`) for it. Mocks
   `src/mocks/features/fleetArchive.ts` (`endFleetSession`, `runAgain`, `answerPush`, `latePush`,
   `refuseEndedSessions`).
   The Chat (#9465, `components/fleet/FleetChat.tsx`, `chatText.ts`) reads `/fleet/api/channels` and

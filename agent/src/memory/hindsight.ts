@@ -146,6 +146,19 @@ export function recallMaxQueryChars(stored: unknown): number {
     : DEFAULT_RECALL_MAX_QUERY_CHARS
 }
 
+/**
+ * Whether a message is recalled against the bank at all (#11559), so memories are added to
+ * it: the same card's switch, on until somebody turns it off, read at each turn into
+ * `autoRecall`. Off stops the recall only: the retain at the turn's end and the plugin's own
+ * tools go on.
+ */
+export const SETTING_RECALL_ENABLED = 'memory_recall_enabled'
+
+/** The stored switch; on for anything the PUT could not have written. */
+export function recallEnabled(stored: unknown): boolean {
+  return stored !== false
+}
+
 /** Reads ai_settings (sessions/manager.ts `SettingsReader`). */
 export type SettingsReader = { get<T>(key: string): Promise<T | undefined> }
 
@@ -157,6 +170,16 @@ export async function turnRecallMaxQueryChars(
   const stored = await settings?.get<unknown>(SETTING_RECALL_MAX_QUERY_CHARS)
   if (stored === undefined || stored === null) return hookConfig?.recallMaxQueryChars ?? DEFAULT_RECALL_MAX_QUERY_CHARS
   return recallMaxQueryChars(stored)
+}
+
+/** Whether a turn recalls: the setting when it is stored, else the hook config's `autoRecall`, else on. */
+export async function turnRecallEnabled(
+  settings: SettingsReader | undefined,
+  hookConfig: Partial<MemoryHookConfig> | undefined,
+): Promise<boolean> {
+  const stored = await settings?.get<unknown>(SETTING_RECALL_ENABLED)
+  if (stored === undefined || stored === null) return hookConfig?.autoRecall ?? DEFAULT_MEMORY_HOOK_CONFIG.autoRecall
+  return recallEnabled(stored)
 }
 
 /**
@@ -195,7 +218,7 @@ export function isQueryTooLong(err: unknown): err is HindsightError {
 
 /** hooks.py `MemoryHookConfig`, same fields in camelCase, plus `retainMode`. */
 export type MemoryHookConfig = {
-  /** Inject relevant memories on each `UserPromptSubmit`. */
+  /** Inject relevant memories on each `UserPromptSubmit` (Settings `memory_recall_enabled`, read at each turn). */
   autoRecall: boolean
   /** Retain on `Stop`. */
   autoRetain: boolean

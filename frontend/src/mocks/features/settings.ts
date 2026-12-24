@@ -268,13 +268,15 @@ function putSettings(body: Record<string, unknown>) {
     }
     // #8612 — stored only, off by default; a null puts the default back.
     // #9063 — the same for fleetd's login capture.
-    // #8450 — and for who may forget a fleet machine; #9297 — and who may ask one for a rescan.
+    // #8450 — and for who may forget a fleet machine; #9297 — and who may ask one for a rescan;
+    // #11537 — and who may choose its login.
     // #9444 — and the front door's switch, and its list of people (empty by default).
     if (
       name === 'fleet_session_files_upload' ||
       name === 'fleet_capture_logins' ||
       name === 'fleet_forget_any_machine' ||
       name === 'fleet_rescan_any_machine' ||
+      name === 'fleet_login_any_machine' ||
       name === 'front_door_identity' ||
       name === 'fleet_remote_control_after_rotation' ||
       name === 'fleet_tmux_spawn' ||

@@ -301,6 +301,13 @@ has ended. A failed read keeps the last list. A 404 (a core without the route) i
 A swept session that runs again is uploaded again, and so is one that leaves the list, which is empty
 while no limit is set.
 
+After a pass fleetd tells core how many files of each session are not in core
+(`PUT …/machines/{machine_id}/unsent-files`, #11588, `internal/upload/unsent.go`), and how many of those it does not
+send as they are (too large, refused or swept), for the badge on the session's row. It sends only the
+sessions whose count changed, at most every 15 s, and nothing but the time when none did for 5 minutes. At
+its start it reads the counts core holds, so a restart sends only what differs. It counts from a scan that lists the ended
+sessions' files. A core without the route (404) is asked again now and then.
+
 ## What it reads
 
 - **The machine id:** `/etc/machine-id`. fleetd sends only `sha256(<machine id> ":" <OS user>)`,
@@ -500,6 +507,23 @@ on the Fleet page (core's `POST /api/v1/fleet/machines/{machine_id}/rescan`; cor
 
 A request made while one is pending joins it. A core with no such route answers 404, which
 fleetd logs once and asks again at each interval.
+
+**A person's choice and lock** (#11537, #11538, `internal/rotator/choice.go`). The rescan read also
+answers `login: {locked, lock_to, seq, chosen}`, what a person set for the machine on the Fleet page (core's
+README, "A person chooses and locks a machine's login").
+
+- `chosen` is a login fleetd moves every config dir to, by the rotation's own path: the old login is
+  written back inside Claude Code's locks, the rotation is recorded with the reason `chosen by a
+  person`, and sessions that stopped on the old login's limit are told to continue. A dir with no
+  login gets the chosen one. A dir whose own login is not in the pool, and cannot be adopted or
+  captured now, is left as it is (`not-in-pool`), since the move would replace that login's only
+  copy. A dir that fails for a passing reason is tried again at each interval for
+  `choiceRetryFor`, then reported `failed`. With `--no-rotate` every dir is `no-rotate`.
+- `locked` is core's to keep: `POST /leases` gives a locked machine's rotation no login, and fleetd
+  waits until core's `recovers_at`. Events, renewals and write-backs go on. When a read says the
+  machine is unlocked, fleetd forgets the wait, and a dir at its limit rotates at once. So it does
+  when `lock_to`, the logins a locked machine still rotates among (#11548), becomes another set: core
+  picks from them, and fleetd only asks again.
 
 **A login that names no account** (#9293). An older Claude Code writes a login with no
 `claudeAiOauth.accountUuid` or `organizationUuid` (measured 2026-12-01: a machine whose

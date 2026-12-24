@@ -57,8 +57,13 @@ type call struct {
 
 // fakeCore is core's fleet-rotator routes, in memory.
 type fakeCore struct {
-	t  *testing.T
-	mu sync.Mutex
+	// say is a person's say that the rescan poll answers; locked is core's own lock on POST /leases;
+	// orphan is another holding that the next chosen lease answers once.
+	say    *LoginSay
+	locked bool
+	orphan string
+	t      *testing.T
+	mu     sync.Mutex
 
 	calls  []call
 	fail   map[string][]answer // queued answers by key; a 0 status is a success
@@ -210,6 +215,15 @@ func (f *fakeCore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		w.WriteHeader(http.StatusConflict)
 		_ = json.NewEncoder(w).Encode(map[string]string{"detail": "not held", "reason": "not-held"})
+	case key == "POST /leases" && body["chosen"] != nil:
+		// A person's choice: core gives that login, or none that is another.
+		id := body["chosen"].(string)
+		if f.orphan != "" {
+			id, f.orphan = f.orphan, ""
+		}
+		f.answer(w, id, f.loginOf(id))
+	case key == "POST /leases" && f.locked:
+		_, _ = fmt.Fprintf(w, `{"mode":null,"lease":null,"shared":null,"recovers_at":%q,"withheld":false,"locked":true}`, f.recoversAt)
 	case key == "POST /leases" && f.raw != "":
 		_, _ = w.Write([]byte(f.raw))
 	case key == "POST /leases":
@@ -268,8 +282,14 @@ func (f *fakeCore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.stored["captured"] = string(raw["login"])
 		_, _ = w.Write([]byte(`{"credential":{"id":"captured","epoch":0},"outcome":"created"}`))
 	case key == "GET /machines/"+machineID+"/rescan":
-		_, _ = fmt.Fprintf(w, `{"seq":%d,"done_seq":%d,"pending":%t,"commands":%d}`, f.rescanSeq, f.rescanDone,
-			f.rescanSeq > f.rescanDone, f.commands)
+		say, _ := json.Marshal(f.say)
+		_, _ = fmt.Fprintf(w, `{"seq":%d,"done_seq":%d,"pending":%t,"commands":%d,"login":%s}`, f.rescanSeq, f.rescanDone,
+			f.rescanSeq > f.rescanDone, f.commands, say)
+	case key == "POST /machines/"+machineID+"/login-choice":
+		if f.say != nil && int64(body["seq"].(float64)) == f.say.Seq {
+			f.say = &LoginSay{Locked: f.say.Locked, LockTo: f.say.LockTo, Seq: f.say.Seq}
+		}
+		_, _ = w.Write([]byte(`{}`))
 	case key == "POST /machines/"+machineID+"/rescan":
 		if seq := int64(body["seq"].(float64)); seq > f.rescanDone && seq <= f.rescanSeq {
 			f.rescanDone = seq

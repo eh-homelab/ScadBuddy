@@ -41,6 +41,7 @@ function assembly(): AssembledTurn {
       builtinTools: [],
       nativeTools: [],
       recallMaxQueryChars: null,
+      recallEnabled: null,
       transientRetries: null,
       servedBuiltins: [],
       backgroundTasks: false,

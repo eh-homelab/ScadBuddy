@@ -138,7 +138,8 @@ describe('popping the assistant out of the page (#11491)', () => {
     act(() => host().popIn(win.asWindow, chat({ sessionId: EXTERNAL_SESSION_ID, draft: 'Make the rim thicker' })))
     const box = await composer()
     expect(box).toHaveValue('Make the rim thicker')
-    expect(box).toHaveFocus()
+    // An effect focuses the box, after the render that `composer` can find it in.
+    await waitFor(() => expect(box).toHaveFocus())
     expect(panel()).toBeVisible()
     await waitFor(() => expect(screen.getByTestId('active-session-title')).toHaveTextContent('Tune the gridfinity bin'))
     expect(attached()).toContain(EXTERNAL_SESSION_ID)

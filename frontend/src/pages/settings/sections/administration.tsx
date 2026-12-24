@@ -241,6 +241,19 @@ export function Component() {
         />
       </FieldRow>
       <FieldRow
+        id="setting-fleet_login_any_machine"
+        {...docOf(form.settings, 'fleet_login_any_machine')}
+        error={errors.fleet_login_any_machine}
+      >
+        <SwitchField
+          id="setting-fleet_login_any_machine"
+          label="Anyone may choose any fleet machine's login"
+          userOnly={false}
+          checked={value('fleet_login_any_machine') === 'true'}
+          onCheckedChange={(checked) => setField('fleet_login_any_machine', checked ? 'true' : 'false')}
+        />
+      </FieldRow>
+      <FieldRow
         id="setting-person_routes_also_allow"
         {...docOf(form.settings, 'person_routes_also_allow')}
         error={errors.person_routes_also_allow}

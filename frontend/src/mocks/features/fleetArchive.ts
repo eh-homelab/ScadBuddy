@@ -1,6 +1,7 @@
 import { HttpResponse, http } from 'msw'
 import { PUSH_SLOW_MS, pushState, type ArchivePush, type EndedSession } from '../../api/fleetArchive'
 import { BUILDER, LAPTOP } from './fleet'
+import { uploadsOf } from './fleetUploads'
 
 /**
  * #11414 — core's ended sessions and archive mark (`tools/go/core/internal/fleet/files.go`). It
@@ -95,7 +96,7 @@ export const handlers = [
       .filter((row) => !running.has(row.session_id) && (row.archived_at !== null) === archived && (!machine || row.machine_id === machine))
       .sort((a, b) => (b.archived_at ?? b.last_seen).localeCompare(a.archived_at ?? a.last_seen))
     const unsent = ended.filter((row) => row.archived_at && row.push && ['left', 'silent'].includes(pushState(row.push)) && (!machine || row.machine_id === machine)).length
-    return HttpResponse.json({ sessions: rows.slice(0, limit), more: rows.length > limit, unsent })
+    return HttpResponse.json({ sessions: rows.slice(0, limit).map((row) => ({ ...row, uploads: uploadsOf(row.session_id, row.machine_id) })), more: rows.length > limit, unsent })
   }),
 
   http.put('/api/v1/fleet/machines/:machineId/sessions/:sessionId/archived', async ({ params, request }) => {

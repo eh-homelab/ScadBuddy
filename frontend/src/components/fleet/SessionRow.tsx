@@ -1,20 +1,24 @@
 import { useEffect, useId, useState } from 'react'
 import { Link } from 'react-router'
 import { ChevronDownIcon, PlayIcon, SquareTerminalIcon } from 'lucide-react'
+import type { ArchivePush } from '../../api/fleetArchive'
 import type { FleetHost, FleetSession, SessionSummary as SavedSummary } from '../../api/fleet'
 import { readSessionTouches, type SessionRef } from '../../api/fleetSession'
+import type { SessionUploads } from '../../api/fleetUploads'
 import type { FleetTmux, TmuxCommand } from '../../api/fleetTmux'
 import { formatFullTime, timeAgo } from '../../lib/format'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { PushNote } from './PushNote'
 import { RefreshControl } from './RefreshControl'
+import { SelectRow, type Picks } from './SelectRow'
 import { SessionSummary } from './SessionSummary'
 import { SessionRefs } from './session/SessionRefs'
 import { AdoptControl, SendControl, lastCommand } from './TmuxControls'
 import { credentialText, isLive, sessionLabel } from './fleetView'
 import { ROW_ACTIONS } from './rowActions'
-import { STATE_LABEL, adoptHosts, isLimited, placeOf, sessionName, sessionState, terminalAccess, type SessionState } from './sessionList'
+import { STATE_LABEL, adoptHosts, isLimited, placeOf, sessionName, sessionState, terminalAccess, typeHosts, type SessionState } from './sessionList'
+import { UploadsBadge } from './UploadsMark'
 import { useAskedPushes } from './useAskedPushes'
 
 const DOT: Record<SessionState, string> = {
@@ -43,8 +47,9 @@ const STATE_TITLE: Partial<Record<SessionState, string>> = {
 }
 
 /**
- * One session of the Fleet page's list: its name, what it is doing and where, and every action on it,
- * in one place on each row. "Refresh" gets the files its machine has not sent yet (`RefreshControl`),
+ * One session of the Fleet page's list: its name, what it is doing and where, a badge when files of it
+ * are not in ScadBuddy yet (`UploadsBadge`), and every action on it,
+ * in one place on each row, with a checkbox for the bulk ones (`BulkBar`). "Refresh" gets the files its machine has not sent yet (`RefreshControl`),
  * and the row then says where that stands. "Terminal" opens the session's page at its terminal; a
  * session with none offers "Adopt" (`AdoptControl`), or says why it cannot. "Details" folds out what each machine reported.
  */
@@ -54,31 +59,39 @@ export function SessionRow({
   onCommand,
   onContinue,
   onSummary,
+  picks,
+  pushes: bulkPushes,
+  uploads,
 }: {
   session: FleetSession
   tmux: FleetTmux | undefined
   onCommand: (command: TmuxCommand) => void
   onContinue: () => void
   onSummary: (saved: SavedSummary) => void
+  picks: Picks
+  /** What a bulk refresh asked for of this session, by machine id. */
+  pushes?: Readonly<Record<string, ArchivePush | null>>
+  /** How many of its files are only on each machine, by machine id (#11588). */
+  uploads?: Readonly<Record<string, SessionUploads>>
 }) {
   const [open, setOpen] = useState(false)
   const detailsId = useId()
-  const { pushes, asked } = useAskedPushes(session.session_id)
+  const { pushes, asked } = useAskedPushes(session.session_id, bulkPushes)
   const live = isLive(session)
   const state = sessionState(session)
   const label = sessionLabel(session)
   const name = sessionName(session)
   const many = session.hosts.length > 1
-  // The hosts where fleetd reported the session in a tmux pane, while the setting lets a person type.
-  const panes = tmux?.send ? session.hosts.filter((host) => tmux.panes.some((pane) => pane.session_id === session.session_id && pane.machine_id === host.machine.id)) : []
+  const panes = typeHosts(session, tmux)
   const page = `/fleet/sessions/${session.session_id}`
   const terminal = terminalAccess(session, tmux)
   const adoptable = terminal?.open ? [] : adoptHosts(session, tmux)
 
   return (
-    <li className="relative flex flex-col gap-3 px-4 py-3">
+    <li className={cn('relative flex flex-col gap-3 px-4 py-3', picks.picked.has(session.session_id) && 'bg-muted/50')}>
       <div className="flex flex-col gap-2 lg:flex-row lg:items-start lg:gap-6">
         <div className="flex min-w-0 flex-1 gap-3">
+          <SelectRow label={`Select session ${label}`} rowKey={session.session_id} picks={picks} />
           <span aria-hidden="true" className={cn('mt-1.5 size-2 shrink-0 rounded-full', DOT[state])} />
           <div className="flex min-w-0 flex-1 flex-col gap-0.5">
             <div className="flex min-w-0 items-baseline gap-2 phone:pr-9">
@@ -98,6 +111,9 @@ export function SessionRow({
               {session.hosts.map((host) => (
                 <HostPlace key={host.machine.id} host={host} />
               ))}
+              {session.hosts.map((host) => (
+                <UploadsBadge key={host.machine.id} uploads={uploads?.[host.machine.id]} hostname={host.machine.hostname} many={many} />
+              ))}
             </p>
             {session.summary && (
               <div className="pt-1">
@@ -109,7 +125,7 @@ export function SessionRow({
             ))}
           </div>
         </div>
-        <div role="group" aria-label={`Actions on session ${label}`} className={cn(ROW_ACTIONS, 'pl-3 lg:shrink-0 lg:justify-end lg:pl-0 phone:-mx-2 phone:pl-0')}>
+        <div role="group" aria-label={`Actions on session ${label}`} className={cn(ROW_ACTIONS, 'pl-10 lg:shrink-0 lg:justify-end lg:pl-0 phone:-mx-2 phone:pl-0')}>
           {terminal?.open && (
             <Button asChild variant="outline" size="xs">
               <Link to={`${page}?tab=terminal`} aria-label={`Terminal of session ${label}`}>
@@ -180,7 +196,7 @@ export function SessionRow({
         </div>
       </div>
       {open && (
-        <div id={detailsId} className="flex flex-col gap-3 pl-5">
+        <div id={detailsId} className="flex flex-col gap-3 pl-12">
           {!session.summary && <SessionSummary session={session} onSaved={onSummary} />}
           {session.hosts.map((host) => (
             <HostFacts key={host.machine.id} host={host} many={many} />

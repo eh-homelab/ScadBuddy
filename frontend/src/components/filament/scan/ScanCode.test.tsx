@@ -4,7 +4,7 @@ import { type ReactNode, useEffect, useMemo, useState } from 'react'
 import { useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { seedEntityProperties } from '../../../mocks/features/entities'
-import { L, spoolId } from '../../../mocks/features/filament/seed'
+import { L, T, spoolId } from '../../../mocks/features/filament/seed'
 import { SCAN_BUCKET, queueScanCodes } from '../../../mocks/features/scan'
 import { server } from '../../../mocks/server'
 import { filamentLinks } from '../../../lib/filamentLinks'
@@ -143,7 +143,12 @@ describe('ScanCode (#8155, a code scanned from a photo)', () => {
     expect(within(codes).getByRole('link', { name: 'Open this address' })).toHaveAttribute('href', 'https://example.com/datasheet')
     expect(within(codes).getByRole('region', { name: 'Place L-4' })).toBeInTheDocument()
     expect(within(codes).getByRole('link', { name: 'Open' })).toHaveAttribute('href', filamentLinks.location(L.AMS_A1))
-    expect(screen.getByText('EAN-13 and 2 more')).toBeInTheDocument()
+    // #11551: the photo's row in the log links each thing its codes name.
+    const row = within(screen.getByRole('list', { name: 'Codes scanned' })).getByRole('listitem')
+    expect(within(row).getByRole('button', { name: /^Details of EAN-13 and 2 more/ })).toBeInTheDocument()
+    expect(within(row).getByRole('link', { name: 'Search spools for 4006381333931' })).toHaveAttribute('href', scanSearchPath('4006381333931'))
+    expect(within(row).getByRole('link', { name: 'Open https://example.com/datasheet' })).toHaveAttribute('href', 'https://example.com/datasheet')
+    expect(within(row).getByRole('link', { name: /^Place L-4/ })).toHaveAttribute('href', filamentLinks.location(L.AMS_A1))
     // The photo was drawn again as a JPEG, so a HEIC the browser opens is sent as one.
     await waitFor(() => expect(log.requests[1]).toEqual({ line: UPLOAD[1], body: 'image/jpeg' }))
     await waitFor(() => expect(log.requests[3]?.body).toMatchObject({ source: 'file', location: null }))
@@ -306,6 +311,21 @@ describe('ScanCode (#8155, a code scanned from a photo)', () => {
     expect(screen.getByLabelText('Open spool')).toHaveTextContent('S-2')
     await user.click(within(screen.getByRole('list', { name: 'Codes scanned' })).getByRole('button', { name: /Spool S-1/ }))
     await waitFor(() => expect(screen.getByLabelText('Open spool')).toHaveTextContent('S-1'))
+  })
+
+  it("links a scanned spool, its type and its place in the log, once for two codes of one spool (#11551)", async () => {
+    queueScanCodes([
+      { format: 'qr_code', text: `scadbuddy:spool:${spoolId(1)}` },
+      { format: 'qr_code', text: 'https://scadbuddy.example/x/S-1' },
+    ])
+    const { user } = open()
+    await user.click(screen.getByRole('button', { name: 'Start camera' }))
+    await user.upload(screen.getByLabelText('Photo of a code'), new File(['jpeg'], 'a.jpg', { type: 'image/jpeg' }))
+    const row = within(await screen.findByRole('list', { name: 'Codes scanned' })).getByRole('listitem')
+    expect(await within(row).findByRole('link', { name: /^In / })).toHaveAttribute('href', filamentLinks.location(L.SHELF_A))
+    expect(within(row).getByRole('link', { name: 'Spool S-1' })).toHaveAttribute('href', filamentLinks.spool(spoolId(1)))
+    expect(within(row).getByRole('link', { name: /^Type / })).toHaveAttribute('href', filamentLinks.type(T.JADE))
+    expect(within(row).getAllByRole('link')).toHaveLength(3)
   })
 
   it('lists a lot that more than one spool has, and offers the picker when no spool is open (#8470)', async () => {

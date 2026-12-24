@@ -55,6 +55,7 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/edits"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/entityhistory"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/escalations"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/eventrules"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/events"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/fetchgrants"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/filamentpresets"
@@ -96,6 +97,7 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/secrets"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/sessions"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/settingscatalogue"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/spooloffers"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/stores"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/sweeps"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/tagreads"
@@ -273,10 +275,7 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 		// pgx's parse errors can quote the DSN: say which variable, not what it holds.
 		return errors.New("SCADBUDDY_DATABASE_URL is not a Postgres URL")
 	}
-	config.MaxConns = poolMax
-	config.MaxConnIdleTime = time.Minute
-	config.ConnConfig.ConnectTimeout = 5 * time.Second
-	config.ConnConfig.RuntimeParams["application_name"] = "scadbuddy-core"
+	configurePool(config)
 	if tel.Tracer() != nil || tel.Meter() != nil {
 		config.ConnConfig.Tracer = pgxtrace.New(tel.Tracer(), tel.Meter())
 	}
@@ -326,6 +325,16 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 			Client: temporalClient, Queue: temporal.FilamentPresetsQueue, LibraryQueue: temporal.LibraryQueue,
 		}
 		options = append(options, withLibraryRuns(libraryStarter))
+	}
+	// What the event rules match (#11553). Without Temporal nothing new is matched, and the
+	// routes serve what was.
+	rules := []eventrules.Rule{spooloffers.Rule()}
+	var spoolOffers *eventrules.Offers
+	if namesArea(areas, unknowntrays.Area) && temporal != nil {
+		if spoolOffers, err = eventrules.NewOffers(pool, tel.Meter(), rules...); err != nil {
+			return err
+		}
+		options = append(options, withSpoolOffers(spoolOffers))
 	}
 	invoiceTexts := invoiceProposalsArea && temporal != nil
 	if invoiceTexts {
@@ -437,6 +446,12 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 		// library run's worker runs it, and one at a time applies.
 		go pricebook.Run(ctx, pool, libraryStarter, pricebook.Options{AutoUpdate: priceBookAutoUpdate})
 	}
+	if spoolOffers != nil {
+		// The event rules' subscriber (#11553): it signals the rules' workflows, which the
+		// event-rules worker below runs. Every replica runs both, and one at a time applies.
+		go eventrules.Run(ctx, pool, eventrules.Temporal{Client: temporalClient, Queue: temporal.EventRulesQueue},
+			rules, eventrules.Options{})
+	}
 	health := func(ctx context.Context) error {
 		_, err := temporalClient.CheckHealth(ctx, &client.CheckHealthRequest{})
 		return err
@@ -489,6 +504,14 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 					CameraQueue: temporal.CameraQueue, Key: presignKey,
 				})
 			}
+			return w
+		}))
+	}
+	if spoolOffers != nil {
+		slog.Info("the event rules run", "rules", len(rules), "queue", temporal.EventRulesQueue)
+		stopWorkers = append(stopWorkers, startWorker(ctx, "event-rules", health, func() worker.Worker {
+			w := worker.New(temporalClient, temporal.EventRulesQueue, worker.Options{})
+			eventrules.Register(w, spoolOffers)
 			return w
 		}))
 	}
@@ -642,6 +665,19 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 		}
 		tel.Shutdown(drain)
 	})
+}
+
+// configurePool sets what every connection of core's pool runs with. JIT is off: core's
+// queries are short reads and writes, and Postgres compiles a query by its estimated cost,
+// not its size. The library search's estimate is far above jit_above_cost, so each search
+// spent most of its time compiling (#11571), and a compile does not stop for a cancelled
+// request: it held one of the poolMax connections until it was done.
+func configurePool(config *pgxpool.Config) {
+	config.MaxConns = poolMax
+	config.MaxConnIdleTime = time.Minute
+	config.ConnConfig.ConnectTimeout = 5 * time.Second
+	config.ConnConfig.RuntimeParams["application_name"] = "scadbuddy-core"
+	config.ConnConfig.RuntimeParams["jit"] = "off"
 }
 
 // namesArea says whether the comma-separated areas name area.
@@ -1028,6 +1064,8 @@ type routerOptions struct {
 	footage printrecordings.Signer
 	// lanCommands sends the auto-refill switch (#9452); none: the switch answers 503.
 	lanCommands printerrefill.LanCommands
+	// spoolOffers are the event rules' offers (#11553); none: the router reads them itself.
+	spoolOffers *eventrules.Offers
 	// jwksFetch replaces the front door's JWKS read (#9444), for a test.
 	jwksFetch func(ctx context.Context, url string) ([]byte, error)
 	// terminalNow replaces the live terminals' clock (#11247), for a test.
@@ -1087,6 +1125,10 @@ func envOf(lookupEnv func(string) (string, bool)) func(string) string {
 
 func withFleetContinues(s fleet.ContinueStarter) routerOption {
 	return func(o *routerOptions) { o.fleetContinues = s }
+}
+
+func withSpoolOffers(s *eventrules.Offers) routerOption {
+	return func(o *routerOptions) { o.spoolOffers = s }
 }
 
 func withFleetProxy(routes []auth.Public) routerOption {
@@ -1157,6 +1199,14 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 		}
 	}
 	for name, routes := range unknowntrays.Public(pool, keys, opts.libraryRuns) {
+		publics[name] = append(publics[name], routes...)
+	}
+	if opts.spoolOffers == nil {
+		if opts.spoolOffers, err = eventrules.NewOffers(pool, nil, spooloffers.Rule()); err != nil {
+			return nil, err
+		}
+	}
+	for name, routes := range spooloffers.Public(pool, opts.spoolOffers) {
 		publics[name] = append(publics[name], routes...)
 	}
 	for name, routes := range printrecordings.Public(pool, keys, opts.footage) {
@@ -1311,6 +1361,8 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			// (#11247).
 			personRoutes := append(secrets.FleetLoginRoutes(pool, keys), secrets.ForgetMachineRoutes(pool)...)
 			personRoutes = append(personRoutes, secrets.TargetPublic(pool)...)
+			// A person chooses a machine's login, or locks it against rotation (#11537, #11538).
+			personRoutes = append(personRoutes, secrets.MachineLoginPublic(pool, keys)...)
 			personRoutes = append(personRoutes, fleet.TmuxPublic(pool)...)
 			personRoutes = append(personRoutes, terms.Public()...)
 			// A person opens a recorded shell on a machine, and fleetd's recorder sends its
@@ -1340,6 +1392,8 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, fleet.SweptRoutes(pool)...)
 			// The sessions whose archive asks for their unsent files, and fleetd's answers (#11410).
 			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, fleet.PushRoutes(pool)...)
+			// How many of each session's files are only on the machine, as fleetd counts them (#11588).
+			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, fleet.UnsentRoutes(pool)...)
 			for _, p := range tr.Public() {
 				public.Handle(p.Pattern, gate.Wrap(p.Route, p.Handler))
 				served = true

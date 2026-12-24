@@ -670,7 +670,7 @@ export function seedHomeReturn({ empty = false }: { empty?: boolean } = {}): { b
     const at = state.spools.findIndex((one) => one.id === spoolId(n))
     state.spools[at] = { ...state.spools[at]!, ...change }
   }
-  if (!empty) set(9, { location_id: HOME_BOX, home_location_id: HOME_BOX })
+  if (!empty) set(7, { location_id: HOME_BOX, home_location_id: HOME_BOX })
   set(11, { location_id: null, home_location_id: HOME_BOX, home_asked_at: asked })
   const tray = { source: 'ams_remain' as const, printer_id: H2C.printer_id, ams_id: 0, tray_id: 0, at: asked }
   addEvent(spoolId(11), 'unloaded', { ...tray, data: { by: 'tag' } })

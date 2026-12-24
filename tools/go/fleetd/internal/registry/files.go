@@ -132,6 +132,44 @@ func (c *Client) AnswerPush(ctx context.Context, machineID string, id int64, fil
 		map[string]int{"files": files, "unsent": unsent}, &out)
 }
 
+// Unsent is how many files a session has on this machine, how many of them core does not hold, and
+// how many of those are not sent as they are (#11588).
+type Unsent struct {
+	SessionID string `json:"session_id"`
+	Files     int    `json:"files"`
+	Unsent    int    `json:"unsent"`
+	Held      int    `json:"held"`
+}
+
+// UnsentFiles lists the counts core holds of the machine's sessions with an unsent file, by session
+// id after after. A core that does not serve them answers ErrRouteMissing.
+func (c *Client) UnsentFiles(ctx context.Context, machineID, after string, limit int) ([]Unsent, bool, error) {
+	q := url.Values{"limit": {strconv.Itoa(limit)}}
+	if after != "" {
+		q.Set("after", after)
+	}
+	var out struct {
+		Sessions []Unsent `json:"sessions"`
+		More     bool     `json:"more"`
+	}
+	err := c.call(ctx, http.MethodGet, machinePath(machineID)+"/unsent-files?"+q.Encode(), nil, &out)
+	return out.Sessions, out.More, err
+}
+
+// TellUnsent tells core the counts of sessions, at most 500 of them, and with done that it has every
+// count now. It answers the sessions core has no row of on this machine yet.
+func (c *Client) TellUnsent(ctx context.Context, machineID string, sessions []Unsent, done bool) ([]string, error) {
+	var out struct {
+		Unknown []string `json:"unknown"`
+	}
+	if sessions == nil {
+		sessions = []Unsent{}
+	}
+	err := c.call(ctx, http.MethodPut, machinePath(machineID)+"/unsent-files",
+		map[string]any{"sessions": sessions, "done": done}, &out)
+	return out.Unknown, err
+}
+
 // Files lists where the machine's sessions' uploads stand, or one session's when sessionID is not
 // "", after the file id after. A core that does not know the filter lists them all.
 func (c *Client) Files(ctx context.Context, machineID, sessionID string, after int64, limit int) ([]FileState, bool, error) {

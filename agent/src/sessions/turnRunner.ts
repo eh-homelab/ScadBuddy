@@ -25,7 +25,7 @@ import type { RiskTier, TierResolver } from '../harness/permissions.js'
 import { isQuestionTool } from '../harness/questions.js'
 import { harnessTierOf, type HarnessRun } from '../harness/run.js'
 import { ensureSessionDir, linkTaskList } from '../harness/stateDirs.js'
-import { createMemoryHooks, HindsightClient, hindsightTarget, type MemoryHooks, turnRecallMaxQueryChars } from '../memory/hindsight.js'
+import { createMemoryHooks, HindsightClient, hindsightTarget, type MemoryHooks, turnRecallEnabled, turnRecallMaxQueryChars } from '../memory/hindsight.js'
 import type { BuiltInPolicy } from '../plugins/builtInTools.js'
 import type { PluginEndpoint, PluginsForRun } from '../plugins/forwarder.js'
 import type { PackagesForRun } from '../plugins/packages/install.js'
@@ -158,6 +158,12 @@ export type FingerprintParts = {
    * read at assembly; null when the run has no memory hooks.
    */
   recallMaxQueryChars: number | null
+  /**
+   * Whether the memory hooks recall (#11559, Settings `memory_recall_enabled`), read at
+   * assembly; null when the run has no memory hooks. The process is spawned with a recall
+   * hook or without one.
+   */
+  recallEnabled: boolean | null
   /**
    * `maxRetries` (CLAUDE_CODE_MAX_RETRIES, in the process's env): what the
    * fallback bounds Claude Code's retries to on a credential that has another
@@ -902,6 +908,7 @@ export class TurnRunner {
         servedBuiltins: served,
         backgroundTasks: this.deps.background !== undefined,
         recallMaxQueryChars: memory?.recallMaxQueryChars ?? null,
+        recallEnabled: memory?.recallEnabled ?? null,
         transientRetries: null,
       }
       return {
@@ -938,14 +945,15 @@ export class TurnRunner {
    * retain reports after the turn ended; both writes work then too, since
    * they need only the session row. A failure is logged by the hooks.
    *
-   * The recall query's cap (`recallMaxQueryChars`, #2655) is read from Settings
-   * here, at each assembly, and is fingerprinted, so a change reaches the next turn.
+   * Whether it recalls at all (`autoRecall`, #11559) and the recall query's cap
+   * (`recallMaxQueryChars`, #2655) are read from Settings here, at each assembly, and are
+   * fingerprinted, so a change reaches the next turn.
    */
   private async memoryHooks(
     plugin: CheckedPlugin,
     secrets: readonly string[],
     session: SessionRecord,
-  ): Promise<{ hooks: (userText: string, turnId: string) => MemoryHooks; recallMaxQueryChars: number } | undefined> {
+  ): Promise<{ hooks: (userText: string, turnId: string) => MemoryHooks; recallMaxQueryChars: number; recallEnabled: boolean } | undefined> {
     const config = this.deps.memory
     if (config === false) return undefined
     const log = (line: string) => this.deps.stderr?.(line)
@@ -957,11 +965,19 @@ export class TurnRunner {
       return undefined
     }
     const fixed = config?.hookConfig?.recallQuery
-    const recallMaxQueryChars = await turnRecallMaxQueryChars(this.deps.settings, config?.hookConfig)
+    const [recallMaxQueryChars, recallEnabled] = await Promise.all([
+      turnRecallMaxQueryChars(this.deps.settings, config?.hookConfig),
+      turnRecallEnabled(this.deps.settings, config?.hookConfig),
+    ])
     const hooks = (userText: string, turnId: string) =>
       createMemoryHooks({
         ...config,
-        hookConfig: { ...config?.hookConfig, recallQuery: fixed && fixed !== '$prompt' ? fixed : userText, recallMaxQueryChars },
+        hookConfig: {
+          ...config?.hookConfig,
+          autoRecall: recallEnabled,
+          recallQuery: fixed && fixed !== '$prompt' ? fixed : userText,
+          recallMaxQueryChars,
+        },
         client,
         secrets,
         log,
@@ -970,7 +986,7 @@ export class TurnRunner {
         onActivity: (activity) =>
           recordMemoryActivity({ audit: this.deps.audit, events: this.deps.events }, session, turnId, activity, secrets),
       })
-    return { hooks, recallMaxQueryChars }
+    return { hooks, recallMaxQueryChars, recallEnabled }
   }
 }
 

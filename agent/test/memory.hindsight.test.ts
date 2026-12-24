@@ -18,6 +18,7 @@ import {
   RECALL_SPAN,
   RECALL_TIMEOUT_MS,
   retryQueryLength,
+  turnRecallEnabled,
 } from '../src/memory/hindsight.js'
 import { CONTINUE_PROMPT } from '../src/harness/fallback.js'
 import { DIRECTORY_NOTE_MARK, directoryNote } from '../src/sessions/directoryNote.js'
@@ -215,6 +216,17 @@ describe('memory hooks against a fake Hindsight', () => {
     await call(recallHook({ hookConfig: { recallMaxQueryChars: 50 } }), prompt(long))
     await call(recallHook({ hookConfig: { recallMaxQueryChars: 0 } }), prompt(long))
     expect(sentQueries()).toEqual([long.slice(0, 50), long])
+  })
+
+  it('a turn recalls by the stored switch, else the hook config, else yes (#11559)', async () => {
+    const stored = (value: unknown) => ({ get: <T>() => Promise.resolve(value as T | undefined) })
+    expect(await turnRecallEnabled(undefined, undefined)).toBe(true)
+    expect(await turnRecallEnabled(stored(undefined), undefined)).toBe(true)
+    expect(await turnRecallEnabled(stored(null), { autoRecall: false })).toBe(false)
+    expect(await turnRecallEnabled(stored(false), undefined)).toBe(false)
+    expect(await turnRecallEnabled(stored(true), { autoRecall: false })).toBe(true)
+    // Nothing the PUT could not have written turns it off.
+    expect(await turnRecallEnabled(stored('false'), undefined)).toBe(true)
   })
 
   it('counts characters, never cutting an emoji or other non-BMP character in half', () => {
@@ -755,6 +767,18 @@ describe('memory hooks against a fake Hindsight', () => {
       expect(logs.join('')).toMatch(/the retain on bank scadbuddy was not recorded: db down/)
       expect(logs.join('')).not.toContain(CREDENTIAL)
     })
+  })
+
+  it('with recall off, asks the bank for nothing and adds nothing, and still retains (#11559)', async () => {
+    fake.memories = ['The user prints in PETG.']
+    const h = hooks({ hookConfig: { autoRecall: false } })
+    for (const matcher of h.hooks.UserPromptSubmit ?? []) {
+      for (const hook of matcher.hooks) expect(await call(hook, prompt('Make a box'))).toEqual({})
+    }
+    await call(h.hooks.Stop?.[0]?.hooks[0], stop(await transcript(conversation)))
+    await h.settled()
+    expect(fake.recalls()).toEqual([])
+    expect(fake.retains()).toHaveLength(1)
   })
 
   it('has neither hook when both are turned off', () => {

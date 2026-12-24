@@ -98,6 +98,24 @@ being sent, some still only on the machine, or not confirmed, as for a machine t
 mark does not wait for the push. The Fleet page also counts the archived sessions whose files are
 late (`pushSlow` in `tools/go/core/internal/fleet/archive_push.go`).
 
+Every session says whether its files are in ScadBuddy, archived or not
+([#11588](https://github.com/eh-homelab/ScadBuddy/issues/11588),
+`frontend/src/components/fleet/UploadsMark.tsx`). On the Fleet page a row of a running or an ended session has a
+badge, and a session whose files are all in ScadBuddy has none. The session's page says it in a sentence for each
+machine, in that case too. The states (`frontend/src/api/fleetUploads.ts` `uploadsState`):
+
+- **Not uploaded**: how many files the machine still has to send.
+- **Won't upload**: only files that fleetd does not send as they are: too large, refused by core, or of an
+  ended session whose uploads the retention deleted.
+- **Not known**: the machine never told its counts (an older fleetd, or uploads that are off), or told
+  them longer ago than `UPLOADS_OLD_MS` (it is off, say). It never reads as uploaded. Files that were left at
+  the last count still show, with how old that count is, and a session that ended before the last count
+  keeps what it said.
+
+fleetd counts after each upload pass and tells core only the sessions whose count changed
+(`tools/go/fleetd/internal/upload/unsent.go`), so a badge can lag by a pass. Core stores counts only, so
+the pages say how many files wait, not which.
+
 ## How it works
 
 1. The page reads core's routes under `/api/v1/fleet/sessions/{session_id}/`: `events`,
