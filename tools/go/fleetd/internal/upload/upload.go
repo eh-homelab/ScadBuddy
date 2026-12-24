@@ -35,13 +35,13 @@ import (
 	"log/slog"
 	"maps"
 	"os"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/discover"
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/registry"
+	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/statefile"
 )
 
 // API is core's session files routes and the blob store's presigned PUT.
@@ -118,7 +118,7 @@ type Options struct {
 	BackfillTurn time.Duration
 	// LiveFilesTurn is DefaultLiveFilesTurn when 0.
 	LiveFilesTurn time.Duration
-	// Known is whether core took the session's row in this run (report.Reporter.Sent). A
+	// Known is whether core took the session's row (report.Reporter.Sent). A
 	// session it does not name, and of which core holds no file, is not read or sent: core
 	// would answer 404 unknown-session. Nil takes every session as known.
 	Known func(session string) bool
@@ -860,34 +860,13 @@ func (u *Uploader) save() {
 	}
 	b, err := json.Marshal(out)
 	if err == nil {
-		err = writeFile(u.o.DoneFile, b)
+		err = statefile.Write(u.o.DoneFile, b)
 	}
 	if err != nil {
 		slog.Warn("fleetd: writing the uploaded files' stats failed", "err", err)
 		return
 	}
 	u.dirty, u.lastSave = false, u.now()
-}
-
-// writeFile replaces path with b (mode 0600, its dir 0700), by a rename.
-func writeFile(path string, b []byte) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(b); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), path)
 }
 
 func stampOf(st os.FileInfo) stamp {
