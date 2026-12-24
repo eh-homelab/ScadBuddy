@@ -12,7 +12,7 @@ import (
 
 const (
 	// chunkMax is the most bytes of a recording one request carries, unless one event is longer.
-	// Core takes up to its shellChunkMax (tools/go/core/internal/fleet/shell_record.go), which one
+	// Core takes up to its shellTextMax (tools/go/core/internal/fleet/shell_record.go), which one
 	// read of the PTY (readSize) never passes however it is escaped.
 	chunkMax = 256 << 10
 	// flushAfter is how long the first new byte waits for more before it is sent.
