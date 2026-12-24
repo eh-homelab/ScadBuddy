@@ -361,10 +361,10 @@ describe('list_lan_auto_imports, dismiss_lan_auto_import and link_lan_auto_impor
         bodies.push(await request.json())
         if (params['id'] === '6')
           return HttpResponse.json(
-            { type: 'about:blank', title: 'Conflict', status: 409, detail: 'LAN print 6 has no kept 3MF: a model link needs the file' },
+            { type: 'about:blank', title: 'Conflict', status: 409, detail: 'LAN print 6 has no kept 3MF: a link needs the file' },
             { status: 409, headers: { 'content-type': 'application/problem+json' } },
           )
-        return HttpResponse.json({ id: 7, state: 'linked', slug: 'demo', matched_by: 'import', suggested: [] })
+        return HttpResponse.json({ id: 7, subtask_name: 'cube', state: 'linked', slug: 'demo', matched_by: 'import', suggested: [] })
       }),
     )
     const linked = await runTool(tool('link_lan_auto_import'), { id: 7, slug: 'demo' }, ctx())
@@ -372,15 +372,76 @@ describe('list_lan_auto_imports, dismiss_lan_auto_import and link_lan_auto_impor
     expect(firstText(linked)).toMatchObject({ state: 'linked', slug: 'demo', matched_by: 'import' })
     const refused = await runTool(tool('link_lan_auto_import'), { id: 6, slug: 'demo' }, ctx())
     expect(refused.isError).toBe(true)
-    expect(JSON.stringify(refused.content)).toContain('a model link needs the file')
+    expect(JSON.stringify(refused.content)).toContain('a link needs the file')
     expect(bodies).toEqual([{ slug: 'demo' }, { slug: 'demo' }])
   })
 
-  it('records the model a link touched, and nothing for a dismiss', () => {
+  it('lists by library file, and reads what a record can be linked to (#11567)', async () => {
+    const asked: string[] = []
+    server.use(
+      http.get(`${BACKEND}/api/v1/print-imports/auto/lan`, ({ request }) => {
+        asked.push(new URL(request.url).search)
+        return HttpResponse.json([])
+      }),
+      http.get(`${BACKEND}/api/v1/print-imports/auto/lan/:id/sources`, ({ params }) => {
+        asked.push(String(params['id']))
+        return HttpResponse.json({ suggested_library_files: [{ id: 1000002154, filename: 'king_fisher.3mf', folder_id: null }] })
+      }),
+    )
+    await runTool(tool('list_lan_auto_imports'), { linked_library_file_id: 1000002154 }, ctx())
+    const sources = await runTool(tool('get_lan_print_sources'), { id: 7 }, ctx())
+    expect(firstText(sources)).toMatchObject({ suggested_library_files: [{ id: 1000002154 }] })
+    expect(asked).toEqual(['?linked_library_file_id=1000002154&limit=50', '7'])
+    expect(tool('get_lan_print_sources').risk).toBe('read')
+  })
+
+  it('links a record to a library file, and refuses no target or two (#11567)', async () => {
+    const bodies: unknown[] = []
+    server.use(
+      http.post(`${BACKEND}/api/v1/print-imports/auto/lan/:id/link`, async ({ request }) => {
+        bodies.push(await request.json())
+        return HttpResponse.json({ id: 7, subtask_name: 'cube', state: 'linked', linked_library_file_id: 1000002154 })
+      }),
+    )
+    const linked = await runTool(tool('link_lan_auto_import'), { id: 7, library_file_id: 1000002154 }, ctx())
+    expect(firstText(linked)).toMatchObject({ linked_library_file_id: 1000002154 })
+    for (const target of [{}, { slug: 'm', library_file_id: 1000002154 }]) {
+      const refused = await runTool(tool('link_lan_auto_import'), { id: 7, ...target }, ctx())
+      expect(refused.isError).toBe(true)
+      expect(JSON.stringify(refused.content)).toContain('exactly one of slug, new_model and library_file_id')
+    }
+    expect(bodies).toEqual([{ library_file_id: 1000002154 }])
+  })
+
+  it('links a record to a new model once its operation is done (#11567)', async () => {
+    const keys: (string | null)[] = []
+    server.use(
+      http.post(`${BACKEND}/api/v1/print-imports/auto/lan/:id/link`, ({ request }) => {
+        keys.push(request.headers.get('idempotency-key'))
+        // The first answer is the model the operation made, which is not the link.
+        return HttpResponse.json(keys.length === 1 ? { slug: 'king-fisher', name: 'King Fisher' } : { id: 7, subtask_name: 'cube', state: 'linked', slug: 'king-fisher' })
+      }),
+    )
+    const linked = await runTool(tool('link_lan_auto_import'), { id: 7, new_model: { name: 'King Fisher' } }, ctx())
+    expect(firstText(linked)).toMatchObject({ state: 'linked', slug: 'king-fisher' })
+    expect(keys).toHaveLength(2)
+    expect(keys[0]).toBeTruthy()
+    expect(keys[1]).toBe(keys[0])
+  })
+
+  it('records the model or the library file a link touched, and nothing for a dismiss', () => {
     const link = EXTRACTORS.link_lan_auto_import as NonNullable<(typeof EXTRACTORS)['link_lan_auto_import']>
     expect(link({ id: 7, slug: 'demo' }, { id: 7, state: 'linked' })).toEqual([
       { type: 'model', id: 'demo', action: 'modified', model: 'demo' },
     ])
+    expect(link({ id: 7, library_file_id: 1000002154 }, { id: 7, state: 'linked' })).toEqual([
+      { type: 'library_file', id: '1000002154', action: 'modified' },
+    ])
+    expect(link({ id: 7, new_model: { name: 'N' } }, { id: 7, state: 'linked', slug: 'n' })).toEqual([
+      expect.objectContaining({ type: 'model', id: 'n', action: 'created' }),
+    ])
+    // A model still being made: its operation has no print yet.
+    expect(link({ id: 7, new_model: { name: 'N' } }, { status: 'running', operation_id: 'x' })).toEqual([])
     const dismiss = EXTRACTORS.dismiss_lan_auto_import as NonNullable<(typeof EXTRACTORS)['dismiss_lan_auto_import']>
     expect(dismiss({ id: 7 }, { id: 7, state: 'dismissed' })).toEqual([])
   })

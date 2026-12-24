@@ -55,16 +55,21 @@ def lan_row_of(row: LanImport) -> ActivityRow:
     """A LAN-only printer's record (#4699 phase 4): the same kind, keyed by the record's
     id under ``lan:``, so it never meets an archive's row."""
     name = row.subtask_name
+    subject = ""
     if row.state == "dismissed":
         title = f"Dismissed print {name} from Unsorted imports"
     elif row.slug is not None:
         title = f"Imported print {name} onto {row.slug}"
+        subject = PrintSubject.model(row.slug).key
+    elif row.linked_library_file_id is not None:
+        title = f"Imported print {name} onto library file {row.linked_library_file_id}"
+        subject = PrintSubject.library(row.linked_library_file_id).key
     else:
         title = f"Imported print {name} into Unsorted imports"
     return ActivityRow(
         id=f"{KIND}:lan:{row.id}",
         kind=KIND,
-        subject=PrintSubject.model(row.slug).key if row.slug is not None else "",
+        subject=subject,
         status="succeeded",
         title=title,
         source="print_lan_imports",

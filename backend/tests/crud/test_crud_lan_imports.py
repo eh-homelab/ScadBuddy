@@ -181,13 +181,14 @@ async def test_a_resend_after_the_printer_was_deleted_finds_the_first_record(
 def test_a_linked_record_with_no_model_reads_as_gone(
     store: SettingsStore, state: str, slug: str | None, gone: bool
 ) -> None:
-    """#6048: the list's test is true, never null, for a linked record with no slug, so
+    """#6048: the list's test is true, never null, for a linked record with no target, so
     such a record reads as gone (`MODEL_GONE`), not as linked. The table's check keeps
     such a row out, so the test is run on a row of values."""
     with store.pool.connection() as conn:
         row = conn.execute(
             f"SELECT {_GONE} AS gone"
-            " FROM (VALUES (%(state)s::text, %(slug)s::text)) AS l (state, slug)",
+            " FROM (VALUES (%(state)s::text, %(slug)s::text, NULL::bigint))"
+            " AS l (state, slug, linked_library_file_id)",
             {"state": state, "slug": slug, "slugs": ["demo"]},
         ).fetchone()
     assert row is not None and row["gone"] is gone
