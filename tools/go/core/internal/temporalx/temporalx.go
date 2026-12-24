@@ -54,6 +54,9 @@ const (
 	// DefaultLabelPrintingQueue is core's own queue of the label printers' conditions poll
 	// (#9037, internal/labelprint).
 	DefaultLabelPrintingQueue = "label-printing"
+	// DefaultEventRulesQueue is core's own queue of the event rules' windows (#11553,
+	// internal/eventrules).
+	DefaultEventRulesQueue = "event-rules"
 	// DefaultBambuddyQueue is core/settings.py temporal_task_queue_bambuddy: the print
 	// worker's queue, which Python's LanCommand workflow runs on (#9452).
 	DefaultBambuddyQueue = "bambuddy"
@@ -75,6 +78,8 @@ type Config struct {
 	// LabelPrintingQueue is the label printers' conditions poll's queue (#9037),
 	// SCADBUDDY_TEMPORAL_TASK_QUEUE_LABEL_PRINTING.
 	LabelPrintingQueue string
+	// EventRulesQueue is the event rules' queue (#11553), SCADBUDDY_TEMPORAL_TASK_QUEUE_EVENT_RULES.
+	EventRulesQueue string
 	// BambuddyQueue is the print worker's queue, SCADBUDDY_TEMPORAL_TASK_QUEUE_BAMBUDDY
 	// (Python's own variable), where a printer's LAN commands run (#9452).
 	BambuddyQueue string
@@ -96,6 +101,7 @@ func FromEnv(env func(string) string) (Config, error) {
 		CameraQueue:          env("SCADBUDDY_TEMPORAL_TASK_QUEUE_CAMERA"),
 		CameraFootageQueue:   env("SCADBUDDY_TEMPORAL_TASK_QUEUE_CAMERA_FOOTAGE"),
 		LabelPrintingQueue:   env("SCADBUDDY_TEMPORAL_TASK_QUEUE_LABEL_PRINTING"),
+		EventRulesQueue:      env("SCADBUDDY_TEMPORAL_TASK_QUEUE_EVENT_RULES"),
 		BambuddyQueue:        env("SCADBUDDY_TEMPORAL_TASK_QUEUE_BAMBUDDY"),
 	}
 	if c.Address == "" {
@@ -130,6 +136,9 @@ func FromEnv(env func(string) string) (Config, error) {
 	}
 	if c.LabelPrintingQueue == "" {
 		c.LabelPrintingQueue = DefaultLabelPrintingQueue
+	}
+	if c.EventRulesQueue == "" {
+		c.EventRulesQueue = DefaultEventRulesQueue
 	}
 	if c.BambuddyQueue == "" {
 		c.BambuddyQueue = DefaultBambuddyQueue
