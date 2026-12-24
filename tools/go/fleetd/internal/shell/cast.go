@@ -49,7 +49,7 @@ type cast struct {
 	oldest time.Time
 	// flying is how much of pending chunk gave last and core has not answered for.
 	flying int
-	// missing counts the terminal bytes left out of the recording so far. gap is set while
+	// missing counts the bytes of output left out of the recording so far. gap is set while
 	// output is being left out: from a full buffer until resume.
 	missing    int64
 	missingNow int64
@@ -106,7 +106,8 @@ func (c *cast) line(code, data string) []byte {
 	return fmt.Appendf(nil, "[%d.%03d, %q, %s]\n", delta/1000, delta%1000, code, text)
 }
 
-// add records data under code (output or input), or counts it as missing while the buffer is full.
+// add records data under code (output or input). While the buffer is full it is left out, and output
+// is counted as missing.
 func (c *cast) add(code string, data []byte) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -131,8 +132,10 @@ func (c *cast) add(code string, data []byte) {
 		}
 		c.gap = true
 	}
-	c.missing += int64(len(whole))
-	c.missingNow += int64(len(whole))
+	if code == codeOutput {
+		c.missing += int64(len(whole))
+		c.missingNow += int64(len(whole))
+	}
 }
 
 // event records a resize, a marker or the exit. It passes a full buffer: these are few and small.

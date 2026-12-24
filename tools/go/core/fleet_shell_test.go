@@ -3,9 +3,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -70,18 +73,23 @@ func (s *shells) record(id string, pairs ...any) answer {
 // recording is the shell's recording as cookie reads it.
 func (s *shells) recording(id, cookie, query string) (int, string, http.Header) {
 	s.t.Helper()
+	status, body, header, err := s.readRecording(id, cookie, query)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	return status, body, header
+}
+
+func (s *shells) readRecording(id, cookie, query string) (int, string, http.Header, error) {
 	req, _ := http.NewRequest("GET", s.url+"/api/v1/fleet/shells/"+id+"/recording"+query, nil)
 	personCookie(cookie)(req)
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
-		s.t.Fatal(err)
+		return 0, "", nil, err
 	}
 	defer res.Body.Close()
 	body, err := io.ReadAll(res.Body)
-	if err != nil {
-		s.t.Fatal(err)
-	}
-	return res.StatusCode, string(body), res.Header
+	return res.StatusCode, string(body), res.Header, err
 }
 
 // events are the actions of the shell's events, oldest first.
@@ -262,6 +270,48 @@ func TestAShellsSmallPartsAreMerged(t *testing.T) {
 	}
 	expect(t, s.count(`SELECT count(*) FROM fleet_shell_chunks`), 12)
 	expect(t, s.objects(id), 12)
+	_, body, _ := s.recording(id, s.cookie, "")
+	expect(t, body == whole, true)
+}
+
+// A part that a merge replaces while a page reads the recording is read from its merged blob.
+func TestARecordingIsReadWholeWhileItsPartsMerge(t *testing.T) {
+	s := newShells(t)
+	id := s.openShell()
+	expect(t, s.start(id).status, 200)
+	line := func(i int) string { return fmt.Sprintf("[0.1, \"o\", \"line %04d\"]\n", i) }
+	const lines = 130
+	whole := ""
+	for i := range lines {
+		whole += line(i)
+	}
+	done := make(chan struct{})
+	var reads atomic.Int64
+	var reading sync.WaitGroup
+	for range 4 {
+		reading.Go(func() {
+			for {
+				select {
+				case <-done:
+					return
+				default:
+				}
+				if status, body, _, err := s.readRecording(id, s.cookie, ""); err != nil || status != 200 || !strings.HasPrefix(whole, body) {
+					t.Errorf("read %d, %v: %.200s", status, err, body)
+					return
+				}
+				reads.Add(1)
+			}
+		})
+	}
+	at := 0
+	for i := range lines {
+		expect(t, s.record(id, "offset", at, "text", line(i)).status, 200)
+		at += len(line(i))
+	}
+	close(done)
+	reading.Wait()
+	t.Logf("%d reads", reads.Load())
 	_, body, _ := s.recording(id, s.cookie, "")
 	expect(t, body == whole, true)
 }
