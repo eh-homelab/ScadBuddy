@@ -10,6 +10,7 @@ import { cn } from '@/lib/utils'
 import { PushNote } from './PushNote'
 import { RefreshControl } from './RefreshControl'
 import { SessionSummary } from './SessionSummary'
+import { SessionRefs } from './session/SessionRefs'
 import { AdoptControl, SendControl, lastCommand } from './TmuxControls'
 import { credentialText, isLive, sessionLabel } from './fleetView'
 import { ROW_ACTIONS } from './rowActions'
@@ -184,7 +185,7 @@ export function SessionRow({
           {session.hosts.map((host) => (
             <HostFacts key={host.machine.id} host={host} many={many} />
           ))}
-          <SessionRefs sessionId={session.session_id} />
+          <RowRefs sessionId={session.session_id} />
         </div>
       )}
     </li>
@@ -264,7 +265,7 @@ function HostFacts({ host, many }: { host: FleetHost; many: boolean }) {
 }
 
 /** The issues and pull requests the session named, read once the details open. Nothing shows when it named none or the read is refused. */
-function SessionRefs({ sessionId }: { sessionId: string }) {
+function RowRefs({ sessionId }: { sessionId: string }) {
   const [refs, setRefs] = useState<SessionRef[]>([])
   useEffect(() => {
     const controller = new AbortController()
@@ -278,21 +279,5 @@ function SessionRefs({ sessionId }: { sessionId: string }) {
     )
     return () => controller.abort()
   }, [sessionId])
-  if (refs.length === 0) return null
-  return (
-    <ul aria-label="Issues and pull requests it named" className="flex flex-wrap gap-1.5">
-      {refs.map((ref) => (
-        <li key={`${ref.repo}#${ref.number}`}>
-          <a
-            href={`https://github.com/${ref.repo}/issues/${ref.number}`}
-            target="_blank"
-            rel="noreferrer"
-            className="rounded-sb border border-line px-1.5 py-0.5 font-mono text-xs hover:bg-surface-2"
-          >
-            {ref.repo}#{ref.number}
-          </a>
-        </li>
-      ))}
-    </ul>
-  )
+  return <SessionRefs refs={refs} />
 }

@@ -107,6 +107,7 @@ func TestRemoteControlTypesTheFullCommandThenEnter(t *testing.T) {
 		t.Fatalf("result: %s", got)
 	}
 	want := []string{
+		"-S " + socket + " copy-mode -q -t %4",
 		"-S " + socket + " send-keys -t %4 -l -- /remote-control",
 		"-S " + socket + " send-keys -t %4 Enter",
 	}
@@ -132,13 +133,16 @@ func TestSubmitPastesTheTextFromABufferThenEnter(t *testing.T) {
 	if err := Submit(context.Background(), f, Pane{Socket: socket, ID: "%4"}, text); err != nil {
 		t.Fatal(err)
 	}
-	if len(f.calls) != 3 {
+	if len(f.calls) != 4 {
 		t.Fatalf("calls: %v", f.calls)
 	}
-	load, pasted, enter := f.calls[0], f.calls[1], f.calls[2]
+	leave, load, pasted, enter := f.calls[0], f.calls[1], f.calls[2], f.calls[3]
+	if strings.Join(leave, " ") != "-S "+socket+" copy-mode -q -t %4" {
+		t.Fatalf("copy mode: %v", leave)
+	}
 	buf := load[4]
-	if strings.Join(load, " ") != "-S "+socket+" load-buffer -b "+buf+" -" || f.stdin[0] != text {
-		t.Fatalf("load: %v %q", load, f.stdin[0])
+	if strings.Join(load, " ") != "-S "+socket+" load-buffer -b "+buf+" -" || f.stdin[1] != text {
+		t.Fatalf("load: %v %q", load, f.stdin[1])
 	}
 	if strings.Join(pasted, " ") != "-S "+socket+" paste-buffer -d -p -b "+buf+" -t %4" {
 		t.Fatalf("paste: %v", pasted)

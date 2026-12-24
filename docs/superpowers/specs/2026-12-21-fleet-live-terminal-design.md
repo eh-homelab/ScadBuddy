@@ -66,6 +66,8 @@ sessions from the browser." The owner chose the live relay (approach A in §3).
   that was active last (`window-size latest`, §4), as when a second terminal attaches on the
   machine. So typing in the browser can resize the window on the machine's own screen, and
   typing on the machine resizes it back.
+- tmux's prefix works for the session's window: panes, zoom, copy mode and paste. The wheel
+  scrolls back, and a drag copies to the clipboard (§7.4).
 - "History" shows the pane's scrollback read-only (§7.4).
 - On a touch screen, a key bar adds Esc, Ctrl (held for the next key), Tab, the arrows and
   paste.
@@ -140,17 +142,29 @@ never pass through the database and no new process needs a database secret.
   window, the same window object as in the person's own tmux session. So the browser sees
   and types into the session, and cannot reach the other windows of that tmux session (on
   spark-c9d9 the session `remote` holds other agents' windows).
-- fleetd sets `prefix None`, `prefix2 None` and `mouse off` on the viewer session. tmux key
-  sequences and the mouse menus do nothing from the browser, so it cannot switch windows or
-  open the tmux command prompt. Root-table bindings that the user's own `tmux.conf` adds
-  (`bind -n`) are global and still work; this is the user's own config, and the design
-  accepts it.
+- The viewer has tmux keys and a mouse of its own (changed 2026-12-23: the first version had
+  neither, and Ctrl+B and the wheel did nothing). fleetd sets `prefix None`, `prefix2 None`,
+  `mouse on` and `key-table fleet-view-keys-<prefix>` on it, where the prefix is the one the
+  work session has. That table and the one the prefix leads to hold only what acts on this
+  window: panes, layouts, zoom, copy mode, paste, the wheel, a drag and a double or triple
+  click (`internal/terminal/keys.go`). Every other key after the prefix answers one line that
+  says so, so the browser still cannot switch windows or sessions, or open the tmux command
+  prompt or menus. Key tables are the server's: these have names of their own, and the
+  person's tables and `tmux.conf` do not change. A root binding of that `tmux.conf`
+  (`bind -n`) does not work in the viewer.
+- A new pane is a shell on the machine. That gives the person nothing new: Claude Code runs a
+  shell command typed after `!`, in the same terminal.
 - If the session's pane shares its window with other panes, the browser sees the whole
   window. fleetd does not zoom the pane, because zoom is the window's state and would show
   on the machine too.
 - "History" asks fleetd, on the stream, for `capture-pane -p -e -S -<lines> -t <pane>`, and
-  the page shows the answer read-only with `session/ansi.ts`. It does not enter copy mode,
-  because copy mode is the pane's state and would show on the machine too.
+  the page shows the answer read-only with `session/ansi.ts`. It does not enter copy mode.
+- The wheel and the prefix with `[` do enter it. Copy mode is the pane's state, so it shows on
+  the machine too. fleetd leaves it before it types a send or `/remote-control` (`tmux.Submit`,
+  `TypeKeys`).
+- What a drag copies goes to the attached terminals as OSC 52. The page puts it on the
+  clipboard only when the person used that terminal in the last 3 seconds, and never answers a
+  request to read the clipboard.
 
 ### 7.5 Limits
 
@@ -177,8 +191,7 @@ shows.
 ## 10. Tests
 
 - fleetd: the viewer session against a real tmux on a private socket (`-L`): it holds only
-  the session's window, `prefix` and `mouse` are off on it and unchanged on the person's
-  session, it ends when the window closes, and leftovers are killed at start.
+  the session's window, its prefix, keys and mouse are its own and the person's do not change, it ends when the window closes, and leftovers are killed at start.
 - Core: the §6 gate (each refusal), the secret (once, only for its terminal, expiry), the
   relay with a fake fleetd, the forward between two core instances, the close when the
   setting goes off, and the audit rows.
