@@ -55,7 +55,7 @@ test('the chat fits a phone, on the fleet page and on a session page', async ({ 
 
 // #11673 — a session's messages open at the newest one, and a result opened there stays in view.
 test('a session page opens its messages at the newest one', async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 600 })
+  await page.setViewportSize({ width: 390, height: 480 })
   await page.goto('/fleet/sessions/c8b24e1d-2d5f-4b20-a63e-32f21dc29980')
   const pane = page.getByRole('region', { name: 'The session’s messages' })
   await expect(pane.getByRole('listitem').last()).toBeVisible()
