@@ -72,6 +72,25 @@ describe('useAgentChat', () => {
     expect(result.current.state.notice).toBeNull()
   })
 
+  it('binds the tab its page is in, and again when that page is reloaded into another (#11491)', () => {
+    const t = scripted()
+    const binds = () => t.sent.filter((m) => m.type === 'tab.bind').map((m) => m.tabId)
+    const { rerender } = renderHook(({ tab }: { tab: string | null }) => useAgentChat(t.factory, tab), {
+      initialProps: { tab: 'first' as string | null },
+    })
+    // Not before the connection is open: onOpen says it.
+    expect(binds()).toEqual([])
+    act(() => t.h().onOpen?.())
+    expect(binds()).toEqual(['first'])
+    // The page is gone while it reloads: the chat keeps its connection, and says nothing.
+    rerender({ tab: null })
+    rerender({ tab: 'second' })
+    expect(binds()).toEqual(['first', 'second'])
+    act(() => t.h().onClose?.())
+    act(() => t.h().onOpen?.())
+    expect(binds()).toEqual(['first', 'second', 'second'])
+  })
+
   it('re-attaches the open session when the socket comes back', () => {
     const t = scripted()
     const { result } = renderHook(() => useAgentChat(t.factory))

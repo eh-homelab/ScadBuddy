@@ -88,8 +88,11 @@ export interface AgentChat {
   patch: (patch: SessionPatch) => void
 }
 
-/** Binds a transport to the stream reducer. One transport per mount. */
-export function useAgentChat(factory: ChatTransportFactory): AgentChat {
+/**
+ * Binds a transport to the stream reducer. One transport per mount. `tabId` is the tab whose
+ * page the chat is about (`ChatPage`, chat/page.ts); null pairs its messages with none.
+ */
+export function useAgentChat(factory: ChatTransportFactory, tabId: string | null = TAB_ID): AgentChat {
   const [state, dispatch] = useReducer(chatReducer, initialChatState)
   const transport = useRef<ChatTransport | null>(null)
   // The reducer's view, for callbacks that must not re-create on every delta.
@@ -103,6 +106,13 @@ export function useAgentChat(factory: ChatTransportFactory): AgentChat {
   useEffect(() => {
     latest.current = state
   }, [state])
+  /** Read by onOpen, so that a change of tab does not make a new connection. */
+  const tab = useRef(tabId)
+  useEffect(() => {
+    tab.current = tabId
+    // #11491 — the page of a chat in its own window was reloaded, which is a new tab to the agent.
+    if (tabId !== null && live.current) transport.current?.send(clientMessage({ type: 'tab.bind', tabId }))
+  }, [tabId])
 
   useEffect(() => {
     const t = factory()
@@ -117,7 +127,7 @@ export function useAgentChat(factory: ChatTransportFactory): AgentChat {
         // onto the feed and double every reply.
         live.current = true
         // First, so the attach below and every message after it pair with this tab (#254).
-        t.send(clientMessage({ type: 'tab.bind', tabId: TAB_ID }))
+        if (tab.current !== null) t.send(clientMessage({ type: 'tab.bind', tabId: tab.current }))
         const active = latest.current.activeId
         if (active) {
           dispatch({ type: 'select', sessionId: active })

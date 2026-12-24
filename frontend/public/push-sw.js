@@ -192,7 +192,12 @@ self.addEventListener('notificationclick', (event) => {
         return
       }
       const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
-      const tab = windows.find((w) => new URL(w.url).origin === self.location.origin)
+      const tab = windows.find((w) => {
+        const url = new URL(w.url)
+        // Not the assistant's own window (#11491, src/components/assistant/popout.ts `POPOUT_PATH`):
+        // the page it came from takes the message, and brings that window forward itself.
+        return url.origin === self.location.origin && url.pathname !== '/assistant'
+      })
       if (href) {
         if (tab) {
           // The worker controls no page, so it cannot navigate one: the page itself goes there.

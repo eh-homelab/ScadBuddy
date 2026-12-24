@@ -756,6 +756,19 @@ Once the credential works, an **Assistant** button appears at the top right. It 
 **Ctrl+`** (Ctrl on macOS too) open the panel; **Esc** closes it. The assistant sees
 the page you are on, so "make the text bigger" on a model's page means that model.
 
+- **Make it wider or narrower**: drag the panel's left edge. From the keyboard, Tab to the
+  edge and press **Left** or **Right** (with Shift for bigger steps), **Home** for the
+  narrowest or **End** for the widest. Double-click the edge for the first width. This
+  browser remembers it. On a phone the panel covers the page and has one width.
+- **Pop out** (the arrow leaving a box, in the panel's top row) moves the chat to a window of its own, to size and
+  place as you like, with what you had typed or attached. It is still the chat of the page it came
+  from: the assistant sees that page as you move around in it, and its links open there.
+  The **Assistant** button brings the window forward. If the browser blocks it, allow
+  pop-ups for ScadBuddy.
+- **Pop in**, in that window, puts the chat back in the panel as it is. Closing the window
+  closes the chat; **Assistant** then opens it in the panel, with what you had typed.
+  Reload the page and the window stays. Close the page and the chat goes on
+  without it: the assistant can no longer see or use a page.
 - Type and press **Enter** (Shift+Enter for a new line). **Image** attaches up to four
   PNG, JPEG, GIF or WebP pictures; pasting or dropping them works too.
 - Type **/** at the start of a message to list the skills the assistant loads
