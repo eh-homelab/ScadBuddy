@@ -103,6 +103,10 @@ class Pulls:
         )
 
 
+#: A pull that takes no data type: what the body of a read of the usage rows alone names.
+NO_PULLS = Pulls(spools=False, weights=False, tags=False, presets=False)
+
+
 class PullReport(BaseModel):
     """What one pull did: how many SB spools it made, linked and changed, how many of
     those it made or linked still need a type, and how many it left alone because they
@@ -175,8 +179,10 @@ class PullInstanceChangedError(Exception):
 
 class PullStart(BaseModel):
     """``FilamentBbPull``'s input. ``pulls`` is None when no data type pulls: then only the
-    Home Assistant states are read (``ha``). ``reconcile`` sets the untagged trays right by
-    Bambuddy's assignments after the pull (the Schedule's pull, not an import). ``strict``
+    Home Assistant states (``ha``) and the usage rows (``usage``) are read. ``usage`` books
+    BB's usage rows whatever ``pulls`` takes (#11521); a pull of ``spools`` or ``weights``
+    books them without it. ``reconcile`` sets the untagged trays right by Bambuddy's
+    assignments after the pull (the Schedule's pull, not an import). ``strict``
     is a person's import: a Bambuddy refusal of the spool listing, or a Bambuddy URL changed
     since the start, comes back as `PullOutcome.error`, for the route to answer as the
     import answered before #6772; any other failure fails the activity.
@@ -194,6 +200,7 @@ class PullStart(BaseModel):
     instance: Instance
     pull_id: PullId
     pulls: Pulls | None
+    usage: bool = False
     ha: bool = False
     reconcile: bool = False
     strict: bool = False

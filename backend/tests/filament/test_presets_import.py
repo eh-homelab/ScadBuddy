@@ -190,7 +190,7 @@ async def test_the_pull_mirrors_whatever_the_direction_and_a_failed_mirror_chang
     pg_pool: PgPool,
 ) -> None:
     """The mirror (#7176) runs last on every pull, a skipped one included, so it sends with
-    ``filament_sync`` all ``sb_to_bb`` too; its failure changes no answer (#7244)."""
+    no ``filament_sync`` data type that pulls too; its failure changes no answer (#7244)."""
     mirrored: list[str] = []
 
     async def mirror() -> int:
@@ -204,7 +204,7 @@ async def test_the_pull_mirrors_whatever_the_direction_and_a_failed_mirror_chang
     f = _filament(pg_pool)
     ok = _Execute(PullOutcome(outcome="pulled"))
     nothing = lambda: FilamentSync(  # noqa: E731
-        spools="sb_to_bb", weights="sb_to_bb", tags="sb_to_bb", presets="sb_to_bb"
+        spools="off", weights="off", tags="sb_to_bb", presets="sb_to_bb"
     )
     assert await filament_pull_activity(f, lambda: SETTINGS, nothing, ok, None, mirror)() == (
         "skipped"

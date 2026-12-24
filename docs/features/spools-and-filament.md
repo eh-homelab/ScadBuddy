@@ -99,7 +99,8 @@ The spools and the ledger live in the `filament_*` tables, written by the API. T
 worker brings in Bambuddy's side:
 
 - `FilamentBbSync` pushes to Bambuddy;
-- `FilamentBbPull` reads from it;
+- `FilamentBbPull` reads from it, and books the grams Bambuddy counted for each print on
+  the linked spools, unless `filament_sync`'s `spools` and `weights` are both `off` (#11521);
 - `SensorNotifyPass` sends location-sensor alerts through Bambuddy every minute.
 
 On the API's `library` queue, `SpoolRefresh` runs on a Schedule. It refreshes the kept

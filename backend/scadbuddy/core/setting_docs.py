@@ -684,7 +684,8 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             " moves Bambuddy's weight readings, scale weighings, dryings and weight lock on"
             " spools ScadBuddy already tracks; a new spool still gets its first Bambuddy"
             " weight reading."
-            " Bambuddy's usage rows are booked while spools or weights pulls."
+            " The grams Bambuddy counts for each print are booked on the linked spools, in"
+            " any direction, unless spools and weights are both off."
             " Tags moves tag bindings; a new Bambuddy spool takes its tags whatever this says."
             " Presets moves Bambuddy's filament preset into a spool's presets; while it"
             " pulls, each pull also makes the presets your spools and types name by"
@@ -700,8 +701,9 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
         ),
         "spool_overlay_refresh_seconds": SettingDoc(
             "Pull from Bambuddy every",
-            "How often Bambuddy's spools are pulled, on a schedule of their own so a print"
-            " never waits on Bambuddy. Only while Filament sync's presets pulls, the pull"
+            "How often Bambuddy's spools are pulled and the grams it counted for each print"
+            " are booked, on a schedule of their own so a print never waits on Bambuddy."
+            " Only while Filament sync's presets pulls, the pull"
             " makes the presets your spools and types name by Bambuddy's id ScadBuddy's"
             " own; ScadBuddy keeps no"
             " copy of them and slices none of them. The same run"
