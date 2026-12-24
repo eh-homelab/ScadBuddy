@@ -1,0 +1,49 @@
+
+Running 6 tests using 2 workers
+
+  ✓  1 [chromium] › e2e/camera-live.spec.ts:166:3 › full screen and zoom on a camera (#11644) › the page keeps the wheel until the picture is zoomed, and full screen keeps the stream and the zoom (3.2s)
+  ✓  2 [chromium] › e2e/camera-live.spec.ts:129:3 › the live camera (#7330) › turning a printer's recording off in Settings takes its live view off its page (#8231) (3.6s)
+  ✓  3 [chromium] › e2e/camera-live.spec.ts:203:3 › full screen and zoom on a camera (#11644) › a History row's camera covers Bambuddy's frame, above the rows around it, and zooms there (2.7s)
+  ✓  5 [chromium] › e2e/video-controls.spec.ts:70:1 › a timelapse plays from its file and ends with Play (3.1s)
+  ✘  4 [chromium] › e2e/video-controls.spec.ts:27:1 › a recording plays, seeks, changes speed and keeps its place in full screen (6.8s)
+  ✓  6 [chromium] › e2e/video-controls.spec.ts:89:3 › on a phone › the controls fit and are big enough for a finger (1.7s)
+
+
+  1) [chromium] › e2e/video-controls.spec.ts:27:1 › a recording plays, seeks, changes speed and keeps its place in full screen 
+
+    Error: expect(locator).toContainText(expected) failed
+
+    Locator: getByTestId('recorded-player').getByTestId('video-time')
+    Expected substring: "/ 0:16"
+    Received string:    "0:04 / 0:15"
+    Timeout: 5000ms
+
+    Call log:
+      - Expect "toContainText" getByTestId('recorded-player').getByTestId('video-time') with timeout 5000ms
+      - waiting for getByTestId('recorded-player').getByTestId('video-time')
+        6 × locator resolved to <span data-testid="video-time" class="sb-num shrink-0 text-xs text-muted-foreground tabular-nums">…</span>
+          - unexpected value "0:00 / 0:15"
+        2 × locator resolved to <span data-testid="video-time" class="sb-num shrink-0 text-xs text-muted-foreground tabular-nums">…</span>
+          - unexpected value "0:01 / 0:15"
+        2 × locator resolved to <span data-testid="video-time" class="sb-num shrink-0 text-xs text-muted-foreground tabular-nums">…</span>
+          - unexpected value "0:02 / 0:15"
+        2 × locator resolved to <span data-testid="video-time" class="sb-num shrink-0 text-xs text-muted-foreground tabular-nums">…</span>
+          - unexpected value "0:03 / 0:15"
+        2 × locator resolved to <span data-testid="video-time" class="sb-num shrink-0 text-xs text-muted-foreground tabular-nums">…</span>
+          - unexpected value "0:04 / 0:15"
+
+
+      29 |   const player = page.getByTestId('recorded-player')
+      30 |   await expect(player).toHaveAttribute('data-state', 'playing')
+    > 31 |   await expect(player.getByTestId('video-time')).toContainText('/ 0:16')
+         |                                                  ^
+      32 |   await expect(player.getByTestId('recorded-clock')).toBeVisible()
+      33 |
+      34 |   await player.getByRole('button', { name: 'Pause' }).click()
+        at /home/runner/work/ScadBuddy/ScadBuddy/frontend/e2e/video-controls.spec.ts:31:50
+
+    Error Context: test-results/video-controls-a-recording-17d7b-ps-its-place-in-full-screen-chromium/error-context.md
+
+  1 failed
+    [chromium] › e2e/video-controls.spec.ts:27:1 › a recording plays, seeks, changes speed and keeps its place in full screen 
+  5 passed (11.5s)
