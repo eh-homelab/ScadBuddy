@@ -483,7 +483,12 @@ same way, `vite.config.ts`).
   ended. `components/fleet/RefreshControl.tsx` ("Refresh", on the session page for each host, live or
   ended) asks the machine to send the session's missing files. `components/fleet/PushNote.tsx` says
   whether the files of an archived or refreshed session are in ScadBuddy or may be only on its
-  machine (#11410, `pushState`). A 404 hides the section (an older core). Mocks
+  machine (#11410, `pushState`). A 404 hides the section (an older core).
+  Both lists have a checkbox on each row and one for all shown (`components/fleet/SelectRow.tsx`), and
+  `components/fleet/BulkBar.tsx` (#11536) refreshes, continues, types into (`USER_ONLY`) or archives the ticked rows in view.
+  `components/fleet/bulk.ts` holds which rows an action reaches, by the rules of its row button, and why it skips the
+  others (`planBulk`), and sends the row button's own request for each session, `BULK_AT_ONCE` at a time; there is no bulk
+  route. A new row action's rule belongs in both places. The page holds the ended read (`useEndedSessions.ts`) for it. Mocks
   `src/mocks/features/fleetArchive.ts` (`endFleetSession`, `runAgain`, `answerPush`, `latePush`,
   `refuseEndedSessions`).
   The Chat (#9465, `components/fleet/FleetChat.tsx`, `chatText.ts`) reads `/fleet/api/channels` and
