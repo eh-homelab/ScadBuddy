@@ -169,7 +169,7 @@ With the switch on, the mesh checks judge the repaired mesh (#10191,
 carries the choice, and `api/analyzers.py` `analysis_context` gives the analyzers the
 geometry of the repaired copy that `check_repair` keeps, measured as the stored file is
 (an output's by `render/geometry.py` `analyze_3mf`; a library file's by its own reader
-within the request's read budget, `bambuddy/library_view.py` `plate_analysis`) and kept
+within the request's read budget, `render/view_child.py` `plate_analysis`) and kept
 in the process by the repaired bytes' hash. The stored file's analysis is not written over. The report says which mesh it
 judged (`AnalysisReport.mesh`): `as_found`, `repaired` (also for a file in which the
 repair found nothing to change), `not_repaired` when the repair did not run on the file
@@ -324,7 +324,7 @@ build item's move (`render/geometry.py` `analyze_3mf`, `_placed`). The plate's p
 mesh (`GET /outputs/{id}/preview.glb?plate=N`, and a library file's `?plate=N`) is placed
 where the file puts the plate, build item move included, and turned Y up
 (`render/glb.py` `Z_UP_TO_Y_UP`: x, y, z go to x, z, −y). Measured on 2026-12-19 with
-`analyze_3mf` and `bambuddy/library_view.py` `plate_glb` over
+`analyze_3mf` and `render/view_child.py` `glb_of` over
 `test-fixtures/plate-document/arrange-output.3mf`: plate 1's analysis box is
 (0, 0, 0)–(50, 20, 5), its build items move it by (103, 118, 0), and its GLB's bounds are
 (103, 0, −138)–(153, 5, −118); plate 2 moves by (420.2, 123, 0), and the single plate of
@@ -512,9 +512,33 @@ a processor of its own. On the development machine the event loop's longest gap 
 prod logged (`core.loop_watch`) are not reproduced here; prod after this change is
 not measured.
 
-Still in threads of the API's process: a library file's mesh analysis, and an
-output's mesh analysis on a miss of `GET /outputs/{id}/geometry`, of an order's
-estimate, and where the process has no analyser (`render/analyser.py`).
+Still in threads of the API's process: an output's mesh analysis on a miss of
+`GET /outputs/{id}/geometry`, of an order's estimate, and where the process has no
+analyser (`render/analyser.py`).
+
+### A plate's preview, and a library file's mesh analysis, are made in a child process
+
+The API makes a plate's preview GLB (a library file's, and one plate of an output or a
+job) and a library file's mesh analysis in a child process of its own
+(`render/view_child.py` `ViewChildren`, set in `slicing/component.py` `_run` with the
+layouts, #11650), for a 3MF over `THREAD_VIEW_BYTES`. One child of each kind runs at a
+time in one process. Its memory is limited to a share of the container's
+(`MEMORY_SHARE`) and so is its processor time (`CHILD_CPU_S`): a file past either is
+refused, and the API's process goes on. Requests for the same plate of the same bytes
+share the one that is being made (`bambuddy/library_view.py` `_shared`), and a request
+that is closed does not end it. A run of the checks waits for a library file's analysis
+as for an output's, then answers `geometry_pending`. An analysis that fails after that
+answers its refusal to the runs of the next ten minutes (`REFUSAL_HOLD_S`), so no poll
+reads the file again; another read budget is another analysis.
+
+Before, each request parsed the file in a thread. On 2026-12-24 in prod one 29.7 MB
+library file, asked for again and again by an open print dialog, took up to four such
+reads at once in each API process: the event loop stopped 124 times for 3 to 35 s, each
+container went from 0.45 GB to its 4Gi limit, and all three were restarted within three
+minutes. Measured on 2026-12-24 (a Linux container, Python 3.12, a made-up 3MF of 1.4
+million triangles, 12.6 MB): eight asks for its preview at once made one child, which
+answered all of them in 10.7 s; the longest stop of the event loop was 14 ms, and the
+process stayed at 247 MB while its analysis' child peaked at 1.1 GB.
 
 ### What a check derives from the file is kept by its sha256
 

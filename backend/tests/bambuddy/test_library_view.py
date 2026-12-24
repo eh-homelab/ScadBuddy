@@ -3,6 +3,7 @@ path fetches, as an output's are read from its own."""
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import io
 import os
@@ -24,11 +25,14 @@ from scadbuddy.bambuddy.library_view import (
     library_preview,
 )
 from scadbuddy.bambuddy.print_source import ReadOutOfMemoryError
+from scadbuddy.render import view_child
 from scadbuddy.render.bambu3mf import write_bambu_3mf
 from scadbuddy.render.geometry import NoSuchPlateError
 from scadbuddy.render.glb import read_glb
 from scadbuddy.render.objects3mf import PlateRead
+from scadbuddy.render.read_budget import ReadBudget
 from scadbuddy.render.split import ColourPart
+from scadbuddy.render.view_child import ViewChildren, use_view_children
 from scadbuddy.store.download_cache import DownloadCache
 from tests.bambuddy.conftest import BASE_URL
 
@@ -109,6 +113,7 @@ async def test_a_library_files_geometry_is_measured_per_plate(
     download = library_file(7, two_colour_3mf(tmp_path))
     cache = tmp_path / "cache"
     analysis = await library_geometry(bambuddy, cache, 7, 1)
+    assert analysis is not None
     assert (analysis.plate, analysis.plates) == (1, 1)
     assert [part.colour for part in analysis.parts] == ["#FF0000", "#0000FF"]
     assert (await library_geometry(bambuddy, cache, 7, 1)) == analysis
@@ -125,6 +130,7 @@ async def test_an_stl_is_viewed_as_the_print_path_wraps_it(
     _box(30, 20, 10).export(buffer, file_type="stl")
     library_file(8, buffer.getvalue(), file_type="stl")
     analysis = await library_geometry(bambuddy, tmp_path, 8, 1)
+    assert analysis is not None
     assert [part.colour for part in analysis.parts] == ["#FFFFFF"]
 
 
@@ -230,15 +236,15 @@ def _out_of_memory(*_: object, **__: object) -> object:
 
 
 @pytest.mark.parametrize("step", ["read_plate_parts", "write_glb"])
-def test_a_plate_glb_out_of_memory_is_a_read_out_of_memory_error(
+async def test_a_plate_glb_out_of_memory_is_a_read_out_of_memory_error(
     monkeypatch: pytest.MonkeyPatch, step: str
 ) -> None:
     """#2767: plate_glb maps a MemoryError itself, so no route has to (an output's plate,
     a job's): reading the plate, or writing its GLB."""
-    monkeypatch.setattr(library_view, "read_plate_parts", lambda *_: PlateRead([], 1))
-    monkeypatch.setattr(library_view, step, _out_of_memory)
+    monkeypatch.setattr(view_child, "read_plate_parts", lambda *_: PlateRead([], 1))
+    monkeypatch.setattr(view_child, step, _out_of_memory)
     with pytest.raises(ReadOutOfMemoryError):
-        library_view.plate_glb(b"", 1)
+        await library_view.plate_glb(b"", 1)
 
 
 @respx.mock
@@ -262,7 +268,7 @@ async def test_running_out_of_memory_is_refused_as_such_and_never_cached(
     it, and nothing is cached: the next read, with memory to spare, answers."""
     download = library_file(7, two_colour_3mf(tmp_path))
     cache = tmp_path / "cache"
-    monkeypatch.setattr(library_view, step, _out_of_memory)
+    monkeypatch.setattr(view_child, step, _out_of_memory)
     with pytest.raises(NotViewableError, match="ran out of memory") as refused:
         await read(bambuddy, cache, 7, 1)
     assert "SCADBUDDY_READ_MAX_TRIANGLES" in str(refused.value)
@@ -274,6 +280,154 @@ async def test_running_out_of_memory_is_refused_as_such_and_never_cached(
     monkeypatch.undo()
     assert await read(bambuddy, cache, 7, 1)
     assert download.call_count == 2
+
+
+# --- #11650: a view is made once, and in a child process for a file that is not small ---
+
+
+@pytest.fixture
+def children(monkeypatch: pytest.MonkeyPatch) -> Iterator[ViewChildren]:
+    """This process's view children, used for a file of any size."""
+    monkeypatch.setattr(view_child, "THREAD_VIEW_BYTES", 0)
+    made = ViewChildren()
+    before = use_view_children(made)
+    yield made
+    use_view_children(before)
+    made.close()
+
+
+@respx.mock
+async def test_a_view_made_in_a_child_is_the_one_a_thread_makes(
+    bambuddy: BambuddyClient, tmp_path: Path, children: ViewChildren
+) -> None:
+    content = two_colour_3mf(tmp_path)
+    library_file(7, content)
+    glb = await library_preview(bambuddy, tmp_path / "cache", 7)
+    measured = await library_geometry(bambuddy, tmp_path / "cache", 7)
+    assert children.started == 2
+    assert glb == view_child.view_of("glb", content, 1, None)
+    assert measured == view_child.view_of("analysis", content, 1, None)
+    # Kept: a later caller starts none.
+    assert await library_preview(bambuddy, tmp_path / "cache", 7) == glb
+    assert await library_geometry(bambuddy, tmp_path / "cache", 7) == measured
+    assert children.started == 2
+
+
+@respx.mock
+async def test_a_childs_refusal_is_the_files_own(
+    bambuddy: BambuddyClient, tmp_path: Path, children: ViewChildren
+) -> None:
+    library_file(7, two_colour_3mf(tmp_path))
+    library_file(8, b"not a zip")
+    with pytest.raises(NoSuchPlateError, match="no plate 4; the 3MF has 1"):
+        await library_preview(bambuddy, tmp_path / "cache", 7, 4)
+    with pytest.raises(NotViewableError):
+        await library_preview(bambuddy, tmp_path / "cache", 8)
+
+
+@respx.mock
+async def test_callers_at_once_share_one_read(
+    bambuddy: BambuddyClient, tmp_path: Path, children: ViewChildren
+) -> None:
+    """A print dialog that asks again and again for a file still being read starts
+    nothing more, whichever of its requests ends first."""
+    content = two_colour_3mf(tmp_path)
+    library_file(7, content)
+    cache = tmp_path / "cache"
+    first = asyncio.create_task(library_preview(bambuddy, cache, 7))
+    while not children.started:
+        await asyncio.sleep(0.01)
+    later = [asyncio.create_task(library_preview(bambuddy, cache, 7)) for _ in range(5)]
+    await asyncio.sleep(0)
+    first.cancel()
+    answers = await asyncio.gather(*later)
+    assert len(set(answers)) == 1
+    plates = [library_view.plate_glb(content, 1) for _ in range(4)]
+    assert set(await asyncio.gather(*plates)) == set(answers)
+    assert children.started == 2
+
+
+@respx.mock
+async def test_a_measurement_that_takes_long_runs_on_for_a_later_call(
+    bambuddy: BambuddyClient, tmp_path: Path, children: ViewChildren
+) -> None:
+    library_file(7, two_colour_3mf(tmp_path))
+    cache = tmp_path / "cache"
+    assert await library_geometry(bambuddy, cache, 7, wait=0.01) is None
+    assert await library_geometry(bambuddy, cache, 7, wait=0.01) is None
+    assert (await library_geometry(bambuddy, cache, 7, wait=60)) is not None
+    assert children.started == 1
+
+
+@respx.mock
+async def test_a_refusal_after_the_wait_is_there_for_the_next_call(
+    bambuddy: BambuddyClient,
+    tmp_path: Path,
+    children: ViewChildren,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A caller that was told the analysis is pending asks again. Its file's refusal is
+    then the answer, and no poll reads the file again, until the refusal's time is over."""
+    download = library_file(8, b"not a zip")
+    cache = tmp_path / "cache"
+    assert await library_geometry(bambuddy, cache, 8, wait=0.01) is None
+    while library_view._MAKING:
+        await asyncio.sleep(0.01)
+    for _ in range(3):
+        with pytest.raises(NotViewableError):
+            await library_geometry(bambuddy, cache, 8, wait=0.01)
+    assert children.started == 1
+    assert download.call_count == 1
+    # Another budget is another read, and a refusal whose time is over is no answer.
+    monkeypatch.setattr(library_view, "REFUSAL_HOLD_S", 0.0)
+    for started in (2, 3):
+        asked = library_geometry(bambuddy, cache, 8, budget=ReadBudget(), wait=0.01)
+        assert await asked is None
+        while library_view._MAKING:
+            await asyncio.sleep(0.01)
+        assert children.started == started
+
+
+@respx.mock
+async def test_a_child_stopped_before_it_answers_refuses_the_file(
+    bambuddy: BambuddyClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(view_child, "THREAD_VIEW_BYTES", 0)
+    library_file(7, two_colour_3mf(tmp_path))
+    stopped = ViewChildren(wall=0.0)
+    before = use_view_children(stopped)
+    try:
+        with pytest.raises(NotViewableError, match="more time or memory than this server"):
+            await library_preview(bambuddy, tmp_path / "cache", 7)
+    finally:
+        use_view_children(before)
+        stopped.close()
+
+
+@respx.mock
+async def test_a_child_past_its_memory_refuses_the_file_and_the_process_lives(
+    bambuddy: BambuddyClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(view_child, "THREAD_VIEW_BYTES", 0)
+    library_file(7, two_colour_3mf(tmp_path))
+    # Less than the interpreter's own imports take, so the first allocation fails.
+    small = ViewChildren(memory=lambda _kind: 1024 * 1024)
+    before = use_view_children(small)
+    try:
+        with pytest.raises(NotViewableError, match="memory"):
+            await library_preview(bambuddy, tmp_path / "cache", 7)
+    finally:
+        use_view_children(before)
+        small.close()
+
+
+def test_a_childs_memory_is_a_share_of_the_containers(tmp_path: Path) -> None:
+    limit = tmp_path / "memory.max"
+    limit.write_text("4294967296\n")
+    assert view_child.memory_limit("glb", limit) == int(4294967296 * 0.3)
+    limit.write_text("max\n")
+    assert view_child.memory_limit("glb", limit) is None
+    assert view_child.memory_limit("glb", tmp_path / "none") is None
 
 
 # --- #2788: the download itself, shared by every read and every process ---------------
@@ -450,6 +604,7 @@ async def test_bytes_planted_under_a_files_hash_are_never_read(
     sha = hashlib.sha256(content).hexdigest()
     downloads.path(sha).write_bytes(content[:-10])
     analysis = await library_geometry(bambuddy, tmp_path / "a", 7, 1, downloads=downloads)
+    assert analysis is not None
     assert [part.colour for part in analysis.parts] == ["#FF0000", "#0000FF"]
     assert download.call_count == 1
     assert downloads.path(sha).read_bytes() == content
@@ -466,5 +621,6 @@ async def test_a_download_cache_that_cannot_be_used_never_fails_the_read(
     (tmp_path / "shared").write_bytes(b"not a directory")
     downloads = DownloadCache(tmp_path / "shared", max_bytes=1 << 30)
     analysis = await library_geometry(bambuddy, tmp_path / "a", 7, 1, downloads=downloads)
+    assert analysis is not None
     assert [part.colour for part in analysis.parts] == ["#FF0000", "#0000FF"]
     assert download.call_count == 1
