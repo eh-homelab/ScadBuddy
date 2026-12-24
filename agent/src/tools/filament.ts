@@ -1399,7 +1399,7 @@ const tools: Tool[] = [
       'A restore of a spool whose place is a dry box that another spool holds is a 409 `box_full` naming that spool ' +
       '(`occupant_id`) and restores nothing; tell the user. ' +
       '`archived: false` with `undo: true` takes an archive back when the user says it was a mistake: the spool has the ' +
-      'grams it had, and its waste, its tag and the shopping item it added are as before the archive. It works only while ' +
+      'grams it had, and its waste, its tag and the shopping item it added are as before the archive (the item stays when the spool is still empty). It works only while ' +
       'nothing else is booked on the spool (409 `undo_stale`); a plain restore keeps 0 g. ' +
       'Only what the user says. Writes ScadBuddy; with tag sync on (filament_sync.tags), ' +
       "the archived spool's tag is then cleared in Bambuddy.",
