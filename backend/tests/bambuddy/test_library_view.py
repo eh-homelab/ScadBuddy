@@ -7,6 +7,8 @@ import asyncio
 import hashlib
 import io
 import os
+import subprocess
+import sys
 import time
 from collections.abc import Awaitable, Callable, Iterator
 from pathlib import Path
@@ -419,6 +421,23 @@ async def test_a_child_past_its_memory_refuses_the_file_and_the_process_lives(
     finally:
         use_view_children(before)
         small.close()
+
+
+def test_a_child_loads_numpy_with_one_thread() -> None:
+    """OpenBLAS reserves some 41 MB for a thread of every core, all of it counted against
+    the child's memory limit (#11650). It reads the setting when numpy loads, so the
+    child's first module must not load it, nor may its arguments' modules."""
+    code = """
+import sys
+from scadbuddy.render import read_budget, view_start
+assert "numpy" not in sys.modules, "numpy is loaded before its threads are set"
+view_start.one_thread()
+import scadbuddy.render.view_child
+from pathlib import Path
+print(len(list(Path("/proc/self/task").iterdir())))
+"""
+    ran = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert ran.stdout.split() == ["1"]
 
 
 def test_a_childs_memory_is_a_share_of_the_containers(tmp_path: Path) -> None:

@@ -547,6 +547,15 @@ million triangles, 12.6 MB): eight asks for its preview at once made one child, 
 answered all of them in 10.7 s; the longest stop of the event loop was 14 ms, and the
 process stayed at 247 MB while its analysis' child peaked at 1.1 GB.
 
+The child loads numpy with one thread (`render/view_start.py`). Its limit counts reserved
+memory, and OpenBLAS reserves about 41 MB for a thread of every core, which on prod's
+16-core nodes was half of a preview's share. On 2026-12-24 the live preview of a painted
+library file of 1,852,034 triangles was refused for want of memory. A made-up file of the
+same size and painting, made in a child on a 4-core machine: refused at a limit of 737 MB
+before (that node's share less its idle threads), made at the same limit after. A face
+painted whole keeps the part's own corners (`render/split.py` `painted_pieces`), which
+took splitting that painting from 1,001 MB to 663 MB.
+
 ### What a check derives from the file is kept by its sha256
 
 A check and a run of the checks ask the same things of one file: who laid it out
