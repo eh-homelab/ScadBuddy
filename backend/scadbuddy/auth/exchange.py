@@ -471,9 +471,10 @@ class BootstrapVerifier:
     and its credential is bound to it (`service_credentials.py` ``issue``). A per-machine
     secret passes only while its file is still there (one stat per exchange), and every
     start and auth sweep revokes the bootstrap credentials of a machine with no file, or
-    that name no machine (``revoke_machines_without_proof``). Python's ``resolve`` refuses such a credential
-    at once too (``has_machine``), and revokes it. Those two revoke checks read the file
-    alone, never what this replica read at start, so a replica started before a machine's
+    that name no machine (``revoke_machines_without_proof``). Python's ``resolve``
+    refuses such a credential at once too (``has_machine``), and revokes it. Those two
+    revoke checks read the file alone, never what this replica read at start, so a
+    replica started before a machine's
     file never revokes that machine during a rollout; core's ``auth.Resolver.HasProof`` is
     the same rule. A file whose suffix names no machine is skipped with a warning.
 

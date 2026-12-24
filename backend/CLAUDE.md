@@ -1593,9 +1593,10 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   …/changes`, the stream of events whose kind starts with `fleet.` (an `OpaqueEvent`, its frame
   data the stored payload) with a budget of its own (`FLEET_STREAMS_MAX`); the `fleet` area's
   routes are core's (Go). Test: `tests/api/test_crud_fleet_changes.py`. The session registry
-  (#7985): the `fleet-rotator` CRUD caller (scope `crud.fleet-rotator`, area `fleet`; no
-  ServiceAccount, its proof is one bootstrap secret per machine, `fleet-rotator.<machine>`,
-  `auth/exchange.py` `PER_MACHINE_CALLERS`) and `*_fleet_session_registry.sql`
+  (#7985): the `fleet-rotator` CRUD caller (scope `crud.fleet-rotator`, area `fleet`; its
+  proof is one bootstrap secret per machine, `fleet-rotator.<machine>`,
+  `auth/exchange.py` `PER_MACHINE_CALLERS`, or for the in-cluster GitHub secret worker (#8194) the
+  ServiceAccount `scadbuddy-fleet-rotator`, whose credential names no machine) and `*_fleet_session_registry.sql`
   (`fleet_machines`, `fleet_session_hosts`); its routes are core's. Its credential names the
   machine whose file matched (`service_credentials.machine`); a machine whose file is gone is
   refused at the exchange and, with its live credentials, at `resolve`, which revokes them
@@ -1603,7 +1604,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   the replica read at start, so a rollout never revokes a new machine's credentials), and
   core's resolver does the same over the same
   `SCADBUDDY_SERVICE_BOOTSTRAP_DIR` (#8172; unset, core refuses them all); `main.py` `_rotate_service_credentials` (every start and
-  auth sweep) revokes the rest (`revoke_machines_without_proof`). A `fleet-rotator.*` file
+  auth sweep) revokes the rest (`revoke_machines_without_proof`: bootstrap credentials alone, never the
+  secret worker's). A `fleet-rotator.*` file
   whose suffix names no machine is skipped with a warning. `fleetd` sends a personal access
   token of scope `fleet` (#8041; `auth/personal_tokens.py` `TokenScope`, migration
   `20261127T2101Z_fleet_token_scope.sql`), which core's two rotator `PUT`s take beside the proofs (not `POST /virtual-messages`, which stays service-only)
