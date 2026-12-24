@@ -3028,7 +3028,7 @@ describe('PrintPicker · Reslice (#4433)', () => {
     await loaded()
     // The first slice of the settled choices has landed.
     await screen.findByTestId('slice-time', {}, { timeout: 8000 })
-    const button = screen.getByRole('button', { name: 'Reslice' })
+    const button = screen.getByRole('button', { name: 'Slice again' })
     await waitFor(() => expect(button).toBeEnabled())
     expect(starts.urls).toHaveLength(1)
     expect(new URL(starts.urls[0] ?? '').searchParams.get('fresh')).toBeNull()
@@ -3037,14 +3037,77 @@ describe('PrintPicker · Reslice (#4433)', () => {
       await user.click(button)
       await waitFor(() => expect(starts.urls).toHaveLength(2))
       expect(new URL(starts.urls[1] ?? '').searchParams.get('fresh')).toBe('true')
-      await waitFor(() => expect(screen.getByRole('button', { name: 'Reslice' })).toBeDisabled())
-      expect(screen.getByRole('button', { name: 'Reslice' })).toHaveAttribute('aria-busy', 'true')
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Slice again' })).toBeDisabled())
+      expect(screen.getByRole('button', { name: 'Slice again' })).toHaveAttribute('aria-busy', 'true')
     } finally {
       release()
     }
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Reslice' })).toBeEnabled(), { timeout: 8000 })
-    expect(screen.getByRole('button', { name: 'Reslice' })).toHaveAttribute('aria-busy', 'false')
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Slice again' })).toBeEnabled(), { timeout: 8000 })
+    expect(screen.getByRole('button', { name: 'Slice again' })).toHaveAttribute('aria-busy', 'false')
   }, 20000)
+})
+
+describe('PrintPicker · a slice for each choice of filaments (#11630)', () => {
+  const spoolOf = (body: Record<string, unknown> | undefined, slot: number) =>
+    (body?.filament_plan as { slots: { slot_id: number; spool_id: number }[] } | undefined)?.slots.find(
+      (entry) => entry.slot_id === slot,
+    )?.spool_id
+
+  it('slices again when a filament is picked, and says so from the click on', async () => {
+    const slices = watch('POST', '/preview-slice')
+    const { user } = renderPicker()
+    await loaded()
+    await screen.findByTestId('slice-time', {}, { timeout: 8000 })
+    expect(spoolOf(slices.bodies.at(-1), 2)).toBe(27)
+
+    await user.click(screen.getByTestId('change-slot-2'))
+    await user.click(within(screen.getByTestId('filament-slot-2')).getByTestId('spool-22'))
+
+    expect(screen.getByTestId('slice-status')).toHaveTextContent('Checking your choices…')
+    await waitFor(() => expect(spoolOf(slices.bodies.at(-1), 2)).toBe(22), { timeout: 8000 })
+    await waitFor(() => expect(screen.queryByTestId('slice-status')).toBeNull(), { timeout: 8000 })
+    expect(screen.getByRole('button', { name: 'Slice again' })).toBeEnabled()
+  }, 30_000)
+
+  it('slices while the check refuses only the start, and still holds Print', async () => {
+    const slices = watch('POST', '/preview-slice')
+    const refusal = 'H3C has an unknown spool in AMS-A slot 2: link it on the Filament page first.'
+    server.use(
+      http.post('/api/v1/print/outputs/:id/check', () =>
+        HttpResponse.json({ errors: [refusal], start_errors: [refusal], warnings: [] }),
+      ),
+    )
+    renderPicker()
+    await loaded()
+
+    expect(await screen.findByTestId('print-verdict-error')).toHaveTextContent(refusal)
+    await waitFor(() => expect(slices.bodies.length).toBeGreaterThan(0), { timeout: 5000 })
+    await screen.findByTestId('slice-time', {}, { timeout: 8000 })
+    expect(screen.queryByTestId('slice-held')).toBeNull()
+    expect(screen.getByTestId('run-print')).toBeDisabled()
+  }, 20_000)
+
+  it('says why nothing is sliced, and slices once "Check and slice" finds it settled', async () => {
+    const slices = watch('POST', '/preview-slice')
+    const refusal = "Generic PLA has no slicer preset for a 0.4 mm nozzle. Pick one under Advanced."
+    let refused = true
+    server.use(
+      http.post('/api/v1/print/outputs/:id/check', () =>
+        HttpResponse.json({ errors: refused ? [refusal] : [], start_errors: [], warnings: [] }),
+      ),
+    )
+    const { user } = renderPicker()
+    await loaded()
+
+    expect(await screen.findByTestId('slice-held')).toHaveTextContent(`Not sliced yet. ${refusal}`)
+    expect(slices.bodies).toHaveLength(0)
+
+    refused = false
+    await user.click(screen.getByRole('button', { name: 'Check and slice' }))
+    await waitFor(() => expect(slices.bodies.length).toBeGreaterThan(0), { timeout: 5000 })
+    await screen.findByTestId('slice-time', {}, { timeout: 8000 })
+    expect(screen.queryByTestId('slice-held')).toBeNull()
+  }, 20_000)
 })
 
 describe('PrintPicker · departures of a stale slice (#2702 review)', () => {
@@ -6146,7 +6209,7 @@ describe('PrintPicker · a sliced library file (#2671)', () => {
     await waitFor(() => expect(screen.getByTestId('run-print')).toBeEnabled())
     expect(previews.urls).toEqual([])
     // #4433: a sliced file is never sliced again, so the pane offers no Reslice.
-    expect(screen.queryByRole('button', { name: 'Reslice' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Slice again' })).toBeNull()
   })
 
   // #9476 — Quote is held for a sliced file, and the footer says why.

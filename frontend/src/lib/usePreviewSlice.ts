@@ -72,6 +72,8 @@ export interface PreviewSliceState {
    * stays, marked stale, until the new one lands.
    */
   reslice: () => void
+  /** The choices to slice have not settled yet (#11630): their slice starts by itself. */
+  settling: boolean
   /** Whether `reslice` can start: there are choices, they have settled and nothing slices. */
   canReslice: boolean
   /** A slice that `reslice` started is under way. */
@@ -292,6 +294,7 @@ export function usePreviewSlice(source: PrintSource | undefined, request: PrintR
     layoutFailure: layoutFailure !== null && layoutFailure.source === own ? { reason: layoutFailure.reason, text: layoutFailure.text } : null,
     warnings,
     reslice,
+    settling: wanted !== null && wanted !== key,
     canReslice: wanted !== null && wanted === key && !slicing && source !== undefined,
     reslicing: reslicing && slicing && wanted !== null,
   }

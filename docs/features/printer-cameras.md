@@ -640,12 +640,12 @@ as an H.264 MP4. Bambuddy and the printer's own timelapse take no part in it.
 - **The built-in flow `print-timelapse`** (`camera/builtin_flows.py`, spec §6.4a) runs on
   `print.video.produced` and calls the agent tool `print_timelapse_make`, which is that
   route. It is registered as `print-video` is, while `camera_builtin_flows` is on.
-- **How many at once** (#11607). A timelapse is the one camera job that encodes video; a
+- **How many at once** (#11607). A timelapse encodes video; a
   print's MP4 is copied. `camera_timelapses_at_once` (Settings › Printing, 3 by default, 1 to
   16) bounds how many run at once over all the recorders. The plan step takes the turn under
   one advisory lock: with that many `running`, it refuses `no_turn`, the timelapse stays
   `pending`, and Temporal asks again every 15 seconds, for up to 7 days. The wait is not in
-  the make's 6 hours. A `running` row whose workflow is over (terminated by hand) holds no
+  the make's time. A `running` row whose workflow is over (terminated by hand) holds no
   turn. Each recorder also makes one at a time (`camera/activities.py`
   `TIMELAPSES_AT_ONCE`), so a number above the count of recorders adds nothing.
 - **The steps.** `print_timelapse_plan` moves the run from `pending` to `running` (only a
@@ -654,9 +654,12 @@ as an H.264 MP4. Bambuddy and the printer's own timelapse take no part in it.
   it, and starts the recorders' activity `camera_timelapse` (`camera/activities.py`, sealed
   as `camera_export` is, `presign_seal.py` `TIMELAPSE`). The recorder makes the file and
   answers a presigned GET of it. `camera_timelapse` has one attempt, since a retry would repeat
-  a sealed request past its skew; the make tries again with a fresh one, up to 7 times over
-  about 25 minutes of waits, so a rollout of the recorders does not fail it (#11627). Core
-  reads the file, checks its SHA-256, keeps it as the
+  a sealed request past its skew; the make tries again with a fresh one. A stop of core or of
+  a recorder does not fail a timelapse: the make is tried again until the end of its time
+  (`timelapse.go` `makeWait`). It fails when a recorder says `recorderTries` times, with
+  `refusalPause` between them, that it cannot make the file (#11627, #11656). The recorder signs each segment's URL when it reads it and tries a failed
+  read again (`timelapse.py` `READ_RETRY_S`), since a print of hundreds of layers takes hours
+  and thousands of reads. Core reads the file, checks its SHA-256, keeps it as the
   blob `attachment-<sha256>` and records it on the recording's row (`timelapse_sha256`,
   `timelapse_bytes`, `timelapse_frames`, `timelapse_parked`, `timelapse_filename`).
   `print_timelapse_attach` (Python, `camera/timelapse_attach.py`) makes it the recording's

@@ -100,7 +100,7 @@ async def gather_context(
     geometry_wait: float | None = None,
     stack: AsyncExitStack,
 ) -> AnalysisContext:
-    """``geometry_wait`` is how long an output's mesh analysis is waited for, in seconds
+    """``geometry_wait`` is how long the mesh analysis is waited for, in seconds
     (#10194); past it the context is `geometry_pending`. ``None`` waits at most
     :data:`GEOMETRY_WAIT_END_S`.
 
@@ -154,7 +154,7 @@ async def gather_context(
         if library_subject is not None and native is not None:
             assert cache is not None, "a library file's mesh is cached"
             await _read_library_geometry(
-                context, None, cache, library_subject, budget, downloads, native
+                context, None, cache, library_subject, budget, downloads, native, geometry_wait
             )
         elif library_subject is not None:
             context.unavailable["geometry"] = "the native library is not serving"
@@ -168,7 +168,7 @@ async def gather_context(
             # The served native library needs no Bambuddy to read the file (#3827).
             assert cache is not None, "a library file's mesh is cached"
             await _read_library_geometry(
-                context, None, cache, library_subject, budget, downloads, native
+                context, None, cache, library_subject, budget, downloads, native, geometry_wait
             )
         elif library_subject is not None:
             context.unavailable["geometry"] = NO_BAMBUDDY
@@ -178,7 +178,14 @@ async def gather_context(
             if library_subject is not None:
                 assert cache is not None, "a library file's mesh is cached"
                 await _read_library_geometry(
-                    context, client, cache, library_subject, budget, downloads, native
+                    context,
+                    client,
+                    cache,
+                    library_subject,
+                    budget,
+                    downloads,
+                    native,
+                    geometry_wait,
                 )
             await _read_bambuddy(
                 context, client, settings, remembered, library_file_id, native, reads
@@ -260,8 +267,10 @@ async def _read_library_geometry(
     budget: ReadBudget | None,
     downloads: DownloadCache | None = None,
     native: LibraryReads | None = None,
+    wait: float | None = None,
 ) -> None:
-    """The library file's plate, measured as an output's is (#1753)."""
+    """The library file's plate, measured as an output's is (#1753), and waited for as
+    one (#11650)."""
     try:
         context.geometry = await library_geometry(
             client,
@@ -271,7 +280,11 @@ async def _read_library_geometry(
             budget,
             downloads,
             served_reads(file_id, client, native),
+            wait=GEOMETRY_WAIT_END_S if wait is None else wait,
         )
+        if context.geometry is None:
+            context.geometry_pending = True
+            context.unavailable["geometry"] = GEOMETRY_PENDING
     except NotViewableError as error:
         context.unavailable["geometry"] = f"the 3MF cannot be analysed: {error.reason}"
     except NoSuchPlateError as error:

@@ -168,8 +168,8 @@ func TestRelayOpenAndCloseCheckTheirRow(t *testing.T) {
 	const session = "7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
 	token := randomHex(32)
 	sum := sha256.Sum256([]byte(token))
-	if _, err := pool.Exec(ctx, `INSERT INTO fleet_machines (id, proof_name, hostname, os, os_user, service_version)
-		VALUES ($1, 'test', 'h', 'linux', 'u', 'v')`, machine); err != nil {
+	if _, err := pool.Exec(ctx, `INSERT INTO fleet_machines (id, token_id, hostname, os, os_user, service_version)
+		VALUES ($1, 'a1b2c3d4e5f60718', 'h', 'linux', 'u', 'v')`, machine); err != nil {
 		t.Fatal(err)
 	}
 	var id string

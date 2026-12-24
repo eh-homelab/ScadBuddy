@@ -196,79 +196,22 @@ def test_without_a_bootstrap_dir_the_bootstrap_proof_is_refused(
         assert _exchange(client, JWT_PRINT).status_code == 401
 
 
-def test_a_fleet_rotator_credential_lives_only_while_its_machines_proof_does(
-    settings: Settings,
+@pytest.mark.parametrize("name", ["fleet-rotator", "fleet-rotator.devbox"])
+def test_no_bootstrap_secret_mints_a_fleet_rotator_credential(
+    settings: Settings, name: str
 ) -> None:
-    from scadbuddy.main import _rotate_service_credentials, create_app
+    """#8367: core lets a `fleet-rotator` credential open a target's login, so a machine's
+    retired proof file, still in the directory, must mint none."""
+    from scadbuddy.main import create_app
 
     bootstrap = settings.service_bootstrap_dir
     assert bootstrap is not None
-    m1, m2 = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
-    (bootstrap / "fleet-rotator.m1").write_text(m1)
-    (bootstrap / "fleet-rotator.m2").write_text(m2)
+    leftover = secrets.token_urlsafe(32)
+    (bootstrap / name).write_text(leftover)
     app = create_app(settings)
     with TestClient(app, base_url=PUBLIC) as client:
-        state = getattr(app.state, STATE_ATTR)
-        credentials = state.components.get(AUTH).credentials
-        t1 = _exchange(client, m1, BOOTSTRAP).json()["access_token"]
-        t2 = _exchange(client, m2, BOOTSTRAP).json()["access_token"]
-        # Each credential names the machine whose proof it was exchanged for.
-        rows = {row.id: row for row in credentials.list() if row.caller == "fleet-rotator"}
-        assert sorted(row.machine for row in rows.values()) == ["m1", "m2"]
-        assert credentials.resolve(t1) is not None
-        # m1 is revoked: its file goes. Its secret is refused at once, and so is the
-        # credential it already holds, before any sweep (its row is revoked then, and the
-        # sweep, as every start does, revokes any other).
-        (bootstrap / "fleet-rotator.m1").unlink()
-        assert _exchange(client, m1, BOOTSTRAP).status_code == 401
-        assert credentials.resolve(t1) is None
-        assert credentials.resolve(t2) is not None
-        _rotate_service_credentials(state)
-        assert credentials.resolve(t1) is None
-        assert credentials.resolve(t2) is not None
-        assert _exchange(client, m2, BOOTSTRAP).status_code == 200
-        t1_again = credentials.issue("fleet-rotator", "bootstrap", machine="m1", rate_limited=False)
-    # A credential issued for m1 after it lost its file (an old replica) is revoked at start.
-    app = create_app(settings)
-    with TestClient(app, base_url=PUBLIC):
-        credentials = getattr(app.state, STATE_ATTR).components.get(AUTH).credentials
-        assert credentials.resolve(t1_again.token) is None
-        assert credentials.resolve(t2) is not None
-    # Without the bootstrap directory, no fleet-rotator credential lives.
-    app = create_app(settings.model_copy(update={"service_bootstrap_dir": None}))
-    with TestClient(app, base_url=PUBLIC):
-        credentials = getattr(app.state, STATE_ATTR).components.get(AUTH).credentials
-        assert credentials.resolve(t2) is None
-
-
-def test_the_sweep_reads_the_proof_files_now_not_at_start(settings: Settings) -> None:
-    """#8003 review: a machine read at start whose file is gone at sweep time is revoked by
-    the sweep, and a machine whose file came after this replica's start (a new machine, its
-    credential issued by a newer replica) is revoked neither by the sweep nor at resolve."""
-    from scadbuddy.main import _rotate_service_credentials, create_app
-
-    bootstrap = settings.service_bootstrap_dir
-    assert bootstrap is not None
-    (bootstrap / "fleet-rotator.old").write_text(secrets.token_urlsafe(32))
-    app = create_app(settings)
-    with TestClient(app, base_url=PUBLIC):
-        state = getattr(app.state, STATE_ATTR)
-        credentials = state.components.get(AUTH).credentials
-        old = credentials.issue("fleet-rotator", "bootstrap", machine="old", rate_limited=False)
-        # The new machine's file comes after this replica's start.
-        (bootstrap / "fleet-rotator.new").write_text(secrets.token_urlsafe(32))
-        new = credentials.issue("fleet-rotator", "bootstrap", machine="new", rate_limited=False)
-        # The old machine's file goes; the sweep comes before any resolve.
-        (bootstrap / "fleet-rotator.old").unlink()
-        _rotate_service_credentials(state)
-        live = {
-            row.machine
-            for row in credentials.list()
-            if row.caller == "fleet-rotator" and row.revoked_at is None
-        }
-        assert live == {"new"}
-        assert credentials.resolve(old.token) is None
-        assert credentials.resolve(new.token) is not None
+        assert _exchange(client, leftover, BOOTSTRAP).status_code == 401
+        assert _exchange(client, RENDER_SECRET, BOOTSTRAP).status_code == 200
 
 
 def test_rate_limited_per_pod_with_retry_after(client: TestClient, app: FastAPI) -> None:

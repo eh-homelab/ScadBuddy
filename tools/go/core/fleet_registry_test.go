@@ -1,15 +1,10 @@
 package main
 
 import (
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -58,6 +53,7 @@ func onlyHost(t *testing.T, session map[string]any) map[string]any {
 
 type registry struct {
 	*api
+	// fleetToken is the chat server's credential, and rotatorToken the devbox's fleetd's token.
 	fleetToken, rotatorToken string
 }
 
@@ -67,27 +63,14 @@ func newRegistry(t *testing.T) *registry {
 	return &registry{
 		api:          a,
 		fleetToken:   a.credential("fleet", "crud.fleet"),
-		rotatorToken: rotatorCredential(a, "devbox"),
+		rotatorToken: fleetToken(a),
 	}
 }
 
-// rotatorCredential is a fleet-rotator credential as the exchange issues it for the proof
-// file fleet-rotator.<machine>: the row names the machine, whose file is in the bootstrap
-// directory.
-func rotatorCredential(a *api, machine string) string {
+// fleetToken is a new `fleet` access token of alice's, as a machine's fleetd holds.
+func fleetToken(a *api) string {
 	a.t.Helper()
-	if err := os.WriteFile(filepath.Join(a.bootstrap, "fleet-rotator."+machine), []byte("a-bootstrap-secret-of-at-least-32-characters"), 0o600); err != nil {
-		a.t.Fatal(err)
-	}
-	id, secret := make([]byte, 8), make([]byte, 32)
-	_, _ = rand.Read(id)
-	_, _ = rand.Read(secret)
-	token := "sbsvc_" + hex.EncodeToString(id) + "." + base64.RawURLEncoding.EncodeToString(secret)
-	hash := sha256.Sum256([]byte(token))
-	a.sql(`INSERT INTO service_credentials (id, caller, scopes, secret_hash, expires_at, proof, machine)
-		VALUES ($1, 'fleet-rotator', '{crud.fleet-rotator}', $2, now() + interval '15 minutes',
-			'bootstrap', $3)`,
-		hex.EncodeToString(id), hash[:], machine)
+	token, _ := accessToken(a, "fleet")
 	return token
 }
 
@@ -247,7 +230,7 @@ func TestTheSessionsListPages(t *testing.T) {
 // host sets neither the order nor a session's last_seen.
 func TestTheLiveSessionsListSkipsEndedRows(t *testing.T) {
 	g := newRegistry(t)
-	laptop := rotatorCredential(g.api, "laptop")
+	laptop := fleetToken(g.api)
 	laptopID := strings.Repeat("1", 64)
 	put := func(path, body, token string) {
 		t.Helper()
@@ -324,7 +307,7 @@ func TestAClearedSessionLinksToTheOneBefore(t *testing.T) {
 
 	// The link stays on one machine: another machine's process with the same pid and
 	// proc_start is no session before this one.
-	laptop := rotatorCredential(g.api, "laptop")
+	laptop := fleetToken(g.api)
 	laptopID := strings.Repeat("1", 64)
 	if got := g.do("PUT", rotatorBase+"/machines/"+laptopID, machineBody(), bearer(laptop)); got.status != 200 {
 		t.Fatalf("the laptop registers: %d %s", got.status, got.raw)
@@ -442,88 +425,30 @@ func TestEachCallerReachesOnlyItsRegistryRoutes(t *testing.T) {
 	expect(t, none.status, 401)
 }
 
-// A machine belongs to the proof that registered it first. Only that proof's credential
-// refreshes it or writes its sessions.
-func TestAMachineBelongsToItsProof(t *testing.T) {
+// The in-cluster worker's service credential names no machine, so it writes none (#8194).
+func TestTheServiceCredentialWritesNoMachine(t *testing.T) {
 	g := newRegistry(t)
-	laptop := rotatorCredential(g.api, "laptop")
-	laptopID := strings.Repeat("1", 64)
-	put := func(path, body, token string) answer {
-		return g.do("PUT", rotatorBase+path, body, bearer(token))
-	}
-
 	g.write("/machines/"+machineID, machineBody(), 200)
-	expect(t, g.count(`SELECT count(*) FROM fleet_machines WHERE proof_name = 'devbox'`), 1)
-	// Another machine's credential cannot take the row over.
-	got := put("/machines/"+machineID, object("hostname", "stolen", "os", "linux",
-		"os_user", "u", "service_version", "1"), laptop)
-	expect(t, got.status, 403)
-	expect(t, got.body["reason"], "machine-of-another-proof")
-	expect(t, g.count(`SELECT count(*) FROM fleet_machines WHERE hostname = 'stolen'`), 0)
-	if got := put("/machines/"+laptopID, machineBody(), laptop); got.status != 200 {
-		t.Fatalf("the laptop registers its own machine: %d %s", got.status, got.raw)
+	worker := g.credential("fleet-rotator", "crud.fleet-rotator")
+	for name, c := range map[string]struct{ path, body string }{
+		"a new machine":       {"/machines/" + strings.Repeat("3", 64), machineBody()},
+		"a machine there is":  {"/machines/" + machineID, machineBody()},
+		"a machine's session": {onMachine + uuid(), sessionBody()},
+	} {
+		got := g.do("PUT", rotatorBase+c.path, c.body, bearer(worker))
+		if got.status != 403 || got.body["reason"] != "no-machine" {
+			t.Errorf("%s: %d %s", name, got.status, got.raw)
+		}
 	}
-
-	// A session on a machine of another proof is refused, and makes no agent.
-	session := uuid()
-	got = put(onMachine+session, sessionBody(), laptop)
-	expect(t, got.status, 403)
-	expect(t, got.body["reason"], "machine-of-another-proof")
+	expect(t, g.count(`SELECT count(*) FROM fleet_machines`), 1)
 	expect(t, g.count(`SELECT count(*) FROM fleet_agents`), 0)
-
-	// A fleet-rotator credential that names no machine writes nothing.
-	unbound := g.credential("fleet-rotator", "crud.fleet-rotator")
-	got = put("/machines/"+strings.Repeat("3", 64), machineBody(), unbound)
-	expect(t, got.status, 403)
-	expect(t, got.body["reason"], "no-machine")
-	got = put(onMachine+uuid(), sessionBody(), unbound)
-	expect(t, got.status, 403)
-	expect(t, got.body["reason"], "no-machine")
-}
-
-// A machine whose proof file is gone from SCADBUDDY_SERVICE_BOOTSTRAP_DIR is refused at
-// once, as Python's resolve refuses it (#8172).
-func TestARevokedMachineIsRefused(t *testing.T) {
-	g := newRegistry(t)
-	g.write("/machines/"+machineID, machineBody(), 200)
-	if err := os.Remove(filepath.Join(g.bootstrap, "fleet-rotator.devbox")); err != nil {
-		t.Fatal(err)
-	}
-	g.write("/machines/"+machineID, machineBody(), 401)
-}
-
-// A machine provisioned again under a new proof name never takes its old row, even once the
-// old proof is dead (no file, no live credential): nothing links the two proofs, so any
-// machine's proof could take the row. A person forgets the machine first (DELETE /api/v1/fleet/machines/{machine_id}).
-func TestANewProofNeverTakesADeadProofsMachine(t *testing.T) {
-	g := newRegistry(t)
-	g.write("/machines/"+machineID, machineBody(), 200)
-	renamed := rotatorCredential(g.api, "devbox-2")
-	put := func() {
-		t.Helper()
-		got := g.do("PUT", rotatorBase+"/machines/"+machineID, machineBody(), bearer(renamed))
-		expect(t, got.status, 403)
-		expect(t, got.body["reason"], "machine-of-another-proof")
-	}
-	put()
-	if err := os.Remove(filepath.Join(g.bootstrap, "fleet-rotator.devbox")); err != nil {
-		t.Fatal(err)
-	}
-	g.sql(`UPDATE service_credentials SET revoked_at = now() WHERE machine = 'devbox'`)
-	put()
-	expect(t, g.count(`SELECT count(*) FROM fleet_machines WHERE proof_name = 'devbox'`), 1)
-	// Once the machine is forgotten (its row deleted), the new proof registers the machine.
-	g.sql(`DELETE FROM fleet_machines WHERE proof_name = 'devbox'`)
-	if got := g.do("PUT", rotatorBase+"/machines/"+machineID, machineBody(), bearer(renamed)); got.status != 200 {
-		t.Fatalf("the new proof after the delete: %d %s", got.status, got.raw)
-	}
 }
 
 // One Claude Code session id can run on two machines at once. Each machine writes its own
 // row of the session, and no machine changes another machine's row.
 func TestASessionRunsOnSeveralMachines(t *testing.T) {
 	g := newRegistry(t)
-	laptop := rotatorCredential(g.api, "laptop")
+	laptop := fleetToken(g.api)
 	laptopID := strings.Repeat("1", 64)
 	put := func(path, body, token string) answer {
 		return g.do("PUT", rotatorBase+path, body, bearer(token))

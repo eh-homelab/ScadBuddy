@@ -476,6 +476,27 @@ async def test_a_put_waits_for_its_copy_while_many_still_run(
     assert all(downloads.has(sha) for sha in beside)
 
 
+@pytest.mark.requires_postgres
+async def test_a_copy_beside_a_put_that_fails_is_logged_and_the_put_stands(
+    tmp_path: Path, pool: Pool, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Whatever the copy raises: no caller waits for it, so its log line is all there is."""
+    worker, _ = _process(tmp_path / "remote", tmp_path / "shared", pool)
+    assert worker.downloads is not None
+
+    def broken(_sha256: str, _source: BinaryIO) -> None:
+        raise RuntimeError("not an OSError")
+
+    monkeypatch.setattr(worker.downloads, "keep_file", broken)
+    data = os.urandom(1 << 16)
+    with (tmp_path / "staged").open("w+b") as staged:
+        staged.write(data)
+        ref = await worker.put("piece", staged, name="p", scope=SCOPE)
+    await _settled(worker)
+    assert "could not keep an uploaded blob" in caplog.text
+    assert await worker.read(ref) == data
+
+
 def test_a_reader_beside_a_file_leaves_its_position_and_outlives_its_close(
     tmp_path: Path,
 ) -> None:

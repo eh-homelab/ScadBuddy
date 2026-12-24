@@ -43,11 +43,11 @@ const (
 var workerID = regexp.MustCompile(`^[A-Za-z0-9_-]{16,64}$`)
 
 // TargetWorkerRoutes are the in-cluster worker's routes, under
-// /api/v1/internal/crud/fleet-rotator. main mounts them for the service credential only, never for
-// a fleet access token, and each refuses a credential that names a machine (403 not-in-cluster).
+// /api/v1/internal/crud/fleet-rotator. main mounts them for the service credential only, which
+// is the worker's alone, never for a fleet access token.
 func TargetWorkerRoutes(pool *pgxpool.Pool, keys *seal.Keys) []crud.Route {
 	s := &Store{Pool: pool, Keys: keys}
-	routes := []crud.Route{
+	return []crud.Route{
 		{Method: "POST", Path: "/targets/claims", Handle: s.claimTargets, MaxBody: rotatorBodyMax},
 		{Method: "POST", Path: "/targets/{id}/credential", Handle: s.revealForTarget, MaxBody: rotatorBodyMax},
 		{Method: "PUT", Path: "/targets/{id}/credential", Handle: s.recordSet, MaxBody: rotatorBodyMax},
@@ -57,17 +57,6 @@ func TargetWorkerRoutes(pool *pgxpool.Pool, keys *seal.Keys) []crud.Route {
 		{Method: "PUT", Path: "/targets/{id}/runs", Handle: s.ranAgain, MaxBody: rotatorBodyMax},
 		{Method: "POST", Path: "/targets/{id}/reruns", Handle: s.rerunRuns, MaxBody: rotatorBodyMax},
 	}
-	for i := range routes {
-		handle := routes[i].Handle
-		routes[i].Handle = func(r *http.Request, p crud.Params) (any, error) {
-			if !inCluster(r) {
-				return nil, httpx.WithReason(http.StatusForbidden,
-					"these routes are the in-cluster worker's: a machine's credential may not call them", "not-in-cluster")
-			}
-			return handle(r, p)
-		}
-	}
-	return routes
 }
 
 // claimTargets claims every enabled target that no other worker holds, and answers the ones the
