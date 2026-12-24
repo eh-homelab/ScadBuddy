@@ -9,6 +9,7 @@
  * render it as text.
  */
 import { request } from './client'
+import type { SessionUploads } from './fleetUploads'
 
 /**
  * Where the push of a session's files stands on its machine: an archive (#11410) or a refresh asks
@@ -50,6 +51,8 @@ export interface EndedSession {
   archived_at: string | null
   /** Null, or left out by an older core, when no push was asked for. */
   push?: ArchivePush | null
+  /** How many of its files are only on the machine; left out by an older core. */
+  uploads?: SessionUploads | null
 }
 
 export interface EndedPage {
@@ -59,9 +62,15 @@ export interface EndedPage {
   unsent?: number
 }
 
-/** The archived ones, the latest archived first, or the others, the most recently seen first. */
-export function readEndedSessions(options: { archived: boolean; limit: number; machineId?: string | null }, signal?: AbortSignal): Promise<EndedPage> {
-  const query = new URLSearchParams({ archived: String(options.archived), limit: String(Math.min(options.limit, ENDED_MAX)) })
+/**
+ * The archived ones, the latest archived first, or the others, the most recently seen first. With
+ * `text`, the ones whose id, name, summary, repository, directory, branch or machine holds every word
+ * of it, of both kinds, the most recently seen first (#11597).
+ */
+export function readEndedSessions(options: { archived: boolean; limit: number; machineId?: string | null; text?: string }, signal?: AbortSignal): Promise<EndedPage> {
+  const query = new URLSearchParams({ limit: String(Math.min(options.limit, ENDED_MAX)) })
+  if (options.text) query.set('q', options.text)
+  else query.set('archived', String(options.archived))
   if (options.machineId) query.set('machine_id', options.machineId)
   return request(`/fleet/ended-sessions?${query}`, { signal })
 }
