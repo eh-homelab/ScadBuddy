@@ -1,5 +1,6 @@
 import { HttpResponse, http } from 'msw'
 import type { Footage, PrintConditions, PrintConditionSeries, PrintRecording } from '../../api/printRecordings'
+import { footagePlaylist, hasFootage } from '../footage'
 import { emitRealtime } from '../realtime'
 import { entityMock, seedEntityAttachment } from './entities'
 
@@ -8,7 +9,7 @@ import { entityMock, seedEntityAttachment } from './entities'
  * mock printer ("Spare", the one with `camera_live`) has a running print, a finished one that
  * Bambuddy archive 35 is, and an older failed one. Its footage is the last day with a gap. The
  * playlists answer as a core with no Temporal does, 503 `footage_not_configured`: the mocks
- * have no video for the player to play. A timelapse (#7331) is made a moment after it is asked
+ * have no video for the player to play, unless an e2e turns on `../footage.ts`'s. A timelapse (#7331) is made a moment after it is asked
  * for: the recording's `timelapse_status` turns `done`, it gets an attachment of role
  * `timelapse`, and `print.timelapse.produced` is announced.
  */
@@ -298,8 +299,14 @@ export const handlers = [
     const rec = find(String(params.id))
     return rec ? HttpResponse.json(conditionsOf(rec)) : notFound()
   }),
-  http.get(`${base}/recordings/:id/index.m3u8`, ({ params }) => (find(String(params.id)) ? unsigned() : notFound())),
-  http.get(`${base}/footage/:printer/index.m3u8`, () => unsigned()),
+  http.get(`${base}/recordings/:id/index.m3u8`, ({ params }) => {
+    const rec = find(String(params.id))
+    if (!rec) return notFound()
+    return hasFootage() ? footagePlaylist(rec.started_at) : unsigned()
+  }),
+  http.get(`${base}/footage/:printer/index.m3u8`, ({ request }) =>
+    hasFootage() ? footagePlaylist(new URL(request.url).searchParams.get('from') ?? iso(Date.now() - HOUR)) : unsigned(),
+  ),
   http.get(`${base}/footage/:printer`, ({ params, request }) => {
     const query = new URL(request.url).searchParams
     const to = Date.parse(query.get('to') ?? '') || Date.now()
