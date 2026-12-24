@@ -677,3 +677,30 @@ func TestTheBackfillsSessionsTakeTurns(t *testing.T) {
 		t.Fatalf("begins %v, want %v", core.begun, want)
 	}
 }
+
+// A live file that is in core as the scan saw it is not opened, and uses none of the live files' turn.
+func TestALiveFileInCoreUsesNoTurn(t *testing.T) {
+	core := newCore()
+	u := newUploader(core)
+	at, _ := clocked(u, core)
+	core.slow = time.Second
+	u.o.LiveFilesTurn = time.Second
+	dir := t.TempDir()
+	a, b := file(t, dir, "scratchpad/a.txt", "a", true, 0), file(t, dir, "scratchpad/b.txt", "b", true, 0)
+	if err := u.Pass(context.Background(), []discover.File{a}); err != nil {
+		t.Fatal(err)
+	}
+	u.liveSpent = 0
+	was := u.now
+	u.now = func() time.Time { *at = at.Add(time.Millisecond); return *at } // what is timed takes time
+	if err := u.one(context.Background(), a); err != nil || u.liveSpent != 0 {
+		t.Fatalf("the file in core took %v of the turn, err %v", u.liveSpent, err)
+	}
+	u.now = was
+	if err := u.Pass(context.Background(), []discover.File{a, b}); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{a.Path, b.Path}; !slices.Equal(core.begun, want) {
+		t.Fatalf("begins %v, want %v", core.begun, want)
+	}
+}

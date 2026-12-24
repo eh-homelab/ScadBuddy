@@ -60,6 +60,26 @@ test('the fleet page’s rows fit a phone', async ({ page }) => {
   expect(await scroller.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0)
 })
 
+// #11537, #11538 — a machine's login is chosen and locked, at a phone's width too.
+test('the fleet page chooses and locks a machine’s login', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/fleet')
+  const row = page.getByRole('list', { name: 'Machines' }).getByRole('listitem').filter({ has: page.getByRole('heading', { name: 'newoldboy' }) })
+  await expect(row.getByText('Work …9f2c')).toBeVisible()
+  await row.getByRole('button', { name: 'Login on newoldboy' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Login on newoldboy' })
+  await expect(dialog.getByRole('radio', { name: /^Team/ })).toBeDisabled()
+  await dialog.getByRole('radio', { name: /^Weekend/ }).click()
+  await dialog.getByRole('switch', { name: 'Lock this machine to its login' }).click()
+  expect(await dialog.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0)
+  await dialog.getByRole('button', { name: 'Save' }).click()
+  await expect(dialog).toBeHidden()
+  await expect(row.getByText('Locked', { exact: true })).toBeVisible()
+  await expect(row.getByRole('status').filter({ hasText: 'Moving to Weekend …51de' })).toBeVisible()
+  const scroller = page.getByTestId('fleet-page')
+  expect(await scroller.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0)
+})
+
 // #11414 — an ended session is archived from the list, found under "Archived" and brought back.
 test('the fleet page archives and unarchives an ended session', async ({ page }) => {
   await page.goto('/fleet')
@@ -71,6 +91,24 @@ test('the fleet page archives and unarchives an ended session', async ({ page })
   await expect(archived.getByRole('listitem')).toHaveCount(2)
   await archived.getByRole('button', { name: 'Unarchive session e1a7c0de on newoldboy' }).click()
   await expect(archived.getByRole('listitem')).toHaveCount(1)
+})
+
+// #11536 — ticked rows of both lists share one bar, which stays in sight over a long list and fits a phone.
+test('the fleet page archives the ended ones of the ticked sessions', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/fleet')
+  await page.getByRole('checkbox', { name: 'Select session 3c9bebac' }).click()
+  const bar = page.getByRole('region', { name: 'Actions on the selected sessions' })
+  await expect(bar).toBeInViewport({ ratio: 1 })
+  await page.getByRole('checkbox', { name: 'Select all ended sessions shown' }).click()
+  const archive = bar.getByRole('button', { name: 'Archive 2 of the 3 selected' })
+  await expect(bar).toBeInViewport({ ratio: 1 })
+  expect((await archive.boundingBox())!.height).toBeGreaterThanOrEqual(36)
+  const scroller = page.getByTestId('fleet-page')
+  expect(await scroller.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0)
+  await archive.click()
+  await expect(bar.getByText('Archived 2 sessions.')).toBeVisible()
+  await expect(bar.getByText('Skipped 1, not ended: clusters-ad')).toBeVisible()
 })
 
 // #11495 — a recorded shell opens from the list and plays, at a phone's width too.

@@ -591,6 +591,12 @@ class StoredSettings(BambuddyIds):
     #: reads the row on every request (`tools/go/core/internal/fleet/rescan.go` `request`, 403
     #: `rescan-not-allowed` while off).
     fleet_rescan_any_machine: bool = False
+    #: #11537: whether every person may choose any fleet machine's Claude login, and lock the
+    #: machine to it. Off by default: only the person whose token registered a machine does.
+    #: Stored only: core reads the row on every change
+    #: (`tools/go/core/internal/secrets/fleet_machine_login.go` `setMachineLogin`, 403
+    #: `login-not-allowed` while off).
+    fleet_login_any_machine: bool = False
     #: #9444: whether a request with no session is a person when Pomerium's signed identity
     #: header verifies (`auth/front_door.py`; Go's `internal/auth/frontdoor.go`). Off by
     #: default. It takes effect only with the issuer, the audience and the JWKS URL set,
@@ -1042,6 +1048,8 @@ class SettingsPatch(BaseModel):
     fleet_forget_any_machine: bool | None = None
     #: #9297: whether every person may ask any fleet machine for a rescan; ``null``: the default.
     fleet_rescan_any_machine: bool | None = None
+    #: #11537: whether every person may choose and lock any fleet machine's login; ``null``: off.
+    fleet_login_any_machine: bool | None = None
     #: #9444: Pomerium's signed identity; ``null`` puts each back to its default (off,
     #: unset, nobody). A person's to change.
     front_door_identity: bool | None = None

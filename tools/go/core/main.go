@@ -1351,6 +1351,8 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			// (#11247).
 			personRoutes := append(secrets.FleetLoginRoutes(pool, keys), secrets.ForgetMachineRoutes(pool)...)
 			personRoutes = append(personRoutes, secrets.TargetPublic(pool)...)
+			// A person chooses a machine's login, or locks it against rotation (#11537, #11538).
+			personRoutes = append(personRoutes, secrets.MachineLoginPublic(pool, keys)...)
 			personRoutes = append(personRoutes, fleet.TmuxPublic(pool)...)
 			personRoutes = append(personRoutes, terms.Public()...)
 			// A person opens a recorded shell on a machine, and fleetd's recorder sends its

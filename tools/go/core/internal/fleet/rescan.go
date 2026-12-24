@@ -40,6 +40,17 @@ type rescan struct {
 	// Commands is how many of a person's tmux commands wait for the machine's fleetd (#9413,
 	// tmux.go): only fleetd's read sets it, so its one poll also says when to list them.
 	Commands int64 `json:"commands"`
+	// Login is a person's say over the machine's login (#11537, #11538), which only fleetd's read
+	// sets, so its one poll carries it too.
+	Login *loginSay `json:"login,omitempty"`
+}
+
+// loginSay is a machine's lock, its last login choice's number, and the login of a choice that
+// fleetd did not run yet (secrets/fleet_machine_login.go).
+type loginSay struct {
+	Locked bool    `json:"locked"`
+	Seq    int64   `json:"seq"`
+	Chosen *string `json:"chosen"`
 }
 
 const rescanColumns = `m.id, m.hostname, m.rescan_seq, m.rescan_done_seq, m.rescan_requested_at, m.rescan_ran_at`
@@ -110,7 +121,7 @@ func ownsUnlocked(ctx context.Context, pool *pgxpool.Pool, r *http.Request, id s
 }
 
 // read answers fleetd its machine's rescan: {machine_id, hostname, seq, done_seq, requested_at,
-// ran_at, pending, commands}. Its one write clears the text of every expired send
+// ran_at, pending, commands, login}. Its one write clears the text of every expired send
 // (clearExpiredTexts), so fleetd's poll, and the Schedule of text_expiry.go, bound how long one stays.
 func (s *rescans) read(r *http.Request, p crud.Params) (any, error) {
 	id, err := p.Match("machine_id", machinePattern)
@@ -129,7 +140,16 @@ func (s *rescans) read(r *http.Request, p crud.Params) (any, error) {
 	}
 	err = s.Pool.QueryRow(r.Context(), `SELECT count(*) FROM fleet_machine_commands
 		WHERE machine_id = $1 AND state = 'pending' AND requested_at >= now() - $2::interval`, id, commandAge).Scan(&out.Commands)
-	return out, err
+	if err != nil {
+		return nil, err
+	}
+	out.Login = &loginSay{}
+	err = s.Pool.QueryRow(r.Context(), `SELECT locked, choice_seq, CASE WHEN choice_seq > choice_done_seq THEN credential_id END
+		FROM fleet_machine_logins WHERE machine_id = $1`, id).Scan(&out.Login.Locked, &out.Login.Seq, &out.Login.Chosen)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+	return out, nil
 }
 
 // ran records that fleetd ran the rescan {seq}. It is idempotent: a seq already recorded changes
