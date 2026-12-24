@@ -416,3 +416,25 @@ func TestAnArchiveDoesNotWaitForANewerScansLiveFiles(t *testing.T) {
 		t.Fatalf("the pass went on for %v after the archive", d)
 	}
 }
+
+// A file core refuses for good is checked ahead of the live files once, not at every pass that its
+// push stays asked for.
+func TestAnAnsweredPushWaitsForTheLiveFiles(t *testing.T) {
+	logs(t)
+	core, u, at, _ := newPushCore(t)
+	core.pushes = []registry.Push{{ID: 7, SessionID: sessionB}}
+	core.refuse = map[string]bool{"uploads/bad.txt": true}
+	u.fullAt = at.Add(time.Second)
+	dir := t.TempDir()
+	bad := of(file(t, dir, "uploads/bad.txt", "bad", false, time.Hour), sessionB)
+	pass(t, u, file(t, dir, "uploads/live-a.txt", "a", true, 0), bad)
+	if want := []string{bad.Path, "uploads/live-a.txt"}; !slices.Equal(core.begun, want) || core.last() != (answered{7, 1, 1}) {
+		t.Fatalf("begins %v, answers %v", core.begun, core.answers)
+	}
+	core.begun = nil
+	*at = at.Add(refusedWait)
+	pass(t, u, file(t, dir, "uploads/live-b.txt", "b", true, 0), bad)
+	if want := []string{"uploads/live-b.txt", bad.Path}; !slices.Equal(core.begun, want) {
+		t.Fatalf("begins %v, want %v", core.begun, want)
+	}
+}

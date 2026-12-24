@@ -244,6 +244,7 @@ func (r *Reporter) send(ctx context.Context, row discover.Row, now time.Time) (e
 	if errors.As(err, &problem) && problem.Status == http.StatusUnprocessableEntity {
 		r.Last.Failed++
 		delete(r.rows, row.SessionID)
+		delete(r.backlog, row.SessionID) // sent again only once it changes, which is news
 		r.refused[row.SessionID] = refusal{row: row, reason: err}
 		r.logRefused(row.SessionID, err)
 		return err, false

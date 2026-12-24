@@ -525,3 +525,19 @@ func TestARowGoesWithoutTmuxPaneToACoreThatLacksIt(t *testing.T) {
 		t.Fatalf("after the refresh core took panes %q", core.panes)
 	}
 }
+
+// A row of the backlog that core refused is news once it changes: it does not wait its turn again.
+func TestARefusedBacklogRowIsNewsOnceItChanges(t *testing.T) {
+	reg := &fakeRegistry{sessionErr: []error{&registry.ProblemError{Status: 422}}}
+	r := newReporter(reg, &clock{time.Unix(1_800_000_000, 0)})
+	r.logRefused = func(string, error) {}
+	r.endedPerScan = 1
+	old := ended(3)
+	_ = report(r, old)
+	reg.take()
+	old[0].Cwd = "/other"
+	_ = r.Report(context.Background(), old)
+	if got := reg.take(); len(got) != 1 || got[0].session != old[0].SessionID {
+		t.Fatalf("got %+v, want the changed row", got)
+	}
+}

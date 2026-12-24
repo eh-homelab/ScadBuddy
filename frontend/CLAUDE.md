@@ -387,8 +387,8 @@ same way, `vite.config.ts`).
   (`AssistantWindowRoot`, rendered by `main.tsx` in place of `App`), not a portal into a blank one:
   Radix reads the global `document`. It has no bridge and no router of the browser's: it reads its
   page through `window.opener.__scadbuddyAssistantHost`. So a part of the chat that needs something of the
-  page takes it from `ChatPageContext` (`agent/chat/page.ts`) or the router, never from `bridge` or
-  `window.location`. What the composer holds unsent is in `ChatHandover` (`handover.ts`): new composer
+  page takes it from `ChatPageContext` (`agent/chat/page.ts`) or the router, not from `bridge` or
+  `window.location`, which in the window are its own and not the page's. What the composer holds unsent is in `ChatHandover` (`handover.ts`): new composer
   state goes there too, or a pop-out loses it. Tests: `popout.test.tsx` (the page's side),
   `AssistantWindow.test.tsx` (the window's), e2e `e2e/assistant-window.spec.ts`.
 - The assistant panel's tag scans (#7905, plan `docs/superpowers/plans/2026-12-02-assistant-tag-scan-attachment.md`):

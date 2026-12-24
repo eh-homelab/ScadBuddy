@@ -59,13 +59,14 @@ func (u *Uploader) askedFor(f discover.File) bool {
 	return slices.ContainsFunc(f.Sessions, func(id string) bool { _, ok := u.asked[id]; return ok })
 }
 
-// ready is whether f is of a session that core asks for and that the last scan can answer for
-// (answerAsked).
+// ready is whether f is of a session that core asks for, has no answer for yet, and that the last
+// scan can answer for (answerAsked). One with an answer has files core refuses, or that changed
+// since: these wait for the live ones.
 func (u *Uploader) ready(f discover.File) bool {
 	if len(u.asked) == 0 {
 		return false
 	}
-	of := func(id string) bool { p := u.asked[id]; return p != nil && u.fullAt.After(p.since) }
+	of := func(id string) bool { p := u.asked[id]; return p != nil && !p.answered && u.fullAt.After(p.since) }
 	return of(f.SessionID) || slices.ContainsFunc(f.Sessions, of)
 }
 
