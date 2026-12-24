@@ -1,5 +1,6 @@
 import { HttpResponse, http } from 'msw'
 import type { CameraFeed, PrinterCamera } from '../../api/types'
+import { hasFootage } from '../footage'
 import { emitRealtime } from '../realtime'
 import { printersNowState } from './printersNow'
 
@@ -21,6 +22,8 @@ import { printersNowState } from './printersNow'
  * #9925: a recorded printer's still (core's `still.go`) is taken at once and drawn as an SVG
  * of a build plate; an unrecorded printer has no footage, so a still of it is 409
  * `no_footage`. Each still's name is a made-up blob key.
+ * #11644: with footage (`../footage.ts`), both MJPEG routes answer one frame, the still's
+ * drawing: enough for an `<img>` to show a picture that can go full screen and zoom.
  */
 const PROBLEMS = 'https://scadbuddy.dev/problems/'
 
@@ -49,6 +52,8 @@ const STILL_SVG =
   '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360">' +
   '<rect width="640" height="360" fill="#2b2f33"/><rect x="120" y="210" width="400" height="90" fill="#5a6168"/>' +
   '<rect x="280" y="150" width="80" height="60" fill="#d9a441"/></svg>'
+
+const frame = () => new HttpResponse(STILL_SVG, { headers: { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'no-store' } })
 
 function problem(status: number, title: string, detail: string, reason: string) {
   return HttpResponse.json({ title, status, detail, reason }, { status })
@@ -198,6 +203,7 @@ export const handlers = [
   http.get('/api/v1/camera/live/:id/mjpeg', ({ params }) => {
     const id = String(params.id)
     if (!recorded(id)) return notRecorded(id)
+    if (hasFootage()) return frame()
     return HttpResponse.json(
       {
         type: `${PROBLEMS}camera-live-no-frame`,
@@ -208,6 +214,10 @@ export const handlers = [
       { status: 504, headers: { 'Cache-Control': 'no-store' } },
     )
   }),
+  // Bambuddy's stream: refused unless there are frames, so the page shows its snapshot.
+  http.get('/api/v1/print/printers/:id/camera/stream', () =>
+    hasFootage() ? frame() : problem(502, 'Bad Gateway', 'Bambuddy has no camera stream.', 'camera_unavailable'),
+  ),
   http.get('/api/v1/camera/live/:id/hls/:name', ({ params, request }) => {
     const query = new URL(request.url).searchParams
     const headers = { 'Content-Type': 'application/vnd.apple.mpegurl', 'Cache-Control': 'no-store' }
