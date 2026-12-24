@@ -20,7 +20,8 @@ const same = (row: { session_id: string; machine_id: string }, sessionId: string
 /**
  * #11414 — the ended sessions as last read: the ones of `scope`, of one machine with `machineId`, and with
  * `text` only the ones that hold its words (#11597). It reads again when the page read the fleet (`readAt`) and after each change. Only
- * the newest read lands, and a failed one keeps what is on screen.
+ * the newest read lands, and a failed one keeps what is on screen. `last` is the page read last, also when it was for another
+ * scope, machine or search: what to show of it until this one's `page` is there.
  */
 export function useEndedSessions(scope: EndedScope, machineId: string | null, readAt: number | undefined, text = '') {
   const key = `${scope} ${machineId ?? ''} ${text}`
@@ -86,7 +87,7 @@ export function useEndedSessions(scope: EndedScope, machineId: string | null, re
 
   // What another view, machine or search read is not this one's.
   const shown = read.key === key ? read : { key }
-  return { scope, text, limit, showMore, page: 'page' in shown ? shown.page : undefined, error: 'error' in shown ? shown.error : undefined, busy, reload, refreshed }
+  return { scope, text, limit, showMore, page: 'page' in shown ? shown.page : undefined, last: read.page, error: 'error' in shown ? shown.error : undefined, busy, reload, refreshed }
 }
 
 export type Ended = ReturnType<typeof useEndedSessions>

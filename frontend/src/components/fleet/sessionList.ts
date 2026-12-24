@@ -3,6 +3,7 @@ import type { EndedSession } from '../../api/fleetArchive'
 import type { FleetTmux } from '../../api/fleetTmux'
 import { githubRepo } from './session/sessionView'
 import { isLive, sessionLabel } from './fleetView'
+import type { EndedScope } from './useEndedSessions'
 
 /** The Fleet page's session list: what a row says and in which order, apart from the page so it tests alone. */
 
@@ -93,10 +94,18 @@ export function matching(sessions: readonly FleetSession[], text: string): Fleet
   )
 }
 
-/** The ended sessions already read that hold every word of `text`, until core answers for it. Core searches the repository too. */
-export function matchingEnded(sessions: readonly EndedSession[], text: string): EndedSession[] {
+/**
+ * Of the ended sessions already read, the ones of the scope and the machine picked that hold every word of `text`: what the page
+ * shows until core answers. Core searches the repository too.
+ */
+export function matchingEnded(sessions: readonly EndedSession[], text: string, scope: EndedScope, machineId: string | null): EndedSession[] {
   const words = wordsOf(text)
-  return sessions.filter((session) => holds([session.session_id, session.name, session.summary, session.cwd, session.git_branch, session.hostname], words))
+  return sessions.filter(
+    (session) =>
+      (scope === 'both' || (session.archived_at !== null) === (scope === 'archived')) &&
+      (machineId === null || session.machine_id === machineId) &&
+      holds([session.session_id, session.name, session.summary, session.cwd, session.git_branch, session.hostname], words),
+  )
 }
 
 /** The states the sessions are in, in the list's order, each with how many. The picked one stays, with 0, when no session is in it. */

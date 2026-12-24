@@ -1556,6 +1556,31 @@ it('says why core refused to archive a session that runs again, and keeps its ro
   expect(within(region).getByText('e1a7c0de')).toBeInTheDocument()
 })
 
+it('keeps the ended rows that fit a search or a filter while core answers for it (#11662)', async () => {
+  const { user } = renderPage(<FleetPage />)
+  const list = await sessionList()
+  await within(list).findByText('e1a7c0de')
+  const asked: string[] = []
+  server.use(
+    http.get('/api/v1/fleet/ended-sessions', async ({ request }) => {
+      asked.push(new URL(request.url).search)
+      await new Promise(() => {})
+    }),
+  )
+  await user.type(screen.getByRole('searchbox', { name: 'Search the sessions' }), 'label-print')
+  await waitFor(() => expect(asked.some((query) => query.includes('q=label-print'))).toBe(true))
+  // Core has the search and has not answered.
+  expect(screen.getByText('Searching the ended sessions')).toBeInTheDocument()
+  expect(within(list).getAllByRole('listitem')).toHaveLength(1)
+  expect(within(list).getByText('e1a7c0de')).toBeInTheDocument()
+  // No read of the unfiltered list goes out while the words are typed.
+  expect(asked.every((query) => query.includes('q='))).toBe(true)
+
+  // None of the rows read is archived.
+  await user.click(screen.getByRole('button', { name: /^Archived/ }))
+  expect(screen.queryByText('e1a7c0de')).not.toBeInTheDocument()
+})
+
 it('shows more ended sessions on demand (#11414)', async () => {
   for (let i = 0; i < ENDED_PAGE; i++) endFleetSession(endedSession(`f${String(i).padStart(7, '0')}-0000-4000-8000-000000000000`))
   const { user } = renderPage(<FleetPage />)
