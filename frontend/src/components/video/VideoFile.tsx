@@ -1,9 +1,34 @@
-import { useCallback, useState } from 'react'
+import { useCallback } from 'react'
 import { VideoOffIcon } from 'lucide-react'
+import { EnginePlayer, EngineStage, type EngineView } from './EnginePlayer'
 import { VideoFrame } from './VideoFrame'
+import { carryOn, dropSource, followed, makeStage, makeVideo, useFollowed, type Followed, type VideoEngine } from './engine'
 
 /** The speeds of a timelapse, which is fast already. */
 const TIMELAPSE_SPEEDS = [0.25, 0.5, 1, 2] as const
+
+interface FileEngine extends VideoEngine {
+  video: HTMLVideoElement
+  failed: Followed<boolean>
+}
+
+function createFileEngine(src: string, poster?: string): FileEngine {
+  const video = makeVideo({ preload: 'metadata', src, ...(poster ? { poster } : {}) })
+  const failed = followed(false)
+  const onError = () => failed.set(true)
+  video.addEventListener('error', onError)
+  return {
+    stage: makeStage(video),
+    video,
+    failed,
+    ...carryOn(video),
+    destroy: () => {
+      video.removeEventListener('error', onError)
+      video.pause()
+      dropSource(video)
+    },
+  }
+}
 
 /**
  * #11644 — one video file, a timelapse, in the frame every ScadBuddy video has. The browser reads
@@ -21,22 +46,27 @@ export function VideoFile({
   /** The video, for a page that seeks it itself. Keep it the same from render to render. */
   onVideo?: (video: HTMLVideoElement | null) => void
 }) {
-  const [video, setVideo] = useState<HTMLVideoElement | null>(null)
-  const show = useCallback(
-    (element: HTMLVideoElement | null) => {
-      setVideo(element)
-      onVideo?.(element)
-    },
-    [onVideo],
+  const onEngine = useCallback((engine: FileEngine | null) => onVideo?.(engine?.video ?? null), [onVideo])
+  return (
+    <EnginePlayer
+      id={`file:${src}`}
+      label={label}
+      create={() => createFileEngine(src, poster)}
+      View={FileView}
+      onEngine={onEngine}
+    />
   )
-  const [failed, setFailed] = useState<string | null>(null)
+}
+
+const FileView: EngineView<FileEngine> = ({ engine, ...frame }) => {
+  const failed = useFollowed(engine.failed)
   return (
     <VideoFrame
-      label={label}
-      playback={{ video, speeds: TIMELAPSE_SPEEDS }}
+      {...frame}
+      playback={{ video: engine.video, speeds: TIMELAPSE_SPEEDS }}
       data-testid="video-file"
       overlay={
-        failed === src && (
+        failed && (
           <div
             role="status"
             className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-muted p-4 text-center"
@@ -47,15 +77,7 @@ export function VideoFile({
         )
       }
     >
-      <video
-        ref={show}
-        src={src}
-        poster={poster}
-        playsInline
-        preload="metadata"
-        onError={() => setFailed(src)}
-        className="size-full object-contain"
-      />
+      <EngineStage engine={engine} />
     </VideoFrame>
   )
 }

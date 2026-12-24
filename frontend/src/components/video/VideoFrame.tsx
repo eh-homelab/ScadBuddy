@@ -17,6 +17,7 @@ import { useZoomPan } from '../../lib/useZoomPan'
 import { MAX_SCALE, MIN_SCALE } from '../../lib/zoomView'
 import { FullscreenButton } from '../FullscreenControls'
 import { VideoControls } from './VideoControls'
+import { ON_PICTURE } from './onPicture'
 import { seek, togglePlay, usePlayback } from './usePlayback'
 
 /** Narrower than this the picture has no zoom until it is full screen: a History row's camera. */
@@ -26,9 +27,6 @@ const PAN_STEP = 40
 /** How many seconds an arrow key seeks, and in a video under a minute long. */
 const SEEK_STEP = 5
 const SHORT_SEEK_STEP = 1
-
-/** On the picture: readable on whatever it shows, and big enough for a finger. */
-const ON_PICTURE = 'bg-background/80 backdrop-blur-sm dark:bg-background/80 dark:hover:bg-muted pointer-coarse:size-11'
 
 /** The width over the height of what a stage shows: its video once it has one, else its image. */
 function ratioOf(stage: HTMLElement | null): number | null {
@@ -46,6 +44,8 @@ interface Props extends Omit<ComponentProps<'div'>, 'children' | 'role' | 'onKey
   children: ReactNode
   /** Over the picture at its own size at any zoom: a badge, a clock, "Camera unavailable". */
   overlay?: ReactNode
+  /** More buttons on the picture, before full screen. */
+  actions?: ReactNode
   /** A recording's or a timelapse's video, and the speeds to offer: gives the frame its controls. */
   playback?: { video: HTMLVideoElement | null; speeds: readonly number[] }
 }
@@ -65,7 +65,7 @@ interface Props extends Omit<ComponentProps<'div'>, 'children' | 'role' | 'onKey
  * the arrows move a zoomed one. With `playback`, Space plays or pauses, and Left and Right seek
  * while the whole picture shows.
  */
-export function VideoFrame({ label, children, overlay, playback, className, ...props }: Props) {
+export function VideoFrame({ label, children, overlay, actions, playback, className, ...props }: Props) {
   const holder = useRef<HTMLDivElement>(null)
   const frame = useRef<HTMLDivElement>(null)
   const viewport = useRef<HTMLDivElement>(null)
@@ -264,6 +264,7 @@ export function VideoFrame({ label, children, overlay, playback, className, ...p
                   <ZoomInIcon aria-hidden="true" />
                 </Button>
               )}
+              {actions}
               <FullscreenButton active={full} onClick={toggleFull} className={ON_PICTURE} />
             </div>
           </div>

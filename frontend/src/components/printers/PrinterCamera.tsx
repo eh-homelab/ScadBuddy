@@ -4,14 +4,14 @@ import { api, ApiError } from '../../api/client'
 import type { CameraFeed, PrinterCamera as PrinterCameraFeeds, PrinterNow } from '../../api/types'
 import { formatFullTime } from '../../lib/format'
 import { useSubscription } from '../../lib/realtime'
-import { FilmIcon, HistoryIcon, RefreshCwIcon, VideoIcon } from 'lucide-react'
+import { FilmIcon, HistoryIcon, RefreshCwIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { rewindUrl } from '../../api/printRecordings'
 import { recordingsPath } from '../recordings/recordingText'
+import { BambuddyCamera } from './BambuddyCamera'
 import { LivePlayer } from '../prints/LivePlayer'
 import { RecordedPlayer } from '../prints/RecordedPlayer'
-import { VideoFrame } from '../video/VideoFrame'
 import { CameraRewind } from './CameraRewind'
 import type { NowCard } from '../prints/nowCards'
 
@@ -35,7 +35,7 @@ export function canShowCamera(card: NowCard): boolean {
 export function PrinterCamera({ printer, advanced = true }: { printer: PrinterNow; advanced?: boolean }) {
   if (printer.camera_live) return <CameraLive key={printer.id} printer={printer} advanced={advanced} />
   if (printer.printer_id === null) return null
-  return <CameraImage key={printer.id} printer={printer} bambuddyId={printer.printer_id} />
+  return <BambuddyCamera key={printer.id} printer={printer} bambuddyId={printer.printer_id} />
 }
 
 /**
@@ -45,72 +45,7 @@ export function PrinterCamera({ printer, advanced = true }: { printer: PrinterNo
 export function CameraStream({ printer }: { printer: PrinterNow }) {
   if (printer.camera_live) return <LivePlayer key={printer.id} printerId={printer.id} label={`Live camera of ${printer.name}`} />
   if (printer.printer_id === null) return null
-  return <CameraImage key={printer.id} printer={printer} bambuddyId={printer.printer_id} />
-}
-
-/** Bambuddy's MJPEG through ScadBuddy, open only while this is mounted: unmounting drops
- * the image, which ends the request and so Bambuddy's stream. A stream that is refused or
- * fails falls back to a snapshot with Refresh. One that stalls mid-stream is ended cleanly
- * by the backend, which browsers do not report as an error, so it keeps its last frame;
- * unmount and mount to try again. */
-function CameraImage({ printer, bambuddyId }: { printer: PrinterNow; bambuddyId: number }) {
-  const [live, setLive] = useState(true)
-  const [at, setAt] = useState(() => Date.now())
-  const leaving = useRef(false)
-  /**
-   * Ends a live `<img>`'s request as it leaves (#3207): Chromium can keep a
-   * `multipart/x-mixed-replace` image's request open for a while after the element is
-   * removed, which would keep Bambuddy's stream subscribed after the camera left the page.
-   * Emptying `src` aborts it, and can fire `error`, which is then not a fallback.
-   */
-  const dropStreamOnUnmount = useCallback((img: HTMLImageElement | null) => {
-    leaving.current = false
-    return () => {
-      leaving.current = true
-      if (img) img.src = ''
-    }
-  }, [])
-  return (
-    <div className="min-w-0">
-      <VideoFrame label={`Camera of ${printer.name}`}>
-        {live ? (
-          <img
-            ref={dropStreamOnUnmount}
-            src={api.printerCameraStreamUrl(bambuddyId)}
-            alt={`Live camera of ${printer.name}`}
-            draggable={false}
-            className="size-full object-contain"
-            onError={() => {
-              if (leaving.current) return
-              // A fresh snapshot each fallback: an old `?at=` may be a cached old frame.
-              setAt(Date.now())
-              setLive(false)
-            }}
-          />
-        ) : (
-          <img
-            src={api.printerCameraUrl(bambuddyId, at)}
-            alt={`Camera snapshot of ${printer.name}`}
-            draggable={false}
-            className="size-full object-contain"
-          />
-        )}
-      </VideoFrame>
-      {!live && (
-        <p className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground" role="status">
-          The live stream stopped; this is a snapshot.
-          <Button variant="outline" size="sm" onClick={() => setAt(Date.now())}>
-            <RefreshCwIcon aria-hidden="true" />
-            Refresh
-          </Button>
-          <Button variant="outline" size="sm" onClick={() => setLive(true)}>
-            <VideoIcon aria-hidden="true" />
-            Try live again
-          </Button>
-        </p>
-      )}
-    </div>
-  )
+  return <BambuddyCamera key={printer.id} printer={printer} bambuddyId={printer.printer_id} />
 }
 
 /**
