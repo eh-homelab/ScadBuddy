@@ -100,6 +100,29 @@ def test_a_part_tells_of_its_row_once_in_a_transaction(pg_pool: PgPool) -> None:
     assert _said(_after(pg_pool, before)) == [("c1", "deleted", [])]
 
 
+def test_a_status_is_told_when_the_row_gets_it(pg_pool: PgPool) -> None:
+    with pg_pool.connection() as conn:
+        conn.execute(
+            "CREATE TABLE things (id text PRIMARY KEY, status text, note text);"
+            "CREATE CONSTRAINT TRIGGER things_event AFTER INSERT OR UPDATE OR DELETE ON things"
+            " DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION scadbuddy_row_event("
+            '\'thing.changed\', \'{"thing_id": "id", "status": "status"}\', \'note\')'
+        )
+        before = _seq(pg_pool)
+        conn.execute("INSERT INTO things VALUES ('t1', 'draft', '')")
+        conn.execute("UPDATE things SET status = 'confirmed', note = 'x'")
+        conn.execute("UPDATE things SET note = 'y'")
+        conn.execute("UPDATE things SET id = 't2'")
+        conn.execute("DELETE FROM things")
+    said = [(p["action"], p["status"], p["changed"]) for p in _after(pg_pool, before)]
+    assert said == [
+        ("created", "draft", []),
+        ("updated", "confirmed", ["status"]),
+        ("updated", None, ["id"]),
+        ("deleted", None, []),
+    ]
+
+
 def test_a_flow_can_start_on_it_but_not_on_a_visitors_write(pg_pool: PgPool) -> None:
     before = _seq(pg_pool)
     _customer(pg_pool, "c1")

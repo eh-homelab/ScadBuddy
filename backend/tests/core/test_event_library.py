@@ -113,8 +113,9 @@ def _row_triggers(pool: PgPool) -> list[dict[str, Any]]:
 
 @pg
 def test_a_row_event_fits_its_kind(pg_pool: PgPool) -> None:
-    """Each trigger's kind is registered with exactly the facts it sends, from columns its
-    table has, names its own row's id, is deferred, and is what the table is listed under."""
+    """Each trigger's kind is registered with the facts it sends (a part may leave out those
+    with a default), from columns its table has, names its own row's id, is deferred, and is
+    what the table is listed under."""
     triggers = _row_triggers(pg_pool)
     assert triggers
     for trigger in triggers:
@@ -124,7 +125,11 @@ def test_a_row_event_fits_its_kind(pg_pool: PgPool) -> None:
         sent = json.loads(facts)
         spec = event_kinds()[kind]
         assert spec.facts is not None and issubclass(spec.facts, RowFacts), where
-        assert set(sent) | set(RowFacts.model_fields) == set(spec.facts.model_fields), where
+        facts_of = spec.facts.model_fields
+        own = set(facts_of) - set(RowFacts.model_fields)
+        required = {name for name, field in facts_of.items() if field.is_required()}
+        assert required - {"action"} <= set(sent) <= own, where
+        assert len(args) > 4 or set(sent) == own, where
         assert f"{kind.split('.')[0]}_id" in sent, where
         assert {*sent.values(), *filter(None, quiet.split(","))} <= set(trigger["columns"]), where
         assert trigger["deferred"], where

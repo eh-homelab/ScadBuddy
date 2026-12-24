@@ -54,7 +54,8 @@ part's name.
 - **Payload:** the named facts, `action`, `changed` and `retention_seconds` (30 days, as
   `spool.changed`). `changed` names columns. No value goes on the bus that the trigger does
   not name as a fact, and facts are ids and statuses: a reader reads the row through its API,
-  as for every kind.
+  as for every kind. A fact named `status` holds the status the row just got and is null when
+  the status did not change, so a trigger that matches on it fires once.
 - **When:** a deferred constraint trigger, so it runs at commit. The event log's lock is then
   the last lock the transaction takes (`core/pg_events.py` "Lock order"). An update that
   changes nothing, or only `updated_at` and the quiet columns, raises nothing.

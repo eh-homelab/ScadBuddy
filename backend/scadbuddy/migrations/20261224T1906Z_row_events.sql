@@ -5,7 +5,8 @@
 -- `scadbuddy_row_event(kind, facts, quiet, part)` publishes `kind` (`scadbuddy_publish_event`)
 -- in the writer's own transaction, so no writer, Python's or Go's, can skip it:
 --   facts  a JSON object, each fact's name to the column that holds it: ids and statuses.
---          It names the row's own id as `<thing>_id`, the kind being `<thing>.<what>`.
+--          It names the row's own id as `<thing>_id`, the kind being `<thing>.<what>`. A fact
+--          named `status` holds the status the row just got, and null when it kept its own.
 --   quiet  a comma-separated list of columns whose change alone is no news.
 --   part   the name of a part of another row (a customer's `contacts`), else left out. The
 --          facts then name that row, and the event is an update of it.
@@ -48,6 +49,9 @@ BEGIN
   END IF;
   SELECT coalesce(jsonb_object_agg(f.key, v_row -> f.value), '{}') INTO v_facts
     FROM jsonb_each_text(TG_ARGV[1]::jsonb) f;
+  IF v_facts ? 'status' AND TG_OP <> 'INSERT' AND 'status' <> ALL (v_changed) THEN
+    v_facts := v_facts || '{"status": null}'::jsonb;
+  END IF;
   -- A part tells of its row once in a transaction, and not when the row's own event does.
   -- The list stops growing at 8000 characters; a part past it may tell again.
   v_key := '|' || v_kind || ':' || (v_facts ->> (split_part(v_kind, '.', 1) || '_id')) || '|';
