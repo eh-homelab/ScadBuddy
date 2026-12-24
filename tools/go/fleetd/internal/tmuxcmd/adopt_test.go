@@ -38,11 +38,22 @@ func startOf(pid int) string {
 }
 
 // standIn is `claude [--resume <id>] …` with STAND_IN_STATUS as its status, or `claude attach <job>`,
-// which writes no session file. STAND_IN_STUBBORN ignores SIGTERM.
+// which writes no session file. STAND_IN_STUBBORN ignores SIGTERM. With STAND_IN_RESUME, a `--resume`
+// "asks": it runs and writes no session file, as Claude Code while it asks how to resume, or
+// "fails": it exits at once.
 func standIn(args []string) {
 	end := make(chan os.Signal, 1)
 	signal.Notify(end, syscall.SIGTERM, syscall.SIGHUP)
-	if len(args) == 0 || args[0] != "attach" {
+	asks := false
+	if len(args) > 0 && args[0] == "--resume" {
+		switch os.Getenv("STAND_IN_RESUME") {
+		case "asks":
+			asks = true
+		case "fails":
+			return
+		}
+	}
+	if !asks && (len(args) == 0 || args[0] != "attach") {
 		id := session
 		for i, a := range args {
 			if a == "--resume" {
@@ -196,6 +207,56 @@ func TestAnAdoptReopensAnIdleSessionInTmuxWithItsFlags(t *testing.T) {
 	}
 	if got := w.adopt(false); got.Reason != "already-in-tmux" {
 		t.Fatalf("second adopt: %+v", got)
+	}
+}
+
+// An old, long conversation: Claude Code asks how to resume it, and writes no session file before
+// the answer. The person must see that question to answer it.
+func TestAnAdoptedSessionThatAsksFirstShowsWithItsPane(t *testing.T) {
+	t.Setenv("STAND_IN_RESUME", "asks")
+	w := newAdoptWorld(t)
+	w.r.o.Waits.Open = 300 * time.Millisecond
+	old := w.start(false, nil)
+	if got := w.adopt(false); got.Result != "done" || got.TmuxSession != "fleet-0a0b0c0d" {
+		t.Fatalf("adopt: %+v", got)
+	}
+	rows := w.rows()
+	if len(rows) != 1 {
+		t.Fatalf("rows %+v", rows)
+	}
+	row := rows[0]
+	if row.SessionID != session || !row.Live || row.TmuxPane == "" || row.PID == old.Process.Pid || row.Cwd != w.dir ||
+		row.Status != discover.StatusWaiting || row.ConfigDir != filepath.Join(w.home, ".claude") || row.ProcStart != startOf(row.PID) {
+		t.Fatalf("row %+v", row)
+	}
+	p, err := LivePane(context.Background(), tmux.Exec{}, "/proc", rows, session)
+	if err != nil || p.ID != row.TmuxPane {
+		t.Fatalf("pane %+v %v, want %s", p, err, row.TmuxPane)
+	}
+	// It opens the conversation: its session file is the row, once.
+	b, err := json.Marshal(map[string]any{"pid": row.PID, "procStart": row.ProcStart, "sessionId": session,
+		"cwd": w.dir, "kind": "interactive", "entrypoint": "cli", "status": "idle"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(w.home, ".claude", "sessions", strconv.Itoa(row.PID)+".json"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if rows := w.rows(); len(rows) != 1 || rows[0].Status != "idle" || rows[0].PID != row.PID {
+		t.Fatalf("rows once open: %+v", rows)
+	}
+}
+
+func TestAnAdoptSaysWhenClaudeCodeDidNotStayOpen(t *testing.T) {
+	t.Setenv("STAND_IN_RESUME", "fails")
+	w := newAdoptWorld(t)
+	w.r.o.Waits.Open = 500 * time.Millisecond
+	w.start(false, nil)
+	if got := w.adopt(false); got.Reason != "not-seen-in-tmux" || got.TmuxSession != "fleet-0a0b0c0d" {
+		t.Fatalf("adopt: %+v", got)
+	}
+	if rows := w.rows(); len(rows) != 0 {
+		t.Fatalf("rows %+v", rows)
 	}
 }
 

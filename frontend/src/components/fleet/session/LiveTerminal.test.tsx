@@ -255,8 +255,9 @@ it('leaves Ctrl+V to the browser, whose paste then types the clipboard', async (
   const { user } = mount()
   await live()
   await user.click(within(region()).getByRole('textbox'))
-  // The key's default, the paste, is not prevented (fireEvent answers false when it is).
-  expect(fireEvent.keyDown(within(region()).getByRole('textbox'), { key: 'v', code: 'KeyV', keyCode: 86, ctrlKey: true })).toBe(true)
+  // The key's default, the paste, is not prevented (fireEvent answers false when it is), with Caps Lock too.
+  for (const key of ['v', 'V'])
+    expect(fireEvent.keyDown(within(region()).getByRole('textbox'), { key, code: 'KeyV', keyCode: 86, ctrlKey: true })).toBe(true)
   await user.paste('echo hi')
   await waitFor(() => expect(keysTyped()).toBe('echo hi'))
 })

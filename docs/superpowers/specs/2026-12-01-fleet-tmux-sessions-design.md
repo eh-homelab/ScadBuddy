@@ -154,9 +154,12 @@ fleetd does depends on who runs the session. Measured with Claude Code 2.1.357 a
   a secret and would be typed into a shell, it leaves the session as it is (`launch-flags`). The
   environment of the old shell is not copied: the new one reads the user's own shell files.
 - **The end.** The command is `done` once the session's process runs in the new pane. Claude Code can
-  ask something before it opens a conversation (a folder of `--add-dir` it does not trust, for one):
-  then the command fails with `not-seen-in-tmux`, the tmux session stays, and the page gives the
-  `tmux attach` line.
+  ask something before it opens a conversation: how to resume an old, long one, or whether to trust
+  a folder of `--add-dir`. It has written no session file then, so fleetd's scan finds the session by
+  the command line (`claude --resume <id>` in a tmux pane, `internal/discover` `resuming`) and reports
+  it as waiting, with its pane. The page shows the question in the session's terminal, and the
+  command is `done`. When Claude Code did not stay open, the command fails with `not-seen-in-tmux`,
+  the tmux session stays, and the page gives the `tmux attach` line.
 
 It needs both `fleet_tmux_spawn` and `fleet_tmux_send` on, at the request and at the claim, and the
 person rule of a send. The audit `fleet.tmux-adopt` names the session, the tmux session and whether

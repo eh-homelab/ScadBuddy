@@ -107,7 +107,7 @@ func TestRemoteControlTypesTheFullCommandThenEnter(t *testing.T) {
 		t.Fatalf("result: %s", got)
 	}
 	want := []string{
-		"-S " + socket + " copy-mode -q -t %4",
+		"-S " + socket + " display-message -p -t %4 #{pane_in_mode}",
 		"-S " + socket + " send-keys -t %4 -l -- /remote-control",
 		"-S " + socket + " send-keys -t %4 Enter",
 	}
@@ -137,7 +137,7 @@ func TestSubmitPastesTheTextFromABufferThenEnter(t *testing.T) {
 		t.Fatalf("calls: %v", f.calls)
 	}
 	leave, load, pasted, enter := f.calls[0], f.calls[1], f.calls[2], f.calls[3]
-	if strings.Join(leave, " ") != "-S "+socket+" copy-mode -q -t %4" {
+	if strings.Join(leave, " ") != "-S "+socket+" display-message -p -t %4 #{pane_in_mode}" {
 		t.Fatalf("copy mode: %v", leave)
 	}
 	buf := load[4]

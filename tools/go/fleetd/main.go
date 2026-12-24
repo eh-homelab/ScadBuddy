@@ -493,15 +493,17 @@ func run(cfg config, stderr io.Writer) int {
 				first = false
 				rep.NewestFirst(lastWrites(found.Files))
 			}
-			err := rep.Report(ctx, found.Rows)
-			latest(scans, found)
-			var live []discover.Row
+			// Before the report, which can take minutes after a restart: a person's command must not
+			// wait for it, or fail on rows from before.
+			live := []discover.Row{}
 			for _, r := range found.Rows {
 				if r.Live {
 					live = append(live, r)
 				}
 			}
 			liveRows.Store(&live)
+			err := rep.Report(ctx, found.Rows)
+			latest(scans, found)
 			firstScanOnce.Do(func() { close(firstScan) })
 			if rot != nil {
 				// The rotator tails live transcripts only. The only sender: drop the rows

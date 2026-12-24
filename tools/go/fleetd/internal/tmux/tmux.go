@@ -150,15 +150,22 @@ func parentOf(procRoot string, pid int) int {
 	return ppid
 }
 
-// AttachClients are the running `claude attach <job>` processes by the job they name. A background
-// session runs on a terminal of its own that no tmux pane holds; what a person sees and types into
-// is its attach client. `claude --resume <session>` of a running background session becomes the
-// same process (measured with Claude Code 2.1.357, 2026-12-23).
-func AttachClients(procRoot string) map[string]int {
-	out := map[string]int{}
+// Clients are the Claude Code processes a scan knows by their command line alone.
+type Clients struct {
+	// Attached are the running `claude attach <job>` processes by the job they name (AttachClients).
+	Attached map[string]int
+	// Resuming are the running `claude --resume <session> …` processes in a tmux pane by the
+	// session they name. Before Claude Code opens an old, long conversation it may ask how to
+	// resume it, and has written no session file yet: only its command line names the session.
+	Resuming map[string]int
+}
+
+// ReadClients reads the command line of every process once.
+func ReadClients(procRoot string) Clients {
+	c := Clients{Attached: map[string]int{}, Resuming: map[string]int{}}
 	entries, err := os.ReadDir(procRoot)
 	if err != nil {
-		return out
+		return c
 	}
 	for _, e := range entries {
 		pid, err := strconv.Atoi(e.Name())
@@ -166,16 +173,26 @@ func AttachClients(procRoot string) map[string]int {
 			continue
 		}
 		argv := Argv(procRoot, pid)
-		if len(argv) != 3 || filepath.Base(argv[0]) != "claude" || argv[1] != "attach" {
+		if len(argv) < 3 || filepath.Base(argv[0]) != "claude" {
 			continue
 		}
+		_, inPane := PaneOf(procRoot, pid)
+		switch {
 		// One in tmux wins over one that is not, whichever /proc lists last.
-		if _, ok := PaneOf(procRoot, pid); ok || out[argv[2]] == 0 {
-			out[argv[2]] = pid
+		case argv[1] == "attach" && len(argv) == 3 && (inPane || c.Attached[argv[2]] == 0):
+			c.Attached[argv[2]] = pid
+		case argv[1] == "--resume" && inPane:
+			c.Resuming[strings.ToLower(argv[2])] = pid
 		}
 	}
-	return out
+	return c
 }
+
+// AttachClients are the running `claude attach <job>` processes by the job they name. A background
+// session runs on a terminal of its own that no tmux pane holds; what a person sees and types into
+// is its attach client. `claude --resume <session>` of a running background session becomes the
+// same process (measured with Claude Code 2.1.357, 2026-12-23).
+func AttachClients(procRoot string) map[string]int { return ReadClients(procRoot).Attached }
 
 // Argv is the command line of pid from /proc/<pid>/cmdline, nil when it does not read.
 func Argv(procRoot string, pid int) []string {
@@ -242,7 +259,11 @@ func Capture(ctx context.Context, r Runner, p Pane) ([]byte, error) {
 // leaveMode ends the pane's copy mode, or does nothing when it is in none. A person who scrolled
 // back in a terminal left the pane in it, and keys typed there would move the view, not type.
 func leaveMode(ctx context.Context, r Runner, p Pane) error {
-	_, err := r.Run(ctx, nil, "-S", p.Socket, "copy-mode", "-q", "-t", p.ID)
+	out, err := r.Run(ctx, nil, "-S", p.Socket, "display-message", "-p", "-t", p.ID, "#{pane_in_mode}")
+	if in := strings.TrimSpace(string(out)); err != nil || in == "" || in == "0" {
+		return err
+	}
+	_, err = r.Run(ctx, nil, "-S", p.Socket, "copy-mode", "-q", "-t", p.ID)
 	return err
 }
 

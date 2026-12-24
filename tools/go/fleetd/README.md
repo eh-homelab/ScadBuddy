@@ -651,7 +651,8 @@ sent again with the next record; nothing is typed again.
 **Commands.** A person starts a session or types into one from the Fleet page while core's
 settings `fleet_tmux_spawn` and `fleet_tmux_send` allow it (core's README, "tmux commands").
 core's rescan read (`GET …/machines/{machine_id}/rescan`, every `--interval`) also answers how
-many commands wait. Only when that count is above zero does fleetd list them
+many commands wait. Only when that count is above zero, and the first scan after its start has
+ended, does fleetd list them
 (`GET …/machines/{machine_id}/commands`, with no text), and for each it:
 
 1. Claims it (`POST …/commands/{id}/claim`). The claim answers a send's text or a spawn's prompt once; core then
