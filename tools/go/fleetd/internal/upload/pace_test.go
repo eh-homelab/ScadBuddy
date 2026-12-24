@@ -604,3 +604,103 @@ func TestAStoppedPassDoesNotSleepOn(t *testing.T) {
 		t.Fatalf("the pass slept on for %v", d)
 	}
 }
+
+// A live session with very many files (a clone in its scratchpad) takes its turn of a pass, not all of it:
+// the ended sessions get theirs in the same pass, a newer scan's live files add nothing to it, and
+// the next pass goes on with the files that are left.
+func TestALiveSessionsManyFilesLeaveTheBackfillItsTurn(t *testing.T) {
+	core := newCore()
+	u := newUploader(core)
+	at, _ := clocked(u, core)
+	core.slow = time.Second
+	u.o.LiveFilesTurn, u.o.BackfillTurn = 20*time.Second, time.Hour
+	dir := t.TempDir()
+	var many []discover.File
+	for i := range 30 { // a begin and a commit each: 60 s
+		n := fmt.Sprintf("scratchpad/f%02d.txt", i)
+		many = append(many, file(t, dir, n, n, true, 0))
+	}
+	old := of(file(t, dir, "transcript.jsonl", "{}\n", false, time.Hour), sessionB)
+	files := append(slices.Clone(many), old)
+	scanned(u, at.Add(30*time.Second), files...)
+	if err := u.Pass(context.Background(), files); err != nil {
+		t.Fatal(err)
+	}
+	if core.states[old.Path] == nil {
+		t.Fatalf("the ended session waits for every live file: begins %v", core.begun)
+	}
+	if n := len(core.begun); n != 11 {
+		t.Fatalf("%d begins, want 10 of the live session in its turn and the ended one's: %v", n, core.begun)
+	}
+	for range 2 {
+		if err := u.Pass(context.Background(), files); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(core.begun) != 31 || len(core.states) != 31 {
+		t.Fatalf("%d begins and %d files in core after three passes, want each of the 31 once", len(core.begun), len(core.states))
+	}
+}
+
+// A live transcript goes before every live session's other files, and has no turn that ends.
+func TestALiveTranscriptGoesBeforeTheLiveFiles(t *testing.T) {
+	core := newCore()
+	u := newUploader(core)
+	clocked(u, core)
+	core.slow = time.Second
+	u.o.LiveFilesTurn = time.Second
+	dir := t.TempDir()
+	files := []discover.File{file(t, dir, "scratchpad/a.txt", "a", true, 0), file(t, dir, "scratchpad/b.txt", "b", true, 0),
+		of(file(t, dir, "subagents/agent-x.jsonl", "{}\n", true, 0), sessionB), of(file(t, dir, "transcript.jsonl", "{}\n", true, 0), sessionB)}
+	if err := u.Pass(context.Background(), files); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"transcript.jsonl", "subagents/agent-x.jsonl", "scratchpad/a.txt"}; !slices.Equal(core.begun, want) {
+		t.Fatalf("begins %v, want %v", core.begun, want)
+	}
+}
+
+// The sessions of the backfill take turns too, transcripts first, so one that ended with very many
+// files does not hold back the ones listed after it.
+func TestTheBackfillsSessionsTakeTurns(t *testing.T) {
+	core := newCore()
+	u := newUploader(core)
+	clocked(u, core)
+	u.o.BackfillTurn = time.Hour
+	dir := t.TempDir()
+	files := []discover.File{file(t, dir, "scratchpad/a.txt", "a", false, time.Hour), file(t, dir, "scratchpad/b.txt", "b", false, time.Hour),
+		of(file(t, dir, "scratchpad/c.txt", "c", false, time.Hour), sessionB), of(file(t, dir, "transcript.jsonl", "{}\n", false, time.Hour), sessionB)}
+	if err := u.Pass(context.Background(), files); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"transcript.jsonl", "scratchpad/a.txt", "scratchpad/c.txt", "scratchpad/b.txt"}; !slices.Equal(core.begun, want) {
+		t.Fatalf("begins %v, want %v", core.begun, want)
+	}
+}
+
+// A live file that is in core as the scan saw it is not opened, and uses none of the live files' turn.
+func TestALiveFileInCoreUsesNoTurn(t *testing.T) {
+	core := newCore()
+	u := newUploader(core)
+	at, _ := clocked(u, core)
+	core.slow = time.Second
+	u.o.LiveFilesTurn = time.Second
+	dir := t.TempDir()
+	a, b := file(t, dir, "scratchpad/a.txt", "a", true, 0), file(t, dir, "scratchpad/b.txt", "b", true, 0)
+	if err := u.Pass(context.Background(), []discover.File{a}); err != nil {
+		t.Fatal(err)
+	}
+	u.liveSpent = 0
+	was := u.now
+	u.now = func() time.Time { *at = at.Add(time.Millisecond); return *at } // what is timed takes time
+	if err := u.one(context.Background(), a); err != nil || u.liveSpent != 0 {
+		t.Fatalf("the file in core took %v of the turn, err %v", u.liveSpent, err)
+	}
+	u.now = was
+	if err := u.Pass(context.Background(), []discover.File{a, b}); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{a.Path, b.Path}; !slices.Equal(core.begun, want) {
+		t.Fatalf("begins %v, want %v", core.begun, want)
+	}
+}

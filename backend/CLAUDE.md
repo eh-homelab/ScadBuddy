@@ -1628,7 +1628,12 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   a machine's fleetd to check its logins again with core's `POST
   /api/v1/fleet/machines/{machine_id}/rescan` (#9297, migration
   `20261201T0658Z_fleet_machine_rescans.sql`); the stored setting `fleet_rescan_any_machine` (off
-  by default) lets every person ask any machine. A person starts Claude Code in a tmux session on a
+  by default) lets every person ask any machine. A person chooses a machine's login, or locks the
+  machine to it so that no rotation moves it, with core's `PUT
+  /api/v1/fleet/machines/{machine_id}/login` (#11537, #11538, migration
+  `20261224T1433Z_fleet_machine_logins.sql`; `tools/go/core/README.md` "A person chooses and locks a
+  machine's login"); the stored setting `fleet_login_any_machine` (off by default) lets every
+  person do so for any machine. A person starts Claude Code in a tmux session on a
   machine or types into a session's pane through core's command queue (#9413, migration
   `20261201T1540Z_fleet_tmux_commands.sql`: `fleet_machine_commands`,
   `fleet_session_hosts.tmux_pane`, `fleet_rotations.remote_control`; `tools/go/core/README.md`

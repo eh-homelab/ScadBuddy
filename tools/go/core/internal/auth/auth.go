@@ -110,7 +110,9 @@ func (r *Resolver) lookup(ctx context.Context, hash [32]byte, now time.Time) (*S
 	err := r.Pool.QueryRow(ctx,
 		`SELECT id, caller, scopes, last_used_at FROM service_credentials c
 		 WHERE secret_hash = $1 AND revoked_at IS NULL AND expires_at > $2
-		   AND NOT EXISTS (SELECT 1 FROM service_caller_suspensions s WHERE s.caller = c.caller)`,
+		   AND NOT EXISTS (SELECT 1 FROM service_caller_suspensions s WHERE s.caller = c.caller)
+		   -- A retired machine proof (#8367): the caller is the in-cluster worker's alone now.
+		   AND NOT (caller = 'fleet-rotator' AND proof = 'bootstrap')`,
 		hash[:], now).Scan(&id, &s.Caller, &s.Scopes, &last)
 	s.ID = id
 	if errors.Is(err, pgx.ErrNoRows) {

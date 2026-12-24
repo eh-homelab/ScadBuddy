@@ -1,6 +1,7 @@
 package upload
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -94,18 +95,56 @@ func (u *Uploader) canAnswer() bool {
 	})
 }
 
-// rank orders the rest of a pass: the live sessions' files, the asked sessions', those an ended session wrote
-// lately, then the backfill.
+// liveFile is whether f waits for a pass's turn of the live sessions' files (Options.LiveFilesTurn):
+// any but a transcript, and but an asked session's.
+func (u *Uploader) liveFile(f discover.File) bool { return f.Live && !f.Transcript && !u.askedFor(f) }
+
+// liveOver is whether the pass's turn of the live sessions' files is over.
+func (u *Uploader) liveOver() bool { return u.liveSpent >= u.o.LiveFilesTurn }
+
+// rank orders the rest of a pass: the live sessions' transcripts, their files, the asked sessions'
+// files, those an ended session wrote lately, then the backfill.
 func (u *Uploader) rank(f discover.File) int {
 	switch {
-	case f.Live:
+	case f.Live && f.Transcript:
 		return 0
-	case u.askedFor(f):
+	case f.Live:
 		return 1
-	case u.first(f):
+	case u.askedFor(f):
 		return 2
+	case u.first(f):
+		return 3
 	}
-	return 3
+	return 4
+}
+
+// order sorts files by rank. Within one the sessions take turns, a file each, so one with very many
+// files holds no other back: a session's own transcript goes first, then its files as listed.
+func (u *Uploader) order(files []discover.File) {
+	type place struct {
+		f          discover.File
+		rank, turn int
+	}
+	type at struct {
+		session string
+		rank    int
+	}
+	taken := map[at]int{}
+	places := make([]place, len(files))
+	for i, f := range files {
+		places[i] = place{f: f, rank: u.rank(f)}
+		if f.Path != "transcript.jsonl" {
+			a := at{f.SessionID, places[i].rank}
+			taken[a]++
+			places[i].turn = taken[a]
+		}
+	}
+	slices.SortStableFunc(places, func(a, b place) int {
+		return cmp.Or(cmp.Compare(a.rank, b.rank), cmp.Compare(a.turn, b.turn))
+	})
+	for i, p := range places {
+		files[i] = p.f
+	}
 }
 
 // readAsked reads the asked sessions when askedEvery has passed since the last read, and says

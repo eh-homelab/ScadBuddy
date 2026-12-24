@@ -1,5 +1,5 @@
 import { CameraIcon, CameraOffIcon, ExternalLinkIcon, ImageUpIcon, RotateCwIcon, SearchIcon, Trash2Icon } from 'lucide-react'
-import { useEffect, useId, useRef, useState } from 'react'
+import { Fragment, useEffect, useId, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { ApiError } from '../../../api/client'
 import { type CodeScan, type ScannedCode, decodeScanAgain, deleteScan, scanImageUrl } from '../../../api/scan'
@@ -10,6 +10,8 @@ import { scanSearchPath, searchesSpools } from '../../../lib/scanSearch'
 import { CodeCard } from './CodeCard'
 import { SaveCode } from './SaveCode'
 import { formatName, useScanCamera } from './scanCamera'
+import { useShowCard } from './scanLog'
+import { AddressChip, ScanLogRow, SearchChip, ThingChips } from './ScanLogRow'
 import { useScanRouter } from './scanRouter'
 import { spoolOfResolved, useScanSpool } from './scanSpool'
 import { Button } from '@/components/ui/button'
@@ -61,6 +63,7 @@ export function ScanCode({ secondary = false }: { secondary?: boolean }) {
     setOpenId(id)
     setOpens((count) => count + 1)
   }
+  const { card, show } = useShowCard()
   const file = useRef<HTMLInputElement>(null)
   const fileId = useId()
   const router = useScanRouter()
@@ -166,27 +169,61 @@ export function ScanCode({ secondary = false }: { secondary?: boolean }) {
           {error}
         </p>
       )}
-      {opened && <ScanDetail key={opened.id} scan={opened} onChange={replace} onGone={(id) => (forget(id), setOpenId(null))} />}
+      {opened && (
+        <div ref={card} tabIndex={-1} className="scroll-mt-14 outline-none">
+          <ScanDetail key={opened.id} scan={opened} onChange={replace} onGone={(id) => (forget(id), setOpenId(null))} />
+        </div>
+      )}
 
       {scans.length > 0 && (
         <ul aria-label="Codes scanned" className="flex flex-col divide-y divide-border rounded-lg border border-border">
           {scans.map((scan) => (
-            <li key={scan.id}>
-              <button
-                type="button"
-                aria-current={scan.id === openId ? 'true' : undefined}
-                onClick={() => openScan(scan.id)}
-                className="grid min-h-14 w-full grid-cols-[auto_auto_1fr] items-center gap-3 px-3 py-2 text-left hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring aria-[current=true]:bg-muted"
-              >
-                <img src={scanImageUrl(scan.id)} alt="" className="size-10 rounded-md bg-muted object-cover" />
-                <span className="tabular-nums text-muted-foreground">{timeOf(scan.at)}</span>
-                <span className="min-w-0 truncate font-medium">{outcomeOf(scan)}</span>
-              </button>
-            </li>
+            <ScanLogRow
+              key={scan.id}
+              time={timeOf(scan.at)}
+              outcome={outcomeOf(scan)}
+              current={scan.id === openId}
+              onDetails={() => {
+                openScan(scan.id)
+                show()
+              }}
+              picture={<img src={scanImageUrl(scan.id)} alt="" className="size-10 shrink-0 rounded-md bg-muted object-cover" />}
+            >
+              {scan.codes.length > 0 ? <CodeChips codes={scan.codes} /> : null}
+            </ScanLogRow>
           ))}
         </ul>
       )}
     </section>
+  )
+}
+
+/** A code's text that names nothing: an address opens in its own tab, a searchable text searches the spools. */
+function TextChip({ text }: { text: string }) {
+  const link = httpsLink(text)
+  if (link) return <AddressChip href={link}>{text}</AddressChip>
+  return searchesSpools(text) ? <SearchChip text={text} /> : <span className="min-w-0 break-all">{text}</span>
+}
+
+/**
+ * Each thing the photo's codes name, once, with its links. A text that names nothing shows its
+ * format, with a link when it has somewhere to go (`TextChip`).
+ */
+function CodeChips({ codes }: { codes: ScannedCode[] }) {
+  const seen = new Set<string>()
+  const once = codes.filter((code) => {
+    const key = code.resolved ? `${code.resolved.kind}:${code.resolved.id}` : `text:${code.text}`
+    return seen.has(key) ? false : seen.add(key)
+  })
+  return once.map((code) =>
+    code.resolved ? (
+      <ThingChips key={`${code.resolved.kind}:${code.resolved.id}`} resolved={code.resolved} />
+    ) : (
+      <Fragment key={`text:${code.text}`}>
+        <span className="text-muted-foreground">{formatName(code.format)}</span>
+        <TextChip text={code.text} />
+      </Fragment>
+    ),
   )
 }
 

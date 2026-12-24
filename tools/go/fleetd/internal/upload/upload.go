@@ -5,7 +5,9 @@
 // lacks: a transcript's bytes past core's offset, in chunks that end on a line, and a whole
 // file when its bytes differ from core's. A transcript that shrank, or whose bytes under
 // core's last chunk changed, starts a new generation at offset 0. Live sessions go first and
-// are not capped, and so do the files a session wrote just before it ended (recentFor); the
+// have no rate cap, their transcripts before their other files, which have a turn of each pass
+// (Options.LiveFilesTurn); so do the files a session wrote just before it ended (recentFor). The sessions
+// take turns, a file each (order). The
 // backfill of the other ended sessions waits for Options.Rate and Options.CommitsPerMinute, gives
 // way to core when it answers slowly or is overloaded (answered, #9108), and to what a newer scan
 // lists of the first ones (newer). Each write is retried on a transient failure and is idempotent in core,
@@ -32,7 +34,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -60,6 +61,11 @@ const (
 	// DefaultBackfillTurn is how long one pass backfills ended sessions before it ends, from
 	// when it reaches them. The time a newer scan's files take in between is not counted (newer).
 	DefaultBackfillTurn = time.Minute
+	// DefaultLiveFilesTurn is how long one pass sends the live sessions' files that are no
+	// transcript, a newer scan's included. A scratchpad can hold a hundred thousand of them (a
+	// clone, a build's cache): with no turn a pass lasts for hours, and until it ends no ended
+	// session, and no transcript's new line, is sent (#11541).
+	DefaultLiveFilesTurn = time.Minute
 	// unknownWait is how long a session core has no row of is left alone: after a restart its row
 	// is sent a few at a time (report.Reporter.Backlog).
 	unknownWait = time.Minute
@@ -108,6 +114,8 @@ type Options struct {
 	Idle time.Duration
 	// BackfillTurn is DefaultBackfillTurn when 0.
 	BackfillTurn time.Duration
+	// LiveFilesTurn is DefaultLiveFilesTurn when 0.
+	LiveFilesTurn time.Duration
 	// Known is whether core took the session's row in this run (report.Reporter.Sent). A
 	// session it does not name, and of which core holds no file, is not read or sent: core
 	// would answer 404 unknown-session. Nil takes every session as known.
@@ -176,6 +184,7 @@ type Uploader struct {
 	files           []discover.File
 	sending         string
 	recent, turn    time.Time
+	liveSpent       time.Duration // on the live sessions' files that are no transcript (liveFile)
 	failed, stopped error
 	// calm is when the backfill may write to core again after a slow or overloaded answer
 	// (see answered); overload is the pause after the last 5xx or 429 in a row.
@@ -202,6 +211,9 @@ func New(api API, machine string, o Options) *Uploader {
 	}
 	if o.BackfillTurn <= 0 {
 		o.BackfillTurn = DefaultBackfillTurn
+	}
+	if o.LiveFilesTurn <= 0 {
+		o.LiveFilesTurn = DefaultLiveFilesTurn
 	}
 	return &Uploader{api: api, machine: machine, o: o, states: map[string]coreState{}, stale: map[string]bool{},
 		done: map[string]stamp{}, unknown: map[string]time.Time{}, refused: map[string]time.Time{},
@@ -382,8 +394,8 @@ func (u *Uploader) list(files []discover.File) {
 // sendAll is Pass's sends, in the order of rank.
 func (u *Uploader) sendAll(ctx context.Context) error {
 	files := u.files // newer replaces u.files, and the backfill goes on with these
-	sort.SliceStable(files, func(i, j int) bool { return u.rank(files[i]) < u.rank(files[j]) })
-	u.failed, u.stopped = nil, nil
+	u.order(files)
+	u.failed, u.stopped, u.liveSpent = nil, nil, 0
 	// The backfill's turn starts when the pass reaches it: the live uploads before it can take
 	// longer than the turn, and would leave a busy machine's ended sessions unsent for good.
 	u.turn = time.Time{}
@@ -510,11 +522,11 @@ func (u *Uploader) newer(ctx context.Context) error {
 	u.prune(u.files)
 	var first []discover.File
 	for _, f := range u.files {
-		if u.first(f) && key(f.SessionID, f.Path) != u.sending {
+		if u.first(f) && key(f.SessionID, f.Path) != u.sending && !(u.liveFile(f) && u.liveOver()) {
 			first = append(first, f)
 		}
 	}
-	sort.SliceStable(first, func(i, j int) bool { return u.rank(first[i]) < u.rank(first[j]) })
+	u.order(first)
 	for _, f := range first {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -537,6 +549,12 @@ func (u *Uploader) newer(ctx context.Context) error {
 // an ended file whose write waits for a next pass, ErrUploadsOff, a refusal of the credential, or
 // ctx's. Another failure is logged, and a live file's is kept in failed.
 func (u *Uploader) one(ctx context.Context, f discover.File) error {
+	if u.liveFile(f) {
+		if u.liveOver() || u.inCore(f) {
+			return nil // the rest at the next pass
+		}
+		defer func(start time.Time) { u.liveSpent += u.now().Sub(start) }(u.now())
+	}
 	if at, ok := u.unknown[f.SessionID]; ok && u.now().Sub(at) < unknownWait {
 		return nil
 	}

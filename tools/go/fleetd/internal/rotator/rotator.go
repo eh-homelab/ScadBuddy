@@ -175,6 +175,12 @@ type Rotator struct {
 	profiles map[string]profileMemo
 	// rescans are the rescans asked of Run (Rescan); Run closes each channel once it ran.
 	rescans chan chan struct{}
+	// work is what hear has Run do (onLoop).
+	work chan func(context.Context)
+	// locked is whether a person locked the machine, and choice the login choice being run, both as
+	// hear last read them, on the goroutine of WatchRescans.
+	locked bool
+	choice *choiceRun
 	// remoteControl is core's setting fleet_remote_control_after_rotation, from the start read
 	// and each rescan (SetRemoteControl).
 	remoteControl   atomic.Bool
@@ -232,7 +238,8 @@ func New(o Options) (*Rotator, error) {
 	if err := os.MkdirAll(o.StateDir, 0o700); err != nil {
 		return nil, err
 	}
-	r := &Rotator{o: o, profiles: map[string]profileMemo{}, rescans: make(chan chan struct{})}
+	r := &Rotator{o: o, profiles: map[string]profileMemo{}, rescans: make(chan chan struct{}),
+		work: make(chan func(context.Context))}
 	r.captureOn.Store(o.CaptureLogins)
 	for _, p := range o.ConfigDirs {
 		d := &dir{path: p, statePath: statePath(o.StateDir, p), pendingPath: pendingPath(o.StateDir, p),
@@ -274,6 +281,9 @@ func (r *Rotator) Run(ctx context.Context, rows <-chan []discover.Row, interval 
 			r.forget()
 			r.Step(ctx, last)
 			close(done)
+			continue
+		case f := <-r.work:
+			f(ctx)
 			continue
 		}
 		r.Step(ctx, last)
@@ -1078,20 +1088,33 @@ func (r *Rotator) maybeInstall(ctx context.Context, d *dir) {
 	if !r.due(d) {
 		return
 	}
+	r.give(ctx, d, "")
+}
+
+// give installs a login in a dir that has none: the login chosen, or with "" the one core picks. It
+// answers what came of it as chooseIn does.
+func (r *Rotator) give(ctx context.Context, d *dir, chosen string) string {
 	d.lastAttempt = r.now()
-	ans, err := r.o.Core.Lease(ctx, d.path, nil)
+	ans, err := r.ask(ctx, d, nil, chosen)
+	if reasonOf(err) == "login-unusable" {
+		r.ok()
+		return choiceUnusable
+	}
 	if err != nil {
 		r.failed(d, "asking for a lease", err)
-		return
+		return ""
 	}
 	r.ok()
 	if ans.Lease == nil {
 		r.wait(d, ans)
-		return
+		return ""
 	}
 	if ans.Lease.Withheld {
 		r.releaseWithheld(ctx, d, ans.Lease)
-		return
+		return ""
+	}
+	if r.notChosen(ctx, d, ans.Lease, chosen) {
+		return ""
 	}
 	n := ans.Lease
 	next := heldLease{Held: n.Held, Epoch: n.Epoch, AccountUUID: accountOf(n), OrganizationUUID: orgOf(n),
@@ -1117,7 +1140,7 @@ func (r *Rotator) maybeInstall(ctx context.Context, d *dir) {
 		d.st.Next, d.st.NextLogin = nil, ""
 		d.save()
 		r.release(ctx, d, n.Held)
-		return
+		return ""
 	}
 	if err != nil {
 		_, stamp, _ = claudecreds.LoginChanged(d.path, claudecreds.LoginStamp{})
@@ -1130,7 +1153,35 @@ func (r *Rotator) maybeInstall(ctx context.Context, d *dir) {
 	slog.Info("fleetd: installed a login from the pool", "config_dir", d.path, "credential", n.CredentialID,
 		"shared", n.Shared)
 	r.oauthAccount(d, n)
-	r.record(d, nil, n.CredentialID, "a config dir with no login", nil)
+	why := "a config dir with no login"
+	if chosen != "" {
+		why = chosenReason
+	}
+	r.record(d, nil, n.CredentialID, why, nil)
+	return choiceMoved
+}
+
+// chosenReason is a rotation's reason when a person chose the login (#11537).
+const chosenReason = "chosen by a person"
+
+// ask asks core for the dir's next login: the one a person chose, or with "" the one core picks.
+func (r *Rotator) ask(ctx context.Context, d *dir, replacing *Held, chosen string) (LeaseAnswer, error) {
+	if chosen != "" {
+		return r.o.Core.LeaseChosen(ctx, d.path, replacing, chosen)
+	}
+	return r.o.Core.Lease(ctx, d.path, replacing)
+}
+
+// notChosen releases a login that is not the chosen one, and tells whether it was: core answers a
+// holding of the dir from an earlier answer that never arrived before it takes a new one.
+func (r *Rotator) notChosen(ctx context.Context, d *dir, l *Lease, chosen string) bool {
+	if chosen == "" || l.CredentialID == chosen {
+		return false
+	}
+	slog.Info("fleetd: core answered another holding of the dir than the login a person chose; fleetd releases it and asks again",
+		"config_dir", d.path, "credential", l.CredentialID, "chosen", chosen)
+	r.release(ctx, d, l.Held)
+	return true
 }
 
 // adoptBy asks core to adopt the dir's row. holds is the SHA-256 of the file's refresh token,
@@ -1237,7 +1288,11 @@ func (r *Rotator) releaseWithheld(ctx context.Context, d *dir, l *Lease) {
 // under Claude Code's locks write the live login back to the old row and install the new one,
 // then release the old lease, record the rotation, and (check.go) tell the sessions that
 // stopped on the limit to continue.
-func (r *Rotator) rotate(ctx context.Context, d *dir) {
+func (r *Rotator) rotate(ctx context.Context, d *dir) { r.move(ctx, d, "") }
+
+// move is rotate, to the login a person chose when chosen is not "" (#11537). It answers what came
+// of it as chooseIn does.
+func (r *Rotator) move(ctx context.Context, d *dir, chosen string) string {
 	d.lastAttempt = r.now()
 	old := *d.st.Lease
 	// A live login that names no account gets its token's account before any lease is taken
@@ -1250,26 +1305,33 @@ func (r *Rotator) rotate(ctx context.Context, d *dir) {
 		cancel()
 		if err != nil {
 			r.noAccount(d, "rotating", live, err)
-			return
+			return ""
 		}
 	}
-	ans, err := r.o.Core.Lease(ctx, d.path, &old.Held)
+	ans, err := r.ask(ctx, d, &old.Held, chosen)
 	if gone(err) {
 		r.leaseLost(d)
-		return
+		return ""
+	}
+	if reasonOf(err) == "login-unusable" {
+		r.ok()
+		return choiceUnusable
 	}
 	if err != nil {
 		r.failed(d, "asking for the next lease", err)
-		return
+		return ""
 	}
 	r.ok()
 	if ans.Lease == nil {
 		r.wait(d, ans)
-		return
+		return ""
 	}
 	if ans.Lease.Withheld {
 		r.releaseWithheld(ctx, d, ans.Lease)
-		return
+		return ""
+	}
+	if r.notChosen(ctx, d, ans.Lease, chosen) {
+		return ""
 	}
 	n := ans.Lease
 	next := heldLease{Held: n.Held, Epoch: n.Epoch, AccountUUID: accountOf(n), OrganizationUUID: orgOf(n),
@@ -1320,7 +1382,7 @@ func (r *Rotator) rotate(ctx context.Context, d *dir) {
 		if gone(wbErr) {
 			r.leaseLost(d)
 		}
-		return
+		return ""
 	}
 	next.Since = r.now()
 	d.st.Lease, d.st.Next, d.st.NextLogin = &next, nil, ""
@@ -1347,7 +1409,12 @@ func (r *Rotator) rotate(ctx context.Context, d *dir) {
 	sort.Strings(told)
 	d.limited = map[string]bool{}
 	// #9413: the keys go out now, once, before the record that needs core.
-	r.record(d, &from, n.CredentialID, "rate limit", told, r.typeRemoteControl(ctx, d)...)
+	why := "rate limit"
+	if chosen != "" {
+		why = chosenReason
+	}
+	r.record(d, &from, n.CredentialID, why, told, r.typeRemoteControl(ctx, d)...)
+	return choiceMoved
 }
 
 // typeRemoteControl types /remote-control into each live session of the dir while core's
@@ -1369,14 +1436,18 @@ func (r *Rotator) typeRemoteControl(ctx context.Context, d *dir) []RemoteControl
 	return out
 }
 
-// wait records that no login is usable, until core's recovers_at.
+// wait records that core gives the dir no login (none is usable, or a person locked the machine),
+// until core's recovers_at.
 func (r *Rotator) wait(d *dir, ans LeaseAnswer) {
 	d.waitUntil = r.now().Add(NoRecoveryWait)
 	if ans.RecoversAt != nil && ans.RecoversAt.After(r.now()) {
 		d.waitUntil = *ans.RecoversAt
 	}
-	slog.Info("fleetd: no Claude login in the pool is usable; waiting", "config_dir", d.path,
-		"until", d.waitUntil.UTC().Format(time.RFC3339))
+	what := "no Claude login in the pool is usable; waiting"
+	if ans.Locked {
+		what = "a person locked this machine to its login, so core gives the dir no other; waiting"
+	}
+	slog.Info("fleetd: "+what, "config_dir", d.path, "until", d.waitUntil.UTC().Format(time.RFC3339))
 }
 
 // fileHolds tells whether the dir's login is exactly login.

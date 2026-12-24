@@ -28,6 +28,7 @@ from scadbuddy.auth.service_credentials import (
     aad,
 )
 from scadbuddy.core.secrets import Kek
+from scadbuddy.render.pg_store import MIGRATIONS_DIR
 from tests.conftest import PgPool
 
 pytestmark = pytest.mark.requires_postgres
@@ -280,3 +281,21 @@ def test_only_a_service_account_proves_the_fleet_rotator(store: ServiceCredentia
     assert store.resolve(worker.token) == Service("fleet-rotator", SCOPES["fleet-rotator"])
     with pytest.raises(psycopg.errors.CheckViolation):
         store.issue("fleet-rotator", "bootstrap")
+
+
+def test_the_migration_revokes_a_live_machine_proof(
+    store: ServiceCredentialStore, pg_pool: PgPool
+) -> None:
+    migration = MIGRATIONS_DIR / "20261224T1520Z_retire_machine_proofs.sql"
+    with pg_pool.connection() as conn:
+        conn.execute(
+            "ALTER TABLE service_credentials DROP CONSTRAINT service_credentials_no_rotator_secret"
+        )
+    machine = store.issue("fleet-rotator", "bootstrap")
+    worker = store.issue("fleet-rotator", "k8s", pod_name="worker-1", pod_uid="uid-1")
+    render = store.issue("render", "bootstrap")
+    with pg_pool.connection() as conn:
+        conn.execute(migration.read_text())
+    live = {row.id for row in store.list() if row.revoked_at is None}
+    assert live == {worker.credential_id, render.credential_id}
+    assert store.resolve(machine.token) is None

@@ -12,12 +12,15 @@ import {
   stillOf,
   whereNow,
 } from './scanCamera'
+import { keepScans, keptScans } from './scanLog'
 
 /** The page's camera and its scans (#8155), for `ScanCode` and for any read that wants a photo (`useScanCamera`). */
 export function ScanCameraProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<CameraState>('off')
   const [reason, setReason] = useState<string | null>(null)
-  const [scans, setScans] = useState<CodeScan[]>([])
+  const [scans, setScans] = useState<CodeScan[]>(keptScans)
+  // #11551: the log outlives the page, as its links leave it.
+  useEffect(() => keepScans(scans), [scans])
   const stream = useRef<MediaStream | null>(null)
   const video = useRef<HTMLVideoElement | null>(null)
   // The camera stops while the page is hidden, and starts again when it is shown.
