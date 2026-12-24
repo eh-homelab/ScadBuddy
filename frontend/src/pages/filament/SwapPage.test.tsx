@@ -4,11 +4,13 @@ import { http, HttpResponse } from 'msw'
 import { Link, MemoryRouter, Route, Routes } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { archiveSpool, getLocation, getSpool, moveSpool, upsertLocation } from '../../api/filament'
+import { mockSignedIn } from '../../mocks/features/auth'
 import { L, LK, spoolId } from '../../mocks/features/filament/seed'
 import { resetMockState } from '../../mocks/handlers'
 import { server } from '../../mocks/server'
 import { installNdefStub } from '../../test/ndefStub'
 import { filamentLinks } from '../../lib/filamentLinks'
+import { signOut } from '../../lib/signIn'
 import { KINDS_WAIT_MS } from '../../lib/swapChain'
 import { renderPage } from '../../test/utils'
 import { SwapPage } from './SwapPage'
@@ -124,6 +126,22 @@ describe('SwapPage (#7168)', () => {
       await user.click(await screen.findByRole('link', { name: 'Back to Swap' }))
       expect(await screen.findByRole('heading', { name: 'Which spool?' })).toBeInTheDocument()
       expect(logged('S-3 → Dry box 1')).toBeInTheDocument()
+    })
+
+    it('starts empty after a sign-out with the page open, and stays so for the next person', async () => {
+      mockSignedIn()
+      const user = openWithPages()
+      await pickSpool(user, 'S-3')
+      await pickPlace(user, 'Dry box 1')
+      await user.click(await screen.findByRole('button', { name: 'Move' }))
+      await waitFor(() => expect(logged('S-3 → Dry box 1')).toBeInTheDocument())
+      await act(() => signOut())
+      expect(within(logOf()).queryAllByRole('listitem')).toHaveLength(0)
+      await user.click(await screen.findByRole('radio', { name: /^S-6\b/ }))
+      await pickPlace(user, 'Shelf A')
+      await user.click(await screen.findByRole('button', { name: 'Move' }))
+      await waitFor(() => expect(logged('S-6 → Shelf A')).toBeInTheDocument())
+      expect(within(logOf()).getAllByRole('listitem')).toHaveLength(1)
     })
 
     it('asks before a link leaves a swap that a spool still waits in', async () => {

@@ -1285,7 +1285,7 @@ place, type, kind, item or unit. A photo with more than one code links each thin
 names nothing links to the spool search, or opens its https address in a tab of its own. "Details"
 opens the read's card (weigh, write the tag, photos) and scrolls to it, because the card is above
 the log; the row of a new tag has "New tag" as that button. The log stays after the person leaves
-the page and comes back: `scanLog.ts` keeps the newest `KEPT_MAX` reads and the newest `KEPT_MAX` scans in memory for as long
+the page and comes back: `scanLog.ts` keeps the newest `KEPT_MAX` reads and the newest `KEPT_MAX` scans (`frontend/src/lib/keptLog.ts`) in memory for as long
 as the tab is open, and the page reads the listed spools again on return, so each shows the place it
 is in now. A reload or a sign-out starts a new log. A paired phone's reads ("Use my phone") are not in the log.
 

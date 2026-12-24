@@ -11,8 +11,9 @@ import { EntityChip } from '../../components/filament/scan/ScanLogRow'
 import { WriteTag } from '../../components/filament/scan/WriteTag'
 import { openExternal } from '../../lib/embed'
 import { spoolCode } from '../../lib/homeReturns'
+import { useKeptLog } from '../../lib/keptLog'
 import { KINDS_WAIT_MS, afterMove, isWaiting, moveFirst, nameTarget, reread, takeOutFirst, type Chain, type Held, type Next, type Waiting } from '../../lib/swapChain'
-import { keepSwaps, keptSwaps, type SwapPart } from '../../lib/swapLog'
+import { swapLog, type SwapPart } from '../../lib/swapLog'
 import { useLeaveGuard } from '../../lib/useLeaveGuard'
 import { NfcSession, nfcSupport } from '../../lib/webNfc'
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog'
@@ -84,9 +85,8 @@ export function SwapPage() {
   const [place, setPlace] = useState<LocationDetail | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [writing, setWriting] = useState<'spool' | 'place' | null>(null)
-  const [log, setLog] = useState(keptSwaps)
+  const log = useKeptLog(swapLog)
   const logKey = useRef(log[0]?.key ?? 0)
-  useEffect(() => keepSwaps(log), [log])
   // The names of the places this visit has seen, for the ticket and the stack.
   const [names, setNames] = useState<ReadonlyMap<string, string>>(new Map())
   const addName = (id: string, name: string) => setNames((known) => (known.get(id) === name ? known : new Map(known).set(id, name)))
@@ -143,7 +143,7 @@ export function SwapPage() {
     setChainState(next)
   }
   const placeName = (id: string | null, fallback?: string | null) => (id === null ? 'no place' : (names.get(id) ?? fallback ?? 'a place'))
-  const note = (parts: SwapPart[]) => setLog((rows) => [{ key: (logKey.current += 1), parts }, ...rows])
+  const note = (parts: SwapPart[]) => swapLog.set((rows) => [{ key: (logKey.current += 1), parts }, ...rows])
   /** Lists a move that went through, and the spool it archived; `there` is the place's name. */
   const noteMove = (next: Move, code: string, there: string, archives?: string) => {
     note([{ kind: 'spool', id: next.spoolId, label: code }, '→', next.target === null ? there : { kind: 'location', id: next.target, label: there }])
