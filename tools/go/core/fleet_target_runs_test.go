@@ -73,11 +73,17 @@ func TestALimitedRunCoolsItsCredentialAndIsRunAgainOnce(t *testing.T) {
 	rerun, check = l.reruns(id)
 	expect(t, []any{len(rerun), check}, []any{0, []any{42.0}})
 
+	// A call that failed on the way is no re-run: the attempt goes again.
+	expect(t, l.ended(id, 42, 1, "unsent", 200).body["run"].(map[string]any)["rerun_at"], nil)
+	l.refused(l.ended(id, 42, 1, "passed", 409), 409, "not-rerun")
+	rerun, check = l.reruns(id)
+	expect(t, []any{rerun, len(check)}, []any{[]any{42.0}, 0})
+
 	expect(t, l.ended(id, 42, 1, "passed", 200).body["run"].(map[string]any)["outcome"], "passed")
 	l.refused(l.ended(id, 42, 1, "failed", 409), 409, "not-rerun")
 	rerun, check = l.reruns(id)
 	expect(t, []any{len(rerun), len(check)}, []any{0, 0})
-	expect(t, []any{l.audits("fleet.target-rerun"), l.audits("fleet.target-rerun-check")}, []any{1, 1})
+	expect(t, []any{l.audits("fleet.target-rerun"), l.audits("fleet.target-rerun-check")}, []any{2, 2})
 }
 
 func TestARunWaitsForItsOwnLimitWhenNoOtherCredentialIsUsable(t *testing.T) {
@@ -99,9 +105,11 @@ func TestAnOldRunCoolsTheCredentialItRead(t *testing.T) {
 	l := newTargets(t)
 	first, second := l.oauthToken("AAAA"), l.oauthToken("BBBB")
 	id := l.readTarget()
-	l.sql(`UPDATE fleet_target_rotations SET rotated_at = now() - interval '1 hour'`)
+	l.sql(`UPDATE fleet_target_rotations SET rotated_at = now() - interval '1 hour',
+		secret_updated_at = now() - interval '1 hour'`)
 	l.cool(first)
-	l.record(id, l.reveal(id), setTime, 200)
+	// GitHub wrote the second one 5 minutes before core recorded it.
+	l.record(id, l.reveal(id), inTime(-5*time.Minute), 200)
 	l.sql(`UPDATE ai_credentials SET status = 'active', cooldown_until = NULL WHERE id = $1`, first)
 
 	run := func(started time.Duration, n, status int) answer {
@@ -112,6 +120,9 @@ func TestAnOldRunCoolsTheCredentialItRead(t *testing.T) {
 	expect(t, githubOf(run(-30*time.Minute, 1, 200))["wants"], nil)
 	expect(t, l.count(`SELECT count(*) FROM ai_credentials WHERE status = 'cooling_down' AND id = $1`, first), 1)
 	expect(t, l.count(`SELECT count(*) FROM ai_credentials WHERE status = 'cooling_down' AND id = $1`, second), 0)
+	// It started after GitHub's write and before core's record, so it read the new one.
+	expect(t, githubOf(run(-2*time.Minute, 5, 200))["last_limited_run"].(map[string]any)["credential_id"], second)
+	l.sql(`UPDATE ai_credentials SET status = 'active', cooldown_until = NULL WHERE id = $1`, second)
 	// The rotator had not set the secret yet: the value was not one of the pool's.
 	l.refused(run(-2*time.Hour, 2, 409), 409, "not-the-rotators")
 

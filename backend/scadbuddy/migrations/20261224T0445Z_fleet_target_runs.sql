@@ -6,6 +6,11 @@
 -- while it still holds that secret. Null in a rotation recorded before this column.
 ALTER TABLE fleet_target_rotations ADD COLUMN to_epoch integer;
 
+-- The updated_at that GitHub gave the secret for that write. A job that starts between GitHub's
+-- write and core's record (rotated_at) reads the new value, so a run is compared with this time.
+-- Null in a rotation recorded before this column.
+ALTER TABLE fleet_target_rotations ADD COLUMN secret_updated_at timestamptz;
+
 -- One row per attempt of a run, since GitHub counts a re-run as the run's next attempt.
 CREATE TABLE fleet_target_runs (
     target_id uuid NOT NULL REFERENCES fleet_rotation_targets ON DELETE CASCADE,
@@ -15,8 +20,8 @@ CREATE TABLE fleet_target_runs (
     -- The credential that the run's job read, by the job's start.
     credential_id text NOT NULL,
     reset_at timestamptz NOT NULL,
-    -- When core let the worker re-run it: once at most, and before the call, so that a worker that
-    -- stops there re-runs nothing twice.
+    -- When core let the worker re-run it: before the call, so that a worker that stops there re-runs
+    -- nothing twice. Null again when the worker says that the call failed on the way.
     rerun_at timestamptz,
     -- What the re-run came to; null while it runs, or when the worker never learned it.
     outcome text CHECK (outcome IN ('passed', 'failed', 'limited', 'superseded', 'refused')),

@@ -233,8 +233,8 @@ func (s *Store) recordSet(r *http.Request, p crud.Params) (any, error) {
 		}
 		reason = reasons[0]
 		if _, err := tx.Exec(ctx, `INSERT INTO fleet_target_rotations (id, target_id, from_credential_id,
-			to_credential_id, to_epoch, reason) VALUES ($1, $2, $3, $4, $5, $6)`,
-			newUUID(), id, was.CredentialID, credential, epoch, reason); err != nil {
+			to_credential_id, to_epoch, secret_updated_at, reason) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+			newUUID(), id, was.CredentialID, credential, epoch, updated, reason); err != nil {
 			return err
 		}
 		if out, err = oneTarget(ctx, tx, id); err != nil {

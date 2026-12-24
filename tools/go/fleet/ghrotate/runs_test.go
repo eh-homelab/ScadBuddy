@@ -62,11 +62,14 @@ func TestALimitedRunMovesTheSecretAndIsRunAgain(t *testing.T) {
 
 func TestWhatARerunCameTo(t *testing.T) {
 	for name, tc := range map[string]struct {
-		message string
-		calls   []string
+		message  string
+		limitErr error
+		calls    []string
 	}{
-		"failed":  {"Reached maximum number of turns (50)", []string{"errors of 42/2", "failed t1 42/1"}},
-		"limited": {limitText, []string{"errors of 42/2", "limited t1 42/2 00:51:00", "limited t1 42/1"}},
+		"failed":  {"Reached maximum number of turns (50)", nil, []string{"errors of 42/2", "failed t1 42/1"}},
+		"limited": {limitText, nil, []string{"errors of 42/2", "limited t1 42/2 00:51:00", "limited t1 42/1"}},
+		"limited on a value that is not the rotator's": {limitText, sbfleet.ErrNotTheRotators,
+			[]string{"errors of 42/2", "limited t1 42/2 00:51:00", "failed t1 42/1"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := reading(t)
@@ -74,6 +77,7 @@ func TestWhatARerunCameTo(t *testing.T) {
 			r.fails(r.run(42, 2), tc.message)
 			r.runs = nil // only the check sees it
 			r.ran[42], r.check = r.run(42, 2), []sbfleet.Attempt{{Repo: "widgets", RunID: 42, Number: 1}}
+			r.limitErr = tc.limitErr
 			r.want(r.step(), tc.calls...)
 		})
 	}
@@ -85,8 +89,14 @@ func TestARunThatIsNotRunAgain(t *testing.T) {
 	r.again = []sbfleet.Attempt{{Repo: "widgets", RunID: 42, Number: 1}, {Repo: "widgets", RunID: 43, Number: 1},
 		{Repo: "widgets", RunID: 44, Number: 1}}
 	r.ran[42], r.ran[43] = r.run(42, 2), r.run(43, 1) // someone re-ran 42, and 44 is gone
-	r.rerunErr = errors.New("GitHub answered 403")
-	r.want(r.step(), "superseded t1 42/1", "rerun 43/1", "refused t1 43/1", "refused t1 44/1")
+	r.rerunErr = errors.New("GitHub answered 502")
+	r.want(r.step(), "superseded t1 42/1", "rerun 43/1", "unsent t1 43/1", "refused t1 44/1")
+
+	// A read that failed re-ran nothing, so core lets the run go again.
+	r.again, r.readRunErr = []sbfleet.Attempt{{Repo: "widgets", RunID: 43, Number: 1}}, errors.New("connection reset")
+	r.want(r.step(), "unsent t1 43/1")
+	r.again, r.readRunErr, r.rerunErr = []sbfleet.Attempt{{Repo: "widgets", RunID: 43, Number: 1}}, nil, nil
+	r.want(r.step(), "rerun 43/1")
 }
 
 func TestRunsThatSayNothingOfTheCredential(t *testing.T) {

@@ -218,7 +218,8 @@ this repository, so fleetd can use it later. `ghrotate` calls it; no HTTP route 
   for that one repository: `FailedRuns` (a workflow's newest failed runs, with the last answer's
   ETag; `actions: read`), `ReadRun` (`actions: read`), `Failures` (the errors that an attempt's
   failed jobs reported, from their check runs' failure annotations; `actions: read` and `checks:
-  read`) and `Rerun` (`rerun-failed-jobs`; `actions: write`). It never reads a job's log: GitHub
+  read`) and `Rerun` (`rerun-failed-jobs`; `actions: write`). `Final(err)` is whether GitHub refused a
+  call for good, so that the same call would be refused again. It never reads a job's log: GitHub
   answers that with a redirect to a storage host, and a log holds whatever the job printed.
 
 The writer never caches, logs or returns a token or the JWT. It never logs the key, the
@@ -266,12 +267,15 @@ For a target that was set and names its `workflows`, each step also does this (`
 2. It tells core, which cools the credential that the job read. The target then wants another one,
    which the same step sets.
 3. After that it asks core which runs to re-run. Core lets each go once, when the target holds a
-   usable credential, and the worker re-runs its failed jobs, unless someone re-ran the run already.
+   usable credential, and the worker re-runs its failed jobs, unless the run was re-run already. When
+   GitHub does not answer or fails (`ghsecrets.Final` is false), it hands the attempt back to core
+   (`unsent`), which lets it go again at a later step. When GitHub refuses the re-run, or the run is
+   gone, that is the end of it (`refused`).
 4. It looks at each re-run until it ended, and tells core what it came to: `passed`, `failed` (for
    another reason), `limited` (step 2 again), `superseded` or `refused`.
 
-What GitHub refuses here is logged and tried again at the next step; it never stops the secret from
-being set. The counter `fleet.github.runs` has the attribute `event`: `limited`, `rerun`, or a
+A list or a read of a run that fails is logged and tried again at the next step; none of this stops
+the secret from being set. The counter `fleet.github.runs` has the attribute `event`: `limited`, `rerun`, or a
 re-run's outcome.
 
 ## Package `ghwebhook`

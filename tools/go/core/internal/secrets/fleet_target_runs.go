@@ -64,9 +64,9 @@ func readRun(b *crud.Body) (repo string, run, attempt int64) {
 }
 
 // limitedRun records that a run of one of the target's workflows failed on a usage limit, once per
-// attempt, and cools the credential its job read until reset_at. That is the one the last rotation
-// before started_at set, so a run that started before a rotation cools the credential it had and
-// not the new one. A job that started before the first set read a value that is not the rotator's:
+// attempt, and cools the credential its job read until reset_at. That is the one the last write
+// before started_at set, by GitHub's clock for both, so a run that started before a rotation cools
+// the credential it had and not the new one. A job that started before the first set read a value that is not the rotator's:
 // 409 not-the-rotators, and nothing is recorded.
 func (s *Store) limitedRun(r *http.Request, p crud.Params) (any, error) {
 	id, err := p.UUID("id")
@@ -104,7 +104,8 @@ func (s *Store) limitedRun(r *http.Request, p crud.Params) (any, error) {
 			epoch      *int64
 		)
 		err = tx.QueryRow(ctx, `SELECT to_credential_id, to_epoch FROM fleet_target_rotations
-			WHERE target_id = $1 AND rotated_at <= $2 ORDER BY rotated_at DESC, id DESC LIMIT 1`, id, started).
+			WHERE target_id = $1 AND COALESCE(secret_updated_at, rotated_at) <= $2
+			ORDER BY COALESCE(secret_updated_at, rotated_at) DESC, rotated_at DESC, id DESC LIMIT 1`, id, started).
 			Scan(&credential, &epoch)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return httpx.WithReason(http.StatusConflict,
@@ -158,7 +159,8 @@ func (t *target) reads(repo string) bool {
 // rerunRuns answers the runs the worker may re-run now, and the re-runs whose end it is to look
 // at. A run is let go once the target holds a usable credential: another one than the run read, or
 // the same after its limit passed. Core marks it re-run before it answers, so no run is re-run
-// twice for one limit, whatever becomes of the worker or its call.
+// twice for one limit, whatever becomes of the worker. A worker whose call failed on the way hands
+// the run back (ranAgain's "unsent").
 func (s *Store) rerunRuns(r *http.Request, p crud.Params) (any, error) {
 	id, err := p.UUID("id")
 	if err != nil {
@@ -227,8 +229,9 @@ func targetRuns(ctx context.Context, q querier, sql string, args ...any) ([]targ
 
 // ranAgain records what a re-run came to: passed, failed (for another reason than a limit),
 // limited (it met one again, which limitedRun recorded as an attempt of its own), superseded
-// (someone else re-ran it first) or refused (GitHub did not take the re-run). An attempt that core
-// did not let go, or whose outcome is known, is 409 not-rerun.
+// (it was re-run already) or refused (GitHub did not take the re-run). unsent is no outcome: the
+// call failed on the way, such as on a network error, and core lets the attempt go again. An attempt
+// that core did not let go, or whose outcome is known, is 409 not-rerun.
 func (s *Store) ranAgain(r *http.Request, p crud.Params) (any, error) {
 	id, err := p.UUID("id")
 	if err != nil {
@@ -240,7 +243,7 @@ func (s *Store) ranAgain(r *http.Request, p crud.Params) (any, error) {
 	}
 	worker := b.Match("worker", 16, 64, workerID)
 	repo, run, attempt := readRun(b)
-	outcome := b.Choice("outcome", "passed", "failed", "limited", "superseded", "refused")
+	outcome := b.Choice("outcome", "passed", "failed", "limited", "superseded", "refused", "unsent")
 	if err := b.Err(); err != nil {
 		return nil, err
 	}
@@ -251,7 +254,9 @@ func (s *Store) ranAgain(r *http.Request, p crud.Params) (any, error) {
 		if err != nil {
 			return err
 		}
-		if out, err = targetRuns(ctx, tx, `UPDATE fleet_target_runs SET outcome = $5, outcome_at = now(), updated_at = now()
+		if out, err = targetRuns(ctx, tx, `UPDATE fleet_target_runs SET outcome = NULLIF($5, 'unsent'),
+			outcome_at = CASE WHEN $5 <> 'unsent' THEN now() END,
+			rerun_at = CASE WHEN $5 <> 'unsent' THEN rerun_at END, updated_at = now()
 			WHERE target_id = $1 AND repo = $2 AND run_id = $3 AND run_attempt = $4 AND rerun_at IS NOT NULL
 			AND outcome IS NULL RETURNING `+targetRunColumns, id, strings.ToLower(repo), run, attempt, outcome); err != nil {
 			return err

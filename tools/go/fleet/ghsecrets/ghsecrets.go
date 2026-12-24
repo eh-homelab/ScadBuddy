@@ -276,6 +276,22 @@ func notInstalled(err error) error {
 	return err
 }
 
+// Final is whether err says that GitHub refused a call for good: a 4xx answer other than a time-out
+// or a rate limit. A call that got no answer or a 5xx one can pass when it is sent again.
+func Final(err error) bool {
+	var refused *statusError
+	if !errors.As(err, &refused) || refused.status < 400 || refused.status >= 500 {
+		return false
+	}
+	switch refused.status {
+	case http.StatusRequestTimeout, http.StatusTooManyRequests:
+		return false
+	case http.StatusForbidden:
+		return !strings.Contains(strings.ToLower(refused.msg), "rate limit")
+	}
+	return true
+}
+
 // UpdatedAt reads when the target's secret was last written. A secret that does not exist
 // is ErrNotFound.
 func (w *Writer) UpdatedAt(ctx context.Context, t Target) (time.Time, error) {

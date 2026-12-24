@@ -173,7 +173,7 @@ func (t *Targets) Reruns(ctx context.Context, id string) (rerun, check []Attempt
 }
 
 // RanAgain tells core what the re-run of an attempt came to: passed, failed, limited, superseded or
-// refused.
+// refused, or unsent when the call failed on the way, so that core lets the attempt go again.
 func (t *Targets) RanAgain(ctx context.Context, id string, a Attempt, outcome string) error {
 	body := a.body()
 	body["outcome"] = outcome

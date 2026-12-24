@@ -5,8 +5,9 @@
 // Core decides what a target needs and which credential it gets. This package carries the value
 // to GitHub, tells core what it wrote, and reads each secret's updated_at so that core finds a
 // write by someone else. It also finds the runs of the target's workflows that failed on a usage
-// limit, and re-runs them once the secret holds a usable credential (runs.go, #8013). It takes no request: nothing outside the process can ask it for a value.
-// It never logs a value, and holds one only while it writes it.
+// limit, and re-runs them once the secret holds a usable credential (runs.go, #8013). It takes no
+// request: nothing outside the process can ask it for a value. It never logs a value, and holds one
+// only while it writes it.
 package ghrotate
 
 import (

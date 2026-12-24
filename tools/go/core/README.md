@@ -807,8 +807,8 @@ credential that names a machine is 403 `not-in-cluster`:
   `fleet_target_runs.go`, migration `20261224T0445Z_fleet_target_runs.sql`): a run of one of the
   target's workflows failed on a usage limit. Core records it once per attempt in
   `fleet_target_runs` and cools the credential that the job read until `reset_at`, for the whole
-  pool: the one that the last rotation before `started_at` set, and only while its row holds the
-  same epoch. The target then wants another one. A job that started before the first set is 409
+  pool: the one that the last write before `started_at` set, by the `updated_at` GitHub gave that
+  write, and only while its row holds the same epoch. The target then wants another one. A job that started before the first set is 409
   `not-the-rotators`, a repository that none of the target's `workflows` names is 422
   `unknown-workflow`, and a reset past `cooldownMax` is 422.
 - `POST /targets/{id}/reruns` `{worker}` answers `{rerun, check}`: the attempts to re-run now, and
@@ -816,7 +816,8 @@ credential that names a machine is 403 `not-in-cluster`:
   target holds a usable credential: another one than the job read, or the same after its limit.
   Attempts older than `runWindow` and from `runAttemptsMax` on are not let go.
 - `PUT /targets/{id}/runs` `{worker, repo, run_id, run_attempt, outcome}` keeps what a re-run came
-  to: `passed`, `failed`, `limited`, `superseded` or `refused`. One that waits for none is 409
+  to: `passed`, `failed`, `limited`, `superseded` or `refused`. `unsent` is no outcome: the call to
+  GitHub failed on the way, and core lets the attempt go again. One that waits for none is 409
   `not-rerun`.
 
 A target's `github.last_limited_run` is the newest of these.

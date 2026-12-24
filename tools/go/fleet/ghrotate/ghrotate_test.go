@@ -42,6 +42,7 @@ type rig struct {
 	failures           map[int64][]ghsecrets.Failure
 	runsErr, jobsErr   error
 	limitErr, rerunErr error
+	readRunErr         error
 	again, check       []sbfleet.Attempt
 	resets             time.Time
 }
@@ -163,6 +164,9 @@ func (g *fakeGitHub) FailedRuns(_ context.Context, owner, repo, file, etag strin
 }
 
 func (g *fakeGitHub) ReadRun(_ context.Context, _, _ string, id int64) (ghsecrets.Run, error) {
+	if g.readRunErr != nil {
+		return ghsecrets.Run{}, g.readRunErr
+	}
 	run, ok := g.ran[id]
 	if !ok {
 		return run, ghsecrets.ErrNotFound

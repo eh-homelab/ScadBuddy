@@ -115,3 +115,21 @@ func TestRuns(t *testing.T) {
 		t.Error("a run with no head repository is taken for the repository's own")
 	}
 }
+
+func TestFinal(t *testing.T) {
+	answer := func(status int, msg string) error { return &statusError{status, msg} }
+	for err, want := range map[error]bool{
+		answer(403, "Resource not accessible by integration"):   true,
+		errors.Join(ErrNotFound, answer(404, "Not Found")):      true,
+		notInstalled(answer(422, "no such repository")):         true,
+		answer(403, "You have exceeded a secondary rate limit"): false,
+		answer(429, "too many"):                                 false,
+		answer(408, "time-out"):                                 false,
+		answer(502, "Server Error"):                             false,
+		errors.New("connection reset"):                          false,
+	} {
+		if got := Final(err); got != want {
+			t.Errorf("%v: %v, want %v", err, got, want)
+		}
+	}
+}

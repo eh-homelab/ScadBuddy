@@ -170,7 +170,8 @@ func (w *Worker) rerun(ctx context.Context, t sbfleet.Target) {
 	}
 }
 
-// rerunOne re-runs an attempt's failed jobs, unless someone has re-run it already.
+// rerunOne re-runs an attempt's failed jobs, unless it was re-run already: by someone else, or by an
+// earlier try whose answer was lost.
 func (w *Worker) rerunOne(ctx context.Context, t sbfleet.Target, a sbfleet.Attempt) {
 	run, err := w.github.ReadRun(ctx, t.GitHub.Owner, a.Repo, a.RunID)
 	if err == nil && run.Attempt != a.Number {
@@ -183,7 +184,11 @@ func (w *Worker) rerunOne(ctx context.Context, t sbfleet.Target, a sbfleet.Attem
 	if err != nil {
 		w.log.WarnContext(ctx, "github runs: GitHub did not re-run a run", "target", t.ID, "repo", a.Repo,
 			"run", a.RunID, "attempt", a.Number, "err", err.Error())
-		w.ranAgain(ctx, t, a, "refused")
+		outcome := "unsent" // core lets it go again
+		if ghsecrets.Final(err) || errors.Is(err, ghsecrets.ErrNotFound) {
+			outcome = "refused"
+		}
+		w.ranAgain(ctx, t, a, outcome)
 		return
 	}
 	w.countRun(ctx, "rerun")
