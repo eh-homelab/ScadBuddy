@@ -487,12 +487,13 @@ func (s *Scanner) files(ctx context.Context, id string, live bool, p place) []Fi
 	return out
 }
 
-// walk is the regular files under root, as <prefix>/<relative path>: root must be a dir and
-// not a symlink, no symlink under it is followed, nothing outside it is read, and a name core
-// would refuse and a file past FileMax are skipped. What can be had again (checkout.go) is left out
-// and not counted as unsendable: in a scratchpad or task dir the packageDirs, build output, caches and a
-// checkout's files that a remote has, in an upload dir a packagesDir. base is the checked dir above root from
-// which Open opens each file without following a symlink.
+// walk is the regular files under root, as <prefix>/<relative path>: root must be a dir and not a
+// symlink, no symlink under it is followed, nothing outside it is read but a git dir (checkoutKey),
+// and a name core would refuse and a file past FileMax are skipped. What can be had again
+// (checkout.go) is left out and not counted as unsendable: in a scratchpad or task dir the
+// packageDirs, build output, caches and a checkout's files that a remote has, in an upload dir a
+// packagesDir. base is the checked dir above root from which Open opens each file without following
+// a symlink.
 func (s *Scanner) walk(ctx context.Context, id string, live bool, base, root, prefix string) []File {
 	var out []File
 	if !isDir(root) {
@@ -519,7 +520,7 @@ func (s *Scanner) walk(ctx context.Context, id string, live bool, base, root, pr
 			if depth > 0 && madeAgain(dir, entries) {
 				return
 			}
-			if slices.ContainsFunc(entries, func(e os.DirEntry) bool { return e.Name() == ".git" }) {
+			if isCheckout(entries) {
 				repo, top = s.checkoutAt(ctx, dir), rel
 			}
 		}

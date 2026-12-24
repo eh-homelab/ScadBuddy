@@ -33,6 +33,11 @@ const (
 	// push or a fetch changes neither. checkoutRetry is that when git failed.
 	checkoutFor   = time.Hour
 	checkoutRetry = 10 * time.Minute
+	// settled is how old a file's last change must be for its stamp to say that it did not change
+	// since: a write in the same tick of the file system's clock leaves the stamp as it is.
+	settled = time.Second
+	// gitFileMax is more than a worktree's .git file holds.
+	gitFileMax = 8 << 10
 )
 
 // packageDirs hold what a package manager or an interpreter wrote, at any depth. In a session's own
@@ -92,10 +97,17 @@ func (c *checkout) has(rel string, st os.FileInfo) bool {
 	return ok && p.at == stampOf(st)
 }
 
-// hasAll is whether each regular file under dir, at rel, is on a remote as it is.
+// hasAll is whether each regular file under dir, at rel, is on a remote as it is, or can be made again.
 func (c *checkout) hasAll(dir, rel string) bool {
 	return filepath.WalkDir(dir, func(path string, e fs.DirEntry, err error) error {
 		if err != nil {
+			return err
+		}
+		if e.IsDir() {
+			entries, err := os.ReadDir(path)
+			if err == nil && (slices.Contains(packageDirs, e.Name()) || madeAgain(path, entries)) {
+				return fs.SkipDir
+			}
 			return err
 		}
 		if !e.Type().IsRegular() {
@@ -121,26 +133,35 @@ func (s *Scanner) checkoutAt(ctx context.Context, dir string) *checkout {
 		was.used = now
 		return was
 	}
-	c := &checkout{key: key, used: now, until: now.Add(checkoutFor)}
+	c := &checkout{key: key, used: now}
 	var old map[string]pushedFile
 	if was != nil {
 		old = was.pushed
 	}
-	var ok bool
-	if c.pushed, ok = pushedFiles(ctx, dir, s.o.GitTimeout, old); !ok {
-		c.until = now.Add(checkoutRetry)
-	}
+	var good time.Duration
+	c.pushed, good = pushedFiles(ctx, dir, s.o.GitTimeout, old)
+	c.until = now.Add(good)
 	if ctx.Err() == nil {
 		s.checkouts[dir] = c
 	}
 	return c
 }
 
+// isCheckout is whether a dir with these entries is the top of a checkout: its .git is a dir or a
+// file, and not a symlink or a FIFO.
+func isCheckout(entries []os.DirEntry) bool {
+	return slices.ContainsFunc(entries, func(e os.DirEntry) bool {
+		return e.Name() == ".git" && (e.IsDir() || e.Type().IsRegular())
+	})
+}
+
 // checkoutKey is the stamps of a checkout's HEAD and index. A worktree's .git is a file that names
 // the dir that holds them.
 func checkoutKey(dir string) [2]fileStamp {
 	git := filepath.Join(dir, ".git")
-	if b, err := os.ReadFile(git); err == nil {
+	if f, err := Open(File{Abs: git}); err == nil {
+		b, _ := io.ReadAll(io.LimitReader(f, gitFileMax))
+		_ = f.Close()
 		to, _ := strings.CutPrefix(strings.TrimSpace(string(b)), "gitdir: ")
 		if git = to; !filepath.IsAbs(to) {
 			git = filepath.Join(dir, to)
@@ -157,41 +178,41 @@ func checkoutKey(dir string) [2]fileStamp {
 
 // pushedFiles reads a checkout's files (checkout.pushed). It compares each file with git's name for
 // the content, and reads again only a file that is not in old as it is. It runs no git command that
-// reads the working files, so none of the repo's filters or hooks runs, and git may not fetch. ok is
-// false when a git command failed.
-func pushedFiles(ctx context.Context, dir string, timeout time.Duration, old map[string]pushedFile) (map[string]pushedFile, bool) {
+// reads the working files, so none of the repo's filters or hooks runs, and git may not fetch. It also
+// answers how long that is good.
+func pushedFiles(ctx context.Context, dir string, timeout time.Duration, old map[string]pushedFile) (map[string]pushedFile, time.Duration) {
 	git := func(args ...string) (string, bool) {
 		return git(ctx, dir, timeout, append([]string{"-c", "protocol.allow=never"}, args...)...)
 	}
 	urls, ok := git("config", "--get-regexp", `^remote\..*\.url$`)
 	if !ok {
-		return nil, true // git config fails when there is no remote
+		return nil, checkoutFor // git config fails when there is no remote
 	}
 	for _, line := range strings.Split(urls, "\n") {
 		_, url, _ := strings.Cut(line, " ")
 		if CleanRemote(url) == "" {
-			return nil, true // a remote on this machine: what it has may be nowhere else
+			return nil, checkoutFor // a remote on this machine: what it has may be nowhere else
 		}
 	}
 	// HEAD's commits that no remote has, and as "-<commit>" the ones a remote has that they start from.
 	out, ok := git("rev-list", "--boundary", "HEAD", "--not", "--remotes")
 	if !ok {
-		return nil, false
+		return nil, checkoutRetry
 	}
 	base := "HEAD"
 	if out != "" {
 		lines := strings.Split(out, "\n")
 		i := slices.IndexFunc(lines, func(l string) bool { return strings.HasPrefix(l, "-") })
 		if i < 0 {
-			return nil, true
+			return nil, checkoutFor
 		}
 		base = lines[i][1:]
 	}
 	tree, ok := git("ls-tree", "-r", "-z", "--full-tree", base)
 	if !ok {
-		return nil, false
+		return nil, checkoutRetry
 	}
-	pushed := map[string]pushedFile{}
+	pushed, good := map[string]pushedFile{}, checkoutFor
 	for _, entry := range strings.Split(tree, "\x00") {
 		meta, rel, _ := strings.Cut(entry, "\t")
 		f := strings.Fields(meta) // mode, type, name
@@ -199,7 +220,7 @@ func pushedFiles(ctx context.Context, dir string, timeout time.Duration, old map
 			continue // a symlink or a submodule
 		}
 		if ctx.Err() != nil {
-			return pushed, false
+			return pushed, 0
 		}
 		path := filepath.Join(dir, rel)
 		st, err := os.Lstat(path)
@@ -210,11 +231,15 @@ func pushedFiles(ctx context.Context, dir string, timeout time.Duration, old map
 			pushed[rel] = was
 			continue
 		}
-		if at, ok := sameBlob(path, f[2]); ok {
+		if time.Since(st.ModTime()) < settled {
+			good = settled // read again at the next scan after that
+			continue
+		}
+		if at, ok := sameBlob(path, f[2]); ok && at == stampOf(st) {
 			pushed[rel] = pushedFile{at: at, blob: f[2]}
 		}
 	}
-	return pushed, true
+	return pushed, good
 }
 
 // sameBlob is whether the file's content is git's blob of that name, and the file's stamp then.

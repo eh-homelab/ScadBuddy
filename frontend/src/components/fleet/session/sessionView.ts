@@ -129,8 +129,8 @@ const PACKAGE_DIRS = new Set(['node_modules', 'site-packages', '__pycache__'])
 
 /**
  * The files that a tool can make again, by path: those in a `PACKAGE_DIRS` dir, a cache (a dir with a `CACHEDIR.TAG`) or a
- * cargo `target`. fleetd's `tools/go/fleetd/internal/discover/checkout.go` leaves the same dirs out (#11595). A person's
- * own uploads stay, but for a `node_modules`.
+ * cargo `target`. fleetd's `tools/go/fleetd/internal/discover/checkout.go` leaves these dirs out (#11595); it also checks that
+ * the tag is a valid one, which the paths do not say. A person's own uploads stay, but for a `node_modules`.
  */
 export function madeAgain(files: readonly Pick<SessionFile, 'path'>[]): Set<string> {
   const caches = new Set<string>()

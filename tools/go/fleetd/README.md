@@ -288,7 +288,8 @@ what can be had again (#11595, `internal/discover/checkout.go`), and counts none
   after an hour, so a file can stay listed for up to an hour after a push. A copy of a repo without its `.git` is
   uploaded whole, because nothing says what the session changed in it.
 
-What was uploaded before stays in core. In the walked dirs it follows no symlink and
+What was uploaded before stays in core. fleetd and `git` read the checkout's git dir for this (`HEAD`, `index`, refs and
+objects), which for a worktree is the one its `.git` file names, outside the walked dir. Apart from that, in the walked dirs it follows no symlink and
 reads nothing outside the dir, at most 8 levels deep. A walked dir (`uploads/<session>`,
 `scratchpad`, `tasks`) and each dir above it under `<config dir>/uploads/` or the tmp root
 (`uploads/` itself, `<project slug>`, `<session>`) must be a dir and not a symlink, or it

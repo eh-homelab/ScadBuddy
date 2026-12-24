@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // gitIn runs git in dir with none of this machine's config.
@@ -36,6 +38,21 @@ func pushedRepo(t *testing.T, dir string, files ...string) {
 	gitIn(t, dir, "add", "-A")
 	gitIn(t, dir, "commit", "-q", "-m", "one")
 	gitIn(t, dir, "update-ref", "refs/remotes/origin/main", "HEAD")
+	settle(t, dir)
+}
+
+// settle makes the files under dir old enough for their stamps to count.
+func settle(t *testing.T, dir string) {
+	t.Helper()
+	at := time.Now().Add(-time.Minute)
+	if err := filepath.WalkDir(dir, func(path string, e os.DirEntry, err error) error {
+		if err != nil || !e.Type().IsRegular() {
+			return err
+		}
+		return os.Chtimes(path, at, at)
+	}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // listed is the live session's files under prefix, without those in a .git.
@@ -73,6 +90,12 @@ func TestScanLeavesOutWhatARemoteHas(t *testing.T) {
 	if n := s.unsendable[sessionLive]; n != 0 {
 		t.Fatalf("%d unsendable: the deep dir holds only files the remote has", n)
 	}
+	// Nor does a deep dir of packages in a checkout count.
+	write(t, filepath.Join(repo, "1/2/3/4/5/6/7/8/9/node_modules/x.js"), "theirs")
+	listed(s, "scratchpad/r")
+	if n := s.unsendable[sessionLive]; n != 0 {
+		t.Fatalf("%d unsendable with deep packages", n)
+	}
 	// A change with no git command is seen at the next scan.
 	write(t, filepath.Join(repo, "same.go"), "changed")
 	if got := listed(s, "scratchpad/r"); got != want[:len(want)-len("staged.go")]+"same.go staged.go" {
@@ -81,6 +104,7 @@ func TestScanLeavesOutWhatARemoteHas(t *testing.T) {
 	// A push changes neither HEAD nor the index.
 	gitIn(t, repo, "add", "-A")
 	gitIn(t, repo, "commit", "-q", "-m", "all")
+	settle(t, repo)
 	listed(s, "scratchpad/r")
 	gitIn(t, repo, "update-ref", "refs/remotes/origin/main", "HEAD")
 	s.now = func() time.Time { return time.Now().Add(checkoutFor + time.Minute) }
@@ -96,6 +120,7 @@ func TestScanLeavesOutAWorktreesPushedFiles(t *testing.T) {
 	pushedRepo(t, repo, "a.go", "b.go")
 	tree := filepath.Join(padOf(tmp), "wt")
 	gitIn(t, repo, "worktree", "add", "-q", "--detach", tree)
+	settle(t, tree)
 	write(t, filepath.Join(tree, "b.go"), "mine")
 	if got := listed(s, "scratchpad/wt"); got != "b.go" {
 		t.Fatalf("listed %q", got)
@@ -116,6 +141,40 @@ func TestScanKeepsARepoNoOtherMachineHas(t *testing.T) {
 		if got := listed(s, "scratchpad/"+name); got != "a.go" {
 			t.Errorf("%s: listed %q", name, got)
 		}
+	}
+}
+
+// A .git that would block a read, or never end one, makes no checkout.
+func TestScanReadsNoOddGitFile(t *testing.T) {
+	s, tmp, _, _ := symlinkScan(t)
+	pad := padOf(tmp)
+	write(t, filepath.Join(pad, "fifo", "mine"), "mine")
+	if err := unix.Mkfifo(filepath.Join(pad, "fifo", ".git"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(pad, "link", "mine"), "mine")
+	symlink(t, "/dev/zero", filepath.Join(pad, "link", ".git"))
+	if got := listed(s, "scratchpad"); got != "fifo/mine link/mine" {
+		t.Fatalf("listed %q", got)
+	}
+	if len(s.checkouts) != 0 {
+		t.Fatalf("checkouts %v", s.checkouts)
+	}
+}
+
+// A file changed a moment ago can change again with the same stamp, so it is listed until it settled.
+func TestScanListsAFileThatJustChanged(t *testing.T) {
+	s, tmp, _, _ := symlinkScan(t)
+	repo := filepath.Join(padOf(tmp), "r")
+	pushedRepo(t, repo, "a.go", "b.go")
+	write(t, filepath.Join(repo, "b.go"), "pushed b.go")
+	if got := listed(s, "scratchpad/r"); got != "b.go" {
+		t.Fatalf("listed %q", got)
+	}
+	settle(t, repo)
+	s.now = func() time.Time { return time.Now().Add(2 * settled) }
+	if got := listed(s, "scratchpad/r"); got != "" {
+		t.Fatalf("listed %q once settled", got)
 	}
 }
 
