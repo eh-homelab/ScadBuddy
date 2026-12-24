@@ -204,8 +204,8 @@ SILENT: dict[str, str] = {
     "its feature announces what it means": """
         ai_audit ai_background_events ai_session_entries ai_session_events
         filament_insert_weight_readings filament_sensor_readings fleet_session_owners
-        fleet_session_refs fleet_session_touches print_recording_layers printer_run_hours
-        rack_nozzle_seen
+        fleet_session_refs fleet_session_touches fleet_session_unsent fleet_unsent_counts
+        print_recording_layers printer_run_hours rack_nozzle_seen
     """,
     "Part of a row whose own event covers it": """
         ai_activity_kinds ai_hosted_plugin_versions ai_session_order_costs
