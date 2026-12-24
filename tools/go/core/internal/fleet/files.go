@@ -15,7 +15,7 @@ package fleet
 // each file's upload stands (fleet_session_files) and each chunk's SHA-256 and size
 // (fleet_session_file_chunks), and checks each commit against them.
 //
-// Caller fleet-rotator (a machine's `fleet` token, or its bootstrap proof) writes the files
+// Caller fleet-rotator (a machine's `fleet` token) writes the files
 // of sessions on the machines it owns, and reads back only where each upload stands, never a
 // byte. A reader is the person whose machine wrote the file (signed in themselves, or with an
 // access token of scope `transcripts`), or a service that person granted
@@ -269,17 +269,17 @@ func scanState(row pgx.CollectableRow) (fileState, error) {
 // owns is nil when own may write the machine's rows (the registry's rule), read FOR KEY
 // SHARE so the machine cannot move meanwhile.
 func owns(ctx context.Context, tx pgx.Tx, machineID string, own owner) error {
-	var row owner
-	err := tx.QueryRow(ctx, `SELECT proof_name, token_id FROM fleet_machines WHERE id = $1 FOR KEY SHARE`,
-		machineID).Scan(&row.proof, &row.token)
+	var owned string
+	err := tx.QueryRow(ctx, `SELECT `+ownerColumn+` FROM fleet_machines WHERE id = $1 FOR KEY SHARE`,
+		machineID).Scan(&owned)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return httpx.WithReason(http.StatusNotFound, "no fleet machine has that id: register it first", "unknown-machine")
 	}
 	if err != nil {
 		return err
 	}
-	if !same(row.proof, own.proof) || !same(row.token, own.token) {
-		return anotherProof()
+	if owned != own.token {
+		return anotherToken()
 	}
 	return nil
 }
@@ -411,7 +411,7 @@ func (g target) fileRow(ctx context.Context, tx pgx.Tx, mediaType string, nowait
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return fileState{}, err
 	}
-	if err == nil && principal != g.own.who() {
+	if err == nil && principal != g.own.principal {
 		return fileState{}, anotherPersonsSession()
 	}
 	var found bool
@@ -802,7 +802,7 @@ func (f *Files) readers(ctx context.Context) ([]string, error) {
 }
 
 // readable is the SQL that file f's machine is one of the persons $1's: a token of theirs owns
-// it. A machine a bootstrap proof owns is nobody's.
+// it.
 const readable = `EXISTS (SELECT 1 FROM fleet_session_owners o
 	WHERE o.session_id = f.session_id AND o.principal = ANY($1))`
 
@@ -1326,7 +1326,7 @@ func (f *Files) archiveOwn(r *http.Request, p crud.Params) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return f.setArchived(r, p, own.who(), func(ctx context.Context, tx pgx.Tx, machineID string) error {
+	return f.setArchived(r, p, own.principal, func(ctx context.Context, tx pgx.Tx, machineID string) error {
 		return owns(ctx, tx, machineID, own)
 	})
 }

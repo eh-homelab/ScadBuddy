@@ -39,17 +39,11 @@ func relayKeys(previous []byte) *seal.Keys {
 func (l *logins) pod(keys *seal.Keys, terms *fleet.Terminals) *logins {
 	l.t.Helper()
 	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
-	lookupEnv := func(name string) (string, bool) {
-		if name == "SCADBUDDY_SERVICE_BOOTSTRAP_DIR" {
-			return l.bootstrap, true
-		}
-		return "", false
-	}
 	var options []routerOption
 	if terms != nil {
 		options = append(options, withTerminals(terms))
 	}
-	router, err := newRouter(l.pool, next, keys, terminalAreas, "", callerPackages, nil, lookupEnv, nil, options...)
+	router, err := newRouter(l.pool, next, keys, terminalAreas, "", callerPackages, nil, noEnv, nil, options...)
 	if err != nil {
 		l.t.Fatal(err)
 	}

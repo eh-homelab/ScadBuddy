@@ -58,12 +58,10 @@ func newFilesAPIIn(t *testing.T, areas string) *filesAPI {
 	bucket := &objects{kept: map[string][]byte{}}
 	store := httptest.NewServer(bucket)
 	t.Cleanup(store.Close)
-	bootstrap := t.TempDir()
 	env := map[string]string{
 		"SCADBUDDY_STORE_BACKEND": "s3", "SCADBUDDY_STORE_S3_ENDPOINT": store.URL,
 		"SCADBUDDY_STORE_S3_BUCKET": "b", "SCADBUDDY_STORE_S3_PREFIX": "t",
 		"SCADBUDDY_STORE_S3_ACCESS_KEY_ID": "k", "SCADBUDDY_STORE_S3_SECRET_ACCESS_KEY": "s",
-		"SCADBUDDY_SERVICE_BOOTSTRAP_DIR": bootstrap,
 	}
 	lookupEnv := func(name string) (string, bool) { v, ok := env[name]; return v, ok }
 	router, err := newRouter(pool, http.NotFoundHandler(), keys, areas, "", callerPackages, nil, lookupEnv, nil,
@@ -73,7 +71,7 @@ func newFilesAPIIn(t *testing.T, areas string) *filesAPI {
 	}
 	server := httptest.NewServer(router)
 	t.Cleanup(server.Close)
-	a := &api{t: t, pool: pool, url: server.URL, bootstrap: bootstrap}
+	a := &api{t: t, pool: pool, url: server.URL}
 	a.token = a.credential("agent", "api", "crud.agent")
 	f := &filesAPI{api: a, bucket: bucket, session: uuid(), blobs: blobstore.New(pool, keys, lookupEnv, nil)}
 	f.fleetToken, _ = accessToken(a, "fleet")
@@ -354,9 +352,9 @@ func TestTheFleetTokenWritesAndNeverReads(t *testing.T) {
 		expect(t, got.status, 403)
 		expect(t, got.body["reason"], "out_of_scope")
 	}
-	// A proof writes too, and reads nothing either.
-	proof := rotatorCredential(f.api, "devbox")
-	expect(t, f.do("GET", filesBase+"/sessions", "", bearer(proof)).status, 403)
+	// Nor does the in-cluster worker's credential.
+	worker := f.credential("fleet-rotator", "crud.fleet-rotator")
+	expect(t, f.do("GET", filesBase+"/sessions", "", bearer(worker)).status, 403)
 }
 
 func TestOnlyThePersonAndThoseTheyGrantRead(t *testing.T) {

@@ -478,48 +478,25 @@ clear, and refuse a control character other than a newline or more than 500 char
 `unknown-session`. Each write is an `ai_audit` row `fleet.summary` that names its length,
 never its text. No `fleet-rotator` route writes it, so fleetd never sets one.
 
-A `fleet-rotator` credential names its machine: the `<machine>` of the bootstrap proof file
-`fleet-rotator.<machine>` it was exchanged for (`service_credentials.machine`; `crud.ServiceOf`
-gives a handler the verified service). The machine's `id` is the service's own hash, so the
-first `PUT /machines/{id}` records the caller's proof name in `fleet_machines.proof_name`. A
-`PUT /machines/{id}` of a row another proof registered is a 403 (reason
-`machine-of-another-proof`), and so is a session `PUT` whose machine is registered to
-another proof. This holds when the old proof is dead too (no file, no live credential):
-nothing links two proofs, so taking a dead proof's row would let any machine's proof take
-it. A machine provisioned again under a new proof name (#8003) is forgotten first (`DELETE
-/api/v1/fleet/machines/{machine_id}`, area `fleet-logins`), or it keeps its old proof file name. So two machines of different proofs each hold a row of the same session id,
-and neither changes the other's. A `fleet-rotator` credential with no machine writes
-nothing (403 `no-machine`). Core reads Python's `SCADBUDDY_SERVICE_BOOTSTRAP_DIR` (#8172): a
-credential that names a machine passes only while `fleet-rotator.<machine>` is a regular file
-there (one stat per resolve, `auth.Resolver.HasProof`). The file alone decides: Python's
-`exchange.py` `BootstrapVerifier.has_machine` and the auth sweep's `machines` read the same
-directory now, not what a replica read at start, so during a rollout an older replica never
-revokes a new machine's credentials (#8003). Only issuing a credential needs the secret's hash
-read at the API's start. When the file is gone, `internal/auth` refuses the credential and
-revokes its row at once. With the variable unset, core refuses every such credential, and says
-so once at start; so the core container needs the API's bootstrap secret directory mounted and
-the variable set.
-
-The two `fleet-rotator` `PUT`s also take a person's access token of scope `fleet` (#8041), which
+The two `fleet-rotator` `PUT`s take only a person's access token of scope `fleet` (#8041), which
 `fleetd` sends; `POST /virtual-messages` does not, so a machine's token never posts its own text
 as a virtual sender such as `rotator` or `github`. Its one path to a `rotator` message is
 `POST /rotations/{id}/continue` (area `fleet-logins`, #7990): core's fixed text, only to its own
 rotation's sessions on that machine. `crud.Router.AddForToken` mounts
 them, and `auth.Resolver.Token`, the shared `sbpat_` lookup, reads it. A handler finds the token
-with `auth.CallerOf`; `crud.ServiceOf` is nil then. One live token is one machine: the first
+with `auth.CallerOf`; `crud.ServiceOf` is nil then. A `fleet-rotator`
+service credential is the in-cluster GitHub secret worker's (#8194), exchanged for its
+ServiceAccount: it names no machine, and writes none (403 `no-machine`). The bootstrap proof per
+machine, the file `fleet-rotator.<machine>` (#8003), is retired (#8367): the API issues nothing for
+one. One live token is one machine: the first
 `PUT /machines/{id}` records the token's id in `fleet_machines.token_id`, and while that token
-lives, every write to that machine from another token of the same person is 403
-`machine-token-live`, and from another person's token (403 `machine-of-another-person`) or a
-bootstrap proof (403 `machine-of-another-proof`) likewise; a session `PUT` of a machine the
-caller does not own is 403 `machine-of-another-proof`. Each row names exactly one owner, its `proof_name` or its
-`token_id`. A row moves to a new owner only when its owner is dead, on a `PUT /machines/{id}`
-that locks the row (`FOR UPDATE`) while it decides: a token's machine moves to a new `fleet`
-token of the same person (`personal_access_tokens.principal`) once the old token is revoked or
-expired. A token never takes a machine a bootstrap proof registered (403 `machine-of-a-proof`):
-a proof has no person to match, so a person forgets the machine first (`DELETE
-/api/v1/fleet/machines/{machine_id}`, area `fleet-logins`, #8450). A token of another
-person never takes a machine (403 `machine-of-another-person`), and a proof never takes a
-token's machine. A row deleted while a `PUT` writes it is inserted again once; a second miss is
+lives, a machine `PUT` from another token of the same person is 403 `machine-token-live`, and from
+another person's token 403 `machine-of-another-person`; a session `PUT` of a machine the caller's
+token does not own is 403 `machine-of-another-proof` (a reason older than the tokens). A row moves
+to a new token only when its token is dead, on a `PUT /machines/{id}` that locks the row (`FOR
+UPDATE`) while it decides: to a new `fleet` token of the same person
+(`personal_access_tokens.principal`) once the old token is revoked or expired. A token of another
+person never takes a machine. A row deleted while a `PUT` writes it is inserted again once; a second miss is
 409 `machine-changed`. When the old token's row is gone, its person is unknown and every token is refused
 (403 `machine-of-unknown-owner`, whose detail names the route): a person forgets the machine, and
 fleetd registers it again. A
@@ -533,15 +510,14 @@ behind `internal/auth`'s gate (`auth.WouldRefuse`, `Gate.Wrap`), as Python's `au
 `auth_check` refuses it on every route Python serves (#8179). On a WebSocket handshake that
 refusal is a 403 with no body and no upgrade, what Starlette sends when Python closes the socket
 (1008) before it accepts it (`fleet_token_test.go`). A `read` or `write` token on
-another caller's CRUD route stays 401, as Python's guard answers it. The bootstrap proofs keep
-working until #8367 retires them for machines.
+another caller's CRUD route stays 401, as Python's guard answers it.
 
 Area `fleet-logins` † (`internal/secrets/fleet_logins.go`, #7984; spec
 `docs/superpowers/specs/2026-11-26-fleet-session-registry-and-rotator-design.md` §6.2) is the
 login rotator's secret path. It needs the KEK, and the machine routes read area `fleet`'s
 `fleet_machines`, so name both. Caller `fleet-rotator` (and a `fleet` token, through
 `AddForToken`, as the registry `PUT`s) gets these routes under
-`/api/v1/internal/crud/fleet-rotator`. Each names a `machine_id` that the caller's token or proof
+`/api/v1/internal/crud/fleet-rotator`. Each names a `machine_id` that the caller's token
 must own (`fleet.OwnMachine`: 404 `unknown-machine`, 403 `machine-of-another-proof`), so a
 machine leases, writes back, records and rotates only for its own machines:
 
@@ -680,7 +656,7 @@ machine leases, writes back, records and rotates only for its own machines:
   text, any agent) stays service-only. It writes the `ai_audit` row `fleet.continue`.
 - `POST /machines/{machine_id}/logins` `{config_dir, login, name, email?, account_uuid, organization_uuid?}` (#9063):
   a capture. fleetd sends a config dir's `claudeAiOauth` login that is not in the pool (its
-  adoption answered 409 `not-held`), and then adopts it by hash. The caller's token or proof must
+  adoption answered 409 `not-held`), and then adopts it by hash. The caller's token must
   own the machine (`fleet.OwnMachine`). The setting `fleet_capture_logins` (Settings ›
   System › Administration; off by default) must be JSON `true`, else 409 `capture-off`, read on every
   capture. A machine's token may name any account, so captures are capped: at most
@@ -718,7 +694,7 @@ Each lease, reveal, write-back, release, rotation, check and capture writes an `
 kind `credential` (actions `fleet.lease`, `fleet.reveal`, `fleet.reveal-shared` for a shared use's reveal, `fleet.adopt`,
 `fleet.write_back`, `fleet.release`, `fleet.rotation`, `fleet.rotation_check`, `fleet.capture`; a
 lease with no login is `refused`), naming the token's
-person or the proof's machine, never a secret. The fleet chat server's caller `fleet` gets 403
+person, never a secret. The fleet chat server's caller `fleet` gets 403
 `wrong_caller` on all of them, a `read` or `write` token 403 `out_of_scope`. No route here
 publishes to the event log, so none takes the event-log lock.
 
@@ -772,7 +748,7 @@ pool credential to a repository's workflows.
 - `POST /{id}/resume` lets the rotator write a stopped target again (broken or overwritten, below).
 - `DELETE /{id}` (204) forgets the target. The secret at GitHub stays.
 
-Caller `fleet-rotator` reads `GET …/fleet-rotator/targets`: a machine's token or proof gets that
+Caller `fleet-rotator` reads `GET …/fleet-rotator/targets`: a machine's token gets that
 machine's `machine_login` targets, and a credential that names no machine, the in-cluster worker's,
 gets the `github_secret` ones. Only that worker sets a secret. Its routes take no `fleet` token, and a
 credential that names a machine is 403 `not-in-cluster`:
@@ -852,7 +828,7 @@ A person forgets a fleet machine with `DELETE /api/v1/fleet/machines/{machine_id
 `person`, `internal/secrets/fleet_forget.go`, #8450), so that fleetd registers it again with a
 new token. It is guarded as `POST /api/v1/fleet/logins` is: the class `person`, in every
 `SCADBUDDY_AUTH_MODE`. The person whose token registered the machine (its
-`personal_access_tokens.principal`, live or dead) may forget it. A proof's machine, or one whose
+`personal_access_tokens.principal`, live or dead) may forget it. A machine whose
 token row is gone, has no person, so only the setting `fleet_forget_any_machine` (Settings ›
 System › Administration; off by default) lets a person forget it; while it is on, every person may forget
 any machine. Anyone else is 403 `forget-not-allowed`, an unknown id 404 `unknown-machine`. It
@@ -882,7 +858,7 @@ it and writes nothing. It answers the machine's rescan: `{machine_id, hostname, 
 requested_at, ran_at, pending}`. `GET /api/v1/fleet/rescans` (class `person`) answers
 `{rescans}`, that object for each machine that was ever asked, which the Fleet page reads.
 
-The machine's own fleet token or proof reads its request with `GET
+The machine's own fleet token reads its request with `GET
 …/fleet-rotator/machines/{machine_id}/rescan` (the same object; a read with no row lock, as
 fleetd sends it every `--interval`; it also clears expired sends' texts, "tmux commands") and records that it ran it with `POST
 …/fleet-rotator/machines/{machine_id}/rescan {seq}`, which sets `rescan_done_seq` and
@@ -937,7 +913,7 @@ machine; else only the person whose token registered it, 403 `tmux-not-allowed`)
 
 A machine holds at most `commandsWaitingMax` pending commands (409 `too-many-commands`). A
 command's state reads `expired` when it waited `commandMaxAge` (5 minutes) unclaimed, and
-`lost` when fleetd claimed it and sent no result in that time. Its machine's own token or proof
+`lost` when fleetd claimed it and sent no result in that time. Its machine's own token
 reads them on the `fleet-rotator` routes: the rescan read answers `commands`, the count of
 pending ones; `GET …/machines/{machine_id}/commands` lists them with no text; `POST
 …/commands/{id}/claim` moves a pending one to `claimed` and answers a send's text or a spawn's prompt once, clearing
@@ -979,7 +955,7 @@ makes the session's `fleet_agents` row (its handle, as before, with 409 `handle-
 row makes none, so it adds nothing to fleet chat's agents, their `last_seen` or the handle
 space, and never meets `handle-taken`; the registry reads answer its `handle` as null. A session
 is the person's whose machine wrote it first (`fleet_session_owners.principal`: the fleet
-token's person, or `bootstrap-proof` for every machine a bootstrap proof registered). A machine
+token's person). A machine
 of another principal is refused that session, its rows and its files, 403
 `session-of-another-person`; a machine of the same principal writes it, since a session moves.
 The migration gave `machine:<id>` to a session whose machine's token row was gone. No person is
@@ -1007,10 +983,10 @@ The routes:
   upgrade, so core accepts the socket for every other refusal, sends `state closed` with the
   reason, and closes with 1000.
 - `GET /api/v1/internal/crud/fleet-rotator/machines/{machine_id}/terminal-control` (WebSocket,
-  the machine's own token or proof): fleetd's control socket. The row of
+  the machine's own token): fleetd's control socket. The row of
   `fleet_terminal_controls` names the pod that holds it. Core pings it every `controlPing`.
 - `GET /api/v1/internal/crud/fleet-rotator/machines/{machine_id}/terminals/{terminal_id}` with
-  the header `X-ScadBuddy-Terminal-Secret` (WebSocket, the machine's own token or proof): one
+  the header `X-ScadBuddy-Terminal-Secret` (WebSocket, the machine's own token): one
   terminal's stream. The secret works once, for its terminal and machine only, and only for
   `terminalSecretAge` after the open; else 403 `terminal-secret`. The row of `fleet_terminals`
   keeps the secret's SHA-256, never the secret.
@@ -1157,7 +1133,7 @@ machine that wrote it last, and `fleet_session_file_chunks` each chunk's offset,
 Python's unrecorded sweep never takes (it reads content keys only). The retention below
 deletes them.
 
-Caller `fleet-rotator` (its `fleet` token, or a bootstrap proof) writes, under
+Caller `fleet-rotator` (a machine's `fleet` token) writes, under
 `/api/v1/internal/crud/fleet-rotator/machines/{machine_id}`, only for a session that machine has a
 row of (404 `unknown-session`), on a machine it owns (the registry's 403s):
 
@@ -1277,7 +1253,7 @@ the tmux commands. The routes take only a person signed in themselves: they set 
 - `GET …/shells/{shell_id}/recording` streams the recording, asciicast v3
   (`application/x-asciicast`), what a running shell has so far. `?download=1` names it as a file.
 
-fleetd's recorder, with the machine's own token or proof, uses two routes under
+fleetd's recorder, with the machine's own token, uses two routes under
 `…/fleet-rotator/machines/{machine_id}/shells/{shell_id}`. `POST …/start {cols, rows}` answers
 `{command, record_input}` once (409 `shell-started`) after the setting and the person check pass
 again. `POST …/recording {offset, text, missing, end?}` appends whole lines and answers `{bytes,

@@ -1594,26 +1594,18 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   data the stored payload) with a budget of its own (`FLEET_STREAMS_MAX`); the `fleet` area's
   routes are core's (Go). Test: `tests/api/test_crud_fleet_changes.py`. The session registry
   (#7985): the `fleet-rotator` CRUD caller (scope `crud.fleet-rotator`, area `fleet`; its
-  proof is one bootstrap secret per machine, `fleet-rotator.<machine>`,
-  `auth/exchange.py` `PER_MACHINE_CALLERS`, or for the in-cluster GitHub secret worker (#8194) the
-  ServiceAccount `scadbuddy-fleet-rotator`, whose credential names no machine) and `*_fleet_session_registry.sql`
-  (`fleet_machines`, `fleet_session_hosts`); its routes are core's. Its credential names the
-  machine whose file matched (`service_credentials.machine`); a machine whose file is gone is
-  refused at the exchange and, with its live credentials, at `resolve`, which revokes them
-  (`BootstrapVerifier.has_machine`; it and the sweep's `machines` read the file now, not what
-  the replica read at start, so a rollout never revokes a new machine's credentials), and
-  core's resolver does the same over the same
-  `SCADBUDDY_SERVICE_BOOTSTRAP_DIR` (#8172; unset, core refuses them all); `main.py` `_rotate_service_credentials` (every start and
-  auth sweep) revokes the rest (`revoke_machines_without_proof`: bootstrap credentials alone, never the
-  secret worker's). A `fleet-rotator.*` file
-  whose suffix names no machine is skipped with a warning. `fleetd` sends a personal access
+  proof is the ServiceAccount `scadbuddy-fleet-rotator` of the in-cluster GitHub secret worker
+  (#8194), and no bootstrap file mints its credential: `auth/exchange.py` `CLUSTER_ONLY_CALLERS`
+  skips one with a warning, and the CHECK of `20261224T1520Z_retire_machine_proofs.sql` refuses the
+  row, #8367) and `*_fleet_session_registry.sql`
+  (`fleet_machines`, `fleet_session_hosts`); its routes are core's. `fleetd` sends a personal access
   token of scope `fleet` (#8041; `auth/personal_tokens.py` `TokenScope`, migration
-  `20261127T2101Z_fleet_token_scope.sql`), which core's two rotator `PUT`s take beside the proofs (not `POST /virtual-messages`, which stays service-only)
+  `20261127T2101Z_fleet_token_scope.sql`), which core's two rotator `PUT`s take alone (not `POST /virtual-messages`, which stays service-only)
   and record as the machine's owner (`fleet_machines.token_id`). Python serves none of those
   routes, so `auth/check.py` `auth_check` refuses a `fleet` token (403 `out_of_scope`) on every
   route Python serves, in every mode, and `auth/routes.py` `would_refuse` says so for every
   class but `crud.fleet-rotator` (#8179); the shared `tests/fixtures/auth-vectors.json` holds
-  core to the same. #8367 retires the machines' bootstrap proofs. The login rotator's lease,
+  core to the same. The login rotator's lease,
   write-back, release, event and rotation routes (#7984) are core's too (area `fleet-logins`,
   `tools/go/core/README.md`), with the migration `20261128T1445Z_fleet_credential_events_rotations.sql`
   (`fleet_credential_events`, one row per transcript entry uuid; `fleet_rotations`; `fleet_login_uses`,

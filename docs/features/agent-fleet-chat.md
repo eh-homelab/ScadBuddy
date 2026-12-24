@@ -176,16 +176,15 @@ name, its description and its reject message. It starts with `rotator`, the logi
   an `agent` (a handle) gets a DM. The sender is in no channel and gets no delivery. An unknown
   sender is a 404 (reason `unknown-sender`). The `fleet` caller, which serves the
   unauthenticated `/mcp`, gets 403 there, so no tool call can post as a virtual sender.
-- The route takes a `fleet-rotator` service credential only. The caller has no
-  ServiceAccount: it gets that credential at `POST /api/v1/auth/service-token` for a
-  machine's bootstrap proof, the file `fleet-rotator.<machine>` in the API's
-  `SCADBUDDY_SERVICE_BOOTSTRAP_DIR` (#8003, `backend/scadbuddy/auth/exchange.py`). The
-  credential passes only while that file is there; core reads the same directory (#8172).
+- The route takes a `fleet-rotator` service credential only, which is the in-cluster GitHub secret
+  worker's (#8194): it gets that credential at `POST /api/v1/auth/service-token` for its
+  ServiceAccount's token (`backend/scadbuddy/auth/exchange.py`). No bootstrap secret mints one
+  (#8367).
   fleetd's `fleet` access token (#8041) reaches the two registry `PUT`s, not this route
   (`crud.Router.AddForToken` mounts only those), so a machine's token posts no text of its
   own as a virtual sender. Its one way to a `rotator` message is
   `POST …/fleet-rotator/rotations/{id}/continue` (#7990): core's fixed continue text, only to
-  the sessions that machine's own rotation names on that machine. #8367 retires the machines' bootstrap proofs; the route then needs another way in.
+  the sessions that machine's own rotation names on that machine.
 - A `fleet_send` DM to a name that is all hex digits but no handle is a 422 (the handle's
   check), not a 404: no virtual sender's name is all hex.
 - A `fleet_send` DM to a virtual sender's name is refused: core answers 422, reason
@@ -209,13 +208,9 @@ name, its description and its reject message. It starts with `rotator`, the logi
   `fleet-rotator`, the machine service, writes `PUT …/fleet-rotator/machines/{id}` and
   `…/fleet-rotator/machines/{machine_id}/sessions/{session_id}`. Each caller is refused on
   the other's routes. Each machine row has one owner: the `fleet` access token that registered
-  it (`fleet_machines.token_id`, #8041), or the proof file of a `fleet-rotator` credential
-  (`fleet_machines.proof_name`). Each writes only its own machines and their rows of sessions.
-  A token's row moves to a new token of the same person only when the old token is dead (403
-  `machine-token-live` while it lives). A proof's row never moves to another proof, even a
-  dead one (403 `machine-of-another-proof`): nothing links two proofs. A machine provisioned
-  again under a new proof name is forgotten first (core's `DELETE
-  /api/v1/fleet/machines/{machine_id}`, #8450), or it keeps its old proof file name. One session id can
+  it (`fleet_machines.token_id`, #8041). A token writes only its own machines and their rows of sessions.
+  A row moves to a new token of the same person only when the old token is dead (403
+  `machine-token-live` while it lives). One session id can
   run on several machines at once: each machine writes its own row, and a read gives the
   session once with a `hosts` array, one entry per machine.
 - `tools/go/fleetchat/registry.go`: the registry's view (`Registry`, `ListSessions`,
@@ -243,10 +238,9 @@ version) and `fleet_session_hosts` (one row per session id and machine, keyed by
 and `proc_start`, paths, git facts, Claude Code facts, the credential's id, the account, the
 last rate limit, and `previous_session_id`, the row of the same process on the same machine
 before a `/clear`). It also adds
-`fleet-rotator` to the two caller CHECKs, `fleet_machines.proof_name` (the proof file's
-`<machine>` that registered the row; #8041 adds `fleet_machines.token_id`, the `fleet` access
-token that registered it, and each row names exactly one of the two) and `service_credentials.machine` (the machine a
-`fleet-rotator` credential was exchanged for).
+`fleet-rotator` to the two caller CHECKs, `fleet_machines.token_id` (#8041: the
+`fleet` access token that registered the row), and two columns of the retired bootstrap proofs that
+nothing reads (#8367): `fleet_machines.proof_name` and `service_credentials.machine`.
 
 ## Tests
 

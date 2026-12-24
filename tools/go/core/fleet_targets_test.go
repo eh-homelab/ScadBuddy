@@ -2,8 +2,6 @@ package main
 
 import (
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -579,16 +577,9 @@ func TestOnlyTheInClusterWorkerGetsATargetsCredential(t *testing.T) {
 	l.oauthToken("AAAA")
 	id := l.target()
 	l.claim(workerOne)
-	proof := l.credential("fleet-rotator", "crud.fleet-rotator")
-	l.sql(`UPDATE service_credentials SET machine = 'devbox', proof = 'bootstrap' WHERE id = $1`,
-		strings.TrimPrefix(strings.Split(proof, ".")[0], "sbsvc_"))
-	if err := os.WriteFile(filepath.Join(l.bootstrap, "fleet-rotator.devbox"), []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	l.refused(l.do("POST", rotatorBase+"/targets/claims", object("worker", workerOne), bearer(proof)), 403, "not-in-cluster")
 	write, _ := accessToken(l.api, "write")
 	for name, token := range map[string]string{
-		"a machine's fleet token": l.token, "a machine's proof": proof, "a write token": write,
+		"a machine's fleet token": l.token, "a write token": write,
 		"the chat server": l.credential("fleet", "crud.fleet"), "the agent": l.api.token,
 	} {
 		for _, call := range [][3]string{{"POST", "/claims", object("worker", workerOne)},

@@ -285,8 +285,8 @@ func TestEachHostsRotationsSayWhetherMoreWait(t *testing.T) {
 	f.uploadFixture()
 	const rotationsMax = 20 // internal/fleet hostRotationsMax
 	other := "6" + machineID[1:]
-	f.sql(`INSERT INTO fleet_machines (id, proof_name, hostname, os, os_user, service_version)
-		VALUES ($1, 'builder', 'builder', 'linux', 'me', '1')`, other)
+	f.sql(`INSERT INTO fleet_machines (id, token_id, hostname, os, os_user, service_version)
+		VALUES ($1, 'a1b2c3d4e5f60718', 'builder', 'linux', 'me', '1')`, other)
 	f.sql(`INSERT INTO fleet_session_hosts (session_id, machine_id, cwd, config_dir, live, last_seen)
 		VALUES ($1, $2, '/repo', '/home/elan/.claude', false, now() - interval '1 hour')`, f.session, other)
 	f.sql(`INSERT INTO fleet_rotations (id, machine_id, config_dir, reason, rotated_at, sessions, remote_control)

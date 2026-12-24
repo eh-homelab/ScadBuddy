@@ -1121,7 +1121,6 @@ func refused(err error) bool {
 var ownerRefusals = map[string]bool{
 	"session-of-another-person": true,
 	"machine-of-another-person": true,
-	"machine-of-a-proof":        true,
 	"machine-of-unknown-owner":  true,
 }
 

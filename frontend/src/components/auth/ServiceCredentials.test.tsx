@@ -195,7 +195,6 @@ describe('ServiceCredentials', () => {
       proof: 'k8s',
       pod_name: `scadbuddy-${caller}-0`,
       pod_uid: null,
-      machine: null,
       live: ended === null,
     })
     server.use(

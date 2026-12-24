@@ -38,9 +38,10 @@ type api struct {
 	pool  *pgxpool.Pool
 	url   string
 	token string
-	// bootstrap is the router's SCADBUDDY_SERVICE_BOOTSTRAP_DIR.
-	bootstrap string
 }
+
+// noEnv is an environment with no variable set.
+func noEnv(string) (string, bool) { return "", false }
 
 func newAPI(t *testing.T, areas string) *api {
 	t.Helper()
@@ -61,20 +62,13 @@ func newAPIWith(t *testing.T, areas, mode string, keys *seal.Keys, options ...ro
 		w.Header().Set("X-From", "python")
 		w.WriteHeader(http.StatusTeapot)
 	})
-	bootstrap := t.TempDir()
-	lookupEnv := func(name string) (string, bool) {
-		if name == "SCADBUDDY_SERVICE_BOOTSTRAP_DIR" {
-			return bootstrap, true
-		}
-		return "", false
-	}
-	router, err := newRouter(pool, next, keys, areas, mode, callerPackages, nil, lookupEnv, nil, options...)
+	router, err := newRouter(pool, next, keys, areas, mode, callerPackages, nil, noEnv, nil, options...)
 	if err != nil {
 		t.Fatal(err)
 	}
 	server := httptest.NewServer(router)
 	t.Cleanup(server.Close)
-	a := &api{t: t, pool: pool, url: server.URL, bootstrap: bootstrap}
+	a := &api{t: t, pool: pool, url: server.URL}
 	a.token = a.credential("agent", "api", "crud.agent")
 	return a
 }

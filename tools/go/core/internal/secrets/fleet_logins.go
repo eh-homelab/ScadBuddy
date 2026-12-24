@@ -80,7 +80,7 @@ func sameLogin(rowAcct, rowOrg, acct, org *string) bool {
 // RotatorRoutes are caller fleet-rotator's lease, event and rotation routes, under
 // /api/v1/internal/crud/fleet-rotator. main mounts them for the service credential and for a
 // fleet access token (crud.Router.AddForToken). Each names the caller's machine, which the
-// caller's token or proof must own (fleet.OwnMachine).
+// caller's token must own (fleet.OwnMachine).
 func RotatorRoutes(pool *pgxpool.Pool, keys *seal.Keys) []crud.Route {
 	s := &Store{Pool: pool, Keys: keys}
 	return []crud.Route{
@@ -1603,7 +1603,7 @@ type captured struct {
 
 // capture stores a config dir's Claude login that is not in the pool, bound to the machine
 // (#9063). fleetd sends it when an adoption answers not-held and core's setting
-// fleet_capture_logins is on (else 409 capture-off). The caller's token or proof must own the
+// fleet_capture_logins is on (else 409 capture-off). The caller's token must own the
 // machine. Only a claude_login of scope fleet is made, and the login's accountUuid must be
 // account_uuid (422 account-mismatch), and its organizationUuid organization_uuid when the body
 // gives one (422 account-mismatch too). One row per (machine, account, organization), never per

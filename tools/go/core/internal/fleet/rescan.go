@@ -87,24 +87,23 @@ type rescans struct {
 	Pool *pgxpool.Pool
 }
 
-// ownsUnlocked is nil when the request's fleet token or bootstrap proof owns machine id. It reads the
+// ownsUnlocked is nil when the request's fleet token owns machine id. It reads the
 // row with no lock: fleetd polls it, and a read takes no transaction id.
 func ownsUnlocked(ctx context.Context, pool *pgxpool.Pool, r *http.Request, id string) error {
 	own, err := ownerOf(r)
 	if err != nil {
 		return err
 	}
-	var row owner
-	err = pool.QueryRow(ctx, `SELECT proof_name, token_id FROM fleet_machines WHERE id = $1`, id).
-		Scan(&row.proof, &row.token)
+	var owned string
+	err = pool.QueryRow(ctx, `SELECT `+ownerColumn+` FROM fleet_machines WHERE id = $1`, id).Scan(&owned)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return httpx.WithReason(http.StatusNotFound, "no fleet machine has that id: register it first", "unknown-machine")
 	}
 	if err != nil {
 		return err
 	}
-	if !same(row.proof, own.proof) || !same(row.token, own.token) {
-		return anotherProof()
+	if owned != own.token {
+		return anotherToken()
 	}
 	return nil
 }
@@ -178,8 +177,8 @@ func (s *rescans) ran(r *http.Request, p crud.Params) (any, error) {
 }
 
 // request asks the machine's fleetd for a rescan. The person whose token registered the machine
-// may; every person may while RescanAnySetting is on (a proof's machine, or one whose token row is
-// gone, has no person, so only the setting lets anyone ask it). A request while one is pending
+// may; every person may while RescanAnySetting is on (a machine whose token row is
+// gone has no person, so only the setting lets anyone ask it). A request while one is pending
 // joins it and changes nothing. A new request writes the audit fleet.rescan-machine. It answers
 // the machine's rescan.
 func (s *rescans) request(r *http.Request) (any, error) {

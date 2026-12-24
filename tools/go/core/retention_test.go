@@ -76,8 +76,8 @@ func TestTheFleetTextExpiryRunsOnTemporal(t *testing.T) {
 	setWorkerRetry(t, 100*time.Millisecond)
 	pool := testdb.New(t)
 	ctx := context.Background()
-	if _, err := pool.Exec(ctx, `WITH m AS (INSERT INTO fleet_machines (id, proof_name, hostname, os, os_user, service_version)
-		VALUES (repeat('a', 64), 'laptop', 'laptop', 'linux', 'me', '1') RETURNING id)
+	if _, err := pool.Exec(ctx, `WITH m AS (INSERT INTO fleet_machines (id, token_id, hostname, os, os_user, service_version)
+		VALUES (repeat('a', 64), 'a1b2c3d4e5f60718', 'laptop', 'linux', 'me', '1') RETURNING id)
 	INSERT INTO fleet_machine_commands (id, machine_id, kind, session_id, text, text_length, requested_by, requested_at)
 		SELECT gen_random_uuid(), id, 'send', gen_random_uuid(), 'hi', 2, 'user:i#me', now() - interval '6 minutes'
 		FROM m`); err != nil {
@@ -121,8 +121,8 @@ func TestTheFleetUploadRetentionRunsOnTemporal(t *testing.T) {
 	setWorkerRetry(t, 100*time.Millisecond)
 	pool := testdb.New(t)
 	ctx := context.Background()
-	if _, err := pool.Exec(ctx, `WITH m AS (INSERT INTO fleet_machines (id, proof_name, hostname, os, os_user, service_version)
-		VALUES (repeat('a', 64), 'laptop', 'laptop', 'linux', 'me', '1') RETURNING id),
+	if _, err := pool.Exec(ctx, `WITH m AS (INSERT INTO fleet_machines (id, token_id, hostname, os, os_user, service_version)
+		VALUES (repeat('a', 64), 'a1b2c3d4e5f60718', 'laptop', 'linux', 'me', '1') RETURNING id),
 	o AS (INSERT INTO fleet_session_owners (session_id, principal) VALUES (gen_random_uuid(), 'user:i#me') RETURNING session_id),
 	h AS (INSERT INTO fleet_session_hosts (session_id, machine_id, config_dir, live)
 		SELECT o.session_id, m.id, '/home/me/.claude', false FROM o, m RETURNING session_id, machine_id)

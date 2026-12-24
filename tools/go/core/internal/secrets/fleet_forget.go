@@ -30,7 +30,7 @@ func ForgetMachineRoutes(pool *pgxpool.Pool) []auth.Public {
 // token. It checks the class "person" itself, in every SCADBUDDY_AUTH_MODE (a person signed in
 // themselves, or a caller the setting auth.PersonAlsoSetting names). The
 // person whose token registered the machine may; every person may while the setting
-// fleet.ForgetAnySetting is on (a proof's machine, or one whose token row is gone, has no
+// fleet.ForgetAnySetting is on (a machine whose token row is gone has no
 // person, so only the setting lets anyone forget it).
 //
 // The row's sessions, files' index, credential events, rotations and shared uses go with it
