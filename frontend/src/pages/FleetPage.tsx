@@ -26,7 +26,7 @@ import {
   type MachineSummary,
 } from '../components/fleet/fleetView'
 import { BulkBar } from '../components/fleet/BulkBar'
-import { endedRow, runningRow } from '../components/fleet/bulk'
+import { endedElsewhere, endedRow, runningRow } from '../components/fleet/bulk'
 import { ContinueDialog, type ContinueAsk } from '../components/fleet/ContinueDialog'
 import { SessionFilters } from '../components/fleet/SessionFilters'
 import { ContinueButton, SessionRow } from '../components/fleet/SessionRow'
@@ -302,7 +302,7 @@ function SessionsArea({
   const picks: Picks = { picked, pick }
   // A bulk action reaches only the ticked rows in view, never one that a filter hides.
   const ticked = [...shown.map(runningRow), ...(ended.page?.sessions ?? []).map(endedRow)].filter((row) => picked.has(row.key))
-  const hidden = page.sessions.filter((session) => picked.has(session.session_id)).length - ticked.filter((row) => row.running).length
+  const hidden = page.sessions.filter((session) => picked.has(session.session_id)).length - ticked.filter((row) => row.running).length + endedElsewhere(picked, chosen).length
   // What the bulk refreshes asked for, by session and machine. Each session's record changes only with its own.
   const [asked, setAsked] = useState<Readonly<Record<string, Readonly<Record<string, ArchivePush | null>>>>>({})
   const refreshing = ({ sessionId, machineId, push }: AskedPush) => setAsked((was) => ({ ...was, [sessionId]: { ...was[sessionId], [machineId]: push } }))

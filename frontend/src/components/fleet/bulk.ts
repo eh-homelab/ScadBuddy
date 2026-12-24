@@ -18,6 +18,10 @@ export type BulkRow = { key: string; name: string } & ({ running: FleetSession; 
 export const runningRow = (session: FleetSession): BulkRow => ({ key: session.session_id, name: sessionTitle(session), running: session })
 
 export const endedKey = (session: EndedSession) => `${session.session_id} ${session.machine_id}`
+/** The keys of ended rows among `keys`; a running row's key is its session's id alone. */
+export const endedKeys = (keys: Iterable<string>) => [...keys].filter((key) => key.includes(' '))
+/** The ticked ended rows that the picked machine's filter hides: those of any other machine. */
+export const endedElsewhere = (keys: Iterable<string>, machineId: string | null) => (machineId ? endedKeys(keys).filter((key) => key.split(' ')[1] !== machineId) : [])
 export const endedRow = (session: EndedSession): BulkRow => ({ key: endedKey(session), name: session.name ?? session.session_id.slice(0, 8), ended: session })
 
 /** One request of an action. A session on two machines is refreshed and typed into on each. */

@@ -13,7 +13,7 @@ import { RefreshControl } from './RefreshControl'
 import { ROW_ACTIONS } from './rowActions'
 import { placeOf } from './sessionList'
 import { SelectAll, SelectRow, type Picks } from './SelectRow'
-import { endedKey } from './bulk'
+import { endedKey, endedKeys } from './bulk'
 import { ENDED_PAGE, type AskedPush, type Ended, type EndedView } from './useEndedSessions'
 
 /**
@@ -33,6 +33,8 @@ export function EndedSessions({ ended, picks }: { ended: Ended; picks: Picks }) 
   const unsent = page?.unsent ?? 0
 
   const show = (next: EndedView) => {
+    // The other tab is another list, so the rows ticked in this one do not stay ticked out of sight.
+    picks.pick(endedKeys(picks.picked), false)
     ended.show(next)
     setSaid('')
   }

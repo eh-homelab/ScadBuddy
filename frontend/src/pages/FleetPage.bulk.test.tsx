@@ -109,13 +109,14 @@ it('archives the ended ones of a mixed selection and names the running ones it s
   expect(within(bar()).getByText('Skipped 1, not ended: clusters-ad')).toBeInTheDocument()
   expect(sent).toEqual([{ archived: true }, { archived: true }])
   expect(await screen.findByText('No ended session is left to archive.')).toBeInTheDocument()
-  expect(tick(CILIUM)).not.toBeChecked()
+  // The one it skipped stays ticked, for another action.
+  expect(tick(CILIUM)).toBeChecked()
 
   // An archived one can be refreshed there, and not archived again.
   await user.click(screen.getByRole('tab', { name: 'Archived' }))
   await screen.findByRole('list', { name: 'Archived sessions' })
   await user.click(tick(LABEL_PRINT, true))
-  expect(action('Archive')).toHaveAccessibleDescription(/Archive: already archived\./)
+  expect(action('Archive')).toHaveAccessibleDescription(/Archive: not ended, already archived\./)
   await user.click(within(bar()).getByRole('button', { name: 'Clear selection' }))
   await user.click(within(bar()).getByRole('button', { name: 'Dismiss the result' }))
   expect(screen.queryByRole('region', { name: 'Actions on the selected sessions' })).not.toBeInTheDocument()
@@ -171,6 +172,25 @@ it('continues the live ones with one message, and says which were told less than
   // Only the one it failed on is left, so a second try reaches no other.
   expect(tick(CILIUM)).toBeChecked()
   expect(tick(BOTH)).not.toBeChecked()
+})
+
+it('counts the ticked ended sessions that a machine hides, and unticks them for the other tab', async () => {
+  const { user } = await open()
+  await user.click(tick(LABEL_PRINT, true))
+  await user.click(tick('b0b5ca1e', true))
+  const machines = screen.getByRole('group', { name: 'Show the sessions of' })
+  await user.click(within(machines).getByRole('button', { name: /^builder-01 / }))
+  expect(await within(bar()).findByText('1 selected')).toBeInTheDocument()
+  expect(within(bar()).getByText('1 more hidden by the filters, and left alone.')).toBeInTheDocument()
+  await user.click(within(machines).getByRole('button', { name: 'All machines' }))
+  expect(await within(bar()).findByText('2 selected')).toBeInTheDocument()
+
+  await user.click(screen.getByRole('tab', { name: 'Archived' }))
+  await screen.findByRole('list', { name: 'Archived sessions' })
+  expect(screen.queryByRole('region', { name: 'Actions on the selected sessions' })).not.toBeInTheDocument()
+  await user.click(screen.getByRole('tab', { name: 'Not archived' }))
+  await screen.findByRole('list', { name: 'Ended sessions, not archived' })
+  expect(tick(LABEL_PRINT, true)).not.toBeChecked()
 })
 
 it('types one text into the sessions in tmux, and warns about one that waits for an answer', async () => {

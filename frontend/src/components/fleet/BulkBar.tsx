@@ -38,8 +38,8 @@ type Run =
  * #11536 — the bar for the ticked rows of the running and the ended sessions, which stays in sight
  * while its lists are. Each action says how many of them it reaches and sends one request for each
  * session, as its button on a row does. Then the bar says how many it reached, and names the ones it
- * skipped or failed on, by reason. The failed ones stay ticked, so that the action can be tried again
- * on them alone; `onRan` gets the rows to untick. "Continue" and "Type" ask for the text first.
+ * skipped or failed on, by reason. Those stay ticked, for a second try or another action; `onRan`
+ * gets the rows it reached, to untick. "Continue" and "Type" ask for the text first.
  */
 export function BulkBar({
   rows,
@@ -90,8 +90,9 @@ export function BulkBar({
       if (pushes.length > 0) onRefreshed(pushes)
       if (marks.length > 0) onArchived(marks)
       const missed = new Set(failed.map((miss) => miss.key))
+      const kept = new Set([...missed, ...plan.skipped.map((miss) => miss.key)])
       setRun({ at: 'done', action, sessions: plan.sessions - missed.size, failed, skipped: plan.skipped })
-      onRan(ticked.filter((key) => !missed.has(key)))
+      onRan(ticked.filter((key) => !kept.has(key)))
     })
   }
 

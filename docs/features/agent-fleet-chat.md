@@ -98,9 +98,10 @@ While rows are ticked, a bar at the bottom of the lists has **Refresh**, **Conti
   may command, and Archive an ended one.
 - Continue and Type first ask for the text, and name the sessions it goes to and the ones it skips. Type
   also names the ones that wait for an answer, since the text becomes that answer.
-- Afterwards the bar says how many it reached, and names the skipped and the failed ones with the reason. The failed ones stay
-  ticked, so a second try reaches only them.
-- A ticked row that a filter hides stays ticked, and no action reaches it while it is hidden.
+- Afterwards the bar says how many it reached, and names the skipped and the failed ones with the reason. Those stay
+  ticked, so a second try reaches only the failed ones and another action can take the skipped ones.
+- A ticked row that a filter hides stays ticked, and no action reaches it while it is hidden. The bar says how
+  many are. The other tab of the ended sessions is another list: opening it unticks the ended ones.
 - Each session is a request of its own, so one that fails stops no other. A text for a machine with a full
   queue of commands is tried again for a minute (`QUEUE_TRIES`).
 
