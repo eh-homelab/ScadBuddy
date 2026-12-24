@@ -1,5 +1,5 @@
 {
-  "about": "ams_mapping / ams_mapping2 / use_ams per filament slot, from a native plan's trays (#3818 tier A, Task 7; scadbuddy/printers/ams_mapping.py cites each encoding). A slot is {slot_id (1-based), ams_id, tray_id} as bambuddy/trays.py numbers trays: the external holders are ams_id 255, tray 0 (Ext-L, vt_tray 254) and tray 1 (Ext-R, vt_tray 255). printer_has_ams is whether the printer reports any AMS unit (true when left out). filament_count is the project's filament slots.",
+  "about": "ams_mapping / ams_mapping2 / use_ams per filament slot, from a native plan's trays (#3818 tier A, Task 7; scadbuddy/printers/ams_mapping.py cites each encoding). A slot is {slot_id (1-based), ams_id, tray_id} as bambuddy/trays.py numbers trays: the external holders are ams_id 255, tray 0 (Ext-L, vt_tray 254) and tray 1 (Ext-R, vt_tray 255). printer_has_ams is whether the printer reports any AMS unit (true when left out). filament_count is the project's filament slots. ams_types is each unit's reported type by id (ams_types.AmsType; none when left out).",
   "vectors": [
     {
       "name": "AMS-A slot 1",
@@ -318,6 +318,46 @@
         {
           "ams_id": 255,
           "slot_id": 255
+        }
+      ],
+      "use_ams": true
+    },
+    {
+      "name": "AMS-3H slots 1 and 9, slot 2 unmapped",
+      "dual_nozzle": false,
+      "ams_types": {
+        "32": 6
+      },
+      "filament_count": 3,
+      "slots": [
+        {
+          "slot_id": 1,
+          "ams_id": 32,
+          "tray_id": 0
+        },
+        {
+          "slot_id": 3,
+          "ams_id": 32,
+          "tray_id": 8
+        }
+      ],
+      "ams_mapping": [
+        28,
+        -1,
+        36
+      ],
+      "ams_mapping2": [
+        {
+          "ams_id": 32,
+          "slot_id": 0
+        },
+        {
+          "ams_id": 255,
+          "slot_id": 255
+        },
+        {
+          "ams_id": 32,
+          "slot_id": 8
         }
       ],
       "use_ams": true

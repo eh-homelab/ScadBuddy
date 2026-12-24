@@ -6,6 +6,8 @@ import { spoolCode } from '../../lib/homeReturns'
 import { codeFromScan } from '../../lib/unknownSpools'
 import { matchesSearch, parseSearch, spoolSearchDoc, type PropertyText } from '../../lib/filamentSearch'
 import { scanSearchQuery, searchesSpools } from '../../lib/scanSearch'
+import { sortByColour } from '../../lib/colourOrder'
+import { useSortByColour } from '../../lib/colourSort'
 import { useSpoolPickerChoice, type PickerWay } from '../../lib/spoolPickerChoice'
 import { nfcSupport } from '../../lib/webNfc'
 import { loadKindPropertyTexts } from '../entities/api'
@@ -28,6 +30,7 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { choicesOf, chosenOf } from '../../lib/filamentPickerFilters'
 import { FilterChips } from './FilterChips'
 import { RgbaSwatch } from './RgbaSwatch'
+import { spoolLook } from './spoolsQuery'
 
 /**
  * #7167, #8758 — the two ways a person names a spool. "Scan a label, barcode or tag"
@@ -453,6 +456,8 @@ export function HandWay({
   const brandNow = chosenOf(brand, brands)
   const whereNow = trays === null ? null : where
 
+  /** #11628: by colour, or in the order the spools came in (by number). */
+  const [byColour, setByColour] = useSortByColour('picker')
   const found = useMemo(() => {
     const words = search
       .trim()
@@ -460,7 +465,7 @@ export function HandWay({
       .split(/\s+/)
       .filter(Boolean)
       .map((word) => ({ word, tokens: parseSearch(word) }))
-    return (spools ?? []).filter((spool) => {
+    const kept = (spools ?? []).filter((spool) => {
       if (materialNow !== null && spool.names?.material !== materialNow) return false
       if (brandNow !== null && spool.names?.brand !== brandNow) return false
       if (whereNow !== null && whereIn(spool, trays) !== whereNow) return false
@@ -469,7 +474,8 @@ export function HandWay({
       // Each word matches by one rule or the other, so `S-2 gtin:…` finds S-2.
       return words.every(({ word, tokens }) => text.includes(word) || matchesSearch(doc, tokens))
     })
-  }, [spools, search, docs, materialNow, brandNow, whereNow, trays])
+    return byColour ? sortByColour(kept, spoolLook) : kept
+  }, [spools, search, docs, materialNow, brandNow, whereNow, trays, byColour])
 
   // A pick that the list read again does not hold (an archived spool, once "Show archived" is
   // off) is cleared. A spool restored since then is in the new list, so its pick stays.
@@ -526,11 +532,17 @@ export function HandWay({
         />
         <StyleSwitch value={shown} onChange={setStyle} multiple={ticks} />
       </div>
-      {(materials.length > 1 || brands.length > 1 || trays !== null || allowArchived) && (
-        <div className="flex flex-col gap-1.5 text-xs">
-          {materials.length > 1 && <FilterRow label="Material" choices={materials} value={materialNow} onChange={(next) => (edited(), setMaterial(next))} />}
-          {brands.length > 1 && <FilterRow label="Brand" choices={brands} value={brandNow} onChange={(next) => (edited(), setBrand(next))} />}
-          {trays !== null && <FilterRow label="Where" choices={WHERE_CHOICES} value={whereNow} onChange={(next) => (edited(), setWhere(next))} />}
+      <div className="flex flex-col gap-1.5 text-xs">
+        {materials.length > 1 && <FilterRow label="Material" choices={materials} value={materialNow} onChange={(next) => (edited(), setMaterial(next))} />}
+        {brands.length > 1 && <FilterRow label="Brand" choices={brands} value={brandNow} onChange={(next) => (edited(), setBrand(next))} />}
+        {trays !== null && <FilterRow label="Where" choices={WHERE_CHOICES} value={whereNow} onChange={(next) => (edited(), setWhere(next))} />}
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+          <div className="flex items-center gap-2">
+            <Switch id={`${ids}-by-colour`} checked={byColour} onCheckedChange={setByColour} />
+            <Label htmlFor={`${ids}-by-colour`} className="text-xs font-normal">
+              Sort by colour
+            </Label>
+          </div>
           {allowArchived && (
             <div className="flex items-center gap-2">
               <Switch
@@ -547,7 +559,7 @@ export function HandWay({
             </div>
           )}
         </div>
-      )}
+      </div>
       {error && (
         <p role="alert" className="text-[13px] text-warn">
           {error}

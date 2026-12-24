@@ -1,12 +1,14 @@
 import { screen, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
-import { describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it } from 'vitest'
 import { upsertCatalog } from '../../api/filament'
 import { server } from '../../mocks/server'
 import { renderPage } from '../../test/utils'
 import { ColourCollection } from './ColourCollection'
 
 // #8071: a line's owned and missing colours.
+
+beforeEach(() => window.localStorage.clear())
 
 async function open() {
   const view = renderPage(<ColourCollection />)
@@ -58,5 +60,22 @@ describe('ColourCollection (#8071)', () => {
     server.use(http.get('/api/v1/filament/catalog/brands', () => HttpResponse.json({ detail: 'down' }, { status: 500 })))
     await open()
     expect(await screen.findByRole('alert')).toHaveTextContent(/^The brands could not be loaded/)
+  })
+})
+
+describe('ColourCollection by colour (#11628)', () => {
+  it('sorts the tiles by colour, and remembers it', async () => {
+    for (const [name, rgba] of [['Alpine Blue', '#0A2989FF'], ['Zinnia', '#C12E1FFF'], ['Moss', '#00AE42FF']] as const) {
+      await upsertCatalog('colours', { name, manufacturer: 'Bambu Lab', material_name: 'PLA Basic', rgba })
+    }
+    const { user, unmount } = await open()
+    await screen.findByRole('list', { name: 'Missing colours' })
+    expect(names('Missing colours')).toEqual(['Alpine Blue', 'Moss', 'Zinnia'])
+    await user.click(screen.getByRole('checkbox', { name: 'Sort by colour' }))
+    expect(names('Missing colours')).toEqual(['Zinnia', 'Moss', 'Alpine Blue'])
+    unmount()
+    await open()
+    await screen.findByRole('list', { name: 'Missing colours' })
+    expect(names('Missing colours')).toEqual(['Zinnia', 'Moss', 'Alpine Blue'])
   })
 })

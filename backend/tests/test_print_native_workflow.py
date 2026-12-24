@@ -104,6 +104,7 @@ from tests.conftest import PgPool
 from tests.printers.conftest import KEK, unkeyed
 from tests.printers.test_spool_wait import inventory_spool
 from tests.support.fake_lan import FakeLan, needs_fake_lan, running_fake_lan
+from tests.support.h3c import h3c_3mf, h3c_state
 from tests.support.printers import MERGED_BY
 from tests.support.temporal import temporal_client
 from tests.test_print_replay import HISTORIES, SEQUENCE_HISTORIES
@@ -1518,6 +1519,81 @@ async def test_a_rack_print_sends_its_nozzle_mapping(
     [outcome] = fake.outcomes
     assert outcome.lan is not None
     assert (outcome.lan.run_id, outcome.lan.plate_id) == ("run-1", 1)
+
+
+def _h3c_plan(*slots: int) -> FilamentPlan:
+    return FilamentPlan(
+        slots=[
+            SlotChoice(slot_id=number, spool_id=tray_spool_id(32, slot))
+            for number, slot in enumerate(slots, start=1)
+        ]
+    )
+
+
+@pytest.fixture
+def registry_h3c(pg_pool: PgPool, registry_native: str) -> str:
+    with pg_pool.connection() as conn:
+        conn.execute("UPDATE printers SET model = 'H3C' WHERE id = %s", (registry_native,))
+    return registry_native
+
+
+async def test_an_h3c_print_sends_the_ams_3hs_slots_and_no_nozzle_mapping(
+    client: Client, pg_pool: PgPool, fake_lan: FakeLan, registry_h3c: str
+) -> None:
+    """#10333: filament 1 (sliced for 0.4 Standard) from slot 1 and filament 2 (0.4 High
+    Flow) from slot 5, whose hotend is High Flow. Both arrays go, as Bambu Studio sends
+    them, and no ``nozzle_mapping``: the slot decides the hotend. The run's own check, which
+    refuses every H3C start for now, is the fake's here."""
+    h3c_state(fake_lan.printer.state, p5="HH01 0.4")
+    _, run = await _run(
+        client, pg_pool, registry_h3c, blobs=Blobs(h3c_3mf()), plan=_h3c_plan(0, 4), rack=Usage()
+    )
+    assert run.status == "succeeded", run.error
+    [sent] = fake_lan.project_files()
+    assert sent["ams_mapping"] == [28, 32] and sent["use_ams"] is True
+    assert sent["ams_mapping2"] == [{"ams_id": 32, "slot_id": 0}, {"ams_id": 32, "slot_id": 4}]
+    assert "nozzle_mapping" not in sent
+    assert sent["nozzle_offset_cali"] == 2
+
+
+@pytest.mark.parametrize(
+    ("payload", "slots", "said"),
+    [
+        (
+            h3c_3mf(),
+            (0, 1),
+            "AMS-3H slot 2 feeds a 0.4 mm Standard hotend, and filament 2 is sliced for"
+            " 0.4 mm High Flow.",
+        ),
+        (h3c_3mf(), (0,), "Filament 2 has no AMS slot chosen."),
+        (rack_3mf(), (0, 1, 2, 3, 4, 5), "Slice it for this printer"),
+        (b"not a 3MF", (0, 1), "Slice it for this printer"),
+    ],
+    ids=["another flow", "a filament with no slot", "an H2C's file", "an unreadable file"],
+)
+async def test_an_h3c_start_that_does_not_fit_its_hotends_sends_nothing(
+    client: Client,
+    pg_pool: PgPool,
+    fake_lan: FakeLan,
+    registry_h3c: str,
+    payload: bytes,
+    slots: tuple[int, ...],
+    said: str,
+) -> None:
+    h3c_state(fake_lan.printer.state, p5="HH01 0.4")
+    _, run = await _run(client, pg_pool, registry_h3c, blobs=Blobs(payload), plan=_h3c_plan(*slots))
+    assert run.status == "failed" and run.error is not None
+    assert said in run.error.detail
+    assert fake_lan.project_files() == []
+
+
+async def test_an_h3c_that_reports_no_ams_3h_is_sent_nothing(
+    client: Client, pg_pool: PgPool, fake_lan: FakeLan, registry_h3c: str
+) -> None:
+    _, run = await _run(client, pg_pool, registry_h3c, blobs=Blobs(h3c_3mf()))
+    assert run.status == "failed" and run.error is not None
+    assert "reports no AMS-3H" in run.error.detail
+    assert fake_lan.project_files() == []
 
 
 async def test_the_rack_pick_reads_the_printers_report(

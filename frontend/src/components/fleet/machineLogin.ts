@@ -30,12 +30,29 @@ const until = (iso: string | null) => (iso ? ` until ${formatLocalTime(Date.pars
 /** Whether the login was captured on another machine: only that one may ever use it (#9063). */
 export const isElsewhere = (login: PoolLogin, machine: MachineLogin) => login.only_machine_id !== null && login.only_machine_id !== machine.machine_id
 
-/** Why the machine cannot be moved to a login of its own now, or null when it can. */
+/** What stands in the way of a login of the machine's own, or null when nothing does. */
 export function whyNot(login: PoolLogin): string | null {
   if (login.state === 'disabled') return 'Disabled in Settings'
   if (login.state === 'cooling_down') return `At its usage limit${until(login.recovers_at)}`
   if (login.state !== 'ready') return 'ScadBuddy cannot read it'
   return null
+}
+
+/**
+ * Whether a person may move a machine to the login. One at its usage limit may be picked (#11623): it may
+ * work again before ScadBuddy knows.
+ */
+export const canPick = (login: PoolLogin) => login.state === 'ready' || login.state === 'cooling_down'
+
+/** What a move to a login that is at its usage limit means, or null when it is not at one. */
+export function limitedPick(login: PoolLogin | undefined, locked: boolean, set: readonly string[]): string | null {
+  if (login?.state !== 'cooling_down') return null
+  const then = !locked
+    ? 'If Claude still refuses it, the machine moves to the next login that is free. Lock the machine to keep it here.'
+    : set.length === 0
+      ? 'If Claude still refuses it, the sessions here wait. Press Continue once the limit resets.'
+      : 'If Claude still refuses it, the machine moves to a login ticked below that is free, or its sessions wait.'
+  return `This login is at its usage limit${until(login.recovers_at)}. ${then}`
 }
 
 /**

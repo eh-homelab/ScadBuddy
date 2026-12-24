@@ -556,7 +556,7 @@ func TestAPersonListsTheEndedSessionsOfTheirMachines(t *testing.T) {
 	bob := signIn(f.api, "user:https://idp.example#bob")
 	expect(t, len(list("", bob)), 0)
 	expect(t, f.do("GET", base, "", bearer(f.fleetToken)).status, 403)
-	for _, bad := range []string{"?limit=0", "?limit=201", "?archived=maybe", "?machine_id=nope", "?q=%00", "?q=" + strings.Repeat("a+", 17)} {
+	for _, bad := range []string{"?limit=0", "?limit=201", "?archived=maybe", "?machine_id=nope", "?q=%00", "?q=%ff", "?q=" + strings.Repeat("a+", 17)} {
 		expect(t, f.do("GET", base+bad, "", cookie(f.cookie)).status, 422)
 	}
 
@@ -565,7 +565,8 @@ func TestAPersonListsTheEndedSessionsOfTheirMachines(t *testing.T) {
 	for _, q := range []string{older, strings.ToUpper(older[:8]), "older+devbox", "n-" + older[:4] + "+scadbuddy"} {
 		expect(t, strings.Join(list("?q="+q, f.cookie), " "), older)
 	}
-	expect(t, len(list("?q=devbox", f.cookie)), 2)
+	// The most recently seen first, whichever of them is archived.
+	expect(t, strings.Join(list("?q=devbox", f.cookie), " "), newer+" "+older)
 	expect(t, len(list("?q=devbox+nowhere", f.cookie)), 0)
 	expect(t, len(list("?q=%25", f.cookie)), 0)
 	expect(t, len(list("?archived=false&q="+older, f.cookie)), 0)
