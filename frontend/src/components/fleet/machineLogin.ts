@@ -1,7 +1,7 @@
 import type { MachineLogin, MachineLogins, PoolLogin } from '../../api/fleetMachineLogins'
 import { formatLocalTime } from '../../lib/format'
 
-/** The rules of a machine's login on the Fleet page (#11537, #11538), apart from the page so they test alone. */
+/** The rules of a machine's login on the Fleet page (#11537, #11538, #11548), apart from the page so they test alone. */
 
 /** "Work …1a2b". */
 export const loginText = (login: PoolLogin | undefined) =>
@@ -30,14 +30,27 @@ export function whyNot(login: PoolLogin, machine: MachineLogin, all: readonly Ma
   return null
 }
 
+/**
+ * The set a machine is locked to, from the login it is on or moves to (`on`) and the others that the
+ * person ticked. With no other ticked there is no set, and the machine does not rotate.
+ */
+export const lockSet = (on: readonly string[], ticked: readonly string[]) => {
+  const others = ticked.filter((id) => !on.includes(id))
+  return others.length === 0 ? [] : [...on, ...others]
+}
+
+export const sameSet = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((id) => b.includes(id))
+
 /** The machine's login that is at its usage limit, and what that means here. */
 export function limitNote(machine: MachineLogin, logins: readonly PoolLogin[]): string | null {
   const limited = loginsInUse(machine, logins).find((login) => login?.state === 'cooling_down')
   if (!limited) return null
   const what = `At its usage limit${until(limited.recovers_at)}.`
-  return machine.locked
-    ? `${what} This machine is locked, so its sessions wait. Unlock it or choose another login to go on now, or press Continue once the limit resets.`
-    : what
+  if (!machine.locked) return what
+  if (machine.lock_to.length === 0) return `${what} This machine is locked, so its sessions wait. Unlock it or choose another login to go on now, or press Continue once the limit resets.`
+  return machine.lock_to.some((id) => logins.find((login) => login.id === id)?.state === 'ready')
+    ? what
+    : `${what} None of the logins this machine is locked to is free, so its sessions wait. Unlock it or add another login to go on now, or press Continue once the limit resets.`
 }
 
 const PROBLEM: Record<string, string> = {

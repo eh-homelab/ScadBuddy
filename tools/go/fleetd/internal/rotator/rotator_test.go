@@ -287,7 +287,7 @@ func (f *fakeCore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			f.rescanSeq > f.rescanDone, f.commands, say)
 	case key == "POST /machines/"+machineID+"/login-choice":
 		if f.say != nil && int64(body["seq"].(float64)) == f.say.Seq {
-			f.say = &LoginSay{Locked: f.say.Locked, Seq: f.say.Seq}
+			f.say = &LoginSay{Locked: f.say.Locked, LockTo: f.say.LockTo, Seq: f.say.Seq}
 		}
 		_, _ = w.Write([]byte(`{}`))
 	case key == "POST /machines/"+machineID+"/rescan":

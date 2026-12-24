@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -102,6 +103,12 @@ func RotatorRoutes(pool *pgxpool.Pool, keys *seal.Keys) []crud.Route {
 func mineOnly(param string) string {
 	return `NOT EXISTS (SELECT 1 FROM fleet_login_machines b WHERE b.credential_id = c.id AND b.machine_id <> ` +
 		param + `)`
+}
+
+// oneOf is a login (alias c) of the text array in the SQL parameter param, or any login when that is
+// null: the logins a person locked the machine to (#11548).
+func oneOf(param string) string {
+	return `(` + param + `::text[] IS NULL OR c.id = ANY(` + param + `::text[]))`
 }
 
 // refuseBound is 403 machine-bound when the login id is bound to a machine other than machine:
@@ -238,8 +245,9 @@ func (h holding) names(id string, epoch *int64) bool {
 // With chosen the dir takes that login and no other (pickChosen): it must be the one a person chose
 // for the machine and that waits for its fleetd (#11537), else 409 not-chosen. A machine a person
 // locked (#11538) takes no other login: a rotation, and a dir that holds nothing, are answered
-// locked true with none, and the recovers_at of the login the rotation would replace. An adoption,
-// a read of what the dir holds, and a chosen login pass the lock.
+// locked true with none, and the recovers_at of the login the rotation would replace. One locked to
+// a set of logins (#11548) takes one of the set, and is answered locked true when none of them is
+// usable. An adoption, a read of what the dir holds, and a chosen login pass the lock.
 func (s *Store) lease(r *http.Request, _ crud.Params) (any, error) {
 	b, err := crud.ReadBody(r, "machine_id", "config_dir", "replacing", "holds_sha256", "holding_only", "chosen")
 	if err != nil {
@@ -287,7 +295,7 @@ func (s *Store) lease(r *http.Request, _ crud.Params) (any, error) {
 			leaseLockClass, machine, dir); err != nil {
 			return err
 		}
-		locked, choice, err := personsSay(ctx, tx, machine)
+		locked, only, choice, err := personsSay(ctx, tx, machine)
 		if err != nil {
 			return err
 		}
@@ -338,8 +346,15 @@ func (s *Store) lease(r *http.Request, _ crud.Params) (any, error) {
 			}
 			return nil
 		}
-		if locked && chosen == nil && !holdingOnly && (replacing != nil || len(held) == 0) {
+		if locked && len(only) == 0 && chosen == nil && !holdingOnly && (replacing != nil || len(held) == 0) {
 			out.Locked = true
+			// A successor that core gave the dir before the lock, in an answer that never arrived:
+			// fleetd rotates only once it released what it no longer uses, so no one has this one.
+			for _, h := range others {
+				if err := releaseUnheard(ctx, tx, r, machine, dir, h); err != nil {
+					return err
+				}
+			}
 			if replacing != nil {
 				_, at, err := withheld(ctx, tx, replacing.id)
 				if err != nil {
@@ -348,6 +363,19 @@ func (s *Store) lease(r *http.Request, _ crud.Params) (any, error) {
 				out.RecoversAt = iso(at)
 			}
 			return nil
+		}
+		if locked && len(only) > 0 && replacing != nil {
+			// A successor from outside the set, given before the lock in an answer that never
+			// arrived: release it, so the rotation takes one of the set.
+			var inSet []holding
+			for _, h := range others {
+				if slices.Contains(only, h.id) {
+					inSet = append(inSet, h)
+				} else if err := releaseUnheard(ctx, tx, r, machine, dir, h); err != nil {
+					return err
+				}
+			}
+			others = inSet
 		}
 		var (
 			got   *row
@@ -393,8 +421,8 @@ func (s *Store) lease(r *http.Request, _ crud.Params) (any, error) {
 		} else {
 			if got, err = pick(ctx, tx, `SELECT `+columns+`, secret_sealed, dek_sealed FROM ai_credentials c
 				WHERE `+usable+` AND `+leaseFree+` AND NOT `+usedNow+` AND c.id <> ALL($3::text[])
-				AND `+mineOnly("$4")+`
-				ORDER BY priority LIMIT 1 FOR UPDATE SKIP LOCKED`, kek.ID, seal.V1, skip, machine); err != nil {
+				AND `+mineOnly("$4")+` AND `+oneOf("$5")+`
+				ORDER BY priority LIMIT 1 FOR UPDATE SKIP LOCKED`, kek.ID, seal.V1, skip, machine, only); err != nil {
 				return err
 			}
 			if got == nil {
@@ -404,9 +432,9 @@ func (s *Store) lease(r *http.Request, _ crud.Params) (any, error) {
 				// being taken of it now, and keeps a free pick from leasing it.
 				mode = "shared"
 				if got, err = pick(ctx, tx, `SELECT `+columns+`, secret_sealed, dek_sealed FROM ai_credentials c
-					WHERE `+usable+` AND c.id <> ALL($3::text[]) AND `+mineOnly("$4")+`
+					WHERE `+usable+` AND c.id <> ALL($3::text[]) AND `+mineOnly("$4")+` AND `+oneOf("$5")+`
 					ORDER BY (CASE WHEN `+leaseFree+` THEN 0 ELSE 1 END), priority, `+holders+`, id
-					LIMIT 1 FOR SHARE`, kek.ID, seal.V1, skip, machine); err != nil {
+					LIMIT 1 FOR SHARE`, kek.ID, seal.V1, skip, machine, only); err != nil {
 					return err
 				}
 			}
@@ -414,11 +442,11 @@ func (s *Store) lease(r *http.Request, _ crud.Params) (any, error) {
 				var at *time.Time
 				if err := tx.QueryRow(ctx, `SELECT min(`+recoversAt+`)
 					FROM ai_credentials c WHERE `+fleetLogin+` AND status <> 'disabled'
-					AND kek_id = $1 AND get_byte(secret_sealed, 0) <> $2 AND `+mineOnly("$3"),
-					kek.ID, seal.V1, machine).Scan(&at); err != nil {
+					AND kek_id = $1 AND get_byte(secret_sealed, 0) <> $2 AND `+mineOnly("$3")+` AND `+oneOf("$4"),
+					kek.ID, seal.V1, machine, only).Scan(&at); err != nil {
 					return err
 				}
-				out.RecoversAt = iso(at)
+				out.RecoversAt, out.Locked = iso(at), locked
 				return fleetAudit(ctx, tx, r, "fleet.lease", "refused",
 					"no usable Claude login for machine "+short(machine))
 			}
@@ -479,6 +507,27 @@ func (s *Store) lease(r *http.Request, _ crud.Params) (any, error) {
 		return nil, httpx.WithReason(http.StatusConflict, sealErr.Error(), credentialSealed)
 	}
 	return out, nil
+}
+
+// releaseUnheard ends the lease or shared use h that machine's dir has and never heard of.
+func releaseUnheard(ctx context.Context, tx pgx.Tx, r *http.Request, machine, dir string, h holding) error {
+	var err error
+	if h.epoch == nil {
+		_, err = tx.Exec(ctx, `DELETE FROM fleet_login_uses WHERE machine_id = $1 AND config_dir = $2 AND credential_id = $3`,
+			machine, dir, h.id)
+	} else {
+		_, err = tx.Exec(ctx, `UPDATE ai_credentials SET leased_to = NULL, leased_at = NULL,
+			lease_dir = NULL, lease_expires_at = NULL, lease_epoch = lease_epoch + 1 WHERE id = $1`, h.id)
+	}
+	if err != nil {
+		return err
+	}
+	now, err := first(ctx, tx, &h.id)
+	if err != nil {
+		return err
+	}
+	return fleetAudit(ctx, tx, r, "fleet.release", "ok", fmt.Sprintf(
+		"%s: machine %s was locked before it heard of this login", now.label(), short(machine)))
 }
 
 // withheld is whether the row is answered with no login (disabled, cooling down, or a login of its

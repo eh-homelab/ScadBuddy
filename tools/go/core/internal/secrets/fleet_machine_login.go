@@ -2,7 +2,8 @@ package secrets
 
 // A person's say over a fleet machine's Claude login (#11537, #11538). They choose a login, and the
 // machine's fleetd moves the machine's config dirs to it on its next poll, by the rotation's own path;
-// and they lock the machine, and then no rotation moves it. The choice is a number on the machine's
+// and they lock the machine, and then no rotation moves it, or, locked to a set of logins (#11548),
+// only to another of the set. The choice is a number on the machine's
 // row, as a rescan is (fleet/rescan.go): fleetd reads it with its rescan poll, asks POST /leases for
 // the login by name (`chosen`), and records what came of it. The lock is core's own check in
 // POST /leases, so it holds whatever version of fleetd asks.
@@ -13,6 +14,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -29,6 +32,9 @@ import (
 // fleet machine, and lock it (#11537). No row, or any value but true, is off: then only the person
 // whose token registered a machine does.
 const LoginAnySetting = "fleet_login_any_machine"
+
+// lockToMax is the most logins a machine is locked to, as the table's CHECK has it.
+const lockToMax = 100
 
 // choiceDirsMax is the most config dirs fleetd reports of one choice.
 const choiceDirsMax = 100
@@ -52,12 +58,13 @@ type machineHold struct {
 }
 
 // machineLogin is what the Fleet page shows of one machine's login. Allowed is whether the caller may
-// change it.
+// change it. LockTo are the logins a locked machine still rotates among: none, and it does not rotate.
 type machineLogin struct {
 	MachineID string         `json:"machine_id"`
 	Hostname  string         `json:"hostname"`
 	Allowed   bool           `json:"allowed"`
 	Locked    bool           `json:"locked"`
+	LockTo    []string       `json:"lock_to"`
 	LockedAt  *string        `json:"locked_at"`
 	Choice    *machineChoice `json:"choice"`
 	Holds     []machineHold  `json:"holds"`
@@ -104,14 +111,18 @@ func unknownMachine() error {
 	return httpx.WithReason(http.StatusNotFound, "no fleet machine has that id", "unknown-machine")
 }
 
-// setMachineLogin is PUT /api/v1/fleet/machines/{machine_id}/login {credential_id?, locked?}, at
-// least one of them: a login to move the machine to, and whether rotation leaves it alone. The person
-// whose token registered the machine may; every person may while LoginAnySetting is on.
+// setMachineLogin is PUT /api/v1/fleet/machines/{machine_id}/login {credential_id?, locked?,
+// lock_to?}, at least one of them: a login to move the machine to, whether rotation leaves it alone,
+// and the logins a locked machine still rotates among. With no lock_to the machine keeps the set it
+// had, and an unlock ends it. The person whose token registered the machine may; every person may
+// while LoginAnySetting is on.
 //
 // A login is refused, and the lock with it, when the machine could not use it now: 409 login-disabled,
 // login-cooling-down, credential-sealed, or machine-bound (a login captured on another machine). One
 // that another machine holds is taken: both share it then (pickChosen). A choice replaces one that
-// still waits. It audits fleet.choose-login, fleet.lock-machine and fleet.unlock-machine, and answers
+// still waits. lock_to may name a login that is disabled or at its limit, for later, but none that is
+// bound to another machine; and a login chosen for the machine that is not in its set is 409
+// login-outside-lock. It audits fleet.choose-login, fleet.lock-machine and fleet.unlock-machine, and answers
 // the machine as machineLogins does.
 func (s *Store) setMachineLogin(r *http.Request) (any, error) {
 	c, err := asPerson(r)
@@ -122,17 +133,23 @@ func (s *Store) setMachineLogin(r *http.Request) (any, error) {
 	if !fleet.MachinePattern.MatchString(machine) {
 		return nil, unknownMachine()
 	}
-	b, err := crud.ReadBody(r, "credential_id", "locked")
+	b, err := crud.ReadBody(r, "credential_id", "locked", "lock_to")
 	if err != nil {
 		return nil, err
 	}
 	chosen := b.OptText("credential_id", 1, credentialIDMax, nil)
 	locked := b.OptBool("locked")
+	var lockTo []string
+	if b.Present("lock_to") {
+		lockTo = b.Strings("lock_to", false, 0, lockToMax, 1, credentialIDMax)
+		slices.Sort(lockTo)
+		lockTo = slices.Compact(lockTo)
+	}
 	if err := b.Err(); err != nil {
 		return nil, err
 	}
-	if chosen == nil && locked == nil {
-		return nil, httpx.Invalid(httpx.Issue{Loc: []string{"body"}, Msg: "give credential_id, locked or both"})
+	if chosen == nil && locked == nil && lockTo == nil {
+		return nil, httpx.Invalid(httpx.Issue{Loc: []string{"body"}, Msg: "give credential_id, locked or lock_to"})
 	}
 	ctx := r.Context()
 	var out *machineLogin
@@ -188,21 +205,8 @@ func (s *Store) setMachineLogin(r *http.Request) (any, error) {
 				return err
 			}
 		}
-		if locked != nil {
-			tag, err := tx.Exec(ctx, `UPDATE fleet_machine_logins SET locked = $2, locked_at = now(),
-				locked_by = $3, updated_at = now() WHERE machine_id = $1 AND locked <> $2`, machine, *locked, c.Principal)
-			if err != nil {
-				return err
-			}
-			if tag.RowsAffected() > 0 {
-				action, detail := "fleet.lock-machine", "locked: no rotation moves it"
-				if !*locked {
-					action, detail = "fleet.unlock-machine", "unlocked: rotation moves it again"
-				}
-				if err := audit(action, fmt.Sprintf("machine %s (%s) %s", short(machine), hostname, detail)); err != nil {
-					return err
-				}
-			}
+		if err := setLock(ctx, tx, machine, hostname, c.Principal, locked, lockTo, audit); err != nil {
+			return err
 		}
 		list, err := machineLoginsOf(ctx, tx, c.Principal, &machine)
 		if err != nil {
@@ -215,6 +219,68 @@ func (s *Store) setMachineLogin(r *http.Request) (any, error) {
 		return nil, err
 	}
 	return out, nil
+}
+
+// setLock locks or unlocks machine, and sets the logins it still rotates among: locked and lockTo are
+// nil when the request leaves them. It answers 409 login-outside-lock when the choice that waits for
+// the machine's fleetd is of a login outside the set.
+func setLock(ctx context.Context, tx pgx.Tx, machine, hostname, principal string, locked *bool, lockTo []string,
+	audit func(action, detail string) error) error {
+	var (
+		was, is  bool
+		had, set []string
+		waiting  *string
+	)
+	if err := tx.QueryRow(ctx, `SELECT locked, lock_to, CASE WHEN choice_seq > choice_done_seq THEN credential_id END
+		FROM fleet_machine_logins WHERE machine_id = $1`, machine).Scan(&was, &had, &waiting); err != nil {
+		return err
+	}
+	is, set = was, had
+	if locked != nil {
+		is = *locked
+	}
+	if lockTo != nil {
+		set = lockTo
+	}
+	if !is {
+		if len(lockTo) > 0 {
+			return httpx.Invalid(httpx.Issue{Loc: []string{"body", "lock_to"}, Msg: "only a locked machine is locked to logins"})
+		}
+		set = []string{}
+	}
+	if waiting != nil && len(set) > 0 && !slices.Contains(set, *waiting) {
+		return httpx.WithReason(http.StatusConflict,
+			"the login chosen for that machine is not one of the logins it is locked to", "login-outside-lock")
+	}
+	if is == was && slices.Equal(set, had) {
+		return nil
+	}
+	if len(lockTo) > 0 {
+		var known, bound int
+		if err := tx.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE NOT `+mineOnly("$2")+`)
+			FROM ai_credentials c WHERE `+fleetLogin+` AND c.id = ANY($1)`, lockTo, machine).Scan(&known, &bound); err != nil {
+			return err
+		}
+		if known < len(lockTo) {
+			return unknownLogin()
+		}
+		if bound > 0 {
+			return httpx.WithReason(http.StatusConflict,
+				"one of those logins was captured on another machine, and only that machine uses it", "machine-bound")
+		}
+	}
+	if _, err := tx.Exec(ctx, `UPDATE fleet_machine_logins SET locked = $2, lock_to = $3, locked_at = now(),
+		locked_by = $4, updated_at = now() WHERE machine_id = $1`, machine, is, set, principal); err != nil {
+		return err
+	}
+	action, detail := "fleet.lock-machine", "locked: no rotation moves it"
+	switch {
+	case !is:
+		action, detail = "fleet.unlock-machine", "unlocked: rotation moves it again"
+	case len(set) > 0:
+		detail = "locked to the logins " + strings.Join(set, ", ") + ": it rotates only among them"
+	}
+	return audit(action, fmt.Sprintf("machine %s (%s) %s", short(machine), hostname, detail))
 }
 
 // choosable is the label of the fleet login id when machine could use it now, else why it could not.
@@ -307,7 +373,7 @@ func machineLoginsOf(ctx context.Context, q rowsQuerier, principal string, machi
 	}
 	rows, err := q.Query(ctx, `SELECT m.id, m.hostname,
 			$1 OR EXISTS (SELECT 1 FROM personal_access_tokens k WHERE k.id = m.token_id AND k.principal = $2),
-			COALESCE(l.locked, false), l.locked_at, COALESCE(l.choice_seq, 0), COALESCE(l.choice_done_seq, 0),
+			COALESCE(l.locked, false), COALESCE(l.lock_to, '{}'), l.locked_at, COALESCE(l.choice_seq, 0), COALESCE(l.choice_done_seq, 0),
 			l.credential_id, l.chosen_at, l.ran_at, COALESCE(l.results, '[]'::jsonb)
 		FROM fleet_machines m LEFT JOIN fleet_machine_logins l ON l.machine_id = m.id
 		WHERE $3::text IS NULL OR m.id = $3 ORDER BY m.hostname, m.id`, anyone, principal, machine)
@@ -321,7 +387,7 @@ func machineLoginsOf(ctx context.Context, q rowsQuerier, principal string, machi
 			locked, chosen, ran *time.Time
 			results             []byte
 		)
-		err := row.Scan(&o.MachineID, &o.Hostname, &o.Allowed, &o.Locked, &locked, &ch.Seq, &ch.DoneSeq,
+		err := row.Scan(&o.MachineID, &o.Hostname, &o.Allowed, &o.Locked, &o.LockTo, &locked, &ch.Seq, &ch.DoneSeq,
 			&ch.CredentialID, &chosen, &ran, &results)
 		o.LockedAt, o.Holds = iso(locked), []machineHold{}
 		if ch.Seq > 0 {
@@ -363,15 +429,16 @@ func machineLoginsOf(ctx context.Context, q rowsQuerier, principal string, machi
 	return list, err
 }
 
-// personsSay is what a person set for a machine: its lock, and the login they chose that its fleetd
-// has not moved it to yet, or nil. The caller holds the machine's row (fleet.OwnMachine).
-func personsSay(ctx context.Context, tx pgx.Tx, machine string) (locked bool, chosen *string, err error) {
-	err = tx.QueryRow(ctx, `SELECT locked, CASE WHEN choice_seq > choice_done_seq THEN credential_id END
-		FROM fleet_machine_logins WHERE machine_id = $1`, machine).Scan(&locked, &chosen)
+// personsSay is what a person set for a machine: its lock, the logins it still rotates among (nil for
+// none, and when it is not locked), and the login they chose that its fleetd has not moved it to yet, or
+// nil. The caller holds the machine's row (fleet.OwnMachine).
+func personsSay(ctx context.Context, tx pgx.Tx, machine string) (locked bool, only []string, chosen *string, err error) {
+	err = tx.QueryRow(ctx, `SELECT locked, NULLIF(lock_to, '{}'), CASE WHEN choice_seq > choice_done_seq THEN credential_id END
+		FROM fleet_machine_logins WHERE machine_id = $1`, machine).Scan(&locked, &only, &chosen)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil, nil
+		return false, nil, nil, nil
 	}
-	return locked, chosen, err
+	return locked, only, chosen, err
 }
 
 // pickChosen is the login a person chose for machine, locked, and how its dir holds it: a lease when

@@ -180,6 +180,26 @@ func TestAChoiceIsTriedAgainAfterAPassingFailure(t *testing.T) {
 	}
 }
 
+// A choice that a later one replaced while fleetd ran it is no failure, and the later one is run.
+func TestAReplacedChoiceGivesWayToTheLaterOne(t *testing.T) {
+	e := newEnv(t, true)
+	r := e.rotator()
+	e.start(r)
+	e.run(r)
+	e.core.queue("POST /leases", answer{status: 409, reason: "not-chosen"})
+	e.core.set(func() { e.core.say = choose("third") })
+	e.listen(r)
+	if e.result() != "" || e.login() != oldLogin {
+		t.Fatalf("result %q, login %s", e.result(), e.login())
+	}
+	later := "new"
+	e.core.set(func() { e.core.say = &LoginSay{Seq: 2, Chosen: &later} })
+	e.listen(r)
+	if e.result() != choiceMoved || e.login() != newLogin {
+		t.Fatalf("result %q, login %s", e.result(), e.login())
+	}
+}
+
 // Core answers a holding that fleetd never got before it takes a new login: fleetd installs only the
 // chosen one.
 func TestAnotherHoldingThanTheChosenOneIsReleased(t *testing.T) {
@@ -239,6 +259,38 @@ func TestALockedMachineWaitsAndAnUnlockRotatesItAtOnce(t *testing.T) {
 	e.listen(r)
 	if e.login() != newLogin {
 		t.Fatalf("login %s after the unlock: %v", e.login(), e.core.keys())
+	}
+}
+
+// A set of logins (#11548), and a changed one, end a locked machine's wait, once each: core may have one to give now.
+func TestALockToASetEndsTheWait(t *testing.T) {
+	e := newEnv(t, true)
+	say := func(set ...string) {
+		e.core.set(func() { e.core.say = &LoginSay{Locked: true, LockTo: set} })
+	}
+	say()
+	e.core.set(func() { e.core.locked, e.core.recoversAt = true, "2026-10-25T10:00:00Z" })
+	r := e.rotator()
+	e.start(r)
+	e.appendLine(usageLimitLine, limitUUID, clockStart.Add(-time.Minute))
+	r.Step(context.Background(), e.rows())
+	e.run(r)
+	asked := func() int { return len(e.core.bodies("POST /leases")) }
+	e.listen(r)
+	if asked() != 1 {
+		t.Fatalf("%d leases asked, want 1", asked())
+	}
+	say("old", "third")
+	e.listen(r)
+	e.listen(r)
+	if asked() != 2 || e.login() != oldLogin {
+		t.Fatalf("%d leases asked after the set, want 2; login %s", asked(), e.login())
+	}
+	say("new", "old")
+	e.core.set(func() { e.core.locked, e.core.recoversAt, e.core.leases = false, "", []string{"new"} })
+	e.listen(r)
+	if e.login() != newLogin {
+		t.Fatalf("login %s after the set changed: %v", e.login(), e.core.keys())
 	}
 }
 
