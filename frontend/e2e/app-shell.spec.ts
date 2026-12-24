@@ -35,6 +35,21 @@ test.describe('at a phone’s width', () => {
     await expect(page.getByRole('dialog')).toHaveCount(0)
     expect(await page.evaluate('document.documentElement.scrollWidth')).toBeLessThanOrEqual(390)
   })
+
+  // #11608
+  test('the sheet has the user guide on screen, below the pages', async ({ page, context }) => {
+    // A short phone: the pages scroll, the guide stays.
+    await page.setViewportSize({ width: 390, height: 500 })
+    await context.route('https://github.com/**', (route) => route.fulfill({ contentType: 'text/html', body: '<h1>Guide</h1>' }))
+    await page.goto('/')
+    await page.getByRole('button', { name: 'Toggle navigation' }).click()
+    const guide = page.getByRole('dialog').getByRole('link', { name: 'User guide' })
+    await expect(guide).toBeInViewport({ ratio: 1 })
+    const opened = page.waitForEvent('popup')
+    await guide.click()
+    await expect(await opened).toHaveURL(/\/docs\/user-guide\.md$/)
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+  })
 })
 
 test('inside Bambuddy’s frame the sidebar starts as icons, and works', async ({ page, baseURL }) => {
