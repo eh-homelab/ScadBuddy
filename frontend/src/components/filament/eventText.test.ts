@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { SpoolEvent } from '../../api/filament'
-import { actorText, changeLines, eventNames, fromTypeText, KIND_TEXT } from './eventText'
+import { actorText, changeLines, eventNames, eventTitle, fromTypeText, KIND_TEXT } from './eventText'
 
 const event = (values: Partial<SpoolEvent>): SpoolEvent => ({
   id: 'e1',
@@ -82,5 +82,16 @@ describe('changeLines', () => {
 describe('KIND_TEXT', () => {
   it('names the non-print waste event (#7167)', () => {
     expect(KIND_TEXT.non_print_waste).toBe('Non-print waste')
+  })
+})
+
+describe('eventTitle', () => {
+  it('says which way a Bambuddy sync went', () => {
+    expect(eventTitle(event({ kind: 'synced_from_bb', data: { bb_spool_id: 7, pushed: true, changes: {} } }))).toBe('Sent to Bambuddy')
+    expect(eventTitle(event({ kind: 'synced_from_bb', data: { bb_spool_id: 7, changes: { rgba: [null, '#FFFFFFFF'] } } }))).toBe('Synced from Bambuddy')
+  })
+
+  it('names any other event by its kind', () => {
+    expect(eventTitle(event({ kind: 'weighed' }))).toBe('Weighed')
   })
 })

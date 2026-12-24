@@ -30,6 +30,33 @@ describe('the Ledger tab', () => {
     expect(within(first).getByRole('link', { name: '#4' })).toHaveAttribute('href', `/filament/spools/${spoolId(4)}`)
   })
 
+  it('says which way each Bambuddy sync went', async () => {
+    const row = (n: number, data: Record<string, unknown>) => ({
+      id: `00000000-0000-4000-8000-00000000000${n}`,
+      seq: n,
+      spool_id: spoolId(1),
+      spool_number: 1,
+      at: `2026-11-0${n}T09:00:00Z`,
+      kind: 'synced_from_bb',
+      source: null,
+      printer_id: null,
+      ams_id: null,
+      tray_id: null,
+      grams_before: null,
+      grams_after: null,
+      delta_g: null,
+      ref_kind: 'bb_spool',
+      ref_id: `7@${n}`,
+      actor: null,
+      data,
+    })
+    server.use(http.get('/api/v1/filament/events', () => HttpResponse.json({ events: [row(2, { pushed: true, changes: {} }), row(1, { changes: {} })], next_cursor: null })))
+    renderPage(<LedgerTab />)
+    const [sent, pulled] = dataRows(await ledger())
+    expect(sent).toHaveTextContent('Sent to Bambuddy')
+    expect(pulled).toHaveTextContent('Synced from Bambuddy')
+  })
+
   it('Older asks with the cursor the last page gave, and adds the next rows', async () => {
     const asked: (string | null)[] = []
     server.use(

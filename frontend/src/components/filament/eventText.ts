@@ -69,6 +69,15 @@ export const KIND_TEXT: Record<SpoolEvent['kind'], string> = {
   non_print_waste: 'Non-print waste',
 }
 
+/**
+ * What one event is called: its `KIND_TEXT`, but "Sent to Bambuddy" for the `synced_from_bb`
+ * event the push books of its own write (`data.pushed`, `bb_sync_results.py`).
+ */
+export function eventTitle(event: Pick<SpoolEvent, 'kind' | 'data'>): string {
+  if (event.kind === 'synced_from_bb' && (event.data as { pushed?: unknown }).pushed === true) return 'Sent to Bambuddy'
+  return KIND_TEXT[event.kind] ?? event.kind.replace(/_/g, ' ')
+}
+
 /** The names of the fields an `edited` event can change, as the spool page labels them. */
 const FIELD_TEXT: Record<string, string> = {
   type_id: 'Type',

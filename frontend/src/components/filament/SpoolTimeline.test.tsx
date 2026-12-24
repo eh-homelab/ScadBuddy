@@ -181,4 +181,12 @@ describe('the spool timeline', () => {
     expect(dot(items()[1]!)).toHaveClass('bg-foreground')
     expect(dot(items()[1]!)).not.toHaveClass('bg-primary')
   })
+
+  it('says a push to Bambuddy was sent, and a pull was synced from it', () => {
+    renderPage(<SpoolTimeline rows={[row({ kind: 'synced_from_bb', actor: 'system:bambuddy-sync', data: { pushed: true, changes: {} } }), row({ kind: 'synced_from_bb', actor: 'bambuddy', data: { changes: {} } })]} catalogs={catalogs} types={types} />)
+    const [sent, pulled] = items()
+    expect(sent).toHaveTextContent('Sent to Bambuddy')
+    expect(sent).not.toHaveTextContent('Synced from Bambuddy')
+    expect(pulled).toHaveTextContent('Synced from Bambuddy')
+  })
 })
