@@ -1,13 +1,13 @@
 package upload
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
 	"maps"
 	"net/http"
 	"slices"
-	"sort"
 	"time"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/discover"
@@ -122,6 +122,7 @@ func (u *Uploader) rank(f discover.File) int {
 // files holds no other back: a session's own transcript goes first, then its files as listed.
 func (u *Uploader) order(files []discover.File) {
 	type place struct {
+		f          discover.File
 		rank, turn int
 	}
 	type at struct {
@@ -129,23 +130,21 @@ func (u *Uploader) order(files []discover.File) {
 		rank    int
 	}
 	taken := map[at]int{}
-	places := make(map[string]place, len(files))
-	for _, f := range files {
-		p := place{rank: u.rank(f)}
+	places := make([]place, len(files))
+	for i, f := range files {
+		places[i] = place{f: f, rank: u.rank(f)}
 		if f.Path != "transcript.jsonl" {
-			a := at{f.SessionID, p.rank}
+			a := at{f.SessionID, places[i].rank}
 			taken[a]++
-			p.turn = taken[a]
+			places[i].turn = taken[a]
 		}
-		places[key(f.SessionID, f.Path)] = p
 	}
-	sort.SliceStable(files, func(i, j int) bool {
-		a, b := places[key(files[i].SessionID, files[i].Path)], places[key(files[j].SessionID, files[j].Path)]
-		if a.rank != b.rank {
-			return a.rank < b.rank
-		}
-		return a.turn < b.turn
+	slices.SortStableFunc(places, func(a, b place) int {
+		return cmp.Or(cmp.Compare(a.rank, b.rank), cmp.Compare(a.turn, b.turn))
 	})
+	for i, p := range places {
+		files[i] = p.f
+	}
 }
 
 // readAsked reads the asked sessions when askedEvery has passed since the last read, and says

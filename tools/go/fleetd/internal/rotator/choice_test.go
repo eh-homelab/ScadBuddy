@@ -180,6 +180,26 @@ func TestAChoiceIsTriedAgainAfterAPassingFailure(t *testing.T) {
 	}
 }
 
+// A choice that a later one replaced while fleetd ran it is no failure, and the later one is run.
+func TestAReplacedChoiceGivesWayToTheLaterOne(t *testing.T) {
+	e := newEnv(t, true)
+	r := e.rotator()
+	e.start(r)
+	e.run(r)
+	e.core.queue("POST /leases", answer{status: 409, reason: "not-chosen"})
+	e.core.set(func() { e.core.say = choose("third") })
+	e.listen(r)
+	if e.result() != "" || e.login() != oldLogin {
+		t.Fatalf("result %q, login %s", e.result(), e.login())
+	}
+	later := "new"
+	e.core.set(func() { e.core.say = &LoginSay{Seq: 2, Chosen: &later} })
+	e.listen(r)
+	if e.result() != choiceMoved || e.login() != newLogin {
+		t.Fatalf("result %q, login %s", e.result(), e.login())
+	}
+}
+
 // Core answers a holding that fleetd never got before it takes a new login: fleetd installs only the
 // chosen one.
 func TestAnotherHoldingThanTheChosenOneIsReleased(t *testing.T) {

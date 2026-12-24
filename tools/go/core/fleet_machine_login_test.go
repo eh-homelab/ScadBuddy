@@ -199,6 +199,13 @@ func TestALockedMachineTakesNoOtherLogin(t *testing.T) {
 	expect(t, []any{none.body["mode"], none.body["lease"], none.body["shared"], none.body["locked"], none.body["recovers_at"]},
 		[]any{nil, nil, nil, true, "2099-01-01T00:00:00+00:00"})
 	expect(t, l.count(`SELECT count(*) FROM ai_credentials WHERE id = $1 AND leased_to IS NULL`, second), 1)
+	// A successor that core gave it before the lock, in an answer that never arrived, is freed.
+	l.sql(`UPDATE ai_credentials SET leased_to = $2, lease_dir = $3, leased_at = now(),
+		lease_expires_at = now() + interval '1 hour' WHERE id = $1`, second, machineID, homeDir)
+	expect(t, l.asks(200, map[string]any{"replacing": replacing}).body["mode"], nil)
+	expect(t, l.count(`SELECT count(*) FROM ai_credentials WHERE id = $1 AND leased_to IS NULL`, second), 1)
+	expect(t, l.count(`SELECT count(*) FROM ai_credentials WHERE id = $1 AND leased_to = $2`, first, machineID), 1)
+	expect(t, l.audits("fleet.release"), 1)
 	// Its lease is renewed, and what it holds is still answered.
 	l.rotator("POST", "/leases/"+first+"/renew", object("machine_id", machineID, "lease_epoch", epoch), 200)
 	expect(t, l.asks(200, map[string]any{"holding_only": true}).body["withheld"], true)

@@ -347,6 +347,13 @@ func (s *Store) lease(r *http.Request, _ crud.Params) (any, error) {
 		}
 		if locked && len(only) == 0 && chosen == nil && !holdingOnly && (replacing != nil || len(held) == 0) {
 			out.Locked = true
+			// A successor that core gave the dir before the lock, in an answer that never arrived:
+			// fleetd rotates only once it released what it no longer uses, so no one has this one.
+			for _, h := range others {
+				if err := releaseUnheard(ctx, tx, r, machine, dir, h); err != nil {
+					return err
+				}
+			}
 			if replacing != nil {
 				_, at, err := withheld(ctx, tx, replacing.id)
 				if err != nil {
@@ -486,6 +493,27 @@ func (s *Store) lease(r *http.Request, _ crud.Params) (any, error) {
 		return nil, httpx.WithReason(http.StatusConflict, sealErr.Error(), credentialSealed)
 	}
 	return out, nil
+}
+
+// releaseUnheard ends the lease or shared use h that machine's dir has and never heard of.
+func releaseUnheard(ctx context.Context, tx pgx.Tx, r *http.Request, machine, dir string, h holding) error {
+	var err error
+	if h.epoch == nil {
+		_, err = tx.Exec(ctx, `DELETE FROM fleet_login_uses WHERE machine_id = $1 AND config_dir = $2 AND credential_id = $3`,
+			machine, dir, h.id)
+	} else {
+		_, err = tx.Exec(ctx, `UPDATE ai_credentials SET leased_to = NULL, leased_at = NULL,
+			lease_dir = NULL, lease_expires_at = NULL, lease_epoch = lease_epoch + 1 WHERE id = $1`, h.id)
+	}
+	if err != nil {
+		return err
+	}
+	now, err := first(ctx, tx, &h.id)
+	if err != nil {
+		return err
+	}
+	return fleetAudit(ctx, tx, r, "fleet.release", "ok", fmt.Sprintf(
+		"%s: machine %s was locked before it heard of this login", now.label(), short(machine)))
 }
 
 // withheld is whether the row is answered with no login (disabled, cooling down, or a login of its

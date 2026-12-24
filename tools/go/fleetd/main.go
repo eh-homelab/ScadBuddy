@@ -185,8 +185,8 @@ func newFlagSet(cmd string, cfg *config, dirs *stringList) *flag.FlagSet {
 	if cmd == "run" {
 		set.DurationVar(&cfg.Interval, "interval", defaultInterval, "how often to scan")
 		set.DurationVar(&cfg.Refresh, "refresh", defaultRefresh, "how often to send every live row again, changed or not, except a row core refused with 422, which waits until it changes")
-		set.Int64Var(&cfg.BackfillRate, "backfill-rate", upload.DefaultRate, "bytes a second for uploading ended sessions' files; 0 is no cap (live sessions are never capped)")
-		set.IntVar(&cfg.BackfillCommits, "backfill-commits", upload.DefaultCommitsPerMinute, "commits a minute for uploading ended sessions' files; 0 is no cap (live sessions are never capped)")
+		set.Int64Var(&cfg.BackfillRate, "backfill-rate", upload.DefaultRate, "bytes a second for uploading ended sessions' files; 0 is no cap (live sessions have no rate cap)")
+		set.IntVar(&cfg.BackfillCommits, "backfill-commits", upload.DefaultCommitsPerMinute, "commits a minute for uploading ended sessions' files; 0 is no cap (live sessions have no commit cap)")
 		set.StringVar(&cfg.TmpRoot, "tmp-root", discover.DefaultTmpRoot(), "Claude Code's temporary dir, which holds each session's scratchpad and task outputs")
 		set.BoolVar(&cfg.NoUpload, "no-upload", false, "upload no session files, whatever core's setting fleet_session_files_upload says")
 		set.StringVar(&cfg.Telemetry.Endpoint, "otel-endpoint", "", "OTLP/HTTP collector base URL for traces, metrics and logs (default $OTEL_EXPORTER_OTLP_ENDPOINT, else "+telemetryDefaultEndpoint+")")
