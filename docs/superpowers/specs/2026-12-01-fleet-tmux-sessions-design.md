@@ -195,7 +195,7 @@ session, which may run tools. The boundary is:
   fleet chat, and only while the setting is on and only on a machine they own (or any, with
   `fleet_tmux_any_person`).
 - The text travels only core → fleetd, over the machine's own authenticated
-  `…/fleet-rotator/` routes (its `fleet` token or proof), never through fleet chat. Only the
+  `…/fleet-rotator/` routes (its `fleet` token), never through fleet chat. Only the
   machine that owns the command claims it.
 - The text is stored until the claim; once the command has expired, core clears it at the next spawn or send, list, fleetd rescan read (any machine's) or Fleet page read. The same clearing is one activity, `fleet.clear_expired_texts`, which the Temporal Schedule `scadbuddy-fleet-text-expiry-<queue>` runs every 5 minutes on core's fleet worker (#9527, `tools/go/core/internal/fleet/text_expiry.go`). So an expired text stays at most 5 minutes past its expiry, plus one run's time, even with no fleetd poll and no reader. `ai_audit` (`fleet.tmux-send`)
   keeps its length and SHA-256, never the text.
