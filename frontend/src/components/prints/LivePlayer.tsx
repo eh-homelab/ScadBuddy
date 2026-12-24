@@ -5,6 +5,7 @@ import { api } from '../../api/client'
 import { hlsLoader } from './hlsLoader'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
+import { VideoFrame } from '../video/VideoFrame'
 
 /** Where the player is: trying WebRTC, playing over WebRTC, LL-HLS or MJPEG, or given up. */
 export type LiveState = 'connecting' | 'webrtc' | 'hls' | 'mjpeg' | 'failed'
@@ -68,14 +69,17 @@ function blocksVideo(): boolean {
  * (`requestVideoFrameCallback`) or a play time that moves, never `loadeddata` alone. A frame
  * wait that ends while the tab is hidden waits again, as a hidden tab may show no frames.
  * Unmounting, or another printer, ends the WHEP session, stops hls.js and drops the MJPEG
- * request, so the edge stops pulling a camera nobody watches.
+ * request, so the edge stops pulling a camera nobody watches. Full screen and zoom are the
+ * frame's ({@link VideoFrame}).
  */
 export function LivePlayer({
   printerId,
+  label = 'Live camera',
   onState,
   className,
 }: {
   printerId: string
+  label?: string
   onState?: (state: LiveState) => void
   className?: string
 }) {
@@ -376,47 +380,56 @@ export function LivePlayer({
 
   const badge = BADGE[state]
   return (
-    <div
-      className={cn('relative aspect-video w-full overflow-hidden rounded-lg border bg-muted', className)}
+    <VideoFrame
+      label={label}
+      className={className}
       data-testid="live-player"
       data-state={state}
+      overlay={
+        <>
+          {badge && (
+            <span className="pointer-events-none absolute top-2 left-2 rounded bg-background/80 px-1.5 py-0.5 text-[10.5px] font-medium text-muted-foreground backdrop-blur-sm">
+              {badge}
+            </span>
+          )}
+          {state === 'failed' ? (
+            <div
+              className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-muted p-4 text-center"
+              role="status"
+            >
+              <VideoOffIcon aria-hidden="true" className="size-6 text-muted-foreground" />
+              <p className="text-sm font-medium">Camera unavailable</p>
+              <p className="max-w-xs text-xs text-muted-foreground">
+                No video came from the camera. The feed states beside it say where it stopped.
+              </p>
+              <Button variant="outline" size="sm" onClick={() => setAttempt((count) => count + 1)}>
+                <RotateCwIcon aria-hidden="true" />
+                Try again
+              </Button>
+            </div>
+          ) : (
+            !showing && (
+              <div
+                className="pointer-events-none absolute inset-0 flex items-center justify-center gap-2 bg-muted text-xs text-muted-foreground"
+                role="status"
+              >
+                <LoaderCircleIcon aria-hidden="true" className="size-4 motion-safe:animate-spin" />
+                Connecting
+              </div>
+            )
+          )}
+        </>
+      }
     >
       <video ref={video} muted playsInline autoPlay className="size-full object-contain" />
       {/* MJPEG plays in an image: a browser that blocks video in a moving car shows images. */}
       <img
         ref={image}
         alt=""
+        draggable={false}
         className={cn('absolute inset-0 size-full object-contain', state !== 'mjpeg' && 'hidden')}
       />
-      {badge && (
-        <span className="absolute top-2 left-2 rounded bg-background/80 px-1.5 py-0.5 text-[10.5px] font-medium text-muted-foreground backdrop-blur-sm">
-          {badge}
-        </span>
-      )}
-      {state === 'failed' ? (
-        <div
-          className="absolute inset-0 flex flex-col items-center justify-center gap-2 p-4 text-center"
-          role="status"
-        >
-          <VideoOffIcon aria-hidden="true" className="size-6 text-muted-foreground" />
-          <p className="text-sm font-medium">Camera unavailable</p>
-          <p className="max-w-xs text-xs text-muted-foreground">
-            No video came from the camera. The feed states beside it say where it stopped.
-          </p>
-          <Button variant="outline" size="sm" onClick={() => setAttempt((count) => count + 1)}>
-            <RotateCwIcon aria-hidden="true" />
-            Try again
-          </Button>
-        </div>
-      ) : (
-        !showing && (
-          <div className="absolute inset-0 flex items-center justify-center gap-2 text-xs text-muted-foreground" role="status">
-            <LoaderCircleIcon aria-hidden="true" className="size-4 motion-safe:animate-spin" />
-            Connecting
-          </div>
-        )
-      )}
-    </div>
+    </VideoFrame>
   )
 }
 

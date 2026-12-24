@@ -460,10 +460,12 @@ same way, `vite.config.ts`).
   with the other reads, and `components/fleet/TmuxControls.tsx` adds "New session" under a machine
   (a known folder only, no free path, picked in `DirTree.tsx`, the tree of `dirTree.ts`, which hides
   worktrees until "Show worktrees" is on; an optional first prompt, #10866) while `spawn` is on, "Type" on a live session in a tmux pane
-  while `send` is on, "Adopt" (`AdoptControl`) on one in no pane while both are on (`sessionList.ts`
-  `adoptHosts`; it asks first unless the session is idle or a background one) (all `USER_ONLY`), each command's state, and the rotation's Remote Control
+  while `send` is on, "Open terminal" (`AdoptControl`, core's adopt) on one in no pane while both are on (`sessionList.ts`
+  `adoptHosts`; it says first what it closes, unless the session is a background one), "Open a copy" (`CopyControl.tsx`, #11599)
+  on one a program runs (`copyHosts`), "Restart" (`RestartControl.tsx`, #11598) on an ended session
+  and on the session page's Terminal tab (all `USER_ONLY`), each command's state, and the rotation's Remote Control
   chips; `components/fleet/useFleetTmux.ts` reads the commands again every `TMUX_POLL_MS` while
-  one waits for fleetd, and after an adopt until the pane shows (`isSettling`). The session page's Context tab uses the same hook and controls, plus
+  one waits for fleetd, and after an adopt or a restart until the pane shows (`isSettling`). The session page's Context tab uses the same hook and controls, plus
   "Start Remote Control" (`RemoteControlControl`, a send of `/remote-control`), only where core
   would take the send (`SessionContext.tsx` `controlsBlocked`, from the read's `send` and
   `commandable`). Mocks `src/mocks/features/fleetTmux.ts` (settings off until `setFleetTmux`;
@@ -601,7 +603,7 @@ same way, `vite.config.ts`).
   opens `ImportPrintDialog` with `start` `{lan: row}` (#11567): the same targets as an
   archive's (a model, a new model from the kept 3MF, or a library file; `PrintTargetForm`),
   read from `GET /print-imports/auto/lan/{id}/sources`, with the file the watcher kept as the
-  one source. Its answer says the print is in Activity (`prints.ts`
+  one source; with none kept, only the new model is refused (#11637). Its answer says the print is in Activity (`prints.ts`
   `lanPrintsActivityPath`). A model's Prints tab, History filtered to a native library file
   and that file's details say so too, when the model or the file has such a print
   (`components/prints/LanPrintsNote.tsx`).
@@ -745,7 +747,7 @@ same way, `vite.config.ts`).
   (#7151, `tagsBySpool`), and each spool's and type's property values (#7026; a spool also by its type's, and a `key:value` token equals one key's whole value, GTIN-14 for digits, #8372; with `from=scan` the Spools tab shows no rows until the list and both property reads settle, then opens a single match),
   read by `readKindPropertyTexts` on every load of the tab's list; a failed reload keeps the values it had); when any search matches spools that the list filters hide, the tab names those filters ("Spools match, but these filters hide them: …") and offers a "Clear filters" button (#8411), and every Filament tab has the quick find
   (`FilamentQuickFind`, Ctrl+K or ⌘K: spools and types in groups, Enter opens one), which shares the
-  colour picker's remembered filters (`lib/filamentPickerFilters.ts`). The agent's
+  colour picker's remembered filters (`lib/filamentPickerFilters.ts`). Sort by colour (#11628): `lib/colourOrder.ts` is the grids' one colour order and the colour families, worked out from the hex, and `lib/colourSort.ts` and `components/filament/ColourSortHeader.tsx` are its header and its remembered switch (`docs/features/spools-and-filament.md` "Sort and group by colour"). The agent's
   `filament_spool_list` and `filament_type_list` `q` run a copy (`agent/src/tools/filamentSearch.ts`), which matches property values too; both tests run `test-fixtures/filament/search-vectors.json`. The price book is edited on Filament → Types, not in Settings; the ledger
   tab asks `GET /filament/events` with `since` and `until`. Settings › Filament keeps the
   configuration a spool falls back on (`pages/settings/sections/filament.tsx`, section `filament`,

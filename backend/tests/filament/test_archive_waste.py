@@ -288,6 +288,15 @@ def test_undo_keeps_the_final_weighing(pg_pool: PgPool) -> None:
     assert back is not None and back.grams_left == 35 and _waste(pg_pool, spool) == []
 
 
+def test_undo_keeps_the_shopping_item_of_a_spool_weighed_empty(pg_pool: PgPool) -> None:
+    store = FilamentSpoolStore(pg_pool)
+    spool = _spool(pg_pool, 120)
+    store.archive(spool, True, actor="ann", reason="finished", final_grams=0)
+    back = store.undo_archive(spool, actor="ann")
+    assert back is not None and back.archived_at is None and back.grams_left == 0
+    assert len(_items(pg_pool)) == 1
+
+
 def test_undo_only_right_after_the_archive(pg_pool: PgPool) -> None:
     store = FilamentSpoolStore(pg_pool)
     spool = _spool(pg_pool, 120)

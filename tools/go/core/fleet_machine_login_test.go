@@ -161,7 +161,7 @@ func TestALoginTheMachineCannotUseIsNotChosen(t *testing.T) {
 	l.sql(`UPDATE ai_credentials SET status = 'disabled' WHERE id = $1`, disabled)
 	l.sql(`UPDATE ai_credentials SET status = 'cooling_down', cooldown_until = '2099-01-01T00:00:00Z' WHERE id = $1`, cooling)
 	l.sql(`INSERT INTO fleet_login_machines (credential_id, machine_id, account_uuid) VALUES ($1, $2, $3)`, bound, laptop, accountC)
-	for id, reason := range map[string]string{disabled: "login-disabled", cooling: "login-cooling-down", bound: "machine-bound"} {
+	for id, reason := range map[string]string{disabled: "login-disabled", bound: "machine-bound"} {
 		got := l.say(machineID, l.cookie, object("credential_id", id, "locked", true))
 		expect(t, []any{got.status, got.body["reason"]}, []any{409, reason})
 	}
@@ -179,6 +179,32 @@ func TestALoginTheMachineCannotUseIsNotChosen(t *testing.T) {
 	l.sql(`UPDATE ai_credentials SET status = 'disabled' WHERE id = $1`, ready)
 	expect(t, l.asks(409, map[string]any{"chosen": ready}).body["reason"], "login-unusable")
 	expect(t, l.audits("fleet.reveal"), 0)
+}
+
+// A login at its usage limit is a person's to choose (#11623), leased or shared, though no rotation picks it.
+func TestALoginAtItsLimitIsChosen(t *testing.T) {
+	l := newLogins(t)
+	first, cooling := l.add(loginOf(accountA, "first-AAAA")), l.add(loginOf(accountB, "cooling-BBBB"))
+	epoch := leaseOf(t, l.lease())["lease_epoch"]
+	const until = "2099-01-01T00:00:00+00:00"
+	l.sql(`UPDATE ai_credentials SET status = 'cooling_down', cooldown_until = $2 WHERE id = $1`, cooling, until)
+	replacing := map[string]any{"credential_id": first, "lease_epoch": epoch}
+	expect(t, l.asks(200, map[string]any{"replacing": replacing}).body["lease"], nil)
+
+	l.chooses(cooling)
+	moved := l.asks(200, map[string]any{"replacing": replacing, "chosen": cooling})
+	expect(t, []any{moved.body["mode"], moved.body["withheld"]}, []any{"lease", false})
+	expect(t, revealedLogin(t, leaseOf(t, moved))["accessToken"], "sk-ant-oat01-access-cooling-BBBB")
+	// The choice does not end the limit.
+	_, pool := l.machineLogin(machineID)
+	expect(t, []any{pool[cooling]["state"], pool[cooling]["recovers_at"]}, []any{"cooling_down", until})
+
+	laptop, token := l.laptop()
+	got := l.say(laptop, l.cookie, object("credential_id", cooling))
+	expect(t, got.status, 200)
+	shared := l.do("POST", rotatorBase+"/leases", object("machine_id", laptop, "config_dir", homeDir, "chosen", cooling), bearer(token))
+	expect(t, []any{shared.status, shared.body["mode"]}, []any{200, "shared"})
+	expect(t, revealedLogin(t, sharedOf(t, shared))["accessToken"], "sk-ant-oat01-access-cooling-BBBB")
 }
 
 func TestALockedMachineTakesNoOtherLogin(t *testing.T) {

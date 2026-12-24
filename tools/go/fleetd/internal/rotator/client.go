@@ -89,7 +89,7 @@ type Core interface {
 	// while that row is disabled or cooling down.
 	Lease(ctx context.Context, configDir string, replacing *Held) (LeaseAnswer, error)
 	// LeaseChosen is Lease for the login a person chose for the machine (#11537): 409 not-chosen when
-	// that is no longer their waiting choice, 409 login-unusable when no machine can use it now.
+	// that is no longer their waiting choice, 409 login-unusable when it is gone or disabled by now.
 	LeaseChosen(ctx context.Context, configDir string, replacing *Held, chosen string) (LeaseAnswer, error)
 	// Holding asks only for what the config dir holds, with the row's current login, and takes
 	// nothing new: a dir that holds nothing is 409 holds-nothing (#8751).

@@ -100,8 +100,10 @@ func TestLockItemsLocksItemByItemInItemIDOrder(t *testing.T) {
 		}
 	}
 	var held int
+	// pg_locks shows the whole server's, and the other packages' tests hold the same locks in their own databases.
 	if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM pg_locks
-		WHERE locktype = 'advisory' AND granted AND classid::int = hashtext('stock_lots_open')`).Scan(&held); err != nil {
+		WHERE locktype = 'advisory' AND granted AND classid::int = hashtext('stock_lots_open')
+			AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`).Scan(&held); err != nil {
 		t.Fatal(err)
 	}
 	if held != 3 {

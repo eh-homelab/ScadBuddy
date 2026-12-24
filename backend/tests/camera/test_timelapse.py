@@ -27,6 +27,7 @@ from temporalio.testing import ActivityEnvironment
 
 from scadbuddy.camera import timelapse
 from scadbuddy.camera.activities import CameraActivities
+from scadbuddy.camera.export import ExportFailedError
 from scadbuddy.camera.presign_seal import (
     PRESIGN,
     TIMELAPSE,
@@ -244,7 +245,47 @@ async def test_a_layer_change_with_no_footage_after_it_has_no_frame(
     assert got["frames"] == 1
 
 
-async def test_a_timelapse_of_no_footage_fails(moto: RecorderSettings) -> None:
+@needs_ffmpeg
+async def test_each_read_is_signed_when_it_is_made_and_tried_again(
+    moto: RecorderSettings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A long print's make outlives a signed URL and takes thousands of reads (#11656): each
+    read, and each new try of one, signs its own URL, and one failed read ends nothing."""
+    monkeypatch.setattr(timelapse, "READ_RETRY_S", (0, 0))
+    segments = await _upload(moto, _make_segments(tmp_path))
+    activities = CameraActivities(moto)
+    signed: list[list[str]] = []
+    sign = activities._signed_urls
+
+    def signing(folder: str, names: list[str]) -> list[str]:
+        signed.append(names)
+        return sign(folder, names)
+
+    run = timelapse.run_ffmpeg
+    runs = 0
+
+    async def flaky(argv: list[str], what: str) -> bytes:
+        nonlocal runs
+        runs += 1
+        if runs % 3 == 1:
+            raise ExportFailedError(f"ffmpeg exited with 1 on {what}")
+        return await run(argv, what)
+
+    monkeypatch.setattr(activities, "_signed_urls", signing)
+    monkeypatch.setattr(timelapse, "run_ffmpeg", flaky)
+    try:
+        ask = _ask(segments)
+        got = _answer(ask, await ActivityEnvironment().run(activities.timelapse, ask))
+    finally:
+        await activities.aclose()
+    assert (got["frames"], got["parked"]) == (len(LAYERS_S), len(LAYERS_S) - 1)
+    assert len(signed) == runs and all(len(names) == 1 for names in signed)
+
+
+async def test_a_timelapse_of_no_footage_fails(
+    moto: RecorderSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(timelapse, "READ_RETRY_S", (0, 0))
     activities = CameraActivities(moto, ffmpeg=FFMPEG or "/nonexistent/ffmpeg")
     try:
         segments = [{"name": _name(START), "start_ms": _ms(START), "duration_ms": 4000}]

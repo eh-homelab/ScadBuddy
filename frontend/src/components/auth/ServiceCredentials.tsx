@@ -231,7 +231,6 @@ export function ServiceCredentials() {
                       <p className="text-xs text-muted-foreground">
                         {PROOFS[row.proof]}
                         {row.pod_name && `, pod ${row.pod_name}`}
-                        {row.machine && `, on ${row.machine}`}
                       </p>
                       {podUid && (
                         <p className="break-all text-xs text-muted-foreground">

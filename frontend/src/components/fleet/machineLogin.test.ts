@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { MachineLogin, PoolLogin } from '../../api/fleetMachineLogins'
-import { accountText, choiceProblem, headingText, isElsewhere, limitNote, lockSet, loginsInUse, loginText, otherUsers, sameSet, whyNot } from './machineLogin'
+import { accountText, canPick, choiceProblem, headingText, isElsewhere, limitedPick, limitNote, lockSet, loginsInUse, loginText, otherUsers, sameSet, whyNot } from './machineLogin'
 
 const login = (id: string, over: Partial<PoolLogin> = {}): PoolLogin => ({
   id,
@@ -65,6 +65,15 @@ describe('a machine’s login', () => {
     expect(whyNot(login('1', { state: 'disabled' }))).toBe('Disabled in Settings')
     expect(whyNot(login('1', { state: 'cooling_down' }))).toBe('At its usage limit')
     expect(whyNot(login('1', { state: 'sealed' }))).toBe('ScadBuddy cannot read it')
+  })
+
+  it('lets a login at its usage limit be picked, and says what follows (#11623)', () => {
+    const limited = login('1', { state: 'cooling_down', recovers_at: '2026-12-26T12:00:00Z' })
+    expect([login('1'), limited, login('1', { state: 'disabled' }), login('1', { state: 'sealed' })].map(canPick)).toEqual([true, true, false, false])
+    expect([limitedPick(undefined, false, []), limitedPick(login('1'), true, [])]).toEqual([null, null])
+    expect(limitedPick(limited, false, [])).toMatch(/^This login is at its usage limit until .*the machine moves to the next login that is free\. Lock the machine/)
+    expect(limitedPick(limited, true, [])).toMatch(/the sessions here wait\. Press Continue/)
+    expect(limitedPick(limited, true, ['1', '2'])).toMatch(/moves to a login ticked below that is free/)
   })
 
   it('says what a limit means for a locked machine', () => {

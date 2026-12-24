@@ -96,7 +96,7 @@ sessions from the browser." The owner chose the live relay (approach A in §3).
 
 fleetd keeps one WebSocket open to core, `GET
 /api/v1/internal/crud/fleet-rotator/machines/{machine_id}/terminal-control`, with the
-machine's token or proof, as on the other `fleet-rotator` routes (another machine's token is
+machine's token, as on the other `fleet-rotator` routes (another machine's token is
 403). It reconnects with backoff. Core records which pod holds each machine's control socket
 and how other pods reach that pod (§7.3). The socket carries only small JSON frames: "open
 terminal T for pane P with secret S", "close T", and fleetd's answers. No terminal bytes go
@@ -153,6 +153,9 @@ never pass through the database and no new process needs a database secret.
   person's tables and `tmux.conf` do not change. A root binding of that `tmux.conf`
   (`bind -n`) does not work in the viewer. Its copy mode keys do, as copy mode has key tables of
   its own: one the person bound there to a window or session command would leave the window.
+- The viewer sets `assume-paste-time 0` (#11605). By default tmux takes keys that arrive within
+  1 ms of each other for a paste, and types them into the program. Over a slow connection that is
+  a person's `Ctrl+B` and the key after it. A browser's real paste comes in brackets.
 - A new pane is a shell on the machine. That gives the person nothing new: Claude Code runs a
   shell command typed after `!`, in the same terminal.
 - If the session's pane shares its window with other panes, the browser sees the whole

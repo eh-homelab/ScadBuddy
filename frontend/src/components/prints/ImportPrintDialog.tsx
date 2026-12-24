@@ -269,7 +269,8 @@ function ImportForm({
 /**
  * #11567 — the same form for a print on a printer with no Bambuddy link. Its one source is the
  * file the print watcher kept, so there is none to choose; what it is a print of is chosen as
- * for an archive.
+ * for an archive. With no kept file (#11637) only a new model is out: the server says so in
+ * `new_model_refusal`.
  */
 function LanImportForm({ row, onLinked }: { row: LanPrintRecord; onLinked: (row: LanPrintRecord, createdModel: boolean) => void }) {
   const found = useAsync(() => api.getLanPrintSources(row.id), [row.id])
@@ -295,12 +296,15 @@ function LanImportForm({ row, onLinked }: { row: LanPrintRecord; onLinked: (row:
       ) : (
         <>
           <PrintSourceList sources={sources.sources} choice={source ? sourceKey(source) : null} disabled={busy} />
+          {source === null && (
+            <p className="text-[13px] text-muted-foreground">You can still link this print to a model or a library file.</p>
+          )}
           <PrintTargetForm
             printName={row.subtask_name}
             suggested={sources.suggested_models}
             files={sources.suggested_library_files}
             readFiles={readFiles}
-            sourceReady={source !== null}
+            sourceReady
             newRefusal={sources.new_model_refusal}
             busy={busy}
             onBusy={setBusy}

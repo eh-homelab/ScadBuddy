@@ -80,7 +80,7 @@ fleetd version
 | Flag | Meaning |
 |---|---|
 | `--api` | ScadBuddy's API root, like `https://host/api/v1`. Default `$FLEETD_API`, else the deployed ScadBuddy. It must be https. Plain http is allowed only to localhost (`localhost`, `127.0.0.1`, `::1`). |
-| `--token-file` | A file that holds a personal access token of scope `fleet` (#8041). fleetd sends it as `Authorization: Bearer`. It reads the file again for each request. Default `$FLEETD_TOKEN_FILE`. `run` needs it. Use one token per machine: core records the token that registered a machine first and refuses another token's writes to it while that token lives (403 `machine-token-live` for a token of the same person). To replace a token, revoke the old one (or let it expire) and put a new `fleet` token of the same person in the file, with no restart: core moves the machine to it at fleetd's next machine `PUT`, at most `--refresh` later; until then session writes get 403. A token of another person never takes the machine (403 `machine-of-another-person`), nor does any token while the old token lives. A machine a bootstrap proof registered never moves to a token (403 `machine-of-a-proof`), nor to another proof, even when the old proof is dead (403 `machine-of-another-proof`): nothing links two proofs. A machine provisioned again, under a token or a new proof name, is forgotten first with core's `DELETE /api/v1/fleet/machines/{machine_id}` (or it keeps its old proof file name). If the old token was deleted, core cannot tell whose the machine was and refuses every token (403 `machine-of-unknown-owner`); a person forgets the machine with that route, with the setting `fleet_forget_any_machine` on (core's README, "Area `fleet-logins`"), and fleetd registers it again at its next machine `PUT`. A revoked token gets 401; a `read` or `write` token gets 403 `out_of_scope` (core's README, "fleet-rotator"). |
+| `--token-file` | A file that holds a personal access token of scope `fleet` (#8041). fleetd sends it as `Authorization: Bearer`. It reads the file again for each request. Default `$FLEETD_TOKEN_FILE`. `run` needs it. Use one token per machine: core records the token that registered a machine first and refuses another token's writes to it while that token lives (403 `machine-token-live` for a token of the same person). To replace a token, revoke the old one (or let it expire) and put a new `fleet` token of the same person in the file, with no restart: core moves the machine to it at fleetd's next machine `PUT`, at most `--refresh` later; until then session writes get 403. A token of another person never takes the machine (403 `machine-of-another-person`), nor does any token while the old token lives. If the old token was deleted, core cannot tell whose the machine was and refuses every token (403 `machine-of-unknown-owner`); a person forgets the machine with core's `DELETE /api/v1/fleet/machines/{machine_id}`, with the setting `fleet_forget_any_machine` on (core's README, "Area `fleet-logins`"), and fleetd registers it again at its next machine `PUT`. A revoked token gets 401; a `read` or `write` token gets 403 `out_of_scope` (core's README, "fleet-rotator"). |
 | `--config-dir` | A Claude Code config dir to watch. Give it again for each other dir. Default `$CLAUDE_CONFIG_DIR`, else `~/.claude`. |
 | `--interval` | How often `run` scans. Default `10s`. |
 | `--refresh` | How often `run` sends every live row again, changed or not, so the registry's `last_seen` stays fresh. A row core refused with 422 waits until it changes. Default `5m`. |
@@ -95,7 +95,7 @@ fleetd version
 | `--wait` | `archive` only: how long to wait for `run` to send the sessions' unsent files (see "Archive and unarchive"). Default `2m`; `0` asks once. |
 | `--state-dir` | Where the rotator and the uploads keep their files (see "What it writes"). Default `$XDG_STATE_HOME/fleetd`, else `~/.local/state/fleetd`. |
 | `--no-rotate` | Turn the rotation off. fleetd then never leases, shares or adopts a login and never writes `.credentials.json` or `.claude.json`. It still sends credential events. A lease or shared use that an earlier run holds is still written back (and a lease renewed), so the pool keeps the live refresh token. |
-| `--no-tmux` | Type nothing into tmux: no `/remote-control` after a rotation, and every spawn, send, adopt and live terminal a person asks for fails with reason `tmux-off` (see "tmux sessions"). |
+| `--no-tmux` | Type nothing into tmux: no `/remote-control` after a rotation, and every spawn, send, adopt, restart and live terminal a person asks for fails with reason `tmux-off` (see "tmux sessions"). |
 | `--pprof` | Serve Go's pprof profiles at this address (see "Profiling"). Default `$FLEETD_PPROF`; off when empty. The host must be loopback (`127.0.0.1`, `::1` or `localhost`); `run` refuses any other address and exits. |
 
 ## Archive and unarchive
@@ -162,6 +162,8 @@ a claude.ai address.
    the sessions that had ended before its first scan, thousands on some machines, are all sent
    again after each restart. They wait for everything else: at most 20 of them go after each scan,
    the last written first, once the uploads have the scan, and a change ends their turn after 2 s.
+   Their files do not wait for that: `sessions-known.json` (see "What it writes") says which sessions core
+   took a row of in an earlier run, and only the others' files wait for their row (#11565).
    A session that ends later is news and does not wait behind them. Such a row has no git facts (worktree root, HEAD, remote): core keeps the ones a
    live row sent before, so a session first seen ended never has them. A row core refuses waits `--refresh` before it is tried again; one refused with 422 waits until it changes. A transcript's
    `{"type":"continued-in","continuedInSessionId":…}` entry, in its last 64 KiB, is sent as
@@ -207,7 +209,7 @@ a claude.ai address.
    a minute. Core refuses a file for good with a 4xx that is not a 429, a 409 `file-busy`, a
    401 or a 403 about the credential. A 403 refuses for good only when it names the owner of
    the session or the machine (`session-of-another-person`, `machine-of-another-person`,
-   `machine-of-a-proof`, `machine-of-unknown-owner`). A 401, and any other 403 (no reason,
+   `machine-of-unknown-owner`). A 401, and any other 403 (no reason,
    `out_of_scope`, or `machine-of-another-proof` until core moves the machine to a new token),
    is about the credential: fleetd tries the file again at the next pass. Every other file
    of the pass sends the same credential, so such an answer ends the pass, for a live file
@@ -306,7 +308,8 @@ A person can refresh one session on ScadBuddy's session page. Core then lists it
 sessions' pushes ("Archive and unarchive"): fleetd reads core's states of its files again
 (`GET …/machines/{machine_id}/files?session_id=`, not every session's, which can take minutes), compares
 each file with them, and sends what core lacks as for an archived one, with no
-backfill limit. A session core's retention swept is sent again by a refresh or an archive after that.
+backfill limit. A session with very many files takes several passes: in each, its files have 30 seconds of their own and
+then share the live files' minute, so the ended sessions still get their turn (#11651), and core hears the new count. A session core's retention swept is sent again by a refresh or an archive after that.
 
 Core deletes old uploads only while a limit is set (core's README, "Retention (#9617)"). fleetd reads core's
 `GET …/machines/{machine_id}/swept-sessions` at a pass, at most every 30 minutes
@@ -461,7 +464,8 @@ registry `PUT` is under 15 minutes old) and its write-back follows the rules bel
   after the next refresh. An adoption core marks `withheld: true` (the row is cooling down, or a
   held one is disabled, #8751) is kept the same way, but fleetd treats it as a rate limit until
   its `recovers_at`: it rotates the dir to a usable login at the next attempt, and once
-  `recovers_at` passes the dir keeps its own.
+  `recovers_at` passes the dir keeps its own. A login that a person chose while it cooled down is the
+  exception ("A person's choice and lock", below).
 - A dir whose login is not the pool's (409 `not-held`) is captured when core's setting
   `fleet_capture_logins` read on at start or at the last rescan (below). Otherwise, or when the capture fails, it is
   left as it is. fleetd logs that once and asks again every 10 minutes, so a login added to the
@@ -532,7 +536,9 @@ README, "A person chooses and locks a machine's login").
   login gets the chosen one. A dir whose own login is not in the pool, and cannot be adopted or
   captured now, is left as it is (`not-in-pool`), since the move would replace that login's only
   copy. A dir that fails for a passing reason is tried again at each interval for
-  `choiceRetryFor`, then reported `failed`. With `--no-rotate` every dir is `no-rotate`.
+  `choiceRetryFor`, then reported `failed`. With `--no-rotate` every dir is `no-rotate`. The login may
+  be at its usage limit (#11623). A dir then stays on it, also when a restart adopts it `withheld`, until a
+  session meets that limit: an unlocked machine rotates from there, and a locked one waits.
 - `locked` is core's to keep: `POST /leases` gives a locked machine's rotation no login, and fleetd
   waits until core's `recovers_at`. Events, renewals and write-backs go on. When a read says the
   machine is unlocked, fleetd forgets the wait, and a dir at its limit rotates at once. So it does
@@ -723,9 +729,14 @@ ended, does fleetd list them
    started with (`flags.go`), and only while it is idle unless the person confirmed. It checks
    everything it can before it ends the process, and never opens the session while the old process
    lives. A session with no terminal of its own (`claude remote-control`, the Agent SDK) is refused.
+   A restart (`internal/tmuxcmd/restart.go`, the spec's §5c, #11598) opens a session's conversation again:
+   one that ended with `claude --resume <id>` in its folder, found by the last scan's ended sessions, and one
+   that runs in a terminal as an adopt does. It never resumes a session that a process runs.
+   A copy (§5d, #11599) runs `claude --resume <id> --fork-session --session-id <new>` there, which writes a
+   conversation of its own, so whoever runs the session keeps it.
 3. Reports `done` or `failed` with a reason code (`POST …/commands/{id}/result`): `not-in-tmux`,
    `pane-gone`, `no-tmux`, `name-taken`, `tmux-failed`, `session-not-live`, `outside-home`,
-   `no-claude` or `tmux-off`; for an adopt also `already-in-tmux`, `no-terminal`, `working`,
+   `no-claude` or `tmux-off`; for a restart also `no-conversation`, `already-running` or `background-session`; for a copy `no-conversation`, `dir-gone` or `not-seen-in-tmux`; for an adopt or a restart also `already-in-tmux`, `no-terminal`, `working`,
    `launch-flags`, `dir-gone`, `end-refused`, `not-ended`, `ended-not-opened` or `not-seen-in-tmux`. A capture's `done` carries the pane's text; a text over
    `CaptureTextMax` (`internal/tmuxcmd`, the bound core takes) keeps only its last whole lines. A report that fails is
    sent again at the next poll, except a capture's, which is dropped so the pane's text is not
@@ -827,6 +838,10 @@ When uploads are on, `uploads-done.json` (0600) in `--state-dir`: each file that
 core, by session and path, with its size, mtime and inode then, and core's generation,
 offset and SHA-256 of it (see "What `run` does", step 5). fleetd writes it at most once a
 minute while it changes, and when the uploads stop. It holds no file's bytes.
+
+`sessions-known.json` (0600) in `--state-dir`: the machine's id and the ids of its sessions that core took a
+registry row of. fleetd writes it at most once a minute while it changes. Without it, a restart holds a session's
+files back until its row went out again.
 
 To turn rotation off, add `--no-rotate` to the unit's `ExecStart`.
 

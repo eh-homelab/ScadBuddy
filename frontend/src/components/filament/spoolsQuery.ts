@@ -7,12 +7,14 @@
  */
 import type { Spool } from '../../api/filament'
 import { isIncomplete } from '../entities/definedProperties'
+import { colourPlace, comparePlaces, familyLabel, familyRank, hexText, sortByColour, type ColourLook } from '../../lib/colourOrder'
 import { matchesSearch, parseSearch, spoolSearchDoc, type SearchDoc } from '../../lib/filamentSearch'
 
 /** `forecast` (#6269): each shown spool's burn and empty day, then the types to reorder. */
 export type SpoolsView = 'table' | 'cards' | 'forecast'
 export type SpoolsStatus = 'active' | 'archived' | 'all'
-export type SpoolsGroup = 'none' | 'material' | 'brand' | 'type' | 'location'
+/** `colour` is one group a hex, `family` one a colour family (#11628). */
+export type SpoolsGroup = 'none' | 'colour' | 'family' | 'material' | 'brand' | 'type' | 'location'
 
 /** The table's columns, in the order they are drawn. */
 export const COLUMN_IDS = [
@@ -47,7 +49,7 @@ export const COLUMN_TITLES: Record<ColumnId, string> = {
 export const DEFAULT_COLUMNS: ColumnId[] = ['number', 'colour', 'material', 'brand', 'grams_left', 'location', 'last_used']
 
 /** The columns a sort can name: `number`, or `-number` for descending. */
-const SORTABLE: readonly ColumnId[] = ['number', 'colour', 'material', 'brand', 'subtype', 'grams_left', 'label_weight', 'location', 'last_used']
+export const SORTABLE: readonly ColumnId[] = ['number', 'colour', 'material', 'brand', 'subtype', 'grams_left', 'label_weight', 'location', 'last_used']
 
 export interface SpoolsQuery {
   /** #6894: the text search (`lib/filamentSearch.ts`). */
@@ -91,7 +93,7 @@ const NAMES = [
   ['location', 'location'],
   ['place', 'place'],
 ] as const
-const GROUPS: readonly SpoolsGroup[] = ['material', 'brand', 'type', 'location']
+const GROUPS: readonly SpoolsGroup[] = ['colour', 'family', 'material', 'brand', 'type', 'location']
 const VIEWS: readonly SpoolsView[] = ['table', 'cards', 'forecast']
 
 function isColumn(value: string): value is ColumnId {
@@ -211,8 +213,6 @@ function sortValue(spool: Spool, column: ColumnId): string | number | null {
   switch (column) {
     case 'number':
       return spool.number
-    case 'colour':
-      return spool.effective?.colour_name ?? null
     case 'material':
     case 'brand':
     case 'subtype':
@@ -229,10 +229,25 @@ function sortValue(spool: Spool, column: ColumnId): string | number | null {
   }
 }
 
-/** The spools in `sort`'s order (`-` for descending); an unknown value always last. */
+/** What a spool shows of its colour: its own values, else its type's. */
+export const spoolLook = (spool: Spool): ColourLook => ({
+  rgba: spool.effective?.rgba ?? spool.rgba,
+  extra: spool.effective?.extra_colours ?? spool.extra_colours,
+})
+
+const spoolColourName = (spool: Spool): string => spool.effective?.colour_name ?? spool.colour_name ?? ''
+
+/**
+ * The spools in `sort`'s order (`-` for descending); an unknown value always last. The colour
+ * sort is by the colour itself (`lib/colourOrder.ts`, #11628), and one hex's spools by name.
+ */
 export function sortSpools(spools: readonly Spool[], sort: string): Spool[] {
   const descending = sort.startsWith('-')
   const column = (descending ? sort.slice(1) : sort) as ColumnId
+  if (column === 'colour') {
+    const named = [...spools].sort((a, b) => spoolColourName(a).localeCompare(spoolColourName(b)) || a.number - b.number)
+    return sortByColour(named, spoolLook, descending)
+  }
   return [...spools].sort((a, b) => {
     const left = sortValue(a, column)
     const right = sortValue(b, column)
@@ -247,19 +262,46 @@ export function sortSpools(spools: readonly Spool[], sort: string): Spool[] {
 export interface SpoolGroup {
   key: string
   label: string
+  /** The hexes of a group of one colour, for its swatches. */
+  colours?: string[]
   spools: Spool[]
 }
 
-const NONE_LABEL: Record<Exclude<SpoolsGroup, 'none'>, string> = {
+/**
+ * #11628 — the spools in one group a colour, or one a colour family, in the colour sort's order.
+ * A colour's group is named by its hex and the names its spools give it.
+ */
+function groupByColour(spools: readonly Spool[], by: 'colour' | 'family'): SpoolGroup[] {
+  const groups = new Map<string, { place: ReturnType<typeof colourPlace>; names: Set<string>; spools: Spool[] }>()
+  for (const spool of spools) {
+    const place = colourPlace(spoolLook(spool))
+    const key = by === 'family' ? place.family : place.key
+    const group = groups.get(key) ?? { place, names: new Set<string>(), spools: [] }
+    const name = spoolColourName(spool)
+    if (name) group.names.add(name)
+    group.spools.push(spool)
+    groups.set(key, group)
+  }
+  return [...groups]
+    .sort(([, a], [, b]) => (by === 'family' ? familyRank(a.place.family) - familyRank(b.place.family) : comparePlaces(a.place, b.place)))
+    .map(([key, { place, names, spools: held }]) =>
+      by === 'family' || place.family === 'none'
+        ? { key: `${by}:${key}`, label: familyLabel(place.family), spools: held }
+        : { key: `${by}:${key}`, label: [place.colours.map(hexText).join(' '), [...names].sort((a, b) => a.localeCompare(b)).join(', ')].filter(Boolean).join(', '), colours: place.colours, spools: held },
+    )
+}
+
+const NONE_LABEL: Record<Exclude<SpoolsGroup, 'none' | 'colour' | 'family'>, string> = {
   material: 'No material',
   brand: 'No brand',
   type: 'Needs a type',
   location: 'No location',
 }
 
-/** The spools in groups by name (in order, a spool with none last); `none` is one group. */
+/** The spools in groups by name (in order, a spool with none last), or by colour; `none` is one group. */
 export function groupSpools(spools: readonly Spool[], group: SpoolsGroup | undefined, typeCodes: ReadonlyMap<string, string> = new Map()): SpoolGroup[] {
   if (!group || group === 'none') return [{ key: '', label: '', spools: [...spools] }]
+  if (group === 'colour' || group === 'family') return groupByColour(spools, group)
   const groups = new Map<string, SpoolGroup>()
   for (const spool of spools) {
     const name = group === 'type' ? (spool.type_id ? (typeCodes.get(spool.type_id) ?? spool.type_id) : null) : (spool.names?.[group] ?? null)
