@@ -1014,8 +1014,19 @@ machine; else only the person whose token registered it, 403 `tmux-not-allowed`)
   on, also at the claim, and the person check. `stop_work` (default false) is the person's word that
   running work may stop; without it fleetd reopens only an idle session. Refused: 404
   `unknown-session`, 422 `session-not-live`, 409 `already-in-tmux`, 422 `no-terminal` (an entrypoint
-  other than `cli`) and 409 `adopt-waiting` (one of that session still waits). Audit
+  other than `cli`) and 409 `adopt-waiting` (an adopt, a restart or a copy of that session still waits). Audit
   `fleet.tmux-adopt`.
+- `POST /api/v1/fleet/sessions/{session_id}/tmux-restart {machine_id, stop_work?}` (class `person`,
+  migration `20261224T1825Z_fleet_tmux_restart.sql`, spec §5c, #11598): fleetd opens the session's
+  conversation again in a new tmux session, one that ended or one that still runs in a terminal, a tmux
+  pane included. Settings, person check and `stop_work` are the adopt's. Refused: 404
+  `unknown-session`, 422 `no-terminal` (live, with an entrypoint other than `cli`), 422
+  `background-session` (live, kind `bg`), 409 `live-elsewhere` (it runs on another machine) and 409
+  `restart-waiting`. Audit `fleet.tmux-restart`.
+- `POST /api/v1/fleet/sessions/{session_id}/tmux-copy {machine_id}` (class `person`, migration
+  `20261224T1835Z_fleet_tmux_copy.sql`, spec §5d, #11599): fleetd opens a copy of the session's conversation in a
+  new tmux session, as the session `copy_session_id` that core names, and the session goes on. Settings and
+  person check are the adopt's. Refused: 404 `unknown-session` and 409 `copy-waiting`. Audit `fleet.tmux-copy`.
 - `GET /api/v1/fleet/tmux` (class `person`): `{spawn, send, terminal, shell, commandable, machines: [{machine_id, hostname, last_seen, dirs}],
   panes: [{machine_id, session_id, pane}], commands, remote_control: [{rotation_id, sessions}]}`,
   the machines the person may command (their token registered it, or `fleet_tmux_any_person`

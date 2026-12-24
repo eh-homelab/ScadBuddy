@@ -460,10 +460,12 @@ same way, `vite.config.ts`).
   with the other reads, and `components/fleet/TmuxControls.tsx` adds "New session" under a machine
   (a known folder only, no free path, picked in `DirTree.tsx`, the tree of `dirTree.ts`, which hides
   worktrees until "Show worktrees" is on; an optional first prompt, #10866) while `spawn` is on, "Type" on a live session in a tmux pane
-  while `send` is on, "Adopt" (`AdoptControl`) on one in no pane while both are on (`sessionList.ts`
-  `adoptHosts`; it asks first unless the session is idle or a background one) (all `USER_ONLY`), each command's state, and the rotation's Remote Control
+  while `send` is on, "Open terminal" (`AdoptControl`, core's adopt) on one in no pane while both are on (`sessionList.ts`
+  `adoptHosts`; it says first what it closes, unless the session is a background one), "Open a copy" (`CopyControl.tsx`, #11599)
+  on one a program runs (`copyHosts`), "Restart" (`RestartControl.tsx`, #11598) on an ended session
+  and on the session page's Terminal tab (all `USER_ONLY`), each command's state, and the rotation's Remote Control
   chips; `components/fleet/useFleetTmux.ts` reads the commands again every `TMUX_POLL_MS` while
-  one waits for fleetd, and after an adopt until the pane shows (`isSettling`). The session page's Context tab uses the same hook and controls, plus
+  one waits for fleetd, and after an adopt or a restart until the pane shows (`isSettling`). The session page's Context tab uses the same hook and controls, plus
   "Start Remote Control" (`RemoteControlControl`, a send of `/remote-control`), only where core
   would take the send (`SessionContext.tsx` `controlsBlocked`, from the read's `send` and
   `commandable`). Mocks `src/mocks/features/fleetTmux.ts` (settings off until `setFleetTmux`;
