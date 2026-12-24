@@ -3,6 +3,7 @@ import { http } from 'msw'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { getSpool, listSpoolEvents, moveSpool } from '../../api/filament'
 import { seedHomeReturn } from '../../mocks/features/filament'
+import { OFFERED_BOX, seedBoxOffer } from '../../mocks/features/filament/spoolOffers'
 import { seedUnknownTray } from '../../mocks/features/filament/unknownTrays'
 import { L, spoolId } from '../../mocks/features/filament/seed'
 import { undoSteps, type DoneStep } from '../../lib/undo'
@@ -408,5 +409,117 @@ describe('HomeReturnDialog (#7167)', () => {
     await user.keyboard('{Escape}')
     expect(onOpenChange).toHaveBeenCalledWith(false)
     expect(sent).toEqual([])
+  })
+})
+
+describe('HomeReturnDialog with an offer (#11554)', () => {
+  beforeEach(() => resetMockState())
+
+  /** S-11 waits for its home, Dry box 2; core offers it for Dry box 9, which S-7 left. */
+  async function offered() {
+    seedHomeReturn({ empty: true })
+    seedBoxOffer(11, 7)
+    const { user } = renderPage(
+      <NeedsYouHarness>
+        <NeedsYouList />
+      </NeedsYouHarness>,
+    )
+    const row = await waitFor(() => {
+      const found = screen.getAllByTestId('needs-you-item').find((one) => one.dataset.kind === 'spool-offer')
+      if (!found) throw new Error('no offer row')
+      return found
+    })
+    return { user, row }
+  }
+  /** The filament questions in the list; the mocks have other items too. */
+  const kinds = () =>
+    screen.queryAllByTestId('needs-you-item').flatMap((one) => (['home-return', 'spool-offer'].includes(one.dataset.kind ?? '') ? [one.dataset.kind] : []))
+
+  it('fills in the box and the spool, says why, and one press puts it in', async () => {
+    const sent = moves()
+    const { user, row } = await offered()
+    const why = 'S-11 came out of 3DP-31B-598 AMS-A slot 1, and S-7 went from Dry box 9 into the AMS at about the same time.'
+    expect(within(row).getByText(`${why} Does S-11 go into Dry box 9?`)).toBeInTheDocument()
+    // One question for the spool, not its own box's too.
+    expect(kinds()).toEqual(['spool-offer'])
+    await user.click(within(row).getByRole('button', { name: 'Put in Dry box 9…' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Which spool goes into Dry box 9?' })
+    expect(within(dialog).getByText(new RegExp(`${why.replaceAll('.', '\\.')} So S-11 is filled in; name another if that is wrong\\.`))).toBeInTheDocument()
+    expect(within(dialog).getByRole('radio', { name: /^S-11\b/ })).toHaveAttribute('aria-checked', 'true')
+    expect(within(dialog).getByText('S-11 goes into Dry box 9.')).toBeInTheDocument()
+    expect(sent).toEqual([])
+    await user.click(within(dialog).getByRole('button', { name: 'Put in box' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    // The box is not S-11's home, so the move answers no prompt; the move itself ends it.
+    expect(sent).toEqual([{ spool: spoolId(11), body: { location_id: OFFERED_BOX.id, if_occupied: 'refuse' } }])
+    expect((await getSpool(spoolId(11))).home_asked_at).toBeNull()
+    await waitFor(() => expect(kinds()).toEqual([]))
+  })
+
+  it('takes another spool, and asks about S-11’s own box after that', async () => {
+    const sent = moves()
+    const { user, row } = await offered()
+    await user.click(within(row).getByRole('button', { name: 'Put in Dry box 9…' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Which spool goes into Dry box 9?' })
+    // A new way names no spool yet: the filled-in one stays until another is picked.
+    await user.click(within(dialog).getByRole('radio', { name: 'Scan a label, barcode or tag' }))
+    expect(within(dialog).getByText('S-11 goes into Dry box 9.')).toBeInTheDocument()
+    await pick(user, dialog, 'S-7')
+    expect(within(dialog).getByText('S-7 goes into Dry box 9.')).toBeInTheDocument()
+    await user.click(within(dialog).getByRole('button', { name: 'Put in box' }))
+    await waitFor(() => expect(kinds()).toEqual(['home-return']))
+    expect(sent).toEqual([{ spool: spoolId(7), body: { location_id: OFFERED_BOX.id, if_occupied: 'refuse' } }])
+  })
+
+  it('leaves the offered box empty without a move, and asks about S-11’s own box after that', async () => {
+    const sent = moves()
+    const { user, row } = await offered()
+    await user.click(within(row).getByRole('button', { name: 'Put in Dry box 9…' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Which spool goes into Dry box 9?' })
+    await user.click(await within(dialog).findByRole('button', { name: 'Leave Dry box 9 empty' }))
+    expect(within(dialog).getByRole('radio', { name: /^S-11\b/ })).toHaveAttribute('aria-checked', 'false')
+    await user.click(within(dialog).getByRole('button', { name: 'Leave box empty' }))
+    await waitFor(() => expect(kinds()).toEqual(['home-return']))
+    expect(sent).toEqual([])
+  })
+
+  it('answers the spool’s own prompt when the offered box is its home', async () => {
+    const sent = moves()
+    const { box } = seedHomeReturn({ empty: true })
+    const offer = seedBoxOffer(11, 7, { id: box, name: 'Dry box 2' })
+    const onDone = vi.fn()
+    const { user } = renderPage(<HomeReturnDialog spool={await getSpool(spoolId(11))} offer={offer} open onOpenChange={vi.fn()} onDone={onDone} />)
+    const dialog = await screen.findByRole('dialog', { name: TITLE })
+    await user.click(within(dialog).getByRole('button', { name: 'Put in box' }))
+    await waitFor(() => expect(onDone).toHaveBeenCalledWith('Put S-11 in Dry box 2', expect.anything()))
+    expect(sent).toEqual([{ spool: spoolId(11), body: { location_id: box, if_occupied: 'refuse', answers: spoolId(11) } }])
+  })
+
+  it('undoes a put into the offered box: the spool has its own home and question again (#11547)', async () => {
+    const { user, row } = await offered()
+    const before = await getSpool(spoolId(11))
+    await user.click(within(row).getByRole('button', { name: 'Put in Dry box 9…' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Which spool goes into Dry box 9?' })
+    await user.click(within(dialog).getByRole('button', { name: 'Put in box' }))
+    await waitFor(() => expect(getToasts().at(-1)?.title).toBe('Put S-11 in Dry box 9'))
+    expect((await getSpool(spoolId(11))).home_location_id).toBe(OFFERED_BOX.id)
+    getToasts().at(-1)!.actions![0]!.onClick!()
+    await waitFor(async () => expect(await getSpool(spoolId(11))).toMatchObject({ location_id: null, home_location_id: before.home_location_id, home_asked_at: expect.any(String) }))
+  })
+
+  it('offers no undo when the offered box is left empty: nothing moved (#11547)', async () => {
+    const { user, row } = await offered()
+    await user.click(within(row).getByRole('button', { name: 'Put in Dry box 9…' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Which spool goes into Dry box 9?' })
+    await user.click(await within(dialog).findByRole('button', { name: 'Leave Dry box 9 empty' }))
+    await user.click(within(dialog).getByRole('button', { name: 'Leave box empty' }))
+    await waitFor(() => expect(getToasts().at(-1)?.title).toBe('Dry box 9 is empty'))
+    expect(getToasts().at(-1)!.actions).toBeUndefined()
+  })
+
+  it('goes away on No, and the ordinary question comes back', async () => {
+    const { user, row } = await offered()
+    await user.click(within(row).getByRole('button', { name: 'No, not this spool' }))
+    await waitFor(() => expect(kinds()).toEqual(['home-return']))
   })
 })

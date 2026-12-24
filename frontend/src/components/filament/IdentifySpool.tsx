@@ -72,6 +72,8 @@ export interface Pinned {
   label: string
   spools: readonly PinnedSpool[]
   onPick: (spool: PinnedSpool) => void
+  /** #11554: the suggestion that is picked at first, for a caller that filled it in; none when not given. */
+  picked?: string | undefined
 }
 
 /** What each thing a code names that is no spool is called (`codes/resolve.py` `PREFIXES`). */
@@ -169,7 +171,7 @@ export function IdentifySpool({
   }
   /** #8372: the search a scanned code gave, which "Pick by hand" opens with. */
   const [scanned, setScanned] = useState<string | null>(null)
-  const [pinnedPick, setPinnedPick] = useState<string | null>(null)
+  const [pinnedPick, setPinnedPick] = useState<string | null>(pinned?.picked ?? null)
   const ids = useId()
   const fromCode = useMemo(() => (text: string) => spoolFromText(text, { allowArchived }) as Promise<Spool | string>, [allowArchived])
   const fromText = useMemo(() => (text: string) => spoolFromText(text, { search: true, allowArchived }), [allowArchived])

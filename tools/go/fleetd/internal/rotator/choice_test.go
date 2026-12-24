@@ -286,6 +286,12 @@ func TestALockToASetEndsTheWait(t *testing.T) {
 	if asked() != 2 || e.login() != oldLogin {
 		t.Fatalf("%d leases asked after the set, want 2; login %s", asked(), e.login())
 	}
+	// Back to a plain lock: core has nothing more to give, so the wait goes on.
+	say()
+	e.listen(r)
+	if asked() != 2 {
+		t.Fatalf("%d leases asked after the set ended, want 2", asked())
+	}
 	say("new", "old")
 	e.core.set(func() { e.core.locked, e.core.recoversAt, e.core.leases = false, "", []string{"new"} })
 	e.listen(r)

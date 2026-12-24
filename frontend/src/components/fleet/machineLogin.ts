@@ -7,6 +7,15 @@ import { formatLocalTime } from '../../lib/format'
 export const loginText = (login: PoolLogin | undefined) =>
   login ? [login.name ?? 'Unnamed login', login.last4 && `…${login.last4}`].filter(Boolean).join(' ') : 'A removed login'
 
+/** "Max", "Team": the plan of the login's account (#11585), or null when ScadBuddy does not know it. */
+const planText = (login: PoolLogin) => (login.subscription_type ? login.subscription_type.charAt(0).toUpperCase() + login.subscription_type.slice(1) : null)
+
+/** Whose account a login is: "ada@example.com · Max", or null when ScadBuddy knows neither. */
+export const accountText = (login: PoolLogin) => [login.email, planText(login)].filter(Boolean).join(' · ') || null
+
+/** A login as a list leads with it: its email, or its pool name without one, and its plan. */
+export const headingText = (login: PoolLogin) => [login.email ?? loginText(login), planText(login)].filter(Boolean).join(' · ')
+
 /** The logins the machine's config dirs use now, each once. */
 export function loginsInUse(machine: MachineLogin, logins: readonly PoolLogin[]): (PoolLogin | undefined)[] {
   return [...new Set(machine.holds.map((hold) => hold.credential_id))].map((id) => logins.find((login) => login.id === id))
@@ -18,12 +27,11 @@ export const otherUsers = (id: string, machine: MachineLogin, all: readonly Mach
 
 const until = (iso: string | null) => (iso ? ` until ${formatLocalTime(Date.parse(iso))}` : '')
 
-/** Why the machine cannot be moved to the login now, or null when it can. */
-export function whyNot(login: PoolLogin, machine: MachineLogin, all: readonly MachineLogin[]): string | null {
-  if (login.only_machine_id && login.only_machine_id !== machine.machine_id) {
-    const owner = all.find((other) => other.machine_id === login.only_machine_id)?.hostname
-    return owner ? `Only ${owner} uses it: it was captured there` : 'It was captured on another machine, and only that one uses it'
-  }
+/** Whether the login was captured on another machine: only that one may ever use it (#9063). */
+export const isElsewhere = (login: PoolLogin, machine: MachineLogin) => login.only_machine_id !== null && login.only_machine_id !== machine.machine_id
+
+/** Why the machine cannot be moved to a login of its own now, or null when it can. */
+export function whyNot(login: PoolLogin): string | null {
   if (login.state === 'disabled') return 'Disabled in Settings'
   if (login.state === 'cooling_down') return `At its usage limit${until(login.recovers_at)}`
   if (login.state !== 'ready') return 'ScadBuddy cannot read it'

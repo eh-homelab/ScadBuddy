@@ -849,6 +849,12 @@ spool. It moves and links nothing: a person takes the offer or dismisses it.
 - **Routes:** `GET /api/v1/filament/spool-offers` and `POST …/{id}/dismiss`
   ([`tools/go/core/README.md`](../../tools/go/core/README.md), "The event rules"). The list is read
   again on `needs_you.changed` of source `spool_offers`.
+- **The owner is asked** in "Needs you" (`frontend/src/lib/spoolOffers.ts`, `needsYou.ts`), once
+  per spool. "Does S-57 go into Dry box 9?" opens the dry box window on that box with the spool
+  filled in, and stands in for the question about the spool's own box. "No, not this spool"
+  dismisses it, and that question comes back. An unknown tray's item says which spool it may be,
+  and its window opens with that spool picked and its weight filled in from its record. In both the
+  owner can name another spool.
 
 ### The print dialog's spool pickers (#8703)
 
@@ -1202,7 +1208,8 @@ Every answer can be undone (#11547, `frontend/src/lib/undo.ts`). The toast that 
 has an "Undo" for `UNDO_MS`, and so have the toasts of a linked unknown spool, a move on the Swap
 page and an archive on the spool's page. The undo takes the steps back newest first, and each names
 where the spool is now, so a spool that has gone on since is refused and stays where it is. The
-moves are plain moves back. `reopens` on the move opens the unloaded spool's prompt again, while it
+moves are plain moves back. A dry box that a spool went into became its home, so the undo sends the
+home it had as `restores_home`. `reopens` on the move opens the unloaded spool's prompt again, while it
 is in no place. `archived: false` with `undo: true` takes an archive back with all it booked
 (`FilamentSpoolStore.undo_archive`): the `non_print_waste` event is deleted, the tag goes back
 unless another spool has it, and the pending shopping item it added goes. It is a 409 `undo_stale`

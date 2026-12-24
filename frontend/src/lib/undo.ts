@@ -8,8 +8,8 @@ import { toast } from './toast'
  * spool that has gone on since is refused by the server and nothing is moved from under anyone.
  */
 export type DoneStep =
-  /** Moved `from` a place (null: none) `to` a place. */
-  | { kind: 'move'; spoolId: string; from: string | null; to: string | null }
+  /** Moved `from` a place (null: none) `to` a place. `home` is the home it had (null: none), when `to` may be a dry box, which became its home. */
+  | { kind: 'move'; spoolId: string; from: string | null; to: string | null; home?: string | null }
   | { kind: 'archive'; spoolId: string }
   /** The home-return prompt of an unloaded spool was answered. */
   | { kind: 'answer'; spoolId: string }
@@ -19,14 +19,15 @@ export const UNDO_MS = 30_000
 
 export async function undoSteps(steps: readonly DoneStep[]): Promise<void> {
   for (const step of [...steps].reverse()) {
-    if (step.kind === 'move') await moveSpool(step.spoolId, step.from, { ifOccupied: 'refuse', expectedLocationId: step.to })
+    if (step.kind === 'move') await moveSpool(step.spoolId, step.from, { ifOccupied: 'refuse', expectedLocationId: step.to, ...(step.home !== undefined ? { restoresHome: step.home } : {}) })
     else if (step.kind === 'archive') await archiveSpool(step.spoolId, { archived: false, undo: true })
     else await moveSpool(step.spoolId, null, { ifOccupied: 'refuse', expectedLocationId: null, reopens: step.spoolId })
   }
 }
 
-/** A toast that says what was done and offers to undo it. `after` runs once the undo ended; `whole` is false when it stopped part way. */
+/** A toast that says what was done and offers to undo it (with no steps, only what was done). `after` runs once the undo ended; `whole` is false when it stopped part way. */
 export function offerUndo(title: string, steps: readonly DoneStep[], after?: (whole: boolean) => void): number {
+  if (steps.length === 0) return toast({ title })
   return toast({
     title,
     ms: UNDO_MS,

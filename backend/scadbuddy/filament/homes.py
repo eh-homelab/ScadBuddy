@@ -97,6 +97,8 @@ def move_into(
     expected_location_id: UUID | None = None,
     check_location: bool = False,
     reopens: UUID | None = None,
+    restores_home: UUID | None = None,
+    set_home: bool = False,
 ) -> m.SpoolEvent | None:
     """Move ``spool_id``, the spool the person identified, to ``location_id`` on
     ``conn``, in the caller's transaction. ``refuse`` is `LocationStore.move_on` (a full
@@ -119,7 +121,9 @@ def move_into(
     its row lock is taken is `SpoolMovedError` (#7168), before ``answers``, the replace
     and the move. ``reopens`` is the unloaded spool whose prompt opens again after the move,
     the undo of an answer (#11547): only while it is unarchived and in no place, and its
-    home is a dry box; else it stays closed, since the spool has gone on. ``defaults`` is
+    home is a dry box; else it stays closed, since the spool has gone on. With ``set_home``
+    the move undoes one into a dry box, which made that box the home: ``restores_home`` is
+    the home again, unless this move goes into a dry box too. ``defaults`` is
     the Filament settings, read before ``conn`` was taken (`FilamentSpoolStore.archive_on`)."""
     if if_occupied == "replace" and expected_occupant_id is None:
         raise ExpectedOccupantRequiredError()
@@ -165,8 +169,21 @@ def move_into(
     # A spool that is in no place already is no move, so its own answer clears here too.
     if answers is not None and (answers != spool_id or location_id is None):
         conn.execute("UPDATE filament_spools SET home_asked_at = NULL WHERE id = %s", (answers,))
+    if (
+        set_home
+        and (location_id is None or not is_dry_box(conn, location_id))
+        and (restores_home is None or is_dry_box(conn, restores_home))
+    ):
+        conn.execute(
+            "UPDATE filament_spools SET home_location_id = %s WHERE id = %s",
+            (restores_home, spool_id),
+        )
     if reopens is not None:
-        home = found[reopens]["home_location_id"]
+        # Read again: the move may have changed it.
+        now = conn.execute(
+            "SELECT home_location_id FROM filament_spools WHERE id = %s", (reopens,)
+        ).fetchone()
+        home = None if now is None else now["home_location_id"]
         if home is not None and is_dry_box(conn, home):
             conn.execute(
                 "UPDATE filament_spools SET home_asked_at = now() WHERE id = %s"
@@ -188,6 +205,8 @@ def move(
     expected_location_id: UUID | None = None,
     check_location: bool = False,
     reopens: UUID | None = None,
+    restores_home: UUID | None = None,
+    set_home: bool = False,
 ) -> m.SpoolEvent | None:
     """`move_into` in a transaction of its own (`POST /filament/spools/{id}/move`). The
     Filament settings are read first, before the transaction's connection is taken."""
@@ -206,4 +225,6 @@ def move(
             expected_location_id=expected_location_id,
             check_location=check_location,
             reopens=reopens,
+            restores_home=restores_home,
+            set_home=set_home,
         )

@@ -7,7 +7,7 @@ import type { FleetRotation, FleetSession } from '../api/fleet'
 import { sendFleetText, spawnFleetSession } from '../api/fleetTmux'
 import { BUILDER, FLEET_ROTATIONS, FLEET_SESSIONS, LAPTOP, failNextContinue, reset as resetFleet, setFleetAbsent, setFleetRotations, setFleetSessions, setRotationsAbsent } from '../mocks/features/fleet'
 import { answerPush, endFleetSession, endedSession, latePush, refuseEndedSessions, runAgain } from '../mocks/features/fleetArchive'
-import { limitLogin, machineLoginChanges, ranLoginChoice, refuseMachineLogins, setMachineLoginsAbsent } from '../mocks/features/fleetMachineLogins'
+import { captureLoginsOnBuilder, limitLogin, machineLoginChanges, ranLoginChoice, refuseMachineLogins, setMachineLoginsAbsent } from '../mocks/features/fleetMachineLogins'
 import { ranFleetRescan, refuseFleetRescans } from '../mocks/features/fleetRescans'
 import { addShell, shellAsks } from '../mocks/features/fleetShells'
 import { addIdleMachine, addKnownDir, paneLater, putInTmux, ranTmuxCommand, refuseTmux, setFleetTmux, tmuxCommands } from '../mocks/features/fleetTmux'
@@ -1038,21 +1038,26 @@ it('chooses a machine\'s login, and says when fleetd moved it (#11537)', async (
   const { user } = renderPage(<FleetPage />, { userEventOptions: { advanceTimers: vi.advanceTimersByTime } })
   const row = await machineRow(LAPTOP.hostname)
   expect(await within(row).findByText('Work …9f2c')).toBeInTheDocument()
+  expect(within(row).getByText('(ada@example.com · Max)')).toBeInTheDocument()
 
   await user.click(within(row).getByRole('button', { name: `Login on ${LAPTOP.hostname}` }))
   const dialog = await screen.findByRole('dialog')
   expect(isUserOnly(dialog)).toBe(true)
   const dropdown = within(dialog).getByRole('combobox', { name: 'Login' })
   const option = (name: RegExp) => screen.getByRole('option', { name })
-  expect(dropdown).toHaveTextContent('Work …9f2c')
+  // One account's Max and Team logins are told apart by their type (#11585).
+  expect(dropdown).toHaveTextContent('ada@example.com · Max')
   expect(within(dialog).getByRole('button', { name: 'Save' })).toBeDisabled()
   await user.click(dropdown)
-  expect(option(/^Work …9f2cIn use here/)).toBeInTheDocument()
+  expect(option(/^ada@example.com · MaxWork …9f2cIn use here/)).toBeInTheDocument()
   // Those the machine cannot use say why, and cannot be picked.
-  for (const no of [/^Team …b0b0At its usage limit until /, /^Old …deadDisabled in Settings/, /^CI …c1c1Only builder-01 uses it/]) expect(option(no)).toHaveAttribute('aria-disabled', 'true')
+  for (const no of [/^Team …b0b0At its usage limit until /, /^Old …deadDisabled in Settings/]) expect(option(no)).toHaveAttribute('aria-disabled', 'true')
+  // One that only another machine can use is left out, and counted.
+  expect(screen.queryByRole('option', { name: /^CI/ })).not.toBeInTheDocument()
   // One another machine uses is shared.
-  await user.click(option(/^Spare …07abAlso used by builder-01/))
+  await user.click(option(/^ada@example.com · TeamSpare …07abAlso used by builder-01/))
   expect(within(dialog).getByText(/^builder-01 keeps this login too/)).toBeInTheDocument()
+  expect(within(dialog).getByText('One more login was captured on other machines, and only those machines can use it.')).toBeInTheDocument()
   await user.click(dropdown)
   await user.click(option(/^Weekend …51de/))
   expect(dropdown).toHaveTextContent('Weekend …51de')
@@ -1110,7 +1115,7 @@ it('locks a machine to a set of logins, and changes the set (#11548)', async () 
   const set = within(dialog).getByRole('group', { name: 'It may still rotate to' })
   // Not the one it is on, nor one captured on another machine. One at its limit may be ticked for later.
   expect(within(set).getAllByRole('checkbox').map((box) => box.closest('div')!.textContent)).toEqual([
-    'Spare …07ab', 'Weekend …51de', expect.stringMatching(/^Team …b0b0At its usage limit/), 'Old …deadDisabled in Settings',
+    'ada@example.com · TeamSpare …07ab', 'Weekend …51de', expect.stringMatching(/^Team …b0b0At its usage limit/), 'Old …deadDisabled in Settings',
   ])
   await user.click(within(set).getByRole('checkbox', { name: 'Weekend …51de' }))
   await user.click(within(set).getByRole('checkbox', { name: /^Team/ }))
@@ -1123,14 +1128,14 @@ it('locks a machine to a set of logins, and changes the set (#11548)', async () 
   expect(within(dialog).getByRole('button', { name: 'Save' })).toBeDisabled()
   // A move keeps the set, with the login it moves to in it.
   await user.click(within(dialog).getByRole('combobox', { name: 'Login' }))
-  await user.click(screen.getByRole('option', { name: /^Spare/ }))
+  await user.click(screen.getByRole('option', { name: /Spare/ }))
   await user.click(within(dialog).getByRole('checkbox', { name: /^Team/ }))
   await save(dialog)
   expect(machineLoginChanges()[1]!.body).toEqual({ credential_id: 'c2', lock_to: ['c2', 'c1', 'c3'] })
 
   // No other login ticked: it does not rotate.
   dialog = await open()
-  for (const name of ['Work …9f2c', 'Weekend …51de']) await user.click(within(dialog).getByRole('checkbox', { name }))
+  for (const name of [/Work …9f2c/, /Weekend …51de/]) await user.click(within(dialog).getByRole('checkbox', { name }))
   await save(dialog)
   expect(machineLoginChanges()[2]!.body).toEqual({ lock_to: [] })
   expect(within(row).getByText('Locked')).toBeInTheDocument()
@@ -1156,9 +1161,20 @@ it('changes no login of another person\'s machine (#11537)', async () => {
   const row = await machineRow(LAPTOP.hostname)
   await user.click(await within(row).findByRole('button', { name: `Login on ${LAPTOP.hostname}` }))
   const dialog = await screen.findByRole('dialog')
-  expect(within(dialog).getByRole('note')).toHaveTextContent(/Anyone may choose any fleet machine's login/)
+  expect(within(dialog).getByRole('note')).toHaveTextContent(/Let anyone choose any fleet machine's login/)
   expect(within(dialog).getByRole('combobox', { name: 'Login' })).toBeDisabled()
   expect(within(dialog).getByRole('switch')).toBeDisabled()
+})
+
+it('says that a machine has no login it can use, and where the pool\'s are (#11580)', async () => {
+  captureLoginsOnBuilder()
+  const { user } = renderPage(<FleetPage />)
+  const row = await machineRow(LAPTOP.hostname)
+  await user.click(await within(row).findByRole('button', { name: `Login on ${LAPTOP.hostname}` }))
+  const dialog = await screen.findByRole('dialog')
+  expect(within(dialog).getByText(/^The fleet has no login that this machine can use yet\. Add one in Settings/)).toBeInTheDocument()
+  expect(within(dialog).getByText('Its 6 logins were captured on other machines, and only those machines can use them.')).toBeInTheDocument()
+  expect(within(dialog).queryByRole('combobox', { name: 'Login' })).not.toBeInTheDocument()
 })
 
 it('shows no login control where core serves none (#11537)', async () => {

@@ -475,7 +475,7 @@ const FIELDS = {
   kValue: ['printer_id', 'extruder', 'nozzle_diameter', 'nozzle_type', 'k_value', 'name', 'cali_idx', 'setting_id'],
   typeCreate: ['code', 'material_id', 'subtype_id', 'brand_id', 'category_id', 'effect_id', 'insert_type_id', 'rgba', 'colour_name', 'extra_colours', 'diameter_mm', 'density_g_cm3', 'cost_per_kg', 'lead_time_days', 'safety_margin_days', 'label_weight_g', 'low_stock_pct', 'nozzle_temp_min', 'nozzle_temp_max', 'bed_temp_min', 'bed_temp_max', 'drying_temp_c', 'drying_hours', 'tdfp_id', 'note'],
   spoolCreate: ['type_id', 'brand_id', 'material_id', 'subtype_id', 'category_id', 'effect_id', 'colour_name', 'rgba', 'extra_colours', 'diameter_mm', 'density_g_cm3', 'nozzle_temp_min', 'nozzle_temp_max', 'bed_temp_min', 'bed_temp_max', 'drying_temp_c', 'drying_hours', 'label_weight_g', 'insert_type_id', 'low_stock_pct', 'cost_per_kg', 'weight_locked', 'note', 'grams_left', 'added_full'],
-  move: ['location_id', 'if_occupied', 'answers', 'expected_occupant_id', 'expected_location_id', 'reopens'],
+  move: ['location_id', 'if_occupied', 'answers', 'expected_occupant_id', 'expected_location_id', 'reopens', 'restores_home'],
   csvImport: ['rows', 'dry_run'],
   proposalPick: ['brand_id', 'material_id', 'subtype_id', 'rgba', 'label_weight_g', 'material_number', 'code', 'spool_ids'],
   archive: ['archived', 'reason', 'final_reading_g', 'final_grams', 'undo'],
@@ -639,16 +639,13 @@ function kindHasMany(kindId: string): Response | null {
 /** The mock's dry box of one spool (#7167): `Dry box 2`, under the workshop. */
 export const HOME_BOX = '00000000-0000-4000-8000-0000000b0c01'
 
-/**
- * #7167 — a spool waiting for its home answer: S-11 came out of the H2C's AMS-A slot 1 and was
- * parked (no place), and its home `Dry box 2` (capacity 1) holds S-7, unless `empty`. Returns the box.
- */
-export function seedHomeReturn({ empty = false }: { empty?: boolean } = {}): { box: string } {
-  if (!state.locations.some((one) => one.id === HOME_BOX)) {
+/** Puts a dry box (a dry-storage place of capacity 1) under the workshop, unless it is there. */
+export function seedDryBox(id: string, name: string) {
+  if (!state.locations.some((one) => one.id === id)) {
     state.locations.push({
-      id: HOME_BOX,
+      id,
       number: nextNumber(state.locations),
-      name: 'Dry box 2',
+      name,
       kind_id: LK.DRY_BOX,
       parent_id: L.WORKSHOP,
       printer_root: false,
@@ -665,6 +662,14 @@ export function seedHomeReturn({ empty = false }: { empty?: boolean } = {}): { b
       updated_at: '2026-11-20T09:00:00Z',
     })
   }
+}
+
+/**
+ * #7167 — a spool waiting for its home answer: S-11 came out of the H2C's AMS-A slot 1 and was
+ * parked (no place), and its home `Dry box 2` (capacity 1) holds S-7, unless `empty`. Returns the box.
+ */
+export function seedHomeReturn({ empty = false }: { empty?: boolean } = {}): { box: string } {
+  seedDryBox(HOME_BOX, 'Dry box 2')
   const asked = '2026-11-26T08:00:00Z'
   const set = (n: number, change: Partial<SpoolRow>) => {
     const at = state.spools.findIndex((one) => one.id === spoolId(n))
@@ -3473,7 +3478,7 @@ export const handlers = [
     const sent = await request.json()
     const extra = extraKeys(sent, FIELDS.move)
     if (extra) return extra
-    const { location_id, if_occupied, answers, expected_occupant_id, expected_location_id, reopens } = sent as S['SpoolMove']
+    const { location_id, if_occupied, answers, expected_occupant_id, expected_location_id, reopens, restores_home } = sent as S['SpoolMove']
     // `homes.py` `ExpectedOccupantRequiredError`: a replace names the box's spool it expects.
     if (if_occupied === 'replace' && expected_occupant_id == null) {
       return problem(422, "a replace must name the box's spool it expects in expected_occupant_id", { code: 'expected_occupant_required' })
@@ -3511,6 +3516,8 @@ export const handlers = [
       state.spools[at] = { ...row, location_id, home_location_id: home, home_asked_at: null, updated_at: now() }
       addEvent(row.id, 'moved', { data: { from: row.location_id, to: location_id } })
     }
+    // #11547 `homes.py` `move_into`: the undo of a move into a dry box gives the spool its home back.
+    if (restores_home !== undefined && !(location_id && isDryBox(location_id)) && (restores_home === null || isDryBox(restores_home))) state.spools[at] = { ...state.spools[at]!, home_location_id: restores_home }
     // #11547 `homes.py` `move_into`: the prompt opens again only for a spool in no place whose home is a dry box.
     const reopened = reopens ? state.spools.findIndex((one) => one.id === reopens) : -1
     if (reopened >= 0) {

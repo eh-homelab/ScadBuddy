@@ -83,6 +83,8 @@ def _move(
     expected_location_id: UUID | None = None,
     check_location: bool = False,
     reopens: UUID | None = None,
+    restores_home: UUID | None = None,
+    set_home: bool = False,
 ) -> m.SpoolEvent | None:
     return homes.move(
         FilamentSpoolStore(pool),
@@ -94,6 +96,8 @@ def _move(
         expected_location_id=expected_location_id,
         check_location=check_location,
         reopens=reopens,
+        restores_home=restores_home,
+        set_home=set_home,
         actor="ann",
     )
 
@@ -271,6 +275,26 @@ def test_reopens_only_a_spool_in_no_place(pg_pool: PgPool) -> None:
     assert _row(pg_pool, spool)["home_asked_at"] is None
     _move(pg_pool, homeless, None, "refuse", reopens=homeless)
     assert _row(pg_pool, homeless)["home_asked_at"] is None
+
+
+def test_an_undone_move_gives_the_spool_its_home_back(pg_pool: PgPool) -> None:
+    """#11547: a dry box the spool went into became its home; the undo puts the old one back."""
+    box, other = _place(pg_pool, "Box Q", "Dry box", 1), _place(pg_pool, "Box R", "Dry box", 1)
+    shelf = _place(pg_pool, "Shelf Q", "Shelf", None)
+    spool, homeless = _spool(pg_pool), _spool(pg_pool)
+    for one in (spool, homeless):
+        LocationStore(pg_pool).move(one, other, actor="ann")
+        assert _row(pg_pool, one)["home_location_id"] == other
+        before = box if one == spool else None
+        _move(pg_pool, one, None, "refuse", restores_home=before, set_home=True, reopens=one)
+        row = _row(pg_pool, one)
+        assert row["home_location_id"] == before and row["location_id"] is None
+        assert (row["home_asked_at"] is not None) is (one == spool)
+    # A dry box is the home of what goes into it, and a shelf is no home.
+    _move(pg_pool, spool, other, "refuse", restores_home=box, set_home=True)
+    assert _row(pg_pool, spool)["home_location_id"] == other
+    _move(pg_pool, spool, None, "refuse", restores_home=shelf, set_home=True)
+    assert _row(pg_pool, spool)["home_location_id"] == other
 
 
 def test_answers_names_a_spool_whose_home_is_another_place(pg_pool: PgPool) -> None:

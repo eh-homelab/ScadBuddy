@@ -271,7 +271,7 @@ async def read_and_pull(
                 _failed("could not read Bambuddy's archives", error)
         await _book_usage(api, instance, pull_id, usage, archives, report)
     logger.info(
-        "pulled Bambuddy's spools",
+        "booked Bambuddy's usage rows" if usage_only else "pulled Bambuddy's spools",
         extra={"usage_booked": report.usage_booked, "usage_unlinked": report.usage_unlinked},
     )
     return report

@@ -915,6 +915,11 @@ class SpoolMove(_In):
     #: The unloaded spool whose home-return prompt opens again (#11547): the undo of an
     #: answer. It opens only while that spool is in no place and its home is a dry box.
     reopens: UUID | None = None
+    #: The home the spool had before the move this one undoes (#11547), ``null`` for none: a
+    #: dry box it went into became its home. Read only when the body sends the key. A move
+    #: into a dry box makes that box the home as ever, and a home that is no dry box now is
+    #: not set.
+    restores_home: UUID | None = None
 
 
 # -- spool types ----------------------------------------------------------------------

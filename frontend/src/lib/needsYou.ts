@@ -6,6 +6,7 @@ import { type AttentionNotice, type WaitingEntry } from '../agent/attention'
 import type { PairingEntry } from '../agent/linkProtocol'
 import type { AwaitedTray, Spool } from '../api/filament'
 import type { LabelCondition } from '../api/labelPrinting'
+import type { BoxOffer, SlotOffer, SpoolOffer } from '../api/spoolOffers'
 import type { UnknownSpoolTray } from '../api/unknownTrays'
 import { flowNoticeTitle, noticeTitle } from '../agent/attentionNotifications'
 import { flowRunPath } from './flows'
@@ -14,6 +15,7 @@ import { homeReturnTitle } from './homeReturns'
 import { labelConditionDetail, labelConditionTitle } from './labelConditions'
 import { meshCheckTitle } from './meshChecks'
 import { needsYouTopic, useFollowedRead } from './followedRead'
+import { boxOfferTitle } from './spoolOffers'
 import { dismissToast, toast } from './toast'
 import { unknownSpoolTitle } from './unknownSpools'
 import { taskCameraPrinter } from './taskCamera'
@@ -31,6 +33,9 @@ import { taskCameraPrinter } from './taskCamera'
  * - the loaded trays no spool is linked to (#7143, `GET /api/v1/filament/unknown-trays`);
  * - the spools that came out of a tray and whose home dry box waits for the person to say which
  *   spool goes in (#7167, `GET /api/v1/filament/spools?awaiting_home=true`);
+ * - the spools core offers for a dry box that just emptied (#11554,
+ *   `GET /api/v1/filament/spool-offers`). Such an offer stands in for that spool's own dry box
+ *   question, and an offer for an unknown tray goes on that tray's item, so a spool asks once;
  * - the spools a native print run waits for, to be loaded into its printer (#8683,
  *   `GET /api/v1/filament/spools?awaited=true`), and the tray colours one waits for, where the
  *   tray it chose lost its planned material and colour (#8841, `GET /api/v1/filament/awaited-trays`);
@@ -49,7 +54,8 @@ export type NeedsYouItem =
   | { kind: 'run-grant'; key: string; since?: string; request: FlowRunGrantRequest }
   | { kind: 'trigger-grant'; key: string; since?: string; trigger: FlowTrigger }
   | { kind: 'pairing'; key: string; since?: string; pairing: PairingEntry }
-  | { kind: 'unknown_spool'; key: string; since: string; tray: UnknownSpoolTray }
+  | { kind: 'unknown_spool'; key: string; since: string; tray: UnknownSpoolTray; offer?: SlotOffer }
+  | { kind: 'spool-offer'; key: string; since: string; offer: BoxOffer }
   | { kind: 'home-return'; key: string; since?: string; spool: Spool }
   | { kind: 'spool-wait'; key: string; since?: string; spool: Spool; tray?: undefined }
   | { kind: 'spool-wait'; key: string; since?: string; tray: AwaitedTray; spool?: undefined }
@@ -79,7 +85,14 @@ export function needsYouItems(
   tasks: readonly TaskQuestion[] = [],
   meshChecks: readonly RenderCheck[] = [],
   labels: readonly LabelCondition[] = [],
+  offers: readonly SpoolOffer[] = [],
 ): NeedsYouItem[] {
+  const slotOffers = new Map(offers.flatMap((offer) => (offer.kind === 'slot' ? [[offer.tray.id, offer] as const] : [])))
+  // A spool with a shown offer asks nothing else: a slot's offer shows only with its tray.
+  const offered = new Set([
+    ...offers.filter((offer) => offer.kind === 'box').map((offer) => offer.spool.id),
+    ...unknown.flatMap((tray) => slotOffers.get(tray.id)?.spool.id ?? []),
+  ])
   const items: NeedsYouItem[] = [
     ...waiting.map((entry, i): NeedsYouItem => ({
       kind: 'agent',
@@ -101,8 +114,14 @@ export function needsYouItems(
       }),
     ),
     ...pairings.map((pairing): NeedsYouItem => ({ kind: 'pairing', key: `pairing:${pairing.id}`, pairing })),
-    ...unknown.map((tray): NeedsYouItem => ({ kind: 'unknown_spool', key: `unknown_spool:${tray.id}`, since: tray.first_seen_at, tray })),
-    ...homes.map(
+    ...unknown.map((tray): NeedsYouItem => {
+      const offer = slotOffers.get(tray.id)
+      return { kind: 'unknown_spool', key: `unknown_spool:${tray.id}`, since: tray.first_seen_at, tray, ...(offer ? { offer } : {}) }
+    }),
+    ...offers.flatMap((offer): NeedsYouItem[] =>
+      offer.kind === 'box' ? [{ kind: 'spool-offer', key: `spool-offer:${offer.id}`, since: offer.came_out_at, offer }] : [],
+    ),
+    ...homes.filter((spool) => !offered.has(spool.id)).map(
       (spool): NeedsYouItem => ({ kind: 'home-return', key: `home-return:${spool.id}`, ...(spool.home_asked_at ? { since: spool.home_asked_at } : {}), spool }),
     ),
     ...awaited.map(
@@ -156,6 +175,8 @@ export function needsYouNotices(items: readonly NeedsYouItem[], stills?: Readonl
       out.push({ id: item.key, sessionId: null, reason: 'pairing', message: `${item.pairing.label} asks to use a ScadBuddy tab`, href: NEEDS_YOU_PATH })
     } else if (item.kind === 'unknown_spool') {
       out.push({ id: item.key, sessionId: null, reason: 'unknown_spool', message: unknownSpoolTitle(item.tray), href: NEEDS_YOU_PATH })
+    } else if (item.kind === 'spool-offer') {
+      out.push({ id: item.key, sessionId: null, reason: 'spool_offer', message: boxOfferTitle(item.offer), href: NEEDS_YOU_PATH })
     } else if (item.kind === 'home-return') {
       out.push({ id: item.key, sessionId: null, reason: 'home_return', message: homeReturnTitle(item.spool), href: NEEDS_YOU_PATH })
     } else if (item.kind === 'spool-wait') {
@@ -198,6 +219,8 @@ export interface NeedsYou {
   answerSpool?: (tray: UnknownSpoolTray, onResolved?: () => void) => void
   /** Opens the dialog that asks which spool goes into a spool's home dry box (`useHomeReturnDialog`, #7167); absent where there is none. */
   answerHome?: (spool: Spool, onDone?: () => void) => void
+  /** Opens the same dialog on an offer's box, with its spool filled in (#11554); absent where there is none. */
+  answerOffer?: (offer: BoxOffer) => void
   /** Opens the dialog of an output's mesh check findings (`useMeshCheckDialog`, #10216); absent where there is none. */
   showMeshCheck?: (check: RenderCheck) => void
 }
@@ -209,6 +232,7 @@ function toastTitle(item: NeedsYouItem): string {
   if (item.kind === 'run-grant' || item.kind === 'trigger-grant') return noticeTitle('grant')
   if (item.kind === 'pairing') return noticeTitle('pairing')
   if (item.kind === 'unknown_spool') return noticeTitle('unknown_spool')
+  if (item.kind === 'spool-offer') return noticeTitle('spool_offer')
   if (item.kind === 'home-return') return noticeTitle('home_return')
   if (item.kind === 'spool-wait') return noticeTitle('spool_wait')
   if (item.kind === 'task') return noticeTitle('task')
@@ -229,6 +253,8 @@ function toastDetail(item: NeedsYouItem): string {
       return item.pairing.label
     case 'unknown_spool':
       return `${item.tray.printer_name} ${item.tray.slot}`
+    case 'spool-offer':
+      return boxOfferTitle(item.offer)
     case 'home-return':
       return homeReturnTitle(item.spool)
     case 'spool-wait':
@@ -254,6 +280,7 @@ export type NeedsYouSource =
   | 'pairings'
   | 'filament'
   | 'homes'
+  | 'spool-offers'
   | 'awaited'
   | 'awaited-trays'
   | 'tasks'
@@ -273,6 +300,8 @@ export const sourceOf = (item: NeedsYouItem): NeedsYouSource =>
         ? 'pairings'
         : item.kind === 'unknown_spool'
           ? 'filament'
+          : item.kind === 'spool-offer'
+            ? 'spool-offers'
           : item.kind === 'home-return'
             ? 'homes'
             : item.kind === 'spool-wait'

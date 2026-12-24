@@ -194,7 +194,8 @@ export function SwapPage() {
   async function send(next: Move, archives?: string, said?: string) {
     setPhase({ kind: 'sending' })
     setNotice(said ?? null)
-    const code = spoolCode(heldOf(chainRef.current, next.spoolId) ?? { number: 0 })
+    const held = heldOf(chainRef.current, next.spoolId)
+    const code = spoolCode(held ?? { number: 0 })
     try {
       const moved = await moveSpool(
         next.spoolId,
@@ -211,7 +212,7 @@ export function SwapPage() {
         `Moved ${code}`,
         [
           ...(archives && next.expectedOccupantId ? [{ kind: 'archive' as const, spoolId: next.expectedOccupantId }] : []),
-          { kind: 'move', spoolId: next.spoolId, from, to: next.target },
+          { kind: 'move', spoolId: next.spoolId, from, to: next.target, ...(held ? { home: held.home_location_id ?? null } : {}) },
         ],
         (whole) => note(whole ? [spool, 'is back in', from === null ? 'no place' : { kind: 'location', id: from, label: placeName(from) }] : [spool, 'did not go back: the undo stopped']),
       )

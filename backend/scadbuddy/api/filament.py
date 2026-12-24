@@ -3622,7 +3622,9 @@ MOVE_STALE = "move_stale"
         "`move_stale`, `location_id` (where it is now, or null) and `archived`, and nothing "
         "is archived or moved (#7168). `reopens` names an unloaded spool whose home-return "
         "prompt opens again, the undo of an answer (#11547): only while it is in no place and "
-        "its home is a dry box. A move that meets a concurrent change "
+        "its home is a dry box. `restores_home`, read only when the body sends it, is the "
+        "home the spool had before the move that this one undoes (`null`: none), since a dry "
+        "box it went into became its home. A move that meets a concurrent change "
         "to the same spools (a tag bind) is a 409 with `code` `move_conflict`: nothing is "
         "written, and the caller may try again."
     ),
@@ -3642,6 +3644,8 @@ async def move_spool(
             expected_location_id=body.expected_location_id,
             check_location="expected_location_id" in body.model_fields_set,
             reopens=body.reopens,
+            restores_home=body.restores_home,
+            set_home="restores_home" in body.model_fields_set,
             actor=actor(caller),
         )
     except LookupError as exc:

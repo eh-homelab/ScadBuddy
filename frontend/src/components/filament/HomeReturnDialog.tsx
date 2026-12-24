@@ -2,9 +2,11 @@ import { ArrowDownToLineIcon, PackageIcon, PackageOpenIcon } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ApiError } from '../../api/client'
 import { archiveSpool, getLocation, getSpool, listSpoolEvents, moveSpool, type LocationDetail, type Spool } from '../../api/filament'
+import { dismissSpoolOffer, type BoxOffer } from '../../api/spoolOffers'
 import { problemCode } from '../../api/unknownTrays'
 import { NotTakenOutError, likelyTrays, recommendedTray, takeOut, type BoxAnswer } from '../../lib/boxSpool'
 import { homeReturnTitle, spoolCode } from '../../lib/homeReturns'
+import { boxOfferReason } from '../../lib/spoolOffers'
 import type { DoneStep } from '../../lib/undo'
 import { useUnknownSpools } from '../../lib/unknownSpools'
 import { nfcSupport } from '../../lib/webNfc'
@@ -12,7 +14,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { cn } from '@/lib/utils'
 import { BoxSpoolQuestion } from './BoxSpoolQuestion'
-import { IdentifySpool } from './IdentifySpool'
+import { IdentifySpool, type Pinned } from './IdentifySpool'
 import { RgbaSwatch } from './RgbaSwatch'
 import { UnknownSpoolDialog } from './UnknownSpoolDialog'
 
@@ -47,18 +49,26 @@ async function cameFrom(spoolId: string): Promise<string | null> {
  * "Leave the box empty" names no spool: a spool in the box's record is asked about all the same,
  * and the unloaded spool answers its own prompt with a move to no place.
  *
+ * #11554: with `offer`, core matched this spool with a box that another spool just left for the
+ * AMS. The window asks about that box, says why, and starts with the spool filled in; the person
+ * can name another. Only a box that is the spool's own home answers its prompt. When the box is
+ * left empty, the offer is dismissed, and the question about the spool's own box stays.
+ *
  * The move into the box names the unloaded spool in `answers`, which clears its prompt. A failure
  * reads the box again and shows it, since a step before may have gone through. The form is mounted
  * with the dialog's content, so each opening starts afresh.
  */
 export function HomeReturnDialog({
   spool,
+  offer,
   open,
   onOpenChange,
   onDone,
 }: {
   /** The unloaded spool, waiting for its home answer. */
   spool: Spool
+  /** The box core offers for `spool` in place of its home (#11554). */
+  offer?: BoxOffer | undefined
   open: boolean
   onOpenChange: (open: boolean) => void
   /** The prompt is answered; `done` says what happened ("Put S-11 in Dry box 2"), and `steps` what to undo. */
@@ -67,8 +77,9 @@ export function HomeReturnDialog({
   const [busy, setBusy] = useState(false)
   return (
     <Dialog open={open} onOpenChange={(next) => !busy && onOpenChange(next)}>
-      <DialogContent className="max-h-[92dvh] overflow-y-auto pb-0 sm:max-w-lg">
-        <HomeReturnForm spool={spool} busy={busy} setBusy={setBusy} onOpenChange={onOpenChange} onDone={onDone} />
+      {/* Wider with an offer: `IdentifySpool` sets its suggestion beside the ways from `lg` up. */}
+      <DialogContent className={cn('max-h-[92dvh] overflow-y-auto pb-0 sm:max-w-lg', offer && 'lg:max-w-4xl')}>
+        <HomeReturnForm spool={spool} offer={offer} busy={busy} setBusy={setBusy} onOpenChange={onOpenChange} onDone={onDone} />
       </DialogContent>
     </Dialog>
   )
@@ -76,22 +87,28 @@ export function HomeReturnDialog({
 
 function HomeReturnForm({
   spool,
+  offer,
   busy,
   setBusy,
   onOpenChange,
   onDone,
 }: {
   spool: Spool
+  offer?: BoxOffer | undefined
   busy: boolean
   setBusy: (busy: boolean) => void
   onOpenChange: (open: boolean) => void
   onDone: (done: string, steps: DoneStep[]) => void
 }) {
-  const home = spool.home_location_id ?? null
+  const home = offer?.box.id ?? spool.home_location_id ?? null
+  /** The box is the spool's own home, so a move there answers its prompt (the server refuses `answers` for another box). */
+  const answers = spool.home_location_id === home ? spool.id : undefined
   const [box, setBox] = useState<LocationDetail | null>(null)
   const [from, setFrom] = useState<string | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
-  const [chosen, setChosen] = useState<Spool | null>(null)
+  const [chosen, setChosen] = useState<Spool | null>(offer ? spool : null)
+  /** The chosen spool is the offer's suggestion, which `IdentifySpool` shows as picked. */
+  const suggested = useRef(offer !== undefined)
   /** "Leave the box empty": no spool goes in. */
   const [nothing, setNothing] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -118,7 +135,8 @@ function HomeReturnForm({
         if (alive) setLoadError(`The dry box could not be read: ${reasonOf(cause)}`)
       },
     )
-    // The title still reads without it.
+    // The title still reads without it; an offer says it itself.
+    if (offer) return () => void (alive = false)
     cameFrom(spool.id).then(
       (where) => {
         if (alive) setFrom(where)
@@ -128,7 +146,7 @@ function HomeReturnForm({
     return () => {
       alive = false
     }
-  }, [home, spool.id])
+  }, [home, spool.id, offer])
 
   // A dry box holds one spool at most.
   // `LocationDetail.spools` lists only the unarchived spools in the box itself, not in places under it.
@@ -142,10 +160,47 @@ function HomeReturnForm({
   const title = box ? `Which spool goes into ${box.name}?` : homeReturnTitle(spool)
 
   const identified = useCallback((next: Spool | null) => {
+    // A null takes away only a spool the ways named, never the suggestion.
+    if (next === null && suggested.current) return
+    suggested.current = false
     setChosen(next)
     if (next) setNothing(false)
     setError(null)
   }, [])
+
+  const pinned = useMemo(
+    (): Pinned | undefined =>
+      offer && {
+        label: 'Suggested',
+        picked: spool.id,
+        spools: [
+          {
+            id: spool.id,
+            code,
+            rgba: spool.effective?.rgba ?? null,
+            colourName: spool.effective?.colour_name ?? null,
+            material: spool.names?.material ?? null,
+            gramsLeft: spool.grams_left ?? null,
+            labelWeightG: spool.effective?.label_weight_g ?? spool.label_weight_g ?? null,
+            placeName: spool.names?.location ?? null,
+          },
+        ],
+        onPick: () => {
+          suggested.current = true
+          setChosen(spool)
+          setNothing(false)
+          setError(null)
+        },
+      },
+    [offer, spool, code],
+  )
+
+  /** The box gets no spool: the spool's own prompt is answered, or the offer is dismissed. */
+  async function leaveEmpty() {
+    // The unloaded spool answers its own prompt. One that went into a place meanwhile is refused, not taken out of it.
+    if (answers) await moveSpool(spool.id, null, { ifOccupied: 'refuse', answers, expectedLocationId: null })
+    if (offer) await dismissSpoolOffer(offer.id)
+  }
 
   /** Reads the box again after a failure, and says what stands now. */
   async function reread(place: LocationDetail, say: (now: LocationDetail) => string) {
@@ -164,15 +219,18 @@ function HomeReturnForm({
     setError(null)
     /** The box's spool left the box, so the box is another one than the person saw. */
     let out = false
-    // The prompt opens again last, once the unloaded spool is in no place.
-    const finish = (done: string) => onDone(done, [{ kind: 'answer', spoolId: spool.id }, ...steps.current])
+    // The prompt opens again last, once the unloaded spool is in no place. An offer's box that is not the spool's home
+    // closes that prompt only when the spool itself goes in. A dismissed offer does not come back.
+    const closes = spool.home_asked_at != null && (answers !== undefined || chosen?.id === spool.id)
+    const finish = (done: string) => onDone(done, [...(closes ? [{ kind: 'answer' as const, spoolId: spool.id }] : []), ...steps.current])
     try {
       if (other && settled?.kind === 'tray') {
         setLinking(await getSpool(other.id))
         return
       }
       if (other && settled?.kind === 'still') {
-        await moveSpool(other.id, box.id, { ifOccupied: 'refuse', answers: spool.id, expectedLocationId: box.id })
+        if (answers) await moveSpool(other.id, box.id, { ifOccupied: 'refuse', answers, expectedLocationId: box.id })
+        if (offer) await dismissSpoolOffer(offer.id)
         finish(`${other.code} stays in ${box.name}`)
         return
       }
@@ -188,18 +246,17 @@ function HomeReturnForm({
           steps.current.push({ kind: 'archive', spoolId: other.id })
           out = true
         }
-        // The unloaded spool answers its own prompt. One that went into a place meanwhile is refused, not taken out of it.
-        await moveSpool(spool.id, null, { ifOccupied: 'refuse', answers: spool.id, expectedLocationId: null })
+        await leaveEmpty()
         finish(`${box.name} is empty`)
         return
       }
       // A replace names the box's spool the person saw: another one there by now is a 409, not archived.
       const replaces = other && settled?.kind === 'used_up'
-      await moveSpool(chosen.id, box.id, replaces ? { ifOccupied: 'replace', answers: spool.id, expectedOccupantId: other.id } : { ifOccupied: 'refuse', answers: spool.id })
+      await moveSpool(chosen.id, box.id, { ...(answers ? { answers } : {}), ...(replaces ? { ifOccupied: 'replace', expectedOccupantId: other.id } : { ifOccupied: 'refuse' }) })
       if (replaces) steps.current.push({ kind: 'archive', spoolId: other.id })
       // A swap took it out of its place already.
       const from = steps.current.some((step) => step.kind === 'move' && step.spoolId === chosen.id) ? null : (chosen.location_id ?? null)
-      if (from !== box.id) steps.current.push({ kind: 'move', spoolId: chosen.id, from, to: box.id })
+      if (from !== box.id) steps.current.push({ kind: 'move', spoolId: chosen.id, from, to: box.id, home: chosen.home_location_id ?? null })
       finish(`Put ${spoolCode(chosen)} in ${box.name}`)
     } catch (cause) {
       if (cause instanceof NotTakenOutError) await reread(box, () => cause.message)
@@ -220,8 +277,8 @@ function HomeReturnForm({
       <DialogHeader>
         <DialogTitle className="text-balance">{title}</DialogTitle>
         <DialogDescription>
-          {code} came out of {from ?? 'its tray'}
-          {box ? `, and ${box.name} is its home` : ''}. Name the spool you put in the box, not one you load into the printer: scan its tag, read its label, or pick it from the list.
+          {offer ? `${boxOfferReason(offer)} So ${code} is filled in; name another if that is wrong. ` : `${code} came out of ${from ?? 'its tray'}${box ? `, and ${box.name} is its home` : ''}. `}
+          Name the spool you put in the box, not one you load into the printer: scan its tag, read its label, or pick it from the list.
         </DialogDescription>
       </DialogHeader>
       <div className="flex flex-col gap-4">
@@ -247,7 +304,7 @@ function HomeReturnForm({
           </p>
         )}
         {/* A new picker when the box is left empty: the spool named before is no longer the one. */}
-        <IdentifySpool key={pickers} nfc={nfc} onIdentified={identified} />
+        <IdentifySpool key={pickers} nfc={nfc} onIdentified={identified} {...(pinned ? { pinned: pickers === 0 ? pinned : { ...pinned, picked: undefined } } : {})} />
         {box && (
           <Button
             type="button"
@@ -256,6 +313,7 @@ function HomeReturnForm({
             className="self-start aria-pressed:bg-muted"
             onClick={() => {
               setNothing(!nothing)
+              suggested.current = false
               setChosen(null)
               setPickers((now) => now + 1)
               setError(null)

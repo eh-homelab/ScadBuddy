@@ -466,9 +466,10 @@ export const acceptInsertWeight = (spoolId: string, readingG: number, newEmptyWe
  * `not_its_home` when its home is not `locationId`). `expectedOccupantId` is the box's spool the
  * person saw: a replace finds another there and is a 409 `box_full` naming it, archiving nothing.
  * `reopens` (#11547) is the undo of an answer: that unloaded spool's prompt opens again.
+ * `restoresHome` (#11547) is the home the spool had (null: none) before the move this one undoes.
  */
 /** A replace names the box's spool it expects; without it the server answers 422 `expected_occupant_required` (#7167). */
-type MoveOptions = { answers?: string; expectedLocationId?: string | null; reopens?: string } & ({ ifOccupied?: 'refuse'; expectedOccupantId?: string } | { ifOccupied: 'replace'; expectedOccupantId: string })
+type MoveOptions = { answers?: string; expectedLocationId?: string | null; reopens?: string; restoresHome?: string | null } & ({ ifOccupied?: 'refuse'; expectedOccupantId?: string } | { ifOccupied: 'replace'; expectedOccupantId: string })
 
 export const moveSpool = (id: string, locationId: string | null, options: MoveOptions = {}) =>
   request<Spool>(
@@ -480,6 +481,7 @@ export const moveSpool = (id: string, locationId: string | null, options: MoveOp
       ...(options.expectedOccupantId ? { expected_occupant_id: options.expectedOccupantId } : {}),
       ...(options.expectedLocationId !== undefined ? { expected_location_id: options.expectedLocationId } : {}),
       ...(options.reopens ? { reopens: options.reopens } : {}),
+      ...(options.restoresHome !== undefined ? { restores_home: options.restoresHome } : {}),
     }),
   )
 

@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import type { MachineLogin, PoolLogin } from '../../api/fleetMachineLogins'
-import { choiceProblem, limitNote, lockSet, loginsInUse, loginText, otherUsers, sameSet, whyNot } from './machineLogin'
+import { accountText, choiceProblem, headingText, isElsewhere, limitNote, lockSet, loginsInUse, loginText, otherUsers, sameSet, whyNot } from './machineLogin'
 
 const login = (id: string, over: Partial<PoolLogin> = {}): PoolLogin => ({
   id,
   name: `Login ${id}`,
   kind: 'claude_login',
   last4: `000${id}`,
+  email: null,
   subscription_type: null,
   state: 'ready',
   recovers_at: null,
@@ -42,6 +43,16 @@ describe('a machine’s login', () => {
     expect(loginsInUse(machine('a', ['1', '1', 'gone']), [login('1')])).toEqual([login('1'), undefined])
   })
 
+  it('says whose account a login is', () => {
+    expect(accountText(login('1', { email: 'ada@example.com', subscription_type: 'team' }))).toBe('ada@example.com · Team')
+    expect(accountText(login('1', { email: 'ada@example.com' }))).toBe('ada@example.com')
+    expect(accountText(login('1', { subscription_type: 'max' }))).toBe('Max')
+    expect(accountText(login('1'))).toBeNull()
+    expect(headingText(login('1', { email: 'ada@example.com', subscription_type: 'team' }))).toBe('ada@example.com · Team')
+    expect(headingText(login('1', { subscription_type: 'max' }))).toBe('Login 1 …0001 · Max')
+    expect(headingText(login('1'))).toBe('Login 1 …0001')
+  })
+
   it('names the other machines on a login', () => {
     const a = machine('a', ['1'])
     expect(otherUsers('1', a, [a, machine('b', ['2', '1']), machine('c', ['2'])])).toEqual(['host-b'])
@@ -49,14 +60,11 @@ describe('a machine’s login', () => {
 
   it('says why a login cannot be chosen', () => {
     const a = machine('a', [])
-    const all = [a, machine('b', [])]
-    expect(whyNot(login('1'), a, all)).toBeNull()
-    expect(whyNot(login('1', { only_machine_id: 'a' }), a, all)).toBeNull()
-    expect(whyNot(login('1', { only_machine_id: 'b' }), a, all)).toMatch(/^Only host-b uses it/)
-    expect(whyNot(login('1', { only_machine_id: 'z' }), a, all)).toMatch(/another machine/)
-    expect(whyNot(login('1', { state: 'disabled' }), a, all)).toBe('Disabled in Settings')
-    expect(whyNot(login('1', { state: 'cooling_down' }), a, all)).toBe('At its usage limit')
-    expect(whyNot(login('1', { state: 'sealed' }), a, all)).toBe('ScadBuddy cannot read it')
+    expect([null, 'a', 'b'].map((id) => isElsewhere(login('1', { only_machine_id: id }), a))).toEqual([false, false, true])
+    expect(whyNot(login('1'))).toBeNull()
+    expect(whyNot(login('1', { state: 'disabled' }))).toBe('Disabled in Settings')
+    expect(whyNot(login('1', { state: 'cooling_down' }))).toBe('At its usage limit')
+    expect(whyNot(login('1', { state: 'sealed' }))).toBe('ScadBuddy cannot read it')
   })
 
   it('says what a limit means for a locked machine', () => {

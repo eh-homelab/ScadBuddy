@@ -215,6 +215,11 @@ def test_the_box_stays_empty_and_the_prompt_opens_again(client: TestClient) -> N
     assert client.post(move, json={"location_id": None, "reopens": asked["id"]}).is_success
     waiting = client.get(SPOOLS, params={"awaiting_home": "true"}).json()
     assert [s["id"] for s in waiting] == [asked["id"]]
+    # The home changes only when the body names one, null for none.
+    client.post(move, json={"location_id": None})
+    assert client.get(f"{SPOOLS}/{asked['id']}").json()["home_location_id"] == box["id"]
+    client.post(move, json={"location_id": None, "restores_home": None})
+    assert client.get(f"{SPOOLS}/{asked['id']}").json()["home_location_id"] is None
 
 
 def test_an_archive_is_undone_once(client: TestClient) -> None:
