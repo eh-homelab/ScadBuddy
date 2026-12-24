@@ -105,6 +105,12 @@ func TestACopyNamesTheNewSessionAndTakesOneThatAProgramRuns(t *testing.T) {
 	}
 	expect(t, l.count(`SELECT count(*) FROM ai_audit WHERE action = 'fleet.tmux-copy' AND detail LIKE '%as session ' || $1`, id), 1)
 	expect(t, ask(l.cookie, s).body["reason"], "copy-waiting")
+	// It holds back an adopt and a restart of the same session too.
+	cli := uuid()
+	l.liveOn(cli)
+	expect(t, ask(l.cookie, cli).status, 200)
+	expect(t, l.adopt(l.cookie, cli).body["reason"], "adopt-waiting")
+	expect(t, l.restart(l.cookie, cli).body["reason"], "restart-waiting")
 	expect(t, ask(l.cookie, uuid()).body["reason"], "unknown-session")
 	expect(t, ask(l.person(bob), s).body["reason"], "tmux-not-allowed")
 	claimed := l.rotator("POST", "/machines/"+machineID+"/commands/"+asked.body["id"].(string)+"/claim", "", 200)

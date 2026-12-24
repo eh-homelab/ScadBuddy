@@ -1013,7 +1013,7 @@ machine; else only the person whose token registered it, 403 `tmux-not-allowed`)
   on, also at the claim, and the person check. `stop_work` (default false) is the person's word that
   running work may stop; without it fleetd reopens only an idle session. Refused: 404
   `unknown-session`, 422 `session-not-live`, 409 `already-in-tmux`, 422 `no-terminal` (an entrypoint
-  other than `cli`) and 409 `adopt-waiting` (an adopt or a restart of that session still waits). Audit
+  other than `cli`) and 409 `adopt-waiting` (an adopt, a restart or a copy of that session still waits). Audit
   `fleet.tmux-adopt`.
 - `POST /api/v1/fleet/sessions/{session_id}/tmux-restart {machine_id, stop_work?}` (class `person`,
   migration `20261224T1825Z_fleet_tmux_restart.sql`, spec §5c, #11598): fleetd opens the session's

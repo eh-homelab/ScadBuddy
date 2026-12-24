@@ -723,7 +723,7 @@ ended, does fleetd list them
    conversation of its own, so whoever runs the session keeps it.
 3. Reports `done` or `failed` with a reason code (`POST …/commands/{id}/result`): `not-in-tmux`,
    `pane-gone`, `no-tmux`, `name-taken`, `tmux-failed`, `session-not-live`, `outside-home`,
-   `no-claude` or `tmux-off`; for a restart also `no-conversation`, `already-running` or `background-session`; for an adopt or a restart also `already-in-tmux`, `no-terminal`, `working`,
+   `no-claude` or `tmux-off`; for a restart also `no-conversation`, `already-running` or `background-session`; for a copy `no-conversation`, `dir-gone` or `not-seen-in-tmux`; for an adopt or a restart also `already-in-tmux`, `no-terminal`, `working`,
    `launch-flags`, `dir-gone`, `end-refused`, `not-ended`, `ended-not-opened` or `not-seen-in-tmux`. A capture's `done` carries the pane's text; a text over
    `CaptureTextMax` (`internal/tmuxcmd`, the bound core takes) keeps only its last whole lines. A report that fails is
    sent again at the next poll, except a capture's, which is dropped so the pane's text is not

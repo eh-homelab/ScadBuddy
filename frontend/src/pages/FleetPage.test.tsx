@@ -1462,6 +1462,20 @@ it('asks before it restarts an ended session that a program ran, and says why on
   expect(await within(region).findByText('Not restarted: its folder is gone', {}, { timeout: 5_000 })).toBeInTheDocument()
 })
 
+it('asks before it stops an ended session that fleetd found running again (#11598)', async () => {
+  setFleetTmux({ spawn: true, send: true })
+  const { user } = renderPage(<FleetPage />)
+  const region = await endedRegion()
+  const restart = await within(region).findByRole('button', { name: `Restart session e1a7c0de on ${LAPTOP.hostname}` })
+  await user.click(restart)
+  await within(region).findByText('Restart: waiting for fleetd')
+  ranTmuxCommand(tmuxCommands()[0]!.id, 'failed', 'working')
+  expect(await within(region).findByText(/^Not restarted: it was working/, {}, { timeout: 5_000 })).toBeInTheDocument()
+  await user.click(restart)
+  await user.click(within(await screen.findByRole('dialog', { name: 'Close e1a7c0de and restart it?' })).getByRole('button', { name: 'Close and restart' }))
+  await waitFor(() => expect(tmuxCommands()[0]).toMatchObject({ kind: 'restart', stop_work: true, state: 'pending' }))
+})
+
 it('offers no restart where the person may not command the machine (#11598)', async () => {
   setFleetTmux({ spawn: true, send: true })
   refuseTmux()

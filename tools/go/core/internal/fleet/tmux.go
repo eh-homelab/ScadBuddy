@@ -477,7 +477,7 @@ func (s *tmuxCommands) send(r *http.Request) (any, error) {
 // without it fleetd reopens only an idle session. It needs the settings of a spawn and of a send,
 // since it starts Claude Code and what follows is typing into it. Refused here: a session already in
 // tmux (409 already-in-tmux), one another program runs with no terminal (422 no-terminal), and one
-// whose adopt still waits for fleetd (409 adopt-waiting). It answers the command.
+// whose adopt, restart or copy still waits for fleetd (409 adopt-waiting). It answers the command.
 func (s *tmuxCommands) adopt(r *http.Request) (any, error) {
 	return s.reopen(r, "adopt", adoptable)
 }
@@ -487,8 +487,8 @@ func (s *tmuxCommands) adopt(r *http.Request) (any, error) {
 // tmux pane, is ended first, as an adopt does, with {stop_work} as an adopt's. It needs an adopt's
 // settings. Refused here: a session another program runs (422 no-terminal), a background one, whose
 // daemon runs it (422 background-session: an adopt opens it), one that is live on another machine
-// (409 live-elsewhere: two processes would write one conversation), and one whose adopt or restart
-// still waits (409 restart-waiting). It answers the command.
+// (409 live-elsewhere: two processes would write one conversation), and one whose adopt, restart
+// or copy still waits (409 restart-waiting). It answers the command.
 func (s *tmuxCommands) restart(r *http.Request) (any, error) {
 	return s.reopen(r, "restart", restartable)
 }
@@ -585,7 +585,7 @@ func adoptable(ctx context.Context, tx pgx.Tx, session, machine string) error {
 		return httpx.WithReason(http.StatusUnprocessableEntity,
 			"another program runs that session with no terminal, so there is none to bring into tmux", "no-terminal")
 	case waits:
-		return httpx.WithReason(http.StatusConflict, "that session's adopt or restart still waits for fleetd", "adopt-waiting")
+		return httpx.WithReason(http.StatusConflict, "that session's adopt, restart or copy still waits for fleetd", "adopt-waiting")
 	}
 	return nil
 }
@@ -596,7 +596,7 @@ const reopenWaits = `EXISTS (SELECT 1 FROM fleet_machine_commands c WHERE c.kind
 				AND c.requested_at >= now() - $3::interval)`
 
 // restartable is nil when session has a row on machine that ended, or a live one Claude Code's own
-// command line runs in the foreground; it runs on no other machine; and no adopt or restart of it waits.
+// command line runs in the foreground; it runs on no other machine; and no adopt, restart or copy of it waits.
 func restartable(ctx context.Context, tx pgx.Tx, session, machine string) error {
 	var (
 		live, elsewhere, waits bool
@@ -623,7 +623,7 @@ func restartable(ctx context.Context, tx pgx.Tx, session, machine string) error 
 	case elsewhere:
 		return httpx.WithReason(http.StatusConflict, "that session runs on another machine", "live-elsewhere")
 	case waits:
-		return httpx.WithReason(http.StatusConflict, "that session's adopt or restart still waits for fleetd", "restart-waiting")
+		return httpx.WithReason(http.StatusConflict, "that session's adopt, restart or copy still waits for fleetd", "restart-waiting")
 	}
 	return nil
 }
