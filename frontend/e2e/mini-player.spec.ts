@@ -130,3 +130,18 @@ test.describe('on a phone, as in a Tesla, whose cameras play MJPEG', () => {
     expect(await page.evaluate('kept.hasAttribute("src")')).toBe(false)
   })
 })
+
+test("Keep on top opens the browser's own window over the video, which the next page leaves open", async ({ page }) => {
+  await page.goto(RECORDING)
+  const player = page.getByTestId('recorded-player')
+  await expect(player).toHaveAttribute('data-state', 'playing')
+  test.skip(!(await page.evaluate('document.pictureInPictureEnabled')), 'this Chromium has no picture in picture')
+  await player.getByRole('button', { name: 'Mini player' }).click()
+  const keep = mini(page).getByRole('button', { name: 'Keep on top' })
+  await keep.click()
+  await expect(keep).toHaveAttribute('aria-pressed', 'true')
+  await go(page, 'Orders')
+  expect(await page.evaluate('document.pictureInPictureElement !== null')).toBe(true)
+  await mini(page).getByRole('button', { name: 'Close the mini player' }).click()
+  await expect.poll(() => page.evaluate('document.pictureInPictureElement === null')).toBe(true)
+})
