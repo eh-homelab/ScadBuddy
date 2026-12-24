@@ -117,6 +117,20 @@ func TestCoreIsToldWhatIsOnlyHere(t *testing.T) {
 	}
 }
 
+// A paste that a swept session and another one used is under the swept one, and not sent: it is held for both.
+func TestASharedPasteOfASweptSessionIsHeldForBoth(t *testing.T) {
+	core, u, at := newUnsentCore(t)
+	u.swept, u.sweptAt = map[string]bool{sessionD: true}, *at
+	paste := in(file(t, t.TempDir(), "paste-cache/a.txt", "p", false, time.Hour), sessionD)
+	paste.Sessions = []string{sessionD, sessionB}
+	pass(t, u, paste)
+	for _, id := range paste.Sessions {
+		if core.kept[id] != (registry.Unsent{SessionID: id, Files: 1, Unsent: 1, Held: 1}) {
+			t.Errorf("core has %v of %s", core.kept[id], id)
+		}
+	}
+}
+
 // What did not change is not written again, after a restart either; core only hears now and then
 // that the counts still hold.
 func TestCoreIsToldOnlyWhatChanged(t *testing.T) {

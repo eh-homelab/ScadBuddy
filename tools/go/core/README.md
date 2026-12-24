@@ -343,9 +343,11 @@ minutes of each other. It runs with the area `unknown-trays` and `SCADBUDDY_TEMP
   again after a wait that doubles, up to `eventrules.MaxBackoff`.
 - **The workflow** `event_rules.window` (`workflow.go`) keeps the events of the rule's window,
   drops one it had by its `seq`, and runs the activity `event_rules.match` after each signal. It
-  ends when no event came for a window's length.
+  ends when no event came for a window's length, after one more look when the last one failed.
 - **The activity** saves the rule's new matches in `event_offers`, writes which offers stand, and
-  publishes `needs_you.changed` of the rule's source when those changed. Without Temporal nothing
+  publishes `needs_you.changed` of the rule's source when those changed. An offer that ends with no
+  event of the rule (it is older than `Keep`) publishes nothing: the list leaves it out, and an open
+  page drops it at its fallback read (`frontend/src/lib/followedRead.ts`). Without Temporal nothing
   new is matched.
 - **A new rule** is an `eventrules.Rule` in `main.go`'s `rules`, a package that gives it, and a
   route that lists its offers (`Offers.List`, `Offers.Dismiss`).
@@ -938,8 +940,8 @@ with it is not set: 404 `unknown-credential`, 409 `login-disabled`, `login-cooli
 `fleet.choose-login`, `fleet.lock-machine` and `fleet.unlock-machine`. `GET
 /api/v1/fleet/machine-logins` (class `person`) answers `{machines, logins}`: each machine's `allowed`,
 `locked`, `lock_to`, last `choice` and what each config dir `holds`, and the pool's fleet logins with their
-`state` (`ready`, `cooling_down`, `disabled`, `sealed`), `recovers_at` and `only_machine_id`, never a
-secret or an email.
+`state` (`ready`, `cooling_down`, `disabled`, `sealed`), `recovers_at`, `only_machine_id`,
+`email` and `subscription_type` (#11585; the agent's credential list answers both too), never a secret.
 
 **A set** (#11548, migration `20261224T1540Z_fleet_machine_login_sets.sql`): `lock_to` names the logins
 that a locked machine still rotates among, at most 100. With none (`[]`) no rotation moves it. A request

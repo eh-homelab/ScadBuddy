@@ -296,6 +296,38 @@ func TestALookThatFailsForAWindowDoesNotStopTheNext(t *testing.T) {
 	}
 }
 
+func TestALookThatFailedIsMadeOnceMoreBeforeTheEnd(t *testing.T) {
+	for name, stays := range map[string]bool{"it works again": false, "it still fails": true} {
+		t.Run(name, func(t *testing.T) {
+			tries, ended := 0, false
+			env := new(testsuite.WorkflowTestSuite).NewTestWorkflowEnvironment()
+			env.SetTestTimeout(time.Minute)
+			start := env.Now()
+			env.RegisterWorkflowWithOptions(Window, workflow.RegisterOptions{Name: WindowWorkflow})
+			env.RegisterActivityWithOptions(func(_ context.Context, in MatchInput) (MatchResult, error) {
+				tries++
+				// The first look is given up after a window; the last one begins a window later.
+				if !stays && env.Now().Sub(start) >= 15*time.Minute {
+					ended = slices.Equal(seqs(in.Events), []int64{1})
+					return MatchResult{}, nil
+				}
+				return MatchResult{}, errors.New("the database is out of reach")
+			}, activity.RegisterOptions{Name: MatchActivity})
+			env.RegisterDelayedCallback(func() { env.SignalWorkflow(EventsSignal, []Event{door(1, "front", noon)}) }, 0)
+			env.ExecuteWorkflow(WindowWorkflow, WindowInput{Rule: "bell", Window: 10 * time.Minute})
+			if !env.IsWorkflowCompleted() || env.GetWorkflowError() != nil {
+				t.Fatalf("it ended with %v", env.GetWorkflowError())
+			}
+			if ended == stays {
+				t.Errorf("after %d tries the last look had the event: %v", tries, ended)
+			}
+			if ran := env.Now().Sub(start); ran > 31*time.Minute {
+				t.Errorf("it ran %v, want one more look at most", ran)
+			}
+		})
+	}
+}
+
 func TestARunHandsItsNextOneWhatItHolds(t *testing.T) {
 	var suite testsuite.WorkflowTestSuite
 	env := suite.NewTestWorkflowEnvironment()

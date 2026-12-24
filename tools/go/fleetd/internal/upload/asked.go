@@ -237,7 +237,7 @@ func (u *Uploader) answerAsked(ctx context.Context, files []discover.File) bool 
 		return false
 	}
 	waits := false
-	counts := u.counts(files, func(id string) bool { return u.asked[id] != nil })
+	counts := u.counts(files, func(id string) bool { _, ok := u.asked[id]; return ok })
 	for id, p := range u.asked {
 		if !u.fullAt.After(p.since) || u.stale[id] {
 			waits = true

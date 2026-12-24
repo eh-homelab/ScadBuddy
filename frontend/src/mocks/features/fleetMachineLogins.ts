@@ -18,7 +18,8 @@ const login = (id: string, name: string, last4: string, over: Partial<PoolLogin>
   name,
   kind: 'claude_login',
   last4,
-  subscription_type: 'max',
+  email: null,
+  subscription_type: null,
   state: 'ready',
   recovers_at: null,
   only_machine_id: null,
@@ -44,8 +45,8 @@ let changes: { machineId: string; body: unknown }[] = []
 
 export function reset() {
   logins = [
-    login('c1', 'Work', '9f2c'),
-    login('c2', 'Spare', '07ab'),
+    login('c1', 'Work', '9f2c', { email: 'ada@example.com', subscription_type: 'max' }),
+    login('c2', 'Spare', '07ab', { email: 'ada@example.com', subscription_type: 'team' }),
     login('c3', 'Weekend', '51de'),
     login('c4', 'Team', 'b0b0', { state: 'cooling_down', recovers_at: inTwoHours() }),
     login('c5', 'Old', 'dead', { state: 'disabled' }),
@@ -70,6 +71,12 @@ export function setMachineLoginsAbsent() {
 export function refuseMachineLogins() {
   refuse = true
   machines = machines.map((known) => ({ ...known, allowed: false }))
+}
+
+/** Every login was captured on the builder, so the laptop can use none. */
+export function captureLoginsOnBuilder() {
+  logins = logins.map((known) => ({ ...known, only_machine_id: BUILDER.id }))
+  machines = machines.map((known) => (known.machine_id === LAPTOP.id ? { ...known, holds: [] } : known))
 }
 
 export function limitLogin(id: string) {

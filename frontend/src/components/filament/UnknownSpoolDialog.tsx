@@ -2,10 +2,12 @@ import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState } 
 import { Link } from 'react-router'
 import { ApiError } from '../../api/client'
 import { listCatalog, type Spool } from '../../api/filament'
+import type { SlotOffer } from '../../api/spoolOffers'
 import { dismissUnknownTray, problemCode, resolveUnknownTray, routeMissing, type UnknownSpoolCandidate, type UnknownSpoolTray, type UnknownTrayResolved } from '../../api/unknownTrays'
 import { filamentLinks } from '../../lib/filamentLinks'
 import { spoolCode } from '../../lib/homeReturns'
 import { NeedsYouContext } from '../../lib/needsYou'
+import { slotOfferReason } from '../../lib/spoolOffers'
 import { restoreSpool } from '../../lib/spoolRestore'
 import { NO_MATERIAL, prefillReading, unknownSpoolTitle } from '../../lib/unknownSpools'
 import type { nfcSupport } from '../../lib/webNfc'
@@ -49,6 +51,23 @@ const pinnedOf = (one: UnknownSpoolCandidate): PinnedSpool => ({
   placeName: one.place_name,
 })
 
+/** #11554: the spool core offers for the tray, whole, as the dialog fills it in. */
+export interface OfferedForTray {
+  offer: SlotOffer
+  spool: Spool
+}
+
+const pinnedSpool = (spool: Spool): PinnedSpool => ({
+  id: spool.id,
+  code: spoolCode(spool),
+  rgba: spool.effective?.rgba ?? null,
+  colourName: spool.effective?.colour_name ?? null,
+  material: spool.names?.material ?? null,
+  gramsLeft: spool.grams_left ?? null,
+  labelWeightG: spool.effective?.label_weight_g ?? spool.label_weight_g ?? null,
+  placeName: spool.names?.location ?? null,
+})
+
 /** The spool the person chose: a suggested candidate, or the one `IdentifySpool` names. */
 interface Target {
   spoolId: string
@@ -79,6 +98,10 @@ interface Target {
  *
  * #11547: with `named`, the caller already knows the spool (the dry box window: "S-9 is in this
  * slot"), so the dialog shows no picker and asks only for the weight, filled in from its record.
+ *
+ * #11554: with `offered`, core matched the tray with a spool that came out of a slot shortly
+ * before. It is the first suggestion and picked at first, with its weight filled in from its
+ * record, and the dialog says why. The person can pick or name another.
  */
 export function UnknownSpoolDialog({
   tray,
@@ -88,6 +111,7 @@ export function UnknownSpoolDialog({
   onResolved,
   nfc,
   named,
+  offered,
 }: {
   /** The tray as it was listed when the person opened the dialog; the dialog keeps that copy (see the form). */
   tray: UnknownSpoolTray
@@ -100,12 +124,14 @@ export function UnknownSpoolDialog({
   nfc?: ReturnType<typeof nfcSupport>
   /** The spool the person already named for this tray; the dialog offers no other. */
   named?: Spool
+  /** The spool core offers for this tray (#11554). */
+  offered?: OfferedForTray | undefined
 }) {
   const [busy, setBusy] = useState(false)
   return (
     <Dialog open={open} onOpenChange={(next) => !busy && onOpenChange(next)}>
       <DialogContent className="max-h-[92dvh] overflow-y-auto pb-0 sm:max-w-xl lg:max-w-4xl xl:max-w-6xl">
-        <UnknownSpoolForm tray={tray} gone={gone} busy={busy} setBusy={setBusy} onOpenChange={onOpenChange} onResolved={onResolved} nfc={nfc} named={named} />
+        <UnknownSpoolForm tray={tray} gone={gone} busy={busy} setBusy={setBusy} onOpenChange={onOpenChange} onResolved={onResolved} nfc={nfc} named={named} offered={offered} />
       </DialogContent>
     </Dialog>
   )
@@ -120,6 +146,7 @@ function UnknownSpoolForm({
   onResolved,
   nfc,
   named,
+  offered,
 }: {
   tray: UnknownSpoolTray
   gone: boolean
@@ -129,6 +156,7 @@ function UnknownSpoolForm({
   onResolved: (resolved: UnknownTrayResolved) => void
   nfc?: ReturnType<typeof nfcSupport>
   named?: Spool
+  offered?: OfferedForTray | undefined
 }) {
   const ctx = useContext(NeedsYouContext)
   // The tray as it was when the dialog opened. A later poll changes `listed`, but the person
@@ -156,7 +184,7 @@ function UnknownSpoolForm({
 
   // Only state setters, a ref and the kept `tray`, so `IdentifySpool` gets one stable callback.
   const choose = useCallback(
-    (next: Target) => {
+    (next: Target, known?: Spool) => {
       setTarget(next)
       setError(null)
       setNoEmpty(false)
@@ -165,29 +193,15 @@ function UnknownSpoolForm({
       // weight plus the empty spool. With no empty weight known it stays empty.
       setWeight((now) => {
         if (now !== '' && now !== prefilled.current) return now
-        // #11547: a spool the caller named has grams on record, which stand in for a missing percent;
+        // #11547: a spool the caller named or offers has grams on record, which stand in for a missing percent;
         // with no empty weight known the number is the filament alone, as the link then reads it.
-        const onRecord = named?.grams_left != null && next.emptyWeightG !== undefined ? Math.round(named.grams_left) + (next.emptyWeightG ?? 0) : null
+        const onRecord = known?.grams_left != null && next.emptyWeightG !== undefined ? Math.round(known.grams_left) + (next.emptyWeightG ?? 0) : null
         const reading = prefillReading(tray.remain_pct, next.labelWeightG, next.emptyWeightG ?? null) ?? onRecord
         prefilled.current = reading === null ? null : String(reading)
         return prefilled.current ?? ''
       })
     },
-    [tray, named],
-  )
-
-  // The ranked candidates, pinned above the picker; a candidate is never archived.
-  const pinned = useMemo(
-    (): Pinned => ({
-      label: 'Suggested',
-      spools: tray.candidates.map(pinnedOf),
-      onPick: (one) => {
-        picks.current += 1
-        const emptyWeightG = tray.candidates.find((candidate) => candidate.spool_id === one.id)?.empty_weight_g ?? null
-        choose({ spoolId: one.id, code: one.code, labelWeightG: one.labelWeightG, emptyWeightG, archived: false, from: 'suggested' })
-      },
-    }),
-    [tray, choose],
+    [tray],
   )
 
   /**
@@ -208,6 +222,38 @@ function UnknownSpoolForm({
     return weights === null ? undefined : (weights.get(insert) ?? null)
   }, [])
 
+  /** Picks the offered spool, as a suggestion: its weight comes from its record. */
+  const pickOffered = useCallback(
+    (spool: Spool) => {
+      const pick = (picks.current += 1)
+      setTarget(null)
+      void emptyWeightOf(spool).then((emptyWeightG) => {
+        if (pick !== picks.current) return
+        choose({ spoolId: spool.id, code: spoolCode(spool), labelWeightG: pinnedSpool(spool).labelWeightG, emptyWeightG, archived: false, from: 'suggested' }, spool)
+      })
+    },
+    [choose, emptyWeightOf],
+  )
+
+  // The offered spool, then the ranked candidates, pinned above the picker; none is archived.
+  const pinned = useMemo(
+    (): Pinned => ({
+      label: 'Suggested',
+      ...(offered ? { picked: offered.spool.id } : {}),
+      spools: [...(offered ? [pinnedSpool(offered.spool)] : []), ...tray.candidates.filter((one) => one.spool_id !== offered?.spool.id).map(pinnedOf)],
+      onPick: (one) => {
+        if (one.id === offered?.spool.id) return pickOffered(offered.spool)
+        picks.current += 1
+        const emptyWeightG = tray.candidates.find((candidate) => candidate.spool_id === one.id)?.empty_weight_g ?? null
+        choose({ spoolId: one.id, code: one.code, labelWeightG: one.labelWeightG, emptyWeightG, archived: false, from: 'suggested' })
+      },
+    }),
+    [tray, choose, offered, pickOffered],
+  )
+  useEffect(() => {
+    if (offered) pickOffered(offered.spool)
+  }, [offered, pickOffered])
+
   const identified = useCallback(
     (spool: Spool | null) => {
       const pick = (picks.current += 1)
@@ -224,10 +270,10 @@ function UnknownSpoolForm({
           emptyWeightG,
           archived: spool.archived_at != null,
           from: 'other',
-        })
+        }, spool.id === named?.id ? spool : undefined)
       })
     },
-    [choose, emptyWeightOf],
+    [choose, emptyWeightOf, named],
   )
   useEffect(() => {
     if (named) identified(named)
@@ -294,6 +340,8 @@ function UnknownSpoolForm({
   }
 
   const formId = `${ids}-link`
+  /** The spool whose record filled the weight in, while it is the one to link. */
+  const onRecord = [named, offered?.spool].find((one) => one !== undefined && one.id === target?.spoolId)
 
   // No form around the pickers: the code way has a form of its own, and a nested form's submit
   // would reach this one. Only the weight is in the link form; Link spool names it with `form`.
@@ -320,6 +368,7 @@ function UnknownSpoolForm({
         </DialogDescription>
       </DialogHeader>
       <div className="flex min-w-0 flex-col gap-5">
+        {offered && <p className="text-[13px]">{slotOfferReason(offered.offer)} Pick another if that is wrong.</p>}
         {!named && (
           <>
             <ReadTagAgain tray={tray} />
@@ -370,9 +419,9 @@ function UnknownSpoolForm({
           />
           <div id={`${ids}-weight-help`} className="text-[13px] text-muted-foreground">
             <p>The whole spool as it goes into the AMS.</p>
-            {named?.grams_left != null && tray.remain_pct == null && (
+            {onRecord?.grams_left != null && tray.remain_pct == null && (
               <p>
-                {spoolCode(named)} has {Math.round(named.grams_left)} g on record. Weigh it if that is not right.
+                {spoolCode(onRecord)} has {Math.round(onRecord.grams_left)} g on record. Weigh it if that is not right.
               </p>
             )}
             {target && typeof target.emptyWeightG === 'number' && <p>The empty spool weighs {target.emptyWeightG} g; it is taken off the reading.</p>}

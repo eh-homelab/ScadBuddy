@@ -4,7 +4,7 @@ import { ArrowLeftIcon } from 'lucide-react'
 import { ApiError } from '../api/client'
 import { fleetSessionTopic, readSessionFiles, readSessionTouches, type SessionFile, type SessionHost, type TouchesPage } from '../api/fleetSession'
 import { pushState, type ArchiveMark, type ArchivePush } from '../api/fleetArchive'
-import { uploadsState } from '../api/fleetUploads'
+import { isOld, uploadsState } from '../api/fleetUploads'
 import { ArchiveControl } from '../components/fleet/ArchiveControl'
 import { PushNote } from '../components/fleet/PushNote'
 import { RefreshControl } from '../components/fleet/RefreshControl'
@@ -25,7 +25,7 @@ import { useSubscription } from '../lib/realtime'
 export const TOUCHES_RECOUNT_MS = 1_500
 /** How soon the touches are read again while an archived or refreshed session's files are being sent (#11410). */
 export const PUSH_REREAD_MS = 5_000
-/** How soon the touches are read again while the session has files to upload (#11588): fleetd says at most this often what is left. */
+/** How soon the touches are read again while the session has files to upload (#11588): fleetd says at most this often what is left. A machine that stopped saying it is not waited for. */
 export const UPLOADS_REREAD_MS = 15_000
 
 /** The page's tabs. */
@@ -271,7 +271,7 @@ function useTouches(sessionId: string, signal: number) {
   }, [sessionId, signal, recount])
   const counting = (page?.pending_chunks ?? 0) > 0
   const sending = page?.hosts.some((host) => host.push && pushState(host.push) === 'sending') ?? false
-  const waiting = page?.hosts.some((host) => host.uploads && uploadsState(host.uploads) === 'waiting') ?? false
+  const waiting = page?.hosts.some((host) => host.uploads && uploadsState(host.uploads) === 'waiting' && !isOld(host.uploads)) ?? false
   const again = counting ? TOUCHES_RECOUNT_MS : sending ? PUSH_REREAD_MS : waiting ? UPLOADS_REREAD_MS : undefined
   // Each answer sets a new timer while core still counts or files wait or are being sent, a failed one too (#9451).
   useEffect(() => {
