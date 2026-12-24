@@ -1660,14 +1660,20 @@ class FilamentSpoolStore:
             unbound = before.pop() if before and before[-1].kind == "tag_unbound" else None
             if unbound is not None and unbound.data.get("reason") != "archived":
                 unbound = None
-            if last.data.get("non_print_waste_g") and before[-1].kind == ledger.NON_PRINT_WASTE:
+            if (
+                last.data.get("non_print_waste_g")
+                and before
+                and before[-1].kind == ledger.NON_PRINT_WASTE
+            ):
                 undone["waste_g"] = ledger.waste_grams(before[-1])
                 conn.execute("DELETE FROM filament_spool_events WHERE id = %s", (before[-1].id,))
             self._archive(conn, current, False, actor, data=undone)
             if unbound is not None:
                 self._rebind_on(conn, spool_id, unbound.data.get("tag_id"), actor)
-            remove_for_undo_on(conn, spool_id, since=current["archived_at"])
-            ledger.refresh_derived(conn, spool_id)
+            # A spool that the final weighing emptied is still empty, so its item stays.
+            now = ledger.refresh_derived(conn, spool_id)
+            if now is None or now.grams_left is None or now.grams_left > 0:
+                remove_for_undo_on(conn, spool_id, since=current["archived_at"])
             return self._spool(conn, spool_id, defaults, self._clock())
 
     @staticmethod
