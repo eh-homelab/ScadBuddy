@@ -237,35 +237,13 @@ func (u *Uploader) answerAsked(ctx context.Context, files []discover.File) bool 
 		return false
 	}
 	waits := false
-	type count struct{ files, unsent int }
-	counts := map[string]count{}
-	for _, f := range files {
-		if f.Size == 0 {
-			continue // nothing to send
-		}
-		unsent := 0
-		if !u.inCore(f) {
-			unsent = 1
-		}
-		of := f.Sessions
-		if len(of) == 0 {
-			of = []string{f.SessionID}
-		}
-		for _, id := range of {
-			if _, ok := u.asked[id]; ok {
-				c := counts[id]
-				counts[id] = count{c.files + 1, c.unsent + unsent}
-			}
-		}
-	}
+	counts := u.counts(files, func(id string) bool { return u.asked[id] != nil })
 	for id, p := range u.asked {
 		if !u.fullAt.After(p.since) || u.stale[id] {
 			waits = true
 			continue
 		}
 		c := counts[id]
-		c.files += u.unsendable[id]
-		c.unsent += u.unsendable[id]
 		if p.answered && p.files == c.files && p.unsent == c.unsent {
 			continue
 		}

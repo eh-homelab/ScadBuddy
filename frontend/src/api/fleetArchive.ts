@@ -9,6 +9,7 @@
  * render it as text.
  */
 import { request } from './client'
+import type { SessionUploads } from './fleetUploads'
 
 /**
  * Where the push of a session's files stands on its machine: an archive (#11410) or a refresh asks
@@ -50,6 +51,8 @@ export interface EndedSession {
   archived_at: string | null
   /** Null, or left out by an older core, when no push was asked for. */
   push?: ArchivePush | null
+  /** How many of its files are only on the machine; left out by an older core. */
+  uploads?: SessionUploads | null
 }
 
 export interface EndedPage {

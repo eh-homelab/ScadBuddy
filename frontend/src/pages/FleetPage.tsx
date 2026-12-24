@@ -39,6 +39,7 @@ import { FleetChat } from '../components/fleet/FleetChat'
 import { EndedSessions } from '../components/fleet/EndedSessions'
 import type { ArchivePush } from '../api/fleetArchive'
 import { readFleetRescans, type FleetRescan } from '../api/fleetRescan'
+import { readFleetUploads, type SessionUploads } from '../api/fleetUploads'
 import type { MachineLogin, MachineLogins } from '../api/fleetMachineLogins'
 import type { FleetTmux, RemoteControlResult, TmuxCommand } from '../api/fleetTmux'
 import { ShellControl } from '../components/fleet/shell/ShellControl'
@@ -74,7 +75,8 @@ export const FLEET_POLL_MS = 30_000
  *
  * The sessions (`SessionRow`) show what each is doing and where, what waits on the person first
  * (`listOrder`), and each row has the actions that apply to its session: "Terminal", "Type",
- * "Continue", "Refresh" and "Details". The search, the state and the machine picked are in the
+ * "Continue", "Refresh" and "Details". A badge says how many of its files are not in ScadBuddy yet
+ * (`UploadsBadge`, #11588), on the ended rows too. The search, the state and the machine picked are in the
  * address (`q`, `state`, `machine`). The page sends the continue (all live sessions, one machine's or one session), which
  * `ContinueDialog` confirms first; it shows only where a session is live, because the fleet tells no
  * session that is not live. A session's person edits or clears its summary on its row
@@ -162,6 +164,7 @@ export function FleetPage() {
                 onCommand={fleet.addCommand}
                 logins={fleet.logins}
                 onLogin={fleet.setMachineLogin}
+                uploads={fleet.uploads}
               />
             )}
             <FleetChat sessions={fleet.sessions?.sessions ?? []} readAt={fleet.readAt} />
@@ -256,6 +259,7 @@ function SessionsArea({
   onCommand,
   logins,
   onLogin,
+  uploads,
 }: {
   page: SessionsPage
   limit: number
@@ -270,6 +274,7 @@ function SessionsArea({
   onCommand: (command: TmuxCommand) => void
   logins: MachineLogins | undefined
   onLogin: (machine: MachineLogin) => void
+  uploads: UploadsBySession
 }) {
   // In the address, so the filters stay when the person comes back from a session's page.
   const [params, setParams] = useSearchParams()
@@ -439,6 +444,7 @@ function SessionsArea({
                       onCommand={onCommand}
                       picks={picks}
                       pushes={asked[session.session_id]}
+                      uploads={uploads[session.session_id]}
                       onContinue={() =>
                         onContinue({ target: { session_id: session.session_id }, name: `Continue session ${sessionLabel(session)}`, subject: 'This session', kind: 'session' })
                       }
@@ -594,6 +600,9 @@ function RotationRow({
 
 type Fleet = ReturnType<typeof useFleet>
 
+/** What is only on the machines of the running sessions (#11588), by session and machine. */
+type UploadsBySession = Readonly<Record<string, Readonly<Record<string, SessionUploads>>>>
+
 /** The page with one session's summary as saved. */
 function withSummary(page: SessionsPage, saved: SavedSummary): SessionsPage {
   return {
@@ -707,15 +716,27 @@ function useFleet() {
 
   // A failed read keeps the tmux state on screen, as the rescans; a 404 (core does not serve it) shows no control.
   const { tmux, load: loadTmux, addCommand } = useFleetTmux()
+  // From core, as the ended rows bring their own. A failed read keeps the badges on screen; a 404 (an older core) shows none.
+  const [uploads, setUploads] = useState<UploadsBySession>({})
+  const loadUploads = useCallback(async () => {
+    try {
+      const { uploads: list } = await readFleetUploads()
+      const next: Record<string, Record<string, SessionUploads>> = {}
+      for (const row of list) next[row.session_id] = { ...next[row.session_id], [row.machine_id]: row.uploads }
+      setUploads(next)
+    } catch {
+      // Kept as they were.
+    }
+  }, [])
   const { logins, load: loadLogins, setMachine: setMachineLogin } = useMachineLogins()
 
   const setRescan = useCallback((rescan: FleetRescan) => setRescans((shown) => new Map(shown).set(rescan.machine_id, rescan)), [])
 
   const refresh = useCallback(async () => {
-    const [outcomes] = await Promise.all([Promise.all([loadSessions(limitRef.current), loadRotations()]), loadRescans(), loadTmux(), loadLogins()])
+    const [outcomes] = await Promise.all([Promise.all([loadSessions(limitRef.current), loadRotations()]), loadRescans(), loadTmux(), loadLogins(), loadUploads()])
     // The read time names a read that gave the page its data, never one that failed.
     if (outcomes.includes('read')) setReadAt(Date.now())
-  }, [loadSessions, loadRotations, loadRescans, loadTmux, loadLogins])
+  }, [loadSessions, loadRotations, loadRescans, loadTmux, loadLogins, loadUploads])
 
   useEffect(() => {
     void refresh()
@@ -776,6 +797,7 @@ function useFleet() {
     addCommand,
     logins,
     setMachineLogin,
+    uploads,
     refreshNow,
     moreSessions,
     olderRotations,

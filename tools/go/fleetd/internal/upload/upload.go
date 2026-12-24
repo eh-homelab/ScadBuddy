@@ -16,7 +16,8 @@
 // session waits until core has its row (Options.Known), and a live file core refused for good
 // waits until it changes. An ended session whose uploads core's retention deleted is not sent
 // again (swept.go, #9617). A session core asks the files of, for a person who archived or refreshed
-// it, goes before them once a scan can answer for it, with no limit either (asked.go, #11410).
+// it, goes before them once a scan can answer for it, with no limit either (asked.go, #11410). After
+// a pass core hears which sessions still have files that it does not hold (unsent.go, #11588).
 // Uploads are off by default:
 // Enabled reads core's setting at start, and Run stops for the run at core's 409 uploads-off.
 package upload
@@ -168,6 +169,11 @@ type Uploader struct {
 	asked       map[string]*push
 	askedAt     time.Time
 	askedFailed bool
+	// told is each session's count that core holds, null until it is read; tellAt is when core may be
+	// told again, toldAt when it last was, and tellFailed whether that failed (unsent.go).
+	told           map[string]registry.Unsent
+	tellAt, toldAt time.Time
+	tellFailed     bool
 	// fullAt and unsendable are the last scan's Result.FullAt and Result.Unsendable.
 	fullAt     time.Time
 	unsendable map[string]int
@@ -374,6 +380,7 @@ func (u *Uploader) Pass(ctx context.Context, files []discover.File) error {
 	err := u.sendAll(ctx)
 	if ctx.Err() == nil && !errors.Is(err, ErrUploadsOff) {
 		u.answerAsked(ctx, u.files)
+		u.tellUnsent(ctx, u.files)
 		if u.o.Stands != nil {
 			u.o.Stands(u.standing(u.files))
 		}

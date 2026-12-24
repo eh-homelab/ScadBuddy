@@ -301,6 +301,13 @@ has ended. A failed read keeps the last list. A 404 (a core without the route) i
 A swept session that runs again is uploaded again, and so is one that leaves the list, which is empty
 while no limit is set.
 
+After a pass fleetd tells core how many files of each session are not in core
+(`PUT …/machines/{machine_id}/unsent-files`, #11588, `internal/upload/unsent.go`), and how many of those it does not
+send as they are (too large, refused or swept), for the badge on the session's row. It sends only the
+sessions whose count changed, at most every 15 s, and nothing but the time when none did for 5 minutes. At
+its start it reads the counts core holds, so a restart sends only what differs. It counts from a scan that lists the ended
+sessions' files. A core without the route (404) is asked again now and then.
+
 ## What it reads
 
 - **The machine id:** `/etc/machine-id`. fleetd sends only `sha256(<machine id> ":" <OS user>)`,

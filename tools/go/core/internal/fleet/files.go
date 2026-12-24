@@ -215,6 +215,7 @@ func (f *Files) Public() []auth.Public {
 		person("PUT", "/api/v1/fleet/machines/{machine_id}/sessions/{session_id}/archived", f.archive),
 		person("POST", "/api/v1/fleet/machines/{machine_id}/sessions/{session_id}/refresh", f.refresh),
 		person("GET", "/api/v1/fleet/ended-sessions", f.ended),
+		person("GET", "/api/v1/fleet/uploads", f.uploads),
 		person("GET", "/api/v1/fleet/transcript-grants", f.grants),
 		person("PUT", "/api/v1/fleet/transcript-grants/{caller}", f.grant),
 		person("DELETE", "/api/v1/fleet/transcript-grants/{caller}", f.revoke),
@@ -1244,6 +1245,8 @@ type endedSession struct {
 	// Push is where the push of the session's files stands (archive_push.go); null when none was
 	// asked for.
 	Push *archivePush `json:"push"`
+	// Uploads is how many of the session's files are only on the machine (unsent.go).
+	Uploads *sessionUploads `json:"uploads"`
 }
 
 // ended is up to `limit` ended sessions of the person's machines (the ones `archive` takes), and
@@ -1308,8 +1311,12 @@ func (f *Files) ended(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	uploads, err := uploadsOf(r.Context(), f.Pool, keys)
+	if err != nil {
+		return nil, err
+	}
 	for i, k := range keys {
-		list[i].Push = pushes[k]
+		list[i].Push, list[i].Uploads = pushes[k], uploads[k]
 	}
 	unsent, err := unsentPushes(r.Context(), f.Pool, principal, machineID)
 	if err != nil {
