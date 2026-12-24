@@ -9,6 +9,7 @@ import (
 	"errors"
 	"flag"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -34,7 +35,7 @@ func TestConfig(t *testing.T) {
 		}
 		want := config{
 			Listen: ":8080", CoreURL: "http://core:8080", CredentialFile: "/run/token",
-			MaxText: 5242880, PageSize: 50, MaxPageSize: 200,
+			MaxText: 5242880, PageSize: 50, MaxPageSize: 200, GitHubAPIURL: "https://api.github.com",
 		}
 		if c != want {
 			t.Errorf("got %+v, want %+v", c, want)
@@ -51,7 +52,7 @@ func TestConfig(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := config{Listen: ":9000", CoreURL: "http://core", CredentialFile: "/t",
-			MaxText: 1024, PageSize: 10, MaxPageSize: 20}
+			MaxText: 1024, PageSize: 10, MaxPageSize: 20, GitHubAPIURL: "https://api.github.com"}
 		if c != want {
 			t.Errorf("got %+v, want %+v", c, want)
 		}
@@ -102,21 +103,37 @@ func TestConfig(t *testing.T) {
 			}
 		})
 	}
-	t.Run("the github app", func(t *testing.T) {
-		c, err := parseConfig([]string{"-core-url", "http://core", "-credential-file", "/t", "-github-app-id", "5941183"}, env(map[string]string{
-			"FLEETCHAT_GITHUB_INSTALLATION_ID": "186236249", "FLEETCHAT_GITHUB_APP_KEY_FILE": "/k",
-			"FLEETCHAT_GITHUB_WEBHOOK_SECRET_FILE": "/w",
-		}))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if c.GitHubAppID != 5941183 || c.GitHubInstallationID != 186236249 || c.GitHubAppKeyFile != "/k" || c.GitHubWebhookSecretFile != "/w" {
-			t.Errorf("got %+v", c)
-		}
-		// The webhook alone needs no App key.
+	t.Run("the github webhook alone", func(t *testing.T) {
 		if _, err := parseConfig(nil, env(map[string]string{"FLEETCHAT_CORE_URL": "http://core", "FLEETCHAT_CREDENTIAL_FILE": "/t",
 			"FLEETCHAT_GITHUB_WEBHOOK_SECRET_FILE": "/w"})); err != nil {
 			t.Error(err)
+		}
+	})
+	t.Run("the secret worker", func(t *testing.T) {
+		app := map[string]string{"FLEETCHAT_CORE_URL": "http://core", "FLEETCHAT_ROTATOR_TOKEN_FILE": "/r",
+			"FLEETCHAT_GITHUB_APP_ID": "5941183", "FLEETCHAT_GITHUB_INSTALLATION_ID": "186236249", "FLEETCHAT_GITHUB_APP_KEY_FILE": "/k"}
+		c, err := parseConfig(nil, env(app))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !c.worker() || c.GitHubAppID != 5941183 || c.GitHubInstallationID != 186236249 || c.GitHubAppKeyFile != "/k" {
+			t.Errorf("got %+v", c)
+		}
+		// The App's key and the chat server never share a process, and the worker needs the App.
+		for name, change := range map[string]map[string]string{
+			"the chat server's proof":          {"FLEETCHAT_SERVICE_TOKEN_FILE": "/t"},
+			"the webhook secret":               {"FLEETCHAT_GITHUB_WEBHOOK_SECRET_FILE": "/w"},
+			"two proofs of its own":            {"FLEETCHAT_ROTATOR_CREDENTIAL_FILE": "/c"},
+			"no key":                           {"FLEETCHAT_GITHUB_APP_KEY_FILE": ""},
+			"no installation id":               {"FLEETCHAT_GITHUB_INSTALLATION_ID": ""},
+			"an API URL that is no URL":        {"FLEETCHAT_GITHUB_API_URL": "api"},
+			"the chat server with the App key": {"FLEETCHAT_ROTATOR_TOKEN_FILE": "", "FLEETCHAT_SERVICE_TOKEN_FILE": "/t"},
+		} {
+			changed := maps.Clone(app)
+			maps.Copy(changed, change)
+			if _, err := parseConfig(nil, env(changed)); err == nil {
+				t.Errorf("%s: no error", name)
+			}
 		}
 	})
 	t.Run("help needs no core URL", func(t *testing.T) {
@@ -242,7 +259,7 @@ func TestGitHubWebhookRoute(t *testing.T) {
 		res.Body.Close()
 		return res.StatusCode
 	}
-	off, err := githubWebhook(config{}, nil)
+	off, err := githubWebhook(config{}, nil, nil)
 	if err != nil || off != nil {
 		t.Fatalf("no secret file: %v %v", off, err)
 	}
@@ -254,7 +271,7 @@ func TestGitHubWebhookRoute(t *testing.T) {
 	if err := os.WriteFile(path, []byte(secret+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	on, err := githubWebhook(config{GitHubWebhookSecretFile: path}, nil)
+	on, err := githubWebhook(config{GitHubWebhookSecretFile: path}, nil, nil)
 	if err != nil || on == nil {
 		t.Fatalf("secret file: %v %v", on, err)
 	}
@@ -264,15 +281,12 @@ func TestGitHubWebhookRoute(t *testing.T) {
 	if err := os.WriteFile(path, []byte(" \n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := githubWebhook(config{GitHubWebhookSecretFile: path}, nil); err == nil {
+	if _, err := githubWebhook(config{GitHubWebhookSecretFile: path}, nil, nil); err == nil {
 		t.Error("an empty secret file: no error")
 	}
 }
 
 func TestGitHubWriter(t *testing.T) {
-	if w, err := githubWriter(config{}, nil); w != nil || err != nil {
-		t.Errorf("no key file: %v %v", w, err)
-	}
 	dir := t.TempDir()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {

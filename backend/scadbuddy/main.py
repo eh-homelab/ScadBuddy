@@ -1596,7 +1596,7 @@ def _rotate_service_credentials(state: AppState) -> None:
     newest has under seven days left, and the long-dead ones forgotten. Without the KEK
     none can be sealed, so none are issued. First, a sealed credential of a caller that
     reads none any more (the projects and print workers', #5298) is revoked, KEK or not,
-    and so is a per-machine caller's credential whose machine has no bootstrap proof file
+    and so is a per-machine caller's bootstrap credential whose machine has no bootstrap proof file
     now (`fleet-rotator.<machine>`: the machine was revoked)."""
     auth = state.components.get(AUTH)
     bootstrap = auth.verifiers.get("bootstrap")

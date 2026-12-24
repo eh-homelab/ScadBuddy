@@ -521,3 +521,36 @@ func TestParsePrivateKey(t *testing.T) {
 		t.Error("not pem: no error")
 	}
 }
+
+func TestNotInstalled(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status  int
+		message string
+		want    bool
+	}{
+		"uninstalled":                    {404, "Not Found", true},
+		"a repository it does not cover": {422, "There is at least one repository that does not exist or is not accessible", true},
+		"suspended":                      {403, "This installation has been suspended", true},
+		"rate limited":                   {403, "API rate limit exceeded", false},
+		"GitHub is down":                 {502, "", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_ = json.NewEncoder(w).Encode(map[string]string{"message": tc.message})
+			}))
+			defer srv.Close()
+			w, err := New(Config{AppID: appID, InstallationID: installationID, PrivateKey: testKey(t), BaseURL: srv.URL})
+			if err != nil {
+				t.Fatal(err)
+			}
+			target := Target{Owner: "o", Repo: "r", Name: "N"}
+			if err := w.Set(context.Background(), target, []byte("v")); err == nil || errors.Is(err, ErrNotInstalled) != tc.want {
+				t.Errorf("Set: %v", err)
+			}
+			if _, err := w.UpdatedAt(context.Background(), target); err == nil || errors.Is(err, ErrNotInstalled) != tc.want {
+				t.Errorf("UpdatedAt: %v", err)
+			}
+		})
+	}
+}

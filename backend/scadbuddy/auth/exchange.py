@@ -123,6 +123,8 @@ SERVICE_ACCOUNTS: Mapping[str, ServiceCaller] = {
     # The live edge (camera phase 3) reads the same routes as the recorders.
     "scadbuddy-camera-edge": "camera",
     "scadbuddy-fleet": "fleet",
+    # The fleet's GitHub secret worker (#8194). Its credential names no machine.
+    "scadbuddy-fleet-rotator": "fleet-rotator",
     # The API pod's: mounted as a projected token in the agent sidecar's container only.
     "scadbuddy": "agent",
 }
@@ -468,10 +470,11 @@ class BootstrapVerifier:
     §6.2), so one machine can be revoked alone: its file goes. Its proof names the machine,
     and its credential is bound to it (`service_credentials.py` ``issue``). A per-machine
     secret passes only while its file is still there (one stat per exchange), and every
-    start and auth sweep revokes the credentials of a machine with no file
-    (``revoke_machines_without_proof``). Python's ``resolve`` refuses such a credential
-    at once too (``has_machine``), and revokes it. Those two revoke checks read the file
-    alone, never what this replica read at start, so a replica started before a machine's
+    start and auth sweep revokes the bootstrap credentials of a machine with no file, or
+    that name no machine (``revoke_machines_without_proof``). Python's ``resolve``
+    refuses such a credential at once too (``has_machine``), and revokes it. Those two
+    revoke checks read the file alone, never what this replica read at start, so a
+    replica started before a machine's
     file never revokes that machine during a rollout; core's ``auth.Resolver.HasProof`` is
     the same rule. A file whose suffix names no machine is skipped with a warning.
 

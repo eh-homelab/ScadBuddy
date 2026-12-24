@@ -220,9 +220,9 @@ Where the accounts live:
   the row first), a proof never takes a token's machine, and a machine whose token row is gone is refused to every token. A `fleet` token can call only these routes. #8003's
   per-machine bootstrap proofs (`fleet-rotator.<machine>`) still work beside the tokens; #8367
   retires them for machines.
-- Proof in the cluster: the `github` mode (#8012) keeps a `fleet-rotator` service credential from
-  a Kubernetes ServiceAccount proof, renewed like the other callers'
-  (`tools/go/fleet/sbfleet` `NewExchange`).
+- Proof in the cluster: the GitHub secret worker (§6.9, #8194) keeps a `fleet-rotator` service
+  credential from a Kubernetes ServiceAccount proof (`scadbuddy-fleet-rotator`), renewed like the
+  other callers' (`tools/go/fleet/sbfleet` `NewExchange`). It names no machine.
 - Routes under `/api/v1/internal/crud/fleet-rotator/`, each requiring the `fleet-rotator` caller
   or a `fleet`-scope token:
   - `PUT /machines/{id}`: register or refresh the machine (hostname, OS, user, service version).
@@ -604,14 +604,18 @@ the workflows that read it move to the next account as the machines do.
   and says what it wrote. A claim per target keeps two replicas apart, and a pending credential covers
   a worker that stops between the write and its record.
 - **(call)** A secret that someone else wrote or deleted is left alone until a person resumes the
-  target. The rotator never replaces a value a person set by hand.
+  target, so the rotator does not replace a value a person set by hand. The one exception is a value set
+  after a worker stopped between its write and its record: core cannot tell the two writes apart.
+- **(call)** The worker (#8194) is a process of its own of the fleet image, never the chat server's:
+  anything on the LAN may call the chat server, while the worker holds the App's key and gets
+  credentials. It takes no request but `/healthz` (`tools/go/fleet/README.md`, "The secret worker").
 - The routes are in `tools/go/core/README.md`, "Rotation targets".
 
 ## 7. Deploying
 
 - The `fleet-rotator` routes must be reachable from the machines, on ScadBuddy's LAN host, with a
   `fleet` token (§6.2) required. Machines do not use the exchange route; only the in-cluster
-  `github` mode does, inside the cluster. The ingress change is in
+  GitHub secret worker (§6.9) does, inside the cluster. The ingress change is in
   eh-homelab/clusters, dry-run on the server before merge.
 - Core's `SCADBUDDY_CORE_AREAS` names `fleet` and `fleet-logins` (the leases need core's KEK,
   `SCADBUDDY_SECRET_KEY_FILE`).

@@ -492,15 +492,15 @@ class ServiceCredentialStore:
         *,
         now: datetime | None = None,
     ) -> int:
-        """Revokes every live credential of a per-machine ``caller`` (``fleet-rotator``)
-        whose machine is not in ``machines``, the machines that still have a proof file,
-        or that names no machine; how many. Idempotent."""
+        """Revokes every live *bootstrap* credential of a per-machine ``caller``
+        (``fleet-rotator``) whose machine is not in ``machines``, the machines that still
+        have a proof file, or that names no machine; how many. Idempotent."""
         at = _now(now)
         with self._pool.connection() as conn:
             cur = conn.execute(
                 "UPDATE service_credentials SET revoked_at = %s"
                 " WHERE caller = %s AND revoked_at IS NULL AND expires_at > %s"
-                " AND (machine IS NULL OR NOT (machine = ANY(%s)))",
+                " AND proof = 'bootstrap' AND (machine IS NULL OR NOT (machine = ANY(%s)))",
                 (at, caller, at, sorted(machines)),
             )
         return cur.rowcount

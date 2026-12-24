@@ -903,7 +903,8 @@ database (render, print, projects and the agent, #5299 step 12):
 
 The API takes a proof only when its own variable is set. The ServiceAccounts it maps are
 `scadbuddy-render` (caller `render`), `scadbuddy-print`, `scadbuddy-projects`,
-`scadbuddy-agent-worker` and `scadbuddy` (both `agent`); `default`, any other
+`scadbuddy-agent-worker` and `scadbuddy` (both `agent`), and the others in
+`SERVICE_ACCOUNTS` (`backend/scadbuddy/auth/exchange.py`); `default`, any other
 ServiceAccount and any other namespace are refused, and so is a token bound to no pod.
 Each Kubernetes credential is bound to its pod's name and uid. The route answers at most 6
 exchanges a minute per pod and 30 per caller, then `429` with `Retry-After`. Before any

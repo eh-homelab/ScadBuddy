@@ -1,11 +1,13 @@
 // Package ghwebhook is the fleet server's receiver of the "ScadBuddy Fleet" GitHub App's
 // webhook deliveries (#8014), served at /github/webhook. It checks X-Hub-Signature-256
 // before anything else, then logs and counts the installation and
-// installation_repositories events, by counts and ids only. It answers every other event
-// with 204 and does not parse it. README.md ("Package ghwebhook") has the answers.
+// installation_repositories events, by counts and ids only, and tells its host what the App lost
+// or gained (Options.Installation). It answers every other event with 204 and does not parse it.
+// README.md ("Package ghwebhook") has the answers.
 package ghwebhook
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -36,9 +38,24 @@ type Options struct {
 	Logger *slog.Logger
 	// Meter is a no-op meter when nil.
 	Meter metric.MeterProvider
+	// Installation, when set, is told of each account or repository the App lost or gained. An
+	// error answers the delivery 503, so GitHub's list of deliveries shows it as failed.
+	Installation func(ctx context.Context, i Installation) error
+}
+
+// Installation is what an event says of the App's installation on an account.
+type Installation struct {
+	// Owner is the account's login.
+	Owner string
+	// Repos are the names of the repositories, nil for the whole account.
+	Repos []string
+	// Lost is whether the App lost them; else it gained them.
+	Lost bool
 }
 
 type handler struct {
+	installation func(context.Context, Installation) error
+
 	secret []byte
 	log    *slog.Logger
 	events metric.Int64Counter
@@ -63,7 +80,7 @@ func New(secret []byte, o Options) (http.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &handler{secret: secret, log: log, events: events}, nil
+	return &handler{installation: o.Installation, secret: secret, log: log, events: events}, nil
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -122,17 +139,55 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	h.log.InfoContext(r.Context(), "github app installation event", attrs...)
 	h.events.Add(r.Context(), 1, metric.WithAttributes(attribute.String("event", event), attribute.String("action", p.Action)))
+	if h.installation != nil {
+		for _, i := range p.changes(event) {
+			if err := h.installation(r.Context(), i); err != nil {
+				h.log.ErrorContext(r.Context(), "github app installation event not recorded", "event", event,
+					"action", p.Action, "delivery", r.Header.Get("X-GitHub-Delivery"), "err", err.Error())
+				http.Error(w, "the event could not be recorded", http.StatusServiceUnavailable)
+				return
+			}
+		}
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// payload is what is read of the two events; names and logins are left out.
+// changes is what the event says the App lost or gained. An installation's suspend loses the
+// account until its unsuspend.
+func (p payload) changes(event string) []Installation {
+	owner := p.Installation.Account.Login
+	if owner == "" {
+		return nil
+	}
+	if event == "installation" {
+		switch p.Action {
+		case "deleted", "suspend":
+			return []Installation{{Owner: owner, Lost: true}}
+		case "created", "unsuspend", "new_permissions_accepted":
+			return []Installation{{Owner: owner}}
+		}
+		return nil
+	}
+	var out []Installation
+	if len(p.RepositoriesRemoved) > 0 {
+		out = append(out, Installation{Owner: owner, Repos: names(p.RepositoriesRemoved), Lost: true})
+	}
+	if len(p.RepositoriesAdded) > 0 {
+		out = append(out, Installation{Owner: owner, Repos: names(p.RepositoriesAdded)})
+	}
+	return out
+}
+
+// payload is what is read of the two events. The names and the login go to Options.Installation
+// only, never to the log.
 // https://docs.github.com/en/webhooks/webhook-events-and-payloads#installation
 type payload struct {
 	Action       string `json:"action"`
 	Installation struct {
 		ID      int64 `json:"id"`
 		Account struct {
-			ID int64 `json:"id"`
+			ID    int64  `json:"id"`
+			Login string `json:"login"`
 		} `json:"account"`
 	} `json:"installation"`
 	Repositories        []repo `json:"repositories"`
@@ -142,7 +197,16 @@ type payload struct {
 }
 
 type repo struct {
-	ID int64 `json:"id"`
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+}
+
+func names(rs []repo) []string {
+	out := make([]string, len(rs))
+	for i, r := range rs {
+		out[i] = r.Name
+	}
+	return out
 }
 
 func ids(rs []repo) []int64 {
