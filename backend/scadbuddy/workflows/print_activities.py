@@ -54,6 +54,7 @@ from scadbuddy.bambuddy.print_run import (
     asked_path_problem,
     ensured_route,
     finish_run,
+    hotend_refusal,
     native_not_loaded,
     plan_run,
     prepare_run,
@@ -417,9 +418,18 @@ class PrintActivities:
                     # The row's own path is the LAN, but the stored backends are not the
                     # hot path's (D2): it prints through Bambuddy, as before Task 9.
                     checked = checked.model_copy(update={"path": "bambuddy"})
-                # Before the record and the slice, on either path.
+                # Before the record and the slice, on either path. A file sliced already is
+                # refused on the LAN's, which tells the printer its trays and hotends;
+                # Bambuddy picks them itself for its own.
                 refused = start_refusal(prepared.printer_model, prepared.printer_name)
-                if refused is not None and not source.is_sliced:
+                if refused is None and not source.is_sliced:
+                    hotend = hotend_refusal(
+                        prepared.printer_status, request.filament_plan, request.choices
+                    )
+                    # A file that cannot state the nozzles chosen is judged once sliced.
+                    if hotend is not None and await source.states_nozzles(client):
+                        refused = hotend
+                if refused is not None and not (source.is_sliced and checked.path == "bambuddy"):
                     raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, refused)
                 if checked.path == "native":
                     # Every plate and copy: the run starts each once the printer has

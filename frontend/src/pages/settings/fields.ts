@@ -199,6 +199,12 @@ export const RUNTIME_FIELDS: readonly FieldSpec[] = [
     section: 'printing',
     kind: 'count',
   },
+  // #11607 — how many print timelapses (video encodes) are made at once.
+  {
+    name: 'camera_timelapses_at_once',
+    section: 'printing',
+    kind: 'count',
+  },
   // #9261 — how far before a print its kept AMS humidity and temperature reach.
   {
     name: 'print_conditions_lead_seconds',

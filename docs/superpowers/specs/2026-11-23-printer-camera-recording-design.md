@@ -554,6 +554,7 @@ keeps everything.
 | `camera_print_lead_seconds` | Start a print's video early by (seconds) | 30 | §6.4 |
 | `camera_print_tail_seconds` | End a print's video late by (seconds) | 60 | §6.4 |
 | `camera_timelapse_fps` | Timelapse frames per second | 30 | §6.5 |
+| `camera_timelapses_at_once` | Most print timelapses made at once | 3 | #11607: over all the recorders; another waits, `pending`. |
 
 - With both retention settings empty, ScadBuddy never deletes footage. That is the "deletion
   off" case. The setting's help says how fast the bucket grows at the measured bitrate.

@@ -259,6 +259,7 @@ def _scan_nozzles(report: dict[str, Any]) -> tuple[dict[int, NozzleInfo], list[N
             {
                 **fields,
                 "id": slot_id,
+                "addr_id": _int(entry.get("addr_id")),
                 "serial_number": entry.get("sn"),
                 "wear": _int(entry.get("wear")),
                 "stat": _int(entry.get("stat")),
