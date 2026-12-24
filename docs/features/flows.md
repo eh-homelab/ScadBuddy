@@ -554,7 +554,7 @@ An event trigger names a kind. Each feature registers its kinds as `EVENT_KINDS`
 `model.changed`, `print.finished`, `print.failed`, `order.changed`, `order_item.changed`,
 `print.blocked` and `print.unblocked`, `backend/scadbuddy/filament/event_kinds.py` for
 `spool.changed`, `spool_type.changed` and `price_settings.changed`, and
-`backend/scadbuddy/orders/event_kinds.py` for `customer.changed`. The event library
+`backend/scadbuddy/orders/event_kinds.py` for `customer.changed` and `order.event`. The event library
 (`backend/scadbuddy/core/event_library.py`,
 [spec](../superpowers/specs/2026-12-24-event-library-design.md)) lists every kind on the bus,
 those that no flow starts on too, with its area and what it means. The registry
@@ -594,11 +594,19 @@ with its tools.
   `filament/event_kinds.py` `PRICE_SETTING_NAMES`.
 
 **Row events (#11613).** `customer.changed` (facts `customer_id`, `action`, `changed`; subject
-`customer`) is raised by the Postgres trigger function `scadbuddy_row_event` in the writer's
+`customer`), and the purchasing and stock kinds of `backend/scadbuddy/inventory/event_kinds.py`
+(#11615), are raised by the Postgres trigger function `scadbuddy_row_event` in the writer's
 transaction. `action` is `created`, `updated`, `archived`, `restored` or `deleted`, and `match`
 may name it. `changed` names an update's columns, or the part of the customer that changed
-(`contacts`, `addresses`), never a value. A payload with `visitor: true` was written by a
+(`contacts`, `addresses`), never a value. A `status` fact holds the status the row just got, and
+is null when it kept its own. A payload with `visitor: true` was written by a
 storefront visitor's request and fires no trigger.
+
+**An order's history (#11615).** `order.event` (facts `order_id`, `event_id`, `event_kind`,
+`item_id`; subjects `order`, `order_item`) is raised for each line of an order's history
+(`order_events`). A trigger must name `event_kind` in `match`, one of
+`backend/scadbuddy/orders/event_kinds.py` `ORDER_HISTORY_STARTS`: a payment, a shipment, a
+message, a quote and so on. A line of a storefront cart that is not submitted fires no trigger.
 
 **When each kind fires.**
 
