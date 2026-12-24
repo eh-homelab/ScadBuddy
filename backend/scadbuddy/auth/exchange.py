@@ -23,7 +23,6 @@ import hmac
 import logging
 import math
 import os
-import re
 import ssl
 import time
 from collections import deque
@@ -139,13 +138,13 @@ IN_CLUSTER_CA = Path("/var/run/secrets/kubernetes.io/serviceaccount/ca.crt")
 REVIEW_TIMEOUT = 5.0
 #: A bootstrap secret shorter than this is a start error.
 MIN_BOOTSTRAP_CHARS = 32
-#: The callers with one bootstrap secret per machine, each in ``<caller>.<machine>``.
-PER_MACHINE_CALLERS: frozenset[ServiceCaller] = frozenset({"fleet-rotator"})
+#: The callers a ServiceAccount alone proves. ``fleet-rotator`` is the in-cluster GitHub secret
+#: worker's (#8194), which core lets open a login. A machine's file ``fleet-rotator.<machine>``
+#: (#8003, retired by #8367) is skipped with a warning, and so is one named ``fleet-rotator``.
+CLUSTER_ONLY_CALLERS: frozenset[ServiceCaller] = frozenset({"fleet-rotator"})
 #: The callers the API mints in process and never over the exchange (#8308): a bootstrap
 #: file named for one is a start error, so no file can mint its credential.
 IN_PROCESS_CALLERS: frozenset[ServiceCaller] = frozenset({"inventory"})
-#: A machine's name in such a file.
-MACHINE_NAME = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,62})")
 
 
 @dataclass(frozen=True)
@@ -154,8 +153,6 @@ class VerifiedProof:
     proof: ExchangeProof
     pod_name: str | None
     pod_uid: str | None
-    #: The ``<machine>`` of a per-machine bootstrap file (``fleet-rotator.<machine>``).
-    machine: str | None = None
 
 
 class VerifierUnavailableError(Exception):
@@ -465,63 +462,10 @@ class BootstrapConfigError(ValueError):
 
 class BootstrapVerifier:
     """§7.2: each caller's bootstrap secret, as the SHA-256 of the file named after it
-    (``render``, ``print``, ``projects``, ``agent``) read once at start. The machine
-    service has one secret per machine, ``fleet-rotator.<machine>`` (fleet registry spec
-    §6.2), so one machine can be revoked alone: its file goes. Its proof names the machine,
-    and its credential is bound to it (`service_credentials.py` ``issue``). A per-machine
-    secret passes only while its file is still there (one stat per exchange), and every
-    start and auth sweep revokes the bootstrap credentials of a machine with no file, or
-    that name no machine (``revoke_machines_without_proof``). Python's ``resolve``
-    refuses such a credential at once too (``has_machine``), and revokes it. Those two
-    revoke checks read the file alone, never what this replica read at start, so a
-    replica started before a machine's
-    file never revokes that machine during a rollout; core's ``auth.Resolver.HasProof`` is
-    the same rule. A file whose suffix names no machine is skipped with a warning.
+    (``render``, ``print``, ``projects``, ``agent``) read once at start."""
 
-    ``hashes`` is keyed by file name; ``callers`` names each file's caller; ``directory``
-    is where the per-machine files are looked for again."""
-
-    def __init__(
-        self,
-        hashes: Mapping[str, bytes],
-        callers: Mapping[str, ServiceCaller],
-        directory: Path | None = None,
-    ) -> None:
+    def __init__(self, hashes: Mapping[ServiceCaller, bytes]) -> None:
         self.hashes = dict(hashes)
-        self.callers = dict(callers)
-        self.directory = directory
-
-    def _present(self, name: str) -> bool:
-        return self.directory is None or (self.directory / name).is_file()
-
-    def machines(self, caller: ServiceCaller = "fleet-rotator") -> set[str]:
-        """The machines of ``caller`` whose proof file is there now, by the directory
-        alone: during a rollout a replica older than a new machine's file still keeps that
-        machine's credentials. With no directory, those read at start."""
-        if caller not in PER_MACHINE_CALLERS:
-            return set()
-        if self.directory is None:
-            return {
-                name[len(caller) + 1 :] for name, owner in self.callers.items() if owner == caller
-            }
-        return {
-            path.name[len(caller) + 1 :]
-            for path in self.directory.glob(f"{caller}.*")
-            if MACHINE_NAME.fullmatch(path.name[len(caller) + 1 :]) and path.is_file()
-        }
-
-    def has_machine(self, caller: str, machine: str) -> bool:
-        """Whether ``machine``'s proof file of ``caller`` is there now (one stat), whether or
-        not this replica read it at start, as core's ``auth.Resolver.HasProof``: a
-        credential bound to a machine without it is refused when it is resolved
-        (`service_credentials.py` ``resolve``). Issuing still needs the hash read at start
-        (``verify``)."""
-        if caller not in PER_MACHINE_CALLERS or not MACHINE_NAME.fullmatch(machine):
-            return False
-        name = f"{caller}.{machine}"
-        if self.directory is None:
-            return self.callers.get(name) == caller
-        return (self.directory / name).is_file()
 
     @classmethod
     def from_dir(cls, directory: Path) -> BootstrapVerifier:
@@ -529,7 +473,7 @@ class BootstrapVerifier:
             raise BootstrapConfigError(
                 f"SCADBUDDY_SERVICE_BOOTSTRAP_DIR {directory} is not a directory"
             )
-        files: dict[str, ServiceCaller] = {}
+        hashes: dict[ServiceCaller, bytes] = {}
         for caller in CALLERS:
             if caller in IN_PROCESS_CALLERS:
                 found = sorted(directory.glob(f"{caller}.*"))
@@ -544,56 +488,41 @@ class BootstrapVerifier:
                         + ", ".join(repr(path.name) for path in found)
                     )
                 continue
-            if caller in PER_MACHINE_CALLERS:
-                if (directory / caller).exists():
-                    raise BootstrapConfigError(
-                        f"SCADBUDDY_SERVICE_BOOTSTRAP_DIR: the {caller} secret is one per"
-                        f" machine, in a file named {caller}.<machine>"
-                    )
-                for path in sorted(directory.glob(f"{caller}.*")):
-                    if not MACHINE_NAME.fullmatch(path.name[len(caller) + 1 :]):
-                        # An editor's or a backup's leftover (`fleet-rotator.devbox.bak`)
-                        # does not stop the start; its secret passes nothing.
+            if caller in CLUSTER_ONLY_CALLERS:
+                for path in sorted({directory / caller, *directory.glob(f"{caller}.*")}):
+                    if path.exists():
                         logger.warning(
-                            "SCADBUDDY_SERVICE_BOOTSTRAP_DIR: skipped %r, which does not name"
-                            " a machine (lower-case letters, digits and '-', at most 63)",
+                            "SCADBUDDY_SERVICE_BOOTSTRAP_DIR: skipped %r: no bootstrap secret"
+                            " proves %s; a fleet machine uses an access token of scope fleet",
                             path.name,
+                            caller,
                         )
-                        continue
-                    files[path.name] = caller
-            elif (directory / caller).is_file():
-                files[caller] = caller
-        hashes: dict[str, bytes] = {}
-        for name in files:
-            secret = (directory / name).read_text().strip()
+                continue
+            if not (directory / caller).is_file():
+                continue
+            secret = (directory / caller).read_text().strip()
             if len(secret) < MIN_BOOTSTRAP_CHARS:
                 raise BootstrapConfigError(
-                    f"SCADBUDDY_SERVICE_BOOTSTRAP_DIR: the {name} secret is shorter than"
+                    f"SCADBUDDY_SERVICE_BOOTSTRAP_DIR: the {caller} secret is shorter than"
                     f" {MIN_BOOTSTRAP_CHARS} characters"
                 )
             digest = hashlib.sha256(secret.encode()).digest()
             if digest in hashes.values():
                 raise BootstrapConfigError(
-                    f"SCADBUDDY_SERVICE_BOOTSTRAP_DIR: the {name} secret is another caller's"
+                    f"SCADBUDDY_SERVICE_BOOTSTRAP_DIR: the {caller} secret is another caller's"
                 )
-            hashes[name] = digest
+            hashes[caller] = digest
         if not hashes:
             logger.warning("SCADBUDDY_SERVICE_BOOTSTRAP_DIR holds no caller's secret")
-        return cls(hashes, files, directory)
+        return cls(hashes)
 
     async def verify(self, token: str) -> VerifiedProof | None:
         presented = hashlib.sha256(token.strip().encode()).digest()
-        found: str | None = None
+        found: ServiceCaller | None = None
         # Every hash is compared, in constant time, whichever matches.
-        for name, digest in self.hashes.items():
+        for caller, digest in self.hashes.items():
             if hmac.compare_digest(presented, digest):
-                found = name
+                found = caller
         if found is None or not token.strip():
             return None
-        caller = self.callers[found]
-        if caller not in PER_MACHINE_CALLERS:
-            return VerifiedProof(caller, "bootstrap", None, None)
-        if not self._present(found):
-            # The machine was revoked: its file is gone since start.
-            return None
-        return VerifiedProof(caller, "bootstrap", None, None, machine=found[len(caller) + 1 :])
+        return VerifiedProof(found, "bootstrap", None, None)
