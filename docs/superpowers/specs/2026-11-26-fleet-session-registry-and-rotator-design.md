@@ -94,8 +94,21 @@ notes, not here). "Code" means read in the code, not run.
   weekly limit): both got `rate_limit` (429) with "You've hit your weekly limit · resets Nov 29,
   8am (America/New_York)", so B's token was used. Login A again: both answered. The
   file was read again within a second of the rename, and a 401 left no state that blocked the
-  next login. Not measured: interactive sessions (the same request path in code), and a
-  `claude setup-token` token as `accessToken`.
+  next login.
+- Measured in the terminal UI too (#7982, 2026-12-24, Claude Code 2.1.357, a cloud machine): two
+  interactive sessions in tmux shared a scratch `CLAUDE_CONFIG_DIR`, with made-up tokens and a local
+  stand-in for the API (`ANTHROPIC_BASE_URL`) that wrote down the token of each request. The file was
+  replaced between turns as above. Each session's next request had the new login's token, from login A to
+  B and back, with no restart and no `~/.claude.json` change.
+  - A token with no refresh token, as `claude setup-token` gives, was sent when the object had
+    `scopes`, with or without `expiresAt`. Without `scopes` the session said "Not logged in · Please run
+    /login", and the next login written worked again. Whether Anthropic's API takes a real setup token
+    sent this way was not measured.
+  - A login that expired made the session start a refresh, which held `.oauth_refresh.lock`. Another
+    login was written during it, without that lock. The refresh got no answer (its host was cut off),
+    and the session then sent the new login's token and left the file as it was. A refresh that succeeds
+    after such a write was not measured: the rotator writes under Claude Code's locks (§6.6), so
+    it does not meet one.
 - `/login` also writes `oauthAccount` in `~/.claude.json` (with `accountUuid`,
   `organizationUuid`, `emailAddress` and `profileFetchedAt`). A running session re-checks at 1 s,
   3 s and 10 s after that entry changes, and on a change clears its caches and refreshes its
