@@ -1,0 +1,1 @@
+e2e/camera-live.spec.ts -g 11644 --workers=2 --retries=0 --reporter=list

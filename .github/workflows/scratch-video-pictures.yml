@@ -1,0 +1,51 @@
+name: Scratch video pictures
+on:
+  push:
+    branches: [scratch/video-player-pictures]
+permissions:
+  contents: write # commits the pictures to this scratch branch, nowhere else
+concurrency:
+  group: scratch-video-pictures
+  cancel-in-progress: true
+jobs:
+  shoot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          filter: blob:none
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: "24"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: corepack enable && pnpm install --frozen-lockfile && pnpm gen:api
+      - run: pnpm exec playwright install chromium
+      - name: Shoot
+        env:
+          VITE_MOCK_API: "1"
+        run: |
+          set -euo pipefail
+          shoot() {
+            pnpm exec vite build > "build-$1.log" 2>&1 || { tail -30 "build-$1.log"; exit 1; }
+            node node_modules/vite/bin/vite.js preview --port 4173 --strictPort --host 127.0.0.1 > /dev/null 2>&1 &
+            local pid=$!
+            timeout 60 bash -c 'until curl -sf http://127.0.0.1:4173/ > /dev/null; do sleep 0.5; done'
+            CI= E2E_PREVIEW_PORT=4173 pnpm exec playwright test $(cat pictures/specs.txt) > "e2e.log" 2>&1 || true
+            mkdir -p out; tail -c 60000 e2e.log | sed 's/\x1b\[[0-9;]*m//g' > out/e2e.log; tail -40 out/e2e.log
+            node pictures/shoot.mjs "$1" 2>&1 | tee out/shoot.log || true
+            kill "$pid"; wait "$pid" || true
+          }
+          shoot after
+      - name: Keep the pictures on this branch
+        run: |
+          set -euo pipefail
+          git reset -q
+          git rm -rq --cached out --ignore-unmatch
+          git add -f out
+          git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com commit -qm "scratch: pictures" -- out
+          git push -q origin HEAD:refs/heads/scratch/video-player-pictures
