@@ -344,6 +344,10 @@ func (c *captureCore) Lease(context.Context, string, *rotator.Held) (rotator.Lea
 	return rotator.LeaseAnswer{}, c.otherRoute("Lease")
 }
 
+func (c *captureCore) LeaseChosen(context.Context, string, *rotator.Held, string) (rotator.LeaseAnswer, error) {
+	return rotator.LeaseAnswer{}, c.otherRoute("LeaseChosen")
+}
+
 func (c *captureCore) Holding(context.Context, string) (rotator.LeaseAnswer, error) {
 	return rotator.LeaseAnswer{}, c.otherRoute("Holding")
 }

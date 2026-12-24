@@ -29,6 +29,8 @@ type RescanState struct {
 	// Commands is how many of a person's tmux commands wait for this machine (#9413); an older
 	// core leaves it out, which reads as none.
 	Commands int64 `json:"commands"`
+	// Login is a person's say over the machine's login (choice.go); an older core leaves it out.
+	Login *LoginSay `json:"login"`
 }
 
 // RescanCore is core's rescan routes for one machine.
@@ -139,6 +141,7 @@ func (r *Rotator) WatchRescans(ctx context.Context, core RescanCore, capture fun
 		if r.o.Commands != nil {
 			r.o.Commands(ctx, st.Commands)
 		}
+		r.hear(ctx, core, st.Login)
 		if st.Seq <= st.DoneSeq {
 			ran = 0
 			continue

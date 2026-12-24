@@ -20,9 +20,9 @@ export const WARM_EVICT_CHANNEL = 'scadbuddy_warm_evict'
 /**
  * Whether a write to this Settings key changes what a warm process was spawned
  * with (sessions/turnRunner.ts `FingerprintParts`), so every cache is told
- * (`credentials.ts` SettingsStore): the model, the recall cap, tool search, the
+ * (`credentials.ts` SettingsStore): the model, the recall switch and cap, tool search, the
  * tools' loadings and the system prompt. Tool access is in `ai_access`, whose writes send their own eviction
- * (`AccessStore.write`, `PluginStore.writeAccess`). The model and the recall cap are
+ * (`AccessStore.write`, `PluginStore.writeAccess`). The model and the recall's two keys are
  * named here by their strings, as credentials.ts is below the modules that export them
  * (test/warmEvict.pg.test.ts holds them together); the turn keys come from
  * turnSettings.ts `isTurnKey`, which takes only a type from credentials.ts.
@@ -30,6 +30,7 @@ export const WARM_EVICT_CHANNEL = 'scadbuddy_warm_evict'
 export function evictsWarmOnWrite(key: string): boolean {
   return (
     key === 'model' ||
+    key === 'memory_recall_enabled' ||
     key === 'memory_recall_max_query_chars' ||
     // Tool search and the system prompt (#5221, #5222): every key of turnSettings.ts.
     isTurnKey(key) ||

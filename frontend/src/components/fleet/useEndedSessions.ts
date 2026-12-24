@@ -1,0 +1,94 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { pushState, readEndedSessions, type ArchiveMark, type ArchivePush, type EndedPage } from '../../api/fleetArchive'
+import { PUSH_POLL_MS } from './useAskedPushes'
+
+/** How many ended sessions a read asks for, and how many more each "Show more" adds. */
+export const ENDED_PAGE = 20
+
+export type EndedView = 'open' | 'archived'
+
+/** What a refresh asked for of one ended session. */
+export interface AskedPush {
+  sessionId: string
+  machineId: string
+  push: ArchivePush | null
+}
+
+const same = (row: { session_id: string; machine_id: string }, sessionId: string, machineId: string) => row.session_id === sessionId && row.machine_id === machineId
+
+/**
+ * #11414 — the ended sessions as last read: the archived ones or the others (`view`), of one machine
+ * with `machineId`. It reads again when the page read the fleet (`readAt`) and after each change. Only
+ * the newest read lands, and a failed one keeps what is on screen.
+ */
+export function useEndedSessions(machineId: string | null, readAt: number | undefined) {
+  const [view, setView] = useState<EndedView>('open')
+  const [limit, setLimit] = useState(ENDED_PAGE)
+  const archived = view === 'archived'
+  const key = `${archived} ${machineId ?? ''}`
+  const [read, setRead] = useState<{ key: string; page?: EndedPage; error?: Error }>({ key })
+  const [busy, setBusy] = useState(false)
+  const [changes, setChanges] = useState(0)
+  const seq = useRef(0)
+
+  useEffect(() => {
+    const mine = ++seq.current
+    setBusy(true)
+    readEndedSessions({ archived, limit, machineId })
+      .then(
+        (page) => {
+          if (mine === seq.current) setRead({ key, page })
+        },
+        (cause: unknown) => {
+          const error = cause instanceof Error ? cause : new Error(String(cause))
+          if (mine === seq.current) setRead((shown) => ({ key, page: shown.key === key ? shown.page : undefined, error }))
+        },
+      )
+      .finally(() => {
+        if (mine === seq.current) setBusy(false)
+      })
+  }, [archived, machineId, limit, key, readAt, changes])
+
+  const show = useCallback((next: EndedView) => {
+    setView(next)
+    setLimit(ENDED_PAGE)
+  }, [])
+
+  /** Takes the changed rows off the list at once, and reads again for the rows that move up. */
+  const reload = useCallback((marks: readonly ArchiveMark[]) => {
+    setRead((shown) => ({
+      ...shown,
+      page: shown.page && { ...shown.page, sessions: shown.page.sessions.filter((row) => !marks.some((mark) => same(row, mark.session_id, mark.machine_id))) },
+    }))
+    setChanges((n) => n + 1)
+  }, [])
+
+  /** Shows on its row what each refresh asked for, and drops a read begun before it, which may not have it. */
+  const refreshed = useCallback((asked: readonly AskedPush[]) => {
+    setRead((shown) => ({
+      ...shown,
+      page: shown.page && {
+        ...shown.page,
+        sessions: shown.page.sessions.map((row) => {
+          const answer = asked.find((one) => same(row, one.sessionId, one.machineId))
+          return answer ? { ...row, push: answer.push } : row
+        }),
+      },
+    }))
+    setChanges((n) => n + 1)
+  }, [])
+
+  // While a machine sends a row's files, the list is read again soon after each answer.
+  const sending = read.key === key && (read.page?.sessions.some((row) => row.push && pushState(row.push) === 'sending') ?? false)
+  useEffect(() => {
+    if (!sending) return
+    const timer = setTimeout(() => setChanges((n) => n + 1), PUSH_POLL_MS)
+    return () => clearTimeout(timer)
+  }, [sending, read])
+
+  // What another view or machine read is not this one's.
+  const shown = read.key === key ? read : { key }
+  return { view, show, limit, setLimit, page: 'page' in shown ? shown.page : undefined, error: 'error' in shown ? shown.error : undefined, busy, reload, refreshed }
+}
+
+export type Ended = ReturnType<typeof useEndedSessions>

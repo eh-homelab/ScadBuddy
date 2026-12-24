@@ -17,7 +17,7 @@ import { sessionWorkDir } from '../src/harness/stateDirs.js'
 import { BROWSER_TOOLS_GUIDE, SessionError, SETTING_SESSION_BUDGET_USD, SETTING_SESSION_MAX_TURNS, TITLE_MAX, systemAppend, titleFrom, type TurnOutcome } from '../src/sessions/manager.js'
 import type { PluginsForRun } from '../src/plugins/forwarder.js'
 import type { CheckedPlugin } from '../src/plugins/registry.js'
-import { drainRetains, SETTING_RECALL_MAX_QUERY_CHARS } from '../src/memory/hindsight.js'
+import { drainRetains, SETTING_RECALL_ENABLED, SETTING_RECALL_MAX_QUERY_CHARS } from '../src/memory/hindsight.js'
 import { sqlSettings } from './support/sql/settings.js'
 import { startFakeHindsight } from './support/fakeHindsight.js'
 import { TEST_DATABASE_URL, TEST_DATABASE_URL_ENV, throwawayDatabase } from './support/postgres.js'
@@ -491,6 +491,38 @@ describe.skipIf((!TEST_DATABASE_URL) || AGENT_SESSIONS_SKIP !== '')(
         await (await m.send(session.id, agentA, long)).done
         expect(runs).toHaveLength(3)
         expect(fake.recalls().map((r) => (r.body as { query: string }).query.length)).toEqual([800, 12, 1000])
+      } finally {
+        await fake.close()
+      }
+    })
+
+    it('stops recalling, and only that, when Settings turns recall off (memory_recall_enabled, #11559)', async () => {
+      const fake = await startFakeHindsight()
+      try {
+        fake.memories = ['The user prints in PETG.']
+        const paths = await tempPaths()
+        const { runner, runs } = scriptedRunner(() => ({ reply: 'ok' }))
+        const hindsight: CheckedPlugin = {
+          plugin: { name: 'hindsight', url: `http://hindsight.invalid:${fake.port}/mcp/b/`, toolTiers: {}, disabledTools: [] },
+          address: '127.0.0.1',
+        }
+        const remotePlugins = (): Promise<PluginsForRun> =>
+          Promise.resolve({ plugins: [], problems: [], secrets: [], hindsight, terminate: async () => {}, release: () => {} })
+        const settings = sqlSettings(db.sql)
+        const m = manager({ sql: db.sql, paths, run: runner, remotePlugins, settings })
+        const queries = () => fake.recalls().map((r) => (r.body as { query: string }).query)
+        const { session, turn } = await m.start(agentA, { origin: 'mcp', prompt: 'one' })
+        await turn!.done
+        await settings.set(SETTING_RECALL_ENABLED, false)
+        await (await m.send(session.id, agentA, 'two')).done
+        expect(queries()).toEqual(['one'])
+        // Each turn is retained all the same, and the process is spawned again without the recall.
+        await expect.poll(() => fake.retains().length).toBe(2)
+        expect(runs).toHaveLength(2)
+        await settings.set(SETTING_RECALL_ENABLED, true)
+        await (await m.send(session.id, agentA, 'three')).done
+        expect(queries()).toEqual(['one', 'three'])
+        await drainRetains()
       } finally {
         await fake.close()
       }

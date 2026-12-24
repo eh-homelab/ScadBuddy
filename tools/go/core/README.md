@@ -545,7 +545,7 @@ login rotator's secret path. It needs the KEK, and the machine routes read area 
 must own (`fleet.OwnMachine`: 404 `unknown-machine`, 403 `machine-of-another-proof`), so a
 machine leases, writes back, records and rotates only for its own machines:
 
-- `POST /leases` `{machine_id, config_dir, replacing?: {credential_id, lease_epoch?}, holds_sha256?, holding_only?}`: the login
+- `POST /leases` `{machine_id, config_dir, replacing?: {credential_id, lease_epoch?}, holds_sha256?, holding_only?, chosen?}`: the login
   a config dir uses. A lease is optional (owner, 2026-11-28: "login is shared across machines. we
   try to lease, but we fall back to a working one. a lease should be optional"). A config dir
   holds one lease or one shared use: asked again, the route answers it with the row's current
@@ -888,6 +888,46 @@ fleetd sends it every `--interval`; it also clears expired sends' texts, "tmux c
 …/fleet-rotator/machines/{machine_id}/rescan {seq}`, which sets `rescan_done_seq` and
 `rescan_ran_at`. A `seq` already recorded changes nothing; a `seq` past `rescan_seq` is 409
 `unknown-rescan`. Another machine's token is 403, as on the other rotator routes.
+
+### A person chooses and locks a machine's login
+
+A person chooses the login a fleet machine uses (#11537) and locks the machine to it, so that no
+rotation moves it (#11538), with `PUT /api/v1/fleet/machines/{machine_id}/login {credential_id?,
+locked?}` (at least one; class `person`, `internal/secrets/fleet_machine_login.go`, migration
+`20261224T1433Z_fleet_machine_logins.sql`, one row per machine that a person set something for). It
+is guarded as the rescan is: the person whose token registered the machine, or every person while the
+setting `fleet_login_any_machine` (Settings › System › Administration; off by default) is on, else
+403 `login-not-allowed`. A login that the machine could not use now is refused, and the lock sent
+with it is not set: 404 `unknown-credential`, 409 `login-disabled`, `login-cooling-down`,
+`credential-sealed` or `machine-bound` (captured on another machine). It writes the audits
+`fleet.choose-login`, `fleet.lock-machine` and `fleet.unlock-machine`. `GET
+/api/v1/fleet/machine-logins` (class `person`) answers `{machines, logins}`: each machine's `allowed`,
+`locked`, last `choice` and what each config dir `holds`, and the pool's fleet logins with their
+`state` (`ready`, `cooling_down`, `disabled`, `sealed`), `recovers_at` and `only_machine_id`, never a
+secret or an email.
+
+**A choice** is a number on the machine's row, as a rescan is. fleetd reads it with its rescan poll
+(`login: {locked, seq, chosen}`, `chosen` null once it ran), asks `POST /leases` with `chosen` for each
+config dir, and records what came of it with `POST …/fleet-rotator/machines/{machine_id}/login-choice
+{seq, results: [{config_dir, result}]}`: `moved`, `already`, `not-in-pool`, `unusable`, `no-rotate` or
+`failed`. A `seq` already recorded, or one that a later choice replaced, changes nothing; one past the
+last is 409 `unknown-choice`. `POST /leases` takes as `chosen` only the login of the machine's waiting
+choice (409 `not-chosen`), so a machine's token never picks a login for itself, and answers 409
+`login-unusable` when no machine could use it by then. It is one move: a later rate limit rotates an
+unlocked machine as any other.
+
+A chosen login that no one uses is leased. One in use is shared, and a lease that another config dir
+has of it becomes a shared use first (audit `fleet.share`): core takes no shared write-back to a
+leased row, so of a lessee and a sharer the first to refresh would sign the other out. As shared uses,
+each one's refresh reaches the other through the row. The lessee's next call on its lease is 409
+`lease-stale`, and its fleetd then adopts the use it was left.
+
+**A lock** is core's own check, so it holds whatever version of fleetd asks. While a machine is
+locked, `POST /leases` answers a rotation (`replacing`), and a config dir that holds nothing, with no
+login, `locked: true`, and the `recovers_at` of the login that the rotation would replace. An older
+fleetd reads that as a pool with no usable login, and waits. An adoption, a read of what a dir holds
+(`holding_only`), a renew, a write-back, an event and a person's choice pass the lock. Forgetting a
+machine forgets its lock and its choice.
 
 ### tmux commands
 
@@ -2415,6 +2455,10 @@ native library (`settings` row `library_backend`, else `SCADBUDDY_LIBRARY_BACKEN
 each request). On any other backend it answers 409 `library_not_native`, and a client uses
 Python's name-only `GET /api/v1/print/library/search`, as it does on the 404 with no reason
 of a deployment without the area. Bambuddy's library keeps that name-only search.
+
+Core's connections run with `jit=off` (`main.go` `configurePool`, #11571): the search's estimated
+cost is far above Postgres' `jit_above_cost`, so each search was compiled for longer than it
+ran, and a compile does not stop when the browser drops the request.
 
 | Parameter | What |
 |---|---|

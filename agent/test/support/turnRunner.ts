@@ -4,7 +4,7 @@ import { ROOT_CONTEXT } from '@opentelemetry/api'
 import { type AccessRow, BUILTIN_SOURCES, SOURCE_ITEM } from '../../src/access/model.js'
 import { AccessResolver } from '../../src/access/resolver.js'
 import type { AccessReader } from '../../src/access/store.js'
-import { SETTING_RECALL_MAX_QUERY_CHARS } from '../../src/memory/hindsight.js'
+import { SETTING_RECALL_ENABLED, SETTING_RECALL_MAX_QUERY_CHARS } from '../../src/memory/hindsight.js'
 import type { ApprovalRequest, RiskTier } from '../../src/harness/permissions.js'
 import { TOOL_LOADING_KEY, type ToolLoading } from '../../src/harness/toolSearch.js'
 import { builtInPolicy } from '../../src/plugins/builtInTools.js'
@@ -47,6 +47,8 @@ export type TurnRunnerTestOptions = {
   allowRefused?: boolean
   /** The stored Hindsight recall query cap (#2655); the default when undefined. */
   recallMaxQueryChars?: number
+  /** The stored Hindsight recall switch (#11559); on when undefined. */
+  recallEnabled?: boolean
   /** The preparer each assembly binds (#4442); none resolves when undefined. */
   prepareApproval?: TurnRunnerDeps['prepareApproval']
   /** The own plugin's directory; `/plugins/own`, never read, when undefined. */
@@ -136,6 +138,7 @@ export async function turnRunnerForTest(options: TurnRunnerTestOptions = {}) {
         const stored: Record<string, unknown> = {
           model: 'claude-test',
           [SETTING_RECALL_MAX_QUERY_CHARS]: options.recallMaxQueryChars,
+          [SETTING_RECALL_ENABLED]: options.recallEnabled,
           [TOOL_LOADING_KEY]: options.toolLoadings,
         }
         return Promise.resolve(stored[key] as T | undefined)

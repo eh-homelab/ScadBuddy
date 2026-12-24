@@ -46,6 +46,8 @@ type Lease struct {
 type LeaseAnswer struct {
 	Lease      *Lease
 	RecoversAt *time.Time
+	// Locked: a person locked the machine (#11538), so core gives the dir no other login.
+	Locked bool
 }
 
 // EventBody is POST /events's body.
@@ -86,6 +88,9 @@ type Core interface {
 	// core answers what the dir holds with the row's current login, or with none (Withheld)
 	// while that row is disabled or cooling down.
 	Lease(ctx context.Context, configDir string, replacing *Held) (LeaseAnswer, error)
+	// LeaseChosen is Lease for the login a person chose for the machine (#11537): 409 not-chosen when
+	// that is no longer their waiting choice, 409 login-unusable when no machine can use it now.
+	LeaseChosen(ctx context.Context, configDir string, replacing *Held, chosen string) (LeaseAnswer, error)
 	// Holding asks only for what the config dir holds, with the row's current login, and takes
 	// nothing new: a dir that holds nothing is 409 holds-nothing (#8751).
 	Holding(ctx context.Context, configDir string) (LeaseAnswer, error)
@@ -152,11 +157,17 @@ type replacingBody struct {
 
 // Lease asks for the config dir's lease or shared use, or (with replacing) its successor.
 func (c *HTTPCore) Lease(ctx context.Context, configDir string, replacing *Held) (LeaseAnswer, error) {
+	return c.LeaseChosen(ctx, configDir, replacing, "")
+}
+
+// LeaseChosen asks for the login a person chose, in place of the one the dir holds (replacing).
+func (c *HTTPCore) LeaseChosen(ctx context.Context, configDir string, replacing *Held, chosen string) (LeaseAnswer, error) {
 	body := struct {
 		MachineID string         `json:"machine_id"`
 		ConfigDir string         `json:"config_dir"`
 		Replacing *replacingBody `json:"replacing,omitempty"`
-	}{MachineID: c.MachineID, ConfigDir: configDir}
+		Chosen    string         `json:"chosen,omitempty"`
+	}{MachineID: c.MachineID, ConfigDir: configDir, Chosen: chosen}
 	if replacing != nil {
 		body.Replacing = &replacingBody{CredentialID: replacing.CredentialID}
 		if !replacing.Shared {
@@ -206,11 +217,12 @@ func (c *HTTPCore) lease(ctx context.Context, configDir string, body any, adopti
 		Shared     *part   `json:"shared"`
 		RecoversAt *string `json:"recovers_at"`
 		Withheld   bool    `json:"withheld"`
+		Locked     bool    `json:"locked"`
 	}
 	if err := c.Client.Call(ctx, http.MethodPost, "/leases", body, &out); err != nil {
 		return LeaseAnswer{}, err
 	}
-	var ans LeaseAnswer
+	ans := LeaseAnswer{Locked: out.Locked}
 	if out.RecoversAt != nil {
 		if t, ok := parseTime(*out.RecoversAt); ok {
 			ans.RecoversAt = &t

@@ -18,7 +18,7 @@ from psycopg.types.json import Jsonb
 
 from scadbuddy.bambuddy.models import BbLocation, SpoolCatalogEntry
 from scadbuddy.bambuddy.models import Spool as BbSpool
-from scadbuddy.core.settings import FilamentSync
+from scadbuddy.core.settings import FilamentSync, SyncDirection
 from scadbuddy.filament import bambuddy_pull, ledger, prints
 from scadbuddy.filament.bambuddy_pull import (
     _WARNED_DUPLICATES,
@@ -839,6 +839,36 @@ async def test_the_spool_refresh_activity_reads_no_bambuddy(pg_pool: PgPool) -> 
     assert (start.instance, start.pulls) == (instance_for(BB), Pulls())
     assert start.pull_id.startswith("filament-bb-pull-")
     assert (start.ha, start.reconcile, start.strict) == (False, True, False)
+
+
+@pytest.mark.parametrize(
+    ("spools", "weights", "usage"),
+    [
+        ("sb_to_bb", "sb_to_bb", True),
+        ("sb_to_bb", "off", True),
+        ("off", "sb_to_bb", True),
+        ("off", "off", False),
+    ],
+)
+async def test_a_sync_that_only_pushes_asks_for_the_usage_rows_alone(
+    pg_pool: PgPool, spools: SyncDirection, weights: SyncDirection, usage: bool
+) -> None:
+    """#11521: no spool is pulled and no tray set right; with both off nothing is read."""
+    f = _filament(pg_pool)
+    settings = StoredSettings(bambuddy_url=BB, bambuddy_api_key="k")
+    sync = FilamentSync(spools=spools, weights=weights, tags="sb_to_bb", presets="sb_to_bb")
+    start = await pull_start(f, lambda: settings, lambda: sync)
+    if not usage:
+        assert start is None
+        return
+    assert start is not None
+    assert (start.pulls, start.usage, start.ha, start.reconcile) == (None, True, False, False)
+    assert await pull_start(f, StoredSettings, lambda: sync) is None
+    # Another type that pulls: its pull, and the usage rows still.
+    presets = sync.model_copy(update={"presets": "bb_to_sb"})
+    start = await pull_start(f, lambda: settings, lambda: presets)
+    assert start is not None and start.pulls is not None
+    assert (start.pulls.spools, start.pulls.weights, start.usage) == (False, False, True)
 
 
 async def test_the_spool_refresh_activity_skips_and_fails_as_before(pg_pool: PgPool) -> None:
@@ -2488,7 +2518,7 @@ async def test_nothing_pulls_skips(pg_pool: PgPool) -> None:
     f = _filament(pg_pool)
     settings = StoredSettings(bambuddy_url=BB, bambuddy_api_key="k")
     pushed_only = FilamentSync(
-        spools="sb_to_bb",
+        spools="off",
         weights="off",
         tags="sb_to_bb",
         presets="off",

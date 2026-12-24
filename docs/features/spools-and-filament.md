@@ -99,7 +99,8 @@ The spools and the ledger live in the `filament_*` tables, written by the API. T
 worker brings in Bambuddy's side:
 
 - `FilamentBbSync` pushes to Bambuddy;
-- `FilamentBbPull` reads from it;
+- `FilamentBbPull` reads from it, and books the grams Bambuddy counted for each print on
+  the linked spools, unless `filament_sync`'s `spools` and `weights` are both `off` (#11521);
 - `SensorNotifyPass` sends location-sensor alerts through Bambuddy every minute.
 
 On the API's `library` queue, `SpoolRefresh` runs on a Schedule. It refreshes the kept
@@ -1309,6 +1310,17 @@ photo. The other ways are under "Other ways to scan", and the Web NFC set-up (op
 Chrome on Android, turn NFC on) is under "Help". The phone block names offline phones that
 share a name once, the one seen last, and links the older pairings to the Devices page, where
 they are revoked.
+
+The page's log (#11551) is the two lists of what this tab has scanned: "This session's reads" for
+tags and "Codes scanned" for photos. Each row (`frontend/src/components/filament/scan/ScanLogRow.tsx`)
+links everything the read names that has a page: a spool, its type and the place it is in, or a
+place, type, kind, item or unit. A photo with more than one code links each thing once. A code that
+names nothing links to the spool search, or opens its https address in a tab of its own. "Details"
+opens the read's card (weigh, write the tag, photos) and scrolls to it, because the card is above
+the log; the row of a new tag has "New tag" as that button. The log stays after the person leaves
+the page and comes back: `scanLog.ts` keeps the newest 50 reads and 50 scans in memory for as long
+as the tab is open, and the page reads the listed spools again on return, so each shows the place it
+is in now. A reload starts a new log. A paired phone's reads ("Use my phone") are not in the log.
 
 While the "Scan code" camera is on, each tap also takes a photo and the phone's place (#8271,
 `frontend/src/components/filament/scan/scanCamera.ts` `scanOfRead`). Both depend on the camera:

@@ -319,7 +319,7 @@ export function LedgerTab() {
                       {numberOf(row)}
                     </EntityLink>
                   </td>
-                  <td className={TD}>{row.kind === 'synced_from_bb' ? eventTitle(row) : titleOf(KINDS, row.kind)}</td>
+                  <td className={TD}>{eventTitle(row, titleOf(KINDS, row.kind))}</td>
                   <td className={TD}>{titleOf(SOURCES, row.source)}</td>
                   <td className={`${TD} tabular-nums`}>{change(row)}</td>
                   <td className={TD}>{detail(row)}</td>

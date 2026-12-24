@@ -10,6 +10,7 @@ export const title = 'Memory'
 export const order = 100
 export const entries = [
   { title: 'Hindsight memory', help: 'Recall settings for the assistant.' },
+  { title: 'Add memories to my messages', help: 'Turn automatic memory recall (injection) on or off.' },
   { title: 'Recall query limit (characters)' },
 ] as const
 export const hideWhenEmpty = true
