@@ -80,6 +80,7 @@ import {
 } from '../lib/modelFolder'
 import { resolveOptions } from '../lib/printOptions'
 import { keychainGlb } from './glb'
+import { footageFile, hasFootage } from './footage'
 import { pictureResponse } from './picture'
 import { aiPluginHandlers, resetAiPluginMocks } from './aiPlugins'
 import { choicesView } from './choices'
@@ -3440,6 +3441,7 @@ export const handlers = [
     if (!print || (print.media.timelapse === null && !state.pulledTimelapses.has(id))) {
       return problem(404, 'Not Found', `archive ${String(params['archiveId'])} has no timelapse`)
     }
+    if (hasFootage()) return footageFile(request)
     const bytes = new Uint8Array(mediaBytes('', '', 'video'))
     const range = /^bytes=(\d+)-(\d*)$/.exec(request.headers.get('Range') ?? '')
     if (!range) {
