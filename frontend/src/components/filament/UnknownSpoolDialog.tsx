@@ -78,7 +78,7 @@ interface Target {
  * the dialog's content: each opening starts afresh.
  *
  * #11547: with `named`, the caller already knows the spool (the dry box window: "S-9 is in this
- * slot"), so the dialog shows no picker and asks only for the weight.
+ * slot"), so the dialog shows no picker and asks only for the weight, filled in from its record.
  */
 export function UnknownSpoolDialog({
   tray,
@@ -165,12 +165,15 @@ function UnknownSpoolForm({
       // weight plus the empty spool. With no empty weight known it stays empty.
       setWeight((now) => {
         if (now !== '' && now !== prefilled.current) return now
-        const reading = prefillReading(tray.remain_pct, next.labelWeightG, next.emptyWeightG ?? null)
+        // #11547: a spool the caller named has grams on record, which stand in for a missing percent;
+        // with no empty weight known the number is the filament alone, as the link then reads it.
+        const onRecord = named?.grams_left != null && next.emptyWeightG !== undefined ? Math.round(named.grams_left) + (next.emptyWeightG ?? 0) : null
+        const reading = prefillReading(tray.remain_pct, next.labelWeightG, next.emptyWeightG ?? null) ?? onRecord
         prefilled.current = reading === null ? null : String(reading)
         return prefilled.current ?? ''
       })
     },
-    [tray],
+    [tray, named],
   )
 
   // The ranked candidates, pinned above the picker; a candidate is never archived.
@@ -297,7 +300,7 @@ function UnknownSpoolForm({
   return (
     <>
       <DialogHeader>
-        <DialogTitle>{unknownSpoolTitle(tray)}</DialogTitle>
+        <DialogTitle className="pr-6">{unknownSpoolTitle(tray)}</DialogTitle>
         <DialogDescription className="flex flex-wrap items-center gap-x-2">
           {tray.material ? (
             <>
@@ -367,6 +370,11 @@ function UnknownSpoolForm({
           />
           <div id={`${ids}-weight-help`} className="text-[13px] text-muted-foreground">
             <p>The whole spool as it goes into the AMS.</p>
+            {named?.grams_left != null && tray.remain_pct == null && (
+              <p>
+                {spoolCode(named)} has {Math.round(named.grams_left)} g on record. Weigh it if that is not right.
+              </p>
+            )}
             {target && typeof target.emptyWeightG === 'number' && <p>The empty spool weighs {target.emptyWeightG} g; it is taken off the reading.</p>}
           </div>
         </form>

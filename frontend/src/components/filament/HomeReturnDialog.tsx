@@ -66,7 +66,7 @@ export function HomeReturnDialog({
   const [busy, setBusy] = useState(false)
   return (
     <Dialog open={open} onOpenChange={(next) => !busy && onOpenChange(next)}>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent className="max-h-[92dvh] overflow-y-auto pb-0 sm:max-w-lg">
         <HomeReturnForm spool={spool} busy={busy} setBusy={setBusy} onOpenChange={onOpenChange} onDone={onDone} />
       </DialogContent>
     </Dialog>
@@ -299,7 +299,8 @@ function HomeReturnForm({
           </p>
         )}
       </div>
-      <DialogFooter>
+      {/* Sticky, so the answer is in reach on a phone while the pickers scroll under it (as `UnknownSpoolDialog`). */}
+      <DialogFooter className="sticky bottom-0 z-10 mb-0 bg-popover shadow-[0_-4px_8px_-6px_rgb(0_0_0/0.25)]">
         <Button type="button" variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>
           Not now
         </Button>
