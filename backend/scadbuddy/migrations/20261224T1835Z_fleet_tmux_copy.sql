@@ -1,6 +1,6 @@
 -- #11599: copy. A person asks fleetd to open a copy of a session's conversation in tmux, as a session
 -- of its own, while the session goes on: the way into one that another program runs with no terminal
--- (tools/go/core/internal/fleet/tmux.go copy, spec 2026-12-01-fleet-tmux-sessions-design §5e).
+-- (tools/go/core/internal/fleet/tmux.go copy, spec 2026-12-01-fleet-tmux-sessions-design §5d).
 ALTER TABLE fleet_machine_commands DROP CONSTRAINT fleet_machine_commands_kind_check;
 ALTER TABLE fleet_machine_commands ADD CONSTRAINT fleet_machine_commands_kind_check
     CHECK (kind IN ('spawn', 'send', 'capture', 'adopt', 'restart', 'copy'));

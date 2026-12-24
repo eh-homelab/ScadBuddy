@@ -705,6 +705,8 @@ ended, does fleetd list them
    A restart (`internal/tmuxcmd/restart.go`, the spec's §5c, #11598) opens a session's conversation again:
    one that ended with `claude --resume <id>` in its folder, found by the last scan's ended sessions, and one
    that runs in a terminal as an adopt does. It never resumes a session that a process runs.
+   A copy (§5d, #11599) runs `claude --resume <id> --fork-session --session-id <new>` there, which writes a
+   conversation of its own, so whoever runs the session keeps it.
 3. Reports `done` or `failed` with a reason code (`POST …/commands/{id}/result`): `not-in-tmux`,
    `pane-gone`, `no-tmux`, `name-taken`, `tmux-failed`, `session-not-live`, `outside-home`,
    `no-claude` or `tmux-off`; for a restart also `no-conversation`, `already-running` or `background-session`; for an adopt or a restart also `already-in-tmux`, `no-terminal`, `working`,

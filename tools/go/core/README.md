@@ -1022,6 +1022,10 @@ machine; else only the person whose token registered it, 403 `tmux-not-allowed`)
   `unknown-session`, 422 `no-terminal` (live, with an entrypoint other than `cli`), 422
   `background-session` (live, kind `bg`), 409 `live-elsewhere` (it runs on another machine) and 409
   `restart-waiting`. Audit `fleet.tmux-restart`.
+- `POST /api/v1/fleet/sessions/{session_id}/tmux-copy {machine_id}` (class `person`, migration
+  `20261224T1835Z_fleet_tmux_copy.sql`, spec §5d, #11599): fleetd opens a copy of the session's conversation in a
+  new tmux session, as the session `copy_session_id` that core names, and the session goes on. Settings and
+  person check are the adopt's. Refused: 404 `unknown-session` and 409 `copy-waiting`. Audit `fleet.tmux-copy`.
 - `GET /api/v1/fleet/tmux` (class `person`): `{spawn, send, terminal, shell, commandable, machines: [{machine_id, hostname, last_seen, dirs}],
   panes: [{machine_id, session_id, pane}], commands, remote_control: [{rotation_id, sessions}]}`,
   the machines the person may command (their token registered it, or `fleet_tmux_any_person`

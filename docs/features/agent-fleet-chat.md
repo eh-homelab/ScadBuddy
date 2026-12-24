@@ -71,18 +71,20 @@ then by name, so a row keeps its place while its session only reports again.
 
 Each row has the actions that apply to its session:
 
-- **Terminal** opens the session page at `?tab=terminal`. A session with no tmux pane, or on a machine
-  the person may not command, says so there instead. While `fleet_tmux_send` is off, the list says once
-  that no terminal shows.
-- **Adopt** brings a session fleet did not start into tmux, so that Terminal and Type work on it
-  (`AdoptControl`; spec `docs/superpowers/specs/2026-12-01-fleet-tmux-sessions-design.md` §5b). It shows
-  in place of Terminal on a live session in no pane, while `fleet_tmux_spawn` and `fleet_tmux_send` are
-  on. A background session keeps running. Any other is closed and reopened with the same conversation:
-  at one press while it is idle, else after a question that says what stops. A session that another
-  program runs with no terminal, such as a Remote Control server's, says "No terminal" instead.
+- **Open terminal** opens the session page at `?tab=terminal`
+  ([#11599](https://github.com/eh-homelab/ScadBuddy/issues/11599)). For a session outside tmux, while
+  `fleet_tmux_spawn` and `fleet_tmux_send` are on, fleetd brings it into tmux first (`AdoptControl`; spec
+  `docs/superpowers/specs/2026-12-01-fleet-tmux-sessions-design.md` §5b), and the terminal shows on that page
+  once it runs there. A background session keeps running, so one press does it. Any other is closed and opened
+  again with the same conversation, and a dialog says that first, with what stops.
+- **Open a copy** shows instead on a session that a program runs with no terminal, such as a Remote Control
+  server's (`components/fleet/CopyControl.tsx`, the spec's §5d). The row says why it has none. The copy is a new
+  session in tmux with the conversation so far, and the session goes on.
+- A session with no terminal for another reason, such as another person's machine, says it on its row. While
+  `fleet_tmux_send` is off, the list says once that no terminal shows.
 - **Restart**, on an ended session, opens the same conversation again in tmux on its machine
   ([#11598](https://github.com/eh-homelab/ScadBuddy/issues/11598), `components/fleet/RestartControl.tsx`; the
-  spec's §5c), with the settings of Adopt. One press does it. It asks first for a session that a program such as
+  spec's §5c), with the settings of Open terminal. One press does it. It asks first for a session that a program such as
   Remote Control ran, since that program could open it again too. A session that still runs in tmux has it
   on its page's Terminal tab, where it asks first and says what stops.
 - **Type** types into the session's tmux pane.

@@ -129,7 +129,7 @@ holds no connection to core today, so polling on the queue reuses every existing
 ## 5b. Adopt: bring a session fleet did not start into tmux
 
 Most sessions on a machine were started by hand, so they are in no tmux pane, and the Fleet page
-can neither show them nor type into them. "Adopt" brings one in (`POST
+can neither show them nor type into them. An adopt, the page's "Open terminal", brings one in (`POST
 /api/v1/fleet/sessions/{session_id}/tmux-adopt {machine_id, stop_work?}`, a command of kind `adopt` on the
 queue of §3; `tools/go/fleetd/internal/tmuxcmd/adopt.go`). A process cannot change terminals, so what
 fleetd does depends on who runs the session. Measured with Claude Code 2.1.357 and tmux 3.4,
@@ -141,8 +141,9 @@ fleetd does depends on who runs the session. Measured with Claude Code 2.1.357 a
 | In a terminal (`entrypoint` `cli`, with a controlling terminal) | SIGTERM, waits until the process is gone, then `claude --resume <id>` in a new tmux session in the session's directory | whatever runs in it: the turn, background commands, subagents |
 | Run through pipes (`sdk-cli`, `sdk-py`: `claude remote-control`'s server, the Agent SDK) | refused, `no-terminal`: the program that runs it would start it again beside ours, and two processes would write one transcript | nothing |
 
-- **When it asks.** An idle session has nothing to stop, so one press adopts it. For any other status
-  the page asks first, and sends `stop_work: true` on a yes. fleetd decides by the status in the
+- **When it asks.** A background session stops nothing, so one press opens it. For any other the page says
+  first that fleetd closes it and opens it again, and what stops (#11599); it sends `stop_work: true` on a yes
+  unless the session is idle, which has nothing to stop. fleetd decides by the status in the
   session's own file, read again right before it ends the process: without `stop_work`, a session
   that is not `idle` is left alone (`working`).
 - **Nothing ends before the rest can work.** fleetd first finds `claude` and the directory, reads the
@@ -188,7 +189,19 @@ such as `claude remote-control`, may open it again itself when it starts in the 
 first for such a session. The transcript gone is `no-conversation`, the folder gone `dir-gone`. Settings, person rule
 and result are an adopt's; the audit is `fleet.tmux-restart`.
 
-## 5d. The tmux server outlives fleetd
+## 5d. Copy: the way into a session a program runs (#11599)
+
+A session that `claude remote-control` or the Agent SDK runs has no terminal, and an adopt or a restart of it
+would put two processes on one conversation. "Open a copy" (`POST
+/api/v1/fleet/sessions/{session_id}/tmux-copy {machine_id}`, kind `copy`) has fleetd run `claude --resume <id>
+--fork-session --session-id <new>` in a new tmux session, in the session's folder. Claude Code reads the
+conversation so far and writes one of its own under the new id, which core names (`copy_session_id`), so the page
+links to the copy at once. The session itself goes on. Checked with Claude Code 2.1.358 on 2026-12-24: it takes
+`--session-id` with `--resume` only beside `--fork-session`. The dialog says that both work in the same folder.
+Settings, person rule and the reasons `no-conversation` and `dir-gone` are a restart's; the audit is
+`fleet.tmux-copy`, with the new id.
+
+## 5e. The tmux server outlives fleetd
 
 fleetd runs as a systemd user service, and the first `tmux new-session` starts the tmux server. So that a
 stop of fleetd does not end that server with every session in it, fleetd starts new sessions through
@@ -200,7 +213,7 @@ plain `tmux`.
 | Setting | On means |
 |---|---|
 | `fleet_remote_control_after_rotation` | fleetd types `/remote-control` into a rotated dir's tmux sessions |
-| `fleet_tmux_spawn` | a person may ask a machine for a new tmux session, and, with `fleet_tmux_send`, to adopt (§5b) or restart (§5c) a session |
+| `fleet_tmux_spawn` | a person may ask a machine for a new tmux session, and, with `fleet_tmux_send`, to adopt (§5b), restart (§5c) or copy (§5d) a session |
 | `fleet_tmux_send` | a person may send text to a machine's tmux session, and view its pane (§5a) |
 | `fleet_tmux_any_person` | any person signed in may spawn, send or view a pane (§5a) on any machine, not only the person whose token registered it |
 
@@ -242,7 +255,7 @@ session, which may run tools. The boundary is:
 | Case | What happens |
 |---|---|
 | Session not in tmux | rc result `not-in-tmux`; send or capture refused by core (422 `not-in-tmux`), or `failed` `not-in-tmux` when the pane went away; the Terminal tab says "Not in tmux" |
-| Adopt of a session another program runs through pipes | core 422, or `failed` `no-terminal`; the row says "No terminal" |
+| Adopt of a session another program runs through pipes | core 422, or `failed` `no-terminal`; the row says that a program runs it, and offers "Open a copy" (§5d) |
 | Adopt of a session that is working, not confirmed | `failed` `working`, nothing touched; the next press asks |
 | Restart of a session that runs through pipes, in the background or on another machine | core 422 `no-terminal`, 422 `background-session` or 409 `live-elsewhere` |
 | Restart of a session with no transcript or no folder on the machine | `failed` `no-conversation` or `dir-gone` |

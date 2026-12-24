@@ -6,6 +6,7 @@ import { formatFullTime, timeAgo } from '../../../lib/format'
 import { lazyRetry } from '../../../lib/lazyRetry'
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
+import { CopyControl } from '../CopyControl'
 import { RestartControl } from '../RestartControl'
 import { AdoptControl, REASON_TEXT, lastCommand } from '../TmuxControls'
 import { paneOf, type SessionTmux } from './SessionContext'
@@ -24,8 +25,8 @@ export const PANE_OFFLINE_MS = 30_000
  * Each machine's view of the session's tmux pane. With `fleet_tmux_terminal` on it is a live
  * terminal (#11247, `LiveTerminal`). Otherwise it is read-only (#9904): core's `tmux-capture`, read
  * again every `PANE_POLL_MS` while the tab is open, gated as a send, with typing left to the Context
- * tab's "Type" control. A live session outside tmux offers "Adopt" (`AdoptControl`), which brings it
- * in. One that ended offers "Restart" (#11598, `RestartControl`), and so does one in a pane, in case it
+ * tab's "Type" control. A live session outside tmux offers "Open terminal" (`AdoptControl`), which brings it
+ * in, and one that a program runs "Open a copy" (`CopyControl`, #11599). One that ended offers "Restart" (#11598, `RestartControl`), and so does one in a pane, in case it
  * hangs. Where the person may use none of these, it shows why instead.
  */
 export function SessionTerminal({ sessionId, hosts, tmux }: { sessionId: string; hosts: SessionHost[]; tmux: SessionTmux }) {
@@ -64,6 +65,7 @@ function HostTerminal({ sessionId, host, tmux }: { sessionId: string; host: Sess
   const may = mayReopen(tmux.tmux, host.machine_id)
   const pane = paneOf(sessionId, host, tmux)
   const adoptable = may && live && !isPiped(host) && !pane
+  const copyable = may && live && isPiped(host) && !pane
   const restarted = lastCommand(tmux.tmux, 'restart', sessionId, host.machine_id)
   const restart = may && (!live || (pane && !isPiped(host) && host.kind !== 'bg')) && (
     <RestartControl
@@ -92,12 +94,24 @@ function HostTerminal({ sessionId, host, tmux }: { sessionId: string; host: Sess
         <>
           <p className="text-sm text-muted-foreground">
             {adoptable
-              ? 'It does not run in tmux. Adopt it to see it and type into it here.'
+              ? 'It runs in a terminal that this page cannot show yet.'
               : restart && !live
                 ? 'This session has ended. Restart it to open the same conversation again and see it and type into it here.'
                 : blocked}
           </p>
           {!live && restart && <div>{restart}</div>}
+          {copyable && (
+            <div>
+              <CopyControl
+                label={sessionId.slice(0, 8)}
+                hostname={host.hostname}
+                sessionId={sessionId}
+                machineId={host.machine_id}
+                last={lastCommand(tmux.tmux, 'copy', sessionId, host.machine_id)}
+                onCommand={tmux.onCommand}
+              />
+            </div>
+          )}
           {adoptable && (
             <div>
               <AdoptControl

@@ -76,9 +76,9 @@ repository, the latest named first, with a filter (a row's details on the Fleet 
     `fleet_tmux_send` off, or another person's machine. A failed capture says fleetd's reason
     (pane gone), and 30 seconds with no answer (`PANE_OFFLINE_MS`) says the machine may be
     offline.
-  - A live session in no tmux pane has "Adopt" here, as on the Fleet page's list
+  - A live session in no tmux pane has "Open terminal" here, as on the Fleet page's list
     ([agent-fleet-chat.md](agent-fleet-chat.md)), while `fleet_tmux_spawn` and `fleet_tmux_send` are on.
-    A session that another program runs with no terminal says so instead. The adopted session's pane
+    A session that a program runs with no terminal says so, and offers "Open a copy" instead. The session's pane
     shows here without a reload.
   - A session that ended on a machine has "Restart" here, and so does one in a tmux pane, beside the
     machine's name ([#11598](https://github.com/eh-homelab/ScadBuddy/issues/11598)): it opens the same

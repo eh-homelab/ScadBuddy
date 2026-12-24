@@ -19,7 +19,7 @@ import { hasEnded, runAgain } from './fleetArchive'
  * `tmux-adopt` needs both settings, refuses as core does (`already-in-tmux`, `no-terminal`,
  * `adopt-waiting`) and answers a waiting command; `ranTmuxCommand` then ends it and, when done, puts the
  * session in a pane, unless `paneLater()` keeps that for `putInTmux`. `tmux-restart` (#11598) takes an
- * ended session too, and `ranTmuxCommand` makes it run again.
+ * ended session too, and `ranTmuxCommand` makes it run again. `tmux-copy` (#11599) names the copy's session.
  * The live terminal's socket (#11247, `WS /api/v1/fleet/sessions/{id}/terminal`) is gated as core
  * gates it, on `fleet_tmux_terminal`: a refusal is `state closed` with core's reason. An open
  * terminal echoes each binary frame back and answers `history` with `terminalHistory`'s text
@@ -441,6 +441,28 @@ export const handlers = [
       return problem(409, "that session's adopt or restart still waits for fleetd", 'restart-waiting')
     return HttpResponse.json(
       queued({ machine_id: machineId, kind: 'restart', session_id: sessionId, tmux_session: `fleet-${(seq + 1).toString(16).padStart(8, '0')}`, stop_work: stopWork }),
+    )
+  }),
+
+  http.post('/api/v1/fleet/sessions/:sessionId/tmux-copy', async ({ params, request }) => {
+    if (anonymous) return notPerson()
+    const sessionId = String(params.sessionId)
+    const { machine_id: machineId } = (await request.json()) as { machine_id?: unknown }
+    if (typeof machineId !== 'string') return problem(422, 'the body needs machine_id', 'invalid')
+    const no = refused(machineId, 'fleet_tmux_spawn', spawn) ?? refused(machineId, 'fleet_tmux_send', send)
+    if (no) return no
+    const known = FLEET_SESSIONS.some((session) => session.session_id === sessionId && session.hosts.some((host) => host.machine.id === machineId))
+    if (!known && !hasEnded(sessionId, machineId)) return problem(404, 'that session has no row on that machine', 'unknown-session')
+    if (commands.some((asked) => ['adopt', 'restart', 'copy'].includes(asked.kind) && asked.session_id === sessionId && asked.machine_id === machineId && (asked.state === 'pending' || asked.state === 'claimed')))
+      return problem(409, "that session's last command still waits for fleetd", 'copy-waiting')
+    return HttpResponse.json(
+      queued({
+        machine_id: machineId,
+        kind: 'copy',
+        session_id: sessionId,
+        tmux_session: `fleet-${(seq + 1).toString(16).padStart(8, '0')}`,
+        copy_session_id: `c0b1ed00-0000-4000-8000-${String(seq + 1).padStart(12, '0')}`,
+      }),
     )
   }),
 
