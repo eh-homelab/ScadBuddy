@@ -59,6 +59,7 @@ import {
 import { useTagMadeToasts, useUnknownSpools } from '../lib/unknownSpools'
 import { useAwaitedSpools } from '../lib/awaitedSpools'
 import { useHomeReturns } from '../lib/homeReturns'
+import { useSpoolOffers } from '../lib/spoolOffers'
 import { useHomeReturnDialog } from './filament/useHomeReturnDialog'
 import { useMeshChecks } from '../lib/meshChecks'
 import { useLabelConditions } from '../lib/labelConditions'
@@ -268,6 +269,8 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
   useTagMadeToasts(unknown?.made_from_tags ?? null)
   // #7167 — the spools whose home dry box waits to be told which spool goes in.
   const { spools: homes, refresh: refreshHomes } = useHomeReturns()
+  // #11554 — the spools core offers for a dry box or an unknown tray after a swap.
+  const { offers, refresh: refreshOffers } = useSpoolOffers()
   // #8683 — the spools a native print run waits for, to be loaded, and (#8841) the tray colours
   // one waits for: two sources, each known once its own read answered (#8995).
   const { spools: awaited, trays: awaitedTrays, refresh: refreshAwaited } = useAwaitedSpools()
@@ -290,6 +293,7 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
   const tasksKnown = notifyTasks !== null
   const meshChecksKnown = meshChecks !== null
   const labelsKnown = labelConditions !== null
+  const offersKnown = offers !== null
   const needsSources = useMemo(
     () =>
       new Set<NeedsYouSource>([
@@ -303,8 +307,9 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
         ...(tasksKnown ? (['tasks'] as const) : []),
         ...(meshChecksKnown ? (['mesh-checks'] as const) : []),
         ...(labelsKnown ? (['label-printers'] as const) : []),
+        ...(offersKnown ? (['spool-offers'] as const) : []),
       ]),
-    [agentKnown, grantsKnown, filamentKnown, homesKnown, awaitedKnown, awaitedTraysKnown, tasksKnown, meshChecksKnown, labelsKnown],
+    [agentKnown, grantsKnown, filamentKnown, homesKnown, awaitedKnown, awaitedTraysKnown, tasksKnown, meshChecksKnown, labelsKnown, offersKnown],
   )
   const needsItems = useMemo(
     () =>
@@ -316,7 +321,8 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
       awaitedTraysKnown ||
       tasksKnown ||
       meshChecksKnown ||
-      labelsKnown
+      labelsKnown ||
+      offersKnown
         ? needsYouItems(
             waitingEntries,
             grants,
@@ -328,6 +334,7 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
             notifyTasks ?? [],
             meshChecks ?? [],
             labelConditions ?? [],
+            offers ?? [],
           )
         : null,
     [
@@ -340,6 +347,7 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
       tasksKnown,
       meshChecksKnown,
       labelsKnown,
+      offersKnown,
       waitingEntries,
       grants,
       pairings,
@@ -350,6 +358,7 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
       notifyTasks,
       meshChecks,
       labelConditions,
+      offers,
     ],
   )
   const refreshNeeds = useCallback(() => {
@@ -361,7 +370,8 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
     refreshTasks()
     refreshMeshChecks()
     refreshLabelConditions()
-  }, [refreshAttention, refreshGrants, refreshUnknown, refreshHomes, refreshAwaited, refreshTasks, refreshMeshChecks, refreshLabelConditions])
+    refreshOffers()
+  }, [refreshAttention, refreshGrants, refreshUnknown, refreshHomes, refreshAwaited, refreshTasks, refreshMeshChecks, refreshLabelConditions, refreshOffers])
   useNeedsYouToasts(needsItems, needsSources)
   const mainElement = useRef<HTMLElement>(null)
   useAttentionTitle(needsItems === null ? attention.waiting : needsItems.length, !embedded, usePageTitle(mainElement))
@@ -441,6 +451,13 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
         : null,
     [labelConditions],
   )
+  const offerNotices = useMemo(
+    () =>
+      offers !== null
+        ? needsYouNotices(needsYouItems(NO_WAITING, null, NO_PAIRINGS, [], [], [], [], [], [], [], offers))
+        : null,
+    [offers],
+  )
   const pairingNotices = useMemo(() => needsYouNotices(needsYouItems(NO_WAITING, null, pairings)), [pairings])
   const navigate = useNavigate()
   const openNotice = useCallback(
@@ -461,6 +478,7 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
   useAttentionNotifications(taskNotices, !embedded, openNotice)
   useAttentionNotifications(meshCheckNotices, !embedded, openNotice)
   useAttentionNotifications(labelNotices, !embedded, openNotice)
+  useAttentionNotifications(offerNotices, !embedded, openNotice)
   // #815 — and with every tab closed, through Web Push; its click opens the session here.
   useWebPush(shown && !embedded, openNotice)
   const opener = useMemo<AssistantOpener | null>(
@@ -469,7 +487,7 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
     [shown, showChat],
   )
   const { open: answerSpool, dialog: unknownSpoolDialog } = useUnknownSpoolDialog(needsItems, refreshNeeds)
-  const { open: answerHome, dialog: homeReturnDialog } = useHomeReturnDialog(refreshNeeds)
+  const { open: answerHome, openOffer: answerOffer, dialog: homeReturnDialog } = useHomeReturnDialog(refreshNeeds)
   const { open: showMeshCheck, dialog: meshCheckDialog } = useMeshCheckDialog(refreshNeeds)
   const needsYou = useMemo<NeedsYou>(
     () => ({
@@ -478,12 +496,13 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
       refresh: refreshNeeds,
       answerSpool,
       answerHome,
+      answerOffer,
       showMeshCheck,
       openSession: shown
         ? (sessionId) => showChat(sessionId || undefined)
         : null,
     }),
-    [needsItems, grants, refreshNeeds, answerSpool, answerHome, showMeshCheck, shown, showChat],
+    [needsItems, grants, refreshNeeds, answerSpool, answerHome, answerOffer, showMeshCheck, shown, showChat],
   )
   const popOutPanel = useCallback(
     (chat: ChatHandover) => {

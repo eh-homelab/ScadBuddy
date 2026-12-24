@@ -848,6 +848,12 @@ spool. It moves and links nothing: a person takes the offer or dismisses it.
 - **Routes:** `GET /api/v1/filament/spool-offers` and `POST …/{id}/dismiss`
   ([`tools/go/core/README.md`](../../tools/go/core/README.md), "The event rules"). The list is read
   again on `needs_you.changed` of source `spool_offers`.
+- **The owner is asked** in "Needs you" (`frontend/src/lib/spoolOffers.ts`, `needsYou.ts`), once
+  per spool. "Does S-57 go into Dry box 9?" opens the dry box window on that box with the spool
+  filled in, and stands in for the question about the spool's own box. "No, not this spool"
+  dismisses it, and that question comes back. An unknown tray's item says which spool it may be,
+  and its window opens with that spool picked and its weight filled in from its record. In both the
+  owner can name another spool.
 
 ### The print dialog's spool pickers (#8703)
 

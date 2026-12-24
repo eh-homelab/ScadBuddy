@@ -2,6 +2,7 @@ import { Suspense, lazy, useContext, useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useSearchParams } from 'react-router'
 import { HISTORY_PATH } from '../prints/prints'
 import { api, ApiError } from '../../api/client'
+import { dismissSpoolOffer } from '../../api/spoolOffers'
 import { USER_ONLY } from '../../agent/dom'
 import { notTakenText } from '../../agent/pendingApprovals'
 import { decisionBody, respond, RespondError } from '../../agent/respond'
@@ -13,6 +14,7 @@ import { homeReturnTitle, spoolCode } from '../../lib/homeReturns'
 import { labelConditionAsk } from '../../lib/labelConditions'
 import { meshCheckCounts, meshCheckName } from '../../lib/meshChecks'
 import { NEEDS_YOU_ID, NeedsYouContext, REVIEW_PARAM, reviewPath, runName, taskPath, type NeedsYouItem } from '../../lib/needsYou'
+import { boxOfferReason, boxOfferTitle, slotOfferReason } from '../../lib/spoolOffers'
 import { traceAction } from '../../lib/traceAction'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
@@ -44,6 +46,7 @@ function kindLabel(item: NeedsYouItem): string {
       return 'Pairing request'
     case 'unknown_spool':
       return 'Unknown spool'
+    case 'spool-offer':
     case 'home-return':
       return 'Dry box'
     case 'spool-wait':
@@ -85,6 +88,8 @@ function sourceText(item: NeedsYouItem): string {
       // #8841 — a tray colour names no spool: the printer and the slot of the print.
       if (item.tray) return `${item.tray.printer_name ?? 'A printer'}, filament ${item.tray.slot_id} of the print`
       return `${spoolCode(item.spool)}${item.spool.effective?.colour_name ? `, ${item.spool.effective.colour_name}` : ''}`
+    case 'spool-offer':
+      return item.offer.box.name
     case 'home-return':
       return `${spoolCode(item.spool)}${item.spool.effective?.colour_name ? `, ${item.spool.effective.colour_name}` : ''}`
     case 'task':
@@ -112,7 +117,9 @@ function askText(item: NeedsYouItem): string {
     case 'trigger-grant':
       return 'Each run it starts would make the calls inside the grant without asking you, until it expires.'
     case 'unknown_spool':
-      return `Prints to ${item.tray.printer_name} wait until you link the spool in ${item.tray.slot}.`
+      return `${item.offer ? `${slotOfferReason(item.offer)} ` : ''}Prints to ${item.tray.printer_name} wait until you link the spool in ${item.tray.slot}.`
+    case 'spool-offer':
+      return `${boxOfferReason(item.offer)} ${boxOfferTitle(item.offer)}`
     case 'home-return':
       return homeReturnTitle(item.spool)
     case 'spool-wait':
@@ -323,6 +330,21 @@ export function NeedsYouRow({
           Show findings…
         </Button>
       ) : null
+    }
+    if (item.kind === 'spool-offer') {
+      const { offer } = item
+      return (
+        <>
+          {ctx?.answerOffer && (
+            <Button size="sm" aria-haspopup="dialog" disabled={busy} onClick={() => ctx.answerOffer?.(offer)}>
+              Put in {offer.box.name}…
+            </Button>
+          )}
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => run(() => dismissSpoolOffer(offer.id), 'Dismissed.')}>
+            No, not this spool
+          </Button>
+        </>
+      )
     }
     if (item.kind === 'home-return') {
       // The shell owns the dialog: this row goes away once the prompt is answered.

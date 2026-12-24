@@ -1,7 +1,9 @@
 import { Suspense, lazy, useCallback, useEffect, useState, type ReactNode } from 'react'
+import { getSpool } from '../../api/filament'
 import type { UnknownSpoolTray } from '../../api/unknownTrays'
 import { toast } from '../../lib/toast'
 import type { NeedsYouItem } from '../../lib/needsYou'
+import type { OfferedForTray } from './UnknownSpoolDialog'
 
 // The shell is on every page: the dialog loads only when a person opens one.
 const UnknownSpoolDialog = lazy(async () => ({ default: (await import('./UnknownSpoolDialog')).UnknownSpoolDialog }))
@@ -12,12 +14,15 @@ const UnknownSpoolDialog = lazy(async () => ({ default: (await import('./Unknown
  * was when the person opened it. `gone` says that the list no longer has that tray (another client
  * linked it, or the slot was emptied): only after the shell's items have held the tray once since it
  * opened, because the shell's last poll may be older than the row. Opening asks for a fresh poll.
+ *
+ * #11554: a tray whose item has an offer opens with the offered spool filled in, wherever it is
+ * opened from. A spool that cannot be read is left out: the dialog opens as for any tray.
  */
 export function useUnknownSpoolDialog(items: readonly NeedsYouItem[] | null, refresh: () => void): {
   open: (tray: UnknownSpoolTray, onResolved?: () => void) => void
   dialog: ReactNode
 } {
-  const [opened, setOpened] = useState<{ tray: UnknownSpoolTray; after: (() => void) | undefined } | null>(null)
+  const [opened, setOpened] = useState<{ tray: UnknownSpoolTray; after: (() => void) | undefined; offered?: OfferedForTray | undefined } | null>(null)
   const tray = opened?.tray ?? null
   const listed = tray !== null && items !== null && items.some((item) => item.key === `unknown_spool:${tray.id}`)
   const [heldFor, setHeldFor] = useState<string | null>(null)
@@ -33,6 +38,7 @@ export function useUnknownSpoolDialog(items: readonly NeedsYouItem[] | null, ref
       <UnknownSpoolDialog
         tray={tray}
         gone={gone}
+        offered={opened?.offered}
         open
         onOpenChange={close}
         onResolved={(resolved) => {
@@ -47,10 +53,17 @@ export function useUnknownSpoolDialog(items: readonly NeedsYouItem[] | null, ref
   const open = useCallback(
     (next: UnknownSpoolTray, after?: () => void) => {
       setHeldFor(null)
-      setOpened({ tray: next, after })
+      const item = items?.find((one) => one.key === `unknown_spool:${next.id}`)
+      const offer = item?.kind === 'unknown_spool' ? item.offer : undefined
+      if (offer) {
+        getSpool(offer.spool.id).then(
+          (spool) => setOpened({ tray: next, after, offered: { offer, spool } }),
+          () => setOpened({ tray: next, after }),
+        )
+      } else setOpened({ tray: next, after })
       refresh()
     },
-    [refresh],
+    [items, refresh],
   )
   return { open, dialog }
 }
