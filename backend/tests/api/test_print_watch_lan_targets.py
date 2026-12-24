@@ -15,6 +15,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from scadbuddy.api.print_imports import NO_KEPT_FILE
 from scadbuddy.core.settings import Settings
 from scadbuddy.library.settings_store import S3Settings
 from scadbuddy.main import create_app
@@ -116,7 +117,49 @@ def test_the_sources_of_a_print_with_no_kept_file_say_why(api: TestClient) -> No
 
     [source] = body["sources"]
     assert (source["kind"], source["available"], source["reason"]) == ("printer", False, why)
-    assert "needs the file" in body["new_model_refusal"]
+    assert "kept none" in body["new_model_refusal"]
+
+
+def test_a_print_with_no_kept_file_is_linked_to_a_library_file(
+    api: TestClient, tmp_path: Path
+) -> None:
+    """#11637: only a new model is made from the print's own file."""
+    file = library_file(api, tmp_path)
+    record_id = record(
+        api,
+        a_printer(api),
+        JOB,
+        source=None,
+        library_file_id=None,
+        filename=None,
+        reason="no source had the 3MF (printer: not allowed in Settings)",
+    )
+    assert [f["id"] for f in sources(api, record_id)["suggested_library_files"]] == [file.id]
+    made = link(api, record_id, {"Idempotency-Key": "k-none"}, new_model={"name": "Bird"})
+    assert made.status_code == 409, made.text
+    assert "kept none" in made.json()["detail"]
+    assert [row["state"] for row in lan(api)] == ["inbox"]
+
+    linked = link(api, record_id, library_file_id=file.id)
+
+    assert linked.status_code == 200, linked.text
+    body = linked.json()
+    assert (body["state"], body["linked_library_file_id"], body["library_file_id"]) == (
+        "linked",
+        file.id,
+        None,
+    )
+    assert activity(api, record_id)["subject"] == f"library:{file.id}"
+    # Its file trashed, the print is back in the inbox and can be linked again; the source
+    # does not give the target's end as why no file was kept.
+    assert api.portal is not None
+    api.portal.call(_native(api).trash, [file.id])
+    [row] = lan(api, state="inbox")
+    assert (row["id"], row["reason"]) == (record_id, FILE_GONE)
+    [source] = sources(api, record_id)["sources"]
+    assert (source["available"], source["reason"]) == (False, NO_KEPT_FILE)
+    other = library_file(api, tmp_path, "other.3mf")
+    assert link(api, record_id, library_file_id=other.id).status_code == 200
 
 
 def test_a_link_puts_the_print_on_the_library_file(api: TestClient, tmp_path: Path) -> None:
@@ -219,12 +262,7 @@ def test_a_library_target_is_refused_as_import_print_refuses_it(
     assert link(api, record_id, slug="demo", library_file_id=live.id).status_code == 422
     assert link(api, record_id, library_file_id=7).status_code == 422
     assert link(api, 999_999, library_file_id=live.id).status_code == 404
-    printer = lan(api)[0]["printer_id"]
-    no_file = record(api, printer, "x", source=None, library_file_id=None, filename=None)
-    refused = link(api, no_file, library_file_id=live.id)
-    assert refused.status_code == 409
-    assert "needs the file" in refused.json()["detail"]
-    assert [row["state"] for row in lan(api)] == ["inbox", "inbox"]
+    assert [row["state"] for row in lan(api)] == ["inbox"]
 
 
 def test_a_file_trashed_after_the_route_s_check_is_not_linked(

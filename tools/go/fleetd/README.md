@@ -162,6 +162,8 @@ a claude.ai address.
    the sessions that had ended before its first scan, thousands on some machines, are all sent
    again after each restart. They wait for everything else: at most 20 of them go after each scan,
    the last written first, once the uploads have the scan, and a change ends their turn after 2 s.
+   Their files do not wait for that: `sessions-known.json` (see "What it writes") says which sessions core
+   took a row of in an earlier run, and only the others' files wait for their row (#11565).
    A session that ends later is news and does not wait behind them. Such a row has no git facts (worktree root, HEAD, remote): core keeps the ones a
    live row sent before, so a session first seen ended never has them. A row core refuses waits `--refresh` before it is tried again; one refused with 422 waits until it changes. A transcript's
    `{"type":"continued-in","continuedInSessionId":…}` entry, in its last 64 KiB, is sent as
@@ -836,6 +838,10 @@ When uploads are on, `uploads-done.json` (0600) in `--state-dir`: each file that
 core, by session and path, with its size, mtime and inode then, and core's generation,
 offset and SHA-256 of it (see "What `run` does", step 5). fleetd writes it at most once a
 minute while it changes, and when the uploads stop. It holds no file's bytes.
+
+`sessions-known.json` (0600) in `--state-dir`: the machine's id and the ids of its sessions that core took a
+registry row of. fleetd writes it at most once a minute while it changes. Without it, a restart holds a session's
+files back until its row went out again.
 
 To turn rotation off, add `--no-rotate` to the unit's `ExecStart`.
 

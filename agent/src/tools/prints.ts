@@ -460,7 +460,7 @@ export const printHistoryTools: Tool[] = [
       "get_print_sources says of an archive's: the models and the files of ScadBuddy's own library its job's name " +
       'suggests (`suggested_models`, `suggested_library_files`), and `new_model_refusal`, why no new model can be ' +
       'made from its file, or null when one can. `sources` is its one source, the printer file the print watcher ' +
-      'kept, or why it kept none (`reason`); then it cannot be linked. It reaches no printer and no Bambuddy. 404 ' +
+      'kept, or why it kept none (`reason`); then it can be linked to a model or a file, but makes no new model. It reaches no printer and no Bambuddy. 404 ' +
       'for no such record.',
     input: z.object({ id: z.number().int().min(1).describe("The record's id, as list_lan_auto_imports returns it") }),
     risk: 'read',
@@ -503,12 +503,12 @@ export const printHistoryTools: Tool[] = [
       "Link a LAN-only printer's print (list_lan_auto_imports) to what the user chose: its record becomes " +
       '`linked`, with `matched_by: import`. Give exactly one target, as for import_print: a model that exists ' +
       "(`slug`), a new mesh model made from the print's 3MF (`new_model: {name}`; refused for a sliced file, which " +
-      "has no meshes), or a file of ScadBuddy's own library that is not in the trash and is not a print run's " +
+      "has no meshes, or when the print watcher kept no 3MF), or a file of ScadBuddy's own library that is not in the trash and is not a print run's " +
       'per-print copy (`library_file_id`, an id of 1000000000 or more; #11567). get_lan_print_sources suggests ' +
       "models and files by the job's name. Its one source is the printer file the print watcher kept in ScadBuddy's " +
       'own library, so there is none to give, and no printer or Bambuddy is reached. An inbox or a dismissed print ' +
-      'can be linked; one linked to the same target already gives the same answer. Refused (409) when the watcher ' +
-      'kept no 3MF for it, or when it is linked to another target that is there; 404 for no such record, model or ' +
+      'can be linked, with or without a kept file; one linked to the same target already gives the same answer. ' +
+      'Refused (409) when it is linked to another target that is there; 404 for no such record, model or ' +
       "file. The linked print is not on the model's Prints tab or in the library file's prints (list_prints): it is " +
       'in Activity and list_lan_auto_imports.',
     input: z.object({

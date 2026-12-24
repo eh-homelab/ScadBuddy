@@ -361,7 +361,7 @@ describe('list_lan_auto_imports, dismiss_lan_auto_import and link_lan_auto_impor
         bodies.push(await request.json())
         if (params['id'] === '6')
           return HttpResponse.json(
-            { type: 'about:blank', title: 'Conflict', status: 409, detail: 'LAN print 6 has no kept 3MF: a link needs the file' },
+            { type: 'about:blank', title: 'Conflict', status: 409, detail: "LAN print 6 is a print of model 'other', not in Unsorted imports" },
             { status: 409, headers: { 'content-type': 'application/problem+json' } },
           )
         return HttpResponse.json({ id: 7, subtask_name: 'cube', state: 'linked', slug: 'demo', matched_by: 'import', suggested: [] })
@@ -372,7 +372,7 @@ describe('list_lan_auto_imports, dismiss_lan_auto_import and link_lan_auto_impor
     expect(firstText(linked)).toMatchObject({ state: 'linked', slug: 'demo', matched_by: 'import' })
     const refused = await runTool(tool('link_lan_auto_import'), { id: 6, slug: 'demo' }, ctx())
     expect(refused.isError).toBe(true)
-    expect(JSON.stringify(refused.content)).toContain('a link needs the file')
+    expect(JSON.stringify(refused.content)).toContain('not in Unsorted imports')
     expect(bodies).toEqual([{ slug: 'demo' }, { slug: 'demo' }])
   })
 
