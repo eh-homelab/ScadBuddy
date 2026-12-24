@@ -1194,13 +1194,27 @@ the shelf with no prompt, and its home stays the same.
 - **It is in another place:** the person names the place, and the spool moves there with its grams.
   When that place is a box that holds the spool that goes in, the two change places.
 - **It is still in the box:** nothing goes in, and the prompt is answered.
-- **It is empty, so remove it:** the only answer that archives it, with `if_occupied: replace`.
+- **It is empty, so remove it:** the only answer that archives it: with `if_occupied: replace` when
+  a spool goes in, or a plain archive (reason `finished`, its grams booked as non-print waste) when
+  the box is left empty.
 - **I don't know:** it goes to no place and keeps its grams.
 
 "Leave <box> empty" names no spool. A spool in the box's record is asked about all the same, and
 the unloaded spool then answers its own prompt: a move to no place (`location_id` null) whose
 `answers` is the spool itself clears `home_asked_at`. Any other spool in `answers` with no place is
 a 422 `not_its_home`.
+
+Every answer can be undone (#11547, `frontend/src/lib/undo.ts`). The toast that says what was done
+has an "Undo" for `UNDO_MS`, and so have the toasts of a linked unknown spool, a move on the Swap
+page and an archive on the spool's page. The undo takes the steps back newest first, and each names
+where the spool is now, so a spool that has gone on since is refused and stays where it is. The
+moves are plain moves back. A dry box that a spool went into became its home, so the undo sends the
+home it had as `restores_home`. `reopens` on the move opens the unloaded spool's prompt again, while it
+is in no place. `archived: false` with `undo: true` takes an archive back with all it booked
+(`FilamentSpoolStore.undo_archive`): the `non_print_waste` event is deleted, the tag goes back
+unless another spool has it, and the pending shopping item it added goes. It is a 409 `undo_stale`
+once anything else is booked on the spool. A weight given while linking a spool stays, since it is a
+reading.
 
 With `if_occupied: replace`, the box's own spool is archived
 at 0 g first and its grams are booked as non-print waste (`cause` `replaced`), in one
