@@ -482,8 +482,9 @@ export function AssistantChat({
   // #2372 — once the list is in, a reloaded tab shows the chat it showed, else one still
   // under way, rather than a blank new chat beside a turn that is still spending. Only a
   // reloaded tab (#3164): a new one opens on a new chat. So does a panel remounted on the
-  // same page: it unmounts only when the assistant is off, which forgets the chat (#2372,
-  // #3871 review).
+  // same page: it unmounts when the assistant is off, which forgets the chat (#2372, #3871
+  // review), or when the chat pops out to its own window, and the panel that comes back takes
+  // up its `initial` handover (#11491).
   const restored = useRef(false)
   useEffect(() => {
     if (restored.current || !state.listed) return

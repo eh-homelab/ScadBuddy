@@ -1,4 +1,5 @@
 import { act, screen, waitFor } from '@testing-library/react'
+import { useEffect } from 'react'
 import { Link, Route, Routes } from 'react-router'
 import { bridge } from '../../agent/bridge'
 import { EMPTY_BROWSER } from '../../agent/chat/browserDraft'
@@ -7,6 +8,7 @@ import type { ClientMessage } from '../../agent/chat/protocol'
 import { getToasts } from '../../lib/toast'
 import { EXTERNAL_SESSION_ID, createMockAgentTransport, type MockAgentTransport } from '../../mocks/agent'
 import { renderPage } from '../../test/utils'
+import { useAssistantOpener } from '../../agent/chat/opener'
 import { AppShell } from '../AppShell'
 import type { ChatHandover } from './handover'
 import { POPOUT_PATH, readWindowSize, rememberWindowSize, type AssistantHost } from './popout'
@@ -27,11 +29,21 @@ const factory = () => {
 const attached = () =>
   agent.sent.filter((m): m is Extract<ClientMessage, { type: 'session.attach' }> => m.type === 'session.attach').map((m) => m.sessionId)
 
+/** Opens a session as a page does ("Changed by assistant"). */
+let showSession: (id: string) => void
+function Page() {
+  const opener = useAssistantOpener()
+  useEffect(() => {
+    showSession = (id) => opener?.openSession(id)
+  }, [opener])
+  return <Link to="/library">to the library</Link>
+}
+
 function renderShell() {
   return renderPage(
     <Routes>
       <Route element={<AppShell embedded={false} assistantTransport={factory} tabLink={null} />}>
-        <Route path="*" element={<Link to="/library">to the library</Link>} />
+        <Route path="*" element={<Page />} />
       </Route>
     </Routes>,
     { route: '/m/name-keychain' },
@@ -106,6 +118,18 @@ describe('popping the assistant out of the page (#11491)', () => {
     await user.keyboard('{Control>}[Backquote]{/Control}')
     expect(win.focus).toHaveBeenCalledTimes(2)
     expect(panel()).toBeNull()
+  })
+
+  it('opens a session asked for while the window was still loading, once it is up', async () => {
+    const { win } = await popOut()
+    const task = { openSession: vi.fn() }
+    act(() => showSession('s-asked'))
+    expect(win.focus).toHaveBeenCalledTimes(1)
+    act(() => host().attach(win.asWindow, task))
+    expect(task.openSession.mock.calls).toEqual([['s-asked']])
+    // Once: a reload of the window does not go back to it.
+    act(() => host().attach(win.asWindow, task))
+    expect(task.openSession).toHaveBeenCalledTimes(1)
   })
 
   it('takes the chat back as the window has it: the session, what is typed, the focus', async () => {

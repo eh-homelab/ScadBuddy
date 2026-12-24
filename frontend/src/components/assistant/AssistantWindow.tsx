@@ -185,8 +185,13 @@ function WindowChat({ host, gone, assistantTransport }: ChatProps) {
   const page = useMemo<ChatPage>(
     () => ({
       tabId: host?.tabId ?? null,
-      // Copied: what the page's components report about themselves are that window's objects.
-      view: () => (host ? (JSON.parse(JSON.stringify(host.view())) as ReturnType<AssistantHost['view']>) : undefined),
+      view: () => {
+        // Asked for now, not the host found at the last look: a page reloaded since then has
+        // another one, or none yet, and the old one would describe a page that is gone.
+        const now = readHost()
+        // Copied: what the page's components report about themselves are that window's objects.
+        return now ? (JSON.parse(JSON.stringify(now.view())) as ReturnType<AssistantHost['view']>) : undefined
+      },
     }),
     [host],
   )
