@@ -6,7 +6,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react'
-import { GripVerticalIcon, XIcon } from 'lucide-react'
+import { GripVerticalIcon, PictureInPictureIcon, XIcon } from 'lucide-react'
 import { Link } from 'react-router'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
@@ -26,6 +26,7 @@ import {
   type MiniPlace,
   type Room,
 } from './miniPlace'
+import { useOnTop } from './useOnTop'
 
 const CORNER_CLASS: Record<Corner, string> = {
   'top-left': 'top-3 left-3',
@@ -71,6 +72,8 @@ function Mini({ video }: { video: FloatingVideo }) {
   const [offset, setOffset] = useState<{ x: number; y: number } | null>(null)
   const width = fitWidth(dragged ?? place.width, room)
   const left = place.corner.endsWith('left')
+
+  const onTop = useOnTop(video.engine.video)
 
   const keep = (next: MiniPlace) => {
     setPlace(next)
@@ -190,6 +193,19 @@ function Mini({ video }: { video: FloatingVideo }) {
         >
           {video.title}
         </Link>
+        {onTop.can && (
+          <Button
+            variant={onTop.on ? 'secondary' : 'ghost'}
+            size="icon-sm"
+            onClick={onTop.toggle}
+            aria-pressed={onTop.on}
+            aria-label="Keep on top"
+            title="Keep on top of other tabs and apps"
+            className="pointer-coarse:size-11"
+          >
+            <PictureInPictureIcon aria-hidden="true" />
+          </Button>
+        )}
         <Button
           variant="ghost"
           size="icon-sm"
