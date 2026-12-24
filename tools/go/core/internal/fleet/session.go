@@ -293,9 +293,11 @@ type hostRow struct {
 	ArchivedAt *crud.Time `json:"archived_at"`
 	// Push is where the push of the session's files stands (archive_push.go); null when none was
 	// asked for.
-	Push      *archivePush `json:"push"`
-	FirstSeen crud.Time    `json:"first_seen"`
-	LastSeen  crud.Time    `json:"last_seen"`
+	Push *archivePush `json:"push"`
+	// Uploads is how many of the session's files are only on the machine (unsent.go).
+	Uploads   *sessionUploads `json:"uploads"`
+	FirstSeen crud.Time       `json:"first_seen"`
+	LastSeen  crud.Time       `json:"last_seen"`
 	// Rotations are the logins the host's config dir moved between, the latest first (at most
 	// hostRotationsMax); RotationsMore says that older ones wait.
 	Rotations     []hostRotation `json:"rotations"`
@@ -516,8 +518,12 @@ func (f *Files) touches(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	for i := range hosts {
-		hosts[i].Push = pushes[hostKey{session, hosts[i].MachineID}]
+	uploads, err := uploadsOf(ctx, f.Pool, keys)
+	if err != nil {
+		return nil, err
+	}
+	for i, k := range keys {
+		hosts[i].Push, hosts[i].Uploads = pushes[k], uploads[k]
 	}
 	if touches == nil {
 		touches = []touchRow{}

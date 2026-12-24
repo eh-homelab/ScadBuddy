@@ -4,6 +4,7 @@ import { ChevronDownIcon, PlayIcon, SquareTerminalIcon } from 'lucide-react'
 import type { ArchivePush } from '../../api/fleetArchive'
 import type { FleetHost, FleetSession, SessionSummary as SavedSummary } from '../../api/fleet'
 import { readSessionTouches, type SessionRef } from '../../api/fleetSession'
+import type { SessionUploads } from '../../api/fleetUploads'
 import type { FleetTmux, TmuxCommand } from '../../api/fleetTmux'
 import { formatFullTime, timeAgo } from '../../lib/format'
 import { Button } from '@/components/ui/button'
@@ -18,6 +19,7 @@ import { AdoptControl, SendControl, lastCommand } from './TmuxControls'
 import { credentialText, isLive, sessionLabel } from './fleetView'
 import { ROW_ACTIONS } from './rowActions'
 import { STATE_LABEL, adoptHosts, copyHosts, isLimited, placeOf, sessionName, sessionState, terminalAccess, typeHosts, type SessionState } from './sessionList'
+import { UploadsBadge } from './UploadsMark'
 import { useAskedPushes } from './useAskedPushes'
 
 const DOT: Record<SessionState, string> = {
@@ -46,7 +48,8 @@ const STATE_TITLE: Partial<Record<SessionState, string>> = {
 }
 
 /**
- * One session of the Fleet page's list: its name, what it is doing and where, and every action on it,
+ * One session of the Fleet page's list: its name, what it is doing and where, a badge when files of it
+ * are not in ScadBuddy yet (`UploadsBadge`), and every action on it,
  * in one place on each row, with a checkbox for the bulk ones (`BulkBar`). "Refresh" gets the files its machine has not sent yet (`RefreshControl`),
  * and the row then says where that stands. "Open terminal" opens the session's page at its terminal, for
  * a session outside tmux once fleetd brought it in (`AdoptControl`); one that a program runs says so and
@@ -60,6 +63,7 @@ export function SessionRow({
   onSummary,
   picks,
   pushes: bulkPushes,
+  uploads,
 }: {
   session: FleetSession
   tmux: FleetTmux | undefined
@@ -69,6 +73,8 @@ export function SessionRow({
   picks: Picks
   /** What a bulk refresh asked for of this session, by machine id. */
   pushes?: Readonly<Record<string, ArchivePush | null>>
+  /** How many of its files are only on each machine, by machine id (#11588). */
+  uploads?: Readonly<Record<string, SessionUploads>>
 }) {
   const [open, setOpen] = useState(false)
   const detailsId = useId()
@@ -107,6 +113,9 @@ export function SessionRow({
               {!live && <span title={formatFullTime(Date.parse(session.last_seen))}>Seen {timeAgo(session.last_seen)}</span>}
               {session.hosts.map((host) => (
                 <HostPlace key={host.machine.id} host={host} />
+              ))}
+              {session.hosts.map((host) => (
+                <UploadsBadge key={host.machine.id} uploads={uploads?.[host.machine.id]} hostname={host.machine.hostname} many={many} />
               ))}
             </p>
             {session.summary && (

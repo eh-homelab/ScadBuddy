@@ -15,6 +15,7 @@ import { RestartControl } from './RestartControl'
 import { lastCommand } from './TmuxControls'
 import { ROW_ACTIONS } from './rowActions'
 import { isPiped, mayReopen, placeOf } from './sessionList'
+import { UploadsBadge } from './UploadsMark'
 import { SelectAll, SelectRow, type Picks } from './SelectRow'
 import { endedKey, endedKeys } from './bulk'
 import { type AskedPush, type Ended, type EndedView } from './useEndedSessions'
@@ -34,7 +35,8 @@ const LABELS = {
  * #11414 — the Fleet page's ended sessions, from core (the fleet server's list leaves them out):
  * the ones not archived or the archived ones, each with "Restart" (`RestartControl`, #11598) where the person may
  * command its machine, "Refresh" (`RefreshControl`) and "Archive" or
- * "Unarchive" (`ArchiveControl`), and on an archived one where its files are (`PushNote`, #11410). A line counts
+ * "Unarchive" (`ArchiveControl`), a badge when files of it are only on its machine (`UploadsBadge`, #11588), and on an
+ * archived one where its files are (`PushNote`, #11410). A line counts
  * the archived ones whose files are late, in either view. The page holds the read (`useEndedSessions`),
  * because its bulk actions reach the rows ticked here too. While the page's search holds text, the
  * section lists the ended sessions that match it, archived or not (#11597). Core with no such route shows no section.
@@ -187,6 +189,7 @@ function EndedRow({
               {session.git_branch && <span className="font-mono break-all">{session.git_branch}</span>}
               <span>on {session.hostname}</span>
             </span>
+            <UploadsBadge uploads={session.uploads} hostname={session.hostname} endedAt={session.last_seen} />
           </p>
           {session.summary && <p className="line-clamp-2 pt-1 text-sm">{session.summary}</p>}
           <PushNote push={session.push} hostname={session.hostname} />
