@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { PauseIcon, PlayIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -21,10 +21,20 @@ export function VideoControls({
   playback: Playback
   speeds: readonly number[]
 }) {
-  // Where a drag on the line is: the video follows it one seek at a time.
-  const [dragged, setDragged] = useState<number | null>(null)
+  // Where the line was put: it stays there until the video has come to it, or the thumb would
+  // jump back to the old time, and the next key would start from there.
+  const [put, setPut] = useState<number | null>(null)
+  const dragging = useRef(false)
+  useEffect(() => {
+    if (!video) return
+    const arrive = () => {
+      if (!dragging.current && !video.seeking) setPut(null)
+    }
+    video.addEventListener('seeked', arrive)
+    return () => video.removeEventListener('seeked', arrive)
+  }, [video])
   const { playing, end, speed } = playback
-  const at = dragged ?? Math.min(playback.at, end)
+  const at = put ?? Math.min(playback.at, end)
   const known = end > 0
   return (
     <div
@@ -55,12 +65,13 @@ export function VideoControls({
           disabled={!known}
           onValueChange={([to]) => {
             if (to === undefined || !video) return
-            setDragged(to)
+            dragging.current = true
+            setPut(to)
             // The next seek waits for the last one's picture.
             if (!video.seeking) seek(video, to)
           }}
           onValueCommit={([to]) => {
-            setDragged(null)
+            dragging.current = false
             if (to !== undefined && video) seek(video, to)
           }}
           className="min-w-0 flex-1 pointer-coarse:h-11"
