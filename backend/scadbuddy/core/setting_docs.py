@@ -537,6 +537,14 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             " registered. A machine whose token was deleted, or that a bootstrap proof"
             " registered, has no person, so only this lets anyone ask it.",
         ),
+        "fleet_login_any_machine": SettingDoc(
+            "Let anyone choose any fleet machine's login",
+            "On, every person signed in may choose which Claude login any fleet machine uses,"
+            " and lock the machine to it so that no rotation moves it. Off, a person does so"
+            " only for a machine their own token registered. A machine whose token was deleted,"
+            " or that a bootstrap proof registered, has no person, so only this lets anyone"
+            " change it.",
+        ),
         "front_door_identity": SettingDoc(
             "Trust the front door's signed identity",
             "On, a browser with no ScadBuddy session counts as a person signed in when the"

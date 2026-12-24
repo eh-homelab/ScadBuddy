@@ -277,6 +277,8 @@ class SettingsView(BaseModel):
     fleet_forget_any_machine: bool = False
     #: #9297: whether every person may ask any fleet machine for a rescan; off by default.
     fleet_rescan_any_machine: bool = False
+    #: #11537: whether every person may choose and lock any fleet machine's login; off by default.
+    fleet_login_any_machine: bool = False
     #: #9444: Pomerium's signed identity as a person signed in; off by default.
     front_door_identity: bool = False
     front_door_issuer: str | None = None
@@ -632,6 +634,7 @@ def _view(snapshot: SettingsSnapshot, state: AppState) -> SettingsView:
         fleet_capture_logins=stored.fleet_capture_logins,
         fleet_forget_any_machine=stored.fleet_forget_any_machine,
         fleet_rescan_any_machine=stored.fleet_rescan_any_machine,
+        fleet_login_any_machine=stored.fleet_login_any_machine,
         front_door_identity=stored.front_door_identity,
         front_door_issuer=stored.front_door_issuer,
         front_door_audience=stored.front_door_audience,

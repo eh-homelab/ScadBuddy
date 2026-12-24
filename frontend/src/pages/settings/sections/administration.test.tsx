@@ -237,6 +237,20 @@ describe('Administration activity settings', () => {
     await waitFor(async () => expect((await api.getSettings()).fleet_rescan_any_machine).toBe(true))
   })
 
+  it('lets anyone choose the login of any fleet machine only when switched on; off by default (#11537)', async () => {
+    const put = vi.spyOn(api, 'putSettings')
+    const { user } = renderSettingsSection(<Administration />)
+    await loaded()
+    const choose = within(region()).getByRole('switch', { name: /choose any fleet machine/ })
+    expect(choose).not.toBeChecked()
+
+    await user.click(choose)
+    await user.click(save())
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+    expect(put.mock.calls[0]?.[0]).toMatchObject({ fleet_login_any_machine: true })
+    await waitFor(async () => expect((await api.getSettings()).fleet_login_any_machine).toBe(true))
+  })
+
   it('saves the front door settings, one person a line; off and empty by default (#9444)', async () => {
     const put = vi.spyOn(api, 'putSettings')
     const { user } = renderSettingsSection(<Administration />)

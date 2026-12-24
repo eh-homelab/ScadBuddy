@@ -111,6 +111,8 @@ export const HAND_LAID: Partial<Record<SectionId, readonly FieldName[]>> = {
     'fleet_forget_any_machine',
     // #9297 — whether every person may ask any fleet machine for a rescan (stored only, off by default).
     'fleet_rescan_any_machine',
+    // #11537 — whether every person may choose and lock any fleet machine's login (stored only, off by default).
+    'fleet_login_any_machine',
     // #9444 — Pomerium's signed identity as a person signed in (stored only, off by default).
     'front_door_identity',
     'front_door_issuer',
@@ -306,6 +308,7 @@ export function baseline(settings: Settings, name: FieldName): string {
   if (name === 'fleet_capture_logins') return settings.fleet_capture_logins === true ? 'true' : 'false'
   if (name === 'fleet_forget_any_machine') return settings.fleet_forget_any_machine === true ? 'true' : 'false'
   if (name === 'fleet_rescan_any_machine') return settings.fleet_rescan_any_machine === true ? 'true' : 'false'
+  if (name === 'fleet_login_any_machine') return settings.fleet_login_any_machine === true ? 'true' : 'false'
   if (name === 'fleet_remote_control_after_rotation') return settings.fleet_remote_control_after_rotation === true ? 'true' : 'false'
   if (name === 'fleet_tmux_spawn') return settings.fleet_tmux_spawn === true ? 'true' : 'false'
   if (name === 'fleet_tmux_send') return settings.fleet_tmux_send === true ? 'true' : 'false'
@@ -370,6 +373,7 @@ export function toPatchValue(name: FieldName, raw: string, settings: Settings): 
     name === 'fleet_capture_logins' ||
     name === 'fleet_forget_any_machine' ||
     name === 'fleet_rescan_any_machine' ||
+    name === 'fleet_login_any_machine' ||
     name === 'front_door_identity' ||
     name === 'fleet_remote_control_after_rotation' ||
     name === 'fleet_tmux_spawn' ||
