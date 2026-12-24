@@ -15,21 +15,27 @@ Each read spends a :class:`~scadbuddy.render.read_budget.ReadBudget` (#2087). On
 view is kept, never a refusal, so a larger budget always reads a refused file again.
 The budget is the only bound: the file is downloaded whole whatever its size, spooled to
 the cache volume rather than held in memory (:func:`spooled_3mf`).
+
+A file that is not small is read in a child process where this process has them
+(`render/view_child.py`, #11650), and callers that ask for one view while it is made
+share that one read (:func:`_shared`).
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import io
 import logging
+import os
 import re
 import shutil
 import tempfile
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Hashable
 from functools import partial
 from pathlib import Path
-from typing import BinaryIO
+from typing import Any, BinaryIO
 
 from pydantic import ValidationError
 
@@ -51,10 +57,10 @@ from scadbuddy.bambuddy.print_source import (
     printable,
 )
 from scadbuddy.print_library.reads import LibraryReads, reads_of
-from scadbuddy.render.geometry import ANALYSIS_VERSION, GeometryAnalysis, analyze_geometry
-from scadbuddy.render.glb import write_glb
-from scadbuddy.render.objects3mf import PlateRead, UnreadableObjectsError, read_plate_parts
+from scadbuddy.render.geometry import ANALYSIS_VERSION, GeometryAnalysis
+from scadbuddy.render.objects3mf import UnreadableObjectsError
 from scadbuddy.render.read_budget import ReadBudget
+from scadbuddy.render.view_child import Kind, SourceGoneError, ViewStoppedError, in_child, view_of
 from scadbuddy.store.download_cache import (
     RESERVE_BYTES,
     DownloadCache,
@@ -167,32 +173,125 @@ async def spooled_3mf(
         yield out
 
 
-async def _read(
+#: The views being made in this process, by what names each one.
+_MAKING: dict[Hashable, asyncio.Task[Any]] = {}
+
+
+async def _shared[T](key: Hashable, make: Callable[[], Awaitable[T]]) -> T:
+    """``make()``, run once for every caller that asks for ``key`` while it runs. It is a
+    task of its own, so a caller that leaves (its request was closed) ends nobody else's
+    wait, nor the work: what it made is cached for the next one. Every caller gets its
+    exception too."""
+    making = _MAKING.get(key)
+    if making is None or making.get_loop() is not asyncio.get_running_loop():
+
+        async def run() -> T:
+            return await make()
+
+        making = asyncio.create_task(run())
+        _MAKING[key] = making
+
+        def ended(done: asyncio.Task[Any]) -> None:
+            if _MAKING.get(key) is done:
+                del _MAKING[key]
+            if not done.cancelled():
+                # Read here, so one whose callers all left is not reported as never read.
+                done.exception()
+
+        making.add_done_callback(ended)
+    made: T = await asyncio.shield(making)
+    return made
+
+
+async def _view(
+    kind: Kind, payload: bytes | BinaryIO, plate: int, budget: ReadBudget | None
+) -> bytes | GeometryAnalysis:
+    """`render/view_child.py` `view_of` off the event loop: in a child for a file that is
+    not small, where this process has them, else in a thread. Running out of memory is
+    :class:`ReadOutOfMemoryError`, wherever it ran."""
+    try:
+        children = await asyncio.to_thread(in_child, payload)
+        if children is not None:
+            try:
+                return await asyncio.wrap_future(children.submit(kind, payload, plate, budget))
+            except ViewStoppedError as error:
+                raise UnreadableObjectsError(str(error)) from None
+            except SourceGoneError as error:
+                logger.warning("a view child could not open its file: %s", error)
+        return await asyncio.to_thread(view_of, kind, payload, plate, budget)
+    except MemoryError:
+        raise ReadOutOfMemoryError from None
+
+
+def _held(payload: BinaryIO) -> BinaryIO | None:
+    """``payload`` under a descriptor of its own, so it outlives the caller that fetched
+    it; ``None`` for one that is no file."""
+    try:
+        payload.flush()
+        return os.fdopen(os.dup(payload.fileno()), "rb")
+    except (OSError, ValueError):
+        return None
+
+
+async def _made[T](
+    kind: Kind,
     client: BambuddyClient | None,
     cache: Path,
     file: LibraryFile,
     plate: int,
     budget: ReadBudget | None,
     downloads: DownloadCache | None,
-    files: LibraryReads | None = None,
-) -> PlateRead:
-    kind = (file.file_type or "").lower()
-    if kind == SLICED_TYPE:
+    files: LibraryReads | None,
+    path: Path | None,
+    cached: Callable[[Path], T | None],
+    keep: Callable[[bytes | GeometryAnalysis], tuple[T, bytes]],
+    wait: float | None = None,
+) -> T | None:
+    """The ``kind`` view of ``file``'s plate, made and kept at ``path``: ``cached`` reads
+    one kept there, and ``keep`` is what a made one answers and what is written. ``None``
+    once it was made for ``wait`` seconds and is not ready: it is made on, and kept. A
+    file with no ``path`` is made for its one caller, who waits it out."""
+    file_type = (file.file_type or "").lower()
+    if file_type == SLICED_TYPE:
         raise NotViewableError(file, "it is sliced already, so ScadBuddy cannot read its mesh")
-    if not printable(kind):
+    if not printable(file_type):
         raise NotViewableError(
             file,
-            f"ScadBuddy reads only 3MF and STL files, and it is a {kind or 'file of unknown type'}",
+            "ScadBuddy reads only 3MF and STL files, and it is a"
+            f" {file_type or 'file of unknown type'}",
         )
     source = LibrarySource(
         file_id=file.id,
         colours=[],
         plates=[],
         filename=file.filename,
-        file_type=kind,
+        file_type=file_type,
         files=files,
     )
+    key = (path, budget)
+
+    async def make(payload: BinaryIO, *, held: bool) -> T:
+        with payload if held else contextlib.nullcontext():
+            if path is not None:
+                # One that was made while this caller fetched the file.
+                found = await asyncio.to_thread(cached, path)
+                if found is not None:
+                    return found
+            answer, data = keep(await _view(kind, payload, plate, budget))
+            if path is not None:
+                await asyncio.to_thread(_store, path, data, MAX_CACHED)
+            return answer
+
+    async def joined(running: Awaitable[T]) -> T | None:
+        try:
+            return await asyncio.wait_for(running, wait)
+        except TimeoutError:
+            return None
+
     try:
+        running = _MAKING.get(key) if path is not None else None
+        if running is not None and running.get_loop() is asyncio.get_running_loop():
+            return await joined(asyncio.shield(running))
         async with spooled_3mf(
             client,
             source,
@@ -203,14 +302,16 @@ async def _read(
         ) as payload:
             if payload is None:
                 raise NotViewableError(file, "it holds no mesh ScadBuddy can read")
-            slots = _filaments_at(cache, file) if kind == "3mf" else None
+            slots = _filaments_at(cache, file) if file_type == "3mf" else None
             if slots is not None and not await asyncio.to_thread(slots.exists):
                 # The same fetch serves the print dialog's slots (#2550).
                 await _keep_filaments(cache, file, payload, budget)
-            try:
-                return await asyncio.to_thread(read_plate_parts, payload, plate, budget)
-            except MemoryError:
-                raise ReadOutOfMemoryError from None
+            held = _held(payload) if path is not None else None
+            if held is None:
+                return await make(payload, held=False)
+            if key in _MAKING:
+                held.close()
+            return await joined(_shared(key, partial(make, held, held=True)))
     except UnreadableObjectsError as error:
         raise NotViewableError(file, str(error)) from None
     except (SpoolFullError, ReadOutOfMemoryError) as error:
@@ -348,43 +449,51 @@ def _hit(path: Path) -> None:
     touch(path)
 
 
-async def _off_thread[T](work: Callable[[], T], file: LibraryFile) -> T:
-    """``work`` on a thread, a :class:`MemoryError` refused as :func:`_read` refuses one
-    (#2501): the preview GLB and the analysis run after the read, and the user should
-    hear the same cause either way. Nothing is cached, so the next try reads again."""
-    try:
-        return await asyncio.to_thread(work)
-    except MemoryError:
-        raise NotViewableError(file, str(ReadOutOfMemoryError())) from None
-
-
-def _glb(read: PlateRead) -> bytes:
-    with tempfile.TemporaryDirectory() as scratch:
-        out = Path(scratch) / "preview.glb"
-        write_glb(read.parts, out)
-        return out.read_bytes()
-
-
-def plate_glb(payload: bytes, plate: int, budget: ReadBudget | None = None) -> bytes:
+async def plate_glb(payload: bytes, plate: int, budget: ReadBudget | None = None) -> bytes:
     """Plate ``plate`` of a 3MF as a preview GLB, its parts in their colours (#2169: an
     output's plate in the print dialog's pane, as a library file's is). A plate the file
     lacks is :class:`~scadbuddy.render.geometry.NoSuchPlateError`; running out of memory
     reading it is :class:`ReadOutOfMemoryError`, as a library file's read is (#2767), so
-    no caller maps a bare :class:`MemoryError` itself."""
+    no caller maps a bare :class:`MemoryError` itself. Callers that ask for the same
+    plate of the same bytes at once share one read (#11650)."""
+    digest = await asyncio.to_thread(lambda: hashlib.sha256(payload).digest())
+    made = await _shared(
+        ("glb", digest, plate, budget), partial(_view, "glb", payload, plate, budget)
+    )
+    assert isinstance(made, bytes)
+    return made
+
+
+def _read_glb(path: Path) -> bytes | None:
+    """The preview kept at ``path``, marked used. Blocking."""
     try:
-        return _glb(read_plate_parts(payload, plate, budget))
-    except MemoryError:
-        raise ReadOutOfMemoryError from None
+        data = path.read_bytes()
+    except FileNotFoundError:
+        return None
+    _hit(path)
+    return data
 
 
-def plate_analysis(read: PlateRead, plate: int) -> GeometryAnalysis:
-    # The parts are read where the file places them, so z 0 is the bed.
-    analysis = analyze_geometry(
-        read.parts, extruders=[part.material_index for part in read.parts], placed_z=0.0
-    )
-    return analysis.model_copy(
-        update={"plate": plate, "plates": read.plates, "placed_offset": (0.0, 0.0, 0.0)}
-    )
+def _read_analysis(path: Path) -> GeometryAnalysis | None:
+    """The analysis of this `ANALYSIS_VERSION` kept at ``path``, marked used. Blocking."""
+    try:
+        kept = GeometryAnalysis.model_validate_json(path.read_text(encoding="utf-8"))
+    except (OSError, ValidationError):
+        return None
+    if kept.version != ANALYSIS_VERSION:
+        return None
+    _hit(path)
+    return kept
+
+
+def _keep_glb(made: bytes | GeometryAnalysis) -> tuple[bytes, bytes]:
+    assert isinstance(made, bytes)
+    return made, made
+
+
+def _keep_analysis(made: bytes | GeometryAnalysis) -> tuple[GeometryAnalysis, bytes]:
+    assert isinstance(made, GeometryAnalysis)
+    return made, (made.model_dump_json(indent=2) + "\n").encode("utf-8")
 
 
 async def library_preview(
@@ -402,18 +511,23 @@ async def library_preview(
     :class:`~scadbuddy.render.geometry.NoSuchPlateError`."""
     file = await reads_of(files, client).library_file(file_id)
     path = _cached(cache, file, f"plate-{plate}.glb")
-    if path is not None:
-        try:
-            cached = await asyncio.to_thread(path.read_bytes)
-        except FileNotFoundError:
-            pass
-        else:
-            await asyncio.to_thread(_hit, path)
-            return cached
-    read = await _read(client, cache, file, plate, budget, downloads, files)
-    data = await _off_thread(partial(_glb, read), file)
-    if path is not None:
-        await asyncio.to_thread(_store, path, data, MAX_CACHED)
+    kept = await asyncio.to_thread(_read_glb, path) if path is not None else None
+    if kept is not None:
+        return kept
+    data = await _made(
+        "glb",
+        client,
+        cache,
+        file,
+        plate,
+        budget,
+        downloads,
+        files,
+        path,
+        _read_glb,
+        _keep_glb,
+    )
+    assert data is not None, "a preview is waited for"
     return data
 
 
@@ -425,23 +539,29 @@ async def library_geometry(
     budget: ReadBudget | None = None,
     downloads: DownloadCache | None = None,
     files: LibraryReads | None = None,
-) -> GeometryAnalysis:
+    *,
+    wait: float | None = None,
+) -> GeometryAnalysis | None:
     """The mesh analysis of plate ``plate`` of library file ``file_id``, as
-    ``OutputStore.geometry`` measures an output's; refused as :func:`library_preview`."""
+    ``OutputStore.geometry_soon`` measures an output's; refused as
+    :func:`library_preview`. ``None`` once it was measured for ``wait`` seconds and still
+    is: it runs on, and a later call reads it (#11650)."""
     file = await reads_of(files, client).library_file(file_id)
     path = _cached(cache, file, f"plate-{plate}.geometry.json")
-    if path is not None:
-        try:
-            text = await asyncio.to_thread(path.read_text, encoding="utf-8")
-            cached = GeometryAnalysis.model_validate_json(text)
-        except (OSError, ValidationError):
-            cached = None
-        if cached is not None and cached.version == ANALYSIS_VERSION:
-            await asyncio.to_thread(_hit, path)
-            return cached
-    read = await _read(client, cache, file, plate, budget, downloads, files)
-    analysis = await _off_thread(partial(plate_analysis, read, plate), file)
-    if path is not None:
-        data = (analysis.model_dump_json(indent=2) + "\n").encode("utf-8")
-        await asyncio.to_thread(_store, path, data, MAX_CACHED)
-    return analysis
+    kept = await asyncio.to_thread(_read_analysis, path) if path is not None else None
+    if kept is not None:
+        return kept
+    return await _made(
+        "analysis",
+        client,
+        cache,
+        file,
+        plate,
+        budget,
+        downloads,
+        files,
+        path,
+        _read_analysis,
+        _keep_analysis,
+        wait,
+    )
