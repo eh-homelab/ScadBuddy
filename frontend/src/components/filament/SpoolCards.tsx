@@ -2,6 +2,7 @@ import { filamentLinks } from '../../lib/filamentLinks'
 import { EntityLink } from './EntityLink'
 import { CheckTray, type TrayCheck } from './CheckTray'
 import { NeedsDrying } from './NeedsDrying'
+import { SpoolGroupLabel } from './SpoolGroupLabel'
 import { SpoolLink } from './SpoolLink'
 import { Checkbox } from '@/components/ui/checkbox'
 import { cn } from '@/lib/utils'
@@ -29,7 +30,7 @@ export function SpoolCards({ groups, selected, onSelect, checks }: Props) {
         <section key={group.key} aria-label={group.label || 'Spools'}>
           {group.label && (
             <h3 className="mb-2 text-[12px] font-medium">
-              {group.label} <span className="font-normal text-muted-foreground tabular-nums">{group.spools.length}</span>
+              <SpoolGroupLabel group={group} />
             </h3>
           )}
           <ul className="grid grid-cols-[repeat(auto-fill,minmax(12rem,1fr))] gap-2">

@@ -121,6 +121,13 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             "Print timelapse frames per second",
             "A print timelapse has one frame per layer, shown at this rate. 1 to 120.",
         ),
+        "camera_timelapses_at_once": SettingDoc(
+            "Most print timelapses made at once",
+            "Making a timelapse is the one camera job that encodes video. The others wait"
+            " for their turn. Each camera recorder makes one at a time, so a number above"
+            " the count of recorders adds nothing. A lower number applies to the next"
+            " timelapse; the ones being made finish. 1 to 16.",
+        ),
         "print_conditions_lead_seconds": SettingDoc(
             "Print conditions start before the print, seconds",
             "A print's conditions (each AMS unit's humidity and temperature) are kept from"

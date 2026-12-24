@@ -17,7 +17,7 @@ from scadbuddy.filament import models as m
 from scadbuddy.filament.catalog import CatalogStore
 from scadbuddy.filament.metrics import plates
 from scadbuddy.filament.purchasing_models import ShoppingItem
-from scadbuddy.filament.spools import FilamentSpoolStore, _setting_defaults
+from scadbuddy.filament.spools import ArchiveUndoStaleError, FilamentSpoolStore, _setting_defaults
 from tests.conftest import PgPool
 from tests.support import shopping_rows
 
@@ -250,3 +250,66 @@ def test_archive_on_rolled_back_writes_no_event(pg_pool: PgPool) -> None:
     assert _kinds(pg_pool, spool) == ["created"]
     got = store.get(spool)
     assert got is not None and got.grams_left == 80 and got.archived_at is None
+
+
+def test_undo_takes_back_the_archive_with_its_waste(pg_pool: PgPool) -> None:
+    """#11547: the spool is as it was before the archive, and no figure counts the waste."""
+    store = FilamentSpoolStore(pg_pool)
+    spool = _spool(pg_pool, 120)
+    store.bind_tag(spool, tag_uid="04A1B2C3D4E5F6", kind="ntag_openspool", actor="ann")
+    store.archive(spool, True, actor="ann", reason="finished")
+    archived = store.events(spool)
+    assert len(_items(pg_pool)) == 1
+
+    back = store.undo_archive(spool, actor="bob")
+    assert back is not None and back.archived_at is None and back.grams_left == 120
+    assert _waste(pg_pool, spool) == [] and _items(pg_pool) == []
+    with pg_pool.connection() as conn:
+        assert ledger.waste_events(conn) == {}
+        bound = conn.execute(
+            "SELECT count(*) AS n FROM filament_tag_bindings"
+            " WHERE spool_id = %s AND unbound_at IS NULL",
+            (spool,),
+        ).fetchone()
+    assert bound is not None and bound["n"] == 1
+    restored = next(e for e in store.events(spool) if e.kind == "restored")
+    was = next(e for e in archived if e.kind == "archived")
+    assert restored.data == {"undoes": str(was.id), "waste_g": 120}
+    # The next archive books its own waste and item.
+    store.archive(spool, True, actor="ann", reason="finished")
+    assert len(_waste(pg_pool, spool)) == 1 and len(_items(pg_pool)) == 1
+
+
+def test_undo_keeps_the_final_weighing(pg_pool: PgPool) -> None:
+    store = FilamentSpoolStore(pg_pool)
+    spool = _spool(pg_pool, 120)
+    store.archive(spool, True, actor="ann", reason="damaged", final_grams=35)
+    back = store.undo_archive(spool, actor="ann")
+    assert back is not None and back.grams_left == 35 and _waste(pg_pool, spool) == []
+
+
+def test_undo_only_right_after_the_archive(pg_pool: PgPool) -> None:
+    store = FilamentSpoolStore(pg_pool)
+    spool = _spool(pg_pool, 120)
+    with pytest.raises(ArchiveUndoStaleError):
+        store.undo_archive(spool, actor="ann")
+    store.archive(spool, True, actor="ann", reason="finished")
+    store.update(spool, m.SpoolPatch(note="kept for the reel"), actor="ann")
+    with pytest.raises(ArchiveUndoStaleError):
+        store.undo_archive(spool, actor="ann")
+    assert len(_waste(pg_pool, spool)) == 1
+    assert store.undo_archive(UUID(int=11547), actor="ann") is None
+
+
+def test_undo_leaves_a_tag_that_another_spool_has(pg_pool: PgPool) -> None:
+    store = FilamentSpoolStore(pg_pool)
+    spool, other = _spool(pg_pool, 120), _spool(pg_pool, 900)
+    store.bind_tag(spool, tag_uid="04A1B2C3D4E5F7", kind="ntag_openspool", actor="ann")
+    store.archive(spool, True, actor="ann", reason="finished")
+    store.bind_tag(other, tag_uid="04A1B2C3D4E5F7", kind="ntag_openspool", actor="ann")
+    assert store.undo_archive(spool, actor="ann") is not None
+    with pg_pool.connection() as conn:
+        rows = conn.execute(
+            "SELECT spool_id FROM filament_tag_bindings WHERE unbound_at IS NULL"
+        ).fetchall()
+    assert [r["spool_id"] for r in rows] == [other]

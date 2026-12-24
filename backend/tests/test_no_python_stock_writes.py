@@ -27,8 +27,9 @@ TABLES = (
     "invoice_line_links",
     "shopping_items",
 )
-#: The one Python write each table keeps, by file: a spool that runs out adds its type to
-#: the shopping list in the spool ledger's transaction until K4 (R-K3-7 of #9006).
+#: The one Python writer each table keeps, by file: a spool that runs out adds its type to
+#: the shopping list in the spool ledger's transaction until K4 (R-K3-7 of #9006), and the
+#: undo of its archive takes that item off again in its own transaction (#11547).
 KEPT = {("filament/shopping.py", "shopping_items")}
 WRITE = re.compile(
     r"\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+(?:" + "|".join(TABLES) + r")\b",

@@ -103,6 +103,35 @@ describe('sorting and grouping', () => {
     expect(sortSpools(spools, 'grams_left').map((s) => s.number)).toEqual([1, 2, 3])
   })
 
+  const coloured = (number: number, rgba: string | null, colour_name: string | null = null, extra_colours: string[] | null = null) =>
+    spool(number, { effective: { rgba, colour_name, extra_colours } } as Partial<Spool>)
+
+  it('sorts the colour column by the colour, not its name (#11628)', () => {
+    const spools = [coloured(1, '#000000FF', 'Black'), coloured(2, null), coloured(3, '#0A2989FF', 'Blue'), coloured(4, '#C0392BFF', 'Zinnia'), coloured(5, '#0A2989FF', 'Azure')]
+    expect(sortSpools(spools, 'colour').map((s) => s.number)).toEqual([4, 5, 3, 1, 2])
+    expect(sortSpools(spools, '-colour').map((s) => s.number)).toEqual([1, 5, 3, 4, 2])
+  })
+
+  it('groups by hex, named by the hex and its names, in the order of the colours (#11628)', () => {
+    const spools = [coloured(1, '#FFFFFFFF', 'White'), coloured(2, null), coloured(3, '#C0392BFF', 'Red'), coloured(4, '#FFFFFFFF', 'Jade White'), coloured(5, '#1B3A8CFF', 'Galaxy Duo', ['#2E8B57FF'])]
+    expect(groupSpools(spools, 'colour').map((g) => [g.label, g.colours, g.spools.map((s) => s.number)])).toEqual([
+      ['#C0392B, Red', ['#C0392BFF'], [3]],
+      ['#FFFFFF, Jade White, White', ['#FFFFFFFF'], [1, 4]],
+      ['#1B3A8C #2E8B57, Galaxy Duo', ['#1B3A8CFF', '#2E8B57FF'], [5]],
+      ['No colour', undefined, [2]],
+    ])
+  })
+
+  it('groups by colour family (#11628)', () => {
+    const spools = [coloured(1, '#0A2989FF'), coloured(2, '#C0392BFF'), coloured(3, '#0086D6FF'), coloured(4, '#FFFFFF10')]
+    expect(groupSpools(spools, 'family').map((g) => [g.label, g.spools.map((s) => s.number)])).toEqual([
+      ['Red', [2]],
+      ['Blue', [1, 3]],
+      ['Clear', [4]],
+    ])
+    expect(readQuery(new URLSearchParams('group=family')).group).toBe('family')
+  })
+
   it('groups by material, a spool with none last', () => {
     const none = { material: null, brand: null, location: null, insert_type: null, subtype: null, category: null, effect: null }
     const groups = groupSpools([spool(1), spool(2, { names: { ...none, material: 'PETG' } }), spool(3, { names: none }), spool(4)], 'material')

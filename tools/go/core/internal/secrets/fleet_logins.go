@@ -193,10 +193,14 @@ const recoversAt = `GREATEST(
 	(SELECT max(s.cooldown_until) FROM ai_credentials s WHERE ` + sameOrg + `
 	 AND s.status = 'cooling_down' AND s.cooldown_until > now()))`
 
-// usable is a fleet login (alias c) a machine may use now: not disabled, not cooling down, no
-// login of its account and organization cooling down, and sealed under the current KEK ($1; $2 is seal.V1).
-const usable = fleetLogin + ` AND status <> 'disabled' AND NOT (status = 'cooling_down' AND cooldown_until > now())
-	AND NOT ` + accountCooling + ` AND kek_id = $1 AND get_byte(secret_sealed, 0) <> $2`
+// opens is a fleet login (alias c) that is not disabled and is sealed under the current KEK ($1; $2 is
+// seal.V1), at its usage limit or not: what a person may choose for a machine (#11623).
+const opens = fleetLogin + ` AND status <> 'disabled' AND kek_id = $1 AND get_byte(secret_sealed, 0) <> $2`
+
+// usable is a fleet login (alias c) core may pick for a machine now: it opens, and neither it nor a
+// login of its account and organization is cooling down.
+const usable = opens + ` AND NOT (status = 'cooling_down' AND cooldown_until > now())
+	AND NOT ` + accountCooling
 
 // holders is how many config dirs hold the row (alias c) now: its lease and its live uses.
 const holders = `((CASE WHEN ` + leaseFree + ` THEN 0 ELSE 1 END) +

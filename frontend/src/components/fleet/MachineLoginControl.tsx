@@ -3,7 +3,7 @@ import { LockIcon, UserRoundCogIcon } from 'lucide-react'
 import { USER_ONLY } from '../../agent/dom'
 import { setMachineLogin, type MachineLogin, type MachineLogins, type PoolLogin } from '../../api/fleetMachineLogins'
 import { formatFullTime, timeAgo } from '../../lib/format'
-import { accountText, choiceProblem, headingText, isElsewhere, limitNote, lockSet, loginsInUse, loginText, otherUsers, sameSet, whyNot } from './machineLogin'
+import { accountText, canPick, choiceProblem, headingText, isElsewhere, limitedPick, limitNote, lockSet, loginsInUse, loginText, otherUsers, sameSet, whyNot } from './machineLogin'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -79,8 +79,8 @@ function LoginLabel({ login, notes }: { login: PoolLogin; notes?: string }) {
 /**
  * #11537, #11538 — "Login" on a machine: chooses which login of the pool it uses, and locks it to that
  * login, or to a set of logins that it still rotates among (#11548). It leaves out the logins captured on
- * other machines, which this one can never use. A login it cannot use now shows why and cannot be picked;
- * one that is only at its limit or disabled may still be in the set. The move and the lock are saved
+ * other machines, which this one can never use. A login that is disabled or unreadable shows why and
+ * cannot be picked; one at its usage limit says so and can (#11623). Any of them may be in the set. The move and the lock are saved
  * together, and only what the person changed is sent.
  */
 export function MachineLoginControl({ machine, logins, onChanged }: { machine: MachineLogin; logins: MachineLogins; onChanged: (machine: MachineLogin) => void }) {
@@ -106,6 +106,7 @@ export function MachineLoginControl({ machine, logins, onChanged }: { machine: M
   // The logins this machine may ever use, and those of them it could still rotate to.
   const own = logins.logins.filter((login) => !isElsewhere(login, machine))
   const current = logins.logins.find((login) => login.id === picked)
+  const limited = move ? limitedPick(current, locked, set) : null
   const elsewhere = logins.logins.length - own.length
   const others = own.filter((login) => !on.includes(login.id))
   const dirs = [...new Set(machine.holds.map((hold) => hold.config_dir))]
@@ -177,9 +178,9 @@ export function MachineLoginControl({ machine, logins, onChanged }: { machine: M
                   {own.map((login) => {
                     const no = whyNot(login)
                     const users = otherUsers(login.id, machine, logins.machines)
-                    const notes = [held.includes(login.id) && 'In use here', no, !no && users.length > 0 && `Also used by ${users.join(', ')}`].filter(Boolean)
+                    const notes = [held.includes(login.id) && 'In use here', no, canPick(login) && users.length > 0 && `Also used by ${users.join(', ')}`].filter(Boolean)
                     return (
-                      <SelectItem key={login.id} value={login.id} textValue={headingText(login)} disabled={no !== null && login.id !== standing}>
+                      <SelectItem key={login.id} value={login.id} textValue={headingText(login)} disabled={!canPick(login) && login.id !== standing}>
                         <span className="grid min-w-0 gap-0.5 whitespace-normal">
                           <LoginLabel login={login} notes={notes.join('. ')} />
                         </span>
@@ -196,6 +197,11 @@ export function MachineLoginControl({ machine, logins, onChanged }: { machine: M
             )}
             {move && sharedWith.length > 0 && (
               <p className="text-xs text-muted-foreground">{sharedWith.join(' and ')} keeps this login too. The machines then share it, and its usage limit.</p>
+            )}
+            {limited && (
+              <p role="note" className="text-xs text-warn">
+                {limited}
+              </p>
             )}
             <div className="flex flex-col gap-1">
               <Label htmlFor={`${id}-lock`} className="gap-2">
