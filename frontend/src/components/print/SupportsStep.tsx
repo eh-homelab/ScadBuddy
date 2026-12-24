@@ -10,9 +10,9 @@ type Props = {
   /** `null` leaves supports to the template's `print_settings` and the process. */
   value: SupportsChoice | null
   onChange: (next: SupportsChoice | null) => void
-  /** The template's `print_settings`, for what Default means for this model. */
+  /** The template's `print_settings`, or a library file's own (#11654), for what Default means. */
   templateSettings?: Record<string, string | string[]> | undefined
-  /** A library 3MF: its own project settings, unread here, may declare supports. */
+  /** A library 3MF: a setting its author left alone may still be the file's own. */
   fromFile?: boolean
 }
 
@@ -26,13 +26,14 @@ function modeOf(value: SupportsChoice | null): Mode {
 
 /** What Default prints with: the template's declaration, else the process preset's. */
 function defaultLabel(settings: Record<string, string | string[]> | undefined, fromFile: boolean): string {
+  const origin = fromFile ? 'file' : 'template'
   if (settings?.enable_support === '1') {
     const supportType = settings.support_type
     const type = typeof supportType === 'string' && supportType.startsWith('normal') ? 'normal' : 'tree'
     const angle = typeof settings.support_threshold_angle === 'string' ? settings.support_threshold_angle : undefined
-    return `Default (template: ${type} supports${angle ? `, ${angle}°` : ''})`
+    return `Default (${origin}: ${type} supports${angle ? `, ${angle}°` : ''})`
   }
-  if (settings?.enable_support === '0') return 'Default (template: no supports)'
+  if (settings?.enable_support === '0') return `Default (${origin}: no supports)`
   return fromFile ? 'Default (file or process)' : 'Default (process)'
 }
 

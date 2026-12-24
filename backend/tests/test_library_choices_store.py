@@ -85,6 +85,14 @@ def test_a_remembered_mesh_repair_round_trips(store: SettingsStore) -> None:
     assert store.load().model_print_choices["gear"].repair_mesh is False
 
 
+def test_a_remembered_use_of_the_files_settings_round_trips(store: SettingsStore) -> None:
+    """#11654: ``None`` is nothing remembered, which the dialog reads as on; off is kept."""
+    assert ModelPrintChoices().file_settings is None
+    store.set_library_choices(89, ModelPrintChoices(file_settings=False))
+
+    assert store.library_choices(89).file_settings is False
+
+
 def test_a_files_choices_are_copied_to_a_new_file_holding_none(store: SettingsStore) -> None:
     """#6710 §10.2: a storefront item's held copy put back as a new file takes the old
     file's choices, only when the new file's scope holds none."""

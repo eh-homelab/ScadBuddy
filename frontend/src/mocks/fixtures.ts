@@ -2066,6 +2066,7 @@ function printOf(
         filament_settings: null,
         filament_process_values: null,
         repair_mesh: null,
+        file_settings: null,
       },
     },
     // The summary's own fields went in above; these are the detail's, a disjoint set.

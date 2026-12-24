@@ -1214,6 +1214,9 @@ describe('pricing tools (#4250)', () => {
     await tool('order_item_quote').execute({ ...args, slice: { ...SLICE, repair_mesh: true } }, ctx())
     expect(body).toMatchObject({ repair_mesh: true })
     expect(input.safeParse({ ...args, slice: { ...SLICE, repair_mesh: 'yes' } }).success).toBe(false)
+    // #11654: and with or without the file's own settings, as its print will send.
+    await tool('order_item_quote').execute({ ...args, slice: { ...SLICE, file_settings: false } }, ctx())
+    expect(body).toMatchObject({ file_settings: false })
     expect(input.safeParse({ ...args, slice: { ...SLICE, ...setup } }).success).toBe(true)
     expect(input.safeParse({ ...args, slice: { ...SLICE, print_sequence: 'by plate' } }).success).toBe(false)
     expect(input.safeParse({ ...args, slice: { ...SLICE, supports: { enabled: true, threshold_angle: 91 } } }).success).toBe(false)

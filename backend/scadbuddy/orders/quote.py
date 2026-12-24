@@ -169,6 +169,10 @@ class SliceQuoteRequest(BaseModel):
     #: quote's print setup; the item's print takes it from the quote, and another choice
     #: is `requote_needed`.
     repair_mesh: bool | None = None
+    #: "Use the file's settings" (#11654, `PrintRunRequest.file_settings`), recorded and
+    #: compared as `filament_process_values`. The storefront's own prices send ``False``
+    #: (`orders/storefront/slice_price.py`).
+    file_settings: bool | None = None
     #: Filament profiles (#717, `PrintRunRequest.filament_profiles`), by id (#9091): the
     #: quote slices with them and records them, and the item's print that sends none
     #: prints with them, so a print with Silk PLA's profile can match its quote.
@@ -222,8 +226,8 @@ class ItemSliceQuoteRequest(SliceQuoteRequest):
 #: sends to slice what was priced. `filaments` prices and `filament_plan` has a column
 #: of its own; `part_settings` has its own since #5571. `process_overrides` (#2998),
 #: `filament_settings` (#9179), `filament_process_values` (#9992), `repair_mesh`
-#: (#10166), `accepted_fixes` (#9492) and `filament_profiles` (#9091) are in the
-#: `choices` column with the rest, so no migration.
+#: (#10166), `file_settings` (#11654), `accepted_fixes` (#9492) and `filament_profiles`
+#: (#9091) are in the `choices` column with the rest, so no migration.
 SETUP_FIELDS = frozenset(
     {
         "printer_id",
@@ -237,6 +241,7 @@ SETUP_FIELDS = frozenset(
         "filament_settings",
         "filament_process_values",
         "repair_mesh",
+        "file_settings",
         "accepted_fixes",
         "filament_profiles",
     }

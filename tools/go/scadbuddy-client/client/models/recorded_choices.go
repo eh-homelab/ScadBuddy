@@ -19,6 +19,8 @@ type RecordedChoices struct {
 	filament_process_values RecordedChoices_RecordedChoices_filament_process_valuesable
 	// The filament_profiles property
 	filament_profiles []string
+	// The file_settings property
+	file_settings RecordedChoices_RecordedChoices_file_settingsable
 	// A sparse overlay on “PrintQueueItemCreate“'s option fields. “extra="forbid"“ on purpose: a misspelled option must 422 rather than be remembered under a name nothing will ever read.
 	options PrintOptionsable
 	// The prime_tower property
@@ -115,6 +117,92 @@ func (m *RecordedChoices_RecordedChoices_filament_process_values) SetBoolean(val
 // SetRecordedChoicesFilamentProcessValuesMember1 sets the RecordedChoices_filament_process_valuesMember1 property value. Composed type representation for type RecordedChoices_filament_process_valuesMember1able
 func (m *RecordedChoices_RecordedChoices_filament_process_values) SetRecordedChoicesFilamentProcessValuesMember1(value RecordedChoices_filament_process_valuesMember1able) {
 	m.recordedChoices_filament_process_valuesMember1 = value
+}
+
+// RecordedChoices_RecordedChoices_file_settings composed type wrapper for classes bool, RecordedChoices_file_settingsMember1able
+type RecordedChoices_RecordedChoices_file_settings struct {
+	// Composed type representation for type bool
+	boolean *bool
+	// Composed type representation for type RecordedChoices_file_settingsMember1able
+	recordedChoices_file_settingsMember1 RecordedChoices_file_settingsMember1able
+}
+
+// NewRecordedChoices_RecordedChoices_file_settings instantiates a new RecordedChoices_RecordedChoices_file_settings and sets the default values.
+func NewRecordedChoices_RecordedChoices_file_settings() *RecordedChoices_RecordedChoices_file_settings {
+	m := &RecordedChoices_RecordedChoices_file_settings{}
+	return m
+}
+
+// CreateRecordedChoices_RecordedChoices_file_settingsFromDiscriminatorValue creates a new instance of the appropriate class based on discriminator value
+// returns a Parsable when successful
+func CreateRecordedChoices_RecordedChoices_file_settingsFromDiscriminatorValue(parseNode i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) (i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable, error) {
+	result := NewRecordedChoices_RecordedChoices_file_settings()
+	if parseNode != nil {
+		if val, err := parseNode.GetBoolValue(); val != nil {
+			if err != nil {
+				return nil, err
+			}
+			result.SetBoolean(val)
+		} else if val, err := parseNode.GetObjectValue(CreateRecordedChoices_file_settingsMember1FromDiscriminatorValue); val != nil {
+			if err != nil {
+				return nil, err
+			}
+			if cast, ok := val.(RecordedChoices_file_settingsMember1able); ok {
+				result.SetRecordedChoicesFileSettingsMember1(cast)
+			}
+		}
+	}
+	return result, nil
+}
+
+// GetBoolean gets the boolean property value. Composed type representation for type bool
+// returns a *bool when successful
+func (m *RecordedChoices_RecordedChoices_file_settings) GetBoolean() *bool {
+	return m.boolean
+}
+
+// GetFieldDeserializers the deserialization information for the current model
+// returns a map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error when successful
+func (m *RecordedChoices_RecordedChoices_file_settings) GetFieldDeserializers() map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+	return make(map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error)
+}
+
+// GetIsComposedType determines if the current object is a wrapper around a composed type
+// returns a bool when successful
+func (m *RecordedChoices_RecordedChoices_file_settings) GetIsComposedType() bool {
+	return true
+}
+
+// GetRecordedChoicesFileSettingsMember1 gets the RecordedChoices_file_settingsMember1 property value. Composed type representation for type RecordedChoices_file_settingsMember1able
+// returns a RecordedChoices_file_settingsMember1able when successful
+func (m *RecordedChoices_RecordedChoices_file_settings) GetRecordedChoicesFileSettingsMember1() RecordedChoices_file_settingsMember1able {
+	return m.recordedChoices_file_settingsMember1
+}
+
+// Serialize serializes information the current object
+func (m *RecordedChoices_RecordedChoices_file_settings) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.SerializationWriter) error {
+	if m.GetBoolean() != nil {
+		err := writer.WriteBoolValue("", m.GetBoolean())
+		if err != nil {
+			return err
+		}
+	} else if m.GetRecordedChoicesFileSettingsMember1() != nil {
+		err := writer.WriteObjectValue("", m.GetRecordedChoicesFileSettingsMember1())
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SetBoolean sets the boolean property value. Composed type representation for type bool
+func (m *RecordedChoices_RecordedChoices_file_settings) SetBoolean(value *bool) {
+	m.boolean = value
+}
+
+// SetRecordedChoicesFileSettingsMember1 sets the RecordedChoices_file_settingsMember1 property value. Composed type representation for type RecordedChoices_file_settingsMember1able
+func (m *RecordedChoices_RecordedChoices_file_settings) SetRecordedChoicesFileSettingsMember1(value RecordedChoices_file_settingsMember1able) {
+	m.recordedChoices_file_settingsMember1 = value
 }
 
 // RecordedChoices_RecordedChoices_print_sequence composed type wrapper for classes RecordedChoices_print_sequenceMember1able, string
@@ -297,6 +385,14 @@ type RecordedChoices_RecordedChoices_filament_process_valuesable interface {
 	SetRecordedChoicesFilamentProcessValuesMember1(value RecordedChoices_filament_process_valuesMember1able)
 }
 
+type RecordedChoices_RecordedChoices_file_settingsable interface {
+	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
+	GetBoolean() *bool
+	GetRecordedChoicesFileSettingsMember1() RecordedChoices_file_settingsMember1able
+	SetBoolean(value *bool)
+	SetRecordedChoicesFileSettingsMember1(value RecordedChoices_file_settingsMember1able)
+}
+
 type RecordedChoices_RecordedChoices_print_sequenceable interface {
 	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
 	GetRecordedChoicesPrintSequenceMember1() RecordedChoices_print_sequenceMember1able
@@ -388,6 +484,16 @@ func (m *RecordedChoices) GetFieldDeserializers() map[string]func(i878a80d2330e8
 		}
 		return nil
 	}
+	res["file_settings"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetObjectValue(CreateRecordedChoices_RecordedChoices_file_settingsFromDiscriminatorValue)
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetFileSettings(val.(RecordedChoices_RecordedChoices_file_settingsable))
+		}
+		return nil
+	}
 	res["options"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
 		val, err := n.GetObjectValue(CreatePrintOptionsFromDiscriminatorValue)
 		if err != nil {
@@ -459,6 +565,12 @@ func (m *RecordedChoices) GetFilamentProfiles() []string {
 	return m.filament_profiles
 }
 
+// GetFileSettings gets the file_settings property value. The file_settings property
+// returns a RecordedChoices_RecordedChoices_file_settingsable when successful
+func (m *RecordedChoices) GetFileSettings() RecordedChoices_RecordedChoices_file_settingsable {
+	return m.file_settings
+}
+
 // GetOptions gets the options property value. A sparse overlay on “PrintQueueItemCreate“'s option fields. “extra="forbid"“ on purpose: a misspelled option must 422 rather than be remembered under a name nothing will ever read.
 // returns a PrintOptionsable when successful
 func (m *RecordedChoices) GetOptions() PrintOptionsable {
@@ -511,6 +623,12 @@ func (m *RecordedChoices) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0
 	}
 	if m.GetFilamentProfiles() != nil {
 		err := writer.WriteCollectionOfStringValues("filament_profiles", m.GetFilamentProfiles())
+		if err != nil {
+			return err
+		}
+	}
+	{
+		err := writer.WriteObjectValue("file_settings", m.GetFileSettings())
 		if err != nil {
 			return err
 		}
@@ -579,6 +697,11 @@ func (m *RecordedChoices) SetFilamentProfiles(value []string) {
 	m.filament_profiles = value
 }
 
+// SetFileSettings sets the file_settings property value. The file_settings property
+func (m *RecordedChoices) SetFileSettings(value RecordedChoices_RecordedChoices_file_settingsable) {
+	m.file_settings = value
+}
+
 // SetOptions sets the options property value. A sparse overlay on “PrintQueueItemCreate“'s option fields. “extra="forbid"“ on purpose: a misspelled option must 422 rather than be remembered under a name nothing will ever read.
 func (m *RecordedChoices) SetOptions(value PrintOptionsable) {
 	m.options = value
@@ -611,6 +734,7 @@ type RecordedChoicesable interface {
 	GetFilamentPlan() FilamentPlanable
 	GetFilamentProcessValues() RecordedChoices_RecordedChoices_filament_process_valuesable
 	GetFilamentProfiles() []string
+	GetFileSettings() RecordedChoices_RecordedChoices_file_settingsable
 	GetOptions() PrintOptionsable
 	GetPrimeTower() PrimeTowerChoiceable
 	GetPrintSequence() RecordedChoices_RecordedChoices_print_sequenceable
@@ -620,6 +744,7 @@ type RecordedChoicesable interface {
 	SetFilamentPlan(value FilamentPlanable)
 	SetFilamentProcessValues(value RecordedChoices_RecordedChoices_filament_process_valuesable)
 	SetFilamentProfiles(value []string)
+	SetFileSettings(value RecordedChoices_RecordedChoices_file_settingsable)
 	SetOptions(value PrintOptionsable)
 	SetPrimeTower(value PrimeTowerChoiceable)
 	SetPrintSequence(value RecordedChoices_RecordedChoices_print_sequenceable)

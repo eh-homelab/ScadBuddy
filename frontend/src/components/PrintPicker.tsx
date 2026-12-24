@@ -52,6 +52,7 @@ import { firstPlate, offeredChoice, plateFields, plateKey, platesSummary, single
 import { resolvedColors } from '../lib/plateColors'
 import { checkPlan, slicedPlateSlots, withSlicedGrams } from '../lib/filaments'
 import { useFilamentProfiles } from '../lib/filamentProfiles'
+import { changedAny, filamentChanges, partChanges, processChanges, takenCount } from '../lib/fileSettings'
 import {
   apiParts,
   comparedBaseline,
@@ -93,6 +94,7 @@ import { printRunBody, problemWarnings, useRunPrint } from '../lib/useRunPrint'
 import { FilamentPicker, WarningList } from './FilamentPicker'
 import { AdvancedSwitch } from './print/AdvancedSwitch'
 import { ColourMatchSwitch } from './print/ColourMatchSwitch'
+import { FileSettingsSwitch } from './print/FileSettingsSwitch'
 import { FilamentValuesSwitch } from './print/FilamentValuesSwitch'
 import { MeshRepairSwitch } from './print/MeshRepairSwitch'
 import { AnalyzerPanel } from './print/AnalyzerPanel'
@@ -855,6 +857,25 @@ function PrintPickerFor({
   /** What the check, the background slice and the quotes send for it: `true` only when on. */
   const sentRepair = repairChoice === true ? { repair_mesh: true } : {}
 
+  /**
+   * #11654 — "Use the file's settings": what this file remembers, else on. Reset as the
+   * filament values switch is. `fileSettingsChoice` is what the requests send and Remember
+   * keeps: `null` for an output and for a sliced file, which have none to use.
+   */
+  const fileSettingsRead = choices === null ? undefined : (choices.model_choices?.file_settings ?? null)
+  const [useFile, setUseFile] = useState(true)
+  const fileSettingsApplied = useRef<{ key: string | undefined; read: boolean | null } | null>(null)
+  useEffect(() => {
+    if (fileSettingsRead === undefined) return
+    const last = fileSettingsApplied.current
+    if (last && last.key === picker.sourceKey && last.read === fileSettingsRead) return
+    fileSettingsApplied.current = { key: picker.sourceKey, read: fileSettingsRead }
+    setUseFile(fileSettingsRead ?? true)
+  }, [picker.sourceKey, fileSettingsRead])
+  const fileSettingsChoice = sliced || source?.kind !== 'library' ? null : useFile
+  /** What the check, the background slice and the quotes send for it: `false` only when off. */
+  const sentFileSettings = fileSettingsChoice === false ? { file_settings: false } : {}
+
   // null until the user sets it, so a remembered quantity is not overridden by the
   // box's own starting value (#124).
   const [copies, setCopies] = useState<number | null>(null)
@@ -1294,6 +1315,8 @@ function PrintPickerFor({
     forceColourMatch,
     filamentProcessValues: filamentValuesChoice,
     repairMesh: repairChoice,
+    fileSettings: fileSettingsChoice,
+    fileProcess: picker.fileProcess,
     copies,
     projectId,
     folderId,
@@ -1642,6 +1665,8 @@ function PrintPickerFor({
           ...sentFilamentValues,
           // #10166: the repair changes the file the run slices.
           ...sentRepair,
+          // #11654: the file's own changed settings change what the run slices.
+          ...sentFileSettings,
         }
       : null
   // #9992: the slicer settings compare with the filament presets' print-wide values, which
@@ -1653,6 +1678,13 @@ function PrintPickerFor({
     printChoices,
     choices?.printer_model,
   )
+  /** #11654 — what the file's author changed, for the switch and each list of settings. */
+  const ofFile = fileSettingsChoice === null ? null : check.fileSettings
+  /** What Default prints with, for the steps of one setting each: the template's, or the file's. */
+  const defaultSettings =
+    given?.kind === 'output' ? printSettings : ofFile?.applied ? (ofFile.process ?? {}) : undefined
+  const fileProcessChanges = useMemo(() => processChanges(ofFile), [ofFile])
+  const fileFilamentChanges = useMemo(() => filamentChanges(ofFile, filaments?.slots ?? []), [ofFile, filaments])
   const processParts = check.processPartSettings
   const inexact = check.processInexact
   /** #9992 — the keys "Slicer settings" sets, as one value for the memo below. */
@@ -2008,6 +2040,10 @@ function PrintPickerFor({
     // #10166: the seed's switch; a whole seed that leaves it out had it off.
     if (typeof seed.repair_mesh === 'boolean') setRepairMesh(seed.repair_mesh)
     else if (!('partial' in seeded && seeded.partial)) setRepairMesh(false)
+    // #11654: the seed's switch; a whole seed that leaves it out had it on, but a quote
+    // recorded before the switch was sliced without the file's settings.
+    if (typeof seed.file_settings === 'boolean') setUseFile(seed.file_settings)
+    else if (!('partial' in seeded && seeded.partial)) setUseFile(!(handSeed && !('file_settings' in seed)))
     const inventory = new Set((filaments.spools ?? []).map((spool) => spool.spool_id))
     setPlan((current) =>
       current.map((choice) => {
@@ -2126,6 +2162,9 @@ function PrintPickerFor({
       unquotedSetup.push('filament process values')
     // #10166: unset and off are one choice, as `_compared` reads them.
     if (repairChoice !== null && (itemSeed.repair_mesh === true) !== repairChoice) unquotedSetup.push('mesh repair')
+    // #11654: unset and on are one choice; a quote from before the field had none of them.
+    const quotedFile = 'file_settings' in itemSeed && itemSeed.file_settings !== false
+    if (fileSettingsChoice !== null && quotedFile !== fileSettingsChoice) unquotedSetup.push("the file's settings")
   }
   /**
    * #9492, #9545 — the accepted analyzer fixes this item's print sends, which are not its
@@ -2160,6 +2199,7 @@ function PrintPickerFor({
       forceColourMatch,
       filamentProcessValues: filamentValuesChoice,
       repairMesh: repairChoice,
+      fileSettings: fileSettingsChoice,
       printChoices,
       copies,
       plate,
@@ -2254,6 +2294,8 @@ function PrintPickerFor({
         ...sentFilamentValues,
         // #10166: and the mesh repair switched on.
         ...sentRepair,
+        // #11654: and the file's own settings switched off.
+        ...sentFileSettings,
         // #9492: the accepted analyzer fixes, which the quote slices with and records.
         ...(acceptedFixes.length > 0 ? { accepted_fixes: [...acceptedFixes] } : {}),
         ...(designInputs === null ? {} : { inputs: designInputs }),
@@ -2286,6 +2328,7 @@ function PrintPickerFor({
         ...(sentFilament === null ? {} : { filament_settings: sentFilament }),
         ...sentFilamentValues,
         ...sentRepair,
+        ...sentFileSettings,
         ...(acceptedFixes.length > 0 ? { accepted_fixes: [...acceptedFixes] } : {}),
     }
   }
@@ -2330,6 +2373,8 @@ function PrintPickerFor({
         ...(filamentValuesChoice === null ? {} : { filament_process_values: filamentValuesChoice }),
         // #10166: the same for the mesh repair.
         ...(repairChoice === null ? {} : { repair_mesh: repairChoice }),
+        // #11654: and for the file's own settings.
+        ...(fileSettingsChoice === null ? {} : { file_settings: fileSettingsChoice }),
         // #9492, #9545: the accepted analyzer fixes Checks holds, only when `fixesUnquoted`
         // (the server refuses them `requote_needed`); none sent applies the quote's.
         ...(fixesUnquoted && checksFixes !== null ? { accepted_fixes: [...checksFixes] } : {}),
@@ -2633,6 +2678,8 @@ function PrintPickerFor({
   const slicerSummary = [
     ...Object.keys(sentProcess ?? {}),
     filamentCount === 0 ? null : `${filamentCount} filament ${filamentCount === 1 ? 'setting' : 'settings'}`,
+    // #11654: what the file changed is sliced with, so the closed section says it.
+    ofFile?.applied && takenCount(ofFile) > 0 ? `${takenCount(ofFile)} changed in the file` : null,
   ]
     .filter(Boolean)
     .join(', ')
@@ -3105,6 +3152,8 @@ function PrintPickerFor({
                                 // could not be told from the process's own.
                                 processValues={processValues.values}
                                 partKeys={processValues.partKeys}
+                                file={partChanges(ofFile, slotId)}
+                                mixed={ofFile?.parts?.[String(slotId)]?.mixed}
                                 unread={processValues.unread}
                                 loading={processValues.loading}
                                 disabled={!check.processValuesRead}
@@ -3138,6 +3187,8 @@ function PrintPickerFor({
                       )}
                     />
                   )}
+                  {/* #11654: only a file whose author changed settings has any to use. */}
+                  {changedAny(ofFile) && <FileSettingsSwitch checked={useFile} onChange={setUseFile} file={ofFile} />}
                   {/* #10166: a sliced file prints as it was sliced, so it takes no repair. */}
                   {filaments && !sliced && (
                     <MeshRepairSwitch
@@ -3497,21 +3548,21 @@ function PrintPickerFor({
                           <PrintSequenceStep
                             value={printSequence}
                             onChange={setPrintSequence}
-                            inherited={given?.kind === 'output' ? templateSequence(printSettings) : null}
+                            inherited={templateSequence(defaultSettings)}
                             objects={check.current ? (check.verdict?.objects ?? null) : null}
                           />
 
                           <SupportsStep
                             value={supports}
                             onChange={setSupports}
-                            templateSettings={given?.kind === 'output' ? printSettings : undefined}
+                            templateSettings={defaultSettings}
                             fromFile={given?.kind !== 'output'}
                           />
 
                           <PrimeTowerStep
                             value={primeTower}
                             onChange={setPrimeTower}
-                            templateSettings={given?.kind === 'output' ? printSettings : undefined}
+                            templateSettings={defaultSettings}
                             fromFile={given?.kind !== 'output'}
                             // The filament step is the chosen plate's (useFilamentPlan reads it per
                             // plate), so these are that plate's filaments; null while they load.
@@ -3570,6 +3621,7 @@ function PrintPickerFor({
                                     ...(given?.kind === 'output' ? printSettings : {}),
                                   }
                             }
+                            file={fileProcessChanges}
                             // #9992: while the check has not read the filament values, a value equal
                             // to the process's may differ from the filament's, so it is sent.
                             partial={keepEqual}
@@ -3583,6 +3635,7 @@ function PrintPickerFor({
                             <FilamentSettingsEditor
                               slots={filaments.slots ?? []}
                               value={filamentSettings}
+                              file={fileFilamentChanges}
                               onChange={setFilamentSettings}
                             />
                           )}
