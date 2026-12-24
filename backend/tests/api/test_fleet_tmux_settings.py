@@ -1,5 +1,5 @@
-"""#9413: the fleet's tmux switches. Each is stored only and off by default, core reads its row
-as JSON `true`, and only a person changes it: send is remote code execution on a machine by
+"""#9413, #11495: the fleet's tmux switches. Each is stored only and off by default, core reads
+its row as JSON `true`, and only a person changes it: send is remote code execution on a machine by
 design, so no agent turns it on for itself."""
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ SWITCHES = {
     "fleet_tmux_spawn": "Let people start fleet tmux sessions",
     "fleet_tmux_send": "Let people type into fleet tmux sessions",
     "fleet_tmux_terminal": "Live terminals in the browser",
+    "fleet_tmux_shell": "Let people open shells on fleet machines",
     "fleet_tmux_any_person": "Let anyone use any fleet machine's tmux",
 }
 

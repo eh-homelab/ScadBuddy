@@ -40,6 +40,12 @@ type filesAPI struct {
 
 func newFilesAPI(t *testing.T) *filesAPI {
 	t.Helper()
+	return newFilesAPIIn(t, "fleet,fleet-files")
+}
+
+// newFilesAPIIn is newFilesAPI with core's areas.
+func newFilesAPIIn(t *testing.T, areas string) *filesAPI {
+	t.Helper()
 	pool := testdb.New(t)
 	key := filepath.Join(t.TempDir(), "kek")
 	if err := os.WriteFile(key, []byte(base64.StdEncoding.EncodeToString(make([]byte, 32))+"\n"), 0o600); err != nil {
@@ -60,7 +66,7 @@ func newFilesAPI(t *testing.T) *filesAPI {
 		"SCADBUDDY_SERVICE_BOOTSTRAP_DIR": bootstrap,
 	}
 	lookupEnv := func(name string) (string, bool) { v, ok := env[name]; return v, ok }
-	router, err := newRouter(pool, http.NotFoundHandler(), keys, "fleet,fleet-files", "", callerPackages, nil, lookupEnv, nil,
+	router, err := newRouter(pool, http.NotFoundHandler(), keys, areas, "", callerPackages, nil, lookupEnv, nil,
 		withJWKSFetch(frontDoorJWKS(t)))
 	if err != nil {
 		t.Fatal(err)

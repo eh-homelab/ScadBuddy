@@ -360,6 +360,19 @@ export function Component() {
         />
       </FieldRow>
       <FieldRow
+        id="setting-fleet_tmux_shell"
+        {...docOf(form.settings, 'fleet_tmux_shell')}
+        error={errors.fleet_tmux_shell}
+      >
+        <SwitchField
+          id="setting-fleet_tmux_shell"
+          label="Let people open shells on fleet machines"
+          userOnly={false}
+          checked={value('fleet_tmux_shell') === 'true'}
+          onCheckedChange={(checked) => setField('fleet_tmux_shell', checked ? 'true' : 'false')}
+        />
+      </FieldRow>
+      <FieldRow
         id="setting-fleet_tmux_any_person"
         {...docOf(form.settings, 'fleet_tmux_any_person')}
         error={errors.fleet_tmux_any_person}

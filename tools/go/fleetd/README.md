@@ -733,6 +733,31 @@ tmux server a live session runs on, which a crash can leave behind. Log lines ca
 terminal id and the reason; they hold no terminal bytes, history text or secret. A history
 whose capture fails is answered with an empty text, so the page does not wait for it.
 
+**Recorded shells.** (#11495, spec `docs/superpowers/specs/2026-12-23-fleet-machine-shell-design.md`.)
+While core's setting `fleet_tmux_shell` allows it, a person can open a shell, or run one command, on
+this machine from the Fleet page. It runs as the user fleetd runs as. An `open` that has `shell`
+names the shell's id where a session's is. When the tmux session `fleet-shell-<first 12 hex of the
+id>` is not on the default server and `shell.start` is true, fleetd makes it, in the home directory
+or `shell.dir` (which must be under it, else `outside-home`), and then shows it as any live
+terminal. A shell whose session is gone is `shell-ended`.
+
+The pane's program is `fleetd shell --api … --token-file … <id>` (`internal/shell`), a process of
+its own that a stop, restart or update of `fleetd run` does not touch:
+
+1. It takes the shell from core once, with the command and whether input is recorded. The command
+   is in no process list but its own shell's.
+2. It runs the login shell (`$SHELL`, else `/bin/sh`), or the command with `$SHELL -l -c`, in a PTY,
+   without fleetd's `FLEETD_*` variables, and passes the bytes both ways.
+3. It records the output, the resizes, the exit status and, only when asked, what is typed, as
+   asciicast v3, and sends what is new to core about every second. Nothing goes to the disk. While
+   core is away, up to 16 MiB waits in memory; past that, output is left out of the recording (the
+   shell itself never waits), and a marker says how much. The end is tried for 2 minutes.
+4. It ends the process when a person asks core to stop the shell, tmux closes the pane, or core
+   refuses the recording for good (such as for a shell deleted while the machine slept), since
+   nobody could read or stop it from then on: SIGHUP and SIGTERM to its process group, then SIGKILL after 5 seconds.
+
+`--no-tmux` refuses shells. No log line holds a command, output or input.
+
 ## What it writes
 
 In `--state-dir` (mode 0700), per config dir, named by the first 16 hex of the SHA-256 of

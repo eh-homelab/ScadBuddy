@@ -252,6 +252,13 @@ exposed+=$'\n'"scadbuddy_ams_temperature_celsius printer_id printer ams_id ams"
 # gives `_bytes` unless the name ends in it, `s` gives `_seconds`, and `{session}` nothing.
 exposed+=$'\n'"scadbuddy_fleet_uploads_sessions machine state"
 exposed+=$'\n'"scadbuddy_fleet_uploads_bytes"
+# Core's series of the machines' recorded shells (tools/go/core/internal/fleet/shell.go, #11495).
+exposed+=$'\n'"scadbuddy_fleet_shells_running machine state"
+exposed+=$'\n'"scadbuddy_fleet_shells_opened_total kind record_input"
+exposed+=$'\n'"scadbuddy_fleet_shells_ended_total outcome"
+exposed+=$'\n'"scadbuddy_fleet_shells_recording_bytes_total"
+exposed+=$'\n'"scadbuddy_fleet_shells_recording_missing_bytes_total"
+exposed+=$'\n'"scadbuddy_fleet_shells_recording_refused_total reason"
 exposed+=$'\n'"fleetd_sessions"
 exposed+=$'\n'"fleetd_sessions_ended"
 exposed+=$'\n'"fleetd_registry_writes_total result"

@@ -693,7 +693,7 @@ type rotationControl struct {
 	Sessions   json.RawMessage `json:"sessions"`
 }
 
-// read is the Fleet page's view: {spawn, send} (the settings), the machines the person may give
+// read is the Fleet page's view: {spawn, send, terminal, shell} (the settings), the machines the person may give
 // commands (`commandable`, mayCommand's person rule), each machine's known directories, each live
 // session's pane, the newest commands (never a text), and the Remote Control results of the last
 // week's rotations.
@@ -728,6 +728,10 @@ func (s *tmuxCommands) read(r *http.Request) (any, error) {
 		return nil, err
 	}
 	terminalOn, err := SettingOn(ctx, s.Pool, TmuxTerminalSetting)
+	if err != nil {
+		return nil, err
+	}
+	shellOn, err := SettingOn(ctx, s.Pool, TmuxShellSetting)
 	if err != nil {
 		return nil, err
 	}
@@ -777,7 +781,7 @@ func (s *tmuxCommands) read(r *http.Request) (any, error) {
 	if controls == nil {
 		controls = []rotationControl{}
 	}
-	return map[string]any{"spawn": spawnOn, "send": sendOn, "terminal": terminalOn, "commandable": commandable, "machines": machines, "panes": panes,
+	return map[string]any{"spawn": spawnOn, "send": sendOn, "terminal": terminalOn, "shell": shellOn, "commandable": commandable, "machines": machines, "panes": panes,
 		"commands": commands, "remote_control": controls}, nil
 }
 

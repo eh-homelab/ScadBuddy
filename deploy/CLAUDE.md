@@ -16,7 +16,7 @@ These notes cover `deploy/`; paths are repo-relative; the root `CLAUDE.md` has t
   the deploy rejects anything else.
   A query may read only series `core/metrics.py` or a camera module
   (`backend/scadbuddy/camera/*.py`, #7328) declares, the Temporal SDK's,
-  scadbuddy-core's HTTP series (#8208), its AMS gauges (#9261) and its fleet upload gauges, and
+  scadbuddy-core's HTTP series (#8208), its AMS gauges (#9261), its fleet upload gauges and its fleet shell series (#11495), and
   fleetd's series (`tools/go/fleetd/telemetry.go`) that `lint-dashboard.sh` lists, and span names the
   service emits (`lint-dashboard.sh` checks both, in every file); a span named at run
   time (a server span, `bambuddy.<op>`, Temporal's) is matched by attribute instead.

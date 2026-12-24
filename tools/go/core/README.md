@@ -830,10 +830,10 @@ machine; else only the person whose token registered it, 403 `tmux-not-allowed`)
   `unknown-session`, 422 `session-not-live`, 409 `already-in-tmux`, 422 `no-terminal` (an entrypoint
   other than `cli`) and 409 `adopt-waiting` (one of that session still waits). Audit
   `fleet.tmux-adopt`.
-- `GET /api/v1/fleet/tmux` (class `person`): `{spawn, send, terminal, commandable, machines: [{machine_id, dirs}],
+- `GET /api/v1/fleet/tmux` (class `person`): `{spawn, send, terminal, shell, commandable, machines: [{machine_id, dirs}],
   panes: [{machine_id, session_id, pane}], commands, remote_control: [{rotation_id, sessions}]}`,
   the machines the person may command (their token registered it, or `fleet_tmux_any_person`
-  is on), `terminal`, whether `fleet_tmux_terminal` is on, the newest commands but captures, with no text, and the last week's Remote Control
+  is on), `terminal` and `shell`, whether `fleet_tmux_terminal` and `fleet_tmux_shell` are on, the newest commands but captures, with no text, and the last week's Remote Control
   results.
 
 A machine holds at most `commandsWaitingMax` pending commands (409 `too-many-commands`). A
@@ -1148,6 +1148,50 @@ ones, the latest archived first, else the others, the most recently seen first; 
 at most 200), `more` past that.
 The area needs the KEK (the store's S3 secret is sealed) and an `s3` store.
 
+#### Recorded shells (#11495)
+
+A person opens a shell, or runs one command, on a machine from the Fleet page, and it is recorded
+(`internal/fleet/shell.go`, `shell_record.go`, migration `20261224T0013Z_fleet_shells.sql`, spec
+`docs/superpowers/specs/2026-12-23-fleet-machine-shell-design.md`). The stored setting
+`fleet_tmux_shell` gates it, off by default and changed only by a person, with the person check of
+the tmux commands. The routes take only a person signed in themselves: they set no `PersonAlso`.
+
+- `POST /api/v1/fleet/machines/{machine_id}/shells {dir?, command?, record_input?}` writes the
+  shell. `dir` is one of the machine's known directories (422 `unknown-dir`), else the home
+  directory. `command` takes a send's rules; with none it is the login shell. A machine has at most
+  `shellsRunningMax` that have not ended (409 `too-many-shells`). Nothing runs until its terminal opens.
+- `GET /api/v1/fleet/shells?machine_id=&before=&limit=` lists the shells the person may read, the
+  newest first, and `GET …/shells/{shell_id}` reads one. The person who opened a shell reads it, and
+  the person whose token registered its machine; for anyone else it is 404 `unknown-shell`. `state`
+  is `opened`, `expired` (it did not start within `shellStartWithin`), `running`, `unreachable`
+  (unheard for `shellSilentAfter`) or `ended`, with `end_reason` `exited`, `stopped`, `closed` (tmux
+  or the machine ended it) or `lost`.
+- `GET …/shells/{shell_id}/terminal?cols=&rows=` (WebSocket) is a live terminal, as a session's
+  below its gate: the setting, the person check and a shell that has not ended, checked again every
+  `terminalRecheck`. Its `open` on the control socket has `shell: {start, dir}`, and its `session_id`
+  is the shell's id, as in `fleet_terminals` and the audit (with `shell: true`). It ends with
+  `shell-ended` when the shell does, and with `fleetd-too-old` on a machine whose fleetd knows no
+  shells.
+- `POST …/shells/{shell_id}/stop` asks it to end; its recorder hears that at its next send. It
+  needs no setting. `DELETE …/shells/{shell_id}` deletes one that does not run (409
+  `shell-running`), its recording first.
+- `GET …/shells/{shell_id}/recording` streams the recording, asciicast v3
+  (`application/x-asciicast`), what a running shell has so far. `?download=1` names it as a file.
+
+fleetd's recorder, with the machine's own token or proof, uses two routes under
+`…/fleet-rotator/machines/{machine_id}/shells/{shell_id}`. `POST …/start {cols, rows}` answers
+`{command, record_input}` once (409 `shell-started`) after the setting and the person check pass
+again. `POST …/recording {offset, text, missing, end?}` appends whole lines and answers `{bytes,
+stop}`: the same bytes sent again are stored once, and other bytes at an offset core holds are 409
+`shell-offset`. The parts are blobs of kind `fleet_shell` at
+`fleet/shells/<id>/<offset>-<size>-<sha>.cast`, in plain text; small ones are merged.
+
+Each open, stop, delete and read of a recording is audited (`fleet.shell-open`, `-stop`,
+`-delete`, `-recording`), a command by its length and SHA-256. The bus event `fleet.shell` has the
+shell's and the machine's id and an `action`: `opened`, `started`, `ended` or `deleted`. No event,
+audit row, log or metric holds a command, output or input. The metrics are
+`scadbuddy.fleet.shells.*`.
+
 #### The session page's reads (#9414)
 
 The same readers (class `fleet.transcripts`) read a session as the Fleet session page shows it
@@ -1210,7 +1254,7 @@ retention"). Each sweep reads them again:
 - `fleet_uploads_max_age_days`: an ended session whose last upload is older than this is deleted.
   No row, `null` and 0 are no limit.
 - `fleet_uploads_max_total_bytes`: while the fleet's `store_blobs` rows of kinds
-  `fleet_transcript` and `fleet_file` hold more than this, the oldest ended sessions are deleted.
+  `fleet_transcript`, `fleet_file` and `fleet_shell` hold more than this, the oldest ended sessions and shells are deleted.
   No row, `null` and 0 are no limit.
 
 A value that is not a whole number of at least 0 is logged and is no limit. With both limits off a
@@ -1223,6 +1267,12 @@ row again every `--refresh` (5 minutes by default), so such a row is a session i
 longer reports: one that ended with no transcript to report as ended, one that ended while fleetd
 was down, or a machine that went away. fleetd's next send of a session still running makes its row
 live again. The activity's result counts them (`ended_live`).
+
+The sweep takes the recordings of machines' shells (#11495, "Recorded shells") under the same two
+limits, together with the sessions: whichever is oldest goes first, by the end of the shell, and a
+shell that runs is never deleted. It first ends each shell whose recorder it has not heard for
+`shellLostAfter` (24 hours) as `lost`, and it finishes a shell's delete that broke off, also with
+both limits off. The result counts them (`shells`, `lost_shells`).
 
 The sweep deletes whole sessions, oldest last upload first: every object under
 `fleet/sessions/<session>/`, its `store_blobs` rows (`blobstore.Blobs.DeleteNamed`: the S3

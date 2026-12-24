@@ -76,7 +76,9 @@ CI sets `SCADBUDDY_TEST_POSTGRES_REQUIRED`). The Go toolchain is pinned in these
   `internal/tmuxcmd` (core's command queue: list, claim, run, report; `adopt.go` brings a session
   into tmux, and never while its old process lives) and `internal/terminal`
   (live terminals, #11247: core's control socket, a viewer session that holds only the
-  session's window, a tmux client of it in a PTY, and the stream of its bytes); README there.
+  session's window, a tmux client of it in a PTY, and the stream of its bytes) and `internal/shell`
+  (`fleetd shell`, the pane's program of a recorded shell, #11495: a PTY, its asciicast v3 recording
+  streamed to core, never written to disk; its own process, so a fleetd release never ends it); README there.
 
 ## The settings catalogue (#6273)
 

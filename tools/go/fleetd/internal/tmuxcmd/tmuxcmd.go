@@ -294,8 +294,8 @@ func LastLines(out []byte, most int) []byte {
 	return tail
 }
 
-// inHome is dir resolved (every symbolic link followed) when it is a directory under home, else "".
-func inHome(home, dir string) string {
+// InHome is dir resolved (every symbolic link followed) when it is a directory under home, else "".
+func InHome(home, dir string) string {
 	if home == "" || !filepath.IsAbs(dir) {
 		return ""
 	}
@@ -323,7 +323,7 @@ func (r *Runner) spawn(ctx context.Context, c Command) Result {
 	if c.Dir == nil || c.TmuxSession == nil {
 		return failed("no-dir")
 	}
-	dir := inHome(r.o.Home, *c.Dir)
+	dir := InHome(r.o.Home, *c.Dir)
 	if dir == "" {
 		return failed("outside-home")
 	}

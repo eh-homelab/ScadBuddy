@@ -163,6 +163,16 @@ type openFrame struct {
 	Secret     string `json:"secret"`
 	Cols       int    `json:"cols"`
 	Rows       int    `json:"rows"`
+	// Shell is set for a recorded shell's terminal (#11495): SessionID is then the shell's id.
+	Shell *shellFrame `json:"shell,omitempty"`
+}
+
+// shellFrame tells fleetd how to make the tmux session of a recorded shell when it is not there.
+type shellFrame struct {
+	// Start is true until the shell's recorder has started: fleetd then makes the session.
+	Start bool `json:"start"`
+	// Dir is where it starts; empty is the home directory.
+	Dir string `json:"dir,omitempty"`
 }
 
 // closeFrame is core's "close" to fleetd on the control socket.
@@ -287,10 +297,17 @@ func (t *Terminals) Routes() []crud.Route {
 // it acts as PersonAnonymousAsSetting's principal. Scriptless lifts that ask, as realtime's
 // socket does for its own anonymous reader (#9453), and the handler then takes a handshake only
 // from one of ScadBuddy's own origins (Origins), so another site's page acts as no one.
+//
+// And a recorded shell's (#11495): GET /api/v1/fleet/shells/{shell_id}/terminal?cols=&rows=. It
+// takes only a person signed in themselves, so it sets no PersonAlso.
 func (t *Terminals) Public() []auth.Public {
-	const path = "/api/v1/fleet/sessions/{session_id}/terminal"
-	return []auth.Public{{Pattern: "GET " + path, Handler: http.HandlerFunc(t.browser),
-		Route: auth.Route{Class: "person", Template: path, PersonAlso: true, Scriptless: true}}}
+	const session, shell = "/api/v1/fleet/sessions/{session_id}/terminal", "/api/v1/fleet/shells/{shell_id}/terminal"
+	return []auth.Public{
+		{Pattern: "GET " + session, Handler: http.HandlerFunc(t.browser),
+			Route: auth.Route{Class: "person", Template: session, PersonAlso: true, Scriptless: true}},
+		{Pattern: "GET " + shell, Handler: http.HandlerFunc(t.browser),
+			Route: auth.Route{Class: "person", Template: shell, Scriptless: true}},
+	}
 }
 
 // opening is what a browser asks for, and the caller that asked: kept to check again at each
@@ -298,15 +315,19 @@ func (t *Terminals) Public() []auth.Public {
 // header, held in memory only: never logged, stored or put in an error.
 type opening struct {
 	principal, session, machine string
-	cols, rows                  int
-	caller                      auth.Caller
-	assertion                   string
+	// shell says session is a recorded shell's id; open then reads machine from its row.
+	shell      bool
+	cols, rows int
+	caller     auth.Caller
+	assertion  string
 }
 
 // terminal is one open terminal on the browser's pod.
 type terminal struct {
 	opening
 	id, pane string
+	// start is the open frame's Shell, for a shell.
+	start *shellFrame
 	// control is the pod that held the machine's control socket at the open.
 	control string
 	opened  time.Time
@@ -373,16 +394,22 @@ func browserOpening(r *http.Request) (opening, error) {
 	if err != nil {
 		return opening{}, err
 	}
-	session, err := crud.Params{"session_id": r.PathValue("session_id")}.UUID("session_id")
-	if err != nil {
-		return opening{}, err
+	o := opening{principal: principal, caller: auth.CallerOf(r.Context())}
+	if shell := r.PathValue("shell_id"); shell != "" {
+		o.shell = true
+		if o.session, err = (crud.Params{"shell_id": shell}).UUID("shell_id"); err != nil {
+			return opening{}, err
+		}
+	} else {
+		if o.session, err = (crud.Params{"session_id": r.PathValue("session_id")}).UUID("session_id"); err != nil {
+			return opening{}, err
+		}
+		o.machine = r.URL.Query().Get("machine_id")
+		if !machinePattern.MatchString(o.machine) {
+			return opening{}, httpx.Invalid(httpx.Issue{Loc: []string{"query", "machine_id"},
+				Msg: "String should match pattern '" + machinePattern.String() + "'"})
+		}
 	}
-	machine := r.URL.Query().Get("machine_id")
-	if !machinePattern.MatchString(machine) {
-		return opening{}, httpx.Invalid(httpx.Issue{Loc: []string{"query", "machine_id"},
-			Msg: "String should match pattern '" + machinePattern.String() + "'"})
-	}
-	o := opening{principal: principal, session: session, machine: machine, caller: auth.CallerOf(r.Context())}
 	if o.caller.SessionKind == auth.SessionFrontDoor {
 		o.assertion = r.Header.Get(auth.FrontDoorHeader)
 	}
@@ -413,15 +440,25 @@ func (t *Terminals) open(ctx context.Context, o opening) (*terminal, string, str
 	term := &terminal{opening: o, opened: t.Now(), waiter: &waiter{stream: make(chan *streamHalf, 1)}}
 	var pod string
 	err := pgx.BeginFunc(ctx, t.Pool, func(tx pgx.Tx) error {
-		if err := mayCommand(ctx, tx, o.machine, o.principal, TmuxTerminalSetting); err != nil {
-			return err
-		}
-		if err := inTmux(ctx, tx, o.session, o.machine); err != nil {
-			return err
-		}
-		if err := tx.QueryRow(ctx, `SELECT tmux_pane FROM fleet_session_hosts WHERE session_id = $1 AND machine_id = $2`,
-			o.session, o.machine).Scan(&term.pane); err != nil {
-			return err
+		if o.shell {
+			if err := openShell(ctx, tx, term); err != nil {
+				return err
+			}
+			o.machine = term.machine
+			if err := mayCommand(ctx, tx, o.machine, o.principal, TmuxShellSetting); err != nil {
+				return err
+			}
+		} else {
+			if err := mayCommand(ctx, tx, o.machine, o.principal, TmuxTerminalSetting); err != nil {
+				return err
+			}
+			if err := inTmux(ctx, tx, o.session, o.machine); err != nil {
+				return err
+			}
+			if err := tx.QueryRow(ctx, `SELECT tmux_pane FROM fleet_session_hosts WHERE session_id = $1 AND machine_id = $2`,
+				o.session, o.machine).Scan(&term.pane); err != nil {
+				return err
+			}
 		}
 		// mayCommand's lock orders the opens of one machine; this lock orders one person's.
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('fleet_terminals ' || $1, 0))`,
@@ -510,6 +547,10 @@ func (t *Terminals) sweep(ctx context.Context, tx pgx.Tx, now time.Time) error {
 func (t *Terminals) audit(ctx context.Context, tx pgx.Tx, term *terminal, fields map[string]any) error {
 	fields["terminal_id"], fields["session_id"] = term.id, term.session
 	fields["machine_id"], fields["pane"] = term.machine, term.pane
+	if term.shell {
+		// session_id is the shell's id.
+		fields["shell"] = true
+	}
 	detail, err := json.Marshal(fields)
 	if err != nil {
 		return err

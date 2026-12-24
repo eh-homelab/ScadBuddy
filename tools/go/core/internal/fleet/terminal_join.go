@@ -70,9 +70,9 @@ func (t *Terminals) serveBrowser(ctx context.Context, b *websocket.Conn, o openi
 	var stream *streamHalf
 	reason := "closed"
 	if err := writeFrame(ctx, b, stateFrame{Type: "state", State: "connecting"}); err == nil {
-		f := openFrame{Type: "open", TerminalID: term.id, SessionID: term.session, Secret: secret, Cols: o.cols, Rows: o.rows}
+		f := openFrame{Type: "open", TerminalID: term.id, SessionID: term.session, Secret: secret, Cols: o.cols, Rows: o.rows, Shell: term.start}
 		if pod == t.Relay.Self() {
-			err = t.deliver(ctx, o.machine, f)
+			err = t.deliver(ctx, term.machine, f)
 		} else {
 			err = t.Relay.Open(ctx, pod, f)
 		}
@@ -88,7 +88,23 @@ func (t *Terminals) serveBrowser(ctx context.Context, b *websocket.Conn, o openi
 			}
 		}
 	}
+	if term.shell {
+		reason = shellReason(reason)
+	}
 	t.end(ctx, term, b, stream, in, &wg, reason)
+}
+
+// shellReason is the reason a recorded shell's terminal ended with: fleetd names a session's
+// reasons for some of a shell's.
+func shellReason(reason string) string {
+	switch reason {
+	case "not-in-tmux":
+		// A fleetd from before shells took the shell's id for a session's.
+		return "fleetd-too-old"
+	case "pane-gone":
+		return "shell-ended"
+	}
+	return reason
 }
 
 // readBrowser reads the browser's messages into in until the socket ends. A text frame that is
@@ -316,12 +332,20 @@ func streamReason(err error) string {
 }
 
 // recheck runs term's gate again in a read-only transaction: the caller is still signed in
-// (callerLive), the setting and the person check pass, and the session is in its pane. Then it
+// (callerLive), the setting and the person check pass, and the session is in its pane, or the shell
+// has not ended. Then it
 // marks the row seen, so no sweep takes it for a dead pod's; a row already closed (swept) ends
 // the terminal. It answers "" while the terminal goes on, else the reason it ends.
 func (t *Terminals) recheck(ctx context.Context, term *terminal) string {
 	err := pgx.BeginTxFunc(ctx, t.Pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		if err := t.callerLive(ctx, tx, term.opening); err != nil {
+			return err
+		}
+		if term.shell {
+			if err := mayCommandLocking(ctx, tx, term.machine, term.principal, TmuxShellSetting, false); err != nil {
+				return err
+			}
+			_, err := liveShell(ctx, tx, term.principal, term.session)
 			return err
 		}
 		if err := mayCommandLocking(ctx, tx, term.machine, term.principal, TmuxTerminalSetting, false); err != nil {
