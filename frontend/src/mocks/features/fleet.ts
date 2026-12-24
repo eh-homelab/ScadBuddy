@@ -100,8 +100,7 @@ export const FLEET_SESSIONS: FleetSession[] = [
     summary_updated_at: null,
     last_seen: ago(2),
     hosts: [
-      host(LAPTOP, { git_branch: 'feat/7994-fleet-page', last_seen: ago(2), last_rate_limit_at: ago(90), last_reset_at: new Date(Date.now() + 2 * 3_600_000).toISOString() }),
-      host(BUILDER, { config_dir: '/home/ci/.claude-b', cwd: '/srv/ci/ScadBuddy', credential: { id: 'c2', name: 'Spare', kind: 'oauth', last4: '07ab' }, last_seen: ago(3), pid: 1201 }),
+      host(BUILDER, { name: 'camera-timelapse', entrypoint: 'sdk-cli', config_dir: '/home/ci/.claude-b', cwd: '/srv/ci/ScadBuddy', credential: { id: 'c2', name: 'Spare', kind: 'oauth', last4: '07ab' }, last_seen: ago(3), pid: 1201 }),
     ],
   },
   {
@@ -118,7 +117,7 @@ export const FLEET_SESSIONS: FleetSession[] = [
     summary: null,
     summary_updated_at: null,
     last_seen: ago(5),
-    hosts: [host(LAPTOP, { config_dir: '/home/elan/.claude-2', credential: { id: 'gone', name: null, kind: '', last4: '' }, last_seen: ago(5) })],
+    hosts: [host(LAPTOP, { name: 'quote-form', status: 'idle', git_branch: 'feat/quote-form', config_dir: '/home/elan/.claude-2', credential: { id: 'gone', name: null, kind: '', last4: '' }, last_seen: ago(5) })],
   },
 ]
 

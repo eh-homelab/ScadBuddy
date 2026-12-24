@@ -48,8 +48,8 @@ const dirsOf = (machineId: string) => {
   return dirs
 }
 
-let spawn = false
-let send = false
+let spawn = true
+let send = true
 let terminal = false
 let shell = false
 let idle = false
