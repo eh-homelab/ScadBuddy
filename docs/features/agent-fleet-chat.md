@@ -68,7 +68,7 @@ machine, and what it is doing. That comes from the `status` Claude Code writes i
 (no turn runs, and a command it started still does) as "Background command" and `idle` as "Idle".
 Any other status of a live session shows as "Live". The rows go in that order, "Needs you" first,
 then by name, so a row keeps its place while its session only reports again. The ended sessions
-(`components/fleet/EndedRow.tsx`, from core) come after them, the latest first, 20 at a time
+(`components/fleet/EndedRow.tsx`, from core) come after them, the latest first, `ENDED_PAGE` at a time (`components/fleet/useEndedSessions.ts`)
 ([#11662](https://github.com/eh-homelab/ScadBuddy/issues/11662)).
 
 The buttons over the list narrow it, each with how many it has: "All", "Running", each running state that a
