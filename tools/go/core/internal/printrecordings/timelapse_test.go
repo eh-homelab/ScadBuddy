@@ -456,6 +456,38 @@ func TestAWorkflowThatFailsMarksTheTimelapseFailed(t *testing.T) {
 	env.AssertExpectations(t)
 }
 
+func TestAMakeOutlivesARolloutOfTheRecorders(t *testing.T) {
+	// A retry of the recorder's activity would repeat a sealed request past its skew.
+	if tries := timelapseStart("id", "camera").RetryPolicy.MaximumAttempts; tries != 1 {
+		t.Fatal(tries)
+	}
+	var suite testsuite.WorkflowTestSuite
+	env := suite.NewTestWorkflowEnvironment()
+	RegisterTimelapse(env, &TimelapseActivities{})
+	env.RegisterActivityWithOptions(func(context.Context, AttachAsk) (Attached, error) { return Attached{}, nil },
+		activityOptions(AttachActivity))
+	env.OnActivity(PlanActivity, mock.Anything, mock.Anything).Return(TimelapsePlan{RecordingID: done}, nil)
+	// Three recorders stopped in turn, and one more stop while a try waited.
+	tries := 0
+	env.OnActivity(MakeActivity, mock.Anything, mock.Anything).Return(func(context.Context, MakeAsk) (MadeTimelapse, error) {
+		if tries++; tries <= 4 {
+			return MadeTimelapse{}, errors.New("camera_timelapse: the recorder stopped")
+		}
+		return MadeTimelapse{}, nil
+	})
+	env.OnActivity(DoneActivity, mock.Anything, mock.Anything).Return(nil).Once()
+	began := env.Now()
+	env.ExecuteWorkflow(TimelapseWorkflowName, TimelapseInput{RecordingID: done, RunID: run1, LibraryQueue: "library"})
+	if err := env.GetWorkflowError(); err != nil || tries != 5 {
+		t.Fatal(err, tries)
+	}
+	// The tries cover a rollout of three recorders (a few minutes).
+	if waited := env.Now().Sub(began); waited < 5*time.Minute {
+		t.Fatal(waited)
+	}
+	env.AssertExpectations(t)
+}
+
 func TestDoneAndFailedWriteTheStatusAndTheEvent(t *testing.T) {
 	pool := seed(t)
 	a := &TimelapseActivities{Pool: pool}

@@ -77,6 +77,12 @@ const (
 	// change of a print of up to MaxVideo.
 	timelapseTimeout = 6 * time.Hour
 	timelapseBeat    = 2 * time.Minute
+	// makeTries and makeRetry spread the make's tries over about 25 minutes: a rollout of the
+	// recorders stops each in turn, and a make moved to the next one may be stopped there too
+	// (#11627).
+	makeTries    = 7
+	makeRetry    = 30 * time.Second
+	makeRetryMax = 10 * time.Minute
 	// beatEvery is how often the make heartbeats while the recorders work.
 	beatEvery = 30 * time.Second
 	// timelapseURLLife is how long the recorder's GET of the file holds: core reads it at once.
@@ -246,7 +252,8 @@ func TimelapseWorkflow(ctx workflow.Context, in TimelapseInput) error {
 	making := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
 		StartToCloseTimeout: timelapseTimeout,
 		HeartbeatTimeout:    timelapseBeat,
-		RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: 3, NonRetryableErrorTypes: stop},
+		RetryPolicy: &temporal.RetryPolicy{InitialInterval: makeRetry, MaximumInterval: makeRetryMax,
+			MaximumAttempts: makeTries, NonRetryableErrorTypes: stop},
 	})
 	attach := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
 		TaskQueue:              in.LibraryQueue,
@@ -609,17 +616,25 @@ func (a *TimelapseActivities) fetch(ctx context.Context, answer timelapseAnswer)
 	return file, nil
 }
 
-func (a *TimelapseActivities) runTimelapse(ctx context.Context, id string, input map[string]any, out any) error {
-	handle, err := a.Client.ExecuteActivity(ctx, client.StartActivityOptions{
-		ID:                       id,
-		TaskQueue:                a.CameraQueue,
-		ScheduleToCloseTimeout:   timelapseTimeout,
-		StartToCloseTimeout:      timelapseTimeout,
-		HeartbeatTimeout:         timelapseBeat,
-		RetryPolicy:              &temporal.RetryPolicy{MaximumAttempts: 3},
+// timelapseStart is how camera_timelapse is started.
+func timelapseStart(id, queue string) client.StartActivityOptions {
+	return client.StartActivityOptions{
+		ID:                     id,
+		TaskQueue:              queue,
+		ScheduleToCloseTimeout: timelapseTimeout,
+		StartToCloseTimeout:    timelapseTimeout,
+		HeartbeatTimeout:       timelapseBeat,
+		// One attempt: a retry would send the same sealed request again, which a recorder refuses
+		// once it is past its skew, and that refusal would hide why the first one failed. The
+		// make's next try seals a fresh one (#11627).
+		RetryPolicy:              &temporal.RetryPolicy{MaximumAttempts: 1},
 		ActivityIDConflictPolicy: enumspb.ACTIVITY_ID_CONFLICT_POLICY_USE_EXISTING,
 		ActivityIDReusePolicy:    enumspb.ACTIVITY_ID_REUSE_POLICY_ALLOW_DUPLICATE,
-	}, TimelapseActivity, input)
+	}
+}
+
+func (a *TimelapseActivities) runTimelapse(ctx context.Context, id string, input map[string]any, out any) error {
+	handle, err := a.Client.ExecuteActivity(ctx, timelapseStart(id, a.CameraQueue), TimelapseActivity, input)
 	if err != nil {
 		return fmt.Errorf("start camera_timelapse: %w", err)
 	}
