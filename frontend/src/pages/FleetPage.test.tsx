@@ -1049,10 +1049,13 @@ it('chooses a machine\'s login, and says when fleetd moved it (#11537)', async (
   await user.click(dropdown)
   expect(option(/^Work …9f2cIn use here/)).toBeInTheDocument()
   // Those the machine cannot use say why, and cannot be picked.
-  for (const no of [/^Team …b0b0At its usage limit until /, /^Old …deadDisabled in Settings/, /^CI …c1c1Only builder-01 uses it/]) expect(option(no)).toHaveAttribute('aria-disabled', 'true')
+  for (const no of [/^Team …b0b0At its usage limit until /, /^Old …deadDisabled in Settings/]) expect(option(no)).toHaveAttribute('aria-disabled', 'true')
+  // One that only another machine can use is left out, and counted.
+  expect(screen.queryByRole('option', { name: /^CI/ })).not.toBeInTheDocument()
   // One another machine uses is shared.
   await user.click(option(/^Spare …07abAlso used by builder-01/))
   expect(within(dialog).getByText(/^builder-01 keeps this login too/)).toBeInTheDocument()
+  expect(within(dialog).getByText('One more login was captured on other machines, and only those machines can use it.')).toBeInTheDocument()
   await user.click(dropdown)
   await user.click(option(/^Weekend …51de/))
   expect(dropdown).toHaveTextContent('Weekend …51de')
@@ -1156,7 +1159,7 @@ it('changes no login of another person\'s machine (#11537)', async () => {
   const row = await machineRow(LAPTOP.hostname)
   await user.click(await within(row).findByRole('button', { name: `Login on ${LAPTOP.hostname}` }))
   const dialog = await screen.findByRole('dialog')
-  expect(within(dialog).getByRole('note')).toHaveTextContent(/Anyone may choose any fleet machine's login/)
+  expect(within(dialog).getByRole('note')).toHaveTextContent(/Let anyone choose any fleet machine's login/)
   expect(within(dialog).getByRole('combobox', { name: 'Login' })).toBeDisabled()
   expect(within(dialog).getByRole('switch')).toBeDisabled()
 })
