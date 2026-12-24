@@ -65,8 +65,10 @@ most 256 KiB, about once a second while there is output and every 15 s when ther
   or the machine dies, what waited is lost: core shows the shell as unreachable after 2 minutes
   unheard, and the retention's sweep ends it as `lost` after 24 hours. A recorder that comes back
   later (a laptop that slept) makes it run again.
+- When core refuses the recording for good, as for a shell that was deleted meanwhile, the recorder
+  ends the shell: nobody could read or stop it from then on.
 
-**Stored** as blobs of kind `fleet_shell` at `fleet/shells/<id>/<offset>-<size>.cast`, in plain
+**Stored** as blobs of kind `fleet_shell` at `fleet/shells/<id>/<offset>-<size>-<sha>.cast`, in plain
 text as a session's files are. Sixty small parts are merged into one, and an end merges the rest,
 so a long recording is few objects. A read streams the parts in order.
 

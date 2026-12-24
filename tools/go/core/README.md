@@ -1184,7 +1184,7 @@ fleetd's recorder, with the machine's own token or proof, uses two routes under
 again. `POST …/recording {offset, text, missing, end?}` appends whole lines and answers `{bytes,
 stop}`: the same bytes sent again are stored once, and other bytes at an offset core holds are 409
 `shell-offset`. The parts are blobs of kind `fleet_shell` at
-`fleet/shells/<id>/<offset>-<size>.cast`, in plain text; small ones are merged.
+`fleet/shells/<id>/<offset>-<size>-<sha>.cast`, in plain text; small ones are merged.
 
 Each open, stop, delete and read of a recording is audited (`fleet.shell-open`, `-stop`,
 `-delete`, `-recording`), a command by its length and SHA-256. The bus event `fleet.shell` has the

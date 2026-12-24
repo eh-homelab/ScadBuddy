@@ -240,7 +240,7 @@ func (s *Shells) keep(ctx context.Context, r *http.Request, machine, id string, 
 				return shellOffset(held)
 			}
 			if _, err := tx.Exec(ctx, `INSERT INTO fleet_shell_chunks (shell_id, byte_offset, size, sha256, key)
-				VALUES ($1, $2, $3, $4, $5)`, id, c.offset, len(c.text), c.sha, partName(id, c.offset, int64(len(c.text)))); err != nil {
+				VALUES ($1, $2, $3, $4, $5)`, id, c.offset, len(c.text), c.sha, partName(id, c.offset, int64(len(c.text)), c.sha)); err != nil {
 				return err
 			}
 			held += int64(len(c.text))
@@ -263,6 +263,14 @@ func (s *Shells) keep(ctx context.Context, r *http.Request, machine, id string, 
 		return nil
 	})
 	if err != nil {
+		var refused *httpx.Problem
+		if !stored && len(c.text) > 0 && errors.As(err, &refused) && refused.Status == http.StatusNotFound {
+			// The shell was deleted since place: its delete may have listed the blobs before this one.
+			name := partName(id, c.offset, int64(len(c.text)), c.sha)
+			if _, _, gone := s.Blobs.DeleteNamed(ctx, name); gone != nil {
+				slog.WarnContext(ctx, "a part of a deleted shell's recording stays", "key", name, "error", gone.Error())
+			}
+		}
 		return nil, nil, err
 	}
 	m := s.instruments()
@@ -295,9 +303,9 @@ func shellOffset(held int64) error {
 }
 
 // partName is a part's readable key. The size is in it, so a merged part never has the name of the
-// first part it holds.
-func partName(id string, offset, size int64) string {
-	return fmt.Sprintf("%s%020d-%d.cast", shellPrefix(id), offset, size)
+// first part it holds, and the start of its SHA-256, so two sends of other bytes never share one.
+func partName(id string, offset, size int64, sha string) string {
+	return fmt.Sprintf("%s%020d-%d-%.16s.cast", shellPrefix(id), offset, size, sha)
 }
 
 // place puts the part's blob, unless core holds the part already: stored is then true. The caller's
@@ -356,7 +364,7 @@ func (s *Shells) place(ctx context.Context, r *http.Request, machine, id string,
 		}
 		return true, nil
 	}
-	_, err = s.Blobs.PutNamed(ctx, blobstore.ShellKinds, blobstore.ShellKind, castMediaType, partName(id, c.offset, size), c.text)
+	_, err = s.Blobs.PutNamed(ctx, blobstore.ShellKinds, blobstore.ShellKind, castMediaType, partName(id, c.offset, size, c.sha), c.text)
 	return false, err
 }
 
@@ -401,11 +409,11 @@ func (s *Shells) merge(ctx context.Context, id string, all bool) error {
 	if int64(body.Len()) != size {
 		return fmt.Errorf("the parts hold %d bytes, not %d", body.Len(), size)
 	}
-	name := partName(id, small[0].offset, size)
+	sum := sha256.Sum256(body.Bytes())
+	name := partName(id, small[0].offset, size, hex.EncodeToString(sum[:]))
 	if _, err := s.Blobs.PutNamed(ctx, blobstore.ShellKinds, blobstore.ShellKind, castMediaType, name, body.Bytes()); err != nil {
 		return err
 	}
-	sum := sha256.Sum256(body.Bytes())
 	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		// The shell's row orders this with a delete and with another merge.
 		if tag, err := tx.Exec(ctx, `SELECT 1 FROM fleet_shells WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, id); err != nil {

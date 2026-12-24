@@ -354,7 +354,13 @@ func (r *Retention) Sweep(ctx context.Context) (Swept, error) {
 		slog.InfoContext(ctx, "ended the shells whose recorder went unheard", "shells", lost, "for", shellLostAfter)
 	}
 	all = append(all, shells...)
-	slices.SortStableFunc(all, func(a, b sweptSession) int { return a.last.Compare(b.last) })
+	slices.SortStableFunc(all, func(a, b sweptSession) int {
+		// One with no time comes last, as listSessions orders them.
+		if a.last.IsZero() != b.last.IsZero() {
+			return -a.last.Compare(b.last)
+		}
+		return a.last.Compare(b.last)
+	})
 	for _, s := range all {
 		out.FleetBytes += s.bytes
 	}
