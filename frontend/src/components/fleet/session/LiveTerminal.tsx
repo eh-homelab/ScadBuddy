@@ -119,8 +119,9 @@ export function ShellTerminal({
 export interface TerminalHandle {
   /**
    * Pastes `command` as a person's paste would be, then presses Enter when `run`. Nothing is typed
-   * where the terminal is not open (`closed`), or where several lines are only to be filled in and
-   * the program there does not take a paste as one, so each line would run (`lines`).
+   * where the terminal is not open (`closed`), or where several lines are only to be filled in
+   * (`lines`): a program that does not take a paste as one runs each line as it arrives, and the
+   * page cannot tell, since tmux itself always takes one.
    */
   type: (command: string, run: boolean) => 'typed' | 'closed' | 'lines'
 }
@@ -278,7 +279,7 @@ function TerminalSocket({
         const term = termRef.current
         if (!term || !openRef.current) return 'closed'
         const text = pasteSafe(command).replace(/[\r\n]+$/, '')
-        if (!run && /[\r\n]/.test(text) && !term.modes.bracketedPasteMode) return 'lines'
+        if (!run && /[\r\n]/.test(text)) return 'lines'
         term.paste(text)
         if (run) sendBytes(socketRef.current, '\r')
         term.focus()

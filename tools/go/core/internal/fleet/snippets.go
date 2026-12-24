@@ -5,8 +5,8 @@ package fleet
 // can hold a secret. Core never runs one: the page types a picked snippet into the shell's
 // terminal, which has its own gate, and then says that it was used.
 //
-// The event SnippetEvent and the audit rows name a snippet by its id and its name; a command shows
-// there as its length and SHA-256, and in no metric.
+// The event SnippetEvent and the audit rows name a snippet by its id and its name. A command shows
+// only in an audit row, as its length and SHA-256.
 
 import (
 	"context"

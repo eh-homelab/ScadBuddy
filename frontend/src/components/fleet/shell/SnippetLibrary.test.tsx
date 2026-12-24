@@ -99,6 +99,17 @@ describe('the library', () => {
     expect(row('logs of the pods').getByRole('button', { name: 'Fill in' })).toBeInTheDocument()
   })
 
+  it('takes no command of several lines that is only filled in', async () => {
+    const user = await open()
+    await user.click(await screen.findByRole('button', { name: 'New' }))
+    await user.type(screen.getByLabelText('Name'), 'Both')
+    await user.type(screen.getByLabelText('Command'), 'one{Enter}two')
+    expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled()
+    await user.click(screen.getByRole('switch', { name: 'Run right away' }))
+    expect(screen.getByText(/A command of several lines cannot only be filled in/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
+  })
+
   it('finds and deletes', async () => {
     addSnippet({ name: 'Logs', command: 'journalctl -f' })
     addSnippet({ name: 'Pods', note: 'every namespace', command: 'kubectl get pods -A' })

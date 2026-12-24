@@ -41,11 +41,9 @@ function snippetsMatching(snippets: readonly FleetSnippet[], text: string): Flee
 export function SnippetLibrary({
   onPick,
   fillOnly = false,
-  disabled = false,
 }: {
   onPick: (command: string, run: boolean) => string | undefined
   fillOnly?: boolean
-  disabled?: boolean
 }) {
   const id = useId()
   const [open, setOpen] = useState(false)
@@ -99,7 +97,7 @@ export function SnippetLibrary({
   const shown = snippetsMatching(snippets ?? [], text)
   return (
     <>
-      <Button type="button" variant="outline" size="xs" disabled={disabled} onClick={openDialog} {...USER_ONLY}>
+      <Button type="button" variant="outline" size="xs" onClick={openDialog} {...USER_ONLY}>
         <BookmarkIcon aria-hidden="true" />
         Snippets
       </Button>
@@ -184,7 +182,8 @@ function SnippetForm({ snippet, onSaved, onCancel }: { snippet: FleetSnippet | u
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
   const set = (changed: Partial<SnippetText>) => setText((was) => ({ ...was, ...changed }))
-  const problem = sendTextProblem(text.command)
+  const lines = !text.run_now && /[\r\n]/.test(text.command.trim())
+  const problem = sendTextProblem(text.command) ?? (lines ? 'A command of several lines cannot only be filled in: each line could run as it is typed.' : undefined)
 
   const save = () => {
     setBusy(true)

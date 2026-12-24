@@ -1,6 +1,8 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import { Terminal } from '@xterm/xterm'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { isUserOnly } from '../agent/dom'
+import { takeSnapshot } from '../agent/snapshot'
 import { SHELL_CAST, addShell, closeShellTerminals, endShell, shellTyped, shellsNow } from '../mocks/features/fleetShells'
 import { setFleetTmux } from '../mocks/features/fleetTmux'
 import { renderPage } from '../test/utils'
@@ -51,7 +53,8 @@ it('plays from the start, jumps to a mark, and keeps or cuts the pauses', async 
   await user.click(screen.getByRole('switch', { name: 'Shorten pauses' }))
   expect(await screen.findByText('0:31 of 0:31')).toBeInTheDocument()
 
-  await user.click(screen.getByRole('button', { name: '0:31: 4096 bytes are missing here: ScadBuddy could not be reached' }))
+  await user.click(screen.getByRole('button', { name: 'Go to 0:31' }))
+  expect(screen.getByText('4096 bytes are missing here: ScadBuddy could not be reached')).toBeInTheDocument()
   // Backwards draws again from a reset, up to the mark.
   const last = () => drawn.slice(drawn.lastIndexOf('\x1bc'))
   await waitFor(() => expect(last()).toContain('built 12 files'))
@@ -108,4 +111,17 @@ it('says what it cannot play', async () => {
   bad.unmount()
   open('5e110000-0000-4000-8000-00000000ffff')
   expect(await screen.findByText('Shell not found')).toBeInTheDocument()
+})
+
+it('leaves the recording with Tab, and hides it and the command from the assistant', async () => {
+  const { user } = open(addShell({ command: 'curl -H token=hunter2', record_input: true }).id)
+  const recording = await screen.findByRole('region', { name: 'Recording on newoldboy' })
+  await user.click(within(recording).getByRole('textbox'))
+  await user.tab()
+  expect(recording).not.toContainElement(document.activeElement as HTMLElement)
+  expect(document.activeElement).not.toBe(document.body)
+  for (const secret of [recording, screen.getByTestId('typed'), screen.getByText('curl -H token=hunter2')]) expect(isUserOnly(secret)).toBe(true)
+  const read = JSON.stringify(takeSnapshot({ route: '', page: {}, tools: [] }))
+  expect(read).not.toContain('hunter2')
+  expect(read).not.toContain('bytes are missing here')
 })

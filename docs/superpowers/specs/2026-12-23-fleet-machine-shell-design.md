@@ -107,7 +107,8 @@ limits off.
 
 The page's own xterm.js draws the recording. asciinema's player runs WebAssembly, which the
 page's content security policy does not allow (`backend/scadbuddy/api/static.py`). A recording is
-untrusted text: it reaches only the terminal emulator, never the page.
+untrusted text: its output reaches only the terminal emulator, and its marks and what was typed
+show as plain text. All of it is hidden from the assistant's view of the page.
 
 ## 9. Snippets
 

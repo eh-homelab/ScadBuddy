@@ -33,9 +33,9 @@ when ScadBuddy restarts. "Stop" ends it. At the machine, `tmux attach` reaches i
 with a name, the command and a note. Only you see yours, and they are the same on every machine.
 
 "Run" types the command into the shell and presses Enter. Turn "Run right away" off on a snippet
-that you want to change each time: its button is then "Fill in", which only types it. A snippet of
-several lines cannot be filled in where the program in the shell would run each line as it arrives;
-the dialog says so. In the Shell dialog a pick only fills the command field.
+that you want to change each time: its button is then "Fill in", which only types it. A command of
+several lines always runs: many programs run each line as it arrives, so it cannot only be filled
+in. In the Shell dialog a pick only fills the command field.
 
 Creating, changing, deleting and using a snippet each publish the event `fleet.snippet`, with the
 snippet's name and never its command. "ScadBuddy / Fleet" in Grafana charts them.

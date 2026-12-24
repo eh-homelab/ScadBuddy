@@ -441,7 +441,7 @@ same way, `vite.config.ts`).
   A machine's "Shell" (#11495, `components/fleet/shell/ShellControl.tsx`, shown while
   `GET /api/v1/fleet/tmux` says `shell`) opens a recorded shell and goes to `pages/FleetShellPage.tsx`
   at `/fleet/shells/:id`: `LiveTerminal.tsx`'s `ShellTerminal` while it runs, then `CastPlayer.tsx`,
-  which plays the asciicast v3 text (`cast.ts`, untrusted, written only to xterm.js; no asciinema
+  which plays the asciicast v3 text (`cast.ts`, untrusted: output only to xterm.js, through `castDrawer.ts`; no asciinema
   player, whose WASM the CSP refuses). `ShellList` lists them on the Fleet page. `api/fleetShells.ts`,
   mocks `src/mocks/features/fleetShells.ts`. `SnippetLibrary.tsx` holds the person's saved commands
   (`api/fleetSnippets.ts`, mocks `fleetSnippets.ts`) and types a pick through `ShellTerminal`'s

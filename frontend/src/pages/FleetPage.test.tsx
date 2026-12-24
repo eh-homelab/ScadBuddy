@@ -1,6 +1,8 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
+import { Route, Routes } from 'react-router'
 import { expect, it, onTestFinished, vi } from 'vitest'
+import { isUserOnly } from '../agent/dom'
 import type { FleetRotation, FleetSession } from '../api/fleet'
 import { sendFleetText, spawnFleetSession } from '../api/fleetTmux'
 import { BUILDER, FLEET_ROTATIONS, FLEET_SESSIONS, LAPTOP, failNextContinue, reset as resetFleet, setFleetAbsent, setFleetRotations, setFleetSessions, setRotationsAbsent } from '../mocks/features/fleet'
@@ -1262,8 +1264,16 @@ it('asks a caller that is no person to sign in for the ended sessions, and shows
 })
 
 // #11495 — a recorded shell on a machine.
-it('opens a shell on a machine, also one with no session, once shells are on', async () => {
-  const { user } = renderPage(<FleetPage />)
+it('opens a shell on a machine, and offers one on a machine with no session, once shells are on', async () => {
+  const { user } = renderPage(
+    <>
+      <FleetPage />
+      <Routes>
+        <Route path="/fleet/shells/:id" element={<p>The shell's page</p>} />
+        <Route path="*" element={null} />
+      </Routes>
+    </>,
+  )
   const machines = await screen.findByRole('list', { name: 'Machines' })
   expect(within(machines).queryByRole('button', { name: /^Shell on/ })).not.toBeInTheDocument()
 
@@ -1282,6 +1292,7 @@ it('opens a shell on a machine, also one with no session, once shells are on', a
   await user.click(within(dialog).getByRole('button', { name: 'Run command' }))
   await waitFor(() => expect(shellAsks()).toHaveLength(1))
   expect(shellAsks()[0]).toEqual({ machineId: LAPTOP.id, body: { command: 'make test', dir: expect.stringMatching(/^\//), record_input: true } })
+  expect(await screen.findByText("The shell's page")).toBeInTheDocument()
 })
 
 it('lists the recorded shells, and the older ones on asking', async () => {
@@ -1289,10 +1300,12 @@ it('lists the recorded shells, and the older ones on asking', async () => {
   const { user } = renderPage(<FleetPage />)
   const shells = await screen.findByRole('list', { name: 'Shells' })
   expect(within(shells).getAllByRole('listitem')).toHaveLength(10)
-  expect(within(shells).getByRole('link', { name: 'job 1' })).toHaveAttribute('href', expect.stringMatching(/^\/fleet\/shells\//))
+  // The command is beside the link, not in its name, which the assistant reads.
+  expect(within(shells).getAllByRole('link', { name: 'Command on newoldboy' })[0]).toHaveAttribute('href', expect.stringMatching(/^\/fleet\/shells\//))
+  expect(isUserOnly(within(shells).getByText('job 1'))).toBe(true)
   expect(within(shells).getAllByRole('listitem')[0]).toHaveTextContent('by user:https://idp.example#alice')
   expect(within(shells).getAllByRole('listitem')[1]).toHaveTextContent('Typing recorded')
   await user.click(screen.getByRole('button', { name: 'Show older shells' }))
-  expect(await within(shells).findByRole('link', { name: 'job 12' })).toBeInTheDocument()
+  expect(await within(shells).findByText('job 12')).toBeInTheDocument()
   expect(screen.queryByRole('button', { name: 'Show older shells' })).not.toBeInTheDocument()
 })

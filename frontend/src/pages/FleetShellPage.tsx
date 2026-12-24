@@ -7,7 +7,7 @@ import { deleteFleetShell, readFleetShell, readShellRecording, shellRecordingUrl
 import type { TerminalHandle } from '../components/fleet/session/LiveTerminal'
 import { parseCast, type Cast } from '../components/fleet/shell/cast'
 import { SnippetLibrary } from '../components/fleet/shell/SnippetLibrary'
-import { isRunning, shellName, shellStatus } from '../components/fleet/shell/shellView'
+import { isRunning, shellStatus } from '../components/fleet/shell/shellView'
 import { PageLoading, PageProblem } from '../components/PageState'
 import { formatBytes, formatFullTime, timeAgo } from '../lib/format'
 import { lazyRetry } from '../lib/lazyRetry'
@@ -44,7 +44,11 @@ export const PLAY_BYTES_MAX = 32 << 20
  */
 export function FleetShellPage() {
   const { id = '' } = useParams()
-  const { shell, error, again, set } = useShell(id)
+  return <ShellPage key={id} id={id} />
+}
+
+function ShellPage({ id }: { id: string }) {
+  const { shell, error, retry, ended, set } = useShell(id)
   const [soFar, setSoFar] = useState(false)
   const terminal = useRef<TerminalHandle>(null)
   const typeSnippet = (command: string, run: boolean): string | undefined => {
@@ -52,7 +56,7 @@ export function FleetShellPage() {
       case 'typed':
         return undefined
       case 'lines':
-        return 'It has several lines, and the program in the shell would run each one as it is typed. Turn on “Run right away” for it, or copy it.'
+        return 'It has several lines, and each one could run as it is typed. Turn on “Run right away” for it.'
       case 'closed':
         return 'The terminal is not connected.'
     }
@@ -69,7 +73,7 @@ export function FleetShellPage() {
   if (!shell)
     return error ? (
       <PageProblem title="Could not read the shell" message={error.message}>
-        <Button type="button" variant="outline" size="sm" onClick={again}>
+        <Button type="button" variant="outline" size="sm" onClick={retry}>
           Try again
         </Button>
       </PageProblem>
@@ -84,7 +88,7 @@ export function FleetShellPage() {
         <ShellHeader shell={shell} onShell={set} />
         {running && !soFar ? (
           <Suspense fallback={<LoadingTerminal />}>
-            <ShellTerminal key={shell.id} shellId={shell.id} hostname={shell.hostname} onClosed={(reason) => reason === 'shell-ended' && again()} handle={terminal} />
+            <ShellTerminal key={shell.id} shellId={shell.id} hostname={shell.hostname} onClosed={(reason) => reason === 'shell-ended' && ended()} handle={terminal} />
           </Suspense>
         ) : (
           <Recording key={`${shell.id}:${running ? 'so-far' : 'all'}`} shell={shell} />
@@ -161,8 +165,8 @@ function ShellHeader({ shell, onShell }: { shell: FleetShell; onShell: (shell: F
         <p className="rounded-sb border border-warn/50 px-3 py-2 text-sm text-warn">Everything typed here is recorded, passwords at a hidden prompt too.</p>
       )}
       <dl className="flex flex-wrap gap-x-6 gap-y-1 text-sm">
-        <Fact name="Runs" mono={shell.command !== null}>
-          {shell.command ?? shellName(shell)}
+        <Fact name="Runs" mono={shell.command !== null} secret>
+          {shell.command ?? 'Login shell'}
         </Fact>
         <Fact name="Folder" mono={shell.dir !== null}>
           {shell.dir ?? 'Home folder'}
@@ -194,11 +198,14 @@ function ShellHeader({ shell, onShell }: { shell: FleetShell; onShell: (shell: F
   )
 }
 
-function Fact({ name, mono, children }: { name: string; mono?: boolean; children: React.ReactNode }) {
+/** `secret` hides the value from the assistant: a command can hold one. */
+function Fact({ name, mono, secret, children }: { name: string; mono?: boolean; secret?: boolean; children: React.ReactNode }) {
   return (
     <div className="flex min-w-0 gap-1.5">
       <dt className="shrink-0 text-muted-foreground">{name}</dt>
-      <dd className={cn('min-w-0', mono && 'font-mono text-[0.8125rem] break-all whitespace-pre-wrap')}>{children}</dd>
+      <dd className={cn('min-w-0', mono && 'font-mono text-[0.8125rem] break-all whitespace-pre-wrap')} {...(secret && USER_ONLY)}>
+        {children}
+      </dd>
     </div>
   )
 }
@@ -242,7 +249,7 @@ function Recording({ shell }: { shell: FleetShell }) {
   )
 }
 
-/** The shell, read at start, on `again`, and every `SHELL_POLL_MS` while it may still run; sooner once its terminal said it ended. */
+/** The shell, read at start, on `retry`, and every `SHELL_POLL_MS` while it may still run; sooner after `ended`, once its terminal said so. */
 function useShell(id: string) {
   const [shell, setShell] = useState<FleetShell>()
   const [error, setError] = useState<Error>()
@@ -272,9 +279,10 @@ function useShell(id: string) {
       clearTimeout(timer)
     }
   }, [id, turn])
-  const again = useCallback(() => {
+  const retry = useCallback(() => setTurn((n) => n + 1), [])
+  const ended = useCallback(() => {
     ending.current = true
-    setTurn((n) => n + 1)
-  }, [])
-  return { shell, error, again, set: setShell }
+    retry()
+  }, [retry])
+  return { shell, error, retry, ended, set: setShell }
 }
