@@ -119,7 +119,6 @@ export const handlers = [
     const chosen = logins.find((each) => each.id === body.credential_id)
     if (body.credential_id !== undefined) {
       if (!chosen) return problem(404, 'no fleet Claude login has that id', 'unknown-credential')
-      if (chosen.state === 'cooling_down') return problem(409, "that login's account reached its usage limit", 'login-cooling-down')
       if (chosen.state === 'disabled') return problem(409, 'that login is disabled', 'login-disabled')
     }
     const locked = body.locked ?? known.locked

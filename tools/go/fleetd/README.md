@@ -461,7 +461,8 @@ registry `PUT` is under 15 minutes old) and its write-back follows the rules bel
   after the next refresh. An adoption core marks `withheld: true` (the row is cooling down, or a
   held one is disabled, #8751) is kept the same way, but fleetd treats it as a rate limit until
   its `recovers_at`: it rotates the dir to a usable login at the next attempt, and once
-  `recovers_at` passes the dir keeps its own.
+  `recovers_at` passes the dir keeps its own. A login that a person chose while it cooled down is the
+  exception ("A person's choice and lock", below).
 - A dir whose login is not the pool's (409 `not-held`) is captured when core's setting
   `fleet_capture_logins` read on at start or at the last rescan (below). Otherwise, or when the capture fails, it is
   left as it is. fleetd logs that once and asks again every 10 minutes, so a login added to the
@@ -532,7 +533,9 @@ README, "A person chooses and locks a machine's login").
   login gets the chosen one. A dir whose own login is not in the pool, and cannot be adopted or
   captured now, is left as it is (`not-in-pool`), since the move would replace that login's only
   copy. A dir that fails for a passing reason is tried again at each interval for
-  `choiceRetryFor`, then reported `failed`. With `--no-rotate` every dir is `no-rotate`.
+  `choiceRetryFor`, then reported `failed`. With `--no-rotate` every dir is `no-rotate`. The login may
+  be at its usage limit (#11623). A dir then stays on it, also when a restart adopts it `withheld`, until a
+  session meets that limit: an unlocked machine rotates from there, and a locked one waits.
 - `locked` is core's to keep: `POST /leases` gives a locked machine's rotation no login, and fleetd
   waits until core's `recovers_at`. Events, renewals and write-backs go on. When a read says the
   machine is unlocked, fleetd forgets the wait, and a dir at its limit rotates at once. So it does
