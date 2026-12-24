@@ -242,6 +242,38 @@ func TestALockedMachineWaitsAndAnUnlockRotatesItAtOnce(t *testing.T) {
 	}
 }
 
+// A set of logins (#11548), and a changed one, end a locked machine's wait, once each: core may have one to give now.
+func TestALockToASetEndsTheWait(t *testing.T) {
+	e := newEnv(t, true)
+	say := func(set ...string) {
+		e.core.set(func() { e.core.say = &LoginSay{Locked: true, LockTo: set} })
+	}
+	say()
+	e.core.set(func() { e.core.locked, e.core.recoversAt = true, "2026-10-25T10:00:00Z" })
+	r := e.rotator()
+	e.start(r)
+	e.appendLine(usageLimitLine, limitUUID, clockStart.Add(-time.Minute))
+	r.Step(context.Background(), e.rows())
+	e.run(r)
+	asked := func() int { return len(e.core.bodies("POST /leases")) }
+	e.listen(r)
+	if asked() != 1 {
+		t.Fatalf("%d leases asked, want 1", asked())
+	}
+	say("old", "third")
+	e.listen(r)
+	e.listen(r)
+	if asked() != 2 || e.login() != oldLogin {
+		t.Fatalf("%d leases asked after the set, want 2; login %s", asked(), e.login())
+	}
+	say("new", "old")
+	e.core.set(func() { e.core.locked, e.core.recoversAt, e.core.leases = false, "", []string{"new"} })
+	e.listen(r)
+	if e.login() != newLogin {
+		t.Fatalf("login %s after the set changed: %v", e.login(), e.core.keys())
+	}
+}
+
 // An older core's poll names no say.
 func TestAnOlderCoreHasNoSay(t *testing.T) {
 	e := newEnv(t, true)

@@ -60,7 +60,7 @@ test('the fleet page’s rows fit a phone', async ({ page }) => {
   expect(await scroller.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0)
 })
 
-// #11537, #11538 — a machine's login is chosen and locked, at a phone's width too.
+// #11537, #11538, #11548 — a machine's login is chosen and locked, at a phone's width too.
 test('the fleet page chooses and locks a machine’s login', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('/fleet')
@@ -68,13 +68,15 @@ test('the fleet page chooses and locks a machine’s login', async ({ page }) =>
   await expect(row.getByText('Work …9f2c')).toBeVisible()
   await row.getByRole('button', { name: 'Login on newoldboy' }).click()
   const dialog = page.getByRole('dialog', { name: 'Login on newoldboy' })
-  await expect(dialog.getByRole('radio', { name: /^Team/ })).toBeDisabled()
-  await dialog.getByRole('radio', { name: /^Weekend/ }).click()
+  await dialog.getByRole('combobox', { name: 'Login' }).click()
+  await expect(page.getByRole('option', { name: /^Team/ })).toBeDisabled()
+  await page.getByRole('option', { name: /^Weekend/ }).click()
   await dialog.getByRole('switch', { name: 'Lock this machine to its login' }).click()
+  await dialog.getByRole('checkbox', { name: /^Spare/ }).click()
   expect(await dialog.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0)
   await dialog.getByRole('button', { name: 'Save' }).click()
   await expect(dialog).toBeHidden()
-  await expect(row.getByText('Locked', { exact: true })).toBeVisible()
+  await expect(row.getByText('Locked to Spare …07ab, Weekend …51de')).toBeVisible()
   await expect(row.getByRole('status').filter({ hasText: 'Moving to Weekend …51de' })).toBeVisible()
   const scroller = page.getByTestId('fleet-page')
   expect(await scroller.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0)

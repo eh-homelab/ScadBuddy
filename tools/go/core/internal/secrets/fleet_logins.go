@@ -104,6 +104,12 @@ func mineOnly(param string) string {
 		param + `)`
 }
 
+// oneOf is a login (alias c) of the text array in the SQL parameter param, or any login when that is
+// null: the logins a person locked the machine to (#11548).
+func oneOf(param string) string {
+	return `(` + param + `::text[] IS NULL OR c.id = ANY(` + param + `::text[]))`
+}
+
 // refuseBound is 403 machine-bound when the login id is bound to a machine other than machine:
 // only its own machine leases, shares, writes back, renews, releases or records an event on it.
 func refuseBound(ctx context.Context, tx pgx.Tx, id, machine string) error {
@@ -238,8 +244,9 @@ func (h holding) names(id string, epoch *int64) bool {
 // With chosen the dir takes that login and no other (pickChosen): it must be the one a person chose
 // for the machine and that waits for its fleetd (#11537), else 409 not-chosen. A machine a person
 // locked (#11538) takes no other login: a rotation, and a dir that holds nothing, are answered
-// locked true with none, and the recovers_at of the login the rotation would replace. An adoption,
-// a read of what the dir holds, and a chosen login pass the lock.
+// locked true with none, and the recovers_at of the login the rotation would replace. One locked to
+// a set of logins (#11548) takes one of the set, and is answered locked true when none of them is
+// usable. An adoption, a read of what the dir holds, and a chosen login pass the lock.
 func (s *Store) lease(r *http.Request, _ crud.Params) (any, error) {
 	b, err := crud.ReadBody(r, "machine_id", "config_dir", "replacing", "holds_sha256", "holding_only", "chosen")
 	if err != nil {
@@ -287,7 +294,7 @@ func (s *Store) lease(r *http.Request, _ crud.Params) (any, error) {
 			leaseLockClass, machine, dir); err != nil {
 			return err
 		}
-		locked, choice, err := personsSay(ctx, tx, machine)
+		locked, only, choice, err := personsSay(ctx, tx, machine)
 		if err != nil {
 			return err
 		}
@@ -338,7 +345,7 @@ func (s *Store) lease(r *http.Request, _ crud.Params) (any, error) {
 			}
 			return nil
 		}
-		if locked && chosen == nil && !holdingOnly && (replacing != nil || len(held) == 0) {
+		if locked && len(only) == 0 && chosen == nil && !holdingOnly && (replacing != nil || len(held) == 0) {
 			out.Locked = true
 			if replacing != nil {
 				_, at, err := withheld(ctx, tx, replacing.id)
@@ -393,8 +400,8 @@ func (s *Store) lease(r *http.Request, _ crud.Params) (any, error) {
 		} else {
 			if got, err = pick(ctx, tx, `SELECT `+columns+`, secret_sealed, dek_sealed FROM ai_credentials c
 				WHERE `+usable+` AND `+leaseFree+` AND NOT `+usedNow+` AND c.id <> ALL($3::text[])
-				AND `+mineOnly("$4")+`
-				ORDER BY priority LIMIT 1 FOR UPDATE SKIP LOCKED`, kek.ID, seal.V1, skip, machine); err != nil {
+				AND `+mineOnly("$4")+` AND `+oneOf("$5")+`
+				ORDER BY priority LIMIT 1 FOR UPDATE SKIP LOCKED`, kek.ID, seal.V1, skip, machine, only); err != nil {
 				return err
 			}
 			if got == nil {
@@ -404,9 +411,9 @@ func (s *Store) lease(r *http.Request, _ crud.Params) (any, error) {
 				// being taken of it now, and keeps a free pick from leasing it.
 				mode = "shared"
 				if got, err = pick(ctx, tx, `SELECT `+columns+`, secret_sealed, dek_sealed FROM ai_credentials c
-					WHERE `+usable+` AND c.id <> ALL($3::text[]) AND `+mineOnly("$4")+`
+					WHERE `+usable+` AND c.id <> ALL($3::text[]) AND `+mineOnly("$4")+` AND `+oneOf("$5")+`
 					ORDER BY (CASE WHEN `+leaseFree+` THEN 0 ELSE 1 END), priority, `+holders+`, id
-					LIMIT 1 FOR SHARE`, kek.ID, seal.V1, skip, machine); err != nil {
+					LIMIT 1 FOR SHARE`, kek.ID, seal.V1, skip, machine, only); err != nil {
 					return err
 				}
 			}
@@ -414,11 +421,11 @@ func (s *Store) lease(r *http.Request, _ crud.Params) (any, error) {
 				var at *time.Time
 				if err := tx.QueryRow(ctx, `SELECT min(`+recoversAt+`)
 					FROM ai_credentials c WHERE `+fleetLogin+` AND status <> 'disabled'
-					AND kek_id = $1 AND get_byte(secret_sealed, 0) <> $2 AND `+mineOnly("$3"),
-					kek.ID, seal.V1, machine).Scan(&at); err != nil {
+					AND kek_id = $1 AND get_byte(secret_sealed, 0) <> $2 AND `+mineOnly("$3")+` AND `+oneOf("$4"),
+					kek.ID, seal.V1, machine, only).Scan(&at); err != nil {
 					return err
 				}
-				out.RecoversAt = iso(at)
+				out.RecoversAt, out.Locked = iso(at), locked
 				return fleetAudit(ctx, tx, r, "fleet.lease", "refused",
 					"no usable Claude login for machine "+short(machine))
 			}

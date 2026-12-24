@@ -177,9 +177,10 @@ type Rotator struct {
 	rescans chan chan struct{}
 	// work is what hear has Run do (onLoop).
 	work chan func(context.Context)
-	// locked is whether a person locked the machine, and choice the login choice being run, both as
-	// hear last read them, on the goroutine of WatchRescans.
+	// locked is whether a person locked the machine, lockTo the logins it still rotates among, and
+	// choice the login choice being run, all as hear last read them, on the goroutine of WatchRescans.
 	locked bool
+	lockTo []string
 	choice *choiceRun
 	// remoteControl is core's setting fleet_remote_control_after_rotation, from the start read
 	// and each rescan (SetRemoteControl).
@@ -1445,7 +1446,7 @@ func (r *Rotator) wait(d *dir, ans LeaseAnswer) {
 	}
 	what := "no Claude login in the pool is usable; waiting"
 	if ans.Locked {
-		what = "a person locked this machine to its login, so core gives the dir no other; waiting"
+		what = "a person locked this machine, and core has no login it may give the dir; waiting"
 	}
 	slog.Info("fleetd: "+what, "config_dir", d.path, "until", d.waitUntil.UTC().Format(time.RFC3339))
 }

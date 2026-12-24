@@ -64,7 +64,7 @@ export const FLEET_POLL_MS = 30_000
  * never from core's tables. It reads again on "Reload list" and every `FLEET_POLL_MS` while the
  * tab is shown. Each machine has "Check logins" (`RescanControl`, #9297), core's request that the
  * machine's fleetd look at its logins again, "Login" (`MachineLoginControl`, #11537, #11538), which
- * chooses the login it uses and locks it to that one, with the tmux settings on (#9413) "New session", and
+ * chooses the login it uses and locks it to that one or to a set (#11548), with the tmux settings on (#9413) "New session", and
  * with shells on (#11495) "Shell", also on a machine with no session. `ShellList` lists the shells.
  *
  * The sessions (`SessionRow`) show what each is doing and where, what waits on the person first

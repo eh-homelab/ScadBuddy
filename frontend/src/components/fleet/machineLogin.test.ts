@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { MachineLogin, PoolLogin } from '../../api/fleetMachineLogins'
-import { choiceProblem, limitNote, loginsInUse, loginText, otherUsers, whyNot } from './machineLogin'
+import { choiceProblem, limitNote, lockSet, loginsInUse, loginText, otherUsers, sameSet, whyNot } from './machineLogin'
 
 const login = (id: string, over: Partial<PoolLogin> = {}): PoolLogin => ({
   id,
@@ -18,6 +18,7 @@ const machine = (id: string, uses: string[], over: Partial<MachineLogin> = {}): 
   hostname: `host-${id}`,
   allowed: true,
   locked: false,
+  lock_to: [],
   locked_at: null,
   choice: null,
   holds: uses.map((credential, i) => ({ config_dir: `/home/a/.claude${i || ''}`, credential_id: credential, shared: false })),
@@ -63,6 +64,19 @@ describe('a machine’s login', () => {
     expect(limitNote(machine('a', ['1']), [login('1')])).toBeNull()
     expect(limitNote(machine('a', ['1']), limited)).toBe('At its usage limit.')
     expect(limitNote(machine('a', ['1'], { locked: true }), limited)).toMatch(/locked, so its sessions wait/)
+    // Locked to a set: it moves on while one of the set is free.
+    const set = machine('a', ['1'], { locked: true, lock_to: ['1', '2'] })
+    expect(limitNote(set, [...limited, login('2')])).toBe('At its usage limit.')
+    expect(limitNote(set, [...limited, login('2', { state: 'disabled' }), login('3')])).toMatch(/None of the logins this machine is locked to is free/)
+    expect(limitNote(set, limited)).toMatch(/None of the logins/)
+  })
+
+  it('locks to a set only when another login than its own is ticked', () => {
+    expect(lockSet(['1'], [])).toEqual([])
+    expect(lockSet(['1'], ['1'])).toEqual([])
+    expect(lockSet(['1'], ['1', '3'])).toEqual(['1', '3'])
+    expect(lockSet(['1', '2'], ['3'])).toEqual(['1', '2', '3'])
+    expect([sameSet(['1', '2'], ['2', '1']), sameSet(['1'], ['1', '2']), sameSet(['1'], ['2'])]).toEqual([true, false, false])
   })
 
   it('says why a choice did not reach a config dir', () => {

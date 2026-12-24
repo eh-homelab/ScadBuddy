@@ -2,6 +2,7 @@ package main
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -64,7 +65,7 @@ func TestAPersonChoosesAMachinesLoginAndFleetdMovesToIt(t *testing.T) {
 	first, second := l.add(loginOf(accountA, "first-AAAA")), l.add(loginOf(accountB, "second-BBBB"))
 	third := l.add(loginOf(accountC, "third-CCCC"))
 	epoch := leaseOf(t, l.lease())["lease_epoch"]
-	expect(t, l.pollLogin(), map[string]any{"locked": false, "seq": 0.0, "chosen": nil})
+	expect(t, l.pollLogin(), map[string]any{"locked": false, "lock_to": []any{}, "seq": 0.0, "chosen": nil})
 	replacing := map[string]any{"credential_id": first, "lease_epoch": epoch}
 
 	// No login is chosen: the machine's token may not name one.
@@ -72,7 +73,7 @@ func TestAPersonChoosesAMachinesLoginAndFleetdMovesToIt(t *testing.T) {
 	expect(t, early.body["reason"], "not-chosen")
 
 	l.chooses(third)
-	expect(t, l.pollLogin(), map[string]any{"locked": false, "seq": 1.0, "chosen": third})
+	expect(t, l.pollLogin(), map[string]any{"locked": false, "lock_to": []any{}, "seq": 1.0, "chosen": third})
 	m, pool := l.machineLogin(machineID)
 	choice := m["choice"].(map[string]any)
 	expect(t, []any{m["allowed"], m["locked"], choice["credential_id"], choice["pending"], choice["ran_at"]},
@@ -97,7 +98,7 @@ func TestAPersonChoosesAMachinesLoginAndFleetdMovesToIt(t *testing.T) {
 	expect(t, report(2, 409).body["reason"], "unknown-choice")
 	expect(t, report(1, 200).body["pending"], false)
 	expect(t, report(1, 200).body["done_seq"], 1.0)
-	expect(t, l.pollLogin(), map[string]any{"locked": false, "seq": 1.0, "chosen": nil})
+	expect(t, l.pollLogin(), map[string]any{"locked": false, "lock_to": []any{}, "seq": 1.0, "chosen": nil})
 	m, _ = l.machineLogin(machineID)
 	choice = m["choice"].(map[string]any)
 	expect(t, []any{choice["pending"], choice["results"]},
@@ -110,7 +111,7 @@ func TestAPersonChoosesAMachinesLoginAndFleetdMovesToIt(t *testing.T) {
 	l.chooses(second)
 	l.chooses(first)
 	expect(t, report(2, 200).body["pending"], true)
-	expect(t, l.pollLogin(), map[string]any{"locked": false, "seq": 3.0, "chosen": first})
+	expect(t, l.pollLogin(), map[string]any{"locked": false, "lock_to": []any{}, "seq": 3.0, "chosen": first})
 }
 
 // A login that another machine leases becomes one both share, so that each one's refresh reaches the
@@ -219,6 +220,83 @@ func TestALockedMachineTakesNoOtherLogin(t *testing.T) {
 	expect(t, l.audits("fleet.unlock-machine"), 1)
 	work := l.asks(200, map[string]any{"config_dir": "/home/elan/.claude-work"})
 	expect(t, []any{work.body["mode"], work.body["locked"]}, []any{"shared", false})
+}
+
+// Locked to a set of logins (#11548), a machine rotates among those and no other.
+func TestAMachineLockedToASetRotatesOnlyAmongIt(t *testing.T) {
+	l := newLogins(t)
+	first, second := l.add(loginOf(accountA, "first-AAAA")), l.add(loginOf(accountB, "second-BBBB"))
+	third := l.add(loginOf(accountC, "third-CCCC"))
+	epoch := leaseOf(t, l.lease())["lease_epoch"]
+	cool := func(id, until string) {
+		l.sql(`UPDATE ai_credentials SET status = 'cooling_down', cooldown_until = $2 WHERE id = $1`, id, until)
+	}
+	say := func(body map[string]any, status int, reason any) answer {
+		t.Helper()
+		got := l.say(machineID, l.cookie, mustJSON(body))
+		expect(t, []any{got.status, got.body["reason"]}, []any{status, reason})
+		return got
+	}
+
+	set := []any{first, third}
+	locked := say(map[string]any{"locked": true, "lock_to": []any{third, first, third}}, 200, nil)
+	sorted := locked.body["lock_to"].([]any)
+	if len(sorted) != 2 || !slices.Contains(sorted, any(first)) || !slices.Contains(sorted, any(third)) {
+		t.Fatalf("lock_to %v, want %v", sorted, set)
+	}
+	expect(t, l.pollLogin(), map[string]any{"locked": true, "lock_to": sorted, "seq": 0.0, "chosen": nil})
+	// The same again, and a lock that names no set, change nothing.
+	say(map[string]any{"locked": true, "lock_to": set}, 200, nil)
+	expect(t, say(map[string]any{"locked": true}, 200, nil).body["lock_to"], sorted)
+	expect(t, l.audits("fleet.lock-machine"), 1)
+
+	// At the limit it takes the one of the set, though another is next by priority.
+	cool(first, "2099-01-02T00:00:00Z")
+	replacing := map[string]any{"credential_id": first, "lease_epoch": epoch}
+	moved := l.asks(200, map[string]any{"replacing": replacing})
+	expect(t, []any{leaseOf(t, moved)["credential"].(map[string]any)["id"], moved.body["locked"]}, []any{third, false})
+	l.rotator("DELETE", "/leases/"+first+"?machine_id="+machineID+"&lease_epoch="+jsonNumber(epoch.(float64)), "", 200)
+
+	// The whole set at its limit: none, until the first of it recovers. The free one is left alone.
+	cool(third, "2099-01-01T00:00:00Z")
+	none := l.asks(200, map[string]any{"replacing": map[string]any{"credential_id": third, "lease_epoch": leaseOf(t, moved)["lease_epoch"]}})
+	expect(t, []any{none.body["mode"], none.body["locked"], none.body["recovers_at"]}, []any{nil, true, "2099-01-01T00:00:00+00:00"})
+	expect(t, l.asks(200, map[string]any{"config_dir": "/home/elan/.claude-work"}).body["locked"], true)
+	expect(t, l.count(`SELECT count(*) FROM ai_credentials WHERE id = $1 AND leased_to IS NULL`, second), 1)
+
+	// A login outside the set is chosen only with a set that has it.
+	say(map[string]any{"credential_id": second}, 409, "login-outside-lock")
+	m, _ := l.machineLogin(machineID)
+	expect(t, m["choice"], nil)
+	say(map[string]any{"credential_id": second, "lock_to": []any{second, third}}, 200, nil)
+	say(map[string]any{"lock_to": set}, 409, "login-outside-lock")
+	// No set again: no rotation. An unlock ends the set.
+	expect(t, say(map[string]any{"lock_to": []any{}}, 200, nil).body["locked"], true)
+	say(map[string]any{"lock_to": []any{second}}, 200, nil)
+	expect(t, say(map[string]any{"locked": false}, 200, nil).body["lock_to"], []any{})
+	expect(t, l.audits("fleet.unlock-machine"), 1)
+}
+
+func TestAMachineIsNotLockedToALoginItCannotHave(t *testing.T) {
+	l := newLogins(t)
+	disabled, bound := l.add(loginOf(accountA, "disabled-AAAA")), l.add(loginOf(accountB, "bound-BBBB"))
+	laptop, _ := l.laptop()
+	l.sql(`UPDATE ai_credentials SET status = 'disabled' WHERE id = $1`, disabled)
+	l.sql(`INSERT INTO fleet_login_machines (credential_id, machine_id, account_uuid) VALUES ($1, $2, $3)`, bound, laptop, accountB)
+	for body, want := range map[string][]any{
+		`{"locked": true, "lock_to": ["` + bound + `"]}`:                     {409, "machine-bound"},
+		`{"locked": true, "lock_to": ["` + disabled + `", "no-such-login"]}`: {404, "unknown-credential"},
+		`{"lock_to": ["` + disabled + `"]}`:                                  {422, nil},
+		`{"locked": false, "lock_to": ["` + disabled + `"]}`:                 {422, nil},
+		`{"locked": true, "lock_to": null}`:                                  {422, nil},
+	} {
+		got := l.say(machineID, l.cookie, body)
+		expect(t, []any{got.status, got.body["reason"]}, want)
+	}
+	m, _ := l.machineLogin(machineID)
+	expect(t, []any{m["locked"], m["lock_to"]}, []any{false, []any{}})
+	// One that is only disabled now is kept for later.
+	expect(t, l.say(machineID, l.cookie, `{"locked": true, "lock_to": ["`+disabled+`"]}`).status, 200)
 }
 
 func TestOnlyTheMachinesPersonChoosesItsLoginUnlessTheSettingIsOn(t *testing.T) {
