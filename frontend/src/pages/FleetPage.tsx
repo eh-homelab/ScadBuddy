@@ -462,7 +462,7 @@ function SessionsArea({
           ))}
       </section>
 
-      <EndedSessions ended={ended} picks={picks} />
+      <EndedSessions ended={ended} picks={picks} tmux={tmux} onCommand={onCommand} />
 
       <BulkBar
         rows={ticked}

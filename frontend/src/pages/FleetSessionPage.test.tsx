@@ -399,6 +399,35 @@ it('adopts a session outside tmux from its Terminal tab, and shows its pane once
   expect(within(host).queryByRole('button', { name: /^Adopt/ })).not.toBeInTheDocument()
 })
 
+it('restarts an ended session from its Terminal tab, and shows its pane once fleetd has it (#11598)', async () => {
+  setFleetTmux({ spawn: true, send: true })
+  notInTmux()
+  hostSays({ kind: 'interactive', entrypoint: 'cli', status: null })
+  endFleetSession(endedSession(FLEET_SESSION_ID))
+  const { user } = open()
+  await user.click(await screen.findByRole('tab', { name: 'Terminal' }))
+  const host = await screen.findByRole('region', { name: 'Terminal on newoldboy' })
+  expect(await within(host).findByText(/^This session has ended\. Restart it/)).toBeInTheDocument()
+  await user.click(within(host).getByRole('button', { name: /^Restart session .* on newoldboy$/ }))
+  expect(await within(host).findByText('Restart: waiting for fleetd')).toBeInTheDocument()
+  ranTmuxCommand(tmuxCommands()[0]!.id, 'done')
+  expect(await screen.findByLabelText(/^The tmux pane of session/, {}, { timeout: 5_000 })).toHaveTextContent('> run the tests')
+})
+
+it('asks before it closes and restarts a session that still runs (#11598)', async () => {
+  setFleetTmux({ spawn: true, send: true })
+  putInTmux(FLEET_SESSION_ID)
+  hostSays({ kind: 'interactive', entrypoint: 'cli', status: 'busy' })
+  const { user } = open()
+  await user.click(await screen.findByRole('tab', { name: 'Terminal' }))
+  await user.click(await screen.findByRole('button', { name: /^Restart session / }))
+  const dialog = await screen.findByRole('dialog', { name: /^Close .* and restart it\?$/ })
+  expect(dialog).toHaveTextContent('Claude is working in it, and that turn stops.')
+  expect(tmuxCommands()).toHaveLength(0)
+  await user.click(within(dialog).getByRole('button', { name: 'Close and restart' }))
+  await waitFor(() => expect(tmuxCommands()[0]).toMatchObject({ kind: 'restart', stop_work: true }))
+})
+
 it('asks on the Terminal tab before it adopts a working session, and says why a piped one has no terminal', async () => {
   setFleetTmux({ spawn: true, send: true })
   notInTmux()

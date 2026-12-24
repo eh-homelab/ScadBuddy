@@ -1,6 +1,7 @@
 import { HttpResponse, http, ws } from 'msw'
 import type { FleetTmux, PaneView, TmuxCommand } from '../../api/fleetTmux'
 import { BUILDER, FLEET_ROTATIONS, FLEET_SESSIONS, LAPTOP } from './fleet'
+import { hasEnded, runAgain } from './fleetArchive'
 
 /**
  * #9413 — core's fleet tmux routes (`tools/go/core/internal/fleet/tmux.go`). The settings start
@@ -17,7 +18,8 @@ import { BUILDER, FLEET_ROTATIONS, FLEET_SESSIONS, LAPTOP } from './fleet'
  * spawn takes an optional `prompt` with the send's rules and answers its length in `text_length`.
  * `tmux-adopt` needs both settings, refuses as core does (`already-in-tmux`, `no-terminal`,
  * `adopt-waiting`) and answers a waiting command; `ranTmuxCommand` then ends it and, when done, puts the
- * session in a pane, unless `paneLater()` keeps that for `putInTmux`.
+ * session in a pane, unless `paneLater()` keeps that for `putInTmux`. `tmux-restart` (#11598) takes an
+ * ended session too, and `ranTmuxCommand` makes it run again.
  * The live terminal's socket (#11247, `WS /api/v1/fleet/sessions/{id}/terminal`) is gated as core
  * gates it, on `fleet_tmux_terminal`: a refusal is `state closed` with core's reason. An open
  * terminal echoes each binary frame back and answers `history` with `terminalHistory`'s text
@@ -218,7 +220,9 @@ export function paneLater() {
 
 /** fleetd ran a command: `done`, or `failed` with fleetd's reason code. */
 export function ranTmuxCommand(id: string, state: 'done' | 'failed', reason: string | null = null) {
-  const adopted = commands.find((command) => command.id === id && command.kind === 'adopt' && state === 'done')?.session_id
+  const reopened = commands.find((command) => command.id === id && state === 'done' && (command.kind === 'adopt' || command.kind === 'restart'))
+  const adopted = reopened?.session_id
+  if (adopted && reopened.kind === 'restart') runAgain(adopted)
   if (adopted && !holdPane) paneSessions.add(adopted)
   commands = commands.map((command) => (command.id === id ? { ...command, state, reason, done_at: new Date().toISOString() } : command))
 }
@@ -418,6 +422,25 @@ export const handlers = [
       return problem(409, "that session's adopt still waits for fleetd", 'adopt-waiting')
     return HttpResponse.json(
       queued({ machine_id: machineId, kind: 'adopt', session_id: sessionId, tmux_session: `fleet-${(seq + 1).toString(16).padStart(8, '0')}`, stop_work: stopWork }),
+    )
+  }),
+
+  http.post('/api/v1/fleet/sessions/:sessionId/tmux-restart', async ({ params, request }) => {
+    if (anonymous) return notPerson()
+    const sessionId = String(params.sessionId)
+    const { machine_id: machineId, stop_work: stopWork } = (await request.json()) as { machine_id?: unknown; stop_work?: unknown }
+    if (typeof machineId !== 'string' || typeof stopWork !== 'boolean') return problem(422, 'the body needs machine_id and stop_work', 'invalid')
+    const no = refused(machineId, 'fleet_tmux_spawn', spawn) ?? refused(machineId, 'fleet_tmux_send', send)
+    if (no) return no
+    const host = FLEET_SESSIONS.find((known) => known.session_id === sessionId)?.hosts.find((known) => known.machine.id === machineId)
+    if (!host && !hasEnded(sessionId, machineId)) return problem(404, 'that session has no row on that machine', 'unknown-session')
+    if (host && host.entrypoint !== null && host.entrypoint !== 'cli')
+      return problem(422, 'another program runs that session, and would write the conversation beside a second process', 'no-terminal')
+    if (host?.kind === 'bg') return problem(422, 'that session runs in the background: adopt it to open it in tmux', 'background-session')
+    if (commands.some((known) => (known.kind === 'adopt' || known.kind === 'restart') && known.session_id === sessionId && known.machine_id === machineId && (known.state === 'pending' || known.state === 'claimed')))
+      return problem(409, "that session's adopt or restart still waits for fleetd", 'restart-waiting')
+    return HttpResponse.json(
+      queued({ machine_id: machineId, kind: 'restart', session_id: sessionId, tmux_session: `fleet-${(seq + 1).toString(16).padStart(8, '0')}`, stop_work: stopWork }),
     )
   }),
 

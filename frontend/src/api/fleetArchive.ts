@@ -46,6 +46,8 @@ export interface EndedSession {
   summary: string | null
   cwd: string | null
   git_branch: string | null
+  /** What ran it last: `cli`, or a program such as a Remote Control server. Left out by an older core. */
+  entrypoint?: string | null
   last_seen: string
   archived_at: string | null
   /** Null, or left out by an older core, when no push was asked for. */

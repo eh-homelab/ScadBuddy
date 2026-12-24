@@ -116,6 +116,9 @@ export function typeHosts(session: FleetSession, tmux: FleetTmux | undefined): F
   )
 }
 
+/** Whether the person may ask the machine to open a session in tmux: an adopt's or a restart's settings are on, and they may command it. */
+export const mayReopen = (tmux: FleetTmux | undefined, machineId: string) => !!tmux?.send && tmux.spawn && tmux.commandable.includes(machineId)
+
 /** Why a piped session has no terminal, on the list and on the session's page. */
 export const PIPED_WHY =
   'Another program runs it, such as a Remote Control server or the Agent SDK, so it has no terminal to show or to bring into tmux.'
@@ -128,12 +131,11 @@ export const isPiped = (host: { entrypoint?: string | null }) => !!host.entrypoi
  * no pane and not piped, the person may command the machine, and both settings an adopt needs are on.
  */
 export function adoptHosts(session: FleetSession, tmux: FleetTmux | undefined): FleetHost[] {
-  if (!tmux?.send || !tmux.spawn) return []
   return session.hosts.filter(
     (host) =>
       !host.stale &&
       !isPiped(host) &&
-      tmux.commandable.includes(host.machine.id) &&
-      !tmux.panes.some((pane) => pane.session_id === session.session_id && pane.machine_id === host.machine.id),
+      mayReopen(tmux, host.machine.id) &&
+      !tmux?.panes.some((pane) => pane.session_id === session.session_id && pane.machine_id === host.machine.id),
   )
 }

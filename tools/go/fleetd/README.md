@@ -95,7 +95,7 @@ fleetd version
 | `--wait` | `archive` only: how long to wait for `run` to send the sessions' unsent files (see "Archive and unarchive"). Default `2m`; `0` asks once. |
 | `--state-dir` | Where the rotator and the uploads keep their files (see "What it writes"). Default `$XDG_STATE_HOME/fleetd`, else `~/.local/state/fleetd`. |
 | `--no-rotate` | Turn the rotation off. fleetd then never leases, shares or adopts a login and never writes `.credentials.json` or `.claude.json`. It still sends credential events. A lease or shared use that an earlier run holds is still written back (and a lease renewed), so the pool keeps the live refresh token. |
-| `--no-tmux` | Type nothing into tmux: no `/remote-control` after a rotation, and every spawn, send, adopt and live terminal a person asks for fails with reason `tmux-off` (see "tmux sessions"). |
+| `--no-tmux` | Type nothing into tmux: no `/remote-control` after a rotation, and every spawn, send, adopt, restart and live terminal a person asks for fails with reason `tmux-off` (see "tmux sessions"). |
 | `--pprof` | Serve Go's pprof profiles at this address (see "Profiling"). Default `$FLEETD_PPROF`; off when empty. The host must be loopback (`127.0.0.1`, `::1` or `localhost`); `run` refuses any other address and exits. |
 
 ## Archive and unarchive
@@ -702,9 +702,12 @@ ended, does fleetd list them
    started with (`flags.go`), and only while it is idle unless the person confirmed. It checks
    everything it can before it ends the process, and never opens the session while the old process
    lives. A session with no terminal of its own (`claude remote-control`, the Agent SDK) is refused.
+   A restart (`internal/tmuxcmd/restart.go`, the spec's §5c, #11598) opens a session's conversation again:
+   one that ended with `claude --resume <id>` in its folder, found by the last scan's ended sessions, and one
+   that runs in a terminal as an adopt does. It never resumes a session that a process runs.
 3. Reports `done` or `failed` with a reason code (`POST …/commands/{id}/result`): `not-in-tmux`,
    `pane-gone`, `no-tmux`, `name-taken`, `tmux-failed`, `session-not-live`, `outside-home`,
-   `no-claude` or `tmux-off`; for an adopt also `already-in-tmux`, `no-terminal`, `working`,
+   `no-claude` or `tmux-off`; for a restart also `no-conversation`, `already-running` or `background-session`; for an adopt or a restart also `already-in-tmux`, `no-terminal`, `working`,
    `launch-flags`, `dir-gone`, `end-refused`, `not-ended`, `ended-not-opened` or `not-seen-in-tmux`. A capture's `done` carries the pane's text; a text over
    `CaptureTextMax` (`internal/tmuxcmd`, the bound core takes) keeps only its last whole lines. A report that fails is
    sent again at the next poll, except a capture's, which is dropped so the pane's text is not

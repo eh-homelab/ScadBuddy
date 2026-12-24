@@ -6,10 +6,11 @@ import { formatFullTime, timeAgo } from '../../../lib/format'
 import { lazyRetry } from '../../../lib/lazyRetry'
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
+import { RestartControl } from '../RestartControl'
 import { AdoptControl, REASON_TEXT, lastCommand } from '../TmuxControls'
 import { paneOf, type SessionTmux } from './SessionContext'
 import { cssOf, parseAnsi } from './ansi'
-import { PIPED_WHY, isPiped } from '../sessionList'
+import { PIPED_WHY, isPiped, mayReopen } from '../sessionList'
 
 /** The live terminal and xterm.js load only where the tab shows one. */
 const LiveTerminal = lazyRetry(async () => ({ default: (await import('./LiveTerminal')).LiveTerminal }))
@@ -24,7 +25,8 @@ export const PANE_OFFLINE_MS = 30_000
  * terminal (#11247, `LiveTerminal`). Otherwise it is read-only (#9904): core's `tmux-capture`, read
  * again every `PANE_POLL_MS` while the tab is open, gated as a send, with typing left to the Context
  * tab's "Type" control. A live session outside tmux offers "Adopt" (`AdoptControl`), which brings it
- * in. Where the person may use none of these, it shows why instead.
+ * in. One that ended offers "Restart" (#11598, `RestartControl`), and so does one in a pane, in case it
+ * hangs. Where the person may use none of these, it shows why instead.
  */
 export function SessionTerminal({ sessionId, hosts, tmux }: { sessionId: string; hosts: SessionHost[]; tmux: SessionTmux }) {
   if (hosts.length === 0) return <p className="text-muted-foreground">No machine reported this session.</p>
@@ -41,7 +43,7 @@ export function SessionTerminal({ sessionId, hosts, tmux }: { sessionId: string;
 function terminalBlocked(sessionId: string, host: SessionHost, tmux: SessionTmux): string | null | undefined {
   if (tmux.refused instanceof ApiError && tmux.refused.status === 403)
     return 'Viewing a terminal needs you signed in yourself, or a caller that Settings › Administration › "Who else may do what a signed-in person does" names.'
-  if (!host.live) return 'Not in tmux: the session has ended.'
+  if (!isLiveNow(sessionId, host, tmux)) return 'Not in tmux: the session has ended.'
   if (!paneOf(sessionId, host, tmux) && isPiped(host)) return PIPED_WHY
   if (!paneOf(sessionId, host, tmux)) return 'Not in tmux: fleetd did not see this session in a tmux pane.'
   if (!tmux.tmux) return tmux.refused ? 'Could not read the send settings.' : null
@@ -52,20 +54,50 @@ function terminalBlocked(sessionId: string, host: SessionHost, tmux: SessionTmux
   return undefined
 }
 
+/** Whether the session runs there: the page's read says so, or the newer tmux read has its pane, as after a restart. */
+const isLiveNow = (sessionId: string, host: SessionHost, { tmux }: SessionTmux) =>
+  host.live || !!tmux?.panes.some((pane) => pane.session_id === sessionId && pane.machine_id === host.machine_id)
+
 function HostTerminal({ sessionId, host, tmux }: { sessionId: string; host: SessionHost; tmux: SessionTmux }) {
   const blocked = terminalBlocked(sessionId, host, tmux)
-  const adoptable =
-    host.live && !isPiped(host) && !paneOf(sessionId, host, tmux) && !!tmux.tmux?.spawn && tmux.tmux.send && tmux.tmux.commandable.includes(host.machine_id)
+  const live = isLiveNow(sessionId, host, tmux)
+  const may = mayReopen(tmux.tmux, host.machine_id)
+  const pane = paneOf(sessionId, host, tmux)
+  const adoptable = may && live && !isPiped(host) && !pane
+  const restarted = lastCommand(tmux.tmux, 'restart', sessionId, host.machine_id)
+  const restart = may && (!live || (pane && !isPiped(host) && host.kind !== 'bg')) && (
+    <RestartControl
+      label={sessionId.slice(0, 8)}
+      hostname={host.hostname}
+      sessionId={sessionId}
+      machineId={host.machine_id}
+      live={live}
+      status={host.status}
+      piped={isPiped(host)}
+      last={restarted}
+      onCommand={tmux.onCommand}
+    />
+  )
   return (
     <section aria-label={`Terminal on ${host.hostname}`} className="flex flex-col gap-2">
-      <h2 className="font-medium">{host.hostname}</h2>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <h2 className="font-medium">{host.hostname}</h2>
+        {live && restart}
+      </div>
       {blocked === null ? (
         <p role="status" className="text-sm text-muted-foreground">
           Reading the send settings
         </p>
       ) : blocked !== undefined ? (
         <>
-          <p className="text-sm text-muted-foreground">{adoptable ? 'It does not run in tmux. Adopt it to see it and type into it here.' : blocked}</p>
+          <p className="text-sm text-muted-foreground">
+            {adoptable
+              ? 'It does not run in tmux. Adopt it to see it and type into it here.'
+              : restart && !live
+                ? 'This session has ended. Restart it to open the same conversation again and see it and type into it here.'
+                : blocked}
+          </p>
+          {!live && restart && <div>{restart}</div>}
           {adoptable && (
             <div>
               <AdoptControl
@@ -83,7 +115,8 @@ function HostTerminal({ sessionId, host, tmux }: { sessionId: string; host: Sess
         </>
       ) : tmux.tmux?.terminal ? (
         <Suspense fallback={<Skeleton role="status" aria-label="Loading the terminal" className="h-[min(70vh,40rem)] w-full rounded-sb" />}>
-          <LiveTerminal key={`${sessionId}:${host.machine_id}`} sessionId={sessionId} host={host} />
+          {/* A restart gives the session a new pane, so the terminal opens anew. */}
+          <LiveTerminal key={`${sessionId}:${host.machine_id}:${restarted?.state === 'done' ? restarted.id : ''}`} sessionId={sessionId} host={host} />
         </Suspense>
       ) : (
         <>

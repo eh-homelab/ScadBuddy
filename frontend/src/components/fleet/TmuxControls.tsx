@@ -35,10 +35,12 @@ export const REASON_TEXT: Record<string, string> = {
   'tmux-not-allowed': 'the person who asked may no longer give this machine tmux commands',
   'no-text': 'the send reached fleetd with no text or no session',
   'no-dir': 'the session reached fleetd with no directory or no name',
-  'unknown-kind': 'this fleetd does not know that kind of command',
+  'unknown-kind': 'the service on this machine is too old for this. It updates itself within 15 minutes',
   'no-session': 'the capture reached fleetd with no session',
-  // An adopt's (`tools/go/fleetd/internal/tmuxcmd/adopt.go`).
-  working: 'it was working, and adopting it stops that work. Press Adopt again to confirm',
+  // An adopt's and a restart's (`tools/go/fleetd/internal/tmuxcmd/adopt.go`, `restart.go`).
+  'no-conversation': 'its conversation is not saved on that machine',
+  'already-running': 'it already runs on that machine',
+  'background-session': 'it runs in the background. Press Adopt to open it',
   'already-in-tmux': 'it already runs in tmux',
   'no-terminal': 'another program runs it with no terminal, so there is none to bring into tmux',
   'launch-flags': 'it was started with options fleetd cannot give it again, so it was left as it is',
@@ -64,7 +66,7 @@ export const REASON_TEXT: Record<string, string> = {
 
 /** A command's state as a short sentence, and the tone it shows in. */
 export function commandText(command: TmuxCommand): { text: string; tone: 'quiet' | 'ok' | 'warn' } {
-  if (command.kind === 'adopt') return adoptText(command)
+  if (command.kind === 'adopt' || command.kind === 'restart') return reopenText(command)
   const what = command.kind === 'spawn' ? `Session ${command.tmux_session ?? ''}`.trim() : `${command.text_length ?? 0} characters`
   switch (command.state) {
     case 'pending':
@@ -84,18 +86,19 @@ export function commandText(command: TmuxCommand): { text: string; tone: 'quiet'
   }
 }
 
-/** `commandText` of an adopt. A failure after the session closed says how to reach it on the machine. */
-function adoptText(command: TmuxCommand): ReturnType<typeof commandText> {
+/** `commandText` of an adopt or a restart. A failure after the session closed says how to reach it on the machine. */
+function reopenText(command: TmuxCommand): ReturnType<typeof commandText> {
   const name = command.tmux_session ?? ''
+  const [verb, not, doing] = command.kind === 'restart' ? ['Restart', 'Not restarted', 'restarting'] : ['Adopt', 'Not adopted', 'adopting']
   switch (command.state) {
     case 'pending':
-      return { text: 'Adopt: waiting for fleetd', tone: 'quiet' }
+      return { text: `${verb}: waiting for fleetd`, tone: 'quiet' }
     case 'claimed':
-      return { text: 'Adopt: fleetd is on it', tone: 'quiet' }
+      return { text: `${verb}: fleetd is on it`, tone: 'quiet' }
     case 'done':
       return { text: `In tmux as ${name}. Its terminal shows here in a moment`, tone: 'ok' }
     case 'expired':
-      return { text: 'Not adopted: fleetd did not take it in 5 minutes', tone: 'warn' }
+      return { text: `${not}: fleetd did not take it in 5 minutes. The machine may be off`, tone: 'warn' }
     case 'lost':
       return { text: `Fleetd took it and sent no result. On the machine, look for it with: tmux attach -t ${name}`, tone: 'warn' }
     default:
@@ -103,12 +106,13 @@ function adoptText(command: TmuxCommand): ReturnType<typeof commandText> {
         return { text: `Claude Code did not stay open in tmux. On the machine, see why with: tmux attach -t ${name}`, tone: 'warn' }
       if (command.reason === 'not-ended')
         return {
-          text: `Not adopted: it had not closed after 15 seconds. If it closes later, run on the machine: claude --resume ${command.session_id ?? ''}`,
+          text: `${not}: it had not closed after 15 seconds. If it closes later, run on the machine: claude --resume ${command.session_id ?? ''}`,
           tone: 'warn',
         }
       if (command.reason === 'ended-not-opened')
         return { text: `Closed, but tmux did not open it again. On the machine, run: claude --resume ${command.session_id ?? ''}`, tone: 'warn' }
-      return { text: `Not adopted: ${command.reason ? (REASON_TEXT[command.reason] ?? command.reason) : 'no reason given'}`, tone: 'warn' }
+      if (command.reason === 'working') return { text: `${not}: it was working, and ${doing} it stops that work. Press ${verb} again to confirm`, tone: 'warn' }
+      return { text: `${not}: ${command.reason ? (REASON_TEXT[command.reason] ?? command.reason) : 'no reason given'}`, tone: 'warn' }
   }
 }
 
@@ -118,15 +122,15 @@ export const isOpen = (command: TmuxCommand) => command.state === 'pending' || c
 /** How long an adopted session's pane may take to show: fleetd reports it with its next scan. */
 export const SETTLE_MS = 60_000
 
-/** Whether the command is an adopt that just ended well, so the session's pane is about to show. */
+/** Whether the command is an adopt or a restart that just ended well, so the session's pane is about to show. */
 export const isSettling = (command: TmuxCommand, now = Date.now()) =>
-  command.kind === 'adopt' && command.state === 'done' && command.done_at !== null && now - Date.parse(command.done_at) < SETTLE_MS
+  (command.kind === 'adopt' || command.kind === 'restart') && command.state === 'done' && command.done_at !== null && now - Date.parse(command.done_at) < SETTLE_MS
 
 /** A session's newest command of one kind on one machine. */
 export const lastCommand = (tmux: FleetTmux | undefined, kind: TmuxCommand['kind'], sessionId: string, machineId: string) =>
   tmux?.commands.find((command) => command.kind === kind && command.session_id === sessionId && command.machine_id === machineId)
 
-function CommandStatus({ command }: { command: TmuxCommand | undefined }) {
+export function CommandStatus({ command }: { command: TmuxCommand | undefined }) {
   if (!command) return null
   const { text, tone } = commandText(command)
   return (
@@ -137,7 +141,7 @@ function CommandStatus({ command }: { command: TmuxCommand | undefined }) {
   )
 }
 
-const failure = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause))
+export const failure = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause))
 
 /**
  * "New session" under a machine: asks its fleetd to start Claude Code in a detached tmux session
@@ -407,8 +411,8 @@ export function SendControl({
   )
 }
 
-/** What an adopt stops, by the status Claude Code last wrote for the session. */
-const STOPS: Record<string, string> = {
+/** What an adopt or a restart stops, by the status Claude Code last wrote for the session. */
+export const STOPS: Record<string, string> = {
   busy: 'Claude is working in it, and that turn stops.',
   shell: 'A command it started is still running, and that command stops.',
   waiting: 'It is waiting for your answer, and that question closes.',

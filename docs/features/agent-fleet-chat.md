@@ -80,6 +80,11 @@ Each row has the actions that apply to its session:
   on. A background session keeps running. Any other is closed and reopened with the same conversation:
   at one press while it is idle, else after a question that says what stops. A session that another
   program runs with no terminal, such as a Remote Control server's, says "No terminal" instead.
+- **Restart**, on an ended session, opens the same conversation again in tmux on its machine
+  ([#11598](https://github.com/eh-homelab/ScadBuddy/issues/11598), `components/fleet/RestartControl.tsx`; the
+  spec's §5c), with the settings of Adopt. One press does it. It asks first for a session that a program such as
+  Remote Control ran, since that program could open it again too. A session that still runs in tmux has it
+  on its page's Terminal tab, where it asks first and says what stops.
 - **Type** types into the session's tmux pane.
 - **Continue** tells the session to go on, after a confirmation.
 - **Refresh** asks the machine for the session's files that ScadBuddy does not have

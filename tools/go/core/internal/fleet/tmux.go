@@ -11,7 +11,8 @@ package fleet
 // it is gated as a send, fleetd reports the pane's text with its result, and the person's next read
 // takes the text and deletes the row. No audit names a capture. An adopt brings a live session that
 // fleet did not start into tmux, so the three above work on it: it can end and reopen the session's
-// process, so it needs both the spawn's and the send's setting.
+// process, so it needs both the spawn's and the send's setting. A restart opens a session's conversation
+// again in tmux, one that ended or one that still runs in a terminal, with the same two settings.
 
 import (
 	"context"
@@ -103,7 +104,7 @@ type command struct {
 	ClaimedAt   *crud.Time `json:"claimed_at"`
 	DoneAt      *crud.Time `json:"done_at"`
 	Reason      *string    `json:"reason"`
-	// StopWork is an adopt's: the person confirmed that running work may stop.
+	// StopWork is an adopt's or a restart's: the person confirmed that running work may stop.
 	StopWork bool `json:"stop_work"`
 }
 
@@ -148,7 +149,7 @@ func TmuxRoutes(pool *pgxpool.Pool) []crud.Route {
 // rotationBodyMax bounds a Remote Control result: up to remoteControlMax small objects.
 const rotationBodyMax = 128 << 10
 
-// TmuxPublic are a person's routes (class person): spawn, send, capture, adopt, and the Fleet page's read. They
+// TmuxPublic are a person's routes (class person): spawn, send, capture, adopt, restart, and the Fleet page's read. They
 // set auth.Route.PersonAlso like the other fleet routes, so the callers the setting
 // auth.PersonAlsoSetting names (a delegated session, a write token, an anonymous caller) give
 // them too. Empty by default: then only a person signed in themselves does. A send is remote
@@ -164,6 +165,7 @@ func TmuxPublic(pool *pgxpool.Pool) []auth.Public {
 		person("POST", "/api/v1/fleet/sessions/{session_id}/tmux-send", s.send, sendBodyMax),
 		person("POST", "/api/v1/fleet/sessions/{session_id}/tmux-capture", s.capture, smallBodyMax),
 		person("POST", "/api/v1/fleet/sessions/{session_id}/tmux-adopt", s.adopt, smallBodyMax),
+		person("POST", "/api/v1/fleet/sessions/{session_id}/tmux-restart", s.restart, smallBodyMax),
 		person("GET", "/api/v1/fleet/tmux", s.read, 0),
 	}
 }
@@ -225,7 +227,7 @@ func personMay(ctx context.Context, tx pgx.Tx, mine bool) (bool, error) {
 }
 
 // clearExpiredTexts clears the text of every machine's send that expired unclaimed, and deletes
-// every expired capture with the pane text it may hold. Each enqueue (a spawn, a send, a capture or an adopt), each list of a machine's commands, each fleetd's rescan poll and each Fleet page read
+// every expired capture with the pane text it may hold. Each enqueue (a spawn, a send, a capture, an adopt or a restart), each list of a machine's commands, each fleetd's rescan poll and each Fleet page read
 // runs it, and so does the activity TextExpiryActivity every TextExpiryEvery (text_expiry.go).
 func clearExpiredTexts(ctx context.Context, q execer) error {
 	_, err := clearTexts(ctx, q)
@@ -473,6 +475,23 @@ func (s *tmuxCommands) send(r *http.Request) (any, error) {
 // tmux (409 already-in-tmux), one another program runs with no terminal (422 no-terminal), and one
 // whose adopt still waits for fleetd (409 adopt-waiting). It answers the command.
 func (s *tmuxCommands) adopt(r *http.Request) (any, error) {
+	return s.reopen(r, "adopt", adoptable)
+}
+
+// restart asks machine's fleetd to open session's conversation again in a new tmux session that core
+// names (#11598): one that ended there is resumed, and one that still runs in a terminal, also a
+// tmux pane, is ended first, as an adopt does, with {stop_work} as an adopt's. It needs an adopt's
+// settings. Refused here: a session another program runs (422 no-terminal), a background one, whose
+// daemon runs it (422 background-session: an adopt opens it), one that is live on another machine
+// (409 live-elsewhere: two processes would write one conversation), and one whose adopt or restart
+// still waits (409 restart-waiting). It answers the command.
+func (s *tmuxCommands) restart(r *http.Request) (any, error) {
+	return s.reopen(r, "restart", restartable)
+}
+
+// reopen queues an adopt or a restart (kind) of the path's session on {machine_id}, once may lets it.
+func (s *tmuxCommands) reopen(r *http.Request, kind string,
+	may func(ctx context.Context, tx pgx.Tx, session, machine string) error) (any, error) {
 	principal, err := person(r.Context())
 	if err != nil {
 		return nil, err
@@ -493,19 +512,19 @@ func (s *tmuxCommands) adopt(r *http.Request) (any, error) {
 	ctx := r.Context()
 	var out command
 	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-		// The first call locks the machine's row, so two adopts of one session at once queue one.
+		// The first call locks the machine's row, so two of one session at once queue one.
 		for _, setting := range adoptSettings {
 			if err := mayCommand(ctx, tx, machine, principal, setting); err != nil {
 				return err
 			}
 		}
-		if err := adoptable(ctx, tx, session, machine); err != nil {
+		if err := may(ctx, tx, session, machine); err != nil {
 			return err
 		}
 		name := "fleet-" + randomHex(4)
 		out, err = enqueue(ctx, tx, machine, `INSERT INTO fleet_machine_commands (id, machine_id, kind, session_id,
 			tmux_session, stop_work, requested_by)
-			VALUES (gen_random_uuid(), $1, 'adopt', $2, $3, $4, $5)`, machine, session, name, stopWork, principal)
+			VALUES (gen_random_uuid(), $1, $6, $2, $3, $4, $5)`, machine, session, name, stopWork, principal, kind)
 		if err != nil {
 			return err
 		}
@@ -513,7 +532,7 @@ func (s *tmuxCommands) adopt(r *http.Request) (any, error) {
 		if stopWork {
 			work = "stopping its running work"
 		}
-		return audit(ctx, tx, principal, "fleet.tmux-adopt", fmt.Sprintf(
+		return audit(ctx, tx, principal, "fleet.tmux-"+kind, fmt.Sprintf(
 			"session %s on machine %s into tmux session %s asked, %s", session, machine[:12], name, work))
 	})
 	if err != nil {
@@ -522,20 +541,18 @@ func (s *tmuxCommands) adopt(r *http.Request) (any, error) {
 	return out, nil
 }
 
-// adoptSettings must all be on for an adopt, when it is asked and when fleetd claims it.
+// adoptSettings must all be on for an adopt or a restart, when it is asked and when fleetd claims it.
 var adoptSettings = []string{TmuxSpawnSetting, TmuxSendSetting}
 
 // adoptable is nil when session has a live row on machine in no tmux pane, Claude Code's own
-// command line runs it, and no adopt of it waits.
+// command line runs it, and no adopt or restart of it waits.
 func adoptable(ctx context.Context, tx pgx.Tx, session, machine string) error {
 	var (
 		live, pane, waits bool
 		entrypoint        *string
 	)
 	err := tx.QueryRow(ctx, `SELECT h.live, h.tmux_pane IS NOT NULL, h.entrypoint,
-			EXISTS (SELECT 1 FROM fleet_machine_commands c WHERE c.kind = 'adopt' AND c.session_id = h.session_id
-				AND c.machine_id = h.machine_id AND c.state IN ('pending', 'claimed')
-				AND c.requested_at >= now() - $3::interval)
+			`+reopenWaits+`
 		FROM fleet_session_hosts h WHERE h.session_id = $1 AND h.machine_id = $2`, session, machine, commandAge).
 		Scan(&live, &pane, &entrypoint, &waits)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -552,10 +569,51 @@ func adoptable(ctx context.Context, tx pgx.Tx, session, machine string) error {
 		return httpx.WithReason(http.StatusUnprocessableEntity,
 			"another program runs that session with no terminal, so there is none to bring into tmux", "no-terminal")
 	case waits:
-		return httpx.WithReason(http.StatusConflict, "that session's adopt still waits for fleetd", "adopt-waiting")
+		return httpx.WithReason(http.StatusConflict, "that session's adopt or restart still waits for fleetd", "adopt-waiting")
 	}
 	return nil
 }
+
+// reopenWaits is whether an adopt or a restart of session host h still waits for fleetd; $3 is commandAge.
+const reopenWaits = `EXISTS (SELECT 1 FROM fleet_machine_commands c WHERE c.kind IN ('adopt', 'restart')
+				AND c.session_id = h.session_id AND c.machine_id = h.machine_id AND c.state IN ('pending', 'claimed')
+				AND c.requested_at >= now() - $3::interval)`
+
+// restartable is nil when session has a row on machine that ended, or a live one Claude Code's own
+// command line runs in the foreground; it runs on no other machine; and no adopt or restart of it waits.
+func restartable(ctx context.Context, tx pgx.Tx, session, machine string) error {
+	var (
+		live, elsewhere, waits bool
+		entrypoint, kind       *string
+	)
+	err := tx.QueryRow(ctx, `SELECT h.live, h.entrypoint, h.kind,
+			EXISTS (SELECT 1 FROM fleet_session_hosts o WHERE o.session_id = h.session_id
+				AND o.machine_id <> h.machine_id AND o.live),
+			`+reopenWaits+`
+		FROM fleet_session_hosts h WHERE h.session_id = $1 AND h.machine_id = $2`, session, machine, commandAge).
+		Scan(&live, &entrypoint, &kind, &elsewhere, &waits)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return httpx.WithReason(http.StatusNotFound, "that session has no row on that machine", "unknown-session")
+	}
+	switch {
+	case err != nil:
+		return err
+	case live && entrypoint != nil && *entrypoint != cliEntrypoint:
+		return httpx.WithReason(http.StatusUnprocessableEntity,
+			"another program runs that session, and would write the conversation beside a second process", "no-terminal")
+	case live && kind != nil && *kind == backgroundKind:
+		return httpx.WithReason(http.StatusUnprocessableEntity,
+			"that session runs in the background: adopt it to open it in tmux", "background-session")
+	case elsewhere:
+		return httpx.WithReason(http.StatusConflict, "that session runs on another machine", "live-elsewhere")
+	case waits:
+		return httpx.WithReason(http.StatusConflict, "that session's adopt or restart still waits for fleetd", "restart-waiting")
+	}
+	return nil
+}
+
+// backgroundKind is the kind of a session Claude Code's daemon runs (`claude --bg`).
+const backgroundKind = "bg"
 
 // cliEntrypoint is the entrypoint of a session Claude Code's own command line runs. The others,
 // such as sdk-cli, belong to a program that talks to it through pipes.
@@ -883,7 +941,7 @@ func (s *tmuxCommands) claim(r *http.Request, p crud.Params) (any, error) {
 		switch kind {
 		case "spawn":
 			settings = []string{TmuxSpawnSetting}
-		case "adopt":
+		case "adopt", "restart":
 			settings = adoptSettings
 		}
 		for _, setting := range settings {

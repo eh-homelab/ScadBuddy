@@ -1,8 +1,8 @@
 // Package tmuxcmd runs a person's tmux commands on this machine (#9413, spec
 // 2026-12-01-fleet-tmux-sessions-design §3 and §5): spawn, Claude Code in a new detached tmux
 // session, send, text typed into a live session's tmux pane, capture (#9904), a live session's
-// pane read for a person's read-only view, and adopt, a live session fleet did not start brought
-// into tmux (adopt.go). core's rescan read says how many
+// pane read for a person's read-only view, adopt, a live session fleet did not start brought
+// into tmux (adopt.go), and restart, a session's conversation opened again in tmux (restart.go). core's rescan read says how many
 // wait; Run lists them, claims each once (a send's text or a spawn's prompt comes only in the claim's answer), runs it
 // and reports the result. A report that fails is sent again at the next poll, except a capture's,
 // which is dropped so the pane's text is not kept; a command is never run twice.
@@ -35,7 +35,7 @@ type Command struct {
 	Dir         *string `json:"dir"`
 	TmuxSession *string `json:"tmux_session"`
 	Text        *string `json:"text"`
-	// StopWork is an adopt's: the person confirmed that work running in the session may stop.
+	// StopWork is an adopt's or a restart's: the person confirmed that work running in the session may stop.
 	StopWork bool `json:"stop_work"`
 }
 
@@ -104,6 +104,9 @@ type Options struct {
 	Off bool
 	// Rows are the live sessions of the last scan, nil until one ended.
 	Rows func() []discover.Row
+	// Ended are the last scan's sessions with the ended ones, which a restart opens again. Nil
+	// knows none.
+	Ended func() []discover.Row
 	// LookPath finds a binary on PATH (exec.LookPath unless a test sets it).
 	LookPath func(string) (string, error)
 	// End asks a session's process to end (SIGTERM unless a test sets it).
@@ -125,6 +128,9 @@ func New(o Options) *Runner {
 	}
 	if o.ProcRoot == "" {
 		o.ProcRoot = "/proc"
+	}
+	if o.Ended == nil {
+		o.Ended = func() []discover.Row { return nil }
 	}
 	if o.End == nil {
 		o.End = endProcess
@@ -189,6 +195,8 @@ func (r *Runner) run(ctx context.Context, c Command) Result {
 		return r.capture(ctx, c)
 	case "adopt":
 		return r.adopt(ctx, c)
+	case "restart":
+		return r.restart(ctx, c)
 	}
 	return failed("unknown-kind")
 }

@@ -80,6 +80,9 @@ repository, the latest named first, with a filter (a row's details on the Fleet 
     ([agent-fleet-chat.md](agent-fleet-chat.md)), while `fleet_tmux_spawn` and `fleet_tmux_send` are on.
     A session that another program runs with no terminal says so instead. The adopted session's pane
     shows here without a reload.
+  - A session that ended on a machine has "Restart" here, and so does one in a tmux pane, beside the
+    machine's name ([#11598](https://github.com/eh-homelab/ScadBuddy/issues/11598)): it opens the same
+    conversation again in tmux, after a question when the session still runs.
   - With both settings off, the tab shows no terminal and says which settings turn one on.
 
 Above the tabs, the page shows where the session ran (each host's machine, directory, branch and

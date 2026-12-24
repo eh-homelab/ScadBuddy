@@ -1379,6 +1379,45 @@ it('lists the ended sessions of the machine picked, and says when none is left (
   expect(await within(region).findByText('No ended session is left to archive.')).toBeInTheDocument()
 })
 
+it('restarts an ended session with one press, and leads to its terminal (#11598)', async () => {
+  setFleetTmux({ spawn: true, send: true })
+  const { user } = renderPage(<FleetPage />)
+  const region = await endedRegion()
+  await user.click(await within(region).findByRole('button', { name: `Restart session e1a7c0de on ${LAPTOP.hostname}` }))
+  expect(await within(region).findByText('Restart: waiting for fleetd')).toBeInTheDocument()
+  expect(tmuxCommands()[0]).toMatchObject({ kind: 'restart', session_id: 'e1a7c0de-1111-4000-8000-000000000001', stop_work: false })
+  expect(within(region).getByRole('button', { name: `Restart session e1a7c0de on ${LAPTOP.hostname}` })).toBeDisabled()
+  ranTmuxCommand(tmuxCommands()[0]!.id, 'done')
+  expect(await within(region).findByRole('link', { name: 'Open its terminal' }, { timeout: 5_000 })).toHaveAttribute(
+    'href',
+    '/fleet/sessions/e1a7c0de-1111-4000-8000-000000000001?tab=terminal',
+  )
+})
+
+it('asks before it restarts an ended session that a program ran, and says why one did not open (#11598)', async () => {
+  setFleetTmux({ spawn: true, send: true })
+  endFleetSession(endedSession('5dc0de00-4444-4000-8000-000000000004', { name: 'by-remote-control', entrypoint: 'sdk-cli' }))
+  const { user } = renderPage(<FleetPage />)
+  const region = await endedRegion()
+  await user.click(await within(region).findByRole('button', { name: `Restart session 5dc0de00 on ${LAPTOP.hostname}` }))
+  const dialog = await screen.findByRole('dialog', { name: `Restart 5dc0de00 on ${LAPTOP.hostname}?` })
+  expect(dialog).toHaveTextContent('Remote Control')
+  expect(tmuxCommands()).toHaveLength(0)
+  await user.click(within(dialog).getByRole('button', { name: 'Restart' }))
+  await within(region).findByText('Restart: waiting for fleetd')
+  ranTmuxCommand(tmuxCommands()[0]!.id, 'failed', 'dir-gone')
+  expect(await within(region).findByText('Not restarted: its folder is gone', {}, { timeout: 5_000 })).toBeInTheDocument()
+})
+
+it('offers no restart where the person may not command the machine (#11598)', async () => {
+  setFleetTmux({ spawn: true, send: true })
+  refuseTmux()
+  renderPage(<FleetPage />)
+  const region = await endedRegion()
+  await within(region).findByText('e1a7c0de')
+  expect(within(region).queryByRole('button', { name: /^Restart session/ })).not.toBeInTheDocument()
+})
+
 it('refreshes an ended session from its row, and says there when its files are in', async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
   onTestFinished(() => void vi.useRealTimers())

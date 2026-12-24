@@ -1232,13 +1232,15 @@ const (
 // endedSession is an ended session on one of the person's machines. A session that ended on two
 // machines is two rows, because each has its own archive mark.
 type endedSession struct {
-	SessionID  string     `json:"session_id"`
-	MachineID  string     `json:"machine_id"`
-	Hostname   string     `json:"hostname"`
-	Name       *string    `json:"name"`
-	Summary    *string    `json:"summary"`
-	Cwd        *string    `json:"cwd"`
-	GitBranch  *string    `json:"git_branch"`
+	SessionID string  `json:"session_id"`
+	MachineID string  `json:"machine_id"`
+	Hostname  string  `json:"hostname"`
+	Name      *string `json:"name"`
+	Summary   *string `json:"summary"`
+	Cwd       *string `json:"cwd"`
+	GitBranch *string `json:"git_branch"`
+	// Entrypoint is what ran it last: cli, or a program (sdk-cli), which may open it again itself.
+	Entrypoint *string    `json:"entrypoint"`
 	LastSeen   crud.Time  `json:"last_seen"`
 	ArchivedAt *crud.Time `json:"archived_at"`
 	// Push is where the push of the session's files stands (archive_push.go); null when none was
@@ -1268,7 +1270,7 @@ func (f *Files) ended(r *http.Request) (any, error) {
 		return nil, httpx.Invalid(httpx.Issue{Loc: []string{"query", "machine_id"}, Msg: "Input should be a fleet machine's id"})
 	}
 	rows, err := f.Pool.Query(r.Context(), `SELECT h.session_id::text, h.machine_id, m.hostname, h.name, o.summary,
-			h.cwd, h.git_branch, h.last_seen, h.archived_at
+			h.cwd, h.git_branch, h.entrypoint, h.last_seen, h.archived_at
 		FROM fleet_session_hosts h
 		JOIN fleet_session_owners o ON o.session_id = h.session_id
 		JOIN fleet_machines m ON m.id = h.machine_id
@@ -1286,7 +1288,7 @@ func (f *Files) ended(r *http.Request) (any, error) {
 			seen time.Time
 			at   *time.Time
 		)
-		err := row.Scan(&s.SessionID, &s.MachineID, &s.Hostname, &s.Name, &s.Summary, &s.Cwd, &s.GitBranch, &seen, &at)
+		err := row.Scan(&s.SessionID, &s.MachineID, &s.Hostname, &s.Name, &s.Summary, &s.Cwd, &s.GitBranch, &s.Entrypoint, &seen, &at)
 		s.LastSeen, s.ArchivedAt = crud.Time(seen), crud.TimeOf(at)
 		return s, err
 	})

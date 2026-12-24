@@ -453,17 +453,21 @@ func run(cfg config, stderr io.Writer) int {
 	// holds up the registry. It gets each scan's rows, the newest only.
 	rows := make(chan []discover.Row, 1)
 	// The live sessions of the last scan, which a person's tmux send finds its session in (#9413).
-	var liveRows atomic.Pointer[[]discover.Row]
+	// scanned has the ended ones too, which a restart opens again (#11598).
+	var liveRows, scanned atomic.Pointer[[]discover.Row]
 	opts := rotator.Options{Core: &rotator.HTTPCore{Client: client, MachineID: m.ID},
 		ConfigDirs: cfg.ConfigDirs, StateDir: cfg.StateDir, Home: homeDir(), NoRotate: cfg.NoRotate,
 		Hostname: m.Hostname, Profiles: &rotator.HTTPProfiles{}}
-	live := func() []discover.Row {
-		if p := liveRows.Load(); p != nil {
-			return *p
+	rowsOf := func(kept *atomic.Pointer[[]discover.Row]) func() []discover.Row {
+		return func() []discover.Row {
+			if p := kept.Load(); p != nil {
+				return *p
+			}
+			return nil
 		}
-		return nil
 	}
-	opts.RemoteControl, opts.Commands = tmuxHooks(cfg, client, m.ID, live)
+	live := rowsOf(&liveRows)
+	opts.RemoteControl, opts.Commands = tmuxHooks(cfg, client, m.ID, live, rowsOf(&scanned))
 	// The live terminals (#11247) start after the first scan, so their sweep of the viewer
 	// sessions a crash left behind sees every tmux server a live session runs on.
 	firstScan := make(chan struct{})
@@ -514,6 +518,7 @@ func run(cfg config, stderr io.Writer) int {
 				}
 			}
 			liveRows.Store(&live)
+			scanned.Store(&found.Rows)
 			err := rep.Report(ctx, found.Rows)
 			latest(scans, found)
 			firstScanOnce.Do(func() { close(firstScan) })
@@ -609,11 +614,11 @@ func startRotator(ctx context.Context, o rotator.Options, read func(context.Cont
 // tmuxHooks are the rotator's tmux hooks (#9413): the /remote-control a rotation types (nil with
 // --no-tmux), and the run of a person's tmux commands, which --no-tmux fails with reason tmux-off.
 // The live terminals are terminal.Run's, which --no-tmux refuses with the same reason.
-func tmuxHooks(cfg config, client *registry.Client, machine string, rows func() []discover.Row) (
+func tmuxHooks(cfg config, client *registry.Client, machine string, rows, ended func() []discover.Row) (
 	func(context.Context, discover.Row) string, func(context.Context, int64)) {
 	var control func(context.Context, discover.Row) string
 	if cfg.NoTmux {
-		slog.Info("fleetd: tmux is off (--no-tmux): no /remote-control after a rotation, and every spawn, send, adopt and live terminal fails")
+		slog.Info("fleetd: tmux is off (--no-tmux): no /remote-control after a rotation, and every spawn, send, adopt, restart and live terminal fails")
 	} else {
 		control = func(ctx context.Context, row discover.Row) string {
 			return tmux.RemoteControl(ctx, tmux.Exec{}, "/proc", row.TerminalPID("/proc"))
@@ -624,7 +629,7 @@ func tmuxHooks(cfg config, client *registry.Client, machine string, rows func() 
 		configDir = cfg.ConfigDirs[0]
 	}
 	runner := tmuxcmd.New(tmuxcmd.Options{Core: &tmuxcmd.HTTPCore{Client: client, MachineID: machine},
-		Tmux: tmux.Exec{}, Home: homeDir(), ConfigDir: configDir, Off: cfg.NoTmux, Rows: rows})
+		Tmux: tmux.Exec{}, Home: homeDir(), ConfigDir: configDir, Off: cfg.NoTmux, Rows: rows, Ended: ended})
 	return control, runner.Run
 }
 
