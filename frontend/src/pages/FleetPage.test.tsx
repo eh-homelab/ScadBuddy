@@ -242,7 +242,7 @@ it('filters the sessions by machine, by what they are doing and by text', async 
   await user.type(search, 'cilium clusters')
   expect(rows(await sessionList()).map(heading)).toEqual(['clusters-ad'])
   await user.type(search, ' nowhere')
-  expect(screen.getByText('No session matches “cilium clusters nowhere”.')).toBeInTheDocument()
+  expect(screen.getByText('No running session matches “cilium clusters nowhere”.')).toBeInTheDocument()
 })
 
 it('takes the filters from the address', async () => {
@@ -1050,8 +1050,8 @@ it('chooses a machine\'s login, and says when fleetd moved it (#11537)', async (
   expect(within(dialog).getByRole('button', { name: 'Save' })).toBeDisabled()
   await user.click(dropdown)
   expect(option(/^ada@example.com · MaxWork …9f2cIn use here/)).toBeInTheDocument()
-  // Those the machine cannot use say why, and cannot be picked.
-  for (const no of [/^Team …b0b0At its usage limit until /, /^Old …deadDisabled in Settings/]) expect(option(no)).toHaveAttribute('aria-disabled', 'true')
+  // One the machine cannot use says why, and cannot be picked.
+  expect(option(/^Old …deadDisabled in Settings/)).toHaveAttribute('aria-disabled', 'true')
   // One that only another machine can use is left out, and counted.
   expect(screen.queryByRole('option', { name: /^CI/ })).not.toBeInTheDocument()
   // One another machine uses is shared.
@@ -1070,6 +1070,24 @@ it('chooses a machine\'s login, and says when fleetd moved it (#11537)', async (
   await vi.advanceTimersByTimeAsync(LOGINS_POLL_MS)
   expect(await within(row).findByText('Weekend …51de')).toBeInTheDocument()
   expect(within(row).queryByRole('status')).not.toBeInTheDocument()
+})
+
+it('moves a machine to a login at its usage limit, and says what follows (#11623)', async () => {
+  const { user } = renderPage(<FleetPage />)
+  const row = await machineRow(LAPTOP.hostname)
+  await within(row).findByText('Work …9f2c')
+  await user.click(within(row).getByRole('button', { name: `Login on ${LAPTOP.hostname}` }))
+  const dialog = await screen.findByRole('dialog')
+  await user.click(within(dialog).getByRole('combobox', { name: 'Login' }))
+  await user.click(screen.getByRole('option', { name: /^Team …b0b0At its usage limit until / }))
+  const note = within(dialog).getByRole('note')
+  expect(note).toHaveTextContent(/^This login is at its usage limit until .* moves to the next login that is free/)
+  await user.click(within(dialog).getByRole('switch', { name: 'Lock this machine to its login' }))
+  expect(note).toHaveTextContent(/the sessions here wait/)
+  await user.click(within(dialog).getByRole('button', { name: 'Save' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  expect(machineLoginChanges()).toEqual([{ machineId: LAPTOP.id, body: { credential_id: 'c4', locked: true } }])
+  expect(within(row).getByRole('status')).toHaveTextContent(/^Moving to Team …b0b0/)
 })
 
 it('locks a machine, says that its sessions wait at a limit, and unlocks it (#11538)', async () => {
@@ -1362,7 +1380,7 @@ it('says where the files of an archived session are, and counts the ones that ar
 
   answerPush(session, 5, 2)
   await user.click(refresh)
-  expect(await within(archived).findByText(`2 of 5 files are still only on ${LAPTOP.hostname}`)).toBeInTheDocument()
+  expect(await within(archived).findByText(`2 of 5 files are not confirmed in ScadBuddy yet, so they may be only on ${LAPTOP.hostname}`)).toBeInTheDocument()
   answerPush(session, 5, 0)
   await user.click(refresh)
   expect(await within(archived).findByText('All 5 files are in ScadBuddy')).toBeInTheDocument()
@@ -1377,6 +1395,27 @@ it('lists the ended sessions of the machine picked, and says when none is left (
   await waitFor(() => expect(within(region).queryByText('e1a7c0de')).not.toBeInTheDocument())
   await user.click(await within(region).findByRole('button', { name: `Archive session b0b5ca1e on ${BUILDER.hostname}` }))
   expect(await within(region).findByText('No ended session is left to archive.')).toBeInTheDocument()
+})
+
+it('finds an ended session by its whole id or its handle, archived or not, and leads to it (#11597)', async () => {
+  const { user } = renderPage(<FleetPage />)
+  const region = await endedRegion()
+  await within(region).findByText('e1a7c0de')
+  const search = screen.getByRole('searchbox', { name: 'Search the sessions' })
+  await user.click(search)
+  await user.paste('0ddba115-3333-4000-8000-000000000003')
+  const found = await within(region).findByRole('list', { name: 'Ended sessions that match' })
+  expect(within(found).getByRole('link', { name: 'dns-cleanup' })).toHaveAttribute('href', '/fleet/sessions/0ddba115-3333-4000-8000-000000000003')
+  expect(rows(found)).toHaveLength(1)
+  expect(within(region).queryByRole('tab')).not.toBeInTheDocument()
+  expect(screen.getByRole('link', { name: 'See the ended session that does' })).toHaveAttribute('href', '#fleet-ended')
+  await user.clear(search)
+  await user.type(search, 'E1A7C0DE')
+  expect(await within(region).findByRole('link', { name: 'label-print' })).toBeInTheDocument()
+  await user.type(search, ' nowhere')
+  expect(await within(region).findByText('No ended session matches “E1A7C0DE nowhere”.')).toBeInTheDocument()
+  await user.clear(search)
+  expect(await within(region).findByRole('tab', { name: 'Not archived' })).toBeInTheDocument()
 })
 
 it('refreshes an ended session from its row, and says there when its files are in', async () => {

@@ -119,9 +119,10 @@ func unknownMachine() error {
 // had, and an unlock ends it. The person whose token registered the machine may; every person may
 // while LoginAnySetting is on.
 //
-// A login is refused, and the lock with it, when the machine could not use it now: 409 login-disabled,
-// login-cooling-down, credential-sealed, or machine-bound (a login captured on another machine). One
-// that another machine holds is taken: both share it then (pickChosen). A choice replaces one that
+// A login is refused, and the lock with it, when the machine could not use it: 409 login-disabled,
+// credential-sealed, or machine-bound (a login captured on another machine). One at its usage limit is
+// taken (#11623): the person may know that it works again, and Claude has the last word. One that
+// another machine holds is taken: both share it then (pickChosen). A choice replaces one that
 // still waits. lock_to may name a login that is disabled or at its limit, for later, but none that is
 // bound to another machine; and a login chosen for the machine that is not in its set is 409
 // login-outside-lock. It audits fleet.choose-login, fleet.lock-machine and fleet.unlock-machine, and answers
@@ -285,7 +286,7 @@ func setLock(ctx context.Context, tx pgx.Tx, machine, hostname, principal string
 	return audit(action, fmt.Sprintf("machine %s (%s) %s", short(machine), hostname, detail))
 }
 
-// choosable is the label of the fleet login id when machine could use it now, else why it could not.
+// choosable is the label of the fleet login id when a person may choose it for machine, else why not.
 func (s *Store) choosable(ctx context.Context, tx pgx.Tx, id, machine string) (string, error) {
 	current, err := lockedLogin(ctx, tx, id)
 	if err != nil {
@@ -305,17 +306,6 @@ func (s *Store) choosable(ctx context.Context, tx pgx.Tx, id, machine string) (s
 	}
 	if current.KEKID != s.Keys.Current.ID || current.SealVersion == seal.V1 {
 		return "", httpx.WithReason(http.StatusConflict, "that login's secret does not open under the current key", credentialSealed)
-	}
-	unusable, at, err := withheld(ctx, tx, id)
-	if err != nil {
-		return "", err
-	}
-	if unusable {
-		detail := "that login's account reached its usage limit"
-		if when := iso(at); when != nil {
-			detail += ", which ends at " + *when
-		}
-		return "", httpx.WithReason(http.StatusConflict, detail, "login-cooling-down")
 	}
 	return current.label(), nil
 }
@@ -448,16 +438,17 @@ func personsSay(ctx context.Context, tx pgx.Tx, machine string) (locked bool, on
 // core takes no shared write-back to a leased row (leased-elsewhere), so of a lessee and a sharer the
 // first to refresh would sign the other out. As shared uses each one's refresh reaches the other
 // through the row. The lessee's fleetd is answered lease-stale at its next call on the lease, and
-// adopts the use it was left. A login that no machine could use now is 409 login-unusable.
+// adopts the use it was left. A login at its usage limit is given like any other (#11623). One that is
+// gone, disabled, sealed or bound to another machine by now is 409 login-unusable.
 func pickChosen(ctx context.Context, tx pgx.Tx, r *http.Request, kek *seal.KEK, id, machine string) (*row, string, error) {
 	got, err := pick(ctx, tx, `SELECT `+columns+`, secret_sealed, dek_sealed FROM ai_credentials c
-		WHERE `+usable+` AND c.id = $3 AND `+mineOnly("$4")+` FOR UPDATE`, kek.ID, seal.V1, id, machine)
+		WHERE `+opens+` AND c.id = $3 AND `+mineOnly("$4")+` FOR UPDATE`, kek.ID, seal.V1, id, machine)
 	if err != nil {
 		return nil, "", err
 	}
 	if got == nil {
 		return nil, "", httpx.WithReason(http.StatusConflict,
-			"the login a person chose is gone, disabled, at its usage limit, or bound to another machine", "login-unusable")
+			"the login a person chose is gone, disabled, or bound to another machine", "login-unusable")
 	}
 	// A second statement, for a fresh snapshot once the row is locked (adopt says why).
 	var (

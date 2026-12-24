@@ -991,6 +991,27 @@ describe('TemplatePrintsPage (#310): a template’s Prints tab', () => {
     )
   })
 
+  it('says it of a library file’s prints too (#11567)', async () => {
+    addLanRecord({
+      id: 9,
+      printer_id: LAN_PRINTER.id,
+      printer_name: LAN_PRINTER.name,
+      subtask_name: 'cube',
+      started_at: '2026-11-11T13:00:00Z',
+      state: 'linked',
+      linked_library_file_id: 1_000_000_503,
+      matched_by: 'import',
+      source: 'printer',
+      suggested: [],
+    })
+    render('/history?file=1000000503')
+    const note = await screen.findByTestId('lan-prints-note')
+    expect(within(note).getByRole('link', { name: 'See them in Activity' })).toHaveAttribute(
+      'href',
+      '/activity?kind=print_auto_import&subject=library%3A1000000503&from=now-5y',
+    )
+  })
+
   it('says nothing of LAN-only printers when none of its prints is from one (#6041)', async () => {
     const asked: (string | null)[] = []
     server.use(

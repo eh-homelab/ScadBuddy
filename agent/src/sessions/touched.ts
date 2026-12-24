@@ -682,7 +682,11 @@ export const EXTRACTORS: Readonly<Record<string, Extractor>> = {
   // archive); a dismiss changes only that record.
   dismiss_lan_auto_import: () => [],
   // #6041: the model gets the print (it is in Activity under the model, not on its Prints tab).
-  link_lan_auto_import: (input) => {
+  // #11567: or a file of ScadBuddy's own library does, or a new model is made with it.
+  link_lan_auto_import: (input, result) => {
+    if (input.new_model !== undefined) return field(result, 'state') === 'linked' ? modelCreated(result) : []
+    const file = bambuddyId(input.library_file_id)
+    if (file) return [{ type: libraryFileType(file), id: file, action: 'modified' }]
     const slug = str(input.slug)
     return slug ? [{ type: 'model', id: slug, action: 'modified', model: slug }] : []
   },
