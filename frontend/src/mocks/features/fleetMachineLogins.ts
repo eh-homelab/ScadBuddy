@@ -73,6 +73,12 @@ export function refuseMachineLogins() {
   machines = machines.map((known) => ({ ...known, allowed: false }))
 }
 
+/** Every login was captured on the builder, so the laptop can use none. */
+export function captureLoginsOnBuilder() {
+  logins = logins.map((known) => ({ ...known, only_machine_id: BUILDER.id }))
+  machines = machines.map((known) => (known.machine_id === LAPTOP.id ? { ...known, holds: [] } : known))
+}
+
 export function limitLogin(id: string) {
   logins = logins.map((known) => (known.id === id ? { ...known, state: 'cooling_down', recovers_at: inTwoHours() } : known))
 }

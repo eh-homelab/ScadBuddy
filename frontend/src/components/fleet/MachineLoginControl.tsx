@@ -191,7 +191,7 @@ export function MachineLoginControl({ machine, logins, onChanged }: { machine: M
             )}
             {elsewhere > 0 && (
               <p className="text-xs text-muted-foreground">
-                {elsewhere === 1 ? 'One more login was' : `${elsewhere} more logins were`} captured on other machines, and only those machines can use {elsewhere === 1 ? 'it' : 'them'}.
+                {own.length === 0 ? (elsewhere === 1 ? 'Its one login was' : `Its ${elsewhere} logins were`) : elsewhere === 1 ? 'One more login was' : `${elsewhere} more logins were`} captured on other machines, and only those machines can use {elsewhere === 1 ? 'it' : 'them'}.
               </p>
             )}
             {move && sharedWith.length > 0 && (

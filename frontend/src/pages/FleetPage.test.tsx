@@ -7,7 +7,7 @@ import type { FleetRotation, FleetSession } from '../api/fleet'
 import { sendFleetText, spawnFleetSession } from '../api/fleetTmux'
 import { BUILDER, FLEET_ROTATIONS, FLEET_SESSIONS, LAPTOP, failNextContinue, reset as resetFleet, setFleetAbsent, setFleetRotations, setFleetSessions, setRotationsAbsent } from '../mocks/features/fleet'
 import { answerPush, endFleetSession, endedSession, latePush, refuseEndedSessions, runAgain } from '../mocks/features/fleetArchive'
-import { limitLogin, machineLoginChanges, ranLoginChoice, refuseMachineLogins, setMachineLoginsAbsent } from '../mocks/features/fleetMachineLogins'
+import { captureLoginsOnBuilder, limitLogin, machineLoginChanges, ranLoginChoice, refuseMachineLogins, setMachineLoginsAbsent } from '../mocks/features/fleetMachineLogins'
 import { ranFleetRescan, refuseFleetRescans } from '../mocks/features/fleetRescans'
 import { addShell, shellAsks } from '../mocks/features/fleetShells'
 import { addIdleMachine, addKnownDir, paneLater, putInTmux, ranTmuxCommand, refuseTmux, setFleetTmux, tmuxCommands } from '../mocks/features/fleetTmux'
@@ -1164,6 +1164,17 @@ it('changes no login of another person\'s machine (#11537)', async () => {
   expect(within(dialog).getByRole('note')).toHaveTextContent(/Let anyone choose any fleet machine's login/)
   expect(within(dialog).getByRole('combobox', { name: 'Login' })).toBeDisabled()
   expect(within(dialog).getByRole('switch')).toBeDisabled()
+})
+
+it('says that a machine has no login it can use, and where the pool\'s are (#11580)', async () => {
+  captureLoginsOnBuilder()
+  const { user } = renderPage(<FleetPage />)
+  const row = await machineRow(LAPTOP.hostname)
+  await user.click(await within(row).findByRole('button', { name: `Login on ${LAPTOP.hostname}` }))
+  const dialog = await screen.findByRole('dialog')
+  expect(within(dialog).getByText(/^The fleet has no login that this machine can use yet\. Add one in Settings/)).toBeInTheDocument()
+  expect(within(dialog).getByText('Its 6 logins were captured on other machines, and only those machines can use them.')).toBeInTheDocument()
+  expect(within(dialog).queryByRole('combobox', { name: 'Login' })).not.toBeInTheDocument()
 })
 
 it('shows no login control where core serves none (#11537)', async () => {
