@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -343,6 +344,8 @@ type sending struct {
 	c     *cast
 	ended chan End
 	done  chan struct{}
+	// refused counts the asks to end the shell because core takes its recording no more.
+	refused atomic.Int32
 }
 
 func newSending(t *testing.T, limit int) *sending {
@@ -353,7 +356,7 @@ func newSending(t *testing.T, limit int) *sending {
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
 		defer close(s.done)
-		send(ctx, s.core, s.c, clock{k.now, k.after}, s.ended, func() {}, func() []byte { return []byte("\x1bcSCREEN") })
+		send(ctx, s.core, s.c, clock{k.now, k.after}, s.ended, func() {}, func() { s.refused.Add(1) }, func() []byte { return []byte("\x1bcSCREEN") })
 	}()
 	t.Cleanup(func() { cancel(); <-s.done })
 	return s
@@ -482,7 +485,7 @@ func TestTheEndIsSentWithTheRestAndNotForever(t *testing.T) {
 	}
 }
 
-func TestARefusalForGoodStopsTheRecordingOnly(t *testing.T) {
+func TestARefusalForGoodAsksForTheShellsEnd(t *testing.T) {
 	s := newSending(t, bufferMax)
 	s.core.set(func() { s.core.down = &registry.ProblemError{Status: 404, Reason: "unknown-shell"} })
 	deadline := time.Now().Add(wait)
@@ -502,6 +505,20 @@ func TestARefusalForGoodStopsTheRecordingOnly(t *testing.T) {
 	if n, _, _ := s.c.waiting(); n != 0 {
 		t.Errorf("%d bytes wait for a core that refused them", n)
 	}
+	if n := s.refused.Load(); n != 1 {
+		t.Errorf("asked %d times for the shell's end, want 1", n)
+	}
+}
+
+// A shell whose recording core takes no more, as one deleted while the machine slept, could be
+// neither read nor stopped: it ends.
+func TestAShellWhoseRecordingIsRefusedEnds(t *testing.T) {
+	core := newFakeCore(Spec{Command: "echo up; sleep 1000"})
+	r := run(t, core)
+	core.until(t, "the output", func(e []event) bool { return strings.Contains(joined(e, "o"), "up") })
+	core.set(func() { core.down = &registry.ProblemError{Status: 404, Reason: "unknown-shell"} })
+	_, _ = r.person.WriteString("x")
+	r.ended(t)
 }
 
 func TestARuneCutByAReadIsWhole(t *testing.T) {
