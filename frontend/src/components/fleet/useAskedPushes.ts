@@ -16,9 +16,12 @@ export function useAskedPushes(sessionId: string, bulk?: Readonly<Record<string,
   const [pushes, setPushes] = useState<Readonly<Record<string, ArchivePush | null>>>({})
   const taken = useRef(bulk)
   useEffect(() => {
-    if (bulk === taken.current) return
+    const before = taken.current
+    if (bulk === before) return
     taken.current = bulk
-    setPushes((asked) => ({ ...asked, ...bulk }))
+    // Only what is new: the row may have read a later answer for the session's other machine.
+    const fresh = Object.entries(bulk ?? {}).filter(([machine, push]) => push !== before?.[machine])
+    setPushes((asked) => ({ ...asked, ...Object.fromEntries(fresh) }))
   }, [bulk])
   // Each answer, a failed one too, sets the next timer.
   const [reads, setReads] = useState(0)

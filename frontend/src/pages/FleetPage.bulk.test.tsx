@@ -132,6 +132,20 @@ it('keeps ticked only the sessions an action failed on, and says why', async () 
   expect(within(bar()).getByText('Failed 1, the session still runs on that machine: end it first: label-print')).toBeInTheDocument()
 })
 
+it('unticks a row that left its list, so that no filter counts it as hidden', async () => {
+  const { user } = await open()
+  await user.click(tick(LABEL_PRINT, true))
+  await user.click(tick(CILIUM))
+  await user.click(screen.getByRole('button', { name: `Archive session ${LABEL_PRINT} on ${LAPTOP.hostname}` }))
+  expect(await within(bar()).findByText('1 selected')).toBeInTheDocument()
+  setFleetSessions(FLEET_SESSIONS.slice(1))
+  await user.click(screen.getByRole('button', { name: 'Reload list' }))
+  await waitFor(() => expect(screen.queryByRole('region', { name: 'Actions on the selected sessions' })).not.toBeInTheDocument())
+  await user.click(within(screen.getByRole('group', { name: 'Show the sessions of' })).getByRole('button', { name: /^builder-01 / }))
+  await waitFor(() => expect(screen.queryByRole('checkbox', { name: 'Select session 9a8b7c6d' })).not.toBeInTheDocument())
+  expect(screen.queryByRole('region', { name: 'Actions on the selected sessions' })).not.toBeInTheDocument()
+})
+
 it('refreshes each ticked session from each of its machines, and its row says where its files are', async () => {
   const { user, sent } = await open('/refresh')
   await user.click(tick(BOTH))
