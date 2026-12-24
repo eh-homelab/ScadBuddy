@@ -1273,8 +1273,9 @@ signed in themselves. Core runs none: the page types a picked one into the shell
 
 - `GET /api/v1/fleet/snippets` lists them, the most used first. `POST` writes one, and `PUT` and
   `DELETE …/snippets/{snippet_id}` change and delete it (404 `unknown-snippet`): `{name, command,
-  note?, run_now?}`. `run_now` is true unless given; false means that a pick only fills it in. Two
-  of one person's names never differ only in case (409 `snippet-name`), and a person keeps at most
+  note?, run_now?}`. `run_now` is true unless given; false means that a pick only fills it in,
+  which is refused for a command of several lines (422): the page cannot fill one in. Two of one
+  person's names never differ only in case (409 `snippet-name`), and a person keeps at most
   `snippetsMax` (409 `too-many-snippets`).
 - `POST …/snippets/{snippet_id}/used {ran?}` counts a pick, `ran` false when it was only filled in.
 

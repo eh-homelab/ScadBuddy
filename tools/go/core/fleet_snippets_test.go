@@ -34,8 +34,8 @@ func TestSnippetsAreTheirOwnersAlone(t *testing.T) {
 	id := made.body["id"].(string)
 	expect(t, do("POST", "", l.cookie, object("name", "pods", "command", "x")).body["reason"], "snippet-name")
 	expect(t, do("POST", "", other, object("name", "Pods", "command", "x")).status, 200)
-	logs := do("POST", "", l.cookie, object("name", "Logs", "command", "tail -f a\ntail -f b", "note", "both", "run_now", false))
-	expect(t, []any{logs.status, logs.body["run_now"], logs.body["note"]}, []any{200, false, "both"})
+	logs := do("POST", "", l.cookie, object("name", "Logs", "command", "tail -f ", "note", "a file", "run_now", false))
+	expect(t, []any{logs.status, logs.body["run_now"], logs.body["note"]}, []any{200, false, "a file"})
 	expect(t, names(l.cookie), "Logs,Pods")
 
 	// The most used first.
@@ -80,13 +80,15 @@ func TestSnippetsAreCheckedAndBounded(t *testing.T) {
 		"a code in a note":  {"name", "n", "command", "x", "note", "\x07"},
 		"an unknown field":  {"name", "n", "command", "x", "owner", "me"},
 		"run_now is no yes": {"name", "n", "command", "x", "run_now", "yes"},
+		"lines to fill in":  {"name", "n", "command", "a\nb", "run_now", false},
 	} {
 		if got := post(pairs...); got.status != 422 {
 			t.Errorf("%s: %d %s", name, got.status, got.raw)
 		}
 	}
 	expect(t, l.do("GET", snippetsPath, "", bearer(l.token)).status == 200, false)
-	for i := range 3 {
+	expect(t, post("name", "lines that run", "command", "a\nb").status, 200)
+	for i := range 2 {
 		expect(t, post("name", fmt.Sprint("s", i), "command", "x").status, 200)
 	}
 	l.sql(`INSERT INTO fleet_snippets (id, owner, name, command) SELECT gen_random_uuid(), $1, 'many ' || n, 'x' FROM generate_series(4, 500) n`, alice)

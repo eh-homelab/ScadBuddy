@@ -84,7 +84,7 @@ describe('the library', () => {
   })
 
   it('changes one, and says when the name is taken', async () => {
-    addSnippet({ name: 'Logs' })
+    addSnippet({ name: 'Logs', uses: 3 })
     addSnippet({ name: 'Pods' })
     const user = await open()
     await user.click(await screen.findByRole('button', { name: 'Change Pods' }))
@@ -96,6 +96,8 @@ describe('the library', () => {
     await user.type(screen.getByLabelText('Name'), ' of the pods')
     await user.click(screen.getByRole('button', { name: 'Save' }))
     expect(await screen.findByText('logs of the pods')).toBeInTheDocument()
+    // The most used stays first.
+    expect(rows()[0]).toHaveTextContent('Logs')
     expect(row('logs of the pods').getByRole('button', { name: 'Fill in' })).toBeInTheDocument()
   })
 

@@ -81,7 +81,10 @@ export function SnippetLibrary({
   }
 
   const saved = (snippet: FleetSnippet) => {
-    setSnippets((was) => [snippet, ...(was ?? []).filter((each) => each.id !== snippet.id)])
+    // In core's order: the most used first, then by name.
+    setSnippets((was) =>
+      [snippet, ...(was ?? []).filter((each) => each.id !== snippet.id)].sort((a, b) => b.uses - a.uses || a.name.toLowerCase().localeCompare(b.name.toLowerCase())),
+    )
     setEditing(undefined)
     setError(undefined)
   }
