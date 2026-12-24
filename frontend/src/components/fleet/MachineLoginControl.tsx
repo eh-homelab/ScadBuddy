@@ -1,9 +1,9 @@
 import { useId, useState } from 'react'
 import { LockIcon, UserRoundCogIcon } from 'lucide-react'
 import { USER_ONLY } from '../../agent/dom'
-import { setMachineLogin, type MachineLogin, type MachineLogins } from '../../api/fleetMachineLogins'
+import { setMachineLogin, type MachineLogin, type MachineLogins, type PoolLogin } from '../../api/fleetMachineLogins'
 import { formatFullTime, timeAgo } from '../../lib/format'
-import { choiceProblem, isElsewhere, limitNote, lockSet, loginsInUse, loginText, otherUsers, sameSet, whyNot } from './machineLogin'
+import { accountText, choiceProblem, headingText, isElsewhere, limitNote, lockSet, loginsInUse, loginText, otherUsers, sameSet, whyNot } from './machineLogin'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -33,7 +33,17 @@ export function MachineLoginStatus({ machine, logins }: { machine: MachineLogin;
             'Uses no login of the pool'
           ) : (
             <>
-              Uses <span className="text-foreground">{inUse.map(loginText).join(', ')}</span>
+              Uses{' '}
+              {inUse.map((login, at) => {
+                const account = login && accountText(login)
+                return (
+                  <span key={login?.id ?? 'removed'}>
+                    {at > 0 && ', '}
+                    <span className="text-foreground">{loginText(login)}</span>
+                    {account && <span className="break-all"> ({account})</span>}
+                  </span>
+                )
+              })}
             </>
           )}
         </span>
@@ -52,6 +62,17 @@ export function MachineLoginStatus({ machine, logins }: { machine: MachineLogin;
       {problem && <p className="text-warn">{problem}</p>}
       {limit && <p className="text-warn">{limit}</p>}
     </div>
+  )
+}
+
+/** A login in the dialog's lists: whose account it is (#11585), its name in the pool, and what stands in its way. */
+function LoginLabel({ login, notes }: { login: PoolLogin; notes?: string }) {
+  return (
+    <>
+      <span className="break-words">{headingText(login)}</span>
+      {login.email && <span className="text-xs text-muted-foreground">{loginText(login)}</span>}
+      {notes && <span className="text-xs text-muted-foreground">{notes}</span>}
+    </>
   )
 }
 
@@ -84,6 +105,7 @@ export function MachineLoginControl({ machine, logins, onChanged }: { machine: M
   const sharedWith = picked ? otherUsers(picked, machine, logins.machines) : []
   // The logins this machine may ever use, and those of them it could still rotate to.
   const own = logins.logins.filter((login) => !isElsewhere(login, machine))
+  const current = logins.logins.find((login) => login.id === picked)
   const elsewhere = logins.logins.length - own.length
   const others = own.filter((login) => !on.includes(login.id))
   const dirs = [...new Set(machine.holds.map((hold) => hold.config_dir))]
@@ -149,7 +171,7 @@ export function MachineLoginControl({ machine, logins, onChanged }: { machine: M
             ) : (
               <Select value={picked} onValueChange={setPicked} disabled={busy || !machine.allowed}>
                 <SelectTrigger aria-label="Login" className="w-full min-w-0">
-                  <SelectValue placeholder="Choose a login">{picked && loginText(logins.logins.find((login) => login.id === picked))}</SelectValue>
+                  <SelectValue placeholder="Choose a login">{current ? headingText(current) : picked && loginText(undefined)}</SelectValue>
                 </SelectTrigger>
                 <SelectContent position="popper" className="max-w-(--radix-select-trigger-width)">
                   {own.map((login) => {
@@ -157,10 +179,9 @@ export function MachineLoginControl({ machine, logins, onChanged }: { machine: M
                     const users = otherUsers(login.id, machine, logins.machines)
                     const notes = [held.includes(login.id) && 'In use here', no, !no && users.length > 0 && `Also used by ${users.join(', ')}`].filter(Boolean)
                     return (
-                      <SelectItem key={login.id} value={login.id} textValue={loginText(login)} disabled={no !== null && login.id !== standing}>
+                      <SelectItem key={login.id} value={login.id} textValue={headingText(login)} disabled={no !== null && login.id !== standing}>
                         <span className="grid min-w-0 gap-0.5 whitespace-normal">
-                          <span className="break-words">{loginText(login)}</span>
-                          {notes.length > 0 && <span className="text-xs text-muted-foreground">{notes.join('. ')}</span>}
+                          <LoginLabel login={login} notes={notes.join('. ')} />
                         </span>
                       </SelectItem>
                     )
@@ -207,8 +228,7 @@ export function MachineLoginControl({ machine, logins, onChanged }: { machine: M
                           className="mt-0.5"
                         />
                         <Label htmlFor={item} className="grid min-w-0 gap-0.5 font-normal">
-                          <span className="break-words">{loginText(login)}</span>
-                          {note && <span className="text-xs text-muted-foreground">{note}</span>}
+                          <LoginLabel login={login} notes={note ?? undefined} />
                         </Label>
                       </div>
                     )

@@ -13,6 +13,8 @@ export interface PoolLogin {
   name: string | null
   kind: string
   last4: string
+  email: string | null
+  /** `max`, `team`, … */
   subscription_type: string | null
   /** `cooling_down`: its account reached a usage limit, until `recovers_at`. `sealed`: its secret does not open. */
   state: 'ready' | 'cooling_down' | 'disabled' | 'sealed' | string

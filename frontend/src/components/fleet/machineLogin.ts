@@ -7,6 +7,15 @@ import { formatLocalTime } from '../../lib/format'
 export const loginText = (login: PoolLogin | undefined) =>
   login ? [login.name ?? 'Unnamed login', login.last4 && `…${login.last4}`].filter(Boolean).join(' ') : 'A removed login'
 
+/** "Max", "Team": the plan of the login's account (#11585), or null when ScadBuddy does not know it. */
+const planText = (login: PoolLogin) => (login.subscription_type ? login.subscription_type.charAt(0).toUpperCase() + login.subscription_type.slice(1) : null)
+
+/** Whose account a login is: "ada@example.com · Max", or null when ScadBuddy knows neither. */
+export const accountText = (login: PoolLogin) => [login.email, planText(login)].filter(Boolean).join(' · ') || null
+
+/** A login as a list leads with it: its email, or its pool name without one, and its plan. */
+export const headingText = (login: PoolLogin) => [login.email ?? loginText(login), planText(login)].filter(Boolean).join(' · ')
+
 /** The logins the machine's config dirs use now, each once. */
 export function loginsInUse(machine: MachineLogin, logins: readonly PoolLogin[]): (PoolLogin | undefined)[] {
   return [...new Set(machine.holds.map((hold) => hold.credential_id))].map((id) => logins.find((login) => login.id === id))

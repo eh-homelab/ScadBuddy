@@ -903,8 +903,8 @@ with it is not set: 404 `unknown-credential`, 409 `login-disabled`, `login-cooli
 `fleet.choose-login`, `fleet.lock-machine` and `fleet.unlock-machine`. `GET
 /api/v1/fleet/machine-logins` (class `person`) answers `{machines, logins}`: each machine's `allowed`,
 `locked`, `lock_to`, last `choice` and what each config dir `holds`, and the pool's fleet logins with their
-`state` (`ready`, `cooling_down`, `disabled`, `sealed`), `recovers_at` and `only_machine_id`, never a
-secret or an email.
+`state` (`ready`, `cooling_down`, `disabled`, `sealed`), `recovers_at`, `only_machine_id`,
+`email` and `subscription_type` (#11585; the agent's credential list answers both too), never a secret.
 
 **A set** (#11548, migration `20261224T1540Z_fleet_machine_login_sets.sql`): `lock_to` names the logins
 that a locked machine still rotates among, at most 100. With none (`[]`) no rotation moves it. A request
