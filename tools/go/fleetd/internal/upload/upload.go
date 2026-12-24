@@ -1224,7 +1224,9 @@ func (u *Uploader) pause(ctx context.Context, d time.Duration) error {
 		if err := u.sleep(ctx, min(left, newsEvery)); err != nil {
 			return err
 		}
-		u.news(ctx)
+		if u.news(ctx); u.stopped != nil {
+			return nil // the pass ends after the write that waits here, one at most
+		}
 	}
 }
 
