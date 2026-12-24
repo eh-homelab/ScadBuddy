@@ -33,6 +33,13 @@ dialog, and its 3MF offers the slicer one extruder, with no nozzle plan. A model
 refused before it is recorded, and the check says so in `PrintCheck.start_refusal`, apart
 from `errors`, so the background slice still runs.
 
+`PrintCheck.start_errors` (#11630) names the `errors` that hold only the start: a tray with an
+unknown spool, a chosen spool that no tray holds, and a rack position chosen by hand that does
+not fit (`bambuddy/print_run.py` `StartOnly`). The dialog slices while they stand
+(`frontend/src/lib/sliceHold.ts` `sliceErrors`), and holds Print for every one of `errors`. The
+slice summary says why no slice of the choices on screen runs (`sliceHoldOf`), and its button
+reads the check again while something holds the slice.
+
 The dialog holds one source at a time (`frontend/src/components/PrintPicker.tsx`
 `PrintPicker` mounts `PrintPickerFor` by the source's key), and a request settles for its
 own source before it is sent (`frontend/src/lib/useDebounced.ts` `useDebouncedFor`, used by

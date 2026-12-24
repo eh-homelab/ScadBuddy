@@ -83,6 +83,7 @@ import {
 import { useAsync } from '../lib/useAsync'
 import { CarryBox, useFilamentPlan } from '../lib/useFilamentPlan'
 import { usePrintCheck } from '../lib/usePrintCheck'
+import { sliceErrors, sliceHoldOf } from '../lib/sliceHold'
 import { usePreviewSlice } from '../lib/usePreviewSlice'
 import { type PrintRoute, routeDescription, unansweredAdvice } from '../lib/printRoute'
 import { sliceWaitsForRepair } from '../lib/sliceRepairWait'
@@ -1707,9 +1708,11 @@ function PrintPickerFor({
   }, [processParts, comparedParts, inexact, seededParts, dropProcessValues, keepEqual])
   /**
    * #2169 — the choices on screen, sliced in the background once the check finds nothing
-   * the run would refuse. A run of the same choices queues that slice.
+   * the slice would refuse. What only holds the start of a print, such as a spool to load
+   * first, holds Print and not the slice (#11630). A run of the same choices queues that slice.
    */
-  const sliceable = check.current && check.verdict !== null && (check.verdict.errors ?? []).length === 0
+  const sliceStops = sliceErrors(check.verdict)
+  const sliceable = check.current && check.verdict !== null && sliceStops.length === 0
   /**
    * #2169, #3652 — the plate the docked pane shows: the last one ticked or unticked, else
    * the first that prints.
@@ -1726,6 +1729,19 @@ function PrintPickerFor({
   const previewRequest =
     checkRequest && previewPlate !== single ? withPlate(checkRequest, previewPlate) : checkRequest
   const previewSlice = usePreviewSlice(source, sliceable && !sliced ? previewRequest : null)
+  /** #11630 — why no slice of the choices on screen runs, said in the slice summary. */
+  const sliceHold = sliced
+    ? null
+    : sliceHoldOf({
+        ready: choices !== null,
+        filamentError: filamentError ?? null,
+        noPlate,
+        bedChosen: printChoices !== null,
+        checkFailed: check.error !== undefined,
+        checkCurrent: check.current,
+        errors: sliceStops,
+        settling: previewSlice.settling,
+      })
   // #2703 — the slicer groups filaments itself, so once a slice of these choices for the
   // plate being printed has landed, its sides are the ones shown.
   // Memoised: `asSliced` builds a new plan on every call, and the effect below stores it,
@@ -3651,6 +3667,9 @@ function PrintPickerFor({
                 sliceWarnings={previewSlice.warnings}
                 onReslice={sliced ? null : previewSlice.reslice}
                 canReslice={previewSlice.canReslice}
+                hold={sliceHold}
+                onRecheck={check.request === null ? null : check.reload}
+                rechecking={check.reading}
                 reslicing={previewSlice.reslicing}
                 repairs={sliceWaitsForRepair({
                   repairs: repairChoice === true,

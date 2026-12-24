@@ -14,6 +14,7 @@ follow each answer; a call to Bambuddy fails the test, naming it."""
 from __future__ import annotations
 
 import time
+import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -42,9 +43,11 @@ from scadbuddy.filament.models import (
     HeldTray,
     SbSpools,
     Spool,
+    SpoolCreate,
     SpoolEventAdd,
     SpoolPresetCreate,
 )
+from scadbuddy.filament.unknown_tray_rows import PoolUnknownTrays, UnknownSpoolRef
 from scadbuddy.print_library.ids import is_native_id
 from scadbuddy.printers.models import LanLink, PrinterCreate
 from scadbuddy.render.bambu3mf import PlateParts, write_plates_3mf
@@ -450,6 +453,53 @@ def test_an_h3c_slices_with_its_own_presets_and_starts_no_print(
     started = native_app.post(f"/api/v1/print/outputs/{output}/run", json=body, headers=press())
     assert started.status_code == 422, started.text
     assert started.json()["detail"] == refusal
+
+
+def test_a_check_that_refuses_only_the_start_leaves_the_slice(
+    native_app: TestClient,
+    model: str,
+    fake_lan: FakeLan,
+    slicer: FakeSlicer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#11630: an unknown spool in a tray and a chosen spool no tray holds stop a print, not
+    its slice. The check lists both in ``start_errors``, judges the rest of the choices, and
+    the background slice of the same request runs. A refusal of the choices is no start
+    error."""
+    row = lan_row(native_app, fake_lan, model="H3C")
+    unknown = UnknownSpoolRef(id=uuid.UUID(int=7143), slot="A2")
+
+    async def one_tray(self: PoolUnknownTrays, printer_id: str) -> list[UnknownSpoolRef]:
+        return [unknown]
+
+    monkeypatch.setattr(PoolUnknownTrays, "blocking", one_tray)
+    filament: Filament = app_state(native_app).components.get(FILAMENT)
+    held = held_spool(native_app)
+    shelf = filament.spools.create(
+        SpoolCreate(material_id=held.material_id, rgba="#101010FF", colour_name="Black"),
+        actor="test",
+    )
+    output = make_output(native_app, model)
+    filaments = native_app.get(f"/api/v1/print/outputs/{output}/filaments", params={"printer": row})
+    body = run_body(row, filaments.json())
+    slots = [{**slot, "spool_id": shelf.number} for slot in body["filament_plan"]["slots"]]
+    body["filament_plan"] = {"slots": slots, "force_colour_match": False, "ids": "sb"}
+    url = f"/api/v1/print/outputs/{output}/check"
+
+    checked = native_app.post(url, json=body)
+
+    assert checked.status_code == 200, checked.text
+    said = checked.json()
+    assert len(said["errors"]) == 2, said["errors"]
+    assert "A2" in said["errors"][0] and f"S-{shelf.number}" in said["errors"][1]
+    assert said["start_errors"] == said["errors"]
+    assert [tray["id"] for tray in said["unknown_trays"]] == [str(unknown.id)]
+    _preview(native_app, output, body)
+
+    choices = {**body["choices"], "process_name": "No Such Process @BBL H3C"}
+    refused = native_app.post(url, json={**body, "choices": choices}).json()
+    assert refused["start_errors"] == [said["errors"][0]]
+    assert len(refused["errors"]) == 2 and "No Such Process" in refused["errors"][1]
 
 
 def test_an_h3cs_check_judges_the_hotend_each_slot_feeds(
