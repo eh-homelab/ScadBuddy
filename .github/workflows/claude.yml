@@ -174,3 +174,16 @@ jobs:
             - Only the script font family "Lobster Two" exists in the image; there is no family called "Lobster".
             - CI runs on GitHub-hosted ubuntu-latest on purpose. This repo is public and the eh-homelab self-hosted pools are on the homelab LAN, so never move a job onto clusters-runner*.
             - Every GitHub Actions run: block is bash -e, so a no-match grep aborts the step. Any grep in a change gate needs || true.'
+
+      # The action says only that the run failed, never on what. A usage limit is named here, and
+      # only when it is the agent's whole message, so that a person sees it and the fleet's login
+      # rotator finds the run by this error (#8013). Inline, not a script of the checkout: the agent
+      # may have edited that.
+      - name: Report a usage limit
+        if: failure() && steps.claude.outputs.execution_file != ''
+        env:
+          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+        run: |
+          jq -r '[.[] | select(.type == "result")] | last | select(.is_error == true) | .result // "" | strings
+            | select(test("^You[\u0027\u2019]ve hit your [A-Za-z0-9 -]{0,30}limit( [^ ] resets [A-Za-z0-9,:/_+ -]{1,40}[(][A-Za-z0-9/_+-]{1,40}[)])?$"))
+            | "::error::Claude did not finish: " + .' "$EXECUTION_FILE" || true

@@ -81,5 +81,20 @@ check 'a failed agent step with no log is labelled and fails' '1:yes:no' "$(run 
 check 'a cancelled agent step is labelled and fails' \
   '1:yes:no' "$(run "$(execution_file false 0)" cancelled)"
 
+# --- a usage limit is named, and nothing else the agent said ----------------
+
+# reported <is_error> <result> -> the errors that quote the agent
+reported() {
+  jq -n --argjson e "$1" --arg r "$2" '[{type: "result", is_error: $e, result: $r}]' > "$work/exec-limit.json"
+  run "$work/exec-limit.json" failure > /dev/null
+  grep '^::error::Intake did not complete: ' "$work/stdout" || true
+}
+
+limit="You've hit your 5-hour limit · resets 8:20pm (UTC)"
+check 'a usage limit is named' "::error::Intake did not complete: $limit" "$(reported true "$limit")"
+check 'another failure is not quoted' '' "$(reported true "$limit is what the issue says")"
+check 'a second line is not quoted' '' "$(reported true "$limit"$'\n::warning::more')"
+check 'a finished run is not quoted' '' "$(reported false "$limit")"
+
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
