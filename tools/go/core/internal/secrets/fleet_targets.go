@@ -537,7 +537,8 @@ func (s *Store) putTarget(r *http.Request, c auth.Caller) (any, error) {
 }
 
 // resumeTarget is a person's word that the rotator may write a target again after it stopped:
-// the App lost its repository, or someone else wrote the secret. The worker then sets the secret
+// the App lost its repository (which the App's having it again ends too, see installation), or
+// someone else wrote the secret. The worker then sets the secret
 // anew, over what is there: the recorded updated_at goes, so that value is not taken for a new
 // write by someone else.
 func (s *Store) resumeTarget(r *http.Request, c auth.Caller) (any, error) {

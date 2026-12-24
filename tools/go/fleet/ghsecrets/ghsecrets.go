@@ -252,6 +252,30 @@ func (w *Writer) Set(ctx context.Context, t Target, value []byte) error {
 // ErrNotFound is the answer for a secret (or a target) that does not exist.
 var ErrNotFound = errors.New("ghsecrets: not found")
 
+// ErrNotInstalled says that GitHub gave no installation token for the target: the App was
+// uninstalled or suspended, or its installation lacks the repository or the permission.
+var ErrNotInstalled = errors.New("ghsecrets: the App's installation does not cover the target")
+
+// statusError is an answer GitHub refused with.
+type statusError struct {
+	status int
+	msg    string
+}
+
+func (e *statusError) Error() string { return e.msg }
+
+// notInstalled is err, as ErrNotInstalled too when a refused token request says so: 404 (no such
+// installation), 422 (a repository or a permission the installation lacks), or 403 for a suspended
+// one. Any other 403 is GitHub's rate limit.
+func notInstalled(err error) error {
+	var refused *statusError
+	if errors.As(err, &refused) && (refused.status == http.StatusNotFound || refused.status == http.StatusUnprocessableEntity ||
+		refused.status == http.StatusForbidden && strings.Contains(strings.ToLower(refused.msg), "suspended")) {
+		return errors.Join(ErrNotInstalled, err)
+	}
+	return err
+}
+
 // UpdatedAt reads when the target's secret was last written. A secret that does not exist
 // is ErrNotFound.
 func (w *Writer) UpdatedAt(ctx context.Context, t Target) (time.Time, error) {
@@ -300,7 +324,7 @@ func (w *Writer) installationToken(ctx context.Context, t Target, level string) 
 	}
 	path := "/app/installations/" + strconv.FormatInt(w.cfg.InstallationID, 10) + "/access_tokens"
 	if err := w.do(ctx, jwt, http.MethodPost, path, body, &answer, http.StatusCreated); err != nil {
-		return "", err
+		return "", notInstalled(err)
 	}
 	if answer.Token == "" {
 		return "", errors.New("ghsecrets: GitHub's token answer has no token")
@@ -407,7 +431,7 @@ func (w *Writer) do(ctx context.Context, bearer, method, path string, in, out an
 		}
 		msg = msg[:i]
 	}
-	err = fmt.Errorf("ghsecrets: %s %s: GitHub answered %d %q", method, path, resp.StatusCode, msg)
+	err = &statusError{resp.StatusCode, fmt.Sprintf("ghsecrets: %s %s: GitHub answered %d %q", method, path, resp.StatusCode, msg)}
 	if resp.StatusCode == http.StatusNotFound {
 		return errors.Join(ErrNotFound, err)
 	}

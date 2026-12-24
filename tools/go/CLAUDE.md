@@ -54,10 +54,11 @@ CI sets `SCADBUDDY_TEST_POSTGRES_REQUIRED`). The Go toolchain is pinned in these
   `…/crud/fleet/` routes and a `Bus` over the API's fleet change stream, with the `fleet`
   credential; it imports nothing from `core/`), `ghsecrets` (the "ScadBuddy Fleet" GitHub
   App's Actions secret writer, #8012: a token scoped to each write, a sealed-box `PUT`, and
-  the secret's `updated_at`; no route calls it yet, and it imports nothing else from this
-  repo, so fleetd can reuse it), `ghwebhook` (the App's webhook receiver at
+  the secret's `updated_at`; it imports nothing else from this
+  repo, so fleetd can reuse it), `ghrotate` (the GitHub secret worker, #8194: the same binary as
+  its own process, chosen by `FLEETCHAT_ROTATOR_TOKEN_FILE`, the only holder of the App's key), `ghwebhook` (the App's webhook receiver at
   `/github/webhook`, #8014: POST only, `X-Hub-Signature-256` first, installation events
-  logged and counted) and the server binary (`/mcp`, `/api/sessions`, `/api/rotations`, `/api/continue`, `/api/channels`, `/api/messages`, `/healthz`, `FLEETCHAT_*` settings;
+  logged, counted and told to core) and the server binary (`/mcp`, `/api/sessions`, `/api/rotations`, `/api/continue`, `/api/channels`, `/api/messages`, `/healthz`, `FLEETCHAT_*` settings;
   README there).
   `fleetd/` is the fleet's machine service (#7987), a systemd user service on each Linux
   machine: `internal/discover` (the hashed machine id, live sessions from

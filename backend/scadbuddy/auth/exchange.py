@@ -123,6 +123,8 @@ SERVICE_ACCOUNTS: Mapping[str, ServiceCaller] = {
     # The live edge (camera phase 3) reads the same routes as the recorders.
     "scadbuddy-camera-edge": "camera",
     "scadbuddy-fleet": "fleet",
+    # The fleet's GitHub secret worker (#8194). Its credential names no machine.
+    "scadbuddy-fleet-rotator": "fleet-rotator",
     # The API pod's: mounted as a projected token in the agent sidecar's container only.
     "scadbuddy": "agent",
 }

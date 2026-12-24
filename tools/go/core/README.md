@@ -786,8 +786,9 @@ credential that names a machine is 403 `not-in-cluster`:
   why (`first-set`, `unfinished-set`, `credential-cooling-down`, `credential-disabled`,
   `credential-gone`, `credential-kind-changed`, or `set-again` when the credential's row, its
   visibility or a resume asks for the same one anew), and a target that wants nothing is 409
-  `not-wanted`. It picks the first usable credential by priority: of the target's kind, scope `fleet`
-  or `both`, not disabled, not cooling down, sealed under the current KEK. With none, it answers no
+  `not-wanted`. It picks the target's pending credential while that is usable, else the one the target
+  holds, else the first usable one by priority. Usable is of the target's kind, scope `fleet` or
+  `both`, not disabled, not cooling down, sealed under the current KEK. With none, it answers no
   credential and `recovers_at`, and the target keeps what it holds.
 - `PUT /targets/{id}/credential` `{worker, credential_id, epoch, secret_updated_at}` records the write,
   with the `updated_at` GitHub then gives the secret, and adds a `fleet_target_rotations` row. Until
@@ -797,7 +798,9 @@ credential that names a machine is 403 `not-in-cluster`:
 - `POST /targets/{id}/observed` `{worker, secret_updated_at}` (null when the secret is gone): GitHub
   sends no event for a secret's change, so a time other than the recorded one means that someone else
   wrote or deleted it. The target is then overwritten and core reveals nothing for it, so the rotator
-  never replaces a person's secret, until a person resumes it.
+  never replaces a person's secret, until a person resumes it. One case is not found: a secret that
+  someone wrote after a worker stopped between its write and its record. Core cannot tell that write
+  from the worker's own, and the unfinished set goes over it.
 - `POST /targets/{id}/failed` `{worker, error, lost?}` keeps GitHub's last error. With `lost` the App's
   installation does not cover the target, which breaks it.
 
