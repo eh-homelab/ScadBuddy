@@ -1,8 +1,9 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import { http } from 'msw'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { getSpool, moveSpool } from '../../api/filament'
+import { getSpool, listSpoolEvents, moveSpool } from '../../api/filament'
 import { seedHomeReturn } from '../../mocks/features/filament'
+import { seedUnknownTray } from '../../mocks/features/filament/unknownTrays'
 import { L, spoolId } from '../../mocks/features/filament/seed'
 import { resetMockState } from '../../mocks/handlers'
 import { server } from '../../mocks/server'
@@ -12,7 +13,7 @@ import { renderPage } from '../../test/utils'
 import { NeedsYouList } from '../activity/NeedsYou'
 import { HomeReturnDialog } from './HomeReturnDialog'
 
-const TITLE = 'S-11 came out of 3DP-31B-598 H2C AMS-A slot 1. Which spool goes into Dry box 2?'
+const TITLE = 'Which spool goes into Dry box 2?'
 
 /**
  * The bodies of every move request, kept by a handler before the mock answers (it falls
@@ -45,6 +46,12 @@ async function pick(user: ReturnType<typeof renderPage>['user'], dialog: HTMLEle
   await user.click(await within(list).findByRole('radio', { name: new RegExp(`^${code}\\b`) }))
 }
 
+async function say(user: ReturnType<typeof renderPage>['user'], dialog: HTMLElement, code: string, answer: string | RegExp) {
+  const question = await within(dialog).findByRole('radiogroup', { name: `What happened to ${code}?` })
+  await user.click(await within(question).findByRole('radio', { name: answer }))
+  return question
+}
+
 describe('HomeReturnDialog (#7167)', () => {
   beforeEach(() => resetMockState())
 
@@ -55,6 +62,9 @@ describe('HomeReturnDialog (#7167)', () => {
       expect(way).toHaveAttribute('aria-checked', 'false')
     }
     expect(within(dialog).getByText(/S-7 is in Dry box 2 now/)).toBeInTheDocument()
+    // #11547: it asks about the box, not about a spool that goes into the printer.
+    expect(await within(dialog).findByText(/S-11 came out of 3DP-31B-598 H2C AMS-A slot 1, and Dry box 2 is its home\. Name the spool you put in the box, not one you load into the printer/)).toBeInTheDocument()
+    expect(within(dialog).queryByRole('radiogroup', { name: /What happened/ })).toBeNull()
   })
 
   it('puts the box’s own spool back with refuse, answering the prompt', async () => {
@@ -67,16 +77,141 @@ describe('HomeReturnDialog (#7167)', () => {
     expect(sent).toEqual([{ spool: spoolId(7), body: { location_id: box, if_occupied: 'refuse', answers: spoolId(11) } }])
   })
 
-  it('replaces the box’s spool, saying what it books', async () => {
+  it('asks what happened to the box’s spool, with no answer chosen, and sends nothing before (#11547)', async () => {
+    const sent = moves()
+    const { user, dialog } = await show()
+    await pick(user, dialog, 'S-11')
+    const question = within(dialog).getByRole('radiogroup', { name: 'What happened to S-7?' })
+    for (const answer of within(question).getAllByRole('radio')) expect(answer).toHaveAttribute('aria-checked', 'false')
+    expect(within(dialog).getByText('Say what happened to S-7 first. Dry box 2 holds one spool.')).toBeInTheDocument()
+    expect(await within(dialog).findByText('No AMS slot holds a spool that ScadBuddy doesn’t know.')).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Put in box' })).toBeDisabled()
+    expect(within(dialog).queryByText(/archived/)).toBeNull()
+    expect(sent).toEqual([])
+  })
+
+  it('archives the box’s spool only when it is used up, saying what it books', async () => {
     const sent = moves()
     const { user, dialog, box, onDone } = await show()
     await pick(user, dialog, 'S-11')
-    expect(within(dialog).getByText('S-7 comes out of Dry box 2 for good: it is archived at 0 g, and its 300 g are booked as non-print waste.')).toBeInTheDocument()
+    await say(user, dialog, 'S-7', 'It is empty, so remove it')
+    expect(within(dialog).getByText('S-7 is archived at 0 g, and its 300 g are booked as non-print waste.')).toBeInTheDocument()
     await user.click(within(dialog).getByRole('button', { name: 'Put in box' }))
     await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1))
     expect(sent).toEqual([{ spool: spoolId(11), body: { location_id: box, if_occupied: 'replace', answers: spoolId(11), expected_occupant_id: spoolId(7) } }])
     const replaced = await getSpool(spoolId(7))
     expect(replaced.archived_at).not.toBeNull()
+    expect((await getSpool(spoolId(11))).home_asked_at).toBeNull()
+  })
+
+  it('keeps the box’s spool with its grams, in no place, when the person doesn’t know (#11547)', async () => {
+    const sent = moves()
+    const { user, dialog, box, onDone } = await show()
+    await pick(user, dialog, 'S-11')
+    await say(user, dialog, 'S-7', 'I don’t know')
+    expect(within(dialog).getByText('S-11 goes into Dry box 2. S-7 goes to no place and keeps its 300 g.')).toBeInTheDocument()
+    await user.click(within(dialog).getByRole('button', { name: 'Put in box' }))
+    await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1))
+    expect(sent).toEqual([
+      { spool: spoolId(7), body: { location_id: null, if_occupied: 'refuse', expected_location_id: box } },
+      { spool: spoolId(11), body: { location_id: box, if_occupied: 'refuse', answers: spoolId(11) } },
+    ])
+    expect(await getSpool(spoolId(7))).toMatchObject({ archived_at: null, location_id: null, grams_left: 300 })
+    expect((await listSpoolEvents(spoolId(7))).some((event) => event.kind === 'non_print_waste')).toBe(false)
+  })
+
+  it('moves the box’s spool to the place the person names (#11547)', async () => {
+    const { user, dialog, box, onDone } = await show()
+    await pick(user, dialog, 'S-11')
+    const question = await say(user, dialog, 'S-7', 'It is in another place')
+    const put = within(dialog).getByRole('button', { name: 'Put in box' })
+    expect(within(dialog).getByText('Name the place S-7 is in.')).toBeInTheDocument()
+    expect(put).toBeDisabled()
+    await user.click(within(question).getByRole('radio', { name: 'Pick by hand' }))
+    await user.click(await within(question).findByRole('radio', { name: /Shelf A/ }))
+    await waitFor(() => expect(put).toBeEnabled())
+    await user.click(put)
+    await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1))
+    expect(await getSpool(spoolId(7))).toMatchObject({ archived_at: null, location_id: L.SHELF_A, grams_left: 300 })
+    expect((await getSpool(spoolId(11))).location_id).toBe(box)
+  })
+
+  it('leaves everything as it is when the spool is still in the box, and answers the prompt (#11547)', async () => {
+    const sent = moves()
+    const { user, dialog, box, onDone } = await show()
+    await pick(user, dialog, 'S-9')
+    await say(user, dialog, 'S-7', 'It is still in Dry box 2')
+    expect(within(dialog).getByText('S-7 stays in Dry box 2, and S-9 does not go in.')).toBeInTheDocument()
+    await user.click(within(dialog).getByRole('button', { name: 'Keep S-7 in box' }))
+    await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1))
+    expect(sent).toEqual([{ spool: spoolId(7), body: { location_id: box, if_occupied: 'refuse', answers: spoolId(11), expected_location_id: box } }])
+    expect((await getSpool(spoolId(11))).home_asked_at).toBeNull()
+  })
+
+  it('offers each AMS slot with an unknown spool, and links the box’s spool to it first (#11547)', async () => {
+    seedUnknownTray()
+    const { user, dialog, box, onDone } = await show()
+    await pick(user, dialog, 'S-11')
+    await say(user, dialog, 'S-7', /^It is in 3DP-31B-598 AMS-A slot 2/)
+    await user.click(within(dialog).getByRole('button', { name: 'Link S-7…' }))
+    const link = await screen.findByRole('dialog', { name: 'Unknown spool in 3DP-31B-598 AMS-A slot 2' })
+    // The person named S-7 already: no picker, only the weight.
+    expect(within(link).queryByRole('radiogroup')).toBeNull()
+    expect(await within(link).findByText(/links? .*to this tray/)).toHaveTextContent('S-7')
+    const weight = within(link).getByLabelText('Weight on the scale (g)')
+    await user.clear(weight)
+    // The mock knows no empty weight for S-7, so the number is the filament alone.
+    await user.type(weight, '290')
+    await user.click(within(link).getByRole('button', { name: 'Link with 290 g of filament' }))
+    expect(await within(dialog).findByText('Dry box 2 is empty.')).toBeInTheDocument()
+    expect(within(dialog).getByText('S-11 goes into Dry box 2.')).toBeInTheDocument()
+    expect(onDone).not.toHaveBeenCalled()
+    await user.click(within(dialog).getByRole('button', { name: 'Put in box' }))
+    await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1))
+    const linked = await getSpool(spoolId(7))
+    expect(linked.archived_at).toBeNull()
+    expect(linked.location_id).not.toBe(box)
+    expect((await getSpool(spoolId(11))).location_id).toBe(box)
+  })
+
+  it('starts on the slot that fits the box’s spool, and the person can change it (#11547)', async () => {
+    // S-9 is gold PLA, and so is what the printer reports in slot 2.
+    seedUnknownTray('no-tag', { colour_rgba: '#D0AA30FF' })
+    const { box: empty } = seedHomeReturn({ empty: true })
+    await moveSpool(spoolId(9), empty)
+    const { user, dialog, box, onDone } = await show({ empty: true })
+    await pick(user, dialog, 'S-11')
+    const question = within(dialog).getByRole('radiogroup', { name: 'What happened to S-9?' })
+    const likely = await within(question).findByRole('radio', { name: /^It is in 3DP-31B-598 AMS-A slot 2.*Likely$/ })
+    expect(likely).toHaveAttribute('aria-checked', 'true')
+    expect(within(dialog).getByText('First link S-9 to AMS-A slot 2. Then S-11 goes into Dry box 2.')).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Link S-9…' })).toBeEnabled()
+    await user.click(within(question).getByRole('radio', { name: 'I don’t know' }))
+    await user.click(within(dialog).getByRole('button', { name: 'Put in box' }))
+    await waitFor(() => expect(onDone).toHaveBeenCalledWith('Put S-11 in Dry box 2'))
+    expect((await getSpool(spoolId(11))).location_id).toBe(box)
+    expect((await getSpool(spoolId(9))).location_id).toBeNull()
+  })
+
+  it('leaves an empty box empty, and answers the prompt (#11547)', async () => {
+    const sent = moves()
+    const { user, dialog, onDone } = await show({ empty: true })
+    await pick(user, dialog, 'S-9')
+    await user.click(within(dialog).getByRole('button', { name: 'Leave Dry box 2 empty' }))
+    expect(within(dialog).getByText('Dry box 2 stays empty.')).toBeInTheDocument()
+    await user.click(within(dialog).getByRole('button', { name: 'Leave box empty' }))
+    await waitFor(() => expect(onDone).toHaveBeenCalledWith('Dry box 2 is empty'))
+    expect(sent).toEqual([{ spool: spoolId(11), body: { location_id: null, if_occupied: 'refuse', answers: spoolId(11), expected_location_id: null } }])
+    expect(await getSpool(spoolId(11))).toMatchObject({ location_id: null, home_asked_at: null })
+  })
+
+  it('asks what happened to the box’s spool when the box is left empty too (#11547)', async () => {
+    const { user, dialog, onDone } = await show()
+    await user.click(within(dialog).getByRole('button', { name: 'Leave Dry box 2 empty' }))
+    await say(user, dialog, 'S-7', 'It is empty, so remove it')
+    await user.click(within(dialog).getByRole('button', { name: 'Leave box empty' }))
+    await waitFor(() => expect(onDone).toHaveBeenCalledWith('Dry box 2 is empty'))
+    expect((await getSpool(spoolId(7))).archived_at).not.toBeNull()
     expect((await getSpool(spoolId(11))).home_asked_at).toBeNull()
   })
 
@@ -97,7 +232,7 @@ describe('HomeReturnDialog (#7167)', () => {
     await moveSpool(spoolId(9), box)
     await user.click(within(dialog).getByRole('button', { name: 'Put in box' }))
     expect(await within(dialog).findByText('S-9 went into Dry box 2 meanwhile. Check which spool goes in, then try again.')).toBeInTheDocument()
-    expect(within(dialog).getByText('S-9 comes out of Dry box 2 for good: it is archived at 0 g, and its 1000 g are booked as non-print waste.')).toBeInTheDocument()
+    expect(within(dialog).getByRole('radiogroup', { name: 'What happened to S-9?' })).toBeInTheDocument()
     expect(onDone).not.toHaveBeenCalled()
     expect((await getSpool(spoolId(9))).archived_at).toBeNull()
   })
@@ -105,6 +240,7 @@ describe('HomeReturnDialog (#7167)', () => {
   it('archives no spool it did not show: a new occupant is a 409, shown (review M4)', async () => {
     const { user, dialog, box, onDone } = await show()
     await pick(user, dialog, 'S-11')
+    await say(user, dialog, 'S-7', 'It is empty, so remove it')
     // S-7 leaves and S-9 goes in before the click.
     await moveSpool(spoolId(7), L.SHELF_A)
     await moveSpool(spoolId(9), box)
@@ -113,6 +249,10 @@ describe('HomeReturnDialog (#7167)', () => {
     expect(onDone).not.toHaveBeenCalled()
     expect((await getSpool(spoolId(9))).archived_at).toBeNull()
     expect((await getSpool(spoolId(11))).location_id).toBeNull()
+    // The answer was about S-7: S-9 is asked about afresh.
+    for (const answer of within(within(dialog).getByRole('radiogroup', { name: 'What happened to S-9?' })).getAllByRole('radio')) {
+      expect(answer).toHaveAttribute('aria-checked', 'false')
+    }
   })
 
   it('names no spool once the person changes the code or the way (review I1)', async () => {

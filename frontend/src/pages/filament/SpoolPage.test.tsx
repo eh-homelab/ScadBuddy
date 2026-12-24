@@ -86,13 +86,15 @@ describe('the spool page', () => {
     const banner = await screen.findByRole('region', { name: 'Dry box' })
     expect(within(banner).getByText('S-11 came out of its tray. Which spool goes into its dry box?')).toBeInTheDocument()
     await user.click(within(banner).getByRole('button', { name: 'Choose the spool…' }))
-    const dialog = await screen.findByRole('dialog', { name: 'S-11 came out of 3DP-31B-598 H2C AMS-A slot 1. Which spool goes into Dry box 2?' })
+    const dialog = await screen.findByRole('dialog', { name: 'Which spool goes into Dry box 2?' })
     await user.click(within(dialog).getByRole('radio', { name: 'Pick by hand' }))
     await user.click(await within(await within(dialog).findByRole('radiogroup', { name: 'Spools' })).findByRole('radio', { name: /^S-11\b/ }))
+    // #11547: S-7 is in the box's record; not knowing where it is keeps it, in no place.
+    await user.click(within(within(dialog).getByRole('radiogroup', { name: 'What happened to S-7?' })).getByRole('radio', { name: 'I don’t know' }))
     await user.click(within(dialog).getByRole('button', { name: 'Put in box' }))
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Dry box' })).toBeNull())
     expect(screen.getByText('Put S-11 in Dry box 2')).toBeInTheDocument()
-    expect((await getSpool(spoolId(7))).archived_at).not.toBeNull()
+    expect(await getSpool(spoolId(7))).toMatchObject({ archived_at: null, location_id: null })
   })
 
   it('shows no dry box banner once its home is no dry box, as Needs you does (#7167 review M5)', async () => {
