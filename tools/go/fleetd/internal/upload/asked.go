@@ -7,7 +7,6 @@ import (
 	"maps"
 	"net/http"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/discover"
@@ -59,14 +58,17 @@ func (u *Uploader) askedFor(f discover.File) bool {
 	return slices.ContainsFunc(f.Sessions, func(id string) bool { _, ok := u.asked[id]; return ok })
 }
 
-// ready is whether f is of a session that core asks for, has no answer for yet, and that the last
-// scan can answer for (answerAsked). One with an answer has files core refuses, or that changed
-// since: these wait for the live ones.
+// ready is whether f goes ahead of the live files: it is of a session that core asks for and that
+// the last scan can answer for (answerAsked), and core has not refused it. A refused file waits for
+// the live ones, or it would be tried ahead of them for as long as its session is asked for.
 func (u *Uploader) ready(f discover.File) bool {
 	if len(u.asked) == 0 {
 		return false
 	}
-	of := func(id string) bool { p := u.asked[id]; return p != nil && !p.answered && u.fullAt.After(p.since) }
+	if _, refused := u.refused[key(f.SessionID, f.Path)]; refused {
+		return false
+	}
+	of := func(id string) bool { p := u.asked[id]; return p != nil && u.fullAt.After(p.since) }
 	return of(f.SessionID) || slices.ContainsFunc(f.Sessions, of)
 }
 
@@ -109,7 +111,7 @@ func (u *Uploader) rank(f discover.File) int {
 // readAsked reads the asked sessions when askedEvery has passed since the last read, and says
 // whether one is new. A failed read keeps the last list and is logged when the one before it did
 // not fail; a core that does not serve the route asks for none. What the uploader kept of a new
-// one's files is dropped and core's states are read again, so each file is compared with what core
+// one's files is dropped and core's states of them are read again, so each is compared with what core
 // holds now: core may have lost or deleted what fleetd sent earlier.
 func (u *Uploader) readAsked(ctx context.Context) bool {
 	api, ok := u.api.(PushAPI)
@@ -152,7 +154,10 @@ func (u *Uploader) readAsked(ctx context.Context) bool {
 		return false
 	}
 	u.forget(fresh)
-	u.loaded = false
+	maps.Copy(u.stale, fresh)
+	if err := u.reload(ctx); err != nil && ctx.Err() == nil {
+		slog.Warn("fleetd: reading core's states of the files it asks for failed; trying again", "err", err)
+	}
 	if u.o.Rescan != nil {
 		u.o.Rescan()
 	}
@@ -162,7 +167,7 @@ func (u *Uploader) readAsked(ctx context.Context) bool {
 // forget drops what the uploader keeps of the sessions' files, so that each is read and compared
 // with core's state again.
 func (u *Uploader) forget(sessions map[string]bool) {
-	of := func(k string) bool { id, _, _ := strings.Cut(k, "\x00"); return sessions[id] }
+	of := func(k string) bool { return sessions[sessionOf(k)] }
 	for k := range u.done {
 		if of(k) {
 			delete(u.done, k)
@@ -207,7 +212,7 @@ func (u *Uploader) answerAsked(ctx context.Context, files []discover.File) bool 
 		}
 	}
 	for id, p := range u.asked {
-		if !u.fullAt.After(p.since) {
+		if !u.fullAt.After(p.since) || u.stale[id] {
 			waits = true
 			continue
 		}

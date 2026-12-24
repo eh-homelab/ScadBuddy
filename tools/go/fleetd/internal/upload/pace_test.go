@@ -564,8 +564,8 @@ func TestANewerScanLeavesTheFileUnderWay(t *testing.T) {
 	if err := u.Pass(context.Background(), []discover.File{old}); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(core.begun, []string{old.Path}) || !u.loaded {
-		t.Fatalf("begins %v, loaded %v", core.begun, u.loaded)
+	if !slices.Equal(core.begun, []string{old.Path}) || len(u.stale) != 0 {
+		t.Fatalf("begins %v, stale %v", core.begun, u.stale)
 	}
 }
 
