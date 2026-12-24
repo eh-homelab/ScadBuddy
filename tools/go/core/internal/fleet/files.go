@@ -1275,14 +1275,13 @@ func (f *Files) ended(r *http.Request) (any, error) {
 	if machineID != "" && !machinePattern.MatchString(machineID) {
 		return nil, httpx.Invalid(httpx.Issue{Loc: []string{"query", "machine_id"}, Msg: "Input should be a fleet machine's id"})
 	}
-	words := strings.Fields(strings.ToLower(query.Get("q")))
+	text := query.Get("q")
+	if !utf8.ValidString(text) || strings.ContainsRune(text, 0) {
+		return nil, httpx.Invalid(httpx.Issue{Loc: []string{"query", "q"}, Msg: "Input should be text"})
+	}
+	words := strings.Fields(strings.ToLower(text))
 	if len(words) > endedWords {
 		return nil, httpx.Invalid(httpx.Issue{Loc: []string{"query", "q"}, Msg: fmt.Sprintf("Input should have at most %d words", endedWords)})
-	}
-	for _, word := range words {
-		if !utf8.ValidString(word) || strings.ContainsRune(word, 0) {
-			return nil, httpx.Invalid(httpx.Issue{Loc: []string{"query", "q"}, Msg: "Input should be text"})
-		}
 	}
 	both := len(words) > 0 && !query.Has("archived")
 	rows, err := f.Pool.Query(r.Context(), `SELECT h.session_id::text, h.machine_id, m.hostname, h.name, o.summary,
