@@ -152,7 +152,8 @@ export function CatalogList({ kind }: { kind: CatalogKind }) {
   const complete = rows?.filter((row) => !onlyIncomplete || isIncomplete(row)) ?? []
   // #11628: the colours in the order of `lib/colourOrder.ts`, and the ones of one family, in the address as the other filters are.
   const byColour = searched && params.get('sort') === 'colour'
-  const families = searched ? COLOUR_FAMILIES.filter(([family]) => complete.some((row) => colourFamily(lookOf(row)) === family)) : []
+  const present = new Set(searched ? complete.map((row) => colourFamily(lookOf(row))) : [])
+  const families = COLOUR_FAMILIES.filter(([one]) => present.has(one))
   const family = families.find(([one]) => one === params.get('family'))?.[0] ?? null
   const inFamily = family === null ? complete : complete.filter((row) => colourFamily(lookOf(row)) === family)
   const visible = byColour ? sortByColour(inFamily, lookOf) : inFamily
