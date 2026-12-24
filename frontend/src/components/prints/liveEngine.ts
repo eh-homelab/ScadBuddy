@@ -97,6 +97,15 @@ export function createLiveEngine(printerId: string, onState?: (state: LiveState)
       showing: (showing) => now.set({ ...now.get(), showing }),
     })
   let stop = start()
+  // Closing the browser's picture-in-picture window pauses the video, before or after it says so
+  // (#11644). A live camera has no Play to go on with.
+  const goOn = () => void (video.paused && video.play()?.catch(() => undefined))
+  let left: ReturnType<typeof setTimeout> | undefined
+  const onLeave = () => {
+    goOn()
+    left = setTimeout(goOn, 250)
+  }
+  video.addEventListener('leavepictureinpicture', onLeave)
   return {
     stage: makeStage(video, image),
     video,
@@ -107,7 +116,11 @@ export function createLiveEngine(printerId: string, onState?: (state: LiveState)
       stop()
       stop = start()
     },
-    destroy: () => stop(),
+    destroy: () => {
+      clearTimeout(left)
+      video.removeEventListener('leavepictureinpicture', onLeave)
+      stop()
+    },
   }
 }
 

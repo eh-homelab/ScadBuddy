@@ -580,6 +580,8 @@ Recordings.
   by its bar to another corner, and drag its inner edge to change its size; it stays as you left
   it. Its title takes you back to the page it came from, and **Bring it back** there puts the video
   in its place. There is one at a time, and closing it on another page ends the video.
+- **Keep on top**: the button in the mini player's bar puts the video in a window that stays over
+  your other tabs and apps. It shows only where the browser can do that.
 
 With the picture selected, `+`, `-` and `0` zoom, the arrows move a zoomed picture, and on a
 recording or a timelapse `Space` plays or pauses and the arrows go back and forward.

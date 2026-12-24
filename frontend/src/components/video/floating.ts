@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import { followed, type VideoEngine } from './engine'
+import { leaveOnTop } from './useOnTop'
 
 /** What the view that shows an engine gives its frame. */
 export interface FrameOptions {
@@ -49,6 +50,7 @@ export function closeFloating(): void {
   const video = floating.get()
   if (!video) return
   const [take] = waiting.get(video.id) ?? []
+  leaveOnTop(video.engine.video)
   video.engine.moving()
   if (take) take(video.engine)
   else video.engine.destroy()
