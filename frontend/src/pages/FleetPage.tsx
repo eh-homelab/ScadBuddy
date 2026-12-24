@@ -380,6 +380,10 @@ function SessionsArea({
   // Not known again until core answered for the words typed.
   const total = !endedServed || endedRefused || (ended.error && !counts) ? found.length : counts && found.length + counts.open + (words ? counts.archived : 0)
   const [said, setSaid] = useState('')
+  const show = (next: ListFilter | null) => {
+    filter('state', next)
+    setSaid('')
+  }
   const marked = (mark: ArchiveMark) => {
     setSaid(`Session ${mark.session_id.slice(0, 8)} is ${mark.archived ? 'archived' : 'no longer archived'}.`)
     ended.reload([mark])
@@ -483,10 +487,7 @@ function SessionsArea({
           filters={filters}
           total={total}
           filter={asked}
-          onFilter={(next) => {
-            filter('state', next)
-            setSaid('')
-          }}
+          onFilter={show}
           machines={machines}
           machineId={chosen}
           onMachine={(next) => filter('machine', next)}
@@ -501,7 +502,7 @@ function SessionsArea({
           <p className="flex flex-wrap items-center gap-x-2 text-sm text-warn">
             {unsent === 1 ? '1 archived session has files that may be only on its machine.' : `${unsent} archived sessions have files that may be only on their machines.`}
             {asked !== 'archived' && (
-              <Button type="button" variant="outline" size="xs" onClick={() => filter('state', 'archived')}>
+              <Button type="button" variant="outline" size="xs" onClick={() => show('archived')}>
                 Show archived
               </Button>
             )}
@@ -558,7 +559,7 @@ function SessionsArea({
               {words && asked !== null && (counts || found.length > 0) && found.length + (counts ? counts.open + counts.archived : 0) > 0 && (
                 <>
                   {' '}
-                  <button type="button" onClick={() => filter('state', null)} className="font-medium text-primary underline underline-offset-4">
+                  <button type="button" onClick={() => show(null)} className="font-medium text-primary underline underline-offset-4">
                     Search all sessions
                   </button>
                 </>
