@@ -2050,8 +2050,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `POST …/lan/{id}/link` lock the row and rewrite its activity row in the same transaction;
   a person or an agent may call them. #11567: a link takes the targets Import print takes
   (`ImportTarget`: `slug`, `new_model` made from the kept file, or `library_file_id`, with
-  the same refusals; `matched_by` `import`; 409 for no kept file or a record linked to
-  another target that is there), and `GET …/lan/{id}/sources` answers for the dialog what
+  the same refusals; `matched_by` `import`; 409 for a record linked to another target that
+  is there; with no kept file only `new_model` is refused, #11637), and `GET …/lan/{id}/sources` answers for the dialog what
   `GET /print-imports/{archive_id}/sources` does, with the kept file as the one source. A
   library file target is `linked_library_file_id` (`library_file_id` is the kept file; the
   table's check allows one target); while that file is in the trash or purged the record is
