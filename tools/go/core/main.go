@@ -55,6 +55,7 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/edits"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/entityhistory"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/escalations"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/eventrules"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/events"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/fetchgrants"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/filamentpresets"
@@ -96,6 +97,7 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/secrets"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/sessions"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/settingscatalogue"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/spooloffers"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/stores"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/sweeps"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/tagreads"
@@ -327,6 +329,16 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 		}
 		options = append(options, withLibraryRuns(libraryStarter))
 	}
+	// What the event rules match (#11553). Without Temporal nothing new is matched, and the
+	// routes serve what was.
+	rules := []eventrules.Rule{spooloffers.Rule()}
+	var spoolOffers *eventrules.Offers
+	if namesArea(areas, unknowntrays.Area) && temporal != nil {
+		if spoolOffers, err = eventrules.NewOffers(pool, tel.Meter(), rules...); err != nil {
+			return err
+		}
+		options = append(options, withSpoolOffers(spoolOffers))
+	}
 	invoiceTexts := invoiceProposalsArea && temporal != nil
 	if invoiceTexts {
 		// The same workflow on core's worker, its one activity on the intake worker's queue.
@@ -437,6 +449,12 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 		// library run's worker runs it, and one at a time applies.
 		go pricebook.Run(ctx, pool, libraryStarter, pricebook.Options{AutoUpdate: priceBookAutoUpdate})
 	}
+	if spoolOffers != nil {
+		// The event rules' subscriber (#11553): it signals the rules' workflows, which the
+		// event-rules worker below runs. Every replica runs both, and one at a time applies.
+		go eventrules.Run(ctx, pool, eventrules.Temporal{Client: temporalClient, Queue: temporal.EventRulesQueue},
+			rules, eventrules.Options{})
+	}
 	health := func(ctx context.Context) error {
 		_, err := temporalClient.CheckHealth(ctx, &client.CheckHealthRequest{})
 		return err
@@ -489,6 +507,14 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 					CameraQueue: temporal.CameraQueue, Key: presignKey,
 				})
 			}
+			return w
+		}))
+	}
+	if spoolOffers != nil {
+		slog.Info("the event rules run", "rules", len(rules), "queue", temporal.EventRulesQueue)
+		stopWorkers = append(stopWorkers, startWorker(ctx, "event-rules", health, func() worker.Worker {
+			w := worker.New(temporalClient, temporal.EventRulesQueue, worker.Options{})
+			eventrules.Register(w, spoolOffers)
 			return w
 		}))
 	}
@@ -1028,6 +1054,8 @@ type routerOptions struct {
 	footage printrecordings.Signer
 	// lanCommands sends the auto-refill switch (#9452); none: the switch answers 503.
 	lanCommands printerrefill.LanCommands
+	// spoolOffers are the event rules' offers (#11553); none: the router reads them itself.
+	spoolOffers *eventrules.Offers
 	// jwksFetch replaces the front door's JWKS read (#9444), for a test.
 	jwksFetch func(ctx context.Context, url string) ([]byte, error)
 	// terminalNow replaces the live terminals' clock (#11247), for a test.
@@ -1087,6 +1115,10 @@ func envOf(lookupEnv func(string) (string, bool)) func(string) string {
 
 func withFleetContinues(s fleet.ContinueStarter) routerOption {
 	return func(o *routerOptions) { o.fleetContinues = s }
+}
+
+func withSpoolOffers(s *eventrules.Offers) routerOption {
+	return func(o *routerOptions) { o.spoolOffers = s }
 }
 
 func withFleetProxy(routes []auth.Public) routerOption {
@@ -1157,6 +1189,14 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 		}
 	}
 	for name, routes := range unknowntrays.Public(pool, keys, opts.libraryRuns) {
+		publics[name] = append(publics[name], routes...)
+	}
+	if opts.spoolOffers == nil {
+		if opts.spoolOffers, err = eventrules.NewOffers(pool, nil, spooloffers.Rule()); err != nil {
+			return nil, err
+		}
+	}
+	for name, routes := range spooloffers.Public(pool, opts.spoolOffers) {
 		publics[name] = append(publics[name], routes...)
 	}
 	for name, routes := range printrecordings.Public(pool, keys, opts.footage) {

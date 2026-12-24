@@ -829,6 +829,26 @@ A tray that a printer reports as loaded, with no spool in it, is an unknown spoo
   path sends `assignTraySpool`, which writes nothing to Bambuddy, and the slot picker's "Restore and use" links no tray,
   so both are a plain restore, back into the old place.
 
+### Offers after a swap (#11554)
+
+Design: [event-matching](../superpowers/specs/2026-12-24-event-matching-design.md). A spool comes
+out of an AMS slot, and within 10 minutes another goes from its dry box into the AMS, or a slot
+shows an unknown spool. Core offers the first spool for the box that emptied, or as that unknown
+spool. It moves and links nothing: a person takes the offer or dismisses it.
+
+- **The rule** is `tools/go/core/internal/spooloffers`, on the event rules
+  (`internal/eventrules`). It matches when core has the area `unknown-trays` and Temporal.
+- **Which spool for which place:** each spool, box and slot once. An unknown spool in a slot goes
+  before a box, then the box whose spool took the same slot, then the nearest in time.
+- **An offer goes** when the spool is loaded, put in a place, archived or empty, when the box is
+  filled or no longer a dry box, when the spool that left the box comes out of its slot, or when
+  the slot no longer shows that unknown spool. An undone move brings it back. It waits 7 days at
+  most.
+- **A spool with a Bambu tag** is never offered as an unknown spool: the AMS would have read it.
+- **Routes:** `GET /api/v1/filament/spool-offers` and `POST …/{id}/dismiss`
+  ([`tools/go/core/README.md`](../../tools/go/core/README.md), "The event rules"). The list is read
+  again on `needs_you.changed` of source `spool_offers`.
+
 ### The print dialog's spool pickers (#8703)
 
 The print dialog (`PrintPicker.tsx`, which the slice and quote flows also use) names a spool in
