@@ -216,7 +216,8 @@ this repository, so fleetd can use it later. `ghrotate` calls it; no HTTP route 
 
 - For the runs of the workflows that read a secret (`runs.go`, #8013), each with a token of its own
   for that one repository: `FailedRuns` (a workflow's newest failed runs, with the last answer's
-  ETag; `actions: read`), `ReadRun` (`actions: read`), `Failures` (the errors that an attempt's
+  ETag, and one token kept for `listTokenLife` since an ETag may hold for its token alone;
+  `actions: read`), `ReadRun` (`actions: read`), `Failures` (the errors that an attempt's
   failed jobs reported, from their check runs' failure annotations; `actions: read` and `checks:
   read`) and `Rerun` (`rerun-failed-jobs`; `actions: write`). `Final(err)` is whether GitHub refused a
   call for good, so that the same call would be refused again. It never reads a job's log: GitHub
@@ -275,8 +276,8 @@ For a target that was set and names its `workflows`, each step also does this (`
    another reason), `limited` (step 2 again), `superseded` or `refused`.
 
 A list or a read of a run that fails is logged and tried again at the next step; none of this stops
-the secret from being set. The counter `fleet.github.runs` has the attribute `event`: `limited`, `rerun`, or a
-re-run's outcome.
+the secret from being set. The counter `fleet.github.runs` has the attribute `event`: `limited`,
+`rerun`, a re-run's outcome, or `unsent`.
 
 ## Package `ghwebhook`
 

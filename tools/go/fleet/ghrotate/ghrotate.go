@@ -109,7 +109,7 @@ func New(core Core, github GitHub, o Options) (*Worker, error) {
 		return nil, err
 	}
 	w.runs, err = mp.Meter(scope).Int64Counter("fleet.github.runs",
-		metric.WithDescription("Workflow runs that failed on a usage limit, by event: limited and rerun, and a re-run's outcome."),
+		metric.WithDescription("Workflow runs that failed on a usage limit, by event: limited and rerun, a re-run's outcome, or unsent."),
 		metric.WithUnit("{run}"))
 	return w, err
 }

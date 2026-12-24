@@ -25,8 +25,8 @@ const (
 	// runWindow is how long after its limit a run is still re-run and checked: a day covers a wait
 	// for the pool's next 5-hour window, and after it the run is of no use to anyone.
 	runWindow = "24 hours"
-	// runAttemptsMax is the last attempt of a run that is re-run, so a run that meets a limit on
-	// every credential ends.
+	// runAttemptsMax is the first attempt of a run that is not re-run, so a run that meets a limit
+	// on every credential ends.
 	runAttemptsMax = 5
 	// rerunsMax is the most runs one call lets the worker re-run.
 	rerunsMax = 20
