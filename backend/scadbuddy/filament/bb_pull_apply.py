@@ -318,10 +318,13 @@ async def pull_start(
     store: Filament, load: Callable[[], StoredSettings], sync: Callable[[], FilamentSync]
 ) -> PullStart | None:
     """The Schedule's pull (`SpoolRefresh`), decided in the API: None (skipped) with no BB
-    URL, or when no data type of ``filament_sync`` pulls (#6265 F1) or the links belong to
-    another Bambuddy (#6845 R-6845-5), and no Home Assistant sensor is set up. Else the
-    start, whose ``pulls`` is None when only the Home Assistant states are read: sensors
-    are not spool data, so they are read whatever ``sync`` or the links say (#6268).
+    URL, or when there is nothing to read of BB's spools and no Home Assistant sensor is
+    set up. BB's spools are pulled when a data type of ``filament_sync`` pulls (#6265 F1),
+    and its usage rows booked unless ``spools`` and ``weights`` are both ``off`` (#11521):
+    they hold the grams of the prints ScadBuddy did not start. Neither happens while the
+    links belong to another Bambuddy (#6845 R-6845-5). The start's ``pulls`` is None when no
+    data type pulls. Sensors are not spool data, so the Home Assistant states are read
+    whatever ``sync`` or the links say (#6268).
     ``sync`` reads the setting as it is now (#6262 Task 13)."""
     settings = await asyncio.to_thread(load)
     if not settings.bambuddy_url:
@@ -330,19 +333,21 @@ async def pull_start(
     ha = await asyncio.to_thread(_has_ha_sensors, store)
     filament_sync = await asyncio.to_thread(sync)
     pulls: Pulls | None = Pulls.of(filament_sync)
+    usage = filament_sync.spools != "off" or filament_sync.weights != "off"
     instance = instance_for(settings.bambuddy_url)
     if not any(core_settings.pulls(d) for d in filament_sync.model_dump().values()):
         logger.info("Bambuddy's spools are not pulled: no Filament sync pulls")
         pulls = None
-    elif await asyncio.to_thread(links_elsewhere, store, instance):
+    if (pulls is not None or usage) and await asyncio.to_thread(links_elsewhere, store, instance):
         logger.info("Bambuddy's spools are not pulled: the links belong to another Bambuddy")
-        pulls = None
-    if pulls is None and not ha:
+        pulls, usage = None, False
+    if pulls is None and not usage and not ha:
         return None
     return PullStart(
         instance=instance,
         pull_id=new_pull_id(),
         pulls=pulls,
+        usage=usage,
         ha=ha,
         reconcile=pulls is not None,
     )

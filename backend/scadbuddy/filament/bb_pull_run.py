@@ -10,9 +10,11 @@ pull needs, in the order `bambuddy_pull.read_and_pull` and `scheduled_pull` read
 1. Home Assistant's states, when the start asks (a sensor is set up): one GET, then the
    states route; a failed read sends no states, so the sensors are marked unreachable.
 2. With a data type that pulls: the spools (archived ones too, #6707), the usage rows
-   (under ``pulls.spools`` or ``pulls.weights``), the suppliers and the locations (each
-   under its own type), then the spool catalog (under ``pulls.spools``, bounded by
-   `CATALOG_TIMEOUT`), sent as one body. Each read but the spools fails alone, logged.
+   (when the start asks, `PullStart.usage`, or under ``pulls.spools`` or
+   ``pulls.weights``), the suppliers and the locations (each under its own type), then the
+   spool catalog (under ``pulls.spools``, bounded by `CATALOG_TIMEOUT`), sent as one body.
+   Each read but the spools fails alone, logged. With none that pulls, the usage rows
+   alone when the start asks (#11521), sent with no spool, so SB's spools take nothing.
 3. When SB answers that usage rows would book and are not booked yet, the archives from
    the date it names; then the usage rows with them, to book, oldest first in bodies of
    at most `USAGE_BODY_ROWS` rows, each under the API's body gate (#6860). The read takes
@@ -52,6 +54,7 @@ from scadbuddy.crud.client import CrudRefusedError
 from scadbuddy.filament.bambuddy_pull import try_assignments
 from scadbuddy.filament.bambuddy_usage import ARCHIVE_AFTER, ARCHIVE_BEFORE
 from scadbuddy.filament.bb_pull_models import (
+    NO_PULLS,
     PULL_READ_ACTIVITY,
     BbPullApi,
     ColoursBody,
@@ -117,11 +120,16 @@ async def run_pull(
         return _skipped(start)
     if start.ha:
         await read_ha_sensors(api, settings, start.instance)
-    if start.pulls is None:
+    if start.pulls is None and not start.usage:
         return PullOutcome(outcome="skipped")
     try:
         report = await read_and_pull(
-            api, settings, instance=start.instance, pull_id=start.pull_id, pulls=start.pulls
+            api,
+            settings,
+            instance=start.instance,
+            pull_id=start.pull_id,
+            pulls=start.pulls,
+            book=start.usage,
         )
     except PullInstanceChangedError:
         logger.info("the Bambuddy URL changed during the pull; nothing is pulled")
@@ -177,13 +185,23 @@ def _skipped(start: PullStart) -> PullOutcome:
 
 
 async def read_and_pull(
-    api: BbPullApi, settings: StoredSettings, *, instance: str, pull_id: str, pulls: Pulls
+    api: BbPullApi,
+    settings: StoredSettings,
+    *,
+    instance: str,
+    pull_id: str,
+    pulls: Pulls | None,
+    book: bool = False,
 ) -> PullReport:
     """Read BB's spools, the archived ones too (#6707), and send them to SB to pull
     (``pulls`` the data types taken); SB skips a malformed row and counts it ``invalid``.
-    Then book BB's usage rows on linked spools, while ``pulls.spools`` or
-    ``pulls.weights`` (#6265 F1). BB not configured is `client_for`'s 409; BB's own errors
-    on the spools are its client's.
+    Then book BB's usage rows on linked spools, while ``book`` (`PullStart.usage`),
+    ``pulls.spools`` or ``pulls.weights`` (#6265 F1). BB not configured is `client_for`'s
+    409; BB's own errors on the spools are its client's.
+
+    With no ``pulls`` only the usage rows and their archives are read (#11521): the body
+    holds no spool and names no data type (`NO_PULLS`), so the booking is all that changes
+    SB, and a failed usage read raises, as nothing else was read.
 
     The usage rows are read right after the spools, so a deduction BB writes between the
     two reads shows in the usage rows, never only in a spool's value. The archives are
@@ -204,12 +222,16 @@ async def read_and_pull(
     usage_failed = False
     suppliers: list[BbSupplier] | None = None
     locations: list[BbLocation] | None = None
+    usage_only = pulls is None
+    pulls = pulls or NO_PULLS
     async with client_for(settings) as client:
-        rows = await client.spool_rows(include_archived=True)
+        rows = [] if usage_only else await client.spool_rows(include_archived=True)
         try:
-            if pulls.spools or pulls.weights:
+            if book or pulls.spools or pulls.weights:
                 usage = await client.spool_usage(limit=USAGE_READ_ROWS)
         except Exception as error:
+            if usage_only:
+                raise
             usage_failed = True
             _failed("could not read Bambuddy's usage rows", error)
         try:
