@@ -184,6 +184,18 @@ describe('the assistant’s own window (#11491)', () => {
     expect(sentOf('user.message').at(-1)!.context).toEqual({ route: '/m/name-keychain', modelSlug: 'name-keychain' })
   })
 
+  it('sends the view of the page as reloaded, not of the one before it', async () => {
+    openFrom(fakeHost().host)
+    const user = userEvent.setup()
+    render(<AssistantWindow assistantTransport={factory} />)
+    const box = await composer()
+    const reloaded = fakeHost()
+    reloaded.host.view = () => ({ tools: [], dialogs: [], page: { customize: { slug: 'reloaded' } } })
+    openFrom(reloaded.host)
+    await user.type(box, 'hello{Enter}')
+    expect(sentOf('user.message').at(-1)!.context).toMatchObject({ page: { customize: { slug: 'reloaded' } } })
+  })
+
   it('goes on without its page once that is closed, and says what it can no longer do', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     openFrom(fakeHost(chat({ draft: 'keep me' })).host)
