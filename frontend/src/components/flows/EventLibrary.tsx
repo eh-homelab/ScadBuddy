@@ -41,14 +41,23 @@ function matches(entry: LibraryEntry, query: string): boolean {
 /**
  * #11614 — every event ScadBuddy raises, by area: what it means, the facts it carries, and a
  * new trigger on it for a flow. The list is generated from the backend's, so an event a
- * feature adds needs no edit here. `?q=` is the search.
+ * feature adds needs no edit here. `?q=` is the search, `?startable=1` the switch.
  */
 export function EventLibrary() {
   const [params, setParams] = useSearchParams()
   const query = params.get('q') ?? ''
-  const [startable, setStartable] = useState(false)
+  const startable = params.has('startable')
   const [using, setUsing] = useState<LibraryEntry>()
   const switchId = useId()
+  const put = (name: string, value: string) =>
+    setParams(
+      (now) => {
+        if (value) now.set(name, value)
+        else now.delete(name)
+        return now
+      },
+      { replace: true },
+    )
   const shown = LIBRARY.filter((entry) => (entry.flow || !startable) && matches(entry, query.trim()))
   const areas = [...new Set(shown.map((entry) => entry.area))]
 
@@ -61,10 +70,10 @@ export function EventLibrary() {
           placeholder="Search events"
           className="h-8 w-full sm:w-64"
           value={query}
-          onChange={(event) => setParams(event.target.value ? { q: event.target.value } : {}, { replace: true })}
+          onChange={(event) => put('q', event.target.value)}
         />
         <div className="flex w-fit items-center gap-2">
-          <Switch id={switchId} checked={startable} onCheckedChange={setStartable} />
+          <Switch id={switchId} checked={startable} onCheckedChange={(on) => put('startable', on ? '1' : '')} />
           <Label htmlFor={switchId} className="font-normal text-muted-foreground">
             Only ones that can start a flow
           </Label>
