@@ -101,15 +101,19 @@ export function terminalAccess(session: FleetSession, tmux: FleetTmux | undefine
   const machines = new Set(session.hosts.map((host) => host.machine.id))
   const panes = tmux.panes.filter((pane) => pane.session_id === session.session_id && machines.has(pane.machine_id))
   if (panes.length === 0 && session.hosts.every(isPiped))
-    return { open: false, short: 'No terminal', why: 'Another program runs it, such as a Remote Control server or the Agent SDK, so it has no terminal to show or to bring into tmux.' }
+    return { open: false, short: 'No terminal', why: PIPED_WHY }
   if (panes.length === 0) return { open: false, short: 'Not in tmux', why: 'It has no terminal to show: it does not run in a tmux pane.' }
   if (!panes.some((pane) => tmux.commandable.includes(pane.machine_id)))
     return { open: false, short: 'Not your machine', why: 'Only the person whose token registered the machine may open its terminals.' }
   return { open: true }
 }
 
+/** Why a piped session has no terminal, on the list and on the session's page. */
+export const PIPED_WHY =
+  'Another program runs it, such as a Remote Control server or the Agent SDK, so it has no terminal to show or to bring into tmux.'
+
 /** Whether a program runs the session through pipes (`sdk-cli`, `sdk-py`): its entrypoint is not Claude Code's own command line. */
-const isPiped = (host: Pick<FleetHost, 'entrypoint'>) => host.entrypoint !== null && host.entrypoint !== 'cli'
+export const isPiped = (host: { entrypoint?: string | null }) => !!host.entrypoint && host.entrypoint !== 'cli'
 
 /**
  * The machines where "Adopt" can bring the session into tmux (core's `adoptable`): it is live there in

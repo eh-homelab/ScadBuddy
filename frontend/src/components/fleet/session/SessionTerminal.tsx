@@ -9,6 +9,7 @@ import { cn } from '@/lib/utils'
 import { AdoptControl, REASON_TEXT, lastCommand } from '../TmuxControls'
 import { paneOf, type SessionTmux } from './SessionContext'
 import { cssOf, parseAnsi } from './ansi'
+import { PIPED_WHY, isPiped } from '../sessionList'
 
 /** The live terminal and xterm.js load only where the tab shows one. */
 const LiveTerminal = lazyRetry(async () => ({ default: (await import('./LiveTerminal')).LiveTerminal }))
@@ -41,6 +42,7 @@ function terminalBlocked(sessionId: string, host: SessionHost, tmux: SessionTmux
   if (tmux.refused instanceof ApiError && tmux.refused.status === 403)
     return 'Viewing a terminal needs you signed in yourself, or a caller that Settings › Administration › "Who else may do what a signed-in person does" names.'
   if (!host.live) return 'Not in tmux: the session has ended.'
+  if (!paneOf(sessionId, host, tmux) && isPiped(host)) return PIPED_WHY
   if (!paneOf(sessionId, host, tmux)) return 'Not in tmux: fleetd did not see this session in a tmux pane.'
   if (!tmux.tmux) return tmux.refused ? 'Could not read the send settings.' : null
   if (!tmux.tmux.terminal && !tmux.tmux.send)
@@ -53,7 +55,7 @@ function terminalBlocked(sessionId: string, host: SessionHost, tmux: SessionTmux
 function HostTerminal({ sessionId, host, tmux }: { sessionId: string; host: SessionHost; tmux: SessionTmux }) {
   const blocked = terminalBlocked(sessionId, host, tmux)
   const adoptable =
-    host.live && !paneOf(sessionId, host, tmux) && !!tmux.tmux?.spawn && tmux.tmux.send && tmux.tmux.commandable.includes(host.machine_id)
+    host.live && !isPiped(host) && !paneOf(sessionId, host, tmux) && !!tmux.tmux?.spawn && tmux.tmux.send && tmux.tmux.commandable.includes(host.machine_id)
   return (
     <section aria-label={`Terminal on ${host.hostname}`} className="flex flex-col gap-2">
       <h2 className="font-medium">{host.hostname}</h2>
@@ -71,6 +73,8 @@ function HostTerminal({ sessionId, host, tmux }: { sessionId: string; host: Sess
                 hostname={host.hostname}
                 sessionId={sessionId}
                 machineId={host.machine_id}
+                kind={host.kind}
+                status={host.status}
                 last={lastCommand(tmux.tmux, 'adopt', sessionId, host.machine_id)}
                 onCommand={tmux.onCommand}
               />

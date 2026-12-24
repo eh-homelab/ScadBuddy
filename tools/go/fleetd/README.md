@@ -676,7 +676,7 @@ many commands wait. Only when that count is above zero does fleetd list them
 3. Reports `done` or `failed` with a reason code (`POST …/commands/{id}/result`): `not-in-tmux`,
    `pane-gone`, `no-tmux`, `name-taken`, `tmux-failed`, `session-not-live`, `outside-home`,
    `no-claude` or `tmux-off`; for an adopt also `already-in-tmux`, `no-terminal`, `working`,
-   `launch-flags`, `dir-gone`, `not-ended`, `ended-not-opened` or `not-seen-in-tmux`. A capture's `done` carries the pane's text; a text over
+   `launch-flags`, `dir-gone`, `end-refused`, `not-ended`, `ended-not-opened` or `not-seen-in-tmux`. A capture's `done` carries the pane's text; a text over
    `CaptureTextMax` (`internal/tmuxcmd`, the bound core takes) keeps only its last whole lines. A report that fails is
    sent again at the next poll, except a capture's, which is dropped so the pane's text is not
    kept; a command is never run twice. fleetd never logs a send's text, a spawn's prompt or a capture's text.
