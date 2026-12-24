@@ -226,3 +226,43 @@ func TestScanLeavesOutWhatIsMadeAgain(t *testing.T) {
 		t.Fatalf("listed uploads %q", got)
 	}
 }
+
+func TestScanLeavesOutAGoVendorDirOutsideACheckout(t *testing.T) {
+	s, tmp, _, _ := symlinkScan(t)
+	pad := padOf(tmp)
+	const list = "## workspace\n# example.com/a v1.2.3\n## explicit; go 1.23\nexample.com/a/pkg\n"
+	vendor := func(dir string) {
+		write(t, filepath.Join(dir, goModules), list)
+		write(t, filepath.Join(dir, "example.com", "a", "pkg", "a.go"), "package pkg")
+	}
+	vendor(filepath.Join(pad, "check"))
+	vendor(filepath.Join(pad, "copy", "vendor"))
+	write(t, filepath.Join(pad, "copy", "main.go"), "package main")
+	// A modules.txt that names no package here is a file of the session's own.
+	write(t, filepath.Join(pad, "notes", goModules), list)
+	write(t, filepath.Join(pad, "plain", goModules), "example.com/a/pkg\n")
+	write(t, filepath.Join(pad, "plain", "example.com", "a", "pkg", "a.go"), "mine")
+	want := "copy/main.go notes/modules.txt plain/example.com/a/pkg/a.go plain/modules.txt"
+	if got := listed(s, "scratchpad"); got != want {
+		t.Fatalf("listed %q, want %q", got, want)
+	}
+	// Nor does one in the scratchpad itself hide the session's files.
+	vendor(pad)
+	if got := listed(s, "scratchpad"); !strings.Contains(got, "copy/main.go") {
+		t.Fatalf("listed %q with a vendor dir at the top", got)
+	}
+}
+
+func TestScanKeepsAChangedVendoredFileOfACheckout(t *testing.T) {
+	s, tmp, _, _ := symlinkScan(t)
+	repo := filepath.Join(padOf(tmp), "repo")
+	write(t, filepath.Join(repo, "vendor", goModules), "# example.com/a v1.2.3\n## explicit\nexample.com/a\n")
+	write(t, filepath.Join(repo, "vendor", "example.com", "a", "b.go"), "package a")
+	pushedRepo(t, repo, "vendor/example.com/a/a.go")
+	write(t, filepath.Join(repo, "vendor", "example.com", "a", "a.go"), "package a // patched")
+	settle(t, repo)
+	got := listed(s, "scratchpad")
+	if !strings.Contains(got, "vendor/example.com/a/a.go") || strings.Contains(got, "b.go") {
+		t.Fatalf("listed %q, want the patched file and not the other", got)
+	}
+}

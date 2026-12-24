@@ -128,15 +128,24 @@ export const isImageFile = (file: Pick<SessionFile, 'media_type'>) => /^image\/(
 const PACKAGE_DIRS = new Set(['node_modules', 'site-packages', '__pycache__'])
 
 /**
- * The files that a tool can make again, by path: those in a `PACKAGE_DIRS` dir, a cache (a dir with a `CACHEDIR.TAG`) or a
- * cargo `target`. fleetd's `tools/go/fleetd/internal/discover/checkout.go` leaves these dirs out (#11595); it also checks that
- * the tag is a valid one, which the paths do not say. A person's own uploads stay, but for a `node_modules`.
+ * The files that a tool can make again, by path: those in a `PACKAGE_DIRS` dir, a cache (a dir with a `CACHEDIR.TAG`), a
+ * cargo `target` or, outside a git checkout, a Go vendor dir (a `modules.txt` beside a dir named for a host). fleetd's `tools/go/fleetd/internal/discover/checkout.go` leaves these dirs out (#11595); it also checks that
+ * the tag or the `modules.txt` is a valid one, which the paths do not say. A person's own uploads stay, but for a `node_modules`.
  */
 export function madeAgain(files: readonly Pick<SessionFile, 'path'>[]): Set<string> {
   const caches = new Set<string>()
+  const checkouts = new Set<string>()
+  const hosts = new Set<string>() // the dirs that hold a dir named for a host
+  for (const { path } of files) {
+    const git = /^(.+?)\/\.git(?:\/|$)/.exec(path)
+    if (git) checkouts.add(git[1])
+    for (const host of path.matchAll(/\/[^/]+\.[a-z]+(?=\/)/g)) hosts.add(path.slice(0, host.index))
+  }
+  const inCheckout = (dir: string) => dir.split('/').some((_, i, names) => checkouts.has(names.slice(0, i + 1).join('/')))
   for (const { path } of files) {
     const dir = path.slice(0, path.lastIndexOf('/'))
     if (dir.includes('/') && (path.endsWith('/CACHEDIR.TAG') || path.endsWith('/target/.rustc_info.json'))) caches.add(dir)
+    if (dir.includes('/') && path.endsWith('/modules.txt') && hosts.has(dir) && !inCheckout(dir)) caches.add(dir)
   }
   const isMadeAgain = (path: string) => {
     const dirs = path.split('/').slice(0, -1)
