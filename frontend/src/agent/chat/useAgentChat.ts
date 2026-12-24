@@ -88,8 +88,11 @@ export interface AgentChat {
   patch: (patch: SessionPatch) => void
 }
 
-/** Binds a transport to the stream reducer. One transport per mount. */
-export function useAgentChat(factory: ChatTransportFactory): AgentChat {
+/**
+ * Binds a transport to the stream reducer. One transport per mount. `tabId` is the tab whose
+ * page the chat is about (`ChatPage`, chat/page.ts); null pairs its messages with none.
+ */
+export function useAgentChat(factory: ChatTransportFactory, tabId: string | null = TAB_ID): AgentChat {
   const [state, dispatch] = useReducer(chatReducer, initialChatState)
   const transport = useRef<ChatTransport | null>(null)
   // The reducer's view, for callbacks that must not re-create on every delta.
@@ -103,6 +106,35 @@ export function useAgentChat(factory: ChatTransportFactory): AgentChat {
   useEffect(() => {
     latest.current = state
   }, [state])
+  /** Read by onOpen, so that a change of tab does not make a new connection. */
+  const tab = useRef(tabId)
+  /** The tab this connection said last. */
+  const bound = useRef<string | null>(null)
+  /** The tab changed while a first turn waited for its session: attached again once that is named. */
+  const repair = useRef(false)
+
+  /** Attaches the session on screen from its start: `select` clears the feed the replay fills. */
+  const reattach = useCallback((sessionId: string) => {
+    repair.current = false
+    dispatch({ type: 'select', sessionId })
+    transport.current?.send(clientMessage({ type: 'session.attach', sessionId }))
+  }, [])
+
+  useEffect(() => {
+    tab.current = tabId
+    if (tabId === null || !live.current || tabId === bound.current) return
+    // #11491 — the page of a chat in its own window was reloaded, which is a new tab to the
+    // agent. `tab.bind` pairs only what is sent after it: attaching again moves the session on
+    // screen from the tab that is gone, so a turn under way finds the page again.
+    bound.current = tabId
+    transport.current?.send(clientMessage({ type: 'tab.bind', tabId }))
+    const active = latest.current.activeId
+    if (active) reattach(active)
+    else repair.current = latest.current.awaitingStart
+  }, [tabId, reattach])
+  useEffect(() => {
+    if (state.activeId && repair.current && live.current) reattach(state.activeId)
+  }, [state.activeId, reattach])
 
   useEffect(() => {
     const t = factory()
@@ -117,7 +149,9 @@ export function useAgentChat(factory: ChatTransportFactory): AgentChat {
         // onto the feed and double every reply.
         live.current = true
         // First, so the attach below and every message after it pair with this tab (#254).
-        t.send(clientMessage({ type: 'tab.bind', tabId: TAB_ID }))
+        bound.current = tab.current
+        repair.current = false
+        if (tab.current !== null) t.send(clientMessage({ type: 'tab.bind', tabId: tab.current }))
         const active = latest.current.activeId
         if (active) {
           dispatch({ type: 'select', sessionId: active })
@@ -248,6 +282,7 @@ export function useAgentChat(factory: ChatTransportFactory): AgentChat {
   )
 
   const select = useCallback((sessionId: string | null) => {
+    repair.current = false
     dispatch({ type: 'select', sessionId })
     // Offline, the reconnect's onOpen attaches whatever is on screen then.
     if (sessionId && live.current) transport.current?.send(clientMessage({ type: 'session.attach', sessionId }))

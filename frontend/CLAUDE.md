@@ -381,6 +381,16 @@ same way, `vite.config.ts`).
   `src/mocks/features/devices.ts` (`PHONE` online and in front, `OLD_PHONE` offline; a call goes only to a `callable` device and plays its events 400 ms apart
   on the mock socket, `setStepMs` in tests); e2e `e2e/devices.spec.ts`. After a reconnect `lib/realtime.ts`
   resubscribes the `device:call:<id>` topics in frames of at most `MAX_CALL_TOPICS` (8, core's `MaxCallTopics`; a frame with more is refused whole), apart from the other topics.
+- The assistant panel's size and its own window (#11491): `components/assistant/PanelResizer.tsx`
+  (the left edge; a drag writes `--assistant-width` on the panel and commits once at its end) and
+  `popout.ts` ("Pop out", "Pop in"). The window is a page of its own at `/assistant`
+  (`AssistantWindowRoot`, rendered by `main.tsx` in place of `App`), not a portal into a blank one:
+  Radix reads the global `document`. It has no bridge and no router of the browser's: it reads its
+  page through `window.opener.__scadbuddyAssistantHost`. So a part of the chat that needs something of the
+  page takes it from `ChatPageContext` (`agent/chat/page.ts`) or the router, never from `bridge` or
+  `window.location`. What the composer holds unsent is in `ChatHandover` (`handover.ts`): new composer
+  state goes there too, or a pop-out loses it. Tests: `popout.test.tsx` (the page's side),
+  `AssistantWindow.test.tsx` (the window's), e2e `e2e/assistant-window.spec.ts`.
 - The assistant panel's tag scans (#7905, plan `docs/superpowers/plans/2026-12-02-assistant-tag-scan-attachment.md`):
   the composer's "Scan" beside "Image" is `components/assistant/TagScanPicker.tsx`, a popover of the sources the
   page can use now: "Read with {phone name}" (a `callable` phone that lists `nfc.read`, `usePhones`, then
