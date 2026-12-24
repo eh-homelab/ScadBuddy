@@ -471,7 +471,7 @@ same way, `vite.config.ts`).
   A machine's login (#11537, #11538): `components/fleet/MachineLoginControl.tsx` shows the login each
   machine uses, its lock and a choice that waits, and "Login" chooses one from a dropdown and locks the machine to
   it, or to it and the logins ticked, among which it still rotates (#11548). It
-  leaves out the logins captured on other machines. The rules are in `components/fleet/machineLogin.ts`. `useMachineLogins.ts` reads core's `GET
+  leaves out the logins captured on other machines, and leads each with its email and plan (#11585). The rules are in `components/fleet/machineLogin.ts`. `useMachineLogins.ts` reads core's `GET
   /api/v1/fleet/machine-logins` (`api/fleetMachineLogins.ts`) with the page's reads, and every
   `LOGINS_POLL_MS` while a choice waits for fleetd; a core that does not serve it shows no control.
   Mocks `src/mocks/features/fleetMachineLogins.ts` (`ranLoginChoice`, `limitLogin`,
