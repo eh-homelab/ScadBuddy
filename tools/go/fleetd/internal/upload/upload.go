@@ -62,7 +62,7 @@ const (
 	DefaultIdle = 10 * time.Minute
 	// DefaultBackfillTurn is how long one pass backfills ended sessions before it ends, from
 	// when it reaches them. The time a newer scan's files take in between is not counted (newer).
-	DefaultBackfillTurn = time.Minute
+	DefaultBackfillTurn = 2 * time.Minute
 	// DefaultLiveFilesTurn is how long one pass sends the live sessions' files that are no
 	// transcript, a newer scan's included. A scratchpad can hold a hundred thousand of them (a
 	// clone, a build's cache): with no turn a pass lasts for hours, and until it ends no ended
@@ -86,9 +86,10 @@ const (
 	DefaultCommitsPerMinute = 12
 	// slowAnswer is how long one of core's answers takes before the backfill gives way to
 	// it: the next backfill write waits slowFactor times that answer's time, so the backfill
-	// takes at most a fifth of a slow core's time.
+	// takes at most half of a slow core's time. A commit takes seconds even with little else to
+	// do, as core reads and writes the blob store for it, so a longer wait costs days.
 	slowAnswer = 500 * time.Millisecond
-	slowFactor = 4
+	slowFactor = 1
 	// overloadMin and overloadMax bound the backfill's pause after a 5xx or a 429 from core,
 	// which doubles with each one in a row. A longer Retry-After is waited for, up to
 	// retryAfterMax.
@@ -1129,7 +1130,6 @@ func refused(err error) bool {
 var ownerRefusals = map[string]bool{
 	"session-of-another-person": true,
 	"machine-of-another-person": true,
-	"machine-of-a-proof":        true,
 	"machine-of-unknown-owner":  true,
 }
 

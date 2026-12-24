@@ -491,7 +491,7 @@ func (s *Scanner) files(ctx context.Context, id string, live bool, p place) []Fi
 // symlink, no symlink under it is followed, nothing outside it is read but a git dir (checkoutKey),
 // and a name core would refuse and a file past FileMax are skipped. What can be had again
 // (checkout.go) is left out and not counted as unsendable: in a scratchpad or task dir the
-// packageDirs, build output, caches and a checkout's files that a remote has, in an upload dir a
+// packageDirs, build output, caches, a Go vendor dir and a checkout's files that a remote has, in an upload dir a
 // packagesDir. base is the checked dir above root from which Open opens each file without following
 // a symlink.
 func (s *Scanner) walk(ctx context.Context, id string, live bool, base, root, prefix string) []File {
@@ -523,6 +523,10 @@ func (s *Scanner) walk(ctx context.Context, id string, live bool, base, root, pr
 			if isCheckout(entries) {
 				repo, top = s.checkoutAt(ctx, dir), rel
 			}
+			// In a checkout git says which vendored files are as they were, so a changed one is kept.
+			if depth > 0 && repo == nil && isGoVendor(dir, entries) {
+				return
+			}
 		}
 		for _, e := range entries {
 			name := e.Name()
@@ -550,7 +554,7 @@ func (s *Scanner) walk(ctx context.Context, id string, live bool, base, root, pr
 				}
 				if depth < walkDepth {
 					visit(path, rel+"/"+name, depth+1, repo, top)
-				} else if (given || !isMadeAgain(path)) && (repo == nil || !repo.hasAll(path, in)) {
+				} else if (given || !isMadeAgain(path, repo != nil)) && (repo == nil || !repo.hasAll(path, in)) {
 					unsendable(path, "its dir is too deep")
 				}
 			case st.Mode().IsRegular():

@@ -782,7 +782,7 @@ async def get_job_preview(
                     status.HTTP_404_NOT_FOUND, f"the 3MF of job {job_id!r} is gone"
                 ) from None
             try:
-                data = await asyncio.to_thread(plate_glb, payload, plate, budget)
+                data = await plate_glb(payload, plate, budget)
             except NoSuchPlateError as error:
                 raise ApiError(status.HTTP_404_NOT_FOUND, str(error)) from None
             except UnreadableObjectsError as error:

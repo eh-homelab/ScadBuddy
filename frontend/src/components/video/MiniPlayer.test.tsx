@@ -80,7 +80,7 @@ function open(at = '/spare') {
               <Link to="/spare">Spare</Link>
               <Link to="/bench">Bench</Link>
               <Link to="/orders">Orders</Link>
-              <main tabIndex={-1}>
+              <main>
                 <Outlet />
                 <MiniPlayer />
               </main>

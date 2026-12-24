@@ -209,6 +209,7 @@ async def test_the_check_says_it_as_an_error_with_the_tray_ids(
     result = await check(printers_with_kek, reports, run_request(printer=pid), FakeReads([REF]))
 
     assert result.errors == [DETAIL]
+    assert result.start_errors == [DETAIL]
     assert result.unknown_trays == [REF]
 
 

@@ -10,6 +10,7 @@ import { GripVerticalIcon, PictureInPictureIcon, XIcon } from 'lucide-react'
 import { Link } from 'react-router'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
+import { focusMain } from '../../lib/focusMain'
 import { isSignedOut, subscribeSignedOut } from '../../lib/signedOut'
 import { ErrorBoundary } from '../ErrorBoundary'
 import { useFollowed } from './engine'
@@ -60,7 +61,7 @@ export function MiniPlayer() {
       closeFloating()
     }
   }, [])
-  // A camera does not stream on behind "Sign in".
+  // Signed out, the floating video ends, or goes back to its page where that is open.
   useEffect(() => subscribeSignedOut(() => isSignedOut() && closeFloating()), [])
   // Keyed, so a video that takes another's place starts with a view of its own.
   return video && <Mini key={video.id} video={video} />
@@ -154,7 +155,7 @@ function Mini({ video }: { video: FloatingVideo }) {
     // The button goes with the player: the focus goes to the page, not to the document's start.
     const page = box.current?.closest('main')
     closeFloating()
-    page?.focus({ preventScroll: true })
+    focusMain(page, { preventScroll: true })
   }
 
   return (

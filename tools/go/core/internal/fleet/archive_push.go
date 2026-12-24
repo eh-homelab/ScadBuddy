@@ -150,7 +150,7 @@ func unsentPushes(ctx context.Context, pool *pgxpool.Pool, principal, machineID 
 	return n, err
 }
 
-// PushRoutes are fleetd's side of the pushes, for the machine's own token or proof:
+// PushRoutes are fleetd's side of the pushes, for the machine's own token:
 //
 //	GET …/fleet-rotator/machines/{machine_id}/archive-pushes?after=<id>&limit=<n>
 //	PUT …/fleet-rotator/machines/{machine_id}/archive-pushes/{push_id} {files, unsent}

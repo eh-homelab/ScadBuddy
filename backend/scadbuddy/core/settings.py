@@ -377,7 +377,7 @@ class Settings(BaseSettings):
     # #7331: a print timelapse's frame rate, one frame per layer change. Read by core's
     # workflow `PrintTimelapse` at each make.
     camera_timelapse_fps: int = Field(default=30, ge=1, le=120)
-    # #11607: how many print timelapses (the recorders' only video encode) are made at once,
+    # #11607: how many print timelapses (a video encode on the recorders) are made at once,
     # over all the recorders; another stays pending. Read by core's `PrintTimelapse` when a
     # run asks for its turn. Each recorder also makes one at a time
     # (`camera/activities.py` `TIMELAPSES_AT_ONCE`), which its memory allows.

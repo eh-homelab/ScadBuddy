@@ -379,8 +379,9 @@ of the ServiceAccount `scadbuddy-fleet-rotator`) and the App's key, id and insta
 routes, gets one credential at a time, sets the Actions secret with `ghsecrets` and records the write.
 It also looks for runs of the targets' workflows that failed on a usage limit, tells core, and
 re-runs their failed jobs once the secret holds a usable credential (#8013).
-The chat server refuses the App's key, since anything on the LAN may call it. Nothing deploys the
-worker yet (#8014).
+The chat server refuses the App's key, since anything on the LAN may call it. The
+worker's Deployment, `scadbuddy-fleet-rotator` in eh-homelab/clusters, is at zero replicas and has no
+key (clusters `main`, 2026-12-24, #8014; `tools/go/fleet/README.md` "Deploying").
 
 ### Unknown spools in core (#7143)
 

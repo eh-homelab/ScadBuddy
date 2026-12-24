@@ -132,7 +132,6 @@ func TestOnlyTheFleetCallerReadsRotations(t *testing.T) {
 		"the machine's fleet token": l.token,
 		"a rotator credential":      l.credential("fleet-rotator", "crud.fleet", "crud.fleet-rotator"),
 		"the agent":                 l.credential("agent", "crud.agent", "crud.fleet"),
-		"a bootstrap proof":         rotatorCredential(l.api, "devbox"),
 	} {
 		if got := l.do("GET", rotationsPath, "", bearer(token)); got.status != 403 {
 			t.Errorf("%s: %d %s", name, got.status, got.raw)
