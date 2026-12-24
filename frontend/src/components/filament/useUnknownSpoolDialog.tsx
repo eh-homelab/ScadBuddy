@@ -2,6 +2,7 @@ import { Suspense, lazy, useCallback, useEffect, useRef, useState, type ReactNod
 import { getSpool } from '../../api/filament'
 import type { UnknownSpoolTray } from '../../api/unknownTrays'
 import { toast } from '../../lib/toast'
+import { offerUndo } from '../../lib/undo'
 import type { NeedsYouItem } from '../../lib/needsYou'
 import type { OfferedForTray } from './UnknownSpoolDialog'
 
@@ -44,11 +45,17 @@ export function useUnknownSpoolDialog(items: readonly NeedsYouItem[] | null, ref
         offered={opened?.offered}
         open
         onOpenChange={close}
-        onResolved={(resolved) => {
+        onResolved={(resolved, from) => {
           setOpened(null)
-          refresh()
-          toast({ title: `Linked S-${resolved.number} to ${tray.slot}` })
-          opened?.after?.()
+          const after = () => {
+            refresh()
+            opened?.after?.()
+          }
+          after()
+          const title = `Linked S-${resolved.number} to ${tray.slot}`
+          // The weight the person gave stays: it is a reading of the spool, wherever it is.
+          if (from !== undefined && resolved.location_id) offerUndo(title, [{ kind: 'move', spoolId: resolved.id, from, to: resolved.location_id }], after)
+          else toast({ title })
         }}
       />
     </Suspense>
