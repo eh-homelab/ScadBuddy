@@ -72,6 +72,23 @@ describe('VideoFrame zoom (#11644)', () => {
     expect(view()).toEqual({ x: 0, y: 0, scale: 1 })
   })
 
+  it('zooms with two fingers about their middle, and moves with them', () => {
+    const { viewport } = show()
+    const finger = (pointerId: number, clientX: number, clientY = 112.5) => ({ pointerId, pointerType: 'touch', clientX, clientY })
+    fireEvent.pointerDown(viewport, finger(1, 150))
+    fireEvent.pointerDown(viewport, finger(2, 250))
+    fireEvent.pointerMove(viewport, finger(1, 100))
+    fireEvent.pointerMove(viewport, finger(2, 300))
+    // Twice as far apart, about the picture's centre.
+    expect(view()).toEqual({ x: 0, y: 0, scale: 2 })
+    fireEvent.pointerMove(viewport, finger(1, 140))
+    fireEvent.pointerMove(viewport, finger(2, 340))
+    expect(view()).toEqual({ x: 40, y: 0, scale: 2 })
+    fireEvent.pointerUp(viewport, finger(1, 140))
+    fireEvent.pointerUp(viewport, finger(2, 340))
+    expect(view().scale).toBe(2)
+  })
+
   it('holds a narrow camera’s letterboxed picture at its own edge once its size is known', () => {
     const { viewport, container } = show()
     const video = container.querySelector('video')!
