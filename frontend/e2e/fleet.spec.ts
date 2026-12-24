@@ -88,7 +88,7 @@ test('the fleet page archives the ended ones of the ticked sessions', async ({ p
   expect(await scroller.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0)
   await archive.click()
   await expect(bar.getByText('Archived 2 sessions.')).toBeVisible()
-  await expect(bar.getByText('Skipped 1, still running: clusters-ad')).toBeVisible()
+  await expect(bar.getByText('Skipped 1, not ended: clusters-ad')).toBeVisible()
 })
 
 // #11495 — a recorded shell opens from the list and plays, at a phone's width too.

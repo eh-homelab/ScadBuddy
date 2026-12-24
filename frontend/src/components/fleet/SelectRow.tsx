@@ -23,9 +23,11 @@ export function SelectAll({ label, keys, picks }: { label: string; keys: readonl
   const count = keys.filter((key) => picks.picked.has(key)).length
   const all = count > 0 && count === keys.length
   return (
-    <label className="flex w-fit items-center gap-3 py-2 pr-4 pl-4 text-xs text-muted-foreground">
-      <Checkbox aria-label={label} checked={all ? true : count > 0 ? 'indeterminate' : false} onCheckedChange={() => picks.pick(keys, !all)} />
-      {count > 0 ? `${count} of ${keys.length} selected` : `Select all ${keys.length}`}
-    </label>
+    <div className="flex px-4">
+      <label className="flex items-center gap-3 py-2 text-xs text-muted-foreground">
+        <Checkbox aria-label={label} checked={all ? true : count > 0 ? 'indeterminate' : false} onCheckedChange={() => picks.pick(keys, !all)} />
+        {count > 0 ? `${count} of ${keys.length} selected` : `Select all ${keys.length}`}
+      </label>
+    </div>
   )
 }

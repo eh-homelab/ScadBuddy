@@ -107,7 +107,8 @@ export function BulkBar({
       {(rows.length > 0 || hidden > 0) && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <span className="text-sm font-medium tabular-nums">{rows.length} selected</span>
-          <div role="group" aria-label="Bulk actions" className={ROW_ACTIONS}>
+          {/* On a phone the four actions are one line of their own, under the count and "Clear selection". */}
+          <div role="group" aria-label="Bulk actions" className={cn(ROW_ACTIONS, 'phone:order-last phone:w-full phone:[&_svg]:hidden')}>
             {plans.map(({ action, text, icon, plan }) => (
               <Button
                 key={action}
@@ -124,10 +125,10 @@ export function BulkBar({
                 {text} <span className="text-muted-foreground tabular-nums">{plan.sessions}</span>
               </Button>
             ))}
-            <Button type="button" variant="ghost" size="xs" onClick={onClear} className="text-muted-foreground hover:text-foreground">
-              Clear selection
-            </Button>
           </div>
+          <Button type="button" variant="ghost" size="xs" onClick={onClear} className="text-muted-foreground hover:text-foreground phone:ml-auto phone:h-9">
+            Clear selection
+          </Button>
           {hidden > 0 && <span className="text-xs text-muted-foreground">{hidden} more hidden by the filters, and left alone.</span>}
         </div>
       )}

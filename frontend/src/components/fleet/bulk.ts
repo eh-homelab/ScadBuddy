@@ -60,12 +60,12 @@ function reach(action: BulkAction, row: BulkRow, tmux: FleetTmux | undefined): {
     case 'refresh':
       return hosts
     case 'archive':
-      return isLive(session) ? 'Still running' : 'Not ended'
+      return 'Not ended'
     case 'continue':
       return isLive(session) ? [{ machineId: '', hostname: '' }] : 'Not seen lately'
     case 'type': {
       const terminal = terminalAccess(session, tmux)
-      if (!terminal) return tmux ? 'Typing is off in Settings' : 'Terminals not read yet'
+      if (!terminal) return tmux ? 'Typing is off in Settings' : 'Terminals not read'
       if (!terminal.open) return terminal.short
       return hosts.filter(({ machineId }) => tmux!.commandable.includes(machineId) && tmux!.panes.some((pane) => pane.session_id === session.session_id && pane.machine_id === machineId))
     }

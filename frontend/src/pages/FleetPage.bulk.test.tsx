@@ -106,7 +106,7 @@ it('archives the ended ones of a mixed selection and names the running ones it s
   await user.click(tick('b0b5ca1e', true))
   await user.click(action('Archive'))
   expect(await within(bar()).findByText('Archived 2 sessions.')).toBeInTheDocument()
-  expect(within(bar()).getByText('Skipped 1, still running: clusters-ad')).toBeInTheDocument()
+  expect(within(bar()).getByText('Skipped 1, not ended: clusters-ad')).toBeInTheDocument()
   expect(sent).toEqual([{ archived: true }, { archived: true }])
   expect(await screen.findByText('No ended session is left to archive.')).toBeInTheDocument()
   expect(tick(CILIUM)).not.toBeChecked()
