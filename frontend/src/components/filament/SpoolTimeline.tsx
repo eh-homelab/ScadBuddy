@@ -4,7 +4,7 @@ import { printPath } from '../prints/prints'
 import type { SpoolEvent, TimelineRow } from '../../api/filament'
 import { filamentLinks } from '../../lib/filamentLinks'
 import { Button } from '@/components/ui/button'
-import { actorText, changeEntries, eventNames, fromTypeText, KIND_TEXT, valueText, type EventNames } from './eventText'
+import { actorText, changeEntries, eventNames, eventTitle, fromTypeText, valueText, type EventNames } from './eventText'
 import { EntityLink } from './EntityLink'
 import { when } from './formClasses'
 
@@ -172,7 +172,7 @@ export function SpoolTimeline({ rows, catalogs, types, hrefs = NO_HREFS }: Props
                 </time>
                 <div className="flex min-w-0 flex-col gap-0.5">
                   <p className="break-words">
-                    <span className="font-medium">{KIND_TEXT[event.kind] ?? event.kind.replace(/_/g, ' ')}</span>
+                    <span className="font-medium">{eventTitle(event)}</span>
                     {move && <span className="text-muted-foreground">, {move}</span>}
                     {text && <span className="text-muted-foreground tabular-nums">{`, ${text}`}</span>}
                     {linked && (

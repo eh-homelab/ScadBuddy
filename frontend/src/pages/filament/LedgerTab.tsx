@@ -5,6 +5,7 @@ import { listEvents, listSpools, type EventQuery, type LedgerRow, type Spool } f
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { TD, TH, when } from '../../components/filament/formClasses'
 import { EntityLink } from '../../components/filament/EntityLink'
+import { eventTitle } from '../../components/filament/eventText'
 import { grams } from '../../components/filament/spoolsQuery'
 import { filamentLinks } from '../../lib/filamentLinks'
 import { Button } from '@/components/ui/button'
@@ -33,7 +34,8 @@ const KINDS: { id: Kind; title: string }[] = [
   { id: 'tag_unbound', title: 'Tag taken off' },
   { id: 'archived', title: 'Archived' },
   { id: 'restored', title: 'Restored' },
-  { id: 'synced_from_bb', title: 'Synced from Bambuddy' },
+  // Both directions: a row says which (`eventTitle`).
+  { id: 'synced_from_bb', title: 'Synced with Bambuddy' },
   { id: 'consumed_reset', title: 'Used counter reset' },
   { id: 'non_print_waste', title: 'Non-print waste' },
 ]
@@ -317,7 +319,7 @@ export function LedgerTab() {
                       {numberOf(row)}
                     </EntityLink>
                   </td>
-                  <td className={TD}>{titleOf(KINDS, row.kind)}</td>
+                  <td className={TD}>{row.kind === 'synced_from_bb' ? eventTitle(row) : titleOf(KINDS, row.kind)}</td>
                   <td className={TD}>{titleOf(SOURCES, row.source)}</td>
                   <td className={`${TD} tabular-nums`}>{change(row)}</td>
                   <td className={TD}>{detail(row)}</td>
