@@ -334,7 +334,18 @@ function SessionsArea({
   const chosen = machines.find((machine) => machine.id === params.get('machine'))?.id ?? null
   const found = matching(onMachine(page.sessions, chosen), text)
   // A picked state no found session is in still filters and shows, so the list matches the address.
-  const asked = LIST_FILTERS.find((each) => each === params.get('state')) ?? null
+  const inAddress = LIST_FILTERS.find((each) => each === params.get('state')) ?? null
+  // The ended sessions are core's, so the words are searched there too (#11597). A search with nothing picked
+  // looks through the archived ones as well; without one they show only when asked for.
+  const words = text.trim()
+  const searched = useDebounced(words, SEARCH_MS)
+  const search = words && searched
+  const scope = inAddress === 'archived' ? 'archived' : inAddress === 'ended' || !search ? 'open' : 'both'
+  const ended = useEndedSessions(scope, chosen, readAt, search)
+  const endedStatus = ended.error instanceof ApiError ? ended.error.status : undefined
+  // An older core has no such route: the list then holds the running sessions alone, whatever the address names.
+  const endedServed = endedStatus !== 404
+  const asked = endedServed || (inAddress !== 'ended' && inAddress !== 'archived') ? inAddress : null
   const state = pickedState(asked)
   const onlyEnded = asked === 'ended' || asked === 'archived'
   const shown = onlyEnded ? [] : listOrder(state ? found.filter((session) => sessionState(session) === state) : found)
@@ -356,20 +367,10 @@ function SessionsArea({
     return login && logins && <MachineLoginControl machine={login} logins={logins} onChanged={onLogin} />
   }
 
-  // The ended sessions are core's, so the words are searched there too (#11597). A search with nothing picked
-  // looks through the archived ones as well; without one they show only when asked for.
-  const words = text.trim()
-  const searched = useDebounced(words, SEARCH_MS)
-  const search = words && searched
-  const scope = asked === 'archived' ? 'archived' : asked === 'ended' || !search ? 'open' : 'both'
-  const ended = useEndedSessions(scope, chosen, readAt, search)
   const endedRead = searched === words ? ended.page : undefined
   // While core has not answered for these words, the rows of the last answer that hold them stay.
   const endedShown = asked === null || onlyEnded ? (endedRead?.sessions ?? matchingEnded(ended.last?.sessions ?? [], words, scope, chosen)) : []
-  const endedStatus = ended.error instanceof ApiError ? ended.error.status : undefined
   const endedRefused = endedStatus === 401 || endedStatus === 403
-  // An older core has no such route: the list then holds the running sessions alone.
-  const endedServed = endedStatus !== 404
   const counts = endedRead?.counts
   const filters = [
     ...(endedServed ? [{ filter: 'running' as const, count: found.length }] : []),
@@ -377,13 +378,13 @@ function SessionsArea({
     ...(endedServed && !endedRefused ? [{ filter: 'ended' as const, count: counts?.open }, { filter: 'archived' as const, count: counts?.archived }] : []),
   ]
   // Not known again until core answered for the words typed.
-  const total = !endedServed || endedRefused ? found.length : counts && found.length + counts.open + (words ? counts.archived : 0)
+  const total = !endedServed || endedRefused || (ended.error && !counts) ? found.length : counts && found.length + counts.open + (words ? counts.archived : 0)
   const [said, setSaid] = useState('')
   const marked = (mark: ArchiveMark) => {
     setSaid(`Session ${mark.session_id.slice(0, 8)} is ${mark.archived ? 'archived' : 'no longer archived'}.`)
     ended.reload([mark])
   }
-  const unsent = ended.page?.unsent ?? 0
+  const unsent = ended.last?.unsent ?? 0
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set())
   const pick = (keys: readonly string[], on: boolean) =>
     setPicked((was) => {

@@ -1611,6 +1611,13 @@ it('asks a caller that is no person to sign in for the ended sessions, and lists
   expect(screen.queryByText(/^Sign in to ScadBuddy yourself/)).not.toBeInTheDocument()
 })
 
+it('lists the running sessions for an address that names the ended ones, where core has no route for those (#11662)', async () => {
+  refuseEndedSessions(404)
+  renderPage(<FleetPage />, { route: '/fleet?state=ended' })
+  expect(await screen.findByRole('link', { name: 'clusters-ad' })).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: /^All \d/ })).toHaveAttribute('aria-pressed', 'true')
+})
+
 // #11495 — a recorded shell on a machine.
 it('opens a shell on a machine, and offers one on a machine with no session, once shells are on', async () => {
   const { user } = renderPage(
