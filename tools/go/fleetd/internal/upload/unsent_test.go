@@ -131,6 +131,59 @@ func TestASharedPasteOfASweptSessionIsHeldForBoth(t *testing.T) {
 	}
 }
 
+// sweptUnsentCore is unsentCore with core's list of the sessions its retention swept.
+type sweptUnsentCore struct {
+	*unsentCore
+	*sweptCore
+}
+
+func (c *sweptUnsentCore) Files(ctx context.Context, m, id string, after int64, limit int) ([]registry.FileState, bool, error) {
+	return c.unsentCore.Files(ctx, m, id, after, limit)
+}
+
+func (c *sweptUnsentCore) BeginUpload(ctx context.Context, m, id string, b registry.Begin) (registry.Began, error) {
+	return c.unsentCore.BeginUpload(ctx, m, id, b)
+}
+
+func (c *sweptUnsentCore) PutBytes(ctx context.Context, up registry.Upload, body []byte) error {
+	return c.unsentCore.PutBytes(ctx, up, body)
+}
+
+func (c *sweptUnsentCore) CommitUpload(ctx context.Context, m, id string, b registry.Commit) (registry.FileState, error) {
+	return c.unsentCore.CommitUpload(ctx, m, id, b)
+}
+
+// A file sent before core's retention deleted it counts as held once core lists its session: reading
+// that list drops what the uploader kept of it (readSwept). Sent again while the session ran, it
+// counts as sent at once, though the list is read again only later.
+func TestAFileSentBeforeASweepIsHeld(t *testing.T) {
+	core, u, at := newUnsentCore(t)
+	swept := &sweptCore{}
+	u.api = &sweptUnsentCore{core, swept}
+	dir := t.TempDir()
+	ended := file(t, dir, "uploads/a.txt", "a", false, time.Hour)
+	pass(t, u, ended)
+	if len(core.kept) != 0 || core.begins != 1 {
+		t.Fatalf("core has %v after %d uploads", core.kept, core.begins)
+	}
+	core.states, core.chunks = map[string]*registry.FileState{}, map[string]map[[2]int64]registry.Chunk{}
+	swept.swept = []string{session}
+	*at = at.Add(sweptEvery)
+	pass(t, u, ended)
+	if got := core.kept[session]; got != (registry.Unsent{SessionID: session, Files: 1, Unsent: 1, Held: 1}) {
+		t.Fatalf("core has %v of the swept session", got)
+	}
+	running := ended
+	running.Live = true
+	*at = at.Add(tellEvery)
+	pass(t, u, running)
+	*at = at.Add(tellEvery)
+	pass(t, u, ended)
+	if len(core.kept) != 0 || core.begins != 2 {
+		t.Fatalf("core has %v after %d uploads, once it ran again", core.kept, core.begins)
+	}
+}
+
 // What did not change is not written again, after a restart either; core only hears now and then
 // that the counts still hold.
 func TestCoreIsToldOnlyWhatChanged(t *testing.T) {

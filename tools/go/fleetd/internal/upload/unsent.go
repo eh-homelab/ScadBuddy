@@ -50,6 +50,9 @@ func (u *Uploader) counts(files []discover.File, of func(session string) bool) m
 			continue
 		}
 		by := count{files: 1}
+		// inCore first, not stateOf, which takes every file of an ended session on the swept list as
+		// swept: reading that list forgets what was sent before the sweep (readSwept), so a file of one
+		// that is in core was sent since.
 		if !u.inCore(f) {
 			by.unsent = 1
 			if state := u.stateOf(f); state != Waiting || !f.Transcript && f.Size > discover.DefaultFileMax {

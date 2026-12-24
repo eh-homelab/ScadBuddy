@@ -182,6 +182,9 @@ export function FleetSessionPage() {
   )
 }
 
+/** When the session was last seen on a machine where it ended (`uploadsState`). */
+const endedAt = (host: SessionHost) => (host.live ? undefined : host.last_seen)
+
 /** Where the session ran: the machine, its directory, branch and head, with "Refresh" and, once it ended there, "Archive" or "Unarchive" (#11414), where its files are after either (#11410), and else how many are not uploaded yet (#11588). */
 function HostLine({
   sessionId,
@@ -194,9 +197,8 @@ function HostLine({
   onArchived: (mark: ArchiveMark) => void
   onRefreshed: (machineId: string, push: ArchivePush | null) => void
 }) {
-  const endedAt = host.live ? undefined : host.last_seen
   // The count is newer than what a push last answered, but while one runs its answer is awaited, and what is not known the push may say.
-  const pushing = host.push && (pushState(host.push) === 'sending' || !host.uploads || uploadsState(host.uploads, endedAt) === 'unknown')
+  const pushing = host.push && (pushState(host.push) === 'sending' || !host.uploads || uploadsState(host.uploads, endedAt(host)) === 'unknown')
   return (
     <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1">
       <dl aria-label={`On ${host.hostname}`} className="flex flex-wrap gap-x-5 gap-y-1 text-sm">
@@ -244,7 +246,7 @@ function HostLine({
       {pushing ? (
         <PushNote push={host.push} hostname={host.hostname} className="basis-full" />
       ) : (
-        <UploadsNote uploads={host.uploads} hostname={host.hostname} endedAt={endedAt} className="basis-full" />
+        <UploadsNote uploads={host.uploads} hostname={host.hostname} endedAt={endedAt(host)} className="basis-full" />
       )}
     </div>
   )
@@ -271,7 +273,7 @@ function useTouches(sessionId: string, signal: number) {
   }, [sessionId, signal, recount])
   const counting = (page?.pending_chunks ?? 0) > 0
   const sending = page?.hosts.some((host) => host.push && pushState(host.push) === 'sending') ?? false
-  const waiting = page?.hosts.some((host) => host.uploads && uploadsState(host.uploads) === 'waiting' && !isOld(host.uploads)) ?? false
+  const waiting = page?.hosts.some((host) => host.uploads && uploadsState(host.uploads, endedAt(host)) === 'waiting' && !isOld(host.uploads)) ?? false
   const again = counting ? TOUCHES_RECOUNT_MS : sending ? PUSH_REREAD_MS : waiting ? UPLOADS_REREAD_MS : undefined
   // Each answer sets a new timer while core still counts or files wait or are being sent, a failed one too (#9451).
   useEffect(() => {
