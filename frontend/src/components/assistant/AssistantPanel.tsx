@@ -2,11 +2,13 @@ import { loadChatTransportFactory, type ChatTransportFactory } from '../../agent
 import { useAsync } from '../../lib/useAsync'
 import { Skeleton } from '@/components/ui/skeleton'
 import { McpAuthBanner } from '../McpAuthBanner'
-import { AssistantChat, type OpenRequest } from './AssistantChat'
+import { AssistantChat, type ChatPlacement, type OpenRequest } from './AssistantChat'
+import type { ChatHandover } from './handover'
 import { NotificationsOffer } from './NotificationsOffer'
 
 interface Props {
-  onClose: () => void
+  /** Absent in a window of its own (#11491), which has the browser's Close. */
+  onClose?: () => void
   focusKey: number
   /** Inside Bambuddy's iframe (`AppShell`'s `embedded`). */
   embedded?: boolean
@@ -17,9 +19,13 @@ interface Props {
   onOpenHandled?: () => void
   /** #3164 — whether this tab came back from a reload, read by the shell at page load. */
   reloaded?: boolean
+  /** #11491 — whether this is the panel or a window of its own, and the way to the other. */
+  placement?: ChatPlacement
+  /** #11491 — the chat as the other place left it. */
+  initial?: ChatHandover | null
 }
 
-export function AssistantPanel({ onClose, focusKey, factory, embedded, openRequest, onOpenHandled, reloaded }: Props) {
+export function AssistantPanel({ onClose, focusKey, factory, embedded, openRequest, onOpenHandled, reloaded, placement, initial }: Props) {
   const loaded = useAsync(async () => factory ?? (await loadChatTransportFactory()), [factory])
   if (loaded.loading) {
     return (
@@ -53,6 +59,8 @@ export function AssistantPanel({ onClose, focusKey, factory, embedded, openReque
           openRequest={openRequest}
           onOpenHandled={onOpenHandled}
           reloaded={reloaded}
+          placement={placement}
+          initial={initial}
         />
       </div>
     </div>

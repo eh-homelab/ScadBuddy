@@ -358,21 +358,29 @@ forwards: the `fleet.*` events of the event log, with `Last-Event-ID` replay) to
 subscribed inboxes of new messages. Its other settings are `FLEETCHAT_LISTEN`,
 `FLEETCHAT_CORE_URL`, `FLEETCHAT_MAX_TEXT`, `FLEETCHAT_PAGE_SIZE`,
 `FLEETCHAT_MAX_PAGE_SIZE` and the "ScadBuddy Fleet" GitHub
-App's `FLEETCHAT_GITHUB_APP_ID`, `FLEETCHAT_GITHUB_INSTALLATION_ID`,
-`FLEETCHAT_GITHUB_APP_KEY_FILE` and `FLEETCHAT_GITHUB_WEBHOOK_SECRET_FILE`
+App's `FLEETCHAT_GITHUB_WEBHOOK_SECRET_FILE`
 ([`tools/go/fleet/README.md`](../../tools/go/fleet/README.md)). With the webhook secret file
 it also serves `/github/webhook` (`tools/go/fleet/ghwebhook`, #8014). Before it reads the
 body, it checks only that `X-Hub-Signature-256` is there and has the shape `sha256=<64 hex>`;
 it checks the HMAC after it has read the body (at most 1 MiB). It reads no trace context from
-a delivery, so each one starts a new trace. With the App key it holds the Actions secret
-writer (`tools/go/fleet/ghsecrets`, #8012), which no route calls yet. Apart from that
-signature check, the server has no auth of its own. The internet reaches only `/github/webhook`,
+a delivery, so each one starts a new trace, and it tells core which accounts and repositories the
+App lost or gained. Apart from that signature check, the server has no auth of its own. The internet reaches only `/github/webhook`,
 through the SSO host's public Exact route (eh-homelab/clusters#4432), which that signature check
 guards. Every other path is open to the LAN and the cluster only: anything on the LAN may call it,
 directly or through ScadBuddy's `/mcp` (the owner's decision of 2026-11-26). A NetworkPolicy
 (eh-homelab/clusters `applications/scadbuddy/networkpolicy-fleet.yaml`) admits ScadBuddy's pods, the LAN's
 Gateway and, for `/github/webhook`, the SSO host's Pomerium proxy. eh-homelab/clusters deploys the server and
 that policy (`tools/go/fleet/README.md` "Deploying").
+
+The same image also runs as a second process, the GitHub secret worker (`tools/go/fleet/ghrotate`,
+#8194), when it is given a `fleet-rotator` proof (`FLEETCHAT_ROTATOR_TOKEN_FILE`, a projected token
+of the ServiceAccount `scadbuddy-fleet-rotator`) and the App's key, id and installation id. It serves
+`/healthz` alone. It claims the GitHub rotation targets from core's `…/crud/fleet-rotator/targets`
+routes, gets one credential at a time, sets the Actions secret with `ghsecrets` and records the write.
+It also looks for runs of the targets' workflows that failed on a usage limit, tells core, and
+re-runs their failed jobs once the secret holds a usable credential (#8013).
+The chat server refuses the App's key, since anything on the LAN may call it. Nothing deploys the
+worker yet (#8014).
 
 ### Unknown spools in core (#7143)
 

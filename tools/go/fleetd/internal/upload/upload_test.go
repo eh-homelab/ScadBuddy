@@ -47,6 +47,11 @@ type fakeCore struct {
 	// beginFails are fails answers to the next begins.
 	beginFails int
 	commits    []time.Time // each commit's time on clock
+	// reads is the session of each read of the states, "" for all; readErr answers them, when set.
+	reads   []string
+	readErr error
+	// unfiltered lists every session's states whatever session is asked for, as an older core does.
+	unfiltered bool
 }
 
 func (f *fakeCore) answer() {
@@ -64,10 +69,14 @@ func newCore() *fakeCore {
 		objects: map[string][]byte{}, pending: map[string]registry.Begin{}}
 }
 
-func (f *fakeCore) Files(_ context.Context, _ string, after int64, limit int) ([]registry.FileState, bool, error) {
+func (f *fakeCore) Files(_ context.Context, _, session string, after int64, limit int) ([]registry.FileState, bool, error) {
+	f.reads = append(f.reads, session)
+	if f.readErr != nil {
+		return nil, false, f.readErr
+	}
 	var out []registry.FileState
 	for _, s := range f.states {
-		if s.ID > after {
+		if s.ID > after && (session == "" || f.unfiltered || s.SessionID == session) {
 			out = append(out, *s)
 		}
 	}
@@ -92,7 +101,7 @@ func kindOf(path string) string {
 	return "file"
 }
 
-func (f *fakeCore) BeginUpload(_ context.Context, _, _ string, b registry.Begin) (registry.Began, error) {
+func (f *fakeCore) BeginUpload(_ context.Context, _, session string, b registry.Begin) (registry.Began, error) {
 	f.begins++
 	f.begun = append(f.begun, b.Path)
 	f.answer()
@@ -113,6 +122,7 @@ func (f *fakeCore) BeginUpload(_ context.Context, _, _ string, b registry.Begin)
 		return registry.Began{}, &registry.ProblemError{Status: 404, Reason: "unknown-session"}
 	}
 	s := f.state(b.Path, kindOf(b.Path))
+	s.SessionID = session
 	if s.Kind == "file" {
 		if s.FileSHA256 != nil && *s.FileSHA256 == b.SHA256 {
 			c := *s
@@ -862,13 +872,23 @@ func TestALastingCredentialRefusalSendsOneBeginAPass(t *testing.T) {
 	core.deny = &registry.ProblemError{Status: 401, Reason: "signed_out"}
 	u := newUploader(core)
 	var waits []time.Duration
-	u.sleep = func(_ context.Context, d time.Duration) error { waits = append(waits, d); return nil }
-	dir := t.TempDir()
 	var ended []discover.File
+	// Each scan comes in the wait after a pass, so each has a pass of its own.
+	scans := make(chan discover.Result, 1)
+	u.sleep = func(_ context.Context, d time.Duration) error {
+		if waits = append(waits, d); len(waits) == 3 {
+			close(scans)
+		} else {
+			scans <- discover.Result{Files: ended}
+		}
+		return nil
+	}
+	dir := t.TempDir()
 	for _, name := range []string{"scratchpad/a.txt", "scratchpad/b.txt", "scratchpad/c.txt"} {
 		ended = append(ended, file(t, dir, name, name, false, time.Hour))
 	}
-	runOnce(u, ended, ended, ended)
+	scans <- discover.Result{Files: ended}
+	u.Run(context.Background(), scans)
 	if core.begins != 3 {
 		t.Fatalf("three passes sent %d begins, not one each", core.begins)
 	}
@@ -1077,7 +1097,7 @@ func TestTheUploadersStatesKeepLittlePerFile(t *testing.T) {
 	}
 	// The baseline is core's states as the registry client decodes them, by the same key.
 	whole := retained(func() any {
-		list, _, err := jsonCore{core}.Files(context.Background(), "m", 0, n)
+		list, _, err := jsonCore{core}.Files(context.Background(), "m", "", 0, n)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1109,8 +1129,8 @@ func TestTheUploadersStatesKeepLittlePerFile(t *testing.T) {
 // strings are its own.
 type jsonCore struct{ *fakeCore }
 
-func (c jsonCore) Files(ctx context.Context, m string, after int64, limit int) ([]registry.FileState, bool, error) {
-	list, more, err := c.fakeCore.Files(ctx, m, after, limit)
+func (c jsonCore) Files(ctx context.Context, m, session string, after int64, limit int) ([]registry.FileState, bool, error) {
+	list, more, err := c.fakeCore.Files(ctx, m, session, after, limit)
 	if err != nil {
 		return nil, false, err
 	}

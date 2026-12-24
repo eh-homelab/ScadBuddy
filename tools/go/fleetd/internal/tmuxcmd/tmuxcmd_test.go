@@ -168,7 +168,7 @@ func TestASendTypesTheClaimedTextIntoTheSessionsPane(t *testing.T) {
 
 func TestASendToASessionThatIsNotLiveOrNotInTmuxFails(t *testing.T) {
 	w := newWorld(t, false)
-	w.rows = nil
+	w.rows = []discover.Row{}
 	w.send("c1", "hi")
 	w.r.Run(context.Background(), 1)
 	if got := w.core.reports["c1"]; got.Result != "failed" || got.Reason != "session-not-live" {
@@ -281,6 +281,23 @@ func TestNothingIsListedWhileNoCommandWaits(t *testing.T) {
 	w.r.Run(context.Background(), 0)
 	if len(w.core.claimed) != 0 {
 		t.Fatalf("claimed %v", w.core.claimed)
+	}
+}
+
+// Right after fleetd starts no session is known yet: a command waits, and does not fail.
+func TestACommandWaitsForTheFirstScan(t *testing.T) {
+	w := newWorld(t, false)
+	rows := w.rows
+	w.rows = nil
+	w.send("c1", "hi")
+	w.r.Run(context.Background(), 1)
+	if len(w.core.claimed) != 0 || len(w.core.reports) != 0 {
+		t.Fatalf("claimed %v, reports %v", w.core.claimed, w.core.reports)
+	}
+	w.rows = rows
+	w.r.Run(context.Background(), 1)
+	if got := w.core.reports["c1"]; got.Result != "done" {
+		t.Fatalf("report %+v", got)
 	}
 }
 

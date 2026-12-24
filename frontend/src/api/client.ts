@@ -2455,21 +2455,22 @@ export const api = {
   /** #717 — every filament profile, with what it changes and why. */
   listFilamentProfiles: () => request<FilamentProfile[]>('/print/filament-profiles'),
 
-  /** #717 — each profile's changes against the process preset these choices resolve to. */
-  previewFilamentProfiles: (choices: PrintChoices, profiles: string[]) =>
+  /** #717 — each profile's changes against the process preset these choices resolve to on a printer of `printerModel`. */
+  previewFilamentProfiles: (choices: PrintChoices, profiles: string[], printerModel?: string) =>
     request<ProfilePreview[]>('/print/filament-profiles/preview', {
       method: 'POST',
-      body: JSON.stringify({ choices, profiles }),
+      body: JSON.stringify({ choices, profiles, printer_model: printerModel }),
     }),
 
   /**
-   * #2998 — every key and value of the process preset these choices resolve to: what the
+   * #2998 — every key and value of the process preset these choices resolve to on a printer
+   * of `printerModel` (the H2C when it is left out): what the
    * dialog's "Slicer settings" list, and the value each prints with when none is set.
    */
-  processValues: (choices: PrintChoices) =>
+  processValues: (choices: PrintChoices, printerModel?: string) =>
     request<ProcessValues>('/print/process-values', {
       method: 'POST',
-      body: JSON.stringify({ choices }),
+      body: JSON.stringify({ choices, printer_model: printerModel }),
     }),
 
   /**

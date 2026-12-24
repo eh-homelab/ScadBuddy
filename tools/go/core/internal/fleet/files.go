@@ -298,7 +298,8 @@ func intParam(r *http.Request, name string, fallback, least, most int64) (int64,
 }
 
 // states is a page of the upload states of the files of the sessions the machine has a row
-// of, by id after `after`: what fleetd reads at its start to resume. No byte, no URL.
+// of, by id after `after`: what fleetd reads at its start to resume, or one session's
+// (`session_id`), which it reads when a person archives or refreshes that one. No byte, no URL.
 func (f *Files) states(r *http.Request, p crud.Params) (any, error) {
 	own, err := ownerOf(r)
 	if err != nil {
@@ -316,6 +317,14 @@ func (f *Files) states(r *http.Request, p crud.Params) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	session, err := crud.QueryUUID(r, "session_id", true)
+	if err != nil {
+		return nil, err
+	}
+	args, one := []any{machineID, after, limit + 1}, ""
+	if session != nil {
+		args, one = append(args, *session), " AND f.session_id = $4"
+	}
 	ctx := r.Context()
 	var list []fileState
 	err = pgx.BeginFunc(ctx, f.Pool, func(tx pgx.Tx) error {
@@ -323,7 +332,7 @@ func (f *Files) states(r *http.Request, p crud.Params) (any, error) {
 			return err
 		}
 		rows, err := tx.Query(ctx, stateSelect+` WHERE f.id > $2 AND EXISTS (SELECT 1 FROM fleet_session_hosts h
-			WHERE h.session_id = f.session_id AND h.machine_id = $1) ORDER BY f.id LIMIT $3`, machineID, after, limit+1)
+			WHERE h.session_id = f.session_id AND h.machine_id = $1)`+one+` ORDER BY f.id LIMIT $3`, args...)
 		if err != nil {
 			return err
 		}

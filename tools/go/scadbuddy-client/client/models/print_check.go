@@ -46,6 +46,8 @@ type PrintCheck struct {
 	slot_inexact PrintCheck_slot_inexactable
 	// The slot_part_settings property
 	slot_part_settings i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable
+	// The start_refusal property
+	start_refusal PrintCheck_PrintCheck_start_refusalable
 	// The unknown_trays property
 	unknown_trays []UnknownSpoolRefable
 	// The warnings property
@@ -310,6 +312,92 @@ func (m *PrintCheck_PrintCheck_objects) SetPrintCheckObjectsMember1(value PrintC
 	m.printCheck_objectsMember1 = value
 }
 
+// PrintCheck_PrintCheck_start_refusal composed type wrapper for classes PrintCheck_start_refusalMember1able, string
+type PrintCheck_PrintCheck_start_refusal struct {
+	// Composed type representation for type PrintCheck_start_refusalMember1able
+	printCheck_start_refusalMember1 PrintCheck_start_refusalMember1able
+	// Composed type representation for type string
+	string *string
+}
+
+// NewPrintCheck_PrintCheck_start_refusal instantiates a new PrintCheck_PrintCheck_start_refusal and sets the default values.
+func NewPrintCheck_PrintCheck_start_refusal() *PrintCheck_PrintCheck_start_refusal {
+	m := &PrintCheck_PrintCheck_start_refusal{}
+	return m
+}
+
+// CreatePrintCheck_PrintCheck_start_refusalFromDiscriminatorValue creates a new instance of the appropriate class based on discriminator value
+// returns a Parsable when successful
+func CreatePrintCheck_PrintCheck_start_refusalFromDiscriminatorValue(parseNode i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) (i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable, error) {
+	result := NewPrintCheck_PrintCheck_start_refusal()
+	if parseNode != nil {
+		if val, err := parseNode.GetStringValue(); val != nil {
+			if err != nil {
+				return nil, err
+			}
+			result.SetString(val)
+		} else if val, err := parseNode.GetObjectValue(CreatePrintCheck_start_refusalMember1FromDiscriminatorValue); val != nil {
+			if err != nil {
+				return nil, err
+			}
+			if cast, ok := val.(PrintCheck_start_refusalMember1able); ok {
+				result.SetPrintCheckStartRefusalMember1(cast)
+			}
+		}
+	}
+	return result, nil
+}
+
+// GetFieldDeserializers the deserialization information for the current model
+// returns a map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error when successful
+func (m *PrintCheck_PrintCheck_start_refusal) GetFieldDeserializers() map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+	return make(map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error)
+}
+
+// GetIsComposedType determines if the current object is a wrapper around a composed type
+// returns a bool when successful
+func (m *PrintCheck_PrintCheck_start_refusal) GetIsComposedType() bool {
+	return true
+}
+
+// GetPrintCheckStartRefusalMember1 gets the PrintCheck_start_refusalMember1 property value. Composed type representation for type PrintCheck_start_refusalMember1able
+// returns a PrintCheck_start_refusalMember1able when successful
+func (m *PrintCheck_PrintCheck_start_refusal) GetPrintCheckStartRefusalMember1() PrintCheck_start_refusalMember1able {
+	return m.printCheck_start_refusalMember1
+}
+
+// GetString gets the string property value. Composed type representation for type string
+// returns a *string when successful
+func (m *PrintCheck_PrintCheck_start_refusal) GetString() *string {
+	return m.string
+}
+
+// Serialize serializes information the current object
+func (m *PrintCheck_PrintCheck_start_refusal) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.SerializationWriter) error {
+	if m.GetString() != nil {
+		err := writer.WriteStringValue("", m.GetString())
+		if err != nil {
+			return err
+		}
+	} else if m.GetPrintCheckStartRefusalMember1() != nil {
+		err := writer.WriteObjectValue("", m.GetPrintCheckStartRefusalMember1())
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SetPrintCheckStartRefusalMember1 sets the PrintCheck_start_refusalMember1 property value. Composed type representation for type PrintCheck_start_refusalMember1able
+func (m *PrintCheck_PrintCheck_start_refusal) SetPrintCheckStartRefusalMember1(value PrintCheck_start_refusalMember1able) {
+	m.printCheck_start_refusalMember1 = value
+}
+
+// SetString sets the string property value. Composed type representation for type string
+func (m *PrintCheck_PrintCheck_start_refusal) SetString(value *string) {
+	m.string = value
+}
+
 type PrintCheck_PrintCheck_mesh_repair_running_sable interface {
 	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
 	GetDouble() *float64
@@ -332,6 +420,14 @@ type PrintCheck_PrintCheck_objectsable interface {
 	GetPrintCheckObjectsMember1() PrintCheck_objectsMember1able
 	SetInteger(value *int32)
 	SetPrintCheckObjectsMember1(value PrintCheck_objectsMember1able)
+}
+
+type PrintCheck_PrintCheck_start_refusalable interface {
+	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
+	GetPrintCheckStartRefusalMember1() PrintCheck_start_refusalMember1able
+	GetString() *string
+	SetPrintCheckStartRefusalMember1(value PrintCheck_start_refusalMember1able)
+	SetString(value *string)
 }
 
 // NewPrintCheck instantiates a new PrintCheck and sets the default values.
@@ -557,6 +653,16 @@ func (m *PrintCheck) GetFieldDeserializers() map[string]func(i878a80d2330e89d268
 		}
 		return nil
 	}
+	res["start_refusal"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetObjectValue(CreatePrintCheck_PrintCheck_start_refusalFromDiscriminatorValue)
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetStartRefusal(val.(PrintCheck_PrintCheck_start_refusalable))
+		}
+		return nil
+	}
 	res["unknown_trays"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
 		val, err := n.GetCollectionOfObjectValues(CreateUnknownSpoolRefFromDiscriminatorValue)
 		if err != nil {
@@ -688,6 +794,12 @@ func (m *PrintCheck) GetSlotPartSettings() i878a80d2330e89d26896388a3f487eef27b0
 	return m.slot_part_settings
 }
 
+// GetStartRefusal gets the start_refusal property value. The start_refusal property
+// returns a PrintCheck_PrintCheck_start_refusalable when successful
+func (m *PrintCheck) GetStartRefusal() PrintCheck_PrintCheck_start_refusalable {
+	return m.start_refusal
+}
+
 // GetUnknownTrays gets the unknown_trays property value. The unknown_trays property
 // returns a []UnknownSpoolRefable when successful
 func (m *PrintCheck) GetUnknownTrays() []UnknownSpoolRefable {
@@ -806,6 +918,12 @@ func (m *PrintCheck) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e6c
 	}
 	{
 		err := writer.WriteObjectValue("slot_part_settings", m.GetSlotPartSettings())
+		if err != nil {
+			return err
+		}
+	}
+	{
+		err := writer.WriteObjectValue("start_refusal", m.GetStartRefusal())
 		if err != nil {
 			return err
 		}
@@ -933,6 +1051,11 @@ func (m *PrintCheck) SetSlotPartSettings(value i878a80d2330e89d26896388a3f487eef
 	m.slot_part_settings = value
 }
 
+// SetStartRefusal sets the start_refusal property value. The start_refusal property
+func (m *PrintCheck) SetStartRefusal(value PrintCheck_PrintCheck_start_refusalable) {
+	m.start_refusal = value
+}
+
 // SetUnknownTrays sets the unknown_trays property value. The unknown_trays property
 func (m *PrintCheck) SetUnknownTrays(value []UnknownSpoolRefable) {
 	m.unknown_trays = value
@@ -963,6 +1086,7 @@ type PrintCheckable interface {
 	GetRack() RackPickViewable
 	GetSlotInexact() PrintCheck_slot_inexactable
 	GetSlotPartSettings() i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable
+	GetStartRefusal() PrintCheck_PrintCheck_start_refusalable
 	GetUnknownTrays() []UnknownSpoolRefable
 	GetWarnings() []FilamentWarningable
 	SetErrors(value []string)
@@ -982,6 +1106,7 @@ type PrintCheckable interface {
 	SetRack(value RackPickViewable)
 	SetSlotInexact(value PrintCheck_slot_inexactable)
 	SetSlotPartSettings(value i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable)
+	SetStartRefusal(value PrintCheck_PrintCheck_start_refusalable)
 	SetUnknownTrays(value []UnknownSpoolRefable)
 	SetWarnings(value []FilamentWarningable)
 }

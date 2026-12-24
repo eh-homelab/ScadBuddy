@@ -132,9 +132,13 @@ func (c *Client) AnswerPush(ctx context.Context, machineID string, id int64, fil
 		map[string]int{"files": files, "unsent": unsent}, &out)
 }
 
-// Files lists where the machine's sessions' uploads stand, after the file id after.
-func (c *Client) Files(ctx context.Context, machineID string, after int64, limit int) ([]FileState, bool, error) {
+// Files lists where the machine's sessions' uploads stand, or one session's when sessionID is not
+// "", after the file id after. A core that does not know the filter lists them all.
+func (c *Client) Files(ctx context.Context, machineID, sessionID string, after int64, limit int) ([]FileState, bool, error) {
 	q := url.Values{"after": {strconv.FormatInt(after, 10)}, "limit": {strconv.Itoa(limit)}}
+	if sessionID != "" {
+		q.Set("session_id", sessionID)
+	}
 	var out struct {
 		Files []FileState `json:"files"`
 		More  bool        `json:"more"`

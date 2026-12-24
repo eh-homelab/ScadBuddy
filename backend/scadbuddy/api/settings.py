@@ -293,6 +293,7 @@ class SettingsView(BaseModel):
     fleet_tmux_spawn: bool = False
     fleet_tmux_send: bool = False
     fleet_tmux_terminal: bool = False
+    fleet_tmux_shell: bool = False
     fleet_tmux_any_person: bool = False
     #: The principals whose activity the assistant follows; ``None``: ``["browser"]``.
     activity_follow: list[str] | None = None
@@ -642,6 +643,7 @@ def _view(snapshot: SettingsSnapshot, state: AppState) -> SettingsView:
         fleet_tmux_spawn=stored.fleet_tmux_spawn,
         fleet_tmux_send=stored.fleet_tmux_send,
         fleet_tmux_terminal=stored.fleet_tmux_terminal,
+        fleet_tmux_shell=stored.fleet_tmux_shell,
         fleet_tmux_any_person=stored.fleet_tmux_any_person,
         activity_repair_window_seconds=stored.activity_repair_window_seconds,
         activity_follow=stored.activity_follow,
@@ -1011,13 +1013,15 @@ LABEL_PRINTER = frozenset({"filament_label_server_url"})
 #: agent widens its own access to a payer's details.
 WEBHOOK_READERS = frozenset({"payment_webhook_readers"})
 #: The fleet's tmux switches (#9413): a send types a person's text into a machine's terminal,
-#: so they are a person's to change, and no agent turns them on for itself.
+#: and a shell runs any command there, so they are a person's to change, and no agent turns
+#: them on for itself.
 FLEET_TMUX = frozenset(
     {
         "fleet_remote_control_after_rotation",
         "fleet_tmux_spawn",
         "fleet_tmux_send",
         "fleet_tmux_terminal",
+        "fleet_tmux_shell",
         "fleet_tmux_any_person",
     }
 )

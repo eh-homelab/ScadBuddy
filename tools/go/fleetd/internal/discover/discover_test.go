@@ -285,6 +285,53 @@ func TestScan(t *testing.T) {
 	}
 }
 
+// A `claude --resume` in a tmux pane that has written no session file is a waiting row, so its
+// question can be answered from the Fleet page. One that asks nobody anything gets none.
+func TestScanShowsAResumeThatWaitsForAnAnswer(t *testing.T) {
+	cfg, home, cwd := t.TempDir(), t.TempDir(), t.TempDir()
+	pane := "TMUX=/tmp/tmux-1000/default,1,0\x00TMUX_PANE=%7\x00"
+	inDir := "HOME=" + home + "\x00CLAUDE_CONFIG_DIR=" + cfg + "\x00"
+	for _, tc := range []struct {
+		name, environ string
+		argv          []string
+		want          bool
+	}{
+		{"its config dir from CLAUDE_CONFIG_DIR", inDir + pane, []string{"--add-dir", "/w"}, true},
+		{"a prompt after --", inDir + pane, []string{"--", "-p"}, true},
+		{"a config dir fleetd does not read", "HOME=" + home + "\x00" + pane, nil, false},
+		{"no tmux pane", inDir, nil, false},
+		{"print mode", inDir + pane, []string{"-p", "hi"}, false},
+		{"print mode, long", inDir + pane, []string{"--verbose", "--print"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			proc := t.TempDir()
+			dir := filepath.Join(proc, "100")
+			write(t, filepath.Join(dir, "stat"), fakeStat(100, "5000"))
+			write(t, filepath.Join(dir, "environ"), tc.environ)
+			argv := append([]string{"claude", "--resume", sessionLive}, tc.argv...)
+			write(t, filepath.Join(dir, "cmdline"), strings.Join(argv, "\x00")+"\x00")
+			if err := os.Symlink(cwd, filepath.Join(dir, "cwd")); err != nil {
+				t.Fatal(err)
+			}
+			rows := Scan(context.Background(), Options{ConfigDirs: []string{cfg}, ProcRoot: proc, GitTimeout: 5 * time.Second})
+			if !tc.want {
+				if len(rows) != 0 {
+					t.Fatalf("rows %+v, want none", rows)
+				}
+				return
+			}
+			if len(rows) != 1 {
+				t.Fatalf("rows %+v, want one", rows)
+			}
+			r := rows[0]
+			if r.SessionID != sessionLive || r.PID != 100 || r.ProcStart != "5000" || r.Status != StatusWaiting ||
+				r.ConfigDir != cfg || r.TmuxPane != "%7" || r.Cwd != cwd {
+				t.Fatalf("row %+v", r)
+			}
+		})
+	}
+}
+
 func TestReadMachine(t *testing.T) {
 	dir := t.TempDir()
 	write(t, filepath.Join(dir, "machine-id"), "fedcba9876543210fedcba9876543210\n")

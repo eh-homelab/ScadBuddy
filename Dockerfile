@@ -686,16 +686,16 @@ CMD ["scadbuddy-slicer"]
 # ghcr.io/eh-homelab/scadbuddy-profile-fetch. The browser runs untrusted web content, so
 # the image carries nothing else.
 #
-# Three stages. `profile-fetch-deps` builds the venv: the backend with the
-# `profile-fetch` group (Playwright, pinned exactly) and without the dev group, and
-# without the editable install (`--no-editable`), so the venv alone holds scadbuddy and
-# no source tree is copied on. It needs git, for the git-pinned
-# temporal-agent-harness, which the runtime does not. `profile-fetch` is the image;
+# `profile-fetch-venv` builds the venv with the backend's dependencies: the
+# `profile-fetch` group (Playwright, pinned exactly) and not the dev group. It needs git,
+# for the git-pinned temporal-agent-harness, which the runtime does not.
+# `profile-fetch-deps` adds scadbuddy without the editable install (`--no-editable`), so
+# the venv alone holds it and no source tree is copied on. `profile-fetch` is the image;
 # `profile-fetch-test` adds the dev group and backend/tests, for ci.yml's
 # `profile-fetch-image` job, and is never published.
 # The base is python:3.12, the backend's `requires-python`, by tag and index digest
 # (Docker Hub through the buildx mirror; Dependabot moves it).
-FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 AS profile-fetch-deps
+FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 AS profile-fetch-venv
 
 # hadolint ignore=DL3008
 RUN apt-get update \
@@ -713,9 +713,20 @@ COPY backend/pyproject.toml backend/uv.lock ./
 # the resolution does not install (psycopg-binary is the dev group's).
 RUN uv sync --frozen --no-dev --group profile-fetch --no-install-project \
     --no-install-package psycopg --no-install-package psycopg-binary --no-install-package psycopg-pool
+# Playwright and what it needs, by hash, for the browser install below. This file changes
+# only when one of those packages does, not with every change of uv.lock.
+RUN uv export --frozen --only-group profile-fetch --no-emit-project --no-header \
+    --output-file /opt/playwright.txt > /dev/null
+
+# scadbuddy itself in the venv, and a copy of only its own files: `profile-fetch` takes
+# those in a small layer of their own.
+FROM profile-fetch-venv AS profile-fetch-deps
 COPY backend/scadbuddy ./scadbuddy
 RUN uv sync --frozen --no-dev --group profile-fetch --no-editable \
-    --no-install-package psycopg --no-install-package psycopg-binary --no-install-package psycopg-pool
+    --no-install-package psycopg --no-install-package psycopg-binary --no-install-package psycopg-pool \
+    && mkdir /opt/project \
+    && cp -a /opt/venv/lib/python3.12/site-packages/scadbuddy \
+        /opt/venv/lib/python3.12/site-packages/scadbuddy-*.dist-info /opt/project/
 
 FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 AS profile-fetch
 
@@ -735,20 +746,32 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates tini xvfb xauth libatomic1 \
     && rm -rf /var/lib/apt/lists/*
 
-COPY --from=profile-fetch-deps /opt/venv /opt/venv
+# The layers go from the least to the most often changed: Chromium, the Python packages,
+# then scadbuddy. A node pulls and unpacks every layer after the first changed one, and
+# with the code before Chromium each backend change moved 584 of the image's 708 MB
+# (compressed, sha-60b325f against sha-afdf7b2 on GHCR, 2026-12-23).
+#
 # The browsers in a fixed, root-owned, world-readable directory, not under a user's
 # cache: uid 10001 reads them, and a read-only root file system cannot change them.
 # Playwright's own installer, at the version the lockfile pins: `chromium` is the FULL
 # build (the worker runs it headed, and the env test wraps its binary with
 # --renderer-cmd-prefix, build Decision 60) plus the headless shell the other driver
-# tests launch; `--with-deps` apt-installs the OS libraries and fonts it needs.
+# tests launch; `--with-deps` apt-installs the OS libraries and fonts it needs. The
+# installer runs from a venv of its own, which the layer does not keep; the check below
+# fails when the worker's Playwright looks for another Chromium.
 ENV PATH=/opt/venv/bin:$PATH \
     PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1
-RUN playwright install --with-deps chromium \
-    && rm -rf /var/lib/apt/lists/* \
+COPY --from=profile-fetch-venv /opt/playwright.txt /opt/playwright.txt
+RUN python -m venv /tmp/playwright \
+    && /tmp/playwright/bin/pip install --no-cache-dir --require-hashes -r /opt/playwright.txt \
+    && /tmp/playwright/bin/playwright install --with-deps chromium \
+    && rm -rf /tmp/playwright /var/lib/apt/lists/* \
     && chmod -R a+rX /ms-playwright
+
+COPY --from=profile-fetch-venv /opt/venv /opt/venv
+COPY --from=profile-fetch-deps /opt/project /opt/venv/lib/python3.12/site-packages
 
 # Fails the build when a psycopg package is installed, when the worker's or the browser
 # service's start imports Postgres code (#5295: neither has a database), when the browser

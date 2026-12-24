@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -39,6 +40,12 @@ type filesAPI struct {
 
 func newFilesAPI(t *testing.T) *filesAPI {
 	t.Helper()
+	return newFilesAPIIn(t, "fleet,fleet-files")
+}
+
+// newFilesAPIIn is newFilesAPI with core's areas.
+func newFilesAPIIn(t *testing.T, areas string) *filesAPI {
+	t.Helper()
 	pool := testdb.New(t)
 	key := filepath.Join(t.TempDir(), "kek")
 	if err := os.WriteFile(key, []byte(base64.StdEncoding.EncodeToString(make([]byte, 32))+"\n"), 0o600); err != nil {
@@ -59,7 +66,7 @@ func newFilesAPI(t *testing.T) *filesAPI {
 		"SCADBUDDY_SERVICE_BOOTSTRAP_DIR": bootstrap,
 	}
 	lookupEnv := func(name string) (string, bool) { v, ok := env[name]; return v, ok }
-	router, err := newRouter(pool, http.NotFoundHandler(), keys, "fleet,fleet-files", "", callerPackages, nil, lookupEnv, nil,
+	router, err := newRouter(pool, http.NotFoundHandler(), keys, areas, "", callerPackages, nil, lookupEnv, nil,
 		withJWKSFetch(frontDoorJWKS(t)))
 	if err != nil {
 		t.Fatal(err)
@@ -199,6 +206,71 @@ func TestATranscriptIsStoredAsReadableJSONLChunks(t *testing.T) {
 	expect(t, len(sessions[0].(map[string]any)["files"].([]any)), 2)
 }
 
+// A live session's transcript is many small chunks (#11472): an events page fetches them in
+// parallel, within a bound, and still answers the events in the transcript's order.
+func TestAnEventsPageFetchesSmallChunksInParallel(t *testing.T) {
+	const chunks = 40
+	f := newFilesAPI(t)
+	offset := int64(0)
+	for i := range chunks {
+		line := []byte(fmt.Sprintf(`{"type":"user","uuid":"%s","timestamp":"2026-11-29T23:41:00.000Z",`+
+			`"message":{"role":"user","content":"message %d"}}`+"\n", uuid(), i))
+		expect(t, f.upload("transcript.jsonl", 0, offset, line, "").status, 200)
+		offset += int64(len(line))
+	}
+	// Each GET waits until another one is in flight; one at a time, the first gives up.
+	var (
+		mu         sync.Mutex
+		now, most  int
+		inParallel = make(chan struct{})
+	)
+	f.bucket.mu.Lock()
+	f.bucket.onGet = func() func() {
+		mu.Lock()
+		now++
+		if now == 2 && most < 2 {
+			close(inParallel)
+		}
+		most = max(most, now)
+		mu.Unlock()
+		select {
+		case <-inParallel:
+		case <-time.After(5 * time.Second):
+		}
+		return func() {
+			mu.Lock()
+			now--
+			mu.Unlock()
+		}
+	}
+	f.bucket.mu.Unlock()
+
+	page := func(query string) ([]string, answer) {
+		got := f.do("GET", filesBase+"/sessions/"+f.session+"/events"+query, "", cookie(f.cookie))
+		expect(t, got.status, 200)
+		var texts []string
+		for _, e := range got.body["events"].([]any) {
+			texts = append(texts, e.(map[string]any)["text"].(string))
+		}
+		return texts, got
+	}
+	first, got := page("?limit=25")
+	mu.Lock()
+	if most < 2 || most > 16 {
+		t.Errorf("%d chunks were fetched at once", most)
+	}
+	mu.Unlock()
+	expect(t, got.body["more"], true)
+	rest, end := page("?limit=25&after=" + got.body["next"].(string))
+	expect(t, end.body["more"], false)
+	expect(t, len(first), 25)
+	all := append(first, rest...)
+	expect(t, len(all), chunks)
+	for i, text := range all {
+		expect(t, text, fmt.Sprintf("message %d", i))
+	}
+}
+
 func TestATranscriptChunkIsIdempotentAndInOrder(t *testing.T) {
 	f := newFilesAPI(t)
 	one := []byte("{\"a\":1}\n")
@@ -240,6 +312,15 @@ func TestATranscriptChunkIsIdempotentAndInOrder(t *testing.T) {
 	if strings.Contains(states.raw, "new") {
 		t.Fatalf("a state carries the file's bytes: %s", states.raw)
 	}
+	// One session's alone, for a session that a person archives or refreshes.
+	countOf := func(session string) int {
+		got := f.rotator("GET", "/machines/"+machineID+"/files?session_id="+session, "")
+		expect(t, got.status, 200)
+		return len(got.body["files"].([]any))
+	}
+	expect(t, countOf(f.session), 1)
+	expect(t, countOf("ffffffff-ffff-4fff-8fff-ffffffffffff"), 0)
+	expect(t, f.rotator("GET", "/machines/"+machineID+"/files?session_id=x", "").status, 422)
 }
 
 func TestASessionFileIsOneObjectWithItsType(t *testing.T) {

@@ -367,6 +367,24 @@ describe('the chat socket pairs the sessions it chats with (tab.bind)', () => {
     elsewhere.close()
   })
 
+  it('moves a session to the tab its panel is bound to anew, once it attaches again (#11491)', async () => {
+    // A chat in a window of its own keeps its socket while the page it came from reloads,
+    // which gives that page a new tab id.
+    const hub = new TabHub()
+    const { sessions } = fakeSessions()
+    const chat = new ChatConnection(sessions, () => {}, { tabs: hub })
+    await chat.receive(JSON.stringify({ v, type: 'tab.bind', tabId: TAB }))
+    await chat.receive(JSON.stringify({ v, type: 'user.message', sessionId: 's-1', text: 'hi', context }))
+    await tab(hub, OTHER_TAB)
+    await chat.receive(JSON.stringify({ v, type: 'tab.bind', tabId: OTHER_TAB }))
+    // The bind alone pairs nothing: the session is still on the tab that is gone.
+    expect((await hub.status({ principal: browser, sessionId: 's-1' })).attached).toBe(false)
+    await chat.receive(JSON.stringify({ v, type: 'session.attach', sessionId: 's-1' }))
+    await new Promise((r) => setTimeout(r, 0))
+    expect(await hub.status({ principal: browser, sessionId: 's-1' })).toMatchObject({ attached: true, via: 'session' })
+    chat.close()
+  })
+
   it("asks the shared row, not this replica's map, whether an attached session has a tab", async () => {
     // Two replicas sharing ai_session_tabs (#2086). `here` paired s-new with TAB,
     // which is connected to it; the user then sent to s-new from OTHER_TAB, through

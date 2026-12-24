@@ -2537,8 +2537,8 @@ jobs:
               mirrors = ["mirror.gcr.io"]
 
       # The build itself checks that the worker imports no Postgres code and that
-      # Playwright's full Chromium is installed. build-image.yml's `profile-fetch`
-      # job shares the scope; mode=min (the Actions cache is at its ceiling, #743).
+      # Playwright's full Chromium is installed. Read-only: build-image.yml's
+      # `profile-fetch` job is the cache's only writer, as for the slicer's cache above.
       - name: Build the profile-fetch image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
@@ -2547,8 +2547,7 @@ jobs:
           platforms: linux/amd64
           load: true
           tags: scadbuddy-profile-fetch:ci
-          cache-from: type=gha,scope=profile-fetch
-          cache-to: type=gha,scope=profile-fetch,mode=min
+          cache-from: type=registry,ref=ghcr.io/eh-homelab/scadbuddy-profile-fetch:buildcache
 
       - name: Build the profile-fetch test image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
@@ -2558,7 +2557,7 @@ jobs:
           platforms: linux/amd64
           load: true
           tags: scadbuddy-profile-fetch-test:ci
-          cache-from: type=gha,scope=profile-fetch
+          cache-from: type=registry,ref=ghcr.io/eh-homelab/scadbuddy-profile-fetch:buildcache
 
       # As the cluster runs it: uid 10001, and with no settings each process refuses to
       # start (exit 2), naming each missing one. The default command is the browser

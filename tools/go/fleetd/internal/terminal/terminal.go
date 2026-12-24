@@ -77,6 +77,11 @@ type Options struct {
 	Attach func(ctx context.Context, socket, name string, cols, rows int) (PTY, error)
 	// ProcRoot is /proc; a test gives a fake one.
 	ProcRoot string
+	// Home is the user's home: a shell starts in it, or in a directory under it.
+	Home string
+	// ShellCommand is the command line of a shell's tmux pane: this fleetd's `shell` for the
+	// shell's id. Nil refuses every shell.
+	ShellCommand func(id string) []string
 }
 
 // frame is a text message of the control socket or a stream; each type uses some fields.
@@ -88,6 +93,16 @@ type frame struct {
 	Cols       int    `json:"cols,omitempty"`
 	Rows       int    `json:"rows,omitempty"`
 	Lines      int    `json:"lines,omitempty"`
+	// Shell is set on the open of a recorded shell's terminal (#11495); SessionID is then the
+	// shell's id.
+	Shell *shellFrame `json:"shell,omitempty"`
+}
+
+// shellFrame says which shell a terminal shows. Start asks fleetd to start it when its tmux
+// session is not there, in Dir ("" for the home directory).
+type shellFrame struct {
+	Start bool   `json:"start"`
+	Dir   string `json:"dir"`
 }
 
 type runner struct {
@@ -147,7 +162,7 @@ func killLeftovers(ctx context.Context, o Options) {
 		if !row.Live || row.PID <= 0 {
 			continue
 		}
-		p, ok := tmux.PaneOf(o.ProcRoot, row.PID)
+		p, ok := tmux.PaneOf(o.ProcRoot, row.TerminalPID(o.ProcRoot))
 		if !ok || seen[p.Socket] {
 			continue
 		}
@@ -250,9 +265,9 @@ func (r *runner) serve(ctx context.Context, f frame) {
 		return
 	}
 	cols, rows := clamp(f.Cols), clamp(f.Rows)
-	pane, err := tmuxcmd.LivePane(ctx, r.o.Tmux, r.o.ProcRoot, r.o.Rows(), f.SessionID)
-	if err != nil {
-		r.fail(ctx, f, reasonOf(err))
+	pane, reason := r.paneOf(ctx, f, cols, rows)
+	if reason != "" {
+		r.fail(ctx, f, reason)
 		return
 	}
 	defer func() {
@@ -262,7 +277,11 @@ func (r *runner) serve(ctx context.Context, f frame) {
 			slog.Warn("fleetd: killing a live terminal's viewer session failed", "terminal", id, "err", err)
 		}
 	}()
-	if err := MakeViewer(ctx, r.o.Tmux, pane, name, cols, rows); err != nil {
+	view := MakeViewer
+	if f.Shell != nil {
+		view = MakeShellViewer
+	}
+	if err := view(ctx, r.o.Tmux, pane, name, cols, rows); err != nil {
 		if ctx.Err() == nil {
 			slog.Warn("fleetd: making a live terminal's viewer session failed", "terminal", id, "err", err)
 			r.fail(ctx, f, "tmux-failed")
@@ -288,8 +307,20 @@ func (r *runner) serve(ctx context.Context, f frame) {
 	}
 	defer conn.CloseNow()
 	slog.Info("fleetd: a live terminal is open", "terminal", id)
-	reason := r.pump(ctx, conn, p, pane)
+	reason = r.pump(ctx, conn, p, pane)
 	slog.Info("fleetd: a live terminal ended", "terminal", id, "reason", reason)
+}
+
+// paneOf is the pane terminal f shows: a session's, or a shell's (shellPane), or why there is none.
+func (r *runner) paneOf(ctx context.Context, f frame, cols, rows int) (tmux.Pane, string) {
+	if f.Shell != nil {
+		return r.shellPane(ctx, f.SessionID, *f.Shell, cols, rows)
+	}
+	pane, err := tmuxcmd.LivePane(ctx, r.o.Tmux, r.o.ProcRoot, r.o.Rows(), f.SessionID)
+	if err != nil {
+		return pane, reasonOf(err)
+	}
+	return pane, ""
 }
 
 func (r *runner) dialStream(ctx context.Context, f frame) (*websocket.Conn, error) {

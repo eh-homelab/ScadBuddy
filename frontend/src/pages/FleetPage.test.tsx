@@ -1,15 +1,19 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
+import { Route, Routes } from 'react-router'
 import { expect, it, onTestFinished, vi } from 'vitest'
+import { isUserOnly } from '../agent/dom'
 import type { FleetRotation, FleetSession } from '../api/fleet'
 import { sendFleetText, spawnFleetSession } from '../api/fleetTmux'
 import { BUILDER, FLEET_ROTATIONS, FLEET_SESSIONS, LAPTOP, failNextContinue, reset as resetFleet, setFleetAbsent, setFleetRotations, setFleetSessions, setRotationsAbsent } from '../mocks/features/fleet'
 import { answerPush, endFleetSession, endedSession, latePush, refuseEndedSessions, runAgain } from '../mocks/features/fleetArchive'
 import { ranFleetRescan, refuseFleetRescans } from '../mocks/features/fleetRescans'
-import { addKnownDir, ranTmuxCommand, refuseTmux, setFleetTmux, tmuxCommands } from '../mocks/features/fleetTmux'
+import { addShell, shellAsks } from '../mocks/features/fleetShells'
+import { addIdleMachine, addKnownDir, paneLater, putInTmux, ranTmuxCommand, refuseTmux, setFleetTmux, tmuxCommands } from '../mocks/features/fleetTmux'
 import { server } from '../mocks/server'
-import { ENDED_PAGE } from '../components/fleet/EndedSessions'
+import { ENDED_PAGE } from '../components/fleet/useEndedSessions'
 import { PUSH_POLL_MS } from '../components/fleet/useAskedPushes'
+import { TMUX_POLL_MS } from '../components/fleet/useFleetTmux'
 import { renderPage } from '../test/utils'
 import { FLEET_POLL_MS, FleetPage, ROTATIONS_PAGE, SESSIONS_PAGE } from './FleetPage'
 
@@ -122,6 +126,82 @@ it('opens a session’s terminal from its row, and says why a session has none',
   expect(within(rowOf(list, 'c8b24e1d')).getByRole('link', { name: 'Not in tmux: why session c8b24e1d shows no terminal' })).toHaveAttribute('href', '/fleet/sessions/c8b24e1d-2d5f-4b20-a63e-32f21dc29980?tab=terminal')
 })
 
+const ADOPTED = '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d'
+/** The list with session 9a8b7c6d, which runs outside tmux, as `over` has it. */
+async function adoptable(over: Partial<FleetSession['hosts'][number]>) {
+  setFleetTmux({ spawn: true, send: true })
+  setFleetSessions(FLEET_SESSIONS.map((session) => (session.session_id === ADOPTED ? { ...session, hosts: session.hosts.map((host) => ({ ...host, ...over })) } : session)))
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  onTestFinished(() => void vi.useRealTimers())
+  const { user } = renderPage(<FleetPage />, { userEventOptions: { advanceTimers: vi.advanceTimersByTime } })
+  const row = rowOf(await sessionList(), '9a8b7c6d')
+  const button = await within(row).findByRole('button', { name: `Adopt session 9a8b7c6d on ${LAPTOP.hostname} into tmux` })
+  return { user, row, button }
+}
+
+it('adopts an idle session into tmux with one press, and its terminal and "Type" then show', async () => {
+  const { user, row, button } = await adoptable({ status: 'idle' })
+  expect(within(row).queryByRole('link', { name: /why session/ })).not.toBeInTheDocument()
+  paneLater()
+  await user.click(button)
+  expect(await within(row).findByText('Adopt: waiting for fleetd')).toBeInTheDocument()
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  expect(button).toBeDisabled()
+  const [command] = tmuxCommands()
+  expect(command).toMatchObject({ kind: 'adopt', session_id: ADOPTED, stop_work: false })
+
+  ranTmuxCommand(command!.id, 'done')
+  await vi.advanceTimersByTimeAsync(TMUX_POLL_MS)
+  expect(await within(row).findByText(`In tmux as ${command!.tmux_session}. Its terminal shows here in a moment`)).toBeInTheDocument()
+  // Fleetd's next scan reports the pane, which the page reads without a reload.
+  putInTmux(ADOPTED)
+  await vi.advanceTimersByTimeAsync(TMUX_POLL_MS)
+  expect(await within(row).findByRole('link', { name: 'Terminal of session 9a8b7c6d' })).toBeInTheDocument()
+  expect(within(row).getByRole('button', { name: `Type into session 9a8b7c6d on ${LAPTOP.hostname}` })).toBeInTheDocument()
+  expect(within(row).queryByRole('button', { name: /^Adopt/ })).not.toBeInTheDocument()
+})
+
+it('asks before it adopts a session with work running', async () => {
+  const { user, row, button } = await adoptable({ status: 'busy' })
+  await user.click(button)
+  const dialog = await screen.findByRole('dialog', { name: 'Stop 9a8b7c6d and adopt it?' })
+  expect(dialog).toHaveTextContent('Claude is working in it, and that turn stops.')
+  expect(tmuxCommands()).toHaveLength(0)
+  await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+  expect(tmuxCommands()).toHaveLength(0)
+
+  await user.click(button)
+  await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Stop and adopt' }))
+  expect(await within(row).findByText('Adopt: waiting for fleetd')).toBeInTheDocument()
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  expect(tmuxCommands()[0]).toMatchObject({ kind: 'adopt', stop_work: true })
+})
+
+it('adopts a working background session at once: nothing in it stops', async () => {
+  const { user, row, button } = await adoptable({ status: 'busy', kind: 'bg' })
+  await user.click(button)
+  expect(await within(row).findByText('Adopt: waiting for fleetd')).toBeInTheDocument()
+  expect(tmuxCommands()[0]).toMatchObject({ kind: 'adopt', stop_work: false })
+})
+
+it('asks after fleetd found an idle session working, and says how to reach one that waits in tmux', async () => {
+  const { user, row, button } = await adoptable({ status: 'idle' })
+  await user.click(button)
+  await within(row).findByText('Adopt: waiting for fleetd')
+  ranTmuxCommand(tmuxCommands()[0]!.id, 'failed', 'working')
+  await vi.advanceTimersByTimeAsync(TMUX_POLL_MS)
+  expect(await within(row).findByText('Not adopted: it was working, and adopting it stops that work. Press Adopt again to confirm')).toBeInTheDocument()
+
+  await user.click(button)
+  await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Stop and adopt' }))
+  await within(row).findByText('Adopt: waiting for fleetd')
+  const [again] = tmuxCommands()
+  expect(again).toMatchObject({ stop_work: true })
+  ranTmuxCommand(again!.id, 'failed', 'not-seen-in-tmux')
+  await vi.advanceTimersByTimeAsync(TMUX_POLL_MS)
+  expect(await within(row).findByText(new RegExp(`^Claude Code did not stay open in tmux.*tmux attach -t ${again!.tmux_session}$`))).toBeInTheDocument()
+})
+
 it('says once that terminals are off, not on every row', async () => {
   renderPage(<FleetPage />)
   const list = await sessionList()
@@ -166,6 +246,24 @@ it('filters the sessions by machine, by what they are doing and by text', async 
 it('takes the filters from the address', async () => {
   renderPage(<FleetPage />, { route: `/fleet?machine=${BUILDER.id}&state=stale` })
   expect(rows(await sessionList()).map(heading)).toEqual(['5d1e9a04'])
+})
+
+it('keeps a picked state pressed while the search leaves no session in it', async () => {
+  const { user } = renderPage(<FleetPage />, { route: '/fleet?state=busy' })
+  expect(rows(await sessionList()).map(heading)).toEqual(['9a8b7c6d', 'c8b24e1d'])
+  const byState = screen.getByRole('group', { name: 'Show the sessions that are' })
+  const search = screen.getByRole('searchbox', { name: 'Search the sessions' })
+  await user.type(search, 'cilium')
+  expect(within(byState).getByRole('button', { name: 'Working 0' })).toHaveAttribute('aria-pressed', 'true')
+  expect(within(byState).getByRole('button', { name: /^All / })).toHaveAttribute('aria-pressed', 'false')
+  expect(screen.getByText('No session here is under “Working” now.')).toBeInTheDocument()
+  expect(screen.queryByRole('list', { name: 'Sessions' })).not.toBeInTheDocument()
+
+  // "All" takes it off, so clearing the search does not bring it back.
+  await user.click(within(byState).getByRole('button', { name: /^All / }))
+  expect(rows(await sessionList()).map(heading)).toEqual(['clusters-ad'])
+  await user.clear(search)
+  expect(rows(await sessionList())).toHaveLength(4)
 })
 
 it('says the fleet is on the LAN host only where the path is absent, with no error', async () => {
@@ -1163,4 +1261,51 @@ it('asks a caller that is no person to sign in for the ended sessions, and shows
   renderPage(<FleetPage />)
   await sessionList()
   await waitFor(() => expect(screen.queryByRole('region', { name: 'Ended sessions' })).not.toBeInTheDocument())
+})
+
+// #11495 — a recorded shell on a machine.
+it('opens a shell on a machine, and offers one on a machine with no session, once shells are on', async () => {
+  const { user } = renderPage(
+    <>
+      <FleetPage />
+      <Routes>
+        <Route path="/fleet/shells/:id" element={<p>The shell's page</p>} />
+        <Route path="*" element={null} />
+      </Routes>
+    </>,
+  )
+  const machines = await screen.findByRole('list', { name: 'Machines' })
+  expect(within(machines).queryByRole('button', { name: /^Shell on/ })).not.toBeInTheDocument()
+
+  setFleetTmux({ shell: true })
+  addIdleMachine()
+  await user.click(screen.getByRole('button', { name: 'Reload list' }))
+  expect(await within(machines).findByRole('button', { name: 'Shell on quiet-01' })).toBeInTheDocument()
+  await user.click(within(machines).getByRole('button', { name: 'Shell on newoldboy' }))
+  const dialog = await screen.findByRole('dialog', { name: 'Shell on newoldboy' })
+  expect(within(dialog).getByText('Off, the recording holds only what the shell shows.')).toBeInTheDocument()
+  await user.click(within(dialog).getByRole('switch', { name: 'Record what I type' }))
+  expect(within(dialog).getByText(/passwords typed at a hidden prompt too/)).toBeInTheDocument()
+  await user.type(within(dialog).getByLabelText('Command'), 'make test')
+  await user.click(within(dialog).getByRole('combobox', { name: 'Folder' }))
+  await user.click(await screen.findByRole('option', { name: 'A folder a session used' }))
+  await user.click(within(dialog).getByRole('button', { name: 'Run command' }))
+  await waitFor(() => expect(shellAsks()).toHaveLength(1))
+  expect(shellAsks()[0]).toEqual({ machineId: LAPTOP.id, body: { command: 'make test', dir: expect.stringMatching(/^\//), record_input: true } })
+  expect(await screen.findByText("The shell's page")).toBeInTheDocument()
+})
+
+it('lists the recorded shells, and the older ones on asking', async () => {
+  for (let n = 12; n > 0; n--) addShell({ command: `job ${n}`, mine: n !== 1, record_input: n === 2 })
+  const { user } = renderPage(<FleetPage />)
+  const shells = await screen.findByRole('list', { name: 'Shells' })
+  expect(within(shells).getAllByRole('listitem')).toHaveLength(10)
+  // The command is beside the link, not in its name, which the assistant reads.
+  expect(within(shells).getAllByRole('link', { name: 'Command on newoldboy' })[0]).toHaveAttribute('href', expect.stringMatching(/^\/fleet\/shells\//))
+  expect(isUserOnly(within(shells).getByText('job 1'))).toBe(true)
+  expect(within(shells).getAllByRole('listitem')[0]).toHaveTextContent('by user:https://idp.example#alice')
+  expect(within(shells).getAllByRole('listitem')[1]).toHaveTextContent('Typing recorded')
+  await user.click(screen.getByRole('button', { name: 'Show older shells' }))
+  expect(await within(shells).findByText('job 12')).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Show older shells' })).not.toBeInTheDocument()
 })

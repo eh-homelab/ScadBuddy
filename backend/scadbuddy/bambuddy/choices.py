@@ -51,7 +51,17 @@ from scadbuddy.bambuddy.print_run import (
     read_status,
 )
 from scadbuddy.bambuddy.print_source import OutputSource, PrintSource
-from scadbuddy.bambuddy.resolver import _SOURCE_ORDER, DEFAULT_BED, TIERS, PrintChoices, Tier
+from scadbuddy.bambuddy.resolver import (
+    _SOURCE_ORDER,
+    DEFAULT_BED,
+    ONE_EXTRUDER_MODELS,
+    PRINTER_MODEL,
+    PrintChoices,
+    Tier,
+    bambu_printer,
+    resolver_model,
+    tiers_for,
+)
 from scadbuddy.bambuddy.uploads import BambuddyUploadStore
 from scadbuddy.core.problems import ApiError
 from scadbuddy.library.outputs import OutputMeta, OutputStore
@@ -137,6 +147,13 @@ class FilamentPresetOption(BaseModel):
 class ChoicesView(BaseModel):
     printer_id: int | None = None
     printers: list[Printer] = Field(default_factory=list)
+    #: The model whose presets this view lists (`resolver.resolver_model`): the chosen
+    #: printer's, else the H2C. A client sends it with these choices to the reads that
+    #: name no printer (``POST /print/process-values``).
+    printer_model: str = PRINTER_MODEL
+    #: The printer has one extruder (`resolver.ONE_EXTRUDER_MODELS`), so ``nozzles`` has
+    #: no left and right side to choose apart.
+    one_extruder: bool = False
     nozzle_sizes: list[str] = Field(default_factory=lambda: list(SIZES))
     installed: list[InstalledNozzle] = Field(default_factory=list)
     #: What the dialog opens on when the model remembers no nozzles (#1895): one flow
@@ -191,14 +208,16 @@ class ChoicesView(BaseModel):
     virtual_printers: list[VirtualTarget] = Field(default_factory=list)
 
 
-def filament_presets_by_size(catalogue: Catalogue) -> dict[str, list[FilamentPresetOption]]:
-    """The filament presets each nozzle size takes, by name. A name in several of Bambu's
-    tiers is one row, the resolver's preferred tier winning; each of ScadBuddy's own
-    presets is a row of its own, keyed by its ``sb-`` ref, since two of them may share a
+def filament_presets_by_size(
+    catalogue: Catalogue, model: str = PRINTER_MODEL
+) -> dict[str, list[FilamentPresetOption]]:
+    """The filament presets each nozzle size of ``model`` takes, by name. A name in several
+    of Bambu's tiers is one row, the resolver's preferred tier winning; each of ScadBuddy's
+    own presets is a row of its own, keyed by its ``sb-`` ref, since two of them may share a
     name (#10093)."""
     out: dict[str, list[FilamentPresetOption]] = {}
     for size in SIZES:
-        printer = f"Bambu Lab H2C {size} nozzle"
+        printer = bambu_printer(size, model)
         best: dict[str, PresetChoice] = {}
         for row in catalogue.filament:
             if printer not in row.compatible_printers:
@@ -256,14 +275,16 @@ def opening_choices(
 @dataclass(frozen=True)
 class PrinterOpening:
     """What the dialog reads of a printer before it opens: its live status (``None``
-    when it cannot be read), its last print's plate (``last``, from Bambuddy) and the
-    printer the plate is remembered on. :meth:`bed_type` reads the remembered plate
-    each time, so a kept opening sees a plate remembered after it was read."""
+    when it cannot be read), its last print's plate (``last``, from Bambuddy), the
+    printer the plate is remembered on and its ``model``, whose presets it slices with.
+    :meth:`bed_type` reads the remembered plate each time, so a kept opening sees a plate
+    remembered after it was read."""
 
     status: PrinterStatus | None
     last: str | None = None
     printer: str | None = None
     printer_id: int | None = None
+    model: str | None = None
 
     def bed_type(self, settings: StoredSettings) -> str:
         """The plate the dialog opens on (:func:`dialog_bed_type`)."""
@@ -289,12 +310,14 @@ async def printer_opening(
         settings, printers.store, printers.reports, printer=row.id, printer_id=None
     )
     if route is not None and route.status is not None:
-        return PrinterOpening(status=route.status, printer=row.id, printer_id=route.printer_id)
+        return PrinterOpening(
+            status=route.status, printer=row.id, printer_id=route.printer_id, model=row.model
+        )
     # A LAN route whose report has no status yet falls through to Bambuddy's status of
     # the printer it links, as the dialog falls back to Bambuddy's path.
     printer_id = row.bambuddy_printer_id
     if printer_id is None:
-        return PrinterOpening(status=None)
+        return PrinterOpening(status=None, model=row.model)
     try:
         async with client_for(settings) as client:
             status, last = await asyncio.gather(
@@ -303,9 +326,9 @@ async def printer_opening(
     except ApiError:
         # No Bambuddy configured, or it refused: no status, so no default is guessed.
         logger.info("the printer's status cannot be read from Bambuddy")
-        return PrinterOpening(status=None)
+        return PrinterOpening(status=None, model=row.model)
     # As `choices_for` opens the dialog on Bambuddy's path: no registry printer is named.
-    return PrinterOpening(status=status, last=last, printer_id=printer_id)
+    return PrinterOpening(status=status, last=last, printer_id=printer_id, model=row.model)
 
 
 async def choices_for(
@@ -457,7 +480,8 @@ def _view(
     own_applied: bool,
     registry_printer: str | None = None,
 ) -> ChoicesView:
-    fits = {size: f"Bambu Lab H2C {size} nozzle" for size in SIZES}
+    presets_model = resolver_model(model)
+    fits = {size: bambu_printer(size, presets_model) for size in SIZES}
     processes = {
         size: sorted(
             {
@@ -485,13 +509,15 @@ def _view(
     return ChoicesView(
         printer_id=printer_id,
         printers=printers,
+        printer_model=presets_model,
+        one_extruder=presets_model in ONE_EXTRUDER_MODELS,
         bed_types=bed_types,
         bed_type_labels=bed_type_labels(bed_types),
         installed=installed_nozzles(status),
         default_nozzles=default_nozzles(status),
         tiers={
             size: [TierOption(tier=tier, process_name=name) for tier, name in names.items()]  # type: ignore[arg-type]
-            for size, names in TIERS.items()
+            for size, names in tiers_for(presets_model).items()
         },
         processes=processes,
         own_process_presets=offered,
@@ -501,7 +527,7 @@ def _view(
         bed_type=bed,
         opening_choices=opening_choices(remembered, status, bed),
         filaments=filaments,
-        filament_presets=filament_presets_by_size(catalogue),
+        filament_presets=filament_presets_by_size(catalogue, presets_model),
         # One flow, as the resolver requires (#4272): a pair remembered from before it
         # opens the dialog and print_output on what would print, not on a refusal.
         model_choices=(

@@ -22,7 +22,7 @@ from scadbuddy.bambuddy.choices import DroppedOwnProcess, dropped_own_processes
 from scadbuddy.bambuddy.client import maybe_client
 from scadbuddy.bambuddy.models import PresetRef
 from scadbuddy.bambuddy.process_overrides import without_host_side
-from scadbuddy.bambuddy.resolver import PrintChoices, process_preset_for
+from scadbuddy.bambuddy.resolver import PrintChoices, process_preset_for, resolver_model
 from scadbuddy.core.credentials import strip_credentials
 from scadbuddy.core.problems import ApiError
 from scadbuddy.slicing.catalogue import catalogue_for
@@ -36,6 +36,9 @@ router = APIRouter(prefix="/print/process-values", tags=["print"])
 class ProcessValuesRequest(BaseModel):
     #: The print dialog's choices, which decide the process preset.
     choices: PrintChoices
+    #: The model whose process preset it is (`ChoicesView.printer_model`); omitted, the
+    #: H2C's, as for any model `resolver.PRINTER_MODELS` does not hold.
+    printer_model: str | None = Field(default=None, max_length=64)
 
 
 class ProcessValues(BaseModel):
@@ -77,7 +80,7 @@ async def process_values(
         except ApiError as error:
             return ProcessValues(reason=f"the presets could not be read: {error.detail}")
         dropped = dropped_own_processes(catalogue)
-        process = process_preset_for(body.choices, catalogue)
+        process = process_preset_for(body.choices, catalogue, resolver_model(body.printer_model))
         if process is None:
             return ProcessValues(
                 reason="no process preset resolves for these choices",

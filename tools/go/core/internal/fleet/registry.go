@@ -118,6 +118,14 @@ func ownerOf(r *http.Request) (owner, error) {
 		"this credential names no machine: use the machine's fleet access token", "no-machine")
 }
 
+// MachineOwner is the request's machine credential, as a machine's row names its owner: a
+// bootstrap proof's machine or a fleet access token's id. A credential that names no machine is
+// 403 no-machine.
+func MachineOwner(r *http.Request) (proof, token *string, err error) {
+	own, err := ownerOf(r)
+	return own.proof, own.token, err
+}
+
 // proofPrincipal owns the sessions of machines that bootstrap proofs registered: those
 // proofs are the deployment's own, one per machine, and no person's (#8367 retires them), so
 // their sessions move between those machines and no person reads them.

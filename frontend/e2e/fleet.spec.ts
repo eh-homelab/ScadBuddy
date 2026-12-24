@@ -72,3 +72,37 @@ test('the fleet page archives and unarchives an ended session', async ({ page })
   await archived.getByRole('button', { name: 'Unarchive session e1a7c0de on newoldboy' }).click()
   await expect(archived.getByRole('listitem')).toHaveCount(1)
 })
+
+// #11536 — ticked rows of both lists share one bar, which stays in sight over a long list and fits a phone.
+test('the fleet page archives the ended ones of the ticked sessions', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/fleet')
+  await page.getByRole('checkbox', { name: 'Select session 3c9bebac' }).click()
+  const bar = page.getByRole('region', { name: 'Actions on the selected sessions' })
+  await expect(bar).toBeInViewport({ ratio: 1 })
+  await page.getByRole('checkbox', { name: 'Select all ended sessions shown' }).click()
+  const archive = bar.getByRole('button', { name: 'Archive 2 of the 3 selected' })
+  await expect(bar).toBeInViewport({ ratio: 1 })
+  expect((await archive.boundingBox())!.height).toBeGreaterThanOrEqual(36)
+  const scroller = page.getByTestId('fleet-page')
+  expect(await scroller.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0)
+  await archive.click()
+  await expect(bar.getByText('Archived 2 sessions.')).toBeVisible()
+  await expect(bar.getByText('Skipped 1, still running: clusters-ad')).toBeVisible()
+})
+
+// #11495 — a recorded shell opens from the list and plays, at a phone's width too.
+test('the fleet page plays a recorded shell', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/fleet')
+  await page.getByRole('list', { name: 'Shells' }).getByRole('link', { name: 'Command on newoldboy' }).click()
+  const recording = page.getByRole('region', { name: 'Recording on newoldboy' })
+  // It opens at the end of the recording.
+  await expect(recording.getByText('last line')).toBeVisible()
+  await page.getByRole('button', { name: 'Play', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Pause' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Play', exact: true })).toBeVisible()
+  await expect(recording.getByText('last line')).toBeVisible()
+  const scroller = page.getByTestId('fleet-shell-page')
+  expect(await scroller.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0)
+})

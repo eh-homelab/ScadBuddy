@@ -10,6 +10,7 @@ import { RefreshControl } from '../components/fleet/RefreshControl'
 import { SessionContext } from '../components/fleet/session/SessionContext'
 import { SessionFiles } from '../components/fleet/session/SessionFiles'
 import { SessionMessages } from '../components/fleet/session/SessionMessages'
+import { SessionRefs } from '../components/fleet/session/SessionRefs'
 import { SessionTerminal } from '../components/fleet/session/SessionTerminal'
 import { SessionTouched } from '../components/fleet/session/SessionTouched'
 import { useFleetTmux } from '../components/fleet/useFleetTmux'
@@ -40,8 +41,9 @@ const isTab = (value: string | null): value is Tab => TABS.some((t) => t.value =
  * #9414 — one fleet session at `/fleet/sessions/:id`: its messages (paged, and read on as new
  * transcript chunks come), what it touched with each edited file's changes, its files, and its
  * context (each machine's directory, login and that login's rotations, from the touches read, with
- * "Type" and "Start Remote Control" where the person may send), and, #9904, a read-only view of
- * its tmux pane, read only while that tab is open. It
+ * "Type" and "Start Remote Control" where the person may send), and its tmux pane (#9904, live
+ * since #11247), read only while that tab is open. The shown tab is the address's `?tab=`
+ * (`/fleet/sessions/<id>?tab=terminal`), Messages without one or with one it does not know. It
  * reads core's session routes (`api/fleetSession.ts`), which only the session's person may read,
  * and follows `fleet:session:<id>` on the realtime socket for new bytes.
  */
@@ -102,23 +104,7 @@ export function FleetSessionPage() {
             <span className="truncate font-mono text-xs text-muted-foreground">{id}</span>
           </div>
           {touches.page?.hosts.map((host) => <HostLine key={host.machine_id} sessionId={id} host={host} onArchived={touches.setArchived} onRefreshed={touches.setPush} />)}
-          {touches.page && touches.page.refs.length > 0 && (
-            <ul aria-label="Issues and pull requests it named" className="flex flex-wrap gap-1.5 text-sm">
-              {touches.page.refs.map((ref) => (
-                <li key={`${ref.repo}#${ref.number}`}>
-                  <a
-                    href={`https://github.com/${ref.repo}/issues/${ref.number}`}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="rounded-sb border border-line px-1.5 py-0.5 font-mono text-[0.8125rem] hover:bg-surface-2"
-                    title={`Named ${ref.count === 1 ? 'once' : `${ref.count} times`}, last ${formatFullTime(Date.parse(ref.last_at))}`}
-                  >
-                    {ref.repo}#{ref.number}
-                  </a>
-                </li>
-              ))}
-            </ul>
-          )}
+          {touches.page && <SessionRefs refs={touches.page.refs} />}
         </header>
 
         <Tabs value={tab} onValueChange={(value) => setTab(value as Tab)}>

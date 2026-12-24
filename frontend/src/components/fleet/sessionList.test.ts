@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { FleetSession } from '../../api/fleet'
 import type { FleetTmux } from '../../api/fleetTmux'
 import { FLEET_SESSIONS, LAPTOP } from '../../mocks/features/fleet'
-import { isLimited, listOrder, matching, placeOf, sessionState, stateCounts, terminalAccess } from './sessionList'
+import { adoptHosts, isLimited, listOrder, matching, placeOf, sessionState, stateCounts, terminalAccess } from './sessionList'
 
 const one = FLEET_SESSIONS[0]!
 const session = (id: string, over: Partial<FleetSession['hosts'][number]> = {}): FleetSession => ({ ...one, session_id: id, handle: id, summary: null, hosts: [{ ...one.hosts[0]!, name: null, ...over }] })
@@ -31,6 +31,10 @@ describe('the session list', () => {
     expect(stateCounts([session('a', { status: 'idle' }), session('b', { status: 'waiting' }), session('c', { status: 'idle' })])).toEqual([
       { state: 'waiting', count: 1 },
       { state: 'idle', count: 2 },
+    ])
+    expect(stateCounts([session('a', { status: 'idle' })], 'busy')).toEqual([
+      { state: 'busy', count: 0 },
+      { state: 'idle', count: 1 },
     ])
   })
 
@@ -63,5 +67,19 @@ describe('the session list', () => {
     expect(terminalAccess(session('a'), tmux({ panes: [pane], commandable: [] }))).toMatchObject({ open: false, short: 'Not your machine' })
     expect(terminalAccess(session('a'), tmux({ panes: [pane], send: false }))).toBeUndefined()
     expect(terminalAccess(session('a'), undefined)).toBeUndefined()
+    expect(terminalAccess(session('a', { entrypoint: 'sdk-cli' }), tmux())).toMatchObject({ open: false, short: 'No terminal' })
+  })
+
+  it('offers "Adopt" where fleetd can bring the session into tmux', () => {
+    const on = tmux({ spawn: true })
+    const pane = { machine_id: LAPTOP.id, session_id: 'a', pane: '%1' }
+    const names = (over: Partial<FleetSession['hosts'][number]>, state: FleetTmux | undefined = on) => adoptHosts(session('a', over), state).map((host) => host.machine.hostname)
+    expect(names({})).toEqual([LAPTOP.hostname])
+    expect(names({ kind: 'bg' })).toEqual([LAPTOP.hostname])
+    expect(names({ entrypoint: null })).toEqual([LAPTOP.hostname])
+    expect(names({ entrypoint: 'sdk-cli' })).toEqual([])
+    expect(names({ stale: true })).toEqual([])
+    for (const state of [tmux(), tmux({ spawn: true, send: false }), tmux({ spawn: true, commandable: [] }), tmux({ spawn: true, panes: [pane] })]) expect(names({}, state)).toEqual([])
+    expect(adoptHosts(session('a'), undefined)).toEqual([])
   })
 })

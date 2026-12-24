@@ -112,7 +112,7 @@ prints one line that points here and exits 0.
 | `printer-rack-usage` | Public, class `api` (`internal/rackusage`, #10307): `GET /api/v1/printers/{printer_id}/rack-usage`, what each hotend on a registry printer's rack has printed, from ScadBuddy's own stored LAN report, with no call to Bambuddy ("Printer rack usage"). Python has no handler for the path |
 | `printer-refill` | Public, class `api` (`internal/printerrefill`, #9452): `GET /api/v1/printers/{printer_id}/refill`, a registry printer's AMS auto-refill groups and whether auto-refill is on, decoded from ScadBuddy's own stored LAN report as Bambu Studio decodes it, with no call to the printer or to Bambuddy; and `PUT` of the same path, `{enabled}`, which turns a LAN-linked printer's auto-refill on or off with Bambu Studio's `print_option` command through Python's `LanCommand` workflow ("Printer auto-refill groups", "The switch"). Python has no handler for the path |
 | `entity-property-history` | Public, class `api` (`internal/entityhistory`, #8206): `GET /api/v1/entities/{ref}/properties/history` (`key`, `limit`) and `GET /api/v1/entity-kinds/{kind}/property-schema/history` (`limit`), an entity's property changes and a kind's property schema changes, newest first, from the tables `internal/history` writes ("Entity property history"). Python's handlers for the paths stay; without the area the paths go on to them |
-| `find` | Public, class `api` (`internal/find`, #9505): `POST /api/v1/find`, the finder: codes, photos and typed text in, grouped and ranked hits that say why they matched out ("The finder"). The devices area runs the same finder without this area. Python has no handler for the path |
+| `find` | Public, class `api` (`internal/find`, #9505): `POST /api/v1/find`, the finder: codes, photos and typed text in, grouped and ranked hits that say why they matched out ("The finder"). `GET /api/v1/find/definitions` and `GET`, `PUT` and `DELETE /api/v1/find/definitions/{id}`: its definitions, which a person can edit. The devices area runs the same finder without this area. Python has no handler for the path |
 | `library-search` | Public, class `api` (`internal/librarysearch`, #7336): `GET /api/v1/library/search`, the native library's files ranked by name, folder path, model and the model's tags, with typo matches by pg_trgm, filters and a cursor ("Library search"). Python has no handler for the path |
 | `filament-use-costs` | Public, class `api` (`internal/usecost`, #10757): `POST /api/v1/filament/use-costs` `{uses: [{spool, grams}]}`, 1 to `UsesMax` uses, each an SB spool's number and a plain decimal of grams, priced by `internal/costing`'s use query: `{currency, minor_exponent, total, unpriced, uses: [{spool, grams, cost_per_kg, cost, source}]}`. A number no spool has is `source` `missing`. The print dialog's footer shows the slice's cost from it. Python has no handler for the path |
 | `settings-catalogue` | Public, class `api` (`internal/settingscatalogue`, #6273): `GET /api/v1/print/settings-catalogue` (`q`, `section`, `scope`, `limit`), Bambu Studio's slicer settings at the pinned release, from the embedded `settings-catalogue.json` with no database read ("Settings catalogue"). Python has no handler for the path |
@@ -739,6 +739,105 @@ rotation has it); `machine_id` narrows it to one machine. Every other caller get
 rotator's token and credentials too), and a person's `read` or `write` token 401
 `no_credential`.
 
+### Rotation targets
+
+A rotation target is a place a Claude credential is set (#8011, spec §6.9;
+`internal/secrets/fleet_targets.go` and `fleet_targets_github.go`, migration
+`20261224T0337Z_fleet_rotation_targets.sql`). It is one of two kinds:
+
+- `machine_login`: a machine's config dir. It has no row of its own: core reads it from the dir's
+  live lease or live shared use and from the dir's last `fleet_rotations` row, so there is no second
+  copy to go stale. A dir that holds no fleet login is no target.
+- `github_secret`: a GitHub Actions secret, a row of `fleet_rotation_targets`: `owner`, `repo` (null
+  for an organisation secret), `name`, and for an organisation secret `visibility` (`all`, `private`
+  or `selected` with `selected_repository_ids`). `credential_kind` is `claude_oauth_token` or, when
+  the target says so, `anthropic_api_key`, and `workflows` lists the `{repo, file}` that read it.
+
+A target reads as `{id, kind, machine, config_dir, github, credential_id, credential, set_at,
+last_rotation}`: the credential by id, name, kind and last 4 characters, never a secret. A token
+takes no lease, so one credential can be set in several targets.
+
+A person keeps the `github_secret` targets, under `/api/v1/fleet/rotation-targets` (class `person`,
+in every `SCADBUDDY_AUTH_MODE`). Unlike the area's other person routes, these do not set
+`auth.Route.PersonAlso`, so `person_routes_also_allow` opens them to no one else: a target sends a
+pool credential to a repository's workflows.
+
+- `GET`: every target, of both kinds.
+- `POST` (201) `{owner, repo?, name, visibility?, selected_repository_ids?, credential_kind?,
+  workflows?, enabled?}`. A new target is off unless the body turns it on; off, core reveals nothing
+  for it. The same secret twice, compared without case as GitHub does, is 409 `target-exists`; past
+  `targetsMax` it is 409 `target-cap`.
+- `PUT /{id}` replaces the settings, never the owner, the repository or the name. A changed
+  visibility or selection has the secret set again, since GitHub takes them only with a write.
+- `POST /{id}/resume` lets the rotator write a stopped target again (broken or overwritten, below).
+- `DELETE /{id}` (204) forgets the target. The secret at GitHub stays.
+
+Caller `fleet-rotator` reads `GET …/fleet-rotator/targets`: a machine's token or proof gets that
+machine's `machine_login` targets, and a credential that names no machine, the in-cluster worker's,
+gets the `github_secret` ones. Only that worker sets a secret. Its routes take no `fleet` token, and a
+credential that names a machine is 403 `not-in-cluster`:
+
+- `POST /targets/claims` `{worker}` claims every enabled target that no other worker holds and answers
+  them. `worker` is a random id of the process. A claim ends `targetClaim` after the worker's last call
+  on the target; without it each route below is 409 `not-claimed`. So two replicas never write one
+  secret at once.
+- `POST /targets/{id}/credential` `{worker, secret_updated_at}` is the one answer with a secret:
+  `{credential, epoch, reason, secret, recovers_at}`. `secret_updated_at` is what the worker read at
+  GitHub just before (null when the secret does not exist), compared as `observed` does below. Core, not the worker, decides that a target moves: `github.wants` says
+  why (`first-set`, `unfinished-set`, `credential-cooling-down`, `credential-disabled`,
+  `credential-gone`, `credential-kind-changed`, or `set-again` when the credential's row, its
+  visibility or a resume asks for the same one anew), and a target that wants nothing is 409
+  `not-wanted`. It picks the target's pending credential while that is usable, else the one the target
+  holds, else the first usable one by priority. Usable is of the target's kind, scope `fleet` or
+  `both`, not disabled, not cooling down, sealed under the current KEK. With none, it answers no
+  credential and `recovers_at`, and the target keeps what it holds.
+- `PUT /targets/{id}/credential` `{worker, credential_id, epoch, secret_updated_at}` records the write,
+  with the `updated_at` GitHub then gives the secret, and adds a `fleet_target_rotations` row. Until
+  then the credential is the target's pending one: a worker that stopped after its write leaves the
+  target wanting `unfinished-set`, and the next one writes it again. Any other credential or epoch is
+  409 `not-pending`.
+- `POST /targets/{id}/observed` `{worker, secret_updated_at}` (null when the secret is gone): GitHub
+  sends no event for a secret's change, so a time other than the recorded one means that someone else
+  wrote or deleted it. The target is then overwritten and core reveals nothing for it, so the rotator
+  never replaces a person's secret, until a person resumes it. While a credential is pending, core
+  compares with the time the worker gave when it asked, and takes a write within `ownWrite` of that
+  for the worker's own. So one case is not found: a secret that someone wrote in the minutes after a
+  worker stopped between its write and its record.
+- `POST /targets/{id}/failed` `{worker, error, lost?}` keeps GitHub's last error. With `lost` the App's
+  installation does not cover the target, which breaks it.
+- `POST /targets/{id}/runs` `{worker, repo, run_id, run_attempt, started_at, reset_at}` (#8013;
+  `fleet_target_runs.go`, migration `20261224T0445Z_fleet_target_runs.sql`): a run of one of the
+  target's workflows failed on a usage limit. Core records it once per attempt in
+  `fleet_target_runs` and cools the credential that the job read until `reset_at`, for the whole
+  pool: the one that the last write before `started_at` set, by the `updated_at` GitHub gave that
+  write, and only while its row holds the same epoch. The target then wants another one. A job that started before the first set is 409
+  `not-the-rotators`, a repository that none of the target's `workflows` names is 422
+  `unknown-workflow`, and a reset past `cooldownMax` is 422.
+- `POST /targets/{id}/reruns` `{worker}` answers `{rerun, check}`: the attempts to re-run now, and
+  the re-runs with no outcome yet. An attempt is let go once, marked before the answer, when the
+  target holds a usable credential: another one than the job read, or the same after its limit.
+  Attempts older than `runWindow` and from `runAttemptsMax` on are not let go.
+- `PUT /targets/{id}/runs` `{worker, repo, run_id, run_attempt, outcome}` keeps what a re-run came
+  to: `passed`, `failed`, `limited`, `superseded` or `refused`. `unsent` is no outcome: the call to
+  GitHub failed on the way, and core lets the attempt go again. One that waits for none is 409
+  `not-rerun`.
+
+A target's `github.last_limited_run` is the newest of these.
+
+Caller `fleet` has `GET …/fleet/targets`, every target with credential names only, and `POST
+…/fleet/targets/installation` `{owner, repos, lost}`, what the App's signed webhook said: the App lost
+or gained an account (`repos` null) or some of its repositories. A lost target is broken, and core
+reveals nothing for it until the App has it again or a person resumes it. An organisation secret is
+lost only with the account, and any repository gained brings it back.
+
+The `ai_audit` actions are `fleet.target-add`, `fleet.target-change`, `fleet.target-resume`,
+`fleet.target-delete`, `fleet.target-reveal`, `fleet.target-set`, `fleet.target-overwritten`,
+`fleet.target-installation`, `fleet.target-limit`, `fleet.target-rerun` and
+`fleet.target-rerun-check`, never with a secret. Tests: `fleet_targets_test.go` and
+`fleet_target_runs_test.go`.
+
+### A person's fleet logins and machines
+
 The area also serves a person's route, `POST /api/v1/fleet/logins` (class `person`), that adds a
 fleet login with the store's `agent=False` path (#8009 refuses the agent's caller every fleet
 row): the agent's credential body (`kind`, `secret`, `name`, `scope`, `email`, `base_url`), a
@@ -822,10 +921,18 @@ machine; else only the person whose token registered it, 403 `tmux-not-allowed`)
   still answers, and queues nothing). The read also deletes this person's answered captures of the
   pane that another view left for `closedViewAfter`, a closed or hidden tab's, with their text. No audit
   names a capture.
-- `GET /api/v1/fleet/tmux` (class `person`): `{spawn, send, terminal, commandable, machines: [{machine_id, dirs}],
+- `POST /api/v1/fleet/sessions/{session_id}/tmux-adopt {machine_id, stop_work?}` (class `person`,
+  migration `20261223T2355Z_fleet_tmux_adopt.sql`, spec §5b): fleetd brings a live session that is in
+  no pane into a new tmux session, `fleet-<8 hex>`. It needs `fleet_tmux_spawn` and `fleet_tmux_send`
+  on, also at the claim, and the person check. `stop_work` (default false) is the person's word that
+  running work may stop; without it fleetd reopens only an idle session. Refused: 404
+  `unknown-session`, 422 `session-not-live`, 409 `already-in-tmux`, 422 `no-terminal` (an entrypoint
+  other than `cli`) and 409 `adopt-waiting` (one of that session still waits). Audit
+  `fleet.tmux-adopt`.
+- `GET /api/v1/fleet/tmux` (class `person`): `{spawn, send, terminal, shell, commandable, machines: [{machine_id, hostname, last_seen, dirs}],
   panes: [{machine_id, session_id, pane}], commands, remote_control: [{rotation_id, sessions}]}`,
   the machines the person may command (their token registered it, or `fleet_tmux_any_person`
-  is on), `terminal`, whether `fleet_tmux_terminal` is on, the newest commands but captures, with no text, and the last week's Remote Control
+  is on), `terminal`, whether `fleet_tmux_terminal` is on, `shell`, whether `fleet_tmux_shell` is on and the caller is a person signed in themselves, the newest commands but captures, with no text, and the last week's Remote Control
   results.
 
 A machine holds at most `commandsWaitingMax` pending commands (409 `too-many-commands`). A
@@ -941,12 +1048,20 @@ while the terminal is open:
 The limits: `terminalsPerMachineMax` open terminals on one machine and `terminalsPerPersonMax`
 for one person (`too-many-terminals`); `browserMessageMax` for one message from the browser
 (close 1009, `message-too-big`) and `streamMessageMax` for one from the stream; `terminalIdle`
-with no byte either way ends the terminal (`idle`). With no stream `terminalSecretAge` after the
-open, the terminal ends with `machine-offline`.
+with no byte from the browser ends the terminal (`idle`). Bytes to the browser do not count, as
+an idle tmux client still redraws its status line (the measurement is at `terminalIdle`). With no
+stream `terminalSecretAge` after the open, the terminal ends with `machine-offline`. Core pings
+the browser's socket and the stream every `controlPing` while the terminal is open; a failed ping
+ends it.
 
 The browser's pod writes its terminal's `seen_at` at each re-check. Each open closes every open
-terminal whose row went unseen for `terminalUnseen`, with `closed`: the pod that held it is gone,
-and the row would count against the limits.
+terminal whose row went unseen for `terminalUnseen`, with `closed`, and writes its close audit
+with null byte counts: the pod that held it is gone, and the row would count against the limits.
+
+When core stops, `run` calls `Terminals.Stop` when its context ends, and again before its flush
+waits, since `http.Server.Shutdown` does not wait for a WebSocket. Each open terminal then ends as any other
+does, with `restarting`, and a browser socket that starts after it gets `restarting` at once. The
+drain waits for the ends' records within `shutdownTimeout` (`Terminals.Wait`).
 
 Across pods (spec §7.3): a pod that does not hold the machine's control socket posts the open,
 and at the end the close, to the pod that does. A pod that takes a stream for a browser on another
@@ -960,8 +1075,9 @@ configure, together and with the KEK (`SCADBUDDY_SECRET_KEY_FILE`):
   `fleet_terminals.browser_pod`.
 
 Core starts the relay listener only with the area `fleet-logins`, whose routes the terminals are.
-Without both settings, core starts no relay listener, and a terminal whose halves are on two pods
-closes with `relay-off`. One setting without the other, or without the KEK, stops the start.
+Without both settings, core starts no relay listener. A terminal whose machine's control socket is
+on another pod closes with `relay-off`. One whose stream reaches another pod ends with
+`machine-offline` once `terminalSecretAge` has passed. One setting without the other, or without the KEK, stops the start.
 `main.go` `run` builds one `fleet.Terminals` for the process, which the main port's and the CRUD
 port's routers share.
 
@@ -1005,11 +1121,13 @@ and the dial of a joined stream.
 
 The audit action `fleet.tmux-terminal` records the open (`phase: open`) and the close (`phase:
 close`, the reason, the bytes each way as counts, the seconds open). Each names the terminal,
-the session, the machine and the pane, never a byte.
+the session and the machine, and (but for a swept close, whose row holds no pane) the pane;
+never a byte.
 
-The close reasons the page shows: `pane-gone`, `not-in-tmux`, `unknown-session`, `no-tmux`,
-`tmux-off`, `tmux-not-allowed`, `tmux-failed`, `machine-offline`, `idle`, `too-many-terminals`,
-`relay-off`, `signed-out`, `message-too-big`, `bad-frame` and `closed`.
+The close reasons the page shows: `pane-gone`, `not-in-tmux`, `unknown-session`,
+`unknown-machine`, `no-tmux`, `tmux-off`, `tmux-not-allowed`, `tmux-failed`, `machine-offline`,
+`idle`, `too-many-terminals`, `relay-off`, `signed-out`, `message-too-big`, `bad-frame`,
+`restarting` and `closed`.
 
 ### A session's files (#8612)
 
@@ -1045,7 +1163,7 @@ row of (404 `unknown-session`), on a machine it owns (the registry's 403s):
 
 | Route | Body | Answer |
 |---|---|---|
-| `GET /files?after=&limit=` | | `{files: [{id, session_id, path, kind, generation, uploaded_bytes, file_sha256, last_chunk}], more}`: where each upload of the machine's sessions stands, never a byte or a URL. fleetd reads it at its start to resume |
+| `GET /files?session_id=&after=&limit=` | | `{files: [{id, session_id, path, kind, generation, uploaded_bytes, file_sha256, last_chunk}], more}`: where each upload of the machine's sessions stands, never a byte or a URL. fleetd reads it at its start to resume, and one session's (`session_id`) when a person archives or refreshes that one |
 | `POST /sessions/{session_id}/files/uploads` | a transcript's `{path, generation, offset, size, sha256}`; a file's `{path, media_type, size, sha256}` | `{recorded: true, file}` when core holds those bytes there already, else `{recorded: false, upload}`: the blob store's presigned PUT (`Blobs.BeginUpload`, kinds `blobstore.FleetKinds`), named for this machine, session and path only |
 | `POST /sessions/{session_id}/files/commits` | `{path, generation, offset, upload_id}` | the file's state. The bytes are checked against the upload's size and SHA-256 and stored at the readable key. A transcript chunk is idempotent on (file, generation, offset): the same chunk again is the row as it is, other bytes there are 409 `chunk-differs`. A file's commit replaces its object and records its bytes and the upload's `media_type` in one transaction that holds the file's row, so two commits to one path end as one of them; core runs one file commit at a time per process. A commit takes the file's row without waiting, so it never holds its turn while it waits for a row: a commit whose row another commit holds is 409 `file-busy` at once, and one that waits past 5 s for its turn is 409 `file-busy` too. The same bytes begun again with another `media_type` take that type |
 
@@ -1129,6 +1247,70 @@ ones, the latest archived first, else the others, the most recently seen first; 
 at most 200), `more` past that.
 The area needs the KEK (the store's S3 secret is sealed) and an `s3` store.
 
+#### Recorded shells (#11495)
+
+A person opens a shell, or runs one command, on a machine from the Fleet page, and it is recorded
+(`internal/fleet/shell.go`, `shell_record.go`, migration `20261224T0013Z_fleet_shells.sql`, spec
+`docs/superpowers/specs/2026-12-23-fleet-machine-shell-design.md`). The stored setting
+`fleet_tmux_shell` gates it, off by default and changed only by a person, with the person check of
+the tmux commands. The routes take only a person signed in themselves: they set no `PersonAlso`.
+
+- `POST /api/v1/fleet/machines/{machine_id}/shells {dir?, command?, record_input?}` writes the
+  shell. `dir` is one of the machine's known directories (422 `unknown-dir`), else the home
+  directory. `command` takes a send's rules; with none it is the login shell. A machine has at most
+  `shellsRunningMax` that have not ended (409 `too-many-shells`). Nothing runs until its terminal opens.
+- `GET /api/v1/fleet/shells?machine_id=&before=&limit=` lists the shells the person may read, the
+  newest first, and `GET …/shells/{shell_id}` reads one. The person who opened a shell reads it, and
+  the person whose token registered its machine; for anyone else it is 404 `unknown-shell`. `state`
+  is `opened`, `expired` (it did not start within `shellStartWithin`), `running`, `unreachable`
+  (unheard for `shellSilentAfter`) or `ended`, with `end_reason` `exited`, `stopped`, `closed` (tmux
+  or the machine ended it) or `lost`.
+- `GET …/shells/{shell_id}/terminal?cols=&rows=` (WebSocket) is a live terminal, as a session's
+  below its gate: the setting, the person check and a shell that has not ended, checked again every
+  `terminalRecheck`. Its `open` on the control socket has `shell: {start, dir}`, and its `session_id`
+  is the shell's id, as in `fleet_terminals` and the audit (with `shell: true`). It ends with
+  `shell-ended` when the shell does, and with `fleetd-too-old` on a machine whose fleetd knows no
+  shells.
+- `POST …/shells/{shell_id}/stop` asks it to end; its recorder hears that at its next send. It
+  needs no setting. `DELETE …/shells/{shell_id}` deletes one that does not run (409
+  `shell-running`), its recording first.
+- `GET …/shells/{shell_id}/recording` streams the recording, asciicast v3
+  (`application/x-asciicast`), what a running shell has so far. `?download=1` names it as a file.
+
+fleetd's recorder, with the machine's own token or proof, uses two routes under
+`…/fleet-rotator/machines/{machine_id}/shells/{shell_id}`. `POST …/start {cols, rows}` answers
+`{command, record_input}` once (409 `shell-started`) after the setting and the person check pass
+again. `POST …/recording {offset, text, missing, end?}` appends whole lines and answers `{bytes,
+stop}`: the same bytes sent again are stored once, and other bytes at an offset core holds are 409
+`shell-offset`. The parts are blobs of kind `fleet_shell` at
+`fleet/shells/<id>/<offset>-<size>-<sha>.cast`, in plain text; small ones are merged.
+
+Each open, stop, delete and read of a recording is audited (`fleet.shell-open`, `-stop`,
+`-delete`, `-recording`), a command by its length and SHA-256. The bus event `fleet.shell` has the
+shell's and the machine's id and an `action`: `opened`, `started`, `ended` or `deleted`. No event,
+audit row, log or metric holds a command, output or input. The metrics are
+`scadbuddy.fleet.shells.*`.
+
+##### Snippets
+
+A person's saved commands for these shells (`internal/fleet/snippets.go`, migration
+`20261224T0055Z_fleet_snippets.sql`). Only their owner sees them, and the routes take only a person
+signed in themselves. Core runs none: the page types a picked one into the shell's terminal.
+
+- `GET /api/v1/fleet/snippets` lists them, the most used first. `POST` writes one, and `PUT` and
+  `DELETE …/snippets/{snippet_id}` change and delete it (404 `unknown-snippet`): `{name, command,
+  note?, run_now?}`. `run_now` is true unless given; false means that a pick only fills it in,
+  which is refused for a command of several lines (422): the page cannot fill one in. Two of one
+  person's names never differ only in case (409 `snippet-name`), and a person keeps at most
+  `snippetsMax` (409 `too-many-snippets`).
+- `POST …/snippets/{snippet_id}/used {ran?}` counts a pick, `ran` false when it was only filled in.
+
+The bus event `fleet.snippet` has the snippet's id and name and an `action`: `created`, `updated`,
+`deleted` or `used` (with `ran`). A create, change and delete is audited (`fleet.snippet-create`,
+`-update`, `-delete`), the command by its length and SHA-256. The metrics are
+`scadbuddy.fleet.snippets.operations` (by `operation`, and `ran` on a use) and
+`scadbuddy.fleet.snippets.saved`; no label names a person or a snippet.
+
 #### The session page's reads (#9414)
 
 The same readers (class `fleet.transcripts`) read a session as the Fleet session page shows it
@@ -1138,7 +1320,7 @@ The same readers (class `fleet.transcripts`) read a session as the Fleet session
 | Route | Answer |
 |---|---|
 | `GET /api/v1/fleet/sessions/{session_id}/events?path=&after=&limit=` | `{session_id, path, generation, events, next, more, restarted, uploaded_bytes}`: a page of the transcript's events after the cursor `after` (none: from the start), at most `limit` (100, at most 500; a page ends on a line, so it may hold a few more, and stops after 16 MiB of transcript). `path` is `transcript.jsonl` (the default) or a subagent's `subagents/agent-<id>.jsonl`. A cursor is `<generation>:<byte offset after a line>`, so a cursor stays good as chunks come; a cursor of another generation starts over at 0 with `restarted`, one past the end is 416 `offset-past-end` |
-| `GET /api/v1/fleet/sessions/{session_id}/touches` | `{session_id, touches: [{path, tool, count, first_at, last_at}], more, refs: [{repo, number, count, first_at, last_at}], hosts: [{machine_id, hostname, cwd, worktree_root, git_remote, git_branch, git_head, config_dir, tmux_pane, credential_id, credential, live, archived_at, first_seen, last_seen, rotations: [{id, rotated_at, reason, from_credential, to_credential, verified_at, check, remote_control}], rotations_more}], pending_chunks}`: the latest touches first (at most 2000, `more` past that), the `owner/repo#N` the session named, and where it ran. A login (`credential`, `from_credential`, `to_credential`) is a fleet credential's `{id, name, kind, last4}`, null for an agent-only or removed one. `rotations` are the host's config dir's on its machine, the latest first (at most 20, `rotations_more` past that); `check` is this session's `{session_id, result, at}` of the rotation's continue check, and `remote_control` its `{session_id, result, at}` of fleetd's `/remote-control`; each is null when the rotation names none for the session |
+| `GET /api/v1/fleet/sessions/{session_id}/touches` | `{session_id, touches: [{path, tool, count, first_at, last_at}], more, refs: [{repo, number, count, first_at, last_at}], hosts: [{machine_id, hostname, cwd, worktree_root, git_remote, git_branch, git_head, config_dir, tmux_pane, kind, entrypoint, status, credential_id, credential, live, archived_at, first_seen, last_seen, rotations: [{id, rotated_at, reason, from_credential, to_credential, verified_at, check, remote_control}], rotations_more}], pending_chunks}`: the latest touches first (at most 2000, `more` past that), the `owner/repo#N` the session named, and where it ran. A login (`credential`, `from_credential`, `to_credential`) is a fleet credential's `{id, name, kind, last4}`, null for an agent-only or removed one. `rotations` are the host's config dir's on its machine, the latest first (at most 20, `rotations_more` past that); `check` is this session's `{session_id, result, at}` of the rotation's continue check, and `remote_control` its `{session_id, result, at}` of fleetd's `/remote-control`; each is null when the rotation names none for the session |
 | `GET /api/v1/fleet/sessions/{session_id}/touches/edits?file=` | `{session_id, file, edits: [{path, tool, old, new, truncated, at, source, cursor, tool_use_id}], complete}`: the changes the Edit, MultiEdit, Write and NotebookEdit calls asked for of `file`, oldest first, from their input (a Write's `old` is empty), read from the transcripts that edited it. At most 200 changes and 64 MiB of transcript; `complete` is false when it stopped early |
 
 An event is `{cursor, kind, uuid, at, …}`: `person` (`text`; `queued` for a message typed while
@@ -1191,7 +1373,7 @@ retention"). Each sweep reads them again:
 - `fleet_uploads_max_age_days`: an ended session whose last upload is older than this is deleted.
   No row, `null` and 0 are no limit.
 - `fleet_uploads_max_total_bytes`: while the fleet's `store_blobs` rows of kinds
-  `fleet_transcript` and `fleet_file` hold more than this, the oldest ended sessions are deleted.
+  `fleet_transcript`, `fleet_file` and `fleet_shell` hold more than this, the oldest ended sessions and shells are deleted.
   No row, `null` and 0 are no limit.
 
 A value that is not a whole number of at least 0 is logged and is no limit. With both limits off a
@@ -1204,6 +1386,12 @@ row again every `--refresh` (5 minutes by default), so such a row is a session i
 longer reports: one that ended with no transcript to report as ended, one that ended while fleetd
 was down, or a machine that went away. fleetd's next send of a session still running makes its row
 live again. The activity's result counts them (`ended_live`).
+
+The sweep takes the recordings of machines' shells (#11495, "Recorded shells") under the same two
+limits, together with the sessions: whichever is oldest goes first, by the end of the shell, and a
+shell that runs is never deleted. It first ends each shell whose recorder it has not heard for
+`shellLostAfter` (24 hours) as `lost`, and it finishes a shell's delete that broke off, also with
+both limits off. The result counts them (`shells`, `lost_shells`).
 
 The sweep deletes whole sessions, oldest last upload first: every object under
 `fleet/sessions/<session>/`, its `store_blobs` rows (`blobstore.Blobs.DeleteNamed`: the S3
@@ -1228,7 +1416,10 @@ an earlier sweep deleted again, as far as their files are still on the machine.
 
 Metrics: `scadbuddy.fleet.uploads.swept.sessions` and `scadbuddy.fleet.uploads.swept.bytes`
 (counters of what the sweep deleted) and `scadbuddy.fleet.uploads.bytes` (a gauge of the fleet
-uploads' bytes, read by each sweep). The store's usage by kind is Python's
+uploads' bytes, read by each sweep). `scadbuddy.fleet.uploads.sessions` (`ObserveUploads`) is a gauge
+of each `machine`'s ended sessions by `state`: `stored` (core holds bytes of the transcript),
+`deleted` (a sweep deleted them and they are not back), `no_transcript` or `unsent`. Each replica
+reads it at most every 5 minutes. The store's usage by kind is Python's
 `scadbuddy_store_bytes{kind}` and `scadbuddy_store_max_bytes`.
 
 ### The person class
@@ -1672,7 +1863,8 @@ The body is `{definition, query?, codes?, reads?, overrides?, context?, sort?, g
 - `definition`: `task.scan`, `task.load_spool` (oldest purchase first) or `pick` (typed text only).
   A definition is data (`definition.go` `Seeds`): the client's inputs, and a handler with its
   parameters for each step, `decode`, `resolve`, `search`, `filter`, `rank`, `group`, `present` and
-  `accept`. `catalog.go` `Builtin` has every handler and its parameters.
+  `accept`. `catalog.go` `Builtin` has every handler and its parameters. A person can edit one
+  ("Definitions" below); the phone's scans run the edit too.
 - `overrides`: a use site's parameters by step, such as `{"filter": {"kinds": ["spool"]}}`.
 - `codes`: `{format, text, source, local}` each. `reads`: `{kind: "scan_image", blob: <key>}` each,
   an uploaded photo by its key. When a photo held a code, a code with `local: true` counts only if
@@ -1697,10 +1889,24 @@ archived last, then the kind's `sort`: `best`, `last_used`, `newest_purchase`, `
 bound tag or an equal value named it (never a prefix or a part of a text), else null. A section and a
 query's page hold at most `pageMax` hits (`shape.go`); `cursor` is the query's next page.
 
-422 with a reason: `definition_unknown`, `override_invalid`, `step_refused` (an input the definition
+422 with a reason: `definition_unknown`, `definition_invalid` (a stored one that no longer runs), `override_invalid`, `step_refused` (an input the definition
 refuses), `too_many_codes`, `sort_invalid`, `group_invalid`, `cursor_invalid`. 404
 `image_not_found` for a read that is no `scan_image` blob. Each step has a span `find.<step>` with
 the definition, the handler and the hit count; a code's text is in none.
+
+Definitions: `finder_definitions` has a row for each edited definition, in place of the seed of its
+id, or a definition of its own (`store.go` `Store`).
+
+| Route | What it does |
+| --- | --- |
+| `GET /api/v1/find/definitions` | `{definitions: [{id, edited, stored_invalid, definition}]}`: every seed and every row, by id |
+| `GET /api/v1/find/definitions/{id}` | One `{id, edited, stored_invalid, definition}`. `stored_invalid` is true for a row that no longer runs: `definition` is then the seed, or null for an id with no seed. 404 `definition_not_found` |
+| `PUT /api/v1/find/definitions/{id}` | Stores the body as the definition and answers it. 422 `definition_invalid`, with the reason, for one that `Check` refuses or an id that is not the path's |
+| `DELETE /api/v1/find/definitions/{id}` | Deletes the row and answers the seed; `definition` is null for an id with no seed. 404 `definition_not_found` for an id with no seed and no row |
+
+A stored definition that the catalog no longer takes is logged as an error, and its seed runs; a task's scan runs `task.scan` for one with no seed. Each
+change is a `finder_definition.changed` event (a trigger), and the history subscriber writes it to
+`finder_definition_history`.
 
 ### Code scans (#8155)
 
@@ -2284,7 +2490,7 @@ refuses a missing, bad, revoked or expired one with 401 `device_unauthorized`.
 | `POST /api/v1/devices/task-answer?id=` | device | `{answer}`, optional `Idempotency-Key` | forwarded to Python's `POST /api/v1/tasks/{id}/answer` with an `X-Scadbuddy-Device-Assertion` (label `device-answer`) and no credential; Python's reply as it is |
 | `POST /api/v1/devices/task-photo?id=&field=&source=` | device | raw JPEG, PNG or WebP | `{attachment_id}`: forwarded to Python's attachment route for `task:<id>` (label `device-photo`), or, when the photo field (`field`, else the task's one photo or file field) has `attach_to` (#9003), for that entity with `?task=<id>`: the fixed one, or the row the code `source` names when its scan field takes it (with `&source=<the resolved code>`, which Python resolves again), with the field's `role` (else `photo` for a photo field, `other` for a file field). 422 `not_a_photo`, `field_not_upload` (also with no `field` on a task of several photo or file fields where one has `attach_to`) or `attach_source_unresolved` |
 | `GET /api/v1/devices/task-photos?id=&field=&source=` | device | | #9003: `{entity, photos}`, the image attachments (`id`, `filename`, `media_type`, `role`, `created_at`) of the entity the field's `attach_to` names, newest first, at most 50. 422 `field_not_attached`, `field_not_upload` or `attach_source_unresolved` |
-| `POST /api/v1/devices/task-scan?id=&field=` | device | `{tag}` (a tag dump) or raw image bytes | `{code, resolved, fits, find}`: `find` is the finder's reply ("The finder") for the field's `expects`, by the definition the field's `x-find` names (`{"definition": "task.load_spool"}`), else `task.scan`. `code`, `resolved` and `fits` are the accepted hit, else the only thing a ScadBuddy code or a bound tag named when no other hit fits, else empty (`internal/devices/find.go` `settle`). 422 `field_not_scannable` or `scan_invalid`, 503 `scan_unavailable` |
+| `POST /api/v1/devices/task-scan?id=&field=` | device | `{tag}` (a tag dump) or raw image bytes | `{code, resolved, fits, find}`: `find` is the finder's reply ("The finder") for the field's `expects`, by the definition the field's `x-find` names (`{"definition": "task.load_spool"}`) when it reads codes, else `task.scan`. `code`, `resolved` and `fits` are the accepted hit, else the only thing a ScadBuddy code or a bound tag named when the field takes it, else, when no other hit fits, the only thing that such a code or an equal value named (`fits` false), else empty (`internal/devices/find.go` `settle`). 422 `field_not_scannable` or `scan_invalid`, 503 `scan_unavailable` |
 | `POST /api/v1/devices/find` | device | a finder's body ("The finder") | the finder's reply, as `POST /api/v1/find` answers a person. It needs no area `find` |
 | `GET /api/v1/devices/task-image?id=&attachment=&field=&source=` | device | | the bytes of an attachment an `image` block of that task names, or with `field`, one of the entity that photo field's `attach_to` names (#9003) (label `device-image`), with `nosniff`. 404 `image_not_found` |
 | `POST /api/v1/devices/task-labels?id=&block=` | device | none | #10360: prints the labels of the task's `print_labels` context block at index `block` (`{"print_labels": ["spool:<id or S-code>", "location:<id or L-code>"]}`) on the saved label queue. Core resolves each code, renders the labels with Python's `POST /api/v1/filament/labels` (`format` `pdf`, the template and fields from the settings; label `device-labels`), and sends the PDF with `labelprint.Service.PrintSaved` (above, "Label printing"). 202 `{queue, queue_name, job_id, job_state, job_state_reasons, labels}` when CUPS accepts the job. 404 `block_not_found`, 409 `labels_printing` while this process prints the same device's same block (a press again after the phone gave up waiting), 422 `label_ref_unknown` for a code that names nothing of its kind, Python's reply as it is when the render fails, the label printing problems above, and 503 `label_printing_unavailable` |

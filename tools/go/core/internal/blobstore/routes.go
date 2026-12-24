@@ -131,6 +131,16 @@ const (
 // FleetKinds are the kinds the fleet-rotator's uploads take.
 var FleetKinds = map[string]int64{TranscriptKind: TranscriptChunkMax, FileKind: FileMax}
 
+// ShellKind is a part of a recorded shell (#11495, internal/fleet/shell_record.go), whole lines of
+// asciicast v3, which core stores itself (PutNamed) at fleet/shells/<shell>/<offset>-<size>-<sha>.cast.
+const ShellKind = "fleet_shell"
+
+// ShellPartMax is the most bytes one part holds, as a transcript chunk.
+const ShellPartMax = 8 << 20
+
+// ShellKinds is ShellKind with its limit.
+var ShellKinds = map[string]int64{ShellKind: ShellPartMax}
+
 const (
 	// urlTTL is how long an upload's URL may start (S3 checks the expiry when a request starts).
 	urlTTL = 15 * time.Minute
@@ -215,6 +225,11 @@ type Blobs struct {
 // each request, and the transport is made once.
 const storePeer = "s3"
 
+// idleConns is how many idle connections the store's client keeps to the S3 endpoint, so a
+// caller that reads blobs in parallel (internal/fleet/session.go readAhead) makes no new
+// connection for each.
+const idleConns = 16
+
 // Routes are the area's routes. keys may not be nil: an upload's id is MACed under the KEK.
 // tel is the process's telemetry, nil for none.
 func Routes(pool *pgxpool.Pool, keys *seal.Keys, lookupEnv func(string) (string, bool),
@@ -226,7 +241,9 @@ func Routes(pool *pgxpool.Pool, keys *seal.Keys, lookupEnv func(string) (string,
 // client is traced as Routes says. tel is the process's telemetry, nil for none.
 func New(pool *pgxpool.Pool, keys *seal.Keys, lookupEnv func(string) (string, bool),
 	tel *telemetry.Telemetry) *Blobs {
-	transport := tel.Transport(httpx.Outside(nil), storePeer)
+	base := http.DefaultTransport.(*http.Transport).Clone()
+	base.MaxIdleConnsPerHost = idleConns
+	transport := tel.Transport(httpx.Outside(base), storePeer)
 	return &Blobs{Pool: pool, Keys: keys, LookupEnv: lookupEnv, Now: time.Now,
 		HTTP: &http.Client{Timeout: readTTL, Transport: transport}, Stream: &http.Client{Transport: transport}}
 }

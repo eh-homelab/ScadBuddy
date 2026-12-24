@@ -25,17 +25,24 @@ import {
   shortVersion,
   type MachineSummary,
 } from '../components/fleet/fleetView'
+import { BulkBar } from '../components/fleet/BulkBar'
+import { endedRow, runningRow } from '../components/fleet/bulk'
 import { ContinueDialog, type ContinueAsk } from '../components/fleet/ContinueDialog'
 import { SessionFilters } from '../components/fleet/SessionFilters'
 import { ContinueButton, SessionRow } from '../components/fleet/SessionRow'
+import { SelectAll, type Picks } from '../components/fleet/SelectRow'
 import { ROW_ACTIONS } from '../components/fleet/rowActions'
-import { listOrder, matching, sessionState, stateCounts } from '../components/fleet/sessionList'
+import { listOrder, matching, SESSION_STATES, sessionState, STATE_LABEL, stateCounts } from '../components/fleet/sessionList'
 import { RescanControl } from '../components/fleet/RescanControl'
 import { FleetChat } from '../components/fleet/FleetChat'
 import { EndedSessions } from '../components/fleet/EndedSessions'
+import type { ArchivePush } from '../api/fleetArchive'
 import { readFleetRescans, type FleetRescan } from '../api/fleetRescan'
 import type { FleetTmux, RemoteControlResult, TmuxCommand } from '../api/fleetTmux'
+import { ShellControl } from '../components/fleet/shell/ShellControl'
+import { ShellList } from '../components/fleet/shell/ShellList'
 import { NewSessionControl, RemoteControlChips } from '../components/fleet/TmuxControls'
+import { useEndedSessions, type AskedPush } from '../components/fleet/useEndedSessions'
 import { useFleetTmux } from '../components/fleet/useFleetTmux'
 import { PageLoading } from '../components/PageState'
 import { Spinner } from '../components/ui/spinner'
@@ -58,16 +65,18 @@ export const FLEET_POLL_MS = 30_000
  * login rotations with their checks, read from the fleet's own HTTP API (`api/fleet.ts`),
  * never from core's tables. It reads again on "Reload list" and every `FLEET_POLL_MS` while the
  * tab is shown. Each machine has "Check logins" (`RescanControl`, #9297), core's request that the
- * machine's fleetd look at its logins again, and with the tmux settings on (#9413) "New session".
+ * machine's fleetd look at its logins again, with the tmux settings on (#9413) "New session", and
+ * with shells on (#11495) "Shell", also on a machine with no session. `ShellList` lists the shells.
  *
  * The sessions (`SessionRow`) show what each is doing and where, what waits on the person first
- * (`listOrder`), and every row has its actions: "Terminal", "Type", "Continue", "Refresh" and
- * "Details". The search, the state and the machine picked are in the address (`q`, `state`,
- * `machine`). The page sends the continue (all live sessions, one machine's or one session), which
+ * (`listOrder`), and each row has the actions that apply to its session: "Terminal", "Type",
+ * "Continue", "Refresh" and "Details". The search, the state and the machine picked are in the
+ * address (`q`, `state`, `machine`). The page sends the continue (all live sessions, one machine's or one session), which
  * `ContinueDialog` confirms first; it shows only where a session is live, because the fleet tells no
  * session that is not live. A session's person edits or clears its summary on its row
  * (`SessionSummary`, #8613). Under them, `EndedSessions` (#11414) lists the ended ones, from core,
- * with "Refresh", "Archive" and "Unarchive". The Chat (`FleetChat`, #9465) shows fleet chat's channels
+ * with "Refresh", "Archive" and "Unarchive". Both lists have a checkbox on each row, and `BulkBar`
+ * (#11536) refreshes, continues, types into or archives the ticked ones. The Chat (`FleetChat`, #9465) shows fleet chat's channels
  * and their messages, and a rotation shows what fleetd did with `/remote-control`. Every text from the
  * fleet is rendered as text.
  */
@@ -270,11 +279,33 @@ function SessionsArea({
   // A machine that left the list (its sessions ended) no longer filters.
   const chosen = machines.find((machine) => machine.id === params.get('machine'))?.id ?? null
   const found = matching(onMachine(page.sessions, chosen), text)
-  const states = stateCounts(found)
-  // Nor does a state no session is in any more.
-  const state = states.find((each) => each.state === params.get('state'))?.state ?? null
+  // A picked state no found session is in still filters and shows, so the list matches the address.
+  const state = SESSION_STATES.find((each) => each === params.get('state')) ?? null
+  const states = stateCounts(found, state)
   const shown = listOrder(state ? found.filter((session) => sessionState(session) === state) : found)
   const dirsOf = new Map(tmux?.spawn ? tmux.machines.map((machine) => [machine.machine_id, machine.dirs]) : [])
+  const shellOn = (machineId: string) => tmux?.shell === true && tmux.commandable.includes(machineId)
+  // The machines a shell opens on that the sessions do not name.
+  const idle = tmux?.machines.filter((machine) => machine.hostname && shellOn(machine.machine_id) && !machines.some((known) => known.id === machine.machine_id)) ?? []
+
+  const ended = useEndedSessions(chosen, readAt)
+  const [picked, setPicked] = useState<ReadonlySet<string>>(new Set())
+  const pick = (keys: readonly string[], on: boolean) =>
+    setPicked((was) => {
+      const next = new Set(was)
+      for (const key of keys) {
+        if (on) next.add(key)
+        else next.delete(key)
+      }
+      return next
+    })
+  const picks: Picks = { picked, pick }
+  // A bulk action reaches only the ticked rows in view, never one that a filter hides.
+  const ticked = [...shown.map(runningRow), ...(ended.page?.sessions ?? []).map(endedRow)].filter((row) => picked.has(row.key))
+  const hidden = page.sessions.filter((session) => picked.has(session.session_id)).length - ticked.filter((row) => row.running).length
+  // What the bulk refreshes asked for, by session and machine. Each session's record changes only with its own.
+  const [asked, setAsked] = useState<Readonly<Record<string, Readonly<Record<string, ArchivePush | null>>>>>({})
+  const refreshing = ({ sessionId, machineId, push }: AskedPush) => setAsked((was) => ({ ...was, [sessionId]: { ...was[sessionId], [machineId]: push } }))
 
   return (
     <>
@@ -282,7 +313,7 @@ function SessionsArea({
         <h2 id="fleet-machines" className="font-medium">
           Machines
         </h2>
-        {machines.length === 0 ? (
+        {machines.length === 0 && idle.length === 0 ? (
           <p className="text-muted-foreground">No machine reports a running session.</p>
         ) : (
           <ul aria-label="Machines" className="flex flex-col divide-y divide-line rounded-lg border border-line">
@@ -308,12 +339,29 @@ function SessionsArea({
                       onCommand={onCommand}
                     />
                   )}
+                  {shellOn(machine.id) && (
+                    <ShellControl hostname={machine.hostname} machineId={machine.id} dirs={tmux?.machines.find((known) => known.machine_id === machine.id)?.dirs ?? []} />
+                  )}
+                </div>
+              </li>
+            ))}
+            {idle.map((machine) => (
+              <li key={machine.machine_id} className="flex flex-col gap-x-6 gap-y-1 px-4 py-2 lg:flex-row lg:items-center">
+                <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
+                  <h3 className="text-sm font-medium text-foreground">{machine.hostname}</h3>
+                  <span>No session here</span>
+                  {machine.last_seen && <span title={formatFullTime(Date.parse(machine.last_seen))}>Seen {timeAgo(machine.last_seen)}</span>}
+                </div>
+                <div className={cn(ROW_ACTIONS, '-ml-2 lg:ml-auto lg:shrink-0')}>
+                  <ShellControl hostname={machine.hostname!} machineId={machine.machine_id} dirs={machine.dirs} />
                 </div>
               </li>
             ))}
           </ul>
         )}
       </section>
+
+      <ShellList readAt={readAt} />
 
       <section aria-labelledby="fleet-sessions" className="flex flex-col gap-3">
         <h2 id="fleet-sessions" className="font-medium">
@@ -338,22 +386,29 @@ function SessionsArea({
               <p className="text-xs text-muted-foreground">No session shows its terminal here: typing into sessions is off (Settings, Administration: fleet_tmux_send).</p>
             )}
             {shown.length === 0 ? (
-              <p className="text-muted-foreground">No session matches “{text}”.</p>
+              <p className="text-muted-foreground">
+                {state && found.length > 0 ? `No session here is under “${STATE_LABEL[state]}” now.` : `No session matches “${text}”.`}
+              </p>
             ) : (
-              <ul aria-label="Sessions" className="flex flex-col divide-y divide-line rounded-lg border border-line">
-                {shown.map((session) => (
-                  <SessionRow
-                    key={session.session_id}
-                    session={session}
-                    onSummary={onSummary}
-                    tmux={tmux}
-                    onCommand={onCommand}
-                    onContinue={() =>
-                      onContinue({ target: { session_id: session.session_id }, name: `Continue session ${sessionLabel(session)}`, subject: 'This session', kind: 'session' })
-                    }
-                  />
-                ))}
-              </ul>
+              <div className="flex flex-col divide-y divide-line rounded-lg border border-line">
+                <SelectAll label="Select all sessions shown" keys={shown.map((session) => session.session_id)} picks={picks} />
+                <ul aria-label="Sessions" className="flex flex-col divide-y divide-line">
+                  {shown.map((session) => (
+                    <SessionRow
+                      key={session.session_id}
+                      session={session}
+                      onSummary={onSummary}
+                      tmux={tmux}
+                      onCommand={onCommand}
+                      picks={picks}
+                      pushes={asked[session.session_id]}
+                      onContinue={() =>
+                        onContinue({ target: { session_id: session.session_id }, name: `Continue session ${sessionLabel(session)}`, subject: 'This session', kind: 'session' })
+                      }
+                    />
+                  ))}
+                </ul>
+              </div>
             )}
           </>
         )}
@@ -370,7 +425,19 @@ function SessionsArea({
           ))}
       </section>
 
-      <EndedSessions machineId={chosen} readAt={readAt} />
+      <EndedSessions ended={ended} picks={picks} />
+
+      <BulkBar
+        rows={ticked}
+        hidden={hidden}
+        tmux={tmux}
+        onCommand={onCommand}
+        onRefreshing={refreshing}
+        onRefreshed={ended.refreshed}
+        onArchived={ended.reload}
+        onRan={(keys) => pick(keys, false)}
+        onClear={() => setPicked(new Set())}
+      />
     </>
   )
 }

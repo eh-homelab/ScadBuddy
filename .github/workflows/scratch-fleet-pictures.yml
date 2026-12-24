@@ -39,12 +39,11 @@ jobs:
             kill "$pid"; wait "$pid" || true
           }
           shoot after
-          git checkout e4296e28fb362f9040d39870958ac8df0c9e5b3c -- src/pages/FleetPage.tsx src/pages/FleetSessionPage.tsx src/components/fleet
-          shoot before
       - name: Keep the pictures on this branch
         run: |
           set -euo pipefail
           git reset -q
+          git rm -rq --cached out --ignore-unmatch
           git add -f out
           git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com commit -qm "scratch: pictures" -- out
           git push -q origin HEAD:refs/heads/scratch/fleet-list-pictures

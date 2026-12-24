@@ -118,6 +118,27 @@ async def test_a_large_inventory_is_bounded_and_keeps_the_spools_the_plan_names(
     assert len(sb.model_copy(update={"others": every}).model_dump_json()) > PAYLOAD_MAX
 
 
+async def test_a_plan_carries_the_presets_of_its_printers_model_only() -> None:
+    models = ("H2C", "H3C", "X1C")
+    rows = [
+        row.model_copy(
+            update={
+                "presets": [
+                    _presets(row.spool.number)[0].model_copy(update={"printer_model": model})
+                    for model in models
+                ]
+            }
+        )
+        for row in _rows()[:3]
+    ]
+    for model in ("H2C", "H3C"):
+        printer = _row().model_copy(update={"model": model})
+        sb = await read_sb_spools(_Reads(rows), printer, fts_status())
+        assert sb is not None
+        found = [preset.printer_model for kept in sb.spool_presets.values() for preset in kept]
+        assert found == [model] * 3
+
+
 def test_an_inventory_within_the_bound_is_kept_whole_in_its_order() -> None:
     rows = _rows()[:10]
     assert [o.spool.number for o in other_spools(rows, PRINTER, limit=OTHER_SPOOLS_MAX)] == list(

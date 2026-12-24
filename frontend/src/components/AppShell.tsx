@@ -6,6 +6,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react'
 import { NavLink, Outlet, matchPath, useLocation, useNavigate } from 'react-router'
@@ -79,7 +80,11 @@ import { isEmbedded } from '../lib/embed'
 import { ErrorBoundary } from './ErrorBoundary'
 import { isChunkLoadError } from '../lib/frontendFailures'
 import { retryFailedPages } from '../lib/lazyRetry'
+import type { ChatHandover } from './assistant/handover'
 import { panelWasOpen, reloaded, rememberPanelOpen, rememberSession } from './assistant/panelMemory'
+import { PanelResizer } from './assistant/PanelResizer'
+import { readPanelWidth, rememberPanelWidth, widthStyle } from './assistant/panelWidth'
+import { useAssistantPopout } from './assistant/popout'
 import { LiveUpdatesIndicator } from './LiveUpdatesIndicator'
 import { ActivityBell } from './activity/ActivityBell'
 import { AccountMenu } from './auth/AccountMenu'
@@ -185,6 +190,12 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
   // Mounted from the first open on, and hidden rather than unmounted when closed, so
   // closing the panel doesn't drop the connection or the transcript.
   const [mounted, setMounted] = useState(false)
+  // #11491 — the panel's width beside the page, dragged at its left edge.
+  const [panelWidth, setPanelWidth] = useState(readPanelWidth)
+  const resizePanel = useCallback((width: number) => {
+    setPanelWidth(width)
+    rememberPanelWidth(width)
+  }, [])
   // #798 — the panel's element, which a dialog leaves usable beside it while it is open.
   const [panelElement, setPanelElement] = useState<HTMLElement | null>(null)
   // #931 — a page asked for one session ("Changed by assistant"): the panel opens on it.
@@ -198,7 +209,22 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
   // assistant is off for this page: not set up, or its chat gate refuses this
   // address. Until it is first opened, the agent's answer alone decides.
   const off = ai.state === 'not_configured' || ai.chat === 'refused'
-  const shown = ai.available || (mounted && !off)
+  const [focusKey, setFocusKey] = useState(0)
+  const openPanel = useCallback(() => {
+    setMounted(true)
+    setOpen(true)
+    setFocusKey((k) => k + 1)
+  }, [])
+  // #11491 — while the chat is in its own window there is no panel: one chat, one connection.
+  // Unmounted rather than hidden, so the panel that comes back takes up the chat afresh.
+  const dropPanel = useCallback(() => {
+    setOpen(false)
+    setMounted(false)
+    setOpenRequest(null)
+  }, [])
+  const popout = useAssistantPopout({ onPopIn: openPanel, onAttach: dropPanel })
+  const { open: poppedOut, popOut, show: showWindow, forget: forgetChat } = popout
+  const shown = ai.available || ((mounted || poppedOut) && !off)
   useEffect(() => {
     // Gone for good: the next time the agent is available it starts afresh.
     if (!shown) {
@@ -206,8 +232,9 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
       setMounted(false)
       // #931 — a session asked for but not yet selected goes too.
       setOpenRequest(null)
+      forgetChat()
     }
-  }, [shown])
+  }, [shown, forgetChat])
   // #2372 — nor does it come back on the chat a reload would have restored.
   useEffect(() => {
     if (off) rememberSession(null)
@@ -229,7 +256,9 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
   // panel is open. What waits on the user is the badge above, so this is the third
   // state: idle shows neither.
   const working = attention.running === true ? WORKING_LABEL : ''
-  const toggleLabel = [working, waitingLabel, summaries].filter(Boolean).join(', ')
+  // #11491 — so the button says where the chat went.
+  const elsewhere = poppedOut ? 'in its own window' : ''
+  const toggleLabel = [elsewhere, working, waitingLabel, summaries].filter(Boolean).join(', ')
   // #6399 — everything that waits on the person, the assistant's and the rest: the flow grants
   // to decide, and the agents asking this tab to pair. The bell lists and counts it, Activity's
   // "Needs you" lists it in full, and each new one is toasted and (hidden) notified.
@@ -336,7 +365,6 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
   useNeedsYouToasts(needsItems, needsSources)
   const mainElement = useRef<HTMLElement>(null)
   useAttentionTitle(needsItems === null ? attention.waiting : needsItems.length, !embedded, usePageTitle(mainElement))
-  const [focusKey, setFocusKey] = useState(0)
   const toggleButton = useRef<HTMLButtonElement>(null)
   // #2013 — below `md` the panel lies over the page (the aside's classes), so a dialog
   // has no room beside it and covers it.
@@ -363,11 +391,15 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
     if (reopen.current === null) rememberPanelOpen(open)
   }, [open])
 
-  const openPanel = useCallback(() => {
-    setMounted(true)
-    setOpen(true)
-    setFocusKey((k) => k + 1)
-  }, [])
+  /** The chat, wherever it is: its own window brought forward (#11491), else the panel opened. */
+  const showChat = useCallback(
+    (sessionId?: string) => {
+      if (showWindow(sessionId)) return
+      if (sessionId !== undefined) setOpenRequest({ sessionId })
+      openPanel()
+    },
+    [showWindow, openPanel],
+  )
   const openHandled = useCallback(() => setOpenRequest(null), [])
   // #815 — an OS notification for a pending request that opens while this page is hidden;
   // a click opens its session. Not when embedded: a cross-origin frame cannot ask for the permission.
@@ -415,10 +447,9 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
     (sessionId: string | null, href?: string) => {
       // #6399 — a request no session holds is answered on its page.
       if (href) return void navigate(href)
-      if (sessionId) setOpenRequest({ sessionId })
-      openPanel()
+      showChat(sessionId ?? undefined)
     },
-    [openPanel, navigate],
+    [showChat, navigate],
   )
   useAttentionNotifications(agentNotices, !embedded, openNotice)
   useAttentionNotifications(grantNotices, !embedded, openNotice)
@@ -434,15 +465,8 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
   useWebPush(shown && !embedded, openNotice)
   const opener = useMemo<AssistantOpener | null>(
     () =>
-      shown
-        ? {
-            openSession: (sessionId) => {
-              setOpenRequest({ sessionId })
-              openPanel()
-            },
-          }
-        : null,
-    [shown, openPanel],
+      shown ? { openSession: showChat } : null,
+    [shown, showChat],
   )
   const { open: answerSpool, dialog: unknownSpoolDialog } = useUnknownSpoolDialog(needsItems, refreshNeeds)
   const { open: answerHome, dialog: homeReturnDialog } = useHomeReturnDialog(refreshNeeds)
@@ -456,13 +480,16 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
       answerHome,
       showMeshCheck,
       openSession: shown
-        ? (sessionId) => {
-            if (sessionId) setOpenRequest({ sessionId })
-            openPanel()
-          }
+        ? (sessionId) => showChat(sessionId || undefined)
         : null,
     }),
-    [needsItems, grants, refreshNeeds, answerSpool, answerHome, showMeshCheck, shown, openPanel],
+    [needsItems, grants, refreshNeeds, answerSpool, answerHome, showMeshCheck, shown, showChat],
+  )
+  const popOutPanel = useCallback(
+    (chat: ChatHandover) => {
+      if (popOut(chat)) dropPanel()
+    },
+    [popOut, dropPanel],
   )
   const closePanel = useCallback(() => {
     setOpen(false)
@@ -477,6 +504,8 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
   const toggle = useCallback(() => {
     // A decision may just have landed in the panel or elsewhere.
     refreshAttention()
+    // #11491 — the chat is in its own window: that one, whatever covers this page.
+    if (showWindow()) return
     const dialog = topmostDialog()
     // A dialog open beside the panel; one that covers it (aria-modal) does not count.
     const besideDialog = dialog?.getAttribute('aria-modal') === 'true' ? null : dialog
@@ -504,7 +533,7 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
     } else {
       openPanel()
     }
-  }, [open, closePanel, openPanel, refreshAttention, panelElement, panelOverlays])
+  }, [open, closePanel, openPanel, showWindow, refreshAttention, panelElement, panelOverlays])
 
   useEffect(() => {
     if (!shown) return
@@ -604,7 +633,7 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
                     aria-controls={mounted ? PANEL_ID : undefined}
                     aria-keyshortcuts={ASSISTANT_SHORTCUT_ARIA}
                     aria-label={toggleLabel ? `Assistant, ${toggleLabel}` : undefined}
-                    title={`Assistant (${ASSISTANT_SHORTCUT_LABEL})${toggleLabel ? `: ${[working, waitingLabel && `${waitingLabel} (${waitingDetail})`, summaries].filter(Boolean).join(', ')}` : ''}`}
+                    title={`Assistant (${ASSISTANT_SHORTCUT_LABEL})${toggleLabel ? `: ${[elsewhere, working, waitingLabel && `${waitingLabel} (${waitingDetail})`, summaries].filter(Boolean).join(', ')}` : ''}`}
                     // #1897 — above a dialog's overlay (ui/dialog, z-50), so the assistant
                     // opens beside a dialog that is already open, as the shortcut does. Only
                     // where the panel can sit beside one (#2013): on a phone the dialog covers
@@ -612,7 +641,7 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
                     // Clickable over a Radix modal too, which turns pointer events off outside it;
                     // the dialog leaves a press here alone (`data-modal-companion-toggle`).
                     data-modal-companion-toggle=""
-                    className={cn(!panelOverlays && 'pointer-events-auto relative z-[60]', open && 'bg-secondary text-secondary-foreground')}
+                    className={cn(!panelOverlays && 'pointer-events-auto relative z-[60]', (open || poppedOut) && 'bg-secondary text-secondary-foreground')}
                   >
                     {working ? (
                       <span
@@ -684,8 +713,10 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
                   aria-label="Assistant"
                   hidden={!open}
                   onKeyDown={onPanelKey}
-                  className="absolute inset-y-0 right-0 z-30 w-full max-w-[400px] border-l bg-card text-card-foreground shadow-2xl md:static md:w-[380px] md:max-w-none md:shrink-0 md:shadow-none"
+                  style={{ '--assistant-width': widthStyle(panelWidth) } as CSSProperties}
+                  className="absolute inset-y-0 right-0 z-30 w-full max-w-[400px] border-l bg-card text-card-foreground shadow-2xl md:relative md:z-auto md:w-(--assistant-width) md:max-w-none md:shrink-0 md:shadow-none"
                 >
+                  <PanelResizer panel={panelElement} width={panelWidth} onResize={resizePanel} />
                   {/* #1002 — a panel that fails (mostly its chunk) stays in the panel. */}
                   <ErrorBoundary name="assistant-panel" fallback={() => <PanelFailed />}>
                     <Suspense fallback={<p className="p-3 text-sm text-muted-foreground">Loading the assistant…</p>}>
@@ -696,7 +727,10 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
                         embedded={embedded}
                         openRequest={openRequest}
                         onOpenHandled={openHandled}
-                        reloaded={wasReloaded}
+                        reloaded={wasReloaded && popout.chat === null}
+                        // On a phone a window of its own is another tab: the panel already fills the page.
+                        placement={{ where: 'panel', move: panelOverlays ? undefined : popOutPanel }}
+                        initial={popout.chat}
                       />
                     </Suspense>
                   </ErrorBoundary>

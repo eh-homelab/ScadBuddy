@@ -27,6 +27,7 @@ from scadbuddy.bambuddy.resolver import (
     choice_errors,
     printer_preset_name,
     resolve,
+    resolver_model,
 )
 from scadbuddy.bambuddy.trays import tray_spool_id
 from scadbuddy.filament.models import EffectivePreset
@@ -649,19 +650,31 @@ class _Unused:
     """An early read of presets that fails the test if it is awaited."""
 
     def __await__(self) -> Generator[Any, None, dict[int, list[EffectivePreset]]]:
-        raise AssertionError("the early read of other spools was used")
+        raise AssertionError("an early read of other presets was used")
         yield
 
 
-@pytest.mark.parametrize("early_numbers", [[7, 9], []])
-async def test_early_presets_of_other_spools_are_not_used(early_numbers: list[int]) -> None:
+class _Answered[T]:
+    """An awaitable that answers ``value``, and may be left unawaited."""
+
+    def __init__(self, value: T) -> None:
+        self._value = value
+
+    def __await__(self) -> Generator[Any, None, T]:
+        return self._value
+        yield
+
+
+@pytest.mark.parametrize(
+    ("early_numbers", "early_model"), [([7, 9], "H2C"), ([], "H2C"), ([7], "H3C")]
+)
+async def test_early_presets_of_other_spools_or_another_model_are_not_used(
+    early_numbers: list[int], early_model: str
+) -> None:
     """#6611: the check's early read named other spools than the options (``[7, 9]``: a
-    spool the options lack; ``[]``: the inventory row was archived), so `resolve_plates`
-    reads the presets of its own spools and does not await the early read."""
-
-    async def numbering() -> list[int]:
-        return early_numbers
-
+    spool the options lack; ``[]``: the inventory row was archived), or read them for
+    another printer model, so `resolve_plates` reads the presets of its own spools for its
+    own model and does not await the early read."""
     reads = _Reads({7: [_preset("0.4", "GFSA00_22")]})
     (resolved,), errors = await resolve_plates(
         None,
@@ -671,7 +684,7 @@ async def test_early_presets_of_other_spools_are_not_used(early_numbers: list[in
         PrintChoices(nozzles=[NozzleChoice(size="0.4")]),
         recorded(),
         presets=reads,
-        early=(numbering(), _Unused()),
+        early=(_Answered(early_numbers), _Answered(early_model), _Unused()),
     )
     assert errors == [] and reads.asked == [[7]]
     assert resolved.filament_presets == [PresetRef(source="cloud", id="GFSA00_22")]
@@ -804,3 +817,82 @@ async def test_each_plate_takes_the_given_colours() -> None:
     )
     assert errors == []
     assert [resolved.filament_colours for resolved in every] == [["#123456"], ["#123456"]]
+
+
+# --- the H3C ------------------------------------------------------------------------------
+
+
+def h3c() -> Catalogue:
+    """The recorded H2C catalogue with each preset again for the H3C: Bambu Studio names the
+    two models' presets alike (`resolver.PRINTER_MODELS`)."""
+    whole = recorded()
+
+    def both(rows: list[PresetChoice]) -> list[PresetChoice]:
+        twins = [
+            row.model_copy(
+                update={
+                    "ref": PresetRef(
+                        source=row.ref.source, id=f"{row.ref.id}-h3c".replace("H2C", "H3C")
+                    ),
+                    "name": row.name.replace("H2C", "H3C"),
+                    "compatible_printers": [
+                        name.replace("H2C", "H3C") for name in row.compatible_printers
+                    ],
+                }
+            )
+            for row in rows
+            if "H2C" in row.name
+        ]
+        return [*rows, *twins]
+
+    return Catalogue(both(whole.printer), both(whole.process), both(whole.filament))
+
+
+@pytest.mark.parametrize("size", ["0.2", "0.4", "0.6", "0.8"])
+@pytest.mark.parametrize("tier", ["fine", "standard", "draft"])
+def test_every_preset_of_an_h3c_run_is_the_h3cs(size: str, tier: str) -> None:
+    catalogue = h3c()
+    names = {
+        row.ref.id: row.name
+        for rows in (catalogue.printer, catalogue.process, catalogue.filament)
+        for row in rows
+    }
+    resolved = resolve(
+        options(BASIC, PETG),
+        plan(1, 2),
+        PrintChoices.model_validate({"nozzles": [{"size": size}], "tier": tier}),
+        catalogue,
+        {},
+        model="H3C",
+    )
+    assert resolved.errors == [] and resolved.warnings == []
+    assert resolved.printer_preset is not None and resolved.process_preset is not None
+    assert names[resolved.printer_preset.id] == f"Bambu Lab H3C {size} nozzle"
+    assert names[resolved.process_preset.id] == TIERS[size][tier].replace("H2C", "H3C")
+    assert all("@BBL H3C" in names[ref.id] for ref in resolved.filament_presets)
+
+
+def test_a_spools_h2c_preset_is_never_an_h3cs() -> None:
+    """A spool with only an H2C preset of its own takes Bambu's generic one for the H3C,
+    and the run says so."""
+    catalogue = h3c()
+    catalogue.filament.append(row("local", "34", "Insignia PLA @H2C", "0.4", kind="PLA"))
+    third_party = spool(4, "PLA", "34", None)
+    choices = PrintChoices(nozzles=[NozzleChoice(size="0.4")])
+    own = {4: [_preset("0.4", "34")]}
+    on_h2c = resolve(options(third_party), plan(4), choices, catalogue, own)
+    on_h3c = resolve(options(third_party), plan(4), choices, catalogue, own, model="H3C")
+    assert on_h2c.filament_presets == [PresetRef(source="local", id="34")]
+    [ref] = on_h3c.filament_presets
+    [generic] = [row for row in catalogue.filament if row.ref == ref]
+    assert generic.name.startswith("Generic PLA @BBL H3C")
+    assert [warning.kind for warning in on_h3c.warnings] == ["no-preset"]
+    assert on_h3c.errors == []
+
+
+@pytest.mark.parametrize(
+    ("reported", "model"),
+    [("H3C", "H3C"), ("Bambu Lab H3C", "H3C"), ("H2C", "H2C"), ("X1C", "H2C"), (None, "H2C")],
+)
+def test_the_model_whose_presets_a_printer_takes(reported: str | None, model: str) -> None:
+    assert resolver_model(reported) == model

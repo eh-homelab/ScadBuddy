@@ -224,7 +224,8 @@ func TestTheTouchesReadNamesTheSessionsContext(t *testing.T) {
 		VALUES ('login-a', 1, 'claude_oauth_token', 'Work', '\x01', '\x02', 'kek', 'aaaa', 'fleet'),
 			('login-b', 2, 'claude_oauth_token', 'Home', '\x01', '\x02', 'kek', 'bbbb', 'both'),
 			('agent-cred', 3, 'claude_oauth_token', 'Agent only', '\x01', '\x02', 'kek', 'zzzz', 'agent')`)
-	f.sql(`UPDATE fleet_session_hosts SET credential_id = 'login-b', tmux_pane = '%4' WHERE session_id = $1`, f.session)
+	f.sql(`UPDATE fleet_session_hosts SET credential_id = 'login-b', tmux_pane = '%4',
+		kind = 'interactive', entrypoint = 'cli', status = 'idle' WHERE session_id = $1`, f.session)
 	told := `[{"session_id": "` + f.session + `", "result": "passed", "at": "2026-12-01T10:00:05Z"},
 		{"session_id": "` + uuid() + `", "result": "failed", "at": "2026-12-01T10:00:05Z"}]`
 	f.sql(`INSERT INTO fleet_rotations (id, machine_id, config_dir, from_credential_id, to_credential_id, reason,
@@ -245,6 +246,7 @@ func TestTheTouchesReadNamesTheSessionsContext(t *testing.T) {
 	host := got.body["hosts"].([]any)[0].(map[string]any)
 	expect(t, host["config_dir"], "/home/elan/.claude")
 	expect(t, host["tmux_pane"], "%4")
+	expect(t, []any{host["kind"], host["entrypoint"], host["status"]}, []any{"interactive", "cli", "idle"})
 	expect(t, host["credential_id"], "login-b")
 	expect(t, host["credential"], map[string]any{"id": "login-b", "name": "Home", "kind": "claude_oauth_token", "last4": "bbbb"})
 	if _, ok := host["first_seen"].(string); !ok {

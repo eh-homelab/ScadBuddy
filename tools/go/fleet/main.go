@@ -4,11 +4,16 @@
 // person's read of the channels at /api/channels and /api/messages (#9465),
 // and /healthz (spec
 // 2026-11-25-agent-fleet-messaging-design §6.5, §6.6), and, with a webhook secret, the
-// GitHub App's webhook receiver at /github/webhook (#8014). Its settings are in README.md.
+// GitHub App's webhook receiver at /github/webhook (#8014).
+//
+// With a `fleet-rotator` proof it is another process instead: the GitHub secret worker (#8194,
+// ghrotate), which serves /healthz alone and holds the App's key. The two never share a process,
+// since anything on the LAN may call the chat server. Its settings are in README.md.
 package main
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"flag"
 	"fmt"
@@ -25,6 +30,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/eh-homelab/ScadBuddy/tools/go/fleet/ghrotate"
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleet/ghsecrets"
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleet/ghwebhook"
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleet/sbfleet"
@@ -50,13 +56,20 @@ type config struct {
 	MaxText        int
 	PageSize       int
 	MaxPageSize    int
-	// The "ScadBuddy Fleet" GitHub App (#8012, #8014). Each part is off when its file is
-	// not set.
+	// The secret worker's proof: with one of these the process is that worker (worker).
+	RotatorTokenFile      string
+	RotatorCredentialFile string
+	// The "ScadBuddy Fleet" GitHub App (#8012, #8014): the key is the secret worker's, the
+	// webhook secret the chat server's.
 	GitHubAppID             int64
 	GitHubInstallationID    int64
 	GitHubAppKeyFile        string
 	GitHubWebhookSecretFile string
+	GitHubAPIURL            string
 }
+
+// worker is whether the process is the GitHub secret worker, not the chat server.
+func (c config) worker() bool { return c.RotatorTokenFile != "" || c.RotatorCredentialFile != "" }
 
 func main() {
 	os.Exit(realMain(os.Args[1:], os.Getenv, os.Stderr))
@@ -146,13 +159,16 @@ func parseConfigTo(args []string, getenv func(string) string, out io.Writer) (co
 		{"service-token-file", "FLEETCHAT_SERVICE_TOKEN_FILE", "a projected ServiceAccount token (audience scadbuddy) to exchange for the fleet credential", str(&c.TokenFile), ""},
 		{"service-bootstrap-file", "FLEETCHAT_SERVICE_BOOTSTRAP_FILE", "a bootstrap secret to exchange for the fleet credential", str(&c.BootstrapFile), ""},
 		{"credential-file", "FLEETCHAT_CREDENTIAL_FILE", "a fixed fleet credential, read at every request and never renewed (tests, local runs)", str(&c.CredentialFile), ""},
+		{"rotator-token-file", "FLEETCHAT_ROTATOR_TOKEN_FILE", "run the GitHub secret worker, not the chat server: a projected ServiceAccount token (audience scadbuddy) to exchange for the fleet-rotator credential", str(&c.RotatorTokenFile), ""},
+		{"rotator-credential-file", "FLEETCHAT_ROTATOR_CREDENTIAL_FILE", "run the GitHub secret worker with a fixed fleet-rotator credential, never renewed (tests, local runs)", str(&c.RotatorCredentialFile), ""},
 		{"max-text", "FLEETCHAT_MAX_TEXT", "the largest message text, in bytes", num(&c.MaxText), "5242880"},
 		{"page-size", "FLEETCHAT_PAGE_SIZE", "the inbox page when a call gives no limit", num(&c.PageSize), "50"},
 		{"max-page-size", "FLEETCHAT_MAX_PAGE_SIZE", "the largest inbox page", num(&c.MaxPageSize), "200"},
 		{"github-app-id", "FLEETCHAT_GITHUB_APP_ID", "the GitHub App's id (with -github-app-key-file)", id(&c.GitHubAppID), ""},
 		{"github-installation-id", "FLEETCHAT_GITHUB_INSTALLATION_ID", "the GitHub App's installation id (with -github-app-key-file)", id(&c.GitHubInstallationID), ""},
-		{"github-app-key-file", "FLEETCHAT_GITHUB_APP_KEY_FILE", "the GitHub App's private key (PEM), read at start; unset turns the secret writer off", str(&c.GitHubAppKeyFile), ""},
+		{"github-app-key-file", "FLEETCHAT_GITHUB_APP_KEY_FILE", "the GitHub App's private key (PEM), read at start (the secret worker only)", str(&c.GitHubAppKeyFile), ""},
 		{"github-webhook-secret-file", "FLEETCHAT_GITHUB_WEBHOOK_SECRET_FILE", "the GitHub App's webhook secret, read at start; unset leaves /github/webhook unserved", str(&c.GitHubWebhookSecretFile), ""},
+		{"github-api-url", "FLEETCHAT_GITHUB_API_URL", "GitHub's REST API (the secret worker; another one is for tests)", str(&c.GitHubAPIURL), ghsecrets.DefaultBaseURL},
 	}
 	fs := flag.NewFlagSet("fleet", flag.ContinueOnError)
 	fs.SetOutput(out)
@@ -200,8 +216,14 @@ func (c config) check() error {
 			proofs++
 		}
 	}
+	if c.worker() {
+		return c.checkWorker(proofs)
+	}
 	if proofs != 1 {
 		return errors.New("give exactly one of -service-token-file, -service-bootstrap-file and -credential-file (or FLEETCHAT_SERVICE_TOKEN_FILE, FLEETCHAT_SERVICE_BOOTSTRAP_FILE, FLEETCHAT_CREDENTIAL_FILE)")
+	}
+	if c.GitHubAppKeyFile != "" || c.GitHubAppID != 0 || c.GitHubInstallationID != 0 {
+		return errors.New("the GitHub App's key, id and installation id are the secret worker's: give them with -rotator-token-file, never to the chat server")
 	}
 	if c.MaxText <= 0 || c.PageSize <= 0 || c.MaxPageSize <= 0 {
 		return errors.New("max text, page size and max page size must be more than 0")
@@ -209,8 +231,23 @@ func (c config) check() error {
 	if c.PageSize > c.MaxPageSize {
 		return fmt.Errorf("the page size (%d) is more than the max page size (%d)", c.PageSize, c.MaxPageSize)
 	}
-	if (c.GitHubAppKeyFile != "") != (c.GitHubAppID != 0) || (c.GitHubAppKeyFile != "") != (c.GitHubInstallationID != 0) {
-		return errors.New("give the GitHub App's key file, id and installation id together, or none of them")
+	return nil
+}
+
+// checkWorker is check for the GitHub secret worker: its own proof and the App, and nothing of the
+// chat server's (proofs counts those).
+func (c config) checkWorker(proofs int) error {
+	if c.RotatorTokenFile != "" && c.RotatorCredentialFile != "" {
+		return errors.New("give one of -rotator-token-file and -rotator-credential-file")
+	}
+	if proofs > 0 || c.GitHubWebhookSecretFile != "" {
+		return errors.New("the secret worker takes no chat server credential and no webhook secret: run the chat server as another process")
+	}
+	if c.GitHubAppKeyFile == "" || c.GitHubAppID == 0 || c.GitHubInstallationID == 0 {
+		return errors.New("the secret worker needs the GitHub App's key file, id and installation id")
+	}
+	if u, err := url.Parse(c.GitHubAPIURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return errors.New("the GitHub API URL must be an http or https URL with a host")
 	}
 	return nil
 }
@@ -223,12 +260,16 @@ func buildVersion() string {
 	return "dev"
 }
 
-// credential is the fleet credential and, for an exchanged one, the function told of a
-// credential core refused. A proof is exchanged at core (sbfleet.Exchange); a fixed
-// credential file is read at every call.
+// credential is the process's credential (`fleet`, or the secret worker's `fleet-rotator`) and,
+// for an exchanged one, the function told of a credential core refused. A proof is exchanged at
+// core (sbfleet.Exchange); a fixed credential file is read at every call.
 func credential(c config, wrap func(http.RoundTripper) http.RoundTripper) (func() (string, error), []sbfleet.Option) {
 	var e *sbfleet.Exchange
 	switch {
+	case c.RotatorTokenFile != "":
+		e = sbfleet.NewExchange(c.CoreURL, c.RotatorTokenFile, sbfleet.ProofKubernetes).As(sbfleet.RotatorCaller)
+	case c.RotatorCredentialFile != "":
+		return credentialFile(c.RotatorCredentialFile), []sbfleet.Option{sbfleet.WrapTransport(wrap)}
 	case c.TokenFile != "":
 		e = sbfleet.NewExchange(c.CoreURL, c.TokenFile, sbfleet.ProofKubernetes)
 	case c.BootstrapFile != "":
@@ -269,7 +310,8 @@ func secretFile(what, path string) ([]byte, error) {
 }
 
 // githubWebhook is the receiver at /github/webhook, or nil when no webhook secret file is set.
-func githubWebhook(c config, meter metric.MeterProvider) (http.Handler, error) {
+// installation is told of what the App lost or gained.
+func githubWebhook(c config, meter metric.MeterProvider, installation func(context.Context, ghwebhook.Installation) error) (http.Handler, error) {
 	if c.GitHubWebhookSecretFile == "" {
 		return nil, nil
 	}
@@ -277,15 +319,11 @@ func githubWebhook(c config, meter metric.MeterProvider) (http.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
-	return ghwebhook.New(secret, ghwebhook.Options{Meter: meter})
+	return ghwebhook.New(secret, ghwebhook.Options{Meter: meter, Installation: installation})
 }
 
-// githubWriter is the GitHub secret writer, or nil when no App key file is set. No route
-// uses it yet: #8011's rotation targets will.
+// githubWriter is the GitHub secret writer over the App's key.
 func githubWriter(c config, wrap func(http.RoundTripper) http.RoundTripper) (*ghsecrets.Writer, error) {
-	if c.GitHubAppKeyFile == "" {
-		return nil, nil
-	}
 	data, err := secretFile("GitHub App key", c.GitHubAppKeyFile)
 	if err != nil {
 		return nil, err
@@ -294,7 +332,8 @@ func githubWriter(c config, wrap func(http.RoundTripper) http.RoundTripper) (*gh
 	if err != nil {
 		return nil, err
 	}
-	return ghsecrets.New(ghsecrets.Config{AppID: c.GitHubAppID, InstallationID: c.GitHubInstallationID, PrivateKey: key, WrapTransport: wrap})
+	return ghsecrets.New(ghsecrets.Config{AppID: c.GitHubAppID, InstallationID: c.GitHubInstallationID, PrivateKey: key,
+		BaseURL: c.GitHubAPIURL, WrapTransport: wrap})
 }
 
 // newMux serves /mcp, /api/sessions, /api/rotations, /api/continue, /api/channels,
@@ -312,9 +351,7 @@ func newMux(ctx context.Context, svc *fleetchat.Service, webhook http.Handler) h
 	if webhook != nil {
 		mux.Handle("/github/webhook", webhook)
 	}
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, "ok\n")
-	})
+	mux.HandleFunc("GET /healthz", healthz)
 	return mux
 }
 
@@ -326,6 +363,9 @@ func run(ctx context.Context, c config, tel *telemetry.Telemetry) error {
 	token, opts := credential(c, func(base http.RoundTripper) http.RoundTripper {
 		return tel.Transport(base, core.Hostname())
 	})
+	if c.worker() {
+		return runWorker(ctx, c, tel, token, opts)
+	}
 	svc := fleetchat.NewService(sbfleet.NewStore(c.CoreURL, token, opts...), sbfleet.NewBus(c.CoreURL, token, opts...), fleetchat.Config{
 		MaxText: c.MaxText, PageSize: c.PageSize, MaxPageSize: c.MaxPageSize,
 	})
@@ -333,20 +373,13 @@ func run(ctx context.Context, c config, tel *telemetry.Telemetry) error {
 	svc.WithRegistry(sbfleet.ChatRegistry(registry)).WithRotations(sbfleet.ChatRotations(registry)).
 		WithContinue(sbfleet.ChatContinue(registry)).WithSummaries(sbfleet.ChatSummaries(registry)).
 		WithChatReader(sbfleet.ChatReader(registry))
-	webhook, err := githubWebhook(c, tel.Meter())
-	if err != nil {
-		return err
-	}
-	// A CLIENT span for each request to GitHub; the writer strips the trace context the
-	// span's transport adds, so GitHub gets no traceparent.
-	writer, err := githubWriter(c, func(base http.RoundTripper) http.RoundTripper {
-		return tel.Transport(base, "api.github.com")
+	webhook, err := githubWebhook(c, tel.Meter(), func(ctx context.Context, i ghwebhook.Installation) error {
+		return registry.Installation(ctx, i.Owner, i.Repos, i.Lost)
 	})
 	if err != nil {
 		return err
 	}
-	slog.Info("github app", "webhook", webhook != nil, "secret_writer", writer != nil,
-		"app_id", c.GitHubAppID, "installation_id", c.GitHubInstallationID)
+	slog.Info("github app", "webhook", webhook != nil)
 	listener, err := net.Listen("tcp", c.Listen)
 	if err != nil {
 		return err
@@ -355,6 +388,45 @@ func run(ctx context.Context, c config, tel *telemetry.Telemetry) error {
 	handler := untrustedTrace(tel.Server(newMux(ctx, svc, webhook), "/healthz"), "/github/webhook")
 	return serve(ctx, listener, handler, shutdownGrace, shutdownTimeout)
 }
+
+// runWorker runs the GitHub secret worker (ghrotate) until ctx ends. It serves /healthz and
+// nothing else, so nothing outside the process can ask it for a credential.
+func runWorker(ctx context.Context, c config, tel *telemetry.Telemetry, token func() (string, error), opts []sbfleet.Option) error {
+	api, err := url.Parse(c.GitHubAPIURL)
+	if err != nil {
+		return err
+	}
+	// A CLIENT span for each request to GitHub; the writer strips the trace context the
+	// span's transport adds, so GitHub gets no traceparent.
+	writer, err := githubWriter(c, func(base http.RoundTripper) http.RoundTripper {
+		return tel.Transport(base, api.Hostname())
+	})
+	if err != nil {
+		return err
+	}
+	id := rand.Text()
+	worker, err := ghrotate.New(sbfleet.NewTargets(c.CoreURL, token, id, opts...), writer, ghrotate.Options{Meter: tel.Meter()})
+	if err != nil {
+		return err
+	}
+	listener, err := net.Listen("tcp", c.Listen)
+	if err != nil {
+		return err
+	}
+	slog.Info("github secret worker runs", "address", listener.Addr().String(), "version", buildVersion(),
+		"worker", id, "app_id", c.GitHubAppID, "installation_id", c.GitHubInstallationID)
+	done := make(chan struct{})
+	go func() { defer close(done); worker.Run(ctx) }()
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", healthz)
+	err = serve(ctx, listener, mux, shutdownGrace, shutdownTimeout)
+	if ctx.Err() != nil {
+		<-done
+	}
+	return err
+}
+
+func healthz(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok\n") }
 
 // traceHeaders are the trace context and baggage headers a request can carry.
 var traceHeaders = []string{"Traceparent", "Tracestate", "Baggage"}

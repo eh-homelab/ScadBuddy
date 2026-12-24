@@ -271,3 +271,20 @@ def test_ended_credentials_are_kept_as_the_retention_says(store: ServiceCredenti
     assert store.delete_ended(3, now=now + LIFETIME + timedelta(days=2)) == 0
     assert store.delete_ended(3, now=now + LIFETIME + timedelta(days=4)) == 1
     assert store.list() == []
+
+
+def test_the_machine_sweep_leaves_the_clusters_own_rotator_credential(
+    store: ServiceCredentialStore,
+) -> None:
+    """#8194: the GitHub secret worker proves itself with its ServiceAccount, so its
+    `fleet-rotator` credential names no machine and no proof file stands for it. The sweep of
+    machines whose file is gone leaves it live, and still revokes the machines' own."""
+    worker = store.issue("fleet-rotator", "k8s", pod_name="worker-1", pod_uid="uid-1")
+    gone = store.issue("fleet-rotator", "bootstrap", machine="gone")
+    kept = store.issue("fleet-rotator", "bootstrap", machine="kept")
+    unnamed = store.issue("fleet-rotator", "bootstrap")
+    assert store.revoke_machines_without_proof("fleet-rotator", {"kept"}) == 2
+    live = {c.id for c in store.list() if c.revoked_at is None}
+    assert live == {worker.credential_id, kept.credential_id}
+    assert not {gone.credential_id, unnamed.credential_id} & live
+    assert store.resolve(worker.token) == Service("fleet-rotator", SCOPES["fleet-rotator"])

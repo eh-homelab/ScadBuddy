@@ -54,10 +54,11 @@ CI sets `SCADBUDDY_TEST_POSTGRES_REQUIRED`). The Go toolchain is pinned in these
   `…/crud/fleet/` routes and a `Bus` over the API's fleet change stream, with the `fleet`
   credential; it imports nothing from `core/`), `ghsecrets` (the "ScadBuddy Fleet" GitHub
   App's Actions secret writer, #8012: a token scoped to each write, a sealed-box `PUT`, and
-  the secret's `updated_at`; no route calls it yet, and it imports nothing else from this
-  repo, so fleetd can reuse it), `ghwebhook` (the App's webhook receiver at
+  the secret's `updated_at`; it imports nothing else from this
+  repo, so fleetd can reuse it), `ghrotate` (the GitHub secret worker, #8194: the same binary as
+  its own process, chosen by `FLEETCHAT_ROTATOR_TOKEN_FILE` or `FLEETCHAT_ROTATOR_CREDENTIAL_FILE`, the only holder of the App's key; it also re-runs the workflow runs that failed on a usage limit, #8013), `ghwebhook` (the App's webhook receiver at
   `/github/webhook`, #8014: POST only, `X-Hub-Signature-256` first, installation events
-  logged and counted) and the server binary (`/mcp`, `/api/sessions`, `/api/rotations`, `/api/continue`, `/api/channels`, `/api/messages`, `/healthz`, `FLEETCHAT_*` settings;
+  logged, counted and told to core) and the server binary (`/mcp`, `/api/sessions`, `/api/rotations`, `/api/continue`, `/api/channels`, `/api/messages`, `/healthz`, `FLEETCHAT_*` settings;
   README there).
   `fleetd/` is the fleet's machine service (#7987), a systemd user service on each Linux
   machine: `internal/discover` (the hashed machine id, live sessions from
@@ -68,14 +69,17 @@ CI sets `SCADBUDDY_TEST_POSTGRES_REQUIRED`). The Go toolchain is pinned in these
   `internal/report` (changed rows only, the live ones all every 5 minutes except a row core
   refused with 422, which waits until it changes),
   `internal/upload` (transcripts in line-ended chunks past core's offset, whole files by
-  SHA-256, the backfill capped, an archived session's files next after the live ones', #11410), `internal/watch` (inotify), `internal/update` (auto-update
+  SHA-256, the backfill capped, an archived or refreshed session's files first once a newer full scan can answer for them, #11410, then the live ones', then a just-ended session's), `internal/watch` (inotify), `internal/update` (auto-update
   from signed releases, #8588), `internal/rotator` (transcript credential events and the
   login rotation over core's lease routes, a lease or a shared use, #7988, #7989; its state in `--state-dir`, never a
   token), `internal/tmux` (a session's tmux pane from `/proc`, the typed text, a new detached
   session, `/remote-control` after a rotation, over a `Runner` that tests fake, #9413),
-  `internal/tmuxcmd` (core's command queue: list, claim, run, report) and `internal/terminal`
+  `internal/tmuxcmd` (core's command queue: list, claim, run, report; `adopt.go` brings a session
+  into tmux, and never while its old process lives) and `internal/terminal`
   (live terminals, #11247: core's control socket, a viewer session that holds only the
-  session's window, a tmux client of it in a PTY, and the stream of its bytes); README there.
+  session's window, a tmux client of it in a PTY, and the stream of its bytes) and `internal/shell`
+  (`fleetd shell`, the pane's program of a recorded shell, #11495: a PTY, its asciicast v3 recording
+  streamed to core, never written to disk; its own process, so a fleetd release never ends it); README there.
 
 ## The settings catalogue (#6273)
 

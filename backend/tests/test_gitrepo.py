@@ -4,18 +4,28 @@
 from __future__ import annotations
 
 import fcntl
+import os
+import subprocess
+import time
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from scadbuddy.core.authorship import AGENT_AUTHOR_NAME, AgentAuthor, authored_as
 from scadbuddy.core.gitrepo import (
     AUTHOR_NAME,
+    DEAD_LOCK_SECONDS,
+    DEAD_REF_LOCK_SECONDS,
     LOCK_NAME,
+    MAINTAIN_TIMEOUT,
+    GitError,
     GitRepo,
     GitTimeoutError,
     RevisionNotFoundError,
+    git_env,
 )
 
 pytestmark = pytest.mark.requires_git
@@ -99,3 +109,144 @@ def test_the_write_lock_wait_is_bounded(repo: GitRepo) -> None:
         with pytest.raises(GitTimeoutError):
             repo.commit("Add a", "a")
         fcntl.flock(held, fcntl.LOCK_UN)
+
+
+class SlowAdd(GitRepo):
+    """`git add` of a `*.slow` file blocks in a clean filter, holding `index.lock`."""
+
+    def _filters(self) -> Sequence[str]:
+        return ("filter.slow.clean=sleep 30; cat",)
+
+    def _gitattributes_body(self) -> str | None:
+        return "*.slow filter=slow\n"
+
+
+def _wait_for(path: Path) -> None:
+    deadline = time.monotonic() + 10
+    while not path.exists():
+        assert time.monotonic() < deadline, f"{path} never appeared"
+        time.sleep(0.01)
+
+
+def _aged(path: Path, seconds: float) -> None:
+    then = time.time() - seconds
+    os.utime(path, (then, then))
+
+
+@pytest.fixture
+def slow(tmp_path: Path) -> GitRepo:
+    made = SlowAdd(tmp_path / "slow")
+    made.ensure_repo()
+    return made
+
+
+def test_a_git_past_its_deadline_takes_its_lock_file_with_it(
+    slow: GitRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Killed outright, as `subprocess.run` does, `git add` leaves `index.lock`, and no
+    replica writes to the repository again."""
+    write(slow, "a/f.slow", "one\n")
+    run = slow._run
+
+    def short_add(*args: str, **kwargs: Any) -> Any:
+        # The deadline of the `add` only: a loaded runner may not reach it otherwise.
+        return run(*args, **{"timeout": 1.0, **kwargs} if args[0] == "add" else kwargs)
+
+    monkeypatch.setattr(slow, "_run", short_add)
+    with pytest.raises(GitTimeoutError, match="git add"):
+        slow.commit("Add a", "a")
+    assert not (slow.root / ".git/index.lock").exists()
+
+    (slow.root / "a/f.slow").unlink()
+    write(slow, "a/f.txt", "one\n")
+    assert slow.commit("Add a", "a") is not None
+
+
+def test_a_killed_gits_lock_is_removed_once_it_is_old(
+    slow: GitRepo, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The pod killed mid-write: its git gets a SIGKILL, and the lock it held stays."""
+    lock = slow.root / ".git/index.lock"
+    write(slow, "a/f.slow", "one\n")
+    process = subprocess.Popen(slow.command("add", "-A", "--", "a"), cwd=slow.root, env=git_env())
+    _wait_for(lock)
+    process.kill()
+    process.wait()
+    assert lock.exists()
+    (slow.root / "a/f.slow").unlink()
+
+    # Young, it may be someone's git at work: left alone, and the write fails on it.
+    write(slow, "a/f.txt", "one\n")
+    with pytest.raises(GitError, match=r"index\.lock"):
+        slow.commit("Add a", "a")
+    assert lock.exists()
+
+    _aged(lock, DEAD_LOCK_SECONDS + 5)
+    assert slow.commit("Add a", "a") is not None
+    assert not lock.exists()
+    assert "removed a lock file a killed git left" in caplog.text
+
+
+@pytest.mark.parametrize("name", ["HEAD.lock", "refs/heads/main.lock"])
+def test_a_dead_ref_lock_is_removed_too(repo: GitRepo, name: str) -> None:
+    lock = repo.root / ".git" / name
+    lock.touch()
+    # A `gc`, which runs outside the write lock, may still hold it.
+    _aged(lock, MAINTAIN_TIMEOUT)
+    write(repo, "a/f.txt", "one\n")
+    with pytest.raises(GitError, match=r"\.lock"):
+        repo.commit("Add a", "a")
+    assert lock.exists()
+
+    _aged(lock, DEAD_REF_LOCK_SECONDS + 5)
+    assert repo.commit("Add a", "a") is not None
+    assert not lock.exists()
+
+
+def test_a_killed_gcs_lock_is_removed_so_the_next_one_packs(repo: GitRepo) -> None:
+    write(repo, "a/f.txt", "one\n")
+    repo.commit("Add a", "a")
+    lock = repo.root / ".git/packed-refs.lock"
+    lock.touch()
+    _aged(lock, DEAD_REF_LOCK_SECONDS + 5)
+    with pytest.raises(GitError, match=r"packed-refs\.lock"):
+        repo.maintain(loose_objects=1)
+
+    write(repo, "a/f.txt", "two\n")
+    assert repo.commit("Edit a", "a") is not None
+    assert not lock.exists()
+    assert repo.maintain(loose_objects=1)
+
+
+def test_a_lock_is_never_dead_within_twice_the_git_timeout(repo: GitRepo) -> None:
+    lock = repo.root / ".git/index.lock"
+    lock.touch()
+    _aged(lock, DEAD_LOCK_SECONDS + 5)
+    repo.timeout = DEAD_LOCK_SECONDS
+    write(repo, "a/f.txt", "one\n")
+    with pytest.raises(GitError, match=r"index\.lock"):
+        repo.commit("Add a", "a")
+    assert lock.exists()
+
+
+def test_a_dead_locks_age_is_read_on_the_volumes_clock(
+    repo: GitRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A host clock an hour ahead of the NAS makes no live lock look dead."""
+    lock = repo.root / ".git/index.lock"
+    lock.touch()
+    now = time.time
+    monkeypatch.setattr(time, "time", lambda: now() + 3600)
+    write(repo, "a/f.txt", "one\n")
+    with pytest.raises(GitError, match=r"index\.lock"):
+        repo.commit("Add a", "a")
+    assert lock.exists()
+
+
+def test_a_boot_after_a_killed_git_keeps_its_history(repo: GitRepo) -> None:
+    write(repo, "a/f.txt", "one\n")
+    lock = repo.root / ".git/index.lock"
+    lock.touch()
+    _aged(lock, DEAD_LOCK_SECONDS + 5)
+    assert repo.ensure_repo() is not None
+    assert not lock.exists()

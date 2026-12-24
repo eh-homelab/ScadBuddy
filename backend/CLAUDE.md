@@ -599,7 +599,9 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   fork's transcript is read through its chain (`LEAST(bound, cut)`) in one snapshot, read again
   when an ancestor was forgotten meanwhile (tests `tests/crud/test_crud_agent_transcripts.py`).
   `events.py` is a session's event log, for `api/crud_agent_events.py` (area `session-events`,
-  #5299 step 9, part b): the agent's `PgEventRows` statement for statement, a seq taken from
+  #5299 step 9, part b): the agent's `PgEventRows` statement for statement except the
+  read, which gives the same answers through a LATERAL per chain row on the primary key
+  (#11391), a seq taken from
   `ai_sessions.event_seq` in the insert's statement, a turn's append fenced `FOR UPDATE` on its
   placement, a fork's read through its chain (`LEAST(bound, cut)`) in one statement, and a new
   fork's log under its parent's payload-key lock, shared (tests
@@ -1591,9 +1593,10 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   …/changes`, the stream of events whose kind starts with `fleet.` (an `OpaqueEvent`, its frame
   data the stored payload) with a budget of its own (`FLEET_STREAMS_MAX`); the `fleet` area's
   routes are core's (Go). Test: `tests/api/test_crud_fleet_changes.py`. The session registry
-  (#7985): the `fleet-rotator` CRUD caller (scope `crud.fleet-rotator`, area `fleet`; no
-  ServiceAccount, its proof is one bootstrap secret per machine, `fleet-rotator.<machine>`,
-  `auth/exchange.py` `PER_MACHINE_CALLERS`) and `*_fleet_session_registry.sql`
+  (#7985): the `fleet-rotator` CRUD caller (scope `crud.fleet-rotator`, area `fleet`; its
+  proof is one bootstrap secret per machine, `fleet-rotator.<machine>`,
+  `auth/exchange.py` `PER_MACHINE_CALLERS`, or for the in-cluster GitHub secret worker (#8194) the
+  ServiceAccount `scadbuddy-fleet-rotator`, whose credential names no machine) and `*_fleet_session_registry.sql`
   (`fleet_machines`, `fleet_session_hosts`); its routes are core's. Its credential names the
   machine whose file matched (`service_credentials.machine`); a machine whose file is gone is
   refused at the exchange and, with its live credentials, at `resolve`, which revokes them
@@ -1601,7 +1604,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   the replica read at start, so a rollout never revokes a new machine's credentials), and
   core's resolver does the same over the same
   `SCADBUDDY_SERVICE_BOOTSTRAP_DIR` (#8172; unset, core refuses them all); `main.py` `_rotate_service_credentials` (every start and
-  auth sweep) revokes the rest (`revoke_machines_without_proof`). A `fleet-rotator.*` file
+  auth sweep) revokes the rest (`revoke_machines_without_proof`: bootstrap credentials alone, never the
+  secret worker's). A `fleet-rotator.*` file
   whose suffix names no machine is skipped with a warning. `fleetd` sends a personal access
   token of scope `fleet` (#8041; `auth/personal_tokens.py` `TokenScope`, migration
   `20261127T2101Z_fleet_token_scope.sql`), which core's two rotator `PUT`s take beside the proofs (not `POST /virtual-messages`, which stays service-only)
@@ -1638,7 +1642,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `fleet_session_hosts.tmux_pane`, `fleet_rotations.remote_control`; `tools/go/core/README.md`
   "tmux commands"). Python keeps only its stored settings, each off by default and changed
   only by a person (`api/settings.py` `FLEET_TMUX`, 403 `person_only`): `fleet_tmux_spawn`,
-  `fleet_tmux_send`, `fleet_tmux_terminal`, `fleet_tmux_any_person` and `fleet_remote_control_after_rotation`; test
+  `fleet_tmux_send`, `fleet_tmux_terminal`, `fleet_tmux_shell`, `fleet_tmux_any_person` and `fleet_remote_control_after_rotation`; test
   `tests/api/test_fleet_tmux_settings.py`.
 - `backend/scadbuddy/filament/` labels and printer places (#6955, plan
   `docs/superpowers/plans/2026-11-22-printer-location-labels.md`). A location has a `number`

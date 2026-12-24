@@ -1362,6 +1362,22 @@ describe('PrintPicker · Nozzle verdict (#755)', () => {
   // check answers.
   const refusal = "The two nozzles are different sizes. Bambuddy can't slice mixed nozzle sizes yet."
 
+  it('holds Print, and still slices, on a printer no print can be started on', async () => {
+    const slices = watch('POST', '/preview-slice')
+    const refusal = "ScadBuddy can slice for 3DP-32X-898, but can't start a print on a Bambu Lab H3C yet."
+    server.use(
+      http.post('/api/v1/print/outputs/:id/check', () =>
+        HttpResponse.json({ errors: [], start_refusal: refusal, warnings: [] }),
+      ),
+    )
+    renderPicker()
+    await loaded()
+
+    expect(await screen.findByTestId('print-verdict-error')).toHaveTextContent(refusal)
+    expect(screen.getByTestId('run-print')).toBeDisabled()
+    await waitFor(() => expect(slices.bodies.length).toBeGreaterThan(0), { timeout: 5000 })
+  })
+
   it('says before Print what the run would refuse for the nozzles, and holds Print', async () => {
     const checks = watch('POST', '/check')
     const run = vi.spyOn(api, 'runPrint')

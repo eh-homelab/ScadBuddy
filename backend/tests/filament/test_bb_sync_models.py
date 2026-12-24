@@ -182,6 +182,16 @@ def test_a_decimal_price_is_the_seen_price() -> None:
     assert field_hash(sb) == field_hash(seen)
 
 
+@pytest.mark.parametrize(
+    ("name", "stored"),
+    [("Silk", "silk"), ("Dual Color", "dual-color"), ("tri_color", "tri-color"), (" ", None)],
+)
+def test_an_effect_name_is_the_form_bambuddy_stores(name: str, stored: str | None) -> None:
+    """Bambuddy answers ``dual-color`` for a sent ``Dual Color`` (#11470)."""
+    assert seen_value("effect_type", name) == stored
+    assert _seen(effect_type=stored)["effect_type"] == stored
+
+
 def test_a_drying_time_is_the_seen_text() -> None:
     seen = _seen(last_dried_at="2026-11-01T10:00:00")["last_dried_at"]
     sb = seen_value(

@@ -177,6 +177,18 @@ async def test_download_streams_the_bytes_and_a_missing_key_raises(s3: S3Setting
         await backend.aclose()
 
 
+async def test_a_range_is_read_without_the_rest(s3: S3Settings) -> None:
+    backend = S3ContentBackend(s3)
+    try:
+        key = await backend.upload("library", b"0123456789", name="a.3mf", scope=SCOPE)
+        assert await backend.download_range(key, 2, 3) == b"234"
+        assert await backend.download_range(key, 7, 3) == b"789"
+        with pytest.raises(BlobMissingError):
+            await backend.download_range(MISSING, 0, 1)
+    finally:
+        await backend.aclose()
+
+
 async def test_a_file_over_the_multipart_threshold_round_trips(
     s3: S3Settings, tmp_path: Path
 ) -> None:

@@ -94,8 +94,21 @@ notes, not here). "Code" means read in the code, not run.
   weekly limit): both got `rate_limit` (429) with "You've hit your weekly limit · resets Nov 29,
   8am (America/New_York)", so B's token was used. Login A again: both answered. The
   file was read again within a second of the rename, and a 401 left no state that blocked the
-  next login. Not measured: interactive sessions (the same request path in code), and a
-  `claude setup-token` token as `accessToken`.
+  next login.
+- Measured in the terminal UI too (#7982, 2026-12-24, Claude Code 2.1.357, a cloud machine): two
+  interactive sessions in tmux shared a scratch `CLAUDE_CONFIG_DIR`, with made-up tokens and a local
+  stand-in for the API (`ANTHROPIC_BASE_URL`) that wrote down the token of each request. The file was
+  replaced between turns as above. Each session's next request had the new login's token, from login A to
+  B and back, with no restart and no `~/.claude.json` change.
+  - A token with no refresh token, as `claude setup-token` gives, was sent when the object had
+    `scopes`, with or without `expiresAt`. Without `scopes` the session said "Not logged in · Please run
+    /login", and the next login written worked again. Whether Anthropic's API takes a real setup token
+    sent this way was not measured.
+  - A login that expired made the session start a refresh, which held `.oauth_refresh.lock`. Another
+    login was written during it, without that lock. The refresh got no answer (its host was cut off),
+    and the session then sent the new login's token and left the file as it was. A refresh that succeeds
+    after such a write was not measured: the rotator writes under Claude Code's locks (§6.6), so
+    it does not meet one.
 - `/login` also writes `oauthAccount` in `~/.claude.json` (with `accountUuid`,
   `organizationUuid`, `emailAddress` and `profileFetchedAt`). A running session re-checks at 1 s,
   3 s and 10 s after that entry changes, and on a change clears its caches and refreshes its
@@ -207,9 +220,9 @@ Where the accounts live:
   the row first), a proof never takes a token's machine, and a machine whose token row is gone is refused to every token. A `fleet` token can call only these routes. #8003's
   per-machine bootstrap proofs (`fleet-rotator.<machine>`) still work beside the tokens; #8367
   retires them for machines.
-- Proof in the cluster: the `github` mode (#8012) keeps a `fleet-rotator` service credential from
-  a Kubernetes ServiceAccount proof, renewed like the other callers'
-  (`tools/go/fleet/sbfleet` `NewExchange`).
+- Proof in the cluster: the GitHub secret worker (§6.9, #8194) keeps a `fleet-rotator` service
+  credential from a Kubernetes ServiceAccount proof (`scadbuddy-fleet-rotator`), renewed like the
+  other callers' (`tools/go/fleet/sbfleet` `NewExchange`). It names no machine.
 - Routes under `/api/v1/internal/crud/fleet-rotator/`, each requiring the `fleet-rotator` caller
   or a `fleet`-scope token:
   - `PUT /machines/{id}`: register or refresh the machine (hostname, OS, user, service version).
@@ -571,11 +584,47 @@ to a working one. a lease should be optional"):
   the minute is a 429 `continue-too-soon` with `retry_at` and `Retry-After`, and tells no one. Each
   continue is audited `fleet.continue-person` (`tools/go/core/README.md`, area `fleet`). The machine's continue is built (§6.7, #7990).
 
+### 6.9 GitHub Actions secrets as rotation targets
+
+The owner asked for this on 2026-11-26 (#7981 step 6): the rotator also keeps the secret
+`CLAUDE_CODE_OAUTH_TOKEN` of a GitHub repository or organisation set to a usable credential, so
+the workflows that read it move to the next account as the machines do.
+
+- **Targets (#8011).** A rotation target is a place a credential is set: `machine_login` (a machine's
+  config dir) or `github_secret`. The secrets are rows of `fleet_rotation_targets`. **(call)** A
+  `machine_login` has no row: its lease or shared use already says what it holds and since when, and
+  core reads the target from them, so no second copy goes stale when a lease ends on its own.
+- A `github_secret` takes `claude_oauth_token` rows, or `anthropic_api_key` rows if it says so, of
+  scope `fleet` or `both`. They take no lease: a token does not rotate when it is used, so one can be
+  set in several targets. Their cooldown is the pool's, shared as §1 says.
+- **(call)** A person adds each target, and it is off until a person turns it on.
+- **Who gets the secret.** Only a `fleet-rotator` credential that names no machine (§6.2), which one
+  worker in the cluster holds. No machine's token or proof, and never the chat server's caller `fleet`.
+- **(call)** Core decides when a target moves and to what; the worker only carries the value to GitHub
+  and says what it wrote. A claim per target keeps two replicas apart, and a pending credential covers
+  a worker that stops between the write and its record.
+- **(call)** A secret that someone else wrote or deleted is left alone until a person resumes the
+  target, so the rotator does not replace a value a person set by hand. The one exception is a value set
+  in the minutes after a worker stopped between its write and its record: core cannot tell the two
+  writes apart.
+- **(call)** The worker (#8194) is a process of its own of the fleet image, never the chat server's:
+  anything on the LAN may call the chat server, while the worker holds the App's key and gets
+  credentials. It takes no request but `/healthz` (`tools/go/fleet/README.md`, "The secret worker").
+- **A limit in a run (#8013).** The worker lists the failed runs of each target's workflows every two
+  minutes. **(call)** It reads the errors that the failed jobs reported (their check runs'
+  annotations), not their logs: a log comes from another host, and holds whatever a pull request put
+  in it. A run of a fork's code is left out. Core cools the credential that the job read, for the
+  whole pool, and the target moves as it does for any credential that cools down.
+- **Continue and check.** Core lets each failed attempt be re-run once, when the target holds a usable
+  credential, and keeps what the re-run came to. A re-run that meets a new limit is a failed attempt of
+  its own, so the next credential is set and it is re-run again, up to a last attempt.
+- The routes are in `tools/go/core/README.md`, "Rotation targets".
+
 ## 7. Deploying
 
 - The `fleet-rotator` routes must be reachable from the machines, on ScadBuddy's LAN host, with a
   `fleet` token (§6.2) required. Machines do not use the exchange route; only the in-cluster
-  `github` mode does, inside the cluster. The ingress change is in
+  GitHub secret worker (§6.9) does, inside the cluster. The ingress change is in
   eh-homelab/clusters, dry-run on the server before merge.
 - Core's `SCADBUDDY_CORE_AREAS` names `fleet` and `fleet-logins` (the leases need core's KEK,
   `SCADBUDDY_SECRET_KEY_FILE`).

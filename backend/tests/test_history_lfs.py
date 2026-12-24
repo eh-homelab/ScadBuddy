@@ -12,9 +12,11 @@ from collections.abc import Iterator
 from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from scadbuddy.core import gitrepo
 from scadbuddy.core.gitrepo import PUSH_TIMEOUT, GitError, git_env
 from scadbuddy.library import history as history_module
 from scadbuddy.library.history import (
@@ -285,13 +287,13 @@ def test_the_credential_goes_to_the_remote_only_and_in_no_argv(
     history.commit("Config", ".lfsconfig")
     commit = put(history, ONE)
     argvs: list[str] = []
-    real = subprocess.run
+    real = gitrepo._call
 
-    def spy(command: list[str], **kwargs: object) -> object:
+    def spy(command: list[str], **kwargs: Any) -> object:
         argvs.append(" ".join(command))
-        return real(command, **kwargs)  # type: ignore[call-overload]
+        return real(command, **kwargs)
 
-    monkeypatch.setattr("scadbuddy.core.gitrepo.subprocess.run", spy)
+    monkeypatch.setattr(gitrepo, "_call", spy)
     url = f"http://127.0.0.1:{server.server_address[1]}/o/r"
     with pytest.raises(GitError):  # no git at this server, only LFS
         history.push(url, commit, "refs/heads/models", username="u", password=TOKEN)

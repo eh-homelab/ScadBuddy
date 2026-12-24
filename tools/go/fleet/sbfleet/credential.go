@@ -37,8 +37,9 @@ const (
 type Proof string
 
 const (
-	// ProofKubernetes is a projected ServiceAccount token (ServiceAccount scadbuddy-fleet,
-	// audience scadbuddy), read again before each exchange: the kubelet rotates it.
+	// ProofKubernetes is a projected ServiceAccount token (ServiceAccount scadbuddy-fleet, or
+	// scadbuddy-fleet-rotator for the secret worker; audience scadbuddy), read again before each
+	// exchange: the kubelet rotates it.
 	ProofKubernetes Proof = "urn:ietf:params:oauth:token-type:jwt"
 	// ProofBootstrap is a random secret of at least 32 characters (compose, a laptop),
 	// whose hash the API holds as the file "fleet" in SCADBUDDY_SERVICE_BOOTSTRAP_DIR.
@@ -47,11 +48,13 @@ const (
 
 var credentialPattern = regexp.MustCompile(`^sbsvc_[0-9a-f]{16}\.[A-Za-z0-9_-]{43}$`)
 
-// Exchange holds the `fleet` service credential. It exchanges the proof at core's
+// Exchange holds a service credential: `fleet`'s, or with As another caller's (the secret
+// worker's `fleet-rotator`). It exchanges the proof at core's
 // POST /api/v1/auth/service-token, renews at half-life, and exchanges again when a
 // request is refused with the credential (Invalidate). Pass Token to NewStore and NewBus
 // and Invalidate to them with OnUnauthorized. It never logs the proof or the credential.
 type Exchange struct {
+	caller    string
 	url       string
 	proofFile string
 	proof     Proof
@@ -72,6 +75,7 @@ type Exchange struct {
 // until the first Token.
 func NewExchange(coreURL, proofFile string, proof Proof) *Exchange {
 	return &Exchange{
+		caller:    "fleet",
 		url:       strings.TrimRight(coreURL, "/") + exchangePath,
 		proofFile: proofFile,
 		proof:     proof,
@@ -79,6 +83,13 @@ func NewExchange(coreURL, proofFile string, proof Proof) *Exchange {
 		now:       time.Now,
 		delay:     exchangeRetryFirst,
 	}
+}
+
+// As has the exchange ask for caller's credential in place of `fleet`'s. The proof decides who the
+// caller is: the API refuses a proof of another one.
+func (e *Exchange) As(caller string) *Exchange {
+	e.caller = caller
+	return e
 }
 
 // WrapTransport wraps the transport of the exchange's requests, as the Option of the same
@@ -128,8 +139,8 @@ func (e *Exchange) Invalidate(token string) {
 
 // failed records a failed exchange and sets the back-off. reason never holds a secret.
 func (e *Exchange) failed(reason string) {
-	e.lastErr = fmt.Errorf("could not exchange the fleet service credential: %s", reason)
-	slog.Warn("sbfleet: could not exchange the fleet service credential", "reason", reason, "retry_in", e.delay)
+	e.lastErr = fmt.Errorf("could not exchange the %s service credential: %s", e.caller, reason)
+	slog.Warn("sbfleet: could not exchange the service credential", "caller", e.caller, "reason", reason, "retry_in", e.delay)
 	e.nextTry = e.now().Add(e.delay)
 	e.delay = min(2*e.delay, exchangeRetryMax)
 }
@@ -151,7 +162,7 @@ func (e *Exchange) exchange() {
 		"subject_token":      {proof},
 		"subject_token_type": {string(e.proof)},
 		// Never believed: the API refuses a proof of another caller sent with it.
-		"client_id": {"fleet"},
+		"client_id": {e.caller},
 	}
 	res, err := e.http.PostForm(e.url, form)
 	if errors.Is(err, syscall.ECONNREFUSED) {

@@ -381,6 +381,16 @@ same way, `vite.config.ts`).
   `src/mocks/features/devices.ts` (`PHONE` online and in front, `OLD_PHONE` offline; a call goes only to a `callable` device and plays its events 400 ms apart
   on the mock socket, `setStepMs` in tests); e2e `e2e/devices.spec.ts`. After a reconnect `lib/realtime.ts`
   resubscribes the `device:call:<id>` topics in frames of at most `MAX_CALL_TOPICS` (8, core's `MaxCallTopics`; a frame with more is refused whole), apart from the other topics.
+- The assistant panel's size and its own window (#11491): `components/assistant/PanelResizer.tsx`
+  (the left edge; a drag writes `--assistant-width` on the panel and commits once at its end) and
+  `popout.ts` ("Pop out", "Pop in"). The window is a page of its own at `/assistant`
+  (`AssistantWindowRoot`, rendered by `main.tsx` in place of `App`), not a portal into a blank one:
+  Radix reads the global `document`. It has no bridge and no router of the browser's: it reads its
+  page through `window.opener.__scadbuddyAssistantHost`. So a part of the chat that needs something of the
+  page takes it from `ChatPageContext` (`agent/chat/page.ts`) or the router, not from `bridge` or
+  `window.location`, which in the window are its own and not the page's. What the composer holds unsent is in `ChatHandover` (`handover.ts`): new composer
+  state goes there too, or a pop-out loses it. Tests: `popout.test.tsx` (the page's side),
+  `AssistantWindow.test.tsx` (the window's), e2e `e2e/assistant-window.spec.ts`.
 - The assistant panel's tag scans (#7905, plan `docs/superpowers/plans/2026-12-02-assistant-tag-scan-attachment.md`):
   the composer's "Scan" beside "Image" is `components/assistant/TagScanPicker.tsx`, a popover of the sources the
   page can use now: "Read with {phone name}" (a `callable` phone that lists `nfc.read`, `usePhones`, then
@@ -416,7 +426,8 @@ same way, `vite.config.ts`).
   can be sent again, and after a timeout says a send to the target is already going out, and whether a try that timed out had a different message; any other failure offers "Try again"). Core answers once the send is started (#9633), and
   `continueFleet` gives up after `CONTINUE_TIMEOUT_MS`. No continue shows where the fleet is absent.
   The list's rules are `components/fleet/sessionList.ts` (state from Claude Code's `status`, order, search,
-  whether a terminal can open) and its row is `components/fleet/SessionRow.tsx`: every action is on every row. `q`, `state`
+  whether a terminal can open) and its row is `components/fleet/SessionRow.tsx`, which holds the
+  session's actions (Terminal, Type, Continue, Refresh, Details) where each applies. `q`, `state`
   and `machine` in the address hold the filters. Each row shows the session's
   summary as text (#8613, `components/fleet/SessionSummary.tsx`), which the person edits or clears
   through core's `PUT /api/v1/fleet/sessions/{id}/summary` (`api/fleet.ts` `setSessionSummary`, on
@@ -437,17 +448,26 @@ same way, `vite.config.ts`).
   the side files through `files/content`. Mocks `src/mocks/features/fleetSession.ts`
   (`appendFleetSessionEvents`, `setPendingChunks`). The feature doc is
   [fleet-session-page.md](../docs/features/fleet-session-page.md).
+  A machine's "Shell" (#11495, `components/fleet/shell/ShellControl.tsx`, shown while
+  `GET /api/v1/fleet/tmux` says `shell`) opens a recorded shell and goes to `pages/FleetShellPage.tsx`
+  at `/fleet/shells/:id`: `LiveTerminal.tsx`'s `ShellTerminal` while it runs, then `CastPlayer.tsx`,
+  which plays the asciicast v3 text (`cast.ts`, untrusted: output only to xterm.js, through `castDrawer.ts`; no asciinema
+  player, whose WASM the CSP refuses). `ShellList` lists them on the Fleet page. `api/fleetShells.ts`,
+  mocks `src/mocks/features/fleetShells.ts`. `SnippetLibrary.tsx` holds the person's saved commands
+  (`api/fleetSnippets.ts`, mocks `fleetSnippets.ts`) and types a pick through `ShellTerminal`'s
+  `handle`. Doc [fleet-shell.md](../docs/features/fleet-shell.md).
   tmux (#9413): `api/fleetTmux.ts` reads core's `GET /api/v1/fleet/tmux`
   with the other reads, and `components/fleet/TmuxControls.tsx` adds "New session" under a machine
   (a known folder only, no free path, picked in `DirTree.tsx`, the tree of `dirTree.ts`, which hides
   worktrees until "Show worktrees" is on; an optional first prompt, #10866) while `spawn` is on, "Type" on a live session in a tmux pane
-  while `send` is on (both `USER_ONLY`), each command's state, and the rotation's Remote Control
+  while `send` is on, "Adopt" (`AdoptControl`) on one in no pane while both are on (`sessionList.ts`
+  `adoptHosts`; it asks first unless the session is idle or a background one) (all `USER_ONLY`), each command's state, and the rotation's Remote Control
   chips; `components/fleet/useFleetTmux.ts` reads the commands again every `TMUX_POLL_MS` while
-  one waits for fleetd. The session page's Context tab uses the same hook and controls, plus
+  one waits for fleetd, and after an adopt until the pane shows (`isSettling`). The session page's Context tab uses the same hook and controls, plus
   "Start Remote Control" (`RemoteControlControl`, a send of `/remote-control`), only where core
   would take the send (`SessionContext.tsx` `controlsBlocked`, from the read's `send` and
   `commandable`). Mocks `src/mocks/features/fleetTmux.ts` (settings off until `setFleetTmux`;
-  `ranTmuxCommand`, `refuseTmux`, `putInTmux`, `notAPerson`).
+  `ranTmuxCommand`, `paneLater`, `refuseTmux`, `putInTmux`, `notAPerson`).
   Ended sessions (#11414, `components/fleet/EndedSessions.tsx`): the fleet server lists running
   sessions only, so this section reads core's `GET /api/v1/fleet/ended-sessions`
   (`api/fleetArchive.ts`), not archived or archived, for the machine picked, again when the page
@@ -456,7 +476,12 @@ same way, `vite.config.ts`).
   ended. `components/fleet/RefreshControl.tsx` ("Refresh", on the session page for each host, live or
   ended) asks the machine to send the session's missing files. `components/fleet/PushNote.tsx` says
   whether the files of an archived or refreshed session are in ScadBuddy or may be only on its
-  machine (#11410, `pushState`). A 404 hides the section (an older core). Mocks
+  machine (#11410, `pushState`). A 404 hides the section (an older core).
+  Both lists have a checkbox on each row and one for all shown (`components/fleet/SelectRow.tsx`), and
+  `components/fleet/BulkBar.tsx` (#11536) refreshes, continues, types into (`USER_ONLY`) or archives the ticked rows in view.
+  `components/fleet/bulk.ts` holds which rows an action reaches, by the rules of its row button, and why it skips the
+  others (`planBulk`), and sends the row button's own request for each session, `BULK_AT_ONCE` at a time; there is no bulk
+  route. A new row action's rule belongs in both places. The page holds the ended read (`useEndedSessions.ts`) for it. Mocks
   `src/mocks/features/fleetArchive.ts` (`endFleetSession`, `runAgain`, `answerPush`, `latePush`,
   `refuseEndedSessions`).
   The Chat (#9465, `components/fleet/FleetChat.tsx`, `chatText.ts`) reads `/fleet/api/channels` and

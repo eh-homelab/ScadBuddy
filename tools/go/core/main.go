@@ -292,6 +292,17 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	if err := printrecordings.ObserveAMS(tel.Meter(), pool); err != nil {
 		return err
 	}
+	// Each machine's recorded shells that run now (#11495).
+	if err := fleet.ObserveShells(tel.Meter(), pool); err != nil {
+		return err
+	}
+	if err := fleet.ObserveSnippets(tel.Meter(), pool); err != nil {
+		return err
+	}
+	// Each machine's ended sessions by what core holds of them (#9617).
+	if err := fleet.ObserveUploads(tel.Meter(), pool); err != nil {
+		return err
+	}
 
 	keys, err := seal.LoadKeys(env)
 	if err != nil {
@@ -350,16 +361,19 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	hub := bus.NewHub(pool, tel.Meter())
 	stream := &streams{hub: hub, env: env}
 	options = append(options, withStreams(stream))
-	// One process's live terminals (#11247), which both routers serve, and its relay to core's
-	// other pods.
+	// One process's live terminals (#11247), which the main port's and the CRUD port's routers
+	// serve, and its relay to core's other pods.
 	terminals, relay, relayListen, err := liveTerminals(pool, keys, env, fleetLoginsArea)
 	if err != nil {
 		return err
 	}
 	options = append(options, withTerminals(terminals))
 	go func() {
-		// A stream never ends by itself: end them all first, so the servers can drain.
+		// A stream never ends by itself: end them all first, so the servers can drain. The
+		// servers' drain does not wait for a live terminal's WebSocket: each ends now with
+		// restarting, and the flush below waits for their ends' records.
 		<-ctx.Done()
+		terminals.Stop()
 		hub.Close()
 	}()
 	if cameraSigner != nil {
@@ -618,6 +632,11 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 		slog.Warn("SCADBUDDY_TEMPORAL_ADDRESS is unset: a person's continue answers 503")
 	}
 	return serve(ctx, servers, tlsFor, func(drain context.Context) {
+		// serve also ends when a server fails while ctx is live: stop the terminals here too.
+		terminals.Stop()
+		if err := terminals.Wait(drain); err != nil {
+			slog.Warn("a live terminal's end was not recorded before the shutdown's deadline", "error", err.Error())
+		}
 		for _, stop := range stopWorkers {
 			stop(drain)
 		}
@@ -771,8 +790,9 @@ const (
 // liveTerminals are the process's live terminals and, when it serves them (served: the area
 // fleet-logins) with SCADBUDDY_CORE_RELAY_LISTEN and SCADBUDDY_CORE_RELAY_ADDR both set, its relay
 // and the relay's listen address. With neither, the terminals are one pod's (a terminal whose
-// halves are on two pods closes with relay-off); one without the other, or a relay without the
-// KEK it signs with, stops the start.
+// control socket is on another pod closes with relay-off, and one whose stream reaches another
+// pod with machine-offline); one without the other, or a relay without the KEK it signs with,
+// stops the start.
 func liveTerminals(pool *pgxpool.Pool, keys *seal.Keys, env func(string) string, served bool) (*fleet.Terminals, *fleet.PodRelay, string, error) {
 	terminals := fleet.NewTerminals(pool, nil, origins.FromEnv(pool, env))
 	listen, addr := env(relayListenVariable), env(relayAddrVariable)
@@ -892,7 +912,9 @@ var publicPackages = []publicAreas{scan.PublicAreas, findAreas, customers.Public
 // stored photo (package find cannot import scan, which imports devices, which imports find).
 func findAreas(pool *pgxpool.Pool, keys *seal.Keys) map[string][]auth.Public {
 	photos := scan.New(pool, blobstore.New(pool, keys, os.LookupEnv, nil))
-	return map[string][]auth.Public{find.Area: find.Runner{Pool: pool, Photo: photos.CodesIn}.Public()}
+	defs := find.Store{Pool: pool}
+	runner := find.Runner{Pool: pool, Defs: defs, Photo: photos.CodesIn}
+	return map[string][]auth.Public{find.Area: append(runner.Public(), defs.Public()...)}
 }
 
 // namedAreas are the areas that newRouter's switch names in a case of their own.
@@ -1257,6 +1279,12 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, fleet.ContinueRoutes(pool)...)
 			// The fleet chat server reads the rotations (#8693): no secret column, service only.
 			router.Add(fleet.Caller, secrets.RotationReads(pool)...)
+			// The rotation targets (#8011): each rotator caller reads its own, the in-cluster worker
+			// (a service credential with no machine, never a token) sets the GitHub ones, and the
+			// chat server reads every one with no secret.
+			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, secrets.TargetReads(pool)...)
+			router.Add(fleet.RotatorCaller, secrets.TargetWorkerRoutes(pool, keys)...)
+			router.Add(fleet.Caller, secrets.FleetTargetRoutes(pool)...)
 			// fleetd reads and acknowledges its machine's rescan (#9297).
 			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, fleet.RescanRoutes(pool)...)
 			// fleetd lists, claims and reports a person's tmux commands, and records the Remote
@@ -1282,8 +1310,15 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			// spawns or sends to a machine's tmux session (#9413), or opens a live terminal on it
 			// (#11247).
 			personRoutes := append(secrets.FleetLoginRoutes(pool, keys), secrets.ForgetMachineRoutes(pool)...)
+			personRoutes = append(personRoutes, secrets.TargetPublic(pool)...)
 			personRoutes = append(personRoutes, fleet.TmuxPublic(pool)...)
 			personRoutes = append(personRoutes, terms.Public()...)
+			// A person opens a recorded shell on a machine, and fleetd's recorder sends its
+			// recording (#11495).
+			shells := &fleet.Shells{Pool: pool, Blobs: blobstore.New(pool, keys, lookupEnv, tel), Meter: tel.Meter()}
+			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, shells.Routes()...)
+			personRoutes = append(personRoutes, shells.Public()...)
+			personRoutes = append(personRoutes, (&fleet.Snippets{Pool: pool, Meter: tel.Meter()}).Public()...)
 			for _, p := range append(personRoutes, fleet.RescanPublic(pool)...) {
 				public.Handle(p.Pattern, gate.Wrap(p.Route, p.Handler))
 				served = true

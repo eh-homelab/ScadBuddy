@@ -6,8 +6,8 @@ import { refusedForGood } from '../api/fleetTmux'
 import { resetRealtime } from '../lib/realtime'
 import { LAPTOP } from '../mocks/features/fleet'
 import { answerPush, endFleetSession, endedSession } from '../mocks/features/fleetArchive'
-import { FLEET_SESSION_ID, addFleetSessionEdit, addFleetSessionFile, appendFleetSessionEvents, growFleetSessionFile, notInTmux, setPendingChunks } from '../mocks/features/fleetSession'
-import { notAPerson, paneCaptureViews, paneCaptures, putInTmux, refuseTmux, setFleetTmux, setPaneCapture, tmuxCommands } from '../mocks/features/fleetTmux'
+import { FLEET_SESSION_ID, addFleetSessionEdit, addFleetSessionFile, appendFleetSessionEvents, growFleetSessionFile, hostSays, notInTmux, setPendingChunks } from '../mocks/features/fleetSession'
+import { notAPerson, paneCaptureViews, paneCaptures, putInTmux, ranTmuxCommand, refuseTmux, setFleetTmux, setPaneCapture, terminalOpens, tmuxCommands } from '../mocks/features/fleetTmux'
 import { server } from '../mocks/server'
 import { renderPage } from '../test/utils'
 import { FleetSessionPage, PUSH_REREAD_MS, TOUCHES_RECOUNT_MS } from './FleetSessionPage'
@@ -385,6 +385,38 @@ it('says “not in tmux” for a session that is not in a tmux pane, and reads n
   expect(paneCaptures()).toBe(0)
 })
 
+it('adopts a session outside tmux from its Terminal tab, and shows its pane once fleetd has it', async () => {
+  setFleetTmux({ spawn: true, send: true })
+  notInTmux()
+  const { user } = open()
+  await user.click(await screen.findByRole('tab', { name: 'Terminal' }))
+  const host = await screen.findByRole('region', { name: 'Terminal on newoldboy' })
+  expect(await within(host).findByText('It does not run in tmux. Adopt it to see it and type into it here.')).toBeInTheDocument()
+  await user.click(within(host).getByRole('button', { name: /^Adopt session .* on newoldboy into tmux$/ }))
+  expect(await within(host).findByText('Adopt: waiting for fleetd')).toBeInTheDocument()
+  ranTmuxCommand(tmuxCommands()[0]!.id, 'done')
+  expect(await screen.findByLabelText(/^The tmux pane of session/, {}, { timeout: 5_000 })).toHaveTextContent('> run the tests')
+  expect(within(host).queryByRole('button', { name: /^Adopt/ })).not.toBeInTheDocument()
+})
+
+it('asks on the Terminal tab before it adopts a working session, and says why a piped one has no terminal', async () => {
+  setFleetTmux({ spawn: true, send: true })
+  notInTmux()
+  hostSays({ kind: 'interactive', entrypoint: 'cli', status: 'busy' })
+  const { user, unmount } = open()
+  await user.click(await screen.findByRole('tab', { name: 'Terminal' }))
+  await user.click(await screen.findByRole('button', { name: /^Adopt session / }))
+  expect(await screen.findByRole('dialog')).toHaveTextContent('Claude is working in it, and that turn stops.')
+  expect(tmuxCommands()).toHaveLength(0)
+  unmount()
+
+  hostSays({ kind: 'interactive', entrypoint: 'sdk-cli', status: 'idle' })
+  const again = open()
+  await again.user.click(await screen.findByRole('tab', { name: 'Terminal' }))
+  expect(await screen.findByText(/^Another program runs it/)).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: /^Adopt session / })).not.toBeInTheDocument()
+})
+
 it('shows no terminal where the person may not send, and says why', async () => {
   putInTmux(FLEET_SESSION_ID)
   const { user } = open()
@@ -424,6 +456,41 @@ it('says when fleetd has not answered for a while', async () => {
   expect(await screen.findByText(/has not answered for 31 seconds: fleetd may be offline/, undefined, { timeout: 5_000 })).toBeInTheDocument()
   now.mockRestore()
 }, 15_000)
+
+// #11247 — with fleet_tmux_terminal on, the tab is a live terminal; off, the read-only capture.
+const liveTerminal = () => screen.findByRole('region', { name: 'Live terminal on newoldboy' })
+
+it('shows the live terminal when fleet_tmux_terminal is on, and no capture', async () => {
+  setFleetTmux({ terminal: true })
+  putInTmux(FLEET_SESSION_ID)
+  const { user } = open()
+  await user.click(await screen.findByRole('tab', { name: 'Terminal' }))
+  await liveTerminal()
+  expect(await screen.findByText('Live: what you type goes to the session')).toBeInTheDocument()
+  expect(screen.queryByLabelText(`The tmux pane of session ${label} on newoldboy`)).not.toBeInTheDocument()
+  expect(paneCaptures()).toBe(0)
+})
+
+it('keeps the read-only capture when fleet_tmux_terminal is off, and says so', async () => {
+  setFleetTmux({ send: true })
+  putInTmux(FLEET_SESSION_ID)
+  const { user } = open()
+  await user.click(await screen.findByRole('tab', { name: 'Terminal' }))
+  expect(await pane()).toHaveTextContent('> run the tests')
+  expect(screen.getByText(/The live terminal is off/)).toBeInTheDocument()
+  expect(screen.queryByRole('region', { name: 'Live terminal on newoldboy' })).not.toBeInTheDocument()
+  expect(terminalOpens()).toHaveLength(0)
+})
+
+it('opens no live terminal on another person’s machine', async () => {
+  setFleetTmux({ terminal: true })
+  putInTmux(FLEET_SESSION_ID)
+  refuseTmux()
+  const { user } = open()
+  await user.click(await screen.findByRole('tab', { name: 'Terminal' }))
+  expect(await screen.findByText(/Only the person whose token registered this machine may view its terminal/)).toBeInTheDocument()
+  expect(terminalOpens()).toHaveLength(0)
+})
 
 it('archives a session that ended, and unarchives it (#11414)', async () => {
   endFleetSession(endedSession(FLEET_SESSION_ID))

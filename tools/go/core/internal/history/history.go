@@ -1,8 +1,9 @@
 // Package history is the history subscriber (#6949, design §4.8 "the subscriber's
 // cursor"). The event stream is the history: a database trigger publishes each property
-// set and remove, and each property schema change, in the writer's transaction. This
-// subscriber reads the event log from its durable cursor (event_subscribers) and inserts
-// one history row per event, keyed by the event's seq, so a replay inserts nothing twice.
+// set and remove, each property schema change and each finder definition's change, in the
+// writer's transaction. This subscriber reads the event log from its durable cursor
+// (event_subscribers) and inserts one history row per event, keyed by the event's seq, so a
+// replay inserts nothing twice.
 // It never skips a history event: a payload that does not fit its table stops the cursor
 // just before it, and event_subscribers.stopped_seq names that event until the cursor
 // passes it (#8074), so the API's scrape can tell a stopped cursor from a slow one.
@@ -55,6 +56,8 @@ const (
 	// configChanged is the inventory's parameter history (R-K1-13): a step's resolved
 	// handler and parameters, before and after a save (inventory/store publishConfig).
 	configChanged = "handler_config.changed"
+	// definitionChanged is a finder definition's edit or reset (#9505).
+	definitionChanged = "finder_definition.changed"
 )
 
 // Apply reads, in one transaction, at most Batch events past the cursor, inserts a row for
@@ -226,24 +229,26 @@ func (b *badPayload) Error() string {
 // The fields of a history payload. A pointer or raw value is nil when the field is
 // missing; json.RawMessage keeps a JSON null as the bytes "null".
 type payload struct {
-	At        *string         `json:"at"`
-	ChangedAt *string         `json:"changed_at"`
-	EntityID  *string         `json:"entity_id"`
-	Kind      *string         `json:"entity_kind"`
-	Ref       *string         `json:"ref"`
-	Key       *string         `json:"key"`
-	Op        *string         `json:"op"`
-	Owner     *string         `json:"owner"`
-	Step      *string         `json:"step"`
-	Handler   json.RawMessage `json:"handler"`
-	Old       json.RawMessage `json:"old"`
-	New       json.RawMessage `json:"new"`
-	Source    json.RawMessage `json:"source"`
-	Actor     json.RawMessage `json:"actor"`
+	At        *string `json:"at"`
+	ChangedAt *string `json:"changed_at"`
+	EntityID  *string `json:"entity_id"`
+	Kind      *string `json:"entity_kind"`
+	Ref       *string `json:"ref"`
+	Key       *string `json:"key"`
+	Op        *string `json:"op"`
+	Owner     *string `json:"owner"`
+	Step      *string `json:"step"`
+	// DefinitionID is a finder definition's id: the envelope has an id of its own.
+	DefinitionID *string         `json:"definition_id"`
+	Handler      json.RawMessage `json:"handler"`
+	Old          json.RawMessage `json:"old"`
+	New          json.RawMessage `json:"new"`
+	Source       json.RawMessage `json:"source"`
+	Actor        json.RawMessage `json:"actor"`
 }
 
 func insert(ctx context.Context, tx pgx.Tx, e event) error {
-	if e.kind != propertyChanged && e.kind != schemaChanged && e.kind != configChanged {
+	if e.kind != propertyChanged && e.kind != schemaChanged && e.kind != configChanged && e.kind != definitionChanged {
 		return nil
 	}
 	bad := func(reason string) error { return &badPayload{seq: e.seq, reason: reason} }
@@ -281,6 +286,18 @@ func insert(ctx context.Context, tx pgx.Tx, e event) error {
 		_, err := tx.Exec(ctx, `INSERT INTO handler_config_history (event_seq, owner, step, handler, old, new, at, actor)
 			VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::timestamptz, $8::jsonb) ON CONFLICT (event_seq) DO NOTHING`,
 			e.seq, *p.Owner, *p.Step, handler, value(p.Old), value(p.New), at, []byte(p.Actor))
+		return stored(e.seq, err)
+	}
+	if e.kind == definitionChanged {
+		if p.DefinitionID == nil {
+			return bad("no definition_id")
+		}
+		if value(p.Old) == nil && value(p.New) == nil {
+			return bad("no old and no new")
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO finder_definition_history (event_seq, definition_id, old, new, at, actor)
+			VALUES ($1, $2, $3::jsonb, $4::jsonb, $5::timestamptz, $6::jsonb) ON CONFLICT (event_seq) DO NOTHING`,
+			e.seq, *p.DefinitionID, value(p.Old), value(p.New), at, []byte(p.Actor))
 		return stored(e.seq, err)
 	}
 	if e.kind == schemaChanged {

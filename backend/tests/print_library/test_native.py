@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import zipfile
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
@@ -13,6 +14,7 @@ from typing import Any, cast
 
 import psycopg
 import pytest
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from scadbuddy.bambuddy.client import BambuddyClient
 from scadbuddy.bambuddy.models import Folder, LibraryListRow
@@ -21,11 +23,11 @@ from scadbuddy.core.problems import ApiError
 from scadbuddy.core.settings import Settings
 from scadbuddy.operations.blob_claims import upload_key
 from scadbuddy.print_library.component import COMPONENT, PRINT_LIBRARY, PrintLibrary
-from scadbuddy.print_library.native import NativeLibrary
+from scadbuddy.print_library.native import PART_BYTES, NativeLibrary
 from scadbuddy.print_library.reads import LibraryListingSource, LibraryReads
 from scadbuddy.print_library.store import NativeFile, NativeListedFile, Unset
 from scadbuddy.rows.component import COMPONENT as ROWS_COMPONENT
-from scadbuddy.store.content import BlobScope, ContentStore
+from scadbuddy.store.content import BlobScope, ContentStore, RangedBackend
 from tests.conftest import UNUSED_DATABASE_URL, UNUSED_TEMPORAL_ADDRESS
 from tests.print_library.conftest import upload
 
@@ -412,6 +414,54 @@ async def test_thumbnails_come_from_the_file(native: NativeLibrary, three_mf: Pa
     assert await native.thumbnail(f.id, 1) == plate_1
     assert await native.thumbnail(f.id, None) is not None
     assert await native.thumbnail(f.id, 7) is None
+
+
+def _large_3mf(path: Path, entries: dict[str, bytes]) -> Path:
+    """A 3MF whose mesh, which does not compress, is most of the file."""
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("3D/3dmodel.model", os.urandom(8 << 20))
+        for name, data in entries.items():
+            z.writestr(name, data)
+        z.writestr("3D/Objects/object_1.model", os.urandom(8 << 20))
+    return path
+
+
+async def test_a_thumbnail_reads_only_its_part_of_the_file(
+    native: NativeLibrary,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    spans: InMemorySpanExporter,
+) -> None:
+    """#11471: the whole 3MF was copied to read one image, up to 34 s on prod."""
+    cover, plate_2 = os.urandom(20_000), os.urandom(2 * PART_BYTES)
+    f = await upload(
+        native,
+        _large_3mf(
+            tmp_path / "large.3mf",
+            {"Metadata/thumbnail.png": cover, "Metadata/plate_2.png": plate_2},
+        ),
+    )
+    backend = native.content.backend
+    assert isinstance(backend, RangedBackend)
+    ranged = backend.download_range
+    read: list[int] = []
+
+    async def counted(backend_id: str, start: int, length: int) -> bytes:
+        read.append(length)
+        return await ranged(backend_id, start, length)
+
+    monkeypatch.setattr(backend, "download_range", counted)
+    monkeypatch.setattr(backend, "download", lambda *a: pytest.fail("read the whole file"))
+    assert await native.thumbnail(f.id, None) == cover
+    assert sum(read) <= 2 * PART_BYTES
+    (thumbnail,) = [s for s in spans.get_finished_spans() if s.name == "native_library.thumbnail"]
+    assert (thumbnail.attributes or {})["scadbuddy.bytes_read"] == sum(read)
+    read.clear()
+    assert await native.thumbnail(f.id, 2) == plate_2
+    assert sum(read) < 5 * PART_BYTES
+    read.clear()
+    assert await native.thumbnail(f.id, 7) is None
+    assert sum(read) == PART_BYTES
 
 
 async def test_names_answer_none_for_unknown_ids(native: NativeLibrary, three_mf: Path) -> None:

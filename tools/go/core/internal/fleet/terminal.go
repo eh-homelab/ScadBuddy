@@ -39,7 +39,12 @@ const (
 	browserMessageMax = 64 << 10
 	// streamMessageMax bounds one message from fleetd's stream.
 	streamMessageMax = 1 << 20
-	// terminalIdle closes a terminal with no byte either way for this long.
+	// terminalIdle closes a terminal with no byte from the browser for this long. Bytes to the
+	// browser do not count: an idle viewer still draws its status line whenever its text changes.
+	// Measured with tmux 3.4 on spark-c9d9 (2026-12-22): a server started with -f /dev/null, a
+	// viewer session made as fleetd makes one, attached under script(1) for 75 s with the pane's
+	// program asleep, wrote 125 bytes when the clock in the default status-right turned the
+	// minute, and nothing at the other ticks of status-interval (15 s).
 	terminalIdle = 30 * time.Minute
 	// terminalSecretAge is how long after the open fleetd may dial the stream with its secret.
 	terminalSecretAge = 30 * time.Second
@@ -49,7 +54,8 @@ const (
 	historyLinesMax = 5000
 	// terminalSizeMax is the most columns, or rows, a terminal takes.
 	terminalSizeMax = 1000
-	// controlPing is how often core pings fleetd's control socket.
+	// controlPing is how often core pings fleetd's control socket, and each socket keepAlive
+	// keeps.
 	controlPing = 20 * time.Second
 	// controlMessageMax bounds a message fleetd sends on its control socket.
 	controlMessageMax = smallBodyMax
@@ -67,14 +73,19 @@ const TerminalSecretHeader = "X-ScadBuddy-Terminal-Secret"
 // closes it as a dead pod's: its own pod refreshes it at each re-check.
 const terminalUnseen = 3 * terminalRecheck
 
-// recheckEvery and idleAfter are the period of an open terminal's gate and its idle time, in
-// nanoseconds: 0 is terminalRecheck and terminalIdle. SetTerminalRecheck and SetTerminalIdle
-// shorten them for a test.
-var recheckEvery, idleAfter atomic.Int64
+// recheckEvery, idleAfter, secretAge and pingEvery are the period of an open terminal's gate,
+// its idle time, its secret's age and keepAlive's period, in nanoseconds: 0 is terminalRecheck,
+// terminalIdle, terminalSecretAge and controlPing. SetTerminalRecheck, SetTerminalIdle,
+// SetTerminalSecretAge and SetTerminalPing shorten them for a test.
+var recheckEvery, idleAfter, secretAge, pingEvery atomic.Int64
 
 func recheckPeriod() time.Duration { return orDefault(&recheckEvery, terminalRecheck) }
 
 func idlePeriod() time.Duration { return orDefault(&idleAfter, terminalIdle) }
+
+func secretAgePeriod() time.Duration { return orDefault(&secretAge, terminalSecretAge) }
+
+func pingPeriod() time.Duration { return orDefault(&pingEvery, controlPing) }
 
 func orDefault(v *atomic.Int64, d time.Duration) time.Duration {
 	if n := v.Load(); n > 0 {
@@ -90,11 +101,25 @@ func SetTerminalRecheck(d time.Duration) (restore func()) {
 	return func() { recheckEvery.Store(0) }
 }
 
-// SetTerminalIdle sets how long an open terminal may pass with no byte, for a test, and answers
-// the function that puts terminalIdle back.
+// SetTerminalIdle sets how long an open terminal may pass with no byte from the browser, for a
+// test, and answers the function that puts terminalIdle back.
 func SetTerminalIdle(d time.Duration) (restore func()) {
 	idleAfter.Store(int64(d))
 	return func() { idleAfter.Store(0) }
+}
+
+// SetTerminalSecretAge sets how long after the open fleetd may dial the stream, for a test, and
+// answers the function that puts terminalSecretAge back.
+func SetTerminalSecretAge(d time.Duration) (restore func()) {
+	secretAge.Store(int64(d))
+	return func() { secretAge.Store(0) }
+}
+
+// SetTerminalPing sets how often keepAlive pings a terminal's sockets, and how long it waits for
+// each pong, for a test, and answers the function that puts controlPing back.
+func SetTerminalPing(d time.Duration) (restore func()) {
+	pingEvery.Store(int64(d))
+	return func() { pingEvery.Store(0) }
 }
 
 // Relay meets a terminal's halves when they are on two of core's pods. Terminals serves its own
@@ -138,6 +163,16 @@ type openFrame struct {
 	Secret     string `json:"secret"`
 	Cols       int    `json:"cols"`
 	Rows       int    `json:"rows"`
+	// Shell is set for a recorded shell's terminal (#11495): SessionID is then the shell's id.
+	Shell *shellFrame `json:"shell,omitempty"`
+}
+
+// shellFrame tells fleetd how to make the tmux session of a recorded shell when it is not there.
+type shellFrame struct {
+	// Start is true until the shell's recorder has started: fleetd then makes the session.
+	Start bool `json:"start"`
+	// Dir is where it starts; empty is the home directory.
+	Dir string `json:"dir,omitempty"`
 }
 
 // closeFrame is core's "close" to fleetd on the control socket.
@@ -167,7 +202,16 @@ type Terminals struct {
 	// header again with it. Nil ends every front-door caller's terminal at its first re-check.
 	FrontDoor *auth.FrontDoor
 
+	// base ends at Stop: each open terminal then ends with restarting.
+	base context.Context
+	stop context.CancelFunc
+	// serving counts the browser sockets, each from its start to its end's record, and the
+	// streams forwarded to another pod, each until both its sides are closed (Wait).
+	serving sync.WaitGroup
+
 	mu sync.Mutex
+	// stopped is set by Wait: a browser socket that starts after it ends at once.
+	stopped bool
 	// controls are the control sockets this pod holds, by machine id.
 	controls map[string]*control
 	// waiting are the browser halves this pod holds, by terminal id, from the open to the end.
@@ -197,8 +241,44 @@ func NewTerminals(pool *pgxpool.Pool, relay Relay, own origins.Rule) *Terminals 
 	if relay == nil {
 		relay = localRelay{self: "local-" + randomHex(8)}
 	}
-	return &Terminals{Pool: pool, Relay: relay, Now: time.Now, Origins: own,
+	base, stop := context.WithCancel(context.Background())
+	return &Terminals{Pool: pool, Relay: relay, Now: time.Now, Origins: own, base: base, stop: stop,
 		controls: map[string]*control{}, waiting: map[string]*waiter{}}
+}
+
+// Stop ends every open terminal, and every browser socket that starts after it, with the reason
+// restarting. http.Server.Shutdown does not drain a WebSocket, so run calls Stop when its
+// context ends and again before Wait. A second call does nothing.
+func (t *Terminals) Stop() { t.stop() }
+
+// Wait waits, within ctx, until every browser socket has ended and recorded its end.
+func (t *Terminals) Wait(ctx context.Context) error {
+	t.mu.Lock()
+	t.stopped = true
+	t.mu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		t.serving.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// serve counts a browser socket or a forwarded stream in serving, or answers false after Stop
+// or Wait.
+func (t *Terminals) serve() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.stopped || t.base.Err() != nil {
+		return false
+	}
+	t.serving.Add(1)
+	return true
 }
 
 // Routes are fleetd's sockets, under /api/v1/internal/crud/fleet-rotator: its control socket and
@@ -217,10 +297,17 @@ func (t *Terminals) Routes() []crud.Route {
 // it acts as PersonAnonymousAsSetting's principal. Scriptless lifts that ask, as realtime's
 // socket does for its own anonymous reader (#9453), and the handler then takes a handshake only
 // from one of ScadBuddy's own origins (Origins), so another site's page acts as no one.
+//
+// And a recorded shell's (#11495): GET /api/v1/fleet/shells/{shell_id}/terminal?cols=&rows=. It
+// takes only a person signed in themselves, so it sets no PersonAlso.
 func (t *Terminals) Public() []auth.Public {
-	const path = "/api/v1/fleet/sessions/{session_id}/terminal"
-	return []auth.Public{{Pattern: "GET " + path, Handler: http.HandlerFunc(t.browser),
-		Route: auth.Route{Class: "person", Template: path, PersonAlso: true, Scriptless: true}}}
+	const session, shell = "/api/v1/fleet/sessions/{session_id}/terminal", "/api/v1/fleet/shells/{shell_id}/terminal"
+	return []auth.Public{
+		{Pattern: "GET " + session, Handler: http.HandlerFunc(t.browser),
+			Route: auth.Route{Class: "person", Template: session, PersonAlso: true, Scriptless: true}},
+		{Pattern: "GET " + shell, Handler: http.HandlerFunc(t.browser),
+			Route: auth.Route{Class: "person", Template: shell, Scriptless: true}},
+	}
 }
 
 // opening is what a browser asks for, and the caller that asked: kept to check again at each
@@ -228,15 +315,19 @@ func (t *Terminals) Public() []auth.Public {
 // header, held in memory only: never logged, stored or put in an error.
 type opening struct {
 	principal, session, machine string
-	cols, rows                  int
-	caller                      auth.Caller
-	assertion                   string
+	// shell says session is a recorded shell's id; open then reads machine from its row.
+	shell      bool
+	cols, rows int
+	caller     auth.Caller
+	assertion  string
 }
 
 // terminal is one open terminal on the browser's pod.
 type terminal struct {
 	opening
 	id, pane string
+	// start is the open frame's Shell, for a shell.
+	start *shellFrame
 	// control is the pod that held the machine's control socket at the open.
 	control string
 	opened  time.Time
@@ -303,16 +394,22 @@ func browserOpening(r *http.Request) (opening, error) {
 	if err != nil {
 		return opening{}, err
 	}
-	session, err := crud.Params{"session_id": r.PathValue("session_id")}.UUID("session_id")
-	if err != nil {
-		return opening{}, err
+	o := opening{principal: principal, caller: auth.CallerOf(r.Context())}
+	if shell := r.PathValue("shell_id"); shell != "" {
+		o.shell = true
+		if o.session, err = (crud.Params{"shell_id": shell}).UUID("shell_id"); err != nil {
+			return opening{}, err
+		}
+	} else {
+		if o.session, err = (crud.Params{"session_id": r.PathValue("session_id")}).UUID("session_id"); err != nil {
+			return opening{}, err
+		}
+		o.machine = r.URL.Query().Get("machine_id")
+		if !machinePattern.MatchString(o.machine) {
+			return opening{}, httpx.Invalid(httpx.Issue{Loc: []string{"query", "machine_id"},
+				Msg: "String should match pattern '" + machinePattern.String() + "'"})
+		}
 	}
-	machine := r.URL.Query().Get("machine_id")
-	if !machinePattern.MatchString(machine) {
-		return opening{}, httpx.Invalid(httpx.Issue{Loc: []string{"query", "machine_id"},
-			Msg: "String should match pattern '" + machinePattern.String() + "'"})
-	}
-	o := opening{principal: principal, session: session, machine: machine, caller: auth.CallerOf(r.Context())}
 	if o.caller.SessionKind == auth.SessionFrontDoor {
 		o.assertion = r.Header.Get(auth.FrontDoorHeader)
 	}
@@ -343,15 +440,25 @@ func (t *Terminals) open(ctx context.Context, o opening) (*terminal, string, str
 	term := &terminal{opening: o, opened: t.Now(), waiter: &waiter{stream: make(chan *streamHalf, 1)}}
 	var pod string
 	err := pgx.BeginFunc(ctx, t.Pool, func(tx pgx.Tx) error {
-		if err := mayCommand(ctx, tx, o.machine, o.principal, TmuxTerminalSetting); err != nil {
-			return err
-		}
-		if err := inTmux(ctx, tx, o.session, o.machine); err != nil {
-			return err
-		}
-		if err := tx.QueryRow(ctx, `SELECT tmux_pane FROM fleet_session_hosts WHERE session_id = $1 AND machine_id = $2`,
-			o.session, o.machine).Scan(&term.pane); err != nil {
-			return err
+		if o.shell {
+			if err := openShell(ctx, tx, term); err != nil {
+				return err
+			}
+			o.machine = term.machine
+			if err := mayCommand(ctx, tx, o.machine, o.principal, TmuxShellSetting); err != nil {
+				return err
+			}
+		} else {
+			if err := mayCommand(ctx, tx, o.machine, o.principal, TmuxTerminalSetting); err != nil {
+				return err
+			}
+			if err := inTmux(ctx, tx, o.session, o.machine); err != nil {
+				return err
+			}
+			if err := tx.QueryRow(ctx, `SELECT tmux_pane FROM fleet_session_hosts WHERE session_id = $1 AND machine_id = $2`,
+				o.session, o.machine).Scan(&term.pane); err != nil {
+				return err
+			}
 		}
 		// mayCommand's lock orders the opens of one machine; this lock orders one person's.
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('fleet_terminals ' || $1, 0))`,
@@ -399,18 +506,51 @@ func (t *Terminals) open(ctx context.Context, o opening) (*terminal, string, str
 
 // sweep closes every open terminal whose row went unseen for terminalUnseen: the pod that held
 // it is gone, and it would count against the limits for ever. A row another sweep holds is
-// skipped, so sweeps at once never wait on each other.
+// skipped, so sweeps at once never wait on each other. Each row it closes gets its close audit,
+// for the row's own person, with the reason closed and null byte counts: the counts were in the
+// gone pod's memory.
 func (t *Terminals) sweep(ctx context.Context, tx pgx.Tx, now time.Time) error {
-	_, err := tx.Exec(ctx, `UPDATE fleet_terminals SET closed_at = $1, close_reason = 'closed'
+	rows, err := tx.Query(ctx, `UPDATE fleet_terminals SET closed_at = $1, close_reason = 'closed'
 		WHERE id IN (SELECT id FROM fleet_terminals WHERE closed_at IS NULL AND seen_at < $2
-			FOR UPDATE SKIP LOCKED)`, now, now.Add(-terminalUnseen))
-	return err
+			FOR UPDATE SKIP LOCKED)
+		RETURNING id::text, session_id::text, machine_id, requested_by, opened_at`, now, now.Add(-terminalUnseen))
+	if err != nil {
+		return err
+	}
+	type swept struct {
+		id, session, machine, principal string
+		opened                          time.Time
+	}
+	closed, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (swept, error) {
+		var s swept
+		return s, r.Scan(&s.id, &s.session, &s.machine, &s.principal, &s.opened)
+	})
+	if err != nil {
+		return err
+	}
+	for _, s := range closed {
+		detail, err := json.Marshal(map[string]any{"phase": "close", "reason": "closed",
+			"terminal_id": s.id, "session_id": s.session, "machine_id": s.machine,
+			"bytes_in": nil, "bytes_out": nil, "seconds": int64(now.Sub(s.opened).Seconds())})
+		if err != nil {
+			return err
+		}
+		owner := auth.WithCaller(ctx, auth.Caller{Kind: auth.KindPerson, Principal: s.principal})
+		if err := audit(owner, tx, s.principal, terminalAction, string(detail)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // audit records a terminal's open or close for its person. fields hold no byte of the terminal.
 func (t *Terminals) audit(ctx context.Context, tx pgx.Tx, term *terminal, fields map[string]any) error {
 	fields["terminal_id"], fields["session_id"] = term.id, term.session
 	fields["machine_id"], fields["pane"] = term.machine, term.pane
+	if term.shell {
+		// session_id is the shell's id.
+		fields["shell"] = true
+	}
 	detail, err := json.Marshal(fields)
 	if err != nil {
 		return err
@@ -566,7 +706,7 @@ func (t *Terminals) stream(w http.ResponseWriter, r *http.Request, p crud.Params
 		err := tx.QueryRow(ctx, `UPDATE fleet_terminals SET secret_used = true, attached_at = $5
 			WHERE id = $1 AND machine_id = $2 AND NOT secret_used AND secret_sha256 = $3 AND opened_at > $4
 				AND closed_at IS NULL
-			RETURNING browser_pod`, id, machine, sum[:], now.Add(-terminalSecretAge), now).Scan(&pod)
+			RETURNING browser_pod`, id, machine, sum[:], now.Add(-secretAgePeriod()), now).Scan(&pod)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return httpx.WithReason(http.StatusForbidden,
 				"that terminal's secret is wrong, used or too old, or the terminal is closed", "terminal-secret")
@@ -584,6 +724,11 @@ func (t *Terminals) stream(w http.ResponseWriter, r *http.Request, p crud.Params
 	defer conn.CloseNow()
 	conn.SetReadLimit(streamMessageMax)
 	if pod != t.Relay.Self() {
+		if !t.serve() {
+			_ = conn.Close(websocket.StatusNormalClosure, "restarting")
+			return
+		}
+		defer t.serving.Done()
 		t.forward(ctx, conn, pod, id)
 		return
 	}

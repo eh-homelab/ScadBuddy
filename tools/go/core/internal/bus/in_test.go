@@ -101,7 +101,7 @@ func TestPublishInRefusesAKindPythonCannotDecode(t *testing.T) {
 	}
 }
 
-// TestTheTriggersPublishTheHistoryKinds writes the two kinds the database's triggers publish.
+// TestTheTriggersPublishTheHistoryKinds writes the kinds the database's triggers publish.
 func TestTheTriggersPublishTheHistoryKinds(t *testing.T) {
 	pool := testdb.New(t)
 	ctx := context.Background()
@@ -117,6 +117,10 @@ func TestTheTriggersPublishTheHistoryKinds(t *testing.T) {
 			VALUES ('00000000-0000-0000-0000-000000000003', 'colour_name', '"Gold"', $1)`, actor); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(ctx, `INSERT INTO finder_definitions (id, body, updated_by)
+			VALUES ('pick', '{"id": "pick"}', $1)`, actor); err != nil {
+			return err
+		}
 		_, err := tx.Exec(ctx, `UPDATE entity_property_schemas
 			SET schema = '{"type": "object", "properties": {}}' WHERE kind = 'spool'`)
 		return err
@@ -124,7 +128,7 @@ func TestTheTriggersPublishTheHistoryKinds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, kind := range []string{"entity_property.changed", "entity_property_schema.changed"} {
+	for _, kind := range []string{"entity_property.changed", "entity_property_schema.changed", "finder_definition.changed"} {
 		var seq int64
 		if err := pool.QueryRow(ctx, `SELECT max(seq) FROM events WHERE kind = $1`, kind).Scan(&seq); err != nil {
 			t.Fatal(err)

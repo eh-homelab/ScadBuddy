@@ -843,6 +843,7 @@ HISTORY_GOLDEN = Path(__file__).parents[2] / "tools/go/core/internal/bus/testdat
 HISTORY_KINDS = (
     "entity_property.changed",
     "entity_property_schema.changed",
+    "finder_definition.changed",
     "handler_config.changed",
     "handler_value.changed",
 )

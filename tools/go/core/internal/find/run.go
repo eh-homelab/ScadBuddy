@@ -2,6 +2,7 @@ package find
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -65,13 +66,22 @@ func (r Runner) Find(ctx context.Context, req Request) (Reply, error) {
 		defs = Seeded{}
 	}
 	d, ok, err := defs.Load(ctx, req.Definition)
+	if errors.Is(err, ErrCannotRun) {
+		return Reply{}, refused("definition_invalid", "The stored definition does not run any more: edit it or delete it.")
+	}
 	if err != nil {
 		return Reply{}, err
 	}
 	if !ok {
 		return Reply{}, refused("definition_unknown", "No finder has that definition.")
 	}
-	if d, err = d.With(req.Overrides); err != nil {
+	return r.With(ctx, d, req)
+}
+
+// With runs the loaded definition d with req's overrides.
+func (r Runner) With(ctx context.Context, d Definition, req Request) (Reply, error) {
+	d, err := d.With(req.Overrides)
+	if err != nil {
 		return Reply{}, refused("override_invalid", "The overrides do not fit the definition: "+err.Error()+".")
 	}
 	return r.Run(ctx, d, req)

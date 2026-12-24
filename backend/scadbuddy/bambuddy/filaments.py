@@ -400,6 +400,8 @@ class FilamentOptions(BaseModel):
     library_file_id: int | None
     printer_id: int | None = None
     printer_name: str | None = None
+    #: The printer's model, for the reads after the join (`name_presets`); not answered.
+    printer_model: str | None = Field(default=None, exclude=True)
     slots: list[SlotNeed] = Field(default_factory=list)
     spools: list[SpoolOption] = Field(default_factory=list)
     #: The picker's opening selection, so the common case needs no clicks.
@@ -629,19 +631,21 @@ def build_options(
     """Join everything already fetched into what the dialog renders: each unarchived SB
     spool of ``rows`` (`FilamentInventory.rows`, #6262 Task 7) under its number, filled as
     a native tray's spool is (`trays._from_spool`: its effective values, ``rgba`` and
-    ``needs_type``), at the tray it is in, with the preset it names for the H2C and the
-    ``nozzle`` size (`presets.preset_for`, review R2), as the resolver reads it.
+    ``needs_type``), at the tray it is in, with the preset it names for ``printer``'s model
+    (`resolver.resolver_model`) and the ``nozzle`` size (`presets.preset_for`, review R2),
+    as the resolver reads it.
 
     Kept free of the client so the join — the part with the traps in it — is testable
     against recorded bodies without any HTTP at all.
     """
     # Here, not at the top: `trays` builds its choices from this module's models, and
     # `filament.presets` reads the resolver's `PRINTER_MODEL`.
-    from scadbuddy.bambuddy.resolver import PRINTER_MODEL
+    from scadbuddy.bambuddy.resolver import resolver_model
     from scadbuddy.bambuddy.trays import _from_spool
     from scadbuddy.filament.presets import preset_for
 
     by_slot = {(material.ams_id, material.tray_id): material for material in (slot_materials or [])}
+    model = resolver_model(printer.model if printer is not None else None)
     options: list[SpoolOption] = []
     for row in rows:
         spool, loaded = row.spool, row.loaded
@@ -652,7 +656,7 @@ def build_options(
         # printer A's AMS 0 slot 1 state — it is a different spool.
         here = loaded is not None and (printer is None or loaded.bambuddy_printer_id == printer.id)
         slot_material = by_slot.get((loaded.ams_id, loaded.tray_id)) if here and loaded else None
-        preset = preset_for(row.presets, PRINTER_MODEL, nozzle)
+        preset = preset_for(row.presets, model, nozzle)
         option = SpoolOption(
             spool_id=spool.number,
             material=spool.names.material or "",
@@ -689,24 +693,26 @@ def build_options(
         requirements=requirements,
         printer_id=printer.id if printer else None,
         printer_name=printer.name if printer else None,
+        printer_model=printer.model if printer else None,
     )
 
 
 def name_presets(
     options: FilamentOptions, rows: Sequence[FilamentInventorySpool], nozzle: str
 ) -> FilamentOptions:
-    """``options`` with each SB spool's preset named for the ``nozzle`` size, as
+    """``options`` with each SB spool's preset named for their printer and the ``nozzle`` size, as
     `build_options` names it: for the filament step, once the printer's mounted nozzle
     is read (#6262 Task 7 re-review M-c)."""
     # Here, not at the top: `filament.presets` reads the resolver's `PRINTER_MODEL`.
-    from scadbuddy.bambuddy.resolver import PRINTER_MODEL
+    from scadbuddy.bambuddy.resolver import resolver_model
     from scadbuddy.filament.presets import preset_for
 
+    model = resolver_model(options.printer_model)
     presets = {row.spool.number: row.presets for row in rows}
     for option in options.spools:
         if option.sb_number is None or option.sb_number not in presets:
             continue
-        preset = preset_for(presets[option.sb_number], PRINTER_MODEL, nozzle)
+        preset = preset_for(presets[option.sb_number], model, nozzle)
         option.slicer_filament = preset.slicer_filament if preset else None
         option.slicer_filament_name = preset.slicer_filament_name if preset else None
         option.slicer_filament_from = preset_from(preset)
@@ -716,20 +722,25 @@ def name_presets(
 
 
 def name_held_presets(
-    options: FilamentOptions, presets: Mapping[int, Sequence[EffectivePreset]], nozzle: str
+    options: FilamentOptions,
+    presets: Mapping[int, Sequence[EffectivePreset]],
+    nozzle: str,
+    printer_model: str | None = None,
 ) -> FilamentOptions:
-    """A native run's ``options`` with each SB spool's preset for the ``nozzle`` size
-    named, and where it comes from, by the spool's number (#9094), as the resolver takes
-    it first (`resolver._own_preset`). A tray's ``slicer_filament`` stays its
-    ``tray_info_idx``, which the resolver reads after the spool's preset."""
+    """A native run's ``options`` with each SB spool's preset for ``printer_model``
+    (`resolver.resolver_model`) and the ``nozzle`` size named, and where it comes from, by
+    the spool's number (#9094), as the resolver takes it first (`resolver._own_preset`). A
+    tray's ``slicer_filament`` stays its ``tray_info_idx``, which the resolver reads after
+    the spool's preset."""
     # Here, not at the top: `filament.presets` reads the resolver's `PRINTER_MODEL`.
-    from scadbuddy.bambuddy.resolver import PRINTER_MODEL
+    from scadbuddy.bambuddy.resolver import resolver_model
     from scadbuddy.filament.presets import preset_for
 
+    model = resolver_model(printer_model)
     for option in options.spools:
         if option.sb_number is None:
             continue
-        preset = preset_for(presets.get(option.sb_number, ()), PRINTER_MODEL, nozzle)
+        preset = preset_for(presets.get(option.sb_number, ()), model, nozzle)
         option.slicer_filament_name = preset.slicer_filament_name if preset else None
         option.slicer_filament_from = preset_from(preset)
         option.slicer_filament_size = nozzle
@@ -758,6 +769,7 @@ def _options(
     requirements: list[SlotNeed],
     printer_id: int | None,
     printer_name: str | None,
+    printer_model: str | None = None,
     source: Literal["inventory", "trays"] = "inventory",
     trays: list[UnknownTray] | None = None,
     shelf: list[SpoolOption] | None = None,
@@ -770,6 +782,7 @@ def _options(
         library_file_id=library_file_id,
         printer_id=printer_id,
         printer_name=printer_name,
+        printer_model=printer_model,
         source=source,
         trays=trays or [],
         shelf=shelf or [],

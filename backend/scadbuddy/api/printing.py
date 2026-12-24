@@ -2431,7 +2431,7 @@ async def _named(
             extra={"printer_id": route.printer_id, "error": type(error).__name__},
         )
         return options
-    return name_held_presets(options, held, nozzle)
+    return name_held_presets(options, held, nozzle, route.printer.model)
 
 
 async def native_filaments(

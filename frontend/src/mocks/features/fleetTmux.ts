@@ -1,4 +1,4 @@
-import { HttpResponse, http } from 'msw'
+import { HttpResponse, http, ws } from 'msw'
 import type { FleetTmux, PaneView, TmuxCommand } from '../../api/fleetTmux'
 import { BUILDER, FLEET_ROTATIONS, FLEET_SESSIONS, LAPTOP } from './fleet'
 
@@ -15,9 +15,21 @@ import { BUILDER, FLEET_ROTATIONS, FLEET_SESSIONS, LAPTOP } from './fleet'
  * `PANE_TEXT` captured now; `paneCaptures()` counts the reads, refused ones too.
  * `addKnownDir(machineId, dir)` adds a known folder to a machine, such as a worktree (#10866). A
  * spawn takes an optional `prompt` with the send's rules and answers its length in `text_length`.
+ * `tmux-adopt` needs both settings, refuses as core does (`already-in-tmux`, `no-terminal`,
+ * `adopt-waiting`) and answers a waiting command; `ranTmuxCommand` then ends it and, when done, puts the
+ * session in a pane, unless `paneLater()` keeps that for `putInTmux`.
+ * The live terminal's socket (#11247, `WS /api/v1/fleet/sessions/{id}/terminal`) is gated as core
+ * gates it, on `fleet_tmux_terminal`: a refusal is `state closed` with core's reason. An open
+ * terminal echoes each binary frame back and answers `history` with `terminalHistory`'s text
+ * (`HISTORY_TEXT` by default). `terminalInput()` is the keys it got, decoded; `terminalOpens()` the
+ * socket URLs; `terminalResizes()` the `resize` frames; `closeTerminal(reason)` closes every open
+ * one as core does; `dropTerminal(code, reason)` closes them with no `state` frame;
+ * `holdTerminals()` keeps each socket opened after it at `connecting` until `openTerminals()`;
+ * `writeTerminal(text)` sends text to them as terminal bytes and `sendTerminalText(text)` as a text
+ * frame.
  */
 
-const PANE_SESSION = FLEET_SESSIONS[0]!.session_id
+const PANES = FLEET_SESSIONS.filter((s) => s.hosts[0]!.machine.id === LAPTOP.id && s.hosts[0]!.name !== 'scadbuddy-2b').map((s) => s.session_id)
 const machineIds = new Set([LAPTOP.id, BUILDER.id])
 
 let extraDirs: { machineId: string; dir: string }[] = []
@@ -37,10 +49,13 @@ const dirsOf = (machineId: string) => {
 let spawn = true
 let send = true
 let terminal = false
+let shell = false
+let idle = false
 let refuse = false
 let anonymous = false
-let paneSessions = new Set(FLEET_SESSIONS.filter((s) => s.hosts[0]!.machine.id === LAPTOP.id && s.hosts[0]!.name !== 'scadbuddy-2b').map((s) => s.session_id))
+let paneSessions = new Set(PANES)
 let commands: TmuxCommand[] = []
+let holdPane = false
 let seq = 0
 
 /** The mock's pane: a prompt in color, as `tmux capture-pane -p -e` writes it. */
@@ -49,19 +64,98 @@ let capture: Omit<PaneView, 'captured_at'> = { state: 'done', pane: PANE_TEXT, r
 let captures = 0
 let captureViews = new Set<string>()
 
+/** The mock's scrollback, with colors as `capture-pane -e` writes them. */
+export const HISTORY_TEXT = '$ make\n\x1b[31mFAIL\x1b[0m tmux_test.go\n$ make\n\x1b[32mok\x1b[0m\n'
+let history = HISTORY_TEXT
+let input: string[] = []
+let resizes: { cols: number; rows: number }[] = []
+let opens: string[] = []
+const terminals = new Set<{ send(data: string | Uint8Array<ArrayBuffer>): void; close(code?: number, reason?: string): void }>()
+let hold = false
+const held = new Set<{ send(data: string): void }>()
+
 export function reset() {
-  spawn = false
-  send = false
+  spawn = true
+  send = true
   terminal = false
+  shell = false
+  idle = false
   refuse = false
   anonymous = false
-  paneSessions = new Set([PANE_SESSION])
+  paneSessions = new Set(PANES)
   commands = []
+  holdPane = false
   seq = 0
   capture = { state: 'done', pane: PANE_TEXT, reason: null }
   captures = 0
   captureViews = new Set()
   extraDirs = []
+  history = HISTORY_TEXT
+  input = []
+  resizes = []
+  opens = []
+  terminals.clear()
+  hold = false
+  held.clear()
+}
+
+/** What the next `history` frames answer; "" as fleetd answers when it could not capture. */
+export function terminalHistory(text: string) {
+  history = text
+}
+
+/** Keeps each terminal socket opened from now on at `connecting`, as core does while fleetd attaches the pane. */
+export function holdTerminals() {
+  hold = true
+}
+
+/** Sends `state open` to each held terminal socket, and opens the next ones at once. */
+export function openTerminals() {
+  hold = false
+  for (const client of held) client.send(stateFrame('open'))
+  held.clear()
+}
+
+/** Each binary frame the terminals got, decoded as UTF-8. */
+export function terminalInput(): string[] {
+  return input
+}
+
+/** Each `resize` frame the terminals got. */
+export function terminalResizes(): { cols: number; rows: number }[] {
+  return resizes
+}
+
+/** The URL of each terminal socket the page opened. */
+export function terminalOpens(): string[] {
+  return opens
+}
+
+const stateFrame = (state: 'connecting' | 'open' | 'closed', reason?: string) => JSON.stringify(reason ? { type: 'state', state, reason } : { type: 'state', state })
+
+/** Closes every open terminal as core does: `state closed` with `reason`, then 1000. */
+export function closeTerminal(reason: string) {
+  for (const client of terminals) {
+    client.send(stateFrame('closed', reason))
+    client.close(1000, reason)
+  }
+  terminals.clear()
+}
+
+/** Sends `text` to every open terminal as binary, as fleetd's pane output. */
+export function writeTerminal(text: string) {
+  for (const client of terminals) client.send(Uint8Array.from(new TextEncoder().encode(text)))
+}
+
+/** Sends `text` to every open terminal as one text frame, as it is. */
+export function sendTerminalText(text: string) {
+  for (const client of terminals) client.send(text)
+}
+
+/** Closes every open terminal with `code` and `reason` and no `state` frame. */
+export function dropTerminal(code: number, reason = '') {
+  for (const client of terminals) client.close(code, reason)
+  terminals.clear()
 }
 
 /** Adds a known folder to the machine's list, ahead of the sessions' folders. */
@@ -83,10 +177,26 @@ export function paneCaptureViews(): string[] {
   return [...captureViews]
 }
 
-export function setFleetTmux(on: { spawn?: boolean; send?: boolean; terminal?: boolean }) {
+export function setFleetTmux(on: { spawn?: boolean; send?: boolean; terminal?: boolean; shell?: boolean }) {
   spawn = on.spawn ?? spawn
   send = on.send ?? send
   terminal = on.terminal ?? terminal
+  shell = on.shell ?? shell
+}
+
+/** A machine that reports no session. */
+export const IDLE_MACHINE = { ...BUILDER, id: 'c'.repeat(64), hostname: 'quiet-01' }
+
+/** Adds `IDLE_MACHINE` to the tmux read, as core lists each registered machine. */
+export function addIdleMachine() {
+  idle = true
+}
+
+/** Whether core opens a shell on the machine: why not, or undefined. */
+export function shellRefusal(machineId: string): 'unknown-machine' | 'tmux-off' | 'tmux-not-allowed' | undefined {
+  if (!machineIds.has(machineId) && !(idle && machineId === IDLE_MACHINE.id)) return 'unknown-machine'
+  if (!shell) return 'tmux-off'
+  return refuse ? 'tmux-not-allowed' : undefined
 }
 
 export function refuseTmux() {
@@ -101,8 +211,15 @@ export function notAPerson() {
   anonymous = true
 }
 
+/** An adopt that is done shows its pane only once `putInTmux` says so, as before fleetd's next scan. */
+export function paneLater() {
+  holdPane = true
+}
+
 /** fleetd ran a command: `done`, or `failed` with fleetd's reason code. */
 export function ranTmuxCommand(id: string, state: 'done' | 'failed', reason: string | null = null) {
+  const adopted = commands.find((command) => command.id === id && command.kind === 'adopt' && state === 'done')?.session_id
+  if (adopted && !holdPane) paneSessions.add(adopted)
   commands = commands.map((command) => (command.id === id ? { ...command, state, reason, done_at: new Date().toISOString() } : command))
 }
 
@@ -163,15 +280,74 @@ function textProblem(text: string): string | undefined {
   }
   return undefined
 }
+/** Why core refuses the terminal, as `tools/go/core/internal/fleet/terminal.go` checks it; undefined when it opens. */
+function terminalRefusal(sessionId: string, machineId: string | null): string | undefined {
+  const session = FLEET_SESSIONS.find((known) => known.session_id === sessionId)
+  if (!machineId || !session?.hosts.some((host) => host.machine.id === machineId)) return 'unknown-session'
+  if (!terminal) return 'tmux-off'
+  if (refuse) return 'tmux-not-allowed'
+  if (!paneSessions.has(sessionId) || machineId !== LAPTOP.id) return 'not-in-tmux'
+  return undefined
+}
+
+/** A binary frame's bytes, copied into this realm's own buffer, which msw's send checks for. */
+async function bytesOf(data: unknown): Promise<Uint8Array<ArrayBuffer>> {
+  const view =
+    data instanceof Blob
+      ? new Uint8Array(await data.arrayBuffer())
+      : ArrayBuffer.isView(data)
+        ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+        : new Uint8Array(data as ArrayBuffer)
+  return Uint8Array.from(view)
+}
+
+const terminalLink = ws.link('*/api/v1/fleet/sessions/:sessionId/terminal')
+
+const terminalHandler = terminalLink.addEventListener('connection', ({ client, params }) => {
+  opens.push(client.url.toString())
+  const refusal = terminalRefusal(String(params.sessionId), client.url.searchParams.get('machine_id'))
+  if (refusal) {
+    client.send(stateFrame('closed', refusal))
+    client.close(1000, refusal)
+    return
+  }
+  terminals.add(client)
+  client.send(stateFrame('connecting'))
+  if (hold) held.add(client)
+  else client.send(stateFrame('open'))
+  client.addEventListener('close', () => (terminals.delete(client), held.delete(client)))
+  client.addEventListener('message', (event) => {
+    if (typeof event.data !== 'string') {
+      void bytesOf(event.data).then((bytes) => {
+        input.push(new TextDecoder().decode(bytes))
+        client.send(bytes)
+      })
+      return
+    }
+    const frame = JSON.parse(event.data) as { type?: string; cols?: number; rows?: number; lines?: number }
+    if (frame.type === 'resize' && typeof frame.cols === 'number' && typeof frame.rows === 'number') resizes.push({ cols: frame.cols, rows: frame.rows })
+    else if (frame.type === 'history' && typeof frame.lines === 'number') client.send(JSON.stringify({ type: 'history', text: history }))
+    else {
+      terminals.delete(client)
+      client.close(1008, 'bad-frame')
+    }
+  })
+})
+
 export const handlers = [
+  terminalHandler,
   http.get('/api/v1/fleet/tmux', () => {
     if (anonymous) return notPerson()
     const answer: FleetTmux = {
       spawn,
       send,
       terminal,
-      commandable: refuse ? [] : [...machineIds],
-      machines: [...machineIds].map((id) => ({ machine_id: id, dirs: dirsOf(id) })),
+      shell,
+      commandable: refuse ? [] : [...machineIds, ...(idle ? [IDLE_MACHINE.id] : [])],
+      machines: [
+        ...[LAPTOP, BUILDER].map((machine) => ({ machine_id: machine.id, hostname: machine.hostname, last_seen: machine.last_seen, dirs: dirsOf(machine.id) })),
+        ...(idle ? [{ machine_id: IDLE_MACHINE.id, hostname: IDLE_MACHINE.hostname, last_seen: IDLE_MACHINE.last_seen, dirs: [] }] : []),
+      ],
       panes: [...paneSessions].map((sessionId, index) => ({ machine_id: LAPTOP.id, session_id: sessionId, pane: `%${index + 4}` })),
       commands,
       remote_control: [
@@ -224,6 +400,25 @@ export const handlers = [
     if (!paneSessions.has(sessionId) || machineId !== LAPTOP.id)
       return problem(422, 'that session is not a live session in a tmux pane on that machine', 'not-in-tmux')
     return HttpResponse.json(queued({ machine_id: machineId, kind: 'send', session_id: sessionId, text_length: [...text].length }))
+  }),
+
+  http.post('/api/v1/fleet/sessions/:sessionId/tmux-adopt', async ({ params, request }) => {
+    if (anonymous) return notPerson()
+    const sessionId = String(params.sessionId)
+    const { machine_id: machineId, stop_work: stopWork } = (await request.json()) as { machine_id?: unknown; stop_work?: unknown }
+    if (typeof machineId !== 'string' || typeof stopWork !== 'boolean') return problem(422, 'the body needs machine_id and stop_work', 'invalid')
+    const no = refused(machineId, 'fleet_tmux_spawn', spawn) ?? refused(machineId, 'fleet_tmux_send', send)
+    if (no) return no
+    const host = FLEET_SESSIONS.find((known) => known.session_id === sessionId)?.hosts.find((known) => known.machine.id === machineId)
+    if (!host) return problem(404, 'that session has no row on that machine', 'unknown-session')
+    if (paneSessions.has(sessionId) && machineId === LAPTOP.id) return problem(409, 'that session already runs in a tmux pane', 'already-in-tmux')
+    if (host.entrypoint !== null && host.entrypoint !== 'cli')
+      return problem(422, 'another program runs that session with no terminal, so there is none to bring into tmux', 'no-terminal')
+    if (commands.some((known) => known.kind === 'adopt' && known.session_id === sessionId && known.machine_id === machineId && (known.state === 'pending' || known.state === 'claimed')))
+      return problem(409, "that session's adopt still waits for fleetd", 'adopt-waiting')
+    return HttpResponse.json(
+      queued({ machine_id: machineId, kind: 'adopt', session_id: sessionId, tmux_session: `fleet-${(seq + 1).toString(16).padStart(8, '0')}`, stop_work: stopWork }),
+    )
   }),
 
   http.post('/api/v1/fleet/sessions/:sessionId/tmux-capture', async ({ params, request }) => {

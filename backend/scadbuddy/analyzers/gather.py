@@ -44,7 +44,7 @@ from scadbuddy.bambuddy.filaments import (
 from scadbuddy.bambuddy.library_view import NotViewableError, library_geometry
 from scadbuddy.bambuddy.models import Printer, ProcessValue
 from scadbuddy.bambuddy.print_run import RunRoute
-from scadbuddy.bambuddy.resolver import DEFAULT_BED, PRINTER_MODEL, PrintChoices
+from scadbuddy.bambuddy.resolver import DEFAULT_BED, PrintChoices, resolver_model
 from scadbuddy.bambuddy.send import checks_in_child
 from scadbuddy.core.problems import ApiError
 from scadbuddy.filament.presets import preset_for
@@ -472,12 +472,13 @@ async def _read_filaments(
         context.unavailable["filaments"] = error.detail
         return None
     rows = {row.spool.number: row for row in inventory}
+    model = resolver_model(context.printer.model if context.printer is not None else None)
     for choice in sorted(plan.slots, key=lambda row: row.slot_id):
         row = rows.get(choice.spool_id)
         if row is None:
             continue
         spool = row.spool
-        preset = preset_for(row.presets, PRINTER_MODEL, _nozzle(context))
+        preset = preset_for(row.presets, model, _nozzle(context))
         context.filaments.append(
             FilamentSlot(
                 slot_id=choice.slot_id,

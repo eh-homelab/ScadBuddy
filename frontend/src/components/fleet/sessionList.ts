@@ -1,4 +1,4 @@
-import type { FleetSession } from '../../api/fleet'
+import type { FleetHost, FleetSession } from '../../api/fleet'
 import type { FleetTmux } from '../../api/fleetTmux'
 import { githubRepo } from './session/sessionView'
 import { isLive, sessionLabel } from './fleetView'
@@ -79,9 +79,9 @@ export function matching(sessions: readonly FleetSession[], text: string): Fleet
   })
 }
 
-/** The states the sessions are in, in the list's order, each with how many. */
-export function stateCounts(sessions: readonly FleetSession[]): { state: SessionState; count: number }[] {
-  const counts = new Map<SessionState, number>()
+/** The states the sessions are in, in the list's order, each with how many. The picked one stays, with 0, when no session is in it. */
+export function stateCounts(sessions: readonly FleetSession[], picked: SessionState | null = null): { state: SessionState; count: number }[] {
+  const counts = new Map<SessionState, number>(picked ? [[picked, 0]] : [])
   for (const session of sessions) {
     const state = sessionState(session)
     counts.set(state, (counts.get(state) ?? 0) + 1)
@@ -100,8 +100,32 @@ export function terminalAccess(session: FleetSession, tmux: FleetTmux | undefine
   if (!tmux?.send) return undefined
   const machines = new Set(session.hosts.map((host) => host.machine.id))
   const panes = tmux.panes.filter((pane) => pane.session_id === session.session_id && machines.has(pane.machine_id))
+  if (panes.length === 0 && session.hosts.every(isPiped))
+    return { open: false, short: 'No terminal', why: PIPED_WHY }
   if (panes.length === 0) return { open: false, short: 'Not in tmux', why: 'It has no terminal to show: it does not run in a tmux pane.' }
   if (!panes.some((pane) => tmux.commandable.includes(pane.machine_id)))
     return { open: false, short: 'Not your machine', why: 'Only the person whose token registered the machine may open its terminals.' }
   return { open: true }
+}
+
+/** Why a piped session has no terminal, on the list and on the session's page. */
+export const PIPED_WHY =
+  'Another program runs it, such as a Remote Control server or the Agent SDK, so it has no terminal to show or to bring into tmux.'
+
+/** Whether a program runs the session through pipes (`sdk-cli`, `sdk-py`): its entrypoint is not Claude Code's own command line. */
+export const isPiped = (host: { entrypoint?: string | null }) => !!host.entrypoint && host.entrypoint !== 'cli'
+
+/**
+ * The machines where "Adopt" can bring the session into tmux (core's `adoptable`): it is live there in
+ * no pane and not piped, the person may command the machine, and both settings an adopt needs are on.
+ */
+export function adoptHosts(session: FleetSession, tmux: FleetTmux | undefined): FleetHost[] {
+  if (!tmux?.send || !tmux.spawn) return []
+  return session.hosts.filter(
+    (host) =>
+      !host.stale &&
+      !isPiped(host) &&
+      tmux.commandable.includes(host.machine.id) &&
+      !tmux.panes.some((pane) => pane.session_id === session.session_id && pane.machine_id === host.machine.id),
+  )
 }

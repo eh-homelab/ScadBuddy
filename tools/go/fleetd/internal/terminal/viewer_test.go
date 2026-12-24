@@ -92,7 +92,7 @@ func TestViewerOptions(t *testing.T) {
 		t.Fatal(err)
 	}
 	opts := out(t, r, sock, "show-options", "-t", "="+name+":")
-	for _, w := range []string{"prefix None", "prefix2 None", "mouse off"} {
+	for _, w := range []string{"prefix None", "prefix2 None", "mouse on", "key-table fleet-view-keys-C-b"} {
 		if !strings.Contains(opts, w) {
 			t.Fatalf("missing %q in %q", w, opts)
 		}

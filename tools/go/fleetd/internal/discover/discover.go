@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -54,6 +55,24 @@ type Row struct {
 	// TmuxPane is the tmux pane a live session runs in (TMUX_PANE in its environment, #9413).
 	// Its socket stays on the machine: fleetd finds the pane again at each send.
 	TmuxPane string `json:"tmux_pane,omitempty"`
+	// Job is a background session's job id, which `claude attach` takes. It stays on the machine.
+	Job string `json:"-"`
+}
+
+// KindBackground is the kind of a session `claude --bg` started: Claude Code's daemon runs it on a
+// terminal of its own, and a person sees it through an attach client.
+const KindBackground = "bg"
+
+// TerminalPID is the process whose terminal shows the live session: the session's own, or a
+// background session's attach client, 0 when no client is attached.
+func (r Row) TerminalPID(procRoot string) int {
+	if r.Kind != KindBackground {
+		return r.PID
+	}
+	if r.Job == "" {
+		return 0
+	}
+	return tmux.AttachClients(procRoot)[r.Job]
 }
 
 // Options say where to look.
@@ -84,6 +103,7 @@ var (
 	versionPattern = regexp.MustCompile(`^[0-9A-Za-z.+_-]{1,64}$`)
 	procPattern    = regexp.MustCompile(`^[0-9]{1,20}$`)
 	headPattern    = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
+	jobPattern     = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z_-]{0,63}$`)
 	scpPattern     = regexp.MustCompile(`^[A-Za-z0-9._-]+@[A-Za-z0-9_][A-Za-z0-9.-]*:[^-:]`)
 )
 
@@ -153,22 +173,27 @@ func MachineID(path, user string) (string, error) {
 // Live says whether pid runs and started at procStart: field 22 of /proc/<pid>/stat,
 // so a reused pid is not taken for the session.
 func Live(procRoot string, pid int, procStart string) bool {
-	if pid <= 0 || procStart == "" {
-		return false
-	}
+	return pid > 0 && procStart != "" && startOf(procRoot, pid) == procStart
+}
+
+// startOf is when pid started, field 22 of /proc/<pid>/stat, or "".
+func startOf(procRoot string, pid int) string {
 	b, err := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(pid), "stat"))
 	if err != nil {
-		return false
+		return ""
 	}
 	// Field 2, comm, is in parentheses and may hold spaces and ')': the fields after the
 	// last ')' start at field 3.
 	i := bytes.LastIndexByte(b, ')')
 	if i < 0 {
-		return false
+		return ""
 	}
 	fields := strings.Fields(string(b[i+1:]))
 	const start = 22 - 3
-	return len(fields) > start && fields[start] == procStart
+	if len(fields) <= start {
+		return ""
+	}
+	return fields[start]
 }
 
 // Slug is Claude Code's name for a cwd's directory under projects/: every character that
@@ -352,12 +377,111 @@ type sessionFile struct {
 	Entrypoint string    `json:"entrypoint"`
 	Name       string    `json:"name"`
 	Status     string    `json:"status"`
+	JobID      string    `json:"jobId"`
+}
+
+// SessionNow is what the session file of live process pid says now: the session it runs and its
+// status. ok is false when the file does not read or names another start of that pid.
+func SessionNow(configDir string, pid int, start string) (session, status string, ok bool) {
+	b, err := os.ReadFile(filepath.Join(configDir, "sessions", strconv.Itoa(pid)+".json"))
+	if err != nil {
+		return "", "", false
+	}
+	var s sessionFile
+	if json.Unmarshal(b, &s) != nil || string(s.ProcStart) != start {
+		return "", "", false
+	}
+	return sessionID(s.SessionID), s.Status, true
+}
+
+// Running are the live processes that run session, by the session files of configDir.
+func Running(configDir, procRoot, session string) []int {
+	var pids []int
+	files, _ := filepath.Glob(filepath.Join(configDir, "sessions", "*.json"))
+	for _, path := range files {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		var s sessionFile
+		if json.Unmarshal(b, &s) == nil && sessionID(s.SessionID) == session && Live(procRoot, s.PID, string(s.ProcStart)) {
+			pids = append(pids, s.PID)
+		}
+	}
+	return pids
+}
+
+// StatusWaiting is Claude Code's status of a session that waits for the person's answer.
+const StatusWaiting = "waiting"
+
+// resuming are the rows of the processes that were told to resume a session in a tmux pane and
+// have not opened it: Claude Code asks something first, such as whether to resume from a summary.
+// Without a row nobody could see or answer that question from the Fleet page. A process or a
+// session that rows holds is left out, and so is one of a config dir fleetd does not read.
+func resuming(ctx context.Context, o Options, clients map[string]int, rows []Row) []Row {
+	var out []Row
+	for name, pid := range clients {
+		id := sessionID(name)
+		if id == "" || slices.ContainsFunc(rows, func(r Row) bool { return r.SessionID == id || r.PID == pid }) {
+			continue
+		}
+		dir := configDirOf(o.ProcRoot, pid)
+		i := slices.IndexFunc(o.ConfigDirs, func(d string) bool { return filepath.Clean(d) == dir })
+		link, err := os.Readlink(filepath.Join(o.ProcRoot, strconv.Itoa(pid), "cwd"))
+		cwd := absolute(link)
+		start := startOf(o.ProcRoot, pid)
+		if i < 0 || err != nil || cwd == "" || start == "" {
+			continue
+		}
+		dir = o.ConfigDirs[i]
+		g := GitFacts(ctx, cwd, o.GitTimeout)
+		pane, _ := tmux.PaneOf(o.ProcRoot, pid)
+		out = append(out, Row{
+			TmuxPane:       pane.ID,
+			SessionID:      id,
+			Live:           true,
+			PID:            pid,
+			ProcStart:      start,
+			Cwd:            cwd,
+			ConfigDir:      dir,
+			TranscriptPath: absolute(TranscriptPath(dir, cwd, id)),
+			GitRemote:      g.Remote,
+			GitBranch:      g.Branch,
+			WorktreeRoot:   g.Root,
+			GitHead:        g.Head,
+			Kind:           "interactive",
+			Entrypoint:     "cli",
+			Status:         StatusWaiting,
+			AccountUUID:    AccountUUID(dir),
+		})
+	}
+	return out
+}
+
+// configDirOf is the config dir pid's Claude Code uses: CLAUDE_CONFIG_DIR in its environment, else
+// .claude in its HOME.
+func configDirOf(procRoot string, pid int) string {
+	b, err := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(pid), "environ"))
+	if err != nil {
+		return ""
+	}
+	home := ""
+	for _, kv := range bytes.Split(b, []byte{0}) {
+		if v, ok := bytes.CutPrefix(kv, []byte("CLAUDE_CONFIG_DIR=")); ok && len(v) > 0 {
+			return filepath.Clean(string(v))
+		}
+		if v, ok := bytes.CutPrefix(kv, []byte("HOME=")); ok && len(v) > 0 {
+			home = filepath.Join(string(v), ".claude")
+		}
+	}
+	return home
 }
 
 // Scan reads every config dir's sessions and returns a row for each live one, ordered by
 // session id. A file it cannot read or parse is skipped.
 func Scan(ctx context.Context, o Options) []Row {
 	var rows []Row
+	clients := tmux.ReadClients(o.ProcRoot)
 	for _, dir := range o.ConfigDirs {
 		account := AccountUUID(dir)
 		files, _ := filepath.Glob(filepath.Join(dir, "sessions", "*.json"))
@@ -378,9 +502,15 @@ func Scan(ctx context.Context, o Options) []Row {
 				continue
 			}
 			g := GitFacts(ctx, cwd, o.GitTimeout)
-			pane, _ := tmux.PaneOf(o.ProcRoot, s.PID)
+			job, shownBy := match(jobPattern, s.JobID), s.PID
+			if s.Kind == KindBackground {
+				// Its own environment may name the pane its daemon was started from.
+				shownBy = clients.Attached[job]
+			}
+			pane, _ := tmux.PaneOf(o.ProcRoot, shownBy)
 			rows = append(rows, Row{
 				TmuxPane:       pane.ID,
+				Job:            job,
 				SessionID:      id,
 				Live:           true,
 				PID:            s.PID,
@@ -401,6 +531,7 @@ func Scan(ctx context.Context, o Options) []Row {
 			})
 		}
 	}
+	rows = append(rows, resuming(ctx, o, clients.Resuming, rows)...)
 	sort.Slice(rows, func(i, j int) bool {
 		if rows[i].SessionID != rows[j].SessionID {
 			return rows[i].SessionID < rows[j].SessionID

@@ -176,7 +176,7 @@ class Recording(FakeSlicer):
 
 def _printers() -> Any:
     """The registry: printer ``P1``, which links Bambuddy printer 1 (no LAN route)."""
-    row = SimpleNamespace(id=P1, bambuddy_printer_id=1)
+    row = SimpleNamespace(id=P1, bambuddy_printer_id=1, model="H2C")
     return SimpleNamespace(store=SimpleNamespace(get=lambda _id: row), reports=None)
 
 

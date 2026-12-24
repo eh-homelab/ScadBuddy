@@ -20,6 +20,17 @@ Agent SDK with a loopback credential gateway. Tool calls become `ToolCall` workf
 whose activities call the API. The full map, with a sequence diagram, is in
 [agent.md](../architecture/agent.md); the operator docs are in [`docs/ai/`](../ai/README.md).
 
+The panel's left edge resizes it, per browser (`PanelResizer.tsx`, `panelWidth.ts`). **Pop
+out** moves the chat to a window of its own (#11491, `popout.ts`): a page at `/assistant` that
+`main.tsx` renders `AssistantWindow.tsx` for, without the shell. The tab it came from puts an
+`AssistantHost` on its `window`, which the chat reads through `window.opener`. So each message
+carries that tab's route and view, `tab.bind` names that tab, so the browser tools drive it, and the
+window's router follows links there. The panel is unmounted meanwhile: one chat, one
+socket. What moves is a `ChatHandover` (`handover.ts`): the session's id and the composer's
+unsent text, images and tag scans; attaching the session replays the rest. A reload of the
+tab gives it a new tab id and host, which the window finds within a second: it binds the new
+id and attaches its session again, which pairs the session with that tab.
+
 What waits on a person (an approval, a question, an attention request) is also a task, so
 the Tasks page and the paired phone list it and the phone notifies of it (#9275). An answer
 there goes back through the same respond path as the panel's. How:
@@ -44,7 +55,7 @@ there goes back through the same respond path as the panel's. How:
 
 - Agent: `agent/test/` (vitest, Postgres and Temporal suites), `agent/evals/`
   ([evals.md](../ai/evals.md)).
-- e2e: `frontend/e2e/assistant.spec.ts`, `assistant-skills.spec.ts`, `agent-bridge.spec.ts`,
+- e2e: `frontend/e2e/assistant.spec.ts`, `assistant-window.spec.ts`, `assistant-skills.spec.ts`, `agent-bridge.spec.ts`,
   `agent-link.spec.ts`, `session-files.spec.ts`, `voice.spec.ts`, `ai-audit.spec.ts`,
   `tools-and-plugins.spec.ts`, `plugin-packages.spec.ts`, `real-agent.spec.ts`.
 

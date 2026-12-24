@@ -272,7 +272,11 @@ The backend's migration files and its settings tables: `backend/CLAUDE.md`.
   (#4059): `ghcr.io/eh-homelab/scadbuddy-slicer:buildcache`, `mode=max`, so the
   `slicer-build` stage's cargo-chef dependency layer is kept. Only `build-image.yml`'s
   `slicer` job writes it; `ci.yml`'s `slicer-image` and `hot-path-e2e.yml` only read it,
-  which works on fork PRs too because the package is public.
+  which works on fork PRs too because the package is public. The profile-fetch image's
+  cache is `ghcr.io/eh-homelab/scadbuddy-profile-fetch:buildcache` in the same way, written
+  by `build-image.yml`'s `profile-fetch` job and read by `ci.yml`'s `profile-fetch-image`:
+  `mode=max` keeps its `profile-fetch-venv` stage, so the layer of Python packages stays the
+  same between publishes.
 - No CI job builds an arm64 image (`fleetd-release.yml` cross-compiles a linux/arm64 Go
   binary on amd64, with no QEMU, #8588). `build-image.yml` (every image) and `build-go-image.yml`
   publish `linux/amd64` only, and nothing in `build-image.yml` runs on PRs. arm64
@@ -364,6 +368,15 @@ The Go and Rust commands and toolchain notes: `tools/go/CLAUDE.md`, `workers/rus
 
 ## PR conventions
 
+- Open each PR ready for review. Open a draft only when there is a reason to hold it back, and give
+  the reason in the body on a line that starts with `Draft reason:`. To wait for CI or for the
+  review is not a reason.
+- Turn on auto-merge when you open a PR: `gh pr merge <n> --auto --squash`. It then merges when
+  `CI Summary` and `claude-review` pass, with no manual step.
+- Shepherd each PR you open until it merges (skill `project-ops:shepherding-prs`): fix red checks
+  and all review feedback.
+- A PR that the owner holds, in words or with the
+  `must-read-comments-do-not-merge-yet` label, stays on hold.
 - Print and slicer settings: never add an allowlist of keys or a named field per setting. Any Bambu Studio key goes through one generic `process_overrides` (decision on #2998). A shorthand choice that expands into `process_overrides` (such as `prime_tower`) is allowed. A new print or quote option is also a remembered choice with a toggle (#6219).
 - Conventional-commit titles (`feat(scope):`, `fix(scope):`, `docs:`, `ci:` …);
   Release Drafter labels and groups PRs by title. Body links the issue: `Fixes #N`.

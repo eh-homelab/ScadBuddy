@@ -124,12 +124,58 @@ A capture waits for fleetd's next rescan poll, so the view lags by up to `--inte
 default). A stream (`pipe-pane` over a connection fleetd holds open) would be smoother; fleetd
 holds no connection to core today, so polling on the queue reuses every existing check.
 
+## 5b. Adopt: bring a session fleet did not start into tmux
+
+Most sessions on a machine were started by hand, so they are in no tmux pane, and the Fleet page
+can neither show them nor type into them. "Adopt" brings one in (`POST
+/api/v1/fleet/sessions/{session_id}/tmux-adopt {machine_id, stop_work?}`, a command of kind `adopt` on the
+queue of §3; `tools/go/fleetd/internal/tmuxcmd/adopt.go`). A process cannot change terminals, so what
+fleetd does depends on who runs the session. Measured with Claude Code 2.1.357 and tmux 3.4,
+2026-12-23:
+
+| The session | What fleetd does | What stops |
+|---|---|---|
+| Background (`kind` `bg`, from `claude --bg` or agent view) | `claude attach <job>` in a new tmux session. The pane is found through that attach client, since the session itself runs on a terminal of the daemon's | nothing |
+| In a terminal (`entrypoint` `cli`, with a controlling terminal) | SIGTERM, waits until the process is gone, then `claude --resume <id>` in a new tmux session in the session's directory | whatever runs in it: the turn, background commands, subagents |
+| Run through pipes (`sdk-cli`, `sdk-py`: `claude remote-control`'s server, the Agent SDK) | refused, `no-terminal`: the program that runs it would start it again beside ours, and two processes would write one transcript | nothing |
+
+- **When it asks.** An idle session has nothing to stop, so one press adopts it. For any other status
+  the page asks first, and sends `stop_work: true` on a yes. fleetd decides by the status in the
+  session's own file, read again right before it ends the process: without `stop_work`, a session
+  that is not `idle` is left alone (`working`).
+- **Nothing ends before the rest can work.** fleetd first finds `claude` and the directory, reads the
+  options the session was started with, and starts the tmux session. When the process has not ended 15
+  seconds after the SIGTERM, fleetd closes the tmux session and reports `not-ended`: it never starts a
+  second process beside a living one, and never sends SIGKILL. The process was asked to end and may
+  still do so later, so the page then gives the `claude --resume` line.
+- **Options.** Claude Code restores the conversation, the model and the permission mode, except
+  `bypassPermissions`, but [not the other options](https://code.claude.com/docs/en/sessions#flags-to-pass-again-when-you-resume).
+  fleetd passes those again (`flags.go`). With an option it does not know, a file that is not there, or inline JSON, which can hold
+  a secret and would be typed into a shell, it leaves the session as it is (`launch-flags`). The
+  environment of the old shell is not copied: the new one reads the user's own shell files.
+- **The end.** The command is `done` once the session's process runs in the new pane. Claude Code can
+  ask something before it opens a conversation: how to resume an old, long one, or whether to trust
+  a folder of `--add-dir`. It has written no session file then, so fleetd's scan finds the session by
+  the command line (`claude --resume <id>` in a tmux pane, `internal/discover` `resuming`) and reports
+  it as waiting, with its pane. The page shows the question in the session's terminal, and the
+  command is `done`. When Claude Code did not stay open, the command fails with `not-seen-in-tmux`,
+  the tmux session stays, and the page gives the `tmux attach` line.
+
+It needs both `fleet_tmux_spawn` and `fleet_tmux_send` on, at the request and at the claim, and the
+person rule of a send. The audit `fleet.tmux-adopt` names the session, the tmux session and whether
+running work could stop.
+
+fleetd runs as a systemd user service, and the first `tmux new-session` starts the tmux server. So that a
+stop of fleetd does not end that server with every session in it, fleetd starts new sessions through
+`systemd-run --user --scope` when it runs as a service (`internal/tmux` `ownScope`), and falls back to
+plain `tmux`.
+
 ## 6. Settings (all off by default; Settings → Administration)
 
 | Setting | On means |
 |---|---|
 | `fleet_remote_control_after_rotation` | fleetd types `/remote-control` into a rotated dir's tmux sessions |
-| `fleet_tmux_spawn` | a person may ask a machine for a new tmux session |
+| `fleet_tmux_spawn` | a person may ask a machine for a new tmux session, and, with `fleet_tmux_send`, to adopt a session (§5b) |
 | `fleet_tmux_send` | a person may send text to a machine's tmux session, and view its pane (§5a) |
 | `fleet_tmux_any_person` | any person signed in may spawn, send or view a pane (§5a) on any machine, not only the person whose token registered it |
 
@@ -157,6 +203,9 @@ session, which may run tools. The boundary is:
   parent), found from `/proc` at the time of the send.
 - Spawn types no text of the person's: only the quoted path of `claude`, in a directory the
   registry already knows and fleetd finds under `$HOME`.
+- An adopt (§5b) types only the quoted path of `claude`, the session's id and the options its own
+  process was started with. It signals only the process that the session's file and `/proc` name, with
+  the same start time.
 - A capture (§5a) reads what the terminal shows, which can hold secrets. Whoever may send to a
   pane may read it, and no one else. The pane's text travels fleetd → core in the result, and
   core → the person in the read that deletes its row. A closed view's answered capture is deleted
@@ -168,6 +217,11 @@ session, which may run tools. The boundary is:
 | Case | What happens |
 |---|---|
 | Session not in tmux | rc result `not-in-tmux`; send or capture refused by core (422 `not-in-tmux`), or `failed` `not-in-tmux` when the pane went away; the Terminal tab says "Not in tmux" |
+| Adopt of a session another program runs through pipes | core 422, or `failed` `no-terminal`; the row says "No terminal" |
+| Adopt of a session that is working, not confirmed | `failed` `working`, nothing touched; the next press asks |
+| fleetd stops during an adopt | it finishes the resume first |
+| tmux fails after the session ended | `failed` `ended-not-opened`; the page gives the `claude --resume` line |
+| A fleetd older than adopt | `failed` `unknown-kind`, nothing touched |
 | Pane gone, or its process is not the session's | `failed` `pane-gone` |
 | `tmux` or `claude` not found | `failed` `no-tmux` or `no-claude` |
 | A tmux session of that name exists | `failed` `name-taken` |

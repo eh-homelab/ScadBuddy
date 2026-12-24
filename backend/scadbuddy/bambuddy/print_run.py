@@ -172,11 +172,14 @@ from scadbuddy.bambuddy.process_overrides import (
 from scadbuddy.bambuddy.projects import require_destination_folder
 from scadbuddy.bambuddy.resolver import (
     PRINTER_MODEL,
+    PRINTER_MODELS,
     PrintChoices,
     Resolved,
     choice_errors,
+    has_one_extruder,
     process_preset_for,
     resolve,
+    resolver_model,
 )
 from scadbuddy.bambuddy.send import (
     PART_SETTINGS_AS_IS,
@@ -1292,6 +1295,10 @@ class PrintCheck(BaseModel):
     it would carry back as advisories."""
 
     errors: list[str] = Field(default_factory=list)
+    #: Why the run would refuse to start a print on this printer whatever the choices
+    #: (:func:`start_refusal`), else ``None``. Apart from ``errors``: the choices
+    #: slice, so the background slice and a quote still work.
+    start_refusal: str | None = None
     #: The trays that refuse the run as unknown spools (#7143): the ids the dialog links
     #: from, set with the matching error.
     unknown_trays: list[UnknownSpoolRef] = Field(default_factory=list)
@@ -1560,9 +1567,11 @@ class InventoryPresets:
         return {number: self._links[number] for number in numbers if number in self._links}
 
 
-#: The SB spools a plan names, as numbers, and the read of their presets
-#: (`read_spool_presets`), both started before the plan's options are built.
-EarlyPresets = tuple[Awaitable[list[int]], Awaitable[dict[int, list[EffectivePreset]]]]
+#: The SB spools a plan names, as numbers, the printer model their presets are read for,
+#: and that read (`read_spool_presets`), all started before the plan's options are built.
+EarlyPresets = tuple[
+    Awaitable[list[int]], Awaitable[str], Awaitable[dict[int, list[EffectivePreset]]]
+]
 
 
 async def read_spool_presets(
@@ -1570,10 +1579,11 @@ async def read_spool_presets(
     numbers: list[int],
     size: str,
     presets: SpoolPresetSource | None,
+    model: str = PRINTER_MODEL,
 ) -> dict[int, list[EffectivePreset]]:
-    """The presets of SB spools ``numbers`` for the H2C and the nozzle ``size``, as
+    """The presets of SB spools ``numbers`` for ``model`` and the nozzle ``size``, as
     :func:`resolve_plates` reads them: each spool's effective ones from ``presets``, and
-    for one with no row for the H2C and ``size`` that is linked to a Bambuddy spool,
+    for one with no row for ``model`` and ``size`` that is linked to a Bambuddy spool,
     Bambuddy's rows for that spool, read only with a ``client``."""
     # Here, not at the top: see the `TYPE_CHECKING` import.
     from scadbuddy.filament.presets import preset_for
@@ -1587,7 +1597,7 @@ async def read_spool_presets(
         lacking = [
             number
             for number in numbers
-            if preset_for(spool_presets.get(number, []), PRINTER_MODEL, size) is None
+            if preset_for(spool_presets.get(number, []), model, size) is None
         ]
         if client is not None and lacking:
             links = await presets.bb_spools(lacking)
@@ -1638,6 +1648,28 @@ def native_not_loaded(plan: FilamentPlan, printer_name: str | None) -> list[str]
     return [not_loaded_refusal(number, printer_name) for number in unheld_numbers(plan)]
 
 
+#: The models no print of a file ScadBuddy slices is started on, over the LAN or through
+#: Bambuddy. Over the LAN the printer has to be told which tray and which hotend each
+#: filament uses, and those of the H3C's AMS-3H and its rack are not known here
+#: (`printers/ams_mapping.py`, `printers/nozzle_mapping.py` are the H2C's), so none is
+#: guessed. Bambuddy picks them itself, untried on an H3C (2026-12-23). #10333 adds the
+#: start, confirmed on the printer.
+NO_START = frozenset({"H3C"})
+
+
+def start_refusal(model: str | None, printer_name: str | None) -> str | None:
+    """Why a run of a file ScadBuddy slices cannot be started on this printer, whichever
+    way it goes, or ``None``. Only the start: slicing, a quote and the printer export need
+    no mapping."""
+    if resolver_model(model) not in NO_START:
+        return None
+    name = printer_name or "this printer"
+    return (
+        f"ScadBuddy can slice for {name}, but can't start a print on a Bambu Lab "
+        f"{resolver_model(model)} yet. Print it from Bambu Studio."
+    )
+
+
 def chosen_numbers(spools: Iterable[tuple[int, int | None]], plan: FilamentPlan) -> list[int]:
     """The SB numbers of the spools ``plan`` names, sorted. ``spools`` are (spool id, SB
     number) pairs; a pair whose spool id ``plan.slots`` names gives its number, and the
@@ -1657,36 +1689,38 @@ async def resolve_plates(
     choices: PrintChoices,
     catalogue: Catalogue,
     *,
+    model: str = PRINTER_MODEL,
     presets: SpoolPresetSource | None = None,
     slot_presets: Mapping[int, Sequence[EffectivePreset]] | None = None,
     slot_colours: Mapping[int, str] | None = None,
     early: EarlyPresets | None = None,
 ) -> tuple[list[Resolved], list[str]]:
-    """Each plate resolved for ``plan``, and every slot refusal among them in the run's
-    own words: what :func:`plan_run` refuses with, and what :func:`check_print` reports
-    (#1050). A spool the inventory lacks resolves as no spool chosen, so its presets
-    are not read: Bambuddy would answer for a spool it does not have with an error.
+    """Each plate resolved for ``plan`` on a printer of ``model``, and every slot refusal
+    among them in the run's own words: what :func:`plan_run` refuses with, and what
+    :func:`check_print` reports (#1050). A spool the inventory lacks resolves as no spool
+    chosen, so its presets are not read: Bambuddy would answer for a spool it does not
+    have with an error.
 
     Each chosen SB spool's presets (a tray's SB spool included, #6262 F1, F10) are its
     effective ones (`filament.presets.effective_presets`), read from ``presets``. One with
-    no row for the H2C and the chosen nozzle that is linked to a Bambuddy spool takes
+    no row for ``model`` and the chosen nozzle that is linked to a Bambuddy spool takes
     Bambuddy's rows for that spool, read only with a ``client``: a native run has none
     and reads nothing of Bambuddy. A Bambuddy-path row is an SB spool too (Task 7), so it
     reads its presets the same way. ``slot_presets`` are a storefront price's filament
     types' presets, by slot id (#6574, ``resolver.resolve``), and ``slot_colours`` the
     colours a spool-less slot takes, by slot id (#6710). ``early`` is the check's
     read of the chosen spools' presets, started once the inventory was read (#4196):
-    awaited here in place of a new read when it read the same spools, so it fails where
-    a new read would."""
+    awaited here in place of a new read when it read the same spools for the same model,
+    so it fails where a new read would."""
     # Read once for every plate: the plan's spools are the same on every plate.
     numbers = chosen_numbers(
         ((spool.spool_id, spool.sb_number) for options in per_plate for spool in options.spools),
         plan,
     )
     spool_presets = await (
-        early[1]
-        if early is not None and await early[0] == numbers
-        else read_spool_presets(client, numbers, choices.nozzles[0].size, presets)
+        early[2]
+        if early is not None and await early[1] == model and await early[0] == numbers
+        else read_spool_presets(client, numbers, choices.nozzles[0].size, presets, model)
     )
     every: list[Resolved] = []
     errors: list[str] = []
@@ -1697,6 +1731,7 @@ async def resolve_plates(
             choices,
             catalogue,
             spool_presets,
+            model=model,
             slot_presets=slot_presets,
             slot_colours=slot_colours,
         )
@@ -1774,6 +1809,7 @@ async def _slot_errors(
         request.filament_plan,
         request.choices,
         prepared.catalogue,
+        model=resolver_model(prepared.printer_model),
         presets=presets,
         early=None if native else early_presets,
     )
@@ -2310,20 +2346,21 @@ async def check_print(
             asyncio.create_task(_read_named(naming, client.inventory_remain)),
         )
     )
-    # The plan's spools' presets wait only on the inventory (#4196): read once it is
-    # read, beside `prepare_run`, and awaited by the slot refusals where they read them,
+    # The plan's spools' presets wait only on the inventory and which printer it is
+    # (#4196): read beside `prepare_run`, and awaited by the slot refusals where they read them,
     # so they fail where they did. Dropped as the reads above are.
     early_tasks: list[asyncio.Task[Any]] = list(hardware or ())
     early_presets: EarlyPresets | None = None
     if reading is not None and sb_presets is not None:
         numbering = asyncio.create_task(_plan_numbers(reading, request.filament_plan))
+        modelling = asyncio.create_task(_named_model(naming))
         spool_presets = asyncio.create_task(
             _read_spool_presets_after(
-                numbering, client, request.choices.nozzles[0].size, sb_presets
+                numbering, modelling, client, request.choices.nozzles[0].size, sb_presets
             )
         )
-        early_presets = (numbering, spool_presets)
-        early_tasks += [numbering, spool_presets]
+        early_presets = (numbering, modelling, spool_presets)
+        early_tasks += [numbering, modelling, spool_presets]
     try:
         with span("print_check.prepare_run"):
             prepared = await prepare_run(
@@ -2380,6 +2417,7 @@ async def check_print(
                     request.choices.nozzles,
                     request.choices.sides,
                     inventory=inventory,
+                    one_extruder=has_one_extruder(prepared.printer_model),
                 )
                 if laid_out
                 else None
@@ -2433,7 +2471,9 @@ async def check_print(
     # One read of the preset's values for the profiles and the supports (#2804 review).
     # A sliced file, the one with no catalogue, has returned above (#2671).
     process = (
-        process_preset_for(request.choices, prepared.catalogue)
+        process_preset_for(
+            request.choices, prepared.catalogue, resolver_model(prepared.printer_model)
+        )
         if prepared.catalogue is not None
         else None
     )
@@ -2485,6 +2525,7 @@ async def check_print(
     )
     return PrintCheck(
         errors=[*errors, *repair_errors(repair), *tower_errors(tower)],
+        start_refusal=start_refusal(prepared.printer_model, prepared.printer_name),
         objects=objects,
         warnings=[
             *clearance,
@@ -2606,12 +2647,22 @@ async def _plan_numbers(reading: Awaitable[Inventory], plan: FilamentPlan) -> li
 
 async def _read_spool_presets_after(
     numbering: Awaitable[list[int]],
+    modelling: Awaitable[str],
     client: BambuddyClient,
     size: str,
     presets: SpoolPresetSource,
 ) -> dict[int, list[EffectivePreset]]:
-    """`read_spool_presets` of the spools ``numbering`` answers."""
-    return await read_spool_presets(client, await numbering, size, presets)
+    """`read_spool_presets` of the spools ``numbering`` answers, for the model
+    ``modelling`` does."""
+    return await read_spool_presets(client, await numbering, size, presets, await modelling)
+
+
+async def _named_model(naming: Awaitable[tuple[PrinterRow | None, int | None]]) -> str:
+    """The model of the printer ``naming`` names (`_named_printer`), as the resolver
+    names it. A printer named only by its Bambuddy id is taken for the H2C: its model is
+    not known before `prepare_run` lists it, and `resolve_plates` reads again for another."""
+    named, _ = await naming
+    return resolver_model(None if named is None else named.model)
 
 
 async def _read_named[T](
@@ -2733,6 +2784,7 @@ async def _native_check(
                 request.choices.nozzles,
                 request.choices.sides,
                 inventory=inventory,
+                one_extruder=has_one_extruder(prepared.printer_model),
             )
             if laid_out
             else None
@@ -2777,7 +2829,9 @@ async def _native_check(
     with span("print_check.sequence_clearance"):
         objects, clearance = await _sequence_clearance(None, source, request, prepared)
     process = (
-        process_preset_for(request.choices, prepared.catalogue)
+        process_preset_for(
+            request.choices, prepared.catalogue, resolver_model(prepared.printer_model)
+        )
         if prepared.catalogue is not None
         else None
     )
@@ -2817,6 +2871,7 @@ async def _native_check(
     )
     return PrintCheck(
         errors=[*errors, *repair_errors(repair), *tower_errors(tower)],
+        start_refusal=start_refusal(prepared.printer_model, prepared.printer_name),
         objects=objects,
         warnings=[
             *clearance,
@@ -3199,9 +3254,9 @@ def plan_warnings(
         families_on.setdefault(side, set()).add(named_family)
     if len(families) > 1:
         mix = f"This print mixes {', '.join(families[:-1])} and {families[-1]}."
-        # "A nozzle of its own" holds for the H2C's two nozzles, the one PRINTER_MODEL
-        # resolves for (resolver.py), and only where the plan puts each family on its
-        # own side: none unplaced, no side shared.
+        # "A nozzle of its own" holds for the H2C's two nozzles, and only where the plan
+        # puts each family on its own side: none unplaced, no side shared. A model of
+        # `ONE_EXTRUDER_MODELS` has no plan (`plan_for` ``one_extruder``).
         separate = None not in families_on and all(len(on) == 1 for on in families_on.values())
         found.append(
             FilamentWarning(
@@ -4240,7 +4295,7 @@ async def prepare_run(
     try:
         with span("print_run.catalogue"):
             presets = await read()
-        refused = choice_errors(request.choices, presets)
+        refused = choice_errors(request.choices, presets, resolver_model(printer.model))
         if refused:
             raise RunRefusalError(" ".join(error.message for error in refused))
     except BaseException:
@@ -4941,7 +4996,9 @@ async def plan_run(
     printer_status = prepared.printer_status
     choices = request.choices
     catalogue = await catalogue_for(None if native_run else client, native=profiles)
-    process = process_preset_for(choices, catalogue)
+    model = resolver_model(prepared.printer_model)
+    one_extruder = has_one_extruder(prepared.printer_model)
+    process = process_preset_for(choices, catalogue, model)
     # #717: a profile that cannot apply is skipped with a warning, never refused.
     # One read of the preset's values for the profiles and the supports (#2804 review).
     read = values_for(None if native_run else client, native=profiles)
@@ -4967,7 +5024,7 @@ async def plan_run(
     # A storefront price's slots have no spool: its choices name the sides the back
     # office would keep for spools of its filaments (#8100).
     nozzle_plan = (
-        stock_plan(printer_status, choices.nozzles, choices.sides)
+        stock_plan(printer_status, choices.nozzles, choices.sides, one_extruder=one_extruder)
         if slot_presets is not None and not request.filament_plan.slots
         else await plan_for(
             client,
@@ -4977,6 +5034,7 @@ async def plan_run(
             choices.nozzles,
             choices.sides,
             inventory=inventory,
+            one_extruder=one_extruder,
         )
     )
     # Never refused (#1899): a support setting that cannot be shaped is left out.
@@ -5037,9 +5095,9 @@ async def plan_run(
         nozzle_stats=(
             nozzle_plan.nozzle_stats(choices.nozzles)
             if nozzle_plan is not None
-            else slicer_nozzle_stats(printer_status, choices.nozzles)
+            else slicer_nozzle_stats(printer_status, choices.nozzles, one_extruder=one_extruder)
         ),
-        nozzle_volume_type=slicer_volume_types(choices.nozzles),
+        nozzle_volume_type=slicer_volume_types(choices.nozzles, one_extruder=one_extruder),
         chosen_colours=_chosen_colours(request.filament_plan, inventory, printer_status),
         filament_map=filament_map,
         # #5571: the same copy for the quote, the background slice and the print; with
@@ -5123,6 +5181,7 @@ async def plan_run(
         request.filament_plan,
         choices,
         catalogue,
+        model=model,
         presets=presets,
         slot_presets=slot_presets,
         slot_colours=slot_colours,
@@ -5499,12 +5558,13 @@ def finish_run(
 
 
 def _require_model(printer: Printer) -> None:
-    """The resolver knows only the H2C's presets (``PRINTER_MODEL``): a 422 before
-    anything is laid out for any other model."""
-    if (printer.model or "").upper() != PRINTER_MODEL:
+    """The resolver knows only the presets of ``PRINTER_MODELS``: a 422 before anything is
+    laid out for any other model."""
+    if model_key(printer.model) not in PRINTER_MODELS:
         raise RunRefusalError(
-            f"ScadBuddy can only choose slicer presets for a Bambu Lab {PRINTER_MODEL} so "
-            f"far, and {printer.name}'s model is {printer.model or 'not reported'}.",
+            f"ScadBuddy can only choose slicer presets for a Bambu Lab "
+            f"{' or '.join(PRINTER_MODELS)} so far, and {printer.name}'s model is "
+            f"{printer.model or 'not reported'}.",
         )
 
 
@@ -5517,8 +5577,8 @@ async def _require_resolvable_printer(
 ) -> Printer:
     """A 422 before anything is uploaded or sliced when the resolver cannot serve this
     printer: one Bambuddy does not list, one it has deactivated (#479; the dialog never
-    offers those), or any model but the H2C, whose presets are the only ones the
-    resolver knows (``PRINTER_MODEL``). ``any_model``: nothing is resolved (a sliced
+    offers those), or any model whose presets the resolver does not know
+    (``PRINTER_MODELS``). ``any_model``: nothing is resolved (a sliced
     file, #2671), so any model will do. ``listing`` is Bambuddy's printer list when the
     caller started that read already."""
     rows = await (client.printers() if listing is None else listing)

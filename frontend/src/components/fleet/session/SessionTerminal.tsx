@@ -1,12 +1,18 @@
-import { useEffect, useMemo, useState } from 'react'
+import { Suspense, useEffect, useMemo, useState } from 'react'
 import { ApiError } from '../../../api/client'
 import type { SessionHost } from '../../../api/fleetSession'
 import { captureFleetPane, refusedForGood, type PaneView } from '../../../api/fleetTmux'
 import { formatFullTime, timeAgo } from '../../../lib/format'
+import { lazyRetry } from '../../../lib/lazyRetry'
+import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
-import { REASON_TEXT } from '../TmuxControls'
-import type { SessionTmux } from './SessionContext'
+import { AdoptControl, REASON_TEXT, lastCommand } from '../TmuxControls'
+import { paneOf, type SessionTmux } from './SessionContext'
 import { cssOf, parseAnsi } from './ansi'
+import { PIPED_WHY, isPiped } from '../sessionList'
+
+/** The live terminal and xterm.js load only where the tab shows one. */
+const LiveTerminal = lazyRetry(async () => ({ default: (await import('./LiveTerminal')).LiveTerminal }))
 
 /** How soon the view reads the pane again after each answer. */
 export const PANE_POLL_MS = 2_000
@@ -14,9 +20,11 @@ export const PANE_POLL_MS = 2_000
 export const PANE_OFFLINE_MS = 30_000
 
 /**
- * #9904 — each machine's view of the session's tmux pane, read-only: core's `tmux-capture`, read
- * again every `PANE_POLL_MS` while the tab is open. It is gated as a send, so where the person may
- * not send it shows why instead. Typing stays the Context tab's "Type" control.
+ * Each machine's view of the session's tmux pane. With `fleet_tmux_terminal` on it is a live
+ * terminal (#11247, `LiveTerminal`). Otherwise it is read-only (#9904): core's `tmux-capture`, read
+ * again every `PANE_POLL_MS` while the tab is open, gated as a send, with typing left to the Context
+ * tab's "Type" control. A live session outside tmux offers "Adopt" (`AdoptControl`), which brings it
+ * in. Where the person may use none of these, it shows why instead.
  */
 export function SessionTerminal({ sessionId, hosts, tmux }: { sessionId: string; hosts: SessionHost[]; tmux: SessionTmux }) {
   if (hosts.length === 0) return <p className="text-muted-foreground">No machine reported this session.</p>
@@ -30,20 +38,24 @@ export function SessionTerminal({ sessionId, hosts, tmux }: { sessionId: string;
 }
 
 /** Why the host shows no view, undefined when it may, or null while the tmux read has not answered. */
-function terminalBlocked(host: SessionHost, tmux: SessionTmux): string | null | undefined {
+function terminalBlocked(sessionId: string, host: SessionHost, tmux: SessionTmux): string | null | undefined {
   if (tmux.refused instanceof ApiError && tmux.refused.status === 403)
     return 'Viewing a terminal needs you signed in yourself, or a caller that Settings › Administration › "Who else may do what a signed-in person does" names.'
   if (!host.live) return 'Not in tmux: the session has ended.'
-  if (!host.tmux_pane) return 'Not in tmux: fleetd did not see this session in a tmux pane.'
+  if (!paneOf(sessionId, host, tmux) && isPiped(host)) return PIPED_WHY
+  if (!paneOf(sessionId, host, tmux)) return 'Not in tmux: fleetd did not see this session in a tmux pane.'
   if (!tmux.tmux) return tmux.refused ? 'Could not read the send settings.' : null
-  if (!tmux.tmux.send) return 'Viewing a terminal is off: it needs typing into sessions on (Settings, Administration: fleet_tmux_send).'
+  if (!tmux.tmux.terminal && !tmux.tmux.send)
+    return 'Viewing a terminal is off: it needs the live terminal (fleet_tmux_terminal) or typing into sessions (fleet_tmux_send) on, in Settings, Administration.'
   if (!tmux.tmux.commandable.includes(host.machine_id))
     return 'Only the person whose token registered this machine may view its terminal, unless fleet_tmux_any_person is on.'
   return undefined
 }
 
 function HostTerminal({ sessionId, host, tmux }: { sessionId: string; host: SessionHost; tmux: SessionTmux }) {
-  const blocked = terminalBlocked(host, tmux)
+  const blocked = terminalBlocked(sessionId, host, tmux)
+  const adoptable =
+    host.live && !isPiped(host) && !paneOf(sessionId, host, tmux) && !!tmux.tmux?.spawn && tmux.tmux.send && tmux.tmux.commandable.includes(host.machine_id)
   return (
     <section aria-label={`Terminal on ${host.hostname}`} className="flex flex-col gap-2">
       <h2 className="font-medium">{host.hostname}</h2>
@@ -52,9 +64,32 @@ function HostTerminal({ sessionId, host, tmux }: { sessionId: string; host: Sess
           Reading the send settings
         </p>
       ) : blocked !== undefined ? (
-        <p className="text-sm text-muted-foreground">{blocked}</p>
+        <>
+          <p className="text-sm text-muted-foreground">{adoptable ? 'It does not run in tmux. Adopt it to see it and type into it here.' : blocked}</p>
+          {adoptable && (
+            <div>
+              <AdoptControl
+                label={sessionId.slice(0, 8)}
+                hostname={host.hostname}
+                sessionId={sessionId}
+                machineId={host.machine_id}
+                kind={host.kind}
+                status={host.status}
+                last={lastCommand(tmux.tmux, 'adopt', sessionId, host.machine_id)}
+                onCommand={tmux.onCommand}
+              />
+            </div>
+          )}
+        </>
+      ) : tmux.tmux?.terminal ? (
+        <Suspense fallback={<Skeleton role="status" aria-label="Loading the terminal" className="h-[min(70vh,40rem)] w-full rounded-sb" />}>
+          <LiveTerminal key={`${sessionId}:${host.machine_id}`} sessionId={sessionId} host={host} />
+        </Suspense>
       ) : (
-        <PaneCapture sessionId={sessionId} host={host} />
+        <>
+          <p className="text-sm text-muted-foreground">The live terminal is off (Settings, Administration: fleet_tmux_terminal), so this view is read-only.</p>
+          <PaneCapture sessionId={sessionId} host={host} />
+        </>
       )}
     </section>
   )

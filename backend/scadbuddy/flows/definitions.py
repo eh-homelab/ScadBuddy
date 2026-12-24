@@ -15,7 +15,7 @@ import contextvars
 import logging
 import threading
 import uuid
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future
 from typing import Any, Final
 
 import psycopg
@@ -48,9 +48,9 @@ logger = logging.getLogger(__name__)
 #: runs, not the opens of the share's directories before it (`revalidate_dirs`), its
 #: start in one of them, or the wait for a thread.
 DISPLAY_NAMES_TIMEOUT: Final = 5.0
-#: The threads that read display names. A read past its bound keeps its thread until the
-#: share answers, so these are its own, not the loop's default executor: a stalled share
-#: holds no more than these.
+#: How many threads read display names at once. A read past its bound keeps its thread until
+#: the share answers, so these are its own, not the loop's default executor: a stalled share
+#: holds no more than these. A read that waits for its turn gives up at the bound.
 DISPLAY_NAMES_THREADS: Final = 4
 
 
@@ -94,9 +94,7 @@ class FlowDefinitions:
         self._names_head: str | None = None
         self._names: dict[str, str | None] = {}
         self._names_lock = threading.Lock()
-        self._names_readers = ThreadPoolExecutor(
-            max_workers=DISPLAY_NAMES_THREADS, thread_name_prefix="flow-names"
-        )
+        self._names_readers = threading.BoundedSemaphore(DISPLAY_NAMES_THREADS)
 
     # -- start ------------------------------------------------------------------
 
@@ -311,12 +309,27 @@ class FlowDefinitions:
         with span("flows.display_names", attributes={"scadbuddy.names": len(names)}) as current:
             # In this context, so the reader's own spans are children of this one.
             context = contextvars.copy_context()
-            reading = self._names_readers.submit(context.run, self._display_names, names)
+            reading: Future[dict[str, str | None]] = Future()
+
+            def read() -> None:
+                if not self._names_readers.acquire(timeout=DISPLAY_NAMES_TIMEOUT):
+                    return
+                try:
+                    if reading.set_running_or_notify_cancel():
+                        reading.set_result(context.run(self._display_names, names))
+                except BaseException as error:
+                    reading.set_exception(error)
+                finally:
+                    self._names_readers.release()
+
+            # A daemon: the interpreter's exit joins an executor's threads, even after its
+            # shutdown, so a reader on a stalled share would hold the process (#11408).
+            threading.Thread(target=read, name="flow-names", daemon=True).start()
             try:
                 return await asyncio.wait_for(asyncio.wrap_future(reading), DISPLAY_NAMES_TIMEOUT)
             except TimeoutError:
-                # A read that never got a thread is taken off the queue; a running one goes
-                # on, and what it reads is cached for the next caller.
+                # A read still waiting for its turn never starts; a running one goes on, and
+                # what it reads is cached for the next caller.
                 stage = "queued" if reading.cancel() else "reading"
                 current.set_attribute("scadbuddy.timed_out", stage)
                 logger.warning(

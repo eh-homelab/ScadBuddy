@@ -26,6 +26,7 @@ const (
 type seen struct {
 	method, path, auth, contentType string
 	body                            map[string]any
+	query                           string
 }
 
 type fake struct {
@@ -39,7 +40,7 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var body map[string]any
 	_ = json.Unmarshal(b, &body)
 	f.mu.Lock()
-	f.got = append(f.got, seen{r.Method, r.URL.EscapedPath(), r.Header.Get("Authorization"), r.Header.Get("Content-Type"), body})
+	f.got = append(f.got, seen{r.Method, r.URL.EscapedPath(), r.Header.Get("Authorization"), r.Header.Get("Content-Type"), body, r.URL.RawQuery})
 	next := f.next
 	f.mu.Unlock()
 	if next != nil {

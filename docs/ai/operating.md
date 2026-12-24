@@ -372,10 +372,11 @@ its drop PR merges, those columns are gone. Neither changes the behaviour above.
 
 `ENV_VARS` in [`agent/src/config.ts`](../../agent/src/config.ts) lists the only
 variables the service reads, and `agent/test/config.test.ts` asserts that nothing else
-is read. Spec §9 explains the rule. There are no AI *configuration* variables:
-credentials and AI settings are the API's, which the agent reaches through its CRUD routes
-(#5299). The ones below are infrastructure,
-and Settings cannot hold them. `loadConfig()` treats an empty or whitespace-only value
+is read. Spec §9 explains the rule. There is one AI *configuration* variable,
+`SCADBUDDY_MCP_MAX_SESSIONS_PER_CALLER` (the owner, 2026-12-22), the default of the
+`mcp_max_sessions_per_caller` setting (§4.1). Every other credential and AI setting is the
+API's, which the agent reaches through its CRUD routes (#5299). The rest below are
+infrastructure, and Settings cannot hold them. `loadConfig()` treats an empty or whitespace-only value
 as unset (`present()`).
 
 | Variable | Default | Read by | Meaning |
@@ -387,6 +388,7 @@ as unset (`present()`).
 | `SCADBUDDY_AGENT_ROLE` | `all` | `loadConfig()` | `all`, `api` or `worker` (§1, "Roles"). Any other value stops the process with exit code 1, naming the value. |
 | `SCADBUDDY_SESSION_DIR` | unset → `work/sessions` under the state directory | `loadConfig()`, `sessionsRoot()` in [`agent/src/harness/stateDirs.ts`](../../agent/src/harness/stateDirs.ts) | Where each session's working directory, `<dir>/<session id>/`, is: the `cwd` of its Claude Code process, a working copy of its workspace (§13). Set it on the workers to a capped emptyDir of the pod's own, never the NAS share (the copies are plaintext, and the share's backup cannot leave a subPath out); every placement refills it from the workspace, so a turn placed on another pod still finds the files the last one wrote back. Must be an absolute path. The process checks at start that it can write there. |
 | `SCADBUDDY_SANDBOX_NAMESPACE`, `SCADBUDDY_SANDBOX_IMAGE`, `SCADBUDDY_SANDBOX_EGRESS_PROXY`, `SCADBUDDY_SANDBOX_KUBE_TOKEN_FILE`, `SCADBUDDY_SANDBOX_KUBE_CA_FILE` | unset → no sandbox: Bash and PowerShell stay `off` | `loadConfig()`; [`agent/src/sandbox/pods.ts`](../../agent/src/sandbox/pods.ts) | The sessions' sandbox pods (#5864, [security.md](security.md), "Bash and PowerShell in a sandbox pod"). All five or none, else a `ConfigError`. The namespace the worker creates one pod per session in; the `sandbox` image (pinned by digest) those pods run; the egress proxy as `http://<host>:<port>`, which the worker resolves and gives each pod as an address (the pods have no DNS); and an apiserver token and the cluster CA, absolute paths re-read on each call. Read only where turns run (`worker`, `all`). The Kubernetes API is `KUBERNETES_SERVICE_HOST`/`_PORT`, which the kubelet sets. |
+| `SCADBUDDY_MCP_MAX_SESSIONS_PER_CALLER` | unset → `DEFAULT_MCP_MAX_SESSIONS_PER_CALLER` | `loadConfig()`; [`agent/src/mcp/sessionLimit.ts`](../../agent/src/mcp/sessionLimit.ts) `mcpSessionsPerCaller` | How many open `/mcp` sessions one caller may hold while the `mcp_max_sessions_per_caller` setting is unset (§4.1). An integer from 1 to `MAX_MCP_SESSIONS`; any other value is a `ConfigError` at start. A stored setting wins over it. |
 
 `main.ts` logs one line at start naming the backend URL and where credential writes are
 accepted from.

@@ -3,8 +3,11 @@
 ScadBuddy's agent fleet chat server: `fleetchat`'s MCP server (`tools/go/fleetchat`)
 over ScadBuddy's own store and bus. The design is
 `docs/superpowers/specs/2026-11-25-agent-fleet-messaging-design.md` §5 and §6.5-6.6.
-It also holds the "ScadBuddy Fleet" GitHub App's parts (#8012, #8014; no spec section
-describes them yet): the Actions secret writer (`ghsecrets`) and the webhook receiver (`ghwebhook`).
+It also holds the "ScadBuddy Fleet" GitHub App's parts (#8012, #8014, #8194;
+`docs/superpowers/specs/2026-11-26-fleet-session-registry-and-rotator-design.md` §6.9): the
+webhook receiver (`ghwebhook`), which the chat server serves, and the Actions secret writer
+(`ghsecrets`) with the worker that calls it (`ghrotate`), which the same binary runs as a process
+of its own ("The secret worker").
 
 The image is `ghcr.io/eh-homelab/scadbuddy-fleet`, published by
 `.github/workflows/build-go-image.yml`. It runs as uid 10003 and listens on 8080.
@@ -26,7 +29,8 @@ A setting telemetry cannot use (such as a malformed endpoint URL) is logged as
 ## Package `sbfleet`
 
 `sbfleet` imports `fleetchat` and nothing from `tools/go/core`: it reaches core only
-over HTTP (`TestNoCoreImports` checks it; the binary also imports `tools/go/telemetry`).
+over HTTP (`TestNoCoreImports` checks it; the binary also imports `tools/go/telemetry`, and
+`ghrotate` `tools/go/claudecreds`).
 `WrapTransport` wraps the transport of its requests to core (the binary passes
 telemetry's `Transport`); `(*Exchange).WrapTransport` does the same for the exchange.
 
@@ -147,10 +151,19 @@ with 401 calls `f` with the refused credential and is sent once more with the ne
   `unknown-session` is `fleetchat.ErrUnknownTarget`, a 422 `fleetchat.ErrBadContinueTarget`,
   and a 429 `continue-too-soon` a `*fleetchat.TooSoonError` with core's `retry_at`.
 
-- `NewExchange(coreURL, proofFile, proof)`: the `fleet` service credential from the
+- `Registry.Installation(ctx, owner, repos, lost)`: core's `POST …/fleet/targets/installation`,
+  what the App lost or gained (`ghwebhook`).
+- `NewTargets(coreURL, token, worker)`: the secret worker's side of the GitHub rotation targets
+  (`targets.go`; `tools/go/core/README.md`, "Rotation targets"), with the `fleet-rotator`
+  credential: `Claim`, `Credential` (the one answer with a secret), `Record`, `Observed`,
+  `Failed`, and for the runs of a target's workflows `Limited`, `Reruns` and `RanAgain`. A 409
+  `not-claimed` is `ErrNotClaimed`, a 409 `not-wanted` is `ErrNotWanted` and a 409
+  `not-the-rotators` is `ErrNotTheRotators`.
+- `NewExchange(coreURL, proofFile, proof)`: the `fleet` service credential (another caller's with
+  `As(caller)`) from the
   service-token exchange (root `README.md`, "The service-token exchange"). `Token`
   reads the proof file again and posts it to `POST /api/v1/auth/service-token`
-  (`client_id` `fleet`) when it holds no credential, at half-life (7.5 of the 15
+  (`client_id` `fleet`, or the caller given to `As`) when it holds no credential, at half-life (7.5 of the 15
   minutes), and after `Invalidate`, which drops a credential core refused; it exchanges
   again at once, but never under 10 s after the last exchange. A failed exchange is
   tried again after 5 s, doubling to 60 s, and a 429 after its `Retry-After`; meanwhile
@@ -166,8 +179,7 @@ with 401 calls `f` with the refused credential and is sent once more with the ne
 ## Package `ghsecrets`
 
 `ghsecrets` writes GitHub Actions secrets as a GitHub App. It imports nothing else from
-this repository, so fleetd can use it later. No route calls it yet: the routes that set a
-secret come with #8011's rotation targets.
+this repository, so fleetd can use it later. `ghrotate` calls it; no HTTP route does.
 
 - `New(Config{AppID, InstallationID, PrivateKey, …})` and `ParsePrivateKey` (PEM,
   PKCS #1 as GitHub gives it, or PKCS #8).
@@ -199,7 +211,17 @@ secret come with #8011's rotation targets.
      [organisation secrets](https://docs.github.com/en/rest/actions/secrets#create-or-update-an-organization-secret)).
 - `UpdatedAt(ctx, target)`: the secret's `updated_at`, with a token minted the same way at
   `read`. GitHub sends no webhook when a secret changes, so a scheduler compares this with
-  its last write to find an overwrite. A missing secret is `ErrNotFound`.
+  its last write to find an overwrite. A missing secret is `ErrNotFound`. A token that GitHub
+  refuses because the App is not installed on the target, or is suspended, is `ErrNotInstalled`.
+
+- For the runs of the workflows that read a secret (`runs.go`, #8013), each with a token of its own
+  for that one repository: `FailedRuns` (a workflow's newest failed runs, with the last answer's
+  ETag, and one token kept for `listTokenLife` since an ETag may hold for its token alone;
+  `actions: read`), `ReadRun` (`actions: read`), `Failures` (the errors that an attempt's
+  failed jobs reported, from their check runs' failure annotations; `actions: read` and `checks:
+  read`) and `Rerun` (`rerun-failed-jobs`; `actions: write`). `Final(err)` is whether GitHub refused a
+  call for good, so that the same call would be refused again. It never reads a job's log: GitHub
+  answers that with a redirect to a storage host, and a log holds whatever the job printed.
 
 The writer never caches, logs or returns a token or the JWT. It never logs the key, the
 value or the sealed value either. It follows no redirect. Each request to GitHub is a CLIENT span (`Config.WrapTransport`,
@@ -207,6 +229,55 @@ telemetry's `Transport`), but the writer strips `traceparent`, `tracestate` and 
 after that wrap, so no trace context reaches GitHub. An error names the method, the
 path, the status and GitHub's `message` (cut to 200 bytes at a rune's start), never a header or a body that was sent. Each
 write logs one line, "github secret set", with the owner, repository, name and key id.
+
+## Package `ghrotate`
+
+`ghrotate` is the GitHub secret worker (#8194): it keeps each GitHub Actions secret that a person
+made a rotation target set to a usable credential of the pool. Core decides what a target needs
+and which credential it gets (`tools/go/core/README.md`, "Rotation targets"); the worker carries
+the value to GitHub and says what it wrote. `Worker.Step` runs at the start and then every `Every`:
+
+1. It claims the enabled targets. Core gives a target to one worker at a time.
+2. A target that is broken or overwritten is left alone.
+3. A target that wants nothing has its secret's `updated_at` read every `checkEvery` and sent to
+   core, which finds a write or a delete by someone else.
+4. A target that wants a credential has that read first, so a value that someone else set is not
+   replaced. Then the worker asks core for the credential with that same time, sets the secret,
+   reads the secret's new `updated_at` and records the write. The first set has nothing to
+   compare: adding a target lets the rotator replace what the secret held.
+5. With no usable credential the target keeps what it holds, and the worker asks again when one
+   recovers, within `noneMin` and `noneMax`. A refusal by GitHub goes to core as the target's
+   last error and waits `retryAfter`; a target that the App is not installed on, or whose
+   repository is gone, is broken.
+
+A worker that stops between the write and its record leaves the credential pending at core, and
+the next claim writes it again. It never logs a value. The counter `fleet.github.secret.sets` has
+the attribute `outcome` (`set`, `none-usable`, `failed`).
+
+### Runs that failed on a usage limit
+
+For a target that was set and names its `workflows`, each step also does this (`runs.go`, #8013):
+
+1. Before it looks at the secret, it lists each workflow's newest failed runs and reads the errors
+   of each attempt it has not read yet. An error that ends with Claude Code's limit text, alone on
+   its line or after a colon ("You've hit your 5-hour limit · resets 8:20pm (UTC)"), is a limit; its
+   reset is read by `claudecreds.ResetFromText`, else it is `defaultCooldown` after the job. The
+   workflow has to report that text as an error (`::error::`), or the worker sees a plain failure.
+   Attempts older than `lookBack` are left out, and so is a run of a fork's code, which gets no
+   secret and could report any error it likes.
+2. It tells core, which cools the credential that the job read. The target then wants another one,
+   which the same step sets.
+3. After that it asks core which runs to re-run. Core lets each go once, when the target holds a
+   usable credential, and the worker re-runs its failed jobs, unless the run was re-run already. When
+   GitHub does not answer or fails (`ghsecrets.Final` is false), it hands the attempt back to core
+   (`unsent`), which lets it go again at a later step. When GitHub refuses the re-run, or the run is
+   gone, that is the end of it (`refused`).
+4. It looks at each re-run until it ended, and tells core what it came to: `passed`, `failed` (for
+   another reason), `limited` (step 2 again), `superseded` or `refused`.
+
+A list or a read of a run that fails is logged and tried again at the next step; none of this stops
+the secret from being set. The counter `fleet.github.runs` has the attribute `event`: `limited`,
+`rerun`, a re-run's outcome, or `unsent`.
 
 ## Package `ghwebhook`
 
@@ -221,7 +292,7 @@ at `/github/webhook`. Pomerium sends the public
 | No `X-Hub-Signature-256: sha256=<64 hex>` | 401; the body is not read |
 | A body over 1 MiB | 413 |
 | A signature that is not the HMAC-SHA256 of the raw body with the secret (compared in constant time, [GitHub's page](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries)) | 401; the body is not parsed |
-| `X-GitHub-Event` `installation` or `installation_repositories` | 204, after one log line and one count |
+| `X-GitHub-Event` `installation` or `installation_repositories` | 204, after one log line, one count and `Options.Installation`; 503 when that fails |
 | Any other event | 204; the body is not parsed |
 | No `X-GitHub-Event` | 204; the body is not parsed; one debug log line with the delivery id |
 | One of the two events with a body that is not JSON | 400 |
@@ -231,8 +302,15 @@ id, the installation id and, for `installation`, the account id and the count of
 repositories; for `installation_repositories`, the repository selection and the counts
 and ids of the repositories added and removed. It holds no name, login or secret. The
 counter `fleet.github.webhook.installation_events` has the attributes `event` and
-`action`. Marking a `github_secret` target broken when the App loses its repository or
-organisation is #8011's work, with its targets table.
+`action`.
+
+`Options.Installation` is told of each account or repository that the App lost (an installation
+`deleted` or `suspend`, a repository removed) or gained (`created`, `unsuspend`,
+`new_permissions_accepted`, a repository added). The server passes it to core
+(`Registry.Installation`), which marks the account's or the repositories' targets broken, or
+clears that mark. The names go there only, never to the log. GitHub does not send a failed
+delivery again by itself, but a lost target also breaks at the worker's next token. An
+installation on selected repositories (`repository_selection`) gains only those the event lists.
 
 ## Binary
 
@@ -288,17 +366,12 @@ core's (#7990).
 | `-max-text` | `FLEETCHAT_MAX_TEXT` | `5242880` (5 MiB) |
 | `-page-size` | `FLEETCHAT_PAGE_SIZE` | `50` |
 | `-max-page-size` | `FLEETCHAT_MAX_PAGE_SIZE` | `200` |
-| `-github-app-id` | `FLEETCHAT_GITHUB_APP_ID` | none: the App's id (5941183 for "ScadBuddy Fleet") |
-| `-github-installation-id` | `FLEETCHAT_GITHUB_INSTALLATION_ID` | none: the installation's id (186236249 on eh-homelab) |
-| `-github-app-key-file` | `FLEETCHAT_GITHUB_APP_KEY_FILE` | none: the App's private key (PEM). Unset, the secret writer is off |
 | `-github-webhook-secret-file` | `FLEETCHAT_GITHUB_WEBHOOK_SECRET_FILE` | none: the webhook secret. Unset, `/github/webhook` is not served |
 
-Exactly one of the three credential settings is required. The App key file, the App id and
-the installation id go together, or none is given; the webhook secret file needs none of
-them. Both files are read once, at start, with the space around them trimmed; an empty or
-unreadable file, or a key that is not RSA PEM, stops the start. The start logs one
-"github app" line that says which parts are on, with the two ids, never a file's
-content. An exchanged credential is
+Exactly one of the three credential settings is required. The chat server refuses the App's key,
+id and installation id, which are the secret worker's. The webhook secret file is read once, at
+start, with the space around it trimmed; an empty or unreadable file stops the start. The start
+logs one "github app" line that says whether the webhook is served, never a file's content. An exchanged credential is
 renewed in the process (`NewExchange`); a fixed one lasts 15 minutes unless something
 rewrites the file. A flag wins over its variable, which wins over the default. A bad
 value, from either, stops the start. `--help` and `-version` need no core URL.
@@ -314,6 +387,28 @@ Core measures a text decoded and refuses one over its own 5 MiB limit with a 422
 the limit, so a `-max-text` above 5 MiB does not let longer texts through. Core caps a send's
 body at six times that limit plus 1 MiB, room for every byte of a text at the limit as a
 6-byte JSON escape (`\u0001`), so a text within the limit is never a 413.
+
+## The secret worker
+
+With `-rotator-token-file` or `-rotator-credential-file` the binary is the GitHub secret worker
+(`ghrotate`) and not the chat server. The two are never one process: anything on the LAN may call
+the chat server, and the worker holds the App's key and gets pool credentials. The worker serves
+`/healthz` alone, so nothing can ask it for a value. It refuses the chat server's credential
+settings and the webhook secret.
+
+| Flag | Environment | Default |
+|---|---|---|
+| `-listen` | `FLEETCHAT_LISTEN` | `:8080` (`/healthz`) |
+| `-core-url` | `FLEETCHAT_CORE_URL` | required |
+| `-rotator-token-file` | `FLEETCHAT_ROTATOR_TOKEN_FILE` | a projected ServiceAccount token, exchanged for the `fleet-rotator` credential |
+| `-rotator-credential-file` | `FLEETCHAT_ROTATOR_CREDENTIAL_FILE` | a fixed `fleet-rotator` credential, read again at every request and never renewed (tests, local runs) |
+| `-github-app-id` | `FLEETCHAT_GITHUB_APP_ID` | required: the App's id (5941183 for "ScadBuddy Fleet") |
+| `-github-installation-id` | `FLEETCHAT_GITHUB_INSTALLATION_ID` | required: the installation's id (186236249 on eh-homelab) |
+| `-github-app-key-file` | `FLEETCHAT_GITHUB_APP_KEY_FILE` | required: the App's private key (PEM), read once, at start |
+| `-github-api-url` | `FLEETCHAT_GITHUB_API_URL` | `https://api.github.com` (another one is for tests) |
+
+There is no bootstrap setting: a `fleet-rotator` bootstrap proof names a machine, and core refuses
+the GitHub targets to a credential that names one.
 
 ## Deploying
 
@@ -343,16 +438,27 @@ and keeps it otherwise. The deploy needs:
   `SCADBUDDY_CORE_FLEET_URL` names this server (core's README); the NetworkPolicy already admits
   ScadBuddy's pods.
 - A NetworkPolicy that admits, on 8080, ScadBuddy's pods and that Gateway's proxy pods (apart
-  from the webhook's signature check, the server has no auth of its own), and lets the pod reach only DNS and core (and
-  api.github.com once the secret writer is on). The SSO host's Pomerium proxy reaches it
+  from the webhook's signature check, the server has no auth of its own), and lets the pod reach only DNS and core.
+  The SSO host's Pomerium proxy reaches it
   for `/github/webhook` only (eh-homelab/clusters#4432).
-- For the GitHub App: the webhook secret from 1Password `homelab - prod` /
-  `scadbuddy-fleet-github-webhook` as `FLEETCHAT_GITHUB_WEBHOOK_SECRET_FILE`, and, for the
-  writer, the key from `scadbuddy-fleet-github-app` as `FLEETCHAT_GITHUB_APP_KEY_FILE`
-  with its `app-id` and `installation-id` (#8014).
+- For the GitHub App's webhook: its secret from 1Password `homelab - prod` /
+  `scadbuddy-fleet-github-webhook` as `FLEETCHAT_GITHUB_WEBHOOK_SECRET_FILE`.
 - Replicas: any number. The server keeps no MCP session (`/mcp` is stateless, #8714),
   so the Service needs no `sessionAffinity` and the route no hash. Each replica holds
   one change-stream connection to core and exchanges its own credential.
+
+The secret worker is not deployed yet (#8014). It needs a Deployment of its own from the same image:
+
+- The ServiceAccount `scadbuddy-fleet-rotator`, which the API maps to caller `fleet-rotator`, and
+  its projected token (audience `scadbuddy`) as `FLEETCHAT_ROTATOR_TOKEN_FILE`.
+- The App's key from 1Password `homelab - prod` / `scadbuddy-fleet-github-app` as
+  `FLEETCHAT_GITHUB_APP_KEY_FILE`, with its `app-id` and `installation-id`.
+- A NetworkPolicy with no ingress but the kubelet's probe, and egress to DNS, core and
+  api.github.com only.
+- `fleet-logins` in core's `SCADBUDDY_CORE_AREAS`.
+
+Any number of replicas is safe, and one is enough. Nothing is written until a person adds a target
+and turns it on.
 
 ## Commands
 

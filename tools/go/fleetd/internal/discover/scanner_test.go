@@ -48,6 +48,56 @@ func TestTheScansBetweenFullScansReadTheLiveOnes(t *testing.T) {
 	}
 }
 
+// A session that was live at the last scan and has ended is read at the next one, not at the next
+// full scan: its files as it left them, and its row when it began after the last full scan. One
+// that left no transcript has no row.
+func TestASessionThatJustEndedIsReadAtTheNextScan(t *testing.T) {
+	cfg := t.TempDir()
+	proc := t.TempDir()
+	run := func(pid int, id string) func() {
+		p := filepath.Join(cfg, "sessions", fmt.Sprintf("%d.json", pid))
+		write(t, filepath.Join(proc, fmt.Sprint(pid), "stat"), fakeStat(pid, "5000"))
+		write(t, p, fmt.Sprintf(`{"pid":%d,"sessionId":"%s","cwd":"/work","procStart":"5000"}`, pid, id))
+		return func() {
+			if err := os.Remove(p); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	transcript := func(id string) string { return filepath.Join(cfg, "projects", "-work", id+".jsonl") }
+	line := `{"cwd":"/work"}` + "\n"
+	for _, id := range []string{sessionLive, sessionEnded} {
+		write(t, transcript(id), line)
+	}
+	s := NewScanner(Options{ConfigDirs: []string{cfg}, ProcRoot: proc, GitTimeout: time.Second,
+		TmpRoot: filepath.Join(cfg, "no-tmp"), FullEvery: time.Hour})
+	at := time.Unix(1_800_000_000, 0)
+	s.now = func() time.Time { return at }
+	first := s.Scan(context.Background())
+	kept := slices.Clone(first.Files)
+
+	ends := []func(){run(100, sessionLive), run(101, sessionNext), run(102, sessionDead)}
+	write(t, transcript(sessionNext), line)
+	s.Scan(context.Background())
+	write(t, transcript(sessionLive), line+line)
+	for _, end := range ends {
+		end()
+	}
+	got := s.Scan(context.Background())
+	if p := strings.Join(paths(got.Files), ","); p != "aaaaaaaa:transcript.jsonl,cccccccc:transcript.jsonl,dddddddd:transcript.jsonl" {
+		t.Fatalf("files %v", p)
+	}
+	if f := got.Files[0]; f.Live || f.Size != int64(2*len(line)) {
+		t.Fatalf("the ended session's transcript is %+v", f)
+	}
+	if len(got.Rows) != 3 || got.Rows[2].SessionID != sessionNext || got.Rows[2].Live || got.Rows[2].Cwd != "/work" {
+		t.Fatalf("rows %+v", got.Rows)
+	}
+	if !slices.EqualFunc(first.Files, kept, func(a, b File) bool { return a.Path == b.Path && a.Size == b.Size && a.SessionID == b.SessionID }) {
+		t.Fatal("an earlier result changed")
+	}
+}
+
 // A paste that several sessions used is listed once, under the first session the history
 // names that has a row, and stays there as the history grows (#8730).
 func TestAPasteSeveralSessionsUsedIsListedOnce(t *testing.T) {

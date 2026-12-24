@@ -164,6 +164,17 @@ class LocalContentBackend:
         for start in range(0, len(data), _CHUNK):
             yield data[start : start + _CHUNK]
 
+    async def download_range(self, backend_id: str, start: int, length: int) -> bytes:
+        def read() -> bytes:
+            with self._path(backend_id).open("rb") as file:
+                file.seek(start)
+                return file.read(length)
+
+        try:
+            return await asyncio.to_thread(read)
+        except FileNotFoundError:
+            raise BlobMissingError(backend_id) from None
+
     async def exists(self, backend_id: str) -> bool:
         return await asyncio.to_thread(self._path(backend_id).is_file)
 

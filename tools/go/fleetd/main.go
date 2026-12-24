@@ -51,6 +51,8 @@ const (
 	gitTimeout            = 5 * time.Second
 	// settle lets a burst of file changes end before the scan they start.
 	settle = 250 * time.Millisecond
+	// backlogTurn is how long loop's idle work goes on after a scan though a change waits.
+	backlogTurn = 2 * time.Second
 )
 
 // stringList is a flag that may be repeated.
@@ -89,6 +91,8 @@ type config struct {
 	Pprof string
 	// Sessions are the session ids archive and unarchive take.
 	Sessions []string
+	// Shell is the id of the recorded shell that the command shell runs (#11495).
+	Shell string
 	// Wait is how long archive waits for `fleetd run` to send the sessions' files.
 	Wait time.Duration
 }
@@ -134,6 +138,7 @@ const usage = `fleetd keeps ScadBuddy's fleet session registry up to date for th
   fleetd scan [--config-dir <dir>]...
   fleetd archive [--api <url>] [--token-file <file>] [--wait 2m] <session-id>...
   fleetd unarchive [--api <url>] [--token-file <file>] <session-id>...
+  fleetd shell [--api <url>] [--token-file <file>] <shell-id>
   fleetd version
 
 run sends the machine and its live sessions every --interval and on each change in
@@ -151,7 +156,8 @@ core. On a rate limit of a config dir's leased login, it moves the dir to the po
 login, unless --no-rotate is given.
 run also runs the tmux commands a person asks for on the Fleet page (a new Claude Code session
 in tmux, or text typed into a session's tmux pane), opens the live terminals a person opens
-there (a tmux client of a viewer session that holds only the session's window), and types
+there (a tmux client of a viewer session that holds only the session's window), starts the
+recorded shells a person opens there (a tmux session that runs fleetd shell), and types
 /remote-control into a rotated dir's tmux sessions while core's settings allow it, unless
 --no-tmux is given.
 scan prints what run would send, as JSON, and sends nothing.
@@ -160,6 +166,8 @@ prints, and unarchive clears it, as a session that runs again does. A session th
 not archived. run sends an archived session's unsent files before the other ended sessions', and
 archive waits up to --wait for that and says which files are still on this machine only. The mark
 is ScadBuddy's own: it does not archive the session on claude.ai or in the Claude app.
+shell is what run starts in tmux for a shell that a person opened on the Fleet page. It runs that
+shell once, and streams its recording to ScadBuddy; it is not for typing by hand.
 `
 
 func newFlagSet(cmd string, cfg *config, dirs *stringList) *flag.FlagSet {
@@ -187,7 +195,7 @@ func newFlagSet(cmd string, cfg *config, dirs *stringList) *flag.FlagSet {
 		set.BoolVar(&cfg.NoUpdate, "no-update", false, "never replace this binary with a new release")
 		set.StringVar(&cfg.StateDir, "state-dir", defaultStateDir(), "where the rotator keeps its leases and the leases to release, and the uploads the stats of the files already uploaded (default $XDG_STATE_HOME/fleetd, else ~/.local/state/fleetd)")
 		set.BoolVar(&cfg.NoRotate, "no-rotate", false, "never lease a login or write .credentials.json or .claude.json; events are still sent")
-		set.BoolVar(&cfg.NoTmux, "no-tmux", false, "type nothing into tmux: no /remote-control after a rotation, and refuse every spawn, send and live terminal a person asks for")
+		set.BoolVar(&cfg.NoTmux, "no-tmux", false, "type nothing into tmux: no /remote-control after a rotation, and refuse every spawn, send, adopt, live terminal and shell a person asks for")
 		set.StringVar(&cfg.Pprof, "pprof", os.Getenv("FLEETD_PPROF"), "serve Go's pprof profiles at this loopback address, like 127.0.0.1:6061; off when empty (default $FLEETD_PPROF)")
 	}
 	return set
@@ -196,7 +204,7 @@ func newFlagSet(cmd string, cfg *config, dirs *stringList) *flag.FlagSet {
 func parse(args []string, stderr io.Writer) (config, error) {
 	var cfg config
 	if len(args) == 0 {
-		return cfg, errors.New("no command: run, scan, archive, unarchive or version")
+		return cfg, errors.New("no command: run, scan, archive, unarchive, shell or version")
 	}
 	cfg.Command = args[0]
 	switch cfg.Command {
@@ -205,9 +213,9 @@ func parse(args []string, stderr io.Writer) (config, error) {
 		return cfg, flag.ErrHelp
 	case "version":
 		return cfg, nil
-	case "run", "scan", "archive", "unarchive":
+	case "run", "scan", "archive", "unarchive", "shell":
 	default:
-		return cfg, fmt.Errorf("unknown command %q: run, scan, archive, unarchive or version", cfg.Command)
+		return cfg, fmt.Errorf("unknown command %q: run, scan, archive, unarchive, shell or version", cfg.Command)
 	}
 	var dirs stringList
 	set := newFlagSet(cfg.Command, &cfg, &dirs)
@@ -217,6 +225,9 @@ func parse(args []string, stderr io.Writer) (config, error) {
 	}
 	if cfg.Command == "archive" || cfg.Command == "unarchive" {
 		return cfg, checkArchive(&cfg, set.Args())
+	}
+	if cfg.Command == "shell" {
+		return cfg, checkShell(&cfg, set.Args())
 	}
 	if set.NArg() > 0 {
 		return cfg, fmt.Errorf("unexpected argument %q", set.Arg(0))
@@ -371,6 +382,8 @@ func realMain(args []string, stdout, stderr io.Writer) int {
 		return 0
 	case "archive", "unarchive":
 		return archive(cfg, stdout, stderr)
+	case "shell":
+		return recordShell(cfg, stderr)
 	}
 	return run(cfg, stderr)
 }
@@ -434,7 +447,8 @@ func run(cfg config, stderr io.Writer) int {
 	// A session's files wait until core took its row (rep.Sent), so the first backfill sends
 	// no begin that core answers 404 unknown-session.
 	up := upload.New(client, m.ID, upload.Options{Rate: cfg.BackfillRate, CommitsPerMinute: cfg.BackfillCommits,
-		DoneFile: filepath.Join(cfg.StateDir, "uploads-done.json"), Known: rep.Sent, Rescan: scanner.FullNext})
+		DoneFile: filepath.Join(cfg.StateDir, "uploads-done.json"), Known: rep.Sent, Rescan: scanner.FullNext,
+		Wrote: tel.uploaded, Stands: tel.uploadsStand})
 	// The rotator runs beside the scan, so a rotation that waits on Claude Code's locks never
 	// holds up the registry. It gets each scan's rows, the newest only.
 	rows := make(chan []discover.Row, 1)
@@ -463,7 +477,8 @@ func run(cfg config, stderr io.Writer) int {
 			return
 		case <-firstScan:
 		}
-		terminal.Run(ctx, terminal.Options{Dial: client.Dial, MachineID: m.ID, Tmux: tmux.Exec{}, Rows: live, Off: cfg.NoTmux})
+		terminal.Run(ctx, terminal.Options{Dial: client.Dial, MachineID: m.ID, Tmux: tmux.Exec{}, Rows: live, Off: cfg.NoTmux,
+			Home: homeDir(), ShellCommand: shellCommand(cfg)})
 	}()
 	var rotating sync.WaitGroup
 	rot, settings := startRotator(ctx, opts, client.Settings, rows, cfg.Interval, &rotating)
@@ -479,21 +494,28 @@ func run(cfg config, stderr io.Writer) int {
 		}
 	}()
 	slog.Info("fleetd: started", "config_dirs", len(cfg.ConfigDirs), "version", m.ServiceVersion)
+	first := true
 	scan := func() {
 		if w != nil {
 			w.Ensure()
 		}
 		tel.scan(ctx, func(ctx context.Context) (report.Result, error) {
 			found := scanner.Scan(ctx)
-			err := rep.Report(ctx, found.Rows)
-			latest(scans, found)
-			var live []discover.Row
+			if first {
+				first = false
+				rep.NewestFirst(lastWrites(found.Files))
+			}
+			// Before the report, which can take minutes after a restart: a person's command must not
+			// wait for it, or fail on rows from before.
+			live := []discover.Row{}
 			for _, r := range found.Rows {
 				if r.Live {
 					live = append(live, r)
 				}
 			}
 			liveRows.Store(&live)
+			err := rep.Report(ctx, found.Rows)
+			latest(scans, found)
 			firstScanOnce.Do(func() { close(firstScan) })
 			if rot != nil {
 				// The rotator tails live transcripts only. The only sender: drop the rows
@@ -507,7 +529,14 @@ func run(cfg config, stderr io.Writer) int {
 			return rep.Last, err
 		})
 	}
-	loop(ctx, cfg.Interval, changes, scan)
+	// After a restart core gets every ended session's row again, thousands on some machines.
+	// They go between the scans, so a scan's news waits for backlogTurn of them at most.
+	backlog := func(due func() bool) {
+		if rep.Waiting() {
+			tel.backlog(ctx, func(ctx context.Context) (int, int) { return rep.Backlog(ctx, due) })
+		}
+	}
+	loop(ctx, cfg.Interval, changes, scan, backlog)
 	cancel()
 	rotating.Wait()
 	terminals.Wait()
@@ -584,7 +613,7 @@ func tmuxHooks(cfg config, client *registry.Client, machine string, rows func() 
 	func(context.Context, int) string, func(context.Context, int64)) {
 	var control func(context.Context, int) string
 	if cfg.NoTmux {
-		slog.Info("fleetd: tmux is off (--no-tmux): no /remote-control after a rotation, and every spawn, send and live terminal fails")
+		slog.Info("fleetd: tmux is off (--no-tmux): no /remote-control after a rotation, and every spawn, send, adopt and live terminal fails")
 	} else {
 		control = func(ctx context.Context, pid int) string {
 			return tmux.RemoteControl(ctx, tmux.Exec{}, "/proc", pid)
@@ -651,12 +680,34 @@ func latest[T any](ch chan T, v T) {
 	}
 }
 
+// lastWrites is when each session's transcript was last written.
+func lastWrites(files []discover.File) map[string]time.Time {
+	out := map[string]time.Time{}
+	for _, f := range files {
+		if f.Path == "transcript.jsonl" {
+			out[f.SessionID] = f.ModTime
+		}
+	}
+	return out
+}
+
 // loop calls scan at once, then every interval and shortly after each change, until ctx
-// ends.
-func loop(ctx context.Context, interval time.Duration, changes <-chan struct{}, scan func()) {
+// ends. After each scan it calls idle, which works until due says that the next scan is: the
+// interval ended, or a change came and idle has had backlogTurn, so that a machine that never
+// rests still gets its idle work done.
+func loop(ctx context.Context, interval time.Duration, changes <-chan struct{}, scan func(),
+	idle func(due func() bool)) {
 	tick := time.NewTicker(interval)
 	defer tick.Stop()
-	scan()
+	run := func() {
+		began := time.Now()
+		scan()
+		scanned := time.Now()
+		idle(func() bool {
+			return time.Since(scanned) >= backlogTurn && (len(changes) > 0 || time.Since(began) >= interval)
+		})
+	}
+	run()
 	for {
 		select {
 		case <-ctx.Done():
@@ -675,7 +726,7 @@ func loop(ctx context.Context, interval time.Duration, changes <-chan struct{}, 
 			}
 			tick.Reset(interval)
 		}
-		scan()
+		run()
 	}
 }
 

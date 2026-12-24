@@ -1400,6 +1400,7 @@ export const settings: Settings = {
   fleet_tmux_spawn: false,
   fleet_tmux_send: false,
   fleet_tmux_terminal: false,
+  fleet_tmux_shell: false,
   fleet_tmux_any_person: false,
   has_google_fonts_api_key: false,
   has_store_s3_secret_access_key: false,

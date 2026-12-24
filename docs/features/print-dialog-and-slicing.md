@@ -20,6 +20,19 @@ native Rust slicer (`slicer_backend=native`) or by Bambuddy. See
 key goes through the one generic `process_overrides`, never a per-key field (root
 [`CLAUDE.md` "PR conventions"](../../CLAUDE.md#pr-conventions)).
 
+The presets are the chosen printer's: `bambuddy/resolver.py` `PRINTER_MODELS` names the
+models whose presets it chooses, `resolver_model` maps a printer's reported model to one of
+them, and `tiers_for` gives the model's process names. A spool or filament type takes its own
+preset for exactly that model and nozzle size, else Bambu's preset by the filament's name,
+else Bambu's Generic one for the material with a warning. `ChoicesView.printer_model` names
+the model the dialog's lists are for, and the dialog sends it with the reads that name no
+printer (`/print/process-values`, `/print/filament-profiles/preview`). A model of
+`ONE_EXTRUDER_MODELS` states one `nozzle_volume_type` in the 3MF and shows one flow in the
+dialog, and its 3MF offers the slicer one extruder, with no nozzle plan. A model of
+`print_run.NO_START` slices and quotes, but a run of it, over the LAN or through Bambuddy, is
+refused before it is recorded, and the check says so in `PrintCheck.start_refusal`, apart
+from `errors`, so the background slice still runs.
+
 The dialog holds one source at a time (`frontend/src/components/PrintPicker.tsx`
 `PrintPicker` mounts `PrintPickerFor` by the source's key), and a request settles for its
 own source before it is sent (`frontend/src/lib/useDebounced.ts` `useDebouncedFor`, used by

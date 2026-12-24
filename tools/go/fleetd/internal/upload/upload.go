@@ -1,20 +1,22 @@
 // Package upload sends each session's transcripts and files to core's blob store (#8612;
 // tools/go/core/README.md "A session's files"). It reads where each upload stands from core
-// at its first pass, so a restart resumes from core's offsets, and again after core answers
-// offset-mismatch or chunk-differs, and sends only what core
+// at its first pass, so a restart resumes from core's offsets, and a session's again after core
+// answers offset-mismatch or chunk-differs for one of its files, and sends only what core
 // lacks: a transcript's bytes past core's offset, in chunks that end on a line, and a whole
 // file when its bytes differ from core's. A transcript that shrank, or whose bytes under
 // core's last chunk changed, starts a new generation at offset 0. Live sessions go first and
-// are not capped; the backfill of ended sessions waits for Options.Rate and
-// Options.CommitsPerMinute, and gives way to core when it answers slowly or is overloaded
-// (answered, #9108). Each write is retried on a transient failure and is idempotent in core,
+// are not capped, and so do the files a session wrote just before it ended (recentFor); the
+// backfill of the other ended sessions waits for Options.Rate and Options.CommitsPerMinute, gives
+// way to core when it answers slowly or is overloaded (answered, #9108), and to what a newer scan
+// lists of the first ones (newer). Each write is retried on a transient failure and is idempotent in core,
 // so sending again is safe. Files all in core are kept across a restart in Options.DoneFile,
 // and what the uploader keeps of a file or session no longer listed is dropped (#8730). A
 // session waits until core has its row (Options.Known), and a live file core refused for good
 // waits until it changes. An ended session whose uploads core's retention deleted is not sent
 // again (swept.go, #9617). A session core asks the files of, for a person who archived or refreshed
-// it, goes right after the live ones, as they go (asked.go, #11410). Uploads are off by default: Enabled reads core's setting at start, and Run stops for the run
-// at core's 409 uploads-off.
+// it, goes before them once a scan can answer for it, with no limit either (asked.go, #11410).
+// Uploads are off by default:
+// Enabled reads core's setting at start, and Run stops for the run at core's 409 uploads-off.
 package upload
 
 import (
@@ -27,9 +29,11 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"syscall"
 	"time"
 
@@ -39,7 +43,7 @@ import (
 
 // API is core's session files routes and the blob store's presigned PUT.
 type API interface {
-	Files(ctx context.Context, machineID string, after int64, limit int) ([]registry.FileState, bool, error)
+	Files(ctx context.Context, machineID, sessionID string, after int64, limit int) ([]registry.FileState, bool, error)
 	BeginUpload(ctx context.Context, machineID, sessionID string, b registry.Begin) (registry.Began, error)
 	PutBytes(ctx context.Context, up registry.Upload, body []byte) error
 	CommitUpload(ctx context.Context, machineID, sessionID string, c registry.Commit) (registry.FileState, error)
@@ -53,18 +57,23 @@ const (
 	// DefaultIdle is how long an ended transcript stays unchanged before its last line is
 	// sent without a newline.
 	DefaultIdle = 10 * time.Minute
-	// DefaultBackfillTurn is how long one pass backfills ended sessions before it ends, so
-	// the next pass sends the live sessions' new bytes first.
+	// DefaultBackfillTurn is how long one pass backfills ended sessions before it ends, from
+	// when it reaches them. The time a newer scan's files take in between is not counted (newer).
 	DefaultBackfillTurn = time.Minute
-	// unknownWait is how long a session core has no row of is left alone: its row is sent a
-	// few at a time (report.DefaultEndedPerScan).
+	// unknownWait is how long a session core has no row of is left alone: after a restart its row
+	// is sent a few at a time (report.Reporter.Backlog).
 	unknownWait = time.Minute
 	// refusedWait is how long an ended file core refused for good (a 4xx) is left alone, so
 	// it is not retried and logged at every pass.
 	refusedWait = 10 * time.Minute
+	// recentFor is how long after its last change an ended session's file still goes with the live
+	// ones: a session shorter than a pass's backfill has ended before the uploader sees it live.
+	recentFor = 10 * time.Minute
+	// newsEvery is how often a wait of the backfill looks for a newer scan.
+	newsEvery = 2 * time.Second
 	// attempts is how many times one write is tried on a transient failure.
 	attempts = 4
-	pageSize = 500
+	pageSize = 1000 // core's most
 	// DefaultCommitsPerMinute caps the ended sessions' commits.
 	DefaultCommitsPerMinute = 12
 	// slowAnswer is how long one of core's answers takes before the backfill gives way to
@@ -106,6 +115,12 @@ type Options struct {
 	// Rescan is called when core asks for a session's files (asked.go): it makes the next scan
 	// read the ended sessions too. Nil waits for the scan that does.
 	Rescan func()
+	// Wrote, when set, is called at the end of each upload of a transcript's chunk or a file,
+	// tried again included, with its bytes and whether core has it now (standing.go).
+	Wrote func(live bool, bytes int64, ok bool)
+	// Stands, when set, is called at the end of each pass that read core's states, with where the
+	// live sessions' files and the ended ones' stand (standing.go).
+	Stands func(live, ended Standing)
 }
 
 type stamp struct {
@@ -121,6 +136,10 @@ type Uploader struct {
 	o       Options
 	loaded  bool
 	states  map[string]coreState
+	// stale is each session whose states in core are to be read again (reload): core said that
+	// one is not what states has, or a person asks for the session's files. None of its files is
+	// sent meanwhile.
+	stale map[string]bool
 	// done is each file's stat when all of it was in core: an unchanged file is not read.
 	done map[string]stamp
 	// unknown is when core last answered unknown-session for a session.
@@ -144,6 +163,20 @@ type Uploader struct {
 	// fullAt and unsendable are the last scan's Result.FullAt and Result.Unsendable.
 	fullAt     time.Time
 	unsendable map[string]int
+	// next takes the newest scan when one is there and never waits: Run's scans during a pass.
+	// Nil has none.
+	next func() (discover.Result, bool)
+	// ahead is a scan next gave that no pass has taken yet (peek).
+	ahead *discover.Result
+	// The pass's own: files is what it lists, of the newest scan it took (list, newer); an ended
+	// session's file that changed after recent goes with the live ones; turn is when its backfill
+	// ends; failed is the first failure of a live file, which the pass answers; stopped is what
+	// ends the pass from within a wait of the backfill; sending is the key of the backfill's file
+	// that is under way, which newer leaves to the next pass.
+	files           []discover.File
+	sending         string
+	recent, turn    time.Time
+	failed, stopped error
 	// calm is when the backfill may write to core again after a slow or overloaded answer
 	// (see answered); overload is the pause after the last 5xx or 429 in a row.
 	calm     time.Time
@@ -170,7 +203,7 @@ func New(api API, machine string, o Options) *Uploader {
 	if o.BackfillTurn <= 0 {
 		o.BackfillTurn = DefaultBackfillTurn
 	}
-	return &Uploader{api: api, machine: machine, o: o, states: map[string]coreState{},
+	return &Uploader{api: api, machine: machine, o: o, states: map[string]coreState{}, stale: map[string]bool{},
 		done: map[string]stamp{}, unknown: map[string]time.Time{}, refused: map[string]time.Time{},
 		refusedLive: map[string]stamp{}, held: map[string]bool{}, now: time.Now, sleep: sleepCtx, sent: func(discover.File) {}}
 }
@@ -187,6 +220,9 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 }
 
 func key(session, path string) string { return session + "\x00" + path }
+
+// sessionOf is the session of a key.
+func sessionOf(k string) string { id, _, _ := strings.Cut(k, "\x00"); return id }
 
 var (
 	// errAgain is a file to try at the next pass: core does not know its session yet, or its
@@ -258,19 +294,32 @@ func Enabled(ctx context.Context, read func(context.Context) (registry.Settings,
 // the run. A failed pass waits, from 5 s up to 5 minutes.
 func (u *Uploader) Run(ctx context.Context, scans <-chan discover.Result) {
 	defer u.save()
-	pause := time.Duration(0)
-	for {
-		var list []discover.File
+	u.next = func() (discover.Result, bool) {
 		select {
-		case <-ctx.Done():
-			return
 		case scan, ok := <-scans:
 			if !ok {
-				return
+				u.next = nil // closed: Run's own read ends the run
 			}
-			list, u.fullAt, u.unsendable = scan.Files, scan.FullAt, scan.Unsendable
+			return scan, ok
+		default:
+			return discover.Result{}, false
 		}
-		err := u.Pass(ctx, list)
+	}
+	pause := time.Duration(0)
+	for {
+		scan, ok := u.take()
+		if !ok {
+			select {
+			case <-ctx.Done():
+				return
+			case scan, ok = <-scans:
+				if !ok {
+					return
+				}
+			}
+		}
+		u.fullAt, u.unsendable = scan.FullAt, scan.Unsendable
+		err := u.Pass(ctx, scan.Files)
 		if u.dirty && u.now().Sub(u.lastSave) >= saveEvery {
 			u.save()
 		}
@@ -290,8 +339,8 @@ func (u *Uploader) Run(ctx context.Context, scans <-chan discover.Result) {
 	}
 }
 
-// Pass sends what core lacks of files, the live sessions' first, then those of the sessions
-// core asks for, and tells core where these stand (asked.go). It answers the first
+// Pass sends what core lacks of files, those of the sessions core asks for first once the scan can
+// answer for them, then the live sessions', and tells core where the asked ones stand (asked.go). It answers the first
 // failure of a live file, or of the pass itself, that is not one to try at the next pass; an
 // ended file's failure is logged only, so one bad old file never slows the live uploads. It
 // answers ErrUploadsOff at once. A refusal of the credential (see credential) ends the pass
@@ -302,107 +351,255 @@ func (u *Uploader) Pass(ctx context.Context, files []discover.File) error {
 			return fmt.Errorf("reading core's upload states: %w", err)
 		}
 	}
+	u.list(files) // readAsked looks here for the files of a new one
 	u.readSwept(ctx)
-	if u.readAsked(ctx) {
-		if err := u.load(ctx); err != nil {
-			return fmt.Errorf("reading core's upload states: %w", err)
+	u.readAsked(ctx)
+	if err := u.reload(ctx); err != nil {
+		return fmt.Errorf("reading core's upload states: %w", err)
+	}
+	u.list(files)
+	u.prune(u.files)
+	err := u.sendAll(ctx)
+	if ctx.Err() == nil && !errors.Is(err, ErrUploadsOff) {
+		u.answerAsked(ctx, u.files)
+		if u.o.Stands != nil {
+			u.o.Stands(u.standing(u.files))
 		}
 	}
-	files = append([]discover.File(nil), files...)
-	for i := range files {
-		files[i].SessionID = u.holder(files[i])
-	}
-	u.prune(files)
-	err := u.sendAll(ctx, files)
-	if ctx.Err() == nil && !errors.Is(err, ErrUploadsOff) {
-		u.answerAsked(ctx, files)
-	}
+	u.files = nil
 	return err
 }
 
+// list makes files the pass's, each under the session core holds it under.
+func (u *Uploader) list(files []discover.File) {
+	u.recent = u.now().Add(-recentFor)
+	u.files = append([]discover.File(nil), files...)
+	for i := range u.files {
+		u.files[i].SessionID = u.holder(u.files[i])
+	}
+}
+
 // sendAll is Pass's sends, in the order of rank.
-func (u *Uploader) sendAll(ctx context.Context, files []discover.File) error {
+func (u *Uploader) sendAll(ctx context.Context) error {
+	files := u.files // newer replaces u.files, and the backfill goes on with these
 	sort.SliceStable(files, func(i, j int) bool { return u.rank(files[i]) < u.rank(files[j]) })
-	var first error
-	deadline := u.now().Add(u.o.BackfillTurn)
+	u.failed, u.stopped = nil, nil
+	// The backfill's turn starts when the pass reaches it: the live uploads before it can take
+	// longer than the turn, and would leave a busy machine's ended sessions unsent for good.
+	u.turn = time.Time{}
+	if err := u.sendReady(ctx, files); err != nil {
+		return err
+	}
 	backfill := false
 	for _, f := range files {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		if f.Live {
+			// A person waits for an asked session's answer: the pass ends as soon as a scan
+			// can give it. The live files left are the next pass's.
+			u.readAsked(ctx)
+			if u.canAnswer() {
+				break
+			}
+		}
 		if !backfill && !u.first(f) {
 			// The asked sessions' files are behind it: core hears of them before the turn, and
 			// a push that waits for a newer scan leaves the turn to a next pass.
 			backfill = true
+			u.turn = u.now().Add(u.o.BackfillTurn)
 			if u.answerAsked(ctx, files) {
 				break
 			}
 		}
-		if !u.first(f) && (u.turnOver(deadline) || u.readAsked(ctx)) {
+		if !u.first(f) {
 			// The rest at the next pass, after the live sessions and the asked ones. No
 			// ended file is opened or read for a turn that is over.
-			break
+			if u.turnOver() || u.readAsked(ctx) {
+				break
+			}
+			u.news(ctx)
 		}
-		if at, ok := u.unknown[f.SessionID]; ok && u.now().Sub(at) < unknownWait {
-			continue
-		}
-		if !u.first(f) && u.swept[f.SessionID] {
-			continue // core's retention deleted its uploads (#9617)
-		}
-		if u.o.Known != nil && !u.held[f.SessionID] && !u.askedFor(f) && !u.o.Known(f.SessionID) {
-			continue // core has no row of it yet: the reporter sends it first
-		}
-		k := key(f.SessionID, f.Path)
-		if !f.Live {
-			// Its session ended: an ended file waits refusedWait, not until it changes.
-			delete(u.refusedLive, k)
-		}
-		if at, ok := u.refused[k]; ok && !f.Live && u.now().Sub(at) < refusedWait {
-			continue
-		}
-		var st stamp
-		var err error
-		if f.Transcript {
-			st, err = u.transcript(ctx, f, deadline)
-		} else {
-			st, err = u.file(ctx, f, deadline)
-		}
-		if errors.Is(err, ErrUploadsOff) {
-			return err
+		err := u.stopped
+		if err == nil {
+			err = u.one(ctx, f)
 		}
 		if errors.Is(err, errTurnOver) {
 			break // the turn ended, or core is slow or overloaded: the rest at a next pass
 		}
-		if err != nil && ctx.Err() != nil {
-			return ctx.Err() // shutdown cut the pass short: no warning for it
-		}
-		switch {
-		case err == nil:
-			delete(u.refused, k)
-		case refused(err) && f.Live:
-			// Read again only once it changes, so it is logged once per change.
-			u.refusedLive[k] = st
-		case refused(err):
-			u.refused[k] = u.now()
-		}
-		if err != nil && !errors.Is(err, errAgain) {
-			slog.Warn("fleetd: uploading a session file failed", "session", f.SessionID, "path", f.Path, "err", err)
-			if credentialErr(err) {
-				// Every other file of the pass sends the same credential: stop the pass, and
-				// answer the error, so Run waits before the next pass, live file or ended.
-				if first != nil {
-					return first
-				}
-				return err
-			}
-			// A live file core refused for good is logged, not the pass's error, so Run's
-			// pause does not grow for every other session.
-			if first == nil && f.Live && !refused(err) {
-				first = err
-			}
+		if err != nil {
+			return err
 		}
 	}
-	return first
+	if u.stopped != nil && !errors.Is(u.stopped, errTurnOver) {
+		return u.stopped
+	}
+	return u.failed
+}
+
+// sendReady sends the files of the asked sessions that the pass's scan can answer for, for
+// askedTurn at most, and answers for them.
+func (u *Uploader) sendReady(ctx context.Context, files []discover.File) error {
+	end := u.now().Add(askedTurn)
+	found := false
+	for _, f := range files {
+		if !u.ready(f) {
+			continue
+		}
+		found = true
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if !u.now().Before(end) {
+			return nil // the rest after the live files
+		}
+		if err := u.one(ctx, f); err != nil {
+			return err
+		}
+	}
+	if found {
+		u.answerAsked(ctx, files)
+	}
+	return nil
+}
+
+// peek keeps the newest scan in ahead, if one is there, until take has it.
+func (u *Uploader) peek() {
+	if u.next == nil {
+		return
+	}
+	if scan, ok := u.next(); ok {
+		u.ahead = &scan
+	}
+}
+
+// take is the newest scan no pass has had, if there is one.
+func (u *Uploader) take() (discover.Result, bool) {
+	u.peek()
+	if u.ahead == nil {
+		return discover.Result{}, false
+	}
+	scan := *u.ahead
+	u.ahead = nil
+	return scan, true
+}
+
+// news is newer, whose error ends the pass at the backfill's next file or write.
+func (u *Uploader) news(ctx context.Context) {
+	if u.stopped == nil {
+		u.stopped = u.newer(ctx)
+	}
+}
+
+// newer takes a scan that came during the backfill, if one did, and sends its files that go
+// first, so a live session's new lines, and those of a session that ended meanwhile, do not wait
+// for the turn to end. The turn is put off by the time that took. Its error ends the pass:
+// errTurnOver when the next pass has to read core's states again, or to wait after a live file's
+// failure.
+func (u *Uploader) newer(ctx context.Context) error {
+	if u.next == nil || u.failed != nil {
+		return nil
+	}
+	scan, ok := u.take()
+	if !ok {
+		return nil
+	}
+	start := u.now()
+	u.fullAt, u.unsendable = scan.FullAt, scan.Unsendable
+	u.list(scan.Files)
+	u.prune(u.files)
+	var first []discover.File
+	for _, f := range u.files {
+		if u.first(f) && key(f.SessionID, f.Path) != u.sending {
+			first = append(first, f)
+		}
+	}
+	sort.SliceStable(first, func(i, j int) bool { return u.rank(first[i]) < u.rank(first[j]) })
+	for _, f := range first {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if u.readAsked(ctx) || u.canAnswer() {
+			return errTurnOver // as in sendAll: a person waits
+		}
+		if err := u.one(ctx, f); err != nil {
+			return err
+		}
+	}
+	u.turn = u.turn.Add(u.now().Sub(start))
+	if u.failed != nil || len(u.stale) > 0 || u.answerAsked(ctx, u.files) {
+		return errTurnOver
+	}
+	return nil
+}
+
+// one sends what core lacks of f. It answers only an error that ends the pass: errTurnOver, for
+// an ended file whose write waits for a next pass, ErrUploadsOff, a refusal of the credential, or
+// ctx's. Another failure is logged, and a live file's is kept in failed.
+func (u *Uploader) one(ctx context.Context, f discover.File) error {
+	if at, ok := u.unknown[f.SessionID]; ok && u.now().Sub(at) < unknownWait {
+		return nil
+	}
+	if u.stale[f.SessionID] {
+		return nil // the next pass reads core's states of it first
+	}
+	if !f.Live && !u.askedFor(f) && u.swept[f.SessionID] {
+		return nil // core's retention deleted its uploads (#9617)
+	}
+	if u.o.Known != nil && !u.held[f.SessionID] && !u.askedFor(f) && !u.o.Known(f.SessionID) {
+		return nil // core has no row of it yet: the reporter sends it first
+	}
+	k := key(f.SessionID, f.Path)
+	if !f.Live {
+		// Its session ended: an ended file waits refusedWait, not until it changes.
+		delete(u.refusedLive, k)
+	}
+	if at, ok := u.refused[k]; ok && !f.Live && u.now().Sub(at) < refusedWait {
+		return nil
+	}
+	if !u.first(f) {
+		u.sending = k
+		defer func() { u.sending = "" }()
+	}
+	var st stamp
+	var err error
+	if f.Transcript {
+		st, err = u.transcript(ctx, f)
+	} else {
+		st, err = u.file(ctx, f)
+	}
+	if errors.Is(err, ErrUploadsOff) || errors.Is(err, errTurnOver) {
+		return err
+	}
+	if err != nil && ctx.Err() != nil {
+		return ctx.Err() // shutdown cut the pass short: no warning for it
+	}
+	switch {
+	case err == nil:
+		delete(u.refused, k)
+	case refused(err) && f.Live:
+		// Read again only once it changes, so it is logged once per change.
+		u.refusedLive[k] = st
+	case refused(err):
+		u.refused[k] = u.now()
+	}
+	if err != nil && !errors.Is(err, errAgain) {
+		slog.Warn("fleetd: uploading a session file failed", "session", f.SessionID, "path", f.Path, "err", err)
+		if credentialErr(err) {
+			// Every other file of the pass sends the same credential: stop the pass, and
+			// answer the error, so Run waits before the next pass, live file or ended.
+			if u.failed != nil {
+				return u.failed
+			}
+			return err
+		}
+		// A live file core refused for good is logged, not the pass's error, so Run's
+		// pause does not grow for every other session.
+		if u.failed == nil && f.Live && !refused(err) {
+			u.failed = err
+		}
+	}
+	return nil
 }
 
 // holder is the session f goes up under: the first of f.Sessions that core holds f under, so
@@ -416,27 +613,12 @@ func (u *Uploader) holder(f discover.File) string {
 	return f.SessionID
 }
 
+// load reads core's states of every file of the machine's sessions, once a run: on a machine with
+// tens of thousands of files that takes minutes.
 func (u *Uploader) load(ctx context.Context) error {
-	states := map[string]coreState{}
-	var after int64
-	for {
-		var list []registry.FileState
-		var more bool
-		err := u.retry(ctx, true, func() (err error) {
-			list, more, err = u.api.Files(ctx, u.machine, after, pageSize)
-			return err
-		})
-		if err != nil {
-			return err
-		}
-		for _, s := range list {
-			states[key(s.SessionID, s.Path)] = stateOf(s)
-			u.held[s.SessionID] = true
-			after = max(after, s.ID)
-		}
-		if !more || len(list) == 0 {
-			break
-		}
+	states, err := u.read(ctx, "")
+	if err != nil {
+		return err
 	}
 	u.states, u.loaded = states, true
 	if !u.seeded {
@@ -444,6 +626,53 @@ func (u *Uploader) load(ctx context.Context) error {
 		u.seed()
 	}
 	return nil
+}
+
+// reload reads core's states of the stale sessions' files again, and of no other's. A core from
+// before the filter lists every session's for each: its first list then serves them all.
+func (u *Uploader) reload(ctx context.Context) error {
+	for id := range u.stale {
+		states, err := u.read(ctx, id)
+		if err != nil {
+			return err
+		}
+		for k := range states {
+			if sessionOf(k) != id {
+				u.states = states
+				clear(u.stale)
+				return nil
+			}
+		}
+		maps.DeleteFunc(u.states, func(k string, _ coreState) bool { return sessionOf(k) == id })
+		maps.Copy(u.states, states)
+		delete(u.stale, id)
+	}
+	return nil
+}
+
+// read is core's states of the session's files, or of every session's when it is "".
+func (u *Uploader) read(ctx context.Context, session string) (map[string]coreState, error) {
+	states := map[string]coreState{}
+	var after int64
+	for {
+		var list []registry.FileState
+		var more bool
+		err := u.retry(ctx, true, func() (err error) {
+			list, more, err = u.api.Files(ctx, u.machine, session, after, pageSize)
+			return err
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, s := range list {
+			after = max(after, s.ID)
+			u.held[s.SessionID] = true
+			states[key(s.SessionID, s.Path)] = stateOf(s)
+		}
+		if !more || len(list) == 0 {
+			return states, nil
+		}
+	}
 }
 
 // prune drops what the uploader keeps of a file or a session that files no longer lists.
@@ -460,8 +689,10 @@ func (u *Uploader) prune(files []discover.File) {
 			u.dirty = true
 		}
 	}
+	// An asked session's stay: the scan can be from before it, and they were read just now.
+	asked := func(session string) bool { return u.asked[session] != nil }
 	for k := range u.states {
-		if !keys[k] {
+		if !keys[k] && !asked(sessionOf(k)) {
 			delete(u.states, k)
 		}
 	}
@@ -481,8 +712,13 @@ func (u *Uploader) prune(files []discover.File) {
 		}
 	}
 	for s := range u.held {
-		if !sessions[s] {
+		if !sessions[s] && !asked(s) {
 			delete(u.held, s)
+		}
+	}
+	for s := range u.stale {
+		if !sessions[s] && !asked(s) {
+			delete(u.stale, s)
 		}
 	}
 }
@@ -679,7 +915,7 @@ func readAt(h *os.File, off, n int64) ([]byte, error) {
 // transcript sends the bytes past core's offset. An ended one stops at the pass's backfill
 // deadline, between chunks; the next pass goes on from core's new offset. It also answers the
 // file's stat.
-func (u *Uploader) transcript(ctx context.Context, f discover.File, deadline time.Time) (stamp, error) {
+func (u *Uploader) transcript(ctx context.Context, f discover.File) (stamp, error) {
 	h, st, ok, err := u.open(f)
 	if !ok || err != nil {
 		return st, err
@@ -714,7 +950,7 @@ func (u *Uploader) transcript(ctx context.Context, f discover.File, deadline tim
 		case cut == 0:
 			return st, nil // a line not ended yet, sent once it is
 		}
-		if err := u.wait(ctx, f, deadline); err != nil {
+		if err := u.wait(ctx, f); err != nil {
 			return st, err // the rest at a next pass
 		}
 		if !told {
@@ -755,7 +991,7 @@ func lastNewline(b []byte) int {
 	return -1
 }
 
-func (u *Uploader) file(ctx context.Context, f discover.File, deadline time.Time) (stamp, error) {
+func (u *Uploader) file(ctx context.Context, f discover.File) (stamp, error) {
 	h, st, ok, err := u.open(f)
 	if !ok || err != nil {
 		return st, err
@@ -775,7 +1011,7 @@ func (u *Uploader) file(ctx context.Context, f discover.File, deadline time.Time
 		u.markDone(k, st)
 		return st, nil
 	}
-	if err := u.wait(ctx, f, deadline); err != nil {
+	if err := u.wait(ctx, f); err != nil {
 		return st, err
 	}
 	u.sent(f)
@@ -799,6 +1035,7 @@ func (u *Uploader) send(ctx context.Context, f discover.File, b registry.Begin, 
 	var out registry.FileState
 	ahead := u.first(f)
 	waited := ahead || u.o.Rate <= 0
+	recorded := false
 	err := u.retry(ctx, ahead, func() error {
 		start := u.now()
 		began, err := u.api.BeginUpload(ctx, u.machine, f.SessionID, b)
@@ -806,6 +1043,7 @@ func (u *Uploader) send(ctx context.Context, f discover.File, b registry.Begin, 
 		if err != nil {
 			return err
 		}
+		recorded = began.Recorded
 		if began.Recorded {
 			if began.File != nil {
 				out = *began.File
@@ -820,7 +1058,7 @@ func (u *Uploader) send(ctx context.Context, f discover.File, b registry.Begin, 
 		}
 		if !waited {
 			waited = true
-			if err := u.sleep(ctx, time.Duration(int64(len(body))*int64(time.Second)/u.o.Rate)); err != nil {
+			if err := u.pause(ctx, time.Duration(int64(len(body))*int64(time.Second)/u.o.Rate)); err != nil {
 				return err
 			}
 		}
@@ -829,8 +1067,10 @@ func (u *Uploader) send(ctx context.Context, f discover.File, b registry.Begin, 
 			return err
 		}
 		if !ahead {
+			// Waited once: a newer scan's live commits in the pause put nextCommit off again, and
+			// a session that keeps writing would hold this one back for good.
 			if wait := u.nextCommit.Sub(u.now()); wait > 0 {
-				if err := u.sleep(ctx, wait); err != nil {
+				if err := u.pause(ctx, wait); err != nil {
 					return err
 				}
 			}
@@ -844,6 +1084,9 @@ func (u *Uploader) send(ctx context.Context, f discover.File, b registry.Begin, 
 		}
 		return err
 	})
+	if !recorded {
+		u.wrote(ctx, f, b.Size, err)
+	}
 	if !ahead && overloaded(err) {
 		return out, errAgain // at a next pass, once core is calm
 	}
@@ -856,7 +1099,7 @@ func (u *Uploader) send(ctx context.Context, f discover.File, b registry.Begin, 
 			u.unknown[f.SessionID] = u.now()
 			return out, errAgain
 		case "offset-mismatch", "chunk-differs":
-			u.loaded = false
+			u.stale[f.SessionID] = true
 			return out, errAgain
 		}
 	}
@@ -977,17 +1220,24 @@ func (u *Uploader) answered(d time.Duration, err error) {
 }
 
 // wait is yield for an ended file's next write, which is checked first: a file that needs no
-// write does not wait. It answers errTurnOver when the write waits for a next pass. A live
-// file, or one of an asked session, never waits.
-func (u *Uploader) wait(ctx context.Context, f discover.File, deadline time.Time) error {
+// write does not wait. It answers errTurnOver when the write waits for a next pass, for a newly
+// asked session's files too. A file that goes first never waits.
+func (u *Uploader) wait(ctx context.Context, f discover.File) error {
 	if u.first(f) {
 		return nil
 	}
-	ok, err := u.yield(ctx, deadline)
+	if u.readAsked(ctx) {
+		return errTurnOver
+	}
+	u.news(ctx)
+	if u.stopped != nil {
+		return errTurnOver
+	}
+	ok, err := u.yield(ctx)
 	if err != nil {
 		return err
 	}
-	if !ok {
+	if !ok || u.stopped != nil {
 		return errTurnOver
 	}
 	return nil
@@ -995,20 +1245,37 @@ func (u *Uploader) wait(ctx context.Context, f discover.File, deadline time.Time
 
 // yield waits until the backfill may write again (see answered). It answers false, at once,
 // when the pass's backfill turn ends first: the rest waits for a next pass.
-func (u *Uploader) yield(ctx context.Context, deadline time.Time) (bool, error) {
-	if u.turnOver(deadline) {
+func (u *Uploader) yield(ctx context.Context) (bool, error) {
+	if u.turnOver() {
 		return false, nil
 	}
 	if now := u.now(); now.Before(u.calm) {
-		if err := u.sleep(ctx, u.calm.Sub(now)); err != nil {
+		if err := u.pause(ctx, u.calm.Sub(now)); err != nil {
 			return false, err
 		}
 	}
 	return true, nil
 }
 
-// turnOver is whether the pass's backfill turn is over: its deadline passed, or core is slow
-// or overloaded past it (see answered).
-func (u *Uploader) turnOver(deadline time.Time) bool {
-	return !u.now().Before(deadline) || u.calm.After(deadline)
+// pause is the backfill's sleep of d, which sends a newer scan's first files as they come.
+func (u *Uploader) pause(ctx context.Context, d time.Duration) error {
+	if u.next == nil {
+		return u.sleep(ctx, d)
+	}
+	for end := u.now().Add(d); ; {
+		left := end.Sub(u.now())
+		if left <= 0 {
+			return nil
+		}
+		if err := u.sleep(ctx, min(left, newsEvery)); err != nil {
+			return err
+		}
+		if u.news(ctx); u.stopped != nil {
+			return nil // the pass ends; a write that waits here for its rate or commit time still goes
+		}
+	}
 }
+
+// turnOver is whether the pass's backfill turn is over: it ended, or core is slow or overloaded
+// past it (see answered).
+func (u *Uploader) turnOver() bool { return !u.now().Before(u.turn) || u.calm.After(u.turn) }

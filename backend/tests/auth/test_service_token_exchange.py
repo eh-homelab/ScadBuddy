@@ -150,6 +150,8 @@ def hs256(service_account: str) -> str:
         ("system:serviceaccount:bambuddy:scadbuddy-camera", "camera"),
         ("system:serviceaccount:bambuddy:scadbuddy-camera-relay", "camera-relay"),
         ("system:serviceaccount:bambuddy:scadbuddy-camera-edge", "camera"),
+        ("system:serviceaccount:bambuddy:scadbuddy-fleet", "fleet"),
+        ("system:serviceaccount:bambuddy:scadbuddy-fleet-rotator", "fleet-rotator"),
         # Every pod that names no ServiceAccount runs as `default`: never a caller.
         ("system:serviceaccount:bambuddy:default", None),
         ("system:serviceaccount:bambuddy:pgadmin", None),

@@ -19,7 +19,14 @@ import pytest
 from scadbuddy.api.process_values import ProcessValuesRequest, process_values
 from scadbuddy.bambuddy.filaments import FilamentOptions, FilamentPlan, SlotNeed, SpoolOption
 from scadbuddy.bambuddy.models import PresetRef, SlotChoice
-from scadbuddy.bambuddy.resolver import NozzleChoice, PrintChoices, resolve
+from scadbuddy.bambuddy.resolver import (
+    PRINTER_MODELS,
+    NozzleChoice,
+    PrintChoices,
+    bambu_printer,
+    resolve,
+    tiers_for,
+)
 from scadbuddy.bambuddy.trays import tray_spool_id
 from scadbuddy.filament.models import EffectivePreset
 from scadbuddy.library.settings_store import StoredSettings
@@ -739,3 +746,22 @@ def test_the_native_catalogue_matches_bambuddys_for_the_h2c() -> None:
         assert catalogue.native_ref(PresetRef(source="cloud", id=row["id"])) == PresetRef(
             source="standard", id=row["name"]
         )
+
+
+@pytest.mark.requires_slicer_profiles
+def test_the_image_ships_every_preset_a_choice_names_for_each_model() -> None:
+    """Each model of `resolver.PRINTER_MODELS` has its printer preset, every tier's process
+    and a generic PLA for each nozzle size. A Bambu Studio bump that renames one fails
+    here."""
+    catalogue = native_catalogue(Profiles(SLICER_PROFILES_DIR))
+    for model in PRINTER_MODELS:
+        for size, tiers in tiers_for(model).items():
+            printer = bambu_printer(size, model)
+            assert printer in {row.name for row in catalogue.printer}
+            fits = {row.name for row in catalogue.process if printer in row.compatible_printers}
+            assert set(tiers.values()) <= fits, printer
+            assert any(
+                row.name.startswith(f"Generic PLA @BBL {model}")
+                and printer in row.compatible_printers
+                for row in catalogue.filament
+            ), printer

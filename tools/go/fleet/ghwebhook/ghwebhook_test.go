@@ -6,10 +6,12 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -29,20 +31,28 @@ type rig struct {
 	h      http.Handler
 	logs   *bytes.Buffer
 	reader *sdkmetric.ManualReader
+	// told is what the host was told, and refuse the error it answers.
+	told   *[]Installation
+	refuse *error
 }
 
 func newRig(t *testing.T) rig {
 	t.Helper()
 	logs := &bytes.Buffer{}
 	reader := sdkmetric.NewManualReader()
+	told, refuse := []Installation{}, error(nil)
 	h, err := New([]byte(secret), Options{
 		Logger: slog.New(slog.NewTextHandler(logs, nil)),
 		Meter:  sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)),
+		Installation: func(_ context.Context, i Installation) error {
+			told = append(told, i)
+			return refuse
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return rig{h: h, logs: logs, reader: reader}
+	return rig{h: h, logs: logs, reader: reader, told: &told, refuse: &refuse}
 }
 
 // send posts body with the event and signature headers ("" leaves a header out).
@@ -152,6 +162,56 @@ func TestInstallationEvents(t *testing.T) {
 		if strings.Contains(logs, s) {
 			t.Errorf("the log holds %q:\n%s", s, logs)
 		}
+	}
+}
+
+func TestTheHostIsToldWhatTheAppLostOrGained(t *testing.T) {
+	account := `"installation":{"id":9,"account":{"id":5,"login":"acme"}}`
+	selected := `"installation":{"id":9,"account":{"id":5,"login":"acme"},"repository_selection":"selected"}`
+	for name, tc := range map[string]struct {
+		event, body string
+		want        []Installation
+	}{
+		"deleted":     {"installation", `{"action":"deleted",` + account + `}`, []Installation{{"acme", nil, true}}},
+		"suspended":   {"installation", `{"action":"suspend",` + account + `}`, []Installation{{"acme", nil, true}}},
+		"unsuspended": {"installation", `{"action":"unsuspend",` + account + `}`, []Installation{{"acme", nil, false}}},
+		"created":     {"installation", `{"action":"created",` + account + `,"repositories":[{"id":1,"name":"a"}]}`, []Installation{{"acme", nil, false}}},
+		"created on selected repositories": {"installation", `{"action":"created",` + selected + `,"repositories":[{"id":1,"name":"a"}]}`,
+			[]Installation{{"acme", []string{"a"}, false}}},
+		"unsuspended with none selected": {"installation", `{"action":"unsuspend",` + selected + `}`,
+			[]Installation{{"acme", []string{}, false}}},
+		"suspended on selected repositories": {"installation", `{"action":"suspend",` + selected + `,"repositories":[{"id":1,"name":"a"}]}`,
+			[]Installation{{"acme", nil, true}}},
+		"another":    {"installation", `{"action":"new_thing",` + account + `}`, nil},
+		"no account": {"installation", `{"action":"deleted","installation":{"id":9}}`, nil},
+		"repositories": {"installation_repositories", `{"action":"removed",` + account +
+			`,"repositories_removed":[{"id":1,"name":"a"},{"id":2,"name":"b"}],"repositories_added":[{"id":3,"name":"c"}]}`,
+			[]Installation{{"acme", []string{"a", "b"}, true}, {"acme", []string{"c"}, false}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			if w := r.send(http.MethodPost, tc.event, sign(tc.body), strings.NewReader(tc.body)); w.Code != http.StatusNoContent {
+				t.Fatalf("%d %s", w.Code, w.Body.String())
+			}
+			if len(*r.told) != len(tc.want) || len(tc.want) > 0 && !reflect.DeepEqual(*r.told, tc.want) {
+				t.Errorf("told %+v, want %+v", *r.told, tc.want)
+			}
+			if strings.Contains(r.logs.String(), "acme") {
+				t.Errorf("the log names the account: %s", r.logs.String())
+			}
+			// Without a valid signature the host is told nothing.
+			*r.told = nil
+			r.send(http.MethodPost, tc.event, sign(tc.body+" "), strings.NewReader(tc.body))
+			if len(*r.told) != 0 {
+				t.Errorf("told %+v by an unsigned delivery", *r.told)
+			}
+		})
+	}
+	r := newRig(t)
+	*r.refuse = errors.New("core is down")
+	body := `{"action":"deleted",` + account + `}`
+	if w := r.send(http.MethodPost, "installation", sign(body), strings.NewReader(body)); w.Code != http.StatusServiceUnavailable {
+		t.Errorf("an event core did not take: %d", w.Code)
 	}
 }
 
