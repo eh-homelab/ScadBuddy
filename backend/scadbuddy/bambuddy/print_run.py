@@ -5257,7 +5257,8 @@ async def plan_run(
         tower_on=stated_off and asked is True,
         # As the print check judges it (`check_tower`): the slice's "No sparse layers",
         # from the source's `print_settings` (a template's, or what a library file's author
-        # changed, #11654), the print's choice and its overrides; never the 3MF's stated value alone.
+        # changed, #11654), the print's choice and its overrides; never the 3MF's stated
+        # value alone.
         no_sparse_layers=slice_no_sparse(request, source.print_settings),
         repair=request.repair_mesh is True,
         # #6820: the slicer applies a plate's own settings over the process file, so

@@ -218,6 +218,21 @@ def test_another_printer_leaves_out_the_speeds_and_the_filaments_settings() -> N
     assert _left(taken, "filament")["nozzle_temperature"] == "printer"
 
 
+def test_another_printer_leaves_out_any_option_with_a_value_per_extruder_variant() -> None:
+    """By its shape, not its name: it does not end as a speed, an acceleration or a jerk."""
+    listed = {
+        "small_perimeter_threshold": ["0", "5"],
+        "different_settings_to_system": ["small_perimeter_threshold", "", "", ""],
+    }
+    changes = _changes({**H2C, **listed})
+
+    theirs = fit(changes, same_printer=True, nozzle="0.4", materials={})
+    assert theirs.process == {"small_perimeter_threshold": ["0", "5"]}
+    another = fit(changes, same_printer=False, nozzle="0.4", materials={})
+    assert another.process == {}
+    assert _left(another, "process") == {"small_perimeter_threshold": "printer"}
+
+
 def test_another_nozzle_size_leaves_out_what_the_nozzle_bounds() -> None:
     """A line width in percent follows the nozzle; the layer height does not."""
     taken = fit(_changes(), same_printer=True, nozzle="0.2", materials={1: "PLA", 2: "PETG"})
