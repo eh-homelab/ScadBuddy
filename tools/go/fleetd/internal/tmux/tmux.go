@@ -22,6 +22,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -157,7 +158,8 @@ type Clients struct {
 	// Resuming are the running `claude --resume <session> …` processes in a tmux pane by the
 	// session they name. Before Claude Code opens an old, long conversation it may ask how to
 	// resume it, and has written no session file yet: only its command line names the session.
-	// One in print mode asks nothing and is left out.
+	// One in print mode asks nothing and is left out. A copy (--fork-session) is the session its
+	// --session-id names, and left out without one: Claude Code picks its id.
 	Resuming map[string]int
 }
 
@@ -187,10 +189,34 @@ func ReadClients(procRoot string) Clients {
 		case attach && (inPane || c.Attached[argv[2]] == 0):
 			c.Attached[argv[2]] = pid
 		case !attach && inPane:
-			c.Resuming[strings.ToLower(argv[2])] = pid
+			if id := resumes(argv[2], argv[3:]); id != "" {
+				c.Resuming[strings.ToLower(id)] = pid
+			}
 		}
 	}
 	return c
+}
+
+// resumes is the session `claude --resume <session> args…` runs, "" when its command line does not say.
+func resumes(session string, args []string) string {
+	fork, id := false, ""
+	if i := slices.Index(args, "--"); i >= 0 {
+		args = args[:i]
+	}
+	for i, a := range args {
+		switch {
+		case a == "--fork-session":
+			fork = true
+		case a == "--session-id" && i+1 < len(args):
+			id = args[i+1]
+		case strings.HasPrefix(a, "--session-id="):
+			id = strings.TrimPrefix(a, "--session-id=")
+		}
+	}
+	if fork {
+		return id
+	}
+	return session
 }
 
 // printMode is whether args run Claude Code without its screen (-p, --print): it answers once and

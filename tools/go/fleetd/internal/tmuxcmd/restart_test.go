@@ -149,3 +149,51 @@ func TestARestartSaysWhatIsMissing(t *testing.T) {
 		})
 	}
 }
+
+const copied = "c0b1ed00-1111-4222-8333-444455556666"
+
+func (w *adoptWorld) copy() Result {
+	s, name, id := session, "fleet-0a0b0c0d", copied
+	return w.r.run(context.Background(), Command{ID: "c1", Kind: "copy", SessionID: &s, TmuxSession: &name, CopySessionID: &id})
+}
+
+// The way into a session another program runs: the copy is a session of its own, and the program's goes on.
+func TestACopyOpensBesideASessionThatAnotherProgramRuns(t *testing.T) {
+	for _, asks := range []string{"", "asks"} {
+		t.Run("resume "+asks, func(t *testing.T) {
+			w := newAdoptWorld(t)
+			w.ended()
+			old := w.start(true, nil)
+			t.Setenv("STAND_IN_RESUME", asks)
+			w.r.o.Waits.Open = time.Second
+			if got := w.copy(); got.Result != "done" || got.TmuxSession != "fleet-0a0b0c0d" {
+				t.Fatalf("copy: %+v", got)
+			}
+			rows := w.rows()
+			if len(rows) != 2 || !alive(old) {
+				t.Fatalf("rows %+v, alive %v", rows, alive(old))
+			}
+			for _, row := range rows {
+				switch row.SessionID {
+				case session:
+					if row.PID != old.Process.Pid || row.TmuxPane != "" {
+						t.Errorf("the session: %+v", row)
+					}
+				case copied:
+					if row.TmuxPane == "" || row.Cwd != w.dir {
+						t.Errorf("the copy: %+v", row)
+					}
+				default:
+					t.Errorf("row %+v", row)
+				}
+			}
+		})
+	}
+}
+
+func TestACopyNeedsTheConversation(t *testing.T) {
+	w := newAdoptWorld(t)
+	if got := w.copy(); got.Reason != "no-conversation" {
+		t.Fatalf("copy: %+v", got)
+	}
+}

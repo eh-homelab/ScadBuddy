@@ -89,3 +89,24 @@ func TestARestartTakesTheAdoptsSettingsAndPersonRule(t *testing.T) {
 	l.sql(`DELETE FROM settings WHERE name = 'fleet_tmux_send'`)
 	expect(t, l.rotator("POST", "/machines/"+machineID+"/commands/"+id+"/claim", "", 409).body["reason"], "tmux-off")
 }
+
+func TestACopyNamesTheNewSessionAndTakesOneThatAProgramRuns(t *testing.T) {
+	l := adoptLogins(t)
+	s := uuid()
+	l.rotator("PUT", onMachine+s, sessionBody("entrypoint", "sdk-cli"), 200)
+	ask := func(cookie, session string) answer {
+		return l.do("POST", "/api/v1/fleet/sessions/"+session+"/tmux-copy", object("machine_id", machineID, "stop_work", true), personCookie(cookie))
+	}
+	asked := ask(l.cookie, s)
+	expect(t, []any{asked.status, asked.body["kind"], asked.body["session_id"], asked.body["stop_work"]}, []any{200, "copy", s, false})
+	id, _ := asked.body["copy_session_id"].(string)
+	if len(id) != 36 || id == s {
+		t.Fatalf("copy_session_id %q", id)
+	}
+	expect(t, l.count(`SELECT count(*) FROM ai_audit WHERE action = 'fleet.tmux-copy' AND detail LIKE '%as session ' || $1`, id), 1)
+	expect(t, ask(l.cookie, s).body["reason"], "copy-waiting")
+	expect(t, ask(l.cookie, uuid()).body["reason"], "unknown-session")
+	expect(t, ask(l.person(bob), s).body["reason"], "tmux-not-allowed")
+	claimed := l.rotator("POST", "/machines/"+machineID+"/commands/"+asked.body["id"].(string)+"/claim", "", 200)
+	expect(t, claimed.body["copy_session_id"], id)
+}

@@ -56,7 +56,8 @@ func standIn(args []string) {
 	if !asks && (len(args) == 0 || args[0] != "attach") {
 		id := session
 		for i, a := range args {
-			if a == "--resume" {
+			// A copy (--fork-session) comes after --resume and runs as its own session.
+			if a == "--resume" || a == "--session-id" {
 				id = args[i+1]
 			}
 		}

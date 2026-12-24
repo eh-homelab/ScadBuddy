@@ -2,7 +2,8 @@
 // 2026-12-01-fleet-tmux-sessions-design §3 and §5): spawn, Claude Code in a new detached tmux
 // session, send, text typed into a live session's tmux pane, capture (#9904), a live session's
 // pane read for a person's read-only view, adopt, a live session fleet did not start brought
-// into tmux (adopt.go), and restart, a session's conversation opened again in tmux (restart.go). core's rescan read says how many
+// into tmux (adopt.go), restart, a session's conversation opened again in tmux, and copy, a copy of
+// one opened in tmux beside it (restart.go). core's rescan read says how many
 // wait; Run lists them, claims each once (a send's text or a spawn's prompt comes only in the claim's answer), runs it
 // and reports the result. A report that fails is sent again at the next poll, except a capture's,
 // which is dropped so the pane's text is not kept; a command is never run twice.
@@ -37,6 +38,8 @@ type Command struct {
 	Text        *string `json:"text"`
 	// StopWork is an adopt's or a restart's: the person confirmed that work running in the session may stop.
 	StopWork bool `json:"stop_work"`
+	// CopySessionID is a copy's: the id core gave the new session.
+	CopySessionID *string `json:"copy_session_id"`
 }
 
 // CaptureTextMax is the most a capture reports, in bytes: core's captureTextMax
@@ -104,7 +107,7 @@ type Options struct {
 	Off bool
 	// Rows are the live sessions of the last scan, nil until one ended.
 	Rows func() []discover.Row
-	// Ended are the last scan's sessions with the ended ones, which a restart opens again. Nil
+	// Ended are the last scan's sessions with the ended ones, which a restart or a copy opens. Nil
 	// knows none.
 	Ended func() []discover.Row
 	// LookPath finds a binary on PATH (exec.LookPath unless a test sets it).
@@ -197,6 +200,8 @@ func (r *Runner) run(ctx context.Context, c Command) Result {
 		return r.adopt(ctx, c)
 	case "restart":
 		return r.restart(ctx, c)
+	case "copy":
+		return r.copy(ctx, c)
 	}
 	return failed("unknown-kind")
 }
