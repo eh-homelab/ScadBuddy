@@ -21,7 +21,7 @@ function textOf(state: ReturnType<typeof pushState>, push: ArchivePush, hostname
     case 'sending':
       return push.unsent === null ? `Sending the files still on ${hostname}` : `Sending its files: ${push.unsent} of ${push.files} left on ${hostname}`
     case 'left':
-      return `${push.unsent} of ${push.files} files are still only on ${hostname}`
+      return `${push.unsent} of ${push.files} files are not confirmed in ScadBuddy yet, so they may be only on ${hostname}`
     case 'silent':
       return `${hostname} has not confirmed that its files were sent, so they may be only there`
   }

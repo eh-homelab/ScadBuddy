@@ -212,7 +212,9 @@ def calibration_fields(calibrations: LanCalibrations, *, dual_nozzle: bool) -> d
     - Flow dynamics: the bool ``flow_cali`` (true only for ``on``) and the int
       ``extrude_cali_flag``, with ``extrude_cali_manual_mode`` 0.
     - Nozzle offset: the int ``nozzle_offset_cali``; 0 on a printer with one nozzle, as
-      Bambuddy sends it.
+      Bambuddy sends it. The H3C's rack takes it (``support_nozzle_offset_calibration`` in
+      Bambu Studio's ``resources/printers/N10.json`` at v02.09.02.65, and Bambuddy v1.4.0
+      sends it there), so ``dual_nozzle`` is true for it.
     - Vibration: the bool ``vibration_cali``.
 
     Bambu Studio gives its print job the same bool and int pairs (``set_print_config``,
@@ -249,9 +251,17 @@ def calibration_fields(calibrations: LanCalibrations, *, dual_nozzle: bool) -> d
 
 def project_file_command(file: ProjectFile, sequence_id: str) -> dict[str, Any]:
     """``print.project_file``; the four ids are ``"0"`` for a local print (`mqtt.md`).
-    ``nozzle_mapping`` only when there is one (hot-path Task 8, `nozzle_mapping.py`). The
+    ``nozzle_mapping`` only when there is one (hot-path Task 8, `nozzle_mapping.py`), and
+    ``ams_mapping2`` only for an AMS-3H (#10333, `ams_mapping.py`), whose trays need it: the
+    H2C took a flat ``ams_mapping`` alone as unmapped for its AMS-HT, the other unit whose
+    trays are not ``ams_id * 4 + slot`` (`.claude/skills/h2c-print-from-scadbuddy/SKILL.md`,
+    HMS ``0703_8012``). The
     calibrations are `calibration_fields`."""
-    rack = {} if file.nozzle_mapping is None else {"nozzle_mapping": list(file.nozzle_mapping)}
+    rack: dict[str, Any] = {}
+    if file.nozzle_mapping is not None:
+        rack["nozzle_mapping"] = list(file.nozzle_mapping)
+    if file.ams_mapping2 is not None:
+        rack["ams_mapping2"] = [dict(slot) for slot in file.ams_mapping2]
     return {
         "print": {
             "command": "project_file",

@@ -286,6 +286,16 @@ describe('the shell’s sidebar (#3653)', () => {
     expect(document.cookie).not.toContain('sidebar_state')
   })
 
+  it.each([false, true])('links the user guide in a tab of its own (embedded: %s, #11608)', (embedded) => {
+    forget()
+    onTestFinished(forget)
+    renderPage(shell(embedded))
+    const guide = screen.getByRole('link', { name: 'User guide' })
+    expect(guide).toHaveAttribute('href', 'https://github.com/eh-homelab/ScadBuddy/blob/main/docs/user-guide.md')
+    expect(guide).toHaveAttribute('target', '_blank')
+    expect(guide).toHaveAttribute('rel', expect.stringContaining('noopener'))
+  })
+
   it('leaves Ctrl+B to the browser and to whatever has the focus', async () => {
     forget()
     const { user } = renderPage(shell(false))

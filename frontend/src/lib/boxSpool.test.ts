@@ -5,6 +5,7 @@ import { seedHomeReturn } from '../mocks/features/filament'
 import { L, spoolId } from '../mocks/features/filament/seed'
 import { resetMockState } from '../mocks/handlers'
 import { likelyTrays, recommendedTray, takeOut } from './boxSpool'
+import { undoSteps, type DoneStep } from './undo'
 
 describe('the spool a dry box’s record holds (#11547)', () => {
   beforeEach(() => resetMockState())
@@ -19,20 +20,24 @@ describe('the spool a dry box’s record holds (#11547)', () => {
 
   it('takes it out to no place, with its grams', async () => {
     const { box, held } = await twoBoxes()
-    await takeOut(held, box, null, await getSpool(spoolId(11)))
+    await takeOut(held, box, null, await getSpool(spoolId(11)), [])
     expect(await getSpool(held.id)).toMatchObject({ location_id: null, archived_at: null, grams_left: held.grams_left })
   })
 
   it('changes boxes with the spool that goes in', async () => {
     const { box, second, held } = await twoBoxes()
-    await takeOut(held, box, second, await getSpool(spoolId(9)))
+    const done: DoneStep[] = []
+    await takeOut(held, box, second, await getSpool(spoolId(9)), done)
     expect((await getSpool(held.id)).location_id).toBe(second.id)
     expect((await getSpool(spoolId(9))).location_id).toBeNull()
+    await undoSteps(done)
+    expect((await getSpool(held.id)).location_id).toBe(box.id)
+    expect((await getSpool(spoolId(9))).location_id).toBe(second.id)
   })
 
   it('leaves it in the box when the place holds a third spool', async () => {
     const { box, second, held } = await twoBoxes()
-    await expect(takeOut(held, box, second, await getSpool(spoolId(11)))).rejects.toThrow('Dry box 3 holds another spool. Choose another place for S-7.')
+    await expect(takeOut(held, box, second, await getSpool(spoolId(11)), [])).rejects.toThrow('Dry box 3 holds another spool. Choose another place for S-7.')
     expect((await getSpool(held.id)).location_id).toBe(box.id)
     expect((await getSpool(spoolId(9))).location_id).toBe(second.id)
   })
@@ -40,7 +45,7 @@ describe('the spool a dry box’s record holds (#11547)', () => {
   it('does not move it again when it left the box meanwhile', async () => {
     const { box, held } = await twoBoxes()
     await moveSpool(held.id, L.SHELF_A)
-    await expect(takeOut(held, box, null, await getSpool(spoolId(11)))).rejects.toThrow('S-7 is not in Dry box 2 any more.')
+    await expect(takeOut(held, box, null, await getSpool(spoolId(11)), [])).rejects.toThrow('S-7 is not in Dry box 2 any more.')
     expect((await getSpool(held.id)).location_id).toBe(L.SHELF_A)
   })
 

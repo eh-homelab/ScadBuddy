@@ -79,30 +79,7 @@ export function PrintSourceChoice({
   return (
     <fieldset className="flex flex-col gap-2">
       <legend className="mb-1 text-sm font-medium">Where is its 3MF?</legend>
-      <RadioGroup aria-label="Source" value={choice ?? ''} onValueChange={onChoose} className="gap-1">
-        {sources.sources.map((s) => {
-          const key = sourceKey(s)
-          const usable = usableSource(s, meshOnly)
-          const reason = !s.available ? s.reason : usable ? null : SLICED_REFUSAL
-          const facts = [
-            s.name ?? '',
-            typeof s.size === 'number' ? formatBytes(s.size) : '',
-            s.modified_at ? timeAgo(s.modified_at) : '',
-            s.sliced ? 'sliced' : '',
-            s.matched_by === 'hash' ? 'same file' : s.matched_by === 'name' ? 'same name' : '',
-          ].filter(Boolean)
-          return (
-            <label key={key} className={`flex items-start gap-2 text-sm ${usable ? '' : 'opacity-60'}`} data-testid={`source-${key}`}>
-              <RadioGroupItem value={key} disabled={!usable || disabled} aria-label={`${KIND_LABEL[s.kind]} ${s.name ?? ''}`.trim()} className="mt-0.5" />
-              <span className="flex min-w-0 flex-col">
-                <span>{KIND_LABEL[s.kind]}</span>
-                {facts.length > 0 && <span className="break-all text-xs text-muted-foreground">{facts.join(' · ')}</span>}
-                {reason && <span className="text-xs text-warn">{reason}</span>}
-              </span>
-            </label>
-          )
-        })}
-      </RadioGroup>
+      <SourceRadios sources={sources.sources} choice={choice} onChoose={onChoose} disabled={disabled} meshOnly={meshOnly} />
       {(!printer || (found.error && !found.loading)) && (
         <div className="flex flex-col items-start gap-1">
           <Button type="button" variant="outline" size="sm" onClick={askPrinter} disabled={disabled}>
@@ -124,4 +101,55 @@ export function PrintSourceChoice({
 /** Whether the picker lets the person choose ``source``. */
 export function usableSource(source: FoundSource, meshOnly: boolean): boolean {
   return source.available && !(meshOnly && source.sliced)
+}
+
+function SourceRadios({
+  sources,
+  choice,
+  onChoose,
+  disabled,
+  meshOnly = false,
+}: {
+  sources: FoundSource[]
+  choice: string | null
+  onChoose?: (key: string) => void
+  disabled?: boolean
+  meshOnly?: boolean
+}) {
+  return (
+    <RadioGroup aria-label="Source" value={choice ?? ''} onValueChange={(key) => onChoose?.(key)} className="gap-1">
+      {sources.map((s) => {
+        const key = sourceKey(s)
+        const usable = usableSource(s, meshOnly)
+        const reason = !s.available ? s.reason : usable ? null : SLICED_REFUSAL
+        const facts = [
+          s.name ?? '',
+          typeof s.size === 'number' ? formatBytes(s.size) : '',
+          s.modified_at ? timeAgo(s.modified_at) : '',
+          s.sliced ? 'sliced' : '',
+          s.matched_by === 'hash' ? 'same file' : s.matched_by === 'name' ? 'same name' : '',
+        ].filter(Boolean)
+        return (
+          <label key={key} className={`flex items-start gap-2 text-sm ${usable ? '' : 'opacity-60'}`} data-testid={`source-${key}`}>
+            <RadioGroupItem value={key} disabled={!usable || disabled} aria-label={`${KIND_LABEL[s.kind]} ${s.name ?? ''}`.trim()} className="mt-0.5" />
+            <span className="flex min-w-0 flex-col">
+              <span>{KIND_LABEL[s.kind]}</span>
+              {facts.length > 0 && <span className="break-all text-xs text-muted-foreground">{facts.join(' · ')}</span>}
+              {reason && <span className="text-xs text-warn">{reason}</span>}
+            </span>
+          </label>
+        )
+      })}
+    </RadioGroup>
+  )
+}
+
+/** #11567 — the same list with nothing more to look for: a LAN-only print's one source, the file the watcher kept. */
+export function PrintSourceList({ sources, choice, disabled }: { sources: FoundSource[]; choice: string | null; disabled?: boolean }) {
+  return (
+    <fieldset className="flex flex-col gap-2">
+      <legend className="mb-1 text-sm font-medium">Where is its 3MF?</legend>
+      <SourceRadios sources={sources} choice={choice} disabled={disabled} />
+    </fieldset>
+  )
 }

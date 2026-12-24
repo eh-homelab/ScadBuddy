@@ -1395,7 +1395,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `store/shopping.go`, and `/filament/shopping-list` forwards to it): #6868, an empty spool adds
   its type, `add_for_empty_on`, called by `ledger.record` in the emptying write's transaction,
   once per type while an item is `pending`; the stored-only setting
-  `filament_shopping_auto_add_empty`, on by default; plan Decisions 18-30.
+  `filament_shopping_auto_add_empty`, on by default; plan Decisions 18-30. The undo of an
+  archive takes its pending item off again (`remove_for_undo_on`, #11547).
   `metrics/purchasing` shows the filament items' series only. The agent's tools are `agent/src/tools/purchasing.ts` (an invoice edit is
   a PATCH then a PUT, not atomic).
   The invoice import (#6267, plan `docs/superpowers/plans/2026-11-18-filament-invoice-import.md`):
@@ -2047,13 +2048,20 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `LanPrintRecord` with the printer's name; `state`, `slug`, `before` the record's own id,
   never mixed with the archive ids; a linked record whose model is not in the catalogue's
   slugs is shown as an inbox record, reason `MODEL_GONE`). `POST …/lan/{id}/dismiss` and
-  `POST …/lan/{id}/link` (`{slug}`, `matched_by` `import`; 404 for no record or no model,
-  409 for no kept file or a record linked to another model that is there) lock the row
-  and rewrite its activity row in the same transaction; a person or an agent may call
-  them. There is no Import print for them: their one source is the kept file. Agent
-  `list_lan_auto_imports`, `dismiss_lan_auto_import` and `link_lan_auto_import`; the
-  frontend lists them in Unsorted imports, and a model's Prints tab says (when it has
-  one) that they are in Activity. `LanAutoImport` is a new workflow type: a
+  `POST …/lan/{id}/link` lock the row and rewrite its activity row in the same transaction;
+  a person or an agent may call them. #11567: a link takes the targets Import print takes
+  (`ImportTarget`: `slug`, `new_model` made from the kept file, or `library_file_id`, with
+  the same refusals; `matched_by` `import`; 409 for no kept file or a record linked to
+  another target that is there), and `GET …/lan/{id}/sources` answers for the dialog what
+  `GET /print-imports/{archive_id}/sources` does, with the kept file as the one source. A
+  library file target is `linked_library_file_id` (`library_file_id` is the kept file; the
+  table's check allows one target); while that file is in the trash or purged the record is
+  shown in the inbox, reason `FILE_GONE`, and a restore links it again. Neither suggestion
+  list offers a file under `INBOX_FOLDER`: the watcher's own copy has every word of the
+  job's name. Agent `list_lan_auto_imports`, `get_lan_print_sources`, `dismiss_lan_auto_import`
+  and `link_lan_auto_import`; the frontend lists them in Unsorted imports and links them in
+  the Import print dialog, and a model's Prints tab and a library file's prints say (when
+  there is one) that they are in Activity. `LanAutoImport` is a new workflow type: a
   nudge during a roll may reach a print worker build without it, whose workflow task
   then fails until the new build is current (README, "Rolling it").
 - `backend/scadbuddy/bambuddy/` — httpx client (`client.py`), send/print routes

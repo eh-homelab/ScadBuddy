@@ -328,3 +328,18 @@ describe('the Catalog tab', () => {
     expect(await within(screen.getByRole('table', { name: 'Brands' })).findByText('No row is incomplete.')).toBeVisible()
   })
 })
+
+describe('the Colours catalog by colour (#11628)', () => {
+  it('sorts by colour and shows one family, both kept in the address', async () => {
+    const { user } = renderPage(<CatalogTab />, { route: '/filament/catalog?kind=colours' })
+    const shown = async () => within(await list('Colours')).getAllByRole('row').map((row) => row.dataset.name).filter(Boolean)
+    await list('Colours')
+    await user.click(screen.getByRole('checkbox', { name: 'Sort by colour' }))
+    // Orange, pink, white, then the one with several colours.
+    await waitFor(async () => expect(await shown()).toEqual(['Translucent Orange', 'Hot Pink', 'Jade White', 'Galaxy Duo']))
+    const families = screen.getByRole('group', { name: 'Colour family' })
+    expect(within(families).getAllByRole('button').map((one) => one.textContent)).toEqual(['All', 'Orange', 'Pink', 'White', 'Several colours'])
+    await user.click(within(families).getByRole('button', { name: 'Pink' }))
+    expect(await shown()).toEqual(['Hot Pink'])
+  })
+})

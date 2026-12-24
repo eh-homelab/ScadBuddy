@@ -183,3 +183,11 @@ describe('the Shopping list tab', () => {
     })
   })
 })
+
+describe('the Shopping list by colour (#11628)', () => {
+  it('sorts from the Colour header; a row with no colour comes last, and what is bought stays below', async () => {
+    const { user } = renderPage(<ShoppingListTab />)
+    await user.click(within(await table()).getByRole('button', { name: 'Colour' }))
+    await waitFor(() => expect(order()).toEqual([ITEM.ORANGE, ITEM.PINK, ITEM.HOOK, ITEM.TPU, ITEM.CLEAR]))
+  })
+})
