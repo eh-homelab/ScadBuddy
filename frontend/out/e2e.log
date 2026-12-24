@@ -1,0 +1,25 @@
+
+Running 20 tests using 4 workers
+
+  ✓   3 [chromium] › e2e/camera-live.spec.ts:88:5 › the live camera (#7330) › in a Tesla › the player goes straight to MJPEG, as the car blocks video in Drive (#10736) (5.6s)
+  ✓   2 [chromium] › e2e/camera-live.spec.ts:129:3 › the live camera (#7330) › turning a printer's recording off in Settings takes its live view off its page (#8231) (6.5s)
+  ✓   1 [chromium] › e2e/camera-live.spec.ts:110:3 › the live camera (#7330) › closing the dialog stops the HLS reads (8.1s)
+  ✓   5 [chromium] › e2e/camera-live.spec.ts:166:3 › full screen and zoom on a camera (#11644) › the page keeps the wheel until the picture is zoomed, and full screen keeps the stream and the zoom (3.2s)
+  ✓   6 [chromium] › e2e/camera-live.spec.ts:203:3 › full screen and zoom on a camera (#11644) › a History row's camera covers Bambuddy's frame, above the rows around it, and zooms there (3.5s)
+  ✓   9 [chromium] › e2e/mini-player.spec.ts:103:3 › on a phone, as in a Tesla, whose cameras play MJPEG › a live camera floats with the stream it has, leaves the page usable, and ends when closed (3.0s)
+  ✓   7 [chromium] › e2e/mini-player.spec.ts:30:1 › a recording plays on from page to page at its place and speed, and comes back to its own (5.4s)
+  ✓   8 [chromium] › e2e/mini-player.spec.ts:59:1 › it moves to a corner, fills the screen and keeps clear of the assistant (4.8s)
+  ✓  10 [chromium] › e2e/mini-player.spec.ts:134:1 › Keep on top opens the browser's own window over the video, which the next page leaves open (4.3s)
+  ✓  12 [chromium] › e2e/print-detail.spec.ts:40:3 › print detail › attaches a photo of the finished print, captions it and puts it in the gallery (#309) (6.1s)
+  ✓  11 [chromium] › e2e/print-detail.spec.ts:12:3 › print detail › shows the print and plays its timelapse through the Range proxy (7.3s)
+  ✓  13 [chromium] › e2e/print-detail.spec.ts:63:3 › print detail › downloads a file and the parameters (5.7s)
+  ✓  15 [chromium] › e2e/print-detail.spec.ts:91:3 › print detail › customizes from the print (5.1s)
+  ✓  14 [chromium] › e2e/print-detail.spec.ts:82:3 › print detail › prints again through the print dialog (6.3s)
+  ✓  16 [chromium] › e2e/print-detail.spec.ts:97:3 › print detail › shows what ScadBuddy still has of a print deleted in Bambuddy (4.6s)
+  ✓  18 [chromium] › e2e/video-controls.spec.ts:27:1 › a recording plays, seeks, changes speed and keeps its place in full screen (3.7s)
+  ✓  17 [chromium] › e2e/print-detail.spec.ts:106:3 › print detail › works inside Bambuddy’s sandboxed frame (5.7s)
+  ✓  19 [chromium] › e2e/video-controls.spec.ts:70:1 › a timelapse plays from its file and ends with Play (4.1s)
+  ✓  20 [chromium] › e2e/video-controls.spec.ts:89:3 › on a phone › the controls fit and are big enough for a finger (2.1s)
+  ✓   4 [chromium] › e2e/camera-live.spec.ts:28:3 › the live camera (#7330) › falls back to HLS, shows the feed states, and Reconnect posts once (1.0m)
+
+  20 passed (1.0m)
