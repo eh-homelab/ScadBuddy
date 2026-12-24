@@ -44,6 +44,8 @@ export interface FleetTmux {
   send: boolean
   /** Whether the setting `fleet_tmux_terminal` is on. */
   terminal: boolean
+  /** Whether the setting `fleet_tmux_shell` is on (#11495). Left out by an older core. */
+  shell?: boolean
   /** The machines the person may give commands: their token registered it, or `fleet_tmux_any_person` is on. */
   commandable: string[]
   /** The directories a spawn may use on each machine, newest first. */

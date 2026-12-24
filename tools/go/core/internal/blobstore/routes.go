@@ -131,6 +131,16 @@ const (
 // FleetKinds are the kinds the fleet-rotator's uploads take.
 var FleetKinds = map[string]int64{TranscriptKind: TranscriptChunkMax, FileKind: FileMax}
 
+// ShellKind is a part of a recorded shell (#11495, internal/fleet/shell_record.go), whole lines of
+// asciicast v3, which core stores itself (PutNamed) at fleet/shells/<shell>/<offset>-<size>.cast.
+const ShellKind = "fleet_shell"
+
+// ShellPartMax is the most bytes one part holds, as a transcript chunk.
+const ShellPartMax = 8 << 20
+
+// ShellKinds is ShellKind with its limit.
+var ShellKinds = map[string]int64{ShellKind: ShellPartMax}
+
 const (
 	// urlTTL is how long an upload's URL may start (S3 checks the expiry when a request starts).
 	urlTTL = 15 * time.Minute

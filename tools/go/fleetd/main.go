@@ -89,6 +89,8 @@ type config struct {
 	Pprof string
 	// Sessions are the session ids archive and unarchive take.
 	Sessions []string
+	// Shell is the id of the recorded shell that the command shell runs (#11495).
+	Shell string
 	// Wait is how long archive waits for `fleetd run` to send the sessions' files.
 	Wait time.Duration
 }
@@ -134,6 +136,7 @@ const usage = `fleetd keeps ScadBuddy's fleet session registry up to date for th
   fleetd scan [--config-dir <dir>]...
   fleetd archive [--api <url>] [--token-file <file>] [--wait 2m] <session-id>...
   fleetd unarchive [--api <url>] [--token-file <file>] <session-id>...
+  fleetd shell [--api <url>] [--token-file <file>] <shell-id>
   fleetd version
 
 run sends the machine and its live sessions every --interval and on each change in
@@ -151,7 +154,8 @@ core. On a rate limit of a config dir's leased login, it moves the dir to the po
 login, unless --no-rotate is given.
 run also runs the tmux commands a person asks for on the Fleet page (a new Claude Code session
 in tmux, or text typed into a session's tmux pane), opens the live terminals a person opens
-there (a tmux client of a viewer session that holds only the session's window), and types
+there (a tmux client of a viewer session that holds only the session's window), starts the
+recorded shells a person opens there (a tmux session that runs fleetd shell), and types
 /remote-control into a rotated dir's tmux sessions while core's settings allow it, unless
 --no-tmux is given.
 scan prints what run would send, as JSON, and sends nothing.
@@ -160,6 +164,8 @@ prints, and unarchive clears it, as a session that runs again does. A session th
 not archived. run sends an archived session's unsent files before the other ended sessions', and
 archive waits up to --wait for that and says which files are still on this machine only. The mark
 is ScadBuddy's own: it does not archive the session on claude.ai or in the Claude app.
+shell is what run starts in tmux for a shell that a person opened on the Fleet page. It runs that
+shell once, and streams its recording to ScadBuddy; it is not for typing by hand.
 `
 
 func newFlagSet(cmd string, cfg *config, dirs *stringList) *flag.FlagSet {
@@ -187,7 +193,7 @@ func newFlagSet(cmd string, cfg *config, dirs *stringList) *flag.FlagSet {
 		set.BoolVar(&cfg.NoUpdate, "no-update", false, "never replace this binary with a new release")
 		set.StringVar(&cfg.StateDir, "state-dir", defaultStateDir(), "where the rotator keeps its leases and the leases to release, and the uploads the stats of the files already uploaded (default $XDG_STATE_HOME/fleetd, else ~/.local/state/fleetd)")
 		set.BoolVar(&cfg.NoRotate, "no-rotate", false, "never lease a login or write .credentials.json or .claude.json; events are still sent")
-		set.BoolVar(&cfg.NoTmux, "no-tmux", false, "type nothing into tmux: no /remote-control after a rotation, and refuse every spawn, send, adopt and live terminal a person asks for")
+		set.BoolVar(&cfg.NoTmux, "no-tmux", false, "type nothing into tmux: no /remote-control after a rotation, and refuse every spawn, send, adopt, live terminal and shell a person asks for")
 		set.StringVar(&cfg.Pprof, "pprof", os.Getenv("FLEETD_PPROF"), "serve Go's pprof profiles at this loopback address, like 127.0.0.1:6061; off when empty (default $FLEETD_PPROF)")
 	}
 	return set
@@ -196,7 +202,7 @@ func newFlagSet(cmd string, cfg *config, dirs *stringList) *flag.FlagSet {
 func parse(args []string, stderr io.Writer) (config, error) {
 	var cfg config
 	if len(args) == 0 {
-		return cfg, errors.New("no command: run, scan, archive, unarchive or version")
+		return cfg, errors.New("no command: run, scan, archive, unarchive, shell or version")
 	}
 	cfg.Command = args[0]
 	switch cfg.Command {
@@ -205,9 +211,9 @@ func parse(args []string, stderr io.Writer) (config, error) {
 		return cfg, flag.ErrHelp
 	case "version":
 		return cfg, nil
-	case "run", "scan", "archive", "unarchive":
+	case "run", "scan", "archive", "unarchive", "shell":
 	default:
-		return cfg, fmt.Errorf("unknown command %q: run, scan, archive, unarchive or version", cfg.Command)
+		return cfg, fmt.Errorf("unknown command %q: run, scan, archive, unarchive, shell or version", cfg.Command)
 	}
 	var dirs stringList
 	set := newFlagSet(cfg.Command, &cfg, &dirs)
@@ -217,6 +223,9 @@ func parse(args []string, stderr io.Writer) (config, error) {
 	}
 	if cfg.Command == "archive" || cfg.Command == "unarchive" {
 		return cfg, checkArchive(&cfg, set.Args())
+	}
+	if cfg.Command == "shell" {
+		return cfg, checkShell(&cfg, set.Args())
 	}
 	if set.NArg() > 0 {
 		return cfg, fmt.Errorf("unexpected argument %q", set.Arg(0))
@@ -371,6 +380,8 @@ func realMain(args []string, stdout, stderr io.Writer) int {
 		return 0
 	case "archive", "unarchive":
 		return archive(cfg, stdout, stderr)
+	case "shell":
+		return recordShell(cfg, stderr)
 	}
 	return run(cfg, stderr)
 }
@@ -464,7 +475,8 @@ func run(cfg config, stderr io.Writer) int {
 			return
 		case <-firstScan:
 		}
-		terminal.Run(ctx, terminal.Options{Dial: client.Dial, MachineID: m.ID, Tmux: tmux.Exec{}, Rows: live, Off: cfg.NoTmux})
+		terminal.Run(ctx, terminal.Options{Dial: client.Dial, MachineID: m.ID, Tmux: tmux.Exec{}, Rows: live, Off: cfg.NoTmux,
+			Home: homeDir(), ShellCommand: shellCommand(cfg)})
 	}()
 	var rotating sync.WaitGroup
 	rot, settings := startRotator(ctx, opts, client.Settings, rows, cfg.Interval, &rotating)

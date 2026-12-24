@@ -32,19 +32,28 @@ package fleet
 // anything of it is left (a commit that was running at step 1), whatever its age, while a limit
 // is on. A session with an upload since (it ran again) takes the limits as any other.
 //
+// The recordings of machines' shells (#11495, shell.go) take the same limits, together with the
+// sessions: the oldest goes first, whichever it is, and a shell that runs is never deleted. A
+// shell's delete marks its row, deletes its blobs, then the row, so the sweep also finishes, with
+// any limits, a delete that a person began and that broke off. Each sweep first ends the shells
+// whose recorder went unheard for shellLostAfter, as lost.
+//
 // The sweep is one Temporal activity (RetentionActivity) in the workflow RetentionWorkflow, which
 // a Temporal Schedule core keeps (EnsureRetentionSchedule) starts every RetentionEvery.
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/sdk/activity"
@@ -148,6 +157,10 @@ type Swept struct {
 	More bool `json:"more"`
 	// EndedLive is how many live rows it ended for want of a send within LiveFor.
 	EndedLive int64 `json:"ended_live"`
+	// Shells is how many recorded shells it deleted; Bytes and Blobs count theirs too.
+	Shells int64 `json:"shells"`
+	// LostShells is how many running shells it ended for want of a send within shellLostAfter.
+	LostShells int64 `json:"lost_shells"`
 }
 
 // Retention deletes the fleet uploads past the limits.
@@ -171,8 +184,9 @@ type Retention struct {
 }
 
 type retentionMetrics struct {
-	sessions, bytes metric.Int64Counter
-	fleet           metric.Int64Gauge
+	sessions, shells, bytes metric.Int64Counter
+	ended                   metric.Int64Counter
+	fleet                   metric.Int64Gauge
 }
 
 func (r *Retention) instruments() *retentionMetrics {
@@ -184,10 +198,13 @@ func (r *Retention) instruments() *retentionMetrics {
 		meter := r.Meter.Meter("github.com/eh-homelab/ScadBuddy/tools/go/core/internal/fleet")
 		m.sessions, _ = meter.Int64Counter("scadbuddy.fleet.uploads.swept.sessions", metric.WithUnit("{session}"),
 			metric.WithDescription("Ended fleet sessions whose uploads the retention sweep deleted."))
+		m.shells, _ = meter.Int64Counter("scadbuddy.fleet.uploads.swept.shells", metric.WithUnit("{shell}"),
+			metric.WithDescription("Ended shells whose recordings the retention sweep deleted."))
+		m.ended = shellsEnded(meter)
 		m.bytes, _ = meter.Int64Counter("scadbuddy.fleet.uploads.swept.bytes", metric.WithUnit("By"),
 			metric.WithDescription("Bytes of fleet uploads the retention sweep deleted."))
 		m.fleet, _ = meter.Int64Gauge("scadbuddy.fleet.uploads.bytes", metric.WithUnit("By"),
-			metric.WithDescription("Bytes of fleet uploads (transcripts and session files) when the last sweep ended."))
+			metric.WithDescription("Bytes of fleet uploads (transcripts, session files and shells' recordings) when the last sweep ended."))
 	}
 	r.metrics.CompareAndSwap(nil, m)
 	return r.metrics.Load()
@@ -201,6 +218,58 @@ type sweptSession struct {
 	live  bool
 	// swept is true when a sweep started on it and nothing was uploaded since.
 	swept bool
+	// shell says id is a recorded shell's; swept is then true when its delete began.
+	shell bool
+}
+
+// listShells is every recorded shell as listSessions gives the sessions. Its bytes are its
+// blobs', with those a send or a merge cut short left behind.
+const listShells = `SELECT s.id::text, coalesce((SELECT sum(b.size) FROM store_blobs b WHERE b.kind = $1
+		AND starts_with(b.key, 'fleet/shells/' || s.id || '/')), 0)::bigint,
+	coalesce(s.ended_at, s.seen_at, s.opened_at),
+	s.deleted_at IS NULL AND s.ended_at IS NULL AND (s.started_at IS NOT NULL OR s.opened_at >= now() - $2::interval),
+	s.deleted_at IS NOT NULL
+FROM fleet_shells s`
+
+// sweptShells reads listShells, after it ends the shells that went unheard for shellLostAfter.
+// Before the API's migration there are none.
+func (r *Retention) sweptShells(ctx context.Context) (all []sweptSession, lost int64, err error) {
+	if ready, err := shellsReady(ctx, r.Pool); err != nil || !ready {
+		return nil, 0, err
+	}
+	gone, err := queryAll(ctx, r.Pool, pgx.RowToStructByPos[struct{ ID, Machine string }], `UPDATE fleet_shells
+		SET ended_at = seen_at, end_reason = 'lost' WHERE started_at IS NOT NULL AND ended_at IS NULL AND seen_at < now() - $1::interval
+		RETURNING id::text, machine_id`, seconds(shellLostAfter))
+	if err != nil {
+		return nil, 0, err
+	}
+	for _, s := range gone {
+		shellTold(ctx, r.Pool, s.ID, s.Machine, "ended")
+	}
+	all, err = queryAll(ctx, r.Pool, func(row pgx.CollectableRow) (sweptSession, error) {
+		s := sweptSession{shell: true}
+		return s, row.Scan(&s.id, &s.bytes, &s.last, &s.live, &s.swept)
+	}, listShells, blobstore.ShellKind, seconds(shellStartWithin))
+	return all, int64(len(gone)), err
+}
+
+// sweepShell deletes one shell unless it runs again: a recorder that comes back after its shell
+// was ended as lost.
+func (r *Retention) sweepShell(ctx context.Context, id string, beat func(bytes, blobs int64)) (bytes, blobs int64, deleted bool, err error) {
+	var machine string
+	err = r.Pool.QueryRow(ctx, `UPDATE fleet_shells SET deleted_at = coalesce(deleted_at, now()) WHERE id = $1
+		AND (deleted_at IS NOT NULL OR ended_at IS NOT NULL OR started_at IS NULL) RETURNING machine_id`, id).Scan(&machine)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, 0, false, nil
+	}
+	if err != nil {
+		return 0, 0, false, err
+	}
+	bytes, blobs, err = deleteShell(ctx, r.Pool, r.Blobs, id, beat)
+	if err == nil {
+		shellTold(ctx, r.Pool, id, machine, "deleted")
+	}
+	return bytes, blobs, err == nil, err
 }
 
 // listSessions is every session with an upload state or a fleet blob, oldest last activity
@@ -276,11 +345,22 @@ func (r *Retention) Sweep(ctx context.Context) (Swept, error) {
 	if err != nil {
 		return out, err
 	}
+	shells, lost, err := r.sweptShells(ctx)
+	if err != nil {
+		return out, err
+	}
+	out.LostShells = lost
+	if lost > 0 {
+		slog.InfoContext(ctx, "ended the shells whose recorder went unheard", "shells", lost, "for", shellLostAfter)
+	}
+	all = append(all, shells...)
+	slices.SortStableFunc(all, func(a, b sweptSession) int { return a.last.Compare(b.last) })
 	for _, s := range all {
 		out.FleetBytes += s.bytes
 	}
 	if limits.Off() {
-		return out, nil
+		// Only a shell's delete that a person began is still to finish.
+		all = slices.DeleteFunc(all, func(s sweptSession) bool { return !s.shell || !s.swept })
 	}
 	cutoff := now().Add(-time.Duration(limits.MaxAgeDays) * 24 * time.Hour)
 	var victims []sweptSession
@@ -298,7 +378,7 @@ func (r *Retention) Sweep(ctx context.Context) (Swept, error) {
 		left -= s.bytes
 	}
 	if limits.MaxTotalBytes > 0 && left > limits.MaxTotalBytes {
-		slog.WarnContext(ctx, "the live fleet sessions alone hold more than the fleet upload limit",
+		slog.WarnContext(ctx, "the live fleet sessions and running shells alone hold more than the fleet upload limit",
 			"setting", BytesSetting, "limit", limits.MaxTotalBytes, "bytes", left)
 	}
 	for start := 0; start < len(victims); start += retentionBatch {
@@ -322,14 +402,25 @@ func (r *Retention) Sweep(ctx context.Context) (Swept, error) {
 				so.FleetBytes -= bytes
 				heartbeat(ctx, so)
 			}
-			bytes, blobs, deleted, err := r.deleteSession(ctx, s.id, keys[s.id], beat)
+			var (
+				bytes, blobs int64
+				deleted      bool
+			)
+			if s.shell {
+				bytes, blobs, deleted, err = r.sweepShell(ctx, s.id, beat)
+			} else {
+				bytes, blobs, deleted, err = r.deleteSession(ctx, s.id, keys[s.id], beat)
+			}
 			if err != nil {
-				return out, fmt.Errorf("sweeping the fleet session %s: %w", s.id, err)
+				return out, fmt.Errorf("sweeping the fleet session or shell %s: %w", s.id, err)
 			}
 			out.Blobs += blobs
 			out.Bytes += bytes
 			out.FleetBytes -= bytes
-			if deleted {
+			switch {
+			case deleted && s.shell:
+				out.Shells++
+			case deleted:
 				out.Sessions++
 			}
 			heartbeat(ctx, out)
@@ -413,18 +504,20 @@ func (r *Retention) Activity(ctx context.Context) (Swept, error) {
 	m := r.instruments()
 	if m.sessions != nil {
 		m.sessions.Add(ctx, got.Sessions)
+		m.shells.Add(ctx, got.Shells)
+		m.ended.Add(ctx, got.LostShells, metric.WithAttributes(attribute.String("outcome", "lost")))
 		m.bytes.Add(ctx, got.Bytes)
 	}
 	if err != nil {
 		slog.WarnContext(ctx, "a fleet upload retention attempt failed; what it deleted stays deleted",
-			"error", err.Error(), "sessions", got.Sessions, "bytes", got.Bytes)
+			"error", err.Error(), "sessions", got.Sessions, "shells", got.Shells, "bytes", got.Bytes)
 		return got, err
 	}
 	if m.fleet != nil {
 		m.fleet.Record(ctx, got.FleetBytes)
 	}
-	if got.Sessions > 0 || got.More {
-		slog.InfoContext(ctx, "fleet sessions past the upload retention deleted", "sessions", got.Sessions,
+	if got.Sessions > 0 || got.Shells > 0 || got.More {
+		slog.InfoContext(ctx, "fleet sessions and shells past the upload retention deleted", "sessions", got.Sessions, "shells", got.Shells,
 			"bytes", got.Bytes, "blobs", got.Blobs, "fleet_bytes", got.FleetBytes, "more", got.More)
 	}
 	return got, nil

@@ -28,6 +28,9 @@ BlobKind = Literal[
     #: content keys, and which no sweep collects (`tools/go/core/internal/fleet/files.go`).
     "fleet_transcript",
     "fleet_file",
+    #: A part of a fleet machine's recorded shell (#11495), which core stores at
+    #: `fleet/shells/<shell>/…` (`tools/go/core/internal/fleet/shell_record.go`), as those.
+    "fleet_shell",
     "webhook",
     #: A mesh repair's repaired file (#10217, `workflows/mesh_repair.py` `REPAIRED_KIND`).
     "repaired",

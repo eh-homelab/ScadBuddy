@@ -1,7 +1,7 @@
 {
   "uid": "scadbuddy-fleet",
   "title": "ScadBuddy / Fleet",
-  "description": "fleetd on each machine (#8612): the Claude Code sessions it finds, the uploads of their transcripts and files, and the ended sessions ScadBuddy holds, lacks, or deleted and has not got back.",
+  "description": "fleetd on each machine (#8612): the Claude Code sessions it finds, the uploads of their transcripts and files, and the ended sessions ScadBuddy holds, lacks, or deleted and has not got back; and the shells people open on the machines (#11495).",
   "tags": [
     "scadbuddy"
   ],
@@ -697,7 +697,7 @@
       "id": 19,
       "type": "timeseries",
       "title": "Fleet uploads stored",
-      "description": "Bytes of every fleet transcript and file in the blob store, read by the retention's run every 30 minutes.",
+      "description": "Bytes of every fleet transcript, session file and shell recording in the blob store, read by the retention's run every 30 minutes.",
       "datasource": {
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
@@ -724,6 +724,173 @@
           },
           "expr": "max(scadbuddy_fleet_uploads_bytes{job=\"scadbuddy-core\"})",
           "legendFormat": "stored"
+        }
+      ]
+    },
+    {
+      "id": 20,
+      "type": "row",
+      "title": "Shells on the machines",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 56,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 21,
+      "type": "timeseries",
+      "title": "Shells running",
+      "description": "Recorded shells that have started and not ended, by machine and state. Unreachable: not heard for 2 minutes, as when the machine sleeps or is off the network.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 57,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "max by (machine, state) (scadbuddy_fleet_shells_running{job=\"scadbuddy-core\", machine=~\"$machine\"})",
+          "legendFormat": "{{machine}} {{state}}"
+        }
+      ]
+    },
+    {
+      "id": 22,
+      "type": "timeseries",
+      "title": "Shells opened and ended",
+      "description": "Recorded shells a person opened, and how the ones that ended did: ok, error (a nonzero exit), stopped, closed or lost.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 57,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "sum by (kind) (increase(scadbuddy_fleet_shells_opened_total{job=\"scadbuddy-core\"}[$__rate_interval]))",
+          "legendFormat": "opened: {{kind}}"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "sum by (outcome) (increase(scadbuddy_fleet_shells_ended_total{job=\"scadbuddy-core\"}[$__rate_interval]))",
+          "legendFormat": "ended: {{outcome}}"
+        }
+      ]
+    },
+    {
+      "id": 23,
+      "type": "timeseries",
+      "title": "Recording stored",
+      "description": "Bytes per second of shells' recordings that ScadBuddy stored.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 65,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "Bps",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "sum(rate(scadbuddy_fleet_shells_recording_bytes_total{job=\"scadbuddy-core\"}[$__rate_interval]))",
+          "legendFormat": "stored"
+        }
+      ]
+    },
+    {
+      "id": 24,
+      "type": "timeseries",
+      "title": "Recording left out or refused",
+      "description": "Bytes of output that recorders left out because ScadBuddy was away for too long, and parts it refused, by reason.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 65,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "sum(increase(scadbuddy_fleet_shells_recording_missing_bytes_total{job=\"scadbuddy-core\"}[$__rate_interval]))",
+          "legendFormat": "bytes left out"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "sum by (reason) (increase(scadbuddy_fleet_shells_recording_refused_total{job=\"scadbuddy-core\"}[$__rate_interval]))",
+          "legendFormat": "refused: {{reason}}"
         }
       ]
     }

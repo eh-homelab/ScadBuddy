@@ -280,6 +280,7 @@ function putSettings(body: Record<string, unknown>) {
       name === 'fleet_tmux_spawn' ||
       name === 'fleet_tmux_send' ||
       name === 'fleet_tmux_terminal' ||
+      name === 'fleet_tmux_shell' ||
       name === 'fleet_tmux_any_person'
     ) {
       next[name] = value ?? false

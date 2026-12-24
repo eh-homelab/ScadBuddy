@@ -627,9 +627,20 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             "A person may open a live terminal on a fleet session's tmux window from the session"
             " page. It types every key into the session, as at the machine. Off by default.",
         ),
+        "fleet_tmux_shell": SettingDoc(
+            "Let people open shells on fleet machines",
+            "On, a person may open a shell, or run one command, on a fleet machine from the Fleet"
+            " page, as the user the machine's service runs as. It can do anything that user can."
+            " Each shell is recorded: what it shows, and what is typed when the person asks for"
+            " that. The recording is kept with the sessions' uploads and their limits. With"
+            " \"Let anyone use any fleet machine's tmux\" also on, every person signed in gets a"
+            " shell on every machine. Off, no shell opens or starts and open terminals close; a"
+            " shell that runs goes on, and can still be stopped.",
+        ),
         "fleet_tmux_any_person": SettingDoc(
             "Let anyone use any fleet machine's tmux",
-            "On, every person signed in may start or type into tmux sessions on any fleet machine."
+            "On, every person signed in may start or type into tmux sessions on any fleet machine,"
+            " and open shells there while those are on."
             " Off, a person does so only on a machine their own token registered. A machine whose"
             " token was deleted, or that a bootstrap proof registered, has no person, so only this"
             " lets anyone use it.",

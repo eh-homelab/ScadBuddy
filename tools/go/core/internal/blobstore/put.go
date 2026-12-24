@@ -48,6 +48,50 @@ func (b *Blobs) Put(ctx context.Context, kind, mediaType string, body []byte) (C
 	return committed, nil
 }
 
+// PutNamed stores body as a blob of kind, one of kinds with its limit, at the readable key name
+// (<prefix>/<name>), indexed under name as CommitNamed indexes an upload, for a Go handler in core
+// that took the bytes itself: a recorded shell's parts (#11495). Bytes at that key
+// already are replaced, so a caller that must not lose them checks first.
+// The caller deletes it (DeleteNamed): Python's sweep never takes a named object.
+func (b *Blobs) PutNamed(ctx context.Context, kinds map[string]int64, kind, mediaType, name string, body []byte) (Ref, error) {
+	limit, ok := kinds[kind]
+	size := int64(len(body))
+	switch {
+	case !ok:
+		return Ref{}, refused(http.StatusUnprocessableEntity, "kind_not_allowed",
+			fmt.Sprintf("no blob of kind %q may be stored", kind))
+	case size > limit:
+		return Ref{}, refused(http.StatusRequestEntityTooLarge, "upload_too_large",
+			fmt.Sprintf("a %s blob is at most %d bytes, not %d", kind, limit, size))
+	}
+	store, err := b.s3Store(ctx)
+	if err != nil {
+		return Ref{}, err
+	}
+	file, done, err := spool(body)
+	if err != nil {
+		return Ref{}, err
+	}
+	defer done()
+	sha, _, err := digest(file)
+	if err != nil {
+		return Ref{}, err
+	}
+	release, err := b.hold(ctx, sha)
+	if err != nil {
+		return Ref{}, err
+	}
+	defer release()
+	if err := b.room(ctx, store, size); err != nil {
+		return Ref{}, err
+	}
+	ref, err := b.putObject(ctx, store, store.S3.Prefix+"/"+name, kind, mediaType, sha, size, file)
+	if err != nil {
+		return Ref{}, err
+	}
+	return ref, b.record(ctx, name, ref)
+}
+
 // spool is data in a temporary file, for put; done closes and removes it.
 func spool(data []byte) (*os.File, func(), error) {
 	f, err := os.CreateTemp("", "blob-put-*")

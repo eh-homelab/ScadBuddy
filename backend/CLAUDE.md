@@ -1640,7 +1640,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `fleet_session_hosts.tmux_pane`, `fleet_rotations.remote_control`; `tools/go/core/README.md`
   "tmux commands"). Python keeps only its stored settings, each off by default and changed
   only by a person (`api/settings.py` `FLEET_TMUX`, 403 `person_only`): `fleet_tmux_spawn`,
-  `fleet_tmux_send`, `fleet_tmux_terminal`, `fleet_tmux_any_person` and `fleet_remote_control_after_rotation`; test
+  `fleet_tmux_send`, `fleet_tmux_terminal`, `fleet_tmux_shell`, `fleet_tmux_any_person` and `fleet_remote_control_after_rotation`; test
   `tests/api/test_fleet_tmux_settings.py`.
 - `backend/scadbuddy/filament/` labels and printer places (#6955, plan
   `docs/superpowers/plans/2026-11-22-printer-location-labels.md`). A location has a `number`
