@@ -292,6 +292,8 @@ def test_the_migration_revokes_a_live_machine_proof(
             "ALTER TABLE service_credentials DROP CONSTRAINT service_credentials_no_rotator_secret"
         )
     machine = store.issue("fleet-rotator", "bootstrap")
+    # Refused also before the migration has run.
+    assert store.resolve(machine.token) is None
     worker = store.issue("fleet-rotator", "k8s", pod_name="worker-1", pod_uid="uid-1")
     render = store.issue("render", "bootstrap")
     with pg_pool.connection() as conn:

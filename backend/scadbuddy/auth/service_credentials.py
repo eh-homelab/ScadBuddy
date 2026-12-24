@@ -425,7 +425,9 @@ class ServiceCredentialStore:
                 "SELECT id, caller, scopes, last_used_at FROM service_credentials c"
                 " WHERE secret_hash = %s AND revoked_at IS NULL AND expires_at > %s"
                 " AND NOT EXISTS (SELECT 1 FROM service_caller_suspensions s"
-                " WHERE s.caller = c.caller)",
+                " WHERE s.caller = c.caller)"
+                # A retired machine proof (#8367), as core's `auth.Resolver` refuses it.
+                " AND NOT (caller = 'fleet-rotator' AND proof = 'bootstrap')",
                 (credential_hash, at),
             ).fetchone()
             if row is None:

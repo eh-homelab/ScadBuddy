@@ -52,7 +52,7 @@ type Row struct {
 	AccountUUID    string `json:"account_uuid,omitempty"`
 	// ContinuedIn is the session this one continued in: its transcript's continued-in entry.
 	ContinuedIn string `json:"continued_in_session_id,omitempty"`
-	// TmuxPane is the tmux pane a live session runs in (TMUX_PANE in its environment, #9413).
+	// TmuxPane is the tmux pane that shows a live session (TMUX_PANE in TerminalPID's environment, #9413).
 	// Its socket stays on the machine: fleetd finds the pane again at each send.
 	TmuxPane string `json:"tmux_pane,omitempty"`
 	// Job is a background session's job id, which `claude attach` takes. It stays on the machine.
@@ -64,16 +64,22 @@ type Row struct {
 const KindBackground = "bg"
 
 // TerminalPID is the process whose terminal shows the live session: the session's own, or a
-// background session's attach client, 0 when no client is attached.
+// background session's attach client, 0 when no client is attached or a program runs it (Piped).
 func (r Row) TerminalPID(procRoot string) int {
-	if r.Kind != KindBackground {
-		return r.PID
-	}
-	if r.Job == "" {
+	switch {
+	case r.Kind == KindBackground && r.Job != "":
+		return tmux.AttachClients(procRoot)[r.Job]
+	case r.Kind == KindBackground, Piped(r.Entrypoint):
 		return 0
 	}
-	return tmux.AttachClients(procRoot)[r.Job]
+	return r.PID
 }
+
+// Piped is whether a program runs a session of this entrypoint and talks to it through pipes
+// (`sdk-cli`: a `claude remote-control` server; `sdk-py`: the Agent SDK). Such a session has no
+// terminal of its own: the pane its environment names is the one that program was started in
+// (#11596). Only `cli`, and a Claude Code too old to write an entrypoint, is a person's terminal.
+func Piped(entrypoint string) bool { return entrypoint != "" && entrypoint != "cli" }
 
 // Options say where to look.
 type Options struct {
@@ -503,9 +509,12 @@ func Scan(ctx context.Context, o Options) []Row {
 			}
 			g := GitFacts(ctx, cwd, o.GitTimeout)
 			job, shownBy := match(jobPattern, s.JobID), s.PID
-			if s.Kind == KindBackground {
+			switch {
+			case s.Kind == KindBackground:
 				// Its own environment may name the pane its daemon was started from.
 				shownBy = clients.Attached[job]
+			case Piped(s.Entrypoint):
+				shownBy = 0
 			}
 			pane, _ := tmux.PaneOf(o.ProcRoot, shownBy)
 			rows = append(rows, Row{

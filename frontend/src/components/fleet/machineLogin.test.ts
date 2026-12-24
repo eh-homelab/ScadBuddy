@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import type { MachineLogin, PoolLogin } from '../../api/fleetMachineLogins'
-import { choiceProblem, isElsewhere, limitNote, lockSet, loginsInUse, loginText, otherUsers, sameSet, whyNot } from './machineLogin'
+import { accountText, choiceProblem, headingText, isElsewhere, limitNote, lockSet, loginsInUse, loginText, otherUsers, sameSet, whyNot } from './machineLogin'
 
 const login = (id: string, over: Partial<PoolLogin> = {}): PoolLogin => ({
   id,
   name: `Login ${id}`,
   kind: 'claude_login',
   last4: `000${id}`,
+  email: null,
   subscription_type: null,
   state: 'ready',
   recovers_at: null,
@@ -40,6 +41,16 @@ describe('a machine’s login', () => {
     expect(loginText(login('1', { name: null, last4: '' }))).toBe('Unnamed login')
     expect(loginText(undefined)).toBe('A removed login')
     expect(loginsInUse(machine('a', ['1', '1', 'gone']), [login('1')])).toEqual([login('1'), undefined])
+  })
+
+  it('says whose account a login is', () => {
+    expect(accountText(login('1', { email: 'ada@example.com', subscription_type: 'team' }))).toBe('ada@example.com · Team')
+    expect(accountText(login('1', { email: 'ada@example.com' }))).toBe('ada@example.com')
+    expect(accountText(login('1', { subscription_type: 'max' }))).toBe('Max')
+    expect(accountText(login('1'))).toBeNull()
+    expect(headingText(login('1', { email: 'ada@example.com', subscription_type: 'team' }))).toBe('ada@example.com · Team')
+    expect(headingText(login('1', { subscription_type: 'max' }))).toBe('Login 1 …0001 · Max')
+    expect(headingText(login('1'))).toBe('Login 1 …0001')
   })
 
   it('names the other machines on a login', () => {

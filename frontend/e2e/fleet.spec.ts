@@ -72,7 +72,7 @@ test('the fleet page chooses and locks a machine’s login', async ({ page }) =>
   await expect(page.getByRole('option', { name: /^Team/ })).toBeDisabled()
   await page.getByRole('option', { name: /^Weekend/ }).click()
   await dialog.getByRole('switch', { name: 'Lock this machine to its login' }).click()
-  await dialog.getByRole('checkbox', { name: /^Spare/ }).click()
+  await dialog.getByRole('checkbox', { name: /Spare/ }).click()
   expect(await dialog.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0)
   await dialog.getByRole('button', { name: 'Save' }).click()
   await expect(dialog).toBeHidden()

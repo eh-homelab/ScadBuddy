@@ -7,7 +7,9 @@ import { emitRealtime } from '../mocks/realtime'
 import { renderPage } from '../test/utils'
 import { http, HttpResponse } from 'msw'
 import type { AwaitedTray } from '../api/filament'
-import { setMockAwaitedSpools } from '../mocks/features/filament'
+import type * as AttentionNotifications from '../agent/attentionNotifications'
+import { seedHomeReturn, setMockAwaitedSpools } from '../mocks/features/filament'
+import { seedBoxOffer } from '../mocks/features/filament/spoolOffers'
 import { clearFlowGrantRequests } from '../mocks/features/flows'
 import { setPendingApprovals } from '../mocks/features/pendingInput'
 import { server } from '../mocks/server'
@@ -16,6 +18,18 @@ import { AppShell } from './AppShell'
 vi.mock('../agent/chat/availability', () => ({
   useAiAvailability: () => ({ available: true, state: 'configured' }),
 }))
+/** The notice lists the shell gives `useAttentionNotifications`, in order. */
+const notified = vi.hoisted((): NonNullable<Parameters<typeof AttentionNotifications.useAttentionNotifications>[0]>[] => [])
+vi.mock('../agent/attentionNotifications', async (original) => {
+  const real = await original<typeof AttentionNotifications>()
+  return {
+    ...real,
+    useAttentionNotifications: (...args: Parameters<typeof real.useAttentionNotifications>) => {
+      if (args[0]) notified.push(args[0])
+      real.useAttentionNotifications(...args)
+    },
+  }
+})
 // A chunk that failed to load: the lazy import rejects, as it does once the stale-chunk
 // reload has given up.
 vi.mock('./AgentLink', () => {
@@ -164,6 +178,28 @@ describe('Needs you in the shell (#6399)', () => {
     await waitFor(() => expect(document.title).toBe('(2) Models · ScadBuddy'))
     expect(details().filter((detail) => detail === trayTitle)).toHaveLength(1)
     expect(details()).not.toContain(spoolTitle)
+  })
+
+  it('notifies once for a spool with a box offer: not for its own dry box too (#11554)', async () => {
+    clearFlowGrantRequests()
+    seedHomeReturn({ empty: true })
+    renderPage(
+      <Routes>
+        <Route element={<AppShell embedded={false} tabLink={null} />}>
+          <Route path="*" element={<h1>Models</h1>} />
+        </Route>
+      </Routes>,
+    )
+    const spools = () => notified.flat().flatMap(({ reason }) => (reason === 'home_return' || reason === 'spool_offer' ? [reason] : []))
+    notified.length = 0
+    await waitFor(() => expect(spools()).toContain('home_return'))
+    seedBoxOffer(11, 7)
+    await waitFor(() => expect(spools()).toContain('spool_offer'))
+    // What the shell gives from the next render on.
+    notified.length = 0
+    emitRealtime('needs_you.changed', ['needs-you:home_returns'], { source: 'home_returns' })
+    await waitFor(() => expect(spools()).toContain('spool_offer'))
+    expect(spools()).not.toContain('home_return')
   })
 })
 

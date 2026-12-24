@@ -70,9 +70,11 @@ type machineLogin struct {
 	Holds     []machineHold  `json:"holds"`
 }
 
-// poolLogin is a fleet login as the page offers it: never its secret, nor its email.
+// poolLogin is a fleet login as the page offers it: never its secret. Its email and subscription say
+// whose account it is (#11585), as Settings shows them to the same callers (GET /api/v1/ai/credentials/entries).
 type poolLogin struct {
 	credentialName
+	Email            *string `json:"email"`
 	SubscriptionType *string `json:"subscription_type"`
 	// State is ready, cooling_down (its account reached a usage limit, until RecoversAt), disabled,
 	// or sealed (its secret does not open under the current KEK).
@@ -319,7 +321,7 @@ func (s *Store) choosable(ctx context.Context, tx pgx.Tx, id, machine string) (s
 }
 
 // machineLogins is GET /api/v1/fleet/machine-logins: every machine's login, lock and last choice, and
-// the pool's fleet logins, by priority. It names a login by its name and last 4 characters.
+// the pool's fleet logins, by priority. It names a login by its name, email and last 4 characters.
 func (s *Store) machineLogins(r *http.Request) (any, error) {
 	c, err := asPerson(r)
 	if err != nil {
@@ -330,7 +332,7 @@ func (s *Store) machineLogins(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.Pool.Query(ctx, `SELECT c.id, c.name, c.kind, c.last4, c.subscription_type,
+	rows, err := s.Pool.Query(ctx, `SELECT c.id, c.name, c.kind, c.last4, c.email, c.subscription_type,
 			CASE WHEN c.status = 'disabled' THEN 'disabled'
 				WHEN c.kek_id <> $1 OR get_byte(c.secret_sealed, 0) = $2 THEN 'sealed'
 				WHEN (c.status = 'cooling_down' AND c.cooldown_until > now()) OR `+accountCooling+` THEN 'cooling_down'
@@ -347,7 +349,7 @@ func (s *Store) machineLogins(r *http.Request) (any, error) {
 			o  poolLogin
 			at *time.Time
 		)
-		err := row.Scan(&o.ID, &o.Name, &o.Kind, &o.Last4, &o.SubscriptionType, &o.State, &at, &o.OnlyMachine)
+		err := row.Scan(&o.ID, &o.Name, &o.Kind, &o.Last4, &o.Email, &o.SubscriptionType, &o.State, &at, &o.OnlyMachine)
 		o.RecoversAt = iso(at)
 		return o, err
 	})
