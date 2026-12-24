@@ -610,13 +610,13 @@ func startRotator(ctx context.Context, o rotator.Options, read func(context.Cont
 // --no-tmux), and the run of a person's tmux commands, which --no-tmux fails with reason tmux-off.
 // The live terminals are terminal.Run's, which --no-tmux refuses with the same reason.
 func tmuxHooks(cfg config, client *registry.Client, machine string, rows func() []discover.Row) (
-	func(context.Context, int) string, func(context.Context, int64)) {
-	var control func(context.Context, int) string
+	func(context.Context, discover.Row) string, func(context.Context, int64)) {
+	var control func(context.Context, discover.Row) string
 	if cfg.NoTmux {
 		slog.Info("fleetd: tmux is off (--no-tmux): no /remote-control after a rotation, and every spawn, send, adopt and live terminal fails")
 	} else {
-		control = func(ctx context.Context, pid int) string {
-			return tmux.RemoteControl(ctx, tmux.Exec{}, "/proc", pid)
+		control = func(ctx context.Context, row discover.Row) string {
+			return tmux.RemoteControl(ctx, tmux.Exec{}, "/proc", row.TerminalPID("/proc"))
 		}
 	}
 	configDir := ""
