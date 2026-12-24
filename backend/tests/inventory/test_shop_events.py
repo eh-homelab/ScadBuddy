@@ -128,3 +128,37 @@ def test_an_invoice_says_confirmed_once(pg_pool: PgPool) -> None:
     (noted,) = _run(pg_pool, "UPDATE invoices SET note = 'paid by card'")
     assert (confirmed["status"], noted["status"]) == ("confirmed", None)
     assert _run(pg_pool, "UPDATE suppliers SET bb_seen_at = now()") == [], "a sync is no news"
+
+
+ITEM = (
+    "INSERT INTO items (id, kind_id, name)"
+    " VALUES ('00000000-0000-4000-8000-000000000003', 'consumable', 'Glue')"
+)
+LOT = (
+    "INSERT INTO stock_lots (id, item_id, received_qty, on_hand, unit_cost_minor, origin,"
+    " created_by) VALUES ('00000000-0000-4000-8000-000000000004',"
+    " '00000000-0000-4000-8000-000000000003', 5, 5, 10, 'adjustment', '{}')"
+)
+MOVE = (
+    "INSERT INTO stock_moves (item_id, lot_id, kind, qty, unit_cost_minor, amount_minor, actor)"
+    " SELECT item_id, id, 'use', -1, 10, -10, '{}' FROM stock_lots"
+)
+
+
+@pg
+def test_a_stock_move_is_told_when_it_is_recorded(pg_pool: PgPool) -> None:
+    _run(pg_pool, ITEM, LOT)
+    (move,) = _run(pg_pool, MOVE)
+    facts = _facts(move)
+    assert facts is not None
+    assert (facts["move_kind"], facts["action"]) == ("use", "created")
+    assert str(facts["item_id"]).endswith("0003")
+    assert _run(pg_pool, "UPDATE stock_moves SET reason = 'x'") == [], "a correction is no move"
+
+
+@pg
+def test_a_shopping_item_says_purchased_once(pg_pool: PgPool) -> None:
+    (added,) = _run(pg_pool, "INSERT INTO shopping_items (material) VALUES ('PLA')")
+    (bought,) = _run(pg_pool, "UPDATE shopping_items SET status = 'purchased'")
+    (noted,) = _run(pg_pool, "UPDATE shopping_items SET note = 'x'")
+    assert [e["status"] for e in (added, bought, noted)] == ["pending", "purchased", None]
