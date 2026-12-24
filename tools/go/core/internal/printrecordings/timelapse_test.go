@@ -203,6 +203,111 @@ func TestThePlanIsTheVideosSegmentsAndTheLayerChanges(t *testing.T) {
 	refusedAs(t, err, "no_footage")
 }
 
+func TestAPlanWaitsForItsTurnAndStaysPending(t *testing.T) {
+	pool := seed(t)
+	footageSeed(t, pool)
+	over := map[string]bool{}
+	var asked []string
+	a := &TimelapseActivities{Pool: pool, over: func(_ context.Context, id string) bool {
+		asked = append(asked, id)
+		return over[id]
+	}}
+	set := func(n string) {
+		t.Helper()
+		if _, err := pool.Exec(t.Context(), `INSERT INTO settings (name, value) VALUES ('camera_timelapses_at_once', $1::jsonb)
+			ON CONFLICT (name) DO UPDATE SET value = excluded.value`, n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waits := func() {
+		t.Helper()
+		_, err := a.Plan(t.Context(), PlanAsk{RecordingID: done, RunID: run1})
+		var wait *temporal.ApplicationError
+		if !errors.As(err, &wait) || wait.Type() != "no_turn" || wait.NonRetryable() || wait.NextRetryDelay() != turnRetry ||
+			wait.Category() != temporal.ApplicationErrorCategoryBenign {
+			t.Fatalf("want a retried no_turn, got %v", err)
+		}
+		if s := status(t, t.Context(), a, done); s != "pending" {
+			t.Fatal(s)
+		}
+	}
+	set("1")
+	pending(t, a, done, run1)
+	if _, err := pool.Exec(t.Context(), `UPDATE print_recordings SET timelapse_status = 'running', timelapse_run_id = $2
+		WHERE id = $1`, first, run2); err != nil {
+		t.Fatal(err)
+	}
+	waits()
+	if len(asked) != 1 || asked[0] != "print-timelapse-"+first+"-"+run2 {
+		t.Fatal(asked)
+	}
+	// A higher number takes effect at the next try, and asks Temporal about none.
+	set("2")
+	if _, err := a.Plan(t.Context(), PlanAsk{RecordingID: done, RunID: run1}); err != nil || len(asked) != 1 {
+		t.Fatal(err, asked)
+	}
+	// A plan tried again keeps the turn it took, though the number is lower now.
+	set("1")
+	if _, err := a.Plan(t.Context(), PlanAsk{RecordingID: done, RunID: run1}); err != nil {
+		t.Fatal(err)
+	}
+	// A running row whose workflow is over holds no turn.
+	pending(t, a, done, run1)
+	waits()
+	over["print-timelapse-"+first+"-"+run2] = true
+	if _, err := a.Plan(t.Context(), PlanAsk{RecordingID: done, RunID: run1}); err != nil {
+		t.Fatal(err)
+	}
+	if s := status(t, t.Context(), a, done); s != "running" {
+		t.Fatal(s)
+	}
+}
+
+func TestPlansThatAskTogetherTakeOneTurn(t *testing.T) {
+	pool := seed(t)
+	footageSeed(t, pool)
+	a := &TimelapseActivities{Pool: pool, over: func(context.Context, string) bool { return false }}
+	if _, err := pool.Exec(t.Context(), `INSERT INTO settings (name, value) VALUES ('camera_timelapses_at_once', '1')`); err != nil {
+		t.Fatal(err)
+	}
+	pending(t, a, done, run1)
+	pending(t, a, first, run2)
+	var wg sync.WaitGroup
+	for _, ask := range []PlanAsk{{RecordingID: done, RunID: run1}, {RecordingID: first, RunID: run2}} {
+		wg.Go(func() { _ = a.takeTurn(t.Context(), ask) })
+	}
+	wg.Wait()
+	got := []string{status(t, t.Context(), a, done), status(t, t.Context(), a, first)}
+	if !reflect.DeepEqual(got, []string{"pending", "running"}) && !reflect.DeepEqual(got, []string{"running", "pending"}) {
+		t.Fatal(got)
+	}
+}
+
+func TestTheWorkflowTriesThePlanAgainUntilItHasATurn(t *testing.T) {
+	var suite testsuite.WorkflowTestSuite
+	env := suite.NewTestWorkflowEnvironment()
+	RegisterTimelapse(env, &TimelapseActivities{})
+	env.RegisterActivityWithOptions(func(context.Context, AttachAsk) (Attached, error) { return Attached{}, nil },
+		activityOptions(AttachActivity))
+	// Two and a half hours of waiting: more than the other short steps may take. The test
+	// environment stops at 10 tries of any activity, so each waits longer than turnRetry.
+	tries := 0
+	env.OnActivity(PlanActivity, mock.Anything, mock.Anything).Return(func(context.Context, PlanAsk) (TimelapsePlan, error) {
+		if tries++; tries <= 5 {
+			return TimelapsePlan{}, temporal.NewApplicationErrorWithOptions("all turns are taken", "no_turn",
+				temporal.ApplicationErrorOptions{NextRetryDelay: 30 * time.Minute})
+		}
+		return TimelapsePlan{RecordingID: done}, nil
+	})
+	env.OnActivity(MakeActivity, mock.Anything, mock.Anything).Return(MadeTimelapse{}, nil).Once()
+	env.OnActivity(DoneActivity, mock.Anything, mock.Anything).Return(nil).Once()
+	env.ExecuteWorkflow(TimelapseWorkflowName, TimelapseInput{RecordingID: done, RunID: run1, LibraryQueue: "library"})
+	if err := env.GetWorkflowError(); err != nil || tries != 6 {
+		t.Fatal(err, tries)
+	}
+	env.AssertExpectations(t)
+}
+
 func TestThePlanClearsNoTimelapseItWasNotAskedFor(t *testing.T) {
 	pool := seed(t)
 	footageSeed(t, pool)
