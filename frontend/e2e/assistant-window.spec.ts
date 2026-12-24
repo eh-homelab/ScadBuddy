@@ -48,9 +48,10 @@ test.describe('the assistant panel’s size and its own window (#11491)', () => 
     await expect(composerOf(page)).toBeVisible()
     expect(await widthOf(page)).toBe(600)
 
-    // A narrower window takes the room from the panel, not from the page.
-    await page.setViewportSize({ width: 900, height: 900 })
-    await expect.poll(async () => (await page.locator('#main').boundingBox())!.width).toBeGreaterThanOrEqual(400)
+    // A narrower window takes the room from the panel, down to its first width, not from the page.
+    await page.setViewportSize({ width: 1100, height: 900 })
+    await expect.poll(() => widthOf(page)).toBeLessThan(600)
+    expect((await page.locator('#main').boundingBox())!.width).toBeGreaterThanOrEqual(400)
     await page.setViewportSize({ width: 1440, height: 900 })
     await expect.poll(() => widthOf(page)).toBe(600)
 
