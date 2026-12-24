@@ -153,6 +153,9 @@ never pass through the database and no new process needs a database secret.
   person's tables and `tmux.conf` do not change. A root binding of that `tmux.conf`
   (`bind -n`) does not work in the viewer. Its copy mode keys do, as copy mode has key tables of
   its own: one the person bound there to a window or session command would leave the window.
+- The viewer sets `assume-paste-time 0` (#11605). By default tmux takes keys that arrive within
+  1 ms of each other for a paste, and types them into the program. Over a slow connection that is
+  a person's `Ctrl+B` and the key after it. A browser's real paste comes in brackets.
 - A new pane is a shell on the machine. That gives the person nothing new: Claude Code runs a
   shell command typed after `!`, in the same terminal.
 - If the session's pane shares its window with other panes, the browser sees the whole

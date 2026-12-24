@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../../api/client'
 import type { AutoImport, LanPrintRecord, ModelSummary } from '../../api/types'
 import { addMockModel, mockModels, resetMockState } from '../../mocks/handlers'
-import { LAN_PRINTER, LAN_SUGGESTED_FILE, NO_FILE, NO_MODEL_MATCHED, NO_SOURCE, addLanRecord, lanRecords } from '../../mocks/features/printWatch'
+import { LAN_NO_FILE_REFUSAL, LAN_PRINTER, LAN_SUGGESTED_FILE, NO_FILE, NO_MODEL_MATCHED, NO_SOURCE, addLanRecord, lanRecords } from '../../mocks/features/printWatch'
 import { archiveImports } from '../../mocks/features/orders/pastPrints'
 import { server } from '../../mocks/server'
 import { selectOption } from '../../test/select'
@@ -217,11 +217,43 @@ describe('UnsortedImports', () => {
     expect(within(dialog).getByRole('button', { name: 'Import' })).toBeDisabled()
   })
 
-  it('says why a LAN-only printer’s print with no kept file cannot be linked', async () => {
-    const { dialog } = await openLan(6, 'vase')
+  it('links a LAN-only print with no kept file to a model, but makes no new one from it (#11637)', async () => {
+    const link = vi.spyOn(api, 'linkLanAutoImport')
+    const { user, dialog } = await openLan(6, 'vase')
     expect(within(dialog).getByText(NO_FILE)).toBeInTheDocument()
     expect(within(dialog).getByRole('radio', { name: "On the printer's storage" })).toBeDisabled()
+    expect(within(dialog).getByText('You can still link this print to a model or a library file.')).toBeInTheDocument()
+    await user.click(within(dialog).getByRole('radio', { name: 'A new model from the 3MF' }))
+    expect(within(dialog).getByText(LAN_NO_FILE_REFUSAL)).toBeInTheDocument()
     expect(within(dialog).getByRole('button', { name: 'Import' })).toBeDisabled()
+    await user.click(within(dialog).getByRole('radio', { name: 'A model that exists' }))
+    const model = mockModels()[0] as ModelSummary
+    await selectOption(user, within(dialog).getByRole('combobox', { name: 'Model to link' }), model.name)
+    await user.click(within(dialog).getByRole('button', { name: 'Import' }))
+    expect(await within(dialog).findByTestId('import-done')).toHaveTextContent(`vase is now a print of ${model.slug}`)
+    expect(link).toHaveBeenCalledWith(6, { slug: model.slug })
+  })
+
+  it('links a LAN-only print with no kept file to a library file (#11637)', async () => {
+    addLanRecord({
+      id: 9,
+      printer_id: LAN_PRINTER.id,
+      printer_name: LAN_PRINTER.name,
+      // The job's name `LAN_SUGGESTED_FILE` is suggested for.
+      subtask_name: 'cube',
+      started_at: '2026-11-11T14:00:00Z',
+      state: 'inbox',
+      source: null,
+      reason: NO_FILE,
+      suggested: [],
+    })
+    const link = vi.spyOn(api, 'linkLanAutoImport')
+    const { user, dialog } = await openLan(9, 'cube')
+    await user.click(await within(dialog).findByRole('radio', { name: 'A file in the library' }))
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Import' })).toBeEnabled())
+    await user.click(within(dialog).getByRole('button', { name: 'Import' }))
+    expect(await within(dialog).findByTestId('import-done')).toHaveTextContent(`library file ${LAN_SUGGESTED_FILE.id}`)
+    expect(link).toHaveBeenCalledWith(9, { library_file_id: LAN_SUGGESTED_FILE.id })
   })
 
   it('reads the next page of LAN-only printers’ prints by the record id', async () => {
