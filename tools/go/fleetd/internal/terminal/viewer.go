@@ -78,7 +78,10 @@ func makeViewer(ctx context.Context, r tmux.Runner, p tmux.Pane, name string, co
 	if err != nil {
 		return fmt.Errorf("bind the viewer's keys: %w", err)
 	}
-	for _, o := range [][2]string{{"prefix", "None"}, {"prefix2", "None"}, {"key-table", table}, {"mouse", "on"}} {
+	// tmux takes keys that arrive within assume-paste-time (1 ms) of each other for a paste, and a paste
+	// reaches no binding. A slow connection delivers a person's keys together, and a browser's real paste
+	// comes in brackets, so the viewer assumes none (#11605).
+	for _, o := range [][2]string{{"assume-paste-time", "0"}, {"prefix", "None"}, {"prefix2", "None"}, {"key-table", table}, {"mouse", "on"}} {
 		if _, err = run("set-option", "-t", "="+name+":", o[0], o[1]); err != nil {
 			return fmt.Errorf("set %s: %w", o[0], err)
 		}

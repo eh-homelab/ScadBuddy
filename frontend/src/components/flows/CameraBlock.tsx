@@ -132,7 +132,7 @@ export function CameraBlock({ printer, start }: { printer: string; start: 'still
   return (
     <figure ref={setRoot} className="flex flex-col gap-2">
       {live ? (
-        <LivePlayer printerId={printer} className="w-full rounded-md border bg-muted" />
+        <LivePlayer printerId={printer} label={`Live camera of ${camera.name}`} />
       ) : !still ? (
         <p className="rounded-md border bg-muted p-4 text-[13px]">
           {camera.live ? `${camera.name} has no still yet. Watch live to see it.` : `${camera.name} has no still yet.`}

@@ -148,7 +148,7 @@ class OutputStream:
 #: A blob of at most this many bytes is checked whole before `OutputBytes.stream` returns.
 _PREFETCH = 1 << 20
 #: A file put of at most this many bytes is read whole in a thread, when the backend
-#: names no `multipart_threshold` of its own (the S3 backend's default).
+#: names no `multipart_threshold` of its own (a local store).
 _WHOLE_PUT = 64 << 20
 
 #: The store did not answer, or its answer broke off: botocore's connection errors

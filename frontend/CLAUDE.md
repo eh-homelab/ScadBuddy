@@ -603,7 +603,7 @@ same way, `vite.config.ts`).
   opens `ImportPrintDialog` with `start` `{lan: row}` (#11567): the same targets as an
   archive's (a model, a new model from the kept 3MF, or a library file; `PrintTargetForm`),
   read from `GET /print-imports/auto/lan/{id}/sources`, with the file the watcher kept as the
-  one source. Its answer says the print is in Activity (`prints.ts`
+  one source; with none kept, only the new model is refused (#11637). Its answer says the print is in Activity (`prints.ts`
   `lanPrintsActivityPath`). A model's Prints tab, History filtered to a native library file
   and that file's details say so too, when the model or the file has such a print
   (`components/prints/LanPrintsNote.tsx`).

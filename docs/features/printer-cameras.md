@@ -279,6 +279,17 @@ under its Camera | Model switch (`components/prints/JobMedia.tsx`, #9561), by th
   unavailable" with "Try again". A user agent that contains `Tesla/` starts at MJPEG: Tesla's
   browser blocks `<video>` while the car is in Drive, but not `<img>`. The badge names the
   transport that plays: WebRTC, HLS or MJPEG.
+- **Full screen and zoom** (#11644). The live player and Bambuddy's camera image show in one frame,
+  `frontend/src/components/video/VideoFrame.tsx`. The frame goes full screen, not the `<video>`,
+  so the badge, "Camera unavailable" and an MJPEG `<img>` come along, and the stream plays on.
+  Where the page may not use the Fullscreen API (inside Bambuddy's frame, Safari on an iPhone)
+  the frame covers the window instead (`lib/useFullscreen.ts`), lifted to the top layer as a
+  popover. The zoom (`lib/useZoomPan.ts`, 1x to 8x) is a CSS transform of the picture alone. It
+  takes the buttons, Ctrl or Cmd with the wheel, a double click or double tap and a pinch; a
+  plain wheel and one finger stay the page's until the picture is pressed or zoomed. With the
+  focus in the frame, F is full screen, + and - zoom, 0 shows the whole picture and the arrows
+  move a zoomed one. A History row's camera is too narrow to zoom in place, so it zooms in full
+  screen. Zoom enlarges the pixels that came: MJPEG is `SCADBUDDY_MJPEG_WIDTH` wide.
 - **MJPEG** (#10736). `GET /api/v1/camera/live/{printer_id}/mjpeg` is Go core's
   (`tools/go/core/internal/cameralive`, area `camera-live-mjpeg`), on the API's origin with the
   same session cookie as the HLS route. Core checks that the printer is recorded with the rule
@@ -795,7 +806,7 @@ footage. A flow task's `camera` block shows it, and the task's push shows it as 
 - MJPEG: `tools/go/camera-mjpeg` (`jpeg.go` the frame split, `hub.go` the transcoders,
   `server.go` the routes, `config.go` the settings and bounds, `cmd/scadbuddy-camera-mjpeg`);
   the browser's route `tools/go/core/internal/cameralive`.
-- Frontend: `frontend/src/components/prints/LivePlayer.tsx`, `hlsLoader.ts`, `JobMedia.tsx`,
+- Frontend: `frontend/src/components/video/VideoFrame.tsx`, `frontend/src/components/prints/LivePlayer.tsx`, `hlsLoader.ts`, `JobMedia.tsx`,
   `printers/PrinterCamera.tsx` (`CameraLive`, `CameraFeeds`, `CameraStream`), `src/mocks/features/camera.ts`.
 - Agent: `agent/src/tools/printers.ts` `update_printer` (`write`: its `camera_recording` is the
   toggle), `agent/src/tools/print.ts` `get_printer_camera_state` (`read`) and
