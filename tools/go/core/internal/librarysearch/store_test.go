@@ -6,8 +6,10 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/testdb"
@@ -254,5 +256,23 @@ func TestTheRouteAnswersOnlyANativeLibrary(t *testing.T) {
 	t.Setenv("SCADBUDDY_LIBRARY_BACKEND", "native")
 	if code, _, problem = get(t, pool, url.Values{"q": {"dragon"}}); code != http.StatusOK {
 		t.Fatalf("the environment's backend: %d %v", code, problem)
+	}
+}
+
+// Only the files a word matched are scored (#11575): the plan holds the candidates (`base`)
+// as a CTE of its own. Inlined, the planner scored every file of the library first.
+func TestOnlyTheCandidatesAreScored(t *testing.T) {
+	pool := seed(t)
+	rows, err := pool.Query(t.Context(), "EXPLAIN (COSTS OFF) "+searchSQL, []string{"dragon"}, "dragon", 1,
+		false, nil, []string{}, nil, nil, nil, nil, nil, 21)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(plan, func(line string) bool { return strings.TrimSpace(line) == "CTE base" }) {
+		t.Fatalf("the candidates are not a CTE of the plan:\n%s", strings.Join(plan, "\n"))
 	}
 }

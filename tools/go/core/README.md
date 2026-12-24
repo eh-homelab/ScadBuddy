@@ -32,6 +32,7 @@ prints one line that points here and exits 0.
 | `SCADBUDDY_TEMPORAL_TASK_QUEUE_FLEET` | `fleet` | The task queue of core's fleet worker, which runs when the area `fleet` or `fleet-logins` is named and `SCADBUDDY_TEMPORAL_ADDRESS` is set: it clears the texts of expired tmux sends every 5 minutes (with `fleet-logins`, #9527) and runs a person's continue (#9633) |
 | `SCADBUDDY_TEMPORAL_TASK_QUEUE_CAMERA_FOOTAGE` | `camera-footage` | The task queue of core's camera-footage worker, which runs the camera footage's retention when the area `print-recordings` is named and `SCADBUDDY_TEMPORAL_ADDRESS` and `SCADBUDDY_CAMERA_PRESIGN_KEY` are set ("Camera footage retention (#7333)") |
 | `SCADBUDDY_TEMPORAL_TASK_QUEUE_LABEL_PRINTING` | `label-printing` | The task queue of core's label-printing worker, which polls the label printers' conditions when the area `label-printing` is named and `SCADBUDDY_TEMPORAL_ADDRESS` is set ("Label printing") |
+| `SCADBUDDY_TEMPORAL_TASK_QUEUE_EVENT_RULES` | `event-rules` | The task queue of core's event-rules worker, which runs the event rules' windows when the area `unknown-trays` is named and `SCADBUDDY_TEMPORAL_ADDRESS` is set ("The event rules") |
 | `SCADBUDDY_TEMPORAL_TASK_QUEUE_CUSTOMER_FILES` | `customer-files` | Python's own variable (`core/settings.py` `temporal_task_queue_customer_files`): the intake worker's queue, which an invoice's text read runs on (area `invoice-proposals`) |
 | `SCADBUDDY_TEMPORAL_TASK_QUEUE_LIBRARY` | `library` | Python's own variable (`core/settings.py` `temporal_task_queue_library`): the queue the preset writes' activities run on |
 | `SCADBUDDY_ORDERS_CURRENCY` | `USD` | The shop's currency when the setting `orders_currency` has no row (a lot's cost is in it) |
@@ -101,8 +102,8 @@ prints one line that points here and exits 0.
 | `escalations` | `/escalations/*`: a flow run's calls passed up, denied, moved, delivered, and a run's entries |
 | `audit` | `POST` `/audit/record`, `…/list`, `…/prune` |
 | `order-costs` | `POST /orders/{id}/assistant-cost`: the cost entry, its `order_events` row and, after the commit, `order.changed` and `order_item.changed`. It reads `pricing_usd_rate` and `orders_currency` from `settings`, else `SCADBUDDY_PRICING_USD_RATE` and `SCADBUDDY_ORDERS_CURRENCY` from core's own environment, else `1` and `USD`, so core needs the API's values of those two |
-| `unknown-trays:read` | `GET /api/v1/filament/unknown-trays` (public, caller `api`), and the print worker's `GET …/crud/print/filament/printers/{printer_id}/unknown-trays` (caller `print`) |
-| `unknown-trays` | those, and `POST /api/v1/filament/unknown-trays/{id}/dismiss` and `POST …/{id}/resolve` (public). Go writes no spool here (#7143): the resolve runs Python's activity `filament_resolve_unknown_tray` on queue `library` ("The unknown-tray resolve") |
+| `unknown-trays:read` | `GET /api/v1/filament/unknown-trays` and `GET /api/v1/filament/spool-offers` (#11554) (public, caller `api`), and the print worker's `GET …/crud/print/filament/printers/{printer_id}/unknown-trays` (caller `print`) |
+| `unknown-trays` | those, and `POST /api/v1/filament/unknown-trays/{id}/dismiss`, `POST …/{id}/resolve` and `POST /api/v1/filament/spool-offers/{id}/dismiss` (public). Go writes no spool here (#7143): the resolve runs Python's activity `filament_resolve_unknown_tray` on queue `library` ("The unknown-tray resolve") |
 | `filament-presets` † | Public, class `api`: `GET /api/v1/filament/presets` (`?kind=`, `?source=`, `?type_id=`), `GET …/presets/system?kind=process` (Bambu Studio's process presets, `filament_preset_system_list`; the run id is random), `GET …/presets/{preset_id}` and `GET …/presets/{preset_id}/diff` (`?from_version=`, `?to_version=`); the writes `POST …/presets/{preset_id}/copy`, `PATCH …/presets/{preset_id}`, `POST …/presets/{preset_id}/restore` (#9989), `POST …/presets/{preset_id}/mirror`, `POST …/presets/from-system` `{kind, system_name, name, message?}` (a manual process preset over a Bambu Studio one, #9991, or a filament preset with `kind` `filament`, #9992; `filament_preset_from_system`), and a fork's `POST …/presets/{preset_id}/fork`, `…/pull`, `…/detach` and `…/rebase` (#9990), each a Python activity on queue `library` ("The preset writes"). `POST …/presets/bambuddy-import` stays Python's. Go writes no preset row (#7204) |
 | `plate-documents` † | Public, class `api` (`internal/platedocs`, #6275): `GET /api/v1/outputs/{id}/plate-document` and `GET /api/v1/library/files/{id}/plate-document`, the plate document of an output's model or of a native library file (spec `docs/superpowers/specs/2026-11-14-web-bambu-studio-design.md` §6.1) as JSON, and `GET /api/v1/plate-meshes/{name}` (#6277), one part's mesh blob by the name the document gives (`plate_mesh-<sha256>`, a one-object 3MF, `model/3mf`, at most `MeshLimit` bytes, cached by the browser as immutable; 404 `mesh_not_found`, 422 `mesh_too_large`). The document is the blob `plate_document-v<N>-<sha256 of the 3MF>` (`DocumentKeyPrefix`; N is Python's `DOCUMENT_VERSION`) and each part's mesh the blob `plate_mesh-<sha256>`, which a read touches (`store_blobs.touched_at`) so the sweep keeps them while they are read. When one is not there, the route runs Python's activity `plate_document_make` (`library/plate_documents.py`) on queue `library` through `LibraryRun`, run id `plate-document-v<N>-<sha256>`, one attempt with a 120 s timeout, then reads the document again. Refusals, each with its `code`: 404 `output_not_found`, 409 `output_has_no_model`, 404 `library_file_not_found`, 422 `unreadable_3mf`, 503 `document_pending` (the make did not answer in time, or the output's model changed while it ran), 503 `writes_not_configured` (no `SCADBUDDY_TEMPORAL_ADDRESS`), 503 `store_not_configured` (no S3 store). The area also serves the plate edits (#6276, `internal/platedocs/edits.go`, spec §4.5), class `api` as `POST /outputs/arrange`, so a storefront credential gets 403: `POST /api/v1/plate-edits` (an `Idempotency-Key`, else 428; body `{source, ops, slug?, name?, printer_model?, order_item_id?}`) runs Python's activity `plate_edit_save` (`library/plate_edits.py`) under the output id core derives from the caller, the key and the body's bytes as sent (run id `plate-edit-<output id>`; a resend must send the same bytes, since the same JSON written another way is another save), which saves the edited document as a new output and, with `order_item_id`, gives that item a revision naming it, only when the item prints the edit's source output (else 409 `order_refused`, refusal `item_output_moved`) and the order would give it one (409 `order_refused` with the lifecycle's refusal, such as `order_cancelled` or `item_not_open`), both checked before the output is saved; 201 `{output_id, warnings}`. `POST /api/v1/plate-rules/check` (body `{source, ops, printer_model?}`) runs `plate_edit_check` and answers 200 `{warnings}`, writing nothing. Each runs one attempt with a 300 s timeout. Refusals, each with its `code`: the document read's above, 422 `invalid_input`, `slug_required`, `op_refused` and `server_owned_keys` (a body that sets `output_id` or `actor`), 404 `model_not_found` and `order_item_not_found`, 409 `order_refused` (with the order's `refusal`), 503 `document_pending` (the source's document or a mesh was gone after the make: send it again), 503 `edit_pending` (no answer in time: send it again with the same key). Python has no handler for these paths |
 | `customer-merge` | Public, class `api` (`internal/customers`, #8701): `GET /api/v1/customers/{id}/duplicates`, the customers not archived that share an email contact with it, and `POST /api/v1/customers/{id}/merge` `{from_customer_id}`, which moves that customer's orders, contacts, addresses and storefront accounts to `{id}` in one transaction, writes each moved order's `order.customer_set` row, archives it with `merged_into`, and after the commit publishes `order.changed` per moved order. The package comment has the locks. A merge sent again after it ran answers `already_merged`. Python has no handler for either path, so the customer page's merge offer is shown only where core serves the area |
@@ -328,6 +329,40 @@ runs with no transaction open (#9433).
   this way (`backend/scadbuddy/orders/costs.py`, "Prints").
 - `SCADBUDDY_FILAMENT_DEFAULT_COST_PER_KG` takes a plain decimal of 0 or more.
 - A bad value in any of these variables refuses core's start.
+
+## The event rules
+
+`internal/eventrules` (#11553, design
+`docs/superpowers/specs/2026-12-24-event-matching-design.md`) matches events that happen within
+minutes of each other. It runs with the area `unknown-trays` and `SCADBUDDY_TEMPORAL_ADDRESS`.
+
+- **The subscriber** (`subscriber.go`) reads the event log from its cursor, the
+  `event_subscribers` row `event_rules`, as the price book's does. For each rule it signals the
+  workflow `event-window-<rule>` with the events of the batch that the rule wants
+  (Signal-With-Start), and then moves the cursor. A failed signal leaves the cursor and is sent
+  again after a wait that doubles, up to `eventrules.MaxBackoff`.
+- **The workflow** `event_rules.window` (`workflow.go`) keeps the events of the rule's window,
+  drops one it had by its `seq`, and runs the activity `event_rules.match` after each signal. It
+  ends when no event came for a window's length.
+- **The activity** saves the rule's new matches in `event_offers`, writes which offers stand, and
+  publishes `needs_you.changed` of the rule's source when those changed. Without Temporal nothing
+  new is matched.
+- **A new rule** is an `eventrules.Rule` in `main.go`'s `rules`, a package that gives it, and a
+  route that lists its offers (`Offers.List`, `Offers.Dismiss`).
+- Metrics: `scadbuddy.event_rules.offers` and `scadbuddy.event_rules.dismissed`, by `rule` and
+  `kind`.
+
+**The spool swap** (`internal/spooloffers`, #11554) is the rule `spool_swap`, source
+`spool_offers`. It offers a spool that came out of an AMS slot for a dry box that a spool just
+left for a slot (kind `box`), or as an unknown spool that just appeared in a slot (kind `slot`).
+
+| Route | Answer |
+|---|---|
+| `GET /api/v1/filament/spool-offers` | `{offers}`. An offer is `{id, kind, spool: {id, code}, came_from: {printer_name, slot}, came_out_at, box, tray}`. `box` is `{id, name, code, left_by: {id, code}}` for the kind `box`, else null; `tray` is `{id, printer_name, slot}` for the kind `slot`, else null, its `id` that of the unknown tray |
+| `POST /api/v1/filament/spool-offers/{id}/dismiss` | 204, or 404 `offer_gone`. It covers every offer of that kind for the same unload |
+
+Both write nothing but the offers. A person takes one in the dry box window or the unknown spool
+window.
 
 Area `fleet` (`internal/fleet`) is caller `fleet`'s (scope `crud.fleet`), under
 `/api/v1/internal/crud/fleet`: `POST /agents/{session_id}/touch`, `GET /agents`, `PUT` and

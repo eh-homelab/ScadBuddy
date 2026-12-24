@@ -7,11 +7,16 @@ import { IdentifyPlace } from '../../components/filament/IdentifyPlace'
 import { IdentifySpool } from '../../components/filament/IdentifySpool'
 import { RgbaSwatch } from '../../components/filament/RgbaSwatch'
 import { WritePlaceTag } from '../../components/filament/WritePlaceTag'
+import { EntityChip } from '../../components/filament/scan/ScanLogRow'
 import { WriteTag } from '../../components/filament/scan/WriteTag'
 import { openExternal } from '../../lib/embed'
 import { spoolCode } from '../../lib/homeReturns'
+import { useKeptLog } from '../../lib/keptLog'
 import { KINDS_WAIT_MS, afterMove, isWaiting, moveFirst, nameTarget, reread, takeOutFirst, type Chain, type Held, type Next, type Waiting } from '../../lib/swapChain'
+import { swapLog, type SwapPart } from '../../lib/swapLog'
+import { useLeaveGuard } from '../../lib/useLeaveGuard'
 import { NfcSession, nfcSupport } from '../../lib/webNfc'
+import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
@@ -80,8 +85,8 @@ export function SwapPage() {
   const [place, setPlace] = useState<LocationDetail | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [writing, setWriting] = useState<'spool' | 'place' | null>(null)
-  const [log, setLog] = useState<{ key: number; text: string }[]>([])
-  const logKey = useRef(0)
+  const log = useKeptLog(swapLog)
+  const logKey = useRef(log[0]?.key ?? 0)
   // The names of the places this visit has seen, for the ticket and the stack.
   const [names, setNames] = useState<ReadonlyMap<string, string>>(new Map())
   const addName = (id: string, name: string) => setNames((known) => (known.get(id) === name ? known : new Map(known).set(id, name)))
@@ -138,7 +143,12 @@ export function SwapPage() {
     setChainState(next)
   }
   const placeName = (id: string | null, fallback?: string | null) => (id === null ? 'no place' : (names.get(id) ?? fallback ?? 'a place'))
-  const note = (text: string) => setLog((rows) => [{ key: (logKey.current += 1), text }, ...rows])
+  const note = (parts: SwapPart[]) => swapLog.set((rows) => [{ key: (logKey.current += 1), parts }, ...rows])
+  /** Lists a move that went through, and the spool it archived; `there` is the place's name. */
+  const noteMove = (next: Move, code: string, there: string, archives?: string) => {
+    note([{ kind: 'spool', id: next.spoolId, label: code }, '→', next.target === null ? there : { kind: 'location', id: next.target, label: there }])
+    if (archives) note([next.expectedOccupantId ? { kind: 'spool', id: next.expectedOccupantId, label: archives } : archives, 'archived'])
+  }
 
   /** The next step; `said` is the notice shown with it. Once the chain is done, each dry box a spool went into comes first. */
   function toStep(next: Next, said?: string) {
@@ -193,8 +203,7 @@ export function SwapPage() {
           : { ifOccupied: 'refuse', expectedLocationId: next.expectedLocationId },
       )
       // The server's name of the place the spool is in now.
-      note(`${code} → ${next.target === null ? 'no place' : (moved.names?.location ?? placeName(next.target))}`)
-      if (archives) note(`${archives} archived`)
+      noteMove(next, code, next.target === null ? 'no place' : (moved.names?.location ?? placeName(next.target)), archives)
       movedInto(next.target)
       const after = afterMove(chainRef.current, moved)
       setChain(after.chain)
@@ -213,8 +222,7 @@ export function SwapPage() {
         // The spool is in the target already (a move whose answer was lost went through): the move is done.
         if (!stale.archived && !spool.archived_at && (spool.location_id ?? null) === next.target) {
           const there = next.target === null ? 'no place' : (spool.names?.location ?? placeName(next.target))
-          note(`${code} → ${there}`)
-          if (archives) note(`${archives} archived`)
+          noteMove(next, code, there, archives)
           movedInto(next.target)
           const after = afterMove(chainRef.current, spool)
           setChain(after.chain)
@@ -303,6 +311,9 @@ export function SwapPage() {
     nextBox()
   }
 
+  // #11551: the log's links leave the page; while a spool or a dry box waits, leaving asks first.
+  const guard = useLeaveGuard(chain.waiting.length > 0 || phase.kind === 'box')
+
   const current = chain.current
   // The spool the place step names a place for.
   const subject = phase.kind === 'place' && phase.forId ? (entryOf(chain, phase.forId) ?? current) : current
@@ -346,8 +357,8 @@ export function SwapPage() {
               key={phase.id}
               id={phase.id}
               nfc={nfc}
-              onMoved={(text) => {
-                note(text)
+              onMoved={(box, target) => {
+                note([{ kind: 'location', id: box.id, label: `${box.code} ${box.name}` }, '→', { kind: 'location', id: target.id, label: target.name }])
                 leaveBox()
               }}
               onSkip={leaveBox}
@@ -481,13 +492,39 @@ export function SwapPage() {
           {log.length === 0 && <p className="text-sm text-muted-foreground">No spool moved yet.</p>}
           <ul aria-label="Moves done" className="flex flex-col divide-y">
             {log.map((row) => (
-              <li key={row.key} className="py-1.5 tabular-nums">
-                {row.text}
+              <li key={row.key} className="flex flex-wrap items-center gap-2 py-2">
+                {row.parts.map((part, at) =>
+                  typeof part === 'string' ? (
+                    <span key={at}>{part}</span>
+                  ) : (
+                    <EntityChip key={at} kind={part.kind} id={part.id}>
+                      {part.label}
+                    </EntityChip>
+                  ),
+                )}
               </li>
             ))}
           </ul>
         </section>
       </div>
+      <AlertDialog open={guard.pending !== null} onOpenChange={(next) => !next && guard.stay()}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Leave this swap?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {chain.waiting.length > 0
+                ? `${chain.waiting.map((one) => spoolCode(one.spool)).join(', ')} still ${chain.waiting.length === 1 ? 'waits' : 'wait'} for a move. The page forgets that when you leave.`
+                : 'The dry box still waits for its new place. The page forgets that when you leave.'}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Stay</AlertDialogCancel>
+            <Button type="button" variant="destructive" onClick={guard.leave}>
+              Leave
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   )
 }
@@ -497,7 +534,7 @@ export function SwapPage() {
  * (a tag, a QR code or a pick by hand, as for a spool's place), and "Move the box" sends the box's
  * `parent_id` (`PATCH /filament/locations/{id}`, the place editor's own write). "Skip" leaves it.
  */
-function BoxStep({ id, nfc, onMoved, onSkip }: { id: string; nfc: Support; onMoved: (text: string) => void; onSkip: () => void }) {
+function BoxStep({ id, nfc, onMoved, onSkip }: { id: string; nfc: Support; onMoved: (box: LocationDetail, target: LocationDetail) => void; onSkip: () => void }) {
   const [box, setBox] = useState<LocationDetail | null>(null)
   const [readFailed, setReadFailed] = useState<string | null>(null)
   const [target, setTarget] = useState<LocationDetail | null>(null)
@@ -528,7 +565,7 @@ function BoxStep({ id, nfc, onMoved, onSkip }: { id: string; nfc: Support; onMov
     setRefused(null)
     try {
       await upsertLocation({ parent_id: target.id }, box.id)
-      onMoved(`${box.code} ${box.name} → ${target.name}`)
+      onMoved(box, target)
     } catch (cause) {
       setRefused(reasonOf(cause))
       setSending(false)

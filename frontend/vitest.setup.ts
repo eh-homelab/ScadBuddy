@@ -12,7 +12,8 @@ import { resetMcpMinted } from './src/lib/mcpMintedToken'
 import { resetSpoolPickerChoiceForTests, spoolPickerChoiceIdleForTests } from './src/lib/spoolPickerChoice'
 import { resetDevicesMissingForTests } from './src/lib/devicesMissing'
 import { resetStartableFlowsForTests } from './src/lib/flowsForSubject'
-import { resetScanLogForTests } from './src/components/filament/scan/scanLog'
+import { codeScanLog, readLog } from './src/components/filament/scan/scanLog'
+import { swapLog } from './src/lib/swapLog'
 import { resetSettingsCatalogueForTests } from './src/api/settingsCatalogue'
 import { resetPlateDocumentsUnservedForTests } from './src/api/plateDocument'
 import { forgetSharedSettingsReadForTests } from './src/api/client'
@@ -114,8 +115,10 @@ afterEach(async () => {
   resetDevicesMissingForTests()
   // #9846 — the scans' read of the flows is shared for a while; each test reads its own.
   resetStartableFlowsForTests()
-  // #11551 — the Scan page's log outlives the page; each test starts with an empty one.
-  resetScanLogForTests()
+  // #11551 — the Scan and Swap pages' logs outlive the page; each test starts with empty ones.
+  readLog.forget()
+  codeScanLog.forget()
+  swapLog.forget()
   resetSettingsCatalogueForTests()
   resetPlateDocumentsUnservedForTests()
   // #11111 — a settings read this test left held by a mocked delay is shared with every
