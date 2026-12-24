@@ -96,7 +96,7 @@ function adoptText(command: TmuxCommand): ReturnType<typeof commandText> {
       return { text: `Fleetd took it and sent no result. On the machine, look for it with: tmux attach -t ${name}`, tone: 'warn' }
     default:
       if (command.reason === 'not-seen-in-tmux')
-        return { text: `Opened in tmux, but it may be waiting at a question there. On the machine, run: tmux attach -t ${name}`, tone: 'warn' }
+        return { text: `Claude Code did not stay open in tmux. On the machine, see why with: tmux attach -t ${name}`, tone: 'warn' }
       if (command.reason === 'not-ended')
         return {
           text: `Not adopted: it had not closed after 15 seconds. If it closes later, run on the machine: claude --resume ${command.session_id ?? ''}`,

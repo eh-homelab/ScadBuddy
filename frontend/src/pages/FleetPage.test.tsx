@@ -196,7 +196,7 @@ it('asks after fleetd found an idle session working, and says how to reach one t
   expect(again).toMatchObject({ stop_work: true })
   ranTmuxCommand(again!.id, 'failed', 'not-seen-in-tmux')
   await vi.advanceTimersByTimeAsync(TMUX_POLL_MS)
-  expect(await within(row).findByText(new RegExp(`On the machine, run: tmux attach -t ${again!.tmux_session}$`))).toBeInTheDocument()
+  expect(await within(row).findByText(new RegExp(`^Claude Code did not stay open in tmux.*tmux attach -t ${again!.tmux_session}$`))).toBeInTheDocument()
 })
 
 it('says once that terminals are off, not on every row', async () => {
