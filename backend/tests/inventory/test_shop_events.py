@@ -36,11 +36,13 @@ def test_the_history_lines_a_flow_starts_on_are_ones_orders_write() -> None:
 def _run(pool: PgPool, *statements: str) -> list[dict[str, Any]]:
     """The events that the statements, one transaction, raise."""
     with pool.connection() as conn:
+        conn.execute("SELECT scadbuddy_relay_events(1000)")
         row = conn.execute("SELECT coalesce(max(seq), 0) AS n FROM events").fetchone()
         assert row is not None
         with conn.transaction():
             for statement in statements:
                 conn.execute(statement.encode())
+        conn.execute("SELECT scadbuddy_relay_events(1000)")
         rows = conn.execute(
             "SELECT payload FROM events WHERE seq > %s ORDER BY seq", (row["n"],)
         ).fetchall()

@@ -15,7 +15,7 @@ BEGIN
              AND submitted_at IS NULL) THEN
     v_fields := v_fields || '{"visitor": true}'::jsonb;
   END IF;
-  PERFORM scadbuddy_publish_event('order.event', v_fields);
+  PERFORM scadbuddy_leave_event('order.event', v_fields);
   RETURN NULL;
 END
 $$;
