@@ -1157,7 +1157,26 @@ the box, the unloaded spool included. A spool that went into the tray from a she
 the shelf with no prompt, and its home stays the same.
 `GET /filament/spools?awaiting_home=true` lists the asked spools. The person names the spool
 (a tag scan, a code or a pick by hand), and `POST /filament/spools/{id}/move` with `answers`
-(the unloaded spool) puts it in. With `if_occupied: replace`, the box's own spool is archived
+(the unloaded spool) puts it in. When the box's record holds another spool, the window
+(`frontend/src/components/filament/HomeReturnDialog.tsx`) first asks what happened to that one,
+(#11547, `BoxSpoolQuestion.tsx`, `lib/boxSpool.ts`):
+
+- **It is in an AMS slot:** each loaded slot that no spool is linked to is an answer. The
+  unknown-spool prompt then links the box's spool to the slot, with its weight, and the box is empty.
+  The slot of the spool's material whose colour is close (`recommendedTray`) is marked "Likely" and
+  is the answer at first; the person can change it. With no such slot, nothing is chosen.
+- **It is in another place:** the person names the place, and the spool moves there with its grams.
+  When that place is a box that holds the spool that goes in, the two change places.
+- **It is still in the box:** nothing goes in, and the prompt is answered.
+- **It is empty, so remove it:** the only answer that archives it, with `if_occupied: replace`.
+- **I don't know:** it goes to no place and keeps its grams.
+
+"Leave <box> empty" names no spool. A spool in the box's record is asked about all the same, and
+the unloaded spool then answers its own prompt: a move to no place (`location_id` null) whose
+`answers` is the spool itself clears `home_asked_at`. Any other spool in `answers` with no place is
+a 422 `not_its_home`.
+
+With `if_occupied: replace`, the box's own spool is archived
 at 0 g first and its grams are booked as non-print waste (`cause` `replaced`), in one
 transaction. A box's spool that left the box before the replace locked it is not archived.
 A replace names the box's spool the caller saw in `expected_occupant_id`: without it the move is

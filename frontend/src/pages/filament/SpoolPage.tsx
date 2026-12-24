@@ -35,7 +35,7 @@ import {
 import { ArchiveSpoolDialog } from '../../components/filament/ArchiveSpoolDialog'
 import { ByCode } from '../../components/filament/ByCode'
 import { HomeReturnDialog } from '../../components/filament/HomeReturnDialog'
-import { homeReturnTitle, spoolCode, useHomeReturns } from '../../lib/homeReturns'
+import { homeReturnTitle, useHomeReturns } from '../../lib/homeReturns'
 import { NeedsYouContext } from '../../lib/needsYou'
 import { ClosingSummary } from '../../components/filament/ClosingSummary'
 import { weighingCause } from '../../components/filament/driftCause'
@@ -906,9 +906,9 @@ function SpoolForm() {
             spool={saved}
             open={homeOpen}
             onOpenChange={setHomeOpen}
-            onDone={(moved, box) => {
+            onDone={(done) => {
               setHomeOpen(false)
-              setNotice(`Put ${spoolCode(moved)} in ${box}`)
+              setNotice(done)
               needsYou?.refresh()
               refreshAwaiting()
               void reload(true).catch((cause: unknown) => setError(message(cause)))
