@@ -5,6 +5,7 @@ import { USER_ONLY } from '../../../agent/dom'
 import { openFleetShell } from '../../../api/fleetShells'
 import { DirTree } from '../DirTree'
 import { dirTree, isWorktree } from '../dirTree'
+import { SnippetLibrary } from './SnippetLibrary'
 import { SEND_TEXT_MAX, sendTextLength, sendTextProblem } from '../TmuxControls'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -89,7 +90,10 @@ export function ShellControl({ hostname, machineId, dirs }: { hostname: string; 
             className="flex flex-col gap-4"
           >
             <div className="flex flex-col gap-2">
-              <Label htmlFor={`${id}-command`}>Command</Label>
+              <div className="flex items-center justify-between gap-3">
+                <Label htmlFor={`${id}-command`}>Command</Label>
+                <SnippetLibrary fillOnly onPick={(picked) => void setCommand(picked)} />
+              </div>
               <Textarea
                 id={`${id}-command`}
                 value={command}

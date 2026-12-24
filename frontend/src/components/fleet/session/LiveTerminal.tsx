@@ -2,7 +2,7 @@ import { FitAddon } from '@xterm/addon-fit'
 import { Terminal } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
 import { HistoryIcon, RotateCwIcon } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import { USER_ONLY } from '../../../agent/dom'
 import type { SessionHost } from '../../../api/fleetSession'
 import { HISTORY_LINES_MAX, MESSAGE_BYTES_MAX, shellTerminalURL, terminalURL, type TerminalFrame, type TerminalRequest } from '../../../api/fleetTerminal'
@@ -98,11 +98,31 @@ export function LiveTerminal({ sessionId, host }: { sessionId: string; host: Ses
 
 /**
  * #11495 — a recorded shell. Its first terminal starts it. `onClosed` hears each close with core's
- * reason, `shell-ended` once the shell is over.
+ * reason, `shell-ended` once the shell is over. `handle` types a snippet into it.
  */
-export function ShellTerminal({ shellId, hostname, onClosed }: { shellId: string; hostname: string; onClosed: (reason: string | undefined) => void }) {
+export function ShellTerminal({
+  shellId,
+  hostname,
+  onClosed,
+  handle,
+}: {
+  shellId: string
+  hostname: string
+  onClosed: (reason: string | undefined) => void
+  handle?: React.Ref<TerminalHandle>
+}) {
   const dial = useCallback((cols: number, rows: number) => shellTerminalURL(shellId, cols, rows), [shellId])
-  return <TerminalSocket dial={dial} hostname={hostname} what="shell" onClosed={onClosed} />
+  return <TerminalSocket dial={dial} hostname={hostname} what="shell" onClosed={onClosed} handle={handle} />
+}
+
+/** What a page may do with a terminal it shows. */
+export interface TerminalHandle {
+  /**
+   * Pastes `command` as a person's paste would be, then presses Enter when `run`. Nothing is typed
+   * where the terminal is not open (`closed`), or where several lines are only to be filled in and
+   * the program there does not take a paste as one, so each line would run (`lines`).
+   */
+  type: (command: string, run: boolean) => 'typed' | 'closed' | 'lines'
 }
 
 /**
@@ -116,11 +136,13 @@ function TerminalSocket({
   hostname,
   what,
   onClosed,
+  handle,
 }: {
   dial: (cols: number, rows: number) => string
   hostname: string
   what: string
   onClosed?: (reason: string | undefined) => void
+  handle?: React.Ref<TerminalHandle>
 }) {
   const closedRef = useRef(onClosed)
   useEffect(() => {
@@ -248,6 +270,23 @@ function TerminalSocket({
       openRef.current = false
     }
   }, [dial, attempt])
+
+  useImperativeHandle(
+    handle,
+    () => ({
+      type: (command, run) => {
+        const term = termRef.current
+        if (!term || !openRef.current) return 'closed'
+        const text = pasteSafe(command).replace(/[\r\n]+$/, '')
+        if (!run && /[\r\n]/.test(text) && !term.modes.bracketedPasteMode) return 'lines'
+        term.paste(text)
+        if (run) sendBytes(socketRef.current, '\r')
+        term.focus()
+        return 'typed'
+      },
+    }),
+    [],
+  )
 
   const reconnect = () => {
     termRef.current?.reset()

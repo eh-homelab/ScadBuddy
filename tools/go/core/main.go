@@ -296,6 +296,9 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	if err := fleet.ObserveShells(tel.Meter(), pool); err != nil {
 		return err
 	}
+	if err := fleet.ObserveSnippets(tel.Meter(), pool); err != nil {
+		return err
+	}
 	// Each machine's ended sessions by what core holds of them (#9617).
 	if err := fleet.ObserveUploads(tel.Meter(), pool); err != nil {
 		return err
@@ -1308,6 +1311,7 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			shells := &fleet.Shells{Pool: pool, Blobs: blobstore.New(pool, keys, lookupEnv, tel), Meter: tel.Meter()}
 			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, shells.Routes()...)
 			personRoutes = append(personRoutes, shells.Public()...)
+			personRoutes = append(personRoutes, (&fleet.Snippets{Pool: pool, Meter: tel.Meter()}).Public()...)
 			for _, p := range append(personRoutes, fleet.RescanPublic(pool)...) {
 				public.Handle(p.Pattern, gate.Wrap(p.Route, p.Handler))
 				served = true

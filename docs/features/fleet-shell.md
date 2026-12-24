@@ -14,7 +14,7 @@ It is off until a person turns on "Let people open shells on fleet machines"
 Each machine on the Fleet page that you may use has "Shell" (`components/fleet/shell/ShellControl.tsx`),
 also a machine with no session. The dialog takes:
 
-- **Command**: optional. With one, the shell ends when the command does. With none, it is the
+- **Command**: optional, typed or put in from "Snippets" (below). With one, the shell ends when the command does. With none, it is the
   machine user's login shell.
 - **Folder**: the home folder, or one a session of the machine used.
 - **Record what I type**: off by default, and fixed once the shell is open. On, every key goes into
@@ -25,6 +25,20 @@ starts the shell. The terminal is the session page's
 ([fleet-session-page.md](fleet-session-page.md)): the same keys, paste rules, history and key bar.
 The shell keeps running when the page closes, when the machine's fleetd restarts or updates, and
 when ScadBuddy restarts. "Stop" ends it. At the machine, `tmux attach` reaches it as well.
+
+## Snippets
+
+"Snippets" on a running shell's page holds the commands you saved
+(`components/fleet/shell/SnippetLibrary.tsx`), the most used first, with a search. "New" saves one
+with a name, the command and a note. Only you see yours, and they are the same on every machine.
+
+"Run" types the command into the shell and presses Enter. Turn "Run right away" off on a snippet
+that you want to change each time: its button is then "Fill in", which only types it. A snippet of
+several lines cannot be filled in where the program in the shell would run each line as it arrives;
+the dialog says so. In the Shell dialog a pick only fills the command field.
+
+Creating, changing, deleting and using a snippet each publish the event `fleet.snippet`, with the
+snippet's name and never its command. "ScadBuddy / Fleet" in Grafana charts them.
 
 ## The recording
 
@@ -50,8 +64,9 @@ upload retention") cover recordings as well.
 
 Core holds the shells and their recordings (`tools/go/core/README.md`, "Recorded shells"), and
 `fleetd shell` runs and records each one (`tools/go/fleetd/README.md`, "Recorded shells"). The page
-reads core's routes (`api/fleetShells.ts`), which Python does not serve.
+reads core's routes (`api/fleetShells.ts`, `api/fleetSnippets.ts`), which Python does not serve.
 
 Tests: `pages/FleetShellPage.test.tsx`, `components/fleet/shell/cast.test.ts`,
+`components/fleet/shell/SnippetLibrary.test.tsx`,
 `pages/FleetPage.test.tsx`, `e2e/fleet.spec.ts`. Mocks: `mocks/features/fleetShells.ts`
-(`addShell`, `endShell`, `closeShellTerminals`).
+(`addShell`, `endShell`, `closeShellTerminals`) and `mocks/features/fleetSnippets.ts` (`addSnippet`).
