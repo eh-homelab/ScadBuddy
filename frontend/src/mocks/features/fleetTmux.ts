@@ -414,7 +414,7 @@ export const handlers = [
     if (paneSessions.has(sessionId) && machineId === LAPTOP.id) return problem(409, 'that session already runs in a tmux pane', 'already-in-tmux')
     if (host.entrypoint !== null && host.entrypoint !== 'cli')
       return problem(422, 'another program runs that session with no terminal, so there is none to bring into tmux', 'no-terminal')
-    if (commands.some((known) => known.kind === 'adopt' && known.session_id === sessionId && known.state === 'pending'))
+    if (commands.some((known) => known.kind === 'adopt' && known.session_id === sessionId && known.machine_id === machineId && (known.state === 'pending' || known.state === 'claimed')))
       return problem(409, "that session's adopt still waits for fleetd", 'adopt-waiting')
     return HttpResponse.json(
       queued({ machine_id: machineId, kind: 'adopt', session_id: sessionId, tmux_session: `fleet-${(seq + 1).toString(16).padStart(8, '0')}`, stop_work: stopWork }),

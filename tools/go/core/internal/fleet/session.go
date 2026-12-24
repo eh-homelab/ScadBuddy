@@ -278,7 +278,12 @@ type hostRow struct {
 	GitHead      *string `json:"git_head"`
 	ConfigDir    string  `json:"config_dir"`
 	// TmuxPane is the tmux pane fleetd saw the session in (`%` and digits); null when none.
-	TmuxPane     *string `json:"tmux_pane"`
+	TmuxPane *string `json:"tmux_pane"`
+	// Kind, Entrypoint and Status are what Claude Code says of the session, as the Fleet list's: they
+	// tell whether an adopt can bring it into tmux, and whether that would stop work.
+	Kind         *string `json:"kind"`
+	Entrypoint   *string `json:"entrypoint"`
+	Status       *string `json:"status"`
 	CredentialID *string `json:"credential_id"`
 	// Credential names the login the host reported by a fleet row's non-secret columns, as the
 	// rotations read names one; null for no login, a removed one or an agent-only one.
@@ -475,8 +480,8 @@ func (f *Files) touches(r *http.Request) (any, error) {
 		return nil, err
 	}
 	rows, err = f.Pool.Query(ctx, `SELECT h.machine_id, m.hostname, h.cwd, h.worktree_root, h.git_remote,
-			h.git_branch, h.git_head, h.config_dir, h.tmux_pane, h.credential_id, c.id, c.name, c.kind, c.last4,
-			h.live, h.created_at, h.last_seen, h.archived_at
+			h.git_branch, h.git_head, h.config_dir, h.tmux_pane, h.kind, h.entrypoint, h.status, h.credential_id,
+			c.id, c.name, c.kind, c.last4, h.live, h.created_at, h.last_seen, h.archived_at
 		FROM fleet_session_hosts h JOIN fleet_machines m ON m.id = h.machine_id
 		`+fleetCredential("c", "h.credential_id")+`
 		WHERE h.session_id = $1 ORDER BY h.last_seen DESC`, session)
@@ -491,7 +496,8 @@ func (f *Files) touches(r *http.Request) (any, error) {
 			cID, cName, cKind, c4 *string
 		)
 		err := row.Scan(&h.MachineID, &h.Hostname, &h.Cwd, &h.WorktreeRoot, &h.GitRemote, &h.GitBranch,
-			&h.GitHead, &h.ConfigDir, &h.TmuxPane, &h.CredentialID, &cID, &cName, &cKind, &c4, &h.Live, &first, &seen, &archived)
+			&h.GitHead, &h.ConfigDir, &h.TmuxPane, &h.Kind, &h.Entrypoint, &h.Status, &h.CredentialID,
+			&cID, &cName, &cKind, &c4, &h.Live, &first, &seen, &archived)
 		h.Credential = credentialOf(cID, cName, cKind, c4)
 		h.FirstSeen, h.LastSeen, h.ArchivedAt = crud.Time(first), crud.Time(seen), crud.TimeOf(archived)
 		return h, err

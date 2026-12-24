@@ -154,6 +154,17 @@ func (t *tel) transport(peer string) func(http.RoundTripper) http.RoundTripper {
 	return func(base http.RoundTripper) http.RoundTripper { return t.shared.Transport(base, peer) }
 }
 
+// backlog runs one turn of the ended sessions' rows that wait since the start
+// (report.Reporter.Backlog) in a `fleetd.backlog` span, with its counts.
+func (t *tel) backlog(ctx context.Context, do func(context.Context) (sent, failed int)) {
+	ctx, span := t.tracer.Start(ctx, "fleetd.backlog")
+	defer span.End()
+	sent, failed := do(ctx)
+	span.SetAttributes(attribute.Int("fleetd.sent", sent), attribute.Int("fleetd.failed", failed))
+	t.writes.Add(ctx, int64(sent), metric.WithAttributes(attribute.String("result", "ok")))
+	t.writes.Add(ctx, int64(failed), metric.WithAttributes(attribute.String("result", "failed")))
+}
+
 // scan runs one scan in a `fleetd.scan` span, with its counts.
 func (t *tel) scan(ctx context.Context, do func(context.Context) (report.Result, error)) {
 	ctx, span := t.tracer.Start(ctx, "fleetd.scan")

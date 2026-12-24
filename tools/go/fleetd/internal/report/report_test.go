@@ -246,27 +246,33 @@ func ended(n int) []discover.Row {
 	return out
 }
 
-// Ended sessions are sent once each, a few per scan after the live ones, and never again
+// report is one scan's: Report, then as much of the backlog as may follow it.
+func report(r *Reporter, rows []discover.Row) error {
+	err := r.Report(context.Background(), rows)
+	r.Backlog(context.Background(), func() bool { return false })
+	return err
+}
+
+// Ended sessions are sent once each, a few after each scan, and never again
 // on the refresh: their last_seen means nothing.
 func TestEndedSessionsAreSentOnceAFewAtATime(t *testing.T) {
 	reg := &fakeRegistry{}
 	c := &clock{time.Unix(1_800_000_000, 0)}
 	r := newReporter(reg, c)
 	r.endedPerScan = 2
-	ctx := context.Background()
 	all := append(rows("busy"), ended(3)...)
-	_ = r.Report(ctx, all)
+	_ = report(r, all)
 	got := reg.take()
 	if len(got) != 4 || got[1].session != rows("x")[0].SessionID {
 		t.Fatalf("first scan: %+v", got)
 	}
 	c.t = c.t.Add(10 * time.Second)
-	_ = r.Report(ctx, all)
+	_ = report(r, all)
 	if got := reg.take(); len(got) != 1 || got[0].session != ended(3)[2].SessionID {
 		t.Fatalf("second scan: %+v", got)
 	}
 	c.t = c.t.Add(10 * time.Minute)
-	_ = r.Report(ctx, all)
+	_ = report(r, all)
 	got = reg.take()
 	if len(got) != 2 || got[0].kind != "machine" || got[1].session != rows("x")[0].SessionID {
 		t.Fatalf("refresh sends the machine and the live row only: %+v", got)
@@ -274,7 +280,8 @@ func TestEndedSessionsAreSentOnceAFewAtATime(t *testing.T) {
 	// One that changes (it continued in another session) is sent again.
 	changed := append(rows("busy"), ended(3)...)
 	changed[2].ContinuedIn = "ffffffff-0000-4000-8000-000000000000"
-	_ = r.Report(ctx, changed)
+	_ = r.Report(context.Background(), changed) // news: no wait for the backlog
+
 	if got := reg.take(); len(got) != 1 || got[0].session != changed[2].SessionID {
 		t.Fatalf("changed: %+v", got)
 	}
@@ -286,18 +293,85 @@ func TestAFailedEndedSessionWaits(t *testing.T) {
 	reg := &fakeRegistry{sessionErr: []error{&registry.ProblemError{Status: 409, Reason: "handle-taken"}}}
 	c := &clock{time.Unix(1_800_000_000, 0)}
 	r := newReporter(reg, c)
-	ctx := context.Background()
-	_ = r.Report(ctx, ended(1))
+	_ = report(r, ended(1))
 	reg.take()
 	c.t = c.t.Add(10 * time.Second)
-	_ = r.Report(ctx, ended(1))
+	_ = report(r, ended(1))
 	if got := reg.take(); len(got) != 0 {
 		t.Fatalf("retried at once: %+v", got)
 	}
 	c.t = c.t.Add(10 * time.Minute)
-	_ = r.Report(ctx, ended(1))
+	_ = report(r, ended(1))
 	if got := reg.take(); len(got) != 2 {
 		t.Fatalf("not retried after the refresh: %+v", got)
+	}
+}
+
+// What changed since fleetd started never waits for the ended sessions that core has to get again
+// after a restart: Report sends none of those, and all of the news.
+func TestNewsDoesNotWaitForTheBacklog(t *testing.T) {
+	reg := &fakeRegistry{}
+	r := newReporter(reg, &clock{time.Unix(1_800_000_000, 0)})
+	r.endedPerScan = 1
+	old := ended(100)
+	_ = r.Report(context.Background(), append(rows("busy", "busy"), old...))
+	if got := reg.take(); len(got) != 3 {
+		t.Fatalf("the first report sent %d calls, not the machine and the live rows: %+v", len(got), got)
+	}
+	// One live session ends, and one that began since the first scan has ended too.
+	done := rows("busy", "busy")[1]
+	done.Live, done.PID, done.ProcStart, done.Status = false, 0, "", ""
+	short := discover.Row{SessionID: "ffffffff-0000-4000-8000-000000000000", ConfigDir: "/c"}
+	_ = r.Report(context.Background(), append(append(rows("busy"), old...), done, short))
+	got := reg.take()
+	if len(got) != 2 || got[0].session != done.SessionID || got[1].session != short.SessionID {
+		t.Fatalf("got %+v, want the two sessions that ended", got)
+	}
+	// One of the backlog that runs again, and ends, is news both times.
+	old[40].Live, old[40].PID = true, 7
+	_ = r.Report(context.Background(), old)
+	old[40].Live, old[40].PID = false, 0
+	_ = r.Report(context.Background(), old)
+	if got := reg.take(); len(got) != 2 || got[0].session != old[40].SessionID || got[1].session != old[40].SessionID {
+		t.Fatalf("got %+v, want the session that ran again", got)
+	}
+}
+
+// The backlog goes the newest first, until a scan is due.
+func TestTheBacklogGoesNewestFirstUntilAScanIsDue(t *testing.T) {
+	reg := &fakeRegistry{}
+	r := newReporter(reg, &clock{time.Unix(1_800_000_000, 0)})
+	old := ended(4)
+	r.NewestFirst(map[string]time.Time{old[1].SessionID: time.Unix(20, 0), old[2].SessionID: time.Unix(30, 0),
+		old[3].SessionID: time.Unix(10, 0)})
+	_ = r.Report(context.Background(), old)
+	reg.take()
+	asked := 0
+	due := func() bool { asked++; return asked > 3 }
+	if sent, failed := r.Backlog(context.Background(), due); sent != 3 || failed != 0 || !r.Waiting() {
+		t.Fatalf("%d sent, %d failed", sent, failed)
+	}
+	got := reg.take()
+	if len(got) != 3 || got[0].session != old[2].SessionID || got[1].session != old[1].SessionID || got[2].session != old[3].SessionID {
+		t.Fatalf("got %+v", got)
+	}
+	_ = report(r, old)
+	if got := reg.take(); len(got) != 1 || got[0].session != old[0].SessionID || r.Waiting() {
+		t.Fatalf("got %+v, want the last one", got)
+	}
+}
+
+// A core with no registry route ends the backlog's turn: the rows wait for a next scan.
+func TestAMissingRouteEndsTheBacklogsTurn(t *testing.T) {
+	reg := &fakeRegistry{sessionErr: []error{registry.ErrRouteMissing}}
+	r := newReporter(reg, &clock{time.Unix(1_800_000_000, 0)})
+	_ = report(r, ended(3))
+	if got := reg.take(); len(got) != 2 {
+		t.Fatalf("got %+v, want the machine and one row", got)
+	}
+	_ = report(r, ended(3))
+	if got := reg.take(); len(got) != 3 {
+		t.Fatalf("got %+v, want every row again", got)
 	}
 }
 
@@ -449,5 +523,21 @@ func TestARowGoesWithoutTmuxPaneToACoreThatLacksIt(t *testing.T) {
 	}
 	if fmt.Sprint(core.panes) != "[%4 ]" {
 		t.Fatalf("after the refresh core took panes %q", core.panes)
+	}
+}
+
+// A row of the backlog that core refused is news once it changes: it does not wait its turn again.
+func TestARefusedBacklogRowIsNewsOnceItChanges(t *testing.T) {
+	reg := &fakeRegistry{sessionErr: []error{&registry.ProblemError{Status: 422}}}
+	r := newReporter(reg, &clock{time.Unix(1_800_000_000, 0)})
+	r.logRefused = func(string, error) {}
+	r.endedPerScan = 1
+	old := ended(3)
+	_ = report(r, old)
+	reg.take()
+	old[0].Cwd = "/other"
+	_ = r.Report(context.Background(), old)
+	if got := reg.take(); len(got) != 1 || got[0].session != old[0].SessionID {
+		t.Fatalf("got %+v, want the changed row", got)
 	}
 }

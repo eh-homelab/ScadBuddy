@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useContext,
   useEffect,
   useId,
   useMemo,
@@ -11,7 +12,6 @@ import {
   type KeyboardEvent,
 } from 'react'
 import { useLocation } from 'react-router'
-import { bridge } from '../../agent/bridge'
 import {
   IMAGE_ACCEPT,
   IMAGES_BYTES_TOTAL_MAX,
@@ -21,18 +21,18 @@ import {
   type PreparedImage,
 } from '../../agent/chat/images'
 import { statusLabel } from '../../agent/chat/labels'
+import { ChatPageContext } from '../../agent/chat/page'
 import { pageContext, suggestedPrompts } from '../../agent/chat/pageContext'
-import { isDone, QUEUE_MAX, TAG_SCANS_MAX, type TagScanRef } from '../../agent/chat/protocol'
+import { isDone, QUEUE_MAX, TAG_SCANS_MAX } from '../../agent/chat/protocol'
 import { askedBy, isBusy, isOwnedByBrowser, type SessionPatch, type SessionState } from '../../agent/chat/state'
 import { feedBlocks, stopReasonText, stoppedBy, toolStatus } from '../../agent/chat/toolGroups'
 import type { ChatTransportFactory } from '../../agent/chat/transport'
 import { useAgentChat } from '../../agent/chat/useAgentChat'
 import { useSpeakReplies } from '../../agent/chat/voice'
 import { api, ApiError } from '../../api/client'
-import type { TagReadView } from '../../api/tagReads'
 import type { AiSessionEdit, AiSessionView } from '../../api/types'
 import { useAsync } from '../../lib/useAsync'
-import { ChevronDownIcon, ImagePlusIcon, XIcon } from 'lucide-react'
+import { ChevronDownIcon, ImagePlusIcon, PanelRightIcon, SquareArrowOutUpRightIcon, XIcon } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -43,6 +43,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { Toggle } from '@/components/ui/toggle'
 import { OriginBadge } from './badges'
 import { FeedItemView } from './FeedItemView'
+import type { Attached, AttachedScan, ChatHandover } from './handover'
 import { QueuedMessages } from './QueuedMessages'
 import { ToolGroup } from './ToolGroup'
 import { BudgetMeter, BudgetSpent, usd } from './SessionBudget'
@@ -93,9 +94,24 @@ function patchOf(view: AiSessionView): SessionPatch {
   }
 }
 
+/**
+ * #11491 — where the chat is shown, and how it moves to the other place: "Pop out" from the
+ * panel to a window of its own, "Pop in" from there back to the panel.
+ */
+export interface ChatPlacement {
+  where: 'panel' | 'window'
+  /** Moves it, as it is; absent where it cannot go (over a phone's page, or with the page closed). */
+  move?: ((chat: ChatHandover) => void) | undefined
+  /** Given the way to read the chat as it is now, for a window that is being closed; null once the chat goes. */
+  onReader?: (read: (() => ChatHandover) | null) => void
+  /** The title of the chat on screen, null for a new one; the window is named by it. */
+  onTitle?: (title: string | null) => void
+}
+
 interface Props {
   factory: ChatTransportFactory
-  onClose: () => void
+  /** Absent in a window of its own, which has the browser's Close. */
+  onClose?: (() => void) | undefined
   /** Bumped each time the panel opens, so the composer takes focus. */
   focusKey: number
   /** Inside Bambuddy's iframe, where the microphone may be blocked (#257). */
@@ -108,33 +124,13 @@ interface Props {
    * the shell before it saves the panel as open. Without it the chat opens as a new tab.
    */
   reloaded?: boolean
+  placement?: ChatPlacement | undefined
+  /** #11491 — the chat as the other place left it, taken up at mount. */
+  initial?: ChatHandover | null | undefined
 }
 
 export interface OpenRequest {
   sessionId: string
-}
-
-/**
- * #1866 — an image waiting in the composer to go with the next message: uploaded when it
- * was attached (#1941), so the message sends `id`; `image` is kept for the caps and the
- * thumbnail.
- */
-interface Attached {
-  key: number
-  name: string
-  image: PreparedImage
-  id: string
-}
-
-/**
- * #7905 — a tag scan waiting in the composer: core's read id, the read when its source answered
- * it, and its tag's id when core named one.
- */
-interface AttachedScan {
-  key: number
-  ref: TagScanRef
-  view?: TagReadView
-  tagId?: string
 }
 
 /**
@@ -150,6 +146,10 @@ function AttachedThumb({ blob, alt }: { blob: Blob; alt: string }) {
   }, [blob])
   return url ? <img src={url} alt={alt} className="h-14 w-14 rounded-md border border-border object-cover" /> : null
 }
+
+/** The first key free after those `list` came with (#11491). */
+const keyAfter = (list: readonly { key: number }[] | undefined): number =>
+  Math.max(-1, ...(list ?? []).map((one) => one.key)) + 1
 
 /** The assistant panel's body: sessions, the stream and action feed, and the composer. */
 
@@ -175,11 +175,14 @@ export function AssistantChat({
   openRequest,
   onOpenHandled,
   reloaded = false,
+  placement,
+  initial,
 }: Props) {
-  const chat = useAgentChat(factory)
+  const page = useContext(ChatPageContext)
+  const chat = useAgentChat(factory, page.tabId)
   const { state } = chat
   const { pathname } = useLocation()
-  const [draft, setDraft] = useState('')
+  const [draft, setDraft] = useState(initial?.draft ?? '')
   const [pickerOpen, setPickerOpen] = useState(false)
   // #1885 — the picker lists the chats, or the archived ones.
   const [pickerView, setPickerView] = useState<'chats' | 'archived'>('chats')
@@ -264,7 +267,7 @@ export function AssistantChat({
   const queueFull = queued.length >= QUEUE_MAX
   // #7027 — a new chat's browser options, sent with its first message. Kept through a refused
   // start (the agent's `invalid_browser` notice), so they can be fixed; cleared once a chat is on screen.
-  const [newChatBrowser, setNewChatBrowser] = useState<BrowserDraft>(EMPTY_BROWSER)
+  const [newChatBrowser, setNewChatBrowser] = useState<BrowserDraft>(initial?.browser ?? EMPTY_BROWSER)
   const [browserOpen, setBrowserOpen] = useState(false)
   const browserPanelId = useId()
   const browserNoticeId = useId()
@@ -287,7 +290,7 @@ export function AssistantChat({
   // Voice (#257): dictation fills the draft for the user to review; replies can be read aloud.
   // Kept in step with every write, so dictation reconciles against typing that hasn't
   // rendered yet rather than a stale value.
-  const draftNow = useRef('')
+  const draftNow = useRef(initial?.draft ?? '')
   const writeDraft = useCallback((text: string) => {
     draftNow.current = text
     setDraft(text)
@@ -296,8 +299,8 @@ export function AssistantChat({
 
   // #1866 — images pasted, dropped or attached, sent with the next message. Kept in a
   // ref too, as the draft is, so images prepared at once all count against the caps.
-  const [attached, setAttached] = useState<Attached[]>([])
-  const attachedNow = useRef<Attached[]>([])
+  const [attached, setAttached] = useState<Attached[]>(initial?.images ?? [])
+  const attachedNow = useRef<Attached[]>(initial?.images ?? [])
   const writeAttached = useCallback((next: Attached[]) => {
     attachedNow.current = next
     setAttached(next)
@@ -306,7 +309,7 @@ export function AssistantChat({
   const preparingNow = useRef(0)
   /** #2119 — bytes of images still uploading, which count against the total like attached ones. */
   const uploadingBytes = useRef(0)
-  const nextKey = useRef(0)
+  const nextKey = useRef(keyAfter(initial?.images))
   const [imageErrors, setImageErrors] = useState<string[]>([])
   const [dropping, setDropping] = useState(false)
   const filePicker = useRef<HTMLInputElement>(null)
@@ -368,14 +371,14 @@ export function AssistantChat({
   // #7905 — tag scans attached to the next message, by core's read id, no more than
   // TAG_SCANS_MAX. The first scan of a tag stays: a later one of the same read, or of the same
   // tag (each scan records a new read), is dropped with a note. Ids compare case-insensitively.
-  const [scans, setScans] = useState<AttachedScan[]>([])
-  const scansNow = useRef<AttachedScan[]>([])
+  const [scans, setScans] = useState<AttachedScan[]>(initial?.scans ?? [])
+  const scansNow = useRef<AttachedScan[]>(initial?.scans ?? [])
   const writeScans = useCallback((next: AttachedScan[]) => {
     scansNow.current = next
     setScans(next)
   }, [])
   const [scanNote, setScanNote] = useState<string | null>(null)
-  const nextScanKey = useRef(0)
+  const nextScanKey = useRef(keyAfter(initial?.scans))
   const addScan = ({ ref, view, tagId }: PickedScan) => {
     const now = scansNow.current
     const readId = ref.id.toLowerCase()
@@ -463,6 +466,11 @@ export function AssistantChat({
 
   // Before the socket is open this only sets what is on screen; the connection attaches it.
   const { select } = chat
+  // #11491 — the session the chat was handed over with; the restore below then leaves it.
+  const [handedOver] = useState(() => initial?.sessionId ?? null)
+  useEffect(() => {
+    if (handedOver) select(handedOver)
+  }, [handedOver, select])
   useEffect(() => {
     if (!openRequest) return
     setPickerOpen(false)
@@ -474,8 +482,9 @@ export function AssistantChat({
   // #2372 — once the list is in, a reloaded tab shows the chat it showed, else one still
   // under way, rather than a blank new chat beside a turn that is still spending. Only a
   // reloaded tab (#3164): a new one opens on a new chat. So does a panel remounted on the
-  // same page: it unmounts only when the assistant is off, which forgets the chat (#2372,
-  // #3871 review).
+  // same page: it unmounts when the assistant is off, which forgets the chat (#2372, #3871
+  // review), or when the chat pops out to its own window, and the panel that comes back takes
+  // up its `initial` handover (#11491).
   const restored = useRef(false)
   useEffect(() => {
     if (restored.current || !state.listed) return
@@ -503,16 +512,39 @@ export function AssistantChat({
     })
   }, [itemCount, lastText])
 
+  // #11491 — the chat as it is now, for "Pop out" and "Pop in" and for a window being closed.
+  const activeId = state.activeId
+  const handover = useCallback(
+    (): ChatHandover => ({
+      sessionId: activeId,
+      draft: draftNow.current,
+      images: attachedNow.current,
+      scans: scansNow.current,
+      browser: newChatBrowser,
+    }),
+    [activeId, newChatBrowser],
+  )
+  const onReader = placement?.onReader
+  useEffect(() => {
+    onReader?.(handover)
+    return () => onReader?.(null)
+  }, [onReader, handover])
+  const onTitle = placement?.onTitle
+  const activeTitle = active?.title ?? null
+  useEffect(() => onTitle?.(activeTitle), [onTitle, activeTitle])
+  // What has no name yet cannot be handed over: a chat whose first message has not started its
+  // session, and an image still uploading.
+  const cannotMove = state.awaitingStart || preparing > 0
+
   const submit = (text: string) => {
     if (!text.trim() || holdSend || !canSend || preparingNow.current > 0) return
     dictation.cancel()
     speech.arm()
-    const { tools, dialogs, page } = bridge.snapshot()
     const images = attachedNow.current.map((a) => ({ kind: 'attachment' as const, id: a.id }))
     const tagScans = scansNow.current.map((one) => one.ref)
     const went = chat.send(
       text,
-      pageContext(pathname, { tools, dialogs, page }),
+      pageContext(pathname, page.view()),
       images.length || tagScans.length ? { images, tagScans } : undefined,
       active ? undefined : browserOptions(newChatBrowser),
     )
@@ -668,9 +700,34 @@ export function AssistantChat({
                 Advanced
               </Toggle>
             </Tip>
-            <Button variant="ghost" size="icon-sm" aria-label="Close assistant" onClick={onClose}>
-              <XIcon />
-            </Button>
+            {placement?.move && (
+              <Tip
+                wrap={cannotMove}
+                content={
+                  cannotMove
+                    ? 'Wait for this chat to start, or for its images to upload'
+                    : placement.where === 'panel'
+                      ? 'Move this chat to a window of its own'
+                      : 'Put this chat back in the ScadBuddy page'
+                }
+              >
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={placement.where === 'panel' ? 'Pop out' : 'Pop in'}
+                  data-agent-user-only=""
+                  disabled={cannotMove}
+                  onClick={() => placement.move?.(handover())}
+                >
+                  {placement.where === 'panel' ? <SquareArrowOutUpRightIcon /> : <PanelRightIcon />}
+                </Button>
+              </Tip>
+            )}
+            {onClose && (
+              <Button variant="ghost" size="icon-sm" aria-label="Close assistant" onClick={onClose}>
+                <XIcon />
+              </Button>
+            )}
           </div>
         </header>
 

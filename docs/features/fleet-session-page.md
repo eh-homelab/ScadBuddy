@@ -6,8 +6,10 @@ The Fleet session page (`/fleet/sessions/<session_id>`,
 [#9414](https://github.com/eh-homelab/ScadBuddy/issues/9414)) shows one Claude Code session of
 the fleet to the person who owns it. Each session row on the Fleet page links to it. The
 address's `?tab=` names the tab it opens on (`?tab=terminal` for the terminal), and the page keeps
-the shown tab there; with no `?tab=`, or one it does not know, it opens on Messages. It has these
-tabs:
+the shown tab there; with no `?tab=`, or one it does not know, it opens on Messages. Under its
+title it links the five issues and pull requests the session named most, and "All" opens the rest
+by repository, the latest named first, with a filter (`components/fleet/session/SessionRefs.tsx`;
+a row's details on the Fleet page show the same). It has these tabs:
 
 - **Messages**: what the person and the assistant wrote, and each tool call as one line. The
   call's result, its changes (for an edit) and its subagent's messages fold under it. The page
@@ -44,7 +46,12 @@ tabs:
     paste goes in pieces; the page sends no key before that. A paste, from the keyboard or
     the key bar, loses its control characters but tab, newline and carriage return
     (`LiveTerminal.tsx` `pasteSafe`), so a clipboard cannot end a bracketed paste and type the rest. The bytes that come back are drawn as
-    they come. The terminal takes the size of
+    they come. tmux's prefix works for the session's window (panes, zoom, copy mode, paste), the
+    wheel scrolls back, and a drag copies
+    (fleetd's [`internal/terminal/keys.go`](../../tools/go/fleetd/internal/terminal/keys.go)).
+    tmux hands the copied text over as OSC 52, and the page puts it on the clipboard when the
+    person used that terminal in the last 3 seconds. It never answers a request to read the
+    clipboard. Ctrl+V pastes, and Ctrl+C copies while text is selected with Shift held. The terminal takes the size of
     the tab and sends a `resize` frame when it changes and once core says the terminal is open. One
     status line follows core's `state` frames: connecting, waiting for fleetd to attach the pane,
     live, or closed with core's reason (`TmuxControls.tsx` `REASON_TEXT`: the pane gone, the machine
@@ -71,8 +78,8 @@ tabs:
     offline.
   - A live session in no tmux pane has "Adopt" here, as on the Fleet page's list
     ([agent-fleet-chat.md](agent-fleet-chat.md)), while `fleet_tmux_spawn` and `fleet_tmux_send` are on.
-    The page does not know the session's status, so it asks only after fleetd found it working. Its
-    pane then shows here without a reload.
+    A session that another program runs with no terminal says so instead. The adopted session's pane
+    shows here without a reload.
   - With both settings off, the tab shows no terminal and says which settings turn one on.
 
 Above the tabs, the page shows where the session ran (each host's machine, directory, branch and

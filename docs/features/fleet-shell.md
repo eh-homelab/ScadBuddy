@@ -22,7 +22,8 @@ also a machine with no session. The dialog takes:
 
 It opens the shell's page, `/fleet/shells/<id>` (`pages/FleetShellPage.tsx`), whose live terminal
 starts the shell. The terminal is the session page's
-([fleet-session-page.md](fleet-session-page.md)): the same keys, paste rules, history and key bar.
+([fleet-session-page.md](fleet-session-page.md)): the same keys, mouse, paste rules, history and key bar,
+except that tmux's prefix opens no second pane, which would not be recorded.
 The shell keeps running when the page closes, when the machine's fleetd restarts or updates, and
 when ScadBuddy restarts. "Stop" ends it. At the machine, `tmux attach` reaches it as well.
 

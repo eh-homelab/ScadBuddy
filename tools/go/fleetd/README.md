@@ -117,9 +117,11 @@ one, stays readable, and comes back with `unarchive` or by running again. The co
 same token file as `run`, and set the mark with no running service.
 
 **Archiving sends the session's unsent files first.** Archived here or on the Fleet page, core asks
-`run` for the session's files, and `run` sends them right after the live sessions', before every
-other ended session's and with none of the backfill's limits (`internal/upload/asked.go`). It
-reads what core asks for at a pass, at most every 10 s, and before each write of a backfill too. It
+`run` for the session's files, and `run` sends them with none of the backfill's limits
+(`internal/upload/asked.go`). It reads what core asks for at a pass, between the live sessions'
+files and before each write of a backfill, at most every 10 s. A person waits for the answer, so the
+pass ends once a newer full scan can give it, and the next one begins with the session's files: they
+go before the live sessions' for up to 30 s, and the rest right after those. It
 then tells core how many files the session has here and how many are not sent, but only from a full
 scan that began after the archive: an older one can list a file as it was before the session's last
 lines, and would count it as not sent though core has all of it. A file it never sends (too large, too deep, or with
@@ -156,8 +158,11 @@ a claude.ai address.
    a second for some thousands of sessions on a WSL2 machine, measured 2026-11-28; the scans
    between read the live sessions, and once more each one that ended since the scan before). A session whose process has ended is sent as
    `live: false`, with the cwd, version and branch of its transcript's first line that names
-   a cwd, once, and again only when it changes; at most 20 such rows a scan, after the live
-   ones. Such a row has no git facts (worktree root, HEAD, remote): core keeps the ones a
+   a cwd, once, and again only when it changes. fleetd starts with no memory of what core has, so
+   the sessions that had ended before its first scan, thousands on some machines, are all sent
+   again after each restart. They wait for everything else: at most 20 of them go after each scan,
+   the last written first, once the uploads have the scan, and a change ends their turn after 2 s.
+   A session that ends later is news and does not wait behind them. Such a row has no git facts (worktree root, HEAD, remote): core keeps the ones a
    live row sent before, so a session first seen ended never has them. A row core refuses waits `--refresh` before it is tried again; one refused with 422 waits until it changes. A transcript's
    `{"type":"continued-in","continuedInSessionId":…}` entry, in its last 64 KiB, is sent as
    `continued_in_session_id`.
@@ -176,8 +181,8 @@ a claude.ai address.
    is not core's. Each upload is `POST …/sessions/{session_id}/files/uploads`, a `PUT` of the
    bytes to the presigned URL it answers (which carries no token), and `…/files/commits`;
    each is tried again on a transient failure, and core takes each chunk once, so a resend
-   is safe. The live sessions' files go first, then those of the archived or refreshed sessions core asks for
-   ("Archive and unarchive"), then those an ended session changed in the last 10 minutes, so a session
+   is safe. The files of an archived or refreshed session go first, once a scan can answer for it
+   ("Archive and unarchive"), then the live sessions' files, then those an ended session changed in the last 10 minutes, so a session
    too short to be seen live does not wait for the backfill, all with no limit; the other ended ones follow at `--backfill-rate`,
    for at most a minute a pass from when the pass reaches them (so live uploads that take longer
    leave them their minute), checked before each chunk. A newer scan that comes meanwhile has its
@@ -281,8 +286,9 @@ dir that became a symlink after the scan is not read. It skips a file larger tha
 once. An empty file is not uploaded.
 
 A person can refresh one session on ScadBuddy's session page. Core then lists it with the archived
-sessions' pushes ("Archive and unarchive"): fleetd reads core's states of its files again, compares
-each file with them, and sends what core lacks right after the live sessions' files, with no
+sessions' pushes ("Archive and unarchive"): fleetd reads core's states of its files again
+(`GET …/machines/{machine_id}/files?session_id=`, not every session's, which can take minutes), compares
+each file with them, and sends what core lacks as for an archived one, with no
 backfill limit. A session core's retention swept is sent again by a refresh or an archive after that.
 
 Core deletes old uploads only while a limit is set (core's README, "Retention (#9617)"). fleetd reads core's
@@ -676,7 +682,7 @@ many commands wait. Only when that count is above zero does fleetd list them
 3. Reports `done` or `failed` with a reason code (`POST …/commands/{id}/result`): `not-in-tmux`,
    `pane-gone`, `no-tmux`, `name-taken`, `tmux-failed`, `session-not-live`, `outside-home`,
    `no-claude` or `tmux-off`; for an adopt also `already-in-tmux`, `no-terminal`, `working`,
-   `launch-flags`, `dir-gone`, `not-ended`, `ended-not-opened` or `not-seen-in-tmux`. A capture's `done` carries the pane's text; a text over
+   `launch-flags`, `dir-gone`, `end-refused`, `not-ended`, `ended-not-opened` or `not-seen-in-tmux`. A capture's `done` carries the pane's text; a text over
    `CaptureTextMax` (`internal/tmuxcmd`, the bound core takes) keeps only its last whole lines. A report that fails is
    sent again at the next poll, except a capture's, which is dropped so the pane's text is not
    kept; a command is never run twice. fleetd never logs a send's text, a spawn's prompt or a capture's text.
@@ -700,10 +706,12 @@ session, a one-time secret and the size) and `close`. For each `open`, fleetd:
 1. Finds the session's pane as a send does. It refuses a terminal id that is not a lower-case
    UUID, and drops a second `open` of a terminal it holds.
 2. Makes the viewer session `fleet-view-<first 12 hex of the terminal id>` on the pane's tmux
-   server: it links in the session's window and holds no other, with `prefix None`,
-   `prefix2 None` and `mouse off`, so the browser cannot reach the work session's other
-   windows or tmux's prompt (`internal/terminal` `MakeViewer`). The work session's options do
-   not change, and fleetd does not zoom the pane.
+   server: it links in the session's window and holds no other (`internal/terminal`
+   `MakeViewer`). Its keys are in two key tables of its own, named after the work session's
+   prefix (`bindKeys`): the prefix works for panes, layouts, zoom, copy mode and paste, and the
+   mouse scrolls, selects and copies. The keys that would switch windows or sessions, or open
+   tmux's prompt or menus, only say that they do not work there. The work session's options and
+   the person's key tables do not change, and fleetd does not zoom the pane.
 3. Runs `tmux attach-session` on the viewer in a PTY of the browser's size, with
    `TERM=xterm-256color`, and sets `destroy-unattached on` on the viewer once it is attached
    (`AttachArgs`), so the viewer ends with its client.
@@ -730,7 +738,8 @@ this machine from the Fleet page. It runs as the user fleetd runs as. An `open` 
 names the shell's id where a session's is. When the tmux session `fleet-shell-<first 12 hex of the
 id>` is not on the default server and `shell.start` is true, fleetd makes it, in the home directory
 or `shell.dir` (which must be under it, else `outside-home`), and then shows it as any live
-terminal. A shell whose session is gone is `shell-ended`.
+terminal, whose keys start no other pane (`MakeShellViewer`): the shell's own pane is the one that
+is recorded and that a stop ends. A shell whose session is gone is `shell-ended`.
 
 The pane's program is `fleetd shell --api … --token-file … <id>` (`internal/shell`), a process of
 its own that a stop, restart or update of `fleetd run` does not touch:
@@ -891,7 +900,8 @@ those of the shared `tools/go/telemetry` module; bambuddy-fs's README describes 
 resource is `service.name=fleetd`.
 
 - **Spans:** `fleetd.scan` (INTERNAL) for each scan, with `fleetd.sessions`,
-  `fleetd.sessions.ended`, `fleetd.sent` and `fleetd.failed` (counts). Each request to core has a CLIENT span with the method, the
+  `fleetd.sessions.ended`, `fleetd.sent` and `fleetd.failed` (counts), and `fleetd.backlog`
+  (INTERNAL) for each turn of the rows that a restart sends again, with the last two. Each request to core has a CLIENT span with the method, the
   status code and the API's host, never the URL's path.
 - **Metrics:** `fleetd.sessions` (a gauge, the live sessions at the last scan),
   `fleetd.sessions.ended` (a gauge, the ended sessions at the last scan, #8612) and

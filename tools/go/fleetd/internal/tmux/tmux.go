@@ -239,8 +239,18 @@ func Capture(ctx context.Context, r Runner, p Pane) ([]byte, error) {
 	return out, nil
 }
 
+// leaveMode ends the pane's copy mode, or does nothing when it is in none. A person who scrolled
+// back in a terminal left the pane in it, and keys typed there would move the view, not type.
+func leaveMode(ctx context.Context, r Runner, p Pane) error {
+	_, err := r.Run(ctx, nil, "-S", p.Socket, "copy-mode", "-q", "-t", p.ID)
+	return err
+}
+
 // TypeKeys types literal into the pane as keys, then Enter.
 func TypeKeys(ctx context.Context, r Runner, p Pane, literal string) error {
+	if err := leaveMode(ctx, r, p); err != nil {
+		return err
+	}
 	if _, err := r.Run(ctx, nil, "-S", p.Socket, "send-keys", "-t", p.ID, "-l", "--", literal); err != nil {
 		return err
 	}
@@ -271,6 +281,9 @@ func paste(ctx context.Context, r Runner, socket []string, target, text string) 
 
 // Submit types text into the pane as a person would, and submits it with Enter.
 func Submit(ctx context.Context, r Runner, p Pane, text string) error {
+	if err := leaveMode(ctx, r, p); err != nil {
+		return err
+	}
 	return paste(ctx, r, []string{"-S", p.Socket}, p.ID, text)
 }
 

@@ -1,4 +1,4 @@
-import { act, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { MESSAGE_BYTES_MAX, terminalURL } from '../../../api/fleetTerminal'
 import type { SessionHost } from '../../../api/fleetSession'
@@ -238,4 +238,50 @@ it('sends no key before core says the terminal is open', async () => {
   await live()
   await user.keyboard('ls')
   await waitFor(() => expect(keysTyped()).toBe('ls'))
+})
+
+/** tmux's copy of `text` to the terminal's clipboard. */
+const osc52 = (text: string) => `\x1b]52;;${btoa(text)}\x07`
+
+it('sends Ctrl+B to the session, for tmux', async () => {
+  mount()
+  await live()
+  // user-event gives a letter's own code as the keyCode, which no browser does and xterm.js reads.
+  fireEvent.keyDown(within(region()).getByRole('textbox'), { key: 'b', code: 'KeyB', keyCode: 66, ctrlKey: true })
+  await waitFor(() => expect(keysTyped()).toBe('\x02'))
+})
+
+it('leaves Ctrl+V to the browser, whose paste then types the clipboard', async () => {
+  const { user } = mount()
+  await live()
+  await user.click(within(region()).getByRole('textbox'))
+  // The key's default, the paste, is not prevented (fireEvent answers false when it is).
+  expect(fireEvent.keyDown(within(region()).getByRole('textbox'), { key: 'v', code: 'KeyV', keyCode: 86, ctrlKey: true })).toBe(true)
+  await user.paste('echo hi')
+  await waitFor(() => expect(keysTyped()).toBe('echo hi'))
+})
+
+it('puts what tmux copied on the clipboard of the page the person just used', async () => {
+  const { user } = mount()
+  await live()
+  await navigator.clipboard.writeText('mine')
+  // Another viewer of the pane copied: this page was not touched.
+  act(() => writeTerminal(`${osc52('theirs')}first`))
+  await waitFor(() => expect(region().querySelector('.xterm-rows')).toHaveTextContent('first'))
+  expect(await navigator.clipboard.readText()).toBe('mine')
+
+  await user.click(within(region()).getByRole('textbox'))
+  act(() => writeTerminal(osc52('from the pane')))
+  await waitFor(async () => expect(await navigator.clipboard.readText()).toBe('from the pane'))
+})
+
+it('never answers a session that asks for the clipboard', async () => {
+  const { user } = mount()
+  await live()
+  await navigator.clipboard.writeText('secret')
+  await user.click(within(region()).getByRole('textbox'))
+  act(() => writeTerminal('\x1b]52;c;?\x07asked'))
+  await waitFor(() => expect(region().querySelector('.xterm-rows')).toHaveTextContent('asked'))
+  expect(keysTyped()).toBe('')
+  expect(await navigator.clipboard.readText()).toBe('secret')
 })

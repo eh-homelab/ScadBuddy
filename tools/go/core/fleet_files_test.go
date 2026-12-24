@@ -312,6 +312,15 @@ func TestATranscriptChunkIsIdempotentAndInOrder(t *testing.T) {
 	if strings.Contains(states.raw, "new") {
 		t.Fatalf("a state carries the file's bytes: %s", states.raw)
 	}
+	// One session's alone, for a session that a person archives or refreshes.
+	countOf := func(session string) int {
+		got := f.rotator("GET", "/machines/"+machineID+"/files?session_id="+session, "")
+		expect(t, got.status, 200)
+		return len(got.body["files"].([]any))
+	}
+	expect(t, countOf(f.session), 1)
+	expect(t, countOf("ffffffff-ffff-4fff-8fff-ffffffffffff"), 0)
+	expect(t, f.rotator("GET", "/machines/"+machineID+"/files?session_id=x", "").status, 422)
 }
 
 func TestASessionFileIsOneObjectWithItsType(t *testing.T) {

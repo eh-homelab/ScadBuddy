@@ -277,7 +277,11 @@ func (r *runner) serve(ctx context.Context, f frame) {
 			slog.Warn("fleetd: killing a live terminal's viewer session failed", "terminal", id, "err", err)
 		}
 	}()
-	if err := MakeViewer(ctx, r.o.Tmux, pane, name, cols, rows); err != nil {
+	view := MakeViewer
+	if f.Shell != nil {
+		view = MakeShellViewer
+	}
+	if err := view(ctx, r.o.Tmux, pane, name, cols, rows); err != nil {
 		if ctx.Err() == nil {
 			slog.Warn("fleetd: making a live terminal's viewer session failed", "terminal", id, "err", err)
 			r.fail(ctx, f, "tmux-failed")

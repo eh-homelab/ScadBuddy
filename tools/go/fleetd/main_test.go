@@ -214,7 +214,7 @@ func TestLoopScansOnChange(t *testing.T) {
 	scanned := make(chan struct{}, 10)
 	done := make(chan struct{})
 	go func() {
-		loop(ctx, time.Hour, changes, func() { n.Add(1); scanned <- struct{}{} })
+		loop(ctx, time.Hour, changes, func() { n.Add(1); scanned <- struct{}{} }, func(func() bool) {})
 		close(done)
 	}()
 	<-scanned // the first scan, at once
@@ -229,6 +229,42 @@ func TestLoopScansOnChange(t *testing.T) {
 	if n.Load() != 2 {
 		t.Fatalf("%d scans", n.Load())
 	}
+}
+
+// The idle work goes on after a scan while nothing is due, and ends soon after a change, so the
+// change's scan does not wait for the rest of it.
+func TestLoopsIdleWorkEndsForAChange(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	changes := make(chan struct{}, 1)
+	turns := make(chan time.Duration, 10)
+	done := make(chan struct{})
+	go func() {
+		loop(ctx, time.Hour, changes, func() {}, func(due func() bool) {
+			start := time.Now()
+			for !due() && ctx.Err() == nil {
+				if len(turns) == 0 && time.Since(start) > backlogTurn+100*time.Millisecond {
+					select {
+					case changes <- struct{}{}:
+					default:
+					}
+				}
+				time.Sleep(time.Millisecond)
+			}
+			turns <- time.Since(start)
+		})
+		close(done)
+	}()
+	select {
+	case d := <-turns:
+		if d < backlogTurn {
+			t.Errorf("the idle work ended after %v with nothing due", d)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the idle work did not end for a change")
+	}
+	cancel()
+	<-done
 }
 
 // The settings read never holds up the start: readSettings returns while core has not answered,

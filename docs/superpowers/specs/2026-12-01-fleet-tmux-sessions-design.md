@@ -146,7 +146,8 @@ fleetd does depends on who runs the session. Measured with Claude Code 2.1.357 a
 - **Nothing ends before the rest can work.** fleetd first finds `claude` and the directory, reads the
   options the session was started with, and starts the tmux session. When the process has not ended 15
   seconds after the SIGTERM, fleetd closes the tmux session and reports `not-ended`: it never starts a
-  second process beside a living one, and never sends SIGKILL.
+  second process beside a living one, and never sends SIGKILL. The process was asked to end and may
+  still do so later, so the page then gives the `claude --resume` line.
 - **Options.** Claude Code restores the conversation, the model and the permission mode, except
   `bypassPermissions`, but [not the other options](https://code.claude.com/docs/en/sessions#flags-to-pass-again-when-you-resume).
   fleetd passes those again (`flags.go`). With an option it does not know, a file that is not there, or inline JSON, which can hold

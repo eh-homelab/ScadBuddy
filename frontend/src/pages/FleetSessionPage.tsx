@@ -10,6 +10,7 @@ import { RefreshControl } from '../components/fleet/RefreshControl'
 import { SessionContext } from '../components/fleet/session/SessionContext'
 import { SessionFiles } from '../components/fleet/session/SessionFiles'
 import { SessionMessages } from '../components/fleet/session/SessionMessages'
+import { SessionRefs } from '../components/fleet/session/SessionRefs'
 import { SessionTerminal } from '../components/fleet/session/SessionTerminal'
 import { SessionTouched } from '../components/fleet/session/SessionTouched'
 import { useFleetTmux } from '../components/fleet/useFleetTmux'
@@ -103,23 +104,7 @@ export function FleetSessionPage() {
             <span className="truncate font-mono text-xs text-muted-foreground">{id}</span>
           </div>
           {touches.page?.hosts.map((host) => <HostLine key={host.machine_id} sessionId={id} host={host} onArchived={touches.setArchived} onRefreshed={touches.setPush} />)}
-          {touches.page && touches.page.refs.length > 0 && (
-            <ul aria-label="Issues and pull requests it named" className="flex flex-wrap gap-1.5 text-sm">
-              {touches.page.refs.map((ref) => (
-                <li key={`${ref.repo}#${ref.number}`}>
-                  <a
-                    href={`https://github.com/${ref.repo}/issues/${ref.number}`}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="rounded-sb border border-line px-1.5 py-0.5 font-mono text-[0.8125rem] hover:bg-surface-2"
-                    title={`Named ${ref.count === 1 ? 'once' : `${ref.count} times`}, last ${formatFullTime(Date.parse(ref.last_at))}`}
-                  >
-                    {ref.repo}#{ref.number}
-                  </a>
-                </li>
-              ))}
-            </ul>
-          )}
+          {touches.page && <SessionRefs refs={touches.page.refs} />}
         </header>
 
         <Tabs value={tab} onValueChange={(value) => setTab(value as Tab)}>

@@ -51,6 +51,8 @@ const (
 	gitTimeout            = 5 * time.Second
 	// settle lets a burst of file changes end before the scan they start.
 	settle = 250 * time.Millisecond
+	// backlogTurn is how long loop's idle work goes on after a scan though a change waits.
+	backlogTurn = 2 * time.Second
 )
 
 // stringList is a flag that may be repeated.
@@ -492,12 +494,17 @@ func run(cfg config, stderr io.Writer) int {
 		}
 	}()
 	slog.Info("fleetd: started", "config_dirs", len(cfg.ConfigDirs), "version", m.ServiceVersion)
+	first := true
 	scan := func() {
 		if w != nil {
 			w.Ensure()
 		}
 		tel.scan(ctx, func(ctx context.Context) (report.Result, error) {
 			found := scanner.Scan(ctx)
+			if first {
+				first = false
+				rep.NewestFirst(lastWrites(found.Files))
+			}
 			err := rep.Report(ctx, found.Rows)
 			latest(scans, found)
 			var live []discover.Row
@@ -520,7 +527,14 @@ func run(cfg config, stderr io.Writer) int {
 			return rep.Last, err
 		})
 	}
-	loop(ctx, cfg.Interval, changes, scan)
+	// After a restart core gets every ended session's row again, thousands on some machines.
+	// They go between the scans, so a scan's news waits for backlogTurn of them at most.
+	backlog := func(due func() bool) {
+		if rep.Waiting() {
+			tel.backlog(ctx, func(ctx context.Context) (int, int) { return rep.Backlog(ctx, due) })
+		}
+	}
+	loop(ctx, cfg.Interval, changes, scan, backlog)
 	cancel()
 	rotating.Wait()
 	terminals.Wait()
@@ -664,12 +678,34 @@ func latest[T any](ch chan T, v T) {
 	}
 }
 
+// lastWrites is when each session's transcript was last written.
+func lastWrites(files []discover.File) map[string]time.Time {
+	out := map[string]time.Time{}
+	for _, f := range files {
+		if f.Path == "transcript.jsonl" {
+			out[f.SessionID] = f.ModTime
+		}
+	}
+	return out
+}
+
 // loop calls scan at once, then every interval and shortly after each change, until ctx
-// ends.
-func loop(ctx context.Context, interval time.Duration, changes <-chan struct{}, scan func()) {
+// ends. After each scan it calls idle, which works until due says that the next scan is: the
+// interval ended, or a change came and idle has had backlogTurn, so that a machine that never
+// rests still gets its idle work done.
+func loop(ctx context.Context, interval time.Duration, changes <-chan struct{}, scan func(),
+	idle func(due func() bool)) {
 	tick := time.NewTicker(interval)
 	defer tick.Stop()
-	scan()
+	run := func() {
+		began := time.Now()
+		scan()
+		scanned := time.Now()
+		idle(func() bool {
+			return time.Since(scanned) >= backlogTurn && (len(changes) > 0 || time.Since(began) >= interval)
+		})
+	}
+	run()
 	for {
 		select {
 		case <-ctx.Done():
@@ -688,7 +724,7 @@ func loop(ctx context.Context, interval time.Duration, changes <-chan struct{}, 
 			}
 			tick.Reset(interval)
 		}
-		scan()
+		run()
 	}
 }
 

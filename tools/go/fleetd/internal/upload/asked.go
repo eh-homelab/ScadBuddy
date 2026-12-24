@@ -7,7 +7,6 @@ import (
 	"maps"
 	"net/http"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/discover"
@@ -26,8 +25,13 @@ type PushAPI interface {
 // goes on before it looks for a new one.
 const askedEvery = 10 * time.Second
 
-// push is a session core asks the files of. Its files go right after the live
-// sessions', with none of the backfill's limits.
+// askedTurn is how long the asked sessions' files go ahead of the live ones in a pass: a person
+// waits for the answer, and on a busy machine the live files alone take a minute.
+const askedTurn = 30 * time.Second
+
+// push is a session core asks the files of. Its files go before the live sessions' once a scan can
+// count them (ready), for askedTurn a pass, and else right after them, with none of the backfill's
+// limits.
 type push struct {
 	id int64
 	// since is when the uploader first read it: a scan from before then says nothing of its
@@ -54,7 +58,43 @@ func (u *Uploader) askedFor(f discover.File) bool {
 	return slices.ContainsFunc(f.Sessions, func(id string) bool { _, ok := u.asked[id]; return ok })
 }
 
-// rank orders a pass: the live sessions' files, the asked sessions', those an ended session wrote
+// ready is whether f goes ahead of the live files: it is of a session that core asks for and that
+// the last scan can answer for (answerAsked), and core has not refused it. A refused file waits for
+// the live ones, or it would be tried ahead of them for as long as its session is asked for.
+func (u *Uploader) ready(f discover.File) bool {
+	if len(u.asked) == 0 {
+		return false
+	}
+	if _, refused := u.refused[key(f.SessionID, f.Path)]; refused {
+		return false
+	}
+	of := func(id string) bool { p := u.asked[id]; return p != nil && u.fullAt.After(p.since) }
+	return of(f.SessionID) || slices.ContainsFunc(f.Sessions, of)
+}
+
+// waits is whether an asked session waits for a newer full scan than the pass's.
+func (u *Uploader) waits() bool {
+	for _, p := range u.asked {
+		if !u.fullAt.After(p.since) {
+			return true
+		}
+	}
+	return false
+}
+
+// canAnswer is whether an asked session that waits is one a newer scan, which it keeps for the
+// next pass, can answer for.
+func (u *Uploader) canAnswer() bool {
+	if !u.waits() {
+		return false
+	}
+	u.peek()
+	return u.ahead != nil && slices.ContainsFunc(slices.Collect(maps.Values(u.asked)), func(p *push) bool {
+		return !u.fullAt.After(p.since) && u.ahead.FullAt.After(p.since)
+	})
+}
+
+// rank orders the rest of a pass: the live sessions' files, the asked sessions', those an ended session wrote
 // lately, then the backfill.
 func (u *Uploader) rank(f discover.File) int {
 	switch {
@@ -71,7 +111,7 @@ func (u *Uploader) rank(f discover.File) int {
 // readAsked reads the asked sessions when askedEvery has passed since the last read, and says
 // whether one is new. A failed read keeps the last list and is logged when the one before it did
 // not fail; a core that does not serve the route asks for none. What the uploader kept of a new
-// one's files is dropped and core's states are read again, so each file is compared with what core
+// one's files is dropped and core's states of them are read again, so each is compared with what core
 // holds now: core may have lost or deleted what fleetd sent earlier.
 func (u *Uploader) readAsked(ctx context.Context) bool {
 	api, ok := u.api.(PushAPI)
@@ -114,7 +154,10 @@ func (u *Uploader) readAsked(ctx context.Context) bool {
 		return false
 	}
 	u.forget(fresh)
-	u.loaded = false
+	maps.Copy(u.stale, fresh)
+	if err := u.reload(ctx); err != nil && ctx.Err() == nil {
+		slog.Warn("fleetd: reading core's states of the files it asks for failed; trying again", "err", err)
+	}
 	if u.o.Rescan != nil {
 		u.o.Rescan()
 	}
@@ -124,7 +167,7 @@ func (u *Uploader) readAsked(ctx context.Context) bool {
 // forget drops what the uploader keeps of the sessions' files, so that each is read and compared
 // with core's state again.
 func (u *Uploader) forget(sessions map[string]bool) {
-	of := func(k string) bool { id, _, _ := strings.Cut(k, "\x00"); return sessions[id] }
+	of := func(k string) bool { return sessions[sessionOf(k)] }
 	for k := range u.done {
 		if of(k) {
 			delete(u.done, k)
@@ -169,7 +212,7 @@ func (u *Uploader) answerAsked(ctx context.Context, files []discover.File) bool 
 		}
 	}
 	for id, p := range u.asked {
-		if !u.fullAt.After(p.since) {
+		if !u.fullAt.After(p.since) || u.stale[id] {
 			waits = true
 			continue
 		}

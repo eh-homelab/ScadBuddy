@@ -4,6 +4,8 @@ import { createRoot } from 'react-dom/client'
 import { BrowserRouter } from 'react-router'
 import { installAgentBridge } from './agent'
 import { App } from './App'
+import { AssistantWindowRoot } from './components/assistant/AssistantWindowRoot'
+import { POPOUT_PATH } from './components/assistant/popout'
 import { installRequestHeader } from './lib/requestHeader'
 import { installStaleChunkReload, loadOptionalChunk } from './lib/staleChunks'
 import './index.css'
@@ -20,16 +22,23 @@ async function start() {
     })
   }
 
-  installAgentBridge()
-
   const root = document.getElementById('root')
   if (!root) throw new Error('#root is missing from index.html')
 
+  // #11491 — the assistant's own window: its chat alone, about the page in the tab it came
+  // from. That page is the one an agent drives, so this window installs no bridge.
+  const chatWindow = window.location.pathname === POPOUT_PATH
+  if (!chatWindow) installAgentBridge()
+
   createRoot(root).render(
     <StrictMode>
-      <BrowserRouter>
-        <App />
-      </BrowserRouter>
+      {chatWindow ? (
+        <AssistantWindowRoot />
+      ) : (
+        <BrowserRouter>
+          <App />
+        </BrowserRouter>
+      )}
     </StrictMode>,
   )
   loadTracingAfterFirstPaint()

@@ -91,7 +91,8 @@ drawn in [data.md](data.md#generated-api-files).
 
 The ingress sends `/api/v1/ai/*` to the agent sidecar and the rest to the API; the dev
 server's proxy does the same (`vite.config.ts:43-49`). The assistant panel is
-`src/components/assistant/AssistantPanel.tsx:22` and `AssistantChat.tsx:154`; the tools a
+`src/components/assistant/AssistantPanel.tsx:22` and `AssistantChat.tsx:154`, in the shell or
+popped out to a window of its own (`/assistant`, `AssistantWindow.tsx`, #11491); the tools a
 paired tab offers the assistant are in `src/agent/`. See [agent.md](agent.md) and
 [features/ai-assistant.md](../features/ai-assistant.md).
 

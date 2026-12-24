@@ -4,8 +4,8 @@ package fleet
 // Setting the archive mark on a session's row (files.go setArchived), or a refresh of a session,
 // live or ended (files.go refresh), writes a row of fleet_archive_pushes. The machine's fleetd,
 // which reads them (PushRoutes), compares that session's files with core's again, sends the
-// unsent ones right after the live sessions' and answers how many of its files are not in the
-// blob store. The person sees that answer beside the session: every file sent, some still on the
+// unsent ones, ahead of the live sessions' once a newer full scan lists them, and answers how many
+// of its files are not in the blob store. The person sees that answer beside the session: every file sent, some still on the
 // machine alone, or no answer (a machine that is off, a fleetd that does not upload). The mark
 // does not wait for the push: a machine that never comes back can still have its sessions
 // archived.

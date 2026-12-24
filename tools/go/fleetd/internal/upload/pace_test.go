@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -563,7 +564,43 @@ func TestANewerScanLeavesTheFileUnderWay(t *testing.T) {
 	if err := u.Pass(context.Background(), []discover.File{old}); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(core.begun, []string{old.Path}) || !u.loaded {
-		t.Fatalf("begins %v, loaded %v", core.begun, u.loaded)
+	if !slices.Equal(core.begun, []string{old.Path}) || len(u.stale) != 0 {
+		t.Fatalf("begins %v, stale %v", core.begun, u.stale)
+	}
+}
+
+// What ends the pass during a wait of the backfill ends the wait too: the write that waited goes,
+// and the next pass begins.
+func TestAStoppedPassDoesNotSleepOn(t *testing.T) {
+	logs(t)
+	core := newCore()
+	u := newUploader(core)
+	at, _ := clocked(u, core)
+	start := *at
+	u.o.Rate = 1
+	dir := t.TempDir()
+	old := file(t, dir, "uploads/old.txt", strings.Repeat("x", 600), false, time.Hour)
+	next := file(t, dir, "uploads/older.txt", "older", false, time.Hour)
+	live := file(t, dir, "uploads/live.txt", "live", true, 0)
+	scanned(u, start.Add(10*time.Second), live, old, next)
+	u.sent = func(f discover.File) {
+		if f.Path == next.Path {
+			t.Error("the backfill went on")
+		}
+	}
+	u.next = func(give func() (discover.Result, bool)) func() (discover.Result, bool) {
+		return func() (discover.Result, bool) {
+			scan, ok := give()
+			if ok {
+				core.beginFails = attempts
+			}
+			return scan, ok
+		}
+	}(u.next)
+	if err := u.Pass(context.Background(), []discover.File{old, next}); err == nil {
+		t.Fatal("the live file's failure is not the pass's")
+	}
+	if d := at.Sub(start); d > 2*time.Minute {
+		t.Fatalf("the pass slept on for %v", d)
 	}
 }
