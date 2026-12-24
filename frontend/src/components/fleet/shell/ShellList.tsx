@@ -2,10 +2,11 @@ import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { readFleetShells, type FleetShell } from '../../../api/fleetShells'
 import { formatBytes, formatFullTime, timeAgo } from '../../../lib/format'
+import { USER_ONLY } from '../../../agent/dom'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { cn } from '@/lib/utils'
-import { shellName, shellStatus } from './shellView'
+import { shellStatus } from './shellView'
 
 /** How many shells a read asks for. */
 export const SHELLS_PAGE = 10
@@ -61,10 +62,15 @@ export function ShellList({ readAt }: { readAt: number | undefined }) {
           const { text, tone } = shellStatus(shell)
           return (
             <li key={shell.id} className="flex flex-wrap items-baseline gap-x-4 gap-y-0.5 px-4 py-2 text-sm">
-              <Link to={`/fleet/shells/${shell.id}`} className={cn('min-w-0 truncate font-medium underline-offset-4 hover:underline', shell.command && 'font-mono text-[0.8125rem]')}>
-                {shellName(shell)}
+              <Link to={`/fleet/shells/${shell.id}`} className="font-medium underline-offset-4 hover:underline">
+                {shell.command ? 'Command' : 'Shell'} on {shell.hostname}
               </Link>
-              <span className="text-muted-foreground">{shell.hostname}</span>
+              {/* Not in the link, whose name the assistant reads: a command can hold a secret. */}
+              {shell.command && (
+                <code className="max-w-full min-w-0 truncate font-mono text-[0.8125rem]" {...USER_ONLY}>
+                  {shell.command.split('\n', 1)[0]}
+                </code>
+              )}
               <span className={cn('text-xs', tone === 'warn' ? 'text-warn' : tone === 'ok' ? 'text-ok' : 'text-muted-foreground')}>{text}</span>
               <span className="text-xs text-muted-foreground lg:ml-auto">
                 {shell.record_input && 'Typing recorded, '}

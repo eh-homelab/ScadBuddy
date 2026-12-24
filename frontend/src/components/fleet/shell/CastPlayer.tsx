@@ -2,34 +2,37 @@ import { Terminal } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
 import { PauseIcon, PlayIcon } from 'lucide-react'
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { USER_ONLY } from '../../../agent/dom'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Slider } from '@/components/ui/slider'
 import { Switch } from '@/components/ui/switch'
 import { TERMINAL_BG, TERMINAL_FG, terminalColors } from '../session/terminalColors'
-import { clockText, durationOf, keysText, shortened, sizeOf, type Cast } from './cast'
+import { clockText, durationOf, shortened, typedUntil, type Cast } from './cast'
+import { CastDrawer } from './castDrawer'
 
 /** The longest pause, in seconds, while "Shorten pauses" is on. */
 export const PAUSE_MAX = 1
 const SPEEDS = ['1', '2', '4', '8'] as const
 /** How many typed characters the line under the terminal shows. */
 const TYPED_SHOWN = 160
+/** The longest step, in seconds, that one frame moves the time. */
+const FRAME_MAX = 0.25
 
 /**
  * #11495 — plays a recorded shell in the page's own xterm.js, which the live terminal uses too, so
  * it looks as it did. It opens at the end, so what the shell last showed is there at once; Play
- * then starts over. The recording is untrusted text: it goes to the emulator only, which has no
- * input and whose answers go nowhere.
+ * then starts over. The recording is untrusted text: its output goes to the emulator only, which
+ * has no input and whose answers go nowhere, and its marks and what was typed are shown as text.
+ * It is hidden from the assistant (`USER_ONLY`), since it can hold a secret.
  */
 export function CastPlayer({ cast, hostname }: { cast: Cast; hostname: string }) {
   const id = useId()
   const containerRef = useRef<HTMLDivElement>(null)
-  const termRef = useRef<Terminal | null>(null)
-  // The next event to draw, while `at` is the time shown.
-  const nextRef = useRef(0)
-  // The events whose end the terminal showed first.
-  const drawnRef = useRef<Cast['events'] | null>(null)
+  const drawerRef = useRef<CastDrawer | null>(null)
+  // The events whose end was shown first.
+  const shownRef = useRef<Cast['events'] | null>(null)
   const [short, setShort] = useState(true)
   const [speed, setSpeed] = useState<string>('1')
   const [playing, setPlaying] = useState(false)
@@ -37,43 +40,10 @@ export function CastPlayer({ cast, hostname }: { cast: Cast; hostname: string })
   const end = durationOf(events)
   const [at, setAt] = useState(end)
 
-  /** Draws every event up to `time` that is not drawn yet. The sizes go through the emulator's queue, in order with the output. */
-  const drawTo = useCallback(
-    (time: number) => {
-      const term = termRef.current
-      if (!term) return
-      let output = ''
-      const flush = () => {
-        if (output) term.write(output)
-        output = ''
-      }
-      for (; nextRef.current < events.length && events[nextRef.current]!.at <= time; nextRef.current++) {
-        const event = events[nextRef.current]!
-        if (event.code === 'o') output += event.data
-        const resized = event.code === 'r' ? sizeOf(event.data) : undefined
-        if (resized) {
-          flush()
-          term.write('', () => term.resize(resized.cols, resized.rows))
-        }
-      }
-      flush()
-    },
-    [events],
-  )
-
-  const showAt = useCallback(
-    (time: number) => {
-      const term = termRef.current
-      // Backwards draws from the start: a reset (RIS) in order with what still waits to be drawn.
-      if (term && nextRef.current > 0 && events[nextRef.current - 1]!.at > time) {
-        nextRef.current = 0
-        term.write('\x1bc', () => term.resize(cast.cols, cast.rows))
-      }
-      drawTo(time)
-      setAt(time)
-    },
-    [cast, drawTo, events],
-  )
+  const showAt = useCallback((time: number) => {
+    drawerRef.current?.to(time)
+    setAt(time)
+  }, [])
 
   useEffect(() => {
     const container = containerRef.current!
@@ -87,21 +57,25 @@ export function CastPlayer({ cast, hostname }: { cast: Cast; hostname: string })
       fontSize: 13,
       theme: { background: TERMINAL_BG, foreground: TERMINAL_FG, cursor: TERMINAL_FG },
     })
+    // Tab leaves the terminal, which takes no typing: xterm.js would keep it.
+    term.attachCustomKeyEventHandler((event) => event.key !== 'Tab')
     term.open(container)
-    termRef.current = term
-    nextRef.current = 0
-    drawnRef.current = null
+    const drawer = new CastDrawer(term, cast, cast.events)
+    drawerRef.current = drawer
+    shownRef.current = null
     return () => {
-      termRef.current = null
+      drawer.stop()
+      drawerRef.current = null
       term.dispose()
     }
   }, [cast])
 
   // A new recording, or other times for its events, shows its end.
   useEffect(() => {
-    if (drawnRef.current === events) return
-    drawnRef.current = events
+    if (shownRef.current === events) return
+    shownRef.current = events
     setPlaying(false)
+    drawerRef.current?.retime(events)
     showAt(durationOf(events))
   }, [events, showAt])
 
@@ -111,7 +85,8 @@ export function CastPlayer({ cast, hostname }: { cast: Cast; hostname: string })
     let last: number | undefined
     let time = at
     const step = (now: number) => {
-      time = Math.min(end, time + ((now - (last ?? now)) / 1000) * Number(speed))
+      // A hidden page draws no frame: playback goes on from where it was.
+      time = Math.min(end, time + Math.min((now - (last ?? now)) / 1000, FRAME_MAX) * Number(speed))
       last = now
       showAt(time)
       if (time >= end) setPlaying(false)
@@ -128,26 +103,18 @@ export function CastPlayer({ cast, hostname }: { cast: Cast; hostname: string })
     setPlaying((was) => !was)
   }
 
-  const typed = useMemo(() => cast.events.some((event) => event.code === 'i'), [cast])
-  const marks = events.filter((event) => event.code === 'm')
-  const typedNow = typed
-    ? keysText(
-        events
-          .filter((event) => event.code === 'i' && event.at <= at)
-          .map((event) => event.data)
-          .join(''),
-      ).slice(-TYPED_SHOWN)
-    : ''
+  const inputs = useMemo(() => events.filter((event) => event.code === 'i'), [events])
+  const marks = useMemo(() => events.filter((event) => event.code === 'm'), [events])
   return (
-    <div className="flex flex-col gap-2">
+    <div className="flex flex-col gap-2" {...USER_ONLY}>
       <div role="region" aria-label={`Recording on ${hostname}`} className="overflow-x-auto rounded-sb p-2 font-mono" style={terminalColors}>
         <div ref={containerRef} className="w-fit" />
       </div>
-      {typed && (
+      {inputs.length > 0 && (
         <p className="flex min-w-0 items-baseline gap-2 text-xs">
           <span className="shrink-0 text-muted-foreground">Typed</span>
           <span className="truncate font-mono" data-testid="typed">
-            {typedNow || 'nothing yet'}
+            {typedUntil(inputs, at, TYPED_SHOWN) || 'nothing yet'}
           </span>
         </p>
       )}
@@ -192,10 +159,12 @@ export function CastPlayer({ cast, hostname }: { cast: Cast; hostname: string })
       {marks.length > 0 && (
         <ul aria-label="Marks" className="flex flex-wrap gap-1.5 text-xs">
           {marks.map((mark, index) => (
-            <li key={index}>
-              <Button type="button" variant="ghost" size="xs" onClick={() => (setPlaying(false), showAt(mark.at))}>
-                {clockText(mark.at)}: {mark.data}
+            <li key={index} className="flex items-center gap-1">
+              {/* The text is not in the button's name, which the assistant reads. */}
+              <Button type="button" variant="ghost" size="xs" aria-label={`Go to ${clockText(mark.at)}`} onClick={() => (setPlaying(false), showAt(mark.at))}>
+                {clockText(mark.at)}
               </Button>
+              {mark.data}
             </li>
           ))}
         </ul>

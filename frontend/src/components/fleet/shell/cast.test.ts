@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { clockText, durationOf, keysText, parseCast, shortened, sizeOf } from './cast'
+import { clockText, durationOf, keysText, parseCast, shortened, sizeOf, typedUntil } from './cast'
 
 it('reads an asciicast v3 recording, with each time from the start', () => {
   const cast = parseCast(
@@ -40,4 +40,11 @@ it('reads a size only in range', () => {
 it('writes typed keys and times as a person reads them', () => {
   expect(keysText('ls\r\x03\x1b[A\x7f\t\x1bq')).toBe('ls⏎^C↑⌫⇥⎋q')
   expect([clockText(0), clockText(61.9), clockText(3725)]).toEqual(['0:00', '1:01', '1:02:05'])
+})
+
+it('gives the end of what was typed until a time', () => {
+  const inputs = [...'abcdef'].map((data, at) => ({ at, code: 'i', data }) as const)
+  expect(typedUntil(inputs, 3, 100)).toBe('abcd')
+  expect(typedUntil(inputs, 9, 2)).toBe('ef')
+  expect(typedUntil(inputs, -1, 2)).toBe('')
 })

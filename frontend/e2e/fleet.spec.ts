@@ -77,7 +77,7 @@ test('the fleet page archives and unarchives an ended session', async ({ page })
 test('the fleet page plays a recorded shell', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('/fleet')
-  await page.getByRole('list', { name: 'Shells' }).getByRole('link', { name: 'make' }).click()
+  await page.getByRole('list', { name: 'Shells' }).getByRole('link', { name: 'Command on newoldboy' }).click()
   const recording = page.getByRole('region', { name: 'Recording on newoldboy' })
   // It opens at the end of the recording.
   await expect(recording.getByText('last line')).toBeVisible()

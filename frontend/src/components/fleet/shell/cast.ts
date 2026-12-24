@@ -1,8 +1,8 @@
 /**
  * #11495 — a recording as the player reads it: asciicast v3
  * (https://docs.asciinema.org/manual/asciicast/v3/), a JSON header line, then an event per line,
- * `[seconds since the event before, code, data]`. The text is untrusted: it is only parsed here
- * and written to a terminal emulator.
+ * `[seconds since the event before, code, data]`. The text is untrusted: its output goes only
+ * to a terminal emulator, and its marks and typed input show as plain text.
  */
 
 /** `o` output, `i` typed input, `r` a resize, `m` a marker, `x` the exit status. */
@@ -47,7 +47,7 @@ export function parseCast(text: string): Cast | undefined {
     }
     if (!Array.isArray(event)) continue
     const [interval, code, data] = event as unknown[]
-    if (typeof interval !== 'number' || !(interval >= 0) || typeof code !== 'string' || !CODES.includes(code) || typeof data !== 'string') continue
+    if (typeof interval !== 'number' || !Number.isFinite(interval) || interval < 0 || typeof code !== 'string' || !CODES.includes(code) || typeof data !== 'string') continue
     at += interval
     events.push({ at, code: code as CastCode, data })
   }
@@ -94,6 +94,20 @@ const KEYS: Record<string, string> = {
 export function keysText(data: string): string {
   // eslint-disable-next-line no-control-regex
   return data.replace(/\x1b[[O][ABCD]|[\x00-\x1f\x7f]/g, (key) => KEYS[key] ?? `^${String.fromCharCode(key.charCodeAt(0) + 64)}`)
+}
+
+/** The last `most` characters typed up to `at`, as a person reads them. `inputs` are the `i` events, in order. */
+export function typedUntil(inputs: readonly CastEvent[], at: number, most: number): string {
+  let [from, to] = [0, inputs.length]
+  while (from < to) {
+    const middle = (from + to) >> 1
+    if (inputs[middle]!.at <= at) from = middle + 1
+    else to = middle
+  }
+  let data = ''
+  // A key is at most three characters, and shows as at least one.
+  for (let n = from - 1; n >= 0 && data.length < 3 * most; n--) data = inputs[n]!.data + data
+  return keysText(data).slice(-most)
 }
 
 /** Seconds as m:ss, or h:mm:ss. */

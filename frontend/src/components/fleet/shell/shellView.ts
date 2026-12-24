@@ -1,8 +1,5 @@
 import type { FleetShell } from '../../../api/fleetShells'
 
-/** What the shell runs, in one line. */
-export const shellName = (shell: FleetShell) => shell.command?.split('\n', 1)[0] ?? 'Login shell'
-
 /** Whether the shell may still run, so its page shows a terminal and not only the recording. */
 export const isRunning = (shell: FleetShell) => shell.state === 'opened' || shell.state === 'running' || shell.state === 'unreachable'
 
