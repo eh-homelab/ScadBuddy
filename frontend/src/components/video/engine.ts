@@ -40,6 +40,8 @@ export interface VideoEngine {
   moving: () => void
   /** The stage is in its place: a video that played goes on. */
   moved: () => void
+  /** Starts a stream over in its place. */
+  retry?: () => void
   /** Ends the stream and lets go of everything. */
   destroy: () => void
 }

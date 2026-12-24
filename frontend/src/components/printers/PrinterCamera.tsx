@@ -12,6 +12,8 @@ import { recordingsPath } from '../recordings/recordingText'
 import { BambuddyCamera } from './BambuddyCamera'
 import { LivePlayer } from '../prints/LivePlayer'
 import { RecordedPlayer } from '../prints/RecordedPlayer'
+import { liveId } from '../prints/liveEngine'
+import { floating } from '../video/floating'
 import { CameraRewind } from './CameraRewind'
 import type { NowCard } from '../prints/nowCards'
 
@@ -59,7 +61,12 @@ function CameraLive({ printer, advanced }: { printer: PrinterNow; advanced: bool
   const [attempt, setAttempt] = useState(0)
   const [rewound, setRewound] = useState<{ at: Date; src: string; open: boolean } | null>(null)
   const [rewindOpen, setRewindOpen] = useState(false)
-  const restart = useCallback(() => setAttempt((count) => count + 1), [])
+  const restart = useCallback(() => {
+    setAttempt((count) => count + 1)
+    // One in the mini player is not this page's to make again.
+    const away = floating.get()
+    if (away?.id === liveId(printer.id)) away.engine.retry?.()
+  }, [printer.id])
   const trackId = useId()
   return (
     <div className="min-w-0" data-testid="printer-camera">

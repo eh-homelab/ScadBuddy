@@ -51,6 +51,9 @@ function blocksVideo(): boolean {
   return typeof navigator !== 'undefined' && navigator.userAgent.includes('Tesla/')
 }
 
+/** The id a printer's live camera floats under (`video/floating.ts`). */
+export const liveId = (printerId: string): string => `live:${printerId}`
+
 /** What the live view says about the stream. */
 export interface LiveNow {
   state: LiveState
