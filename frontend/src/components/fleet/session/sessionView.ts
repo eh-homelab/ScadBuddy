@@ -138,7 +138,7 @@ export function madeAgain(files: readonly Pick<SessionFile, 'path'>[]): Set<stri
   const hosts = new Set<string>() // the dirs that hold a dir named for a host
   for (const { path } of files) {
     const git = /^(.+?)\/\.git(?:\/|$)/.exec(path)
-    if (git) checkouts.add(git[1])
+    if (git?.[1]) checkouts.add(git[1])
     for (const host of path.matchAll(/\/[^/]+\.[a-z]+(?=\/)/g)) hosts.add(path.slice(0, host.index))
   }
   const inCheckout = (dir: string) => dir.split('/').some((_, i, names) => checkouts.has(names.slice(0, i + 1).join('/')))
