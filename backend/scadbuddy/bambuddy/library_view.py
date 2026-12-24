@@ -32,6 +32,7 @@ import os
 import re
 import shutil
 import tempfile
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Hashable
 from functools import partial
 from pathlib import Path
@@ -175,6 +176,49 @@ async def spooled_3mf(
 
 #: The views being made in this process, by what names each one.
 _MAKING: dict[Hashable, asyncio.Task[Any]] = {}
+#: Those of them that a caller stopped waiting for: it was told that the view is pending
+#: and asks again (:func:`_waited`), so a failure must be there when it does.
+_PENDING: set[Hashable] = set()
+#: How long such a failure answers for its file, in seconds, as a failed analysis of an
+#: output does (`slicing/mesh_analysis.py` `FAILED_HOLD`): without it each poll would read
+#: a file again that has just been refused. A changed file or budget is another view.
+REFUSAL_HOLD_S = 600.0
+#: The failures held, with the `time.monotonic` each is held until.
+_REFUSED: dict[Hashable, tuple[float, BaseException]] = {}
+
+
+def _being_made(key: Hashable) -> asyncio.Task[Any] | None:
+    """The task that makes ``key`` in this event loop, if one does."""
+    making = _MAKING.get(key)
+    return None if making is None or making.get_loop() is not asyncio.get_running_loop() else making
+
+
+def _hold(key: Hashable, error: BaseException) -> None:
+    """Keep ``error`` as the answer for ``key`` for :data:`REFUSAL_HOLD_S`, without the
+    frames it was raised in, which hold the file."""
+    now = time.monotonic()
+    for old in [each for each, (until, _) in _REFUSED.items() if until <= now]:
+        del _REFUSED[old]
+    error.__cause__ = error.__context__ = None
+    _REFUSED[key] = (now + REFUSAL_HOLD_S, error.with_traceback(None))
+
+
+def _raise_held(key: Hashable) -> None:
+    """Raise the failure held for ``key``, if there is one."""
+    until, error = _REFUSED.get(key, (0.0, None))
+    if error is not None and time.monotonic() < until:
+        raise error.with_traceback(None)
+
+
+async def _waited[T](key: Hashable, view: Awaitable[T], wait: float | None) -> T | None:
+    """``view``, the answer of the task that makes ``key``, or ``None`` once it was waited
+    for ``wait`` seconds. The task runs on then, and what it raises is held."""
+    try:
+        return await asyncio.wait_for(view, wait)
+    except TimeoutError:
+        if _being_made(key) is not None:
+            _PENDING.add(key)
+        return None
 
 
 async def _shared[T](key: Hashable, make: Callable[[], Awaitable[T]]) -> T:
@@ -182,8 +226,8 @@ async def _shared[T](key: Hashable, make: Callable[[], Awaitable[T]]) -> T:
     task of its own, so a caller that leaves (its request was closed) ends nobody else's
     wait, nor the work: what it made is cached for the next one. Every caller gets its
     exception too."""
-    making = _MAKING.get(key)
-    if making is None or making.get_loop() is not asyncio.get_running_loop():
+    making = _being_made(key)
+    if making is None:
 
         async def run() -> T:
             return await make()
@@ -192,11 +236,17 @@ async def _shared[T](key: Hashable, make: Callable[[], Awaitable[T]]) -> T:
         _MAKING[key] = making
 
         def ended(done: asyncio.Task[Any]) -> None:
+            pending = False
             if _MAKING.get(key) is done:
                 del _MAKING[key]
-            if not done.cancelled():
-                # Read here, so one whose callers all left is not reported as never read.
-                done.exception()
+                pending = key in _PENDING
+                _PENDING.discard(key)
+            if done.cancelled():
+                return
+            # Read here, so one whose callers all left is not reported as never read.
+            error = done.exception()
+            if error is not None and pending:
+                _hold(key, error)
 
         making.add_done_callback(ended)
     made: T = await asyncio.shield(making)
@@ -249,7 +299,8 @@ async def _made[T](
 ) -> T | None:
     """The ``kind`` view of ``file``'s plate, made and kept at ``path``: ``cached`` reads
     one kept there, and ``keep`` is what a made one answers and what is written. ``None``
-    once it was made for ``wait`` seconds and is not ready: it is made on, and kept. A
+    once it was made for ``wait`` seconds and is not ready: it is made on, and what it
+    comes to, a refusal too, is there for a later call (:data:`REFUSAL_HOLD_S`). A
     file with no ``path`` is made for its one caller, who waits it out."""
     file_type = (file.file_type or "").lower()
     if file_type == SLICED_TYPE:
@@ -282,16 +333,12 @@ async def _made[T](
                 await asyncio.to_thread(_store, path, data, MAX_CACHED)
             return answer
 
-    async def joined(running: Awaitable[T]) -> T | None:
-        try:
-            return await asyncio.wait_for(running, wait)
-        except TimeoutError:
-            return None
-
     try:
-        running = _MAKING.get(key) if path is not None else None
-        if running is not None and running.get_loop() is asyncio.get_running_loop():
-            return await joined(asyncio.shield(running))
+        if path is not None:
+            _raise_held(key)
+            running = _being_made(key)
+            if running is not None:
+                return await _waited(key, asyncio.shield(running), wait)
         async with spooled_3mf(
             client,
             source,
@@ -309,9 +356,9 @@ async def _made[T](
             held = _held(payload) if path is not None else None
             if held is None:
                 return await make(payload, held=False)
-            if key in _MAKING:
+            if _being_made(key) is not None:
                 held.close()
-            return await joined(_shared(key, partial(make, held, held=True)))
+            return await _waited(key, _shared(key, partial(make, held, held=True)), wait)
     except UnreadableObjectsError as error:
         raise NotViewableError(file, str(error)) from None
     except (SpoolFullError, ReadOutOfMemoryError) as error:

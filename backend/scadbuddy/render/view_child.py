@@ -45,7 +45,12 @@ from typing import Any, BinaryIO, Final, Literal
 
 from scadbuddy.render.geometry import GeometryAnalysis, NoSuchPlateError, analyze_geometry
 from scadbuddy.render.glb import write_glb
-from scadbuddy.render.objects3mf import PlateRead, UnreadableObjectsError, read_plate_parts
+from scadbuddy.render.objects3mf import (
+    OverBudgetError,
+    PlateRead,
+    UnreadableObjectsError,
+    read_plate_parts,
+)
 from scadbuddy.render.read_budget import ReadBudget
 
 logger = logging.getLogger(__name__)
@@ -81,7 +86,7 @@ class _Failed:
     """What the child raised, as it crosses to the parent. An exception's own pickle
     does not always rebuild it (`NoSuchPlateError` takes other arguments than it keeps)."""
 
-    kind: Literal["plate", "unreadable", "memory", "source", "other"]
+    kind: Literal["plate", "budget", "unreadable", "memory", "source", "other"]
     text: str = ""
     plate: int = 0
     plates: int = 0
@@ -160,6 +165,8 @@ def _child(
         answer = made if isinstance(made, bytes) else made.model_dump_json()
     except NoSuchPlateError as error:
         answer = _Failed("plate", plate=error.plate, plates=error.plates)
+    except OverBudgetError as error:
+        answer = _Failed("budget", str(error))
     except UnreadableObjectsError as error:
         answer = _Failed("unreadable", str(error))
     except MemoryError:
@@ -177,6 +184,8 @@ class SourceGoneError(OSError):
 def _raised(failed: _Failed) -> Exception:
     if failed.kind == "plate":
         return NoSuchPlateError(failed.plate, failed.plates)
+    if failed.kind == "budget":
+        return OverBudgetError(failed.text)
     if failed.kind == "unreadable":
         return UnreadableObjectsError(failed.text)
     if failed.kind == "memory":

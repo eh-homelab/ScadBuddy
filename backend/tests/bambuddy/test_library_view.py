@@ -30,6 +30,7 @@ from scadbuddy.render.bambu3mf import write_bambu_3mf
 from scadbuddy.render.geometry import NoSuchPlateError
 from scadbuddy.render.glb import read_glb
 from scadbuddy.render.objects3mf import PlateRead
+from scadbuddy.render.read_budget import ReadBudget
 from scadbuddy.render.split import ColourPart
 from scadbuddy.render.view_child import ViewChildren, use_view_children
 from scadbuddy.store.download_cache import DownloadCache
@@ -356,6 +357,35 @@ async def test_a_measurement_that_takes_long_runs_on_for_a_later_call(
     assert await library_geometry(bambuddy, cache, 7, wait=0.01) is None
     assert (await library_geometry(bambuddy, cache, 7, wait=60)) is not None
     assert children.started == 1
+
+
+@respx.mock
+async def test_a_refusal_after_the_wait_is_there_for_the_next_call(
+    bambuddy: BambuddyClient,
+    tmp_path: Path,
+    children: ViewChildren,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A caller that was told the analysis is pending asks again. Its file's refusal is
+    then the answer, and no poll reads the file again, until the refusal's time is over."""
+    download = library_file(8, b"not a zip")
+    cache = tmp_path / "cache"
+    assert await library_geometry(bambuddy, cache, 8, wait=0.01) is None
+    while library_view._MAKING:
+        await asyncio.sleep(0.01)
+    for _ in range(3):
+        with pytest.raises(NotViewableError):
+            await library_geometry(bambuddy, cache, 8, wait=0.01)
+    assert children.started == 1
+    assert download.call_count == 1
+    # Another budget is another read, and a refusal whose time is over is no answer.
+    monkeypatch.setattr(library_view, "REFUSAL_HOLD_S", 0.0)
+    for started in (2, 3):
+        asked = library_geometry(bambuddy, cache, 8, budget=ReadBudget(), wait=0.01)
+        assert await asked is None
+        while library_view._MAKING:
+            await asyncio.sleep(0.01)
+        assert children.started == started
 
 
 @respx.mock

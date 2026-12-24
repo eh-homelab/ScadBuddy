@@ -527,7 +527,9 @@ time in one process. Its memory is limited to a share of the container's
 refused, and the API's process goes on. Requests for the same plate of the same bytes
 share the one that is being made (`bambuddy/library_view.py` `_shared`), and a request
 that is closed does not end it. A run of the checks waits for a library file's analysis
-as for an output's, then answers `geometry_pending`.
+as for an output's, then answers `geometry_pending`. An analysis that fails after that
+answers its refusal to the runs of the next ten minutes (`REFUSAL_HOLD_S`), so no poll
+reads the file again; another read budget is another analysis.
 
 Before, each request parsed the file in a thread. On 2026-12-24 in prod one 29.7 MB
 library file, asked for again and again by an open print dialog, took up to four such
