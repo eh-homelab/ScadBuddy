@@ -24,12 +24,17 @@ vi.mock('hls.js', () => {
     loadSource(url: string) {
       this.source = url
     }
-    attachMedia() {}
+    video?: HTMLVideoElement
+    attachMedia(video: HTMLVideoElement) {
+      this.video = video
+    }
     on(_event: string, handler: (event: string, data: unknown) => void) {
       this.handler = handler
     }
     destroy() {
       this.destroyed = true
+      // It lets go of the video with `load()`, which resets the speed.
+      if (this.video) this.video.playbackRate = this.video.defaultPlaybackRate
     }
   }
   return { default: FakeHls }

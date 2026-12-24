@@ -1,7 +1,9 @@
+import { useState } from 'react'
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Link, Outlet, Route, Routes } from 'react-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { clearSignedOut, noteSignedOut, setEnforced } from '../../lib/signedOut'
 import { EnginePlayer, EngineStage, type EngineView } from './EnginePlayer'
 import { MiniPlayer } from './MiniPlayer'
 import { VideoFrame } from './VideoFrame'
@@ -11,6 +13,8 @@ interface Fake extends VideoEngine {
   name: string
   video: HTMLVideoElement
   destroyed: boolean
+  /** Has yet to start by itself. */
+  starting: boolean
 }
 let made: Fake[] = []
 
@@ -28,7 +32,8 @@ function createFake(name: string): Fake {
     video,
     stage: makeStage(video),
     destroyed: false,
-    ...carryOn(video),
+    starting: false,
+    ...carryOn(video, () => engine.starting),
     destroy: () => {
       engine.destroyed = true
     },
@@ -52,6 +57,16 @@ const Player = ({ name }: { name: string }) => (
   <EnginePlayer id={name} label={`Camera of ${name}`} create={() => createFake(name)} View={View} />
 )
 
+function Turning() {
+  const [name, setName] = useState('Spare')
+  return (
+    <>
+      <button onClick={() => setName('Bench')}>Turn</button>
+      <Player name={name} />
+    </>
+  )
+}
+
 /** The app: pages under a shell that has the mini player, as `AppShell` has it. */
 function open(at = '/spare') {
   window.history.replaceState(null, '', at)
@@ -74,6 +89,9 @@ function open(at = '/spare') {
         >
           <Route path="spare" element={<Player name="Spare" />} />
           <Route path="bench" element={<Player name="Bench" />} />
+          <Route path="twice" element={<><Player name="Spare" /><Player name="Spare" /></>} />
+          <Route path="both" element={<><Player name="Spare" /><Player name="Bench" /></>} />
+          <Route path="turning" element={<Turning />} />
           <Route path="orders" element={<p>No orders</p>} />
         </Route>
       </Routes>
@@ -177,6 +195,65 @@ describe('the mini player (#11644)', () => {
     fireEvent.keyDown(edge, { key: 'ArrowLeft' })
     expect(Number(edge.getAttribute('aria-valuenow'))).toBe(before + 16)
     expect(JSON.parse(localStorage.getItem('scadbuddy.miniPlayer')!)).toEqual({ corner: 'top-right', width: before + 16 })
+  })
+
+  it('shows the engine that comes back, not the page’s own ended one', async () => {
+    const user = open('/twice')
+    const [first, second] = made as [Fake, Fake]
+    await user.click(screen.getAllByRole('button', { name: 'Mini player' })[1]!)
+    expect(first.destroyed).toBe(true)
+    await user.click(within(mini()!).getByRole('button', { name: 'Close the mini player' }))
+    const [page, other] = screen.getAllByRole('group', { name: 'Camera of Spare' })
+    expect(page).toContainElement(second.video)
+    expect(page).not.toContainElement(first.video)
+    expect(other!.querySelectorAll('video')).toHaveLength(1)
+    expect(made).toHaveLength(3)
+  })
+
+  it('leaves the floating video alone when its page’s player turns to another', async () => {
+    const user = open('/turning')
+    const spare = made[0]!
+    await user.click(screen.getByRole('button', { name: 'Mini player' }))
+    await user.click(screen.getByRole('button', { name: 'Turn' }))
+    expect(mini()).toContainElement(spare.video)
+    expect(spare).toMatchObject({ destroyed: false })
+    const group = screen.getByRole('group', { name: 'Camera of Bench' })
+    expect(group.querySelectorAll('video')).toHaveLength(1)
+    expect(group).toContainElement(made[1]!.video)
+  })
+
+  it('leaves the focus with the video that floats last', async () => {
+    const user = open('/both')
+    await user.click(screen.getAllByRole('button', { name: 'Mini player' })[0]!)
+    await user.click(screen.getByRole('button', { name: 'Mini player' }))
+    expect(screen.getByRole('button', { name: 'Bring it back' })).toHaveFocus()
+  })
+
+  it('starts one that floats before its first picture', async () => {
+    const user = open()
+    const { video } = made[0]!
+    // As a browser has one until its first picture.
+    made[0]!.moving()
+    vi.mocked(video.play).mockClear()
+    made[0]!.starting = true
+    await user.click(screen.getByRole('button', { name: 'Mini player' }))
+    expect(video.play).toHaveBeenCalled()
+  })
+
+  it('closes when the page is signed out', async () => {
+    const user = open()
+    await user.click(screen.getByRole('button', { name: 'Mini player' }))
+    await user.click(screen.getByRole('link', { name: 'Orders' }))
+    act(() => {
+      setEnforced(true)
+      noteSignedOut()
+    })
+    expect(mini()).toBeNull()
+    expect(made[0]).toMatchObject({ destroyed: true })
+    act(() => {
+      clearSignedOut()
+      setEnforced(false)
+    })
   })
 
   it('stays open on Escape', async () => {

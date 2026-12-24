@@ -82,6 +82,8 @@ export function createRecordedEngine(src: string, live: boolean): RecordedEngine
   const start = async (from = 0, paused = false) => {
     const mine = ++attempt
     read = Date.now()
+    // Letting go of a source sets the speed back to this, as loading one does.
+    video.defaultPlaybackRate = video.playbackRate
     end()
     let Player: typeof Hls
     try {
@@ -92,8 +94,6 @@ export function createRecordedEngine(src: string, live: boolean): RecordedEngine
     }
     if (over || mine !== attempt) return
     video.autoplay = !paused
-    // Loading a source again sets the speed back to this.
-    video.defaultPlaybackRate = video.playbackRate
     if (Player.isSupported()) {
       const player = new Player({ startPosition: from, liveDurationInfinity: live })
       hls = player
@@ -132,7 +132,7 @@ export function createRecordedEngine(src: string, live: boolean): RecordedEngine
     stage: makeStage(video),
     video,
     now,
-    ...carryOn(video),
+    ...carryOn(video, () => video.autoplay && now.get().state === 'loading'),
     retry: () => {
       now.set({ state: 'loading', problem: null, at: null })
       void start()
