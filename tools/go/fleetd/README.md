@@ -85,7 +85,7 @@ fleetd version
 | `--interval` | How often `run` scans. Default `10s`. |
 | `--refresh` | How often `run` sends every live row again, changed or not, so the registry's `last_seen` stays fresh. A row core refused with 422 waits until it changes. Default `5m`. |
 | `--backfill-rate` | Bytes a second for uploading the ended sessions' files. Default 1048576 (1 MiB/s); `0` is no cap. The live sessions' files have no rate cap. |
-| `--backfill-commits` | Commits a minute for uploading the ended sessions' files (`…/files/commits`). Default 12; `0` is no cap. The live sessions' commits are never capped. |
+| `--backfill-commits` | Commits a minute for uploading the ended sessions' files (`…/files/commits`). Default 12; `0` is no cap. The live sessions' commits have no commit cap. |
 | `--tmp-root` | Claude Code's temporary dir, which holds each session's scratchpad and task outputs. Default `/tmp/claude-<uid>`. |
 | `--no-upload` | Upload no session files, whatever core's setting says (see "Uploads are off by default"). The scans and the registry rows still run. |
 | `--otel-endpoint` | OTLP/HTTP collector base URL for traces, metrics and logs (see "Telemetry"). |
