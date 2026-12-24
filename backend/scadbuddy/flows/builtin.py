@@ -54,6 +54,23 @@ _TOOL_NAME = re.compile(r"""["'][A-Za-z0-9_]+["']""")
 #: no rule admits: `queue_print(...)`, `arrange(...)`, `tool("<name>", ...)`.
 _CALL = re.compile(r"""\b(queue_print|arrange|agent)\s*\(|\btool\(\s*["']([A-Za-z0-9_]+)["']""")
 
+#: `data(text)`, the source of a built-in script's reader of a `tool(...)` answer. The agent
+#: wraps each answer as `{"untrusted_data": {"tool", "source", "content"}}`, where `content`
+#: is the answer's JSON already parsed, or its text when it is not JSON
+#: (`agent/src/safety/untrusted.ts` `wrapUntrustedText`; the shape both sides test is
+#: `test-fixtures/flows/tool-answer-envelopes.json`, #11558).
+DATA_SOURCE = '''\
+def data(text):
+    """A tool's JSON answer, out of the untrusted-data envelope when it has one (its content
+    is the answer parsed, or its text)."""
+    value = json.loads(text)
+    if isinstance(value, dict) and "untrusted_data" in value:
+        value = value["untrusted_data"]["content"]
+        if isinstance(value, str):
+            value = json.loads(value)
+    return value
+'''
+
 
 @dataclass(frozen=True)
 class BuiltinFlow:

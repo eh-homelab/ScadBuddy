@@ -1,0 +1,13 @@
+{
+  "about": "#11558: a tool's answer as the agent hands it to a flow's `tool(name, args)`. `text` is what the tool returned and `content` is what `agent/src/safety/untrusted.ts` `wrapUntrustedText` puts in the envelope's `content`: a JSON object or array parsed, any other text as it is. agent/test/untrusted.test.ts checks each case against `wrapUntrustedText`. backend/tests/flows/tool_answers.py builds the envelopes the backend's flow tests answer with, and checks itself against each case.",
+  "cases": [
+    { "text": "{\"camera_print_tail_seconds\": 45}", "content": {"camera_print_tail_seconds": 45} },
+    { "text": "[1, {\"a\": null}]", "content": [1, {"a": null}] },
+    { "text": "\n  {\"a\": 1}\n", "content": {"a": 1} },
+    { "text": "A README, not JSON.", "content": "A README, not JSON." },
+    { "text": "{not JSON", "content": "{not JSON" },
+    { "text": "42", "content": "42" },
+    { "text": "\"a string\"", "content": "\"a string\"" },
+    { "text": "", "content": "" }
+  ]
+}
