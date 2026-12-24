@@ -70,7 +70,7 @@ describe('the session list', () => {
     expect(terminalAccess(session('a', { entrypoint: 'sdk-cli' }), tmux())).toMatchObject({ open: false, short: 'No terminal' })
   })
 
-  it('offers "Adopt" where fleetd can bring the session into tmux', () => {
+  it('offers "Open terminal" where fleetd can bring the session into tmux', () => {
     const on = tmux({ spawn: true })
     const pane = { machine_id: LAPTOP.id, session_id: 'a', pane: '%1' }
     const names = (over: Partial<FleetSession['hosts'][number]>, state: FleetTmux | undefined = on) => adoptHosts(session('a', over), state).map((host) => host.machine.hostname)
