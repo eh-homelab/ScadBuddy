@@ -36,7 +36,7 @@ export function SessionFilters({
         <InputGroupAddon>
           <SearchIcon aria-hidden="true" />
         </InputGroupAddon>
-        <InputGroupInput type="search" aria-label="Search the sessions" placeholder="Name, repository, branch or id" value={text} onChange={(event) => onText(event.target.value)} />
+        <InputGroupInput type="search" aria-label="Search the sessions" placeholder="Name, id, repository or branch" value={text} onChange={(event) => onText(event.target.value)} />
       </InputGroup>
       {machines.length > 1 && (
         <div role="group" aria-label="Show the sessions of" className={ROW}>

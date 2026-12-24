@@ -479,7 +479,8 @@ same way, `vite.config.ts`).
   `refuseMachineLogins`, `setMachineLoginsAbsent`).
   Ended sessions (#11414, `components/fleet/EndedSessions.tsx`): the fleet server lists running
   sessions only, so this section reads core's `GET /api/v1/fleet/ended-sessions`
-  (`api/fleetArchive.ts`), not archived or archived, for the machine picked, again when the page
+  (`api/fleetArchive.ts`), not archived or archived, or while the page's search holds text the
+  ones of both kinds that match it (`q`, #11597), for the machine picked, again when the page
   reads the fleet and after each change. `components/fleet/ArchiveControl.tsx` ("Archive",
   "Unarchive") sets core's archive mark there and on the session page, for a host where the session
   ended. `components/fleet/RefreshControl.tsx` ("Refresh", on the session page for each host, live or

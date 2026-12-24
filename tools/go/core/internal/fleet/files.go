@@ -38,6 +38,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -1227,6 +1228,8 @@ func (f *Files) refresh(r *http.Request) (any, error) {
 const (
 	endedDefault = 50
 	endedMax     = 200
+	// endedWords is how many words of `q` an ended-sessions read takes.
+	endedWords = 16
 )
 
 // endedSession is an ended session on one of the person's machines. A session that ended on two
@@ -1250,8 +1253,10 @@ type endedSession struct {
 
 // ended is up to `limit` ended sessions of the person's machines (the ones `archive` takes), and
 // whether more wait: with ?archived=true the archived ones, the latest archived first, else the
-// others, the most recently seen first. `machine_id` keeps one machine's (#11414). `unsent` counts
-// the archived ones whose files are still not all sent (unsentPushes), whichever list is read.
+// others, the most recently seen first. `machine_id` keeps one machine's (#11414). `q` keeps the ones
+// whose id, name, summary, repository, directory, branch or machine holds every word of it, in both
+// lists unless `archived` names one (#11597). `unsent` counts the archived ones whose files are
+// still not all sent (unsentPushes), whichever list is read.
 func (f *Files) ended(r *http.Request) (any, error) {
 	principal, err := person(r.Context())
 	if err != nil {
@@ -1265,20 +1270,33 @@ func (f *Files) ended(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	machineID := r.URL.Query().Get("machine_id")
+	query := r.URL.Query()
+	machineID := query.Get("machine_id")
 	if machineID != "" && !machinePattern.MatchString(machineID) {
 		return nil, httpx.Invalid(httpx.Issue{Loc: []string{"query", "machine_id"}, Msg: "Input should be a fleet machine's id"})
 	}
+	words := strings.Fields(strings.ToLower(query.Get("q")))
+	if len(words) > endedWords {
+		return nil, httpx.Invalid(httpx.Issue{Loc: []string{"query", "q"}, Msg: fmt.Sprintf("Input should have at most %d words", endedWords)})
+	}
+	for _, word := range words {
+		if !utf8.ValidString(word) || strings.ContainsRune(word, 0) {
+			return nil, httpx.Invalid(httpx.Issue{Loc: []string{"query", "q"}, Msg: "Input should be text"})
+		}
+	}
+	both := len(words) > 0 && !query.Has("archived")
 	rows, err := f.Pool.Query(r.Context(), `SELECT h.session_id::text, h.machine_id, m.hostname, h.name, o.summary,
 			h.cwd, h.git_branch, h.entrypoint, h.last_seen, h.archived_at
 		FROM fleet_session_hosts h
 		JOIN fleet_session_owners o ON o.session_id = h.session_id
 		JOIN fleet_machines m ON m.id = h.machine_id
 		JOIN personal_access_tokens k ON k.id = m.token_id
-		WHERE NOT h.live AND k.principal = $1 AND (h.archived_at IS NOT NULL) = $2
+		WHERE NOT h.live AND k.principal = $1 AND ($5 OR (h.archived_at IS NOT NULL) = $2)
 			AND ($3::text = '' OR h.machine_id = $3)
-		ORDER BY h.archived_at DESC NULLS LAST, h.last_seen DESC, h.session_id, h.machine_id
-		LIMIT $4`, principal, archived, machineID, limit+1)
+			AND NOT EXISTS (SELECT 1 FROM unnest($6::text[]) word WHERE position(word IN lower(concat_ws(E'\n',
+				h.session_id, h.name, o.summary, h.git_remote, h.cwd, h.git_branch, m.hostname))) = 0)
+		ORDER BY CASE WHEN $5 THEN h.last_seen ELSE h.archived_at END DESC NULLS LAST, h.last_seen DESC, h.session_id, h.machine_id
+		LIMIT $4`, principal, archived, machineID, limit+1, both, words)
 	if err != nil {
 		return nil, err
 	}

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { pushState, readEndedSessions, type ArchiveMark, type ArchivePush, type EndedPage } from '../../api/fleetArchive'
+import { ENDED_MAX, pushState, readEndedSessions, type ArchiveMark, type ArchivePush, type EndedPage } from '../../api/fleetArchive'
 import { PUSH_POLL_MS } from './useAskedPushes'
 
 /** How many ended sessions a read asks for, and how many more each "Show more" adds. */
@@ -18,14 +18,16 @@ const same = (row: { session_id: string; machine_id: string }, sessionId: string
 
 /**
  * #11414 — the ended sessions as last read: the archived ones or the others (`view`), of one machine
- * with `machineId`. It reads again when the page read the fleet (`readAt`) and after each change. Only
+ * with `machineId`, or of either kind the ones that hold the words of `text` (#11597). It reads again when the page read the fleet (`readAt`) and after each change. Only
  * the newest read lands, and a failed one keeps what is on screen.
  */
-export function useEndedSessions(machineId: string | null, readAt: number | undefined) {
+export function useEndedSessions(machineId: string | null, readAt: number | undefined, text = '') {
   const [view, setView] = useState<EndedView>('open')
-  const [limit, setLimit] = useState(ENDED_PAGE)
   const archived = view === 'archived'
-  const key = `${archived} ${machineId ?? ''}`
+  const key = text ? `text ${machineId ?? ''} ${text}` : `${archived} ${machineId ?? ''}`
+  // How many "Show more" asked for of this list; another list starts again at one page.
+  const [asked, setAsked] = useState({ key, limit: ENDED_PAGE })
+  const limit = asked.key === key ? asked.limit : ENDED_PAGE
   const [read, setRead] = useState<{ key: string; page?: EndedPage; error?: Error }>({ key })
   const [busy, setBusy] = useState(false)
   const [changes, setChanges] = useState(0)
@@ -34,7 +36,7 @@ export function useEndedSessions(machineId: string | null, readAt: number | unde
   useEffect(() => {
     const mine = ++seq.current
     setBusy(true)
-    readEndedSessions({ archived, limit, machineId })
+    readEndedSessions({ archived, limit, machineId, text })
       .then(
         (page) => {
           if (mine === seq.current) setRead({ key, page })
@@ -47,12 +49,9 @@ export function useEndedSessions(machineId: string | null, readAt: number | unde
       .finally(() => {
         if (mine === seq.current) setBusy(false)
       })
-  }, [archived, machineId, limit, key, readAt, changes])
+  }, [archived, machineId, limit, text, key, readAt, changes])
 
-  const show = useCallback((next: EndedView) => {
-    setView(next)
-    setLimit(ENDED_PAGE)
-  }, [])
+  const showMore = useCallback(() => setAsked({ key, limit: Math.min(limit + ENDED_PAGE, ENDED_MAX) }), [key, limit])
 
   /** Takes the changed rows off the list at once, and reads again for the rows that move up. */
   const reload = useCallback((marks: readonly ArchiveMark[]) => {
@@ -86,9 +85,9 @@ export function useEndedSessions(machineId: string | null, readAt: number | unde
     return () => clearTimeout(timer)
   }, [sending, read])
 
-  // What another view or machine read is not this one's.
+  // What another view, machine or search read is not this one's.
   const shown = read.key === key ? read : { key }
-  return { view, show, limit, setLimit, page: 'page' in shown ? shown.page : undefined, error: 'error' in shown ? shown.error : undefined, busy, reload, refreshed }
+  return { view, show: setView, text, limit, showMore, page: 'page' in shown ? shown.page : undefined, error: 'error' in shown ? shown.error : undefined, busy, reload, refreshed }
 }
 
 export type Ended = ReturnType<typeof useEndedSessions>
