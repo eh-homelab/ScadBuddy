@@ -105,12 +105,15 @@ def move_into(
     the plain move. A box's spool that left before its lock is taken is not archived:
     the move goes into the box, which is empty then (the box's place lock keeps any
     other spool out). ``answers`` is the unloaded spool whose prompt this answers: its
-    ``home_asked_at`` clears, and it keeps no place unless it is ``spool_id``.
+    ``home_asked_at`` clears, and it keeps no place unless it is ``spool_id``. With no
+    place (``location_id`` ``None``) it may name only ``spool_id`` itself: nothing goes
+    into its home box now, and the prompt is answered (#11547).
     ``expected_occupant_id`` is the box's spool the person saw, which ``replace`` must
     name (`ExpectedOccupantRequiredError`, before anything is read or locked): a box that
     holds another spool once its lock is taken is `BoxFullError` naming that spool, and
     nothing is archived. `LookupError` for no such spool, `NotItsHomeError` when
-    ``answers``'s home is not ``location_id``. With ``check_location``, a ``spool_id``
+    ``answers``'s home is not ``location_id``, or another spool is taken out of its place
+    as its answer. With ``check_location``, a ``spool_id``
     that is not in ``expected_location_id`` (``None``: in no place) or is archived once
     its row lock is taken is `SpoolMovedError` (#7168), before ``answers``, the replace
     and the move. ``defaults`` is the Filament settings, read before ``conn`` was taken
@@ -135,7 +138,9 @@ def move_into(
     ):
         raise SpoolMovedError(spool_id, mover["location_id"], mover["archived_at"] is not None)
     if answers is not None and (
-        location_id is None or found[answers]["home_location_id"] != location_id
+        answers != spool_id
+        if location_id is None
+        else found[answers]["home_location_id"] != location_id
     ):
         raise NotItsHomeError(answers)
     if if_occupied == "replace" and location_id is not None:
@@ -154,7 +159,8 @@ def move_into(
                 cause="replaced",
             )
     moved = LocationStore.move_on(conn, spool_id, location_id, actor=actor)
-    if answers is not None and answers != spool_id:
+    # A spool that is in no place already is no move, so its own answer clears here too.
+    if answers is not None and (answers != spool_id or location_id is None):
         conn.execute("UPDATE filament_spools SET home_asked_at = NULL WHERE id = %s", (answers,))
     return moved
 

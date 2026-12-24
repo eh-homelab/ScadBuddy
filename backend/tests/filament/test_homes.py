@@ -224,6 +224,23 @@ def test_answering_with_the_unloaded_spool_puts_it_home(pg_pool: PgPool) -> None
     assert row["location_id"] == box and row["home_asked_at"] is None
 
 
+def test_the_box_stays_empty_answers_the_prompt(pg_pool: PgPool) -> None:
+    """#11547: nothing goes into the box. The spool stays in no place, with no event."""
+    box = _place(pg_pool, "Box V", "Dry box", 1)
+    spool, other = _spool(pg_pool), _spool(pg_pool)
+    LocationStore(pg_pool).move(spool, box, actor="ann")
+    _ask(pg_pool, spool)
+    # Only the spool itself says that nothing goes in: another spool's take-out does not.
+    with pytest.raises(homes.NotItsHomeError):
+        _move(pg_pool, other, None, "refuse", answers=spool)
+    assert _row(pg_pool, spool)["home_asked_at"] == ASKED
+    assert _move(pg_pool, spool, None, "refuse", answers=spool) is None
+    row = _row(pg_pool, spool)
+    assert row["home_asked_at"] is None and row["location_id"] is None
+    assert row["home_location_id"] == box
+    assert FilamentSpoolStore(pg_pool).list(awaiting_home=True) == []
+
+
 def test_answers_names_a_spool_whose_home_is_another_place(pg_pool: PgPool) -> None:
     box, other_box = _place(pg_pool, "Box H", "Dry box", 1), _place(pg_pool, "Box I", "Dry box", 1)
     unloaded, other = _spool(pg_pool), _spool(pg_pool)
