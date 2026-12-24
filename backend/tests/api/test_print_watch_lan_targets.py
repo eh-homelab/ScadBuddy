@@ -20,7 +20,7 @@ from scadbuddy.library.settings_store import S3Settings
 from scadbuddy.main import create_app
 from scadbuddy.print_library.store import NativeFile
 from scadbuddy.print_watch.component import AUTO_IMPORTS
-from scadbuddy.print_watch.lan import keep
+from scadbuddy.print_watch.lan import INBOX_FOLDER, keep
 from scadbuddy.print_watch.lan_store import FILE_GONE
 from tests.api.test_library_native import _native, _native_settings, _three_mf, _upload
 from tests.api.test_mesh_models import painted_3mf
@@ -295,3 +295,63 @@ def test_a_new_model_is_refused_for_a_sliced_or_a_deleted_kept_file(api: TestCli
     assert gone.status_code == 409, gone.text
     assert "was deleted from ScadBuddy's library" in gone.json()["detail"]
     assert api.get("/api/v1/models/king-fisher").status_code == 404
+
+
+@pytest.mark.requires_git
+def test_a_resend_links_the_model_its_first_send_made(
+    api: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first send made the model and lost its link: the resend links that model, and
+    does not read the kept file again, which is gone by then."""
+    record_id = kept_record(api, painted_3mf(), suffix=".3mf")
+    kept_id = lan(api)[0]["library_file_id"]
+    key = {"Idempotency-Key": "lan-resend-1"}
+    store = state(api).components.get(AUTO_IMPORTS).lan
+
+    async def lost(*args: Any) -> None:
+        raise RuntimeError("the answer was lost")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(store, "link", lost)
+        with pytest.raises(RuntimeError, match="the answer was lost"):
+            link(api, record_id, key, new_model={"name": "King Fisher"})
+    assert api.get("/api/v1/models/king-fisher").status_code == 200
+    assert lan(api, state="linked") == []
+    assert api.portal is not None
+    api.portal.call(_native(api).trash, [kept_id])
+
+    linked = link(api, record_id, key, new_model={"name": "King Fisher"})
+
+    assert linked.status_code == 200, linked.text
+    assert (linked.json()["state"], linked.json()["slug"]) == ("linked", "king-fisher")
+
+
+def test_a_kept_file_trashed_after_the_route_s_check_is_named(
+    api: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    record_id = kept_record(api, suffix=".3mf")
+    assert api.portal is not None
+    api.portal.call(_native(api).trash, [lan(api)[0]["library_file_id"]])
+
+    async def none(library: object, record: object) -> None:
+        return None
+
+    monkeypatch.setattr("scadbuddy.api.print_imports._new_model_refusal", none)
+    gone = link(api, record_id, {"Idempotency-Key": "k1"}, new_model={"name": "King Fisher"})
+    assert gone.status_code == 409, gone.text
+    assert "was deleted from ScadBuddy's library" in gone.json()["detail"]
+
+
+def test_a_kept_file_in_a_subfolder_is_not_suggested(api: TestClient) -> None:
+    record_id = kept_record(api)
+    native = _native(api)
+    assert api.portal is not None
+    inbox = api.portal.call(native.template_folder, INBOX_FOLDER)
+    inside = api.portal.call(native.create_folder, "November", inbox.id)
+    deeper = api.portal.call(native.create_folder, "Birds", inside.id)
+    kept_id = lan(api)[0]["library_file_id"]
+    api.portal.call(partial(native.update_file, kept_id, folder_id=deeper.id))
+    assert sources(api, record_id)["suggested_library_files"] == []
+    # Filed elsewhere, it is a library file like any other.
+    api.portal.call(partial(native.update_file, kept_id, folder_id=None))
+    assert [f["id"] for f in sources(api, record_id)["suggested_library_files"]] == [kept_id]

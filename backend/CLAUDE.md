@@ -2054,8 +2054,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   library file target is `linked_library_file_id` (`library_file_id` is the kept file; the
   table's check allows one target); while that file is in the trash or purged the record is
   shown in the inbox, reason `FILE_GONE`, and a restore links it again. Neither suggestion
-  list offers a file in `INBOX_FOLDER`: the watcher's own copy has every word of the job's
-  name. Agent `list_lan_auto_imports`, `get_lan_print_sources`, `dismiss_lan_auto_import`
+  list offers a file under `INBOX_FOLDER`: the watcher's own copy has every word of the
+  job's name. Agent `list_lan_auto_imports`, `get_lan_print_sources`, `dismiss_lan_auto_import`
   and `link_lan_auto_import`; the frontend lists them in Unsorted imports and links them in
   the Import print dialog, and a model's Prints tab and a library file's prints say (when
   there is one) that they are in Activity. `LanAutoImport` is a new workflow type: a

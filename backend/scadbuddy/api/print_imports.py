@@ -219,6 +219,8 @@ async def _file_suggestions(library: PrintLibrary, job: str | None) -> list[Libr
     # The print watcher names the files it keeps for their jobs, so its copy of this very
     # print would come before the file the print is of (#11567).
     kept = {f.id for f in folders if f.parent_id is None and f.name == INBOX_FOLDER}
+    while inside := {f.id for f in folders if f.parent_id in kept and f.id not in kept}:
+        kept |= inside
     # A run's per-print copies and slices are ScadBuddy's working files, never offered.
     files = {row.id: row for row in rows if row.print_subject is None and row.folder_id not in kept}
     found = suggested_files([(row.id, row.name) for row in files.values()], job)
@@ -610,12 +612,16 @@ async def _new_model_refusal(library: PrintLibrary, record: LanPrintRecord) -> A
             " the print to a model that exists or to a library file",
         )
     if await _kept_file(library, record) is None:
-        return ApiError(
-            status.HTTP_409_CONFLICT,
-            f"{source.name}, the file the print watcher kept, was deleted from ScadBuddy's"
-            " library: link the print to a model that exists or to a library file",
-        )
+        return _kept_file_gone(source.name)
     return None
+
+
+def _kept_file_gone(name: str | None) -> ApiError:
+    return ApiError(
+        status.HTTP_409_CONFLICT,
+        f"{name}, the file the print watcher kept, was deleted from ScadBuddy's library:"
+        " link the print to a model that exists or to a library file",
+    )
 
 
 @router.get(
@@ -712,16 +718,22 @@ async def _lan_new_model(
         raise refusal
     native = await library.serving_native()
     assert native is not None and record.library_file_id is not None  # `_new_model_refusal`
-    data = bytearray()
-    async with aclosing(native.download_library_file(record.library_file_id)) as chunks:
-        async for chunk in chunks:
-            data += chunk
-            if len(data) > MAX_DOWNLOAD_BYTES:
-                raise ApiError(
-                    status.HTTP_413_CONTENT_TOO_LARGE,
-                    f"the file is larger than {MAX_DOWNLOAD_BYTES} bytes",
-                )
     name = record.filename or f"lan-print-{record_id}.3mf"
+    data = bytearray()
+    try:
+        async with aclosing(native.download_library_file(record.library_file_id)) as chunks:
+            async for chunk in chunks:
+                data += chunk
+                if len(data) > MAX_DOWNLOAD_BYTES:
+                    raise ApiError(
+                        status.HTTP_413_CONTENT_TOO_LARGE,
+                        f"the file is larger than {MAX_DOWNLOAD_BYTES} bytes",
+                    )
+    except ApiError as error:
+        if error.status != status.HTTP_404_NOT_FOUND:
+            raise
+        # Trashed since `_new_model_refusal` looked.
+        raise _kept_file_gone(name) from None
     if not zipfile.is_zipfile(io.BytesIO(data)):
         raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, f"{name} is not a 3MF")
     read = SourceFile(name=name, data=bytes(data), sha256=hashlib.sha256(data).hexdigest())
