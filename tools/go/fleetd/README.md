@@ -185,7 +185,8 @@ a claude.ai address.
    each is tried again on a transient failure, and core takes each chunk once, so a resend
    is safe. The files of an archived or refreshed session go first, once a scan can answer for it
    ("Archive and unarchive"), then the live sessions' transcripts, then their other files for at most a minute
-   a pass (the rest go at the next pass: a clone in a scratchpad can be a hundred thousand files, #11541),
+   a pass (those core holds first, as most need only a read to be known as sent; the rest go at the next pass:
+   a clone in a scratchpad can be a hundred thousand files, #11541),
    then those an ended session changed in the last 10 minutes, so a session
    too short to be seen live does not wait for the backfill, all with no rate or commit limit; the other ended ones follow at `--backfill-rate`,
    for at most two minutes a pass from when the pass reaches them, checked before each chunk. Among

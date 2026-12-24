@@ -122,11 +122,14 @@ func (u *Uploader) rank(f discover.File) int {
 }
 
 // order sorts files by rank. Within one the sessions take turns, a file each, so one with very many
-// files holds no other back: a session's own transcript goes first, then its files as listed.
+// files holds no other back: a session's own transcript goes first, then its files as listed. Of the
+// live and the asked sessions' files, those core holds go before the rest: most need only a read to
+// be known as sent, where an upload takes seconds, so after a restart thousands of them do not wait
+// each for another session's upload.
 func (u *Uploader) order(files []discover.File) {
 	type place struct {
-		f          discover.File
-		rank, turn int
+		f                discover.File
+		rank, held, turn int
 	}
 	type at struct {
 		session string
@@ -140,10 +143,13 @@ func (u *Uploader) order(files []discover.File) {
 			a := at{f.SessionID, places[i].rank}
 			taken[a]++
 			places[i].turn = taken[a]
+			if !f.Transcript && (places[i].rank == 1 || places[i].rank == 2) && !u.states[key(f.SessionID, f.Path)].hasSHA {
+				places[i].held = 1
+			}
 		}
 	}
 	slices.SortStableFunc(places, func(a, b place) int {
-		return cmp.Or(cmp.Compare(a.rank, b.rank), cmp.Compare(a.turn, b.turn))
+		return cmp.Or(cmp.Compare(a.rank, b.rank), cmp.Compare(a.held, b.held), cmp.Compare(a.turn, b.turn))
 	})
 	for i, p := range places {
 		files[i] = p.f
