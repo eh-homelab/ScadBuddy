@@ -1,10 +1,6 @@
 import { useEffect, useId, useState } from 'react'
 import { Link } from 'react-router'
 import { ChevronDownIcon, PlayIcon, SquareTerminalIcon } from 'lucide-react'
-<<<<<<< HEAD
-import type { ArchivePush } from '../../api/fleetArchive'
-=======
->>>>>>> feat/dry-box-asks-old-spool
 import type { FleetHost, FleetSession, SessionSummary as SavedSummary } from '../../api/fleet'
 import { readSessionTouches, type SessionRef } from '../../api/fleetSession'
 import type { FleetTmux, TmuxCommand } from '../../api/fleetTmux'
@@ -13,10 +9,6 @@ import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { PushNote } from './PushNote'
 import { RefreshControl } from './RefreshControl'
-<<<<<<< HEAD
-import { SelectRow, type Picks } from './SelectRow'
-=======
->>>>>>> feat/dry-box-asks-old-spool
 import { SessionSummary } from './SessionSummary'
 import { SessionRefs } from './session/SessionRefs'
 import { AdoptControl, SendControl, lastCommand } from './TmuxControls'
@@ -52,11 +44,7 @@ const STATE_TITLE: Partial<Record<SessionState, string>> = {
 
 /**
  * One session of the Fleet page's list: its name, what it is doing and where, and every action on it,
-<<<<<<< HEAD
- * in one place on each row, with a checkbox for the bulk ones (`BulkBar`). "Refresh" gets the files its machine has not sent yet (`RefreshControl`),
-=======
  * in one place on each row. "Refresh" gets the files its machine has not sent yet (`RefreshControl`),
->>>>>>> feat/dry-box-asks-old-spool
  * and the row then says where that stands. "Terminal" opens the session's page at its terminal; a
  * session with none offers "Adopt" (`AdoptControl`), or says why it cannot. "Details" folds out what each machine reported.
  */
@@ -66,31 +54,16 @@ export function SessionRow({
   onCommand,
   onContinue,
   onSummary,
-<<<<<<< HEAD
-  picks,
-  pushes: bulkPushes,
-=======
->>>>>>> feat/dry-box-asks-old-spool
 }: {
   session: FleetSession
   tmux: FleetTmux | undefined
   onCommand: (command: TmuxCommand) => void
   onContinue: () => void
   onSummary: (saved: SavedSummary) => void
-<<<<<<< HEAD
-  picks: Picks
-  /** What a bulk refresh asked for of this session, by machine id. */
-  pushes?: Readonly<Record<string, ArchivePush | null>>
-}) {
-  const [open, setOpen] = useState(false)
-  const detailsId = useId()
-  const { pushes, asked } = useAskedPushes(session.session_id, bulkPushes)
-=======
 }) {
   const [open, setOpen] = useState(false)
   const detailsId = useId()
   const { pushes, asked } = useAskedPushes(session.session_id)
->>>>>>> feat/dry-box-asks-old-spool
   const live = isLive(session)
   const state = sessionState(session)
   const label = sessionLabel(session)
@@ -103,16 +76,9 @@ export function SessionRow({
   const adoptable = terminal?.open ? [] : adoptHosts(session, tmux)
 
   return (
-<<<<<<< HEAD
-    <li className={cn('relative flex flex-col gap-3 px-4 py-3', picks.picked.has(session.session_id) && 'bg-muted/50')}>
-      <div className="flex flex-col gap-2 lg:flex-row lg:items-start lg:gap-6">
-        <div className="flex min-w-0 flex-1 gap-3">
-          <SelectRow label={`Select session ${label}`} rowKey={session.session_id} picks={picks} />
-=======
     <li className="relative flex flex-col gap-3 px-4 py-3">
       <div className="flex flex-col gap-2 lg:flex-row lg:items-start lg:gap-6">
         <div className="flex min-w-0 flex-1 gap-3">
->>>>>>> feat/dry-box-asks-old-spool
           <span aria-hidden="true" className={cn('mt-1.5 size-2 shrink-0 rounded-full', DOT[state])} />
           <div className="flex min-w-0 flex-1 flex-col gap-0.5">
             <div className="flex min-w-0 items-baseline gap-2 phone:pr-9">
@@ -143,11 +109,7 @@ export function SessionRow({
             ))}
           </div>
         </div>
-<<<<<<< HEAD
-        <div role="group" aria-label={`Actions on session ${label}`} className={cn(ROW_ACTIONS, 'pl-10 lg:shrink-0 lg:justify-end lg:pl-0 phone:-mx-2 phone:pl-0')}>
-=======
         <div role="group" aria-label={`Actions on session ${label}`} className={cn(ROW_ACTIONS, 'pl-3 lg:shrink-0 lg:justify-end lg:pl-0 phone:-mx-2 phone:pl-0')}>
->>>>>>> feat/dry-box-asks-old-spool
           {terminal?.open && (
             <Button asChild variant="outline" size="xs">
               <Link to={`${page}?tab=terminal`} aria-label={`Terminal of session ${label}`}>
@@ -218,11 +180,7 @@ export function SessionRow({
         </div>
       </div>
       {open && (
-<<<<<<< HEAD
-        <div id={detailsId} className="flex flex-col gap-3 pl-12">
-=======
         <div id={detailsId} className="flex flex-col gap-3 pl-5">
->>>>>>> feat/dry-box-asks-old-spool
           {!session.summary && <SessionSummary session={session} onSaved={onSummary} />}
           {session.hosts.map((host) => (
             <HostFacts key={host.machine.id} host={host} many={many} />

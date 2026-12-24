@@ -604,8 +604,6 @@ func TestAStoppedPassDoesNotSleepOn(t *testing.T) {
 		t.Fatalf("the pass slept on for %v", d)
 	}
 }
-<<<<<<< HEAD
-=======
 
 // A live session with very many files (a clone in its scratchpad) takes its turn of a pass, not all of it:
 // the ended sessions get theirs in the same pass, a newer scan's live files add nothing to it, and
@@ -679,4 +677,3 @@ func TestTheBackfillsSessionsTakeTurns(t *testing.T) {
 		t.Fatalf("begins %v, want %v", core.begun, want)
 	}
 }
->>>>>>> feat/dry-box-asks-old-spool

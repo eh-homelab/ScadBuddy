@@ -29,7 +29,7 @@ import { BUILDER, FLEET_ROTATIONS, FLEET_SESSIONS, LAPTOP } from './fleet'
  * frame.
  */
 
-const PANES = FLEET_SESSIONS.filter((s) => s.hosts[0]!.machine.id === LAPTOP.id && s.hosts[0]!.name !== 'scadbuddy-2b').map((s) => s.session_id)
+const PANE_SESSION = FLEET_SESSIONS[0]!.session_id
 const machineIds = new Set([LAPTOP.id, BUILDER.id])
 
 let extraDirs: { machineId: string; dir: string }[] = []
@@ -46,14 +46,14 @@ const dirsOf = (machineId: string) => {
   return dirs
 }
 
-let spawn = true
-let send = true
+let spawn = false
+let send = false
 let terminal = false
 let shell = false
 let idle = false
 let refuse = false
 let anonymous = false
-let paneSessions = new Set(PANES)
+let paneSessions = new Set([PANE_SESSION])
 let commands: TmuxCommand[] = []
 let holdPane = false
 let seq = 0
@@ -75,14 +75,14 @@ let hold = false
 const held = new Set<{ send(data: string): void }>()
 
 export function reset() {
-  spawn = true
-  send = true
+  spawn = false
+  send = false
   terminal = false
   shell = false
   idle = false
   refuse = false
   anonymous = false
-  paneSessions = new Set(PANES)
+  paneSessions = new Set([PANE_SESSION])
   commands = []
   holdPane = false
   seq = 0
@@ -354,7 +354,7 @@ export const handlers = [
         {
           rotation_id: FLEET_ROTATIONS[0]!.id,
           sessions: [
-            { session_id: FLEET_SESSIONS[0]!.session_id, result: 'sent', at: FLEET_ROTATIONS[0]!.verified_at },
+            { session_id: PANE_SESSION, result: 'sent', at: FLEET_ROTATIONS[0]!.verified_at },
             { session_id: FLEET_SESSIONS[1]!.session_id, result: 'not-in-tmux', at: FLEET_ROTATIONS[0]!.verified_at },
           ],
         },

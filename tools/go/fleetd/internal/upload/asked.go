@@ -7,10 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
-<<<<<<< HEAD
-=======
 	"sort"
->>>>>>> feat/dry-box-asks-old-spool
 	"time"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/discover"
@@ -98,10 +95,6 @@ func (u *Uploader) canAnswer() bool {
 	})
 }
 
-<<<<<<< HEAD
-// rank orders the rest of a pass: the live sessions' files, the asked sessions', those an ended session wrote
-// lately, then the backfill.
-=======
 // liveFile is whether f waits for a pass's turn of the live sessions' files (Options.LiveFilesTurn):
 // any but a transcript, and but an asked session's.
 func (u *Uploader) liveFile(f discover.File) bool { return f.Live && !f.Transcript && !u.askedFor(f) }
@@ -111,19 +104,12 @@ func (u *Uploader) liveOver() bool { return u.liveSpent >= u.o.LiveFilesTurn }
 
 // rank orders the rest of a pass: the live sessions' transcripts, their files, the asked sessions'
 // files, those an ended session wrote lately, then the backfill.
->>>>>>> feat/dry-box-asks-old-spool
 func (u *Uploader) rank(f discover.File) int {
 	switch {
 	case f.Live && f.Transcript:
 		return 0
 	case f.Live:
 		return 1
-<<<<<<< HEAD
-	case u.first(f):
-		return 2
-	}
-	return 3
-=======
 	case u.askedFor(f):
 		return 2
 	case u.first(f):
@@ -160,7 +146,6 @@ func (u *Uploader) order(files []discover.File) {
 		}
 		return a.turn < b.turn
 	})
->>>>>>> feat/dry-box-asks-old-spool
 }
 
 // readAsked reads the asked sessions when askedEvery has passed since the last read, and says

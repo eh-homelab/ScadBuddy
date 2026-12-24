@@ -447,13 +447,9 @@ and keeps it otherwise. The deploy needs:
   so the Service needs no `sessionAffinity` and the route no hash. Each replica holds
   one change-stream connection to core and exchanges its own credential.
 
-<<<<<<< HEAD
-The secret worker is not deployed yet (#8014). It needs a Deployment of its own from the same image:
-=======
 The secret worker is a Deployment of its own from the same image, `scadbuddy-fleet-rotator`
 (eh-homelab/clusters `applications/scadbuddy/scadbuddy-fleet-rotator.yaml`, #8014). It is at zero
 replicas and has no key yet; its file lists the steps to turn it on. It runs with:
->>>>>>> feat/dry-box-asks-old-spool
 
 - The ServiceAccount `scadbuddy-fleet-rotator`, which the API maps to caller `fleet-rotator`, and
   its projected token (audience `scadbuddy`) as `FLEETCHAT_ROTATOR_TOKEN_FILE`.

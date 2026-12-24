@@ -11,11 +11,7 @@ import { ranFleetRescan, refuseFleetRescans } from '../mocks/features/fleetResca
 import { addShell, shellAsks } from '../mocks/features/fleetShells'
 import { addIdleMachine, addKnownDir, paneLater, putInTmux, ranTmuxCommand, refuseTmux, setFleetTmux, tmuxCommands } from '../mocks/features/fleetTmux'
 import { server } from '../mocks/server'
-<<<<<<< HEAD
-import { ENDED_PAGE } from '../components/fleet/useEndedSessions'
-=======
 import { ENDED_PAGE } from '../components/fleet/EndedSessions'
->>>>>>> feat/dry-box-asks-old-spool
 import { PUSH_POLL_MS } from '../components/fleet/useAskedPushes'
 import { TMUX_POLL_MS } from '../components/fleet/useFleetTmux'
 import { renderPage } from '../test/utils'

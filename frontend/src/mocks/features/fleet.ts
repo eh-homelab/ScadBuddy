@@ -84,25 +84,42 @@ const host = (machine: FleetMachine, over: Partial<FleetHost>): FleetHost => ({
   ...over,
 })
 
-export const SPARE: FleetMachine = { ...BUILDER, id: 'a'.repeat(64), hostname: 'workbench', os: 'linux/amd64 Ubuntu 24.04.5 LTS', service_version: LAPTOP.service_version }
-
 export const FLEET_SESSIONS: FleetSession[] = [
-  { session_id: '2c624232-cdd2-4177-8294-dfbb310aca00', handle: '2c624232', summary: null, summary_updated_at: null, last_seen: ago(1), hosts: [host(LAPTOP, { name: "H3C offline watcher bug", status: 'idle', git_branch: 'main', git_remote: 'https://github.com/eh-homelab/ScadBuddy.git', cwd: '/home/elan/repos/eh-homelab/ScadBuddy', worktree_root: '/home/elan/repos/eh-homelab/ScadBuddy', credential: null, last_seen: ago(1), stale: false })] },
-  { session_id: '6b86b273-ff34-4ce1-8d6b-804eff5a3f57', handle: '6b86b273', summary: "Rolling the brokers one at a time. Two of three are done.", summary_updated_at: ago(12), last_seen: ago(2), hosts: [host(LAPTOP, { name: "Kafka upgrade", status: 'busy', git_branch: 'feat/kafka-4', git_remote: 'https://github.com/eh-homelab/clusters.git', cwd: '/home/elan/repos/eh-homelab/clusters', worktree_root: '/home/elan/repos/eh-homelab/clusters', credential: null, last_seen: ago(2), stale: false })] },
-  { session_id: '5feceb66-ffc8-4f38-8952-786c6d696c79', handle: '5feceb66', summary: null, summary_updated_at: null, last_seen: ago(3), hosts: [host(LAPTOP, { name: "Label printer retry fix", status: 'waiting', git_branch: 'fix/label-retry', git_remote: 'https://github.com/eh-homelab/ScadBuddy.git', cwd: '/home/elan/repos/eh-homelab/ScadBuddy', worktree_root: '/home/elan/repos/eh-homelab/ScadBuddy', credential: null, last_seen: ago(3), stale: false })] },
-  { session_id: '4b227777-d4dd-4fc6-8c6f-884f48641d02', handle: '4b227777', summary: null, summary_updated_at: null, last_seen: ago(4), hosts: [host(LAPTOP, { name: "Deploy watcher", status: 'shell', git_branch: 'main', git_remote: 'https://github.com/eh-homelab/ScadBuddy.git', cwd: '/home/elan/repos/eh-homelab/ScadBuddy', worktree_root: '/home/elan/repos/eh-homelab/ScadBuddy', credential: null, last_seen: ago(4), stale: false })] },
-  { session_id: '19581e27-de7c-4d00-8f1c-e50b2047e7a5', handle: '19581e27', summary: null, summary_updated_at: null, last_seen: ago(1), hosts: [host(LAPTOP, { name: "Home Assistant setup", status: 'idle', git_branch: 'main', git_remote: 'https://github.com/eh-homelab/clusters.git', cwd: '/home/elan/repos/eh-homelab/clusters', worktree_root: '/home/elan/repos/eh-homelab/clusters', credential: null, last_seen: ago(1), stale: false })] },
-  { session_id: 'd4735e3a-265e-46ee-803f-59718b9b5d03', handle: 'd4735e3a', summary: null, summary_updated_at: null, last_seen: ago(2), hosts: [host(BUILDER, { name: "Mastodon 5.x upgrade", status: 'busy', git_branch: 'main', git_remote: 'https://github.com/eh-homelab/clusters.git', cwd: '/home/elan/repos/eh-homelab/clusters', worktree_root: '/home/elan/repos/eh-homelab/clusters', credential: null, last_seen: ago(2), stale: false, last_rate_limit_at: ago(50), last_reset_at: new Date(Date.now() + 2 * 3_600_000).toISOString() })] },
-  { session_id: '6b51d431-df5d-4f14-8cbe-ceccf79edf3d', handle: '6b51d431', summary: null, summary_updated_at: null, last_seen: ago(3), hosts: [host(SPARE, { name: "scadbuddy-17", status: 'idle', git_branch: 'main', git_remote: 'https://github.com/eh-homelab/ScadBuddy.git', cwd: '/home/elan/repos/eh-homelab/ScadBuddy', worktree_root: '/home/elan/repos/eh-homelab/ScadBuddy', credential: null, last_seen: ago(3), stale: false })] },
-  { session_id: 'ef2d127d-e37b-442b-8ad0-6145e54b0c61', handle: 'ef2d127d', summary: null, summary_updated_at: null, last_seen: ago(4), hosts: [host(BUILDER, { name: "shepherd-pr-chip-fixes", status: 'shell', git_branch: 'main', git_remote: 'https://github.com/eh-homelab/ScadBuddy.git', cwd: '/home/elan/repos/eh-homelab/ScadBuddy', worktree_root: '/home/elan/repos/eh-homelab/ScadBuddy', credential: null, last_seen: ago(4), stale: false })] },
-  { session_id: '4e074085-62be-4b8b-80ce-05c1decfe3ad', handle: '4e074085', summary: null, summary_updated_at: null, last_seen: ago(1), hosts: [host(LAPTOP, { name: "Finder definitions", status: 'busy', git_branch: 'feat/finder-definitions', git_remote: 'https://github.com/eh-homelab/ScadBuddy.git', cwd: '/home/elan/repos/eh-homelab/ScadBuddy', worktree_root: '/home/elan/repos/eh-homelab/ScadBuddy', credential: null, last_seen: ago(1), stale: false })] },
-  { session_id: '4a44dc15-3642-44a8-8fe8-0e9039455cc1', handle: '4a44dc15', summary: null, summary_updated_at: null, last_seen: ago(2), hosts: [host(BUILDER, { name: "Image streaming in cluster", status: 'idle', git_branch: 'main', git_remote: 'https://github.com/eh-homelab/clusters.git', cwd: '/home/elan/repos/eh-homelab/clusters', worktree_root: '/home/elan/repos/eh-homelab/clusters', credential: null, last_seen: ago(2), stale: false })] },
-  { session_id: '3fdba35f-04dc-4c46-8986-c992bcf87554', handle: '3fdba35f', summary: null, summary_updated_at: null, last_seen: ago(3), hosts: [host(LAPTOP, { name: "scadbuddy-2b", status: 'idle', git_branch: 'main', git_remote: 'https://github.com/eh-homelab/ScadBuddy.git', cwd: '/home/elan/repos/eh-homelab/ScadBuddy', worktree_root: '/home/elan/repos/eh-homelab/ScadBuddy', credential: null, last_seen: ago(3), stale: false })] },
-  { session_id: 'e7f6c011-776e-4db7-8d33-0b54174fd76f', handle: 'e7f6c011', summary: null, summary_updated_at: null, last_seen: ago(4), hosts: [host(LAPTOP, { name: "two-stage-pi-netboot", status: 'shell', git_branch: 'main', git_remote: 'https://github.com/eh-homelab/clusters.git', cwd: '/home/elan/repos/eh-homelab/clusters', worktree_root: '/home/elan/repos/eh-homelab/clusters', credential: null, last_seen: ago(4), stale: false })] },
-  { session_id: '4fc82b26-aecb-47d2-868c-4efbe3581732', handle: '4fc82b26', summary: null, summary_updated_at: null, last_seen: ago(1), hosts: [host(LAPTOP, { name: "Nexus cache UI", status: 'idle', git_branch: 'main', git_remote: 'https://github.com/eh-homelab/clusters.git', cwd: '/home/elan/repos/eh-homelab/clusters', worktree_root: '/home/elan/repos/eh-homelab/clusters', credential: null, last_seen: ago(1), stale: false })] },
-  { session_id: '7902699b-e42c-4a8e-86fb-bb4501726517', handle: '7902699b', summary: null, summary_updated_at: null, last_seen: ago(2), hosts: [host(SPARE, { name: "Hidden leaf pre-clear fix", status: 'shell', git_branch: 'docs/validation-sweep', git_remote: 'https://github.com/WonderForgeLabs/gooey.git', cwd: '/home/elan/repos/WonderForgeLabs/gooey', worktree_root: '/home/elan/repos/WonderForgeLabs/gooey', credential: null, last_seen: ago(2), stale: false })] },
-  { session_id: '8527a891-e224-4369-80ff-32ca212b45bc', handle: '8527a891', summary: null, summary_updated_at: null, last_seen: ago(3), hosts: [host(BUILDER, { name: null, status: 'idle', git_branch: 'main', git_remote: 'https://github.com/WonderForgeLabs/forge.git', cwd: '/home/elan/repos/WonderForgeLabs/forge', worktree_root: '/home/elan/repos/WonderForgeLabs/forge', credential: null, last_seen: ago(3), stale: false })] },
-  { session_id: 'e629fa65-98d7-4276-8f7c-726b4b621285', handle: 'e629fa65', summary: "Running the nightly e2e stack.", summary_updated_at: ago(12), last_seen: ago(25), hosts: [host(BUILDER, { name: "Nightly e2e stack", status: 'idle', git_branch: 'main', git_remote: 'https://github.com/eh-homelab/ScadBuddy.git', cwd: '/home/elan/repos/eh-homelab/ScadBuddy', worktree_root: '/home/elan/repos/eh-homelab/ScadBuddy', credential: null, last_seen: ago(25), stale: true })] },
+  {
+    session_id: '3c9bebac-e652-4625-a8da-5b721515d93c',
+    handle: '3c9bebac',
+    summary: 'Writing the Cilium BGP plan for the primary cluster.\nNext: the UDM peer config.',
+    summary_updated_at: ago(4),
+    last_seen: ago(1),
+    hosts: [host(LAPTOP, { name: 'clusters-ad', git_branch: 'docs/primary-cilium-bgp-plan', cwd: '/home/elan/repos/eh-homelab/clusters', status: 'shell' })],
+  },
+  {
+    session_id: 'c8b24e1d-2d5f-4b20-a63e-32f21dc29980',
+    handle: 'c8b24e1d',
+    summary: null,
+    summary_updated_at: null,
+    last_seen: ago(2),
+    hosts: [
+      host(LAPTOP, { git_branch: 'feat/7994-fleet-page', last_seen: ago(2), last_rate_limit_at: ago(90), last_reset_at: new Date(Date.now() + 2 * 3_600_000).toISOString() }),
+      host(BUILDER, { config_dir: '/home/ci/.claude-b', cwd: '/srv/ci/ScadBuddy', credential: { id: 'c2', name: 'Spare', kind: 'oauth', last4: '07ab' }, last_seen: ago(3), pid: 1201 }),
+    ],
+  },
+  {
+    session_id: '5d1e9a04-0b7c-4c55-9e1f-2a3b4c5d6e7f',
+    handle: null,
+    summary: 'Running the nightly e2e stack.',
+    summary_updated_at: ago(40),
+    last_seen: ago(25),
+    hosts: [host(BUILDER, { cwd: null, git_branch: null, cc_version: null, credential: null, last_seen: ago(25), stale: true, pid: null })],
+  },
+  {
+    session_id: '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d',
+    handle: '9a8b7c6d',
+    summary: null,
+    summary_updated_at: null,
+    last_seen: ago(5),
+    hosts: [host(LAPTOP, { config_dir: '/home/elan/.claude-2', credential: { id: 'gone', name: null, kind: '', last4: '' }, last_seen: ago(5) })],
+  },
 ]
 
 export const FLEET_ROTATIONS: FleetRotation[] = [

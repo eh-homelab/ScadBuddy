@@ -326,10 +326,7 @@ func TestThePushesAreOptional(t *testing.T) {
 func TestAnArchiveDoesNotWaitForTheLiveFiles(t *testing.T) {
 	core, u, at, _ := newPushCore(t)
 	core.slow = 2 * time.Second
-<<<<<<< HEAD
-=======
 	u.o.LiveFilesTurn = time.Hour
->>>>>>> feat/dry-box-asks-old-spool
 	start := *at
 	dir := t.TempDir()
 	mine := of(file(t, dir, "transcript.jsonl", "{}\n", false, time.Hour), sessionB)
