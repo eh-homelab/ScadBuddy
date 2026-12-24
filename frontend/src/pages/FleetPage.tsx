@@ -126,7 +126,7 @@ export function FleetPage() {
         <header className={cn('flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between', chatting && 'phone:hidden')}>
           <div className="flex min-w-0 flex-col gap-1">
             <h1 className="text-lg font-semibold tracking-tight">Fleet</h1>
-            <p className="max-w-prose text-muted-foreground">The Claude Code sessions each machine reports, and the logins the machines moved between.</p>
+            <p className={cn('max-w-prose text-muted-foreground', chatting && 'hidden')}>The Claude Code sessions each machine reports, and the logins the machines moved between.</p>
           </div>
           {!fleet.absent && !chatting && (
             <div className="flex items-center gap-3">
