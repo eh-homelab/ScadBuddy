@@ -73,6 +73,7 @@ test('the fleet page archives and unarchives an ended session', async ({ page })
   await expect(archived.getByRole('listitem')).toHaveCount(1)
 })
 
+<<<<<<< HEAD
 // #11536 — ticked rows of both lists share one bar, which stays in sight over a long list and fits a phone.
 test('the fleet page archives the ended ones of the ticked sessions', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
@@ -91,6 +92,8 @@ test('the fleet page archives the ended ones of the ticked sessions', async ({ p
   await expect(bar.getByText('Skipped 1, not ended: clusters-ad')).toBeVisible()
 })
 
+=======
+>>>>>>> feat/dry-box-asks-old-spool
 // #11495 — a recorded shell opens from the list and plays, at a phone's width too.
 test('the fleet page plays a recorded shell', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })

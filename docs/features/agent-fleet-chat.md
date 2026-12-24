@@ -88,6 +88,7 @@ Each row has the actions that apply to its session:
   "Archive".
 - **Details** folds out what each machine reported and the issues and pull requests the session named.
 
+<<<<<<< HEAD
 Each row of the running and the ended sessions has a checkbox, and each list one that ticks every row it
 shows ([#11536](https://github.com/eh-homelab/ScadBuddy/issues/11536), `components/fleet/BulkBar.tsx`).
 While rows are ticked, a bar at the bottom of the lists has **Refresh**, **Continue**, **Type** and
@@ -104,6 +105,8 @@ While rows are ticked, a bar at the bottom of the lists has **Refresh**, **Conti
 - Each session is a request of its own, so one that fails stops no other. A text for a machine with a full
   queue of commands is tried again for a minute (`QUEUE_TRIES`).
 
+=======
+>>>>>>> feat/dry-box-asks-old-spool
 The search, the state and the machine picked are in the address (`q`, `state`, `machine`), so they stay
 when the person comes back from a session's page. They cover the sessions the page has read
 (`SESSIONS_PAGE`, more with "Show more sessions"). A picked state stays picked, with a count of 0, when no

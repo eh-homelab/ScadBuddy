@@ -1,36 +1,34 @@
 import { chromium } from '@playwright/test'
 const b = await chromium.launch()
 const errors = []
-const shot = async (name, ctx, act) => {
+const shot = async (name, seeds, act) => {
   try {
-    const c = await b.newContext({ deviceScaleFactor: 2, ...ctx })
+    const c = await b.newContext({ deviceScaleFactor: 2, viewport: { width: 400, height: 980 }, colorScheme: 'dark', hasTouch: true, isMobile: true })
     const p = await c.newPage()
     p.on('pageerror', (e) => errors.push(name + ': ' + e.message))
-    await p.goto('http://127.0.0.1:4173/fleet')
-    await p.getByRole('list', { name: 'Sessions', exact: true }).waitFor()
-    await p.waitForTimeout(1500)
-    await act(p)
-    await p.waitForTimeout(500)
-    await p.screenshot({ path: `out/bulk-${name}.png` })
-    const wide = await p.evaluate(() => { const el = document.querySelector('[data-testid="fleet-page"]'); return el ? el.scrollWidth - el.clientWidth : 0 })
-    if (wide > 0) errors.push(`${name}: ${wide}px too wide`)
+    await p.addInitScript((keys) => { for (const k of keys) sessionStorage.setItem(k, '1') }, seeds)
+    await p.goto('http://127.0.0.1:4173/activity#needs-you')
+    await p.getByTestId('needs-you-item').filter({ hasText: 'S-11 came out of its tray' }).getByRole('button', { name: 'Choose the spool…' }).click()
+    const d = p.getByRole('dialog', { name: 'Which spool goes into Dry box 2?' })
+    await act(p, d)
+    await p.waitForTimeout(700)
+    await p.screenshot({ path: `out/drybox-${name}.png` })
     await c.close()
   } catch (e) { errors.push(name + ': ' + e.message) }
 }
-const desk = { viewport: { width: 1360, height: 900 }, colorScheme: 'dark' }
-const phone = { viewport: { width: 390, height: 844 }, colorScheme: 'dark', hasTouch: true, isMobile: true }
-const tick = async (p, ...ids) => { for (const id of ids) await p.getByRole('checkbox', { name: new RegExp(`^Select session ${id}`) }).click() }
-const some = (p) => tick(p, '5feceb66', '6b86b273', '4b227777', 'd4735e3a', 'e629fa65')
-const press = (p, n) => p.getByRole('region', { name: 'Actions on the selected sessions' }).getByRole('button', { name: new RegExp(`^${n} \\d`) }).click()
-const top = (p, h = 'Sessions') => p.getByRole('heading', { name: h, exact: true }).evaluate((el) => el.scrollIntoView())
+const home = 'scadbuddy.mock.home-return', tray = 'scadbuddy.mock.unknown-tray'
+const pick = async (d) => {
+  await d.getByRole('radio', { name: 'Pick by hand' }).click()
+  await d.getByRole('searchbox', { name: 'Find a spool' }).fill('Mistletoe')
+  await d.getByRole('radiogroup', { name: 'Spools' }).getByRole('radio', { name: /^S-11\b/ }).click()
+}
+const say = (d, a) => d.getByRole('radiogroup', { name: /What happened/ }).getByRole('radio', { name: a }).click()
 await Promise.all([
-  shot('desktop', desk, async (p) => { await some(p); await top(p) }),
-  shot('desktop-light', { ...desk, colorScheme: 'light' }, async (p) => { await some(p); await top(p) }),
-  shot('mixed', desk, async (p) => { await some(p); await tick(p, 'e1a7c0de', 'b0b5ca1e'); await top(p, 'Ended sessions') }),
-  shot('archived', desk, async (p) => { await some(p); await tick(p, 'e1a7c0de', 'b0b5ca1e'); await press(p, 'Archive'); await p.waitForTimeout(800); await top(p, 'Ended sessions') }),
-  shot('type', desk, async (p) => { await some(p); await press(p, 'Type'); await p.getByLabel('Text', { exact: true }).fill('run the tests') }),
-  shot('phone', phone, async (p) => { await some(p); await top(p) }),
-  shot('phone-ended', phone, async (p) => { await tick(p, 'e1a7c0de', '5feceb66'); await press(p, 'Archive'); await p.waitForTimeout(800); await top(p, 'Ended sessions') }),
+  shot('likely', [home, tray], async (p, d) => { await pick(d); await d.getByRole('radio', { name: /Likely/ }).waitFor() }),
+  shot('unknown', [home], async (p, d) => { await pick(d); await say(d, 'I don’t know') }),
+  shot('empty', [home], async (p, d) => { await d.getByRole('button', { name: 'Leave Dry box 2 empty' }).click(); await say(d, 'It is empty, so remove it') }),
+  shot('open', [home], async () => {}),
+  shot('link', [home, tray], async (p, d) => { await pick(d); await d.getByRole('button', { name: 'Link S-9…' }).click(); await p.getByRole('dialog', { name: /Unknown spool/ }).waitFor() }),
 ])
 await b.close()
-console.log(errors.length ? 'PROBLEMS\n' + errors.join('\n') : 'no page errors, nothing too wide')
+console.log(errors.length ? 'PROBLEMS\n' + errors.join('\n') : 'no page errors')

@@ -39,7 +39,7 @@ function seededTray(kind: SeededTrayKind = 'no-tag'): UnknownSpoolTray {
     place_name: null,
     place_code: null,
     material: 'PLA',
-    colour_rgba: '#FF0000FF',
+    colour_rgba: '#D0AA30FF',
     remain_pct: null,
     first_seen_at: '2026-11-26T09:00:00.000000Z',
     seen_at: SEEN_AT,
@@ -78,9 +78,9 @@ export function reset() {
   pendingNext = false
 }
 
-/** Puts the one unmatched tray (H2C, AMS-A slot 2) in the mock; returns it with its candidates. */
-export function seedUnknownTray(kind: SeededTrayKind = 'no-tag'): UnknownSpoolTray {
-  trays = [seededTray(kind)]
+/** Puts the one unmatched tray (H2C, AMS-A slot 2) in the mock, with `over` in place of its own values; returns it with its candidates. */
+export function seedUnknownTray(kind: SeededTrayKind = 'no-tag', over: Partial<UnknownSpoolTray> = {}): UnknownSpoolTray {
+  trays = [{ ...seededTray(kind), ...over }]
   announceNeedsYou('unknown_trays')
   return { ...trays[0]!, candidates: candidates() }
 }

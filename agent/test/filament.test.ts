@@ -1539,6 +1539,8 @@ describe('filament location tools', () => {
     expect(text).toContain('identified')
     expect(text).toContain('never a guess')
     expect(text).toContain('non-print waste')
+    // #11547: a box's spool is archived only when the user says that it is used up.
+    expect(text).toContain('ask the user what happened to that one')
   })
 
   it('sends expected_occupant_id, the box spool the user saw, only when given (#7167)', async () => {

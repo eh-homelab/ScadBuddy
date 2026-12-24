@@ -96,7 +96,7 @@ func TestAnArchivedSessionsFilesGoNext(t *testing.T) {
 	pass(t, u, other, mine, tail, live)
 	// The push waits for a newer scan, so the backfill leaves its turn to a next pass.
 	pass(t, u, other, mine, tail, live)
-	if !slices.Equal(core.begun, []string{"uploads/live.txt", "uploads/mine.txt", "transcript.jsonl"}) {
+	if !slices.Equal(core.begun, []string{"uploads/live.txt", "transcript.jsonl", "uploads/mine.txt"}) {
 		t.Fatalf("begins %v", core.begun)
 	}
 	if got := string(core.transcript("transcript.jsonl", 0)); got != "{}\n{\"cut\"" {
@@ -245,8 +245,11 @@ func TestAnArchiveCutsTheBackfillShort(t *testing.T) {
 	core, u, _, _ := newPushCore(t)
 	u.o.CommitsPerMinute, u.o.BackfillTurn = 1, time.Hour
 	dir := t.TempDir()
-	files := []discover.File{file(t, dir, "uploads/a.txt", "a", false, time.Hour), file(t, dir, "uploads/b.txt", "b", false, time.Hour),
-		file(t, dir, "uploads/c.txt", "c", false, time.Hour)}
+	var files []discover.File
+	for i, n := range []string{"a", "b", "c"} { // a session each, so mine comes after them in the backfill
+		id := fmt.Sprintf("aaaaaaaa-1111-4111-8111-11111111111%d", i)
+		files = append(files, of(file(t, dir, "uploads/"+n+".txt", n, false, time.Hour), id))
+	}
 	mine := of(file(t, dir, "uploads/mine.txt", "mine", false, time.Hour), sessionB)
 	u.sent = func(f discover.File) {
 		if f.Path == "uploads/b.txt" {
@@ -323,6 +326,10 @@ func TestThePushesAreOptional(t *testing.T) {
 func TestAnArchiveDoesNotWaitForTheLiveFiles(t *testing.T) {
 	core, u, at, _ := newPushCore(t)
 	core.slow = 2 * time.Second
+<<<<<<< HEAD
+=======
+	u.o.LiveFilesTurn = time.Hour
+>>>>>>> feat/dry-box-asks-old-spool
 	start := *at
 	dir := t.TempDir()
 	mine := of(file(t, dir, "transcript.jsonl", "{}\n", false, time.Hour), sessionB)

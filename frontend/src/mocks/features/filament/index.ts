@@ -670,7 +670,7 @@ export function seedHomeReturn({ empty = false }: { empty?: boolean } = {}): { b
     const at = state.spools.findIndex((one) => one.id === spoolId(n))
     state.spools[at] = { ...state.spools[at]!, ...change }
   }
-  if (!empty) set(7, { location_id: HOME_BOX, home_location_id: HOME_BOX })
+  if (!empty) set(9, { location_id: HOME_BOX, home_location_id: HOME_BOX })
   set(11, { location_id: null, home_location_id: HOME_BOX, home_asked_at: asked })
   const tray = { source: 'ams_remain' as const, printer_id: H2C.printer_id, ams_id: 0, tray_id: 0, at: asked }
   addEvent(spoolId(11), 'unloaded', { ...tray, data: { by: 'tag' } })
@@ -2423,7 +2423,11 @@ function locationDetail(place: S['Location']): S['LocationDetail'] {
     spools: state.spools
       .filter((row) => row.location_id === place.id && !row.archived_at)
       .sort((a, b) => a.number - b.number)
-      .map((row) => ({ id: row.id, number: row.number, code: `S-${row.number}`, colour_rgba: row.rgba ?? null, grams_left: row.grams_left ?? null, material: null })),
+      .map((row) => {
+        // `PlacedSpool`: the effective material and colour.
+        const spool = view(row)
+        return { id: row.id, number: row.number, code: `S-${row.number}`, colour_rgba: spool.effective?.rgba ?? null, grams_left: row.grams_left ?? null, material: spool.names?.material ?? null }
+      }),
   }
 }
 
@@ -3467,7 +3471,8 @@ export const handlers = [
     // #7167 `homes.py` `move_into`: `answers` names the unloaded spool whose prompt this answers.
     const answered = answers ? state.spools.findIndex((one) => one.id === answers) : -1
     if (answers && answered < 0) return problem(404, `no spool ${answers}`)
-    if (answers && (location_id == null || state.spools[answered]!.home_location_id !== location_id)) {
+    // #11547: with no place, only the spool itself answers (its box stays empty).
+    if (answers && (location_id == null ? answers !== params.id : state.spools[answered]!.home_location_id !== location_id)) {
       return problem(422, `the home of spool ${answers} is not this place`, { code: 'not_its_home' })
     }
     const held = location_id && isDryBox(location_id) ? state.spools.findIndex((one) => one.location_id === location_id && one.id !== params.id && one.archived_at === null) : -1
@@ -3478,7 +3483,7 @@ export const handlers = [
     }
     // A replace archives the box's other spool (reason `other`, waste `cause` `replaced`) first.
     if (held >= 0) setArchived(held, true, 'other', null, 'replaced')
-    if (answered >= 0 && answers !== params.id) state.spools[answered] = { ...state.spools[answered]!, home_asked_at: null }
+    if (answered >= 0 && (answers !== params.id || location_id == null)) state.spools[answered] = { ...state.spools[answered]!, home_asked_at: null }
     const row = state.spools[at]!
     if (row.location_id !== location_id) {
       // `dry_box.py` `keep_home_on`: a dry box becomes the spool's home, and it is asked about its home no more.

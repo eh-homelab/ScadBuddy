@@ -2628,11 +2628,15 @@ const tools: Tool[] = [
       'that does not exist or is archived. A dry box (a dry-storage place of capacity 1) holds one spool: a box that ' +
       'holds another one is a 409 `box_full` naming that spool (`occupant_id`); tell the user, and do not move that ' +
       'spool unasked. `spool_id` must be the spool the user identified (a tag scan, a spool code such as `S-12`, or a ' +
-      'spool they named), never a guess: not even the spool that came out of the tray. `if_occupied: "replace"`, only ' +
-      "when the user says the identified spool replaces the box's own spool, archives that spool at 0 g and books its " +
+      'spool they named), never a guess: not even the spool that came out of the tray. When a box holds another spool, ' +
+      'ask the user what happened to that one before you move anything: it may be in an AMS slot with no spool linked ' +
+      '(filament_unknown_trays), in another place, still in the box, or empty. Move it where the user says, or to ' +
+      '`null` when they do not know, and then move the identified spool in. `if_occupied: "replace"` is only for a ' +
+      "box's spool that the user says is empty or gone: it archives that spool at 0 g and books its " +
       'grams left as non-print waste, then moves; tell the user that first. `answers` is the unloaded spool whose ' +
       'home-return prompt this answers (filament_spool_list `awaiting_home: true`): its prompt clears, and it keeps no ' +
-      'place unless it is `spool_id`; a 422 `not_its_home` when its home is not `location_id`. A replace must send ' +
+      'place unless it is `spool_id`; a 422 `not_its_home` when its home is not `location_id`. When the user says that ' +
+      'the box stays empty, send the unloaded spool as both `spool_id` and `answers`, with `location_id` `null`. A replace must send ' +
       "`expected_occupant_id`: the occupant you read from the box (filament_location_get's `spools`, or the 409's " +
       '`occupant_id`) and told the user about, never a guess. A box that holds another spool by then is a 409 ' +
       '`box_full` naming it, and nothing is archived. Only what the user says. Writes ScadBuddy only.',

@@ -30,7 +30,10 @@ import { endedRow, runningRow } from '../components/fleet/bulk'
 import { ContinueDialog, type ContinueAsk } from '../components/fleet/ContinueDialog'
 import { SessionFilters } from '../components/fleet/SessionFilters'
 import { ContinueButton, SessionRow } from '../components/fleet/SessionRow'
+<<<<<<< HEAD
 import { SelectAll, type Picks } from '../components/fleet/SelectRow'
+=======
+>>>>>>> feat/dry-box-asks-old-spool
 import { ROW_ACTIONS } from '../components/fleet/rowActions'
 import { listOrder, matching, SESSION_STATES, sessionState, STATE_LABEL, stateCounts } from '../components/fleet/sessionList'
 import { RescanControl } from '../components/fleet/RescanControl'
@@ -42,7 +45,10 @@ import type { FleetTmux, RemoteControlResult, TmuxCommand } from '../api/fleetTm
 import { ShellControl } from '../components/fleet/shell/ShellControl'
 import { ShellList } from '../components/fleet/shell/ShellList'
 import { NewSessionControl, RemoteControlChips } from '../components/fleet/TmuxControls'
+<<<<<<< HEAD
 import { useEndedSessions, type AskedPush } from '../components/fleet/useEndedSessions'
+=======
+>>>>>>> feat/dry-box-asks-old-spool
 import { useFleetTmux } from '../components/fleet/useFleetTmux'
 import { PageLoading } from '../components/PageState'
 import { Spinner } from '../components/ui/spinner'
@@ -75,8 +81,12 @@ export const FLEET_POLL_MS = 30_000
  * `ContinueDialog` confirms first; it shows only where a session is live, because the fleet tells no
  * session that is not live. A session's person edits or clears its summary on its row
  * (`SessionSummary`, #8613). Under them, `EndedSessions` (#11414) lists the ended ones, from core,
+<<<<<<< HEAD
  * with "Refresh", "Archive" and "Unarchive". Both lists have a checkbox on each row, and `BulkBar`
  * (#11536) refreshes, continues, types into or archives the ticked ones. The Chat (`FleetChat`, #9465) shows fleet chat's channels
+=======
+ * with "Refresh", "Archive" and "Unarchive". The Chat (`FleetChat`, #9465) shows fleet chat's channels
+>>>>>>> feat/dry-box-asks-old-spool
  * and their messages, and a rotation shows what fleetd did with `/remote-control`. Every text from the
  * fleet is rendered as text.
  */
@@ -287,6 +297,7 @@ function SessionsArea({
   const shellOn = (machineId: string) => tmux?.shell === true && tmux.commandable.includes(machineId)
   // The machines a shell opens on that the sessions do not name.
   const idle = tmux?.machines.filter((machine) => machine.hostname && shellOn(machine.machine_id) && !machines.some((known) => known.id === machine.machine_id)) ?? []
+<<<<<<< HEAD
 
   const ended = useEndedSessions(chosen, readAt)
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set())
@@ -306,6 +317,8 @@ function SessionsArea({
   // What the bulk refreshes asked for, by session and machine. Each session's record changes only with its own.
   const [asked, setAsked] = useState<Readonly<Record<string, Readonly<Record<string, ArchivePush | null>>>>>({})
   const refreshing = ({ sessionId, machineId, push }: AskedPush) => setAsked((was) => ({ ...was, [sessionId]: { ...was[sessionId], [machineId]: push } }))
+=======
+>>>>>>> feat/dry-box-asks-old-spool
 
   return (
     <>
@@ -390,6 +403,7 @@ function SessionsArea({
                 {state && found.length > 0 ? `No session here is under “${STATE_LABEL[state]}” now.` : `No session matches “${text}”.`}
               </p>
             ) : (
+<<<<<<< HEAD
               <div className="flex flex-col divide-y divide-line rounded-lg border border-line">
                 <SelectAll label="Select all sessions shown" keys={shown.map((session) => session.session_id)} picks={picks} />
                 <ul aria-label="Sessions" className="flex flex-col divide-y divide-line">
@@ -409,6 +423,22 @@ function SessionsArea({
                   ))}
                 </ul>
               </div>
+=======
+              <ul aria-label="Sessions" className="flex flex-col divide-y divide-line rounded-lg border border-line">
+                {shown.map((session) => (
+                  <SessionRow
+                    key={session.session_id}
+                    session={session}
+                    onSummary={onSummary}
+                    tmux={tmux}
+                    onCommand={onCommand}
+                    onContinue={() =>
+                      onContinue({ target: { session_id: session.session_id }, name: `Continue session ${sessionLabel(session)}`, subject: 'This session', kind: 'session' })
+                    }
+                  />
+                ))}
+              </ul>
+>>>>>>> feat/dry-box-asks-old-spool
             )}
           </>
         )}

@@ -1,4 +1,4 @@
-import { useCallback, useContext, useId, useMemo, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { ApiError } from '../../api/client'
 import { listCatalog, type Spool } from '../../api/filament'
@@ -76,6 +76,9 @@ interface Target {
  * the spool's page. The tray's `seen_at` goes back exactly as it
  * was listed, so the server can tell that the tray changed meanwhile. The form is mounted with
  * the dialog's content: each opening starts afresh.
+ *
+ * #11547: with `named`, the caller already knows the spool (the dry box window: "S-9 is in this
+ * slot"), so the dialog shows no picker and asks only for the weight.
  */
 export function UnknownSpoolDialog({
   tray,
@@ -84,6 +87,7 @@ export function UnknownSpoolDialog({
   onOpenChange,
   onResolved,
   nfc,
+  named,
 }: {
   /** The tray as it was listed when the person opened the dialog; the dialog keeps that copy (see the form). */
   tray: UnknownSpoolTray
@@ -94,12 +98,14 @@ export function UnknownSpoolDialog({
   onResolved: (resolved: UnknownTrayResolved) => void
   /** The page's `nfcSupport()`, as the other `IdentifySpool` callers pass it; asked once when not given. */
   nfc?: ReturnType<typeof nfcSupport>
+  /** The spool the person already named for this tray; the dialog offers no other. */
+  named?: Spool
 }) {
   const [busy, setBusy] = useState(false)
   return (
     <Dialog open={open} onOpenChange={(next) => !busy && onOpenChange(next)}>
       <DialogContent className="max-h-[92dvh] overflow-y-auto pb-0 sm:max-w-xl lg:max-w-4xl xl:max-w-6xl">
-        <UnknownSpoolForm tray={tray} gone={gone} busy={busy} setBusy={setBusy} onOpenChange={onOpenChange} onResolved={onResolved} nfc={nfc} />
+        <UnknownSpoolForm tray={tray} gone={gone} busy={busy} setBusy={setBusy} onOpenChange={onOpenChange} onResolved={onResolved} nfc={nfc} named={named} />
       </DialogContent>
     </Dialog>
   )
@@ -113,6 +119,7 @@ function UnknownSpoolForm({
   onOpenChange,
   onResolved,
   nfc,
+  named,
 }: {
   tray: UnknownSpoolTray
   gone: boolean
@@ -121,6 +128,7 @@ function UnknownSpoolForm({
   onOpenChange: (open: boolean) => void
   onResolved: (resolved: UnknownTrayResolved) => void
   nfc?: ReturnType<typeof nfcSupport>
+  named?: Spool
 }) {
   const ctx = useContext(NeedsYouContext)
   // The tray as it was when the dialog opened. A later poll changes `listed`, but the person
@@ -218,6 +226,9 @@ function UnknownSpoolForm({
     },
     [choose, emptyWeightOf],
   )
+  useEffect(() => {
+    if (named) identified(named)
+  }, [named, identified])
 
   /** Links the target. The number goes as the scale's reading, or with `asFilament` as the filament left. */
   async function link(asFilament = false) {
@@ -306,8 +317,12 @@ function UnknownSpoolForm({
         </DialogDescription>
       </DialogHeader>
       <div className="flex min-w-0 flex-col gap-5">
-        <ReadTagAgain tray={tray} />
-        <IdentifySpool onIdentified={identified} nfc={nfc} allowArchived pinned={pinned} />
+        {!named && (
+          <>
+            <ReadTagAgain tray={tray} />
+            <IdentifySpool onIdentified={identified} nfc={nfc} allowArchived pinned={pinned} />
+          </>
+        )}
         {/* Mounted always, so a screen reader announces each new target when it is filled in. */}
         <div role="status" aria-label="What happens" aria-live="polite">
           {target && (
@@ -371,12 +386,14 @@ function UnknownSpoolForm({
             </div>
           </div>
         )}
-        <p className="text-[13px] text-muted-foreground">
-          No spool fits?{' '}
-          <Link to={filamentLinks.invoices} className="underline underline-offset-2">
-            Add from an invoice
-          </Link>
-        </p>
+        {!named && (
+          <p className="text-[13px] text-muted-foreground">
+            No spool fits?{' '}
+            <Link to={filamentLinks.invoices} className="underline underline-offset-2">
+              Add from an invoice
+            </Link>
+          </p>
+        )}
         {gone && (
           <p role="status" className="text-[13px] text-warn">
             This tray is not waiting any more. Someone linked a spool to it, or the slot was emptied. Close this dialog.
@@ -394,12 +411,14 @@ function UnknownSpoolForm({
         )}
       </div>
       {/* Sticky, so Link spool stays in reach on a phone while the pickers scroll under it. */}
-      <p className="text-xs text-muted-foreground">Dismiss is only for a slot that is no longer there. If a spool is still loaded, the slot comes back on the next report.</p>
+      {!named && <p className="text-xs text-muted-foreground">Dismiss is only for a slot that is no longer there. If a spool is still loaded, the slot comes back on the next report.</p>}
       <DialogFooter className="sticky bottom-0 z-10 mb-0 bg-popover shadow-[0_-4px_8px_-6px_rgb(0_0_0/0.25)] sm:justify-between">
-        <Button type="button" variant="ghost" size="sm" className="self-start" disabled={busy || gone} onClick={() => void dismiss()}>
-          Dismiss
-        </Button>
-        <div className="flex gap-2">
+        {!named && (
+          <Button type="button" variant="ghost" size="sm" className="self-start" disabled={busy || gone} onClick={() => void dismiss()}>
+            Dismiss
+          </Button>
+        )}
+        <div className="ml-auto flex gap-2">
           <Button type="button" variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>
             {gone ? 'Close dialog' : 'Cancel'}
           </Button>

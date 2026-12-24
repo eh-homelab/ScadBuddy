@@ -7,6 +7,10 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+<<<<<<< HEAD
+=======
+	"sort"
+>>>>>>> feat/dry-box-asks-old-spool
 	"time"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/discover"
@@ -94,18 +98,69 @@ func (u *Uploader) canAnswer() bool {
 	})
 }
 
+<<<<<<< HEAD
 // rank orders the rest of a pass: the live sessions' files, the asked sessions', those an ended session wrote
 // lately, then the backfill.
+=======
+// liveFile is whether f waits for a pass's turn of the live sessions' files (Options.LiveFilesTurn):
+// any but a transcript, and but an asked session's.
+func (u *Uploader) liveFile(f discover.File) bool { return f.Live && !f.Transcript && !u.askedFor(f) }
+
+// liveOver is whether the pass's turn of the live sessions' files is over.
+func (u *Uploader) liveOver() bool { return u.liveSpent >= u.o.LiveFilesTurn }
+
+// rank orders the rest of a pass: the live sessions' transcripts, their files, the asked sessions'
+// files, those an ended session wrote lately, then the backfill.
+>>>>>>> feat/dry-box-asks-old-spool
 func (u *Uploader) rank(f discover.File) int {
 	switch {
-	case f.Live:
+	case f.Live && f.Transcript:
 		return 0
-	case u.askedFor(f):
+	case f.Live:
 		return 1
+<<<<<<< HEAD
 	case u.first(f):
 		return 2
 	}
 	return 3
+=======
+	case u.askedFor(f):
+		return 2
+	case u.first(f):
+		return 3
+	}
+	return 4
+}
+
+// order sorts files by rank. Within one the sessions take turns, a file each, so one with very many
+// files holds no other back: a session's own transcript goes first, then its files as listed.
+func (u *Uploader) order(files []discover.File) {
+	type place struct {
+		rank, turn int
+	}
+	type at struct {
+		session string
+		rank    int
+	}
+	taken := map[at]int{}
+	places := make(map[string]place, len(files))
+	for _, f := range files {
+		p := place{rank: u.rank(f)}
+		if f.Path != "transcript.jsonl" {
+			a := at{f.SessionID, p.rank}
+			taken[a]++
+			p.turn = taken[a]
+		}
+		places[key(f.SessionID, f.Path)] = p
+	}
+	sort.SliceStable(files, func(i, j int) bool {
+		a, b := places[key(files[i].SessionID, files[i].Path)], places[key(files[j].SessionID, files[j].Path)]
+		if a.rank != b.rank {
+			return a.rank < b.rank
+		}
+		return a.turn < b.turn
+	})
+>>>>>>> feat/dry-box-asks-old-spool
 }
 
 // readAsked reads the asked sessions when askedEvery has passed since the last read, and says

@@ -1,4 +1,8 @@
+<<<<<<< HEAD
 import { useCallback, useEffect, useRef, useState } from 'react'
+=======
+import { useCallback, useEffect, useState } from 'react'
+>>>>>>> feat/dry-box-asks-old-spool
 import { pushState, type ArchivePush } from '../../api/fleetArchive'
 import { readSessionTouches } from '../../api/fleetSession'
 
@@ -8,6 +12,7 @@ export const PUSH_POLL_MS = 5_000
 /**
  * The refreshes the person asked for on a row of the fleet's list, by machine id. The fleet server's
  * list says nothing about them, so while one is under way the session's own read (`touches`) is read
+<<<<<<< HEAD
  * again every `PUSH_POLL_MS`. That ends once the machine answered, or after `PUSH_SLOW_MS`. `bulk` is
  * what the page's bulk refresh asked for of this session, by machine id; a row that shows later leaves
  * out what it held by then, which may have been answered since.
@@ -20,6 +25,12 @@ export function useAskedPushes(sessionId: string, bulk?: Readonly<Record<string,
     taken.current = bulk
     setPushes((asked) => ({ ...asked, ...bulk }))
   }, [bulk])
+=======
+ * again every `PUSH_POLL_MS`. That ends once the machine answered, or after `PUSH_SLOW_MS`.
+ */
+export function useAskedPushes(sessionId: string) {
+  const [pushes, setPushes] = useState<Readonly<Record<string, ArchivePush | null>>>({})
+>>>>>>> feat/dry-box-asks-old-spool
   // Each answer, a failed one too, sets the next timer.
   const [reads, setReads] = useState(0)
   const sending = Object.values(pushes).some((push) => push && pushState(push) === 'sending')
