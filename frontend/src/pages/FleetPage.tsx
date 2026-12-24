@@ -317,7 +317,7 @@ function SessionsArea({
   // The whole search text, also when no running session matches it: the ended ones are searched in core (#11597).
   const searched = useDebounced(text.trim(), SEARCH_MS)
   const ended = useEndedSessions(chosen, readAt, text.trim() && searched)
-  const endedFound = text.trim() && ended.page ? ended.page.sessions.length : 0
+  const endedFound = text.trim() && searched === text.trim() && ended.text && ended.page ? ended.page.sessions.length : 0
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set())
   const pick = (keys: readonly string[], on: boolean) =>
     setPicked((was) => {
