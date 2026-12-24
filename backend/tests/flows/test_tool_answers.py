@@ -6,12 +6,14 @@ from __future__ import annotations
 
 import ast
 import json
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
 import pydantic_monty
 import pytest
 
+import scadbuddy
 from scadbuddy.camera.builtin_flows import camera_flows
 from scadbuddy.flows.builtin import BuiltinFlow
 from scadbuddy.inventory.invoice_backfill_flow import INVOICE_BACKFILL_FLOW
@@ -32,6 +34,8 @@ FLOWS: list[BuiltinFlow] = [
     INVOICE_IMPORT_FLOW,
     INVOICE_BACKFILL_FLOW,
 ]
+#: The built-in flows whose scripts read no tool's answer.
+NO_READER: list[BuiltinFlow] = [plate_clear_flow()]
 
 
 @pytest.mark.parametrize("case", CASES, ids=[repr(case["text"]) for case in CASES])
@@ -66,4 +70,24 @@ def test_a_builtin_script_reads_the_agents_envelope(flow: BuiltinFlow) -> None:
 def test_a_builtin_flow_that_reads_no_answer_defines_no_reader() -> None:
     """`plate-clear` calls tools and never reads their answers; one that starts to belongs in
     ``FLOWS``."""
-    assert "def data(" not in plate_clear_flow().script
+    for flow in NO_READER:
+        assert "def data(" not in flow.script
+
+
+def test_every_builtin_flow_is_listed_here() -> None:
+    """Each `BuiltinFlow(...)` in the package is a flow of ``FLOWS`` or ``NO_READER``, by the
+    module that makes it, which its `log` names."""
+    package = Path(scadbuddy.__file__).parent
+    made: Counter[str] = Counter()
+    for path in package.rglob("*.py"):
+        source = path.read_text(encoding="utf-8")
+        if "BuiltinFlow(" not in source:
+            continue
+        module = ".".join(("scadbuddy", *path.relative_to(package).with_suffix("").parts))
+        made[module] += sum(
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "BuiltinFlow"
+            for node in ast.walk(ast.parse(source))
+        )
+    assert +made == Counter(flow.log.name for flow in [*FLOWS, *NO_READER])
