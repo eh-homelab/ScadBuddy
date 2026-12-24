@@ -117,9 +117,11 @@ one, stays readable, and comes back with `unarchive` or by running again. The co
 same token file as `run`, and set the mark with no running service.
 
 **Archiving sends the session's unsent files first.** Archived here or on the Fleet page, core asks
-`run` for the session's files, and `run` sends them right after the live sessions', before every
-other ended session's and with none of the backfill's limits (`internal/upload/asked.go`). It
-reads what core asks for at a pass, at most every 10 s, and before each write of a backfill too. It
+`run` for the session's files, and `run` sends them with none of the backfill's limits
+(`internal/upload/asked.go`). It reads what core asks for at a pass, between the live sessions'
+files and before each write of a backfill, at most every 10 s. A person waits for the answer, so the
+pass ends once a newer full scan can give it, and the next one begins with the session's files: they
+go before the live sessions' for up to 30 s, and the rest right after those. It
 then tells core how many files the session has here and how many are not sent, but only from a full
 scan that began after the archive: an older one can list a file as it was before the session's last
 lines, and would count it as not sent though core has all of it. A file it never sends (too large, too deep, or with
@@ -156,8 +158,11 @@ a claude.ai address.
    a second for some thousands of sessions on a WSL2 machine, measured 2026-11-28; the scans
    between read the live sessions, and once more each one that ended since the scan before). A session whose process has ended is sent as
    `live: false`, with the cwd, version and branch of its transcript's first line that names
-   a cwd, once, and again only when it changes; at most 20 such rows a scan, after the live
-   ones. Such a row has no git facts (worktree root, HEAD, remote): core keeps the ones a
+   a cwd, once, and again only when it changes. fleetd starts with no memory of what core has, so
+   the sessions that had ended before its first scan, thousands on some machines, are all sent
+   again after each restart. They wait for everything else: at most 20 of them go after each scan,
+   the last written first, once the uploads have the scan, and a change ends their turn after 2 s.
+   A session that ends later is news and does not wait behind them. Such a row has no git facts (worktree root, HEAD, remote): core keeps the ones a
    live row sent before, so a session first seen ended never has them. A row core refuses waits `--refresh` before it is tried again; one refused with 422 waits until it changes. A transcript's
    `{"type":"continued-in","continuedInSessionId":…}` entry, in its last 64 KiB, is sent as
    `continued_in_session_id`.
@@ -176,8 +181,8 @@ a claude.ai address.
    is not core's. Each upload is `POST …/sessions/{session_id}/files/uploads`, a `PUT` of the
    bytes to the presigned URL it answers (which carries no token), and `…/files/commits`;
    each is tried again on a transient failure, and core takes each chunk once, so a resend
-   is safe. The live sessions' files go first, then those of the archived or refreshed sessions core asks for
-   ("Archive and unarchive"), then those an ended session changed in the last 10 minutes, so a session
+   is safe. The files of an archived or refreshed session go first, once a scan can answer for it
+   ("Archive and unarchive"), then the live sessions' files, then those an ended session changed in the last 10 minutes, so a session
    too short to be seen live does not wait for the backfill, all with no limit; the other ended ones follow at `--backfill-rate`,
    for at most a minute a pass from when the pass reaches them (so live uploads that take longer
    leave them their minute), checked before each chunk. A newer scan that comes meanwhile has its
@@ -282,7 +287,7 @@ once. An empty file is not uploaded.
 
 A person can refresh one session on ScadBuddy's session page. Core then lists it with the archived
 sessions' pushes ("Archive and unarchive"): fleetd reads core's states of its files again, compares
-each file with them, and sends what core lacks right after the live sessions' files, with no
+each file with them, and sends what core lacks as for an archived one, with no
 backfill limit. A session core's retention swept is sent again by a refresh or an archive after that.
 
 Core deletes old uploads only while a limit is set (core's README, "Retention (#9617)"). fleetd reads core's
@@ -866,7 +871,8 @@ those of the shared `tools/go/telemetry` module; bambuddy-fs's README describes 
 resource is `service.name=fleetd`.
 
 - **Spans:** `fleetd.scan` (INTERNAL) for each scan, with `fleetd.sessions`,
-  `fleetd.sessions.ended`, `fleetd.sent` and `fleetd.failed` (counts). Each request to core has a CLIENT span with the method, the
+  `fleetd.sessions.ended`, `fleetd.sent` and `fleetd.failed` (counts), and `fleetd.backlog`
+  (INTERNAL) for each turn of the rows that a restart sends again, with the last two. Each request to core has a CLIENT span with the method, the
   status code and the API's host, never the URL's path.
 - **Metrics:** `fleetd.sessions` (a gauge, the live sessions at the last scan),
   `fleetd.sessions.ended` (a gauge, the ended sessions at the last scan, #8612) and

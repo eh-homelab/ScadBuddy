@@ -26,8 +26,13 @@ type PushAPI interface {
 // goes on before it looks for a new one.
 const askedEvery = 10 * time.Second
 
-// push is a session core asks the files of. Its files go right after the live
-// sessions', with none of the backfill's limits.
+// askedTurn is how long the asked sessions' files go ahead of the live ones in a pass: a person
+// waits for the answer, and on a busy machine the live files alone take a minute.
+const askedTurn = 30 * time.Second
+
+// push is a session core asks the files of. Its files go before the live sessions' once a scan can
+// count them (ready), for askedTurn a pass, and else right after them, with none of the backfill's
+// limits.
 type push struct {
 	id int64
 	// since is when the uploader first read it: a scan from before then says nothing of its
@@ -54,7 +59,39 @@ func (u *Uploader) askedFor(f discover.File) bool {
 	return slices.ContainsFunc(f.Sessions, func(id string) bool { _, ok := u.asked[id]; return ok })
 }
 
-// rank orders a pass: the live sessions' files, the asked sessions', those an ended session wrote
+// ready is whether f is of a session that core asks for and that the last scan can answer for
+// (answerAsked).
+func (u *Uploader) ready(f discover.File) bool {
+	if len(u.asked) == 0 {
+		return false
+	}
+	of := func(id string) bool { p := u.asked[id]; return p != nil && u.fullAt.After(p.since) }
+	return of(f.SessionID) || slices.ContainsFunc(f.Sessions, of)
+}
+
+// waits is whether an asked session waits for a newer full scan than the pass's.
+func (u *Uploader) waits() bool {
+	for _, p := range u.asked {
+		if !u.fullAt.After(p.since) {
+			return true
+		}
+	}
+	return false
+}
+
+// canAnswer is whether an asked session that waits is one a newer scan, which it keeps for the
+// next pass, can answer for.
+func (u *Uploader) canAnswer() bool {
+	if !u.waits() {
+		return false
+	}
+	u.peek()
+	return u.ahead != nil && slices.ContainsFunc(slices.Collect(maps.Values(u.asked)), func(p *push) bool {
+		return !u.fullAt.After(p.since) && u.ahead.FullAt.After(p.since)
+	})
+}
+
+// rank orders the rest of a pass: the live sessions' files, the asked sessions', those an ended session wrote
 // lately, then the backfill.
 func (u *Uploader) rank(f discover.File) int {
 	switch {
