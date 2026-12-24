@@ -6,7 +6,7 @@ import type { FleetTmux, TmuxCommand } from '../../../api/fleetTmux'
 import { formatFullTime, timeAgo } from '../../../lib/format'
 import { cn } from '@/lib/utils'
 import { CHECK_LABEL, credentialText } from '../fleetView'
-import { RemoteControlChips, RemoteControlControl, SendControl } from '../TmuxControls'
+import { RemoteControlChips, RemoteControlControl, SendControl, lastCommand } from '../TmuxControls'
 import { githubRepo } from './sessionView'
 
 /** The session page's tmux state (`useFleetTmux`): core's read, its last error, and a new command to show. */
@@ -15,6 +15,10 @@ export interface SessionTmux {
   refused: Error | undefined
   onCommand: (command: TmuxCommand) => void
 }
+
+/** The session's tmux pane on the host: the tmux read's, which an adopt changes first, else the row's; null when none. */
+export const paneOf = (sessionId: string, host: SessionHost, { tmux }: SessionTmux): string | null =>
+  tmux?.panes.find((pane) => pane.session_id === sessionId && pane.machine_id === host.machine_id)?.pane ?? host.tmux_pane
 
 const code = 'font-mono text-[0.8125rem] break-all'
 
@@ -53,7 +57,7 @@ function When({ at }: { at: string }) {
  * answered, or it answered 404 (core does not serve the tmux routes). Any other failed read says
  * that the send settings could not be read.
  */
-function controlsBlocked(host: SessionHost, tmux: SessionTmux): string | null | undefined {
+function controlsBlocked(sessionId: string, host: SessionHost, tmux: SessionTmux): string | null | undefined {
   if (tmux.refused instanceof ApiError && tmux.refused.status === 403)
     return 'Typing into a session needs you signed in yourself, or a caller that Settings › Administration › "Who else may do what a signed-in person does" names.'
   if (!tmux.tmux) {
@@ -61,7 +65,7 @@ function controlsBlocked(host: SessionHost, tmux: SessionTmux): string | null | 
     return 'Could not read the send settings.'
   }
   if (!host.live) return 'The session has ended.'
-  if (!host.tmux_pane) return 'fleetd did not see this session in a tmux pane.'
+  if (!paneOf(sessionId, host, tmux)) return 'fleetd did not see this session in a tmux pane.'
   if (!tmux.tmux.send) return 'Typing into sessions is off (Settings, Administration: fleet_tmux_send).'
   if (!tmux.tmux.commandable.includes(host.machine_id))
     return 'Only the person whose token registered this machine may type into it, unless fleet_tmux_any_person is on.'
@@ -69,11 +73,11 @@ function controlsBlocked(host: SessionHost, tmux: SessionTmux): string | null | 
 }
 
 function HostControls({ sessionId, host, tmux }: { sessionId: string; host: SessionHost; tmux: SessionTmux }) {
-  const blocked = controlsBlocked(host, tmux)
+  const blocked = controlsBlocked(sessionId, host, tmux)
   if (blocked === null) return null
   if (blocked !== undefined) return <p className="text-sm text-muted-foreground">{blocked}</p>
   const label = sessionId.slice(0, 8)
-  const last = tmux.tmux?.commands.find((command) => command.kind === 'send' && command.session_id === sessionId && command.machine_id === host.machine_id)
+  const last = lastCommand(tmux.tmux, 'send', sessionId, host.machine_id)
   return (
     <div role="group" aria-label={`Controls on ${host.hostname}`} className="flex flex-wrap items-start gap-2">
       <SendControl label={label} hostname={host.hostname} sessionId={sessionId} machineId={host.machine_id} last={last} onCommand={tmux.onCommand} />
@@ -85,6 +89,7 @@ function HostControls({ sessionId, host, tmux }: { sessionId: string; host: Sess
 function HostContext({ sessionId, host, tmux }: { sessionId: string; host: SessionHost; tmux: SessionTmux }) {
   const repo = githubRepo(host.git_remote)
   const headingId = `context-${host.machine_id}`
+  const pane = paneOf(sessionId, host, tmux)
   return (
     <section aria-labelledby={headingId} className="flex flex-col gap-4">
       <h2 id={headingId} className="flex flex-wrap items-baseline gap-x-2 font-medium">
@@ -136,7 +141,7 @@ function HostContext({ sessionId, host, tmux }: { sessionId: string; host: Sessi
           )}
         </dd>
         <dt className="text-muted-foreground">tmux pane</dt>
-        <dd className={host.tmux_pane ? 'font-mono text-[0.8125rem]' : 'text-muted-foreground'}>{host.tmux_pane ?? 'None'}</dd>
+        <dd className={pane ? 'font-mono text-[0.8125rem]' : 'text-muted-foreground'}>{pane ?? 'None'}</dd>
         <dt className="text-muted-foreground">Config dir</dt>
         <dd className={code}>{host.config_dir}</dd>
         <dt className="text-muted-foreground">Login</dt>

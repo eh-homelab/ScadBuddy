@@ -187,7 +187,7 @@ func newFlagSet(cmd string, cfg *config, dirs *stringList) *flag.FlagSet {
 		set.BoolVar(&cfg.NoUpdate, "no-update", false, "never replace this binary with a new release")
 		set.StringVar(&cfg.StateDir, "state-dir", defaultStateDir(), "where the rotator keeps its leases and the leases to release, and the uploads the stats of the files already uploaded (default $XDG_STATE_HOME/fleetd, else ~/.local/state/fleetd)")
 		set.BoolVar(&cfg.NoRotate, "no-rotate", false, "never lease a login or write .credentials.json or .claude.json; events are still sent")
-		set.BoolVar(&cfg.NoTmux, "no-tmux", false, "type nothing into tmux: no /remote-control after a rotation, and refuse every spawn, send and live terminal a person asks for")
+		set.BoolVar(&cfg.NoTmux, "no-tmux", false, "type nothing into tmux: no /remote-control after a rotation, and refuse every spawn, send, adopt and live terminal a person asks for")
 		set.StringVar(&cfg.Pprof, "pprof", os.Getenv("FLEETD_PPROF"), "serve Go's pprof profiles at this loopback address, like 127.0.0.1:6061; off when empty (default $FLEETD_PPROF)")
 	}
 	return set
@@ -585,7 +585,7 @@ func tmuxHooks(cfg config, client *registry.Client, machine string, rows func() 
 	func(context.Context, int) string, func(context.Context, int64)) {
 	var control func(context.Context, int) string
 	if cfg.NoTmux {
-		slog.Info("fleetd: tmux is off (--no-tmux): no /remote-control after a rotation, and every spawn, send and live terminal fails")
+		slog.Info("fleetd: tmux is off (--no-tmux): no /remote-control after a rotation, and every spawn, send, adopt and live terminal fails")
 	} else {
 		control = func(ctx context.Context, pid int) string {
 			return tmux.RemoteControl(ctx, tmux.Exec{}, "/proc", pid)

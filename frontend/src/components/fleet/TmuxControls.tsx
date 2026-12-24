@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useState } from 'react'
-import { KeyboardIcon, RadioTowerIcon, SquareTerminalIcon } from 'lucide-react'
+import { ArrowRightToLineIcon, KeyboardIcon, RadioTowerIcon, SquareTerminalIcon } from 'lucide-react'
 import { USER_ONLY } from '../../agent/dom'
-import { sendFleetText, spawnFleetSession, type RemoteControlResult, type TmuxCommand } from '../../api/fleetTmux'
+import { adoptFleetSession, sendFleetText, spawnFleetSession, type FleetTmux, type RemoteControlResult, type TmuxCommand } from '../../api/fleetTmux'
 import { formatFullTime, timeAgo } from '../../lib/format'
 import { Spinner } from '../ui/spinner'
 import { DirTree } from './DirTree'
@@ -37,6 +37,13 @@ export const REASON_TEXT: Record<string, string> = {
   'no-dir': 'the session reached fleetd with no directory or no name',
   'unknown-kind': 'this fleetd does not know that kind of command',
   'no-session': 'the capture reached fleetd with no session',
+  // An adopt's (`tools/go/fleetd/internal/tmuxcmd/adopt.go`).
+  working: 'it was working, and adopting it stops that work. Press Adopt again to confirm',
+  'already-in-tmux': 'it already runs in tmux',
+  'no-terminal': 'another program runs it with no terminal, so there is none to bring into tmux',
+  'launch-flags': 'it was started with options fleetd cannot give it again, so it was left as it is',
+  'dir-gone': 'its folder is gone',
+  'not-ended': 'it did not close, so it was left where it is',
   // The live terminal's close reasons (#11247, `api/fleetTerminal.ts`).
   'unknown-session': 'the session has no record on this machine',
   'machine-offline': 'the machine is offline: its fleetd is not connected',
@@ -53,6 +60,7 @@ export const REASON_TEXT: Record<string, string> = {
 
 /** A command's state as a short sentence, and the tone it shows in. */
 export function commandText(command: TmuxCommand): { text: string; tone: 'quiet' | 'ok' | 'warn' } {
+  if (command.kind === 'adopt') return adoptText(command)
   const what = command.kind === 'spawn' ? `Session ${command.tmux_session ?? ''}`.trim() : `${command.text_length ?? 0} characters`
   switch (command.state) {
     case 'pending':
@@ -72,8 +80,42 @@ export function commandText(command: TmuxCommand): { text: string; tone: 'quiet'
   }
 }
 
+/** `commandText` of an adopt. A failure after the session closed says how to reach it on the machine. */
+function adoptText(command: TmuxCommand): ReturnType<typeof commandText> {
+  const name = command.tmux_session ?? ''
+  switch (command.state) {
+    case 'pending':
+      return { text: 'Adopt: waiting for fleetd', tone: 'quiet' }
+    case 'claimed':
+      return { text: 'Adopt: fleetd is on it', tone: 'quiet' }
+    case 'done':
+      return { text: `In tmux as ${name}. Its terminal shows here in a moment`, tone: 'ok' }
+    case 'expired':
+      return { text: 'Not adopted: fleetd did not take it in 5 minutes', tone: 'warn' }
+    case 'lost':
+      return { text: `Fleetd took it and sent no result. On the machine, look for it with: tmux attach -t ${name}`, tone: 'warn' }
+    default:
+      if (command.reason === 'not-seen-in-tmux')
+        return { text: `Opened in tmux, but it may be waiting at a question there. On the machine, run: tmux attach -t ${name}`, tone: 'warn' }
+      if (command.reason === 'ended-not-opened')
+        return { text: `Closed, but tmux did not open it again. On the machine, run: claude --resume ${command.session_id ?? ''}`, tone: 'warn' }
+      return { text: `Not adopted: ${command.reason ? (REASON_TEXT[command.reason] ?? command.reason) : 'no reason given'}`, tone: 'warn' }
+  }
+}
+
 /** Whether fleetd may still answer the command. */
 export const isOpen = (command: TmuxCommand) => command.state === 'pending' || command.state === 'claimed'
+
+/** How long an adopted session's pane may take to show: fleetd reports it with its next scan. */
+export const SETTLE_MS = 60_000
+
+/** Whether the command is an adopt that just ended well, so the session's pane is about to show. */
+export const isSettling = (command: TmuxCommand, now = Date.now()) =>
+  command.kind === 'adopt' && command.state === 'done' && command.done_at !== null && now - Date.parse(command.done_at) < SETTLE_MS
+
+/** A session's newest command of one kind on one machine. */
+export const lastCommand = (tmux: FleetTmux | undefined, kind: TmuxCommand['kind'], sessionId: string, machineId: string) =>
+  tmux?.commands.find((command) => command.kind === kind && command.session_id === sessionId && command.machine_id === machineId)
 
 function CommandStatus({ command }: { command: TmuxCommand | undefined }) {
   if (!command) return null
@@ -348,6 +390,117 @@ export function SendControl({
             <Button type="submit" form={`${id}-form`} disabled={busy || text.trim() === '' || problem !== undefined} aria-busy={busy}>
               {busy && <Spinner />}
               Send
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </span>
+  )
+}
+
+/** What an adopt stops, by the status Claude Code last wrote for the session. */
+const STOPS: Record<string, string> = {
+  busy: 'Claude is working in it, and that turn stops.',
+  shell: 'A command it started is still running, and that command stops.',
+  waiting: 'It is waiting for your answer, and that question closes.',
+}
+
+/**
+ * "Adopt" on a live session that is not in a tmux pane: fleetd brings it into tmux, and its terminal
+ * and "Type" then show here. One press does it for a background session, which keeps running, and for
+ * an idle one, which is closed and reopened with nothing to lose. Any other is asked about first, as
+ * is one fleetd found working after all. `kind` and `status` are left out where the page does not
+ * know them; fleetd then decides, and a refusal leads to the question.
+ */
+export function AdoptControl({
+  label,
+  hostname,
+  sessionId,
+  machineId,
+  kind,
+  status,
+  last,
+  onCommand,
+}: {
+  label: string
+  hostname: string
+  sessionId: string
+  machineId: string
+  kind?: string | null
+  status?: string | null
+  last: TmuxCommand | undefined
+  onCommand: (command: TmuxCommand) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string>()
+  const background = kind === 'bg'
+  const foundWorking = last?.state === 'failed' && last.reason === 'working'
+  const asks = !background && (foundWorking || (status !== undefined && status !== 'idle'))
+  // Fleetd has it, or it is done and the next read shows its pane.
+  const under = last !== undefined && (isOpen(last) || isSettling(last))
+
+  const adopt = (stopWork: boolean) => {
+    setBusy(true)
+    setError(undefined)
+    adoptFleetSession(sessionId, machineId, stopWork)
+      .then((command) => {
+        onCommand(command)
+        setOpen(false)
+      })
+      .catch((cause: unknown) => setError(failure(cause)))
+      .finally(() => setBusy(false))
+  }
+
+  return (
+    <span className="inline-flex flex-col items-start lg:items-end">
+      <Button
+        type="button"
+        variant="outline"
+        size="xs"
+        aria-label={`Adopt session ${label} on ${hostname} into tmux`}
+        title={background ? 'Opens it in tmux. It keeps running.' : 'Closes it where it runs now and reopens the same conversation in tmux, so you can see it and type here.'}
+        disabled={busy || under}
+        aria-busy={busy || under}
+        onClick={() => {
+          setError(undefined)
+          if (asks) setOpen(true)
+          else adopt(false)
+        }}
+        {...USER_ONLY}
+      >
+        {busy || under ? <Spinner /> : <ArrowRightToLineIcon aria-hidden="true" />}
+        Adopt
+      </Button>
+      <CommandStatus command={last} />
+      {error && !open && (
+        <p role="alert" className="px-2 text-xs text-warn">
+          {error}
+        </p>
+      )}
+      <Dialog open={open} onOpenChange={(next) => !busy && setOpen(next)}>
+        <DialogContent {...USER_ONLY}>
+          <DialogHeader>
+            <DialogTitle>
+              Stop <span className="font-mono">{label}</span> and adopt it?
+            </DialogTitle>
+            <DialogDescription>
+              {STOPS[status ?? ''] ?? 'It may be working, and that work stops.'} fleetd closes it on {hostname} and reopens the same conversation in tmux, where you
+              can see it and type from this page.
+            </DialogDescription>
+          </DialogHeader>
+          {error && (
+            <p role="alert" className="text-sm text-warn">
+              {error}
+            </p>
+          )}
+          <DialogFooter>
+            <Button type="button" variant="ghost" disabled={busy} onClick={() => setOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="button" disabled={busy} aria-busy={busy} onClick={() => adopt(true)}>
+              {busy && <Spinner />}
+              Stop and adopt
             </Button>
           </DialogFooter>
         </DialogContent>

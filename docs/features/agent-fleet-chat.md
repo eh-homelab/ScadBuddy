@@ -74,6 +74,12 @@ Each row has the actions that apply to its session:
 - **Terminal** opens the session page at `?tab=terminal`. A session with no tmux pane, or on a machine
   the person may not command, says so there instead. While `fleet_tmux_send` is off, the list says once
   that no terminal shows.
+- **Adopt** brings a session fleet did not start into tmux, so that Terminal and Type work on it
+  (`AdoptControl`; spec `docs/superpowers/specs/2026-12-01-fleet-tmux-sessions-design.md` §5b). It shows
+  in place of Terminal on a live session in no pane, while `fleet_tmux_spawn` and `fleet_tmux_send` are
+  on. A background session keeps running. Any other is closed and reopened with the same conversation:
+  at one press while it is idle, else after a question that says what stops. A session that another
+  program runs with no terminal, such as a Remote Control server's, says "No terminal" instead.
 - **Type** types into the session's tmux pane.
 - **Continue** tells the session to go on, after a confirmation.
 - **Refresh** asks the machine for the session's files that ScadBuddy does not have

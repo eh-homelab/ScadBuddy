@@ -822,6 +822,14 @@ machine; else only the person whose token registered it, 403 `tmux-not-allowed`)
   still answers, and queues nothing). The read also deletes this person's answered captures of the
   pane that another view left for `closedViewAfter`, a closed or hidden tab's, with their text. No audit
   names a capture.
+- `POST /api/v1/fleet/sessions/{session_id}/tmux-adopt {machine_id, stop_work?}` (class `person`,
+  migration `20261223T2355Z_fleet_tmux_adopt.sql`, spec §5b): fleetd brings a live session that is in
+  no pane into a new tmux session, `fleet-<8 hex>`. It needs `fleet_tmux_spawn` and `fleet_tmux_send`
+  on, also at the claim, and the person check. `stop_work` (default false) is the person's word that
+  running work may stop; without it fleetd reopens only an idle session. Refused: 404
+  `unknown-session`, 422 `session-not-live`, 409 `already-in-tmux`, 422 `no-terminal` (an entrypoint
+  other than `cli`) and 409 `adopt-waiting` (one of that session still waits). Audit
+  `fleet.tmux-adopt`.
 - `GET /api/v1/fleet/tmux` (class `person`): `{spawn, send, terminal, commandable, machines: [{machine_id, dirs}],
   panes: [{machine_id, session_id, pane}], commands, remote_control: [{rotation_id, sessions}]}`,
   the machines the person may command (their token registered it, or `fleet_tmux_any_person`
