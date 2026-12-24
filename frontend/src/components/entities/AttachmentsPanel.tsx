@@ -23,6 +23,7 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Spinner } from '@/components/ui/spinner'
 import { cn } from '@/lib/utils'
+import { VideoFile } from '@/components/video/VideoFile'
 
 /** The server's caption limit (`MAX_ATTACHMENT_CAPTION`, `orders/models.py`). */
 const MAX_CAPTION_CHARS = 1000
@@ -237,17 +238,19 @@ function FileTile({ entity, attachment, readOnly, onChanged }: { entity: string;
 
   return (
     <li aria-label={name} className="flex min-w-0 flex-col overflow-hidden rounded-md border bg-card text-[13px]">
-      <div className="relative aspect-[4/3] bg-muted">
-        {attachment.kind === 'video' ? (
-          <video src={content} controls playsInline preload="metadata" aria-label={name} className="size-full bg-black object-contain" />
-        ) : shown ? (
-          <img key={shown} src={shown} alt={name} loading="lazy" className="size-full object-cover" onError={() => setFailures((n) => n + 1)} />
-        ) : (
-          <span aria-hidden="true" className="flex size-full items-center justify-center text-2xl font-semibold tracking-tight text-muted-foreground/70">
-            {extensionOf(attachment.filename)}
-          </span>
-        )}
-      </div>
+      {attachment.kind === 'video' ? (
+        <VideoFile src={content} label={name} kind="video" className="rounded-none border-0" />
+      ) : (
+        <div className="relative aspect-[4/3] bg-muted">
+          {shown ? (
+            <img key={shown} src={shown} alt={name} loading="lazy" className="size-full object-cover" onError={() => setFailures((n) => n + 1)} />
+          ) : (
+            <span aria-hidden="true" className="flex size-full items-center justify-center text-2xl font-semibold tracking-tight text-muted-foreground/70">
+              {extensionOf(attachment.filename)}
+            </span>
+          )}
+        </div>
+      )}
       <div className="flex min-w-0 flex-1 flex-col gap-1.5 p-2">
         {editing ? (
           <form

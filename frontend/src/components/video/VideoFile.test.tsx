@@ -133,6 +133,18 @@ describe('the controls of a timelapse (#11644)', () => {
     expect(video.playbackRate).toBe(0.25)
   })
 
+  it('has a sound button only for a file with sound', async () => {
+    const user = userEvent.setup()
+    const { video, controls } = show()
+    expect(controls.queryByRole('button', { name: /^Sound/ })).toBeNull()
+    Object.defineProperty(video, 'webkitAudioDecodedByteCount', { configurable: true, value: 512 })
+    fireEvent(video, new Event('timeupdate'))
+    await user.click(controls.getByRole('button', { name: 'Sound off' }))
+    expect(video.muted).toBe(true)
+    fireEvent(video, new Event('volumechange'))
+    expect(controls.getByRole('button', { name: 'Sound on' })).toBeInTheDocument()
+  })
+
   it('says when the file cannot be played', () => {
     const { video } = show()
     fireEvent.error(video)

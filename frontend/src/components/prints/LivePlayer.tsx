@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button'
 import { EnginePlayer, EngineStage, type EngineView } from '../video/EnginePlayer'
 import { VideoFrame } from '../video/VideoFrame'
 import { useFollowed } from '../video/engine'
-import { createLiveEngine, type LiveEngine, type LiveState } from './liveEngine'
+import { createLiveEngine, liveId, type LiveEngine, type LiveState } from './liveEngine'
 
 const BADGE: Partial<Record<LiveState, string>> = { webrtc: 'WebRTC', hls: 'HLS', mjpeg: 'MJPEG' }
 
@@ -30,7 +30,7 @@ export function LivePlayer({
   })
   return (
     <EnginePlayer
-      id={`live:${printerId}`}
+      id={liveId(printerId)}
       label={label}
       className={className}
       create={() => createLiveEngine(printerId, (state) => reported.current?.(state))}

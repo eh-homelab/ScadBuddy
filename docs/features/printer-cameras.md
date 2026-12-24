@@ -295,6 +295,9 @@ under its Camera | Model switch (`components/prints/JobMedia.tsx`, #9561), by th
   (`video/VideoControls.tsx`): play or pause, a line to seek on, the time and the speed, up to 16
   times for a recording. The browser's own are part of the `<video>`, so a zoom would scale them.
   Space plays or pauses, and Left and Right seek while the whole picture shows.
+  The videos added to a print, an order or another record show in it too, with a sound button once
+  the browser knows the file has sound. The gallery's lightbox and the shop's pages keep the
+  browser's player.
 - **The mini player** (#11644, `video/MiniPlayer.tsx`). "Mini player" on a camera, a recording or a
   timelapse floats it over every page. What plays a video lives outside React: an engine
   (`video/engine.ts`; `prints/liveEngine.ts`, `prints/recordedEngine.ts`) owns its `<video>` or
@@ -308,6 +311,10 @@ under its Camera | Model switch (`components/prints/JobMedia.tsx`, #9561), by th
   when its History row leaves the screen or its task block hides. `AppShell` mounts the mini
   player in `<main>` beside the page, so it keeps clear of the sidebar and the open assistant;
   its corner and width are kept in `localStorage` (`video/miniPlace.ts`). A reload ends it.
+  "Keep on top" opens the browser's own picture in picture over the same `<video>`
+  (`video/useOnTop.ts`), which stays over other tabs and apps. It shows only where the browser
+  has one and the video has a picture: not for an MJPEG `<img>`, nor in Firefox. The browser
+  shows the whole picture there, not the zoom.
 - **A recording left paused** (#11644). Its segments' signed URLs run out after some hours. A
   player that has played and then fails reads its playlist again and goes on from its place, once
   in `REREAD_AFTER_MS` (`recordedEngine.ts`).

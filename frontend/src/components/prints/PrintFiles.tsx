@@ -17,6 +17,7 @@ import { MeshFrame, MeshPreview } from './MeshPreview'
 import { printLabel } from './prints'
 import { sceneBackground } from '../../lib/sceneBackground'
 import { LazyPlateEditor } from '../plate/lazyPlateEditor'
+import { VideoFile } from '@/components/video/VideoFile'
 
 
 type PrintFile = PrintDetail['files'][number]
@@ -272,14 +273,10 @@ function FileView({ print, entry }: { print: PrintDetail; entry: Entry }) {
     case 'video':
     case 'timelapse':
       return (
-        <video
-          src={entry.url}
-          controls
-          playsInline
-          preload="metadata"
-          aria-label={FILE_LABELS[entry.kind]}
-          className="max-h-[70vh] w-full bg-black"
-        />
+        // As wide as leaves the picture 70% of the window's height.
+        <div className="mx-auto w-full max-w-[calc(70vh*16/9)]">
+          <VideoFile src={entry.url} label={FILE_LABELS[entry.kind]} kind={entry.kind} />
+        </div>
       )
   }
 }
