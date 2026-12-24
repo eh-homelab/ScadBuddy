@@ -1395,7 +1395,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   its type, `add_for_empty_on`, called by `ledger.record` in the emptying write's transaction,
   once per type while an item is `pending`; the stored-only setting
   `filament_shopping_auto_add_empty`, on by default; plan Decisions 18-30. The undo of an
-  archive takes its pending item off again (`remove_for_undo_on`, #11547).
+  archive takes its pending item off again (`remove_for_undo_on`, #11547), unless the spool
+  is still empty after it.
   `metrics/purchasing` shows the filament items' series only. The agent's tools are `agent/src/tools/purchasing.ts` (an invoice edit is
   a PATCH then a PUT, not atomic).
   The invoice import (#6267, plan `docs/superpowers/plans/2026-11-18-filament-invoice-import.md`):
