@@ -377,6 +377,8 @@ The same image also runs as a second process, the GitHub secret worker (`tools/g
 of the ServiceAccount `scadbuddy-fleet-rotator`) and the App's key, id and installation id. It serves
 `/healthz` alone. It claims the GitHub rotation targets from core's `…/crud/fleet-rotator/targets`
 routes, gets one credential at a time, sets the Actions secret with `ghsecrets` and records the write.
+It also looks for runs of the targets' workflows that failed on a usage limit, tells core, and
+re-runs their failed jobs once the secret holds a usable credential (#8013).
 The chat server refuses the App's key, since anything on the LAN may call it. Nothing deploys the
 worker yet (#8014).
 

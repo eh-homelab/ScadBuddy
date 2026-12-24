@@ -178,7 +178,8 @@ jobs:
       # The action says only that the run failed, never on what. A usage limit is named here, and
       # only when it is the agent's whole message, so that a person sees it and the fleet's login
       # rotator finds the run by this error (#8013). Inline, not a script of the checkout: the agent
-      # may have edited that.
+      # may have edited that. intake-verify.sh has the same pattern, with its tests: change both
+      # together.
       - name: Report a usage limit
         if: failure() && steps.claude.outputs.execution_file != ''
         env:

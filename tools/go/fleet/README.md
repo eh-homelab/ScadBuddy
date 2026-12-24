@@ -29,7 +29,8 @@ A setting telemetry cannot use (such as a malformed endpoint URL) is logged as
 ## Package `sbfleet`
 
 `sbfleet` imports `fleetchat` and nothing from `tools/go/core`: it reaches core only
-over HTTP (`TestNoCoreImports` checks it; the binary also imports `tools/go/telemetry`).
+over HTTP (`TestNoCoreImports` checks it; the binary also imports `tools/go/telemetry`, and
+`ghrotate` `tools/go/claudecreds`).
 `WrapTransport` wraps the transport of its requests to core (the binary passes
 telemetry's `Transport`); `(*Exchange).WrapTransport` does the same for the exchange.
 
@@ -154,13 +155,15 @@ with 401 calls `f` with the refused credential and is sent once more with the ne
   what the App lost or gained (`ghwebhook`).
 - `NewTargets(coreURL, token, worker)`: the secret worker's side of the GitHub rotation targets
   (`targets.go`; `tools/go/core/README.md`, "Rotation targets"), with the `fleet-rotator`
-  credential: `Claim`, `Credential` (the one answer with a secret), `Record`, `Observed` and
-  `Failed`. A 409 `not-claimed` is `ErrNotClaimed` and a 409 `not-wanted` is `ErrNotWanted`.
+  credential: `Claim`, `Credential` (the one answer with a secret), `Record`, `Observed`,
+  `Failed`, and for the runs of a target's workflows `Limited`, `Reruns` and `RanAgain`. A 409
+  `not-claimed` is `ErrNotClaimed`, a 409 `not-wanted` is `ErrNotWanted` and a 409
+  `not-the-rotators` is `ErrNotTheRotators`.
 - `NewExchange(coreURL, proofFile, proof)`: the `fleet` service credential (another caller's with
   `As(caller)`) from the
   service-token exchange (root `README.md`, "The service-token exchange"). `Token`
   reads the proof file again and posts it to `POST /api/v1/auth/service-token`
-  (`client_id` `fleet`) when it holds no credential, at half-life (7.5 of the 15
+  (`client_id` `fleet`, or the caller given to `As`) when it holds no credential, at half-life (7.5 of the 15
   minutes), and after `Invalidate`, which drops a credential core refused; it exchanges
   again at once, but never under 10 s after the last exchange. A failed exchange is
   tried again after 5 s, doubling to 60 s, and a 429 after its `Retry-After`; meanwhile
@@ -211,6 +214,13 @@ this repository, so fleetd can use it later. `ghrotate` calls it; no HTTP route 
   its last write to find an overwrite. A missing secret is `ErrNotFound`. A token that GitHub
   refuses because the App is not installed on the target, or is suspended, is `ErrNotInstalled`.
 
+- For the runs of the workflows that read a secret (`runs.go`, #8013), each with a token of its own
+  for that one repository: `FailedRuns` (a workflow's newest failed runs, with the last answer's
+  ETag; `actions: read`), `ReadRun` (`actions: read`), `Failures` (the errors that an attempt's
+  failed jobs reported, from their check runs' failure annotations; `actions: read` and `checks:
+  read`) and `Rerun` (`rerun-failed-jobs`; `actions: write`). It never reads a job's log: GitHub
+  answers that with a redirect to a storage host, and a log holds whatever the job printed.
+
 The writer never caches, logs or returns a token or the JWT. It never logs the key, the
 value or the sealed value either. It follows no redirect. Each request to GitHub is a CLIENT span (`Config.WrapTransport`,
 telemetry's `Transport`), but the writer strips `traceparent`, `tracestate` and `baggage`
@@ -242,6 +252,28 @@ A worker that stops between the write and its record leaves the credential pendi
 the next claim writes it again. It never logs a value. The counter `fleet.github.secret.sets` has
 the attribute `outcome` (`set`, `none-usable`, `failed`).
 
+### Runs that failed on a usage limit
+
+For a target that was set and names its `workflows`, each step also does this (`runs.go`, #8013):
+
+1. Before it looks at the secret, it lists each workflow's newest failed runs and reads the errors
+   of each attempt it has not read yet. An error that ends with Claude Code's limit text, alone on
+   its line or after a colon ("You've hit your 5-hour limit · resets 8:20pm (UTC)"), is a limit; its
+   reset is read by `claudecreds.ResetFromText`, else it is `defaultCooldown` after the job. The
+   workflow has to report that text as an error (`::error::`), or the worker sees a plain failure.
+   Attempts older than `lookBack` are left out, and so is a run of a fork's code, which gets no
+   secret and could report any error it likes.
+2. It tells core, which cools the credential that the job read. The target then wants another one,
+   which the same step sets.
+3. After that it asks core which runs to re-run. Core lets each go once, when the target holds a
+   usable credential, and the worker re-runs its failed jobs, unless someone re-ran the run already.
+4. It looks at each re-run until it ended, and tells core what it came to: `passed`, `failed` (for
+   another reason), `limited` (step 2 again), `superseded` or `refused`.
+
+What GitHub refuses here is logged and tried again at the next step; it never stops the secret from
+being set. The counter `fleet.github.runs` has the attribute `event`: `limited`, `rerun`, or a
+re-run's outcome.
+
 ## Package `ghwebhook`
 
 `ghwebhook.New(secret, Options)` is the receiver of the App's webhook deliveries, served
@@ -272,7 +304,8 @@ counter `fleet.github.webhook.installation_events` has the attributes `event` an
 `new_permissions_accepted`, a repository added). The server passes it to core
 (`Registry.Installation`), which marks the account's or the repositories' targets broken, or
 clears that mark. The names go there only, never to the log. GitHub does not send a failed
-delivery again by itself, but a lost target also breaks at the worker's next token.
+delivery again by itself, but a lost target also breaks at the worker's next token. So does a
+target of a repository that the App still lacks after an account's gain cleared its mark.
 
 ## Binary
 

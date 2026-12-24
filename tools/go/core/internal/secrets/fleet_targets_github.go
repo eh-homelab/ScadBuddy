@@ -44,6 +44,9 @@ func TargetWorkerRoutes(pool *pgxpool.Pool, keys *seal.Keys) []crud.Route {
 		{Method: "PUT", Path: "/targets/{id}/credential", Handle: s.recordSet, MaxBody: rotatorBodyMax},
 		{Method: "POST", Path: "/targets/{id}/observed", Handle: s.observeTarget, MaxBody: rotatorBodyMax},
 		{Method: "POST", Path: "/targets/{id}/failed", Handle: s.failTarget, MaxBody: rotatorBodyMax},
+		{Method: "POST", Path: "/targets/{id}/runs", Handle: s.limitedRun, MaxBody: rotatorBodyMax},
+		{Method: "PUT", Path: "/targets/{id}/runs", Handle: s.ranAgain, MaxBody: rotatorBodyMax},
+		{Method: "POST", Path: "/targets/{id}/reruns", Handle: s.rerunRuns, MaxBody: rotatorBodyMax},
 	}
 	for i := range routes {
 		handle := routes[i].Handle
@@ -230,8 +233,8 @@ func (s *Store) recordSet(r *http.Request, p crud.Params) (any, error) {
 		}
 		reason = reasons[0]
 		if _, err := tx.Exec(ctx, `INSERT INTO fleet_target_rotations (id, target_id, from_credential_id,
-			to_credential_id, reason) VALUES ($1, $2, $3, $4, $5)`,
-			newUUID(), id, was.CredentialID, credential, reason); err != nil {
+			to_credential_id, to_epoch, reason) VALUES ($1, $2, $3, $4, $5, $6)`,
+			newUUID(), id, was.CredentialID, credential, epoch, reason); err != nil {
 			return err
 		}
 		if out, err = oneTarget(ctx, tx, id); err != nil {

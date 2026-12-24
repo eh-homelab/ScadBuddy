@@ -147,8 +147,10 @@ type githubTarget struct {
 	OverwrittenAt *crud.Time `json:"overwritten_at"`
 	LastError     *string    `json:"last_error"`
 	LastErrorAt   *crud.Time `json:"last_error_at"`
-	CreatedAt     wire.Time  `json:"created_at"`
-	UpdatedAt     wire.Time  `json:"updated_at"`
+	// LastLimited is the last run of the target's workflows that failed on a usage limit.
+	LastLimited *targetRun `json:"last_limited_run"`
+	CreatedAt   wire.Time  `json:"created_at"`
+	UpdatedAt   wire.Time  `json:"updated_at"`
 }
 
 // String names a target in an audit row, as ghsecrets.Target does.
@@ -178,11 +180,14 @@ const githubQuery = `SELECT t.id::text, t.owner, t.repo, t.name, t.visibility, t
 		t.last_error, t.last_error_at, t.created_at, t.updated_at,
 		c.id, c.name, c.kind, c.last4, c.epoch, c.status,
 		COALESCE(c.status = 'cooling_down' AND c.cooldown_until > now(), false),
-		l.id::text, l.from_credential_id, l.to_credential_id, l.reason, l.rotated_at
+		l.id::text, l.from_credential_id, l.to_credential_id, l.reason, l.rotated_at,
+		n.repo, n.run_id, n.run_attempt, n.credential_id, n.reset_at, n.rerun_at, n.outcome, n.outcome_at, n.created_at
 	FROM fleet_rotation_targets t
 	LEFT JOIN ai_credentials c ON c.id = t.credential_id AND c.scope IN ('fleet', 'both')
 	LEFT JOIN LATERAL (SELECT * FROM fleet_target_rotations r WHERE r.target_id = t.id
-		ORDER BY r.rotated_at DESC, r.id DESC LIMIT 1) l ON true`
+		ORDER BY r.rotated_at DESC, r.id DESC LIMIT 1) l ON true
+	LEFT JOIN LATERAL (SELECT * FROM fleet_target_runs r WHERE r.target_id = t.id
+		ORDER BY r.created_at DESC, r.run_id DESC, r.run_attempt DESC LIMIT 1) n ON true`
 
 func scanGitHub(row pgx.CollectableRow) (target, error) {
 	var (
@@ -194,15 +199,24 @@ func scanGitHub(row pgx.CollectableRow) (target, error) {
 		pending, cooling                        bool
 		cID, cName, cKind, cLast4, status       *string
 		lID, lFrom, lTo, lReason                *string
+		runRepo, runCredential, runOutcome      *string
+		runID                                   *int64
+		runAttempt                              *int
+		runReset, runRerun, runEnded, runMade   *time.Time
 	)
 	err := row.Scan(&o.ID, &g.Owner, &g.Repo, &g.Name, &g.Visibility, &g.SelectedRepositoryIDs,
 		&g.CredentialKind, &workflows, &g.Enabled, &updated, &o.CredentialID, &set,
 		&setEpoch, &pending, &broken, &g.BrokenReason, &over,
 		&g.LastError, &erred, &g.CreatedAt, &g.UpdatedAt,
 		&cID, &cName, &cKind, &cLast4, &epoch, &status, &cooling,
-		&lID, &lFrom, &lTo, &lReason, &last)
+		&lID, &lFrom, &lTo, &lReason, &last,
+		&runRepo, &runID, &runAttempt, &runCredential, &runReset, &runRerun, &runOutcome, &runEnded, &runMade)
 	if err != nil {
 		return o, err
+	}
+	if runID != nil {
+		g.LastLimited = &targetRun{*runRepo, *runID, *runAttempt, *runCredential, crud.TimeOf(runReset),
+			crud.TimeOf(runRerun), runOutcome, crud.TimeOf(runEnded), crud.TimeOf(runMade)}
 	}
 	if err := json.Unmarshal(workflows, &g.Workflows); err != nil {
 		return o, err

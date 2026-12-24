@@ -803,6 +803,23 @@ credential that names a machine is 403 `not-in-cluster`:
   from the worker's own, and the unfinished set goes over it.
 - `POST /targets/{id}/failed` `{worker, error, lost?}` keeps GitHub's last error. With `lost` the App's
   installation does not cover the target, which breaks it.
+- `POST /targets/{id}/runs` `{worker, repo, run_id, run_attempt, started_at, reset_at}` (#8013;
+  `fleet_target_runs.go`, migration `20261224T0445Z_fleet_target_runs.sql`): a run of one of the
+  target's workflows failed on a usage limit. Core records it once per attempt in
+  `fleet_target_runs` and cools the credential that the job read until `reset_at`, for the whole
+  pool: the one that the last rotation before `started_at` set, and only while its row holds the
+  same epoch. The target then wants another one. A job that started before the first set is 409
+  `not-the-rotators`, a repository that none of the target's `workflows` names is 422
+  `unknown-workflow`, and a reset past `cooldownMax` is 422.
+- `POST /targets/{id}/reruns` `{worker}` answers `{rerun, check}`: the attempts to re-run now, and
+  the re-runs with no outcome yet. An attempt is let go once, marked before the answer, when the
+  target holds a usable credential: another one than the job read, or the same after its limit.
+  Attempts older than `runWindow` and from `runAttemptsMax` on are not let go.
+- `PUT /targets/{id}/runs` `{worker, repo, run_id, run_attempt, outcome}` keeps what a re-run came
+  to: `passed`, `failed`, `limited`, `superseded` or `refused`. One that waits for none is 409
+  `not-rerun`.
+
+A target's `github.last_limited_run` is the newest of these.
 
 Caller `fleet` has `GET …/fleet/targets`, every target with credential names only, and `POST
 …/fleet/targets/installation` `{owner, repos, lost}`, what the App's signed webhook said: the App lost
@@ -810,8 +827,10 @@ or gained an account (`repos` null) or some of its repositories. A lost target i
 reveals nothing for it until the App has it again or a person resumes it.
 
 The `ai_audit` actions are `fleet.target-add`, `fleet.target-change`, `fleet.target-resume`,
-`fleet.target-delete`, `fleet.target-reveal`, `fleet.target-set`, `fleet.target-overwritten` and
-`fleet.target-installation`, never with a secret. Tests: `fleet_targets_test.go`.
+`fleet.target-delete`, `fleet.target-reveal`, `fleet.target-set`, `fleet.target-overwritten`,
+`fleet.target-installation`, `fleet.target-limit`, `fleet.target-rerun` and
+`fleet.target-rerun-check`, never with a secret. Tests: `fleet_targets_test.go` and
+`fleet_target_runs_test.go`.
 
 ### A person's fleet logins and machines
 

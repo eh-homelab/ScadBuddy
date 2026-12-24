@@ -4,7 +4,8 @@
 //
 // Core decides what a target needs and which credential it gets. This package carries the value
 // to GitHub, tells core what it wrote, and reads each secret's updated_at so that core finds a
-// write by someone else. It takes no request: nothing outside the process can ask it for a value.
+// write by someone else. It also finds the runs of the target's workflows that failed on a usage
+// limit, and re-runs them once the secret holds a usable credential (runs.go, #8013). It takes no request: nothing outside the process can ask it for a value.
 // It never logs a value, and holds one only while it writes it.
 package ghrotate
 
@@ -48,12 +49,19 @@ type Core interface {
 	Record(ctx context.Context, id string, set sbfleet.Revealed, updatedAt time.Time) (sbfleet.Target, error)
 	Observed(ctx context.Context, id string, updatedAt *time.Time) (sbfleet.Target, error)
 	Failed(ctx context.Context, id, message string, lost bool) (sbfleet.Target, error)
+	Limited(ctx context.Context, id string, a sbfleet.Attempt, startedAt, resetAt time.Time) (sbfleet.Target, error)
+	Reruns(ctx context.Context, id string) (rerun, check []sbfleet.Attempt, err error)
+	RanAgain(ctx context.Context, id string, a sbfleet.Attempt, outcome string) error
 }
 
-// GitHub writes a secret and reads its updated_at (ghsecrets.Writer).
+// GitHub writes a secret and reads its updated_at, and reads and re-runs runs (ghsecrets.Writer).
 type GitHub interface {
 	Set(ctx context.Context, t ghsecrets.Target, value []byte) error
 	UpdatedAt(ctx context.Context, t ghsecrets.Target) (time.Time, error)
+	FailedRuns(ctx context.Context, owner, repo, file, etag string) ([]ghsecrets.Run, string, error)
+	ReadRun(ctx context.Context, owner, repo string, id int64) (ghsecrets.Run, error)
+	Failures(ctx context.Context, r ghsecrets.Run) ([]ghsecrets.Failure, error)
+	Rerun(ctx context.Context, r ghsecrets.Run) error
 }
 
 // Options are the worker's logger, meter and clock, each with a default.
@@ -70,14 +78,18 @@ type Worker struct {
 	log    *slog.Logger
 	now    func() time.Time
 	sets   metric.Int64Counter
+	runs   metric.Int64Counter
 	// retry is when a target is looked at again after a failure or with no usable credential, and
 	// checks when a target that wants nothing has its secret read again, both by its id.
 	retry, checks map[string]time.Time
+	// workflows is what each workflow's last list of failed runs held.
+	workflows map[workflow]*failedRuns
 }
 
 // New returns the worker. It does nothing until Run.
 func New(core Core, github GitHub, o Options) (*Worker, error) {
-	w := &Worker{core: core, github: github, log: o.Logger, now: o.Now, retry: map[string]time.Time{}, checks: map[string]time.Time{}}
+	w := &Worker{core: core, github: github, log: o.Logger, now: o.Now, retry: map[string]time.Time{}, checks: map[string]time.Time{},
+		workflows: map[workflow]*failedRuns{}}
 	if w.log == nil {
 		w.log = slog.Default()
 	}
@@ -92,6 +104,12 @@ func New(core Core, github GitHub, o Options) (*Worker, error) {
 	w.sets, err = mp.Meter(scope).Int64Counter("fleet.github.secret.sets",
 		metric.WithDescription("The rotator's tries to set a GitHub Actions secret, by outcome: set, none-usable or failed."),
 		metric.WithUnit("{try}"))
+	if err != nil {
+		return nil, err
+	}
+	w.runs, err = mp.Meter(scope).Int64Counter("fleet.github.runs",
+		metric.WithDescription("Workflow runs that failed on a usage limit, by event: limited and rerun, and a re-run's outcome."),
+		metric.WithUnit("{run}"))
 	return w, err
 }
 
@@ -126,12 +144,20 @@ func (w *Worker) Step(ctx context.Context) {
 	for _, times := range []map[string]time.Time{w.retry, w.checks} {
 		maps.DeleteFunc(times, func(id string, _ time.Time) bool { return !held[id] })
 	}
+	read := map[workflow]bool{}
 	for _, t := range targets {
 		if ctx.Err() != nil {
 			return
 		}
-		w.target(ctx, t)
+		if t.GitHub.BrokenAt != nil || t.GitHub.OverwrittenAt != nil {
+			continue
+		}
+		for _, r := range t.GitHub.Workflows {
+			read[workflow{t.ID, t.GitHub.Owner, r.Repo, r.File}] = true
+		}
+		w.rerun(ctx, w.target(ctx, w.limits(ctx, t)))
 	}
+	maps.DeleteFunc(w.workflows, func(f workflow, _ *failedRuns) bool { return !read[f] })
 }
 
 // secret is t as ghsecrets names it.
@@ -146,31 +172,32 @@ func secret(t sbfleet.Target) ghsecrets.Target {
 	return out
 }
 
-func (w *Worker) target(ctx context.Context, t sbfleet.Target) {
+// target sets the target's secret when it wants a credential, and else checks it. It answers the
+// target as core then sees it.
+func (w *Worker) target(ctx context.Context, t sbfleet.Target) sbfleet.Target {
 	now := w.now()
-	if t.GitHub.BrokenAt != nil || t.GitHub.OverwrittenAt != nil {
-		return
-	}
 	if now.Before(w.retry[t.ID]) {
-		return
+		return t
 	}
 	if t.GitHub.Wants == nil {
 		if t.CredentialID != nil && !now.Before(w.checks[t.ID]) {
-			if _, ok := w.check(ctx, t); ok {
+			seen, ok := w.check(ctx, t)
+			if ok {
 				w.checks[t.ID] = now.Add(checkEvery)
 			}
+			return seen
 		}
-		return
+		return t
 	}
 	// Read the secret just before its write, so that a value someone else set since the last
 	// check is not replaced. A first or an unfinished set has nothing to compare (core says so).
 	if t.CredentialID != nil {
 		seen, ok := w.check(ctx, t)
 		if !ok || seen.GitHub.Wants == nil {
-			return
+			return seen
 		}
 	}
-	w.set(ctx, t)
+	return w.set(ctx, t)
 }
 
 // check tells core the secret's updated_at, and answers the target as core then sees it.
@@ -196,15 +223,16 @@ func (w *Worker) check(ctx context.Context, t sbfleet.Target) (sbfleet.Target, b
 	return out, true
 }
 
-// set asks core for the target's credential, writes it to GitHub and records the write.
-func (w *Worker) set(ctx context.Context, t sbfleet.Target) {
+// set asks core for the target's credential, writes it to GitHub and records the write. It answers
+// the target as core then sees it.
+func (w *Worker) set(ctx context.Context, t sbfleet.Target) sbfleet.Target {
 	got, err := w.core.Credential(ctx, t.ID)
 	if errors.Is(err, sbfleet.ErrNotWanted) {
-		return
+		return t
 	}
 	if err != nil {
 		w.refused(ctx, t, err)
-		return
+		return t
 	}
 	if got.Credential == nil {
 		wait := noneMax
@@ -215,30 +243,32 @@ func (w *Worker) set(ctx context.Context, t sbfleet.Target) {
 		w.count(ctx, "none-usable")
 		w.log.WarnContext(ctx, "github targets: no usable credential", "target", t.ID, "secret", secret(t).String(),
 			"wants", *t.GitHub.Wants, "retry_in", wait)
-		return
+		return t
 	}
 	if err := w.github.Set(ctx, secret(t), []byte(got.Secret)); err != nil {
 		w.count(ctx, "failed")
 		w.failed(ctx, t, "set the secret", err)
-		return
+		return t
 	}
 	// GitHub's own time of the write: any other time later on is someone else's write.
 	at, err := w.github.UpdatedAt(ctx, secret(t))
 	if err != nil {
 		w.count(ctx, "failed")
 		w.failed(ctx, t, "read the secret after its write", err)
-		return
+		return t
 	}
-	if _, err := w.core.Record(ctx, t.ID, got, at); err != nil {
+	out, err := w.core.Record(ctx, t.ID, got, at)
+	if err != nil {
 		// Core still holds the credential as pending, so the next claim writes it again.
 		w.count(ctx, "failed")
 		w.refused(ctx, t, err)
-		return
+		return t
 	}
 	w.count(ctx, "set")
 	w.checks[t.ID] = w.now().Add(checkEvery)
 	w.log.InfoContext(ctx, "github targets: secret set", "target", t.ID, "secret", secret(t).String(),
 		"credential", got.Credential.ID, "reason", got.Reason)
+	return out
 }
 
 func (w *Worker) count(ctx context.Context, outcome string) {

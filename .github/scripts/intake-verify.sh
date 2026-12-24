@@ -31,7 +31,8 @@ if [ -n "${EXECUTION_FILE:-}" ] && [ -s "${EXECUTION_FILE}" ]; then
     echo "is_error=${is_error} permission_denials=${denials}"
     # A usage limit is the one reason of the agent's that is named here, and only when it is the
     # whole message: anything else it said may quote the issue. The fleet's login rotator finds a
-    # limited run by this error (#8013).
+    # limited run by this error (#8013). claude.yml's "Report a usage limit" has the same pattern:
+    # change both together.
     limit="$(printf '%s' "$result" | jq -r 'select(.is_error == true) | .result // "" | strings
       | select(test("^You[\u0027\u2019]ve hit your [A-Za-z0-9 -]{0,30}limit( [^ ] resets [A-Za-z0-9,:/_+ -]{1,40}[(][A-Za-z0-9/_+-]{1,40}[)])?$"))')"
   else

@@ -609,6 +609,14 @@ the workflows that read it move to the next account as the machines do.
 - **(call)** The worker (#8194) is a process of its own of the fleet image, never the chat server's:
   anything on the LAN may call the chat server, while the worker holds the App's key and gets
   credentials. It takes no request but `/healthz` (`tools/go/fleet/README.md`, "The secret worker").
+- **A limit in a run (#8013).** The worker lists the failed runs of each target's workflows every two
+  minutes. **(call)** It reads the errors that the failed jobs reported (their check runs'
+  annotations), not their logs: a log comes from another host, and holds whatever a pull request put
+  in it. A run of a fork's code is left out. Core cools the credential that the job read, for the
+  whole pool, and the target moves as it does for any credential that cools down.
+- **Continue and check.** Core lets each failed attempt be re-run once, when the target holds a usable
+  credential, and keeps what the re-run came to. A re-run that meets a new limit is a failed attempt of
+  its own, so the next credential is set and it is re-run again, up to a last attempt.
 - The routes are in `tools/go/core/README.md`, "Rotation targets".
 
 ## 7. Deploying
