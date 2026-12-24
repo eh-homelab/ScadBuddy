@@ -1276,6 +1276,12 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, fleet.ContinueRoutes(pool)...)
 			// The fleet chat server reads the rotations (#8693): no secret column, service only.
 			router.Add(fleet.Caller, secrets.RotationReads(pool)...)
+			// The rotation targets (#8011): each rotator caller reads its own, the in-cluster worker
+			// (a service credential with no machine, never a token) sets the GitHub ones, and the
+			// chat server reads every one with no secret.
+			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, secrets.TargetReads(pool)...)
+			router.Add(fleet.RotatorCaller, secrets.TargetWorkerRoutes(pool, keys)...)
+			router.Add(fleet.Caller, secrets.FleetTargetRoutes(pool)...)
 			// fleetd reads and acknowledges its machine's rescan (#9297).
 			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, fleet.RescanRoutes(pool)...)
 			// fleetd lists, claims and reports a person's tmux commands, and records the Remote
@@ -1301,6 +1307,7 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			// spawns or sends to a machine's tmux session (#9413), or opens a live terminal on it
 			// (#11247).
 			personRoutes := append(secrets.FleetLoginRoutes(pool, keys), secrets.ForgetMachineRoutes(pool)...)
+			personRoutes = append(personRoutes, secrets.TargetPublic(pool)...)
 			personRoutes = append(personRoutes, fleet.TmuxPublic(pool)...)
 			personRoutes = append(personRoutes, terms.Public()...)
 			// A person opens a recorded shell on a machine, and fleetd's recorder sends its

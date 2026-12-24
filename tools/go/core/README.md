@@ -739,6 +739,79 @@ rotation has it); `machine_id` narrows it to one machine. Every other caller get
 rotator's token and credentials too), and a person's `read` or `write` token 401
 `no_credential`.
 
+### Rotation targets
+
+A rotation target is a place a Claude credential is set (#8011, spec §6.9;
+`internal/secrets/fleet_targets.go` and `fleet_targets_github.go`, migration
+`20261224T0337Z_fleet_rotation_targets.sql`). It is one of two kinds:
+
+- `machine_login`: a machine's config dir. It has no row of its own: core reads it from the dir's
+  live lease or live shared use and from the dir's last `fleet_rotations` row, so there is no second
+  copy to go stale. A dir that holds no fleet login is no target.
+- `github_secret`: a GitHub Actions secret, a row of `fleet_rotation_targets`: `owner`, `repo` (null
+  for an organisation secret), `name`, and for an organisation secret `visibility` (`all`, `private`
+  or `selected` with `selected_repository_ids`). `credential_kind` is `claude_oauth_token` or, when
+  the target says so, `anthropic_api_key`, and `workflows` lists the `{repo, file}` that read it.
+
+A target reads as `{id, kind, machine, config_dir, github, credential_id, credential, set_at,
+last_rotation}`: the credential by id, name, kind and last 4 characters, never a secret. A token
+takes no lease, so one credential can be set in several targets.
+
+A person keeps the `github_secret` targets, under `/api/v1/fleet/rotation-targets` (class `person`,
+in every `SCADBUDDY_AUTH_MODE`). Unlike the area's other person routes, these do not set
+`auth.Route.PersonAlso`, so `person_routes_also_allow` opens them to no one else: a target sends a
+pool credential to a repository's workflows.
+
+- `GET`: every target, of both kinds.
+- `POST` (201) `{owner, repo?, name, visibility?, selected_repository_ids?, credential_kind?,
+  workflows?, enabled?}`. A new target is off unless the body turns it on; off, core reveals nothing
+  for it. The same secret twice, compared without case as GitHub does, is 409 `target-exists`; past
+  `targetsMax` it is 409 `target-cap`.
+- `PUT /{id}` replaces the settings, never the owner, the repository or the name. A changed
+  visibility or selection has the secret set again, since GitHub takes them only with a write.
+- `POST /{id}/resume` lets the rotator write a stopped target again (broken or overwritten, below).
+- `DELETE /{id}` (204) forgets the target. The secret at GitHub stays.
+
+Caller `fleet-rotator` reads `GET …/fleet-rotator/targets`: a machine's token or proof gets that
+machine's `machine_login` targets, and a credential that names no machine, the in-cluster worker's,
+gets the `github_secret` ones. Only that worker sets a secret. Its routes take no `fleet` token, and a
+credential that names a machine is 403 `not-in-cluster`:
+
+- `POST /targets/claims` `{worker}` claims every enabled target that no other worker holds and answers
+  them. `worker` is a random id of the process. A claim ends `targetClaim` after the worker's last call
+  on the target; without it each route below is 409 `not-claimed`. So two replicas never write one
+  secret at once.
+- `POST /targets/{id}/credential` `{worker}` is the one answer with a secret: `{credential, epoch,
+  reason, secret, recovers_at}`. Core, not the worker, decides that a target moves: `github.wants` says
+  why (`first-set`, `unfinished-set`, `credential-cooling-down`, `credential-disabled`,
+  `credential-gone`, `credential-kind-changed`, or `set-again` when the credential's row, its
+  visibility or a resume asks for the same one anew), and a target that wants nothing is 409
+  `not-wanted`. It picks the first usable credential by priority: of the target's kind, scope `fleet`
+  or `both`, not disabled, not cooling down, sealed under the current KEK. With none, it answers no
+  credential and `recovers_at`, and the target keeps what it holds.
+- `PUT /targets/{id}/credential` `{worker, credential_id, epoch, secret_updated_at}` records the write,
+  with the `updated_at` GitHub then gives the secret, and adds a `fleet_target_rotations` row. Until
+  then the credential is the target's pending one: a worker that stopped after its write leaves the
+  target wanting `unfinished-set`, and the next one writes it again. Any other credential or epoch is
+  409 `not-pending`.
+- `POST /targets/{id}/observed` `{worker, secret_updated_at}` (null when the secret is gone): GitHub
+  sends no event for a secret's change, so a time other than the recorded one means that someone else
+  wrote or deleted it. The target is then overwritten and core reveals nothing for it, so the rotator
+  never replaces a person's secret, until a person resumes it.
+- `POST /targets/{id}/failed` `{worker, error, lost?}` keeps GitHub's last error. With `lost` the App's
+  installation does not cover the target, which breaks it.
+
+Caller `fleet` has `GET …/fleet/targets`, every target with credential names only, and `POST
+…/fleet/targets/installation` `{owner, repos, lost}`, what the App's signed webhook said: the App lost
+or gained an account (`repos` null) or some of its repositories. A lost target is broken, and core
+reveals nothing for it until the App has it again or a person resumes it.
+
+The `ai_audit` actions are `fleet.target-add`, `fleet.target-change`, `fleet.target-resume`,
+`fleet.target-delete`, `fleet.target-reveal`, `fleet.target-set`, `fleet.target-overwritten` and
+`fleet.target-installation`, never with a secret. Tests: `fleet_targets_test.go`.
+
+### A person's fleet logins and machines
+
 The area also serves a person's route, `POST /api/v1/fleet/logins` (class `person`), that adds a
 fleet login with the store's `agent=False` path (#8009 refuses the agent's caller every fleet
 row): the agent's credential body (`kind`, `secret`, `name`, `scope`, `email`, `base_url`), a
