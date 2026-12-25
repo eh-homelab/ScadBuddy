@@ -245,5 +245,44 @@ func TestASentPasteLeavesTheQueue(t *testing.T) {
 	if len(u.queue) != 0 {
 		t.Fatalf("queue %v", u.queue)
 	}
+	u.flush()
+	same(t, queued(state))
+}
+
+// A file that core would not take leaves the queue, and is not told as gone: it is still there.
+func TestAFileThatGrewTooLargeIsNotToldAsGone(t *testing.T) {
+	buf := logs(t)
+	u := restarted(newCore(), t.TempDir(), nil)
+	at := time.Unix(1_800_000_000, 0)
+	u.now = func() time.Time { return at }
+	f := file(t, t.TempDir(), "uploads/a.bin", "a", true, 0)
+	u.enqueue([]discover.File{f})
+	at = at.Add(time.Hour)
+	u.fullAt, f.Size = at, discover.DefaultFileMax+1
+	u.enqueue([]discover.File{f})
+	if len(u.queue) != 0 || strings.Contains(buf.String(), "were gone") {
+		t.Fatalf("queue %v, logs %q", u.queue, buf)
+	}
+}
+
+// A pass writes the queue at most once a flushEvery, and what is left at its end.
+func TestAPassWritesTheQueueInBatches(t *testing.T) {
+	logs(t)
+	state := t.TempDir()
+	u := restarted(newCore(), state, nil)
+	at := time.Unix(1_800_000_000, 0)
+	u.now = func() time.Time { return at }
+	dir := t.TempDir()
+	a, b := file(t, dir, "uploads/a.txt", "a", true, 0), file(t, dir, "uploads/b.txt", "b", true, 0)
+	u.enqueue([]discover.File{a, b})
+	u.markDone(key(a.SessionID, a.Path), stampOfFile(a))
+	if len(u.changed) != 1 || len(u.queue) != 1 {
+		t.Fatalf("changed %v, queue %v", u.changed, u.queue)
+	}
+	at = at.Add(flushEvery)
+	u.markDone(key(b.SessionID, b.Path), stampOfFile(b))
+	if len(u.changed) != 0 {
+		t.Fatalf("changed %v", u.changed)
+	}
 	same(t, queued(state))
 }

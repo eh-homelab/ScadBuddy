@@ -266,7 +266,7 @@ the setting reads as on again.
 fleetd sends each file that core does not hold without being asked. `uploads-queue.db` in
 `--state-dir`, a SQLite database in WAL mode, holds what waits: each such file that a scan listed, by session
 and path (a paste by its path alone), with when it was first queued (`internal/upload/queue.go`, `store.go`, #11763, #11769). fleetd writes a
-row when it changes. It fills the queue with no answer from core, so it
+row when it changes, and during a pass at most once a second (`flushEvery`). It fills the queue with no answer from core, so it
 is there while core is down and while the setting is off. Before core's states are read, a file whose
 size, mtime and inode are those `uploads-done.json` keeps counts as sent.
 

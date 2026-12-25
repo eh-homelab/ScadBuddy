@@ -25,6 +25,10 @@ import (
 // costs a read of its own.
 const resumeSessions = 50
 
+// flushEvery is the least time between two writes of what a pass sent: one for each file of a backfill
+// would be tens of thousands. The pass's end writes the rest.
+const flushEvery = time.Second
+
 // openQueue reads the queue an earlier run left. One that is damaged is removed, and the scans fill
 // a new one; one that does not open is kept in memory only.
 func (u *Uploader) openQueue() {
@@ -109,6 +113,7 @@ func (u *Uploader) flush() bool {
 		return false
 	}
 	clear(u.changed)
+	u.flushed = u.now()
 	return true
 }
 
@@ -174,11 +179,12 @@ func (u *Uploader) enqueue(files []discover.File) {
 	}
 	here := make(map[string]bool, len(files))
 	for _, f := range files {
-		if f.Size == 0 || !f.Transcript && f.Size > discover.DefaultFileMax {
-			continue // nothing that core would take
-		}
 		k := queueKey(f.SessionID, f.Path)
 		here[k] = true
+		if f.Size == 0 || !f.Transcript && f.Size > discover.DefaultFileMax {
+			u.unqueue(k) // nothing that core would take
+			continue
+		}
 		_, queued := u.queue[k]
 		held := f
 		held.SessionID = u.holder(f)

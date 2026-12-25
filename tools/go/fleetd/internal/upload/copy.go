@@ -217,7 +217,8 @@ func (u *Uploader) fromCopy(f discover.File) ([]byte, stamp, bool) {
 	}
 	body, err := u.store.body(k)
 	if err != nil || int64(len(body)) != c.Size {
-		slog.Warn("fleetd: reading a copy in the queue failed", "session", f.SessionID, "path", f.Path, "err", err)
+		slog.Warn("fleetd: reading a copy in the queue failed", "session", f.SessionID, "path", f.Path,
+			"size", len(body), "expected", c.Size, "err", err)
 		switch {
 		case damaged(err):
 			u.remake(err)

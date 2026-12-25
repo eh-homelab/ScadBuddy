@@ -223,6 +223,8 @@ type Uploader struct {
 	saved map[string]doneEntry
 	// queue is the queued files (queue.go), and copies those with a copy, copied bytes together
 	// (copy.go), as store has them but for the keys in changed. A nil store keeps them in memory only.
+	// flushed is when the queue was last written.
+	flushed time.Time
 	// storeFailed and copiesFull are whether that was logged; opened is when this run read the queue,
 	// and resumed whether resume had its turn.
 	store                            *store
@@ -397,6 +399,7 @@ func (u *Uploader) Run(ctx context.Context, scans <-chan discover.Result) {
 // answers ErrUploadsOff at once. A refusal of the credential (see credential) ends the pass
 // and is its error, for a live file or an ended one.
 func (u *Uploader) Pass(ctx context.Context, files []discover.File) error {
+	defer u.flush()
 	u.enqueue(files)
 	if !u.loaded {
 		if err := u.resume(ctx, files); err != nil {
@@ -795,7 +798,9 @@ func (u *Uploader) prune(files []discover.File) {
 func (u *Uploader) markDone(k string, st stamp) {
 	session, path, _ := strings.Cut(k, "\x00")
 	u.unqueue(queueKey(session, path))
-	u.flush()
+	if u.now().Sub(u.flushed) >= flushEvery {
+		u.flush()
+	}
 	if d, ok := u.done[k]; !ok || d != st {
 		u.done[k] = st
 		u.dirty = true

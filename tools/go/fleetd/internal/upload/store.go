@@ -32,7 +32,7 @@ const (
 	storeTables  = `BEGIN IMMEDIATE;
 CREATE TABLE files (session TEXT, path TEXT, since INTEGER NOT NULL, PRIMARY KEY (session, path)) WITHOUT ROWID;
 CREATE TABLE copies (session TEXT, path TEXT, file TEXT NOT NULL, body BLOB NOT NULL, PRIMARY KEY (session, path));
-PRAGMA user_version=1;
+PRAGMA user_version=%d;
 COMMIT;`
 )
 
@@ -83,7 +83,7 @@ func openStore(path string) (_ *store, err error) {
 	switch version {
 	case storeVersion:
 	case 0:
-		if err := db.Exec(storeTables); err != nil {
+		if err := db.Exec(fmt.Sprintf(storeTables, storeVersion)); err != nil {
 			return nil, err
 		}
 	default:
