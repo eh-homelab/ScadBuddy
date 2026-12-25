@@ -144,7 +144,7 @@ Summary**, which needs every job except `lfs-fixtures` and `dispatch-review`
 | profile-fetch | `profile-fetch-image` (`:2112`) | the profile-fetch site tests in the `test` stage | [`backend/CLAUDE.md`](../../backend/CLAUDE.md) |
 | image | `camera-image` (after `67d7ff6`, #7328) | builds the `camera-relay`, `camera-recorder` and `camera-edge` targets, checks MediaMTX, `curl`, `TZ`, the refusals and the relay's and the edge's read users | [`docs/features/printer-cameras.md`](../features/printer-cameras.md) |
 | freshness | `freshness` (`:2255`), `go-client` (`:2642`) | the generated API files ([data.md](data.md#generated-api-files)) and the Go client | root `CLAUDE.md` "Generated API files" |
-| review | `dispatch-review` (`:2837`) | dispatches `claude-code-review.yml`, which posts the `claude-review` status | root `CLAUDE.md` "PR conventions" |
+| review | `dispatch-review` (`:2837`) | dispatches `claude-review.yml` ([ci-kit](https://github.com/WonderForgeLabs/ci-kit)), which posts the `claude-review` status | root `CLAUDE.md` "PR conventions" |
 
 Outside `ci.yml`:
 

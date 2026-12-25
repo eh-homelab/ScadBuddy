@@ -197,7 +197,7 @@ jobs:
       # GITHUB_TOKEN's issue-comment write is capped by org policy here: a
       # POST to the issues/comments API 403s with "Resource not accessible by
       # integration" even when the job's permissions banner shows
-      # `issues: write` (#484, and the reason claude-code-review.yml's gate
+      # `issues: write` (#484, and the reason claude-review.yml's gate
       # job mints one too). That — not forge's organization Projects: write,
       # which this port has no use for — is what the App token is for.
       #
