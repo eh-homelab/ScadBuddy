@@ -376,7 +376,8 @@ to a working one. a lease should be optional"):
   with their media type.
 - Uploads are off by default (owner, 2026-11-28: "default to off. have it read the setting on
   startup"). The setting `fleet_session_files_upload` (Settings → Administration) turns them on.
-  fleetd reads `session_files_upload` at start (`GET …/fleet-rotator/settings`); core also
+  fleetd reads `session_files_upload` at start, and every minute while uploads are off (#11763)
+  (`GET …/fleet-rotator/settings`); core also
   refuses uploads while it is off (409 `uploads-off`, read on every upload and commit), so
   turning it off stops them at once. Core keeps each transcript's uploaded offset and each chunk's SHA-256 and length,
   checks each commit against them, and takes a chunk once per (file, generation, offset). A
