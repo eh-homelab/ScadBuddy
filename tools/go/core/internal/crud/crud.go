@@ -355,7 +355,8 @@ func (rt *Router) refusal(route *mounted, r *http.Request) (*auth.Service, *http
 }
 
 // ProblemOf is the answer to a handler's error, for a public route that shares the CRUD
-// routes' mapping and logging: a database out of reach is a 503, anything else a logged 500.
+// routes' mapping and logging: a client that left is a 499, a database out of reach a 503,
+// anything else a logged 500.
 func ProblemOf(r *http.Request, err error) *httpx.Problem { return problemOf(r, err) }
 
 // problemOf is the answer to a handler's error.
@@ -370,6 +371,10 @@ func problemOf(r *http.Request, err error) *httpx.Problem {
 			Status: http.StatusRequestEntityTooLarge,
 			Detail: fmt.Sprintf("a body is at most %d bytes", tooLarge.Limit),
 		}
+	case errors.Is(err, context.Canceled) && errors.Is(r.Context().Err(), context.Canceled):
+		// The client left: nobody reads this answer, and core did not fail.
+		slog.InfoContext(r.Context(), "the client left", "path", r.URL.Path)
+		return &httpx.Problem{Status: 499, Detail: "The client closed the request."}
 	case databasePasses(err):
 		slog.WarnContext(r.Context(), "database unavailable", "path", r.URL.Path)
 		return httpx.WithReason(http.StatusServiceUnavailable,
