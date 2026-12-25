@@ -389,6 +389,10 @@ func NewSession(ctx context.Context, r Runner, name, dir string, env []string, c
 	return nil
 }
 
+// StartDir is dir as the value of tmux's -c, which expands formats: a folder's name that holds #(…)
+// would run a command.
+func StartDir(dir string) string { return strings.ReplaceAll(dir, "#", "##") }
+
 // OpenShell starts a detached tmux session name in dir on the default tmux server, with env
 // (KEY=VALUE) set in it and nothing typed into its shell.
 func OpenShell(ctx context.Context, r Runner, name, dir string, env []string) error {
@@ -400,7 +404,7 @@ func OpenShell(ctx context.Context, r Runner, name, dir string, env []string) er
 	} else if errors.Is(err, ErrNoTmux) {
 		return err
 	}
-	args := []string{"new-session", "-d", "-s", name, "-c", dir}
+	args := []string{"new-session", "-d", "-s", name, "-c", StartDir(dir)}
 	for _, kv := range env {
 		args = append(args, "-e", kv)
 	}
