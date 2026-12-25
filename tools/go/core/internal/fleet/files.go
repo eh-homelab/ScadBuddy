@@ -208,6 +208,7 @@ func (f *Files) Public() []auth.Public {
 	}
 	return []auth.Public{
 		read("GET /api/v1/fleet/sessions", crud.Serve(f.sessions, 0)),
+		read("GET /api/v1/fleet/transcripts/search", crud.Serve(f.search, 0)),
 		read("GET /api/v1/fleet/sessions/{session_id}/files/urls", crud.Serve(f.urls, 0)),
 		read("GET /api/v1/fleet/sessions/{session_id}/files/content", http.HandlerFunc(f.content)),
 		read("GET /api/v1/fleet/sessions/{session_id}/events", crud.Serve(f.events, 0)),
@@ -222,6 +223,8 @@ func (f *Files) Public() []auth.Public {
 		person("POST", "/api/v1/fleet/machines/{machine_id}/sessions/{session_id}/refresh", f.refresh),
 		person("GET", "/api/v1/fleet/ended-sessions", f.ended),
 		person("GET", "/api/v1/fleet/uploads", f.uploads),
+		person("GET", "/api/v1/fleet/search-readers", f.searchReaders),
+		person("PUT", "/api/v1/fleet/search-readers", f.setSearchReader),
 		person("GET", "/api/v1/fleet/transcript-grants", f.grants),
 		person("PUT", "/api/v1/fleet/transcript-grants/{caller}", f.grant),
 		person("DELETE", "/api/v1/fleet/transcript-grants/{caller}", f.revoke),

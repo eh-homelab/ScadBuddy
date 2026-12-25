@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	// AssistantCaller is the service that asks for a start.
+	// AssistantCaller is the agent service, which asks for a start and searches for its principals.
 	AssistantCaller = "agent"
 	// startTTL is how long a person has to approve a start.
 	startTTL = 10 * time.Minute
