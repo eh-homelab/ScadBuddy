@@ -598,9 +598,10 @@ with its tools.
 (#11615), are raised by the Postgres trigger function `scadbuddy_row_event` in the writer's
 transaction. `action` is `created`, `updated`, `archived`, `restored` or `deleted`, and `match`
 may name the ones its kind lists (`matchable`). `changed` names an update's columns, or the part
-of the customer that changed (`contacts`, `addresses`), never a value. A `status` fact holds the
-status the row just got, and is null when it kept its own. A payload with `visitor: true` was
-written by a storefront visitor's request and fires no trigger.
+of the thing that changed (a customer's `contacts`, an offer's `prices`), never a value. A part's
+event names its owner's subjects too, so a trigger narrowed to a supplier fires on a new price.
+A `status` fact holds the status the row just got, and is null when it kept its own. A payload
+with `visitor: true` was written by a storefront visitor's request and fires no trigger.
 
 **An order's history (#11615).** `order.event` (facts `order_id`, `event_id`, `event_kind`,
 `item_id`; subjects `order`, `order_item`) is raised for each line of an order's history
