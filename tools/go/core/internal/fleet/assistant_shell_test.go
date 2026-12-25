@@ -62,6 +62,23 @@ func TestTheOutputHidesACredentialAroundWhatATerminalDoesNotShow(t *testing.T) {
 	}
 }
 
+// A lone or an unfinished escape takes the first letter after it.
+func TestTheOutputHidesACredentialWhoseStartAnEscapeTook(t *testing.T) {
+	body := strings.Repeat("aB3", 12)
+	for _, escape := range []string{"\x1b", "\x1b ", "\x1b[", "\x1b[31", "\x1b[1;", "\x1b\x1b[0m\x1b"} {
+		for _, secret := range []string{"ghp_" + body, "sk-ant-" + body, "token=" + body, "password: " + body, "Bearer " + body,
+			"AKIA" + strings.Repeat("aB3"[1:2]+"3", 8), "-----BEGIN PRIVATE KEY-----\n" + body + "\n-----END PRIVATE KEY-----"} {
+			for _, split := range []string{"", "\x1b[0m"} {
+				half := len(secret) - 6
+				got, _, _ := outputOf(castOf("id "+escape+secret[:half]+split+secret[half:]+" end\n"), false, false)
+				if strings.Contains(got, "B3") || !strings.HasSuffix(got, " end\n") {
+					t.Errorf("%q before %.12q: %q", escape, secret, got)
+				}
+			}
+		}
+	}
+}
+
 func TestTheOutputOfARunningCommandEndsWithALine(t *testing.T) {
 	if got, _, _ := outputOf(castOf("done\nghp_abc"), false, true); got != "done\n" {
 		t.Errorf("%q", got)

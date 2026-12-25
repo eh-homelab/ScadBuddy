@@ -248,6 +248,10 @@ var keyEnd = regexp.MustCompile(`-----END [A-Z ]*PRIVATE KEY-----`)
 // escapes are a terminal's control sequences: CSI, OSC and the other strings, and the short ones.
 var escapes = regexp.MustCompile(`\x1b(?:\[[0-?]*[ -/]*[@-~]|[\]PX^_][^\x07\x1b]*(?:\x07|\x1b\\)?|[ -/]*[0-~])`)
 
+// escapeEnd is what a control sequence ends with that could be the text's own: a program that writes a
+// lone escape, or cuts one short, loses the text's next letters to it.
+var escapeEnd = regexp.MustCompile(`^\x1b(?:\[[0-?]*)?([ -/]*[@-~])$`)
+
 // outputOf is what an asciicast's "o" events wrote, without the terminal's control sequences and with
 // its credentials redacted by their shape: the last outputMax characters. A credential can stand around
 // what was taken out, so credshape.RedactBroken gets the places. tail says that raw starts inside the
@@ -283,10 +287,10 @@ func outputOf(raw []byte, tail, running bool) (text string, cut, withheld bool) 
 	if tail {
 		if end := keyEnd.FindStringIndex(text); end != nil && !strings.Contains(text[:end[0]], "-----BEGIN") {
 			text = text[end[1]:]
-			n, _ := slices.BinarySearch(breaks, end[1])
+			n, _ := slices.BinarySearchFunc(breaks, end[1], func(b credshape.Break, at int) int { return b.At - at })
 			breaks = breaks[n:]
 			for i := range breaks {
-				breaks[i] -= end[1]
+				breaks[i].At -= end[1]
 			}
 		}
 	}
@@ -299,15 +303,15 @@ func outputOf(raw []byte, tail, running bool) (text string, cut, withheld bool) 
 }
 
 // plain is text without the terminal's control sequences and the control characters but a new line and
-// a tab, and the offsets in it where one stood, each once.
-func plain(text string) (string, []int) {
+// a tab, and the places in it where one stood, each once.
+func plain(text string) (string, []credshape.Break) {
 	var (
 		b      strings.Builder
-		breaks []int
+		breaks []credshape.Break
 	)
 	gone := func() {
-		if len(breaks) == 0 || breaks[len(breaks)-1] < b.Len() {
-			breaks = append(breaks, b.Len())
+		if len(breaks) == 0 || breaks[len(breaks)-1].At < b.Len() {
+			breaks = append(breaks, credshape.Break{At: b.Len()})
 		}
 	}
 	keep := func(s string) {
@@ -323,6 +327,13 @@ func plain(text string) (string, []int) {
 	for _, loc := range escapes.FindAllStringIndex(text, -1) {
 		keep(text[last:loc[0]])
 		gone()
+		if end := escapeEnd.FindStringSubmatch(text[loc[0]:loc[1]]); end != nil {
+			at := &breaks[len(breaks)-1]
+			at.Took = append(at.Took, end[1][len(end[1])-1:])
+			if dash := strings.IndexByte(end[1], '-'); dash >= 0 {
+				at.Took = append(at.Took, end[1][dash:]) // a key block's start
+			}
+		}
 		last = loc[1]
 	}
 	keep(text[last:])
