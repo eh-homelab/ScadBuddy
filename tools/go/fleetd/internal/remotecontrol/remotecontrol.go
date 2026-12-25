@@ -472,6 +472,21 @@ type proc struct {
 	cwd   string
 }
 
+// Server is a running `claude remote-control` and the folder it runs in.
+type Server struct {
+	PID int
+	Dir string
+}
+
+// Servers are the running Remote Control servers, whoever started them.
+func Servers(procRoot string) []Server {
+	out := []Server{}
+	for _, p := range readServers(procRoot) {
+		out = append(out, Server{PID: p.pid, Dir: p.cwd})
+	}
+	return out
+}
+
 // readServers are the running Remote Control servers.
 func readServers(procRoot string) []proc {
 	var out []proc

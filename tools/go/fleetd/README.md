@@ -841,6 +841,16 @@ folders a person listed for this machine (`remote_folders`). fleetd keeps one `c
 opened, so a restart of fleetd changes nothing. While it does not read, fleetd starts and stops none. All
 servers use the first `--config-dir`.
 
+**After a reboot.** (#11817, spec §5g, `internal/afterboot`.) Each scan writes the running sessions to
+`sessions-running.json` in `--state-dir`, with the kernel's boot id, their folder and the options to give them
+again. When fleetd starts under another boot id, it opens those sessions in tmux, at most three on their way at
+a time, once core says that `fleet_tmux_spawn` is on (`reopen_sessions` in the rescan read): `claude --resume
+<id>` with those options, `claude attach <job>` for a background session, and `--remote-control` for a session
+of a Remote Control server in a folder that is not listed. The sessions of a listed folder are left to its server.
+A session that ended within three minutes before the reboot counts as running. The journal names each session
+that was opened, and each one that was not, with why. fleetd must have run before the reboot, and must start at
+boot: enable the unit and lingering ("Build and install").
+
 **Live terminals.** (#11247, spec `docs/superpowers/specs/2026-12-21-fleet-live-terminal-design.md`
 §7.) While core's setting `fleet_tmux_terminal` allows it, a person can type into a session's
 tmux window from the session page (core's README). fleetd holds one WebSocket to core for this,
@@ -926,6 +936,9 @@ In each config dir where fleetd holds a lease (never with `--no-rotate`):
 `.credentials.json`'s `claudeAiOauth` (the other keys keep their bytes), Claude Code's
 three lock directories while it writes, and `oauthAccount` and `approvedAccountMoves` in
 `.claude.json`.
+
+`sessions-running.json` (0600) in `--state-dir`: the sessions to open again after a reboot ("After a reboot"). It
+holds ids, folders and options, and no text of a conversation.
 
 `uploads-queue.db`, with SQLite's `-wal` and `-shm` beside it (0600), in `--state-dir`: the files that core
 does not hold yet, and copies of small tmp files from when core could not take them ("The queue"). Without

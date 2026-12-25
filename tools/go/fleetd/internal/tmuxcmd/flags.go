@@ -45,7 +45,7 @@ var launchFlags = map[string]launchFlag{
 
 	"--dangerously-skip-permissions":       {},
 	"--allow-dangerously-skip-permissions": {},
-	"--permission-mode":                    {takes: takesOne}, // resumeFlags keeps only bypassPermissions
+	"--permission-mode":                    {takes: takesOne}, // ResumeFlags keeps only bypassPermissions
 	"--strict-mcp-config":                  {},
 	"--restricted":                         {},
 	"--safe-mode":                          {},
@@ -83,10 +83,10 @@ var launchFlags = map[string]launchFlag{
 	"--add-dir":                                {takes: takesMany, file: true},
 }
 
-// resumeFlags are the options to give `claude --resume` so the session reopens as it was started,
+// ResumeFlags are the options to give `claude --resume` so the session reopens as it was started,
 // from argv, its process's command line. ok is false when one is not known here, or names a file
 // that is not there from cwd: the session would come back without it, so it is not touched.
-func resumeFlags(argv []string, cwd string) (flags []string, ok bool) {
+func ResumeFlags(argv []string, cwd string) (flags []string, ok bool) {
 	if len(argv) == 0 {
 		return nil, false
 	}

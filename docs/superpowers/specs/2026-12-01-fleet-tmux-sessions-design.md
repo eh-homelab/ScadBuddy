@@ -235,6 +235,25 @@ we want to make sure those sessions are continued."
   crash or a change of the mode fleetd opens no conversation itself. A server started with
   `--no-create-session-in-dir` archives them instead, so fleetd does not pass it.
 
+## 5g. After a reboot (#11817)
+
+A reboot ends every session on the machine. The owner (2026-12-25): "after a reboot, [fleetd] should come back
+online and restart all of those sessions and the remote controls."
+
+- **What ran.** fleetd keeps the running sessions on disk with the kernel's boot id. When it starts under
+  another boot id, those are the sessions to open. One that ended in the last three minutes counts, because a
+  shutdown ends the sessions before fleetd. So one that a person ended right before the reboot opens too.
+- **How it opens.** In tmux, as a restart does (§5c): `claude --resume` with the options it was started with. A
+  background session gets `claude attach <job>`, which starts it from its saved conversation. At most three are
+  on their way at a time. Each opens idle: work that the reboot cut off goes on when a person continues it.
+- **Remote Control.** The servers of the listed folders start again (§5f), and Claude Code brings their
+  sessions back. fleetd does not open those. A session of a server in a folder that is not listed opens with
+  `--remote-control`, and that server does not start again.
+- **What stays closed.** A session that a process runs already, one that a program runs through the Agent SDK,
+  one with no conversation, one whose folder is gone, and one started with an option that fleetd does not know.
+- **The setting** is `fleet_tmux_spawn`. While it is off, the list is dropped, so that turning it on
+  later opens no old session. While core does not answer, the sessions wait.
+
 ## 6. Settings (all off by default; Settings → Administration)
 
 | Setting | On means |

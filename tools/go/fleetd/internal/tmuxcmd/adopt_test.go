@@ -448,7 +448,7 @@ func TestResumeFlags(t *testing.T) {
 		{[]string{"claude", "--verbose=1"}, nil, false},
 		{nil, nil, false},
 	} {
-		got, ok := resumeFlags(c.argv, dir)
+		got, ok := ResumeFlags(c.argv, dir)
 		if ok != c.ok || !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%q: %q %v, want %q %v", c.argv, got, ok, c.want, c.ok)
 		}

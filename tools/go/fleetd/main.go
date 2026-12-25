@@ -26,6 +26,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/afterboot"
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/discover"
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/registry"
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/remotecontrol"
@@ -486,6 +487,9 @@ func run(cfg config, stderr io.Writer) int {
 			Tmux: tmux.Exec{}, Home: homeDir(), ConfigDir: cfg.ConfigDirs[0], Off: cfg.NoTmux,
 			StateFile: filepath.Join(cfg.StateDir, "remote-control.json")}).Step
 	}
+	reopen := afterboot.New(afterboot.Options{Tmux: tmux.Exec{}, Home: homeDir(), Off: cfg.NoTmux,
+		StateFile: filepath.Join(cfg.StateDir, "sessions-running.json")})
+	opts.Reopen = reopen.Step
 	// The live terminals (#11247) start after the first scan, so their sweep of the viewer
 	// sessions a crash left behind sees every tmux server a live session runs on.
 	firstScan := make(chan struct{})
@@ -541,6 +545,7 @@ func run(cfg config, stderr io.Writer) int {
 			}
 			liveRows.Store(&live)
 			scanned.Store(&found.Rows)
+			reopen.Seen(live)
 			err := rep.Report(ctx, found.Rows)
 			latest(scans, found)
 			firstScanOnce.Do(func() { close(firstScan) })
