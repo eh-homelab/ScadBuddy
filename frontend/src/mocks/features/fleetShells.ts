@@ -142,7 +142,7 @@ const socket = link.addEventListener('connection', ({ client, params }) => {
     const bytes = ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : new Uint8Array(data as ArrayBuffer)
     const keys = new TextDecoder().decode(bytes)
     typed.push(keys)
-    client.send(new TextEncoder().encode(echoed(keys)))
+    client.send(Uint8Array.from(new TextEncoder().encode(echoed(keys))))
   })
 })
 
