@@ -1,0 +1,74 @@
+import { http, HttpResponse } from 'msw'
+import { setupServer } from 'msw/node'
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { tiersUpTo, type Tier } from '../src/auth/principal.js'
+import { fleetReadTools } from '../src/tools/fleetReads.js'
+import { ALL_TOOLS } from '../src/tools/index.js'
+import type { ToolContext } from '../src/tools/registry.js'
+import { BACKEND, firstText, services } from './helpers/mcp.js'
+
+// #11773: the reads of a fleet session name their caller, and take no assistant session.
+
+const server = setupServer()
+beforeAll(() => server.listen({ onUnhandledFrame: 'error' }))
+afterEach(() => server.resetHandlers())
+afterAll(() => server.close())
+
+const FLEET = `${BACKEND}/api/v1/internal/crud/agent/fleet`
+const SESSION = '1c6f3c1e-0000-4000-8000-000000011773'
+const ME = 'token:42'
+const ctx = (max: Tier = 'outward'): ToolContext => ({
+  ...services(),
+  principal: { id: ME, kind: 'bearer', tiers: tiersUpTo(max) },
+  progress: async () => {},
+  signal: new AbortController().signal,
+})
+const READS: [string, Record<string, unknown>, string][] = [
+  ['fleet_ended_sessions', { q: 'store', archived: true }, '/ended-sessions?q=store&archived=true&limit=20'],
+  ['fleet_session_events', { session_id: SESSION, before: 'end' }, `/sessions/${SESSION}/events?before=end&limit=20`],
+  ['fleet_session_touches', { session_id: SESSION }, `/sessions/${SESSION}/touches?`],
+  ['fleet_session_edits', { session_id: SESSION, file: 'a.go' }, `/sessions/${SESSION}/edits?file=a.go`],
+  ['fleet_session_files', { session_id: SESSION }, `/sessions/${SESSION}/files?`],
+  ['fleet_session_file_read', { session_id: SESSION, path: 'uploads/a.txt', offset: 5 }, `/sessions/${SESSION}/file?path=uploads%2Fa.txt&offset=5`],
+  ['fleet_session_chats', { session_id: SESSION }, `/sessions/${SESSION}/chats?`],
+  ['fleet_session_chat', { session_id: SESSION, direct: true }, `/sessions/${SESSION}/chat?direct=true&limit=20`],
+]
+const tool = (name: string) => ALL_TOOLS.find((t) => t.name === name)!
+
+describe('the reads of a fleet session', () => {
+  it('are each here', () => {
+    expect(READS.map(([name]) => name).sort()).toEqual(fleetReadTools.map((t) => t.name).sort())
+  })
+
+  it.each(READS)('%s names its caller and passes its input', async (name, input, path) => {
+    let asked = ''
+    server.use(
+      http.get(`${FLEET}/*`, ({ request }) => {
+        asked = request.url
+        return HttpResponse.json({ ok: 1 })
+      }),
+    )
+    expect(firstText(await tool(name).execute(input, ctx()))).toEqual({ ok: 1 })
+    const [want, got] = [new URL(`${FLEET}${path}`), new URL(asked)]
+    expect(got.pathname).toBe(want.pathname)
+    expect(Object.fromEntries(got.searchParams)).toEqual({ ...Object.fromEntries(want.searchParams), on_behalf_of: ME })
+  })
+
+  it.each(READS)('%s asks nothing for an assistant session, a lower tier or a caller who is not signed in', async (name, input) => {
+    const refused: [Partial<ToolContext>, RegExp][] = [
+      [{ gate: 'harness' }, /assistant session/],
+      [{ gate: 'workflow' }, /assistant session/],
+      [{ session: 's1' }, /assistant session/],
+      [{ principal: ctx('write').principal }, /outward tier/],
+      [{ principal: { ...ctx().principal, id: 'browser' } }, /sign in/],
+    ]
+    for (const [inside, why] of refused) {
+      await expect(async () => tool(name).execute(input, { ...ctx(), ...inside })).rejects.toThrow(why)
+    }
+  })
+
+  it('says which caller a person has to allow', async () => {
+    server.use(http.get(`${FLEET}/*`, () => HttpResponse.json({ reason: 'not_granted' }, { status: 403 })))
+    await expect(async () => tool('fleet_session_files').execute({ session_id: SESSION }, ctx())).rejects.toThrow(/token:42 search.*search-readers/)
+  })
+})

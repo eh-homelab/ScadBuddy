@@ -755,6 +755,13 @@ func (f *Files) searchable(r *http.Request) ([]string, error) {
 	if c.Kind != auth.KindService || c.Service == nil || c.Service.Caller != AssistantCaller {
 		return f.readers(ctx)
 	}
+	return f.letBy(r)
+}
+
+// letBy are the persons who let the principal that `on_behalf_of` names read their sessions: 422 with
+// no principal of one caller, 403 not_granted when none did.
+func (f *Files) letBy(r *http.Request) ([]string, error) {
+	ctx := r.Context()
 	reader := r.URL.Query().Get("on_behalf_of")
 	if !readerPattern.MatchString(reader) {
 		return nil, badQuery("on_behalf_of", "Input should be one caller's principal (user:, token: or oidc:)")

@@ -1,0 +1,217 @@
+package fleet
+
+// What a session said and did, for the agent service's tools (#11773). The agent serves many principals
+// with one credential, so each read names the one that asks in `on_behalf_of` and covers only the
+// persons who let that principal search their sessions (fleet_search_readers, letBy), as the search
+// does; a grant to the service itself (fleet_transcript_grants) does not count here. The reads are the page's own
+// handlers. What they answer leaves out the session's logins, and each of its texts is redacted or, when
+// a credential could hide in it, withheld (safe).
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/auth"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/httpx"
+)
+
+const (
+	// fileTextMax is the largest session file read as text: it is redacted whole, since a part could
+	// begin inside a credential.
+	fileTextMax = 4 << 20
+	// filePageMax is the most characters of a file's text in one answer.
+	filePageMax = 32 << 10
+)
+
+// letKey is the context's key of the persons whose sessions an assistant's read covers (readers).
+type letKey struct{}
+
+// AssistantReads are the agent's reads, under /api/v1/internal/crud/agent. Each takes `on_behalf_of`
+// beside the page route's query.
+func (f *Files) AssistantReads() []crud.Route {
+	session := "/fleet/sessions/{session_id}/"
+	return []crud.Route{
+		{Method: "GET", Path: session + "events", Handle: f.let(f.events)},
+		{Method: "GET", Path: session + "touches", Handle: f.let(f.touchesNoLogin)},
+		{Method: "GET", Path: session + "edits", Handle: f.let(f.edits)},
+		{Method: "GET", Path: session + "files", Handle: f.let(f.sessionFiles)},
+		{Method: "GET", Path: session + "file", Handle: f.let(f.fileText)},
+		{Method: "GET", Path: session + "chats", Handle: f.let(f.sessionChats)},
+		{Method: "GET", Path: session + "chat", Handle: f.let(f.sessionChat)},
+		{Method: "GET", Path: "/fleet/ended-sessions", Handle: f.let(f.endedOfEach)},
+	}
+}
+
+// let runs a read for the persons who let its asker.
+func (f *Files) let(read func(*http.Request) (any, error)) func(*http.Request, crud.Params) (any, error) {
+	return func(r *http.Request, p crud.Params) (any, error) {
+		persons, err := f.letBy(r)
+		if err != nil {
+			return nil, err
+		}
+		r = r.WithContext(context.WithValue(r.Context(), letKey{}, persons))
+		for name, v := range p {
+			r.SetPathValue(name, v)
+		}
+		got, err := read(r)
+		if err != nil {
+			return nil, err
+		}
+		raw, err := json.Marshal(got)
+		if err != nil {
+			return nil, err
+		}
+		var answer any
+		numbers := json.NewDecoder(bytes.NewReader(raw))
+		numbers.UseNumber()
+		if err := numbers.Decode(&answer); err != nil {
+			return nil, err
+		}
+		return safe(answer), nil
+	}
+}
+
+// Withheld is what a text becomes that holds a character no page shows.
+const Withheld = "[withheld: it holds control or invisible characters, which can hide a credential]"
+
+// safe is a decoded JSON value with each text redacted. A text with a character that does not show is
+// withheld whole: it can stand inside a credential, whose shape Redact then does not know.
+func safe(v any) any {
+	switch v := v.(type) {
+	case string:
+		if hides(v) {
+			return Withheld
+		}
+		return Redact(v)
+	case []any:
+		for i := range v {
+			v[i] = safe(v[i])
+		}
+	case map[string]any:
+		for k := range v {
+			v[k] = safe(v[k])
+		}
+	}
+	return v
+}
+
+func hides(text string) bool {
+	return unseen(text) != 0 || strings.ContainsFunc(text, func(c rune) bool {
+		return c != '\n' && c != '\t' && c != '\r' && unicode.IsControl(c)
+	})
+}
+
+// touchesNoLogin is touches without the hosts' logins and the login directories they moved between.
+func (f *Files) touchesNoLogin(r *http.Request) (any, error) {
+	got, err := f.touches(r)
+	if err != nil {
+		return nil, err
+	}
+	out := got.(map[string]any)
+	hosts := []map[string]any{}
+	for _, h := range out["hosts"].([]hostRow) {
+		hosts = append(hosts, map[string]any{"machine_id": h.MachineID, "hostname": h.Hostname, "cwd": h.Cwd,
+			"worktree_root": h.WorktreeRoot, "git_remote": h.GitRemote, "git_branch": h.GitBranch, "git_head": h.GitHead,
+			"in_tmux": h.TmuxPane != nil, "status": h.Status, "live": h.Live, "archived_at": h.ArchivedAt, "uploads": h.Uploads,
+			"first_seen": h.FirstSeen, "last_seen": h.LastSeen})
+	}
+	out["hosts"] = hosts
+	return out, nil
+}
+
+// sessionFiles are the session's files, with none of their bytes.
+func (f *Files) sessionFiles(r *http.Request) (any, error) {
+	if _, err := f.readableSession(r); err != nil {
+		return nil, err
+	}
+	q := r.URL.Query()
+	q.Set("session_id", r.PathValue("session_id"))
+	r = r.Clone(r.Context())
+	r.URL.RawQuery = q.Encode()
+	return f.sessions(r)
+}
+
+// fileText is a session file's text, `?path=`, redacted: up to filePageMax characters from the
+// character `offset` on. A transcript is read by its events, and a file that is no text not at all.
+func (f *Files) fileText(r *http.Request) (any, error) {
+	info, _, session, key, err := f.one(r)
+	if err != nil {
+		return nil, err
+	}
+	offset, err := intParam(r, "offset", 0, 0, fileTextMax)
+	if err != nil {
+		return nil, err
+	}
+	if info.Kind == "transcript" {
+		return nil, httpx.Invalid(httpx.Issue{Loc: []string{"query", "path"}, Msg: "a transcript is read by its events"})
+	}
+	if info.UploadedBytes > fileTextMax {
+		return nil, httpx.WithReason(http.StatusUnprocessableEntity, "that file is too large to read as text", "file-too-large")
+	}
+	var raw []byte
+	if key != nil {
+		body, _, err := f.Blobs.OpenKey(r.Context(), *key)
+		if err != nil {
+			return nil, storeFailed(r.Context(), err)
+		}
+		defer body.Close()
+		if raw, err = io.ReadAll(body); err != nil {
+			return nil, storeFailed(r.Context(), err)
+		}
+	}
+	// The whole file decides: a page of it may not hold the character that hides a credential.
+	whole := strings.TrimPrefix(string(raw), "\ufeff")
+	if !utf8.ValidString(whole) || hides(whole) {
+		return nil, httpx.WithReason(http.StatusUnprocessableEntity,
+			"that file is no plain text: it holds bytes, or control or invisible characters, that a page does not show", "not-text")
+	}
+	text := []rune(Redact(whole))
+	from := min(int(offset), len(text))
+	to := min(from+filePageMax, len(text))
+	var next *int
+	if to < len(text) {
+		next = &to
+	}
+	return map[string]any{"session_id": session, "path": info.Path, "media_type": info.MediaType,
+		"text": string(text[from:to]), "characters": len(text), "next": next}, nil
+}
+
+// endedOfEach are the ended sessions (ended) of every person who let the asker, the last seen first.
+func (f *Files) endedOfEach(r *http.Request) (any, error) {
+	persons, err := f.readers(r.Context())
+	if err != nil {
+		return nil, err
+	}
+	limit, err := intParam(r, "limit", endedDefault, 1, endedMax)
+	if err != nil {
+		return nil, err
+	}
+	list, more := []endedSession{}, false
+	for _, principal := range persons {
+		as := auth.Caller{Kind: auth.KindPerson, SessionKind: "login", Principal: principal}
+		got, err := f.ended(r.WithContext(auth.WithCaller(r.Context(), as)))
+		if err != nil {
+			return nil, err
+		}
+		out := got.(map[string]any)
+		list = append(list, out["sessions"].([]endedSession)...)
+		more = more || out["more"].(bool)
+	}
+	slices.SortStableFunc(list, func(a, b endedSession) int {
+		return cmp.Compare(time.Time(b.LastSeen).UnixNano(), time.Time(a.LastSeen).UnixNano())
+	})
+	if len(list) > int(limit) {
+		list, more = list[:limit], true
+	}
+	return map[string]any{"sessions": list, "more": more}, nil
+}
