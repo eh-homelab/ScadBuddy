@@ -34,6 +34,7 @@ export const fleetSearchTools = [
       limit: z.number().int().min(1).max(100).optional().describe('20 by default'),
     }),
     risk: 'read',
+    source: "text from the fleet's Claude Code transcripts: people, the assistant, and tool output from any file or web page",
     routes: [],
     handler: async ({ query, ...rest }, ctx) => {
       if (ctx.gate !== undefined || ctx.session !== undefined) {

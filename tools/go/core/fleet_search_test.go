@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/fleet"
 )
@@ -173,7 +174,7 @@ func TestTheSearchIndexFollowsTheTranscripts(t *testing.T) {
 	expect(t, f.count(`SELECT count(*) FROM fleet_transcript_texts`), 1)
 
 	expect(t, f.upload(subagentPath, 0, 0, []byte(said("user", "2026-12-01T10:00:00Z", "lost")), "").status, 200)
-	f.sql(`DELETE FROM store_blobs WHERE key LIKE '%subagents%'`)
+	f.sql(`UPDATE store_blobs SET backend_id = backend_id || '-lost' WHERE key LIKE '%subagents%'`)
 	counts := func() []any {
 		got := f.find("q=newer", cookie(f.cookie)).body
 		return []any{got["waiting_chunks"], got["failed_chunks"]}
@@ -204,19 +205,21 @@ func TestOneBadChunkHoldsNoOtherBack(t *testing.T) {
 	expect(t, len(f.snippets("good line")), 1)
 }
 
-// A sweep that stops at a session that turns live has deleted some of its blobs: the search finds
-// what they said no more, and the next run indexes what is left.
-func TestTheSearchForgetsWhatASweepThatStoppedDeleted(t *testing.T) {
-	f := newFilesAPI(t)
+// twoOld uploads two old transcripts of the session, which has ended.
+func (f *filesAPI) twoOld() {
+	f.t.Helper()
 	f.setting(fleet.AgeSetting, 30)
-	for path, text := range map[string]string{subagentPath: "deleted words", "transcript.jsonl": "kept words"} {
-		expect(t, f.upload(path, 0, 0, []byte(said("user", "2026-12-01T10:00:00Z", text)), "").status, 200)
+	for path, text := range map[string]string{subagentPath: "subagent words", "transcript.jsonl": "main words"} {
+		expect(f.t, f.upload(path, 0, 0, []byte(said("user", "2026-12-01T10:00:00Z", text)), "").status, 200)
 	}
-	f.index()
-	expect(t, len(f.snippets("words")), 2)
 	f.sql(`UPDATE fleet_session_hosts SET live = false, last_seen = now() - interval '40 days'`)
 	f.sql(`UPDATE store_blobs SET created_at = now() - interval '40 days'`)
 	f.sql(`UPDATE fleet_session_files SET updated_at = now() - interval '40 days'`)
+}
+
+// stoppedSweep deletes one blob of the session, which then turns live.
+func (f *filesAPI) stoppedSweep() {
+	f.t.Helper()
 	hooked := &hookedBlobs{Blobs: f.blobs, before: func(n int) {
 		if n == 0 {
 			f.sql(`UPDATE fleet_session_hosts SET live = true`)
@@ -224,12 +227,99 @@ func TestTheSearchForgetsWhatASweepThatStoppedDeleted(t *testing.T) {
 	}}
 	got, err := (&fleet.Retention{Pool: f.pool, Blobs: hooked}).Sweep(context.Background())
 	if err != nil {
+		f.t.Fatal(err)
+	}
+	expect(f.t, got.Blobs, int64(1))
+}
+
+// A sweep that stops at a session that turns live has deleted some of its blobs: the search finds
+// what they said no more, and the next run indexes what is left. The deleted chunk neither waits nor
+// fails.
+func TestTheSearchForgetsWhatASweepThatStoppedDeleted(t *testing.T) {
+	f := newFilesAPI(t)
+	f.twoOld()
+	f.index()
+	expect(t, len(f.snippets("words")), 2)
+	f.stoppedSweep()
+	expect(t, len(f.snippets("words")), 0)
+	expect(t, f.index().Failed, int64(0))
+	got := f.find("q=words", cookie(f.cookie)).body
+	expect(t, []any{len(got["matches"].([]any)), got["waiting_chunks"], got["failed_chunks"]}, []any{1, 0.0, 0.0})
+}
+
+// A run that read a chunk before a sweep deleted its blob keeps none of its texts.
+func TestAnIndexRunKeepsNothingASweepDeletedMeanwhile(t *testing.T) {
+	f := newFilesAPI(t)
+	f.twoOld()
+	var reads atomic.Int64
+	index := &fleet.SearchIndex{Pool: f.pool, Blobs: f.blobs, Heartbeat: func(context.Context, ...any) {
+		if reads.Add(1) == 2 {
+			f.stoppedSweep()
+		}
+	}}
+	if _, err := index.Run(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	expect(t, got.Blobs, int64(1))
-	expect(t, len(f.snippets("words")), 0)
-	f.index()
 	expect(t, len(f.snippets("words")), 1)
+}
+
+// Texts of a blob that is gone, however they came to stay, go with the next run.
+func TestTheNextRunDropsTheTextsOfADeletedBlob(t *testing.T) {
+	f := newFilesAPI(t)
+	f.twoOld()
+	f.index()
+	f.sql(`DELETE FROM store_blobs WHERE key LIKE '%subagents%'`)
+	expect(t, len(f.snippets("words")), 2)
+	f.index()
+	expect(t, f.snippets("words"), []string{"main words"})
+	expect(t, f.count(`SELECT count(*) FROM fleet_transcript_texts`), 1)
+}
+
+// A word that many texts hold is answered the newest first, page by page.
+func TestASearchForACommonWordIsTheNewestFirst(t *testing.T) {
+	f := newFilesAPI(t)
+	expect(t, f.upload("transcript.jsonl", 0, 0, []byte(said("user", "2026-12-01T10:00:00Z", "first")), "").status, 200)
+	f.index()
+	f.sql(`INSERT INTO fleet_transcript_texts (file_id, generation, line_end, at, kind, body, words)
+		SELECT t.file_id, t.generation, n, t.at + n * interval '1 second', 'person', 'common ' || n, array_to_tsvector(ARRAY['common'])
+		FROM fleet_transcript_texts t, generate_series(1, 5001) n`)
+	got := f.find("q=common&limit=2", cookie(f.cookie)).body
+	page := func() (out []any) {
+		for _, m := range got["matches"].([]any) {
+			out = append(out, m.(map[string]any)["snippet"])
+		}
+		return out
+	}
+	expect(t, page(), []any{"common 5001", "common 5000"})
+	got = f.find("q=common&limit=2&after="+url.QueryEscape(got["next"].(string)), cookie(f.cookie)).body
+	expect(t, page(), []any{"common 4999", "common 4998"})
+}
+
+// A search that Postgres stops at its time limit says that it was too broad.
+func TestASearchPastItsTimeIsTooBroad(t *testing.T) {
+	f := newFilesAPI(t)
+	expect(t, len(f.snippets("words")), 0)
+	ctx := context.Background()
+	tx, err := f.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `LOCK TABLE fleet_transcript_texts IN ACCESS EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan answer, 1)
+	go func() { done <- f.find("q=words", cookie(f.cookie)) }()
+	// The time limit's own cancel has the same code as this one.
+	for stopped := false; !stopped; time.Sleep(5 * time.Millisecond) {
+		if err := f.pool.QueryRow(ctx, `SELECT coalesce(bool_or(pg_cancel_backend(pid)), false) FROM pg_stat_activity
+			WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%fleet_transcript_texts%'`).
+			Scan(&stopped); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := <-done
+	expect(t, []any{got.status, got.body["reason"]}, []any{422, "search-too-broad"})
 }
 
 // The index heartbeats at each chunk it read, so a slow store outlives no heartbeat timeout.

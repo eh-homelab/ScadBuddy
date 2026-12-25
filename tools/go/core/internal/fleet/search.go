@@ -225,7 +225,7 @@ type SearchIndex struct {
 	Blobs *blobstore.Blobs
 	// Budget is how long one run indexes; 0 is searchIndexBudget.
 	Budget time.Duration
-	// Heartbeat is called after each batch; nil records none.
+	// Heartbeat is called after each chunk is read; nil records none.
 	Heartbeat func(context.Context, ...any)
 }
 
@@ -237,8 +237,12 @@ type Indexed struct {
 	More   bool  `json:"more"`
 }
 
+// blobThere is the condition that chunk c's blob is still stored: the retention can delete some of a
+// session's blobs and keep its files' rows (deleteSession).
+const blobThere = `EXISTS (SELECT 1 FROM store_blobs b WHERE b.key = c.blob_key)`
+
 // chunkWaits is the condition that chunk c of the current generation of file f waits for the index.
-const chunkWaits = `NOT EXISTS (SELECT 1 FROM fleet_transcript_text_chunks i WHERE i.file_id = c.file_id
+const chunkWaits = blobThere + ` AND NOT EXISTS (SELECT 1 FROM fleet_transcript_text_chunks i WHERE i.file_id = c.file_id
 		AND i.generation = c.generation AND i.byte_offset = c.byte_offset
 		AND (i.indexed_at IS NOT NULL OR i.retry_at > now()))`
 
@@ -255,8 +259,9 @@ type indexedText struct {
 	end int64
 }
 
-// Run drops the texts of files and generations that are gone, then indexes the chunks that wait,
-// the newest first, until none is left or the budget ends.
+// Run drops the texts of files and generations that are gone, and of files with an indexed chunk whose
+// blob is gone, then indexes the chunks that wait, the newest first, until none is left or the budget
+// ends.
 func (s *SearchIndex) Run(ctx context.Context) (Indexed, error) {
 	var out Indexed
 	ready, err := searchTableReady(ctx, s.Pool)
@@ -268,6 +273,18 @@ func (s *SearchIndex) Run(ctx context.Context) (Indexed, error) {
 			RETURNING file_id, generation)
 		DELETE FROM fleet_transcript_texts t USING (SELECT DISTINCT file_id, generation FROM gone) g
 		WHERE t.file_id = g.file_id AND t.generation = g.generation`); err != nil {
+		return out, err
+	}
+	// Texts do not name their chunk, so the file's all go, and its chunks that are left are indexed
+	// again. This also takes back what a run wrote while a sweep deleted the blob it had read.
+	if _, err := s.Pool.Exec(ctx, `WITH lost AS (SELECT DISTINCT c.file_id, c.generation
+			FROM fleet_transcript_text_chunks i JOIN fleet_session_file_chunks c
+				ON c.file_id = i.file_id AND c.generation = i.generation AND c.byte_offset = i.byte_offset
+			WHERE NOT `+blobThere+`),
+		read AS (DELETE FROM fleet_transcript_text_chunks i USING lost
+			WHERE i.file_id = lost.file_id AND i.generation = lost.generation)
+		DELETE FROM fleet_transcript_texts t USING lost
+		WHERE t.file_id = lost.file_id AND t.generation = lost.generation`); err != nil {
 		return out, err
 	}
 	budget := s.Budget
@@ -369,7 +386,7 @@ func (s *SearchIndex) read(ctx context.Context, c *waitingChunk) error {
 }
 
 // record writes the chunks' texts and marks them indexed, in one transaction. A chunk another run
-// indexed meanwhile adds nothing. It answers how many texts it wrote and how many chunks failed.
+// indexed meanwhile, or whose blob a sweep deleted since it was read, adds nothing. It answers how many texts it wrote and how many chunks failed.
 func (s *SearchIndex) record(ctx context.Context, chunks []waitingChunk) (int64, int64, error) {
 	var texts, failed int64
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
@@ -388,7 +405,9 @@ func (s *SearchIndex) record(ctx context.Context, chunks []waitingChunk) (int64,
 				continue
 			}
 			tag, err := tx.Exec(ctx, `INSERT INTO fleet_transcript_text_chunks AS i (file_id, generation, byte_offset, indexed_at)
-				VALUES ($1, $2, $3, now()) ON CONFLICT (file_id, generation, byte_offset)
+				SELECT c.file_id, c.generation, c.byte_offset, now() FROM fleet_session_file_chunks c
+				WHERE c.file_id = $1 AND c.generation = $2 AND c.byte_offset = $3 AND `+blobThere+`
+				ON CONFLICT (file_id, generation, byte_offset)
 				DO UPDATE SET indexed_at = now(), retry_at = NULL WHERE i.indexed_at IS NULL`, c.file, c.generation, c.offset)
 			if err != nil {
 				return err
@@ -708,7 +727,7 @@ func (f *Files) search(r *http.Request) (any, error) {
 			JOIN fleet_session_files f ON f.id = c.file_id AND f.generation = c.generation
 			LEFT JOIN fleet_transcript_text_chunks i
 				ON i.file_id = c.file_id AND i.generation = c.generation AND i.byte_offset = c.byte_offset
-			WHERE f.kind = 'transcript' AND `+readable+` AND i.indexed_at IS NULL`, principals).Scan(&waiting, &failed)
+			WHERE f.kind = 'transcript' AND `+readable+` AND i.indexed_at IS NULL AND `+blobThere, principals).Scan(&waiting, &failed)
 	})
 	var pg *pgconn.PgError
 	if errors.As(err, &pg) && pg.Code == "57014" && ctx.Err() == nil {

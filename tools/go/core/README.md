@@ -1306,7 +1306,9 @@ chunk of the transcripts' current generations once, the newest first, and keeps 
 and of a tool's result, 8 KiB together. Texts are redacted (`internal/credshape`) before they are kept.
 `fleet_transcript_text_chunks` records what is indexed; a chunk that could not be read is tried again
 after an hour. Both tables are derived: delete their rows and the index is built again. A deleted or
-rewritten transcript is found no more at once, and the next run deletes its texts. On 151 MB of
+rewritten transcript is found no more at once, and the next run deletes its texts. So does
+the run after a sweep that deleted some of a session's blobs and stopped (`deleteSession`): a chunk whose blob
+is gone is neither indexed nor waited for. On 151 MB of
 transcripts from one machine the table and its indexes took 33 MB before joined words (`files.go`) were
 indexed too, which added 30% (measured 2026-12-25, Postgres 18).
 
