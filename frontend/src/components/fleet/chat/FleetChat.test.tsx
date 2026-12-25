@@ -126,6 +126,26 @@ it('says what came in since the last look, on the channel and in it', async () =
   expect(screen.queryByText('New')).not.toBeInTheDocument()
 })
 
+it('leaves a message new while the person reads further up, until they reach it', async () => {
+  const { user } = open()
+  const pane = (await list('agent-fleet')).parentElement!
+  await waitFor(() => expect(localStorage.getItem(SEEN_KEY)).toContain('agent-fleet'))
+  Object.defineProperties(pane, { clientHeight: { value: 400 }, scrollHeight: { value: 2000 } })
+  fireEvent.scroll(pane, { target: { scrollTop: 100 } })
+  postChatMessage('agent-fleet', FLEET, 'Come and look.')
+  focus()
+  expect(await screen.findByText('Come and look.')).toBeInTheDocument()
+  // They left before they came down to it.
+  await user.click(await channel(/^scadbuddy #9465/))
+  const unread = await channel(/^agent-fleet New messages/)
+  // It opens at its newest message, and that is seen.
+  await user.click(unread)
+  await list('agent-fleet')
+  await user.click(await channel(/^scadbuddy #9465/))
+  await list('scadbuddy #9465')
+  expect(screen.queryByRole('button', { name: /New messages/ })).not.toBeInTheDocument()
+})
+
 it('pages a channel back and keeps the older messages over a refresh', async () => {
   const { user } = open()
   await list('agent-fleet')

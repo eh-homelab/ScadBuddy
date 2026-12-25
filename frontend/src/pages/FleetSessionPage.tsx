@@ -115,7 +115,7 @@ export function FleetSessionPage() {
         </header>
 
         <Tabs value={tab} onValueChange={(value) => setTab(value as Tab)}>
-          {/* Six tabs are wider than a phone: the row scrolls, not the page. */}
+          {/* The tabs (`TABS`) are wider than a phone: the row scrolls, not the page. */}
           <div className="-mx-4 -my-1 overflow-x-auto px-4 py-1 [scrollbar-width:none]">
             <TabsList aria-label="Session views">
               {TABS.map((t) => (

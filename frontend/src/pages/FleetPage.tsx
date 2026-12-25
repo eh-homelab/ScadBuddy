@@ -95,7 +95,7 @@ const SEARCH_MS = 250
  * session that is not live. A session's person edits or clears its summary on its row
  * (`SessionSummary`, #8613). The ended ones (`EndedRow`, #11414) are in the same list, from core, and the
  * filters and the search reach them too (#11597, #11662). Each row has a checkbox, and `BulkBar`
- * (#11536) refreshes, continues, types into or archives the ticked ones. The page has three views (`VIEWS`): the machines and sessions, the
+ * (#11536) refreshes, continues, types into or archives the ticked ones. The page's views are in `VIEWS`: the machines and sessions, the
  * Chat (`FleetChat`, #9465, #11663), which gets the height of the window, and the rotations. A rotation shows what fleetd did with `/remote-control`. Every text from the
  * fleet is rendered as text.
  */

@@ -14,7 +14,7 @@ The tools are `fleet_join`, `fleet_leave`, `fleet_send`, `fleet_inbox`, `fleet_r
 `fleet://inbox/{session_id}` (`tools/go/fleetchat/README.md`). One session's messages, touched files and side files are on the Fleet session
 page ([fleet-session-page.md](fleet-session-page.md)).
 
-The Fleet page has three views in its address (`view`): Sessions, Chat and Rotations. Its **Chat**
+The Fleet page's views are in its address (`view`, `FleetPage.tsx` `VIEWS`): Sessions, Chat and Rotations. Its **Chat**
 (`frontend/src/components/fleet/chat/FleetChat.tsx`, #9465,
 [#11663](https://github.com/eh-homelab/ScadBuddy/issues/11663)) shows the channels and their messages to a
 person, and has the height of the window:
