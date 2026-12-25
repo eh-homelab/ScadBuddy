@@ -129,8 +129,10 @@ const PACKAGE_DIRS = new Set(['node_modules', 'site-packages', '__pycache__'])
 
 /**
  * The files that a tool can make again, by path: those in a `PACKAGE_DIRS` dir, a cache (a dir with a `CACHEDIR.TAG`), a
- * cargo `target` or, outside a git checkout, a Go vendor dir (a `modules.txt` with only dirs named for a host beside it). fleetd's `tools/go/fleetd/internal/discover/checkout.go` leaves these dirs out (#11595); it also checks that
- * the tag or the `modules.txt` is a valid one, which the paths do not say. A person's own uploads stay, but for a `node_modules`.
+ * cargo `target`, or, outside a git checkout, an unpacked Zig release (a `lib/std/std.zig`, as its binary may be too large to
+ * be here) or a Go vendor dir (a `modules.txt` with only dirs named for a host beside it). fleetd's
+ * `tools/go/fleetd/internal/discover/checkout.go` leaves these dirs out (#11595); it also checks that the tag or the
+ * `modules.txt` is a valid one, which the paths do not say. A person's own uploads stay, but for a `node_modules`.
  */
 export function madeAgain(files: readonly Pick<SessionFile, 'path'>[]): Set<string> {
   const caches = new Set<string>()
@@ -148,6 +150,8 @@ export function madeAgain(files: readonly Pick<SessionFile, 'path'>[]): Set<stri
   for (const { path } of files) {
     const dir = path.slice(0, path.lastIndexOf('/'))
     if (dir.includes('/') && (path.endsWith('/CACHEDIR.TAG') || path.endsWith('/target/.rustc_info.json'))) caches.add(dir)
+    const zig = path.endsWith('/lib/std/std.zig') ? path.slice(0, -'/lib/std/std.zig'.length) : ''
+    if (zig.includes('/') && !inCheckout(zig)) caches.add(zig)
     if (dir.includes('/') && path.endsWith('/modules.txt') && !inCheckout(dir) && isGoVendor(dir)) caches.add(dir)
   }
   const isMadeAgain = (path: string) => {
