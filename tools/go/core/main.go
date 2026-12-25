@@ -1237,7 +1237,7 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 	// footage signer, when it can make stills.
 	stills, _ := opts.footage.(notify.StillStarter)
 	if err := add("agent", func(pool *pgxpool.Pool, keys *seal.Keys) map[string][]crud.Route {
-		return notify.AreasWith(pool, keys, stills)
+		return notify.AreasWith(pool, keys, stills, opts.spoolOffers)
 	}); err != nil {
 		return nil, err
 	}
@@ -1330,6 +1330,8 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			// fleetd lists, claims and reports a person's tmux commands, and records the Remote
 			// Control it typed after a rotation (#9413).
 			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, fleet.TmuxRoutes(pool)...)
+			// The assistant asks for a session on a machine, which a person approves (#9454).
+			router.Add(fleet.AssistantCaller, fleet.AssistantStartRoutes(pool, keys)...)
 			// fleetd's control socket and each live terminal's stream (#11247); a person's browser
 			// socket is among the person routes below.
 			terms := opts.terminals

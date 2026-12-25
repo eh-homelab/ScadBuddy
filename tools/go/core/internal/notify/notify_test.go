@@ -18,6 +18,8 @@ import (
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/auth"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/eventrules"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/spooloffers"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/testdb"
 	"github.com/eh-homelab/ScadBuddy/tools/go/pgkit/seal"
 )
@@ -45,12 +47,17 @@ func newAPI(t *testing.T, keys *seal.Keys) *api {
 	return newAPIWith(t, keys, nil)
 }
 
-// newAPIWith is newAPI whose waiting read asks stills for a held task's still.
+// newAPIWith is newAPI whose waiting read asks stills for a held task's still. It lists the
+// spool offers.
 func newAPIWith(t *testing.T, keys *seal.Keys, stills StillStarter) *api {
 	t.Helper()
 	pool := testdb.New(t)
 	router := &crud.Router{Resolver: &auth.Resolver{Pool: pool}, Next: http.NotFoundHandler()}
-	router.Add("agent", AreasWith(pool, keys, stills)["notify"]...)
+	offers, err := eventrules.NewOffers(pool, nil, spooloffers.Rule())
+	if err != nil {
+		t.Fatal(err)
+	}
+	router.Add("agent", AreasWith(pool, keys, stills, offers)["notify"]...)
 	server := httptest.NewServer(router)
 	t.Cleanup(server.Close)
 	a := &api{t: t, pool: pool, url: server.URL}

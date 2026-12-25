@@ -44,6 +44,25 @@ func TestTheBlobPutCarriesNoToken(t *testing.T) {
 	}
 }
 
+// Core copies the bytes while a commit waits, so a commit outlives the other requests' timeout.
+func TestACommitHasTheBlobTimeout(t *testing.T) {
+	f := &fake{}
+	c, _ := tlsClient(t, f, "sbpat_DUMMY1")
+	c.http.Timeout = 50 * time.Millisecond
+	f.next = func(w http.ResponseWriter) {
+		time.Sleep(200 * time.Millisecond)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{}`))
+	}
+	ctx := context.Background()
+	if _, err := c.CommitUpload(ctx, machineID, sessionID, Commit{Path: "transcript.jsonl", UploadID: "u1"}); err != nil {
+		t.Errorf("a slow commit: %v", err)
+	}
+	if _, err := c.BeginUpload(ctx, machineID, sessionID, Begin{Path: "transcript.jsonl"}); err == nil {
+		t.Error("a slow begin passed its timeout")
+	}
+}
+
 // A failed blob PUT's error never quotes the presigned URL, whose query holds the signature.
 func TestABlobPutErrorHidesTheURL(t *testing.T) {
 	c, _ := tlsClient(t, &fake{}, "sbpat_DUMMY1")

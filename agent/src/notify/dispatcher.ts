@@ -27,7 +27,9 @@ import { encryptPayload, vapidAuthorization } from './webPush.js'
 //
 // #6399: the requests outside the agent's pending input that wait on a person (a flow run's
 // grant, a trigger's standing grant, an agent's pairing request, and the open tasks a flow
-// opened with `notify`, #9889) are pushed the same way, to
+// opened with `notify`, #9889) are pushed the same way, and so are the spools that wait for an
+// answer (#11632: an unknown spool, a dry box's question, and a spool offered for a dry box, whose
+// push adds the offer's id and its button's label), to
 // a person's subscriptions (`PERSON_KINDS`) and to the channels. Nothing in this process
 // hears them change, so a pass also runs every WAITING_POLL_MS, reading only them, on the one
 // replica that holds the poll's lease (`pollLease`). Their notice
@@ -54,6 +56,8 @@ export type AttentionNotice = {
     confirm?: { field: string; label: string }
     still?: { printerId: string; name: string; mediaType: string; url?: string }
   }
+  /** #11632: a spool offered for a dry box: the offer's id, and the label of the button that accepts it. */
+  offer?: { id: string; label: string }
 }
 
 /**
@@ -92,6 +96,16 @@ const NEEDS_YOU_REASONS: ReadonlySet<string> = new Set(['grant', 'pairing'])
 
 /** The page a grant or pairing request opens (frontend `lib/needsYou.ts` `NEEDS_YOU_PATH`). */
 export const NEEDS_YOU_PATH = '/activity#needs-you'
+
+/** #11632: the spools' reasons, and what each asks for. Each opens its own window on "Needs you" (`reviewPath`). */
+const SPOOL_BODIES: ReadonlyMap<string, string> = new Map([
+  ['unknown_spool', 'Open ScadBuddy to say which spool it is.'],
+  ['home_return', 'Open ScadBuddy to say which spool goes in.'],
+  ['spool_offer', 'Open ScadBuddy to answer it.'],
+])
+
+/** "Needs you" with the request `id` open (frontend `lib/needsYou.ts` `reviewPath`). */
+export const reviewPath = (id: string): string => `/activity?review=${encodeURIComponent(id)}#needs-you`
 
 /** How long a push service keeps an undelivered message: an attention request's default timeout (300 s) and then some. */
 export const PUSH_TTL_S = 900
@@ -295,11 +309,13 @@ export class NotificationDispatcher {
  * What a push carries: the notice's id, session and reason; for a flow task also its id, its
  * run, its confirm button (`confirm_field`, `confirm_label`) and its camera still (#9925:
  * `still_printer_id`, `still_name`, `still_media_type`, and #10852 `still_url`, its signed URL),
- * a blob the service worker shows by that URL. Never the task's title or context, and never an
+ * a blob the service worker shows by that URL; for a spool offered for a dry box (#11632) the
+ * offer's id and its button's label (`offer_id`, `accept_label`). Never the task's title or context, and never an
  * image's bytes.
  */
 export function pushPayload(notice: AttentionNotice): Record<string, string | null> {
   const base = { request_id: notice.id, session_id: notice.sessionId, reason: notice.reason }
+  if (notice.offer) return { ...base, offer_id: notice.offer.id, accept_label: notice.offer.label }
   if (!notice.task) return base
   const { id, runId, confirm, still } = notice.task
   return {
@@ -329,6 +345,12 @@ export function noticeTitle(reason: string): string {
       return 'An agent asks to use ScadBuddy'
     case 'task':
       return 'A flow asks you'
+    case 'unknown_spool':
+      return 'An unknown spool is loaded'
+    case 'home_return':
+      return 'A dry box waits for a spool'
+    case 'spool_offer':
+      return 'A spool may go into a dry box'
     default:
       return 'The assistant needs you'
   }
@@ -342,16 +364,19 @@ export function sessionLink(publicUrl: string | undefined, sessionId: string | n
   return url.href
 }
 
-/** The page a notice's click opens: a task's run, "Needs you" for a grant or pairing request, else its session. */
+/** The page a notice's click opens: a task's run, a spool's window, "Needs you" for a grant or pairing request, else its session. */
 export function noticeLink(publicUrl: string | undefined, notice: AttentionNotice): string | undefined {
   // A flow task opens its run's page (frontend `lib/flows.ts` `flowRunPath`).
   if (notice.task) return publicUrl ? new URL(`/workflows/runs/${encodeURIComponent(notice.task.runId)}`, publicUrl).href : undefined
+  if (SPOOL_BODIES.has(notice.reason)) return publicUrl ? new URL(reviewPath(notice.id), publicUrl).href : undefined
   if (!NEEDS_YOU_REASONS.has(notice.reason)) return sessionLink(publicUrl, notice.sessionId)
   return publicUrl ? new URL(NEEDS_YOU_PATH, publicUrl).href : undefined
 }
 
 /** What a notification says to do (frontend `public/push-sw.js` `BODIES`). */
 export function noticeBody(reason: string): string {
+  const spool = SPOOL_BODIES.get(reason)
+  if (spool) return spool
   return reason === 'approval' || NEEDS_YOU_REASONS.has(reason) ? 'Open ScadBuddy to decide it.' : 'Open ScadBuddy to answer it.'
 }
 

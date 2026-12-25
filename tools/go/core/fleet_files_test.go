@@ -680,6 +680,44 @@ func (f *filesAPI) commitAsync(path, upload string) (int, error) {
 	return res.StatusCode, nil
 }
 
+// A commit that stored a transcript's chunk and ended before it recorded it leaves an object no chunk
+// names. The transcript grows, and its next chunk at that offset replaces the object. An object that a
+// chunk names is never replaced.
+func TestAChunkReplacesTheObjectALostCommitLeft(t *testing.T) {
+	f := newFilesAPI(t)
+	first, lost, grown := []byte("{\"n\":1}\n"), []byte("{\"n\":2}\n"), []byte("{\"n\":2}\n{\"n\":3}\n")
+	at := int64(len(first))
+	expect(t, f.upload("transcript.jsonl", 0, 0, first, "").status, 200)
+	expect(t, f.upload("transcript.jsonl", 0, at, lost, "").status, 200)
+	name := fleet.ChunkName(f.session, "transcript.jsonl", 0, at)
+	lose := func() {
+		f.sql(`DELETE FROM fleet_session_file_chunks WHERE blob_key = $1`, name)
+		f.sql(`UPDATE fleet_session_files SET uploaded_bytes = $1 WHERE session_id = $2`, at, f.session)
+	}
+	lose()
+	got := f.upload("transcript.jsonl", 0, at, grown, "")
+	expect(t, got.status, 200)
+	expect(t, got.body["uploaded_bytes"], float64(at)+float64(len(grown)))
+	object, _ := f.object(name)
+	expect(t, object, string(grown))
+	expect(t, f.text(`SELECT sha256 FROM store_blobs WHERE key = $1`, name), sum(grown))
+	expect(t, f.text(`SELECT sha256 FROM fleet_session_file_chunks WHERE blob_key = $1`, name), sum(grown))
+	expect(t, f.read("content", "?path=transcript.jsonl", cookie(f.cookie)).raw, string(first)+string(grown))
+
+	// Another file's chunk names the object: it stays as it is.
+	lose()
+	f.sql(`INSERT INTO fleet_session_files (session_id, machine_id, path, kind, media_type)
+		VALUES ($1, $2, 'subagents/agent-x.jsonl', 'transcript', 'application/x-ndjson')`, f.session, machineID)
+	f.sql(`INSERT INTO fleet_session_file_chunks (file_id, generation, byte_offset, size, sha256, blob_key)
+		SELECT id, 0, 0, $2, $3, $4 FROM fleet_session_files WHERE session_id = $1 AND path = 'subagents/agent-x.jsonl'`,
+		f.session, len(grown), sum(grown), name)
+	got = f.upload("transcript.jsonl", 0, at, []byte("{\"n\":4}\n"), "")
+	expect(t, got.status, 409)
+	expect(t, got.body["reason"], blobstore.ObjectMismatch)
+	object, _ = f.object(name)
+	expect(t, object, string(grown))
+}
+
 // Two commits of other bytes to one path (#8753) end as one of them: the object, its
 // store_blobs row and the file's file_sha256 name the same bytes.
 func TestTwoCommitsToOneFileEndAsOne(t *testing.T) {

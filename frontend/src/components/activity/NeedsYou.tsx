@@ -13,7 +13,7 @@ import { awaitedSpoolTitle, trayWaitPlace } from '../../lib/awaitedSpools'
 import { homeReturnTitle, spoolCode } from '../../lib/homeReturns'
 import { labelConditionAsk } from '../../lib/labelConditions'
 import { meshCheckCounts, meshCheckName } from '../../lib/meshChecks'
-import { NEEDS_YOU_ID, NeedsYouContext, REVIEW_PARAM, reviewPath, runName, taskPath, type NeedsYouItem } from '../../lib/needsYou'
+import { NEEDS_YOU_ID, NeedsYouContext, REVIEW_PARAM, reviewPath, runName, taskPath, type NeedsYou, type NeedsYouItem } from '../../lib/needsYou'
 import { boxOfferReason, boxOfferTitle, slotOfferReason } from '../../lib/spoolOffers'
 import { traceAction } from '../../lib/traceAction'
 import { Button } from '@/components/ui/button'
@@ -405,6 +405,15 @@ export function NeedsYouRow({
   )
 }
 
+/** Opens the window a spool's item is answered in; false for an item that has none here. */
+function openWindow(ctx: NeedsYou, item: NeedsYouItem): boolean {
+  if (item.kind === 'unknown_spool' && ctx.answerSpool) ctx.answerSpool(item.tray)
+  else if (item.kind === 'spool-offer' && ctx.answerOffer) ctx.answerOffer(item.offer)
+  else if (item.kind === 'home-return' && ctx.answerHome) ctx.answerHome(item.spool)
+  else return false
+  return true
+}
+
 /** The rows, with no heading of their own; nothing while nothing waits or the list is unknown. */
 export function NeedsYouList({ compact = false, onLeave }: { compact?: boolean; onLeave?: () => void }) {
   const ctx = useContext(NeedsYouContext)
@@ -413,6 +422,14 @@ export function NeedsYouList({ compact = false, onLeave }: { compact?: boolean; 
   const opened = compact ? null : params.get(REVIEW_PARAM)
   const items = ctx?.items ?? []
   const more = ctx?.more ?? 0
+  // #11632 — a spool's notification names its item here: its window opens once per arrival
+  // (`key`), as soon as the item is listed.
+  const { key } = useLocation()
+  const arrived = useRef<string | null>(null)
+  const named = opened === null ? undefined : items.find((item) => item.key === opened)
+  useEffect(() => {
+    if (ctx && named && arrived.current !== key && openWindow(ctx, named)) arrived.current = key
+  }, [ctx, named, key])
   if (items.length === 0) return null
   return (
     <>

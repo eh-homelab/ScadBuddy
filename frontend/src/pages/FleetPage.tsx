@@ -24,6 +24,7 @@ import {
   sessionLabel,
   shortVersion,
   type MachineSummary,
+  reportedLately,
 } from '../components/fleet/fleetView'
 import { BulkBar } from '../components/fleet/BulkBar'
 import { endedElsewhere, endedKey, endedKeys, endedRow, runningRow } from '../components/fleet/bulk'
@@ -358,6 +359,19 @@ function SessionsArea({
       const login = loginOf.get(machine.machine_id)
       return machine.hostname && (shellOn(machine.machine_id) || login?.locked || login?.choice?.pending) && !machines.some((known) => known.id === machine.machine_id)
     }) ?? []
+  const spawnOn = (machineId: string) => tmux?.commands.find((command) => command.kind === 'spawn' && command.machine_id === machineId)
+  // Core names the session a start opens, and the fleet lists it once the machine reported it.
+  const startedSession = (command: TmuxCommand | undefined) =>
+    command?.state === 'done' ? page.sessions.find((session) => session.session_id === command.copy_session_id)?.session_id : undefined
+  // A start waits only minutes for its fleetd, so only the machines that reported lately are offered.
+  const [firstStart, ...otherStarts] = tmux?.spawn
+    ? tmux.machines
+        .filter((machine) => machine.hostname && machine.dirs.length > 0 && reportedLately(machine.last_seen, readAt))
+        .map((machine) => ({ id: machine.machine_id, hostname: machine.hostname!, dirs: machine.dirs }))
+    : []
+  // A start shows under its machine's row. One on a machine with no row shows beside the heading.
+  const hasRow = (machineId: string) => machines.some((known) => known.id === machineId)
+  const rowless = tmux?.commands.find((command) => command.kind === 'spawn' && !hasRow(command.machine_id))
   const loginStatus = (machineId: string) => {
     const login = loginOf.get(machineId)
     return login && logins && <MachineLoginStatus machine={login} logins={logins} />
@@ -416,9 +430,14 @@ function SessionsArea({
   return (
     <>
       <section aria-labelledby="fleet-machines" className="flex flex-col gap-3">
-        <h2 id="fleet-machines" className="font-medium">
-          Machines
-        </h2>
+        <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-1">
+          <h2 id="fleet-machines" className="font-medium">
+            Machines
+          </h2>
+          {firstStart && (otherStarts.length > 0 || !hasRow(firstStart.id)) && (
+            <NewSessionControl machines={[firstStart, ...otherStarts]} last={rowless} session={startedSession(rowless)} onCommand={onCommand} />
+          )}
+        </div>
         {machines.length === 0 && idle.length === 0 ? (
           <p className="text-muted-foreground">No machine reports a running session.</p>
         ) : (
@@ -442,10 +461,9 @@ function SessionsArea({
                   <RescanControl hostname={machine.hostname} machineId={machine.id} rescan={rescans.get(machine.id)} onRescan={onRescan} />
                   {(dirsOf.get(machine.id)?.length ?? 0) > 0 && (
                     <NewSessionControl
-                      hostname={machine.hostname}
-                      machineId={machine.id}
-                      dirs={dirsOf.get(machine.id) ?? []}
-                      last={tmux?.commands.find((command) => command.kind === 'spawn' && command.machine_id === machine.id)}
+                      machines={[{ id: machine.id, hostname: machine.hostname, dirs: dirsOf.get(machine.id) ?? [] }]}
+                      last={spawnOn(machine.id)}
+                      session={startedSession(spawnOn(machine.id))}
                       onCommand={onCommand}
                     />
                   )}

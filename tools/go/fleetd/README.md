@@ -761,7 +761,8 @@ ended, does fleetd list them
    (`PATH`, then `~/.local/bin/claude`, then `~/.claude/local/claude`), and runs
    `tmux new-session -d -s <name> -c <dir>` with `CLAUDE_CONFIG_DIR` set when the first
    `--config-dir` is not `~/.claude`, then pastes the `claude` command line into the new
-   pane's shell and presses Enter. A spawn with a prompt loads it into a tmux buffer of its own
+   pane's shell and presses Enter. The line has `--session-id <id>` when core named the new session
+   (`copy_session_id`). A spawn with a prompt loads it into a tmux buffer of its own
    from stdin and pastes `claude -- "$(tmux show-buffer -b <buffer> && tmux delete-buffer -b <buffer>)"`
    (`internal/tmux` `NewSession`), so Claude Code starts with the prompt as its first message,
    and neither the pasted line, the shell's history nor its line editor gets any of the prompt.
