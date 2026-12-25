@@ -572,6 +572,31 @@ describe('LivePlayer (#7330)', () => {
     expect(seen.offers).toEqual([])
   })
 
+  it("plays on once the browser's picture in picture closes, which pauses it before or after it says so (#11644)", async () => {
+    edge()
+    const { view } = renderPlayer()
+    const video = view.container.querySelector('video')!
+    let paused = true
+    Object.defineProperty(video, 'paused', { configurable: true, get: () => paused })
+    const play = vi.spyOn(video, 'play').mockImplementation(() => {
+      paused = false
+      return Promise.resolve()
+    })
+    fireEvent(video, new Event('leavepictureinpicture'))
+    expect(play).toHaveBeenCalledTimes(1)
+    paused = true
+    await act(() => vi.advanceTimersByTimeAsync(250))
+    expect(play).toHaveBeenCalledTimes(2)
+    // Gone with the player: nothing plays after it.
+    paused = true
+    fireEvent(video, new Event('leavepictureinpicture'))
+    play.mockClear()
+    paused = true
+    view.unmount()
+    await act(() => vi.advanceTimersByTimeAsync(250))
+    expect(play).not.toHaveBeenCalled()
+  })
+
   it('ends the MJPEG stream on unmount', async () => {
     edge('down')
     const { view } = renderPlayer()
