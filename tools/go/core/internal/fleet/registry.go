@@ -515,10 +515,16 @@ func (f *Fleet) putSession(r *http.Request, p crud.Params) (any, error) {
 			session, machineID, pid, proc, cwd, configDir, transcript, remote, branch, worktree, head,
 			ccVersion, kind, entrypoint, name, status, credential, account, rateLimited, reset, live,
 			continuedIn, pane).Scan(&archivedNow)
-		if err != nil || !archivedNow {
+		if err != nil {
 			return err
 		}
-		return askPush(ctx, tx, session, machineID)
+		if archivedNow {
+			return askPush(ctx, tx, session, machineID)
+		}
+		if asks && !live {
+			return askMissedPush(ctx, tx, session, machineID)
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
