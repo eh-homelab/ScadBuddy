@@ -1381,6 +1381,22 @@ export const printTools: Tool[] = [
       json(await ok(backend.GET('/api/v1/print/runs/waiting'), 'list the prints waiting to start')),
   }),
 
+  defineTool({
+    name: 'order_waiting_prints',
+    label: 'Order the prints waiting on a printer',
+    description:
+      "Sets the order one printer's waiting prints over the LAN start in (list_waiting_prints). Name every " +
+      '`run_id` that waits on it, the first to start first: one left out comes last. It starts nothing: a print ' +
+      'still waits for its spool, a clear plate or an answer about supports, and one that waits for a spool ' +
+      'holds up none behind it. Answers every waiting print in the new order.',
+    input: z.object({ printer: z.uuid().describe("The printer's id, `printer` in list_waiting_prints."), run_ids: z.array(runId).min(1).max(500) }),
+    risk: 'outward',
+    routes: ['PUT /api/v1/print/runs/waiting/order'],
+    summarize: ({ run_ids }) => `Change the order ${run_ids.length} waiting print${run_ids.length === 1 ? '' : 's'} start in`,
+    handler: async (body, { backend }) =>
+      json(await ok(backend.PUT('/api/v1/print/runs/waiting/order', { body }), 'order the waiting prints')),
+  }),
+
   // #4942, #4939: a native run's prints still to start. get_print_progress names them
   // (`lan_run`), as the dialog's panel and the Printers page's selected printer do.
   defineTool({
