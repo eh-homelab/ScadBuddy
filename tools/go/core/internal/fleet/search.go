@@ -54,6 +54,8 @@ const (
 	searchIndexBudget = 8 * time.Minute
 	// searchIndexTimeout bounds a run: 2 attempts of 10 minutes and their backoff are under it.
 	searchIndexTimeout = 25 * time.Minute
+	// searchIndexBeat is well under the activity's HeartbeatTimeout.
+	searchIndexBeat = 30 * time.Second
 	// searchIndexBatch is how many chunks one transaction records, and searchIndexReads how many
 	// of them are read from the store at once.
 	searchIndexBatch = 32
@@ -225,8 +227,11 @@ type SearchIndex struct {
 	Blobs *blobstore.Blobs
 	// Budget is how long one run indexes; 0 is searchIndexBudget.
 	Budget time.Duration
-	// Heartbeat is called after each chunk is read; nil records none.
+	// Heartbeat is called after each chunk is read, and every BeatEvery while a run writes or deletes;
+	// nil records none.
 	Heartbeat func(context.Context, ...any)
+	// BeatEvery is the time between those calls; 0 is searchIndexBeat.
+	BeatEvery time.Duration
 }
 
 // Indexed is what one run did. More says that chunks wait for the next run.
@@ -268,6 +273,7 @@ func (s *SearchIndex) Run(ctx context.Context) (Indexed, error) {
 	if err != nil || !ready {
 		return out, err
 	}
+	defer s.beating(ctx)()
 	if _, err := s.Pool.Exec(ctx, `WITH gone AS (DELETE FROM fleet_transcript_text_chunks i
 			WHERE NOT EXISTS (SELECT 1 FROM fleet_session_files f WHERE f.id = i.file_id AND f.generation = i.generation)
 			RETURNING file_id, generation)
@@ -333,6 +339,37 @@ func (s *SearchIndex) Run(ctx context.Context) (Indexed, error) {
 			out.More = true
 			return out, nil
 		}
+	}
+}
+
+// beating calls Heartbeat every BeatEvery until the function it answers is called: one statement on a
+// large backlog can outlast the heartbeat timeout. The activity's StartToCloseTimeout ends a run that
+// hangs.
+func (s *SearchIndex) beating(ctx context.Context) (stop func()) {
+	if s.Heartbeat == nil {
+		return func() {}
+	}
+	every := s.BeatEvery
+	if every == 0 {
+		every = searchIndexBeat
+	}
+	done, ended := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(ended)
+		tick := time.NewTicker(every)
+		defer tick.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-tick.C:
+				s.Heartbeat(ctx)
+			}
+		}
+	}()
+	return func() {
+		close(done)
+		<-ended
 	}
 }
 
@@ -670,6 +707,7 @@ func (f *Files) search(r *http.Request) (any, error) {
 	}
 	args = append(args, limit+1)
 	matches := []match{}
+	first := regexp.MustCompile(`(?i)` + regexp.QuoteMeta(terms[0]))
 	var next *string
 	last := ""
 	var waiting, failed int64
@@ -715,7 +753,7 @@ func (f *Files) search(r *http.Request) (any, error) {
 				next = &last
 				return nil
 			}
-			x.At, x.Cursor, x.Snippet = crud.Time(at), eventCursor(generation, end), excerpt(body, terms[0])
+			x.At, x.Cursor, x.Snippet = crud.Time(at), eventCursor(generation, end), excerpt(body, first)
 			matches, last = append(matches, x), fmt.Sprintf("%d.%d", at.UnixMicro(), id)
 			return nil
 		})
@@ -742,19 +780,26 @@ func (f *Files) search(r *http.Request) (any, error) {
 
 // readerPattern is an assistant principal that is one caller (agent's auth/principal.ts): a person
 // signed in, an MCP token or an OIDC subject. `browser` and `anonymous:…` are whoever is not signed
-// in, so no one can let them search.
+// in, so no one can let them search and read.
 var readerPattern = regexp.MustCompile(`^(?:user|token|oidc):[\x20-\x7e]{1,500}$`)
 
 // searchable are the persons whose sessions the request may search. The assistant's request names
 // its principal in `on_behalf_of` and searches the sessions of the persons who let that principal
-// (fleet_search_readers), never those of everyone who granted the service. Any other caller
-// searches what it may read (readers).
+// search and read them (fleet_search_readers), never those of everyone who granted the service. Any
+// other caller searches what it may read (readers).
 func (f *Files) searchable(r *http.Request) ([]string, error) {
 	ctx := r.Context()
 	c := auth.CallerOf(ctx)
 	if c.Kind != auth.KindService || c.Service == nil || c.Service.Caller != AssistantCaller {
 		return f.readers(ctx)
 	}
+	return f.letBy(r)
+}
+
+// letBy are the persons who let the principal that `on_behalf_of` names read their sessions: 422 with
+// no principal of one caller, 403 not_granted when none did.
+func (f *Files) letBy(r *http.Request) ([]string, error) {
+	ctx := r.Context()
 	reader := r.URL.Query().Get("on_behalf_of")
 	if !readerPattern.MatchString(reader) {
 		return nil, badQuery("on_behalf_of", "Input should be one caller's principal (user:, token: or oidc:)")
@@ -772,7 +817,7 @@ func (f *Files) searchable(r *http.Request) ([]string, error) {
 	}
 	principals, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err == nil && len(principals) == 0 {
-		err = httpx.WithReason(http.StatusForbidden, "no person lets that assistant principal search their sessions", "not_granted")
+		err = httpx.WithReason(http.StatusForbidden, "no person lets that assistant principal search and read their sessions", "not_granted")
 	}
 	return principals, err
 }
@@ -781,7 +826,8 @@ func searchNotMigrated() error {
 	return httpx.WithReason(http.StatusServiceUnavailable, "the search's tables are not there yet", "not-migrated")
 }
 
-// searchReaders are the assistant principals the person lets search their sessions.
+// searchReaders are the assistant principals the person lets search and read their sessions: the texts, the
+// files and the chat.
 func (f *Files) searchReaders(r *http.Request) (any, error) {
 	principal, err := person(r.Context())
 	if err != nil {
@@ -801,7 +847,7 @@ func (f *Files) searchReaders(r *http.Request) (any, error) {
 	return map[string]any{"readers": list}, nil
 }
 
-// setSearchReader lets {reader} search the person's sessions, or no longer (idempotent).
+// setSearchReader lets {reader} search and read the person's sessions, or no longer (idempotent).
 func (f *Files) setSearchReader(r *http.Request) (any, error) {
 	principal, err := person(r.Context())
 	if err != nil {
@@ -826,10 +872,10 @@ func (f *Files) setSearchReader(r *http.Request) (any, error) {
 	return map[string]any{"reader": reader, "allowed": allowed}, nil
 }
 
-// excerpt is the part of body around term, in any letter case.
-func excerpt(body, term string) string {
+// excerpt is the part of body around the first match of term.
+func excerpt(body string, term *regexp.Regexp) string {
 	at := 0
-	if found := regexp.MustCompile(`(?i)` + regexp.QuoteMeta(term)).FindStringIndex(body); found != nil {
+	if found := term.FindStringIndex(body); found != nil {
 		at = found[0]
 	}
 	from := max(0, at-snippetMax/4)

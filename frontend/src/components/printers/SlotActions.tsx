@@ -77,7 +77,7 @@ function anyLoaded(view: AmsView): boolean {
 /** The actions the slot shows, in order, and whether each takes a press now. */
 function actionsOf(slot: SlotView, view: AmsView, off: boolean, drying: boolean): { action: Action; enabled: boolean }[] {
   return [
-    ...(slot.loadable && slot.filled && !slot.loaded ? [{ action: 'load' as const, enabled: !off }] : []),
+    ...(slot.loadable && slot.filled && slot.material && !slot.loaded ? [{ action: 'load' as const, enabled: !off }] : []),
     ...(slot.loaded ? [{ action: 'unload' as const, enabled: !off }] : []),
     ...(slot.refreshable ? [{ action: 'refresh' as const, enabled: !off && !anyLoaded(view) }] : []),
     // A drying unit refuses a reset (`dryingReason`); it still loads and unloads.
@@ -88,7 +88,7 @@ function actionsOf(slot: SlotView, view: AmsView, off: boolean, drying: boolean)
 }
 
 /**
- * #8948 — a slot's commands in its dialog: Load (a filled slot that can load and is not
+ * #8948 — a slot's commands in its dialog: Load (a slot whose filament is set, that can load and is not
  * loaded), Unload (a loaded slot), Read the tag again (a slot that can read a tag), Reset, and
  * Clear saved preset (a slot with a saved preset). Each asks once in place. A printer command
  * then goes once under one key (`usePrinterCommand`); a press that repeats a command that may

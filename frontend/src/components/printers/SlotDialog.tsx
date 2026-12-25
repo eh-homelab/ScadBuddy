@@ -459,7 +459,9 @@ function SlotDialogBody({ target, onClose, onWrote }: { target: SlotTarget; onCl
         </DialogTitle>
         <DialogDescription>
           {slot.filled
-            ? `It holds ${[slot.material, slot.preset_name].filter(Boolean).join(', ')}.`
+            ? slot.material
+              ? `It holds ${[slot.material, slot.preset_name].filter(Boolean).join(', ')}.`
+              : 'It holds a spool, but its filament is not set.'
             : 'It holds no filament.'}
         </DialogDescription>
       </DialogHeader>

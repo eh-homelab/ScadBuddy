@@ -873,6 +873,25 @@ func TestACommitWithNoFreeSlotIsBusy(t *testing.T) {
 	expect(t, obj, string(body))
 }
 
+// Two uploads of other bytes at one offset: the second commit is a 409 chunk-differs without a slot.
+func TestARecordedChunkRefusesOtherBytesWithoutASlot(t *testing.T) {
+	shorten(t, &fleet.FileCommitWait, 100*time.Millisecond)
+	f := newFilesAPI(t)
+	one := f.stage("transcript.jsonl", []byte("{\"n\":1}\n"), "")
+	two := f.stage("transcript.jsonl", []byte("{\"n\":2}\n"), "")
+	expect(t, f.commitNow("transcript.jsonl", one).status, 200)
+	for range cap(fleet.FileCommitSlots) {
+		fleet.FileCommitSlots <- struct{}{}
+	}
+	defer func() {
+		for range cap(fleet.FileCommitSlots) {
+			<-fleet.FileCommitSlots
+		}
+	}()
+	got := f.commitNow("transcript.jsonl", two)
+	expect(t, []any{got.status, got.body["reason"]}, []any{409, "chunk-differs"})
+}
+
 // A commit kept waiting past fileInsertLockTimeout by a write to its machine's row (#8949) is
 // a 409 file-busy that names no other commit of that file, and the same upload commits after.
 func TestACommitThatTimesOutOnItsMachineIsBusy(t *testing.T) {

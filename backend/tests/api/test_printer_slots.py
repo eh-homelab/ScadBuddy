@@ -240,6 +240,49 @@ def test_the_view_names_the_linked_spool_and_a_mismatch(
     )
 
 
+def untyped(tray: int) -> dict[str, Any]:
+    """The idle report whose AMS-A ``tray`` holds a spool with no filament set, as prod's
+    H2C reported one on 2026-12-25 (#11783): the presence bit, a state and no type."""
+    report = idle()
+    report["ams"]["tray_exist_bits"] = "1ffff"
+    report["ams"]["ams"][0]["tray"][tray] = {"id": str(tray), "state": 9}
+    return report
+
+
+def test_a_spool_with_no_filament_set_is_in_its_slot(
+    client: TestClient, catalogue: list[PresetChoice]
+) -> None:
+    pid = lan_printer(client, untyped(3))
+    spool = preset_spool(client, BASIC)
+    linked = client.put(f"{slot(pid, 0, 3)}/spool", json={"spool_id": str(spool)})
+    assert linked.status_code == 200, linked.text
+
+    shown = client.get(f"/api/v1/printers/{pid}/ams").json()["units"][0]["slots"][3]
+
+    assert (shown["filled"], shown["material"]) == (True, None)
+    assert (shown["spool_id"], shown["spool_disagrees"]) == (str(spool), False)
+    # The slot is not set to the spool's preset, so the card says so.
+    assert (shown["spool_preset_id"], shown["preset_mismatch"]) == ("GFA00", True)
+
+
+def test_a_slot_whose_presence_bit_is_clear_stays_empty(client: TestClient) -> None:
+    report = untyped(3)
+    report["ams"]["tray_exist_bits"] = "1fff7"
+    pid = lan_printer(client, report)
+
+    shown = client.get(f"/api/v1/printers/{pid}/ams").json()["units"][0]["slots"][3]
+
+    assert (shown["filled"], shown["spool_id"]) == (False, None)
+
+
+def test_a_spool_with_no_filament_set_is_not_loaded(client: TestClient, scripted: Scripted) -> None:
+    pid = lan_printer(client, untyped(3))
+    response = client.post(f"{slot(pid, 0, 3)}/load")
+    assert response.status_code == 409, response.text
+    assert response.json()["code"] == "no_filament_set"
+    assert scripted.published == []
+
+
 def test_the_view_names_each_linked_spool(
     client: TestClient, catalogue: list[PresetChoice]
 ) -> None:

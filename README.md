@@ -1931,7 +1931,8 @@ AI design spec (`docs/superpowers/specs/2026-09-27-ai-integration-design.md`,
 issue #250). The two containers share the pod network, so the agent reaches
 the backend on `http://127.0.0.1:8080` (§4.3).
 
-- It listens on port `8081` and answers `GET /healthz` (`agent/src/app.ts`).
+- It listens on port `8081` and answers `GET /healthz` and, for the startup probe, `GET /readyz`
+  (`agent/src/app.ts`).
 - It reads only infrastructure variables (`agent/src/config.ts`; spec §9):
   `SCADBUDDY_BACKEND_URL` (default `http://127.0.0.1:8080`), its service-credential
   proof (`SCADBUDDY_SERVICE_TOKEN_FILE` or `SCADBUDDY_SERVICE_BOOTSTRAP_FILE`, required;

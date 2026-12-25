@@ -1,5 +1,5 @@
 import { act, screen, waitFor } from '@testing-library/react'
-import { http } from 'msw'
+import { http, HttpResponse } from 'msw'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { getSpool, moveSpool } from '../../api/filament'
 import { getToasts } from '../../lib/toast'
@@ -36,6 +36,22 @@ function Two({ items, trays }: { items: readonly NeedsYouItem[]; trays: ReturnTy
   )
 }
 
+/** An offer of a spool for `tray` whose read waits for `answer`, and then gives `reply` when there is one. */
+function heldOffer(tray: ReturnType<typeof seedUnknownTray>, number = 11, reply?: () => Response) {
+  const offer = seedSlotOffer(number, tray)
+  let answer = () => {}
+  const held = new Promise<void>((resolve) => (answer = resolve))
+  let reads = 0
+  server.use(
+    http.get(`/api/v1/filament/spools/${offer.spool.id}`, async () => {
+      reads += 1
+      await held
+      return reply?.()
+    }),
+  )
+  return { offer, reads: () => reads, answer: () => answer() }
+}
+
 describe('useUnknownSpoolDialog (#7143)', () => {
   beforeEach(() => resetMockState())
 
@@ -55,6 +71,34 @@ describe('useUnknownSpoolDialog (#7143)', () => {
     rerender(<Host items={[]} refresh={refresh} tray={tray} />)
     expect(await screen.findByText(/not waiting any more/)).toBeInTheDocument()
   })
+  it('does not say the tray is gone while its own link runs, and says so once a link failed (#11789)', async () => {
+    const tray = seedUnknownTray()
+    let answer = () => {}
+    const held = new Promise<void>((resolve) => (answer = resolve))
+    const sent = vi.fn()
+    server.use(
+      http.post('/api/v1/filament/unknown-trays/:id/resolve', async () => {
+        sent()
+        await held
+        return HttpResponse.json({ status: 503, code: 'resolve_pending', detail: 'The link did not answer in time.' }, { status: 503 })
+      }),
+    )
+    const refresh = vi.fn()
+    const { user, rerender } = renderPage(<Host items={needsYouItems([], null, [], [tray])} refresh={refresh} tray={tray} />)
+    await user.click(screen.getByRole('button', { name: 'open' }))
+    await user.click(await screen.findByRole('radio', { name: /^S-9\b/ }))
+    await user.type(screen.getByLabelText('Weight on the scale (g)'), '1180')
+    await user.click(screen.getByRole('button', { name: 'Link spool' }))
+    await waitFor(() => expect(sent).toHaveBeenCalledTimes(1))
+    // The link is committed before its answer: the shell reads a list without the tray.
+    rerender(<Host items={[]} refresh={refresh} tray={tray} />)
+    await act(async () => {})
+    expect(screen.queryByText(/not waiting any more/)).toBeNull()
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled()
+    answer()
+    expect(await screen.findByText(/not waiting any more/)).toBeInTheDocument()
+  })
+
   it('offers to undo a link: the spool is back in its place (#11547)', async () => {
     const tray = seedUnknownTray()
     const place = L.SHELF_A
@@ -71,25 +115,58 @@ describe('useUnknownSpoolDialog (#7143)', () => {
     await waitFor(async () => expect((await getSpool(spoolId(9))).location_id).toBe(place))
   })
 
+  it('opens on the click while the offered spool is still read, then fills it in (#11792)', async () => {
+    const tray = seedUnknownTray()
+    const { offer, reads, answer } = heldOffer(tray)
+    const { user } = renderPage(<Host items={needsYouItems([], null, [], [tray], [], [], [], [], [], [], [offer])} refresh={vi.fn()} tray={tray} />)
+    await user.click(screen.getByRole('button', { name: 'open' }))
+    const suggested = await screen.findByRole('radio', { name: /^S-11 Loading…/ })
+    expect(suggested).toBeChecked()
+    expect(reads()).toBe(1)
+    expect(screen.getByRole('button', { name: 'Link spool' })).toBeDisabled()
+    answer()
+    await waitFor(() => expect(screen.getByRole('status', { name: 'What happens' })).toHaveTextContent('S-11'))
+    expect(screen.getByRole('radio', { name: /^S-11\b/ })).toBeChecked()
+    expect(screen.queryByText('Loading…')).toBeNull()
+  })
+
+  it('keeps the spool the person picked while the offered one was read (#11792)', async () => {
+    const tray = seedUnknownTray()
+    const { offer, answer } = heldOffer(tray)
+    const { user } = renderPage(<Host items={needsYouItems([], null, [], [tray], [], [], [], [], [], [], [offer])} refresh={vi.fn()} tray={tray} />)
+    await user.click(screen.getByRole('button', { name: 'open' }))
+    await user.click(await screen.findByRole('radio', { name: /^S-9\b/ }))
+    answer()
+    await waitFor(() => expect(screen.queryByText('Loading…')).toBeNull())
+    expect(screen.getByRole('radio', { name: /^S-9\b/ })).toBeChecked()
+    expect(screen.getByRole('status', { name: 'What happens' })).toHaveTextContent('S-9')
+  })
+
+  it('is as for any tray once the offered spool could not be read: it is a candidate that is not picked (#11792)', async () => {
+    const tray = seedUnknownTray()
+    const { offer, answer } = heldOffer(tray, 9, () => HttpResponse.json({ detail: 'boom' }, { status: 500 }))
+    const { user } = renderPage(<Host items={needsYouItems([], null, [], [tray], [], [], [], [], [], [], [offer])} refresh={vi.fn()} tray={tray} />)
+    await user.click(screen.getByRole('button', { name: 'open' }))
+    expect(await screen.findByRole('radio', { name: /^S-9 Loading…/ })).toBeChecked()
+    answer()
+    await waitFor(() => expect(screen.queryByText('Loading…')).toBeNull())
+    const candidate = screen.getByRole('radio', { name: /^S-9\b/ })
+    expect(candidate).not.toBeChecked()
+    await user.click(candidate)
+    expect(screen.getByRole('status', { name: 'What happens' })).toHaveTextContent('S-9')
+  })
+
   it("drops an offer's spool that is still read when the person opens another tray (#11554)", async () => {
     const offered = seedUnknownTray()
     const plain = { ...offered, id: '00000000-0000-4000-8000-0000000077aa', slot: 'AMS-B slot 4' }
-    const offer = seedSlotOffer(11, offered)
-    let answer = () => {}
-    const held = new Promise<void>((resolve) => (answer = resolve))
-    let reads = 0
-    server.use(
-      http.get(`/api/v1/filament/spools/${offer.spool.id}`, async () => {
-        reads += 1
-        await held
-      }),
-    )
+    const { offer, reads, answer } = heldOffer(offered)
     const items = needsYouItems([], null, [], [offered, plain], [], [], [], [], [], [], [offer])
     const { user } = renderPage(
       <Two items={items} trays={[offered, plain]} />,
     )
     await user.click(screen.getByRole('button', { name: `open ${offered.slot}` }))
-    await waitFor(() => expect(reads).toBe(1))
+    await waitFor(() => expect(reads()).toBe(1))
+    await user.click(await screen.findByRole('button', { name: 'Cancel' }))
     await user.click(screen.getByRole('button', { name: `open ${plain.slot}` }))
     const dialog = await screen.findByRole('dialog')
     answer()

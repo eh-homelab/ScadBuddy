@@ -30,6 +30,7 @@ func (u *Uploader) allowed(ctx context.Context) bool {
 	}
 	u.settingAt = u.now().Add(settingEvery)
 	why := ""
+	u.down = err != nil && !errors.Is(err, registry.ErrRouteMissing)
 	switch {
 	case errors.Is(err, registry.ErrRouteMissing):
 		why = "core does not serve the setting (404)"
@@ -37,6 +38,7 @@ func (u *Uploader) allowed(ctx context.Context) bool {
 		why = "reading core's setting failed"
 	case !s.SessionFilesUpload:
 		why = "core's setting fleet_session_files_upload is off"
+		u.dropCopies()
 	default:
 		u.on, u.offFor = true, ""
 		slog.Info("fleetd: uploads are on: core's setting fleet_session_files_upload is on")
