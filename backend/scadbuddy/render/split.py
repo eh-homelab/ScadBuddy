@@ -110,35 +110,53 @@ def painted_pieces(parts: Sequence[ColourPart]) -> list[ColourPart]:
         faces = np.asarray(part.mesh.faces)
         if part.paint.reversed:
             faces = faces[:, ::-1]  # the corners in the codes' order
-        corners = np.asarray(part.mesh.vertices, dtype=np.float64)[faces]
+        vertices = np.asarray(part.mesh.vertices, dtype=np.float64)
         own = part.colour.upper()
         by_code: dict[str, list[int]] = {}
         for index, code in enumerate(part.paint.codes):
             by_code.setdefault(code, []).append(index)
-        by_colour: dict[str, list[np.ndarray]] = {own: []}
+        # Each colour's faces painted whole, as the part's own corners, and the pieces of
+        # its split ones, as their own. Most faces are whole: a corner of theirs is not
+        # written out once per face (#11650: 1.9 million faces, all painted, at most 315
+        # of them split).
+        by_colour: dict[str, tuple[list[np.ndarray], list[np.ndarray]]] = {own: ([], [])}
         for code, indices in by_code.items():
-            chosen = corners[indices]
-            for weights, state in pieces(code, np.eye(3)):
+            chosen = faces[indices]
+            leaves = pieces(code, np.eye(3))
+            for weights, state in leaves:
                 if state > len(part.paint.colours):
                     raise PaintCodeError(
                         f"the painting names extruder {state}, which has no colour"
                     )
                 colour = own if state == 0 else part.paint.colours[state - 1].upper()
-                by_colour.setdefault(colour, []).append(np.einsum("ij,njk->nik", weights, chosen))
-        for colour, chunks in by_colour.items():
-            if not chunks:
+                whole, split = by_colour.setdefault(colour, ([], []))
+                if len(leaves) == 1:
+                    whole.append(chosen)
+                else:
+                    split.append(np.einsum("ij,njk->nik", weights, vertices[chosen]))
+        for colour, (whole, split) in by_colour.items():
+            if not whole and not split:
                 continue
-            triangles = np.concatenate(chunks)
+            kept, corners = np.unique(
+                np.concatenate([*whole, np.empty((0, 3), dtype=faces.dtype)]), return_inverse=True
+            )
+            cut = np.concatenate([*split, np.empty((0, 3, 3))])
+            triangles = np.concatenate(
+                [
+                    corners.reshape(-1, 3),
+                    np.arange(len(kept), len(kept) + len(cut) * 3).reshape(-1, 3),
+                ]
+            )
             if part.paint.reversed:
                 triangles = triangles[:, ::-1]  # facing out again, as the part's faces do
             mesh = trimesh.Trimesh(
-                vertices=triangles.reshape(-1, 3),
-                faces=np.arange(len(triangles) * 3).reshape(-1, 3),
+                vertices=np.concatenate([vertices[kept], cut.reshape(-1, 3)]),
+                faces=triangles,
                 process=False,
             )
-            # Each corner was written once per face: shared again, so a lightly painted
-            # part's preview is not three times its vertices, and is shaded as an
-            # unpainted part's shared-vertex mesh is (smoothed across its edges too).
+            # A split face's corners were written once per piece: shared again, so the
+            # preview is shaded as an unpainted part's shared-vertex mesh is (smoothed
+            # across its edges too).
             mesh.merge_vertices()
             name = part.name if colour == own else f"{part.name} ({colour})"
             # A painted colour is another filament: only the part's own keeps its alpha.

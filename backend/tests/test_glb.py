@@ -5,6 +5,7 @@ import struct
 from dataclasses import replace
 from pathlib import Path
 
+import numpy as np
 import pytest
 import trimesh
 
@@ -214,3 +215,22 @@ def test_each_colours_mesh_shares_its_corners() -> None:
     pieces = painted_pieces([ColourPart(1, "Color 1", "#FFFFFF", box, Paint(codes, ("#FF0000",)))])
     own = next(p for p in pieces if p.colour == "#FFFFFF")
     assert len(own.mesh.vertices) == 8
+
+
+def test_a_split_faces_pieces_share_corners_with_the_faces_painted_whole() -> None:
+    """A colour that paints some faces whole and pieces of others is one mesh: every
+    colour's area is its faces', and a corner is not kept twice (#11650)."""
+    box = trimesh.creation.box(extents=(10, 10, 10))
+    # One face whole in extruder 1, one split into two halves: extruders 1 and 2.
+    codes = ("4", "481") + ("",) * (len(box.faces) - 2)
+    pieces = painted_pieces(
+        [ColourPart(1, "Color 1", "#FFFFFF", box, Paint(codes, ("#FF0000", "#00FF00")))]
+    )
+    meshes = {p.colour: p.mesh for p in pieces}
+    assert {colour: round(float(mesh.area), 6) for colour, mesh in meshes.items()} == {
+        "#FFFFFF": 500.0,
+        "#FF0000": 75.0,
+        "#00FF00": 25.0,
+    }
+    for mesh in meshes.values():
+        assert len(np.unique(np.asarray(mesh.vertices), axis=0)) == len(mesh.vertices)
