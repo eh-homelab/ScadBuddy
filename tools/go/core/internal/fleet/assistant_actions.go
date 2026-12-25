@@ -438,6 +438,9 @@ func readAsk(r *http.Request) (asked, error) {
 	if by := b.Need("asked_by", "kind", "id", "label"); by != nil {
 		a.by, a.id, a.tag = by.Text("kind", 1, askerMax), by.Text("id", 1, askerMax), by.Text("label", 1, askerMax)
 		by.Done()
+		if strings.ContainsFunc(a.id, unicode.IsControl) || unseen(a.id) != 0 {
+			b.Fail([]string{"asked_by", "id"}, "it holds a character that does not show")
+		}
 	}
 	if a.action = assistantTable[tool]; a.action == nil {
 		b.Fail([]string{"tool"}, "it is no fleet action of the assistant")
@@ -494,15 +497,23 @@ func (s *AssistantActions) same(a asked, approved string) bool {
 	return false
 }
 
-// label is the asker's name as a page and an audit row show it.
-func (a asked) label() string {
+// who names the asker for the person who approves and in the audit: its principal's id, whole, and the
+// agent's label of it. The label alone would not do: every browser's is "You", which the approver reads
+// as themselves.
+func (a asked) who() string {
+	if a.by == "browser" {
+		if strings.HasPrefix(a.id, "user:") {
+			return a.id
+		}
+		return a.id + " (not signed in)"
+	}
 	r := []rune(strings.Map(func(c rune) rune {
 		if unicode.IsControl(c) || unseen(string(c)) != 0 {
 			return -1
 		}
 		return c
 	}, a.tag))
-	return string(r[:min(len(r), askerShown)])
+	return a.id + " (" + string(r[:min(len(r), askerShown)]) + ")"
 }
 
 // shown is all a person approves: what is done, where, and the whole text.
@@ -522,7 +533,7 @@ func (a asked) shown(w where) string {
 			parts = append(parts, f.name+": "+*f.value)
 		}
 	}
-	parts = append(parts, "Asked by: "+a.label())
+	parts = append(parts, "Asked by: "+a.who())
 	text := a.Text
 	if text == nil && a.action.tool == "fleet_continue" {
 		text = new(PersonContinueText)
@@ -647,7 +658,7 @@ func (s *AssistantActions) ask(r *http.Request, _ crud.Params) (any, error) {
 			input_hash, tier, requested_by_kind, requested_by_id, requested_by_label, created_at, expires_at)
 			VALUES (gen_random_uuid(), NULL, NULL, $1 || ':' || gen_random_uuid()::text, $1, $2, $3, 'outward', $4, $5, $6,
 			now(), now() + make_interval(secs => $7)) RETURNING id::text, expires_at`,
-			a.action.tool, a.shown(w), hash, a.by, a.id, a.tag, actionTTL.Seconds()).
+			a.action.tool, a.shown(w), hash, a.by, a.id, a.who(), actionTTL.Seconds()).
 			Scan(&id, &expires)
 	})
 	if err != nil {
@@ -837,7 +848,7 @@ func (s *AssistantActions) confirm(r *http.Request, p crud.Params) (any, error) 
 	if row.state == "used" {
 		return s.view(ctx, row)
 	}
-	caller.Via = "the assistant (" + a.label() + ")"
+	caller.Via = "the assistant for " + a.who()
 	answer, err := a.run(ctx, s, caller, also)
 	return s.ended(ctx, row, answer, err)
 }

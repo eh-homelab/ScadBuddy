@@ -290,7 +290,7 @@ func TestEachActionRunsThePagesActionAsItsApprover(t *testing.T) {
 		{"fleet_session_refresh", "Send a session's files", live,
 			`SELECT count(*) FROM fleet_archive_pushes WHERE $1 <> ''`},
 		{"fleet_session_summary", "flaky", []any{"session_id", session, "text", startPrompt},
-			`SELECT count(*) FROM ai_audit WHERE principal_id = $1 AND action LIKE '%summary%' AND principal_label LIKE 'the assistant (Agent one)%'`},
+			`SELECT count(*) FROM ai_audit WHERE principal_id = $1 AND action LIKE '%summary%' AND principal_label LIKE 'the assistant for agent-1 (Agent one)%'`},
 	} {
 		id := l.ask(actionBody(c.tool, c.input...))
 		summary := l.text(`SELECT input_summary FROM ai_approvals WHERE id = $1::uuid`, id)
@@ -402,4 +402,19 @@ func TestTheAssistantListsTheLiveSessions(t *testing.T) {
 	}
 	l.personAlso(`["write_token"]`)
 	expect(t, l.agent("GET", base+"/fleet/sessions", "").body["reason"], "assistant-not-allowed")
+}
+
+// Every browser's label is "You", which the approver would read as themselves.
+func TestTheApproverSeesWhichPrincipalAsks(t *testing.T) {
+	l := startable(t)
+	for id, shows := range map[string]string{bob: "Asked by: " + bob, "browser": "Asked by: browser (not signed in)"} {
+		action := l.ask(startBody("asked_by", map[string]any{"kind": "browser", "id": id, "label": "You"}))
+		for _, column := range []string{"input_summary", "requested_by_label"} {
+			got := l.text(`SELECT `+column+` FROM ai_approvals WHERE id = $1::uuid`, action)
+			if !strings.Contains("Asked by: "+got, shows) || strings.Contains(got, "You") {
+				t.Errorf("%s's %s reads %s", id, column, got)
+			}
+		}
+	}
+	expect(t, l.agent("POST", actionsPath, startBody("asked_by", map[string]any{"kind": "bearer", "id": "a\u202eb", "label": "x"})).status, 422)
 }
