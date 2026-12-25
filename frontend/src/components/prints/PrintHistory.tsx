@@ -357,7 +357,7 @@ export function PrintHistory({
                 <LiveJobItem key={row.key} job={row.live} view={query.view} />
               ),
             )}
-            <WaitingPrintItems prints={waits} view={query.view} move={onMoveWaiting} />
+            {waits.length > 0 && <WaitingPrintItems prints={waits} view={query.view} move={onMoveWaiting} />}
           </PrintsPart>
           <PrintsPart title="Happened" view={query.view}>
             {grouped
