@@ -18,7 +18,6 @@ package remotecontrol
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -254,11 +253,9 @@ func (k *Keeper) report(ctx context.Context, s []Status) {
 	k.sent, k.sentAt = s, k.o.Now()
 }
 
-// tmuxName is the tmux session of dir's server. It is the same after a restart of fleetd.
-func tmuxName(dir string) string {
-	sum := sha256.Sum256([]byte(dir))
-	return "fleet-rc-" + hex.EncodeToString(sum[:4])
-}
+// tmuxName is the tmux session of the folder's server. The Fleet page derives the same name from the
+// folder's id (frontend/src/components/fleet/remoteFolders.ts), to say where a prompt waits.
+func tmuxName(id string) string { return "fleet-rc-" + id[:min(8, len(id))] }
 
 // keep moves one listed folder on and says how it stands.
 func (k *Keeper) keep(ctx context.Context, f Folder, procs []proc) Status {
@@ -301,7 +298,7 @@ func (k *Keeper) start(ctx context.Context, f Folder, s *server, dir string) Sta
 		return Status{State: Failed, Reason: "no-claude"}
 	}
 	if s == nil {
-		s = &server{Tmux: tmuxName(f.Dir)}
+		s = &server{Tmux: tmuxName(f.ID)}
 		k.servers[f.Dir] = s
 	} else if _, _, there := k.pane(ctx, s.Tmux); there {
 		// The shell the ended server left. The name is fleetd's own.

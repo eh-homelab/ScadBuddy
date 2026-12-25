@@ -817,7 +817,7 @@ read (it logs "the rotator is off", and then that tmux commands are off for that
 
 **Remote Control servers.** (#11804, spec §5f, `internal/remotecontrol`.) core's rescan read also carries the
 folders a person listed for this machine (`remote_folders`). fleetd keeps one `claude remote-control --spawn
-<mode>` running in each, in the tmux session `fleet-rc-<8 hex>`, and reports how each stands (`PUT
+<mode>` running in each, in the tmux session `fleet-rc-<first 8 of the folder's id>`, and reports how each stands (`PUT
 …/machines/{machine_id}/remote-folders`). At each read it moves each folder on by at most one step:
 
 - **Starts** a server where none runs, and again after it ended, 30 s after the first start and then twice as
