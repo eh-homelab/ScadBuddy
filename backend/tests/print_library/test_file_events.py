@@ -73,6 +73,38 @@ def test_a_print_runs_own_copy_is_told_once_a_person_keeps_it(pg_pool: PgPool) -
     assert _facts(kept)["action"] == "restored"
 
 
+def test_a_copy_tells_its_start_and_its_end_and_no_reason(pg_pool: PgPool) -> None:
+    (start,) = _run(
+        pg_pool,
+        "INSERT INTO library_copies (id, direction, request, status)"
+        """ VALUES ('c1', 'in', '{"path": "secret"}', 'running')""",
+    )
+    assert (_facts(start)["direction"], _facts(start)["status"]) == ("in", "running")
+    # Its run, and when it began, tell nothing.
+    assert _run(pg_pool, "UPDATE library_copies SET run_id = 'r', started_at = now()") == []
+    (end,) = _run(
+        pg_pool,
+        "UPDATE library_copies SET status = 'failed', error = 'secret', finished_at = now()",
+    )
+    assert _facts(end)["status"] == "failed"
+    assert "secret" not in json.dumps([start, end])
+
+
+def test_a_link_that_only_moves_in_the_list_tells_nothing(pg_pool: PgPool) -> None:
+    entity = "00000000-0000-4000-8000-000000000001"
+    (made,) = _run(
+        pg_pool,
+        f"INSERT INTO entities (id, kind, ref) VALUES ('{entity}', 'order', 'o1')",
+        "INSERT INTO entity_links (entity_id, url, kind, created_by)"
+        f" VALUES ('{entity}', 'https://secret.example', 'other', '{{}}')",
+    )
+    assert (made["kind"], made["entity_id"]) == ("link.changed", entity)
+    assert "secret" not in json.dumps(made)
+    assert _run(pg_pool, "UPDATE entity_links SET position = 3") == []
+    (edited,) = _run(pg_pool, "UPDATE entity_links SET title = 'secret'")
+    assert edited["changed"] == ["title"]
+
+
 def test_a_scan_carries_no_code_and_no_place(pg_pool: PgPool) -> None:
     (scan,) = _run(
         pg_pool,

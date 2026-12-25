@@ -203,8 +203,9 @@ SILENT: dict[str, str] = {
     """,
     "Migration ledgers and reports, and tables a migration retired": """
         ai_migrations inventory_k1_report inventory_k3_report part_item_map
-        part_stock_moves_retired parts_retired scadbuddy_migrations template_copy_runs
+        part_stock_moves_retired parts_retired scadbuddy_migrations
     """,
+    "The template copy's own ledger, written at each start": "template_copy_runs",
     "A lease, a claim, a cursor or a request's idempotency row: "
     "plumbing that nothing outside its feature acts on": """
         agent_leases ai_browser_pairings ai_browser_session_origins ai_escalation_deliveries
