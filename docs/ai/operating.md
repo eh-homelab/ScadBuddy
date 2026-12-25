@@ -2383,6 +2383,9 @@ the assistant ("Flow station-demo has a question", `attentionNotifications.ts` `
   `frontend/public/push-sw.js`). The page subscribes once the person turns notifications
   on. The agent pushes each request once to every subscribed browser of someone who may see
   it. A push carries the request's id, its session's id and its reason, never the message.
+  A flow's task and a spool offered for a dry box add the label of their button, and the spools
+  that wait for an answer are pushed too
+  ([Spools on a phone](../features/spools-and-filament.md#spools-on-a-phone-or-a-closed-browser-11632)).
   The VAPID key is made on first use and sealed under the KEK (`ai_push_vapid`).
   Subscriptions (`ai_push_subscriptions`) are sealed under the KEK too, and rotation
   re-wraps both. The API seals and opens them with its KEK (area `notify`, #5299 step 5),

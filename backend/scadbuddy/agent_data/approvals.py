@@ -332,7 +332,7 @@ def _audit_summary(tool: str, summary: str) -> str:
 
     The Go copy is ``auditSummary`` in ``tools/go/core/internal/approvals/approvals.go``.
     """
-    return summary.partition("\n\nThe whole text:\n")[0] if tool.startswith("fleet_") else summary
+    return summary.partition("\n\n")[0] if tool.startswith("fleet_") else summary
 
 
 def consume(
@@ -369,6 +369,11 @@ def release(
     return freed
 
 
+#: Not a fleet action's pending action: Go core holds those (``fleet`` ``AssistantActions``) under
+#: a limit of their own, so a prepare neither cancels nor counts them.
+_NOT_FLEET = "NOT starts_with(tool, 'fleet_')"
+
+
 def create_prepared(
     conn: Connection[Any],
     a: NewApproval,
@@ -382,14 +387,14 @@ def create_prepared(
     asker's oldest pending ones cancelled to keep it under ``per_principal`` (each its
     ``decision_traceparent`` from ``evict_traceparents``, in order, while they last); at
     ``total`` pending sessionless rows from anyone, nothing is written. The new row (None when
-    full) and the rows it cancelled."""
+    full) and the rows it cancelled. The fleet's actions are none of these rows (``_NOT_FLEET``)."""
     by = a.requested_by
     with conn.transaction():
         conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (PREPARE_LOCK,))
         own = conn.execute(
             "SELECT id::text AS id FROM ai_approvals WHERE session_id IS NULL"
             " AND requested_by_kind = %s AND requested_by_id = %s AND decision IS NULL"
-            " AND expires_at > now() ORDER BY created_at, id",
+            f" AND expires_at > now() AND {_NOT_FLEET} ORDER BY created_at, id",
             (by["kind"], by["id"]),
         ).fetchall()
         evict = [str(r["id"]) for r in own[: max(len(own) - per_principal + 1, 0)]]
@@ -409,7 +414,7 @@ def create_prepared(
         else:
             count = conn.execute(
                 "SELECT count(*)::int AS n FROM ai_approvals WHERE session_id IS NULL"
-                " AND decision IS NULL AND expires_at > now()"
+                f" AND decision IS NULL AND expires_at > now() AND {_NOT_FLEET}"
             ).fetchone()
             if (count["n"] if count else 0) >= total:
                 return None, []

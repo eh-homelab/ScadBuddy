@@ -21,7 +21,13 @@
  * and an open tab closes it when the task leaves its "Needs you" (`src/agent/webPush.ts`
  * `closePushedNotices`); a page inside Bambuddy's frame closes none. A confirm the API took shows
  * "Answered" for ANSWERED_SHOW_MS, or less: the answer takes the task off an open tab's list, and
- * that tab closes the notice under the same tag. */
+ * that tab closes the notice under the same tag.
+ * A spool that waits for an answer (#11632: an unknown spool, a dry box's question, a spool offered
+ * for a dry box) opens its own window on "Needs you" (`reviewPath`). An offer carries offer_id and
+ * accept_label: its button puts the spool in the box (`acceptOffer`), with the write the window
+ * makes, and the notice that says so has an Undo (`undoAccept`). An offer that no longer holds
+ * moves nothing, and the notice says that. A push also closes each shown spool notification whose
+ * spool no longer waits (`closeAnsweredSpools`). */
 
 const TITLES = {
   tab_disconnected: 'The assistant lost its ScadBuddy tab',
@@ -31,16 +37,31 @@ const TITLES = {
   grant: 'A flow asks for a grant',
   pairing: 'An agent asks to use ScadBuddy',
   task: 'A flow asks you',
+  unknown_spool: 'An unknown spool is loaded',
+  home_return: 'A dry box waits for a spool',
+  spool_offer: 'A spool may go into a dry box',
 }
 /** What to do, by reason (the agent's notify/dispatcher.ts `noticeBody`). */
 const BODIES = {
   approval: 'Open ScadBuddy to decide it.',
   grant: 'Open ScadBuddy to decide it.',
   pairing: 'Open ScadBuddy to decide it.',
+  unknown_spool: 'Open ScadBuddy to say which spool it is.',
+  home_return: 'Open ScadBuddy to say which spool goes in.',
 }
 /** The reasons answered on Activity's "Needs you" (src/lib/needsYou.ts `NEEDS_YOU_PATH`), not in a session. */
 const NEEDS_YOU = { grant: true, pairing: true }
 const NEEDS_YOU_PATH = '/activity#needs-you'
+/** The spools' reasons (#11632), each answered in its own window on "Needs you". */
+const SPOOLS = { unknown_spool: true, home_return: true, spool_offer: true }
+/** "Needs you" with the request open (src/lib/needsYou.ts `reviewPath`). */
+const reviewPath = (id) => `/activity?review=${encodeURIComponent(id)}#needs-you`
+const FILAMENT = '/api/v1/filament'
+const ACCEPT_ACTION = 'accept'
+const UNDO_ACTION = 'undo'
+const OFFER_TAG = 'spool-offer:'
+/** Not the offer's own tag: an open tab closes that one as the offer leaves its list. */
+const ACCEPTED_TAG = 'spool-accepted:'
 const CONFIRM_ACTION = 'confirm'
 const TASK_TAG = 'task:'
 /** How long the "Answered" notice of a confirm stays before the worker closes it. */
@@ -73,7 +94,120 @@ function hrefOf(data) {
   if (data.reason === 'task') {
     return typeof data.run_id === 'string' ? `/workflows/runs/${encodeURIComponent(data.run_id)}` : NEEDS_YOU_PATH
   }
+  if (SPOOLS[data.reason] === true && typeof data.request_id === 'string') return reviewPath(data.request_id)
   return NEEDS_YOU[data.reason] === true ? NEEDS_YOU_PATH : null
+}
+
+/** One call with the person's session: `{ status, body }`, or null when it did not get an answer. A redirect (a sign-in page) is none. */
+async function call(path, body) {
+  try {
+    const response = await fetch(path, {
+      ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}),
+      credentials: 'include',
+      redirect: 'error',
+      headers: { accept: 'application/json', ...(body ? { 'content-type': 'application/json' } : {}), 'x-scadbuddy-request': '1' },
+    })
+    return { ok: response.ok, status: response.status, body: await response.json().catch(() => null) }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Moves a spool from the place it was read in, only into an empty box: what the page's window
+ * sends (src/api/filament.ts `moveSpool`). 'done', 'refused' (it is somewhere else now, or the
+ * box is not empty) or 'failed'. A lost answer or a 5xx is sent once more: a spool that is in
+ * `to` by then was moved by the first try.
+ */
+async function moveSpool(id, from, to, more) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const answer = await call(`${FILAMENT}/spools/${encodeURIComponent(id)}/move`, { location_id: to, if_occupied: 'refuse', expected_location_id: from, ...more })
+    if (answer?.ok) return 'done'
+    if (attempt > 0 && answer?.status === 409 && answer.body?.code === 'move_stale' && answer.body.location_id === to && !answer.body.archived) return 'done'
+    if (answer && answer.status < 500) return answer.status === 409 || answer.status === 404 ? 'refused' : 'failed'
+  }
+  return 'failed'
+}
+
+/** The offers that stand, or null when they could not be read. */
+async function spoolOffers() {
+  const answer = await call(`${FILAMENT}/spool-offers`)
+  return answer?.ok && Array.isArray(answer.body?.offers) ? answer.body.offers : null
+}
+
+/** A spool notice of this worker's own, which a click opens "Needs you" from. */
+async function sayOfSpool(tag, title, body, more) {
+  await self.registration.showNotification(title, { body, icon: '/logo-512.png', tag, ...more, data: { href: NEEDS_YOU_PATH, ...more?.data } })
+}
+
+/**
+ * Puts an offer's spool in its dry box, as the window's answer does
+ * (src/components/filament/HomeReturnDialog.tsx `put`), and offers to undo it. An offer that no
+ * longer stands, or a spool or box that changed since, moves nothing and says so. False when
+ * ScadBuddy could not be asked: the person answers by hand.
+ */
+async function acceptOffer(offerId) {
+  const offers = await spoolOffers()
+  if (!offers) return false
+  const tag = `${ACCEPTED_TAG}${offerId}`
+  const stale = () => sayOfSpool(tag, 'Nothing was moved', 'That suggestion no longer holds. Open ScadBuddy to see what waits for you.')
+  const offer = offers.find((one) => one.id === offerId && one.box)
+  if (!offer) {
+    await stale()
+    return true
+  }
+  const read = await call(`${FILAMENT}/spools/${encodeURIComponent(offer.spool.id)}`)
+  if (!read?.ok || !read.body) return false
+  const from = read.body.location_id ?? null
+  const home = read.body.home_location_id ?? null
+  // A move into the spool's own home answers its prompt; the server refuses that for another box.
+  const moved = await moveSpool(offer.spool.id, from, offer.box.id, home === offer.box.id ? { answers: offer.spool.id } : {})
+  if (moved === 'failed') return false
+  if (moved === 'refused') {
+    await stale()
+    return true
+  }
+  await sayOfSpool(tag, `${offer.spool.code} is in ${offer.box.name}`, 'ScadBuddy put it there.', {
+    actions: [{ action: UNDO_ACTION, title: 'Undo' }],
+    data: { undo: { spool: offer.spool.id, code: offer.spool.code, box: offer.box.id, from, home, asked: read.body.home_asked_at != null } },
+  })
+  return true
+}
+
+/** Takes an accepted offer back, as the page's undo does (src/lib/undo.ts `undoSteps`): the spool leaves the box, and its question opens again. */
+async function undoAccept(tag, undo) {
+  let done = await moveSpool(undo.spool, undo.box, undo.from, { restores_home: undo.home })
+  if (done === 'done' && undo.asked && undo.from === null) done = await moveSpool(undo.spool, null, null, { reopens: undo.spool })
+  if (done === 'done') await sayOfSpool(tag, 'Undone', `${undo.code} is where it was.`)
+  else await sayOfSpool(tag, 'The undo stopped', `Open ScadBuddy to check where ${undo.code} is.`)
+}
+
+/** The ids of what waits, by the tag its notifications have; a list that could not be read is left out. */
+const SPOOL_LISTS = [
+  [OFFER_TAG, async () => (await spoolOffers())?.map((offer) => offer.id)],
+  ['unknown_spool:', async () => {
+    const answer = await call(`${FILAMENT}/unknown-trays`)
+    return answer?.ok && Array.isArray(answer.body?.trays) ? answer.body.trays.map((tray) => tray.id) : undefined
+  }],
+  ['home-return:', async () => {
+    // An offered spool asks nothing else (src/lib/needsYou.ts `needsYouItems`).
+    const [answer, offers] = await Promise.all([call(`${FILAMENT}/spools?awaiting_home=true`), spoolOffers()])
+    if (!answer?.ok || !Array.isArray(answer.body) || !offers) return undefined
+    const offered = new Set(offers.map((offer) => offer.spool.id))
+    return answer.body.map((spool) => spool.id).filter((id) => !offered.has(id))
+  }],
+]
+
+/** Closes each shown spool notification but `keep` whose spool no longer waits (#11632). */
+async function closeAnsweredSpools(keep) {
+  const shown = await self.registration.getNotifications()
+  await Promise.all(
+    SPOOL_LISTS.map(async ([prefix, read]) => {
+      const mine = shown.filter((n) => typeof n.tag === 'string' && n.tag.startsWith(prefix) && n.tag !== keep)
+      const ids = mine.length > 0 ? await read() : undefined
+      if (ids) for (const n of mine) if (!ids.includes(n.tag.slice(prefix.length))) n.close()
+    }),
+  )
 }
 
 /**
@@ -129,11 +263,12 @@ self.addEventListener('push', (event) => {
   event.waitUntil(
     (async () => {
       const id = typeof data.request_id === 'string' ? data.request_id : undefined
-      await closeEndedTasks(id)
+      await Promise.all([closeEndedTasks(id), closeAnsweredSpools(id)])
       const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
       // A tab in view shows it in the badge and the panel, and raises its own while hidden.
       if (windows.some((w) => w.visibilityState === 'visible')) return
       const confirm = data.reason === 'task' && typeof data.task_id === 'string' && typeof data.confirm_field === 'string' && typeof data.confirm_label === 'string'
+      const accept = data.reason === 'spool_offer' && typeof data.offer_id === 'string' && typeof data.accept_label === 'string'
       const still = stillOf(data)
       await self.registration.showNotification(TITLES[data.reason] || 'The assistant needs you', {
         body: BODIES[data.reason] || 'Open ScadBuddy to answer it.',
@@ -142,10 +277,12 @@ self.addEventListener('push', (event) => {
         // One per request: a page's own notification for it (same tag) replaces this, and the reverse.
         ...(id ? { tag: id } : {}),
         ...(confirm ? { actions: [{ action: CONFIRM_ACTION, title: data.confirm_label }] } : {}),
+        ...(accept ? { actions: [{ action: ACCEPT_ACTION, title: data.accept_label }] } : {}),
         data: {
           sessionId: typeof data.session_id === 'string' ? data.session_id : null,
           href: hrefOf(data),
           ...(confirm ? { taskId: data.task_id, confirmField: data.confirm_field, confirmLabel: data.confirm_label } : {}),
+          ...(accept ? { offerId: data.offer_id } : {}),
         },
       })
     })(),
@@ -189,6 +326,11 @@ self.addEventListener('notificationclick', (event) => {
       // A refused or lost answer opens the task, so the person can answer it by hand.
       if (event.action === CONFIRM_ACTION && info.taskId && info.confirmField && (await answerTask(info.taskId, info.confirmField))) {
         await showAnswered(info.taskId, info.confirmLabel)
+        return
+      }
+      if (event.action === ACCEPT_ACTION && info.offerId && (await acceptOffer(info.offerId))) return
+      if (event.action === UNDO_ACTION && info.undo) {
+        await undoAccept(event.notification.tag, info.undo)
         return
       }
       const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })

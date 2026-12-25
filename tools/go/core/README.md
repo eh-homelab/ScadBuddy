@@ -47,7 +47,7 @@ prints one line that points here and exits 0.
 | `credentials` †, `credentials:read` † | `GET` `/credentials`, `…/one`, `…/key`; `POST` `/credentials` and `…/save`, `…/delete`, `…/order`, `…/reset`, `…/name`, `…/events`, `…/reveal` |
 | `payload-keys` † | `POST /payload-keys/{subject}` |
 | `keys` † | `GET /keys/input-hash` (`internal/secrets`) and `POST /fetch-grants` (`internal/fetchgrants`) |
-| `notify` †, `notify:read` † | `/push/vapid`, `/push/subscriptions` (and `…/remove`), `/push/sent`, `/push/poll-lease`, `/notify-channels` and every route under it, and `GET /push/waiting` |
+| `notify` †, `notify:read` † | `/push/vapid`, `/push/subscriptions` (and `…/remove`), `/push/sent`, `/push/poll-lease`, `/notify-channels` and every route under it, and `GET /push/waiting` (the flow grants, the open notify tasks and, #11632, the spools that wait for an answer; Python's copy lists no spools) |
 | `transcripts` †, `transcripts:read` † | `/sessions/{id}/entries` (and `…/last`, `…/landed`, `…/delete`), `…/transcript` (and `…/head`, `…/moved`), `…/cwd`, `…/subkeys`, `/transcripts` |
 | `access`, `access:read` | `/access/rows`, `/access/row`, `/access/write`, `/tool-listings/*`, `/leases/{key}` |
 | `plugin-sessions`, `plugin-sessions:read` | `/plugin-sessions/seen`, `…/ended`, `…/mark`, `…/dead`, `…/own` |
@@ -1027,7 +1027,8 @@ setting); a read of an action already asked for needs no setting, but a read of 
   takes (another field is a 422), the settings it needs, and the page's handler that runs it. The ask makes a
   pending action in `ai_approvals` that shows the machine's hostname and the whole input. A text or a directory
   with a character the page would not show, or that reorders the text (`unseen`), is a 422. The machine must be
-  live (409 `machine-offline`). At most `actionsWaitingMax` wait (409 `too-many-actions`), each for `actionTTL`.
+  live (409 `machine-offline`). At most `actionsWaitingMax` wait (409 `too-many-actions`), each for `actionTTL`; the
+  limits of an MCP client's own prepared approvals (`createPrepared`) neither count nor cancel them.
 - `POST /fleet/actions/{id}/confirm`, with the same body: once a person approved it in the UI, core calls the
   page's own handler with that person as the caller, so the settings, `mayCommand` and the audit are the page's;
   the audit's label names the assistant and its approver (`auth.Caller.Via`). Another tool or input is 409
@@ -1035,7 +1036,7 @@ setting); a read of an action already asked for needs no setting, but a read of 
   not signed in acts as `person_routes_anonymous_as` while `anonymous` is allowed, else 403
   `approver-signed-out`; an action whose page route sets no `PersonAlso` (the shells, the summary) never takes it.
 - `GET /fleet/actions/{id}?asked_by_kind=&asked_by_id=`: the asker's own action: the approval's state, then
-  `running`, `done` with its `result` as it stands now, or `unknown`.
+  `running`, `done` with its `result` as it stands now, or `unknown`; `used` once its row went.
 
 An action runs once. The confirm uses the approval up and writes its row of `fleet_assistant_actions` before the
 handler runs. A refusal by the handler changed nothing, so it gives the approval back. Any other failure, or a
@@ -1284,7 +1285,7 @@ row of (404 `unknown-session`), on a machine it owns (the registry's 403s):
 |---|---|---|
 | `GET /files?session_id=&after=&limit=` | | `{files: [{id, session_id, path, kind, generation, uploaded_bytes, file_sha256, last_chunk}], more}`: where each upload of the machine's sessions stands, never a byte or a URL. fleetd reads it at its start to resume, and one session's (`session_id`) when a person archives or refreshes that one |
 | `POST /sessions/{session_id}/files/uploads` | a transcript's `{path, generation, offset, size, sha256}`; a file's `{path, media_type, size, sha256}` | `{recorded: true, file}` when core holds those bytes there already, else `{recorded: false, upload}`: the blob store's presigned PUT (`Blobs.BeginUpload`, kinds `blobstore.FleetKinds`), named for this machine, session and path only |
-| `POST /sessions/{session_id}/files/commits` | `{path, generation, offset, upload_id}` | the file's state. The bytes are checked against the upload's size and SHA-256 and stored at the readable key. A transcript chunk is idempotent on (file, generation, offset): the same chunk again is the row as it is, other bytes there are 409 `chunk-differs`. A file's commit replaces its object and records its bytes and the upload's `media_type` in one transaction that holds the file's row, so two commits to one path end as one of them; core runs one file commit at a time per process. A commit takes the file's row without waiting, so it never holds its turn while it waits for a row: a commit whose row another commit holds is 409 `file-busy` at once, and one that waits past 5 s for its turn is 409 `file-busy` too. The same bytes begun again with another `media_type` take that type |
+| `POST /sessions/{session_id}/files/commits` | `{path, generation, offset, upload_id}` | the file's state. The bytes are checked against the upload's size and SHA-256 and stored at the readable key. A transcript chunk is idempotent on (file, generation, offset): the same chunk again is the row as it is, other bytes there are 409 `chunk-differs`. A commit that ended after it stored a chunk's object and before it recorded the chunk leaves an object that no chunk names; the transcript has grown by the next try, so that try's other bytes replace the object, with the file's row held as a file's commit holds it (`replaceLost`). An object that a chunk names is never replaced. A file's commit replaces its object and records its bytes and the upload's `media_type` in one transaction that holds the file's row, so two commits to one path end as one of them; core runs one file commit at a time per process. A commit takes the file's row without waiting, so it never holds its turn while it waits for a row: a commit whose row another commit holds is 409 `file-busy` at once, and one that waits past 5 s for its turn is 409 `file-busy` too. The same bytes begun again with another `media_type` take that type |
 
 Uploads are off by default. The setting `fleet_session_files_upload` (Settings › System › Administration,
 "Upload fleet session files"; a `settings` row the API writes) turns them on. Core reads the row on

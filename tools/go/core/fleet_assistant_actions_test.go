@@ -186,7 +186,9 @@ func TestAStartIsRefusedBeforeAPersonIsAsked(t *testing.T) {
 	expect(t, l.agent("POST", actionsPath, startBody("text", "\x1b[201~rm")).status, 422)
 	// What the approver's page would not show, or would show in another order.
 	for _, hidden := range []string{"\u202e", "\u200b", "\u200d", "\ufe0f", "\u2028", "\u3164", "\U000e0041", "\U000e0100", "\ue000",
-		"\u2764\ufe0f\ufe0f"} {
+		"\u2764\ufe0f\ufe0f",
+		// Scotland's flag, a black flag and tag characters: they can spell any hidden text, so it is refused as well.
+		"\U0001f3f4\U000e0067\U000e0062\U000e0073\U000e0063\U000e0074\U000e007f"} {
 		expect(t, l.agent("POST", actionsPath, startBody("text", "fix it"+hidden+" now")).status, 422)
 	}
 	refused(404, "unknown-machine", "machine_id", strings.Repeat("0", 64))
@@ -244,6 +246,8 @@ func TestADeniedOrExpiredStartQueuesNothingAndLosesItsPrompt(t *testing.T) {
 	expect(t, l.actionOf(late, "agent-1").body["state"], "expired")
 	expect(t, l.count(`SELECT count(*) FROM fleet_machine_commands`), 0)
 
+	// Its heading does not matter: #9454's was "Prompt:".
+	l.sql(`UPDATE ai_approvals SET input_summary = replace(input_summary, 'The whole text:', 'Prompt:') WHERE id = $1::uuid`, late)
 	env := (&testsuite.WorkflowTestSuite{}).NewTestActivityEnvironment()
 	env.RegisterActivityWithOptions((&fleet.TextExpiry{Pool: l.pool}).Activity,
 		activity.RegisterOptions{Name: fleet.TextExpiryActivity})
@@ -372,6 +376,10 @@ func TestABrokenActionIsUnknownAndNeverRunsAgain(t *testing.T) {
 	// Core stopped while it ran.
 	l.sql(`UPDATE fleet_assistant_actions SET state = 'running', ended_at = NULL, started_at = now() - interval '3 minutes'`)
 	expect(t, l.actionOf(id, "agent-1").body["state"], "unknown")
+	// Its row went after a week.
+	l.sql(`DELETE FROM fleet_assistant_actions`)
+	expect(t, l.agent("POST", actionsPath+"/"+id+"/confirm", body).body["state"], "used")
+	expect(t, starter.calls, 1)
 }
 
 type refusingContinues struct {

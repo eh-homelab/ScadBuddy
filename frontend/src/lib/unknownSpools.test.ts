@@ -63,7 +63,7 @@ describe('unknown spools (#7143)', () => {
     expect(items).toEqual([{ kind: 'unknown_spool', key: 'unknown_spool:t1', since: one.first_seen_at, tray: one }])
     expect(sourceOf(items[0]!)).toBe('filament')
     expect(needsYouNotices(items)).toEqual([
-      { id: 'unknown_spool:t1', sessionId: null, reason: 'unknown_spool', message: 'Unknown spool in H2C AMS-A slot 2', href: '/activity#needs-you' },
+      { id: 'unknown_spool:t1', sessionId: null, reason: 'unknown_spool', message: 'Unknown spool in H2C AMS-A slot 2', href: '/activity?review=unknown_spool%3At1#needs-you' },
     ])
   })
 

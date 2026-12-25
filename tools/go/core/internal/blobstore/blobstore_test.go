@@ -396,6 +396,8 @@ type fakeS3 struct {
 	afterGet func(path string)
 	// beforeGet, when set, runs before each GET is looked up, under mu, with its path.
 	beforeGet func(path string)
+	// putDone, when set, runs once a PUT is stored and before it is answered, without mu.
+	putDone func(path string, body []byte)
 	// requests are each request's method and path.
 	requests []string
 	// lastPut is the last PUT's headers.
@@ -403,6 +405,8 @@ type fakeS3 struct {
 }
 
 func (f *fakeS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	stored := func() {}
+	defer func() { stored() }()
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	q := r.URL.Query()
@@ -432,6 +436,9 @@ func (f *fakeS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.objects[r.URL.Path] = body
+		if done := f.putDone; done != nil {
+			stored = func() { done(r.URL.Path, body) }
+		}
 	case http.MethodGet:
 		if f.beforeGet != nil {
 			f.beforeGet(r.URL.Path)

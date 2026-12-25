@@ -267,6 +267,10 @@ func TestAPrepareKeepsItsBounds(t *testing.T) {
 			"approval": newApproval(nil, map[string]any{"requested_by": by}), "per_principal": 2,
 			"total": 3, "evict_reason": "too many", "evict_traceparents": traces})
 	}
+	// The fleet's actions wait under a limit of their own: no prepare cancels or counts one.
+	for range 3 {
+		a.post("/approvals/create", newApproval(nil, map[string]any{"tool": "fleet_session_send"}))
+	}
 	first := prepare(asker, nil)["approval"].(map[string]any)
 	prepare(asker, nil)
 	third := prepare(asker, []string{trace})
@@ -280,6 +284,7 @@ func TestAPrepareKeepsItsBounds(t *testing.T) {
 	// At the total, nobody's row is evicted and nothing is written.
 	third2 := map[string]any{"kind": "bearer", "id": "agent-3", "label": "Agent two"}
 	expect(t, prepare(third2, nil), map[string]any{"approval": nil, "evicted": []any{}})
+	expect(t, a.count(`SELECT count(*) FROM ai_approvals WHERE tool = 'fleet_session_send' AND decision IS NULL`), 3)
 }
 
 func TestAMalformedApprovalIDNamesNothing(t *testing.T) {

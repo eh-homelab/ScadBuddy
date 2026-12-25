@@ -302,6 +302,9 @@ def test_a_prepare_keeps_its_bounds(agent: Agent, tables: PgPool) -> None:
         }
         return agent.post("/approvals/create-prepared", body)
 
+    # The fleet's actions wait under a limit of their own: no prepare cancels or counts one.
+    for _ in range(3):
+        agent.post("/approvals/create", _new(None, tool="fleet_session_send"))
     first = prepare(AGENT)["approval"]
     prepare(AGENT)
     third = prepare(AGENT, [TRACE])
@@ -313,6 +316,8 @@ def test_a_prepare_keeps_its_bounds(agent: Agent, tables: PgPool) -> None:
     prepare(other)
     # At the total, nobody's row is evicted and nothing is written.
     assert prepare({**other, "id": "agent-3"}) == {"approval": None, "evicted": []}
+    fleet = _sql(tables, "SELECT decision FROM ai_approvals WHERE tool = 'fleet_session_send'")
+    assert [row["decision"] for row in fleet] == [None] * 3
 
 
 def test_a_malformed_id_names_nothing(agent: Agent) -> None:

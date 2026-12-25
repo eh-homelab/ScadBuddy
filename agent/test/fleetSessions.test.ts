@@ -182,6 +182,12 @@ describe('fleet session tools', () => {
     expect(asked).toBe(0)
   })
 
+  it('says that a used action is to be asked again', async () => {
+    server.use(http.post(`${FLEET}/actions/${START}/confirm`, () => HttpResponse.json(start({ state: 'used' }))))
+    const got = await runTool(tool('fleet_session_start'), { machine: MACHINE, dir: DIR, action_id: START }, ctx())
+    expect(firstText(got)).toMatchObject({ status: 'used', next: expect.stringContaining('ask again without action_id') })
+  })
+
   it('lists the sessions and the shells of a machine', async () => {
     const asked: string[] = []
     server.use(

@@ -943,10 +943,10 @@ same way, `vite.config.ts`).
   tokens, AA in `theme.contrast.test.ts`) while anything waits; the Activity page's
   `#needs-you` (`components/activity/NeedsYou.tsx`) lists it in full. Each new item is
   toasted and, while the page is hidden, notified (`needsYouNotices`). With every tab closed
-  the agent pushes the grants, the pairing requests and the open notify tasks too (`agent/src/notify/waiting.ts`, read
+  the agent pushes the grants, the pairing requests, the open notify tasks and (#11632) the spools that wait (`agent/src/notify/waiting.ts`, read
   every 30 s, and pushed only in its first 24 h, so a swept claim never pushes it again), under the same notice ids (`run-grant:<grant id>`, `trigger-grant:<grant id>:<requested_at, epoch s>`,
-  `pairing:<id>`, and a notify task's `task:<id>`, #9889), so a push and the page's notification share one tag; a click opens
-  `#needs-you`, or a task's run page for a `task:<id>` (`public/push-sw.js` `hrefOf`). A task's
+  `pairing:<id>`, a notify task's `task:<id>`, #9889, and `unknown_spool:<tray id>`, `home-return:<spool id>`, `spool-offer:<offer id>`), so a push and the page's notification share one tag; a click opens
+  `#needs-you`, a task's run page for a `task:<id>`, or a spool's window (`/activity?review=<id>#needs-you`) (`public/push-sw.js` `hrefOf`). A task's
   pushed notification closes on the next push once the task is not open, and when it leaves an
   open tab's list (`agent/webPush.ts` `closePushedNotices`, #9926), except inside Bambuddy's frame. Tests build the same
   context with `src/test/needsYou.tsx` `NeedsYouHarness`; a Playwright test parks agent

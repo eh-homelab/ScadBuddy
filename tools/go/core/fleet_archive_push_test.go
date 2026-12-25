@@ -101,6 +101,28 @@ func TestClearingTheMarkEndsThePush(t *testing.T) {
 	}
 }
 
+// A push whose mark was cleared by a live row and set again is another push: only the answer to that one
+// counts, though the machine never read the pushes in between.
+func TestAnAnswerToAnEndedPushDoesNotCountForTheNext(t *testing.T) {
+	f := newFilesAPI(t)
+	own := onMachine + f.session + "/archived"
+	expect(t, f.rotator("PUT", onMachine+f.session, endedBody).status, 200)
+	expect(t, f.rotator("PUT", own, `{"archived": true}`).status, 200)
+	before := f.pushAsks("")[0]
+	for _, row := range []string{sessionBody(), endedBody} {
+		expect(t, f.rotator("PUT", onMachine+f.session, row).status, 200)
+	}
+	expect(t, f.rotator("PUT", own, `{"archived": true}`).status, 200)
+	expect(t, f.answerPush(before, 9, 0).status, 404)
+	now := f.pushAsks("")
+	expect(t, len(now), 1)
+	expect(t, f.rotator("GET", own, "").body["push"].(map[string]any)["files"], nil)
+	expect(t, f.answerPush(now[0], 3, 1).status, 200)
+	push := f.endedList("?archived=true").body["sessions"].([]any)[0].(map[string]any)["push"].(map[string]any)
+	expect(t, push["files"], 3.0)
+	expect(t, push["unsent"], 1.0)
+}
+
 func TestAMachineAnswersItsOwnPushes(t *testing.T) {
 	f := newFilesAPI(t)
 	own := onMachine + f.session + "/archived"

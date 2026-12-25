@@ -93,8 +93,8 @@ func readOuts(ctx context.Context, tx pgx.Tx, ids []string) ([]Out, error) {
 	})
 }
 
-// liveBox is a live dry box, as the place l joined to its kind k: filament/dry_box.py BOX.
-const liveBox = `k.dry_storage AND l.capacity = 1 AND l.archived_at IS NULL AND l.printer_id IS NULL`
+// LiveBox is a live dry box, as the place l joined to its kind k: filament/dry_box.py BOX.
+const LiveBox = `k.dry_storage AND l.capacity = 1 AND l.archived_at IS NULL AND l.printer_id IS NULL`
 
 // readEmptied reads the moves out of a dry box whose spool was loaded among the same events,
 // at the move's time or later: the first such load. The person can take the spool out of the
@@ -109,7 +109,7 @@ func readEmptied(ctx context.Context, tx pgx.Tx, ids []string) ([]Emptied, error
 			WHERE e.id = ANY($1::uuid[]) AND e.spool_id = m.spool_id AND e.kind = 'loaded' AND e.at >= m.at
 			  AND e.printer_id IS NOT NULL AND e.ams_id IS NOT NULL AND e.tray_id IS NOT NULL
 			ORDER BY e.at, e.seq LIMIT 1) i
-		WHERE m.id = ANY($1::uuid[]) AND m.kind = 'moved' AND `+liveBox+`
+		WHERE m.id = ANY($1::uuid[]) AND m.kind = 'moved' AND `+LiveBox+`
 		ORDER BY m.at, m.seq`, ids)
 	if err != nil {
 		return nil, err
@@ -183,7 +183,7 @@ func holds(ctx context.Context, tx pgx.Tx, offers []eventrules.Offer) ([]eventru
 		return nil, err
 	}
 	empty, err := set(ctx, tx, `SELECT l.id::text FROM filament_locations l JOIN filament_location_kinds k ON k.id = l.kind_id
-		WHERE l.id = ANY($1::uuid[]) AND `+liveBox+`
+		WHERE l.id = ANY($1::uuid[]) AND `+LiveBox+`
 		  AND NOT EXISTS (SELECT 1 FROM filament_spools s WHERE s.location_id = l.id AND s.archived_at IS NULL)`, boxes)
 	if err != nil {
 		return nil, err

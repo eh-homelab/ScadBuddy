@@ -156,7 +156,9 @@ func (s *AssistantActions) machines(r *http.Request, _ crud.Params) (any, error)
 
 // unseen is text's first character that a page shows as nothing or that reorders the text around it,
 // or 0: with one, what Claude Code reads is not what the approver read. Emoji keep the two they are
-// written with: one variation selector 16 after a symbol, and a joiner between two symbols.
+// written with: one variation selector 16 after a symbol, and a joiner between two symbols. The flag of
+// a subdivision (Scotland's) is refused too: it is written with tag characters, which can spell a text
+// that no one sees.
 func unseen(text string) rune {
 	const selector, joiner = '\uFE0F', '\u200D'
 	symbol := func(c rune) bool { return unicode.In(c, unicode.So, unicode.Sk) }
@@ -575,7 +577,7 @@ func (a asked) shown(w where) string {
 	}
 	length, digest := textFacts(*text)
 	return strings.Join(append(parts, fmt.Sprintf("Text: %d characters (sha256 %s)", length, digest)), "\n") +
-		approvals.FleetText + *text
+		approvals.FleetText + "The whole text:\n" + *text
 }
 
 // where is what the input's ids name, for the person who approves: the machines (the input's, its
@@ -716,7 +718,7 @@ func (s *AssistantActions) ask(r *http.Request, _ crud.Params) (any, error) {
 
 // actionView is where an action stands. State is pending_approval, approved (not confirmed yet),
 // denied, expired, cancelled or revoked before it runs; then running, done or unknown (it may or may
-// not have run). Result is what it answered, as it stands now.
+// not have run); then used, once its row is gone (actionsKept). Result is what it answered, as it stands now.
 type actionView struct {
 	ActionID  string         `json:"action_id"`
 	Tool      string         `json:"tool"`
@@ -764,7 +766,6 @@ func (s *AssistantActions) view(ctx context.Context, a actionRow) (actionView, e
 			result, acted_as FROM fleet_assistant_actions WHERE approval_id = $1::uuid`, a.id, seconds(actionRunMax+30*time.Second)).
 		Scan(&v.State, &raw, &a.actedAs)
 	if errors.Is(err, pgx.ErrNoRows) {
-		v.State = "unknown"
 		return v, nil
 	}
 	if err != nil || raw == nil {
