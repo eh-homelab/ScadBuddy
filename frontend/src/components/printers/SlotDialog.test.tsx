@@ -559,6 +559,18 @@ it('shows a spool whose filament nobody set as in its slot, with no load (#11783
   expect(within(dialog).getByRole('button', { name: 'Reset' })).toBeInTheDocument()
 })
 
+it('shows the refusal of a load when the slot lost its filament since the read (#11819)', async () => {
+  const { user, dialog } = await open('AMS-A slot 3')
+  await within(dialog).findByRole('button', { name: 'Load' })
+  await withSlot(2, { material: null, colour: null, preset_id: null, preset_name: null })
+  await user.click(within(dialog).getByRole('button', { name: 'Load' }))
+  await user.click(within(dialog).getByRole('button', { name: 'Confirm load' }))
+
+  expect(await within(dialog).findByText(/holds a spool with no filament set; set the slot first/)).toBeInTheDocument()
+  expect(bodies('POST', '/trays/0/2/load')).toHaveLength(1)
+  expect(within(dialog).queryByText(/^Load: sent/)).toBeNull()
+})
+
 it('drops the old spool’s mismatch when another spool sets the slot', async () => {
   await withSlot(2, { spool_id: '00000000-0000-4000-8000-0000000000e9', spool_number: 9, spool_preset_id: 'GFA01', preset_mismatch: true })
   const { user } = renderPage(<Printers />, { route: '/printers' })
