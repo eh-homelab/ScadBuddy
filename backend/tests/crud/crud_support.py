@@ -402,12 +402,18 @@ async def served_render_crud(
 
 @asynccontextmanager
 async def served_render_jobs(
-    projection: JobProjection, **options: Any
+    projection: JobProjection, *, accept_bound: float | None = None, **options: Any
 ) -> AsyncIterator[RemoteJobProjection]:
     """The render worker's `RemoteJobProjection` over the job routes on ``projection``,
-    as `served_render_crud` serves them."""
+    as `served_render_crud` serves them. ``accept_bound``: an accept's try and budget in
+    place of its own, which the client's bounds do not move."""
+    accept = (
+        {}
+        if accept_bound is None
+        else {"accept_timeout": accept_bound, "accept_budget": accept_bound}
+    )
     async with served_render_crud(projection.pool, projection=projection, **options) as crud:
-        jobs = RemoteJobProjection(crud.blocking())
+        jobs = RemoteJobProjection(crud.blocking(), **accept)
         try:
             yield jobs
         finally:
