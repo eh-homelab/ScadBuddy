@@ -159,6 +159,13 @@ BUS_KINDS: Mapping[str, BusKind] = {
         _FLOWS, "A flow was edited", "A flow was registered, renamed, restored or archived."
     ),
     "flow_run.changed": BusKind(_FLOWS, "A flow run moved on", "A flow run started or ended."),
+    "flow_trigger.fired": BusKind(
+        _FLOWS,
+        "A trigger fired",
+        "A flow's trigger fired: it started a run, was skipped or failed. No flow starts on it, so"
+        " none can start itself.",
+        ("flow_trigger_id", "run_id", "outcome"),
+    ),
     "task.changed": BusKind(
         _FLOWS, "A question changed", "A question a flow asks a person was opened or settled."
     ),

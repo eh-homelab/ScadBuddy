@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import get_args
 
-from scadbuddy.core.event_kinds import EventKindSpec
+from scadbuddy.core.event_kinds import EventKindSpec, RowFacts, row_event
 from scadbuddy.orders.models import ItemStatus, OrderStatus
 from scadbuddy.printers.lan_models import BlockReason
 
@@ -12,7 +12,22 @@ _TEMPLATE = {"template": "slug"}
 _BLOCK_REASONS = {"reason": frozenset(get_args(BlockReason))}
 _PRINTER_OR_TEMPLATE = {"printer": "printer", "template": "slug"}
 
+
+class FlowTriggerFacts(RowFacts):
+    flow_trigger_id: str
+    #: The flow version it starts.
+    definition_id: str
+
+
 EVENT_KINDS: list[EventKindSpec] = [
+    row_event(
+        "flow_trigger.changed",
+        "When a flow's trigger changes",
+        FlowTriggerFacts,
+        area="Flows",
+        about="A trigger of a flow was made, edited, paused, resumed or deleted, by a person or by"
+        " ScadBuddy.",
+    ),
     EventKindSpec(
         "render.finished",
         "When a render finishes",

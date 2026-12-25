@@ -602,7 +602,8 @@ with its tools.
 **Row events (#11613).** `customer.changed` (facts `customer_id`, `action`, `changed`; subject
 `customer`), the purchasing and stock kinds of `backend/scadbuddy/inventory/event_kinds.py` (#11615), and
 the kinds of `print_watch/event_kinds.py` and `printers/event_kinds.py` (#11617) and of
-`print_library/event_kinds.py` and `entities/event_kinds.py` (#11618), are raised by the Postgres trigger function `scadbuddy_row_event` in the writer's
+`print_library/event_kinds.py` and `entities/event_kinds.py` (#11618), and most of
+`auth/event_kinds.py`, `payments/event_kinds.py` and the storefront's (#11619, #11620), are raised by the Postgres trigger function `scadbuddy_row_event` in the writer's
 transaction. `action` is `created`, `updated`, `archived`, `restored` or `deleted`, and `match`
 may name the ones its kind lists (`matchable`). `changed` names an update's columns, or the part
 of the thing that changed (a customer's `contacts`, an offer's `prices`), never a value. A part's
@@ -650,6 +651,46 @@ message, a quote and so on. A line of a storefront cart that is not submitted fi
 - `git_push.changed`: a backup push of a repository landed (`changed` names `pushed_commit`), or
   began or stopped failing (`error`).
 - `model_part_rule.changed`: the stock parts a model needs. Its subject is a `template`.
+
+**The storefront, payments and sign-ins (#11619, #11620).** These hold ids and names only
+(`backend/tests/auth/test_access_events.py` lists every fact they may carry).
+
+- `listing.published` and `listing.unpublished`, beside `listing.changed`.
+- `storefront_mail.sent` and `storefront_mail.failed` (given up). `match` may name `template`. A
+  sign-in code's mail raises none, because anyone can ask for one.
+- `storefront_account.changed` and `order_link.changed`. One that a customer's own request writes
+  fires no trigger.
+- `payment_provider.changed`: `changed` names `last_webhook_error` when its calls begin or stop
+  failing. `bank_link.changed`: `changed` names `sync_error` or `login_required_at`.
+- `auth.signed_in` (`match`: `session_kind`), `auth.break_glass_code` and `auth.login_changed`
+  (`match`: `step`), `access_token.changed`, `service_caller.suspended`, `device.changed`.
+- `setting.changed`: any setting, by its name, never with its value.
+- `flow_trigger.changed`. `flow_trigger.fired`, how a fire ended, is on the bus alone: were it a
+  trigger kind, a flow could start itself for ever.
+
+**The assistant and the fleet (#11621).** These hold ids and states only: never a prompt, an
+answer, a tool's input, a message or a login.
+
+- `chat.waiting` and `chat.settled`: a chat waits for a person, or its turn ended. `match` may
+  name `status`. A chat's other steps are `session.*` events, which are not kept in the log and
+  start no flow.
+- `approval.changed` (`match`: `decision`, `tier`) and `question.changed` (`match`: `outcome`).
+  A chat that runs as a workflow raises `input_request.made` and `input_request.answered`.
+- `background_task.changed`: a schedule, a wake-up, a monitor or a workflow of a chat.
+- `ai_credential.changed`: a login's `state` (`active`, `cooling_down`, `disabled`) or its machines
+  changed. A refresh of its token raises none.
+- `tool_access.changed`, `ai_setting.changed`, `mcp_token.changed`, `mcp_server.changed`,
+  `plugin_feed.changed`, `notify_channel.changed` and `push_subscription.changed`.
+- `fleet_session.started`, `fleet_session.ended`, `fleet_session.archived` and
+  `fleet_machine.changed`. A heartbeat raises none.
+- `machine_command.changed`: a person started, took over or wrote to a session. `match` may name
+  `command_kind` and `state`. A look at a session's screen raises none.
+- `machine_login.changed`, `login_report.recorded` (`match`: `report_kind`) and
+  `login_rotation.changed`: which login a machine uses, and why it moved.
+- `rotation_target.changed`, `target_rotation.recorded` and `target_run.changed`: the logins that
+  the fleet keeps in repository secrets.
+- `fleet_channel.changed`, `fleet_sender.changed` and `fleet_terminal.changed`. A message in a
+  channel raises none.
 
 **When each kind fires.**
 

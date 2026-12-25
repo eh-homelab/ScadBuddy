@@ -120,13 +120,14 @@ def _columns(pool: PgPool) -> dict[str, set[str]]:
 
 
 @pg
+@pytest.mark.usefixtures("every_table")
 def test_a_row_event_fits_its_kind(pg_pool: PgPool) -> None:
     """Each trigger's kind is registered with the facts it sends, from columns its table has,
     names its own row's id, is deferred, and is what the table is listed under. A part may
     leave out the facts with a default, but not one that a trigger's subject is narrowed by:
     it reads those from the row it belongs to."""
     triggers = _row_triggers(pg_pool)
-    assert triggers
+    assert {"stock_moves", "ai_approvals"} <= {trigger["table"] for trigger in triggers}
     columns = _columns(pg_pool)
     for trigger in triggers:
         args: list[str] = trigger["args"]

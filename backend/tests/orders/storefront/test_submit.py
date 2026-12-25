@@ -197,7 +197,9 @@ def test_a_submits_customer_events_say_a_visitor_made_them(
     rows(api, "SELECT scadbuddy_relay_events(1000)")
     if account:
         [made] = rows(api, "SELECT payload FROM events WHERE kind = 'customer.changed'")
-        assert (made["payload"]["action"], made["payload"]["visitor"]) == ("created", True)
+        [own] = rows(api, "SELECT payload FROM events WHERE kind = 'storefront_account.changed'")
+        for event in (made, own):
+            assert (event["payload"]["action"], event["payload"]["visitor"]) == ("created", True)
     [last] = rows(api, "SELECT coalesce(max(seq), 0) AS seq FROM events")
     r = crud.post(
         "/draft/submit",

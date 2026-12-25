@@ -376,6 +376,8 @@ def _account(conn: Conn, address: str) -> Account:
         (address,),
     ).fetchone()
     if row is None:
+        # A visitor makes it, and a visitor starts none of the owner's flows (#5282).
+        mark_visitor(conn)
         row = conn.execute(
             "INSERT INTO storefront_accounts (email, customer_id) VALUES (%s, %s)"
             " RETURNING id, email, customer_id",
@@ -405,8 +407,6 @@ def _customer(conn: Conn, address: str) -> str:
     ).fetchall()
     if len(found) == 1:
         return str(found[0]["id"])
-    # The new customer's event says a visitor made it, so no flow starts on it (#5282).
-    mark_visitor(conn)
     made = conn.execute(
         "INSERT INTO customers (display_name) VALUES (%s) RETURNING id", (address,)
     ).fetchone()
