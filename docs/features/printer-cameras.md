@@ -434,9 +434,10 @@ Its video is the camera footage of its time range; no bytes are copied.
   `PrintRecordingEnded`: the ids, `end_state`, and the first run, order attempt and archive
   linked) in the same transaction, on the topics `print-recordings`,
   `print-recording:<id>`, `printers` and `printer:<id>`.
-- **Trigger kinds.** `print.recording.ended` and `print.video.produced` are flow trigger
-  kinds (`camera/event_kinds.py`), subject `printer`; a flow reads the event with
-  `bus_event()`.
+  The start publishes `print.recording.started` (the ids) the same way.
+- **Trigger kinds.** `print.recording.started`, `print.recording.ended` and
+  `print.video.produced` are flow trigger kinds (`camera/event_kinds.py`), subject `printer`;
+  a flow reads the event with `bus_event()`.
 - **The built-in flow `print-video`** (#10489, spec §6.4a, `camera/builtin_flows.py`). At
   each API start, while the setting `camera_builtin_flows` is on (the default;
   `SCADBUDDY_CAMERA_BUILTIN_FLOWS`), the printers component registers it as the order flow

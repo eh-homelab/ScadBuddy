@@ -52,6 +52,7 @@ RAISED: dict[str, tuple[str, ...]] = {
     "item_kinds": ("item_kind.changed",),
     "items": ("item.changed",),
     "label_print_conditions": ("needs_you.changed",),
+    "native_slices": ("slice.changed",),
     "offer_price_points": ("supplier_offer.changed",),
     "operations": ("operation.changed",),
     "order_charges": ("order.event",),
@@ -71,15 +72,30 @@ RAISED: dict[str, tuple[str, ...]] = {
     "outputs": ("output.created", "output.updated", "output.deleted"),
     "payment_events": ("order.event",),
     "payment_requests": ("order.event",),
+    "print_attachments": ("print_attachment.changed",),
+    "print_auto_imports": ("auto_import.changed",),
+    "print_batch_items": ("print_batch.changed",),
+    "print_batches": ("print_batch.changed",),
+    "print_imports": ("print_import.recorded",),
+    "print_lan_imports": ("lan_import.changed",),
     "print_outcomes": ("print.outcome",),
     "print_preview_slices": ("preview_slice.settled",),
     "print_recordings": (
+        "print.recording.started",
         "print.recording.ended",
         "print.video.produced",
         "print.timelapse.produced",
     ),
     "print_runs": ("print.run", "print.blocked", "print.unblocked"),
+    "print_sends": ("print_send.queued",),
+    "printer_cost_profiles": ("printer.costs",),
+    "printer_kprofile_notes": ("printer.setup",),
+    "printer_maintenance_costs": ("printer.costs",),
+    "printer_maintenance_events": ("printer_maintenance.changed",),
     "printer_reports": ("printer.report",),
+    "printer_slot_presets": ("printer.setup",),
+    "printer_wear_parts": ("printer.costs",),
+    "printer_wear_replacements": ("part_replacement.changed",),
     "printers": ("printer.changed",),
     "receive_scans": ("invoice.changed",),
     "relation_types": ("relation_type.changed",),
@@ -113,14 +129,6 @@ GAPS: dict[int, str] = {
         filament_spool_presets filament_spool_type_k_values filament_spool_type_presets
         filament_spool_types filament_subtypes filament_tag_backups filament_tag_reads
         filament_tag_uids filament_tags filaments label_sheets
-    """,
-    11617: """
-        camera_stills native_slices print_attachments print_auto_import_failures
-        print_auto_imports print_batch_items print_batches print_imports print_lan_imports
-        print_links print_sends printer_bed_types printer_cost_profiles
-        printer_kprofile_notes printer_maintenance_costs printer_maintenance_events
-        printer_slot_presets printer_wear_parts printer_wear_replacements
-        project_print_targets
     """,
     11618: """
         assets code_scans entity_attachments entity_links git_remote_pushes library_copies
@@ -178,17 +186,20 @@ SILENT: dict[str, str] = {
         library_pin_holds models_repo_head order_attempt_media_not_offered
         order_attempt_media_refusals order_numbers order_projects output_claims
         payment_provider_answers payment_webhook_deliveries presets_repo_head
-        print_auto_import_watch print_reprints print_slice_starts printer_maintenance_reads
-        service_credentials storefront_mail_server storefront_sessions
+        print_auto_import_failures print_auto_import_watch print_reprints print_slice_starts
+        printer_maintenance_reads service_credentials storefront_mail_server storefront_sessions
         storefront_sign_in_codes storefront_sign_in_failures storefront_visitors
         transfer_puts
+    """,
+    "A choice that a dialog keeps, to open on it the next time": """
+        printer_bed_types project_print_targets
     """,
     "Bytes, or a cache made from other rows": """
         ai_attachments ai_flow_blobs ai_hosted_plugin_files ai_session_blobs
         ai_session_file_bytes ai_session_files ai_session_http_bodies ai_session_tool_images
-        ai_tab_images blob_refs camera_segments fleet_session_file_chunks
+        ai_tab_images blob_refs camera_segments camera_stills fleet_session_file_chunks
         fleet_session_indexed_chunks fleet_shell_chunks library_copy_files model_previews
-        output_derived output_files piece_geometry store_blobs store_usage
+        output_derived output_files piece_geometry print_links store_blobs store_usage
         storefront_item_prices storefront_job_parts storefront_renders
         storefront_slice_price_variants storefront_slice_prices
     """,

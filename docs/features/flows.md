@@ -594,8 +594,8 @@ with its tools.
   `filament/event_kinds.py` `PRICE_SETTING_NAMES`.
 
 **Row events (#11613).** `customer.changed` (facts `customer_id`, `action`, `changed`; subject
-`customer`), and the purchasing and stock kinds of `backend/scadbuddy/inventory/event_kinds.py`
-(#11615), are raised by the Postgres trigger function `scadbuddy_row_event` in the writer's
+`customer`), the purchasing and stock kinds of `backend/scadbuddy/inventory/event_kinds.py` (#11615), and
+the kinds of `print_watch/event_kinds.py` and `printers/event_kinds.py` (#11617), are raised by the Postgres trigger function `scadbuddy_row_event` in the writer's
 transaction. `action` is `created`, `updated`, `archived`, `restored` or `deleted`, and `match`
 may name the ones its kind lists (`matchable`). `changed` names an update's columns, or the part
 of the customer that changed (`contacts`, `addresses`), never a value. A `status` fact holds the
@@ -607,6 +607,23 @@ written by a storefront visitor's request and fires no trigger.
 (`order_events`). A trigger must name `event_kind` in `match`, one of
 `backend/scadbuddy/orders/event_kinds.py` `ORDER_HISTORY_STARTS`: a payment, a shipment, a
 message, a quote and so on. A line of a storefront cart that is not submitted fires no trigger.
+
+**Prints and printers (#11617).**
+
+- `print_send.queued`: ScadBuddy put a print in Bambuddy's queue.
+- `print_batch.changed`: a batch, or a file of it. `match` may name `status`: `open` or `queued`.
+- `auto_import.changed` and `lan_import.changed`: a print ScadBuddy did not start was found in
+  Bambuddy or on a printer. `match` may name `state`: `linked`, `inbox` or `dismissed`.
+- `print_import.recorded`: a print was imported onto a model or a library file.
+- `print_attachment.changed`: a print's photo or video.
+- `slice.changed`: ScadBuddy's own slicer. `match` may name `status`. A slice for a storefront
+  price raises none, because a visitor's request starts it.
+- `print.recording.started` and `print.recording.ended`: a printer on the network began or ended
+  a job, whoever started it ([Printer cameras](printer-cameras.md)).
+- `printer_maintenance.changed` and `part_replacement.changed`: a printer's upkeep. An entry
+  imported from Bambuddy's log can be old, so a flow reads `performed_at`.
+- `printer.costs` and `printer.setup`: `changed` names the part: `machine_rate`, `maintenance` or
+  `wear_parts`, and `slot_presets` or `k_profile_notes`.
 
 **When each kind fires.**
 

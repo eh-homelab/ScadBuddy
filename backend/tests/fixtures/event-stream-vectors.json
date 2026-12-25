@@ -1319,6 +1319,38 @@
         "default": null
       }
     ],
+    "print.recording.started": [
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "str",
+        "required": false
+      },
+      {
+        "name": "at",
+        "nullable": false,
+        "type": "datetime",
+        "required": false
+      },
+      {
+        "name": "kind",
+        "type": "kind",
+        "nullable": false,
+        "required": false
+      },
+      {
+        "name": "recording_id",
+        "nullable": false,
+        "type": "str",
+        "required": true
+      },
+      {
+        "name": "printer_id",
+        "nullable": false,
+        "type": "str",
+        "required": true
+      }
+    ],
     "print.run": [
       {
         "name": "id",
@@ -3000,6 +3032,7 @@
     "ai_operation.changed",
     "analyzer.decision",
     "auth.session_revoked",
+    "auto_import.changed",
     "bus.resync",
     "camera.feed",
     "camera.reconnect",
@@ -3035,6 +3068,7 @@
     "job.progress",
     "job.running",
     "job.superseded",
+    "lan_import.changed",
     "library.changed",
     "library.removed",
     "model.changed",
@@ -3050,6 +3084,7 @@
     "output.created",
     "output.deleted",
     "output.updated",
+    "part_replacement.changed",
     "plugin_packages.changed",
     "presets.changed",
     "preview_slice.progress",
@@ -3061,13 +3096,21 @@
     "print.outcome",
     "print.progress",
     "print.recording.ended",
+    "print.recording.started",
     "print.run",
     "print.settled",
     "print.timelapse.produced",
     "print.unblocked",
     "print.video.produced",
+    "print_attachment.changed",
+    "print_batch.changed",
+    "print_import.recorded",
+    "print_send.queued",
     "printer.changed",
+    "printer.costs",
     "printer.report",
+    "printer.setup",
+    "printer_maintenance.changed",
     "relation.changed",
     "relation_type.changed",
     "render.finished",
@@ -3078,6 +3121,7 @@
     "session.waiting",
     "settings.changed",
     "shopping_item.changed",
+    "slice.changed",
     "source.changed",
     "spool.changed",
     "spool_type.changed",

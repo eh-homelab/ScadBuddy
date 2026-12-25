@@ -1564,7 +1564,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   The same worker serves `camera_export` (#10490, `export.py`): the MP4 download, a remux
   with ffmpeg (`-c copy`) of the segments into `<prefix>/camera-exports/`, sealed with its
   own associated data (`presign_seal.py` `EXPORT`). `camera/event_kinds.py` makes
-  `print.recording.ended` and `print.video.produced` trigger kinds, and
+  `print.recording.started`, `print.recording.ended` and `print.video.produced` trigger kinds, and
   `camera/builtin_flows.py` is the built-in flow `print-video` (#10489), registered by
   `printers/component.py` while `camera_builtin_flows` is on.
   Timelapses (#7331, `docs/features/printer-cameras.md` "Timelapses"): the same worker serves

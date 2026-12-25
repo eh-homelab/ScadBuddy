@@ -13,6 +13,13 @@ from scadbuddy.core.event_kinds import EventKindSpec
 _PRINTER = {"printer": "printer_id"}
 
 
+class RecordingStartedFacts(BaseModel):
+    model_config = ConfigDict(extra="ignore", frozen=True)
+
+    recording_id: UUID
+    printer_id: UUID
+
+
 class RecordingEndedFacts(BaseModel):
     model_config = ConfigDict(extra="ignore", frozen=True)
 
@@ -48,6 +55,15 @@ class TimelapseProducedFacts(BaseModel):
 
 
 EVENT_KINDS: list[EventKindSpec] = [
+    EventKindSpec(
+        "print.recording.started",
+        "When a print starts on a printer",
+        RecordingStartedFacts,
+        _PRINTER,
+        area="Prints",
+        about="A printer ScadBuddy reaches on the network began a job, whoever started it, and"
+        " the print's recording was opened.",
+    ),
     EventKindSpec(
         "print.recording.ended",
         "When a print's recording ends",
