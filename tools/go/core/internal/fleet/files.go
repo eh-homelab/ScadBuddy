@@ -25,7 +25,7 @@ package fleet
 // Uploads are off by default: the setting fleet_session_files_upload (a row of `settings`,
 // written by the API; core/setting_docs.py) turns them on. Core reads it on every upload and
 // commit and refuses both with 409 uploads-off while it is not true, so turning it off stops
-// uploads at once. fleetd reads it at start from GET …/fleet-rotator/settings.
+// uploads at once. fleetd reads it at start, and every minute while uploads are off, from GET …/fleet-rotator/settings.
 
 import (
 	"context"
