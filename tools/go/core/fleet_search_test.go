@@ -122,14 +122,12 @@ func TestASearchIsForTheSessionsReaders(t *testing.T) {
 	expect(t, as("token:one").status, 403)
 }
 
-// A NUL inside a credential, or before it, does not hide it from the redaction.
+// A text with a NUL is not searchable: a NUL can hide a credential from the redaction.
 func TestANulHidesNoCredential(t *testing.T) {
 	token := "ghp_" + strings.Repeat("a", 36)
-	for text, want := range map[string]string{token[:8] + "\x00" + token[8:]: "[redacted]", "key\x00" + token: "key[redacted]"} {
+	for _, text := range []string{"key\x00" + token, token[:8] + "\x00" + token[8:], token + "\x00key"} {
 		b, _ := json.Marshal(map[string]any{"type": "user", "message": map[string]any{"content": text}})
-		got := fleet.TextsOf(b)
-		expect(t, len(got), 1)
-		expect(t, got[0].Body, want)
+		expect(t, len(fleet.TextsOf(b)), 0)
 	}
 }
 

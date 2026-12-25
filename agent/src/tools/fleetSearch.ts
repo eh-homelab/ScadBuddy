@@ -7,7 +7,9 @@ import { defineTool, json, ToolError } from './registry.js'
 // #8632: the fleet's transcripts are its person's. The agent serves many principals with one
 // credential, so each search names the one that asks (`on_behalf_of`), and core answers only for
 // the persons who let that principal search (`fleet_search_readers`, none by default). The tool
-// also takes only a caller of the outward tier.
+// also takes only a caller of the outward tier. A call from an assistant session is refused: it
+// runs as the session's owner, but `sameOwner` (sessions/protocol.ts) lets another browser caller,
+// signed in or not, write the turn, so the owner's id does not say who asks.
 
 export const fleetSearchTools = [
   defineTool({
@@ -19,8 +21,8 @@ export const fleetSearchTools = [
       'any letter case, from the start of a word (`files.go`, `store_object_mismatch`, `#8632`); put a phrase in ' +
       'double quotes. Each match has its session id, machine, directory, time, entry `uuid` and a `snippet`; ' +
       'credentials are `[redacted]`. `next` is the `after` of the next page. A `waiting_chunks` above 0 means part ' +
-      'of the transcripts is not indexed yet, so a missing match may still come. Needs the outward tier and the ' +
-      "person's leave for this caller.",
+      'of the transcripts is not indexed yet, so a missing match may still come. Only for a direct MCP caller, not from ' +
+      "an assistant session; it needs the outward tier and the person's leave for this caller.",
     input: z.object({
       query: z.string().trim().min(1).max(200),
       session_id: z.string().uuid().optional().describe('Only this session'),
@@ -34,6 +36,11 @@ export const fleetSearchTools = [
     risk: 'read',
     routes: [],
     handler: async ({ query, ...rest }, ctx) => {
+      if (ctx.gate !== undefined || ctx.session !== undefined) {
+        throw new ToolError(
+          "an assistant session cannot search the fleet's sessions: its calls do not say who wrote the turn. Use an MCP client with a token of its own",
+        )
+      }
       if (!hasTier(ctx.principal, 'outward')) {
         throw new ToolError("searching the fleet's sessions needs the outward tier: they hold everything its person's sessions said")
       }

@@ -47,6 +47,12 @@ describe('fleet_transcripts_search', () => {
     await expect(async () => tool.execute({ query: 'x' }, browser)).rejects.toThrow(/sign in/)
   })
 
+  it('asks nothing in an assistant session, whose turn another caller may have written', async () => {
+    for (const inSession of [{ gate: 'harness' }, { gate: 'workflow' }, { session: 's1' }] as const) {
+      await expect(async () => tool.execute({ query: 'x' }, { ...ctx(), ...inSession })).rejects.toThrow(/assistant session/)
+    }
+  })
+
   it('names the caller that a person has to allow', async () => {
     server.use(http.get(URL_, () => HttpResponse.json({ reason: 'not_granted' }, { status: 403 })))
     await expect(async () => tool.execute({ query: 'x' }, ctx())).rejects.toThrow(/user:https:\/\/id\.test#me search.*search-readers/)

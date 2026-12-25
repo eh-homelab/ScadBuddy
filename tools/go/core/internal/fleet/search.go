@@ -106,9 +106,12 @@ func TextsOf(raw []byte) []Text {
 	_, at := lineTime(l.Timestamp)
 	var out []Text
 	add := func(kind, tool, body string, max int) {
-		// Redacted with its NULs, which can end a word before a credential, and without them, since
-		// one can also split a credential.
-		body = Redact(strings.ReplaceAll(Redact(strings.ToValidUTF8(body, "\uFFFD")), "\x00", ""))
+		// A text with a NUL is left out: Postgres refuses the NUL, and taking it out can join or
+		// split a credential so that Redact misses it. Such text is often a process's environment.
+		if strings.Contains(body, "\x00") {
+			return
+		}
+		body = Redact(strings.ToValidUTF8(body, "\uFFFD"))
 		if body = ends(body, max); strings.TrimSpace(body) != "" {
 			out = append(out, Text{Kind: kind, Tool: strings.ReplaceAll(tool, "\x00", ""), UUID: strings.ReplaceAll(l.UUID, "\x00", ""), Body: body, At: at})
 		}
