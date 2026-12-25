@@ -35,7 +35,7 @@ from scadbuddy.bambuddy.models import AmsTray, AmsUnit, PrinterStatus
 from scadbuddy.bambuddy.trays import (
     EXTERNAL,
     every_tray,
-    seen_trays,
+    occupied_trays,
     tray_label,
     tray_rgba,
     unit_label,
@@ -223,7 +223,8 @@ def _sent(ams_id: int, tray_id: int, action: sc.Action) -> sc.SlotCommandSent:
     summary="A printer's AMS slots",
     description=(
         "Each AMS unit and external holder from the printer's latest LAN report: every slot's"
-        " material, colour, preset, temperatures, whether it holds a spool and whether the"
+        " material, colour, preset, temperatures, whether it holds a spool (`filled`, with no"
+        " `material` when nobody set the slot's filament) and whether the"
         " printer is loaded from it, ScadBuddy's saved slot preset, each unit's place and"
         " label, and the printer's state (`connected` false with no fresh report, `printing`,"
         " `ams_busy`), so a client can tell what a write would refuse. Each slot also names"
@@ -249,7 +250,8 @@ async def get_printer_ams(
     row, status = await _reach(printers, printer_id)
     owner = UUID(row.id)
     model = sc.preset_model(row)
-    seen = seen_trays(status)
+    # An untyped spool is in its slot too (#11783), and its linked spool shows.
+    seen = occupied_trays(status)
     saved, places, linked = await asyncio.gather(
         asyncio.to_thread(printers.command_data.slot_presets, owner),
         asyncio.to_thread(filament.locations.ams_units, owner),
@@ -670,7 +672,7 @@ async def _temps(printers: PrintersDep, row: PrinterRow) -> tuple[int, int]:
     description=(
         "The printer feeds the slot's filament to its hotend. AMS 0-3, an AMS-HT or an"
         " external holder (422 for an AMS past 3 or a rack AMS slot). Also 409 `tray_empty`"
-        " (no spool in it),"
+        " (no spool in it), `no_filament_set` (its spool has no filament set in the slot),"
         " `already_loaded` (an extruder feeds from it now) and `extruder_unknown` (with the"
         " Filament Track Switch, the report does not say which hotend it feeds)."
         + STATE_FIRST

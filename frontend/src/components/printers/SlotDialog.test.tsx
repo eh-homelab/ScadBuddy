@@ -545,6 +545,20 @@ it('builds the written view on a read that landed while the configure ran', asyn
   releaseReads()
 })
 
+it('shows a spool whose filament nobody set as in its slot, with no load (#11783)', async () => {
+  await withSlot(3, { filled: true, material: null, colour: null, preset_id: null, preset_name: null, spool_id: S3, spool_number: 3 })
+  const { user } = renderPage(<Printers />, { route: '/printers' })
+  const fourth = await swatch('AMS-A slot 4')
+  expect(within(fourth).getByTestId('slot-spool')).toHaveTextContent('S-3')
+  expect(within(fourth).getByText('Filament not set')).toBeInTheDocument()
+
+  await user.click(fourth)
+  const dialog = await screen.findByRole('dialog', { name: `AMS-A slot 4 on ${H2C_NAME}` })
+  expect(within(dialog).getByText('It holds a spool, but its filament is not set.')).toBeInTheDocument()
+  expect(within(dialog).queryByRole('button', { name: /^Load/ })).toBeNull()
+  expect(within(dialog).getByRole('button', { name: 'Reset' })).toBeInTheDocument()
+})
+
 it('drops the old spool’s mismatch when another spool sets the slot', async () => {
   await withSlot(2, { spool_id: '00000000-0000-4000-8000-0000000000e9', spool_number: 9, spool_preset_id: 'GFA01', preset_mismatch: true })
   const { user } = renderPage(<Printers />, { route: '/printers' })
