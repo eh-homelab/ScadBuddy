@@ -14,6 +14,7 @@ import { REASON_TEXT } from '../TmuxControls'
 import { cssOf, parseAnsi } from './ansi'
 import { TerminalKeys, type BarKey } from './TerminalKeys'
 import { TERMINAL_BG, TERMINAL_FG, terminalColors } from './terminalColors'
+import { openLinks } from './terminalLinks'
 
 /**
  * Where the socket is. `dialing`: no frame from core yet. `connecting`: core waits for fleetd to
@@ -67,6 +68,8 @@ function keyBytes(key: BarKey, applicationCursor: boolean): string {
       return '\x1b'
     case 'Tab':
       return '\t'
+    case 'Ctrl+C':
+      return '\x03'
     default:
       return (applicationCursor ? '\x1bO' : '\x1b[') + { Up: 'A', Down: 'B', Right: 'C', Left: 'D' }[key]
   }
@@ -148,8 +151,8 @@ export interface TerminalHandle {
  * A tmux window as a live terminal (xterm.js, sized to the tab by its fit addon), over core's
  * terminal socket at `dial`. Keys go to it as typed; the size follows the tab.
  * tmux's prefix and the mouse work on the window (fleetd's `internal/terminal/keys.go`), and what a
- * drag copies there reaches the clipboard. "History" reads the pane's scrollback read-only. A
- * closed terminal stays closed until the person presses Reconnect. On a touch screen the key bar
+ * drag copies there reaches the clipboard. A link opens on a click (`openLinks`). "History" reads the pane's scrollback read-only. A
+ * closed terminal stays closed until the person presses Reconnect. Where there is a touch screen the key bar
  * adds the keys its keyboard lacks.
  */
 function TerminalSocket({
@@ -181,6 +184,8 @@ function TerminalSocket({
   const [history, setHistory] = useState<{ text?: string } | undefined>()
   const [clipboardProblem, setClipboardProblem] = useState<string | undefined>()
   const coarse = useMediaQuery('(pointer: coarse)')
+  // A laptop's or a tablet's first pointer can be a mouse, a trackpad or a pen, beside a touch screen.
+  const touch = useMediaQuery('(any-pointer: coarse)')
 
   const setCtrl = (held: boolean) => {
     ctrlRef.current = held
@@ -199,7 +204,8 @@ function TerminalSocket({
     term.open(container)
     fit.fit()
     termRef.current = term
-    const typed = term.onData((data) => {
+    const unlink = openLinks(term, container)
+    const send = (data: string) => {
       let bytes = data
       if (ctrlRef.current) {
         bytes = withCtrl(data) ?? data
@@ -207,7 +213,45 @@ function TerminalSocket({
         setCtrlState(false)
       }
       if (openRef.current) sendBytes(socketRef.current, bytes)
-    })
+    }
+    const typed = term.onData(send)
+    // An Android keyboard composes each word, and xterm.js sends it only once the word ends. The key
+    // bar's Ctrl is for the next letter, so that one is taken as soon as it is composed (#11806).
+    const textarea = term.textarea!
+    let before = ''
+    const composing = () => {
+      before = textarea.value
+    }
+    let taking = false
+    const composed = (event: Event) => {
+      const { data, isComposing } = event as InputEvent
+      if (!ctrlRef.current || !isComposing || !data) return
+      event.stopPropagation()
+      send(data)
+      // The letter is not also to be typed: it leaves the textarea, and the blur ends the composition.
+      taking = true
+      textarea.value = before
+      textarea.blur()
+      textarea.focus()
+      taking = false
+    }
+    // A tap on the key bar blurs the textarea, which ends the word. xterm.js empties the textarea on a
+    // blur before it reads the word, so the word is sent here.
+    let word = ''
+    const wordEnded = (event: CompositionEvent) => {
+      word = event.data
+      setTimeout(() => {
+        word = ''
+      }, 0)
+    }
+    const blurred = () => {
+      if (word !== '' && !taking) send(word)
+      word = ''
+    }
+    container.addEventListener('beforeinput', composing, true)
+    container.addEventListener('input', composed, true)
+    container.addEventListener('compositionend', wordEnded, true)
+    container.addEventListener('blur', blurred, true)
     const copy = (text: string) =>
       navigator.clipboard.writeText(text).then(
         () => setClipboardProblem(undefined),
@@ -272,6 +316,11 @@ function TerminalSocket({
       cancelAnimationFrame(frame)
       observer.disconnect()
       container.removeEventListener('paste', pasted, true)
+      container.removeEventListener('beforeinput', composing, true)
+      container.removeEventListener('input', composed, true)
+      container.removeEventListener('compositionend', wordEnded, true)
+      container.removeEventListener('blur', blurred, true)
+      unlink()
       container.removeEventListener('keydown', pressed, true)
       container.removeEventListener('pointerdown', pressed, true)
       window.removeEventListener('pointerup', released, true)
@@ -416,10 +465,10 @@ function TerminalSocket({
       {!coarse && (
         <p className="text-xs text-muted-foreground">
           tmux’s prefix (Ctrl+B unless your tmux.conf changes it) works for {what === 'shell' ? 'scrolling, not for more panes: only this one is recorded' : 'panes, zoom and scrolling'}. The wheel scrolls back and q returns. Drag to copy; hold
-          Shift to select as in the browser.
+          Shift to select as in the browser. Click a link to open it.
         </p>
       )}
-      {coarse && <TerminalKeys ctrl={ctrl} onCtrl={(held) => (setCtrl(held), termRef.current?.focus())} onKey={key} onPaste={() => void paste()} disabled={!open} />}
+      {touch && <TerminalKeys ctrl={ctrl} onCtrl={(held) => (setCtrl(held), termRef.current?.focus())} onKey={key} onPaste={() => void paste()} disabled={!open} />}
       {clipboardProblem && (
         <p role="alert" className="text-xs text-warn">
           {clipboardProblem}

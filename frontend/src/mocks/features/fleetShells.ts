@@ -1,14 +1,15 @@
 import { HttpResponse, http, ws } from 'msw'
 import type { FleetShell } from '../../api/fleetShells'
 import { LAPTOP } from './fleet'
-import { shellRefusal } from './fleetTmux'
+import { setFleetTmux, shellRefusal } from './fleetTmux'
 
 /**
  * #11495 — core's recorded shells (`tools/go/core/internal/fleet/shell.go`). None at start, but in
- * the mocked build (`VITE_MOCK_API=1`), which holds one that ended for the e2e suite and `pnpm dev`.
+ * the mocked build (`VITE_MOCK_API=1`), which holds one that ended for the e2e suite and `pnpm dev`,
+ * and one that runs, with `shell` on, while `localStorage`'s `LIVE_SHELL_KEY` is `1` (#11806).
  * `addShell(over)` adds one that ended, with `SHELL_CAST` as its recording; a POST opens one, gated
- * as `fleetTmux`'s `shell` setting says. Its terminal's socket starts it, echoes keys, and answers
- * no history; `endShell(id, exitCode)` ends it and closes its terminals with `shell-ended`, and
+ * as `fleetTmux`'s `shell` setting says. Its terminal's socket starts it, echoes keys (a
+ * control key as a terminal does, Ctrl+C as `^C`), and answers no history; `endShell(id, exitCode)` ends it and closes its terminals with `shell-ended`, and
  * `closeShellTerminals(reason)` closes them alone. `shellAsks()` are the bodies of the opens, and
  * `shellTyped()` the keys the terminals got.
  */
@@ -79,7 +80,20 @@ export function addShell(over: Partial<FleetShell> = {}, cast = SHELL_CAST): Fle
   return added
 }
 
-if (import.meta.env.VITE_MOCK_API === '1') addShell({ command: 'make', record_input: true })
+/** `localStorage` key an e2e sets to `1` for a shell that runs, the second one added. */
+const LIVE_SHELL_KEY = 'sb-mock-live-shell'
+
+if (import.meta.env.VITE_MOCK_API === '1') {
+  addShell({ command: 'make', record_input: true })
+  if (localStorage.getItem(LIVE_SHELL_KEY) === '1') {
+    setFleetTmux({ shell: true })
+    addShell({ state: 'running', ended_at: null, end_reason: null, exit_code: null, bytes: 0 }, '')
+  }
+}
+
+/** `keys` as a terminal echoes them (ECHOCTL): a control key in caret notation, but BEL, BS, tab, the line ends and ESC. */
+// eslint-disable-next-line no-control-regex
+const echoed = (keys: string) => keys.replace(/[\x00-\x06\x0b\x0c\x0e-\x1a\x1c-\x1f]/g, (key) => `^${String.fromCharCode(key.charCodeAt(0) + 0x40)}`)
 
 const change = (id: string, over: Partial<FleetShell>) => {
   shells = shells.map((shell) => (shell.id === id ? { ...shell, ...over } : shell))
@@ -126,8 +140,9 @@ const socket = link.addEventListener('connection', ({ client, params }) => {
     if (typeof event.data === 'string') return
     const data = event.data as unknown
     const bytes = ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : new Uint8Array(data as ArrayBuffer)
-    typed.push(new TextDecoder().decode(bytes))
-    client.send(Uint8Array.from(bytes))
+    const keys = new TextDecoder().decode(bytes)
+    typed.push(keys)
+    client.send(Uint8Array.from(new TextEncoder().encode(echoed(keys))))
   })
 })
 

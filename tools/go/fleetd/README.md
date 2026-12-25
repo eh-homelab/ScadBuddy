@@ -817,7 +817,8 @@ session, a one-time secret and the size) and `close`. For each `open`, fleetd:
    tmux's prompt or menus, only say that they do not work there. The work session's options and
    the person's key tables do not change, and fleetd does not zoom the pane.
 3. Runs `tmux attach-session` on the viewer in a PTY of the browser's size, with
-   `TERM=xterm-256color`, and sets `destroy-unattached on` on the viewer once it is attached
+   `TERM=xterm-256color` and `-T hyperlinks`, so that tmux passes a program's links (OSC 8) on, and sets
+   `destroy-unattached on` on the viewer once it is attached
    (`AttachArgs`), so the viewer ends with its client.
 4. Dials the terminal's stream (`GET …/machines/{machine_id}/terminals/{terminal_id}`, with the
    token and the secret in `X-ScadBuddy-Terminal-Secret`). Binary frames are the PTY's bytes,
