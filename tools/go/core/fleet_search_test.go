@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/fleet"
@@ -173,8 +174,14 @@ func TestTheSearchIndexFollowsTheTranscripts(t *testing.T) {
 
 	expect(t, f.upload(subagentPath, 0, 0, []byte(said("user", "2026-12-01T10:00:00Z", "lost")), "").status, 200)
 	f.sql(`DELETE FROM store_blobs WHERE key LIKE '%subagents%'`)
+	counts := func() []any {
+		got := f.find("q=newer", cookie(f.cookie)).body
+		return []any{got["waiting_chunks"], got["failed_chunks"]}
+	}
+	expect(t, counts(), []any{1.0, 0.0})
 	expect(t, f.index().Failed, int64(1))
 	expect(t, f.index().Failed, int64(0))
+	expect(t, counts(), []any{0.0, 1.0})
 
 	f.sql(`DELETE FROM fleet_session_files`)
 	expect(t, len(f.snippets("newer")), 0)
@@ -195,4 +202,46 @@ func TestOneBadChunkHoldsNoOtherBack(t *testing.T) {
 	expect(t, got.Texts, int64(1))
 	expect(t, got.Failed, int64(1))
 	expect(t, len(f.snippets("good line")), 1)
+}
+
+// A sweep that stops at a session that turns live has deleted some of its blobs: the search finds
+// what they said no more, and the next run indexes what is left.
+func TestTheSearchForgetsWhatASweepThatStoppedDeleted(t *testing.T) {
+	f := newFilesAPI(t)
+	f.setting(fleet.AgeSetting, 30)
+	for path, text := range map[string]string{subagentPath: "deleted words", "transcript.jsonl": "kept words"} {
+		expect(t, f.upload(path, 0, 0, []byte(said("user", "2026-12-01T10:00:00Z", text)), "").status, 200)
+	}
+	f.index()
+	expect(t, len(f.snippets("words")), 2)
+	f.sql(`UPDATE fleet_session_hosts SET live = false, last_seen = now() - interval '40 days'`)
+	f.sql(`UPDATE store_blobs SET created_at = now() - interval '40 days'`)
+	f.sql(`UPDATE fleet_session_files SET updated_at = now() - interval '40 days'`)
+	hooked := &hookedBlobs{Blobs: f.blobs, before: func(n int) {
+		if n == 0 {
+			f.sql(`UPDATE fleet_session_hosts SET live = true`)
+		}
+	}}
+	got, err := (&fleet.Retention{Pool: f.pool, Blobs: hooked}).Sweep(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect(t, got.Blobs, int64(1))
+	expect(t, len(f.snippets("words")), 0)
+	f.index()
+	expect(t, len(f.snippets("words")), 1)
+}
+
+// The index heartbeats at each chunk it read, so a slow store outlives no heartbeat timeout.
+func TestTheSearchIndexHeartbeatsEachChunk(t *testing.T) {
+	f := newFilesAPI(t)
+	for _, path := range []string{subagentPath, "transcript.jsonl"} {
+		expect(t, f.upload(path, 0, 0, []byte(said("user", "2026-12-01T10:00:00Z", "words")), "").status, 200)
+	}
+	var beats atomic.Int64
+	index := &fleet.SearchIndex{Pool: f.pool, Blobs: f.blobs, Heartbeat: func(context.Context, ...any) { beats.Add(1) }}
+	if _, err := index.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, beats.Load(), int64(2))
 }

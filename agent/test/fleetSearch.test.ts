@@ -25,7 +25,7 @@ const ctx = (max: Tier = 'outward'): ToolContext => ({
 
 describe('fleet_transcripts_search', () => {
   it('passes the query and its filters, and answers the search as it came', async () => {
-    const answer = { matches: [], next: null, waiting_chunks: 3 }
+    const answer = { matches: [], next: null, waiting_chunks: 3, failed_chunks: 0 }
     let asked: Record<string, string> = {}
     server.use(
       http.get(URL_, ({ request }) => {
@@ -51,6 +51,11 @@ describe('fleet_transcripts_search', () => {
     for (const inSession of [{ gate: 'harness' }, { gate: 'workflow' }, { session: 's1' }] as const) {
       await expect(async () => tool.execute({ query: 'x' }, { ...ctx(), ...inSession })).rejects.toThrow(/assistant session/)
     }
+  })
+
+  it('says so when the server has no search', async () => {
+    server.use(http.get(URL_, () => HttpResponse.json({ detail: 'Not Found' }, { status: 404 })))
+    await expect(async () => tool.execute({ query: 'x' }, ctx())).rejects.toThrow(/does not serve the search/)
   })
 
   it('names the caller that a person has to allow', async () => {

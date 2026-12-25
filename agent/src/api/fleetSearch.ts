@@ -26,6 +26,7 @@ export interface TranscriptSearch {
   matches: TranscriptMatch[]
   next: string | null
   waiting_chunks: number
+  failed_chunks: number
 }
 
 export interface TranscriptSearchQuery {

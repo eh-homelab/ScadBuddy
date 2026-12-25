@@ -292,6 +292,9 @@ func (s *SearchIndex) Run(ctx context.Context) (Indexed, error) {
 				turns <- struct{}{}
 				defer func() { <-turns }()
 				todo[i].err = s.read(ctx, &todo[i])
+				if s.Heartbeat != nil {
+					s.Heartbeat(ctx, out.Chunks)
+				}
 			}()
 		}
 		reads.Wait()
@@ -308,15 +311,25 @@ func (s *SearchIndex) Run(ctx context.Context) (Indexed, error) {
 			return out, err
 		}
 		out.Chunks, out.Texts, out.Failed = out.Chunks+int64(len(todo))-failed, out.Texts+texts, out.Failed+failed
-		if s.Heartbeat != nil {
-			s.Heartbeat(ctx, out.Chunks)
-		}
 		if failed == int64(len(todo)) {
 			// The store is most likely away: the next run goes on.
 			out.More = true
 			return out, nil
 		}
 	}
+}
+
+// forgetTexts deletes a session's texts and the record of what is indexed, so the next run indexes
+// again what is still there.
+func forgetTexts(ctx context.Context, pool *pgxpool.Pool, session string) error {
+	ready, err := searchTableReady(ctx, pool)
+	if err != nil || !ready {
+		return err
+	}
+	_, err = pool.Exec(ctx, `WITH files AS (SELECT id FROM fleet_session_files WHERE session_id = $1::uuid),
+		read AS (DELETE FROM fleet_transcript_text_chunks WHERE file_id IN (SELECT id FROM files))
+		DELETE FROM fleet_transcript_texts WHERE file_id IN (SELECT id FROM files)`, session)
+	return err
 }
 
 func (s *SearchIndex) waiting(ctx context.Context) ([]waitingChunk, error) {
@@ -546,7 +559,8 @@ var likeEscape = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 // search is GET /api/v1/fleet/transcripts/search: the texts that hold every term of `q`, in any
 // letter case, the newest first, of the sessions the caller may search (searchable). `session_id`,
 // `machine_id`, `kind`, `since` and `until` narrow it; `after` is an answer's `next`.
-// `waiting_chunks` is how many chunks of those sessions the index has yet to read.
+// `waiting_chunks` is how many chunks of those sessions the index has yet to read, and
+// `failed_chunks` how many it could not read or keep; it tries those again.
 func (f *Files) search(r *http.Request) (any, error) {
 	ctx := r.Context()
 	principals, err := f.searchable(r)
@@ -639,7 +653,7 @@ func (f *Files) search(r *http.Request) (any, error) {
 	matches := []match{}
 	var next *string
 	last := ""
-	var waiting int64
+	var waiting, failed int64
 	err = pgx.BeginTxFunc(ctx, f.Pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `SET LOCAL statement_timeout = '`+searchTimeout+`'`); err != nil {
 			return err
@@ -689,11 +703,12 @@ func (f *Files) search(r *http.Request) (any, error) {
 		if err != nil {
 			return err
 		}
-		return tx.QueryRow(ctx, `SELECT count(*) FROM fleet_session_file_chunks c
+		return tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE i.file_id IS NULL), count(i.file_id)
+			FROM fleet_session_file_chunks c
 			JOIN fleet_session_files f ON f.id = c.file_id AND f.generation = c.generation
-			WHERE f.kind = 'transcript' AND `+readable+` AND NOT EXISTS (SELECT 1 FROM fleet_transcript_text_chunks i
-				WHERE i.file_id = c.file_id AND i.generation = c.generation AND i.byte_offset = c.byte_offset
-				AND i.indexed_at IS NOT NULL)`, principals).Scan(&waiting)
+			LEFT JOIN fleet_transcript_text_chunks i
+				ON i.file_id = c.file_id AND i.generation = c.generation AND i.byte_offset = c.byte_offset
+			WHERE f.kind = 'transcript' AND `+readable+` AND i.indexed_at IS NULL`, principals).Scan(&waiting, &failed)
 	})
 	var pg *pgconn.PgError
 	if errors.As(err, &pg) && pg.Code == "57014" && ctx.Err() == nil {
@@ -703,7 +718,7 @@ func (f *Files) search(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"matches": matches, "next": next, "waiting_chunks": waiting}, nil
+	return map[string]any{"matches": matches, "next": next, "waiting_chunks": waiting, "failed_chunks": failed}, nil
 }
 
 // AssistantCaller is the agent's service credential. It serves many principals, so a search of
