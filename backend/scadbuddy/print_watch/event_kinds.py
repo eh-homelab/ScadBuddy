@@ -117,7 +117,8 @@ EVENT_KINDS: list[EventKindSpec] = [
         "When a print's photo or video changes",
         PrintAttachmentFacts,
         area=_AREA,
-        about="A photo or a video was added to a print, edited or deleted.",
+        about="A photo or a video was added to a print, edited, copied to a model's gallery or"
+        " deleted.",
         matchable={"attachment_kind": frozenset({"photo", "video"})},
     ),
     row_event(

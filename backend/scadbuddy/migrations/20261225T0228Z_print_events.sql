@@ -8,10 +8,11 @@ DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
 EXECUTE FUNCTION scadbuddy_row_event('print_send.queued',
   '{"print_send_id": "queue_item_id", "subject": "subject", "run_id": "run_id"}');
 
+-- `step` is where the batch dialog stands.
 CREATE CONSTRAINT TRIGGER print_batches_event AFTER INSERT OR UPDATE OR DELETE ON print_batches
 DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
 EXECUTE FUNCTION scadbuddy_row_event('print_batch.changed', '{"print_batch_id": "id", "status": "status"}',
-  'queue_claims,queue_unanswered,queue_unsure_until');
+  'step,queue_claims,queue_unanswered,queue_unsure_until');
 
 CREATE CONSTRAINT TRIGGER print_batch_items_event AFTER INSERT OR UPDATE OR DELETE ON print_batch_items
 DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
