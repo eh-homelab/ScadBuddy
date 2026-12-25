@@ -16,7 +16,7 @@
 #     suffix that fits it (`f"service_credentials_{caller}"`);
 #   - no migration that defines a function, a view, a trigger, a rule or a policy names such a
 #     table: a write by Python to a table of its own can reach it through one of those.
-# backend/tests/core/event_coverage.py names every table, as a list that only
+# backend/tests/core/event_coverage.py names every table, as a list that
 # test_event_library.py reads, which migration-tests.sh finds: a name there does not count.
 # COMMENT ON changes no behavior, so the table it names may be any.
 set -euo pipefail

@@ -70,6 +70,9 @@ SUBJECT_KINDS: Mapping[str, Callable[[str], str]] = {
     "spool_type": _uuid("a spool type id"),
     "location": _uuid("a location id"),
     "customer": _id("a customer id"),
+    "supplier": _uuid("a supplier id"),
+    "invoice": _uuid("an invoice id"),
+    "item": _uuid("an item id"),
 }
 
 

@@ -195,6 +195,9 @@ def test_a_submits_customer_events_say_a_visitor_made_them(
     draft = draft_of(crud, listing)
     session = signed_in(api, "grace@example.com", TOKEN_A)[0] if account else None
     rows(api, "SELECT scadbuddy_relay_events(1000)")
+    if account:
+        [made] = rows(api, "SELECT payload FROM events WHERE kind = 'customer.changed'")
+        assert (made["payload"]["action"], made["payload"]["visitor"]) == ("created", True)
     [last] = rows(api, "SELECT coalesce(max(seq), 0) AS seq FROM events")
     r = crud.post(
         "/draft/submit",
@@ -578,9 +581,10 @@ def signed_in(api: TestClient, email: str, visitor: str | None) -> tuple[str, Ac
     with _state(api).projection.pool.connection() as conn:
         code = request_code(conn, email, "192.0.2.1")
         assert code is not None
-        signed = verify_code(
-            conn, email, code, "192.0.2.1", visitor_id=visitor, previous_session=None
-        )
+        with conn.transaction():
+            signed = verify_code(
+                conn, email, code, "192.0.2.1", visitor_id=visitor, previous_session=None
+            )
     assert signed is not None
     return signed.session_token, signed.account
 

@@ -28,11 +28,7 @@ RAISED: dict[str, tuple[str, ...]] = {
     "customer_addresses": ("customer.changed",),
     "customer_contacts": ("customer.changed",),
     "customers": ("customer.changed",),
-    "device_calls": (
-        "device.call_requested",
-        "device.call_done",
-        "device.call_failed",
-    ),
+    "device_calls": ("device.call_requested", "device.call_done", "device.call_failed"),
     "device_reads": ("device.tag_read",),
     "entity_properties": ("entity_property.changed",),
     "entity_property_schemas": ("entity_property_schema.changed",),
@@ -50,20 +46,31 @@ RAISED: dict[str, tuple[str, ...]] = {
     "flow_trigger_grants": ("needs_you.changed",),
     "handler_config_history": ("handler_config.changed",),
     "inventory_operations": ("inventory_operation.changed",),
+    "invoice_line_links": ("invoice_line.linked",),
+    "invoice_lines": ("invoice.changed",),
+    "invoices": ("invoice.changed",),
+    "item_kinds": ("item_kind.changed",),
+    "items": ("item.changed",),
     "label_print_conditions": ("needs_you.changed",),
+    "offer_price_points": ("supplier_offer.changed",),
     "operations": ("operation.changed",),
+    "order_charges": ("order.event",),
+    "order_cost_entries": ("order.event",),
+    "order_events": ("order.event",),
     "order_item_fulfilments": ("order_item.changed",),
+    "order_item_quotes": ("order.event",),
+    "order_item_revisions": ("order.event",),
     "order_items": ("order_item.changed",),
-    "order_status_changes": (
-        "order.changed",
-        "order_item.changed",
-    ),
+    "order_messages": ("order.event",),
+    "order_payments": ("order.event",),
+    "order_shipment_items": ("order.event",),
+    "order_shipments": ("order.event",),
+    "order_status_changes": ("order.changed", "order_item.changed"),
+    "order_time_entries": ("order.event",),
     "orders": ("order.changed",),
-    "outputs": (
-        "output.created",
-        "output.updated",
-        "output.deleted",
-    ),
+    "outputs": ("output.created", "output.updated", "output.deleted"),
+    "payment_events": ("order.event",),
+    "payment_requests": ("order.event",),
     "print_outcomes": ("print.outcome",),
     "print_preview_slices": ("preview_slice.settled",),
     "print_recordings": (
@@ -71,47 +78,31 @@ RAISED: dict[str, tuple[str, ...]] = {
         "print.video.produced",
         "print.timelapse.produced",
     ),
-    "print_runs": (
-        "print.run",
-        "print.blocked",
-        "print.unblocked",
-    ),
+    "print_runs": ("print.run", "print.blocked", "print.unblocked"),
     "printer_reports": ("printer.report",),
     "printers": ("printer.changed",),
+    "receive_scans": ("invoice.changed",),
+    "relation_types": ("relation_type.changed",),
+    "relations": ("relation.changed",),
     "render_checks": ("needs_you.changed",),
-    "render_jobs": (
-        "job.pending",
-        "job.running",
-        "job.done",
-        "job.failed",
-    ),
+    "render_jobs": ("job.pending", "job.running", "job.done", "job.failed"),
     "saved_presets": ("presets.changed",),
-    "settings": (
-        "settings.changed",
-        "price_settings.changed",
-    ),
+    "settings": ("settings.changed", "price_settings.changed"),
+    "shopping_items": ("shopping_item.changed",),
+    "stock_move_kinds": ("stock_move_kind.changed",),
+    "stock_moves": ("stock_move.recorded",),
+    "stock_units": ("stock_unit.changed",),
+    "supplier_offers": ("supplier_offer.changed",),
+    "suppliers": ("supplier.changed",),
     "tasks": ("task.changed",),
-    "templates": (
-        "model.created",
-        "model.updated",
-        "model.deleted",
-    ),
+    "templates": ("model.created", "model.updated", "model.deleted"),
     "workflow_definitions": ("flow.changed",),
     "workflow_flow_states": ("flow.changed",),
     "workflow_runs": ("flow_run.changed",),
 }
 
-#: Tables with no event of their own, by the issue that adds one. An order's parts raise only
-#: `order.changed` until then, which does not say what happened.
+#: Tables with no event of their own, by the issue that adds one.
 GAPS: dict[int, str] = {
-    11615: """
-        invoice_line_links invoice_lines invoices item_kinds items offer_price_points
-        order_charges order_cost_entries order_events order_item_quotes order_item_revisions
-        order_item_sources order_messages order_payments order_shipment_items
-        order_shipments order_time_entries payment_events payment_requests receive_scans
-        relation_types relations shopping_items stock_lots stock_move_kinds stock_moves
-        stock_units supplier_offers suppliers
-    """,
     11616: """
         ams_unit_drying filament_bb_sync_passes filament_brands filament_categories
         filament_colour_syncs filament_colours filament_effects filament_insert_materials
@@ -138,9 +129,10 @@ GAPS: dict[int, str] = {
         template_media_cover
     """,
     11619: """
-        bank_deposit_dismissals bank_links order_item_model_requests payment_credentials
-        storefront_account_orders storefront_accounts storefront_listings storefront_mail
-        storefront_mail_secret storefront_order_links storefront_uploads
+        bank_deposit_dismissals bank_links order_item_model_requests order_item_sources
+        payment_credentials storefront_account_orders storefront_accounts
+        storefront_listings storefront_mail storefront_mail_secret storefront_order_links
+        storefront_uploads
     """,
     11620: """
         auth_break_glass_codes auth_login_config auth_sessions device_pairings devices
@@ -213,7 +205,7 @@ SILENT: dict[str, str] = {
         filament_effect_names filament_material_names filament_subtype_names flow_grant_uses
         order_item_parts output_bambuddy_slices output_bambuddy_uploads output_last_prints
         print_recording_conditions print_recording_links rack_nozzle_pick_spools
-        rack_nozzle_picks rack_nozzle_prints receive_reads stock_unit_statuses
+        rack_nozzle_picks rack_nozzle_prints receive_reads stock_lots stock_unit_statuses
         workflow_run_links workflow_run_proposals
     """,
 }
