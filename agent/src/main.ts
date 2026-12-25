@@ -46,6 +46,7 @@ import { testConnection } from './harness/testConnection.js'
 import { originPolicy } from './http/origins.js'
 import { forwardForRun, PluginForwarder } from './plugins/forwarder.js'
 import { startCredentialGateway, stopCredentialGateway } from './gateway/server.js'
+import { holdIdleConnections } from './keepAlive.js'
 import { CrudPluginSessions, endOwnSessions, replicaIdentity, runPluginSessionSweep } from './plugins/pluginSessions.js'
 import { GitFetcher } from './plugins/packages/git.js'
 import { localMirrorJobs, packageMirrorActivities, temporalMirrorJobs } from './plugins/packages/mirrorJob.js'
@@ -1369,6 +1370,7 @@ const server = serve({ fetch: (app ?? health!).fetch, hostname: '0.0.0.0', port:
       (app ? `credential writes from ${config.publicUrl ?? 'loopback only (SCADBUDDY_PUBLIC_URL unset)'}` : 'health only'),
   )
 })
+if ('keepAliveTimeout' in server) holdIdleConnections(server)
 
 // Drain the listener first (bounded, see shutdown.ts), then the last publishes,
 // then exit: non-zero when the drain timed out and requests were cut, or when a failed worker
