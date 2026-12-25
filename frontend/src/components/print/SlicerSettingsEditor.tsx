@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { wikiUrl, type CatalogueSetting } from '../../api/settingsCatalogue'
 import type { FilamentSettings, SlotNeed } from '../../api/types'
+import type { FileChanges } from '../../lib/fileSettings'
 import { changedCount, filamentChangedCount, settingText, withText } from '../../lib/processOverrides'
 import { useSettingsCatalogue } from '../../lib/useSettingsCatalogue'
 import { Swatch } from './Swatch'
@@ -35,6 +36,11 @@ type Props<T extends Record<string, unknown>> = {
    * them. `null` while they are unknown: the list then holds only what is set.
    */
   baseline: Record<string, unknown> | null
+  /**
+   * #11654 — what a library file's author changed: laid over `baseline`, each shown as
+   * changed in the file, with the ones this print leaves out and why.
+   */
+  file?: FileChanges | null
   /** Why the values could not be read, said under the list; the editor still works. */
   unread?: string | null
   /** The values are being read. */
@@ -69,14 +75,16 @@ type Props<T extends Record<string, unknown>> = {
  * catalogue (`useSettingsCatalogue`), each row shows the key's label, tooltip, group, a link to
  * its wiki page and a Develop badge, the rows are in Bambu Studio's order, a search also finds a
  * key by its label, page or group, and the sections filter the rows. A key the catalogue lacks
- * is listed and edited by its key.
+ * is listed and edited by its key. #11654: a list whose library file changed settings opens
+ * on what is changed, until a search, a section or "Changed only" says otherwise.
  */
 export function SlicerSettingsEditor<T extends Record<string, unknown>>({
   id,
   title,
   toggleTestId,
   value,
-  baseline,
+  baseline: preset,
+  file = null,
   unread = null,
   loading = false,
   partial = false,
@@ -89,7 +97,8 @@ export function SlicerSettingsEditor<T extends Record<string, unknown>>({
 }: Props<T>) {
   const [open, setOpen] = useState(false)
   const [search, setSearch] = useState('')
-  const [changedOnly, setChangedOnly] = useState(false)
+  /** `null` until it is ticked or unticked here. */
+  const [changedChoice, setChangedChoice] = useState<boolean | null>(null)
   const [section, setSection] = useState(ALL_SECTIONS)
   const catalogue = useSettingsCatalogue(open)
   const [newKey, setNewKey] = useState('')
@@ -103,13 +112,23 @@ export function SlicerSettingsEditor<T extends Record<string, unknown>>({
     () => Object.entries(value ?? {}).filter(([, setting]) => setting !== null && setting !== undefined),
     [value],
   )
+  const taken = useMemo(() => {
+    const own = Object.entries(file?.settings ?? {}).filter(([key]) => allowed === null || allowed.has(key))
+    return new Map(own)
+  }, [file, allowed])
+  const leftOut = useMemo(() => new Map((file?.leftOut ?? []).map((entry) => [entry.key, entry])), [file])
+  /** What each setting prints with when this print sets none: the preset's, then the file's. */
+  const baseline = useMemo(
+    () => (preset === null && taken.size === 0 ? null : { ...(preset ?? {}), ...Object.fromEntries(taken) }),
+    [preset, taken],
+  )
   const keys = useMemo(() => {
     const listed = Object.keys(baseline ?? {}).filter((key) => allowed === null || allowed.has(key))
-    const all = new Set([...listed, ...set.map(([key]) => key)])
+    const all = new Set([...listed, ...leftOut.keys(), ...set.map(([key]) => key)])
     // Bambu Studio's order first, then each key the process tab does not show, by key.
     const order = (key: string) => catalogue?.byKey.get(key)?.order ?? Infinity
     return [...all].sort((a, b) => order(a) - order(b) || a.localeCompare(b))
-  }, [baseline, set, allowed, catalogue])
+  }, [baseline, leftOut, set, allowed, catalogue])
   const sections = useMemo(
     () => [...new Set(keys.flatMap((key) => catalogue?.byKey.get(key)?.page ?? []))],
     [keys, catalogue],
@@ -121,8 +140,10 @@ export function SlicerSettingsEditor<T extends Record<string, unknown>>({
   if (!(baseline === null && loading) && section !== ALL_SECTIONS && !sections.includes(section)) setSection(ALL_SECTIONS)
   const shownSection = sections.includes(section) ? section : ALL_SECTIONS
   const words = search.trim().toLowerCase().split(/\s+/).filter((word) => word !== '')
+  const changedOnly =
+    changedChoice ?? (taken.size + leftOut.size > 0 && words.length === 0 && shownSection === ALL_SECTIONS)
   const matching = keys.filter((key) => {
-    if (changedOnly && value?.[key] == null) return false
+    if (changedOnly && value?.[key] == null && !taken.has(key) && !leftOut.has(key)) return false
     const setting = catalogue?.byKey.get(key)
     if (shownSection !== ALL_SECTIONS && setting?.page !== shownSection) return false
     const text = [key, setting?.label, setting?.page, setting?.group].join('\n').toLowerCase()
@@ -130,6 +151,10 @@ export function SlicerSettingsEditor<T extends Record<string, unknown>>({
   })
   const rows = matching.slice(0, SHOWN_ROWS)
   const changed = changedCount(value)
+  const inFile = [...taken.keys()].filter((key) => value?.[key] == null).length
+  const counts = [changed > 0 ? `${changed} changed` : '', inFile > 0 ? `${inFile} changed in the file` : ''].filter(
+    (count) => count !== '',
+  )
   const update = (key: string, text: string | null) => onChange(withText(value, key, text, baseline?.[key], partial))
 
   function add() {
@@ -156,7 +181,7 @@ export function SlicerSettingsEditor<T extends Record<string, unknown>>({
       <CollapsibleTrigger asChild>
         <Button type="button" variant="link" size="sm" className="h-auto w-fit px-0 text-xs" data-testid={toggleTestId ?? `${id}-toggle`}>
           {title}
-          {changed > 0 && <span className="text-muted-foreground">{` (${changed} changed)`}</span>}
+          {counts.length > 0 && <span className="text-muted-foreground">{` (${counts.join(', ')})`}</span>}
         </Button>
       </CollapsibleTrigger>
       <CollapsibleContent>
@@ -175,7 +200,7 @@ export function SlicerSettingsEditor<T extends Record<string, unknown>>({
               <Checkbox
                 id={`${id}-changed-only`}
                 checked={changedOnly}
-                onCheckedChange={(next) => setChangedOnly(next === true)}
+                onCheckedChange={(next) => setChangedChoice(next === true)}
                 data-testid={`${id}-changed-only`}
               />
               <Label htmlFor={`${id}-changed-only`} className="text-xs font-normal">
@@ -221,7 +246,11 @@ export function SlicerSettingsEditor<T extends Record<string, unknown>>({
               const own = value?.[key]
               const isSet = own !== null && own !== undefined
               const base = baseline?.[key]
-              const known = baseline === null || key in baseline
+              // Nothing is known of a filament slot's preset, only what the file set.
+              const known = preset === null || key in preset
+              const fromFile = taken.has(key)
+              const left = leftOut.get(key)
+              const mark = isSet ? 'changed' : fromFile ? 'changed in the file' : null
               const outside = allowed !== null && !allowed.has(key)
               const setting = catalogue?.byKey.get(key)
               const fieldId = `${id}-${key}`
@@ -229,11 +258,11 @@ export function SlicerSettingsEditor<T extends Record<string, unknown>>({
                 <div key={key} role="listitem" className="grid gap-1 border-b px-2 py-1.5 last:border-b-0">
                   <div className="flex flex-wrap items-center gap-2">
                     {setting ? (
-                      <SettingName setting={setting} fieldId={fieldId} isSet={isSet} />
+                      <SettingName setting={setting} fieldId={fieldId} mark={mark} />
                     ) : (
                       <Label htmlFor={fieldId} className="min-w-0 flex-1 font-mono text-xs font-normal break-all">
                         {key}
-                        {isSet && <span className="font-sans text-foreground"> · changed</span>}
+                        {mark !== null && <span className="font-sans text-foreground">{` · ${mark}`}</span>}
                       </Label>
                     )}
                     <Input
@@ -266,14 +295,58 @@ export function SlicerSettingsEditor<T extends Record<string, unknown>>({
                         Reset
                       </Button>
                     )}
+                    {!isSet && fromFile && preset?.[key] !== undefined && (
+                      <Button
+                        type="button"
+                        variant="link"
+                        size="sm"
+                        className="h-auto px-0 text-xs"
+                        disabled={disabled}
+                        onClick={() => {
+                          setDraft(null)
+                          update(key, settingText(preset[key]))
+                        }}
+                        data-testid={`${fieldId}-use-process`}
+                      >
+                        Use the process&rsquo;s
+                      </Button>
+                    )}
+                    {!isSet && left?.usable && (
+                      <Button
+                        type="button"
+                        variant="link"
+                        size="sm"
+                        className="h-auto px-0 text-xs"
+                        disabled={disabled}
+                        onClick={() => {
+                          setDraft(null)
+                          onChange({ ...(value ?? {}), [key]: left.value } as unknown as T)
+                        }}
+                        data-testid={`${fieldId}-use-file`}
+                      >
+                        Use the file&rsquo;s
+                      </Button>
+                    )}
                   </div>
                   {setting?.tooltip && (
                     <p className="line-clamp-2 text-[11px] text-muted-foreground" title={setting.tooltip}>
                       {setting.tooltip}
                     </p>
                   )}
-                  {base !== undefined && (
-                    <p className="text-[11px] text-muted-foreground">{`Process: ${settingText(base)}`}</p>
+                  {(fromFile || base !== undefined) && (
+                    <p className="text-[11px] text-muted-foreground" data-testid={`${fieldId}-from`}>
+                      {[
+                        fromFile ? `File: ${settingText(taken.get(key))}` : '',
+                        preset?.[key] !== undefined ? `Process: ${settingText(preset[key])}` : '',
+                      ]
+                        .filter((text) => text !== '')
+                        .join(' · ')}
+                    </p>
+                  )}
+                  {left && !isSet && (
+                    <p className="line-clamp-3 text-[11px] text-muted-foreground" data-testid={`${fieldId}-left-out`}>
+                      {`File: ${settingText(left.value)}. ${left.note}`}
+                    </p>
                   )}
                   {perPart && !outside && setting?.scope === 'print' && (
                     <p className="text-[11px] text-warn" data-testid={`${fieldId}-whole-print`}>
@@ -285,7 +358,7 @@ export function SlicerSettingsEditor<T extends Record<string, unknown>>({
                       {only.note}
                     </p>
                   )}
-                  {!known && !outside && (
+                  {!known && !outside && !left && (
                     <p className="text-[11px] text-warn" data-testid={`${fieldId}-unknown`}>
                       Not in the process preset: sent as set, and Bambu Studio judges whether it knows this key.
                     </p>
@@ -361,13 +434,13 @@ export function SlicerSettingsEditor<T extends Record<string, unknown>>({
  * the group it is in, a Develop badge for a key Bambu Studio shows only in Develop mode, and a
  * link to its wiki page when the process tab gives it one.
  */
-function SettingName({ setting, fieldId, isSet }: { setting: CatalogueSetting; fieldId: string; isSet: boolean }) {
+function SettingName({ setting, fieldId, mark }: { setting: CatalogueSetting; fieldId: string; mark: string | null }) {
   return (
     <div className="grid min-w-0 flex-1 gap-0.5">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
         <Label htmlFor={fieldId} className="text-xs font-medium">
           {setting.label}
-          {isSet && <span className="font-normal text-foreground"> · changed</span>}
+          {mark !== null && <span className="font-normal text-foreground">{` · ${mark}`}</span>}
         </Label>
         {setting.mode === 'develop' && (
           <Badge
@@ -410,16 +483,27 @@ function SettingName({ setting, fieldId, isSet }: { setting: CatalogueSetting; f
 export function FilamentSettingsEditor({
   slots,
   value,
+  file = {},
   disabled = false,
   onChange,
 }: {
   slots: readonly SlotNeed[]
   value: FilamentSettings
+  /** #11654 — what a library file's author changed in each slot's filament, by slot id. */
+  file?: Record<string, FileChanges>
   disabled?: boolean
   onChange: (next: FilamentSettings) => void
 }) {
   const [open, setOpen] = useState(false)
   const changed = filamentChangedCount(value)
+  const inFile = Object.entries(file).reduce(
+    (sum, [slot, changes]) =>
+      sum + Object.keys(changes.settings).filter((key) => value[slot]?.[key] == null).length,
+    0,
+  )
+  const counts = [changed > 0 ? `${changed} changed` : '', inFile > 0 ? `${inFile} changed in the file` : ''].filter(
+    (count) => count !== '',
+  )
   function setSlot(slot: number, settings: Record<string, unknown>) {
     const next: Record<string, Record<string, unknown>> = { ...value }
     if (changedCount(settings) === 0) delete next[String(slot)]
@@ -431,7 +515,7 @@ export function FilamentSettingsEditor({
       <CollapsibleTrigger asChild>
         <Button type="button" variant="link" size="sm" className="h-auto w-fit px-0 text-xs" data-testid="filament-settings-toggle">
           Filament settings, by key
-          {changed > 0 && <span className="text-muted-foreground">{` (${changed} changed)`}</span>}
+          {counts.length > 0 && <span className="text-muted-foreground">{` (${counts.join(', ')})`}</span>}
         </Button>
       </CollapsibleTrigger>
       <CollapsibleContent>
@@ -450,6 +534,7 @@ export function FilamentSettingsEditor({
                 title={`Slot ${slot.slot_id}${slot.material ? ` (${slot.material})` : ''}`}
                 value={value[String(slot.slot_id)] as Record<string, unknown> | undefined}
                 baseline={null}
+                file={file[String(slot.slot_id)] ?? null}
                 disabled={disabled}
                 example="cooling_slowdown_logic"
                 onChange={(next) => setSlot(slot.slot_id, next)}

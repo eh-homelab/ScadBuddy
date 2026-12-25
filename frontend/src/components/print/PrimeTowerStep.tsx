@@ -8,9 +8,9 @@ type Props = {
   /** `null` leaves the tower to the template's `print_settings` and the process. */
   value: PrimeTowerChoice | null
   onChange: (next: PrimeTowerChoice | null) => void
-  /** The template's `print_settings`, for what Default means for this model. */
+  /** The template's `print_settings`, or a library file's own (#11654), for what Default means. */
   templateSettings?: Record<string, string | string[]> | undefined
-  /** A library 3MF: its own project settings, unread here, may declare the tower. */
+  /** A library 3MF: a tower setting its author left alone may still be the file's own. */
   fromFile?: boolean
   /**
    * How many filaments the chosen plate prints (every plate's under "All plates"): the
@@ -28,8 +28,9 @@ function modeOf(value: PrimeTowerChoice | null): Mode {
 
 /** What Default prints with: the template's declaration, else the process preset's. */
 function defaultLabel(settings: Record<string, string | string[]> | undefined, fromFile: boolean): string {
-  if (settings?.enable_prime_tower === '1') return 'Default (template: on)'
-  if (settings?.enable_prime_tower === '0') return 'Default (template: off)'
+  const origin = fromFile ? 'file' : 'template'
+  if (settings?.enable_prime_tower === '1') return `Default (${origin}: on)`
+  if (settings?.enable_prime_tower === '0') return `Default (${origin}: off)`
   return fromFile ? 'Default (file or process)' : 'Default (process: usually on with more than one filament)'
 }
 
@@ -41,14 +42,13 @@ function defaultLabel(settings: Record<string, string | string[]> | undefined, f
  */
 export function PrimeTowerStep({ value, onChange, templateSettings, fromFile = false, colours }: Props) {
   const mode = modeOf(value)
-  // On, chosen here or by Default when nothing says off. A library 3MF's own settings are
-  // unread here, so under Default its "No sparse layers" is not shown as if known.
+  // On, chosen here or by Default when nothing says off. A library 3MF says it here only
+  // when its author changed it, so under Default its "No sparse layers" shows only then.
   // Nor under Default for a one-filament plate, which the slicer prints with no tower.
   const on =
     mode === 'on' ||
     (mode === 'default' &&
-      !fromFile &&
-      templateSettings?.enable_prime_tower !== '0' &&
+      (fromFile ? templateSettings?.enable_prime_tower === '1' : templateSettings?.enable_prime_tower !== '0') &&
       (colours === null || colours > 1))
   const noSparse = value?.no_sparse_layers ?? templateSettings?.wipe_tower_no_sparse_layers === '1'
   return (

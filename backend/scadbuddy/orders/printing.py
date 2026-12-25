@@ -467,6 +467,7 @@ QUOTED_SETUP = (
     "filament_settings",
     "filament_process_values",
     "repair_mesh",
+    "file_settings",
     "accepted_fixes",
     "filament_profiles",
 )
@@ -520,13 +521,18 @@ def sent_setup(body: ItemPrintRequest, sent: Collection[str]) -> dict[str, Any]:
     return body.model_dump(mode="json", include=keys) if keys else {}
 
 
-def quoted_setup(quote: Quote) -> dict[str, Any] | None:
+def quoted_setup(quote: Quote, *, library_file: bool = False) -> dict[str, Any] | None:
     """The quote's :data:`QUOTED_SETUP` and spools (``filament_plan``, #4673), which a
     print that sends none prints with; None for a quote that records none (manual,
-    archive, or recorded before)."""
+    archive, or recorded before). ``library_file``: the quote is a library file item's,
+    the only one whose print has a file's own settings to take."""
     if quote.choices is None:
         return None
     setup = {key: quote.choices.get(key) for key in QUOTED_SETUP}
+    if library_file and "file_settings" not in quote.choices:
+        # Quoted before #11654: sliced without the settings the file's author changed, so
+        # its print leaves them out too and prints what was priced.
+        setup["file_settings"] = False
     return {**setup, "filament_plan": quote.filament_plan}
 
 
@@ -542,7 +548,7 @@ def _compared(key: str, value: Any) -> Any:
         return sorted(value or [])
     if key == "filament_profiles":
         return list(value or [])
-    if key == "filament_process_values":
+    if key in ("filament_process_values", "file_settings"):
         return value is not False
     if key == "repair_mesh":
         return value is True
@@ -584,7 +590,7 @@ def _same_setup(item: OrderItem, quote: Quote, asked: Mapping[str, Any] | None) 
     caller that checks no setup) checks nothing."""
     if asked is None:
         return
-    recorded = quoted_setup(quote)
+    recorded = quoted_setup(quote, library_file=item.library_file is not None)
     needed = ("choices", "filament_plan") if recorded is None else ("filament_plan",)
     missing = [
         key for key in needed if key not in asked and (recorded is None or recorded[key] is None)
@@ -721,7 +727,7 @@ async def _library_stands(
         "sliced_sha256": quote.sliced_sha256,
         "sliced_blob_key": quote.sliced_blob_key,
         "part_settings": quote.part_settings,
-        "setup": quoted_setup(quote),
+        "setup": quoted_setup(quote, library_file=True),
     }
     if restore:
         checked["restore"] = True

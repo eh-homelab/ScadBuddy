@@ -198,7 +198,11 @@ func TestScanLeavesOutWhatIsMadeAgain(t *testing.T) {
 	write(t, filepath.Join(pad, "mixed", "mine"), "mine")
 	write(t, filepath.Join(pad, "venv", "lib", "site-packages", "x.py"), "theirs")
 	write(t, filepath.Join(pad, "__pycache__", "x.pyc"), "built")
-	want := "fake/CACHEDIR.TAG fake/mine mixed/.rustc_info.json mixed/mine target/mine"
+	write(t, filepath.Join(pad, "zig-0.17.1", zigBinary), "binary")
+	write(t, filepath.Join(pad, "zig-0.17.1", zigStd), "std")
+	write(t, filepath.Join(pad, "zig-src", zigStd), "std")
+	write(t, filepath.Join(pad, "own", zigBinary), "mine")
+	want := "fake/CACHEDIR.TAG fake/mine mixed/.rustc_info.json mixed/mine own/zig target/mine zig-src/lib/std/std.zig"
 	if got := listed(s, "scratchpad"); got != want {
 		t.Fatalf("listed %q, want %q", got, want)
 	}

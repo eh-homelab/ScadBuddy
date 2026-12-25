@@ -41,6 +41,45 @@ describe('usePrintChoices', () => {
     expect(read).not.toHaveBeenCalled()
   })
 
+  /** #11654 — a file saved with `process`, whose dialog remembers `last`. */
+  const savedWith = (process: string | null, last: NonNullable<ChoicesView['model_choices']> = {}): ChoicesView => ({
+    ...choicesView,
+    model_choices: last,
+    opening_choices: { ...choicesView.opening_choices!, tier: process === null ? 'standard' : null, process_name: process },
+  })
+  const FILE = { kind: 'output', output: { id: OUTPUT_A, slug: 'm' } } as const
+
+  it('opens on the process the file was saved with, in Simple, until the quality is chosen (#11654)', async () => {
+    read.mockResolvedValue(savedWith('0.12mm High Quality @BBL H2C'))
+    const { result } = renderHook(() => usePrintChoices(true, FILE))
+    await waitFor(() => expect(result.current.choices).not.toBeNull())
+    expect(result.current.selection).toMatchObject({ tier: null, processName: '0.12mm High Quality @BBL H2C' })
+    expect(result.current.fileProcess).toBe('0.12mm High Quality @BBL H2C')
+    expect(result.current.advanced).toBe(false)
+
+    // Another printer has its own process of the name, or none.
+    read.mockResolvedValue(savedWith('0.12mm High Quality @BBL P1P'))
+    act(() => result.current.askPrinter(2))
+    await waitFor(() => expect(result.current.selection.processName).toBe('0.12mm High Quality @BBL P1P'))
+    read.mockResolvedValue(savedWith(null))
+    act(() => result.current.askPrinter(3))
+    await waitFor(() => expect(result.current.selection).toMatchObject({ tier: 'standard', processName: null }))
+    expect(result.current.fileProcess).toBeNull()
+  })
+
+  it('a quality chosen by hand is no longer the file\'s, and a remembered one wins (#11654)', async () => {
+    read.mockResolvedValue(savedWith('0.12mm High Quality @BBL H2C'))
+    const { result } = renderHook(() => usePrintChoices(true, FILE))
+    await waitFor(() => expect(result.current.fileProcess).not.toBeNull())
+    act(() => result.current.changeQuality({ tier: 'draft', processName: null }))
+    expect(result.current.fileProcess).toBeNull()
+
+    read.mockResolvedValue(savedWith('0.12mm High Quality @BBL H2C', { printer_id: 1, filament_plan: [], tier: 'fine' }))
+    const again = renderHook(() => usePrintChoices(true, FILE))
+    await waitFor(() => expect(again.result.current.choices).not.toBeNull())
+    expect(again.result.current.selection).toMatchObject({ tier: 'fine', processName: null })
+  })
+
   it('seeds the last choices once, and a read for another printer keeps the edits', async () => {
     const { result } = renderHook(() => usePrintChoices(true, { kind: 'output', output: { id: OUTPUT_A, slug: 'm' } }))
     await waitFor(() => expect(result.current.choices).not.toBeNull())

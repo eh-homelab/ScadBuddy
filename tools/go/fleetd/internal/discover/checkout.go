@@ -20,7 +20,7 @@ import (
 )
 
 // What a walk of a session's scratchpad and task outputs leaves out because it can be had again
-// (#11595): installed packages, build output and caches (madeAgain), Go vendor dirs outside a git
+// (#11595): installed packages, build output, caches and Zig releases (madeAgain), Go vendor dirs outside a git
 // checkout (isGoVendor), and the files of a git checkout that a remote has as they are (checkout).
 
 const (
@@ -31,6 +31,10 @@ const (
 	// cargoInfo is in every cargo target dir, also in one with no cacheTag: cargo writes that only in
 	// a dir it made itself.
 	cargoInfo = ".rustc_info.json"
+	// zigBinary beside zigStd is an unpacked Zig release, thousands of files. Zig's own repo has no
+	// binary there.
+	zigBinary = "zig"
+	zigStd    = "lib/std/std.zig"
 	// checkoutFor is how long a checkout's list is good while its HEAD and index do not change: a
 	// push or a fetch changes neither. checkoutRetry is that when git failed.
 	checkoutFor   = time.Hour
@@ -50,12 +54,16 @@ const (
 // uploads only packagesDir is left out: the rest of those is what a person gave it.
 var packageDirs = []string{packagesDir, "site-packages", "__pycache__"}
 
-// madeAgain is whether dir, which holds entries, is a cache or build output.
+// madeAgain is whether dir, which holds entries, is a cache, build output or an unpacked Zig release.
 func madeAgain(dir string, entries []os.DirEntry) bool {
 	for _, e := range entries {
 		switch e.Name() {
 		case cargoInfo:
 			if e.Type().IsRegular() && filepath.Base(dir) == "target" {
+				return true
+			}
+		case zigBinary:
+			if st, err := os.Lstat(filepath.Join(dir, zigStd)); err == nil && st.Mode().IsRegular() && e.Type().IsRegular() {
 				return true
 			}
 		case cacheTag:

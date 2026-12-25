@@ -2302,6 +2302,63 @@ describe('PrintPicker · "Apply filament process values" (#9992)', () => {
     expect(remembered.bodies[0]).toMatchObject({ repair_mesh: true })
   })
 
+  const OWN_SETTINGS = { kind: 'library', file: { id: H2C_FILE, filename: H2C_FILENAME } } as const
+
+  it('shows what a library file\'s author changed in each list of settings (#11654)', async () => {
+    renderPage(<PrintPicker open source={OWN_SETTINGS} onClose={vi.fn()} onRan={vi.fn()} />)
+    const toggle = await screen.findByTestId('file-settings')
+    expect(toggle).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByText(/This print uses the 5 settings its author changed\./)).toBeInTheDocument()
+
+    await showAdvanced()
+    const print = await screen.findByTestId('slicer-settings-toggle')
+    expect(print).toHaveTextContent('Any setting, by key (4 changed in the file)')
+    fireEvent.click(print)
+    expect(await screen.findByTestId('slicer-settings-wall_loops-from')).toHaveTextContent('File: 4')
+    expect(screen.getByTestId('filament-settings-toggle')).toHaveTextContent('(1 changed in the file)')
+    // One colour: the whole print's settings a part takes, and the ones on its own parts.
+    expect(screen.getByTestId('part-settings-toggle-1')).toHaveTextContent('(3 changed in the file)')
+    expect(screen.getByTestId('part-settings-toggle-2')).toHaveTextContent('(4 changed in the file)')
+    expect(screen.getByTestId('part-settings-mixed-2')).toHaveTextContent('ironing_type')
+    // The steps of one setting each say it too.
+    expect(screen.getByText('Default (file: tree supports)')).toBeInTheDocument()
+  })
+
+  it('"Use the file\'s settings" off sends file_settings false, shows none and is remembered (#11654)', async () => {
+    const checks = watch('POST', '/check')
+    const runs = watch('POST', '/run')
+    const remembered = watch('PUT', '/choices')
+    const { user } = renderPage(<PrintPicker open source={OWN_SETTINGS} onClose={vi.fn()} onRan={vi.fn()} />)
+
+    await user.click(await screen.findByTestId('file-settings'))
+    for (const body of checks.bodies.slice(0, 1)) expect(body).not.toHaveProperty('file_settings')
+    await waitFor(() => expect(checks.bodies.at(-1)).toMatchObject({ file_settings: false }))
+    expect(await screen.findByText(/This print uses the presets instead\./)).toBeInTheDocument()
+    await showAdvanced()
+    expect(await screen.findByTestId('slicer-settings-toggle')).not.toHaveTextContent('changed in the file')
+    await user.click(screen.getByRole('switch', { name: 'Advanced' }))
+
+    await pressPrint(user)
+    await waitFor(() => expect(remembered.bodies).toHaveLength(1))
+    expect(runs.bodies[0]).toMatchObject({ file_settings: false })
+    expect(remembered.bodies[0]).toMatchObject({ file_settings: false })
+  }, 20000)
+
+  it('offers no "Use the file\'s settings" for a file that changed none, nor for an output (#11654)', async () => {
+    const checks = watch('POST', '/check')
+    renderPage(
+      <PrintPicker
+        open
+        source={{ kind: 'library', file: { id: 89, filename: 'bag-clip.3mf' } }}
+        onClose={vi.fn()}
+        onRan={vi.fn()}
+      />,
+    )
+    await waitFor(() => expect(checks.bodies.length).toBeGreaterThan(0))
+    await waitFor(() => expect(screen.getByTestId('run-print')).toBeEnabled())
+    expect(screen.queryByTestId('file-settings')).not.toBeInTheDocument()
+  })
+
   it('"Repair the mesh" on has the checks judge the repaired mesh (#10191)', async () => {
     server.use(http.get('/api/v1/print/outputs/:id/choices', () => HttpResponse.json(nativeChoicesView)))
     const analyses = watch('POST', '/run', '/api/v1/analyzers/')
@@ -3107,6 +3164,66 @@ describe('PrintPicker · a slice for each choice of filaments (#11630)', () => {
     await waitFor(() => expect(slices.bodies.length).toBeGreaterThan(0), { timeout: 5000 })
     await screen.findByTestId('slice-time', {}, { timeout: 8000 })
     expect(screen.queryByTestId('slice-held')).toBeNull()
+  }, 20_000)
+
+  it('slices nothing for a printer it has not read yet, then slices for that printer (#11708)', async () => {
+    setHotPath(true)
+    const garage: PrinterRow = {
+      ...HOT_PRINTER,
+      id: '00000000-0000-4000-8000-0000000000c3',
+      serial: '31B8BP000000C3',
+      name: 'Garage',
+      bambuddy_printer_id: null,
+      bambuddy_active: false,
+    }
+    let release = () => {}
+    const back = new Promise<void>((resolve) => (release = resolve))
+    server.use(
+      http.get('/api/v1/printers', () => HttpResponse.json([HOT_PRINTER, garage])),
+      http.get('/api/v1/print/outputs/:id/choices', async ({ request }) => {
+        const asked = new URL(request.url).searchParams
+        const lan = asked.get('printer') === garage.id
+        if (asked.get('printer_id') !== null) await back
+        return HttpResponse.json({
+          ...choicesView,
+          // A printer only the LAN reaches has no Bambuddy id.
+          printer_id: lan ? null : HOT_PRINTER.bambuddy_printer_id,
+          lan_printers: [HOT_PRINTER.id, garage.id],
+        })
+      }),
+    )
+    const slices = watch('POST', '/preview-slice')
+    const { user } = renderPicker()
+    await loaded()
+    await choose(user, await screen.findByRole('combobox', { name: 'Printer' }), /^Garage/)
+    await waitFor(() => expect(slices.bodies.at(-1)?.printer).toBe(garage.id), { timeout: 8000 })
+    const before = slices.bodies.length
+
+    try {
+      await choose(user, screen.getByRole('combobox', { name: 'Printer' }), /^3DP-31B-598/)
+      expect(await screen.findByTestId('slice-status')).toHaveTextContent('Reading the print choices…')
+      // Longer than the check and the slice wait for the choices to settle.
+      await delay(3000)
+      expect(slices.bodies).toHaveLength(before)
+    } finally {
+      release()
+    }
+    await waitFor(() => expect(slices.bodies.length).toBeGreaterThan(before), { timeout: 8000 })
+    expect(slices.bodies.every((body) => body.printer != null || body.printer_id != null)).toBe(true)
+    expect(slices.bodies.at(-1)?.printer).toBe(HOT_PRINTER.id)
+  }, 30_000)
+
+  it('asks for a printer, and slices nothing, where the dialog has none (#11708)', async () => {
+    server.use(
+      http.get('/api/v1/print/outputs/:id/choices', () => HttpResponse.json({ ...choicesView, printer_id: null })),
+    )
+    const slices = watch('POST', '/preview-slice')
+    renderPicker()
+    expect(await screen.findByTestId('slice-held', {}, { timeout: 8000 })).toHaveTextContent(
+      'Not sliced yet. No printer is chosen. Choose a printer to slice for it.',
+    )
+    await delay(3000)
+    expect(slices.bodies).toHaveLength(0)
   }, 20_000)
 })
 

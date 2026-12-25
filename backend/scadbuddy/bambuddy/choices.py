@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Awaitable
+from collections.abc import AsyncIterator, Awaitable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,6 +24,7 @@ from scadbuddy.bambuddy.concurrent import settled
 from scadbuddy.bambuddy.extruders import default_nozzles, one_flow
 from scadbuddy.bambuddy.filaments import FilamentOptions
 from scadbuddy.bambuddy.filaments3mf import SlicedProfile
+from scadbuddy.bambuddy.file_settings import AuthorChanges, opening_process
 from scadbuddy.bambuddy.hardware import (
     InstalledNozzle,
     bed_type_labels,
@@ -50,7 +51,7 @@ from scadbuddy.bambuddy.print_run import (
     lan_reach,
     read_status,
 )
-from scadbuddy.bambuddy.print_source import OutputSource, PrintSource
+from scadbuddy.bambuddy.print_source import LibrarySource, OutputSource, PrintSource
 from scadbuddy.bambuddy.resolver import (
     _SOURCE_ORDER,
     DEFAULT_BED,
@@ -250,7 +251,12 @@ def dialog_bed_type(
 
 
 def opening_choices(
-    remembered: ModelPrintChoices | None, status: PrinterStatus | None, bed_type: str
+    remembered: ModelPrintChoices | None,
+    status: PrinterStatus | None,
+    bed_type: str,
+    *,
+    author: AuthorChanges | None = None,
+    processes: Mapping[str, list[str]] | None = None,
 ) -> PrintChoices:
     """The choices the print dialog opens on for a subject on a printer (#6574): the
     subject's remembered nozzles (one flow, #4272), tier and process
@@ -258,9 +264,16 @@ def opening_choices(
     (``extruders.default_nozzles``: High Flow when the printer has a High Flow nozzle of
     the size), and ``bed_type`` (:func:`dialog_bed_type`). A remembered process opens
     with no tier, as the dialog does. The dialog (:func:`choices_for`) and a storefront
-    slice price (``orders/storefront/slice_price.py``) both use it."""
+    slice price (``orders/storefront/slice_price.py``) both use it. With no tier or
+    process remembered, a library file opens on the process it was saved with (``author``,
+    `file_settings.opening_process`) when ``processes`` (the printer's, by nozzle size)
+    has it: the settings its author changed are changes to that one (#11654). The
+    storefront gives neither."""
     nozzles = one_flow(remembered.nozzles) if remembered and remembered.nozzles else None
     process_name = remembered.process_name if remembered else None
+    if process_name is None and (remembered is None or remembered.tier is None):
+        size = (nozzles or default_nozzles(status))[0].size
+        process_name = opening_process(author, (processes or {}).get(size, []))
     tier: Tier | None = None
     if process_name is None:
         tier = (remembered.tier if remembered else None) or "standard"
@@ -462,7 +475,16 @@ async def _choices(
         model=next((row.model for row in printers if row.id == printer_id), None),
         remembered=remembered,
         own_applied=own_applied,
+        author=_author(ready),
     )
+
+
+def _author(source: PrintSource) -> AuthorChanges | None:
+    """What a library file's author changed, as its slots' read holds it: no download for
+    a file whose slots Bambuddy answered."""
+    if isinstance(source, LibrarySource) and source.local is not None:
+        return source.local.author
+    return None
 
 
 def _view(
@@ -479,6 +501,7 @@ def _view(
     remembered: ModelPrintChoices | None,
     own_applied: bool,
     registry_printer: str | None = None,
+    author: AuthorChanges | None = None,
 ) -> ChoicesView:
     presets_model = resolver_model(model)
     fits = {size: bambu_printer(size, presets_model) for size in SIZES}
@@ -525,7 +548,9 @@ def _view(
         own_process_presets_dropped=dropped_own_processes(catalogue) if own_applied else [],
         last_bed_type=last,
         bed_type=bed,
-        opening_choices=opening_choices(remembered, status, bed),
+        opening_choices=opening_choices(
+            remembered, status, bed, author=author, processes=processes
+        ),
         filaments=filaments,
         filament_presets=filament_presets_by_size(catalogue, presets_model),
         # One flow, as the resolver requires (#4272): a pair remembered from before it
@@ -590,6 +615,7 @@ async def native_choices_for(
         remembered=remembered,
         own_applied=True,
         registry_printer=route.row.id,
+        author=_author(source),
     )
 
 

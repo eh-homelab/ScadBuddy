@@ -43,6 +43,7 @@ from multiprocessing.connection import Connection
 from pathlib import Path
 from typing import Any, BinaryIO, Final, Literal
 
+from scadbuddy.render import view_start
 from scadbuddy.render.geometry import GeometryAnalysis, NoSuchPlateError, analyze_geometry
 from scadbuddy.render.glb import write_glb
 from scadbuddy.render.objects3mf import (
@@ -139,7 +140,7 @@ def _limit(memory: int | None) -> None:
             resource.setrlimit(resource.RLIMIT_DATA, (memory, memory))
 
 
-def _child(
+def child(
     answers: Connection,
     kind: Kind,
     source: bytes | str,
@@ -238,7 +239,7 @@ class ViewChildren:
         spawn = multiprocessing.get_context("spawn")
         answers, sends = spawn.Pipe(duplex=False)
         child = spawn.Process(
-            target=_child,
+            target=view_start.run,
             args=(sends, kind, source, plate, budget, self._memory(kind)),
             daemon=True,
         )

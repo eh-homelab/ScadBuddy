@@ -7,63 +7,81 @@ import { useTranscript } from './useTranscript'
 
 const EVENTS = '/api/v1/fleet/sessions/:id/events'
 const event = (n: number): SessionEvent => ({ cursor: `0:${n}`, kind: 'assistant', at: '2026-12-01T00:00:00Z', text: `Event ${n}.` })
-const page = (n: number, more: boolean) =>
-  HttpResponse.json({ session_id: 's', path: 'transcript.jsonl', generation: 0, events: [event(n)], next: `0:${n}`, more, restarted: false, uploaded_bytes: n })
+const answer = (events: number[], rest: object) =>
+  HttpResponse.json({ session_id: 's', path: 'transcript.jsonl', generation: 0, events: events.map(event), more: false, restarted: false, uploaded_bytes: 9, ...rest })
+const broke = () => HttpResponse.json({ status: 500, detail: 'broke' }, { status: 500, headers: { 'Content-Type': 'application/problem+json' } })
 
 const render = () => renderHook(({ signal }) => useTranscript('s', undefined, signal), { initialProps: { signal: 0 } })
-
-it('reads nothing on a signal while older pages wait, and reads on once "Show more" reached the tail (#9451)', async () => {
-  const afters: (string | null)[] = []
+/** Answers each read by `before` or `after`, and keeps what was asked. */
+function serve(answers: Record<string, () => Response | Promise<Response>>) {
+  const asked: string[] = []
   server.use(
     http.get(EVENTS, ({ request }) => {
-      const after = new URL(request.url).searchParams.get('after')
-      afters.push(after)
-      return after === null ? page(1, true) : page(Number(after.split(':')[1]) + 1, false)
+      const query = new URL(request.url).searchParams
+      const read = query.has('before') ? `before ${query.get('before')}` : `after ${query.get('after')}`
+      asked.push(read)
+      return (answers[read] ?? broke)()
     }),
   )
+  return asked
+}
+const cursors = (events: SessionEvent[]) => events.map((each) => each.cursor)
+
+it('opens at the newest events, reads back, and reads on at a signal whatever is left before (#11673)', async () => {
+  const asked = serve({
+    'before end': () => answer([5, 6], { prev: '0:4', earlier: true, next: '0:6' }),
+    'before 0:4': () => answer([3, 4], { prev: '0:2', earlier: true, next: '0:4', more: true }),
+    'after 0:6': () => answer([7], { next: '0:7', more: true }),
+    'after 0:7': () => answer([8], { next: '0:8' }),
+  })
   const { result, rerender } = render()
-  await waitFor(() => expect(result.current.events).toHaveLength(1))
-  expect(result.current.more).toBe(true)
+  await waitFor(() => expect(cursors(result.current.events)).toEqual(['0:5', '0:6']))
+  expect(result.current.earlier).toBe(true)
 
-  // A signal with a page still to read starts no read.
   act(() => rerender({ signal: 1 }))
-  expect(result.current.busy).toBe(false)
-  expect(afters).toEqual([null])
+  await waitFor(() => expect(cursors(result.current.events)).toEqual(['0:5', '0:6', '0:7', '0:8']))
+  act(() => result.current.readOlder())
+  await waitFor(() => expect(cursors(result.current.events)).toEqual(['0:3', '0:4', '0:5', '0:6', '0:7', '0:8']))
+  expect(asked).toEqual(['before end', 'after 0:6', 'after 0:7', 'before 0:4'])
+})
 
-  act(() => result.current.readMore())
-  await waitFor(() => expect(result.current.events).toHaveLength(2))
-  expect(result.current.more).toBe(false)
-
-  // At the tail, a signal reads on.
-  act(() => rerender({ signal: 2 }))
-  await waitFor(() => expect(afters).toEqual([null, '0:1', '0:2']))
+it('reads a rewritten transcript from its new end', async () => {
+  let rewritten = false
+  serve({
+    'before end': () => (rewritten ? answer([1], { prev: '1:0', earlier: false, next: '1:1' }) : answer([5], { prev: '0:4', earlier: true, next: '0:5' })),
+    'after 0:5': () => answer([9], { next: '1:9', restarted: true, more: true }),
+  })
+  const { result, rerender } = render()
+  await waitFor(() => expect(cursors(result.current.events)).toEqual(['0:5']))
+  rewritten = true
+  act(() => rerender({ signal: 1 }))
+  await waitFor(() => expect(cursors(result.current.events)).toEqual(['0:1']))
+  expect(result.current.earlier).toBe(false)
 })
 
 it('reads again after a failed read when a signal came while it was out (#9451)', async () => {
   let release!: () => void
   const held = new Promise<void>((resolve) => (release = resolve))
   let calls = 0
-  server.use(
-    http.get(EVENTS, async () => {
+  serve({
+    'before end': () => answer([1], { prev: '0:0', earlier: false, next: '0:1' }),
+    'after 0:1': async () => {
       calls += 1
-      if (calls === 1) return page(1, false)
-      if (calls === 2) {
-        await held
-        return HttpResponse.json({ status: 500, detail: 'broke' }, { status: 500, headers: { 'Content-Type': 'application/problem+json' } })
-      }
-      return page(2, false)
-    }),
-  )
+      if (calls > 1) return answer([2], { next: '0:2' })
+      await held
+      return broke()
+    },
+  })
   const { result, rerender } = render()
   await waitFor(() => expect(result.current.events).toHaveLength(1))
 
   act(() => rerender({ signal: 1 }))
-  await waitFor(() => expect(calls).toBe(2))
+  await waitFor(() => expect(calls).toBe(1))
   // This signal comes while the read that fails is out.
   act(() => rerender({ signal: 2 }))
   release()
 
   await waitFor(() => expect(result.current.events).toHaveLength(2))
-  expect(calls).toBe(3)
+  expect(calls).toBe(2)
   expect(result.current.error).toBeUndefined()
 })
