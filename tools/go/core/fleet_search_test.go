@@ -1,0 +1,170 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/fleet"
+)
+
+// Keyword search over the fleet's transcripts (#8632, internal/fleet/search.go).
+
+func said(kind, at, text string) string {
+	b, _ := json.Marshal(map[string]any{"type": kind, "uuid": uuid(), "timestamp": at,
+		"message": map[string]any{"content": []any{map[string]any{"type": "text", "text": text}}}})
+	return string(b) + "\n"
+}
+
+func (f *filesAPI) index() fleet.Indexed {
+	f.t.Helper()
+	got, err := (&fleet.SearchIndex{Pool: f.pool, Blobs: f.blobs}).Run(context.Background())
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return got
+}
+
+func (f *filesAPI) find(query string, with func(*http.Request)) answer {
+	f.t.Helper()
+	return f.do("GET", filesBase+"/transcripts/search?"+query, "", with)
+}
+
+// snippets are the found texts of q for alice.
+func (f *filesAPI) snippets(q string) []string {
+	f.t.Helper()
+	got := f.find("q="+url.QueryEscape(q), cookie(f.cookie))
+	expect(f.t, got.status, 200)
+	out := []string{}
+	for _, m := range got.body["matches"].([]any) {
+		out = append(out, m.(map[string]any)["snippet"].(string))
+	}
+	return out
+}
+
+func TestASearchFindsWhatATranscriptSays(t *testing.T) {
+	f := newFilesAPI(t)
+	one := said("user", "2026-12-01T10:00:00Z", "why does fleetd answer 409 store_object_mismatch in files.go?") +
+		said("assistant", "2026-12-01T10:01:00Z", "The store object is there, a mismatch of files, 100% sure.")
+	expect(t, f.upload("transcript.jsonl", 0, 0, []byte(one), "").status, 200)
+	expect(t, f.find("q=fleetd", cookie(f.cookie)).body["waiting_chunks"], 1.0)
+	got := f.index()
+	expect(t, got.Chunks, int64(1))
+	expect(t, got.Texts, int64(2))
+	expect(t, f.index().Chunks, int64(0))
+
+	// A term matches as it was typed, in any letter case, from a word's start; the newest is first.
+	expect(t, len(f.snippets("STORE_OBJECT_MIS")), 1)
+	expect(t, len(f.snippets("files.go 409")), 1)
+	expect(t, len(f.snippets("store mismatch")), 2)
+	expect(t, len(f.snippets(`"store object"`)), 1)
+	expect(t, len(f.snippets("100%")), 1)
+	expect(t, len(f.snippets("absent")), 0)
+	expect(t, len(f.snippets("object_mismatch")), 1)
+	expect(t, len(f.snippets("files,go")), 0)
+	for _, odd := range []string{"files'go", `files\go`, "a:*", "x & !y", `"unclosed files`} {
+		expect(t, f.find("q="+url.QueryEscape(odd), cookie(f.cookie)).status, 200)
+	}
+	expect(t, strings.HasPrefix(f.snippets("files")[0], "The store object"), true)
+
+	page := f.find("q=files&limit=1", cookie(f.cookie))
+	m := page.body["matches"].([]any)[0].(map[string]any)
+	expect(t, m["session_id"], f.session)
+	expect(t, m["kind"], "assistant")
+	expect(t, page.body["waiting_chunks"], 0.0)
+	rest := f.find("q=files&limit=1&after="+page.body["next"].(string), cookie(f.cookie))
+	expect(t, rest.body["matches"].([]any)[0].(map[string]any)["kind"], "person")
+	expect(t, rest.body["next"], nil)
+	expect(t, len(f.find("q=files&kind=person", cookie(f.cookie)).body["matches"].([]any)), 1)
+	expect(t, len(f.find("q=files&since=2026-12-01T10:00:30Z", cookie(f.cookie)).body["matches"].([]any)), 1)
+	// The cursor reads the line back.
+	back := f.page("/events?limit=1&before="+m["cursor"].(string), cookie(f.cookie))
+	expect(t, back.body["events"].([]any)[0].(map[string]any)["uuid"], m["uuid"])
+
+	for _, bad := range []string{"q=", "q=%C3%A9", "q=x&kind=no", "q=x&after=no", "q=x&since=no", "q=" + strings.Repeat("x", 201)} {
+		expect(t, f.find(bad, cookie(f.cookie)).status, 422)
+	}
+}
+
+// Only the sessions' person searches them, and a service that person granted.
+func TestASearchIsForTheSessionsReaders(t *testing.T) {
+	f := newFilesAPI(t)
+	expect(t, f.upload("transcript.jsonl", 0, 0, []byte(said("user", "2026-12-01T10:00:00Z", "needle")), "").status, 200)
+	f.index()
+	expect(t, len(f.snippets("needle")), 1)
+	expect(t, len(f.find("q=needle", cookie(signIn(f.api, "user:https://idp#bobby"))).body["matches"].([]any)), 0)
+	expect(t, f.find("q=needle", bearer(f.fleetToken)).status, 403)
+	expect(t, f.find("q=needle", bearer(f.token)).status, 403)
+	expect(t, f.do("PUT", filesBase+"/transcript-grants/agent", "", cookie(f.cookie)).status, 200)
+	expect(t, len(f.find("q=needle", bearer(f.token)).body["matches"].([]any)), 1)
+}
+
+// The fixture transcript holds sample credentials: none is searchable.
+func TestTheSearchIndexKeepsNoCredential(t *testing.T) {
+	raw, err := os.ReadFile(fixtureTranscript)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var all strings.Builder
+	for _, line := range strings.SplitAfter(string(raw), "\n") {
+		for _, x := range fleet.TextsOf([]byte(line)) {
+			all.WriteString(x.Body)
+		}
+	}
+	if strings.Contains(all.String(), "sk-ant-") || strings.Contains(all.String(), "hunter2") {
+		t.Fatalf("a credential is searchable: %s", all.String())
+	}
+	expect(t, strings.Contains(all.String(), "[redacted]"), true)
+}
+
+// A long result keeps its end, where an error is.
+func TestALongResultIsFoundByItsEnd(t *testing.T) {
+	b, _ := json.Marshal(map[string]any{"type": "user", "message": map[string]any{"content": []any{
+		map[string]any{"type": "tool_result", "content": "start " + strings.Repeat("é ", 20000) + "exit code 7"}}}})
+	got := fleet.TextsOf(b)
+	expect(t, len(got), 1)
+	expect(t, strings.HasPrefix(got[0].Body, "start ") && strings.HasSuffix(got[0].Body, "exit code 7"), true)
+	expect(t, len(got[0].Body) < 9<<10, true)
+}
+
+// A rewritten transcript's old texts, and those of a deleted session, are found no more at once,
+// and the next run deletes them. A chunk the store lost waits, and holds no other one back.
+func TestTheSearchIndexFollowsTheTranscripts(t *testing.T) {
+	f := newFilesAPI(t)
+	expect(t, f.upload("transcript.jsonl", 0, 0, []byte(said("user", "2026-12-01T10:00:00Z", "older words")), "").status, 200)
+	f.index()
+	expect(t, f.upload("transcript.jsonl", 1, 0, []byte(said("user", "2026-12-01T10:00:00Z", "newer words")), "").status, 200)
+	expect(t, len(f.snippets("older")), 0)
+	expect(t, f.index().Chunks, int64(1))
+	expect(t, len(f.snippets("newer")), 1)
+	expect(t, f.count(`SELECT count(*) FROM fleet_transcript_texts`), 1)
+
+	expect(t, f.upload(subagentPath, 0, 0, []byte(said("user", "2026-12-01T10:00:00Z", "lost")), "").status, 200)
+	f.sql(`DELETE FROM store_blobs WHERE key LIKE '%subagents%'`)
+	expect(t, f.index().Failed, int64(1))
+	expect(t, f.index().Failed, int64(0))
+
+	f.sql(`DELETE FROM fleet_session_files`)
+	expect(t, len(f.snippets("newer")), 0)
+	f.index()
+	expect(t, f.count(`SELECT count(*) FROM fleet_transcript_texts`), 0)
+	expect(t, f.count(`SELECT count(*) FROM fleet_transcript_text_chunks`), 0)
+}
+
+// A text with no word is left out, and a chunk Postgres refuses waits alone.
+func TestOneBadChunkHoldsNoOtherBack(t *testing.T) {
+	f := newFilesAPI(t)
+	expect(t, f.upload("transcript.jsonl", 0, 0, []byte(said("user", "2026-12-01T10:00:00Z", "日本 …")+
+		said("user", "2026-12-01T10:00:00Z", "a good line")), "").status, 200)
+	expect(t, f.upload(subagentPath, 0, 0, []byte(said("user", "2026-12-01T10:00:00Z", "refused")), "").status, 200)
+	f.sql(`ALTER TABLE fleet_transcript_texts ADD CHECK (body <> 'refused')`)
+	got := f.index()
+	expect(t, got.Chunks, int64(1))
+	expect(t, got.Texts, int64(1))
+	expect(t, got.Failed, int64(1))
+	expect(t, len(f.snippets("good line")), 1)
+}

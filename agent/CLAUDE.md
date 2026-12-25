@@ -441,6 +441,10 @@ opens every one and seals it again byte for byte).
     `printerCommand` as the slot writes do (a 202 is followed at Python's
     `GET …/commands/{command_id}`). A 404 with no reason says core does not serve area
     `printer-refill`. Tests: `test/printerRefill.test.ts`.
+  - The fleet's transcripts (#8632): `fleet_transcripts_search` (`read`, `src/tools/fleetSearch.ts`)
+    calls Go core's search (`src/api/fleetSearch.ts`, types by hand). It takes only a caller of the
+    `outward` tier, and core answers only for the persons who granted the caller `agent`
+    (`PUT /api/v1/fleet/transcript-grants/agent`; none by default). Tests: `test/fleetSearch.test.ts`.
   - Traces, logs and metrics (#10737): `trace_search`, `trace_get`, `log_search`, `metric_list`
     and `metric_query` (`read`, `src/tools/observability.ts`) call Go core's area `observability`
     (`src/api/observability.ts`, types by hand): ScadBuddy's own spans from Tempo, lines from Loki

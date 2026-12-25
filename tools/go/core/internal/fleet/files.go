@@ -208,6 +208,7 @@ func (f *Files) Public() []auth.Public {
 	}
 	return []auth.Public{
 		read("GET /api/v1/fleet/sessions", crud.Serve(f.sessions, 0)),
+		read("GET /api/v1/fleet/transcripts/search", crud.Serve(f.search, 0)),
 		read("GET /api/v1/fleet/sessions/{session_id}/files/urls", crud.Serve(f.urls, 0)),
 		read("GET /api/v1/fleet/sessions/{session_id}/files/content", http.HandlerFunc(f.content)),
 		read("GET /api/v1/fleet/sessions/{session_id}/events", crud.Serve(f.events, 0)),
