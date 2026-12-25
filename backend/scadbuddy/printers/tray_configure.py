@@ -82,10 +82,10 @@ class TrayConfigure(BaseModel):
     #: ``sent``: the printer acknowledged it. ``unconfirmed``: sent, not acknowledged in
     #: time. ``pending``: the run is still open (follow ``workflow_id``, when
     #: there is one, at ``GET /printers/{printer_id}/commands/{workflow_id}``). ``skipped``:
-    #: nothing was sent, or the run was refused or failed; ``code`` and ``detail`` say why (``not_lan_linked``,
-    #: ``printer_offline``, ``printer_busy``, ``ams_busy``, ``unit_drying``, ``no_nozzle``,
-    #: ``no_preset``, ``unsupported_unit``, ``printer_refused``, ``temporal_unavailable``,
-    #: ``configure_failed`` and the configure route's other refusals).
+    #: nothing was sent, or the run was refused or failed; ``code`` and ``detail`` say why
+    #: (``not_lan_linked``, ``printer_offline``, ``printer_busy``, ``ams_busy``, ``unit_drying``,
+    #: ``no_nozzle``, ``no_preset``, ``unsupported_unit``, ``printer_refused``,
+    #: ``temporal_unavailable``, ``configure_failed`` and the configure route's other refusals).
     outcome: Literal["sent", "unconfirmed", "pending", "skipped"]
     code: str | None = None
     detail: str | None = None
