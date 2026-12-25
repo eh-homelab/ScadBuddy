@@ -1110,7 +1110,7 @@ const tools: Tool[] = [
       'with `include_archived`. `awaiting_home: true` lists only the spools that came out of a tray and are asked ' +
       'which spool goes into their home dry box (`home_location_id`, asked at `home_asked_at`); ask the user to ' +
       'identify the spool, then answer with filament_spool_move `answers`. `awaited: true` lists only the spools a ' +
-      'native print run waits for (#8683), each with `awaited_since`; loading one into a tray of that printer starts ' +
+      'native print run waits for (#8683), each with `awaited_since` and the runs that wait (`awaited_by`); loading one into a tray of that printer starts ' +
       'the run (filament_awaited_trays lists the tray colours a run waits for). `q` keeps the spools whose number, brand, material, subtype, colour name, hex, ' +
       "place, tray, type code, type's supplier SKU, one of the spool's or its type's property values (a lot, a GTIN) or open tag's UID or " +
       'tray UUID (from 4 hex digits; `:` and `-` are left out, so `04:A1:B2` finds tag `04A1B2…`) match it. ' +

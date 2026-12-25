@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -107,6 +108,7 @@ _SPOOL_FIELDS = tuple(
         "needs_drying",
         "drift_notice",
         "awaited_since",
+        "awaited_by",
         *m.COMPLETENESS,
     }
 )
@@ -134,24 +136,36 @@ _AWAITING = (
 _AWAITED_ROWS = (
     f"FROM print_runs r, {_AWAITED_SLOTS}{_AWAITING} AND awaited->>'sb_number' IS NOT NULL"
 )
+#: What a run prints and where, for the notice of its wait (#11778).
+_PRINT_NAME = "COALESCE(o.meta->>'name', f.name)"
+_RUN_NAMES = (
+    " LEFT JOIN printers p ON p.id = r.printer"
+    " LEFT JOIN outputs o ON o.output_id = r.output_id"
+    " LEFT JOIN library_files f ON 'library:' || f.id = r.output_id"
+)
 #: The tray colours a native print run waits for (#8841): the waiting runs' slots with no
 #: SB number, whose chosen tray no longer holds the material and colour planned. Each is
 #: one "Needs you" entry, the oldest first.
 _AWAITED_TRAYS = (
-    "SELECT r.id AS run_id, r.printer::text AS printer_id, p.name AS printer_name,"
+    f"SELECT r.id AS run_id, {_PRINT_NAME} AS print_name,"
+    " r.printer::text AS printer_id, p.name AS printer_name,"
     " (awaited->>'slot_id')::int AS slot_id, awaited->>'label' AS label,"
     " awaited->>'side' AS side, (awaited->>'since')::timestamptz AS since"
-    " FROM print_runs r LEFT JOIN printers p ON p.id = r.printer"
+    f" FROM print_runs r{_RUN_NAMES}"
     f" CROSS JOIN LATERAL {_AWAITED_SLOTS}{_AWAITING}"
     " AND awaited->>'sb_number' IS NULL"
     " ORDER BY since NULLS LAST, r.id, slot_id"
 )
 _AWAITED = f"number IN (SELECT (awaited->>'sb_number')::int {_AWAITED_ROWS})"
-#: When a run first waited for each awaited spool (``since``), the earliest per number.
-_AWAITED_SINCE = (
-    "SELECT (awaited->>'sb_number')::int AS number,"
-    f" min((awaited->>'since')::timestamptz) AS since {_AWAITED_ROWS}"
-    " GROUP BY (awaited->>'sb_number')::int"
+#: Each run that waits for a spool, once per spool: when it first waited for it (``since``)
+#: and its names. The first to wait first.
+_AWAITED_BY = (
+    "SELECT (awaited->>'sb_number')::int AS number, r.id AS run_id,"
+    f" {_PRINT_NAME} AS print_name, p.name AS printer_name,"
+    " min((awaited->>'since')::timestamptz) AS since"
+    f" FROM print_runs r{_RUN_NAMES} CROSS JOIN LATERAL {_AWAITED_SLOTS}{_AWAITING}"
+    " AND awaited->>'sb_number' IS NOT NULL"
+    " GROUP BY 1, 2, 3, 4 ORDER BY since NULLS LAST, run_id"
 )
 _TYPE_COLUMNS = ", ".join(f for f in m.SpoolType.model_fields if f not in m.COMPLETENESS)
 _TAG_COLUMNS = ", ".join(m.Tag.model_fields)
@@ -802,9 +816,16 @@ class FilamentSpoolStore:
             spools = _hydrate(conn, rows, defaults, self._clock())
             if not awaited or not spools:
                 return spools
-            since = {row["number"]: row["since"] for row in conn.execute(_AWAITED_SINCE)}
+            waits = defaultdict(list)
+            for row in conn.execute(_AWAITED_BY):
+                waits[row["number"]].append(row)
             return [
-                spool.model_copy(update={"awaited_since": since.get(spool.number)})
+                spool.model_copy(
+                    update={
+                        "awaited_since": next((r["since"] for r in waits[spool.number]), None),
+                        "awaited_by": [m.AwaitedBy.model_validate(r) for r in waits[spool.number]],
+                    }
+                )
                 for spool in spools
             ]
 

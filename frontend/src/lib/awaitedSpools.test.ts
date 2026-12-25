@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import type { AwaitedTray } from '../api/filament'
 import { resetMockState } from '../mocks/handlers'
 import { server } from '../mocks/server'
-import { useAwaitedSpools } from './awaitedSpools'
+import { awaitedSpoolTitle, awaitedTrayTitle, useAwaitedSpools } from './awaitedSpools'
 
 const RED: AwaitedTray = { run_id: 'r1', printer_id: 'p1', printer_name: 'H2C', slot_id: 2, label: 'PLA red', side: 'L', since: '2026-11-29T09:00:00Z' }
 
@@ -53,5 +53,19 @@ describe('useAwaitedSpools (#8841)', () => {
     const { result } = renderHook(() => useAwaitedSpools())
     await waitFor(() => expect(result.current.trays).toEqual([RED]))
     expect(result.current.spools).toBeNull()
+  })
+})
+
+describe('the notice of a wait names the print (#11778)', () => {
+  it('names the print and its printer, counts the others, and says "A print" with no name', () => {
+    const tag = { run_id: 'r1', print_name: 'Name tag', printer_name: 'Garage' }
+    expect(awaitedSpoolTitle({ number: 7, awaited_by: [tag] })).toBe('“Name tag” on Garage waits for S-7 to be loaded')
+    expect(awaitedSpoolTitle({ number: 7, awaited_by: [tag, { ...tag, run_id: 'r2' }] })).toBe(
+      '“Name tag” on Garage and 1 more print wait for S-7 to be loaded',
+    )
+    expect(awaitedSpoolTitle({ number: 7 })).toBe('A print waits for S-7 to be loaded')
+    expect(awaitedTrayTitle({ label: 'PLA red', side: 'L', printer_name: 'H2C', print_name: 'Name tag' })).toBe(
+      '“Name tag” waits for PLA red in the left AMS of H2C',
+    )
   })
 })
