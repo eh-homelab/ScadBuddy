@@ -2,6 +2,7 @@ package crud
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -95,5 +96,26 @@ func TestAnUpgradeRouteSetsOnlyUpgradeOnAGet(t *testing.T) {
 			}()
 			(&Router{}).Add("agent", route)
 		}()
+	}
+}
+
+// A cancel is the client's only when the client's request was canceled.
+func TestAClientThatLeftIsNoServerError(t *testing.T) {
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
+	canceled := fmt.Errorf("blobstore: reading the blob: %w", context.Canceled)
+	for name, c := range map[string]struct {
+		ctx  context.Context
+		err  error
+		want int
+	}{
+		"the client left":              {gone, canceled, 499},
+		"a cancel of core's own":       {context.Background(), canceled, http.StatusInternalServerError},
+		"a failure as the client left": {gone, fmt.Errorf("a bug"), http.StatusInternalServerError},
+	} {
+		r := httptest.NewRequest("POST", "/", nil).WithContext(c.ctx)
+		if p := ProblemOf(r, c.err); p.Status != c.want {
+			t.Errorf("%s: status %d, want %d", name, p.Status, c.want)
+		}
 	}
 }

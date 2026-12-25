@@ -78,7 +78,8 @@ func (s *Store) askStills(ctx context.Context, printers []string) {
 
 // waitingRequest is one request. A task's has its own id, its run's, for a task whose
 // schema is one confirm button that field and its label (confirmOf), and for a task with a
-// camera block the still of its first camera's printer.
+// camera block the still of its first camera's printer. A spool offer for a dry box has its
+// own id and the label of the button that accepts it (spools.go).
 type waitingRequest struct {
 	ID           string        `json:"id"`
 	Reason       string        `json:"reason"`
@@ -88,6 +89,8 @@ type waitingRequest struct {
 	ConfirmField string        `json:"confirm_field,omitempty"`
 	ConfirmLabel string        `json:"confirm_label,omitempty"`
 	Still        *waitingStill `json:"still,omitempty"`
+	OfferID      string        `json:"offer_id,omitempty"`
+	AcceptLabel  string        `json:"accept_label,omitempty"`
 }
 
 // confirmOf is the one boolean property with `x-sb-widget: confirm` of a task's schema, and
@@ -117,7 +120,7 @@ func confirmOf(schema []byte) (field, label string) {
 // grant) requested within pushWindow, by id only, newest first, at most grantRequestsMax of
 // each (flows/store.py _requested_grants, flow_triggers/store.py _requested_grant_ids), and
 // the open tasks opened with notify in the same window (#9889), each with its camera still
-// (#9925) and its signed URL (#10852). A
+// (#9925) and its signed URL (#10852), then the spools that wait for an answer (#11632). A
 // standing grant's id carries its requested_at in whole epoch seconds, as the page's does.
 func (s *Store) waiting(r *http.Request, _ crud.Params) (any, error) {
 	ctx := r.Context()
@@ -214,6 +217,11 @@ func (s *Store) waiting(r *http.Request, _ crud.Params) (any, error) {
 		return nil, err
 	}
 	s.askStills(ctx, asks)
+	spools, err := s.waitingSpools(ctx, newerThan)
+	if err != nil {
+		return nil, err
+	}
+	requests = append(requests, spools...)
 	return struct {
 		Requests []waitingRequest `json:"requests"`
 	}{requests}, nil

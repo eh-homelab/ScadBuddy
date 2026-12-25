@@ -1237,7 +1237,7 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 	// footage signer, when it can make stills.
 	stills, _ := opts.footage.(notify.StillStarter)
 	if err := add("agent", func(pool *pgxpool.Pool, keys *seal.Keys) map[string][]crud.Route {
-		return notify.AreasWith(pool, keys, stills)
+		return notify.AreasWith(pool, keys, stills, opts.spoolOffers)
 	}); err != nil {
 		return nil, err
 	}

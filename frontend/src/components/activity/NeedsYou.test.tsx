@@ -13,7 +13,9 @@ import { NeedsYouHarness } from '../../test/needsYou'
 import { renderPage } from '../../test/utils'
 import { listUnknownTrays } from '../../api/unknownTrays'
 import { seedUnknownTray } from '../../mocks/features/filament/unknownTrays'
-import { setMockAwaitedTrays } from '../../mocks/features/filament'
+import { seedHomeReturn, setMockAwaitedTrays } from '../../mocks/features/filament'
+import { seedBoxOffer } from '../../mocks/features/filament/spoolOffers'
+import { spoolId } from '../../mocks/features/filament/seed'
 import { NeedsYouRow, NeedsYouSection } from './NeedsYou'
 import type { WaitingEntry } from '../../agent/attention'
 import { announceNeedsYou, emitRealtime } from '../../mocks/realtime'
@@ -81,6 +83,37 @@ describe('NeedsYouSection (#6399)', () => {
     expect(row).toHaveTextContent('Prints to H2C wait until you link the spool in AMS-A slot 2.')
     await user.click(within(row).getByRole('button', { name: 'Tell ScadBuddy which spool…' }))
     expect(await screen.findByRole('dialog', { name: 'Unknown spool in H2C AMS-A slot 2' })).toBeInTheDocument()
+  })
+
+  // #11632 — a spool's notification opens its own window, once.
+  it('opens the window of the spool a notification names, and leaves it closed once the person closed it', async () => {
+    seedUnknownTray()
+    const { trays } = await listUnknownTrays()
+    const { user } = renderPage(
+      <NeedsYouHarness>
+        <NeedsYouSection />
+      </NeedsYouHarness>,
+      { route: reviewPath(`unknown_spool:${trays[0]!.id}`) },
+    )
+    const dialog = await screen.findByRole('dialog', { name: /^Unknown spool in/ })
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    announceNeedsYou('unknown_trays')
+    await waitFor(() => expect(item('Unknown spool')).toBeInTheDocument())
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['a dry box that waits', 'Which spool goes into Dry box 2?', () => (seedHomeReturn(), `home-return:${spoolId(11)}`)],
+    ['a spool offered for a box', 'Which spool goes into Dry box 9?', () => (seedHomeReturn({ empty: true }), `spool-offer:${seedBoxOffer(11, 7).id}`)],
+  ])('opens the window of %s (#11632)', async (_, name, seed) => {
+    renderPage(
+      <NeedsYouHarness>
+        <NeedsYouSection />
+      </NeedsYouHarness>,
+      { route: reviewPath(seed()) },
+    )
+    expect(await screen.findByRole('dialog', { name })).toBeInTheDocument()
   })
 
   // #8841 — the tray chosen for a print lost its planned colour: no SB spool is named.

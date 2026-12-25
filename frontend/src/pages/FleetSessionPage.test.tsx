@@ -567,7 +567,7 @@ it('refreshes a session’s files from its machine, while it runs and once it en
   await user.click(await screen.findByRole('button', { name }))
   expect(await screen.findByText(`Sending the files still on ${LAPTOP.hostname}`)).toBeInTheDocument()
   answerPush(FLEET_SESSION_ID, 3, 0)
-  expect(await screen.findByText('All 3 files are in ScadBuddy', undefined, { timeout: PUSH_REREAD_MS + 3_000 })).toBeInTheDocument()
+  expect(await screen.findByText('All 3 files are in ScadBuddy; new ones follow', undefined, { timeout: PUSH_REREAD_MS + 3_000 })).toBeInTheDocument()
 
   endFleetSession(endedSession(FLEET_SESSION_ID))
   await user.click(screen.getByRole('button', { name }))

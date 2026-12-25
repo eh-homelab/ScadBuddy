@@ -253,7 +253,7 @@ function HostLine({
         )}
       </div>
       {pushing ? (
-        <PushNote push={host.push} hostname={host.hostname} className="basis-full" />
+        <PushNote push={host.push} hostname={host.hostname} live={host.live} className="basis-full" />
       ) : (
         <UploadsNote uploads={host.uploads} hostname={host.hostname} endedAt={endedAt(host)} className="basis-full" />
       )}

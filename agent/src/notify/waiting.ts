@@ -6,7 +6,9 @@ import type { AttentionNotice } from './dispatcher.js'
 // and the channels (dispatcher.ts `waiting`). The flow grants are the API's: read through its
 // CRUD route (backend api/crud_agent_notify.py `push_waiting`, area `notify`), by id only, and
 // the open tasks a flow opened with `notify` (#9889) with them, each with its task id, its run id,
-// its confirm field and its camera still (#9925) with its signed URL (#10852). The pairing requests are this service's own (bridge/pairings.ts). Each notice's id is the one the
+// its confirm field and its camera still (#9925) with its signed URL (#10852). The list also names
+// the spools that wait for an answer (#11632), an offer for a dry box with the label of the button
+// that accepts it. The pairing requests are this service's own (bridge/pairings.ts). Each notice's id is the one the
 // page's "Needs you" gives it (frontend `lib/needsYou.ts`), so a push and the page's own
 // notification share a tag.
 
@@ -19,9 +21,11 @@ type WaitingRow = {
   confirm_field?: string
   confirm_label?: string
   still?: { printer_id?: string; name?: string; mediaType?: string; url?: string }
+  offer_id?: string
+  accept_label?: string
 }
 
-/** The flow grants and the open notify tasks waiting for a person, as the API lists them. */
+/** The flow grants, the open notify tasks and the spools waiting for a person, as the API lists them. */
 export function crudGrantRequests(target: CrudTarget): () => Promise<AttentionNotice[]> {
   const call = crudOf(target)
   return async () => {
@@ -31,6 +35,8 @@ export function crudGrantRequests(target: CrudTarget): () => Promise<AttentionNo
       sessionId: null,
       reason: r.reason,
       since: Date.parse(r.since),
+      // #11632: a spool offered for a dry box, which its button puts there.
+      ...(r.offer_id && r.accept_label ? { offer: { id: r.offer_id, label: r.accept_label } } : {}),
       // #9889: an open flow task that notifies.
       ...(r.task_id && r.run_id
         ? {

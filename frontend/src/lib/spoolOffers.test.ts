@@ -31,7 +31,7 @@ describe('needsYouItems: the offers after a swap (#11554)', () => {
     const offered = got.find((item) => item.kind === 'spool-offer')!
     expect(sourceOf(offered)).toBe('spool-offers')
     expect(needsYouNotices([offered])).toEqual([
-      { id: 'spool-offer:o1', sessionId: null, reason: 'spool_offer', message: 'Does S-57 go into Dry box 9?', href: '/activity#needs-you' },
+      { id: 'spool-offer:o1', sessionId: null, reason: 'spool_offer', message: 'Does S-57 go into Dry box 9?', href: '/activity?review=spool-offer%3Ao1#needs-you' },
     ])
   })
 
