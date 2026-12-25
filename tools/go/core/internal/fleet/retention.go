@@ -493,6 +493,12 @@ func (r *Retention) deleteSession(ctx context.Context, id string, keys []string,
 		d AS (DELETE FROM fleet_session_files WHERE session_id = $1::uuid AND NOT (SELECT live FROM l))
 		SELECT live FROM l`, id).Scan(&live)
 	}
+	if blobs > 0 && (live || err != nil) {
+		// Its files' rows stay, so the search would still find what the deleted blobs said.
+		if ferr := forgetTexts(ctx, r.Pool, id); ferr != nil && err == nil {
+			err = ferr
+		}
+	}
 	// fleet_swept_sessions.bytes is the bytes of the session's blobs that sweeps deleted,
 	// summed over every sweep of it: this adds this sweep's, also when it stopped early.
 	if bytes > 0 {
