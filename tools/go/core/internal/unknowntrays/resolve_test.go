@@ -269,6 +269,13 @@ func TestResolveAnswersTheSpoolsIdentity(t *testing.T) {
 	if status != http.StatusOK || jsonv.Dumps(out) != want {
 		t.Fatalf("%d %s", status, jsonv.Dumps(out))
 	}
+	// What the slot's configure came to goes on as the activity gave it (#11774).
+	configured := `{"id":"` + spoolUUID + `","number":12,"code":"S-12","location_id":null,"configure":{"outcome":"skipped","code":"printer_busy","detail":"The printer prints.","workflow_id":null,"printer_id":null}}`
+	starter.answer = func(libraryrun.Write) (json.RawMessage, error) { return json.RawMessage(configured), nil }
+	_, out, _ = post(t, resolveMux(starter), ann, resolveURL, `{"code":"S-12","net_weight_g":980,"seen_at":"`+seenAt+`"}`)
+	if got := jsonv.Dumps(out); got != configured {
+		t.Errorf("%s", got)
+	}
 	// A place that is not known is null, not left out.
 	starter.answer = nil
 	_, out, _ = post(t, resolveMux(starter), ann, resolveURL, `{"code":"S-12","net_weight_g":980,"seen_at":"`+seenAt+`"}`)

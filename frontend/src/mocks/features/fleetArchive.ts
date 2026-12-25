@@ -11,6 +11,8 @@ import { uploadsOf } from './fleetUploads'
  * An archive asks for a push of the session's files (#11410) that stays unanswered until
  * `answerPush(session, files, unsent)`; `latePush(session)` dates it past `PUSH_SLOW_MS`. A refresh
  * asks for the same push, of a running session too.
+ * A session that has not ended keeps an ask to archive it (`when_ended`, #11802), and
+ * `endFleetSession` of it then archives it.
  * `refuseEndedSessions(status)` answers the read 403 `not_a_person`, or 404 as a core without it.
  */
 
@@ -48,19 +50,24 @@ let running = new Set<string>()
 let refused: 403 | 404 | undefined
 /** The pushes a refresh asked for of sessions that have not ended, by session and machine. */
 let refreshed: Record<string, ArchivePush> = {}
+/** Since when sessions that have not ended wait to be archived, by session and machine. */
+let asked: Record<string, string> = {}
 
 export function reset() {
   ended = seed()
   running = new Set()
   refused = undefined
   refreshed = {}
+  asked = {}
 }
 reset()
 
 const find = (session: string, machine: string) => ended.find((row) => row.session_id === session && row.machine_id === machine)
 
 export function endFleetSession(row: EndedSession) {
-  ended = [row, ...ended]
+  const key = `${row.session_id} ${row.machine_id}`
+  ended = [asked[key] ? { ...row, archived_at: new Date().toISOString() } : row, ...ended]
+  delete asked[key]
 }
 
 export function runAgain(session: string) {
@@ -82,6 +89,7 @@ export function refuseEndedSessions(status: 403 | 404) {
 
 export const hasEnded = (session: string, machine: string) => find(session, machine) !== undefined && !running.has(session)
 export const archivedAt = (session: string, machine: string) => find(session, machine)?.archived_at ?? null
+export const archiveAskedAt = (session: string, machine: string) => asked[`${session} ${machine}`] ?? null
 export const pushOf = (session: string, machine: string) => (hasEnded(session, machine) ? find(session, machine)!.push : refreshed[`${session} ${machine}`]) ?? null
 
 const problem = (status: number, detail: string, reason: string) =>
@@ -112,10 +120,16 @@ export const handlers = [
   }),
 
   http.put('/api/v1/fleet/machines/:machineId/sessions/:sessionId/archived', async ({ params, request }) => {
-    const { archived } = (await request.json()) as { archived: boolean }
+    const { archived, when_ended } = (await request.json()) as { archived: boolean; when_ended?: boolean }
     const session = String(params.sessionId)
     const machine = String(params.machineId)
     const row = find(session, machine)
+    if (!hasEnded(session, machine) && (when_ended || !archived)) {
+      const key = `${session} ${machine}`
+      if (archived) asked[key] ??= new Date().toISOString()
+      else delete asked[key]
+      return HttpResponse.json({ session_id: session, machine_id: machine, archived: false, archived_at: null, archive_asked_at: archiveAskedAt(session, machine), push: null })
+    }
     if (!row) return problem(404, 'no session you may archive has that id on that machine', 'unknown-session')
     if (archived && running.has(session)) return problem(409, 'the session still runs on that machine: end it first', 'session-live')
     const archived_at = archived ? (row.archived_at ?? new Date().toISOString()) : null

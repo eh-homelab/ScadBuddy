@@ -43,7 +43,7 @@ repository, the latest named first, with a filter (a row's details on the Fleet 
   - With the setting `fleet_tmux_terminal` on, it is a live terminal
     ([#11247](https://github.com/eh-homelab/ScadBuddy/issues/11247),
     `components/fleet/session/LiveTerminal.tsx`, which draws a machine's shell too, [fleet-shell.md](fleet-shell.md)): [xterm.js](https://xtermjs.org/) with its fit
-    addon, over core's WebSocket `GET /api/v1/fleet/sessions/{session_id}/terminal` on the page's
+    and web links addons, over core's WebSocket `GET /api/v1/fleet/sessions/{session_id}/terminal` on the page's
     own origin (`api/fleetTerminal.ts` `terminalURL`). Once core says the terminal is open, keys go
     to the session as typed, as binary messages of at most `MESSAGE_BYTES_MAX` bytes, so a long
     paste goes in pieces; the page sends no key before that. A paste, from the keyboard or
@@ -54,15 +54,19 @@ repository, the latest named first, with a filter (a row's details on the Fleet 
     (fleetd's [`internal/terminal/keys.go`](../../tools/go/fleetd/internal/terminal/keys.go)).
     tmux hands the copied text over as OSC 52, and the page puts it on the clipboard when the
     person used that terminal within `LiveTerminal.tsx` `COPY_MS`. It never answers a request to read the
-    clipboard. Ctrl+V pastes, and Ctrl+C copies while text is selected with Shift held. The terminal takes the size of
+    clipboard. Ctrl+V pastes, and Ctrl+C copies while text is selected with Shift held; otherwise it goes to
+    the session. A click or a tap on a link opens it in a new tab ([#11806](https://github.com/eh-homelab/ScadBuddy/issues/11806),
+    `session/terminalLinks.ts`): a URL in the text, or a link the program marks (OSC 8), which reaches the
+    page because fleetd attaches with `-T hyperlinks` (`AttachArgs`). A drag over a link only copies. The terminal takes the size of
     the tab and sends a `resize` frame when it changes and once core says the terminal is open. One
     status line follows core's `state` frames: connecting, waiting for fleetd to attach the pane,
     live, or closed with core's reason (`TmuxControls.tsx` `REASON_TEXT`: the pane gone, the machine
     offline, idle, a limit, the setting off, another person's machine). A closed terminal stays
     closed until the person presses "Reconnect". "History" asks core for the pane's scrollback (a
     `history` frame) and shows it read-only in a dialog, with its colors (`session/ansi.ts`). On a
-    touch screen (`(pointer: coarse)`), a key bar (`TerminalKeys.tsx`) adds Esc, Ctrl (held for the
-    next key), Tab, the arrows and Paste. The page shows the live terminal where the person may
+    device with a touch screen (`(any-pointer: coarse)`), a key bar (`TerminalKeys.tsx`) adds Esc, Ctrl (held for the
+    next key), Ctrl+C, Tab, the arrows and Paste. A phone's keyboard composes each word, and xterm.js sends
+    it only when the word ends, so the page itself takes the letter after Ctrl as it is composed. The page shows the live terminal where the person may
     command the machine and the session is live in a pane; core checks the same and closes the
     terminal when that changes.
   - With the setting off, it is the read-only capture of
@@ -91,7 +95,11 @@ repository, the latest named first, with a filter (a row's details on the Fleet 
 Above the tabs, the page shows where the session ran (each host's machine, directory, branch and
 head) and the `owner/repo#N` references it named, each linked to GitHub. For a machine where the
 session ended, it also shows whether the session is archived there and offers "Archive" or
-"Unarchive" ([#11414](https://github.com/eh-homelab/ScadBuddy/issues/11414)). The Fleet page's
+"Unarchive" ([#11414](https://github.com/eh-homelab/ScadBuddy/issues/11414)). For one where it still
+runs, it offers "Archive when it ends" ([#11802](https://github.com/eh-homelab/ScadBuddy/issues/11802)):
+core keeps the ask and archives the session once it ends there, and until then the page says so
+and offers "Don't archive". A session opened again after it was archived is back in use, so the ask
+is over. The Fleet page's
 list has the ended sessions of the person's machines after the running ones, with the same buttons, and shows
 the archived ones when they are asked for ([#11662](https://github.com/eh-homelab/ScadBuddy/issues/11662)). The mark is ScadBuddy's own, per machine: it
 stops and deletes nothing, and it does not archive the session on claude.ai. An archived session

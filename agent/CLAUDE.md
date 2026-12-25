@@ -457,8 +457,8 @@ opens every one and seals it again byte for byte).
     keeps them to the `scadbuddy…` services and redacts secrets). A
     404 with no reason says core does not serve the area. Tests: `test/observability.test.ts`.
   - Unknown spools (#7143): `filament_unknown_trays` (read: the loaded trays no spool holds, with
-    ranked candidates and `made_from_tags`) and `filament_unknown_tray_resolve` (write, linked as a
-    `spool`; it takes `seen_at` as listed and the user's own choice, never a candidate the agent picks)
+    ranked candidates and `made_from_tags`) and `filament_unknown_tray_resolve` (outward,
+    because the server then configures the slot over the LAN, #11774; linked as a `spool`; it takes `seen_at` as listed and the user's own choice, never a candidate the agent picks)
     are in `src/tools/filament.ts`. They call the Go routes through `src/api/unknownTrays.ts`, whose
     types are written by hand, because `pnpm gen:api` exports Python's OpenAPI only. There is no
     dismiss tool (D10). The resolve tool's errors name the Go route's code (`resolveOk`: only a code

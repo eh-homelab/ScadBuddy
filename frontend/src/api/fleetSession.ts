@@ -130,6 +130,8 @@ export interface SessionHost {
   live: boolean
   /** ScadBuddy's archive mark on this machine's row (#11414); null when not archived. */
   archived_at: string | null
+  /** Since when the session, which still runs there, waits to be archived at its end (#11802); null, or left out by an older core, when it does not. */
+  archive_asked_at?: string | null
   /** The push of the archived session's files (#11410); null, or left out by an older core, when none was asked for. */
   push?: ArchivePush | null
   /** How many of the session's files are only on the machine; left out by an older core. */

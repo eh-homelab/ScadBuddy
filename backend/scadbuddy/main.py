@@ -209,6 +209,7 @@ from scadbuddy.printers.merge_activities import merge_activities
 from scadbuddy.printers.native import LanCommands
 from scadbuddy.printers.print_activities import LanActivities, LanDeps
 from scadbuddy.printers.store import BAMBUDDY_ACTOR
+from scadbuddy.printers.tray_configure import native_catalogue
 from scadbuddy.printers.watch import WatchActivities
 from scadbuddy.rack.component import RACK_USAGE
 from scadbuddy.render.agent_migrations import migrate_agent
@@ -2697,10 +2698,14 @@ def _library_activities(
 
 
 def _unknown_tray_activities(state: AppState) -> list[Callable[..., Any]]:
-    """The resolve of an unknown tray (#7143, G5): the API alone holds the database secret."""
+    """The resolve of an unknown tray (#7143, G5), with its slot's configure (#11774): the API
+    alone holds the database secret."""
     return [
         resolve_unknown_tray_activity(
-            lambda: state.components.get(FILAMENT), lambda: state.settings_store.pool
+            lambda: state.components.get(FILAMENT),
+            lambda: state.settings_store.pool,
+            lambda: state.components.get(PRINTERS),
+            lambda: native_catalogue(state.components.get(SLICING).profiles),
         )
     ]
 

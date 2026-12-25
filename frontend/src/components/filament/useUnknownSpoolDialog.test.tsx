@@ -99,6 +99,30 @@ describe('useUnknownSpoolDialog (#7143)', () => {
     expect(await screen.findByText(/not waiting any more/)).toBeInTheDocument()
   })
 
+  it('does not say the tray is gone while its own dismiss runs, and says so once it failed (#11810)', async () => {
+    const tray = seedUnknownTray()
+    let answer = () => {}
+    const held = new Promise<void>((resolve) => (answer = resolve))
+    const sent = vi.fn()
+    server.use(
+      http.post('/api/v1/filament/unknown-trays/:id/dismiss', async () => {
+        sent()
+        await held
+        return HttpResponse.json({ status: 503, code: 'busy', detail: 'The dismiss did not answer in time.' }, { status: 503 })
+      }),
+    )
+    const refresh = vi.fn()
+    const { user, rerender } = renderPage(<Host items={needsYouItems([], null, [], [tray])} refresh={refresh} tray={tray} />)
+    await user.click(screen.getByRole('button', { name: 'open' }))
+    await user.click(await screen.findByRole('button', { name: 'Dismiss' }))
+    await waitFor(() => expect(sent).toHaveBeenCalledTimes(1))
+    rerender(<Host items={[]} refresh={refresh} tray={tray} />)
+    await act(async () => {})
+    expect(screen.queryByText(/not waiting any more/)).toBeNull()
+    answer()
+    expect(await screen.findByText(/not waiting any more/)).toBeInTheDocument()
+  })
+
   it('offers to undo a link: the spool is back in its place (#11547)', async () => {
     const tray = seedUnknownTray()
     const place = L.SHELF_A

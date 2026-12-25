@@ -772,7 +772,8 @@ In an `api` process, `temporal` reports its own `agent-tools.<hostname>` worker.
   wanted area is listed, and asks for the input-hash key until the API releases it
   (`agent/src/api/agentKeys.ts`). Until every area is listed, the data routes answer `503`
   (`routes/module.ts` `ready`). Until both, the agent is not ready: `/mcp` answers `503`,
-  `/healthz` and `/readyz` say not ready, an answer to a question (`POST
+  `/healthz` and the worker's `/readyz` say not ready (the `api` process's `/readyz` waits for
+  the areas only), an answer to a question (`POST
   /api/v1/ai/pending-input/{request_id}`, audited with its hash) answers `503` with `retry` (on
   the chat socket, an `unavailable` error that says to send it again), and
   no agent Temporal worker polls (§3.2).

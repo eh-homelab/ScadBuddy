@@ -63,6 +63,8 @@ export interface UnknownTrayResolved {
   number: number
   code: string
   location_id: string | null
+  /** What the slot's configure came to (`TrayConfigure`, #11774). */
+  configure?: { outcome: 'sent' | 'unconfirmed' | 'pending' | 'skipped'; code?: string | null; detail?: string | null } | null
 }
 
 type Problem = { code?: string; detail?: string; title?: string }

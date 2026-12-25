@@ -67,9 +67,12 @@ far" does the same for a shell that still runs. "Download" gives the `.cast` fil
 as a file.
 
 The person who opened a shell sees it, and the person whose machine it ran on. The Fleet page
-lists them under "Shells", the newest first. "Delete" removes a shell that does not run, with its
+lists them under "Shells", the newest first. "Archive", there and on the shell's page, takes a shell
+that does not run out of that list and keeps its recording
+([#11802](https://github.com/eh-homelab/ScadBuddy/issues/11802)); "Show archived" lists those, with
+"Unarchive". Both people see the same mark. "Delete" removes a shell that does not run, with its
 recording. The two limits on the fleet's uploads (Settings, Administration, "Advanced: fleet
-upload retention") cover recordings as well.
+upload retention") cover recordings as well, archived or not.
 
 ## How it works
 

@@ -2460,7 +2460,10 @@ const tools: Tool[] = [
       'whole spool, as it goes into the AMS: the server takes off the spool\'s empty weight, its insert\'s, else its ' +
       "type's) and `net_weight_g` (the filament left, when the user gives that number), each more than 0 and at most " +
       "100000, and `seen_at` (the row's `seen_at`, as listed, never changed). Send `reading_g` for a weighing. It answers " +
-      '`{id, number, code, location_id}`. 409 `tray_changed`: the tray changed after the list; read the list again. ' +
+      '`{id, number, code, location_id, configure}`. After the link, ScadBuddy sends the slot the spool\'s preset, ' +
+      'material, colour and temperatures over the LAN; `configure.outcome` is `sent`, `unconfirmed` (the printer did ' +
+      'not confirm it), `pending`, or `skipped` with a `code` and a `detail`: the spool is linked, but the slot is ' +
+      'not set up, so tell the user why. 409 `tray_changed`: the tray changed after the list; read the list again. ' +
       '404 `code_unknown`: no spool has that code. 409 `spool_archived`. 409 `no_ams_kind`: no location kind is ' +
       'marked AMS. 404 `spool_missing`: the spool was archived or deleted while it linked. 409 `tag_clash`: the tag ' +
       'on the tray is on another spool. 422 `no_empty_weight`: the spool has no empty weight to take off the reading; ' +
@@ -2470,8 +2473,8 @@ const tools: Tool[] = [
       '503 `resolve_pending`: the link ' +
       'did not answer in time and may still finish; read the list before you send it again. 503 ' +
       '`writes_not_configured`: this server has no Temporal for the link. A 404 with no `code`: the server does not ' +
-      'serve the unknown-spool area yet. Use only what the user says: never pick a candidate yourself. Writes ' +
-      'ScadBuddy only.',
+      'serve the unknown-spool area yet. Use only what the user says: never pick a candidate yourself. It ' +
+      'sends commands to the printer, so a person approves it first.',
     input: z.object({
       tray_id: z.string().uuid(),
       spool_id: z.string().uuid().optional(),
@@ -2480,7 +2483,7 @@ const tools: Tool[] = [
       net_weight_g: z.number().positive().max(100000).optional(),
       seen_at: z.string().min(1),
     }),
-    risk: 'write',
+    risk: 'outward',
     source: SOURCE,
     routes: [],
     summarize: ({ tray_id, spool_id, code }) => `Link spool ${code ?? spool_id} to unknown tray ${tray_id}`,

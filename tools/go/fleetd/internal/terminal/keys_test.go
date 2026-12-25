@@ -201,6 +201,27 @@ func TestDragCopiesToTheBrowser(t *testing.T) {
 	})
 }
 
+// xterm.js opens the link of an OSC 8, whose address is not in the text (#11806).
+func TestAProgramsLinksReachTheBrowser(t *testing.T) {
+	r, p, sock := server(t)
+	out(t, r, sock, "respawn-pane", "-k", "-t", p.ID, `printf '\033]8;;https://example.com/pr\033\\the change\033]8;;\033\\'; cat`)
+	c := attach(t, r, p)
+	c.until("the client got the link", func() bool {
+		_, after, ok := strings.Cut(c.shown(), ";https://example.com/pr\x1b\\")
+		return ok && strings.Contains(after, "the change\x1b]8;;")
+	})
+}
+
+func TestCtrlCInterruptsAndLeavesTheShell(t *testing.T) {
+	r, p, sock := server(t)
+	out(t, r, sock, "respawn-pane", "-k", "-t", p.ID, "sh")
+	c := attachTo(t, r, p, MakeShellViewer)
+	c.press("sleep 1000\r")
+	c.until("sleep runs", func() bool { return c.pane("#{pane_current_command}") == "sleep" })
+	c.press("\x03")
+	c.until("sleep ended", func() bool { return c.pane("#{pane_current_command}") != "sleep" })
+}
+
 func TestViewerTakesThePersonsPrefix(t *testing.T) {
 	r, p, sock := server(t)
 	out(t, r, sock, "set-option", "-g", "prefix", "C-a")
