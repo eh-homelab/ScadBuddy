@@ -7,7 +7,7 @@ import (
 	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91 "github.com/microsoft/kiota-abstractions-go/serialization"
 )
 
-// ModelPrintChoices what the print dialog last chose for one model (#78). “printer“ is the registry printer it printed on (#5167). “printer_id“ is not stored: a load gives the Bambuddy printer that “printer“ links, and a save of a “printer_id“ with no “printer“ keeps the registry printer that links it. “filament_plan“ is only a plan the user moved off the auto-match: a spool no longer in the inventory is dropped by the picker, which then falls back to the auto-match for that slot. “nozzles“, “tier“ and “process_name“ are the spool-first dialog's own choices (spec 2026-09-27 §7); “process_name“ is a process's name or a ScadBuddy process preset's “sb-<id>“ ref. “print_sequence“ is its Print sequence (#4970), “None“ for the template's or the process's. “part_settings“ are its slicer settings per filament slot (#5627, “bambuddy/part_settings.py“), a model's or a library file's (#5628). Kept per model or file only, never at the print options' global or printer scope, since a slot number means one file's colour. “force_colour_match“ is the spool step's "Wait for the right colour" (#6218), kept beside the spools it applies to; “None“ is nothing remembered, which the dialog and the agent read as on. “process_overrides“ are its "Slicer settings" (#2998, “bambuddy/process_overrides.py“): any Bambu Studio process key, kept in the stored jsonb with the rest, so no migration. “filament_settings“ are its filament settings by key per slot (#9179), kept the same way. “filament_process_values“ is its "Apply filament process values" switch (#9992); “None“ is nothing remembered, which reads as on. “repair_mesh“ is its "Repair the mesh" switch (#10166); “None“ is nothing remembered, which reads as off. All default to "nothing remembered", so a settings file written before them still loads; an empty “nozzles“ means the dialog's default.
+// ModelPrintChoices what the print dialog last chose for one model (#78). “printer“ is the registry printer it printed on (#5167). “printer_id“ is not stored: a load gives the Bambuddy printer that “printer“ links, and a save of a “printer_id“ with no “printer“ keeps the registry printer that links it. “filament_plan“ is only a plan the user moved off the auto-match: a spool no longer in the inventory is dropped by the picker, which then falls back to the auto-match for that slot. “nozzles“, “tier“ and “process_name“ are the spool-first dialog's own choices (spec 2026-09-27 §7); “process_name“ is a process's name or a ScadBuddy process preset's “sb-<id>“ ref. “print_sequence“ is its Print sequence (#4970), “None“ for the template's or the process's. “part_settings“ are its slicer settings per filament slot (#5627, “bambuddy/part_settings.py“), a model's or a library file's (#5628). Kept per model or file only, never at the print options' global or printer scope, since a slot number means one file's colour. “force_colour_match“ is the spool step's "Wait for the right colour" (#6218), kept beside the spools it applies to; “None“ is nothing remembered, which the dialog and the agent read as on. “process_overrides“ are its "Slicer settings" (#2998, “bambuddy/process_overrides.py“): any Bambu Studio process key, kept in the stored jsonb with the rest, so no migration. “filament_settings“ are its filament settings by key per slot (#9179), kept the same way. “filament_process_values“ is its "Apply filament process values" switch (#9992); “None“ is nothing remembered, which reads as on. “repair_mesh“ is its "Repair the mesh" switch (#10166); “None“ is nothing remembered, which reads as off. “file_settings“ is its "Use the file's settings" switch (#11654), a library file's only; “None“ reads as on. All default to "nothing remembered", so a settings file written before them still loads; an empty “nozzles“ means the dialog's default.
 type ModelPrintChoices struct {
 	// Stores additional data not described in the OpenAPI description found when deserializing. Can be used for serialization as well.
 	additionalData map[string]any
@@ -17,6 +17,8 @@ type ModelPrintChoices struct {
 	filament_process_values ModelPrintChoices_ModelPrintChoices_filament_process_valuesable
 	// The filament_settings property
 	filament_settings i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable
+	// The file_settings property
+	file_settings ModelPrintChoices_ModelPrintChoices_file_settingsable
 	// The force_colour_match property
 	force_colour_match ModelPrintChoices_ModelPrintChoices_force_colour_matchable
 	// The nozzles property
@@ -123,6 +125,92 @@ func (m *ModelPrintChoices_ModelPrintChoices_filament_process_values) SetBoolean
 // SetModelPrintChoicesFilamentProcessValuesMember1 sets the ModelPrintChoices_filament_process_valuesMember1 property value. Composed type representation for type ModelPrintChoices_filament_process_valuesMember1able
 func (m *ModelPrintChoices_ModelPrintChoices_filament_process_values) SetModelPrintChoicesFilamentProcessValuesMember1(value ModelPrintChoices_filament_process_valuesMember1able) {
 	m.modelPrintChoices_filament_process_valuesMember1 = value
+}
+
+// ModelPrintChoices_ModelPrintChoices_file_settings composed type wrapper for classes bool, ModelPrintChoices_file_settingsMember1able
+type ModelPrintChoices_ModelPrintChoices_file_settings struct {
+	// Composed type representation for type bool
+	boolean *bool
+	// Composed type representation for type ModelPrintChoices_file_settingsMember1able
+	modelPrintChoices_file_settingsMember1 ModelPrintChoices_file_settingsMember1able
+}
+
+// NewModelPrintChoices_ModelPrintChoices_file_settings instantiates a new ModelPrintChoices_ModelPrintChoices_file_settings and sets the default values.
+func NewModelPrintChoices_ModelPrintChoices_file_settings() *ModelPrintChoices_ModelPrintChoices_file_settings {
+	m := &ModelPrintChoices_ModelPrintChoices_file_settings{}
+	return m
+}
+
+// CreateModelPrintChoices_ModelPrintChoices_file_settingsFromDiscriminatorValue creates a new instance of the appropriate class based on discriminator value
+// returns a Parsable when successful
+func CreateModelPrintChoices_ModelPrintChoices_file_settingsFromDiscriminatorValue(parseNode i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) (i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable, error) {
+	result := NewModelPrintChoices_ModelPrintChoices_file_settings()
+	if parseNode != nil {
+		if val, err := parseNode.GetBoolValue(); val != nil {
+			if err != nil {
+				return nil, err
+			}
+			result.SetBoolean(val)
+		} else if val, err := parseNode.GetObjectValue(CreateModelPrintChoices_file_settingsMember1FromDiscriminatorValue); val != nil {
+			if err != nil {
+				return nil, err
+			}
+			if cast, ok := val.(ModelPrintChoices_file_settingsMember1able); ok {
+				result.SetModelPrintChoicesFileSettingsMember1(cast)
+			}
+		}
+	}
+	return result, nil
+}
+
+// GetBoolean gets the boolean property value. Composed type representation for type bool
+// returns a *bool when successful
+func (m *ModelPrintChoices_ModelPrintChoices_file_settings) GetBoolean() *bool {
+	return m.boolean
+}
+
+// GetFieldDeserializers the deserialization information for the current model
+// returns a map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error when successful
+func (m *ModelPrintChoices_ModelPrintChoices_file_settings) GetFieldDeserializers() map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+	return make(map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error)
+}
+
+// GetIsComposedType determines if the current object is a wrapper around a composed type
+// returns a bool when successful
+func (m *ModelPrintChoices_ModelPrintChoices_file_settings) GetIsComposedType() bool {
+	return true
+}
+
+// GetModelPrintChoicesFileSettingsMember1 gets the ModelPrintChoices_file_settingsMember1 property value. Composed type representation for type ModelPrintChoices_file_settingsMember1able
+// returns a ModelPrintChoices_file_settingsMember1able when successful
+func (m *ModelPrintChoices_ModelPrintChoices_file_settings) GetModelPrintChoicesFileSettingsMember1() ModelPrintChoices_file_settingsMember1able {
+	return m.modelPrintChoices_file_settingsMember1
+}
+
+// Serialize serializes information the current object
+func (m *ModelPrintChoices_ModelPrintChoices_file_settings) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.SerializationWriter) error {
+	if m.GetBoolean() != nil {
+		err := writer.WriteBoolValue("", m.GetBoolean())
+		if err != nil {
+			return err
+		}
+	} else if m.GetModelPrintChoicesFileSettingsMember1() != nil {
+		err := writer.WriteObjectValue("", m.GetModelPrintChoicesFileSettingsMember1())
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SetBoolean sets the boolean property value. Composed type representation for type bool
+func (m *ModelPrintChoices_ModelPrintChoices_file_settings) SetBoolean(value *bool) {
+	m.boolean = value
+}
+
+// SetModelPrintChoicesFileSettingsMember1 sets the ModelPrintChoices_file_settingsMember1 property value. Composed type representation for type ModelPrintChoices_file_settingsMember1able
+func (m *ModelPrintChoices_ModelPrintChoices_file_settings) SetModelPrintChoicesFileSettingsMember1(value ModelPrintChoices_file_settingsMember1able) {
+	m.modelPrintChoices_file_settingsMember1 = value
 }
 
 // ModelPrintChoices_ModelPrintChoices_force_colour_match composed type wrapper for classes bool, ModelPrintChoices_force_colour_matchMember1able
@@ -735,6 +823,14 @@ type ModelPrintChoices_ModelPrintChoices_filament_process_valuesable interface {
 	SetModelPrintChoicesFilamentProcessValuesMember1(value ModelPrintChoices_filament_process_valuesMember1able)
 }
 
+type ModelPrintChoices_ModelPrintChoices_file_settingsable interface {
+	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
+	GetBoolean() *bool
+	GetModelPrintChoicesFileSettingsMember1() ModelPrintChoices_file_settingsMember1able
+	SetBoolean(value *bool)
+	SetModelPrintChoicesFileSettingsMember1(value ModelPrintChoices_file_settingsMember1able)
+}
+
 type ModelPrintChoices_ModelPrintChoices_force_colour_matchable interface {
 	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
 	GetBoolean() *bool
@@ -847,6 +943,16 @@ func (m *ModelPrintChoices) GetFieldDeserializers() map[string]func(i878a80d2330
 		}
 		if val != nil {
 			m.SetFilamentSettings(val.(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable))
+		}
+		return nil
+	}
+	res["file_settings"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetObjectValue(CreateModelPrintChoices_ModelPrintChoices_file_settingsFromDiscriminatorValue)
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetFileSettings(val.(ModelPrintChoices_ModelPrintChoices_file_settingsable))
 		}
 		return nil
 	}
@@ -977,6 +1083,12 @@ func (m *ModelPrintChoices) GetFilamentSettings() i878a80d2330e89d26896388a3f487
 	return m.filament_settings
 }
 
+// GetFileSettings gets the file_settings property value. The file_settings property
+// returns a ModelPrintChoices_ModelPrintChoices_file_settingsable when successful
+func (m *ModelPrintChoices) GetFileSettings() ModelPrintChoices_ModelPrintChoices_file_settingsable {
+	return m.file_settings
+}
+
 // GetForceColourMatch gets the force_colour_match property value. The force_colour_match property
 // returns a ModelPrintChoices_ModelPrintChoices_force_colour_matchable when successful
 func (m *ModelPrintChoices) GetForceColourMatch() ModelPrintChoices_ModelPrintChoices_force_colour_matchable {
@@ -1059,6 +1171,12 @@ func (m *ModelPrintChoices) Serialize(writer i878a80d2330e89d26896388a3f487eef27
 	}
 	{
 		err := writer.WriteObjectValue("filament_settings", m.GetFilamentSettings())
+		if err != nil {
+			return err
+		}
+	}
+	{
+		err := writer.WriteObjectValue("file_settings", m.GetFileSettings())
 		if err != nil {
 			return err
 		}
@@ -1158,6 +1276,11 @@ func (m *ModelPrintChoices) SetFilamentSettings(value i878a80d2330e89d26896388a3
 	m.filament_settings = value
 }
 
+// SetFileSettings sets the file_settings property value. The file_settings property
+func (m *ModelPrintChoices) SetFileSettings(value ModelPrintChoices_ModelPrintChoices_file_settingsable) {
+	m.file_settings = value
+}
+
 // SetForceColourMatch sets the force_colour_match property value. The force_colour_match property
 func (m *ModelPrintChoices) SetForceColourMatch(value ModelPrintChoices_ModelPrintChoices_force_colour_matchable) {
 	m.force_colour_match = value
@@ -1214,6 +1337,7 @@ type ModelPrintChoicesable interface {
 	GetFilamentPlan() []SlotChoiceable
 	GetFilamentProcessValues() ModelPrintChoices_ModelPrintChoices_filament_process_valuesable
 	GetFilamentSettings() i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable
+	GetFileSettings() ModelPrintChoices_ModelPrintChoices_file_settingsable
 	GetForceColourMatch() ModelPrintChoices_ModelPrintChoices_force_colour_matchable
 	GetNozzles() []NozzleChoiceable
 	GetPartSettings() i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable
@@ -1227,6 +1351,7 @@ type ModelPrintChoicesable interface {
 	SetFilamentPlan(value []SlotChoiceable)
 	SetFilamentProcessValues(value ModelPrintChoices_ModelPrintChoices_filament_process_valuesable)
 	SetFilamentSettings(value i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable)
+	SetFileSettings(value ModelPrintChoices_ModelPrintChoices_file_settingsable)
 	SetForceColourMatch(value ModelPrintChoices_ModelPrintChoices_force_colour_matchable)
 	SetNozzles(value []NozzleChoiceable)
 	SetPartSettings(value i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable)

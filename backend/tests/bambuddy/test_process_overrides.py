@@ -664,7 +664,7 @@ def test_a_storefront_quotes_setup_is_its_items_print_setup() -> None:
     )
     quote = _storefront_quote(recorded)
     plan = FilamentPlan(slots=[]).model_dump(mode="json")
-    one = cast(OrderItem, SimpleNamespace(id="i"))
+    one = cast(OrderItem, SimpleNamespace(id="i", library_file=None))
 
     with pytest.raises(ApiError) as missing:
         _same_setup(one, quote, {})

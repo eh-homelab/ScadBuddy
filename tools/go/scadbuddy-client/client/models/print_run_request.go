@@ -29,6 +29,8 @@ type PrintRunRequest struct {
 	filament_profiles []string
 	// Any Bambu Studio filament settings for this print, by filament slot id, as {"<slot_id>": {key: value}}: every key is accepted, and the slicer judges it. Written into that slot's filament file, over its preset and over the filament profiles' settings. A list sets each extruder variant. Only the native slicer takes them; on Bambuddy's slicer the print is refused. Host-side keys are dropped, with a host-setting-dropped warning.
 	filament_settings i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable
+	// The file_settings property
+	file_settings PrintRunRequest_PrintRunRequest_file_settingsable
 	// The folder_id property
 	folder_id PrintRunRequest_PrintRunRequest_folder_idable
 	// A sparse overlay on “PrintQueueItemCreate“'s option fields. “extra="forbid"“ on purpose: a misspelled option must 422 rather than be remembered under a name nothing will ever read.
@@ -321,6 +323,92 @@ func (m *PrintRunRequest_PrintRunRequest_filament_process_values) SetBoolean(val
 // SetPrintRunRequestFilamentProcessValuesMember1 sets the PrintRunRequest_filament_process_valuesMember1 property value. Composed type representation for type PrintRunRequest_filament_process_valuesMember1able
 func (m *PrintRunRequest_PrintRunRequest_filament_process_values) SetPrintRunRequestFilamentProcessValuesMember1(value PrintRunRequest_filament_process_valuesMember1able) {
 	m.printRunRequest_filament_process_valuesMember1 = value
+}
+
+// PrintRunRequest_PrintRunRequest_file_settings composed type wrapper for classes bool, PrintRunRequest_file_settingsMember1able
+type PrintRunRequest_PrintRunRequest_file_settings struct {
+	// Composed type representation for type bool
+	boolean *bool
+	// Composed type representation for type PrintRunRequest_file_settingsMember1able
+	printRunRequest_file_settingsMember1 PrintRunRequest_file_settingsMember1able
+}
+
+// NewPrintRunRequest_PrintRunRequest_file_settings instantiates a new PrintRunRequest_PrintRunRequest_file_settings and sets the default values.
+func NewPrintRunRequest_PrintRunRequest_file_settings() *PrintRunRequest_PrintRunRequest_file_settings {
+	m := &PrintRunRequest_PrintRunRequest_file_settings{}
+	return m
+}
+
+// CreatePrintRunRequest_PrintRunRequest_file_settingsFromDiscriminatorValue creates a new instance of the appropriate class based on discriminator value
+// returns a Parsable when successful
+func CreatePrintRunRequest_PrintRunRequest_file_settingsFromDiscriminatorValue(parseNode i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) (i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable, error) {
+	result := NewPrintRunRequest_PrintRunRequest_file_settings()
+	if parseNode != nil {
+		if val, err := parseNode.GetBoolValue(); val != nil {
+			if err != nil {
+				return nil, err
+			}
+			result.SetBoolean(val)
+		} else if val, err := parseNode.GetObjectValue(CreatePrintRunRequest_file_settingsMember1FromDiscriminatorValue); val != nil {
+			if err != nil {
+				return nil, err
+			}
+			if cast, ok := val.(PrintRunRequest_file_settingsMember1able); ok {
+				result.SetPrintRunRequestFileSettingsMember1(cast)
+			}
+		}
+	}
+	return result, nil
+}
+
+// GetBoolean gets the boolean property value. Composed type representation for type bool
+// returns a *bool when successful
+func (m *PrintRunRequest_PrintRunRequest_file_settings) GetBoolean() *bool {
+	return m.boolean
+}
+
+// GetFieldDeserializers the deserialization information for the current model
+// returns a map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error when successful
+func (m *PrintRunRequest_PrintRunRequest_file_settings) GetFieldDeserializers() map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+	return make(map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error)
+}
+
+// GetIsComposedType determines if the current object is a wrapper around a composed type
+// returns a bool when successful
+func (m *PrintRunRequest_PrintRunRequest_file_settings) GetIsComposedType() bool {
+	return true
+}
+
+// GetPrintRunRequestFileSettingsMember1 gets the PrintRunRequest_file_settingsMember1 property value. Composed type representation for type PrintRunRequest_file_settingsMember1able
+// returns a PrintRunRequest_file_settingsMember1able when successful
+func (m *PrintRunRequest_PrintRunRequest_file_settings) GetPrintRunRequestFileSettingsMember1() PrintRunRequest_file_settingsMember1able {
+	return m.printRunRequest_file_settingsMember1
+}
+
+// Serialize serializes information the current object
+func (m *PrintRunRequest_PrintRunRequest_file_settings) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.SerializationWriter) error {
+	if m.GetBoolean() != nil {
+		err := writer.WriteBoolValue("", m.GetBoolean())
+		if err != nil {
+			return err
+		}
+	} else if m.GetPrintRunRequestFileSettingsMember1() != nil {
+		err := writer.WriteObjectValue("", m.GetPrintRunRequestFileSettingsMember1())
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SetBoolean sets the boolean property value. Composed type representation for type bool
+func (m *PrintRunRequest_PrintRunRequest_file_settings) SetBoolean(value *bool) {
+	m.boolean = value
+}
+
+// SetPrintRunRequestFileSettingsMember1 sets the PrintRunRequest_file_settingsMember1 property value. Composed type representation for type PrintRunRequest_file_settingsMember1able
+func (m *PrintRunRequest_PrintRunRequest_file_settings) SetPrintRunRequestFileSettingsMember1(value PrintRunRequest_file_settingsMember1able) {
+	m.printRunRequest_file_settingsMember1 = value
 }
 
 // PrintRunRequest_PrintRunRequest_folder_id composed type wrapper for classes int32, PrintRunRequest_folder_idMember1able
@@ -1299,6 +1387,14 @@ type PrintRunRequest_PrintRunRequest_filament_process_valuesable interface {
 	SetPrintRunRequestFilamentProcessValuesMember1(value PrintRunRequest_filament_process_valuesMember1able)
 }
 
+type PrintRunRequest_PrintRunRequest_file_settingsable interface {
+	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
+	GetBoolean() *bool
+	GetPrintRunRequestFileSettingsMember1() PrintRunRequest_file_settingsMember1able
+	SetBoolean(value *bool)
+	SetPrintRunRequestFileSettingsMember1(value PrintRunRequest_file_settingsMember1able)
+}
+
 type PrintRunRequest_PrintRunRequest_folder_idable interface {
 	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
 	GetInteger() *int32
@@ -1546,6 +1642,16 @@ func (m *PrintRunRequest) GetFieldDeserializers() map[string]func(i878a80d2330e8
 		}
 		return nil
 	}
+	res["file_settings"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetObjectValue(CreatePrintRunRequest_PrintRunRequest_file_settingsFromDiscriminatorValue)
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetFileSettings(val.(PrintRunRequest_PrintRunRequest_file_settingsable))
+		}
+		return nil
+	}
 	res["folder_id"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
 		val, err := n.GetObjectValue(CreatePrintRunRequest_PrintRunRequest_folder_idFromDiscriminatorValue)
 		if err != nil {
@@ -1743,6 +1849,12 @@ func (m *PrintRunRequest) GetFilamentSettings() i878a80d2330e89d26896388a3f487ee
 	return m.filament_settings
 }
 
+// GetFileSettings gets the file_settings property value. The file_settings property
+// returns a PrintRunRequest_PrintRunRequest_file_settingsable when successful
+func (m *PrintRunRequest) GetFileSettings() PrintRunRequest_PrintRunRequest_file_settingsable {
+	return m.file_settings
+}
+
 // GetFolderId gets the folder_id property value. The folder_id property
 // returns a PrintRunRequest_PrintRunRequest_folder_idable when successful
 func (m *PrintRunRequest) GetFolderId() PrintRunRequest_PrintRunRequest_folder_idable {
@@ -1897,6 +2009,12 @@ func (m *PrintRunRequest) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0
 	}
 	{
 		err := writer.WriteObjectValue("filament_settings", m.GetFilamentSettings())
+		if err != nil {
+			return err
+		}
+	}
+	{
+		err := writer.WriteObjectValue("file_settings", m.GetFileSettings())
 		if err != nil {
 			return err
 		}
@@ -2062,6 +2180,11 @@ func (m *PrintRunRequest) SetFilamentSettings(value i878a80d2330e89d26896388a3f4
 	m.filament_settings = value
 }
 
+// SetFileSettings sets the file_settings property value. The file_settings property
+func (m *PrintRunRequest) SetFileSettings(value PrintRunRequest_PrintRunRequest_file_settingsable) {
+	m.file_settings = value
+}
+
 // SetFolderId sets the folder_id property value. The folder_id property
 func (m *PrintRunRequest) SetFolderId(value PrintRunRequest_PrintRunRequest_folder_idable) {
 	m.folder_id = value
@@ -2159,6 +2282,7 @@ type PrintRunRequestable interface {
 	GetFilamentProcessValues() PrintRunRequest_PrintRunRequest_filament_process_valuesable
 	GetFilamentProfiles() []string
 	GetFilamentSettings() i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable
+	GetFileSettings() PrintRunRequest_PrintRunRequest_file_settingsable
 	GetFolderId() PrintRunRequest_PrintRunRequest_folder_idable
 	GetOptions() PrintOptionsable
 	GetPartSettings() i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable
@@ -2185,6 +2309,7 @@ type PrintRunRequestable interface {
 	SetFilamentProcessValues(value PrintRunRequest_PrintRunRequest_filament_process_valuesable)
 	SetFilamentProfiles(value []string)
 	SetFilamentSettings(value i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable)
+	SetFileSettings(value PrintRunRequest_PrintRunRequest_file_settingsable)
 	SetFolderId(value PrintRunRequest_PrintRunRequest_folder_idable)
 	SetOptions(value PrintOptionsable)
 	SetPartSettings(value i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable)

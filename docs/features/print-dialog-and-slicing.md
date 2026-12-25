@@ -128,6 +128,35 @@ process values reach the slice; off, none does. Bambuddy's slicer has no channel
 so its plan never sets the flag, whatever the request says. A quote records the switch with
 its print setup (`orders/quote.py` `SETUP_FIELDS`) and its print takes it from the quote,
 and Print again opens on the one the run chose (`RecordedChoices`).
+The switch "Use the file's settings" (#11654, `PrintRunRequest.file_settings`) is on when
+omitted and is a remembered choice (`ModelPrintChoices.file_settings`; nothing remembered
+reads as on). It is for a library file, whose own `project_settings.config` a slice would
+otherwise replace: the process, printer and filament presets are loaded over the 3MF.
+`bambuddy/file_settings.py` `author_changes` reads what the author changed, from Bambu
+Studio's own list of it (`different_settings_to_system`), and `fit` decides what a print
+takes of it; the module's docstring has the rules and why. A process setting is taken
+unless it is a speed, an acceleration or a jerk set for another printer, or a layer height
+or a line width in millimetres set for another nozzle size. A filament's settings are
+taken on the file's printer and nozzle size, for a slot whose spool is of the file's
+material, and only by the native slicer. The printer's own settings and every custom
+G-code are left out. `print_run.settle_file_settings` keeps the result on the
+`LibrarySource`, whose `print_settings` are then the process ones, so they lie where a
+template's do: over the preset and a filament preset's process values, under the supports,
+the tower, the sequence and the print's own `process_overrides`. The filament ones lie
+under a filament profile's and the print's `filament_settings`. What the file sets on
+single objects and parts is in its `model_settings.config`, which the laid-out copy keeps,
+as it keeps the file's layer heights and its per-layer G-code (a pause, a colour change).
+The check answers all of it (`PrintCheck.file_settings`), with each setting left out and
+why. The dialog lists it under the switch (`components/print/FileSettingsSwitch.tsx`), and
+Advanced marks each setting "changed in the file" in "Any setting, by key", "Filament
+settings, by key" and each "Settings for this colour" (`lib/fileSettings.ts`,
+`components/print/SlicerSettingsEditor.tsx` `file`), where a setting left out can be set by
+hand. With nothing remembered, the dialog opens on the process the file was saved with,
+when the printer has it (`choices.opening_choices`, `file_settings.opening_process`). A
+quote records the switch with its print setup; one of a library file from before the field
+prints without the file's settings, as it was priced (`orders/printing.py`
+`quoted_setup`), and a storefront price always does (`orders/storefront/slice_price.py`).
+
 The switch "Repair the mesh" (#10166, `PrintRunRequest.repair_mesh`) is off when omitted
 and is a remembered choice (`ModelPrintChoices.repair_mesh`; nothing remembered reads as
 off). On, the copy the print slices is repaired before it is laid out

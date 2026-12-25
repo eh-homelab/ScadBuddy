@@ -4,7 +4,8 @@ import { describe, expect, it, vi } from 'vitest'
 import { loadSettingsCatalogue, wikiUrl } from '../../api/settingsCatalogue'
 import { sameOverrides, sentOverrides, settingText, withText } from '../../lib/processOverrides'
 import { setSettingsCatalogueServed } from '../../mocks/features/settingsCatalogue'
-import { SHOWN_ROWS, SlicerSettingsEditor, WHOLE_PRINT_NOTE } from './SlicerSettingsEditor'
+import type { FileChanges } from '../../lib/fileSettings'
+import { FilamentSettingsEditor, SHOWN_ROWS, SlicerSettingsEditor, WHOLE_PRINT_NOTE } from './SlicerSettingsEditor'
 
 // #2998 — the generic "Slicer settings" list: every key of the process, searchable, with
 // any other key added by name; only a change is kept, and nothing is refused.
@@ -18,6 +19,7 @@ function Harness({
   initial = {},
   perPart = false,
   loading = false,
+  file = null,
 }: {
   onValue: (v: Record<string, unknown>) => void
   baseline?: Record<string, unknown> | null
@@ -25,6 +27,7 @@ function Harness({
   only?: { keys: readonly string[]; note: string } | null
   initial?: Record<string, unknown>
   perPart?: boolean
+  file?: FileChanges | null
 }) {
   const [value, setValue] = useState<Record<string, unknown>>(initial)
   return (
@@ -36,6 +39,7 @@ function Harness({
       loading={loading}
       only={only}
       perPart={perPart}
+      file={file}
       onChange={(next) => {
         setValue(next)
         onValue(next)
@@ -132,6 +136,83 @@ describe('SlicerSettingsEditor (#2998)', () => {
     const list = open()
     expect(within(list).getAllByRole('listitem')).toHaveLength(SHOWN_ROWS)
     expect(within(list).getByText(`Showing ${SHOWN_ROWS} of ${SHOWN_ROWS + 5}. Search to narrow them.`)).toBeInTheDocument()
+  })
+})
+
+describe('SlicerSettingsEditor with a library file\'s own settings (#11654)', () => {
+  const FILE: FileChanges = {
+    settings: { skirt_loops: '2', outer_wall_speed: '60' },
+    leftOut: [
+      { key: 'inner_wall_speed', value: '150', note: 'Not used: the file set it for a Bambu Lab A1 mini.', usable: true },
+      { key: 'post_process', value: '/bin/sh', note: 'Never used: it runs a script on the computer that slices.', usable: false },
+    ],
+  }
+
+  it('counts what the file changed and opens on it, until a search or "Changed only" says otherwise', () => {
+    render(<Harness onValue={vi.fn()} file={FILE} />)
+    expect(screen.getByTestId('slicer-settings-toggle')).toHaveTextContent('Slicer settings (2 changed in the file)')
+    const list = open()
+    expect(within(list).getByTestId('slicer-settings-changed-only')).toBeChecked()
+    expect(within(list).getAllByRole('listitem')).toHaveLength(4)
+    const row = within(list).getByText('skirt_loops').closest('[role=listitem]') as HTMLElement
+    expect(row).toHaveTextContent('skirt_loops · changed in the file')
+    expect(within(row).getByTestId('slicer-settings-skirt_loops-value')).toHaveAttribute('placeholder', '2')
+    expect(within(row).getByTestId('slicer-settings-skirt_loops-from')).toHaveTextContent('File: 2 · Process: 0')
+
+    fireEvent.change(within(list).getByTestId('slicer-settings-search'), { target: { value: 'brim' } })
+    expect(within(list).getByText('brim_type')).toBeInTheDocument()
+    fireEvent.change(within(list).getByTestId('slicer-settings-search'), { target: { value: '' } })
+    fireEvent.click(within(list).getByTestId('slicer-settings-changed-only'))
+    expect(within(list).getAllByRole('listitem')).toHaveLength(6)
+  })
+
+  it('takes the process\'s value back, and the file\'s own by a reset', () => {
+    const onValue = vi.fn()
+    render(<Harness onValue={onValue} file={FILE} />)
+    const list = open()
+    fireEvent.click(within(list).getByTestId('slicer-settings-skirt_loops-use-process'))
+    expect(onValue).toHaveBeenLastCalledWith({ skirt_loops: '0' })
+    expect(screen.getByTestId('slicer-settings-toggle')).toHaveTextContent('(1 changed, 1 changed in the file)')
+    fireEvent.click(within(list).getByTestId('slicer-settings-skirt_loops-reset'))
+    expect(onValue).toHaveBeenLastCalledWith({})
+    // The file's value typed again is no change.
+    fireEvent.change(within(list).getByTestId('slicer-settings-skirt_loops-value'), { target: { value: '2' } })
+    expect(onValue).toHaveBeenLastCalledWith({})
+  })
+
+  it('says why a setting is left out, and sets it when asked, but never a script', () => {
+    const onValue = vi.fn()
+    render(<Harness onValue={onValue} file={FILE} />)
+    const list = open()
+    expect(within(list).getByTestId('slicer-settings-inner_wall_speed-left-out')).toHaveTextContent(
+      'File: 150. Not used: the file set it for a Bambu Lab A1 mini.',
+    )
+    expect(within(list).queryByTestId('slicer-settings-post_process-use-file')).not.toBeInTheDocument()
+    fireEvent.click(within(list).getByTestId('slicer-settings-inner_wall_speed-use-file'))
+    expect(onValue).toHaveBeenLastCalledWith({ inner_wall_speed: '150' })
+    expect(within(list).queryByTestId('slicer-settings-inner_wall_speed-left-out')).not.toBeInTheDocument()
+  })
+
+  it('with `only`, lists just the file\'s keys inside it', () => {
+    render(<Harness onValue={vi.fn()} file={{ ...FILE, leftOut: [] }} only={{ keys: ['skirt_loops'], note: 'no' }} />)
+    expect(screen.getByTestId('slicer-settings-toggle')).toHaveTextContent('(1 changed in the file)')
+    expect(within(open()).getAllByRole('listitem')).toHaveLength(1)
+  })
+
+  it('lists a filament slot\'s own, whose preset is not read', () => {
+    render(
+      <FilamentSettingsEditor
+        slots={[{ slot_id: 1, material: 'PLA', colour: '#FF0000' } as never]}
+        value={{}}
+        file={{ '1': { settings: { nozzle_temperature: '225' }, leftOut: [] } }}
+        onChange={vi.fn()}
+      />,
+    )
+    expect(screen.getByTestId('filament-settings-toggle')).toHaveTextContent('(1 changed in the file)')
+    fireEvent.click(screen.getByTestId('filament-settings-toggle'))
+    fireEvent.click(screen.getByTestId('filament-settings-1-toggle'))
+    expect(screen.getByTestId('filament-settings-1-nozzle_temperature-from')).toHaveTextContent('File: 225')
+    expect(screen.queryByTestId('filament-settings-1-nozzle_temperature-unknown')).not.toBeInTheDocument()
   })
 })
 

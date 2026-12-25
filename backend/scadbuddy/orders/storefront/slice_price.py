@@ -1296,6 +1296,10 @@ def plan_variant(
         or choices.sides
     )
     request = slice_request(profile, choices.model_copy(update={"sides": sides}), remembered)
+    if library_file is not None:
+        # A shop price stays what it was (#11654): the file's own changed settings would
+        # slice another print, and the key does not hold them.
+        request = request.model_copy(update={"file_settings": False})
     colours = (
         {}
         if library_file is None

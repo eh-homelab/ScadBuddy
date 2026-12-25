@@ -377,8 +377,9 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   Arrange packs for that keep-out when its `prime_tower` asks for no sparse layers, and the
   send keeps it, with the rod band (`TowerFootprint.rod_gap`), when the slice compacts the
   tower (`send.Target.no_sparse_layers`, from `prime_tower.no_sparse_asked`: the print's
-  choice and process overrides over the template's, never the file's own value, which the
-  slice's process preset replaces). The print dialog's own choice is judged before the
+  choice and process overrides over the source's `print_settings` (a template's, or the
+  settings a library file's author changed, `bambuddy/file_settings.py`, #11654); a value the
+  file merely states, unchanged by its author, the slice's process preset replaces). The print dialog's own choice is judged before the
   slice (#6758, `bambuddy/tower_check.py`, `print_run.check_tower`, the check's
   `PrintCheck.prime_tower`): the file laid out as the send lays it out, its towers judged by
   the tower the request chooses (`prime_tower`, `process_overrides`, the template's

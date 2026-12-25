@@ -1,5 +1,6 @@
 import { useMemo } from 'react'
 import type { PartSettings } from '../../api/types'
+import type { FileChanges } from '../../lib/fileSettings'
 import { SlicerSettingsEditor } from './SlicerSettingsEditor'
 
 /** #10024 — said of a key a part does not take. */
@@ -29,6 +30,13 @@ type Props = {
    * `part_keys`): the only keys listed and added. `null` while unknown.
    */
   partKeys?: readonly string[] | null
+  /** #11654 — what a library file's author changed for this colour (`lib/fileSettings.ts` `partChanges`). */
+  file?: FileChanges | null
+  /**
+   * #11654 — the keys only some of the colour's parts set in the file, or with different
+   * values: each part keeps its own, so no one value is shown for the colour.
+   */
+  mixed?: readonly string[]
   /** Why the process's values could not be read. */
   unread?: string | null
   loading?: boolean
@@ -58,6 +66,8 @@ export function PartSettingsDisclosure({
   compared = baseline,
   processValues = null,
   partKeys = null,
+  file = null,
+  mixed = [],
   unread = null,
   loading = false,
   disabled = false,
@@ -74,20 +84,28 @@ export function PartSettingsDisclosure({
   )
   const only = useMemo(() => (partKeys === null ? null : { keys: partKeys, note: PART_ONLY_NOTE }), [partKeys])
   return (
-    <SlicerSettingsEditor<PartSettings>
-      id={`part-settings-${slotId}`}
-      title="Settings for this colour"
-      toggleTestId={`part-settings-toggle-${slotId}`}
-      value={value}
-      baseline={merged}
-      only={only}
-      perPart
-      unread={unread}
-      loading={loading}
-      disabled={disabled}
-      partial={partial}
-      onOpen={onOpen}
-      onChange={onChange}
-    />
+    <div className="grid gap-1">
+      <SlicerSettingsEditor<PartSettings>
+        id={`part-settings-${slotId}`}
+        title="Settings for this colour"
+        toggleTestId={`part-settings-toggle-${slotId}`}
+        value={value}
+        baseline={merged}
+        file={file}
+        only={only}
+        perPart
+        unread={unread}
+        loading={loading}
+        disabled={disabled}
+        partial={partial}
+        onOpen={onOpen}
+        onChange={onChange}
+      />
+      {mixed.length > 0 && (
+        <p className="text-xs text-muted-foreground" data-testid={`part-settings-mixed-${slotId}`}>
+          {`Some parts in this colour have settings of their own in the file: ${mixed.join(', ')}.`}
+        </p>
+      )}
+    </div>
   )
 }

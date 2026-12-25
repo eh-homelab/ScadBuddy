@@ -97,6 +97,7 @@ def opening_request(
         filament_settings=last.filament_settings,
         filament_process_values=last.filament_process_values,
         repair_mesh=last.repair_mesh,
+        file_settings=last.file_settings,
     )
 
 

@@ -27,6 +27,16 @@ export function oneFlow(nozzles: NozzleChoice[]): boolean {
   return nozzles.every((nozzle) => nozzle.flow === nozzles[0]?.flow)
 }
 
+/**
+ * #11654 — the process a library file opens on when nothing is remembered for it: the one
+ * the file was saved with, as the server found it among the printer's (`opening_choices`).
+ */
+function processOfFile(choices: ChoicesView): string | null {
+  const last = choices.model_choices
+  if (choices.sliced || last?.process_name || last?.tier) return null
+  return choices.opening_choices?.process_name ?? null
+}
+
 /** What the run sends of the choices made over the read (the spools aside). */
 export interface PrintSelection {
   nozzles: NozzleChoice[]
@@ -104,6 +114,13 @@ export function usePrintChoices(
   const [nozzles, setNozzles] = useState<NozzleChoice[]>(DEFAULT_NOZZLES)
   const [tier, setTier] = useState<Tier | null>('standard')
   const [processName, setProcessName] = useState<string | null>(null)
+  /**
+   * #11654 — the process a library file was saved with, while the dialog still prints with
+   * it unasked: nothing is remembered for the file, and nobody changed the quality. It is
+   * the file's own choice, so it is not remembered and does not open Advanced.
+   */
+  const [fileProcess, setFileProcess] = useState<string | null>(null)
+  const fileProcessNow = useLatest(fileProcess)
   const [bedType, setBedType] = useState<string | null>(null)
   const [advanced, setAdvanced] = useState(false)
   const [overrides, setOverrides] = useState<Record<string, PresetRef>>({})
@@ -180,13 +197,16 @@ export function usePrintChoices(
     defaulted.current = remembered.length === 0
     const nextNozzles = remembered.length > 0 ? remembered : defaultsOf(next)
     const nextProcess = remembered.length > 0 ? (last?.process_name ?? null) : null
-    const nextTier = nextProcess ? null : (last?.tier ?? 'standard')
+    // #11654: what the file's author changed are changes to the process they chose.
+    const nextFile = nextProcess === null ? processOfFile(next) : null
+    const nextTier = nextProcess || nextFile ? null : (last?.tier ?? 'standard')
     // A sliced file shows no Print sequence step, so a remembered one would be sent unseen.
     const nextSequence = next.sliced ? null : (last?.print_sequence ?? null)
     const nextOverrides = next.sliced ? {} : (sentOverrides(last?.process_overrides) ?? {})
     setNozzles(nextNozzles)
     setTier(nextTier)
-    setProcessName(nextProcess)
+    setProcessName(nextProcess ?? nextFile)
+    setFileProcess(nextFile)
     setPrintSequence(nextSequence)
     setProcessOverrides(nextOverrides)
     // #9179: remembered filament settings apply in Simple too, which names them; they do
@@ -229,11 +249,20 @@ export function usePrintChoices(
         } else if (!seeded.current) {
           seeded.current = true
           seedDialog(next, partSeedLatest.current)
-        } else if (defaulted.current) {
-          const defaults = defaultsOf(next)
-          setNozzles(defaults)
-          // Opened, never closed: a flow per side opens Advanced, as the first read does.
-          if (!oneFlow(defaults)) setAdvanced(true)
+        } else {
+          if (defaulted.current) {
+            const defaults = defaultsOf(next)
+            setNozzles(defaults)
+            // Opened, never closed: a flow per side opens Advanced, as the first read does.
+            if (!oneFlow(defaults)) setAdvanced(true)
+          }
+          if (fileProcessNow.current !== null) {
+            // #11654: another printer has a process of its own for the file's, or none.
+            const process = processOfFile(next)
+            setFileProcess(process)
+            setProcessName(process)
+            setTier(process === null ? 'standard' : null)
+          }
         }
       })
       .catch((cause: unknown) => {
@@ -248,7 +277,7 @@ export function usePrintChoices(
       .finally(() => {
         if (token === attempt.current) setLoading(false)
       })
-  }, [open, key, askedPrinter, askedRegistry, latest, carry, partSeedLatest])
+  }, [open, key, askedPrinter, askedRegistry, latest, carry, partSeedLatest, fileProcessNow])
   useEffect(() => {
     reload()
   }, [reload])
@@ -296,6 +325,7 @@ export function usePrintChoices(
     setNozzles(DEFAULT_NOZZLES)
     setTier('standard')
     setProcessName(null)
+    setFileProcess(null)
     setAdvanced(false)
     setOverrides({})
     setSides({})
@@ -335,6 +365,7 @@ export function usePrintChoices(
     if (next[0]?.size !== size) {
       setOverrides({})
       setProcessName(null)
+      setFileProcess(null)
       setTier((current) => current ?? 'standard')
     }
     setNozzles(next)
@@ -343,6 +374,7 @@ export function usePrintChoices(
   function changeQuality(next: { tier: Tier | null; processName: string | null }) {
     setTier(next.tier)
     setProcessName(next.processName)
+    setFileProcess(null)
   }
 
   function toggleAdvanced() {
@@ -352,8 +384,10 @@ export function usePrintChoices(
       // sent unseen. A slot's preset stays: its panel shows it in Simple too. Simple starts again from one flow, the first side's
       // (#2166), and the tier's process, as its summary row then shows (#6885).
       setNozzles((current) => current.map((nozzle) => ({ ...nozzle, flow: current[0]?.flow ?? 'standard' })))
-      setProcessName(null)
-      setTier((current) => current ?? 'standard')
+      if (fileProcess === null) {
+        setProcessName(null)
+        setTier((current) => current ?? 'standard')
+      }
       setSides({})
       setPrintSequence(null)
       setProcessOverrides({})
@@ -400,6 +434,8 @@ export function usePrintChoices(
     plates,
     selection,
     size,
+    /** #11654 — the file's own process, while the dialog prints with it unasked. */
+    fileProcess,
     advanced,
     changeNozzles,
     setSide,

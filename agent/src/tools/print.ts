@@ -136,6 +136,7 @@ export function setupPhrase(args: {
   filament_settings?: Record<string, Record<string, unknown>> | undefined
   filament_process_values?: boolean | undefined
   repair_mesh?: boolean | undefined
+  file_settings?: boolean | undefined
 }): string {
   return (
     supportsPhrase(args.supports) +
@@ -144,7 +145,8 @@ export function setupPhrase(args: {
     processOverridesPhrase(args.process_overrides) +
     filamentSettingsPhrase(args.filament_settings) +
     (args.filament_process_values === false ? ', without the filament process values' : '') +
-    (args.repair_mesh === true ? ', with the mesh repaired first' : '')
+    (args.repair_mesh === true ? ', with the mesh repaired first' : '') +
+    (args.file_settings === false ? ", without the file's own settings" : '')
   )
 }
 
@@ -854,6 +856,16 @@ export const repairMesh = z
       'file. Omit for the default, off',
   )
 
+/** #11654: "Use the file's settings", the switch the dialog, the quote and the remembered choice share. */
+export const fileSettings = z
+  .boolean()
+  .describe(
+    "Whether a library file prints with the slicer settings its author changed (#11654): the print's, and each " +
+      "filament's where the spool is of the file's material. Speeds need the file's printer, layer heights and line widths " +
+      "its nozzle size, and the file's G-code and printer settings are never taken. Off, the presets alone. An output has " +
+      'none. Omit for the default, on',
+  )
+
 export const PRINT_OUTPUT_INPUT = withSource({
   printer_id: z.number().int().optional(),
   printer: registryPrinter
@@ -937,6 +949,15 @@ export const PRINT_OUTPUT_INPUT = withSource({
         'A repair that could not run (`unavailable`) starts no print (#10219): call again in a minute, or with ' +
         '`repair_mesh` false. A run or an operation that ends on a failed repair says so in its error ' +
         '(`reason: mesh_repair_failed`), with the repair\'s own reason.',
+    ),
+  file_settings: fileSettings
+    .optional()
+    .describe(
+      "Whether a library file prints with the slicer settings its author changed (#11654), under this call's own " +
+        '`process_overrides` and `filament_settings`. Omitted, it is what the file remembers (get_print_choices ' +
+        '`model_choices.file_settings`) when the call leaves another choice to the dialog, else on. Sent only when off. ' +
+        "To take one the print leaves out (made for another printer, nozzle or material, or G-code), name it in " +
+        '`process_overrides` or `filament_settings`.',
     ),
   move_prime_tower: z
     .boolean()
@@ -1061,6 +1082,7 @@ function printSummary(args: PrintOutputArgs, printerName?: string, lan = false):
     `${filamentSettingsPhrase(args.filament_settings)}` +
     `${args.filament_process_values === false ? ', without the filament process values' : ''}` +
     `${args.repair_mesh === true ? ', with the mesh repaired first' : ''}` +
+    `${args.file_settings === false ? ", without the file's own settings" : ''}` +
     `${args.move_prime_tower ? ', moving the prime tower to a free spot when the slicer would refuse it' : ''}` +
     `${args.accepted_fixes?.length ? `, applying ${args.accepted_fixes.length} accepted analyzer fix${args.accepted_fixes.length === 1 ? '' : 'es'} (${args.accepted_fixes.join(', ')})` : ''}` +
     `${defaulted ? ' (other choices as the print dialog opens)' : ''}`
@@ -1084,7 +1106,7 @@ export const printTools: Tool[] = [
       'one read: printers (and the one chosen), the installed nozzles, quality tiers and Bambu processes per ' +
       'nozzle size, filament presets per size, plate types with the one last printed on, the filament step ' +
       "(as get_print_filaments), the model's (or the file's) remembered choices (`filament_process_values` among them, #9992: " +
-      'null or true is on; `repair_mesh`, #10166: null or false is off), and its plates by index and ' +
+      'null or true is on; `repair_mesh`, #10166: null or false is off; `file_settings`, #11654: null or true is on), and its plates by index and ' +
       'name (what each holds; `null` when nothing names it; empty, with `plates_error` saying why, when ' +
       'they cannot be read: then report that rather than assume plate 1), which ' +
       'print_output takes as `plate_id`. `own_process_presets` lists, per nozzle size, the ScadBuddy process ' +
@@ -2046,7 +2068,7 @@ export const printTools: Tool[] = [
       'the slicer settings per filament slot (`part_settings`, #5627), whether the print waits for ' +
       'each slot\'s colour (`force_colour_match`, #6218, #8683; nothing remembered is on), and any Bambu Studio ' +
       'process settings (`process_overrides`, #2998: every key accepted, the slicer judges it) and filament settings per ' +
-      'slot (`filament_settings`, #9179), and whether the filament presets\' process values apply (`filament_process_values`, #9992; nothing remembered is on), and whether the mesh is repaired before the slice (`repair_mesh`, #10166; nothing remembered is off). Replaces the entry whole: an omitted ' +
+      'slot (`filament_settings`, #9179), and whether the filament presets\' process values apply (`filament_process_values`, #9992; nothing remembered is on), and whether the mesh is repaired before the slice (`repair_mesh`, #10166; nothing remembered is off), and whether a library file prints with its author\'s own settings (`file_settings`, #11654; nothing remembered is on). Replaces the entry whole: an omitted ' +
       'part is forgotten, and passing nothing forgets them all (get_print_choices shows the current ' +
       '`model_choices`). Settings per slot are kept per model or library file only, never by set_print_options: ' +
       "a slot number names one file's colour.",
@@ -2094,6 +2116,10 @@ export const printTools: Tool[] = [
           .nullable()
           .optional()
           .describe('Whether the mesh is repaired before the slice (#10166); omit or null for the default, off'),
+        file_settings: fileSettings
+          .nullable()
+          .optional()
+          .describe("Whether a library file prints with the settings its author changed (#11654); omit or null for the default, on"),
       })
       .refine((o) => (o.slug === undefined) !== (o.library_file_id === undefined), {
         message: 'name one: slug or library_file_id',
@@ -2117,6 +2143,7 @@ export const printTools: Tool[] = [
         filament_settings,
         filament_process_values,
         repair_mesh,
+        file_settings,
       },
       { backend },
     ) => {
@@ -2134,6 +2161,7 @@ export const printTools: Tool[] = [
         filament_settings: filament_settings ?? null,
         filament_process_values: filament_process_values ?? null,
         repair_mesh: repair_mesh ?? null,
+        file_settings: file_settings ?? null,
       }
       if (library_file_id !== undefined) {
         return json(
@@ -2357,6 +2385,8 @@ export const printTools: Tool[] = [
       let processValues = args.filament_process_values
       // #10166: off unless named on in the call or remembered on.
       let repair = args.repair_mesh
+      // #11654: on unless named off in the call or remembered off.
+      let ownSettings = args.file_settings
       let chosenTier: z.infer<typeof tier> | null | undefined = args.tier
       let processName: string | null | undefined = args.process_name
       // Why a remembered process was dropped, for the answer.
@@ -2387,6 +2417,7 @@ export const printTools: Tool[] = [
         forceColourMatch ??= last?.force_colour_match ?? true
         processValues ??= last?.filament_process_values ?? true
         repair ??= last?.repair_mesh ?? false
+        ownSettings ??= last?.file_settings ?? true
         const remembered = last?.nozzles ?? []
         // With nothing remembered, the printer's defaults: one flow for both sides, High
         // Flow when either side has a High Flow nozzle of the size (#1895, #4272). A
@@ -2409,6 +2440,9 @@ export const printTools: Tool[] = [
             processNote = `The remembered process preset ${processName} does not apply to this print, so it prints at ${fallback} quality.`
             processName = null
           }
+          // #11654: with neither remembered, a library file prints on the process it was saved with.
+          if (processName === null && processNote === undefined && last?.tier == null && args.nozzles === undefined)
+            processName = view.opening_choices?.process_name ?? null
           chosenTier = processName ? null : (last?.tier ?? 'standard')
         }
         if (slots === undefined) {
@@ -2492,6 +2526,8 @@ export const printTools: Tool[] = [
         ...(processValues === false ? { filament_process_values: false } : {}),
         // #10166: sent only when on; the backend's default is off.
         ...(repair === true ? { repair_mesh: true } : {}),
+        // #11654: sent only when off; the backend's default is on.
+        ...(ownSettings === false ? { file_settings: false } : {}),
         ...(args.accepted_fixes?.length ? { accepted_fixes: args.accepted_fixes } : {}),
         request_id: requestId,
       }

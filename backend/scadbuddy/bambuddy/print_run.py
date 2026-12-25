@@ -96,6 +96,7 @@ from scadbuddy.bambuddy.filaments import (
     slicer_warnings,
 )
 from scadbuddy.bambuddy.filaments3mf import SlicedProfile, diameter, model_key, same_family
+from scadbuddy.bambuddy.file_settings import FileSettings, fit
 from scadbuddy.bambuddy.hardware import (
     installed_nozzles,
     last_bed_type,
@@ -301,6 +302,7 @@ from scadbuddy.render.repair import (
 )
 from scadbuddy.slicing.catalogue import catalogue_for
 from scadbuddy.slicing.own_presets import sb_ref
+from scadbuddy.slicing.part_keys import PART_KEYS
 from scadbuddy.slicing.process_values import per_part, print_wide, slot_process_values
 from scadbuddy.slicing.profiles import ProfileError, ProfileImageError, Profiles
 from scadbuddy.slicing.values import values_for
@@ -460,6 +462,10 @@ class PrintRunRequest(BaseModel):
     #: Repair the file's meshes before the slice (#10166): the "Repair the mesh" switch
     #: (`render/repair.py`). Omitted is off. Only a file ScadBuddy laid out is repaired.
     repair_mesh: bool | None = None
+    #: Print with the slicer settings a library file's author changed (#11654): the "Use
+    #: the file's settings" switch (`file_settings.py`). Omitted is on. They go over the
+    #: presets and under everything this request sets.
+    file_settings: bool | None = None
     #: The source these choices were read and made for (#10312): ``output:<output id>``
     #: or ``library:<file id>``, as the print dialog keys its sources. A route that takes
     #: the request for another source refuses it (:func:`refuse_other_source`). Omitted is
@@ -722,6 +728,7 @@ class RecordedChoices(BaseModel):
     prime_tower: PrimeTowerChoice | None = None
     filament_process_values: bool | None = None
     repair_mesh: bool | None = None
+    file_settings: bool | None = None
 
     @classmethod
     def of(cls, request: PrintRunRequest) -> RecordedChoices:
@@ -735,6 +742,7 @@ class RecordedChoices(BaseModel):
             prime_tower=request.prime_tower,
             filament_process_values=request.filament_process_values,
             repair_mesh=request.repair_mesh,
+            file_settings=request.file_settings,
         )
 
 
@@ -1298,6 +1306,52 @@ async def run_part_settings(
     return laid_under(await template_part_settings(source, client), request.part_settings)
 
 
+async def settle_file_settings(
+    source: PrintSource,
+    request: PrintRunRequest,
+    client: BambuddyClient | None,
+    *,
+    printer_model: str | None,
+    native_slicing: bool,
+    per_plate: Sequence[FilamentOptions] = (),
+) -> FileSettings | None:
+    """Fit the settings a library file's author changed (#11654) to this print, and keep
+    them on ``source``, whose ``print_settings`` are then the process's ones that fit
+    (`file_settings.fit`). ``per_plate`` are the plates' slots with the spools offered,
+    by which each slot's settings are judged; without it no filament's are. ``None`` for
+    an output, a sliced file and a file that states no change."""
+    if not isinstance(source, LibrarySource):
+        return None
+    with span("print_run.file_settings"):
+        changes = await source.author(client)
+    if changes is None:
+        source.file_settings = None
+        return None
+    materials: dict[int, str | None] = {}
+    for options in per_plate:
+        spools = _spools_by_slot(options, request.filament_plan)
+        materials |= {
+            slot.slot_id: spools[slot.slot_id].material
+            for slot in options.slots
+            if slot.slot_id in spools
+        }
+    ours, theirs = model_key(printer_model), model_key(changes.printer_model)
+    source.file_settings = fit(
+        changes,
+        same_printer=ours is not None and (ours == theirs or same_family(ours, theirs)),
+        nozzle=request.choices.nozzles[0].size,
+        materials=materials,
+        native_slicer=native_slicing,
+        applied=request.file_settings is not False,
+    )
+    return source.file_settings
+
+
+def _taken_filament_settings(taken: FileSettings | None) -> dict[int, dict[str, ProcessValue]]:
+    """The filament settings of the file that the print takes, by slot (#11654)."""
+    return taken.filaments if taken is not None and taken.applied else {}
+
+
 class SlotProcessValues(BaseModel):
     """The process values of the ScadBuddy filament preset ``ref`` (named ``name``) in
     ``slot`` (#9992), sorted as a slice sorts them (`slicing/process_values.py`): the
@@ -1407,6 +1461,10 @@ class PrintCheck(BaseModel):
     #: them has some. The baselines then hold none of them, so a value equal to one is
     #: still a change.
     filament_values_unknown: bool = False
+    #: The slicer settings the library file's author changed (#11654): what the print
+    #: takes of them, and what it leaves out and why. ``None`` for a file that states
+    #: none, a sliced file and an output, and for a check that refuses first.
+    file_settings: FileSettings | None = None
 
     _parts_set_only = model_serializer(mode="wrap")(
         lambda self, handler: parts_set_only(
@@ -1810,9 +1868,10 @@ async def _slot_errors(
     reads: SbSpoolReads | None = None,
     printer_reads: PrinterReads | None = None,
     early_presets: EarlyPresets | None = None,
-) -> tuple[list[str], list[Resolved]]:
+) -> tuple[list[str], list[Resolved], list[FilamentOptions]]:
     """The run's slot refusals for ``request`` (with each plate's resolution, which the
-    check's filament baselines read), judged before anything is uploaded for it
+    check's filament baselines read, and its slots and spools, which the file's own
+    settings are fitted to), judged before anything is uploaded for it
     (#1050): read from a copy Bambuddy already has, which has the same slots as the one
     the run prints, as :func:`filament_options` reads them. An output's slots and a
     library file's are read from the file itself (#2720, #2550); with neither and no copy
@@ -1826,10 +1885,10 @@ async def _slot_errors(
     (`resolve_plates` ``early``)."""
     if source.is_sliced or prepared.catalogue is None:
         # Nothing resolves a preset for a sliced file (#2671); Bambuddy maps its slots.
-        return [], []
+        return [], [], []
     read_file = await source.file_read_already(client)
     if read_file is None:
-        return [], []
+        return [], [], []
     per_plate = await gather_plate_options(
         client,
         library_file_id=read_file.id,
@@ -1863,7 +1922,7 @@ async def _slot_errors(
         presets=presets,
         early=None if native else early_presets,
     )
-    return errors, resolved
+    return errors, resolved, per_plate
 
 
 def _names_a_printer(
@@ -2501,7 +2560,7 @@ async def check_print(
         # The run's 422 after its upload (#1050): every slot refusal, joined as it joins
         # them.
         with span("print_check.slot_errors"):
-            slot_errors, resolved = await _slot_errors(
+            slot_errors, resolved, per_plate = await _slot_errors(
                 client,
                 source,
                 request,
@@ -2517,6 +2576,15 @@ async def check_print(
         await _drop(naming, *early_tasks)
     if slot_errors:
         errors.append(" ".join(slot_errors))
+    # Before anything reads the source's `print_settings`.
+    file_settings = await settle_file_settings(
+        source,
+        request,
+        client,
+        printer_model=prepared.printer_model,
+        native_slicing=settings.slicer_backend == "native",
+        per_plate=per_plate,
+    )
     # The one mounted-nozzle advisory kept (#723, #797): a warning, never a refusal. Not
     # for the rack side when the preview picks it a hotend (#1238).
     rack_picked = rack_view is not None and rack_view.position is not None
@@ -2609,6 +2677,7 @@ async def check_print(
         mesh_repair_pending=repair.pending,
         mesh_repair_started_at=repair.started_at,
         mesh_repair_running_s=repair.running_s(),
+        file_settings=file_settings,
         **baselines,
     )
     return start_only.said(checked)
@@ -2875,7 +2944,7 @@ async def _native_check(
     else:
         errors = []
     with span("print_check.slot_errors"):
-        slot_errors, resolved = await _slot_errors(
+        slot_errors, resolved, per_plate = await _slot_errors(
             None,
             source,
             request,
@@ -2888,6 +2957,15 @@ async def _native_check(
         errors.append(" ".join(slot_errors))
     if not request.filament_plan.force_colour_match:
         errors.extend(not_loaded)
+    # Before anything reads the source's `print_settings`.
+    file_settings = await settle_file_settings(
+        source,
+        request,
+        None,
+        printer_model=prepared.printer_model,
+        native_slicing=True,
+        per_plate=per_plate,
+    )
     # On a direct rack `hotend_refusal` judges the hotend each slot feeds, not the mounted one.
     rack_picked = (rack_view is not None and rack_view.position is not None) or direct_unit(
         prepared.printer_status
@@ -2971,6 +3049,7 @@ async def _native_check(
         mesh_repair_pending=repair.pending,
         mesh_repair_started_at=repair.started_at,
         mesh_repair_running_s=repair.running_s(),
+        file_settings=file_settings,
         **baselines,
     )
 
@@ -2985,11 +3064,11 @@ async def _part_baselines(
     """``PrintCheck.process_part_settings`` and ``slot_part_settings`` (#5627): what each
     slot prints with when the request sets nothing, which the dialog's controls open on
     and compare against: the process's values, each slot's filament preset's per-part
-    values over them (``filament``, #9992), and the template's over those. Also the
-    check's filament values, without a per-part one the template sets for the slot (the
-    slice skips a key the part states). A slot whose filament values do not fit
-    :class:`PartSettings` (too long, too many) is laid without them and logged: the
-    read is advisory."""
+    values over them (``filament``, #9992), and the template's over those, or the ones a
+    library file's own parts state (#11654). Also the check's filament values, without a
+    per-part one the template or the file sets for the slot (the slice skips a key the
+    part states). A slot whose filament values do not fit :class:`PartSettings` (too
+    long, too many) is laid without them and logged: the read is advisory."""
     with span("print_check.process_part_settings"):
         read_parts = await _process_part_settings(source, process, read)
     process_parts, inexact = read_parts if read_parts else (None, [])
@@ -3001,6 +3080,13 @@ async def _part_baselines(
     from_template = {
         slot: settings.model_dump(exclude_none=True) for slot, settings in (template or {}).items()
     }
+    if process_parts and isinstance(source, LibrarySource) and source.file_settings is not None:
+        # The laid-out copy's parts carry these, so the slice lays nothing under them.
+        from_template |= {
+            slot: _filament_part_settings(dict(parts.settings))
+            for slot, parts in source.file_settings.parts.items()
+            if parts.settings
+        }
     listed = [
         slot.model_copy(
             update={
@@ -3049,9 +3135,9 @@ async def _part_baselines(
 
 
 def _filament_part_settings(values: Mapping[str, ProcessValue]) -> dict[str, Any]:
-    """A slot's per-part filament values as the dialog's part settings: the named
-    fields as the process's own are read (`process_part_settings`), every other key as
-    it is."""
+    """A slot's per-part values, a filament preset's or the file's own, as the dialog's
+    part settings: the named fields as the process's own are read
+    (`process_part_settings`), every other key as it is."""
     named = process_part_settings(values).model_dump(exclude_none=True)
     others = {k: v for k, v in values.items() if k not in PartSettings.model_fields}
     return {**named, **others}
@@ -3208,7 +3294,11 @@ async def _process_part_settings(
         return None
     if not answer.resolved:
         return None
-    return process_part_settings(answer.values), inexact_part_settings(answer.values)
+    values = dict(answer.values)
+    if isinstance(source, LibrarySource):
+        # What the file sets for the whole print is what its parts print with (#11654).
+        values |= {key: value for key, value in source.print_settings.items() if key in PART_KEYS}
+    return process_part_settings(values), inexact_part_settings(values)
 
 
 def _listed(warning: FilamentWarning | None) -> list[FilamentWarning]:
@@ -4971,8 +5061,9 @@ def planned_process_overrides(
 ) -> dict[str, ProcessValue]:
     """``SlicePlan.process_overrides``, each source over the ones before it: the applied
     filament profiles' (``from_profiles``, `profile_overrides`), the template's
-    ``print_settings``, the shaped ``supports`` (`support_overrides`), the tower a file
-    states off (``stated_off``, `file_tower_overrides`), the request's tower and
+    ``print_settings`` or a library file's own (#11654), the shaped ``supports``
+    (`support_overrides`), the tower a file states off (``stated_off``,
+    `file_tower_overrides`), the request's tower and
     ``print_sequence``, then the request's own ``process_overrides``. With ``own``
     false, the plan as it would be if the request's ``process_overrides`` set no key:
     the print check's filament baselines skip a key this sets (#10069)."""
@@ -5085,6 +5176,15 @@ async def plan_run(
     model = resolver_model(prepared.printer_model)
     one_extruder = has_one_extruder(prepared.printer_model)
     process = process_preset_for(choices, catalogue, model)
+    # The file's own settings (#11654), before anything reads the source's
+    # `print_settings`; its filaments' once each plate's spools are known, below.
+    await settle_file_settings(
+        source,
+        request,
+        client,
+        printer_model=prepared.printer_model,
+        native_slicing=native_slicing,
+    )
     # #717: a profile that cannot apply is skipped with a warning, never refused.
     # One read of the preset's values for the profiles and the supports (#2804 review).
     read = values_for(None if native_run else client, native=profiles)
@@ -5200,7 +5300,9 @@ async def plan_run(
         part_settings=overrides_of(await run_part_settings(source, request, client)),
         tower_on=stated_off and asked is True,
         # As the print check judges it (`check_tower`): the slice's "No sparse layers",
-        # never the file's own value.
+        # from the source's `print_settings` (a template's, or what a library file's author
+        # changed, #11654), the print's choice and its overrides; never the 3MF's stated
+        # value alone.
         no_sparse_layers=slice_no_sparse(request, source.print_settings),
         repair=request.repair_mesh is True,
         # #6820: the slicer applies a plate's own settings over the process file, so
@@ -5281,6 +5383,16 @@ async def plan_run(
         slot_presets=slot_presets,
         slot_colours=slot_colours,
     )
+    from_file = _taken_filament_settings(
+        await settle_file_settings(
+            source,
+            request,
+            client,
+            printer_model=prepared.printer_model,
+            native_slicing=native_slicing,
+            per_plate=per_plate,
+        )
+    )
     for plate_id, options, resolved in zip(plate_ids, per_plate, every, strict=True):
         if resolved.errors:
             continue
@@ -5302,11 +5414,13 @@ async def plan_run(
             filament_colours=resolved.filament_colours,
             bed_type=resolved.bed_type,
             # #2799: a profile's filament settings go into the matching slots' filament
-            # files, which only the native slicer slices with; #9179: the request's own
-            # over them, key by key (`prepare_run` refuses them on Bambuddy's slicer).
+            # files, which only the native slicer slices with, over the ones the file's
+            # author changed (#11654); #9179: the request's own over both, key by key
+            # (`prepare_run` refuses them on Bambuddy's slicer).
             filament_process_values=native_slicing and request.filament_process_values is not False,
             filament_overrides=(
                 merged_filament_settings(
+                    plate_filament_settings(from_file, options),
                     slot_filament_overrides(applied_profiles, options, request.filament_plan),
                     plate_filament_settings(request.filament_keys(), options),
                 )
