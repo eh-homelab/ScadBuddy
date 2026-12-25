@@ -530,6 +530,7 @@ class PrintAgainSeed(_Response):
     prime_tower: PrimeTowerChoice | None = None
     filament_process_values: bool | None = None
     repair_mesh: bool | None = None
+    file_settings: bool | None = None
     part_settings: PartSettingsMap | None = None
     process_overrides: dict[str, ProcessValue] | None = None
     filament_settings: dict[int, dict[str, ProcessValue]] | None = None
@@ -785,6 +786,7 @@ def _again_seed(
             "prime_tower": chosen.prime_tower,
             "filament_process_values": chosen.filament_process_values,
             "repair_mesh": chosen.repair_mesh,
+            "file_settings": chosen.file_settings,
         }
     )
 

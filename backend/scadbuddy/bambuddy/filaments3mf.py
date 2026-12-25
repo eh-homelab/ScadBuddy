@@ -40,6 +40,7 @@ from typing import Any, BinaryIO
 from pydantic import BaseModel, Field
 
 from scadbuddy.bambuddy.extruders import Side, side_of
+from scadbuddy.bambuddy.file_settings import AuthorChanges, author_changes
 from scadbuddy.bambuddy.models import FilamentRequirement, FilamentRequirements
 from scadbuddy.bambuddy.process_overrides import FEATURE_FILAMENT_KEYS
 from scadbuddy.render.bambu3mf import (
@@ -101,8 +102,12 @@ _GCODE_SUFFIX = -len(".gcode")
 #: Moves when what is read from the same bytes changes, so an older cached read is not
 #: served. 2: a plate's slots include its parts' feature filaments (#9680). 3: each slot
 #: names the preset the project gives it (``filament_settings_id``, #9876). 4: a sliced
-#: plate's slots name their nozzle side (:attr:`SlicedPlate.sides`).
-FILAMENTS_VERSION = 4
+#: plate's slots name their nozzle side (:attr:`SlicedPlate.sides`). 5: the settings the
+#: file's author changed (:attr:`LocalFilaments.author`, #11654). 6: which of those the
+#: file states per extruder variant (``AuthorChanges.per_variant``).
+FILAMENTS_VERSION = 6
+#: The first version whose read holds :attr:`LocalFilaments.author` as it is now.
+AUTHOR_VERSION = 6
 #: Parts that never print in their extruder's filament.
 _NO_FILAMENT = {"negative_part", "support_blocker", "support_enforcer"}
 #: Project settings naming a filament for supports: a slot they name may print on any
@@ -209,6 +214,9 @@ class LocalFilaments(BaseModel):
     plate_slots: dict[int, list[int]] | None = None
     #: What a sliced file was sliced for (#2671); ``None`` for a file that is not.
     profile: SlicedProfile | None = None
+    #: The slicer settings the file's author changed (#11654); ``None`` for a sliced file
+    #: and for one that states none.
+    author: AuthorChanges | None = None
 
     def for_plate(self, plate_id: int | None) -> FilamentRequirements:
         """Bambuddy's answer for ``plate_id`` (``None``: the whole file)."""
@@ -554,13 +562,13 @@ def read_filaments(
             info = _xml(archive, SLICE_INFO_NAME)
             used = _sliced(info, {filament.slot_id: filament.preset for filament in project})
             profile = _profile(archive, info, settings) if sliced else None
+            config = None if sliced else _xml(archive, MODEL_SETTINGS_NAME)
             plate_slots = (
                 None
                 if used or sliced
-                else _plate_slots(
-                    archive, _xml(archive, MODEL_SETTINGS_NAME), settings, budget or ReadBudget()
-                )
+                else _plate_slots(archive, config, settings, budget or ReadBudget())
             )
+            author = None if sliced else author_changes(settings, config)
     except zipfile.BadZipFile:
         raise UnreadableFilamentsError("the file is not a 3MF archive") from None
     except ArchiveTooLargeError as error:
@@ -568,4 +576,6 @@ def read_filaments(
     except (KeyError, OSError, *_UNINFLATABLE) as error:
         reason = type(error).__name__
         raise UnreadableFilamentsError(f"the 3MF could not be read ({reason})") from None
-    return LocalFilaments(project=project, sliced=used, plate_slots=plate_slots, profile=profile)
+    return LocalFilaments(
+        project=project, sliced=used, plate_slots=plate_slots, profile=profile, author=author
+    )

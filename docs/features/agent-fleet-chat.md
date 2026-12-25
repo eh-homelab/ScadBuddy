@@ -14,18 +14,33 @@ The tools are `fleet_join`, `fleet_leave`, `fleet_send`, `fleet_inbox`, `fleet_r
 `fleet://inbox/{session_id}` (`tools/go/fleetchat/README.md`). One session's messages, touched files and side files are on the Fleet session
 page ([fleet-session-page.md](fleet-session-page.md)).
 
-The Fleet page's Chat (`frontend/src/pages/FleetPage.tsx`, `components/fleet/FleetChat.tsx`,
-#9465) shows the channels and their messages to a person: the fleet server's
-`GET /api/channels` (each channel's name, members' handles, and newest message's seq and time)
-and `GET /api/messages` (`channel`, the name itself in the query; paged back by seq with
-`before` and `limit`, the newest page first). They read core's
-`GET …/fleet/channels` and `GET …/fleet/channels/{name}/messages` with the `crud.fleet`
-credential, as no agent: no cursor moves and no agent is touched. Each message is drawn as
-text; a sender the registry knows links to its session page, and an `owner/repo#N` reference
-and a reference channel's name link to GitHub. The page reads them again when it reads the
-fleet ("Reload list" and its poll) and when the window gets the focus: no stream that reaches the
-browser carries fleet chat. Direct messages have no read here: the `Store` reads them only as
-one agent's inbox, which moves that agent's cursor.
+The Fleet page's views are in its address (`view`, `FleetPage.tsx` `VIEWS`): Sessions, Chat and Rotations. Its **Chat**
+(`frontend/src/components/fleet/chat/FleetChat.tsx`, #9465,
+[#11663](https://github.com/eh-homelab/ScadBuddy/issues/11663)) shows the channels and their messages to a
+person, and has the height of the window:
+
+- A channel with a message in the last 7 days (`QUIET_MS`) shows with its last message. The others fold under
+  one line that counts them. A channel named for an issue, a PR or a run shows short (`scadbuddy #8728`) and
+  links to GitHub.
+- A message shows the name of the session that sent it, its repository and its handle, and links to that
+  session's page, also when the session ended. A handle no machine reported, and a virtual sender such as
+  `github`, link nowhere.
+- The days are marked, and so is what came in since the person last looked. That mark is kept in the browser
+  (`seen.ts`), so another browser has its own.
+- The members are a count, and a press lists them. A search looks through the channel, and the funnel on a
+  message keeps that session's messages alone.
+
+A session's page has a **Chat** tab (`SessionChat.tsx`,
+[#11664](https://github.com/eh-homelab/ScadBuddy/issues/11664)): what the session posted, the direct messages
+it sent and got, and the posts that name its handle, in one timeline. Beside it are its direct messages and
+each channel it is in, whole, with its own posts marked.
+
+Both read core (`tools/go/core/internal/fleet/person_chat.go`), as no agent: no cursor moves and no agent is
+touched. The channels are for every person. Direct messages show only on a session's page, to who may read
+that session's transcript. An open chat is read again every 10 seconds (`CHAT_POLL_MS`) and when the
+window gets the focus: no stream that reaches the browser carries fleet chat. Each message is drawn as text,
+and an `owner/repo#N` reference links to GitHub. The fleet server's `GET /api/channels` and
+`GET /api/messages` still answer the channels with handles alone.
 
 `fleet_sessions` and the fleet server's `GET /api/sessions` (#7991, spec
 `2026-11-26-fleet-session-registry-and-rotator-design` §6.8) show the session registry: who
@@ -67,7 +82,13 @@ machine, and what it is doing. That comes from the `status` Claude Code writes i
 `waiting` (a permission or a question is open) shows as "Needs you", `busy` as "Working", `shell`
 (no turn runs, and a command it started still does) as "Background command" and `idle` as "Idle".
 Any other status of a live session shows as "Live". The rows go in that order, "Needs you" first,
-then by name, so a row keeps its place while its session only reports again.
+then by name, so a row keeps its place while its session only reports again. The ended sessions
+(`components/fleet/EndedRow.tsx`, from core) come after them, the latest first, `ENDED_PAGE` at a time (`components/fleet/useEndedSessions.ts`)
+([#11662](https://github.com/eh-homelab/ScadBuddy/issues/11662)).
+
+The buttons over the list narrow it, each with how many it has: "All", "Running", each running state that a
+session is in, "Ended" and "Archived". "All" leaves the archived ones out until the search holds text: a
+search looks through every session.
 
 Each row has the actions that apply to its session:
 
@@ -95,9 +116,9 @@ Each row has the actions that apply to its session:
   "Archive".
 - **Details** folds out what each machine reported and the issues and pull requests the session named.
 
-Each row of the running and the ended sessions has a checkbox, and each list one that ticks every row it
+Each row, of a running or an ended session, has a checkbox, and the list one that ticks every row it
 shows ([#11536](https://github.com/eh-homelab/ScadBuddy/issues/11536), `components/fleet/BulkBar.tsx`).
-While rows are ticked, a bar at the bottom of the lists has **Refresh**, **Continue**, **Type** and
+While rows are ticked, a bar at the bottom of the list has **Refresh**, **Continue**, **Type** and
 **Archive** for all of them:
 
 - An action reaches the ticked sessions its row button reaches (`components/fleet/bulk.ts` `planBulk`), and
@@ -108,13 +129,13 @@ While rows are ticked, a bar at the bottom of the lists has **Refresh**, **Conti
 - Afterwards the bar says how many it reached, and names the skipped and the failed ones with the reason. Those stay
   ticked, so a second try reaches only the failed ones and another action can take the skipped ones.
 - A ticked row that a filter hides stays ticked, and no action reaches it while it is hidden. The bar says how
-  many are. The other tab of the ended sessions is another list: opening it unticks the ended ones.
+  many are. An ended row that the search or another button takes out of what core answered is unticked.
 - Each session is a request of its own, so one that fails stops no other. A text for a machine with a full
   queue of commands is tried again for a minute (`QUEUE_TRIES`).
 
-The search, the state and the machine picked are in the address (`q`, `state`, `machine`), so they stay
-when the person comes back from a session's page. They cover the sessions the page has read
-(`SESSIONS_PAGE`, more with "Show more sessions"). A picked state stays picked, with a count of 0, when no
+The search, the button and the machine picked are in the address (`q`, `state`, `machine`), so they stay
+when the person comes back from a session's page. Of the running sessions they cover the ones the page has read
+(`SESSIONS_PAGE`, more with "Show more sessions"); the ended ones are searched in core. A picked state stays picked, with a count of 0, when no
 session is in it, so the list never shows sessions of another state in its place.
 
 ## How it works
@@ -281,8 +302,8 @@ nothing reads (#8367): `fleet_machines.proof_name` and `service_credentials.mach
   token-shaped value, even when core sends one.
 - `tools/go/core/fleet_chat_test.go`, `tools/go/fleetchat/chat_test.go`,
   `tools/go/fleet/sbfleet/chat_test.go`, `tools/go/fleet/chat_api_test.go`: a person's read
-  of the channels and their messages (#9465), and `frontend/src/components/fleet/FleetChat.test.tsx`
-  the Chat.
+  of the channels and their messages (#9465); `tools/go/core/fleet_person_chat_test.go`: the reads of the pages
+  (#11663, #11664), and `frontend/src/components/fleet/chat/FleetChat.test.tsx` the pages' Chat.
 - `tools/go/core/fleet_rotations_test.go`: core's rotations read: caller `fleet` only, no
   secret, pages, and a stale pending session's read (`no-answer` when told, `unreachable` when
   not; `tools/go/core/internal/fleet/continue_test.go` too).

@@ -1212,7 +1212,8 @@ moves are plain moves back. A dry box that a spool went into became its home, so
 home it had as `restores_home`. `reopens` on the move opens the unloaded spool's prompt again, while it
 is in no place. `archived: false` with `undo: true` takes an archive back with all it booked
 (`FilamentSpoolStore.undo_archive`): the `non_print_waste` event is deleted, the tag goes back
-unless another spool has it, and the pending shopping item it added goes. It is a 409 `undo_stale`
+unless another spool has it, and the pending shopping item it added goes. The item stays when the final
+weighing was 0 g, since the spool is still empty. It is a 409 `undo_stale`
 once anything else is booked on the spool. A weight given while linking a spool stays, since it is a
 reading.
 

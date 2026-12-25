@@ -1,4 +1,5 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import type { UserEvent } from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { Route, Routes } from 'react-router'
 import { expect, it, onTestFinished, vi } from 'vitest'
@@ -20,7 +21,12 @@ import { renderPage } from '../test/utils'
 import { FLEET_POLL_MS, FleetPage, ROTATIONS_PAGE, SESSIONS_PAGE } from './FleetPage'
 
 const sessionList = async () => screen.findByRole('list', { name: 'Sessions' })
-const rows = (list: HTMLElement) => within(list).getAllByRole('listitem')
+const allRows = (list: HTMLElement) => within(list).getAllByRole('listitem')
+/** Whether a row is an ended session's: its checkbox names the machine it ended on. */
+const isEnded = (row: HTMLElement) => within(row).queryByRole('checkbox', { name: /^Select session \S+ on / }) !== null
+/** The running sessions' rows, and the ended ones' under them in the same list (#11662). */
+const rows = (list: HTMLElement) => allRows(list).filter((row) => !isEnded(row))
+const endedRows = (list: HTMLElement) => allRows(list).filter(isEnded)
 /** The row whose session has this handle. */
 const rowOf = (list: HTMLElement, label: string) => rows(list).find((row) => within(row).queryByRole('group', { name: `Actions on session ${label}` }))!
 const heading = (row: HTMLElement) => within(row).getByRole('heading', { level: 3 }).textContent
@@ -269,7 +275,7 @@ it('filters the sessions by machine, by what they are doing and by text', async 
   await user.type(search, 'cilium clusters')
   expect(rows(await sessionList()).map(heading)).toEqual(['clusters-ad'])
   await user.type(search, ' nowhere')
-  expect(screen.getByText('No running session matches “cilium clusters nowhere”.')).toBeInTheDocument()
+  expect(await screen.findByText('No session matches “cilium clusters nowhere”.')).toBeInTheDocument()
 })
 
 it('takes the filters from the address', async () => {
@@ -284,12 +290,12 @@ it('keeps a picked state pressed while the search leaves no session in it', asyn
   const search = screen.getByRole('searchbox', { name: 'Search the sessions' })
   await user.type(search, 'cilium')
   expect(within(byState).getByRole('button', { name: 'Working 0' })).toHaveAttribute('aria-pressed', 'true')
-  expect(within(byState).getByRole('button', { name: /^All / })).toHaveAttribute('aria-pressed', 'false')
-  expect(screen.getByText('No session here is under “Working” now.')).toBeInTheDocument()
+  expect(within(byState).getByRole('button', { name: /^All( |$)/ })).toHaveAttribute('aria-pressed', 'false')
+  expect(screen.getByText(/^No session under “Working” matches “cilium”/)).toBeInTheDocument()
   expect(screen.queryByRole('list', { name: 'Sessions' })).not.toBeInTheDocument()
 
   // "All" takes it off, so clearing the search does not bring it back.
-  await user.click(within(byState).getByRole('button', { name: /^All / }))
+  await user.click(within(byState).getByRole('button', { name: /^All( |$)/ }))
   expect(rows(await sessionList()).map(heading)).toEqual(['clusters-ad'])
   await user.clear(search)
   expect(rows(await sessionList())).toHaveLength(4)
@@ -318,14 +324,13 @@ it('shows a fleet server failure with its detail', async () => {
 
 it('says when the fleet server has no rotations route yet', async () => {
   setRotationsAbsent()
-  renderPage(<FleetPage />)
-  await sessionList()
+  renderPage(<FleetPage />, { route: '/fleet?view=rotations' })
   expect(await screen.findByText('This fleet server does not list rotations yet.')).toBeInTheDocument()
   expect(screen.queryByRole('heading', { name: 'The fleet is reachable on the LAN host only' })).not.toBeInTheDocument()
 })
 
 it('lists the rotations newest first with the logins, reason, times and each session check', async () => {
-  renderPage(<FleetPage />)
+  renderPage(<FleetPage />, { route: '/fleet?view=rotations' })
   const list = await screen.findByRole('list', { name: 'Rotations, newest first' })
   const items = within(list).getAllByRole('listitem').filter((item) => item.parentElement === list)
   expect(items).toHaveLength(3)
@@ -356,6 +361,7 @@ it('pages the sessions by limit and the rotations by after', async () => {
   await waitFor(async () => expect(rows(await sessionList())).toHaveLength(SESSIONS_PAGE + 10))
   expect(screen.queryByRole('button', { name: 'Show more sessions' })).not.toBeInTheDocument()
 
+  await user.click(screen.getByRole('tab', { name: 'Rotations' }))
   const rotations = await screen.findByRole('list', { name: 'Rotations, newest first' })
   expect(within(rotations).getAllByRole('listitem')).toHaveLength(ROTATIONS_PAGE)
   await user.click(screen.getByRole('button', { name: 'Show older rotations' }))
@@ -372,7 +378,7 @@ it('pages the sessions by limit and the rotations by after', async () => {
 
 it('shows the fleet server’s detail when "Show older rotations" answers a JSON 404', async () => {
   setFleetRotations(manyRotations(ROTATIONS_PAGE + 5))
-  const { user } = renderPage(<FleetPage />)
+  const { user } = renderPage(<FleetPage />, { route: '/fleet?view=rotations' })
   const rotations = await screen.findByRole('list', { name: 'Rotations, newest first' })
   // The fleet no longer holds the last rotation shown, so `after` names no rotation.
   setFleetRotations(manyRotations(ROTATIONS_PAGE - 1))
@@ -385,8 +391,10 @@ it('shows the fleet server’s detail when "Show older rotations" answers a JSON
 it('shows no read time when every read failed', async () => {
   const failed = () => HttpResponse.json({ status: 502, detail: 'the fleet could not be read' }, { status: 502, headers: { 'Content-Type': 'application/problem+json' } })
   server.use(http.get('/fleet/api/sessions', failed), http.get('/fleet/api/rotations', failed))
-  renderPage(<FleetPage />)
-  await waitFor(() => expect(screen.getAllByRole('alert')).toHaveLength(2))
+  const { user } = renderPage(<FleetPage />)
+  expect(await screen.findByText('Could not read the sessions: the fleet could not be read')).toBeInTheDocument()
+  await user.click(screen.getByRole('tab', { name: 'Rotations' }))
+  expect(await screen.findByText('Could not read the rotations: the fleet could not be read')).toBeInTheDocument()
   expect(screen.queryByText(/^Read /)).not.toBeInTheDocument()
 })
 
@@ -485,6 +493,8 @@ it('renders the fleet’s text as text, never as HTML', async () => {
   expect(within(list).getByText('<i>n</i>')).toBeInTheDocument()
   await user.click(within(list).getByRole('button', { name: /^Details of session / }))
   expect(within(list).getByText('<script>x()</script>')).toBeInTheDocument()
+  expect(container.querySelector('img, script, b, i')).toBeNull()
+  await user.click(screen.getByRole('tab', { name: 'Rotations' }))
   expect(await screen.findByText('<u>why</u>')).toBeInTheDocument()
   expect(container.querySelector('img, script, b, i, u')).toBeNull()
 })
@@ -1237,9 +1247,10 @@ it('links each session to its page (#9414)', async () => {
 })
 
 it('shows no tmux control while the tmux settings are off (#9413)', async () => {
-  renderPage(<FleetPage />)
-  await sessionList()
+  const { user } = renderPage(<FleetPage />, { route: '/fleet?view=rotations' })
   await screen.findByRole('list', { name: 'Remote Control' })
+  await user.click(screen.getByRole('tab', { name: 'Sessions' }))
+  await sessionList()
   expect(screen.queryByRole('button', { name: /^New session on / })).not.toBeInTheDocument()
   expect(screen.queryByRole('button', { name: /^Type into session / })).not.toBeInTheDocument()
 })
@@ -1359,39 +1370,44 @@ it('says why core refused a session (#9413)', async () => {
 })
 
 it('shows what fleetd did with /remote-control after a rotation (#9413)', async () => {
-  renderPage(<FleetPage />)
+  renderPage(<FleetPage />, { route: '/fleet?view=rotations' })
   const chips = await screen.findByRole('list', { name: 'Remote Control' })
   expect(within(chips).getByText(/Remote Control typed/)).toHaveTextContent('3c9bebac Remote Control typed')
   expect(within(chips).getByText(/Not in tmux/)).toHaveTextContent('c8b24e1d Not in tmux')
 })
 
-const endedRegion = async () => screen.findByRole('region', { name: 'Ended sessions' })
+/** The sessions list with only the ended ones shown, or the archived ones. */
+const endedRegion = async (user: UserEvent, filter: 'Ended' | 'Archived' = 'Ended') => {
+  await user.click(await screen.findByRole('button', { name: new RegExp(`^${filter} \\d+$`) }))
+  return screen.getByRole('region', { name: 'Sessions' })
+}
 
 it('archives an ended session and unarchives it from the archived list (#11414)', async () => {
   const { user } = renderPage(<FleetPage />)
-  const region = await endedRegion()
-  const open = await within(region).findByRole('list', { name: 'Ended sessions, not archived' })
-  expect(rows(open).map(heading)).toEqual(['label-print', 'b0b5ca1e'])
-  const first = rows(open)[0]!
+  const region = await endedRegion(user)
+  const open = await sessionList()
+  expect(endedRows(open).map(heading)).toEqual(['label-print', 'b0b5ca1e'])
+  const first = endedRows(open)[0]!
   expect(within(first).getByText('Printed the large labels; the last plate still waits.')).toBeInTheDocument()
   expect(within(first).getByRole('link', { name: 'label-print' })).toHaveAttribute('href', '/fleet/sessions/e1a7c0de-1111-4000-8000-000000000001')
 
   await user.click(within(first).getByRole('button', { name: `Archive session e1a7c0de on ${LAPTOP.hostname}` }))
   expect(await within(region).findByText('Session e1a7c0de is archived.')).toBeInTheDocument()
-  expect(rows(open).map(heading)).toEqual(['b0b5ca1e'])
+  expect(endedRows(open).map(heading)).toEqual(['b0b5ca1e'])
 
-  await user.click(within(region).getByRole('tab', { name: 'Archived' }))
-  const archived = await within(region).findByRole('list', { name: 'Archived sessions' })
-  expect(rows(archived).map(heading)).toEqual(['label-print', 'dns-cleanup'])
+  await endedRegion(user, 'Archived')
+  await within(region).findByRole('link', { name: 'dns-cleanup' })
+  const archived = await sessionList()
+  expect(endedRows(archived).map(heading)).toEqual(['label-print', 'dns-cleanup'])
   await user.click(within(archived).getByRole('button', { name: `Unarchive session e1a7c0de on ${LAPTOP.hostname}` }))
   expect(await within(region).findByText('Session e1a7c0de is no longer archived.')).toBeInTheDocument()
-  expect(rows(archived).map(heading)).toEqual(['dns-cleanup'])
+  expect(endedRows(archived).map(heading)).toEqual(['dns-cleanup'])
 })
 
 it('says where the files of an archived session are, and counts the ones that are late (#11410)', async () => {
   const session = 'e1a7c0de-1111-4000-8000-000000000001'
   const { user } = renderPage(<FleetPage />)
-  const region = await endedRegion()
+  const region = await endedRegion(user)
   const refresh = screen.getByRole('button', { name: 'Reload list' })
   await user.click(await within(region).findByRole('button', { name: `Archive session e1a7c0de on ${LAPTOP.hostname}` }))
   await within(region).findByText('Session e1a7c0de is archived.')
@@ -1402,7 +1418,8 @@ it('says where the files of an archived session are, and counts the ones that ar
   await user.click(refresh)
   expect(await within(region).findByText(/^1 archived session has files that may be only on its machine/)).toBeInTheDocument()
   await user.click(within(region).getByRole('button', { name: 'Show archived' }))
-  const archived = await within(region).findByRole('list', { name: 'Archived sessions' })
+  await within(region).findByRole('link', { name: 'dns-cleanup' })
+  const archived = await sessionList()
   expect(within(archived).getByText(`${LAPTOP.hostname} has not confirmed that its files were sent, so they may be only there`)).toBeInTheDocument()
 
   answerPush(session, 5, 2)
@@ -1416,44 +1433,63 @@ it('says where the files of an archived session are, and counts the ones that ar
 
 it('lists the ended sessions of the machine picked, and says when none is left (#11414)', async () => {
   const { user } = renderPage(<FleetPage />)
-  const region = await endedRegion()
+  const region = await endedRegion(user)
   await within(region).findByText('e1a7c0de')
   await user.click(screen.getByRole('button', { name: new RegExp(`^${BUILDER.hostname}`) }))
   await waitFor(() => expect(within(region).queryByText('e1a7c0de')).not.toBeInTheDocument())
   await user.click(await within(region).findByRole('button', { name: `Archive session b0b5ca1e on ${BUILDER.hostname}` }))
-  expect(await within(region).findByText('No ended session is left to archive.')).toBeInTheDocument()
+  expect(await within(region).findByText('No session here is under “Ended” now.')).toBeInTheDocument()
 })
 
-it('finds an ended session by its whole id or its handle, archived or not, and leads to it (#11597)', async () => {
+it('finds an ended session by its whole id or its handle, archived or not, in the one list (#11597, #11662)', async () => {
   const { user } = renderPage(<FleetPage />)
-  const region = await endedRegion()
-  await within(region).findByText('e1a7c0de')
+  const list = await sessionList()
+  await within(list).findByText('e1a7c0de')
   const search = screen.getByRole('searchbox', { name: 'Search the sessions' })
   await user.click(search)
   await user.paste('0ddba115-3333-4000-8000-000000000003')
-  const found = await within(region).findByRole('list', { name: 'Ended sessions that match' })
-  expect(within(found).getByRole('link', { name: 'dns-cleanup' })).toHaveAttribute('href', '/fleet/sessions/0ddba115-3333-4000-8000-000000000003')
-  expect(rows(found)).toHaveLength(1)
-  expect(within(region).queryByRole('tab')).not.toBeInTheDocument()
-  expect(screen.getByRole('link', { name: 'See the ended session that does' })).toHaveAttribute('href', '#fleet-ended')
+  expect(await screen.findByRole('link', { name: 'dns-cleanup' })).toHaveAttribute('href', '/fleet/sessions/0ddba115-3333-4000-8000-000000000003')
+  expect(allRows(await sessionList())).toHaveLength(1)
+  expect(screen.getByRole('button', { name: 'All 1' })).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Archived 1' })).toBeInTheDocument()
   await user.clear(search)
-  // Until core answered for these words, the page counts no ended session as a match.
+  // Until core answered for these words, the page does not say that nothing matches.
   await user.type(search, 'nowhere')
-  expect(screen.getByText('No running session matches “nowhere”.')).toBeInTheDocument()
-  expect(screen.queryByRole('link', { name: /^See the .*ended session/ })).not.toBeInTheDocument()
+  expect(screen.getByText('Searching the ended sessions')).toBeInTheDocument()
+  expect(await screen.findByText('No session matches “nowhere”.')).toBeInTheDocument()
+
+  // Under a filter it is not in, the words lead to every session.
   await user.clear(search)
+  await user.click(screen.getByRole('button', { name: /^Running / }))
   await user.type(search, 'E1A7C0DE')
-  expect(await within(region).findByRole('link', { name: 'label-print' })).toBeInTheDocument()
-  await user.type(search, ' nowhere')
-  expect(await within(region).findByText('No ended session matches “E1A7C0DE nowhere”.')).toBeInTheDocument()
-  await user.clear(search)
-  expect(await within(region).findByRole('tab', { name: 'Not archived' })).toBeInTheDocument()
+  expect(await screen.findByText(/^No session under “Running” matches “E1A7C0DE”/)).toBeInTheDocument()
+  await user.click(await screen.findByRole('button', { name: 'Search all sessions' }))
+  expect(await screen.findByRole('link', { name: 'label-print' })).toBeInTheDocument()
+})
+
+it('lists the running sessions first and the ended ones after them, and says which are which (#11662)', async () => {
+  const { user } = renderPage(<FleetPage />)
+  const list = await sessionList()
+  await within(list).findByText('e1a7c0de')
+  const running = rows(list).length
+  expect(endedRows(list).map(heading)).toEqual(['label-print', 'b0b5ca1e'])
+  expect(allRows(list).slice(-2)).toEqual(endedRows(list))
+  expect(within(endedRows(list)[0]!).getByText(/^Ended /)).toBeInTheDocument()
+  // The archived one shows only when it is asked for.
+  expect(screen.getByRole('button', { name: `All ${running + 2}` })).toHaveAttribute('aria-pressed', 'true')
+  await user.click(screen.getByRole('button', { name: `Running ${running}` }))
+  expect(endedRows(list)).toHaveLength(0)
+  expect(rows(list)).toHaveLength(running)
+  await user.click(screen.getByRole('button', { name: 'Archived 1' }))
+  const archived = await screen.findByRole('link', { name: 'dns-cleanup' })
+  expect(rows(archived.closest('ul')!)).toHaveLength(0)
+  expect(within(archived.closest('li')!).getByText(/^Archived /)).toBeInTheDocument()
 })
 
 it('restarts an ended session with one press, and leads to its terminal (#11598)', async () => {
   setFleetTmux({ spawn: true, send: true })
   const { user } = renderPage(<FleetPage />)
-  const region = await endedRegion()
+  const region = await endedRegion(user)
   await user.click(await within(region).findByRole('button', { name: `Restart session e1a7c0de on ${LAPTOP.hostname}` }))
   expect(await within(region).findByText('Restart: waiting for fleetd')).toBeInTheDocument()
   expect(tmuxCommands()[0]).toMatchObject({ kind: 'restart', session_id: 'e1a7c0de-1111-4000-8000-000000000001', stop_work: false })
@@ -1469,7 +1505,7 @@ it('asks before it restarts an ended session that a program ran, and says why on
   setFleetTmux({ spawn: true, send: true })
   endFleetSession(endedSession('5dc0de00-4444-4000-8000-000000000004', { name: 'by-remote-control', entrypoint: 'sdk-cli' }))
   const { user } = renderPage(<FleetPage />)
-  const region = await endedRegion()
+  const region = await endedRegion(user)
   await user.click(await within(region).findByRole('button', { name: `Restart session 5dc0de00 on ${LAPTOP.hostname}` }))
   const dialog = await screen.findByRole('dialog', { name: `Restart 5dc0de00 on ${LAPTOP.hostname}?` })
   expect(dialog).toHaveTextContent('Remote Control')
@@ -1483,7 +1519,7 @@ it('asks before it restarts an ended session that a program ran, and says why on
 it('asks before it stops an ended session that fleetd found running again (#11598)', async () => {
   setFleetTmux({ spawn: true, send: true })
   const { user } = renderPage(<FleetPage />)
-  const region = await endedRegion()
+  const region = await endedRegion(user)
   const restart = await within(region).findByRole('button', { name: `Restart session e1a7c0de on ${LAPTOP.hostname}` })
   await user.click(restart)
   await within(region).findByText('Restart: waiting for fleetd')
@@ -1497,8 +1533,8 @@ it('asks before it stops an ended session that fleetd found running again (#1159
 it('offers no restart where the person may not command the machine (#11598)', async () => {
   setFleetTmux({ spawn: true, send: true })
   refuseTmux()
-  renderPage(<FleetPage />)
-  const region = await endedRegion()
+  const { user } = renderPage(<FleetPage />)
+  const region = await endedRegion(user)
   await within(region).findByText('e1a7c0de')
   expect(within(region).queryByRole('button', { name: /^Restart session/ })).not.toBeInTheDocument()
 })
@@ -1507,7 +1543,7 @@ it('refreshes an ended session from its row, and says there when its files are i
   vi.useFakeTimers({ shouldAdvanceTime: true })
   onTestFinished(() => void vi.useRealTimers())
   const { user } = renderPage(<FleetPage />, { userEventOptions: { advanceTimers: vi.advanceTimersByTime } })
-  const region = await endedRegion()
+  const region = await endedRegion(user)
   await user.click(await within(region).findByRole('button', { name: `Refresh session e1a7c0de from ${LAPTOP.hostname}` }))
   expect(await within(region).findByText(`Sending the files still on ${LAPTOP.hostname}`)).toBeInTheDocument()
   answerPush('e1a7c0de-1111-4000-8000-000000000001', 3, 0)
@@ -1517,7 +1553,7 @@ it('refreshes an ended session from its row, and says there when its files are i
 
 it('says why core refused to archive a session that runs again, and keeps its row (#11414)', async () => {
   const { user } = renderPage(<FleetPage />)
-  const region = await endedRegion()
+  const region = await endedRegion(user)
   const button = await within(region).findByRole('button', { name: `Archive session e1a7c0de on ${LAPTOP.hostname}` })
   runAgain('e1a7c0de-1111-4000-8000-000000000001')
   await user.click(button)
@@ -1525,26 +1561,61 @@ it('says why core refused to archive a session that runs again, and keeps its ro
   expect(within(region).getByText('e1a7c0de')).toBeInTheDocument()
 })
 
+it('keeps the ended rows that fit a search or a filter while core answers for it (#11662)', async () => {
+  const { user } = renderPage(<FleetPage />)
+  const list = await sessionList()
+  await within(list).findByText('e1a7c0de')
+  const asked: string[] = []
+  server.use(
+    http.get('/api/v1/fleet/ended-sessions', async ({ request }) => {
+      asked.push(new URL(request.url).search)
+      await new Promise(() => {})
+    }),
+  )
+  await user.type(screen.getByRole('searchbox', { name: 'Search the sessions' }), 'label-print')
+  await waitFor(() => expect(asked.some((query) => query.includes('q=label-print'))).toBe(true))
+  // Core has the search and has not answered.
+  expect(screen.getByText('Searching the ended sessions')).toBeInTheDocument()
+  expect(within(list).getAllByRole('listitem')).toHaveLength(1)
+  expect(within(list).getByText('e1a7c0de')).toBeInTheDocument()
+  // No read of the unfiltered list goes out while the words are typed.
+  expect(asked.every((query) => query.includes('q='))).toBe(true)
+
+  // None of the rows read is archived.
+  await user.click(screen.getByRole('button', { name: /^Archived/ }))
+  expect(screen.queryByText('e1a7c0de')).not.toBeInTheDocument()
+})
+
 it('shows more ended sessions on demand (#11414)', async () => {
   for (let i = 0; i < ENDED_PAGE; i++) endFleetSession(endedSession(`f${String(i).padStart(7, '0')}-0000-4000-8000-000000000000`))
   const { user } = renderPage(<FleetPage />)
-  const region = await endedRegion()
-  const list = await within(region).findByRole('list', { name: 'Ended sessions, not archived' })
-  expect(rows(list)).toHaveLength(ENDED_PAGE)
+  const region = await endedRegion(user)
+  const list = await sessionList()
+  expect(endedRows(list)).toHaveLength(ENDED_PAGE)
   await user.click(within(region).getByRole('button', { name: 'Show more ended sessions' }))
-  await waitFor(() => expect(rows(list)).toHaveLength(ENDED_PAGE + 2))
+  await waitFor(() => expect(endedRows(list)).toHaveLength(ENDED_PAGE + 2))
   expect(within(region).queryByRole('button', { name: 'Show more ended sessions' })).not.toBeInTheDocument()
 })
 
-it('asks a caller that is no person to sign in for the ended sessions, and shows no section where core has no route (#11414)', async () => {
+it('asks a caller that is no person to sign in for the ended sessions, and lists the running ones alone where core has no route (#11414)', async () => {
   refuseEndedSessions(403)
   const view = renderPage(<FleetPage />)
-  expect(await within(await endedRegion()).findByText(/^Sign in to ScadBuddy yourself/)).toBeInTheDocument()
+  expect(await screen.findByText(/^Sign in to ScadBuddy yourself/)).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: /^Ended/ })).not.toBeInTheDocument()
   view.unmount()
   refuseEndedSessions(404)
   renderPage(<FleetPage />)
-  await sessionList()
-  await waitFor(() => expect(screen.queryByRole('region', { name: 'Ended sessions' })).not.toBeInTheDocument())
+  const list = await sessionList()
+  await waitFor(() => expect(screen.queryByRole('button', { name: /^(Ended|Running)/ })).not.toBeInTheDocument())
+  expect(allRows(list)).toHaveLength(rows(list).length)
+  expect(screen.queryByText(/^Sign in to ScadBuddy yourself/)).not.toBeInTheDocument()
+})
+
+it('lists the running sessions for an address that names the ended ones, where core has no route for those (#11662)', async () => {
+  refuseEndedSessions(404)
+  renderPage(<FleetPage />, { route: '/fleet?state=ended' })
+  expect(await screen.findByRole('link', { name: 'clusters-ad' })).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: /^All \d/ })).toHaveAttribute('aria-pressed', 'true')
 })
 
 // #11495 — a recorded shell on a machine.

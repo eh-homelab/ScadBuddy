@@ -1678,13 +1678,11 @@ func (s *Store) addFleetLogin(r *http.Request) (any, error) {
 	return one(out), nil
 }
 
-// A machine's token may name any account_uuid, so captures are capped: per machine, and across
-// the pool, so captured rows never fill maxCredentials, which every other credential shares. A
-// binding whose credential is gone counts for neither.
-const (
-	CaptureMachineMax = 4
-	CapturePoolMax    = 20
-)
+// CapturePoolMax bounds the captured logins across the pool. A machine's token may name any
+// account_uuid, so without it captured rows could fill maxCredentials, which every other
+// credential shares. There is no bound per machine: a machine captures each new login it sees. A
+// binding whose credential is gone does not count.
+const CapturePoolMax = maxCredentials / 2
 
 // captured is a capture's answer: the stored row, never its secret, and what the capture did
 // (created, updated, or kept: the stored login is as new or newer).
@@ -1710,7 +1708,7 @@ type captured struct {
 // more than 24 hours on is 422 expires-too-late. A row a person disabled takes no new login (409
 // login-disabled), also when it is the row that names no organization and the login names one:
 // the capture makes no second row past the disable. A row a person deleted
-// binds nothing, and the capture makes a new one, within CaptureMachineMax and CapturePoolMax
+// binds nothing, and the capture makes a new one, within CapturePoolMax
 // (else 409 capture-cap). It answers the row, never the secret, and
 // audits fleet.capture.
 func (s *Store) capture(r *http.Request, p crud.Params) (any, error) {
@@ -1838,16 +1836,14 @@ func (s *Store) capture(r *http.Request, p crud.Params) (any, error) {
 				return err
 			}
 		} else {
-			var mine, all int
-			if err := tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE b.machine_id = $1), count(*)
-				FROM fleet_login_machines b JOIN ai_credentials c ON c.id = b.credential_id`,
-				machine).Scan(&mine, &all); err != nil {
+			var all int
+			if err := tx.QueryRow(ctx, `SELECT count(*)
+				FROM fleet_login_machines b JOIN ai_credentials c ON c.id = b.credential_id`).Scan(&all); err != nil {
 				return err
 			}
-			if mine >= CaptureMachineMax || all >= CapturePoolMax {
+			if all >= CapturePoolMax {
 				return httpx.WithReason(http.StatusConflict, fmt.Sprintf(
-					"at most %d captured logins per machine and %d in the pool; delete one first",
-					CaptureMachineMax, CapturePoolMax), "capture-cap")
+					"at most %d captured logins in the pool; delete one first", CapturePoolMax), "capture-cap")
 			}
 			if found {
 				// Its credential is gone (a person deleted it): the binding goes with it.

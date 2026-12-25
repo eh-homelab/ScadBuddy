@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { PartSettings, PartSettingsMap, PrintCheck, PrintRunRequest, SlotProcessValues } from '../api/types'
+import type { FileSettings, PartSettings, PartSettingsMap, PrintCheck, PrintRunRequest, SlotProcessValues } from '../api/types'
 import { sourceApi, sourceKey, type PrintSource } from './printSource'
 import { ANALYSIS_DEBOUNCE_MS } from './useAnalysis'
 import { useAsync } from './useAsync'
@@ -22,6 +22,8 @@ export interface PrintCheckState {
   /** The request as it stands now, serialised once: a key for what was asked, or `null`. */
   request: string | null
   error: Error | undefined
+  /** A check is being read, a repeated one of the same choices too (#11630). */
+  reading: boolean
   /** Read the verdict again, as after a failed read. */
   reload: () => void
   /**
@@ -69,6 +71,11 @@ export interface PrintCheckState {
    * by itself.
    */
   primeTowerPending: boolean
+  /**
+   * #11654 — what a library file's author changed (`file_settings`): what the print takes
+   * and what it leaves out; `null` for a file that changed nothing and for an output.
+   */
+  fileSettings: FileSettings | null
   /** #9992 — the print-wide values the slice takes of those (`filament_print_wide`), or `null`. */
   filamentPrintWide: NonNullable<PrintCheck['filament_print_wide']> | null
   /** #9992 — the keys of each slot's filament values rounded to fit a control (`slot_inexact`). */
@@ -181,6 +188,7 @@ export function usePrintCheck(
     current: !state.error && answer?.request === wanted,
     request: wanted,
     error: state.error,
+    reading: state.loading,
     reload: state.reload,
     processValuesRead: processRead,
     processPartSettings: values?.verdict.process_part_settings ?? null,
@@ -194,6 +202,7 @@ export function usePrintCheck(
         ? (answer.verdict.mesh_repair_running_s ?? null)
         : null,
     primeTowerPending: !state.error && answer?.verdict.prime_tower_pending === true,
+    fileSettings: state.error ? null : (answer?.verdict.file_settings ?? null),
     filamentPrintWide: values?.verdict.filament_print_wide ?? null,
     slotInexact: values?.verdict.slot_inexact ?? {},
     filamentValuesUnknown: values?.verdict.filament_values_unknown ?? false,

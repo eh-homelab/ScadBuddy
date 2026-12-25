@@ -57,6 +57,14 @@ def _layers(pg_pool: PgPool, recording_id: str) -> list[tuple[int, datetime]]:
     return [(row["layer_num"], row["at"]) for row in rows]
 
 
+def _started_events(pg_pool: PgPool) -> list[dict[str, Any]]:
+    with pg_pool.connection() as conn:
+        rows = conn.execute(
+            "SELECT payload FROM events WHERE kind = 'print.recording.started' ORDER BY seq"
+        ).fetchall()
+    return [dict(row["payload"]) for row in rows]
+
+
 def _ended_events(pg_pool: PgPool) -> list[dict[str, Any]]:
     with pg_pool.connection() as conn:
         rows = conn.execute(
@@ -80,6 +88,8 @@ def test_a_job_is_one_recording_from_its_start_to_its_end(
     assert (open_["started_at"], open_["ended_at"], open_["subtask_name"]) == (_at(10), None, JOB)
     assert (open_["task_id"], open_["source"]) == ("3568", "report")
     assert _ended_events(pg_pool) == []
+    [started] = _started_events(pg_pool)
+    assert (started["recording_id"], started["printer_id"]) == (open_["id"], pid)
 
     reports.put(pid, _report("FINISH", layer_num=2), _at(200))
     [done] = _recordings(pg_pool, pid)
@@ -102,6 +112,7 @@ def test_a_report_sent_again_starts_and_ends_nothing_more(
         reports.put(pid, _report("FAILED", layer_num=3), _at(20))
     [done] = _recordings(pg_pool, pid)
     assert (done["started_at"], done["end_state"]) == (_at(10), "FAILED")
+    assert len(_started_events(pg_pool)) == 1
     assert len(_ended_events(pg_pool)) == 1
 
 

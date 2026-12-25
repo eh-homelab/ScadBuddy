@@ -465,6 +465,9 @@ async def test_a_file_listing_slices_and_prices_as_the_back_office_quote_of_its_
         print_sequence=remembered.print_sequence,
         process_overrides=remembered.process_overrides,
         part_settings=remembered.part_settings,
+        # A shop price takes none of the settings the file's author changed (#11654), so
+        # the back office's twin has them switched off.
+        file_settings=False,
     )
 
     # The storefront: the same printer, the file as its subject, its held copy in the

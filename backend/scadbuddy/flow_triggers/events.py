@@ -1,19 +1,18 @@
 """Event triggers on the event bus (#2484, spec 2026-10-11 §12.3), never by polling.
 
-Every replica hears each event and starts ``FlowTriggerFire`` for each matching trigger
-under one workflow id per trigger and event (an order event: one per trigger and status
-change, `_change_fires`; a print block's: one per trigger and block, `_block_fires`), with
+Every replica hears each event and starts ``FlowTriggerFire`` for each matching trigger under one
+workflow id per trigger and event (an order event: one per trigger and status change,
+`_change_fires`; a print block's: one per trigger and block, `_block_fires`), with
 ``REJECT_DUPLICATE``, so one fire runs; the fire's own row holds it to one beyond Temporal's
-retention. A kind with a ``facts`` model in the event kind registry (`core/event_kinds.py`,
-such as ``spool.changed``) arrives as an ``OpaqueEvent``, or as a typed print recording
-event (``print.recording.ended``, ``print.video.produced``, #10489;
-``print.timelapse.produced``, #7331): its payload, less the envelope, is read as its facts,
-and its fire key is the event's id (spec 2026-12-14 §3.5). A template, print or registered
-payload event lost while the bus was disconnected (``bus.resync``) fires nothing. An order
-or item status change heard late fires on the next event for its order or item, while it is
-still among the newest ``CHANGES_HEARD`` rows. An event of a kind that no unpaused trigger
-names reads nothing more than the store's cached live kinds (`TriggerStore.live_event_kinds`,
-#10529)."""
+retention. A kind with a ``facts`` model in the event kind registry (`core/event_kinds.py`, such
+as ``spool.changed``) arrives as an ``OpaqueEvent``, or as a typed print recording event
+(``print.recording.ended``, ``print.video.produced``, #10489; ``print.timelapse.produced``, #7331;
+``print.recording.started``, #11617): its payload, less the envelope, is read as its facts, and
+its fire key is the event's id (spec 2026-12-14 §3.5). A template, print or registered payload
+event lost while the bus was disconnected (``bus.resync``) fires nothing. An order or item status
+change heard late fires on the next event for its order or item, while it is still among the
+newest ``CHANGES_HEARD`` rows. An event of a kind that no unpaused trigger names reads nothing
+more than the store's cached live kinds (`TriggerStore.live_event_kinds`, #10529)."""
 
 from __future__ import annotations
 
@@ -39,6 +38,7 @@ from scadbuddy.core.events import (
     PrintBlocked,
     PrintOutcome,
     PrintRecordingEnded,
+    PrintRecordingStarted,
     PrintTimelapseProduced,
     PrintUnblocked,
     PrintVideoProduced,
@@ -72,12 +72,15 @@ class TriggerEvent(NamedTuple):
 def _registered(event: AnyEvent) -> TriggerEvent | None:
     """An event of a registered kind with ``facts`` (spec 2026-12-14 §3.5): an opaque one's
     payload, or a typed one's fields, less the envelope. None for an unregistered kind, a
-    payload that does not read, or a ``requires_match`` fact whose value no trigger may
-    match."""
+    payload that does not read, a storefront visitor's write, or a ``requires_match`` fact
+    whose value no trigger may match."""
     spec = event_kinds().get(event.kind)
     if spec is None or spec.facts is None:
         return None
     payload = event.payload if isinstance(event, OpaqueEvent) else event.model_dump(mode="json")
+    if payload.get("visitor") is True:
+        # A storefront visitor's request wrote it (#5282): a visitor never starts the owner's flows.
+        return None
     body = {name: value for name, value in payload.items() if name not in ENVELOPE_KEYS}
     try:
         facts = spec.facts.model_validate(body).model_dump(mode="json")
@@ -102,7 +105,12 @@ def _registered(event: AnyEvent) -> TriggerEvent | None:
 def trigger_event(event: AnyEvent) -> TriggerEvent | None:
     """The trigger event a bus event is, or None for one no trigger fires on."""
     if isinstance(
-        event, OpaqueEvent | PrintRecordingEnded | PrintVideoProduced | PrintTimelapseProduced
+        event,
+        OpaqueEvent
+        | PrintRecordingStarted
+        | PrintRecordingEnded
+        | PrintVideoProduced
+        | PrintTimelapseProduced,
     ):
         return _registered(event)
     if isinstance(event, JobEvent) and event.kind == "job.done":

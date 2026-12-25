@@ -27,7 +27,7 @@ from scadbuddy.printers.native import LanCommands
 from scadbuddy.workflows import lan_command as lan_command_module
 from tests.api.test_send import BASE, configure
 from tests.printers.conftest import KEK
-from tests.support.lan_script import Scripted, script_printer
+from tests.support.lan_script import SCRIPTED_WAIT_S, Scripted, script_printer
 from tests.support.no_bambuddy import forbid_bambuddy
 from tests.support.operations import press
 from tests.support.printers import MERGED_BY
@@ -332,7 +332,8 @@ def follow(client: TestClient, pid: str, pending: httpx.Response) -> httpx.Respo
     """The command read route's answer once the command is done."""
     assert pending.status_code == 202, pending.text
     url = f"/api/v1/printers/{pid}/commands/{pending.json()['workflow_id']}"
-    for _ in range(100):
+    until = time.monotonic() + SCRIPTED_WAIT_S
+    while time.monotonic() < until:
         response: httpx.Response = client.get(url)
         if response.status_code != 202:
             return response

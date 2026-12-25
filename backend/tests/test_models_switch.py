@@ -149,8 +149,12 @@ def head(root: Path) -> str:
 
 
 def database(world: World) -> dict[str, list[str]]:
-    """Every row of every table, as text."""
-    named = "SELECT tablename FROM pg_tables WHERE schemaname = 'public'"
+    """Every row of every table, as text, but the events on their way to the log: a row that
+    the switch or its rollback writes raises its own (#11618), and both write rows again."""
+    named = (
+        "SELECT tablename FROM pg_tables"
+        " WHERE schemaname = 'public' AND tablename <> 'event_outbox'"
+    )
     with psycopg.connect(world.conninfo, autocommit=True) as conn:
         return {
             table: [row[0] for row in conn.execute(f'SELECT t::text FROM "{table}" t ORDER BY 1')]

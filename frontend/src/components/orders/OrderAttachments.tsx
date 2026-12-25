@@ -21,6 +21,7 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Spinner } from '@/components/ui/spinner'
 import { cn } from '@/lib/utils'
+import { VideoFile } from '@/components/video/VideoFile'
 
 /** The server's caption limit (`MAX_ATTACHMENT_CAPTION`, `orders/models.py`). */
 const MAX_CAPTION_CHARS = 1000
@@ -275,7 +276,7 @@ export function AttachmentCard({
 
   const preview =
     attachment.kind === 'video' ? (
-      <video src={content} controls playsInline preload="metadata" aria-label={name} className="aspect-video w-full rounded-t-xl bg-black" />
+      <VideoFile src={content} label={name} kind="video" className="rounded-none border-0" />
     ) : shown ? (
       <img
         key={shown}

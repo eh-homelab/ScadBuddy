@@ -12,7 +12,6 @@ import numpy as np
 import pytest
 import trimesh
 
-from scadbuddy.bambuddy.library_view import plate_glb
 from scadbuddy.render.bambu3mf import (
     IDENTITY,
     PlateParts,
@@ -33,6 +32,7 @@ from scadbuddy.render.objects3mf import (
 )
 from scadbuddy.render.read_budget import ReadBudget
 from scadbuddy.render.split import ColourPart, painted_pieces
+from scadbuddy.render.view_child import glb_of
 from tests.test_paint import _full_tree
 
 CORE = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
@@ -989,7 +989,7 @@ def test_a_plate_with_a_mirrored_and_an_unmirrored_painting_of_one_colour() -> N
     assert len({part.name for part in read.parts}) == 2
     with tempfile.TemporaryDirectory() as scratch:
         preview = Path(scratch) / "plate.glb"
-        preview.write_bytes(plate_glb(payload, 1))
+        preview.write_bytes(glb_of(read))
         drawn = read_glb(preview)
     # Both objects drawn, each in its painting's two colours.
     pieces = painted_pieces(read.parts)

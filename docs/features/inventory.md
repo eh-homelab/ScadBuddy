@@ -552,7 +552,7 @@ item's save sets `shopping_auto_add`. Then a use, a retire or a count that leave
 or under its `low_stock` adds one pending row in the same Go transaction, unless a pending
 row of the item is there. It orders nothing. A spool that runs out still adds its type's row
 in Python (`filament/shopping.py` `add_for_empty_on`, R-K3-7), and the undo of its archive takes
-that row off while it is pending (`remove_for_undo_on`). `/api/v1/filament/shopping-list`
+that row off while it is pending, unless the spool is still empty (`remove_for_undo_on`). `/api/v1/filament/shopping-list`
 keeps its contract and shows the free text rows and the rows of filament items only.
 
 ### Purchasing metrics and the cost per unit

@@ -36,11 +36,13 @@ from scadbuddy.bambuddy.concurrent import settled
 from scadbuddy.bambuddy.dispatch import QueueOutcome
 from scadbuddy.bambuddy.filaments import FilamentPlan, normalise_colour
 from scadbuddy.bambuddy.filaments3mf import (
+    AUTHOR_VERSION,
     LocalFilaments,
     SlicedProfile,
     UnreadableFilamentsError,
     filaments_of,
 )
+from scadbuddy.bambuddy.file_settings import AuthorChanges, FileSettings
 from scadbuddy.bambuddy.models import FilamentRequirements, LibraryFile, ProcessValue
 from scadbuddy.bambuddy.nozzle_plan import NozzlePlan
 from scadbuddy.bambuddy.options import options_scope
@@ -128,8 +130,9 @@ class PrintSource(Protocol):
 
     @property
     def print_settings(self) -> dict[str, ProcessValue]:
-        """The template's default slicer settings (#770), the slice's process
-        overrides; none for a file ScadBuddy did not render."""
+        """The template's default slicer settings (#770), or a library file's own ones
+        that this print takes (#11654, :attr:`LibrarySource.file_settings`): the slice's
+        process overrides under the request's."""
         ...
 
     async def plate_ids(self, client: BambuddyClient | None) -> list[int]: ...
@@ -1095,6 +1098,9 @@ class LibrarySource(PrintPipeline):
     held: bool = False
     #: The held copy's sha256, its ``file_hash`` as :attr:`files` states it.
     held_sha256: str | None = None
+    #: What this print takes of the settings the file's author changed (#11654), once
+    #: ``print_run.settle_file_settings`` fitted them to its printer, nozzle and spools.
+    file_settings: FileSettings | None = None
 
     @classmethod
     async def load(
@@ -1214,7 +1220,27 @@ class LibrarySource(PrintPipeline):
 
     @property
     def print_settings(self) -> dict[str, ProcessValue]:
-        return {}
+        """The process settings of the file that this print takes (#11654); none before
+        they are fitted to it, or with the request's switch off."""
+        taken = self.file_settings
+        return dict(taken.process) if taken is not None and taken.applied else {}
+
+    async def author(self, client: BambuddyClient | None) -> AuthorChanges | None:
+        """The settings the file's author changed (`file_settings.author_changes`), from
+        the slots' read when that one holds them, else from the file's own bytes: a read
+        an older API made for a run in flight, or none, for a file whose slots Bambuddy
+        answered. ``None`` for a sliced file, an STL, and a file that states none."""
+        if self.is_sliced or self.file_type != "3mf":
+            return None
+        if self.local is not None and self.local.version >= AUTHOR_VERSION:
+            return self.local.author
+        payload = await self.fetched_3mf(client)
+        if payload is None:
+            return None
+        try:
+            return (await asyncio.to_thread(filaments_of, payload)).author
+        except UnreadableFilamentsError:
+            return None
 
     @property
     def slices_whole_file(self) -> bool:

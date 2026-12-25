@@ -262,7 +262,7 @@ under its Camera | Model switch (`components/prints/JobMedia.tsx`, #9561), by th
 - **The live routes' check.** Each live request checks that the printer is recorded
   (`api/camera.py` `_recorded`). A process keeps a yes for `RECORDED_KEPT_S`, so a viewer's
   playlist and part requests share one database read; a no is never kept (#10614).
-- **The player** (`LivePlayer.tsx`). It tries WebRTC first. It falls back to LL-HLS (hls.js,
+- **The player** (`liveEngine.ts`, shown by `LivePlayer.tsx`). It tries WebRTC first. It falls back to LL-HLS (hls.js,
   loaded on demand) after 6 s without a connected ICE state, after 6 s of ICE `disconnected`,
   `WEBRTC_FRAME_WAIT_MS` after the first connected ICE state with no frame (#9796; a
   reconnect keeps that deadline), or at once when the offer is refused or ICE fails. After `HLS_WAIT_MS` of HLS with no frame it
@@ -295,6 +295,29 @@ under its Camera | Model switch (`components/prints/JobMedia.tsx`, #9561), by th
   (`video/VideoControls.tsx`): play or pause, a line to seek on, the time and the speed, up to 16
   times for a recording. The browser's own are part of the `<video>`, so a zoom would scale them.
   Space plays or pauses, and Left and Right seek while the whole picture shows.
+  The videos added to a print, an order or another record show in it too, with a sound button once
+  the browser knows the file has sound. The gallery's lightbox and the shop's pages keep the
+  browser's player.
+- **The mini player** (#11644, `video/MiniPlayer.tsx`). "Mini player" on a camera, a recording or a
+  timelapse floats it over every page. What plays a video lives outside React: an engine
+  (`video/engine.ts`; `prints/liveEngine.ts`, `prints/recordedEngine.ts`) owns its `<video>` or
+  `<img>` and its stream, and a view only shows it. So the mini player takes over the page's
+  elements with the stream they have: no second WHEP session, no new HLS session, and a recording
+  keeps its place and speed. `video/EnginePlayer.tsx` is the page's side: it ends its engine when
+  the page goes, unless it floats, and shows "Playing in the mini player" with "Bring it back"
+  while it does. `video/floating.ts` holds the one floating video, since a live camera costs a
+  stream as long as it plays; a second one ends the first. Closing the mini player gives the video
+  back to its page if that is open, and else ends the stream. A camera that floats is not stopped
+  when its History row leaves the screen or its task block hides. `AppShell` mounts the mini
+  player in `<main>` beside the page, so it keeps clear of the sidebar and the open assistant;
+  its corner and width are kept in `localStorage` (`video/miniPlace.ts`). A reload ends it.
+  "Keep on top" opens the browser's own picture in picture over the same `<video>`
+  (`video/useOnTop.ts`), which stays over other tabs and apps. It shows only where the browser
+  has one and the video has a picture: not for an MJPEG `<img>`, nor in Firefox. The browser
+  shows the whole picture there, not the zoom.
+- **A recording left paused** (#11644). Its segments' signed URLs run out after some hours. A
+  player that has played and then fails reads its playlist again and goes on from its place, once
+  in `REREAD_AFTER_MS` (`recordedEngine.ts`).
 - **MJPEG** (#10736). `GET /api/v1/camera/live/{printer_id}/mjpeg` is Go core's
   (`tools/go/core/internal/cameralive`, area `camera-live-mjpeg`), on the API's origin with the
   same session cookie as the HLS route. Core checks that the printer is recorded with the rule
@@ -411,9 +434,10 @@ Its video is the camera footage of its time range; no bytes are copied.
   `PrintRecordingEnded`: the ids, `end_state`, and the first run, order attempt and archive
   linked) in the same transaction, on the topics `print-recordings`,
   `print-recording:<id>`, `printers` and `printer:<id>`.
-- **Trigger kinds.** `print.recording.ended` and `print.video.produced` are flow trigger
-  kinds (`camera/event_kinds.py`), subject `printer`; a flow reads the event with
-  `bus_event()`.
+  The start publishes `print.recording.started` (the ids) the same way.
+- **Trigger kinds.** `print.recording.started`, `print.recording.ended` and
+  `print.video.produced` are flow trigger kinds (`camera/event_kinds.py`), subject `printer`;
+  a flow reads the event with `bus_event()`.
 - **The built-in flow `print-video`** (#10489, spec §6.4a, `camera/builtin_flows.py`). At
   each API start, while the setting `camera_builtin_flows` is on (the default;
   `SCADBUDDY_CAMERA_BUILTIN_FLOWS`), the printers component registers it as the order flow
@@ -635,9 +659,9 @@ as an H.264 MP4. Bambuddy and the printer's own timelapse take no part in it.
   as `camera_export` is, `presign_seal.py` `TIMELAPSE`). The recorder makes the file and
   answers a presigned GET of it. `camera_timelapse` has one attempt, since a retry would repeat
   a sealed request past its skew; the make tries again with a fresh one. A stop of core or of
-  a recorder never fails a timelapse, only the end of the make's time (`timelapse.go`
-  `makeWait`) or a recorder that says `recorderTries` times that it cannot make the file
-  (#11627, #11656). The recorder signs each segment's URL when it reads it and tries a failed
+  a recorder does not fail a timelapse: the make is tried again until the end of its time
+  (`timelapse.go` `makeWait`). It fails when a recorder says `recorderTries` times, with
+  `refusalPause` between them, that it cannot make the file (#11627, #11656). The recorder signs each segment's URL when it reads it and tries a failed
   read again (`timelapse.py` `READ_RETRY_S`), since a print of hundreds of layers takes hours
   and thousands of reads. Core reads the file, checks its SHA-256, keeps it as the
   blob `attachment-<sha256>` and records it on the recording's row (`timelapse_sha256`,
@@ -817,7 +841,7 @@ footage. A flow task's `camera` block shows it, and the task's push shows it as 
 - MJPEG: `tools/go/camera-mjpeg` (`jpeg.go` the frame split, `hub.go` the transcoders,
   `server.go` the routes, `config.go` the settings and bounds, `cmd/scadbuddy-camera-mjpeg`);
   the browser's route `tools/go/core/internal/cameralive`.
-- Frontend: `frontend/src/components/video/VideoFrame.tsx`, `frontend/src/components/prints/LivePlayer.tsx`, `hlsLoader.ts`, `JobMedia.tsx`,
+- Frontend: `frontend/src/components/video/VideoFrame.tsx`, `MiniPlayer.tsx`, `frontend/src/components/prints/LivePlayer.tsx`, `liveEngine.ts`, `recordedEngine.ts`, `hlsLoader.ts`, `JobMedia.tsx`,
   `printers/PrinterCamera.tsx` (`CameraLive`, `CameraFeeds`, `CameraStream`), `src/mocks/features/camera.ts`.
 - Agent: `agent/src/tools/printers.ts` `update_printer` (`write`: its `camera_recording` is the
   toggle), `agent/src/tools/print.ts` `get_printer_camera_state` (`read`) and

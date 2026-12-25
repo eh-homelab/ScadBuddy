@@ -281,7 +281,8 @@ def test_every_kind_from_the_spec_is_known() -> None:
         "camera.feed",
         # Camera live view: a person asked to restart a printer's camera pull.
         "camera.reconnect",
-        # A print recording ended (#7329).
+        # A print recording was opened (#11617), and ended (#7329).
+        "print.recording.started",
         "print.recording.ended",
         "print.video.produced",
         # A print recording's timelapse was made (#7331).

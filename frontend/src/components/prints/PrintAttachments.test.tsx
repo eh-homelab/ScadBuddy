@@ -64,7 +64,7 @@ describe('a print’s own photos and videos (#309, #311)', () => {
       'src',
       expect.stringMatching(/^\/api\/v1\/prints\/35\/attachments\/\d+\/file$/),
     )
-    expect(within(added).getByLabelText('spin.mp4', { selector: 'video' })).toBeInTheDocument()
+    expect(within(added).getByRole('group', { name: 'spin.mp4' }).querySelector('video')).toBeInTheDocument()
     const files = screen.getByRole('region', { name: 'Files' })
     expect(within(files).getByRole('button', { name: 'Video, spin.mp4, open' })).toBeInTheDocument()
     expect(within(files).getByRole('button', { name: 'Photo, desk.png, open' })).toBeInTheDocument()

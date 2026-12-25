@@ -3,17 +3,17 @@ import { HttpResponse, http } from 'msw'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { server } from '../../mocks/server'
 import { hlsLoader } from './hlsLoader'
+import { LivePlayer } from './LivePlayer'
 import {
   HLS_RETRY_MS,
   HLS_WAIT_MS,
-  LivePlayer,
   type LiveState,
   MJPEG_RENEW_MS,
   MJPEG_RETRY_MS,
   MJPEG_WAIT_MS,
   WEBRTC_FRAME_WAIT_MS,
   WEBRTC_WAIT_MS,
-} from './LivePlayer'
+} from './liveEngine'
 
 /** A fake hls.js: what the player asked of each instance. */
 const hlsFake = vi.hoisted(() => ({
@@ -570,6 +570,31 @@ describe('LivePlayer (#7330)', () => {
     expect(FakePeer.all).toHaveLength(0)
     expect(hlsFake.instances).toHaveLength(0)
     expect(seen.offers).toEqual([])
+  })
+
+  it("plays on once the browser's picture in picture closes, which pauses it before or after it says so (#11644)", async () => {
+    edge()
+    const { view } = renderPlayer()
+    const video = view.container.querySelector('video')!
+    let paused = true
+    Object.defineProperty(video, 'paused', { configurable: true, get: () => paused })
+    const play = vi.spyOn(video, 'play').mockImplementation(() => {
+      paused = false
+      return Promise.resolve()
+    })
+    fireEvent(video, new Event('leavepictureinpicture'))
+    expect(play).toHaveBeenCalledTimes(1)
+    paused = true
+    await act(() => vi.advanceTimersByTimeAsync(250))
+    expect(play).toHaveBeenCalledTimes(2)
+    // Gone with the player: nothing plays after it.
+    paused = true
+    fireEvent(video, new Event('leavepictureinpicture'))
+    play.mockClear()
+    paused = true
+    view.unmount()
+    await act(() => vi.advanceTimersByTimeAsync(250))
+    expect(play).not.toHaveBeenCalled()
   })
 
   it('ends the MJPEG stream on unmount', async () => {

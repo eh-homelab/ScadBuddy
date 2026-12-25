@@ -27,7 +27,7 @@ import pytest
 import respx
 from fastapi.testclient import TestClient
 
-from scadbuddy.bambuddy import library_view, preview
+from scadbuddy.bambuddy import preview
 from scadbuddy.bambuddy.client import client_for
 from scadbuddy.bambuddy.models import PrinterStatus
 from scadbuddy.bambuddy.models import Spool as BbSpool
@@ -45,6 +45,7 @@ from scadbuddy.preview_follow.component import PREVIEW_FOLLOWS
 from scadbuddy.printers import tray_configure
 from scadbuddy.printers.lan import LanPrinter
 from scadbuddy.printers.models import LanLink
+from scadbuddy.render import view_child
 from scadbuddy.spools.models import SeenTray
 from scadbuddy.workflows import lan_command as lan_command_module
 from tests.api.conftest import follow_operation
@@ -1041,7 +1042,7 @@ def test_a_plate_too_big_to_read_is_refused_as_a_library_plate_is(
     # Out of memory inside the read itself: plate_glb maps it (test_library_view.py), the
     # route only refuses. Only this patch is undone: the autouse fixtures' patches stay.
     with monkeypatch.context() as patched:
-        patched.setattr(library_view, "read_plate_parts", oom)
+        patched.setattr(view_child, "read_plate_parts", oom)
         response = client.get(f"/api/v1/outputs/{output_id}/preview.glb?plate=1")
     assert response.status_code == 422, response.text
     assert response.json()["detail"] == str(ReadOutOfMemoryError())

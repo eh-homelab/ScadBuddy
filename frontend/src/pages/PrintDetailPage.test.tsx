@@ -941,7 +941,7 @@ describe('PrintDetailPage (#311)', () => {
 
     await open(/^Timelapse, .*, open$/)
     dialog = await screen.findByRole('dialog', { name: 'Timelapse' })
-    expect(within(dialog).getByLabelText('Timelapse')).toHaveAttribute('src', '/api/v1/prints/35/timelapse')
+    expect(within(dialog).getByRole('group', { name: 'Timelapse' }).querySelector('video')).toHaveAttribute('src', '/api/v1/prints/35/timelapse')
     expect(downloadBlob).not.toHaveBeenCalled()
   })
 

@@ -152,16 +152,19 @@ func (r *Rotator) noAccount(d *dir, what string, login json.RawMessage, err erro
 }
 
 // capture sends the dir's login to core while capture is on, and tells whether core holds it
-// now. A refusal (409 capture-off or capture-cap, or a core with no such route) turns capture
-// off until the next rescan (rescan.go). A dir's login is sent at most once between rescans: an answer "kept" means the row of
-// the account holds a newer login than the dir's, so the dir's hash stays not held, and the dir
-// is left as it is. Core's final refusal of the dir's login (a 4xx such as 400 for an email it
-// refuses, 422 expires-too-late or 409 login-disabled) also ends its captures until the next rescan; a
+// now. A 409 capture-off, or a core with no such route, turns capture off until the next rescan
+// (rescan.go). A 409 capture-cap (the pool is full) is logged once, and the login is sent again at
+// the next due adoption, so a place that comes free is taken with no rescan. A login is sent at
+// most once between rescans, by its account and organization: a /login to another one in the same
+// dir is a new login, and is sent. An answer "kept" means the row of the account holds a newer
+// login than the dir's, so the dir's hash stays not held, and the dir is left as it is. Core's
+// final refusal of the dir's login (a 4xx such as 400 for an email it refuses, 422
+// expires-too-late or 409 login-disabled) also ends that login's captures until the next rescan; a
 // transient failure, and a 401 or 403 that refuses fleetd's own token, is sent again at the
 // next due adoption. A refusal of the token is a warning once per dir, then a debug line at each
-// repeat. Every other answer but a transient failure ends the dir's captures until the next rescan, so no second warning follows.
+// repeat.
 func (r *Rotator) capture(ctx context.Context, d *dir, login json.RawMessage) bool {
-	if !r.captureOn.Load() || r.captureOff || d.captured {
+	if !r.captureOn.Load() || r.captureOff {
 		return false
 	}
 	// A login that names no account gets the account its access token is of (profile.go).
@@ -173,6 +176,10 @@ func (r *Rotator) capture(ctx context.Context, d *dir, login json.RawMessage) bo
 	login = sent
 	var own loginAccount
 	_ = json.Unmarshal(login, &own)
+	identity := strings.ToLower(own.AccountUUID + "|" + own.OrganizationUUID)
+	if d.captured == identity {
+		return false
+	}
 	acct := readOAuthAccount(d.homeJSON)
 	body := CaptureBody{ConfigDir: d.path, Login: login, AccountUUID: own.AccountUUID,
 		OrganizationUUID: own.OrganizationUUID}
@@ -195,9 +202,10 @@ func (r *Rotator) capture(ctx context.Context, d *dir, login json.RawMessage) bo
 			"config_dir", d.path, "reason", reasonOf(err))
 		return false
 	case reasonOf(err) == "capture-cap":
-		r.captureOff = true
-		slog.Info("fleetd: core holds as many captured logins as it takes (409 capture-cap); none until fleetd restarts or a person asks for a rescan",
-			"config_dir", d.path)
+		d.once("capture-cap", func() {
+			slog.Warn("fleetd: core holds as many captured logins as it takes (409 capture-cap); fleetd sends the config dir's login again at each due adoption",
+				"config_dir", d.path)
+		})
 		return false
 	case err != nil && transient(err):
 		r.failed(d, "capturing the config dir's login", err)
@@ -213,22 +221,23 @@ func (r *Rotator) capture(ctx context.Context, d *dir, login json.RawMessage) bo
 			"config_dir", d.path, "err", err)
 		return false
 	case reasonOf(err) == "expires-too-late":
-		d.captured = true
+		d.captured = identity
 		slog.Warn("fleetd: core refuses the config dir's login: its expiresAt is more than 24 hours on (422 expires-too-late); fleetd captures it no more until fleetd restarts or a person asks for a rescan",
 			"config_dir", d.path)
 		return false
 	case reasonOf(err) == "login-disabled":
-		d.captured = true
+		d.captured = identity
 		slog.Info("fleetd: a person disabled this machine's captured login of the config dir's account (409 login-disabled); fleetd captures it no more until fleetd restarts or a person asks for a rescan",
 			"config_dir", d.path)
 		return false
 	case err != nil:
-		d.captured = true
+		d.captured = identity
 		slog.Warn("fleetd: core refuses the config dir's login; fleetd captures it no more until fleetd restarts or a person asks for a rescan",
 			"config_dir", d.path, "err", err)
 		return false
 	}
-	d.captured = true
+	d.captured = identity
+	delete(d.logged, "capture-cap")
 	if outcome == "kept" {
 		slog.Info("fleetd: core holds a newer login of the config dir's account for this machine; fleetd leaves the dir as it is and captures it no more until fleetd restarts or a person asks for a rescan",
 			"config_dir", d.path, "credential", id, "outcome", outcome)

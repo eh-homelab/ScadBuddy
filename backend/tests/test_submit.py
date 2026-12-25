@@ -287,7 +287,8 @@ def clock() -> _Clock:
 #: The try and outage bound of `deps` (#10697). The test's render CRUD server runs on a
 #: thread that shares the GIL with the test: on a loaded runner one accept took past the
 #: client's default try timeout, the activity ran again, and the test counted two
-#: accepts. It stays under the accept's own `pipelines.SHORT`.
+#: accepts. The accept names its own 2 s try, so it takes this bound too. It stays under
+#: the accept's own `pipelines.SHORT`.
 PATIENT_BOUND = 50.0
 
 
@@ -315,7 +316,11 @@ async def deps(
 ) -> AsyncIterator[WorkerDeps]:
     """The render worker's, with a try and an outage bound a loaded runner does not reach
     (`PATIENT_BOUND`)."""
-    bounds = {"timeout": PATIENT_BOUND, "unavailable_budget": PATIENT_BOUND}
+    bounds = {
+        "timeout": PATIENT_BOUND,
+        "unavailable_budget": PATIENT_BOUND,
+        "accept_bound": PATIENT_BOUND,
+    }
     async with _worker_deps(projection, paths, clock, **bounds) as made:
         yield made
 

@@ -133,6 +133,7 @@ export const flowRunPath = (id: string) => `/workflows/runs/${encodeURIComponent
 
 /** #2350 — the Flows tab, and one flow version's page. */
 export const FLOWS_PATH = '/workflows/flows'
+export const EVENTS_PATH = '/workflows/events'
 /**
  * #3186 — a flow's Markdown description as one line of plain text, for a list: the
  * markup (headings, emphasis, code marks, links' targets, list and quote markers)
@@ -155,6 +156,8 @@ export function markdownText(markdown: string): string {
 export const flowTitle = (flow: { name: string; display_name?: string | null }) => flow.display_name || flow.name
 
 export const flowPath = (id: string) => `${FLOWS_PATH}/${encodeURIComponent(id)}`
+/** A flow's page with a new trigger open, set to fire on an event kind (`FlowTriggers`). */
+export const newTriggerPath = (id: string, kind: string) => `${flowPath(id)}?on=${encodeURIComponent(kind)}`
 
 /** The statuses a run has ended in: forgetting one stops nothing. */
 export const FLOW_TERMINAL: ReadonlySet<FlowRunStatus> = new Set(['succeeded', 'failed', 'terminated'])

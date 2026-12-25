@@ -52,15 +52,19 @@ export interface EventsPage {
   events: SessionEvent[]
   next: string
   more: boolean
+  /** Of a page read back: the next one's `before`, and whether older events are left. */
+  prev?: string
+  earlier?: boolean
   restarted: boolean
   uploaded_bytes: number
 }
 
-/** A page of a transcript's events after `after` (none: from the start). */
-export function readSessionEvents(sessionId: string, options: { after?: string; path?: string; limit?: number } = {}, signal?: AbortSignal): Promise<EventsPage> {
+/** A page of a transcript's events after `after` (none: from the start), or the last ones before `before` (`end`: the newest). */
+export function readSessionEvents(sessionId: string, options: { after?: string; before?: string; path?: string; limit?: number } = {}, signal?: AbortSignal): Promise<EventsPage> {
   const query = new URLSearchParams()
   if (options.path) query.set('path', options.path)
   if (options.after) query.set('after', options.after)
+  if (options.before) query.set('before', options.before)
   if (options.limit) query.set('limit', String(options.limit))
   const text = query.toString()
   return request(`/fleet/sessions/${encodeURIComponent(sessionId)}/events${text ? `?${text}` : ''}`, { signal })

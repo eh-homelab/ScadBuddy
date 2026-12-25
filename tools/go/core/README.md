@@ -697,10 +697,10 @@ machine leases, writes back, records and rotates only for its own machines:
   own the machine (`fleet.OwnMachine`). The setting `fleet_capture_logins` (Settings ›
   System › Administration; off by default) must be JSON `true`, else 409 `capture-off`, read on every
   capture. A machine's token may name any account, so captures are capped: at most
-  `CaptureMachineMax` bound rows per machine and `CapturePoolMax` in the pool (`secrets`
-  package, counting only bindings whose credential exists), so captures never fill the
-  credential cap every other credential shares; a capture that would make a row past either is
-  409 `capture-cap`. Core makes only a `claude_login` of scope `fleet` (the body names no kind or scope, and
+  `CapturePoolMax` bound rows in the pool (`secrets` package, counting only bindings whose
+  credential exists), so captures never fill the credential cap every other credential shares; a
+  capture that would make a row past it is 409 `capture-cap`. There is no cap per machine: a
+  machine captures each new login it sees. Core makes only a `claude_login` of scope `fleet` (the body names no kind or scope, and
   an extra field is a 422), sealed as every credential row, named `name`, with `email`. The
   login's `accountUuid` must be `account_uuid`, and its `organizationUuid` `organization_uuid`
   when the body gives one, else 422 `account-mismatch`. The row is bound to the machine: a row of
@@ -1288,7 +1288,8 @@ sets and clears the archive mark, `PUT /api/v1/fleet/machines/{machine_id}/sessi
 `{archived}` (on a machine of theirs, else 404 `unknown-session`), refreshes one session's files,
 `POST …/sessions/{session_id}/refresh` (the same machines), lists the ended sessions of their machines,
 `GET /api/v1/fleet/ended-sessions?archived=&machine_id=&q=&limit=` (#11414; `q` finds them by id, name,
-summary, repository, directory, branch or machine, archived or not unless `archived` is given, #11597), and manages the grants:
+summary, repository, directory, branch or machine, archived or not unless `archived` is given, #11597; `counts` is how many are `open` and `archived` past the
+page too, #11662), and manages the grants:
 `GET /api/v1/fleet/transcript-grants`, `PUT` and `DELETE …/transcript-grants/{caller}` (idempotent;
 `fleet-rotator` is 422 `write-only`). A machine sets and clears the mark of its own sessions
 too (`fleetd archive` and `fleetd unarchive`, #11410):
@@ -1328,6 +1329,15 @@ API has applied the tables' migration. A person sees it as `uploads: {counted_at
 ended sessions, on a host of the touches read, and for the live sessions of their machines in
 `GET /api/v1/fleet/uploads` (`{uploads: [{session_id, machine_id, uploads}]}`, class `person`).
 `counted_at` is null while the machine never told: nothing is known then. `files` is null when every file was sent.
+
+A person reads fleet chat with names here (#11663, #11664, `internal/fleet/person_chat.go`), as no agent. Class `person`:
+`GET /api/v1/fleet/chat/channels` (each with its `members` and `running` counts and its `last` message, cut to 160
+characters), `GET /api/v1/fleet/chat/members?channel=` and
+`GET /api/v1/fleet/chat/messages?channel=&from=&q=&before=&limit=` (`from` a session's id, `q` words that all must be in the
+text). By the rule of a session's transcript: `GET /api/v1/fleet/sessions/{session_id}/chats` (`{channels, direct}`, each channel
+with the session's `posts`) and `GET …/sessions/{session_id}/chat?direct=&q=&before=&limit=`, what the session sent, the direct
+messages to it and the posts that name its handle. A direct message between two other sessions never shows. A sender is
+`{handle, session_id, name, git_remote, cwd}`, from its session's newest row, also once that ended.
 
 The ended sessions are `{sessions: [{session_id, machine_id, hostname, name, summary, cwd, git_branch,
 last_seen, archived_at, push, uploads}], more, unsent}`, a row per session and machine (`unsent` counts the
@@ -1408,7 +1418,7 @@ The same readers (class `fleet.transcripts`) read a session as the Fleet session
 
 | Route | Answer |
 |---|---|
-| `GET /api/v1/fleet/sessions/{session_id}/events?path=&after=&limit=` | `{session_id, path, generation, events, next, more, restarted, uploaded_bytes}`: a page of the transcript's events after the cursor `after` (none: from the start), at most `limit` (100, at most 500; a page ends on a line, so it may hold a few more, and stops after 16 MiB of transcript). `path` is `transcript.jsonl` (the default) or a subagent's `subagents/agent-<id>.jsonl`. A cursor is `<generation>:<byte offset after a line>`, so a cursor stays good as chunks come; a cursor of another generation starts over at 0 with `restarted`, one past the end is 416 `offset-past-end` |
+| `GET /api/v1/fleet/sessions/{session_id}/events?path=&after=&before=&limit=` | `{session_id, path, generation, events, next, more, restarted, uploaded_bytes}`: a page of the transcript's events after the cursor `after` (none: from the start), at most `limit` (100, at most 500; a page ends on a line, so it may hold a few more, and stops after 16 MiB of transcript). `path` is `transcript.jsonl` (the default) or a subagent's `subagents/agent-<id>.jsonl`. A cursor is `<generation>:<byte offset after a line>`, so a cursor stays good as chunks come; a cursor of another generation starts over at 0 with `restarted`, one past the end is 416 `offset-past-end`. With `before` (a cursor, or `end`) and no `after`, the page is the last `limit` events that end there, oldest first, and holds `prev`, the `before` of the page before it, and `earlier`, whether older events are left (#11673); a cursor of another generation, or past the end, reads from the end |
 | `GET /api/v1/fleet/sessions/{session_id}/touches` | `{session_id, touches: [{path, tool, count, first_at, last_at}], more, refs: [{repo, number, count, first_at, last_at}], hosts: [{machine_id, hostname, cwd, worktree_root, git_remote, git_branch, git_head, config_dir, tmux_pane, kind, entrypoint, status, credential_id, credential, live, archived_at, first_seen, last_seen, rotations: [{id, rotated_at, reason, from_credential, to_credential, verified_at, check, remote_control}], rotations_more}], pending_chunks}`: the latest touches first (at most 2000, `more` past that), the `owner/repo#N` the session named, and where it ran. A login (`credential`, `from_credential`, `to_credential`) is a fleet credential's `{id, name, kind, last4}`, null for an agent-only or removed one. `rotations` are the host's config dir's on its machine, the latest first (at most 20, `rotations_more` past that); `check` is this session's `{session_id, result, at}` of the rotation's continue check, and `remote_control` its `{session_id, result, at}` of fleetd's `/remote-control`; each is null when the rotation names none for the session |
 | `GET /api/v1/fleet/sessions/{session_id}/touches/edits?file=` | `{session_id, file, edits: [{path, tool, old, new, truncated, at, source, cursor, tool_use_id}], complete}`: the changes the Edit, MultiEdit, Write and NotebookEdit calls asked for of `file`, oldest first, from their input (a Write's `old` is empty), read from the transcripts that edited it. At most 200 changes and 64 MiB of transcript; `complete` is false when it stopped early |
 

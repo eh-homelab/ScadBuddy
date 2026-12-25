@@ -41,7 +41,11 @@ from scadbuddy.bambuddy.filaments import (
     read_inventory,
     sb_plan,
 )
-from scadbuddy.bambuddy.library_view import NotViewableError, library_geometry
+from scadbuddy.bambuddy.library_view import (
+    NotViewableError,
+    library_filaments,
+    library_geometry,
+)
 from scadbuddy.bambuddy.models import Printer, ProcessValue
 from scadbuddy.bambuddy.print_run import RunRoute
 from scadbuddy.bambuddy.resolver import DEFAULT_BED, PrintChoices, resolver_model
@@ -100,7 +104,7 @@ async def gather_context(
     geometry_wait: float | None = None,
     stack: AsyncExitStack,
 ) -> AnalysisContext:
-    """``geometry_wait`` is how long an output's mesh analysis is waited for, in seconds
+    """``geometry_wait`` is how long the mesh analysis is waited for, in seconds
     (#10194); past it the context is `geometry_pending`. ``None`` waits at most
     :data:`GEOMETRY_WAIT_END_S`.
 
@@ -154,7 +158,7 @@ async def gather_context(
         if library_subject is not None and native is not None:
             assert cache is not None, "a library file's mesh is cached"
             await _read_library_geometry(
-                context, None, cache, library_subject, budget, downloads, native
+                context, None, cache, library_subject, budget, downloads, native, geometry_wait
             )
         elif library_subject is not None:
             context.unavailable["geometry"] = "the native library is not serving"
@@ -168,7 +172,7 @@ async def gather_context(
             # The served native library needs no Bambuddy to read the file (#3827).
             assert cache is not None, "a library file's mesh is cached"
             await _read_library_geometry(
-                context, None, cache, library_subject, budget, downloads, native
+                context, None, cache, library_subject, budget, downloads, native, geometry_wait
             )
         elif library_subject is not None:
             context.unavailable["geometry"] = NO_BAMBUDDY
@@ -178,7 +182,14 @@ async def gather_context(
             if library_subject is not None:
                 assert cache is not None, "a library file's mesh is cached"
                 await _read_library_geometry(
-                    context, client, cache, library_subject, budget, downloads, native
+                    context,
+                    client,
+                    cache,
+                    library_subject,
+                    budget,
+                    downloads,
+                    native,
+                    geometry_wait,
                 )
             await _read_bambuddy(
                 context, client, settings, remembered, library_file_id, native, reads
@@ -260,8 +271,11 @@ async def _read_library_geometry(
     budget: ReadBudget | None,
     downloads: DownloadCache | None = None,
     native: LibraryReads | None = None,
+    wait: float | None = None,
 ) -> None:
-    """The library file's plate, measured as an output's is (#1753)."""
+    """The library file's plate, measured as an output's is (#1753), and waited for as
+    one (#11650); then the file's own settings (:func:`_read_file_process`)."""
+    files = served_reads(file_id, client, native)
     try:
         context.geometry = await library_geometry(
             client,
@@ -270,14 +284,43 @@ async def _read_library_geometry(
             context.request.plate_id,
             budget,
             downloads,
-            served_reads(file_id, client, native),
+            files,
+            wait=GEOMETRY_WAIT_END_S if wait is None else wait,
         )
+        if context.geometry is None:
+            context.geometry_pending = True
+            context.unavailable["geometry"] = GEOMETRY_PENDING
     except NotViewableError as error:
         context.unavailable["geometry"] = f"the 3MF cannot be analysed: {error.reason}"
     except NoSuchPlateError as error:
         context.unavailable["geometry"] = str(error)
     except ApiError as error:
         context.unavailable["geometry"] = error.detail
+    if context.geometry is not None and context.request.file_settings is not False:
+        await _read_file_process(context, client, cache, file_id, budget, downloads, files)
+
+
+async def _read_file_process(
+    context: AnalysisContext,
+    client: BambuddyClient | None,
+    cache: Path,
+    file_id: int,
+    budget: ReadBudget | None,
+    downloads: DownloadCache | None,
+    files: LibraryReads,
+) -> None:
+    """The process settings the library file's author changed (#11654), from the slots'
+    cached read, which the dialog's choices made. The mesh checks read whether they turn
+    supports on. A file they cannot be read from is judged as one that changed none."""
+    try:
+        local = await library_filaments(
+            client, cache, await files.library_file(file_id), budget, downloads, files
+        )
+    except ApiError as error:
+        logger.info("the file's own settings were not read for the analyzers: %s", error.detail)
+        return
+    if local is not None and local.author is not None:
+        context.file_process = local.author.settings
 
 
 async def _read_bambuddy(

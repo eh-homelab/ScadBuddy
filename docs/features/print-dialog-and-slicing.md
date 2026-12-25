@@ -34,6 +34,16 @@ ScadBuddy slices is refused before it is recorded, and the check says so in
 `PrintCheck.start_refusal`, apart from `errors`, so the background slice still runs. Over
 the LAN it prints.
 
+`PrintCheck.start_errors` (#11630) names the `errors` that hold only the start: a tray with an
+unknown spool, a chosen spool that no tray holds, and a rack position chosen by hand that does
+not fit (`bambuddy/print_run.py` `StartOnly`). The dialog slices while they stand
+(`frontend/src/lib/sliceHold.ts` `sliceErrors`), and holds Print for every one of `errors`. The
+slice summary says why no slice of the choices on screen runs (`sliceHoldOf`), and its button
+reads the check again while something holds the slice.
+It slices only for a printer that the request names, once that printer's own choices are read
+(#11708): a check that names no printer has nothing to judge and passes, and its slice would be
+refused.
+
 The dialog holds one source at a time (`frontend/src/components/PrintPicker.tsx`
 `PrintPicker` mounts `PrintPickerFor` by the source's key), and a request settles for its
 own source before it is sent (`frontend/src/lib/useDebounced.ts` `useDebouncedFor`, used by
@@ -119,6 +129,38 @@ process values reach the slice; off, none does. Bambuddy's slicer has no channel
 so its plan never sets the flag, whatever the request says. A quote records the switch with
 its print setup (`orders/quote.py` `SETUP_FIELDS`) and its print takes it from the quote,
 and Print again opens on the one the run chose (`RecordedChoices`).
+The switch "Use the file's settings" (#11654, `PrintRunRequest.file_settings`) is on when
+omitted and is a remembered choice (`ModelPrintChoices.file_settings`; nothing remembered
+reads as on). It is for a library file, whose own `project_settings.config` a slice would
+otherwise replace: the process, printer and filament presets are loaded over the 3MF.
+`bambuddy/file_settings.py` `author_changes` reads what the author changed, from Bambu
+Studio's own list of it (`different_settings_to_system`), and `fit` decides what a print
+takes of it; the module's docstring has the rules and why. A process setting is taken
+unless it is a speed, an acceleration or a jerk set for another printer, or a layer height
+or a line width in millimetres set for another nozzle size. A filament's settings are
+taken on the file's printer and nozzle size, for a slot whose spool is of the file's
+material, and only by the native slicer. The printer's own settings and every custom
+G-code are left out. `print_run.settle_file_settings` keeps the result on the
+`LibrarySource`, whose `print_settings` are then the process ones, so they lie where a
+template's do: over the preset and a filament preset's process values, under the supports,
+the tower, the sequence and the print's own `process_overrides`. The filament ones lie
+under a filament profile's and the print's `filament_settings`. What the file sets on
+single objects and parts is in its `model_settings.config`, which the laid-out copy keeps,
+as it keeps the file's layer heights and its per-layer G-code (a pause, a colour change).
+The analyzers read one of them: supports the author turned on end the findings that say
+supports are off (`AnalysisContext.supports_asked`, `AnalysisRequest.file_settings`).
+
+The check answers all of it (`PrintCheck.file_settings`), with each setting left out and
+why. The dialog lists it under the switch (`components/print/FileSettingsSwitch.tsx`), and
+Advanced marks each setting "changed in the file" in "Any setting, by key", "Filament
+settings, by key" and each "Settings for this colour" (`lib/fileSettings.ts`,
+`components/print/SlicerSettingsEditor.tsx` `file`), where a setting left out can be set by
+hand. With nothing remembered, the dialog opens on the process the file was saved with,
+when the printer has it (`choices.opening_choices`, `file_settings.opening_process`). A
+quote records the switch with its print setup; one of a library file from before the field
+prints without the file's settings, as it was priced (`orders/printing.py`
+`quoted_setup`), and a storefront price always does (`orders/storefront/slice_price.py`).
+
 The switch "Repair the mesh" (#10166, `PrintRunRequest.repair_mesh`) is off when omitted
 and is a remembered choice (`ModelPrintChoices.repair_mesh`; nothing remembered reads as
 off). On, the copy the print slices is repaired before it is laid out
@@ -170,7 +212,7 @@ With the switch on, the mesh checks judge the repaired mesh (#10191,
 carries the choice, and `api/analyzers.py` `analysis_context` gives the analyzers the
 geometry of the repaired copy that `check_repair` keeps, measured as the stored file is
 (an output's by `render/geometry.py` `analyze_3mf`; a library file's by its own reader
-within the request's read budget, `bambuddy/library_view.py` `plate_analysis`) and kept
+within the request's read budget, `render/view_child.py` `plate_analysis`) and kept
 in the process by the repaired bytes' hash. The stored file's analysis is not written over. The report says which mesh it
 judged (`AnalysisReport.mesh`): `as_found`, `repaired` (also for a file in which the
 repair found nothing to change), `not_repaired` when the repair did not run on the file
@@ -325,7 +367,7 @@ build item's move (`render/geometry.py` `analyze_3mf`, `_placed`). The plate's p
 mesh (`GET /outputs/{id}/preview.glb?plate=N`, and a library file's `?plate=N`) is placed
 where the file puts the plate, build item move included, and turned Y up
 (`render/glb.py` `Z_UP_TO_Y_UP`: x, y, z go to x, z, −y). Measured on 2026-12-19 with
-`analyze_3mf` and `bambuddy/library_view.py` `plate_glb` over
+`analyze_3mf` and `render/view_child.py` `glb_of` over
 `test-fixtures/plate-document/arrange-output.3mf`: plate 1's analysis box is
 (0, 0, 0)–(50, 20, 5), its build items move it by (103, 118, 0), and its GLB's bounds are
 (103, 0, −138)–(153, 5, −118); plate 2 moves by (420.2, 123, 0), and the single plate of
@@ -513,9 +555,42 @@ a processor of its own. On the development machine the event loop's longest gap 
 prod logged (`core.loop_watch`) are not reproduced here; prod after this change is
 not measured.
 
-Still in threads of the API's process: a library file's mesh analysis, and an
-output's mesh analysis on a miss of `GET /outputs/{id}/geometry`, of an order's
-estimate, and where the process has no analyser (`render/analyser.py`).
+Still in threads of the API's process: an output's mesh analysis on a miss of
+`GET /outputs/{id}/geometry`, of an order's estimate, and where the process has no
+analyser (`render/analyser.py`).
+
+### A plate's preview, and a library file's mesh analysis, are made in a child process
+
+The API makes a plate's preview GLB (a library file's, and one plate of an output or a
+job) and a library file's mesh analysis in a child process of its own
+(`render/view_child.py` `ViewChildren`, set in `slicing/component.py` `_run` with the
+layouts, #11650), for a 3MF over `THREAD_VIEW_BYTES`. One child of each kind runs at a
+time in one process. Its memory is limited to a share of the container's
+(`MEMORY_SHARE`) and so is its processor time (`CHILD_CPU_S`): a file past either is
+refused, and the API's process goes on. Requests for the same plate of the same bytes
+share the one that is being made (`bambuddy/library_view.py` `_shared`), and a request
+that is closed does not end it. A run of the checks waits for a library file's analysis
+as for an output's, then answers `geometry_pending`. An analysis that fails after that
+answers its refusal to the runs of the next ten minutes (`REFUSAL_HOLD_S`), so no poll
+reads the file again; another read budget is another analysis.
+
+Before, each request parsed the file in a thread. On 2026-12-24 in prod one 29.7 MB
+library file, asked for again and again by an open print dialog, took up to four such
+reads at once in each API process: the event loop stopped 124 times for 3 to 35 s, each
+container went from 0.45 GB to its 4Gi limit, and all three were restarted within three
+minutes. Measured on 2026-12-24 (a Linux container, Python 3.12, a made-up 3MF of 1.4
+million triangles, 12.6 MB): eight asks for its preview at once made one child, which
+answered all of them in 10.7 s; the longest stop of the event loop was 14 ms, and the
+process stayed at 247 MB while its analysis' child peaked at 1.1 GB.
+
+The child loads numpy with one thread (`render/view_start.py`). Its limit counts reserved
+memory, and OpenBLAS reserves about 41 MB for a thread of every core, which on prod's
+16-core nodes was half of a preview's share. On 2026-12-24 the live preview of a painted
+library file of 1,852,034 triangles was refused for want of memory. A made-up file of the
+same size and painting, made in a child on a 4-core machine: refused at a limit of 737 MB
+before (that node's share less its idle threads), made at the same limit after. A face
+painted whole keeps the part's own corners (`render/split.py` `painted_pieces`), which
+took splitting that painting from 1,001 MB to 663 MB.
 
 ### What a check derives from the file is kept by its sha256
 

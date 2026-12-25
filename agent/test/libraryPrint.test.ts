@@ -228,6 +228,7 @@ describe('the library routes', () => {
       filament_settings: null,
       filament_process_values: null,
       repair_mesh: null,
+      file_settings: null,
     })
   })
 
@@ -269,6 +270,7 @@ describe('the library routes', () => {
       filament_settings: null,
       filament_process_values: null,
       repair_mesh: null,
+      file_settings: null,
     })
     // And the listing says so, rather than sending the user to Settings.
     const listing = tool('get_remembered_choices').description
@@ -597,6 +599,25 @@ describe('print_output on a library file', () => {
       await tool('print_output').execute({ library_file_id: FILE, ...given }, ctx())
       if (sent === undefined) expect(bodies[0]).not.toHaveProperty('repair_mesh')
       else expect(bodies[0]).toMatchObject({ repair_mesh: sent })
+    })
+
+    it.each([
+      ['nothing remembered', {}, {}, undefined],
+      ['remembered off', { file_settings: false }, {}, false],
+      ['named on over a remembered off', { file_settings: false }, { file_settings: true }, undefined],
+      ['named off', {}, { file_settings: false }, false],
+    ])("sends the file's own settings only when off (#11654): %s", async (_case, remembered, given, sent) => {
+      const bodies = serve(remembered)
+      await tool('print_output').execute({ library_file_id: FILE, ...given }, ctx())
+      if (sent === undefined) expect(bodies[0]).not.toHaveProperty('file_settings')
+      else expect(bodies[0]).toMatchObject({ file_settings: sent })
+    })
+
+    it("names the file's own settings in the approval line only when off (#11654)", () => {
+      const t = tool('print_output')
+      expect(t.summarize({ library_file_id: FILE, file_settings: false })).toContain("without the file's own settings")
+      expect(t.summarize({ library_file_id: FILE })).not.toContain('own settings')
+      expect(tool('remember_model_print_choices').description).toContain('file_settings')
     })
 
     it('names the mesh repair in the approval line only when on (#10166)', () => {

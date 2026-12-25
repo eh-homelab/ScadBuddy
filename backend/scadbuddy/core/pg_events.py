@@ -26,7 +26,7 @@ before publishing deadlocks the same way. A writer whose row another transaction
 write after publishing takes the lock before that row: :func:`hold_event_log` (the
 activity index does, for every activity row).
 
-Two paths lead there:
+Three paths lead there:
 
 - :meth:`PgNotifyEventBus.publish_in` writes the event **inside the caller's
   transaction** -- the projection's submit, start and finish
@@ -47,10 +47,17 @@ through :meth:`PgNotifyEventBus.publish_once` (`write_event_once`): a transactio
 own, ``ON CONFLICT (event_id) DO NOTHING``, and a NOTIFY only when the row was inserted,
 so the worker may send it again after a lost answer.
 
-Either way each event is encoded once: the payload whose size was checked is the
+- A row event (`scadbuddy_row_event`, migrations/20261224T1906Z_row_events.sql) waits in
+  ``event_outbox``, written by a trigger in the transaction that changed the row. Each
+  bus's relay moves the waiting events to the log (`scadbuddy_relay_events`) in short
+  transactions of its own, when a NOTIFY on `OUTBOX_CHANNEL` says one was left and every
+  `RELAY_INTERVAL`. The writer never takes the log's lock, so its row locks cannot
+  deadlock with it.
+
+Each event a process publishes is encoded once: the payload whose size was checked is the
 one logged and NOTIFYed, carried through the outbox beside its event.
 
-Neither delivers locally. This process hears its own NOTIFY like every other
+None of them delivers locally. This process hears its own NOTIFY like every other
 replica, so each subscriber sees each event exactly once whoever published it.
 
 Payload size. Postgres caps a NOTIFY payload: "in the default configuration it must
@@ -126,6 +133,7 @@ database.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import threading
 from collections import deque
@@ -172,6 +180,11 @@ DEFAULT_OUTBOX_SIZE = 1024
 WRITE_BATCH = 100
 #: How often each replica prunes the log.
 PRUNE_INTERVAL = 300.0
+#: The channel a waiting row event is announced on (`scadbuddy_leave_event`).
+OUTBOX_CHANNEL = "scadbuddy_event_outbox"
+#: How often each replica looks for waiting row events without a NOTIFY: one was lost while
+#: the listener was down, or a move failed.
+RELAY_INTERVAL = 30.0
 #: The most events one :meth:`PgNotifyEventBus.replay` returns.
 MAX_REPLAY_LIMIT = 1000
 #: How long :meth:`PgNotifyEventBus.aclose` waits for the outbox to drain.
@@ -312,6 +325,12 @@ def notify_payload(event: Event, metrics: Metrics | None = None) -> str | None:
     return payload
 
 
+def mark_visitor(conn: Connection[Any]) -> None:
+    """Say, for the rest of ``conn``'s transaction, that a storefront visitor's request
+    writes it: its row events carry ``visitor: true``, so no flow starts on them (#5282)."""
+    conn.execute("SELECT set_config('scadbuddy.visitor', '1', true)")
+
+
 def hold_event_log(conn: Connection[Any]) -> None:
     """Take `EVENT_LOG_LOCK` in ``conn``'s transaction now, ahead of a row write that
     will publish. The lock is held to commit, so a transaction that publishes and then
@@ -378,12 +397,14 @@ class PgNotifyEventBus:
         outbox_size: int = DEFAULT_OUTBOX_SIZE,
         connect_timeout: float = 30.0,
         prune_interval: float = PRUNE_INTERVAL,
+        relay_interval: float = RELAY_INTERVAL,
     ) -> None:
         self.metrics = metrics if metrics is not None else Metrics()
         self.retention = retention or EventLogRetention()
         self.listener = listener
         self.connect_timeout = connect_timeout
         self.prune_interval = prune_interval
+        self.relay_interval = relay_interval
         self.outbox_size = outbox_size
         #: Delivery within this process, fed only by what the listener hears.
         self.local = InProcessEventBus(queue_size=queue_size)
@@ -407,11 +428,14 @@ class PgNotifyEventBus:
         self._drainer: asyncio.Task[None] | None = None
         #: Set on the listener's first connect: what `start` waits for.
         self._listening = asyncio.Event()
+        #: Set when row events may wait in ``event_outbox``.
+        self._waiting = asyncio.Event()
         #: Told of every payload heard on the channel, as it was heard, with its event when
         #: it decodes and None when not: the agent's change stream (`agent_changes/hub.py`,
         #: #5299 D4). Each runs on the event loop and must not block.
         self.taps: list[Callable[[str, AnyEvent | None], None]] = []
         listener.listen(PG_CHANNEL, on_notify=self._received, on_connect=self._connected)
+        listener.listen(OUTBOX_CHANNEL, on_notify=lambda _: self._waiting.set())
 
     # -- lifecycle ------------------------------------------------------------------
 
@@ -458,7 +482,11 @@ class PgNotifyEventBus:
         for item in early:
             outbox.offer(item)
         self._drainer = asyncio.create_task(self._drain(outbox))
-        self._tasks = [listening, asyncio.create_task(self._pruner())]
+        self._tasks = [
+            listening,
+            asyncio.create_task(self._pruner()),
+            asyncio.create_task(self._relay()),
+        ]
 
     async def aclose(self) -> None:
         with self._lock:
@@ -720,6 +748,32 @@ class PgNotifyEventBus:
             for event, payload in batch:  # encoded, and size-checked, in `publish`
                 await _awrite_event(conn, event, payload)
         self.metrics.events_published.inc(len(batch))
+
+    async def relay_events(self) -> int:
+        """Move the row events waiting in ``event_outbox`` to the log; how many moved."""
+        moved = 0
+        while True:
+            async with self._pool.connection() as conn:
+                cursor = await conn.execute("SELECT scadbuddy_relay_events(%s)", (WRITE_BATCH,))
+                row = await cursor.fetchone()
+            batch = int(row[0]) if row is not None else 0
+            moved += batch
+            self.metrics.events_published.inc(batch)
+            if batch < WRITE_BATCH:
+                return moved
+
+    async def _relay(self) -> None:
+        while True:
+            self._waiting.clear()
+            try:
+                await self.relay_events()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                # The events still wait; the next pass moves them.
+                logger.exception("could not move the waiting row events to the log")
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._waiting.wait(), self.relay_interval)
 
     async def _pruner(self) -> None:
         while True:

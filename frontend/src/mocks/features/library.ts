@@ -41,7 +41,7 @@ import { choicesView } from '../choices'
 import { spoolId } from './filament/seed'
 import * as fixtures from '../fixtures'
 import { keychainGlb } from '../glb'
-import { H2C_FILE, H2C_FILENAME, H2C_NOZZLES, h2cFilaments, h2cPlan } from '../h2c'
+import { H2C_FILE, H2C_FILENAME, H2C_NOZZLES, MOCK_FILE_SETTINGS, h2cFilaments, h2cPlan } from '../h2c'
 import {
   MOCK_PROCESS_PARTS,
   mockFilamentValues,
@@ -570,6 +570,8 @@ export const handlers = [
         filament_values_unknown: false, mesh_repair_pending: false, prime_tower_pending: false,
         nozzle_plan: h2cPlan(body),
         prime_tower: mockTowerCheck(body),
+        // #11654 — its author changed settings, which the print takes unless switched off.
+        file_settings: { ...MOCK_FILE_SETTINGS, applied: body.file_settings !== false },
       } satisfies PrintCheck)
     }
     // #5627, #5628 — a library file's controls open on the process's values too.

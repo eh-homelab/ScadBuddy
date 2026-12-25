@@ -100,6 +100,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Final
 
+from scadbuddy.core.pg_events import mark_visitor
 from scadbuddy.core.proxies import client_key
 from scadbuddy.orders.store import Conn
 from scadbuddy.orders.storefront.visitors import VISITOR_ID
@@ -375,6 +376,8 @@ def _account(conn: Conn, address: str) -> Account:
         (address,),
     ).fetchone()
     if row is None:
+        # A visitor makes it, and a visitor starts none of the owner's flows (#5282).
+        mark_visitor(conn)
         row = conn.execute(
             "INSERT INTO storefront_accounts (email, customer_id) VALUES (%s, %s)"
             " RETURNING id, email, customer_id",

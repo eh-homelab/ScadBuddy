@@ -155,6 +155,7 @@ export const NO_MODEL_CHOICES: Required<ModelPrintChoices> = {
   filament_settings: null,
   filament_process_values: null,
   repair_mesh: null,
+  file_settings: null,
 }
 
 /** The backend's forget rule (`set_model_choices`): the body equals `ModelPrintChoices()`. */
@@ -169,6 +170,7 @@ export function isNoModelChoices(choices: ModelPrintChoices): boolean {
     choices.force_colour_match == null &&
     choices.filament_process_values == null &&
     choices.repair_mesh == null &&
+    choices.file_settings == null &&
     !Object.keys(choices.process_overrides ?? {}).length &&
     !Object.keys(choices.filament_settings ?? {}).length
   )
@@ -3795,9 +3797,12 @@ export const handlers = [
     const rack = mockRackCheck(body.rack_position ?? null)
     // #7143 — the block: a loaded tray no spool is linked to refuses the run.
     const unknownTrays = unknownTrayRefs()
+    // Each of these holds the start alone (#11630), so the background slice still runs.
+    const errors = [...(rack.errors ?? []), ...unknownTrays.map((tray) => `Printer has an unknown spool in ${tray.slot}: link it on the Filament page first.`)]
     return HttpResponse.json({
       ...rack,
-      errors: [...(rack.errors ?? []), ...unknownTrays.map((tray) => `Printer has an unknown spool in ${tray.slot}: link it on the Filament page first.`)],
+      errors,
+      start_errors: errors,
       ...(unknownTrays.length > 0 ? { unknown_trays: unknownTrays } : {}),
       process_part_settings: asked ? MOCK_PROCESS_PARTS : null,
       ...mockFilamentValues(asked, body),

@@ -87,6 +87,13 @@ const request = {
         'are in `skipped`, and the print repairs the file again. ' +
         'Omit for the file as it is.',
     ),
+  file_settings: z
+    .boolean()
+    .optional()
+    .describe(
+      "Whether the print uses a library file's own settings (#11654), as print_output takes it. Omitted is on: a file " +
+        'whose author turned supports on is then judged with supports. `false` judges it by the presets alone.',
+    ),
 }
 
 const scopeKind = z.enum(['global', 'material', 'printer', 'template', 'template_version', 'configuration', 'print'])

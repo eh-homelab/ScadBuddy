@@ -16,13 +16,21 @@ from temporal_agent_harness.harness.agent_client import AgentClient
 from temporal_agent_harness.harness.agent_protocol import AgentConfig
 from temporalio import workflow
 from temporalio.api.enums.v1 import EventType
-from temporalio.client import Client, WorkflowFailureError
+from temporalio.client import (
+    Client,
+    Interceptor,
+    OutboundInterceptor,
+    StartWorkflowUpdateWithStartInput,
+    WorkflowFailureError,
+    WorkflowUpdateHandle,
+)
 from temporalio.exceptions import CancelledError
 from temporalio.worker import Worker
 
 from scadbuddy.flows.store import FlowStore
 from scadbuddy.flows.sweep import sweep_flow_runs
 from scadbuddy.render.projection import JobProjection
+from scadbuddy.workflows.commands import SHORT_TASK_TIMEOUT
 from scadbuddy.workflows.flow_activities import FlowActivities
 from scadbuddy.workflows.flow_tools import HOST_FUNCTION_NAMES
 from scadbuddy.workflows.flows_client import connect_flows
@@ -140,6 +148,24 @@ async def test_a_cancel_while_an_outward_call_waits_at_its_parent_ends_the_run(
 NEW_FUNCTION = "sleep"
 
 
+class _ShortTaskTimeout(Interceptor):
+    """Every run is started with `SHORT_TASK_TIMEOUT`. The SDK reports a workflow task's
+    first failures and lets the next ones time out, and a cancel waits for the attempt
+    after that. At the default 10 s the tests below took 10.2 s, or 20.2 s when the cancel
+    came one attempt later, and a slow runner's third timeout passed the 30 s bound
+    (#11456). The harness's client takes no task timeout, so it is set on the call."""
+
+    def intercept_client(self, next: OutboundInterceptor) -> OutboundInterceptor:
+        class Short(OutboundInterceptor):
+            async def start_update_with_start_workflow(
+                self, input: StartWorkflowUpdateWithStartInput
+            ) -> WorkflowUpdateHandle[Any]:
+                input.start_workflow_input.task_timeout = SHORT_TASK_TIMEOUT
+                return await super().start_update_with_start_workflow(input)
+
+        return Short(next)
+
+
 class _Builds:
     """A `projects` queue of its own, served by a build without `NEW_FUNCTION` or by
     one with every host function, and one run on it whose start names them all."""
@@ -152,7 +178,9 @@ class _Builds:
         self.run_id = str(uuid.uuid4())
 
     async def connect(self) -> Client:
-        self.client = await connect_flows(self.temporal_address, "default", Keys())
+        config = (await connect_flows(self.temporal_address, "default", Keys())).config()
+        config["interceptors"] = [*config["interceptors"], _ShortTaskTimeout()]
+        self.client = Client(**config)
         return self.client
 
     def worker(self, *, old: bool) -> Worker:

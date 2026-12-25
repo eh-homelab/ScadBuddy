@@ -1774,7 +1774,8 @@ async def closing_preview(
         "`archived: false` with `undo: true` takes the archive back with all it booked "
         "(#11547): the spool has the grams it had, its `non_print_waste` event is gone, its "
         "tag is on it again unless another spool has it, and the pending shopping item it "
-        "added is gone. The `restored` event names it in `data.undoes`. 409 with `code` "
+        "added is gone, unless the spool is still empty (a final weighing of 0 g). The "
+        "`restored` event names it in `data.undoes`. 409 with `code` "
         "`undo_stale` once anything else is booked on the spool; a restore still works then."
     ),
 )

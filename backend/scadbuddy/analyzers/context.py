@@ -145,6 +145,10 @@ class AnalysisRequest(BaseModel):
     #: mesh checks judge the repaired copy the print slices (#10191,
     #: `analyzers/repaired.py`); omitted is off.
     repair_mesh: bool | None = None
+    #: "Use the file's settings" (#11654, `PrintRunRequest.file_settings`): on, a library
+    #: file's own process settings (`AnalysisContext.file_process`) are the print's too.
+    #: Omitted is on.
+    file_settings: bool | None = None
     #: The source these choices were made for (#10312, `PrintRunRequest.choices_for`).
     #: `POST /analyzers/run` refuses a request made for another output or library file
     #: than its target. Omitted is not checked.
@@ -324,7 +328,20 @@ class AnalysisContext:
     #: (`OutputSource.print_settings`); none for a library file or a model.json that
     #: refuses them.
     print_settings: dict[str, ProcessValue] = field(default_factory=dict)
+    #: The process settings a library file's author changed (#11654,
+    #: `file_settings.AuthorChanges.settings`); none for an output, or for a file whose
+    #: slots ScadBuddy cannot read.
+    file_process: dict[str, ProcessValue] = field(default_factory=dict)
     base: BaseProfile = field(default_factory=BaseProfile)
+
+    def supports_asked(self) -> bool | None:
+        """`AnalysisRequest.supports_asked`, else what the file's author chose, which the
+        print takes on every printer and nozzle (`file_settings.fit`)."""
+        asked = self.request.supports_asked()
+        value = self.file_process.get("enable_support")
+        if asked is not None or value is None or self.request.file_settings is False:
+            return asked
+        return bambu_bool(joined_text(value))
 
     def has(self, name: InputName) -> bool:
         return name not in self.unavailable and getattr(self, _ATTRIBUTE[name]) not in (None, [])
