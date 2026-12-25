@@ -1020,7 +1020,9 @@ setting); a read of an action already asked for needs no setting, but a read of 
 - `GET /fleet/machines`: `{spawn, machines: [{machine_id, hostname, os, last_seen, live, dirs}]}`. `live` is a
   report within `machineOnlineFor`.
 - `GET /fleet/sessions?machine_id=&limit=`: the live sessions, with the uploads that still wait and no
-  transcript. `GET /fleet/shells?machine_id=&limit=`: the recorded shells, with no command and no output.
+  transcript. `GET /fleet/shells?asked_by_kind=&asked_by_id=&machine_id=&limit=`: the recorded shells that the asker's
+  own approved actions opened, or for a signed-in browser what the page shows that person, with no command and no
+  output.
 - `POST /fleet/actions {tool, asked_by, …}`: does nothing. `assistantTable` names each tool with the fields it
   takes (another field is a 422), the settings it needs, and the page's handler that runs it. The ask makes a
   pending action in `ai_approvals` that shows the machine's hostname and the whole input. A text or a directory
@@ -1043,7 +1045,10 @@ core that stopped, leaves it used and the action reads `unknown`. The rows go af
 terminal with nobody at it, waits until the machine's recorder took the shell, and closes the terminal; the shell
 runs on in tmux. A shell that did not start within `startWait` is ended, so it never starts later. A command's result holds
 the end of its output, without the terminal's control sequences and with credentials redacted by their shape
-(`outputOf`); each read is audited as `fleet.shell-output`. A command's asker must be signed in (403 `asker-signed-out`).
+(`outputOf`, `credshape.RedactBroken`); each read is audited as `fleet.shell-output`. A browser that asks for a shell,
+a command or a stop must be signed in (403 `asker-signed-out`), and only its own person's approval releases it (403
+`approver-not-asker`). The agent sends none of these for an assistant session, whose turn another browser caller may have
+written.
 
 The approval's summary holds the text only while the action can still be approved or confirmed: the confirm takes
 it out, and `clearActions` (the text expiry activity) takes it out of the others. The audit row of the decision

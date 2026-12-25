@@ -11,13 +11,16 @@ import (
 	"encoding/json"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/auth"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/credshape"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/httpx"
 )
 
@@ -208,7 +211,7 @@ func followRun(ctx context.Context, s *AssistantActions, row actionRow, answer m
 	if err != nil {
 		return nil, storeFailed(ctx, err)
 	}
-	text, cut, withheld := outputOf(raw, tail)
+	text, cut, withheld := outputOf(raw, tail, one.State != "ended")
 	out["output_cut"] = cut
 	if withheld {
 		out["output"], out["output_withheld"] = nil, "it holds a NUL, which can hide a credential: read it on the shell's page"
@@ -246,11 +249,12 @@ var keyEnd = regexp.MustCompile(`-----END [A-Z ]*PRIVATE KEY-----`)
 var escapes = regexp.MustCompile(`\x1b(?:\[[0-?]*[ -/]*[@-~]|[\]PX^_][^\x07\x1b]*(?:\x07|\x1b\\)?|[ -/]*[0-~])`)
 
 // outputOf is what an asciicast's "o" events wrote, without the terminal's control sequences and with
-// its credentials redacted (Redact, by their shape): the last outputMax characters. tail says that raw
-// starts inside the recording. Its first line, the output's first line, and a private key whose block
-// began earlier may then be cut, so that Redact would not know them: they are left out. An output with a
-// NUL is withheld.
-func outputOf(raw []byte, tail bool) (text string, cut, withheld bool) {
+// its credentials redacted by their shape: the last outputMax characters. A credential can stand around
+// what was taken out, so credshape.RedactBroken gets the places. tail says that raw starts inside the
+// recording: its first line, the output's first line, and a private key whose block began earlier may
+// be cut, so they are left out. running leaves out the output's last line while it has no end: it may
+// hold the start of a credential. An output with a NUL is withheld.
+func outputOf(raw []byte, tail, running bool) (text string, cut, withheld bool) {
 	lines := bytes.Split(raw, []byte("\n"))
 	if tail {
 		lines = lines[1:]
@@ -271,23 +275,56 @@ func outputOf(raw []byte, tail bool) (text string, cut, withheld bool) {
 	}
 	if tail {
 		_, text, _ = strings.Cut(text, "\n")
+	}
+	if running {
+		text = text[:strings.LastIndexByte(text, '\n')+1]
+	}
+	text, breaks := plain(text)
+	if tail {
 		if end := keyEnd.FindStringIndex(text); end != nil && !strings.Contains(text[:end[0]], "-----BEGIN") {
 			text = text[end[1]:]
+			n, _ := slices.BinarySearch(breaks, end[1])
+			breaks = breaks[n:]
+			for i := range breaks {
+				breaks[i] -= end[1]
+			}
 		}
 	}
-	// Redacted with a mark where each sequence stood, which ends a word before a credential, and
-	// without the marks, since a sequence can also stand inside one.
-	const mark = "\x01"
-	text = Redact(escapes.ReplaceAllString(strings.ReplaceAll(text, mark, ""), mark))
-	text = Redact(strings.Map(func(c rune) rune {
-		if c != '\n' && c != '\t' && (c < 0x20 || c >= 0x7f && c <= 0x9f) {
-			return -1
-		}
-		return c
-	}, text))
+	text = credshape.RedactBroken(text, breaks)
 	r := []rune(text)
 	if len(r) > outputMax {
 		return string(r[len(r)-outputMax:]), true, false
 	}
 	return text, tail, false
+}
+
+// plain is text without the terminal's control sequences and the control characters but a new line and
+// a tab, and the offsets in it where one stood, each once.
+func plain(text string) (string, []int) {
+	var (
+		b      strings.Builder
+		breaks []int
+	)
+	gone := func() {
+		if len(breaks) == 0 || breaks[len(breaks)-1] < b.Len() {
+			breaks = append(breaks, b.Len())
+		}
+	}
+	keep := func(s string) {
+		for _, c := range s {
+			if c != '\n' && c != '\t' && unicode.IsControl(c) || c != '\n' && unseen(string(c)) != 0 {
+				gone()
+				continue
+			}
+			b.WriteRune(c)
+		}
+	}
+	last := 0
+	for _, loc := range escapes.FindAllStringIndex(text, -1) {
+		keep(text[last:loc[0]])
+		gone()
+		last = loc[1]
+	}
+	keep(text[last:])
+	return b.String(), breaks
 }

@@ -147,6 +147,41 @@ describe('fleet session tools', () => {
     expect(firstText(await runTool(tool('fleet_action_get'), { action_id: START }, ctx()))).toMatchObject({ status: 'done', result })
   })
 
+  // Another browser caller may have written an assistant session's turn, so its owner's id says not who asks.
+  it('gives an assistant session or a flow no shell, no command and no output', async () => {
+    let asked = 0
+    const result = { shell_id: SESSION, kind: 'command', state: 'ended', exit_code: 0, output: 'the-output' }
+    server.use(
+      http.all(`${FLEET}/*`, ({ request }) => {
+        if (request.method !== 'GET' || !request.url.includes('/actions/')) asked++
+        return HttpResponse.json(start({ tool: 'fleet_command_run', state: 'done', result }))
+      }),
+    )
+    const calls = [
+      ...ACTIONS.filter(([name]) => /shell|command/.test(name)).map(([name, input]) => [name, input] as const),
+      ['fleet_command_run', { machine: MACHINE, dir: DIR, command: PROMPT, action_id: START }] as const,
+      ['fleet_shells_list', {}] as const,
+      ['fleet_action_get', { action_id: START }] as const,
+    ]
+    expect(calls).toHaveLength(6)
+    const insides: Partial<ToolContext>[] = [
+      { gate: 'harness' },
+      { gate: 'workflow' },
+      { session: 's1' },
+      { flowTurn: { run_id: 'r', call_id: 'c' } },
+    ]
+    for (const inside of insides) {
+      for (const [name, input] of calls) {
+        const failed = await Promise.resolve()
+          .then(() => tool(name).execute(input, { ...ctx(), ...inside }))
+          .then((got) => text(got), (e: unknown) => String(e))
+        expect(failed, name).toMatch(/assistant session cannot/)
+        expect(failed).not.toContain('the-output')
+      }
+    }
+    expect(asked).toBe(0)
+  })
+
   it('lists the sessions and the shells of a machine', async () => {
     const asked: string[] = []
     server.use(
@@ -158,7 +193,7 @@ describe('fleet session tools', () => {
     for (const name of ['fleet_sessions_list', 'fleet_shells_list']) {
       expect((await runTool(tool(name), { machine: MACHINE, limit: 5 }, ctx())).isError).toBeFalsy()
     }
-    expect(asked).toEqual([`sessions?machine_id=${MACHINE}&limit=5`, `shells?machine_id=${MACHINE}&limit=5`])
+    expect(asked).toEqual([`sessions?machine_id=${MACHINE}&limit=5`, `shells?machine_id=${MACHINE}&limit=5&asked_by_kind=browser&asked_by_id=${encodeURIComponent(ME)}`])
   })
 
   it('answers pending_approval while no one has decided', async () => {

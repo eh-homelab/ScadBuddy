@@ -80,7 +80,7 @@ type AssistantActions struct {
 //
 //	GET  /fleet/machines
 //	GET  /fleet/sessions?machine_id=&limit=
-//	GET  /fleet/shells?machine_id=&limit=
+//	GET  /fleet/shells?asked_by_kind=&asked_by_id=&machine_id=&limit=
 //	POST /fleet/actions               {tool, asked_by: {kind, id, label}, …the tool's fields}
 //	GET  /fleet/actions/{id}?asked_by_kind=&asked_by_id=
 //	POST /fleet/actions/{id}/confirm  the ask's body again
@@ -230,6 +230,9 @@ type assistantAction struct {
 	// signedIn says that only a person signed in themselves may approve it, as the page's route
 	// takes no other.
 	signedIn bool
+	// own says that a browser's ask is only for the person who asks: they are signed in, and no one
+	// else's approval releases it. A shell is as wide as its person's login on the machine.
+	own bool
 	// may refuses at the ask what the handler would refuse, so that no person is asked in vain.
 	may func(ctx context.Context, tx pgx.Tx, a actionInput) error
 	// line says what it does, before the machine and its input's facts.
@@ -422,18 +425,18 @@ var assistantTable = byTool([]assistantAction{
 		run: func(s *AssistantActions) func(*http.Request) (any, error) { return summaryHandler(s.Pool) },
 	},
 	{
-		tool: "fleet_shell_open", needs: []string{"machine_id"}, takes: []string{"dir"}, signedIn: true,
+		tool: "fleet_shell_open", needs: []string{"machine_id"}, takes: []string{"dir"}, signedIn: true, own: true,
 		settings: []string{TmuxShellSetting}, may: inKnownDir, line: says("Open a recorded login shell"),
 		request: shellBody, run: startsShell, follow: followShell,
 	},
 	{
-		tool: "fleet_command_run", needs: []string{"machine_id", "dir", "text"}, textMax: shellCommandMax, signedIn: true,
+		tool: "fleet_command_run", needs: []string{"machine_id", "dir", "text"}, textMax: shellCommandMax, signedIn: true, own: true,
 		settings: []string{TmuxShellSetting}, may: inKnownDir,
 		line:    says("Run one command in a recorded shell, and give its output to the assistant"),
 		request: shellBody, run: startsShell, follow: followRun,
 	},
 	{
-		tool: "fleet_shell_stop", needs: []string{"shell_id"}, signedIn: true, line: says("Stop a recorded shell"),
+		tool: "fleet_shell_stop", needs: []string{"shell_id"}, signedIn: true, own: true, line: says("Stop a recorded shell"),
 		request: func(a actionInput) (map[string]string, map[string]any) {
 			return map[string]string{"shell_id": *a.Shell}, nil
 		},
@@ -461,6 +464,9 @@ func readAsk(r *http.Request) (asked, error) {
 	if by := b.Need("asked_by", "kind", "id", "label"); by != nil {
 		a.by, a.id, a.tag = by.Text("kind", 1, askerMax), by.Text("id", 1, askerMax), by.Text("label", 1, askerMax)
 		by.Done()
+		if strings.ContainsFunc(a.id, unicode.IsControl) || unseen(a.id) != 0 {
+			b.Fail([]string{"asked_by", "id"}, "it holds a character that does not show")
+		}
 	}
 	if a.action = assistantTable[tool]; a.action == nil {
 		b.Fail([]string{"tool"}, "it is no fleet action of the assistant")
@@ -517,15 +523,23 @@ func (s *AssistantActions) same(a asked, approved string) bool {
 	return false
 }
 
-// label is the asker's name as a page and an audit row show it.
-func (a asked) label() string {
+// who names the asker for the person who approves and in the audit: its principal's id, whole, and the
+// agent's label of it. The label alone would not do: every browser's is "You", which the approver reads
+// as themselves.
+func (a asked) who() string {
+	if a.by == "browser" {
+		if strings.HasPrefix(a.id, "user:") {
+			return a.id
+		}
+		return a.id + " (not signed in)"
+	}
 	r := []rune(strings.Map(func(c rune) rune {
 		if unicode.IsControl(c) || unseen(string(c)) != 0 {
 			return -1
 		}
 		return c
 	}, a.tag))
-	return string(r[:min(len(r), askerShown)])
+	return a.id + " (" + string(r[:min(len(r), askerShown)]) + ")"
 }
 
 // shown is all a person approves: what is done, where, and the whole text.
@@ -551,7 +565,7 @@ func (a asked) shown(w where) string {
 	if a.action.tool == "fleet_shell_open" && a.Dir == nil {
 		parts = append(parts, "Directory: the home directory")
 	}
-	parts = append(parts, "Asked by: "+a.label())
+	parts = append(parts, "Asked by: "+a.who())
 	text := a.Text
 	if text == nil && a.action.tool == "fleet_continue" {
 		text = new(PersonContinueText)
@@ -633,10 +647,9 @@ func (s *AssistantActions) ask(r *http.Request, _ crud.Params) (any, error) {
 		return nil, err
 	}
 	ctx := r.Context()
-	// Every browser that is not signed in has one id, so each could read the command's output.
-	if a.action.tool == "fleet_command_run" && a.by == "browser" && !strings.HasPrefix(a.id, "user:") {
-		return nil, httpx.WithReason(http.StatusForbidden,
-			"a command's output goes to whoever asks for it, so sign in to ask", "asker-signed-out")
+	// Every browser that is not signed in has one id, so the id does not say who asks.
+	if a.action.own && a.by == "browser" && !strings.HasPrefix(a.id, "user:") {
+		return nil, httpx.WithReason(http.StatusForbidden, "sign in to ask for a shell or a command", "asker-signed-out")
 	}
 	hash, err := a.hash(s.Keys.Current)
 	if err != nil {
@@ -691,7 +704,7 @@ func (s *AssistantActions) ask(r *http.Request, _ crud.Params) (any, error) {
 			input_hash, tier, requested_by_kind, requested_by_id, requested_by_label, created_at, expires_at)
 			VALUES (gen_random_uuid(), NULL, NULL, $1 || ':' || gen_random_uuid()::text, $1, $2, $3, 'outward', $4, $5, $6,
 			now(), now() + make_interval(secs => $7)) RETURNING id::text, expires_at`,
-			a.action.tool, a.shown(w), hash, a.by, a.id, a.tag, actionTTL.Seconds()).
+			a.action.tool, a.shown(w), hash, a.by, a.id, a.who(), actionTTL.Seconds()).
 			Scan(&id, &expires)
 	})
 	if err != nil {
@@ -863,6 +876,10 @@ func (s *AssistantActions) confirm(r *http.Request, p crud.Params) (any, error) 
 		if caller, err = row.approver(ctx, tx, also); err != nil {
 			return err
 		}
+		if a.action.own && a.by == "browser" && caller.Principal != a.id {
+			return httpx.WithReason(http.StatusForbidden,
+				"another person asked for that shell or command than the one who approved it", "approver-not-asker")
+		}
 		if a.Machine != nil {
 			if _, err := online(ctx, tx, *a.Machine); err != nil {
 				return err
@@ -881,7 +898,7 @@ func (s *AssistantActions) confirm(r *http.Request, p crud.Params) (any, error) 
 	if row.state == "used" {
 		return s.view(ctx, row)
 	}
-	caller.Via = "the assistant (" + a.label() + ")"
+	caller.Via = "the assistant for " + a.who()
 	answer, err := a.run(ctx, s, caller, also)
 	return s.ended(ctx, row, answer, err)
 }
@@ -1108,18 +1125,39 @@ func (s *AssistantActions) sessions(r *http.Request, _ crud.Params) (any, error)
 	return map[string]any{"sessions": list, "more": more}, nil
 }
 
-// shells lists the recorded shells, the newest first, without their commands: a command can hold a
-// secret, and is its reader's to see.
+// madeBy is the SQL that an approved action of the asker $4 $5 opened shell s.
+const madeBy = `s.deleted_at IS NULL AND EXISTS (SELECT 1 FROM fleet_assistant_actions x JOIN ai_approvals p ON p.id = x.approval_id
+	WHERE x.tool IN ('fleet_shell_open', 'fleet_command_run') AND x.result->>'id' = s.id::text
+		AND p.requested_by_kind = $4 AND p.requested_by_id = $5)`
+
+// shells lists the recorded shells the asker may know of, the newest first: a person's, as on the page
+// (shellReadable), or those that another asker's own approved actions opened. It shows no command,
+// which can hold a secret.
 func (s *AssistantActions) shells(r *http.Request, _ crud.Params) (any, error) {
 	machine, limit, err := s.listed(r)
 	if err != nil {
 		return nil, err
 	}
+	kind, err := crud.QueryText(r, "asked_by_kind", askerMax)
+	if err != nil {
+		return nil, err
+	}
+	asker, err := crud.QueryText(r, "asked_by_id", askerMax)
+	if err != nil {
+		return nil, err
+	}
+	if err := ready(r.Context(), s.Pool); err != nil {
+		return nil, err
+	}
+	principal, mine, args := "", madeBy, []any{kind, asker}
+	if kind == "browser" && strings.HasPrefix(asker, "user:") {
+		principal, mine, args = asker, shellReadable, nil
+	}
 	list, err := queryAll(r.Context(), s.Pool, func(row pgx.CollectableRow) (map[string]any, error) {
 		one, err := scanShell(row)
 		return shellFacts(one), err
-	}, shellSelect+` WHERE s.deleted_at IS NULL AND ($2::text IS NULL OR s.machine_id = $2)
-		ORDER BY s.opened_at DESC, s.id DESC LIMIT $3`, "", machine, limit)
+	}, shellSelect+` WHERE `+mine+` AND ($2::text IS NULL OR s.machine_id = $2)
+		ORDER BY s.opened_at DESC, s.id DESC LIMIT $3`, append([]any{principal, machine, limit}, args...)...)
 	if err != nil {
 		return nil, err
 	}

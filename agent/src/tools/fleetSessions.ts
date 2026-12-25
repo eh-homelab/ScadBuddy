@@ -39,7 +39,8 @@ const HINTS: Record<string, string> = {
   'continue-too-soon': ' Each target takes one continue a minute: confirm it again in a minute.',
   'fleetd-too-old': " The machine's fleetd has no recorded shells: update it.",
   'start-timeout': ' The machine did not start the shell in time, and it will not start later.',
-  'asker-signed-out': ' The user must be signed in to ScadBuddy to ask for a command.',
+  'asker-signed-out': ' The user must be signed in to ScadBuddy to ask for a shell or a command.',
+  'approver-not-asker': ' Only the person who asked for it may approve it.',
   'not-migrated': ' ScadBuddy still updates its database: try again in a minute.',
   'approval-mismatch': ' Pass the same input as in the call that asked.',
   'approval-not-a-person': ' A person must approve it in the ScadBuddy UI. Ask again without action_id.',
@@ -185,6 +186,24 @@ const chars = (value: string) => `${[...value].length} characters`
 
 const ACTION_ID = z.string().uuid().optional().describe('The `action_id` of the call that asked, once the user approved it')
 
+/**
+ * Refuses a call that is not a direct MCP caller's. A call from an assistant session runs as the session's
+ * owner, but another browser caller may have written the turn (sessions/protocol.ts `sameOwner`), and a
+ * flow's has no asker either, so no one can say who asks for the shell or reads its output.
+ */
+function direct(ctx: ToolContext): void {
+  if (!isDirect(ctx)) {
+    throw new ToolError(
+      'an assistant session cannot use shells or commands on fleet machines: its calls do not say who wrote the turn. ' +
+        'Use an MCP client with a token of its own, or the Fleet page',
+    )
+  }
+}
+const isDirect = (ctx: ToolContext): boolean =>
+  ctx.gate === undefined && ctx.session === undefined && ctx.flowTurn === undefined && ctx.principal.kind !== 'flow'
+const SHELL_TOOLS = ['fleet_shell_open', 'fleet_command_run', 'fleet_shell_stop']
+const DIRECT = 'Only for a direct MCP caller, not from an assistant session.'
+
 type ActionSpec<S extends z.ZodRawShape> = {
   name: string
   label: string
@@ -204,7 +223,7 @@ function action<S extends z.ZodRawShape>(spec: ActionSpec<S>): Tool {
     name: spec.name,
     label: spec.label,
     description:
-      `${spec.does} A person must approve it: the first call does nothing and answers \`status: pending_approval\` with ` +
+      `${spec.does} ${SHELL_TOOLS.includes(spec.name) ? `${DIRECT} ` : ''}A person must approve it: the first call does nothing and answers \`status: pending_approval\` with ` +
       '`action_id`; the pending action in the ScadBuddy UI shows the machine and the whole input. Once the user approved it, call ' +
       'again with `action_id` and the same input. That does it once (the same call again answers the same action), as the person ' +
       `who approved it, who must be one who may do it on the Fleet page. fleet_action_get reads the outcome. ${NEEDS}`,
@@ -217,6 +236,7 @@ function action<S extends z.ZodRawShape>(spec: ActionSpec<S>): Tool {
     title: (args) => spec.title(args as Args),
     summarize: (args) => spec.line(args as Args),
     handler: async (args, ctx) => {
+      if (SHELL_TOOLS.includes(spec.name)) direct(ctx)
       const id = (args as { action_id?: string }).action_id
       const body = { ...(await spec.body(args as Args, ctx)), tool: spec.name, asked_by: ownerOf(ctx.principal) }
       const client = fleetClient(ctx.backend)
@@ -291,15 +311,17 @@ export const fleetSessionTools = [
     name: 'fleet_shells_list',
     label: "List the fleet's recorded shells",
     description:
-      'The recorded shells and commands on fleet machines, the newest first: `shell_id`, `kind` (shell or command), machine, ' +
-      `directory, \`state\`, times and \`exit_code\`. Neither the command nor the output is here. ${NEEDS}`,
+      'The recorded shells and commands that your own approved actions opened on fleet machines, the newest first: `shell_id`, `kind` (shell or command), machine, ' +
+      `directory, \`state\`, times and \`exit_code\`. Neither the command nor the output is here. ${DIRECT} ${NEEDS}`,
     input: z.object(LIST),
     risk: 'read',
     source: SOURCE,
     routes: [],
     handler: async (args, ctx) => {
+      direct(ctx)
+      const { kind, id } = ownerOf(ctx.principal)
       const read = fleetClient(ctx.backend).GET('/api/v1/internal/crud/agent/fleet/shells', {
-        params: { query: await listQuery(args, ctx) },
+        params: { query: { ...(await listQuery(args, ctx)), asked_by_kind: kind, asked_by_id: id } },
         signal: ctx.signal,
       })
       return json(await fleetOk(read, "list the fleet's shells"))
@@ -473,7 +495,9 @@ export const fleetSessionTools = [
         params: { path: { id: action_id }, query: { asked_by_kind: kind, asked_by_id: id } },
         signal: ctx.signal,
       })
-      return json(shown(await fleetOk(read, 'read the action')))
+      const action = await fleetOk(read, 'read the action')
+      if (SHELL_TOOLS.includes(action.tool)) direct(ctx)
+      return json(shown(action))
     },
   }),
 ]

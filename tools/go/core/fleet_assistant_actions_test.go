@@ -290,7 +290,7 @@ func TestEachActionRunsThePagesActionAsItsApprover(t *testing.T) {
 		{"fleet_session_refresh", "Send a session's files", live,
 			`SELECT count(*) FROM fleet_archive_pushes WHERE $1 <> ''`},
 		{"fleet_session_summary", "flaky", []any{"session_id", session, "text", startPrompt},
-			`SELECT count(*) FROM ai_audit WHERE principal_id = $1 AND action LIKE '%summary%' AND principal_label LIKE 'the assistant (Agent one)%'`},
+			`SELECT count(*) FROM ai_audit WHERE principal_id = $1 AND action LIKE '%summary%' AND principal_label LIKE 'the assistant for agent-1 (Agent one)%'`},
 	} {
 		id := l.ask(actionBody(c.tool, c.input...))
 		summary := l.text(`SELECT input_summary FROM ai_approvals WHERE id = $1::uuid`, id)
@@ -401,7 +401,7 @@ func TestTheAssistantListsTheLiveSessions(t *testing.T) {
 		t.Fatalf("%d %s", got.status, got.raw)
 	}
 	l.personAlso(`["write_token"]`)
-	for _, path := range []string{"/fleet/sessions", "/fleet/shells"} {
+	for _, path := range []string{"/fleet/sessions", "/fleet/shells?asked_by_kind=bearer&asked_by_id=agent-1"} {
 		expect(t, l.agent("GET", base+path, "").body["reason"], "assistant-not-allowed")
 	}
 }
@@ -464,7 +464,7 @@ func TestAnApprovedCommandRunsOnceAndItsOutputIsRead(t *testing.T) {
 	for _, table := range []string{"ai_audit", "fleet_assistant_actions", "ai_approvals"} {
 		expect(t, s.count(`SELECT count(*) FROM `+table+` a WHERE to_jsonb(a)::text LIKE '%hunter2%'`), 0)
 	}
-	list := s.agent("GET", base+"/fleet/shells", "")
+	list := s.shellsOf("bearer", "agent-1")
 	if !strings.Contains(list.raw, shell) || strings.Contains(list.raw, "hunter2") {
 		t.Errorf("the shells read %s", list.raw)
 	}
@@ -481,9 +481,6 @@ func TestAShellNeedsItsSettingAndAPersonSignedInThemselves(t *testing.T) {
 		_, got := s.approved(who, commandBody("ls"))
 		expect(t, []any{got.status, got.body["reason"]}, []any{403, reason})
 	}
-	unknown := s.agent("POST", actionsPath, actionBody("fleet_command_run", "machine_id", machineID, "dir", knownDir, "text", "ls",
-		"asked_by", map[string]any{"kind": "browser", "id": "browser", "label": "A browser"}))
-	expect(t, []any{unknown.status, unknown.body["reason"]}, []any{403, "asker-signed-out"})
 	id := s.ask(commandBody("ls"))
 	s.decide(id, "approved", "browser", alice)
 	s.sql(`UPDATE settings SET value = 'false' WHERE name = $1`, fleet.TmuxShellSetting)
@@ -510,5 +507,76 @@ func TestAnApprovedStopEndsAShell(t *testing.T) {
 	_, got := s.approved(bob, actionBody("fleet_shell_stop", "shell_id", shell))
 	expect(t, got.body["reason"], "unknown-shell")
 	_, got = s.approved(alice, actionBody("fleet_shell_stop", "shell_id", shell))
+	expect(t, result(got)["state"], "ended")
+}
+
+// Every browser's label is "You", which the approver would read as themselves.
+func TestTheApproverSeesWhichPrincipalAsks(t *testing.T) {
+	l := startable(t)
+	for id, shows := range map[string]string{bob: "Asked by: " + bob, "browser": "Asked by: browser (not signed in)"} {
+		action := l.ask(startBody("asked_by", map[string]any{"kind": "browser", "id": id, "label": "You"}))
+		for _, column := range []string{"input_summary", "requested_by_label"} {
+			got := l.text(`SELECT `+column+` FROM ai_approvals WHERE id = $1::uuid`, action)
+			if !strings.Contains("Asked by: "+got, shows) || strings.Contains(got, "You") {
+				t.Errorf("%s's %s reads %s", id, column, got)
+			}
+		}
+	}
+	expect(t, l.agent("POST", actionsPath, startBody("asked_by", map[string]any{"kind": "bearer", "id": "a\u202eb", "label": "x"})).status, 422)
+}
+
+func (s *shells) shellsOf(kind, id string) answer {
+	s.t.Helper()
+	got := s.agent("GET", base+"/fleet/shells?asked_by_kind="+kind+"&asked_by_id="+url.QueryEscape(id), "")
+	expect(s.t, got.status, 200)
+	return got
+}
+
+// An asker sees the shells its own actions opened, and a person those the page shows them.
+func TestTheShellsListShowsAnAskerItsOwnShellsAlone(t *testing.T) {
+	s := newAssistantShells(t)
+	page := s.openShell()
+	body := commandBody("ls")
+	id := s.ask(body)
+	s.decide(id, "approved", "browser", alice)
+	_, made := s.runs(s.fleetd(), id, body)
+	for _, c := range []struct {
+		kind, id    string
+		page, asked bool
+	}{
+		{"bearer", "agent-1", false, true}, {"bearer", "agent-2", false, false}, {"browser", "agent-1", false, false},
+		{"browser", "browser", false, false}, {"browser", alice, true, true}, {"browser", bob, false, false}, {"bearer", alice, false, false},
+	} {
+		got := s.shellsOf(c.kind, c.id).raw
+		if strings.Contains(got, page) != c.page || strings.Contains(got, made) != c.asked {
+			t.Errorf("%s %s reads %s", c.kind, c.id, got)
+		}
+	}
+	expect(t, s.agent("GET", base+"/fleet/shells", "").status, 422)
+	expect(t, s.record(made, "offset", 0, "text", castHead, "end", map[string]any{"exit_code": 0, "reason": "exited"}).status, 200)
+}
+
+// A browser's ask for a shell or a command is for the person who asks, and no one else releases it.
+func TestABrowsersShellIsReleasedByItsAskerAlone(t *testing.T) {
+	s := newAssistantShells(t)
+	s.settingOn("fleet_tmux_any_person")
+	shell := s.openShell()
+	by := func(id string) map[string]any { return map[string]any{"kind": "browser", "id": id, "label": "You"} }
+	for _, body := range []func(who string) string{
+		func(who string) string {
+			return actionBody("fleet_shell_open", "machine_id", machineID, "asked_by", by(who))
+		},
+		func(who string) string {
+			return actionBody("fleet_command_run", "machine_id", machineID, "dir", knownDir, "text", "ls", "asked_by", by(who))
+		},
+		func(who string) string { return actionBody("fleet_shell_stop", "shell_id", shell, "asked_by", by(who)) },
+	} {
+		got := s.agent("POST", actionsPath, body("browser"))
+		expect(t, []any{got.status, got.body["reason"]}, []any{403, "asker-signed-out"})
+		_, got = s.approved(alice, body(bob))
+		expect(t, []any{got.status, got.body["reason"]}, []any{403, "approver-not-asker"})
+	}
+	expect(t, s.count(`SELECT count(*) FROM fleet_shells`), 1)
+	_, got := s.approved(alice, actionBody("fleet_shell_stop", "shell_id", shell, "asked_by", by(alice)))
 	expect(t, result(got)["state"], "ended")
 }

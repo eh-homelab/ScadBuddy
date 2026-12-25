@@ -75,7 +75,7 @@ interface FleetPaths {
   }
   '/api/v1/internal/crud/agent/fleet/shells': {
     get: {
-      parameters: { query: { machine_id?: string; limit?: number } }
+      parameters: { query: { asked_by_kind: string; asked_by_id: string; machine_id?: string; limit?: number } }
       responses: { 200: Json<{ shells: Record<string, unknown>[] }>; default: Json<unknown> }
     }
   }

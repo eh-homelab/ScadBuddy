@@ -90,7 +90,9 @@ The assistant and a ScadBuddy MCP client do the same with tools
 `fleet_session_summary`, `fleet_shell_open`, `fleet_command_run` and `fleet_shell_stop` act, and `fleet_action_get` reads
 how one ended. A person approves each action in the UI, where the pending action shows the machine and the whole
 input. The setting `person_routes_also_allow` must name `delegated`, the action's own setting must be on, and the person
-who approves must be one who may do it from the page (`tools/go/core/README.md`, "The assistant's actions"). No tool
+who approves must be one who may do it from the page (`tools/go/core/README.md`, "The assistant's actions"). The shells
+and commands are for a direct MCP client only, not for an assistant session
+([fleet-shell.md](fleet-shell.md)). No tool
 reads or changes a login, a grant or a setting.
 
 ### The Fleet page's session list
