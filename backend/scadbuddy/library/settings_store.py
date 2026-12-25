@@ -569,7 +569,7 @@ class StoredSettings(BambuddyIds):
     #: #8612: whether fleetd uploads each Claude Code session's transcripts and files to
     #: the blob store. Off by default. Stored only: core reads the row on every upload and
     #: commit (`tools/go/core/internal/fleet/files.go` `UploadSetting`, 409 `uploads-off`
-    #: while off), and fleetd reads it at start.
+    #: while off), and fleetd reads it at start, and every minute while uploads are off (#11763).
     fleet_session_files_upload: bool = False
     #: #9617: the retention of the fleet's uploads. Core's sweep deletes whole ended sessions,
     #: oldest first, whose last upload is older than ``fleet_uploads_max_age_days``, then more

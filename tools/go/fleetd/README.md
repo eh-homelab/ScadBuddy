@@ -257,7 +257,7 @@ line that says which:
   "Capture").
 
 With uploads off, fleetd still finds every session, live and ended, and sends the registry
-rows, and queues the files on its disk ("The queue"). Core also refuses each upload while the setting is off (409
+rows, and, unless `--no-upload` is given, queues the files on its disk ("The queue"). Core also refuses each upload while the setting is off (409
 `uploads-off`). When it answers that during a run, fleetd stops uploading at once, and goes on when
 the setting reads as on again.
 

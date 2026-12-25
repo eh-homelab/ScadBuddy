@@ -302,8 +302,8 @@ var (
 const settingsAttempts = 5
 
 // ReadSettings reads core's fleet settings (GET …/fleet-rotator/settings), and again on a
-// transient failure, at most settingsAttempts times. fleetd reads them once, at start, for the
-// uploads and the rotator's login capture (#9063). sleep is nil for a real wait.
+// transient failure, at most settingsAttempts times. fleetd reads them with it once, at start, for the
+// uploads and the rotator's login capture (#9063); while uploads are off the uploader reads them again every settingEvery (setting.go). sleep is nil for a real wait.
 func ReadSettings(ctx context.Context, read func(context.Context) (registry.Settings, error),
 	sleep func(context.Context, time.Duration) error) (registry.Settings, error) {
 	if sleep == nil {
