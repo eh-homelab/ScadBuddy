@@ -15,8 +15,21 @@ import { spoolCode } from './homeReturns'
  * the printer, the material and colour (`label`), and the AMS side that must hold it.
  */
 
-/** What the list, the toast and the notice call one awaited spool. */
-export const awaitedSpoolTitle = (spool: Pick<Spool, 'number'>) => `A print waits for ${spoolCode(spool)} to be loaded`
+/** #11778 — the print that waits, as a notice starts: "“Name tag” on Garage", or "A print" with no name known. */
+function waitingPrint(name: string | null | undefined, printer?: string | null): string {
+  return `${name ? `“${name}”` : 'A print'}${printer ? ` on ${printer}` : ''}`
+}
+
+/**
+ * What the list, the toast and the notice call one awaited spool: "“Name tag” on Garage waits
+ * for S-7 to be loaded". The first run to wait is named, and the others are counted.
+ */
+export function awaitedSpoolTitle(spool: Pick<Spool, 'number' | 'awaited_by'>): string {
+  const [first, ...others] = spool.awaited_by ?? []
+  const who = waitingPrint(first?.print_name, first?.printer_name)
+  const more = others.length === 0 ? '' : ` and ${others.length} more ${others.length === 1 ? 'print' : 'prints'}`
+  return `${who}${more} ${others.length === 0 ? 'waits' : 'wait'} for ${spoolCode(spool)} to be loaded`
+}
 
 /** "left" or "right": the AMS side a tray wait names (`AwaitedTray.side`). */
 export const sideWord = (side: AwaitedTray['side']) => (side === 'L' ? 'left' : side === 'R' ? 'right' : null)
@@ -28,9 +41,9 @@ export function trayWaitPlace(tray: Pick<AwaitedTray, 'side' | 'printer_name'>):
   return side ? `the ${side} AMS of ${printer}` : printer
 }
 
-/** What the list, the toast and the notice call one tray wait: "A print waits for PLA red in the left AMS of H2C". */
-export const awaitedTrayTitle = (tray: Pick<AwaitedTray, 'label' | 'side' | 'printer_name'>) =>
-  `A print waits for ${tray.label || 'a filament'} in ${trayWaitPlace(tray)}`
+/** What the list, the toast and the notice call one tray wait: "“Name tag” waits for PLA red in the left AMS of H2C". */
+export const awaitedTrayTitle = (tray: Pick<AwaitedTray, 'label' | 'side' | 'printer_name' | 'print_name'>) =>
+  `${waitingPrint(tray.print_name)} waits for ${tray.label || 'a filament'} in ${trayWaitPlace(tray)}`
 
 /**
  * The realtime topic every print run's change is published on: a run's wait starts and ends

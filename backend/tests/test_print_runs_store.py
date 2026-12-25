@@ -442,9 +442,41 @@ async def test_the_spools_a_waiting_run_names_are_listed_as_awaited(
         await store.succeed(run_id, "demo", result)
     [listed] = spools.list(awaited=True)
     assert listed.number == numbers[0] and listed.awaited_since == since
+    # #11778: with no name known, the run is still counted.
+    assert [run.model_dump() for run in listed.awaited_by] == [
+        {"run_id": "waits", "print_name": None, "printer_name": None}
+    ]
+    with pg_pool.connection() as conn:
+        conn.execute(
+            "INSERT INTO outputs (output_id, slug, meta, created_at)"
+            " VALUES (%s, 'demo', %s, now())",
+            (PrintSubject.output(OUTPUT).id, '{"name": "Name tag"}'),
+        )
+    printer = (
+        PrinterStore(jobs.pool, KEK)
+        .create(PrinterCreate(serial="01P00A000000001", name="Garage"))
+        .id
+    )
+    await store.insert_accepted(
+        "later",
+        subject=PrintSubject.output(OUTPUT),
+        key="later",
+        slug="demo",
+        workflow_id="print-later",
+        workflow_run_id="w",
+        retention=None,
+        printer=printer,
+    )
+    await store.succeed("later", "demo", awaits(numbers[0], since=since + timedelta(hours=1)))
+    [listed] = spools.list(awaited=True)
+    assert listed.awaited_since == since
+    assert [(r.run_id, r.print_name, r.printer_name) for r in listed.awaited_by] == [
+        ("waits", "Name tag", None),
+        ("later", "Name tag", "Garage"),
+    ]
     others = spools.list(awaited=False)
     assert [spool.number for spool in others] == numbers[1:]
-    assert all(spool.awaited_since is None for spool in others)
+    assert all(spool.awaited_since is None and not spool.awaited_by for spool in others)
 
 
 async def test_the_tray_colours_a_waiting_run_names_are_listed_as_awaited_trays(
@@ -493,6 +525,7 @@ async def test_the_tray_colours_a_waiting_run_names_are_listed_as_awaited_trays(
     assert [tray.model_dump() for tray in listed] == [
         {
             "run_id": "early",
+            "print_name": None,
             "printer_id": printer,
             "printer_name": "H2C",
             "slot_id": 1,
@@ -502,6 +535,7 @@ async def test_the_tray_colours_a_waiting_run_names_are_listed_as_awaited_trays(
         },
         {
             "run_id": "late",
+            "print_name": None,
             "printer_id": printer,
             "printer_name": "H2C",
             "slot_id": 2,

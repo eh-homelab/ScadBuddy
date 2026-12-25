@@ -515,7 +515,8 @@ same way, `vite.config.ts`).
   `waiting_for_trays` while the trays cannot be read, #8842);
   `lib/awaitedSpools.ts` `useAwaitedSpools` reads `GET /filament/spools?awaited=true`, and
   `needsYou.ts` lists each as the kind `spool-wait` (source `awaited`, since
-  `awaited_since`). A run that waits because a chosen tray lost its planned colour names no
+  `awaited_since`), titled with the print and the printer of the first run in `awaited_by`
+  (#11778, `awaitedSpoolTitle`). A run that waits because a chosen tray lost its planned colour names no
   SB spool (#8841): the same hook reads `GET /filament/awaited-trays`, and each slot is a
   `spool-wait` item with `tray` in place of `spool` (`spoolWaitTitle`, `awaitedTrayTitle`:
   the material and colour, the AMS side and the printer), keyed by run and slot, from its own
