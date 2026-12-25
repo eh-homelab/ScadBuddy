@@ -504,6 +504,9 @@ def test_an_h3cs_check_judges_the_hotend_each_slot_feeds(
     states how many of the printer's hotends fit, so every filament is sliced for the flow
     chosen."""
     h3c_state(fake_lan.printer.state, p2="HS01 0.2")
+    fake_lan.printer.state["vir_slot"] = [
+        {"id": "254", "tray_type": "PLA", "tray_color": "F5547CFF", "tray_info_idx": "GFA20"}
+    ]
     row = lan_row(native_app, fake_lan, model="H3C")
     output = make_output(native_app, model)
     view = native_app.get(f"/api/v1/print/outputs/{output}/choices", params={"printer": row}).json()
@@ -545,7 +548,7 @@ def test_an_h3cs_check_judges_the_hotend_each_slot_feeds(
     assert started.json()["detail"] == wrong
 
     plan = chosen(0, 2)["filament_plan"]
-    plan["slots"][1]["spool_id"] = tray_spool_id(254, 0)
+    plan["slots"][1]["spool_id"] = tray_spool_id(255, 0)
     external = {**body, "filament_plan": plan}
     not_ams = (
         "Filament 2 is not in the AMS-3H, the only unit ScadBuddy can start a print on this"
