@@ -2,12 +2,14 @@ import { useId, useState } from 'react'
 import { Link, NavLink, useSearchParams } from 'react-router'
 import { api } from '../api/client'
 import type { FlowRun, FlowSummary, FlowTrigger } from '../api/types'
+import { EventLibrary } from '../components/flows/EventLibrary'
 import { FlowActions } from '../components/flows/FlowActions'
 import { StartRun } from '../components/flows/StartRun'
 import { TriggerList } from '../components/flows/Triggers'
 import { timeAgo } from '../lib/format'
 import {
   actorText,
+  EVENTS_PATH,
   FLOW_POLL_MS,
   FLOW_RUNS_TOPIC,
   FLOW_STATUS_LABEL,
@@ -44,6 +46,12 @@ const tabClass = ({ isActive }: { isActive: boolean }) =>
 /** The lists' rows as one card, divided. */
 const LIST = 'divide-y overflow-hidden rounded-xl bg-card text-card-foreground ring-1 ring-foreground/10'
 
+const ABOUT = {
+  runs: 'Runs of the flows an assistant registered: each step, and what it waits on you for.',
+  flows: 'The flows registered here: each one’s versions and script, and a run started from one.',
+  events: 'Everything ScadBuddy says when something happens, and which of it can start a flow.',
+}
+
 function Loading({ label }: { label: string }) {
   return (
     <div role="status" aria-label={label} className={LIST}>
@@ -66,18 +74,17 @@ function Loading({ label }: { label: string }) {
  * flow's triggers under it: when one fires next, its last run, and pause or resume.
  * #3186 — each flow and run by its flow's display name (the slug beside it), and the
  * Flows list searched by name, display name and description. #8521 — the Stations tab opens
- * `/station`, the places that show flow tasks.
+ * `/station`, the places that show flow tasks. #11614 — the Events tab (`/workflows/events`)
+ * lists every event a flow could start on, and the rest.
  */
-export function WorkflowsPage({ tab = 'runs' }: { tab?: 'runs' | 'flows' }) {
+export function WorkflowsPage({ tab = 'runs' }: { tab?: 'runs' | 'flows' | 'events' }) {
   return (
     <div className="h-full overflow-y-auto">
       <div className="mx-auto max-w-page px-4 py-6">
         <div className="mb-4">
           <h1 className="text-lg font-semibold tracking-tight">Workflows</h1>
           <p className="mt-0.5 text-[13px] text-muted-foreground">
-            {tab === 'runs'
-              ? 'Runs of the flows an assistant registered: each step, and what it waits on you for.'
-              : 'The flows registered here: each one’s versions and script, and a run started from one.'}
+            {ABOUT[tab]}
           </p>
         </div>
         <nav aria-label="Workflows" className={cn(tabsListVariants(), 'mb-4 h-9')}>
@@ -87,11 +94,14 @@ export function WorkflowsPage({ tab = 'runs' }: { tab?: 'runs' | 'flows' }) {
           <NavLink to={FLOWS_PATH} className={tabClass}>
             Flows
           </NavLink>
+          <NavLink to={EVENTS_PATH} className={tabClass}>
+            Events
+          </NavLink>
           <NavLink to="/station" className={tabClass}>
             Stations
           </NavLink>
         </nav>
-        {tab === 'runs' ? <Runs /> : <Flows />}
+        {tab === 'runs' ? <Runs /> : tab === 'flows' ? <Flows /> : <EventLibrary />}
       </div>
     </div>
   )

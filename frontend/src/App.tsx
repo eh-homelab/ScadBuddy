@@ -202,6 +202,7 @@ export function App() {
         <Route path="station/:place" element={<StationPage />} />
         <Route path="workflows" element={<WorkflowsPage />} />
         <Route path="workflows/flows" element={<WorkflowsPage tab="flows" />} />
+        <Route path="workflows/events" element={<WorkflowsPage tab="events" />} />
         <Route path="workflows/flows/:id" element={<FlowPage />} />
         <Route path="workflows/runs/:id" element={<WorkflowRunPage />} />
         <Route path="activity" element={<ActivityPage />} />

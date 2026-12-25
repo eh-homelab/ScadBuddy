@@ -21,6 +21,19 @@ test.describe('workflows (#1057)', () => {
     await expect(page.getByRole('textbox', { name: 'Your answer' })).toHaveCount(0)
   })
 
+  test('an event found in the library opens a new trigger for a flow (#11614)', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto('/workflows/flows')
+    await page.getByRole('navigation', { name: 'Workflows' }).getByRole('link', { name: 'Events' }).click()
+    await page.getByRole('searchbox', { name: 'Search events' }).fill('customer.changed')
+    await page.locator('[data-event="customer.changed"]').getByRole('button').click()
+    const choose = page.getByRole('dialog', { name: 'Start a flow on this event' })
+    await choose.getByRole('link', { name: /^swap/ }).click()
+    const dialog = page.getByRole('dialog', { name: 'New trigger' })
+    await expect(dialog.getByRole('radio', { name: 'On an event' })).toBeChecked()
+    await expect(dialog.getByRole('combobox', { name: 'Event' })).toContainText('customer')
+  })
+
   // #7364 — a prompt is answered from its task's schema; the server's check speaks by field.
   test('a prompt asks for its fields, and an answered run moves on', async ({ page }) => {
     await page.goto('/workflows/runs/run-prompt')

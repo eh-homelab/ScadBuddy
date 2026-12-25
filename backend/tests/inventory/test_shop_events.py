@@ -162,3 +162,72 @@ def test_a_shopping_item_says_purchased_once(pg_pool: PgPool) -> None:
     (bought,) = _run(pg_pool, "UPDATE shopping_items SET status = 'purchased'")
     (noted,) = _run(pg_pool, "UPDATE shopping_items SET note = 'x'")
     assert [e["status"] for e in (added, bought, noted)] == ["pending", "purchased", None]
+
+
+S1 = "00000000-0000-4000-8000-000000000001"
+OFFER = (
+    "INSERT INTO supplier_offers (id, supplier_id, item_id, sku) VALUES"
+    f" ('00000000-0000-4000-8000-000000000005', '{S1}',"
+    " '00000000-0000-4000-8000-000000000003', 'G1')"
+)
+PRICE = (
+    "INSERT INTO offer_price_points (offer_id, price, currency, on_date, source)"
+    " VALUES ('00000000-0000-4000-8000-000000000005', 9.87, 'USD', '2026-12-24', 'manual')"
+)
+INVOICE_LINE = (
+    "INSERT INTO invoice_lines (invoice_id, position, description, quantity, unit_price,"
+    " line_subtotal, line_tax, line_total, allocated_cost)"
+    " VALUES ('00000000-0000-4000-8000-000000000002', 0, 'Glue', 1, 1, 1, 0, 1, 1)"
+)
+
+
+def _narrowed(payload: dict[str, Any]) -> dict[str, str]:
+    """What a trigger on the event may be narrowed to (`TriggerStore.event_triggers`)."""
+    found = trigger_event(decode_event(json.dumps(payload)))
+    assert found is not None
+    return found.subjects
+
+
+@pg
+def test_a_part_alone_names_its_owners_supplier(pg_pool: PgPool) -> None:
+    """So a trigger narrowed to the supplier fires on a new price or a new invoice line."""
+    _run(pg_pool, SUPPLIER, ITEM, INVOICE, OFFER)
+    (price,) = _run(pg_pool, PRICE)
+    assert price["changed"] == ["prices"]
+    assert _narrowed(price) == {"supplier": S1, "item": "00000000-0000-4000-8000-000000000003"}
+    assert "9.87" not in json.dumps(price)
+    (line,) = _run(pg_pool, INVOICE_LINE)
+    assert line["changed"] == ["lines"]
+    assert _narrowed(line)["supplier"] == S1
+
+
+@pg
+def test_an_offer_and_its_price_are_one_event(pg_pool: PgPool) -> None:
+    _run(pg_pool, SUPPLIER, ITEM)
+    (made,) = _run(pg_pool, OFFER, PRICE)
+    assert (made["action"], made["changed"], made["supplier_id"]) == ("created", [], S1)
+    (edited,) = _run(pg_pool, "UPDATE supplier_offers SET note = 'x'", PRICE.replace("24'", "25'"))
+    assert (edited["action"], edited["changed"]) == ("updated", ["note", "prices"])
+
+
+@pg
+def test_a_receiving_scan_names_the_invoices_supplier_and_not_each_read(pg_pool: PgPool) -> None:
+    device = (
+        "INSERT INTO devices (owner, name, model, app_version, capabilities)"
+        " VALUES ('x', 'x', 'x', '1', '{}')"
+    )
+    _run(pg_pool, SUPPLIER, INVOICE, device)
+    (scan,) = _run(
+        pg_pool,
+        "INSERT INTO receive_scans (invoice_id, mode, device_id, started_by, caller_kind)"
+        " SELECT i.id, 'draft', d.id, 'x', 'person' FROM invoices i, devices d",
+    )
+    assert (scan["changed"], _narrowed(scan)["supplier"]) == (["receiving"], S1)
+    assert _run(pg_pool, "UPDATE receive_scans SET repeats = repeats + 1") == []
+
+
+@pg
+def test_a_deleted_offers_prices_leave_one_event(pg_pool: PgPool) -> None:
+    _run(pg_pool, SUPPLIER, ITEM, OFFER, PRICE)
+    (gone,) = _run(pg_pool, "DELETE FROM offer_price_points", "DELETE FROM supplier_offers")
+    assert (gone["action"], gone["supplier_id"]) == ("deleted", S1)

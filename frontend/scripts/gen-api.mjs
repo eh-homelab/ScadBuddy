@@ -60,3 +60,7 @@ writeFileSync(`${pkg}/src/api/settingDocs.json`, `${JSON.stringify(docs, null, 2
 const kinds = apiDoc.components.schemas.EventTiming?.['x-sb-event-kinds']
 if (!Array.isArray(kinds) || kinds.length === 0) throw new Error('the spec has no EventTiming x-sb-event-kinds (#10449)')
 writeFileSync(`${pkg}/src/api/eventKinds.json`, `${JSON.stringify(kinds, null, 2)}\n`)
+
+const library = apiDoc.components.schemas.EventTiming['x-sb-event-library']
+if (!Array.isArray(library) || library.length === 0) throw new Error('the spec has no EventTiming x-sb-event-library (#11614)')
+writeFileSync(`${pkg}/src/api/eventLibrary.json`, `${JSON.stringify(library, null, 2)}\n`)
