@@ -106,7 +106,10 @@ func TextsOf(raw []byte) []Text {
 	_, at := lineTime(l.Timestamp)
 	var out []Text
 	add := func(kind, tool, body string, max int) {
-		if body = ends(Redact(strings.ReplaceAll(strings.ToValidUTF8(body, "\uFFFD"), "\x00", "")), max); strings.TrimSpace(body) != "" {
+		// Redacted with its NULs, which can end a word before a credential, and without them, since
+		// one can also split a credential.
+		body = Redact(strings.ReplaceAll(Redact(strings.ToValidUTF8(body, "\uFFFD")), "\x00", ""))
+		if body = ends(body, max); strings.TrimSpace(body) != "" {
 			out = append(out, Text{Kind: kind, Tool: strings.ReplaceAll(tool, "\x00", ""), UUID: strings.ReplaceAll(l.UUID, "\x00", ""), Body: body, At: at})
 		}
 	}
@@ -704,8 +707,10 @@ func (f *Files) search(r *http.Request) (any, error) {
 // its names the one that asks.
 const AssistantCaller = "agent"
 
-// readerPattern is an assistant principal: printable ASCII and spaces (agent's auth/principal.ts).
-var readerPattern = regexp.MustCompile(`^[\x20-\x7e]{1,512}$`)
+// readerPattern is an assistant principal that is one caller (agent's auth/principal.ts): a person
+// signed in, an MCP token or an OIDC subject. `browser` and `anonymous:…` are whoever is not signed
+// in, so no one can let them search.
+var readerPattern = regexp.MustCompile(`^(?:user|token|oidc):[\x20-\x7e]{1,500}$`)
 
 // searchable are the persons whose sessions the request may search. The assistant's request names
 // its principal in `on_behalf_of` and searches the sessions of the persons who let that principal
@@ -719,7 +724,7 @@ func (f *Files) searchable(r *http.Request) ([]string, error) {
 	}
 	reader := r.URL.Query().Get("on_behalf_of")
 	if !readerPattern.MatchString(reader) {
-		return nil, badQuery("on_behalf_of", "Input should be the principal the assistant acts for")
+		return nil, badQuery("on_behalf_of", "Input should be one caller's principal (user:, token: or oidc:)")
 	}
 	ready, err := searchTableReady(ctx, f.Pool)
 	if err != nil {

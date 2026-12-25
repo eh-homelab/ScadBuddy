@@ -37,6 +37,10 @@ export const fleetSearchTools = [
       if (!hasTier(ctx.principal, 'outward')) {
         throw new ToolError("searching the fleet's sessions needs the outward tier: they hold everything its person's sessions said")
       }
+      // `browser` and `anonymous:…` are whoever is not signed in: core lets no person name them.
+      if (!/^(user|token|oidc):/.test(ctx.principal.id)) {
+        throw new ToolError("searching the fleet's sessions needs a caller of its own: sign in to ScadBuddy, or use an MCP token")
+      }
       const answer = fleetSearchClient(ctx.backend).GET('/api/v1/fleet/transcripts/search', {
         params: { query: { q: query, on_behalf_of: ctx.principal.id, ...rest } },
         signal: ctx.signal,

@@ -42,6 +42,11 @@ describe('fleet_transcripts_search', () => {
     await expect(async () => tool.execute({ query: 'x' }, ctx('write'))).rejects.toThrow(/outward tier/)
   })
 
+  it('asks nothing for a caller who is not signed in', async () => {
+    const browser = { ...ctx(), principal: { ...ctx().principal, id: 'browser' } }
+    await expect(async () => tool.execute({ query: 'x' }, browser)).rejects.toThrow(/sign in/)
+  })
+
   it('names the caller that a person has to allow', async () => {
     server.use(http.get(URL_, () => HttpResponse.json({ reason: 'not_granted' }, { status: 403 })))
     await expect(async () => tool.execute({ query: 'x' }, ctx())).rejects.toThrow(/user:https:\/\/id\.test#me search.*search-readers/)

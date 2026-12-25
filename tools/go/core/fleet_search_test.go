@@ -105,6 +105,10 @@ func TestASearchIsForTheSessionsReaders(t *testing.T) {
 	as := func(who string) answer { return f.find("q=needle&on_behalf_of="+url.QueryEscape(who), bearer(f.token)) }
 	expect(t, f.do("PUT", filesBase+"/transcript-grants/agent", "", cookie(f.cookie)).status, 200)
 	expect(t, f.find("q=needle", bearer(f.token)).status, 422)
+	for _, shared := range []string{"browser", "anonymous:1", "anonymous"} {
+		expect(t, as(shared).status, 422)
+		expect(t, f.do("PUT", filesBase+"/search-readers", object("reader", shared), cookie(f.cookie)).status, 422)
+	}
 	expect(t, as("token:one").status, 403)
 	expect(t, f.do("PUT", filesBase+"/search-readers", object("reader", "token:one"), bearer(f.token)).status, 403)
 	expect(t, f.do("PUT", filesBase+"/search-readers", object("reader", "token:one"), cookie(f.cookie)).status, 200)
@@ -118,13 +122,15 @@ func TestASearchIsForTheSessionsReaders(t *testing.T) {
 	expect(t, as("token:one").status, 403)
 }
 
-// A NUL inside a credential does not hide it from the redaction.
+// A NUL inside a credential, or before it, does not hide it from the redaction.
 func TestANulHidesNoCredential(t *testing.T) {
 	token := "ghp_" + strings.Repeat("a", 36)
-	b, _ := json.Marshal(map[string]any{"type": "user", "message": map[string]any{"content": token[:8] + "\x00" + token[8:]}})
-	got := fleet.TextsOf(b)
-	expect(t, len(got), 1)
-	expect(t, got[0].Body, "[redacted]")
+	for text, want := range map[string]string{token[:8] + "\x00" + token[8:]: "[redacted]", "key\x00" + token: "key[redacted]"} {
+		b, _ := json.Marshal(map[string]any{"type": "user", "message": map[string]any{"content": text}})
+		got := fleet.TextsOf(b)
+		expect(t, len(got), 1)
+		expect(t, got[0].Body, want)
+	}
 }
 
 // The fixture transcript holds sample credentials: none is searchable.
