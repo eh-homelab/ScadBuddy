@@ -263,16 +263,39 @@ the setting reads as on again.
 
 ## The queue
 
-fleetd sends each file that core does not hold without being asked. `uploads-queue.json` in
-`--state-dir` holds what waits: each such file that a scan listed, by session and path, with when it
-was first queued (`internal/upload/queue.go`, #11763). fleetd fills it with no answer from core, so it
+fleetd sends each file that core does not hold without being asked. `uploads-queue.db` in
+`--state-dir`, a SQLite database in WAL mode, holds what waits: each such file that a scan listed, by session
+and path, with when it was first queued (`internal/upload/queue.go`, `store.go`, #11763, #11769). fleetd writes a
+row when it changes. It fills the queue with no answer from core, so it
 is there while core is down and while the setting is off. Before core's states are read, a file whose
 size, mtime and inode are those `uploads-done.json` keeps counts as sent.
 
 A file leaves the queue when core holds it, when core's retention swept its session, or when a full
-scan no longer lists it. In the last case fleetd logs how many files were gone before they were sent:
-the queue holds names, not copies, so a scratchpad file that is deleted while core is down is lost. A
-file core refuses stays queued.
+scan no longer lists it and the queue has no copy of it. In the last case fleetd logs how many files were
+gone before they were sent. A file core refuses stays queued.
+
+A session's scratchpad and task files can be deleted before core takes them. So while core cannot take
+uploads (reading its setting fails, a pass fails, or core is overloaded), the queue also keeps a copy of
+the files under `--tmp-root` that wait (`internal/upload/copy.go`, #11769):
+
+- A copy is at most 1 MiB, and all copies together at most 256 MiB. The live sessions' files go first, then
+  the newest. When a file no longer fits, fleetd logs it once. Measured on one machine on 2026-12-25 (`.git` and
+  `node_modules` left out): 99.7 % of the files under the tmp root were at most 1 MiB, and those of them
+  that changed in 24 hours were 256 MB together.
+- It copies only what a scan listed, opened as an upload opens it, so it follows no symlink. It copies no
+  transcript, and no file from outside `--tmp-root`.
+- A file that changes is copied again at the next scan. After a failed pass fleetd looks for a newer scan
+  every 30 seconds while it waits.
+- When the file is gone, the copy is sent in its place, in the same order and within the same limits. fleetd drops
+  the copy once core holds the file or refuses it for good, or its session is swept.
+- While core's setting is off fleetd makes no copy, and drops the ones it has.
+
+A file that is made and deleted between two scans, or while core still answers, has no copy.
+
+A damaged database never stops fleetd: it is moved to `uploads-queue.db.damaged` (over an earlier one) with a
+warning, and the next scan fills a new one. Its copies are lost. When the database cannot be opened at all, the queue
+is in memory only for that run. fleetd reads an `uploads-queue.json` that an earlier fleetd wrote once,
+and removes it.
 
 After a restart the files that an earlier run left in the queue go before core's states of all files
 are read, which takes minutes on a machine with tens of thousands of files. fleetd reads the states of
@@ -859,10 +882,9 @@ In each config dir where fleetd holds a lease (never with `--no-rotate`):
 three lock directories while it writes, and `oauthAccount` and `approvedAccountMoves` in
 `.claude.json`.
 
-`uploads-queue.json` (0600) in `--state-dir`: the files that core does not hold yet ("The queue").
-fleetd writes it while it changes, at most every 10 seconds and more seldom when it is long (a second
-for each thousand files), and at its end. It holds no file's bytes. Without it, the next scan fills it
-again, and only the times are lost.
+`uploads-queue.db`, with SQLite's `-wal` and `-shm` beside it (0600), in `--state-dir`: the files that core
+does not hold yet, and copies of small tmp files from when core could not take them ("The queue"). Without
+it, the next scan fills it again, and only the times and the copies are lost. `--no-upload` makes none.
 
 When uploads are on, `uploads-done.json` (0600) in `--state-dir`: each file that was all in
 core, by session and path, with its size, mtime and inode then, and core's generation,

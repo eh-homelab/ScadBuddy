@@ -16,7 +16,7 @@ import (
 
 // restarted is an uploader as a run starts it, over the queue and the stats that dir holds.
 func restarted(api API, dir string, settings func(context.Context) (registry.Settings, error)) *Uploader {
-	u := New(api, "m", Options{ChunkMax: 16, Idle: time.Minute, QueueFile: filepath.Join(dir, "queue.json"),
+	u := New(api, "m", Options{ChunkMax: 16, Idle: time.Minute, QueueFile: filepath.Join(dir, "queue.db"),
 		DoneFile: filepath.Join(dir, "done.json"), Settings: settings})
 	u.sleep = noSleep
 	return u

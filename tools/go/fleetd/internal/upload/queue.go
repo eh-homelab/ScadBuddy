@@ -7,64 +7,155 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/discover"
-	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/statefile"
 )
 
 // The queue (#11763): every file a scan listed that core is not known to hold, by session and path,
-// with when it was first queued, in Options.QueueFile. It is written with no answer from core, so what
-// waits is on disk while core is down and while its setting is off. A file leaves it when core holds
-// it, when core's retention swept its session, or when a full scan lists it no more. After a restart
-// the files that waited go first (resume). What is sent, and in which order, is still the pass's.
+// with when it was first queued, in the database Options.QueueFile (store.go, #11769). It is written with
+// no answer from core, so what waits is on disk while core is down and while its setting is off. A file
+// leaves it when core holds it, when core's retention swept its session, or when a full scan lists it no
+// more and it has no copy (copy.go). After a restart the files that waited go first (resume). What is
+// sent, and in which order, is still the pass's.
 
-const (
-	// queueSaveEvery is how often the queue is written while it changes, and queueSavePer what each
-	// file in it adds to that: a queue of a hundred thousand files is megabytes. The last scan's
-	// changes that a crash loses are found again by the next one.
-	queueSaveEvery = 10 * time.Second
-	queueSavePer   = time.Millisecond
-	// resumeSessions is the most sessions whose queued files go before core's states are read whole:
-	// each costs a read of its own.
-	resumeSessions = 50
-)
+// resumeSessions is the most sessions whose queued files go before core's states are read whole: each
+// costs a read of its own.
+const resumeSessions = 50
 
-// queueFile is Options.QueueFile's JSON: by session and path, when the file was first queued, in Unix
-// seconds.
-type queueFile struct {
-	Sessions map[string]map[string]int64 `json:"sessions"`
-}
-
-// openQueue reads the queue an earlier run left. One that does not read is made again from the scans.
+// openQueue reads the queue an earlier run left. One that is damaged is moved aside and filled again by
+// the scans; one that does not open is kept in memory only.
 func (u *Uploader) openQueue() {
-	u.queue = map[string]int64{}
+	u.queue, u.copies, u.changed = map[string]int64{}, map[string]discover.File{}, map[string]bool{}
 	u.opened = u.now()
 	if u.o.QueueFile == "" {
 		return
 	}
-	b, err := os.ReadFile(u.o.QueueFile)
+	s, err := openStore(u.o.QueueFile)
+	if err == nil {
+		u.store = s
+		var queue map[string]int64
+		var copies map[string]discover.File
+		if queue, copies, err = s.load(); err == nil {
+			u.queue, u.copies = queue, copies
+		}
+	}
+	if err != nil && (!damaged(err) || !u.remake(err)) {
+		slog.Warn("fleetd: opening the queue of unsent files failed; it is in memory only", "err", err)
+		u.Close()
+		return
+	}
+	for _, c := range u.copies {
+		u.copied += c.Size
+	}
+	u.importJSON()
+	oldest := u.opened.Unix()
+	for _, since := range u.queue {
+		oldest = min(oldest, since)
+	}
+	if len(u.queue) > 0 {
+		slog.Info("fleetd: files of an earlier run wait to be sent", "files", len(u.queue), "copies", len(u.copies),
+			"since", time.Unix(oldest, 0))
+	}
+}
+
+// importJSON takes the queue that an earlier fleetd kept as JSON beside the database, and removes it.
+func (u *Uploader) importJSON() {
+	name := strings.TrimSuffix(u.o.QueueFile, filepath.Ext(u.o.QueueFile)) + ".json"
+	b, err := os.ReadFile(name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return
 	}
-	var saved queueFile
+	var saved struct {
+		Sessions map[string]map[string]int64 `json:"sessions"`
+	}
 	if err == nil {
 		err = json.Unmarshal(b, &saved)
 	}
 	if err != nil {
-		slog.Warn("fleetd: reading the queue of unsent files failed; the scans fill it again", "err", err)
-		return
+		slog.Warn("fleetd: reading the JSON queue of unsent files failed; the scans fill the queue again", "err", err)
 	}
-	oldest := u.opened.Unix()
 	for session, files := range saved.Sessions {
 		for path, since := range files {
-			u.queue[key(session, path)] = since
-			oldest = min(oldest, since)
+			if _, queued := u.queue[key(session, path)]; !queued {
+				u.queue[key(session, path)] = since
+				u.changed[key(session, path)] = true
+			}
 		}
 	}
-	if len(u.queue) > 0 {
-		slog.Info("fleetd: files of an earlier run wait to be sent", "files", len(u.queue), "since", time.Unix(oldest, 0))
+	if u.flush() {
+		if err := os.Remove(name); err != nil {
+			slog.Warn("fleetd: removing the JSON queue of unsent files failed", "err", err)
+		}
 	}
+}
+
+// flush writes the rows that changed to the database, and is whether it has them all. What a failed write
+// leaves goes with the next one.
+func (u *Uploader) flush() bool {
+	if u.store == nil {
+		clear(u.changed)
+		return false
+	}
+	if len(u.changed) == 0 {
+		return true
+	}
+	err := u.store.write(u.changed, u.queue, u.copies)
+	if damaged(err) && u.remake(err) {
+		err = u.store.write(u.changed, u.queue, u.copies)
+	}
+	if !u.wroteStore(err) {
+		return false
+	}
+	clear(u.changed)
+	return true
+}
+
+// wroteStore is whether err is nil. It logs the first failure of those in a row.
+func (u *Uploader) wroteStore(err error) bool {
+	if err != nil && !u.storeFailed {
+		slog.Warn("fleetd: writing the queue of unsent files failed", "err", err)
+	}
+	u.storeFailed = err != nil
+	return err == nil
+}
+
+// remake moves the damaged database aside and makes a new one, which has none of the queue's rows yet:
+// flush writes them. The copies are lost. It is whether that worked; if not, the queue is in memory only.
+func (u *Uploader) remake(why error) bool {
+	u.Close()
+	err := aside(u.o.QueueFile)
+	if err == nil {
+		u.store, err = openStore(u.o.QueueFile)
+	}
+	u.copies, u.copied = map[string]discover.File{}, 0
+	for k := range u.queue {
+		u.changed[k] = true
+	}
+	slog.Warn("fleetd: the queue of unsent files is damaged; it is moved aside and the scans fill a new one",
+		"aside", u.o.QueueFile+".damaged", "damage", why, "err", err)
+	return err == nil
+}
+
+// Close closes the queue's database.
+func (u *Uploader) Close() {
+	if u.store != nil {
+		if err := u.store.close(); err != nil {
+			slog.Warn("fleetd: closing the queue of unsent files failed", "err", err)
+		}
+		u.store = nil
+	}
+}
+
+// unqueue takes k off the queue, with its copy. The caller flushes.
+func (u *Uploader) unqueue(k string) {
+	if _, queued := u.queue[k]; queued {
+		delete(u.queue, k)
+		u.changed[k] = true
+	}
+	u.dropCopy(k)
 }
 
 // queueKey is f's key in the queue: of the session the scan lists it under, not of the one core holds
@@ -76,7 +167,7 @@ func queueKey(f discover.File) string {
 	return key(f.SessionID, f.Path)
 }
 
-// enqueue brings the queue up to files, a scan's, and writes it when it is due.
+// enqueue brings the queue up to files, a scan's, and writes what changed.
 func (u *Uploader) enqueue(files []discover.File) {
 	if u.o.QueueFile == "" {
 		return
@@ -92,26 +183,22 @@ func (u *Uploader) enqueue(files []discover.File) {
 		switch waits := !u.sentBefore(f) && u.stateOf(f) != Swept; {
 		case waits && !queued:
 			u.queue[k] = u.now().Unix()
-			u.queueDirty = true
-		case !waits && queued:
-			delete(u.queue, k)
-			u.queueDirty = true
+			u.changed[k] = true
+		case !waits:
+			u.unqueue(k)
 		}
 	}
 	gone := 0
 	for k, since := range u.queue {
 		if !here[k] && u.fullAt.Unix() > since {
-			delete(u.queue, k)
-			u.queueDirty = true
+			u.unqueue(k)
 			gone++
 		}
 	}
 	if gone > 0 {
 		slog.Warn("fleetd: files were gone from this machine before they were sent", "files", gone)
 	}
-	if u.now().Sub(u.queueSaved) >= queueSaveEvery+time.Duration(len(u.queue))*queueSavePer {
-		u.saveQueue()
-	}
+	u.flush()
 }
 
 // sentBefore is inCore, and before core's states are read, whether the last run kept f as all in core
@@ -132,31 +219,6 @@ func (u *Uploader) sentBefore(f discover.File) bool {
 		}
 	}
 	return same(f.SessionID) || u.inCore(f)
-}
-
-// saveQueue writes the queue to Options.QueueFile when it changed.
-func (u *Uploader) saveQueue() {
-	if u.o.QueueFile == "" || !u.queueDirty {
-		return
-	}
-	out := queueFile{Sessions: map[string]map[string]int64{}}
-	for k, since := range u.queue {
-		session := sessionOf(k)
-		if out.Sessions[session] == nil {
-			out.Sessions[session] = map[string]int64{}
-		}
-		out.Sessions[session][k[len(session)+1:]] = since
-	}
-	b, err := json.Marshal(out)
-	if err == nil {
-		err = statefile.Write(u.o.QueueFile, b)
-	}
-	u.queueSaved = u.now() // a failed write waits as long as a good one
-	if err != nil {
-		slog.Warn("fleetd: writing the queue of unsent files failed", "err", err)
-		return
-	}
-	u.queueDirty = false
 }
 
 // resume sends, once a run and before core's states are read whole (load), which takes minutes on a

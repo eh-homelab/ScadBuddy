@@ -19,7 +19,8 @@
 // it, goes before them once a scan can answer for it, for a turn of its own, and then shares the live
 // files' turn (asked.go, #11410). After a pass core hears which sessions still have files that it does
 // not hold (unsent.go, #11588). The files that core does not hold wait in a queue on disk, and go
-// first after a restart (queue.go, #11763).
+// first after a restart (queue.go, #11763), with copies of the small tmp files while core is down
+// (copy.go, #11769).
 // Uploads are off by default: Run asks core's setting before its first pass, and again while it is off
 // (setting.go).
 package upload
@@ -114,9 +115,15 @@ type Options struct {
 	// DoneFile is where the files that are all in core are kept across a restart, by their
 	// stat and core's state of them then; "" keeps them in memory only.
 	DoneFile string
-	// QueueFile is where the files that core does not hold yet are kept across a restart (queue.go);
-	// "" keeps no queue.
+	// QueueFile is the SQLite database where the files that core does not hold yet are kept across a
+	// restart (queue.go); "" keeps no queue.
 	QueueFile string
+	// CopyRoot is the scan's tmp root (discover.Options.TmpRoot), whose files have copies in the queue
+	// while core cannot take them (copy.go); "" keeps none.
+	CopyRoot string
+	// CopyMax and CopyTotal are the most bytes of one copy and of all (DefaultCopyMax and
+	// DefaultCopyTotal when 0).
+	CopyMax, CopyTotal int64
 	// Settings reads core's fleet settings, whose SessionFilesUpload turns uploads on (setting.go). Nil
 	// takes it as on.
 	Settings func(context.Context) (registry.Settings, error)
@@ -214,14 +221,20 @@ type Uploader struct {
 	lastSave time.Time
 	// saved is Options.DoneFile as the last run left it, until core's states are read (seed).
 	saved map[string]doneEntry
-	// queue is Options.QueueFile's files (queue.go), as last written at queueSaved but for queueDirty;
-	// opened is when this run read it, and resumed whether resume had its turn.
-	queue               map[string]int64
-	queueDirty, resumed bool
-	queueSaved, opened  time.Time
+	// queue is the queued files (queue.go), and copies those with a copy, copied bytes together
+	// (copy.go), as store has them but for the keys in changed. A nil store keeps them in memory only.
+	// storeFailed and copiesFull are whether that was logged; opened is when this run read the queue,
+	// and resumed whether resume had its turn.
+	store                            *store
+	queue                            map[string]int64
+	copies                           map[string]discover.File
+	copied                           int64
+	changed                          map[string]bool
+	storeFailed, copiesFull, resumed bool
+	opened                           time.Time
 	// on is whether core takes uploads; else its setting is asked at settingAt, and offFor is the logged
-	// reason (setting.go).
-	on        bool
+	// reason (setting.go). down is whether that is because core did not answer.
+	on, down  bool
 	settingAt time.Time
 	offFor    string
 	now       func() time.Time
@@ -242,6 +255,12 @@ func New(api API, machine string, o Options) *Uploader {
 	}
 	if o.LiveFilesTurn <= 0 {
 		o.LiveFilesTurn = DefaultLiveFilesTurn
+	}
+	if o.CopyMax <= 0 {
+		o.CopyMax = DefaultCopyMax
+	}
+	if o.CopyTotal <= 0 {
+		o.CopyTotal = DefaultCopyTotal
 	}
 	u := &Uploader{api: api, machine: machine, o: o, states: map[string]coreState{}, stale: map[string]bool{},
 		done: map[string]stamp{}, unknown: map[string]time.Time{}, refused: map[string]time.Time{},
@@ -310,7 +329,7 @@ func ReadSettings(ctx context.Context, read func(context.Context) (registry.Sett
 // is closed. While core takes no uploads (allowed) it only queues each scan's files. A failed pass
 // waits, from 5 s up to 5 minutes.
 func (u *Uploader) Run(ctx context.Context, scans <-chan discover.Result) {
-	defer u.saveQueue()
+	defer u.flush()
 	defer u.save()
 	u.next = func() (discover.Result, bool) {
 		select {
@@ -336,28 +355,37 @@ func (u *Uploader) Run(ctx context.Context, scans <-chan discover.Result) {
 				}
 			}
 		}
-		u.fullAt, u.unsendable = scan.FullAt, scan.Unsendable
+		files := u.scanned(scan)
 		if !u.on {
-			u.enqueue(scan.Files) // before core is asked, which can take minutes
+			u.enqueue(files) // before core is asked, which can take minutes
 			if !u.allowed(ctx) {
+				if u.down {
+					u.keepCopies(files)
+				}
 				continue
 			}
 		}
-		err := u.Pass(ctx, scan.Files)
+		err := u.Pass(ctx, files)
 		if u.dirty && u.now().Sub(u.lastSave) >= saveEvery {
 			u.save()
 		}
 		switch {
 		case errors.Is(err, ErrUploadsOff):
 			u.off("core refuses them (409 uploads-off)", nil)
+			u.down = false
+			u.dropCopies()
 		case err != nil && ctx.Err() == nil:
 			pause = min(max(2*pause, 5*time.Second), 5*time.Minute)
 			slog.Warn("fleetd: an upload pass failed; trying again", "after", pause, "err", err)
-			if u.sleep(ctx, pause) != nil {
+			u.keepCopies(files)
+			if u.rest(ctx, pause) != nil {
 				return
 			}
 		default:
 			pause = 0
+			if u.overload > 0 {
+				u.keepCopies(files)
+			}
 		}
 	}
 }
@@ -536,8 +564,7 @@ func (u *Uploader) newer(ctx context.Context) error {
 		return nil
 	}
 	start := u.now()
-	u.fullAt, u.unsendable = scan.FullAt, scan.Unsendable
-	u.list(scan.Files)
+	u.list(u.scanned(scan))
 	u.prune(u.files)
 	var first []discover.File
 	for _, f := range u.files {
@@ -619,6 +646,10 @@ func (u *Uploader) one(ctx context.Context, f discover.File) error {
 		u.refusedLive[k] = st
 	case refused(err):
 		u.refused[k] = u.now()
+	}
+	if refused(err) {
+		u.dropCopy(k)
+		u.flush()
 	}
 	if err != nil && !errors.Is(err, errAgain) {
 		slog.Warn("fleetd: uploading a session file failed", "session", f.SessionID, "path", f.Path, "err", err)
@@ -762,10 +793,8 @@ func (u *Uploader) prune(files []discover.File) {
 
 // markDone keeps that all of the file of k was in core at st, and takes it off the queue.
 func (u *Uploader) markDone(k string, st stamp) {
-	if _, queued := u.queue[k]; queued {
-		delete(u.queue, k)
-		u.queueDirty = true
-	}
+	u.unqueue(k)
+	u.flush()
 	if d, ok := u.done[k]; !ok || d != st {
 		u.done[k] = st
 		u.dirty = true
@@ -898,7 +927,7 @@ func stampOf(st os.FileInfo) stamp {
 
 // open is the file and its stat, unless all of it is in core since it last changed. It is
 // opened with discover.Open, which follows no symlink under the file's root, and a file that
-// is gone, became a symlink or is no longer regular since the scan is skipped.
+// is gone, became a symlink or is no longer regular since the scan is skipped, with no stat.
 func (u *Uploader) open(f discover.File) (*os.File, stamp, bool, error) {
 	h, err := discover.Open(f)
 	if err != nil {
@@ -1019,19 +1048,30 @@ func lastNewline(b []byte) int {
 }
 
 func (u *Uploader) file(ctx context.Context, f discover.File) (stamp, error) {
+	k := key(f.SessionID, f.Path)
 	h, st, ok, err := u.open(f)
-	if !ok || err != nil {
-		return st, err
-	}
-	defer h.Close()
-	if st.size == 0 || st.size > discover.DefaultFileMax {
-		return st, nil
-	}
-	body, err := readAt(h, 0, st.size)
 	if err != nil {
 		return st, err
 	}
-	k := key(f.SessionID, f.Path)
+	var body []byte
+	if ok {
+		defer h.Close()
+		if st.size == 0 || st.size > discover.DefaultFileMax {
+			u.dropCopy(k) // it is not what the file is
+			u.flush()
+			return st, nil
+		}
+		if body, err = readAt(h, 0, st.size); err != nil {
+			return st, err
+		}
+	} else {
+		if st != (stamp{}) {
+			return st, nil // unchanged since core took or refused it
+		}
+		if body, st, ok = u.fromCopy(f); !ok {
+			return st, nil
+		}
+	}
 	raw := sha256.Sum256(body)
 	digest := hex.EncodeToString(raw[:])
 	if s, known := u.states[k]; known && s.hasSHA && s.sha == raw {
