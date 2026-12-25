@@ -277,6 +277,11 @@ board() {
     field="$(jq -c --arg n "$1" '[.[] | select(.name == $n)] | first // empty' <<<"$fields")"
     if [[ -z "$field" ]]; then echo "::error::The board has no field $1."; return 1; fi
     value="$(choose "$field" "$2" "$today")"
+    if [[ -z "$value" && "$(jq -r .dataType <<<"$field")" == ITERATION ]]; then
+      # No sprint covers today, or none is planned yet. The agent cannot know that.
+      echo "The board has no $2 sprint, so $1 stays empty."
+      return 0
+    fi
     if [[ -z "$value" ]]; then echo "::error::The board has no \"$2\" for $1."; return 1; fi
     # shellcheck disable=SC2016 # GraphQL variables.
     jq -n --arg p "$project" --arg i "$item" --arg f "$(jq -r .id <<<"$field")" --argjson v "$value" \
