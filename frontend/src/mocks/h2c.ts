@@ -1,4 +1,5 @@
 import type {
+  FileSettings,
   FilamentOptions,
   NozzleChoice,
   NozzlePlan,
@@ -17,6 +18,25 @@ import type {
  */
 export const H2C_FILE = 2182
 export const H2C_FILENAME = 'Mistletoe ornament.3mf'
+
+/**
+ * #11654 — what this file's author changed, as the check answers it: made for an H2C with
+ * 0.4 mm nozzles, so only its G-code is left out.
+ */
+export const MOCK_FILE_SETTINGS: FileSettings = {
+  applied: true,
+  printer_model: 'Bambu Lab H2C',
+  nozzle: '0.4',
+  process_name: '0.12mm High Quality @BBL H2C',
+  process: { enable_support: '1', outer_wall_speed: '60', sparse_infill_density: '25%', wall_loops: '4' },
+  per_part: ['outer_wall_speed', 'sparse_infill_density', 'wall_loops'],
+  filaments: { '1': { nozzle_temperature: '225' } },
+  left_out: [
+    { scope: 'filament', slot: 1, key: 'filament_start_gcode', value: '; their purge', reason: 'gcode' },
+    { scope: 'printer', slot: null, key: 'machine_start_gcode', value: 'G28', reason: 'gcode' },
+  ],
+  parts: { '2': { settings: { top_shell_layers: '7' }, mixed: ['ironing_type'] } },
+}
 
 const GREEN = '#3F8E43'
 const BLACK = '#1A1A1A'

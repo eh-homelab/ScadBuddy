@@ -20,6 +20,8 @@ type PrintCheck struct {
 	filament_process_values []SlotProcessValuesable
 	// The filament_values_unknown property
 	filament_values_unknown *bool
+	// The file_settings property
+	file_settings FileSettingsable
 	// The mesh_repair property
 	mesh_repair RepairReportable
 	// The mesh_repair_pending property
@@ -46,6 +48,8 @@ type PrintCheck struct {
 	slot_inexact PrintCheck_slot_inexactable
 	// The slot_part_settings property
 	slot_part_settings i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable
+	// The start_errors property
+	start_errors []string
 	// The start_refusal property
 	start_refusal PrintCheck_PrintCheck_start_refusalable
 	// The unknown_trays property
@@ -517,6 +521,16 @@ func (m *PrintCheck) GetFieldDeserializers() map[string]func(i878a80d2330e89d268
 		}
 		return nil
 	}
+	res["file_settings"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetObjectValue(CreateFileSettingsFromDiscriminatorValue)
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetFileSettings(val.(FileSettingsable))
+		}
+		return nil
+	}
 	res["mesh_repair"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
 		val, err := n.GetObjectValue(CreateRepairReportFromDiscriminatorValue)
 		if err != nil {
@@ -653,6 +667,22 @@ func (m *PrintCheck) GetFieldDeserializers() map[string]func(i878a80d2330e89d268
 		}
 		return nil
 	}
+	res["start_errors"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetCollectionOfPrimitiveValues("string")
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			res := make([]string, len(val))
+			for i, v := range val {
+				if v != nil {
+					res[i] = *(v.(*string))
+				}
+			}
+			m.SetStartErrors(res)
+		}
+		return nil
+	}
 	res["start_refusal"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
 		val, err := n.GetObjectValue(CreatePrintCheck_PrintCheck_start_refusalFromDiscriminatorValue)
 		if err != nil {
@@ -714,6 +744,12 @@ func (m *PrintCheck) GetFilamentProcessValues() []SlotProcessValuesable {
 // returns a *bool when successful
 func (m *PrintCheck) GetFilamentValuesUnknown() *bool {
 	return m.filament_values_unknown
+}
+
+// GetFileSettings gets the file_settings property value. The file_settings property
+// returns a FileSettingsable when successful
+func (m *PrintCheck) GetFileSettings() FileSettingsable {
+	return m.file_settings
 }
 
 // GetMeshRepair gets the mesh_repair property value. The mesh_repair property
@@ -794,6 +830,12 @@ func (m *PrintCheck) GetSlotPartSettings() i878a80d2330e89d26896388a3f487eef27b0
 	return m.slot_part_settings
 }
 
+// GetStartErrors gets the start_errors property value. The start_errors property
+// returns a []string when successful
+func (m *PrintCheck) GetStartErrors() []string {
+	return m.start_errors
+}
+
 // GetStartRefusal gets the start_refusal property value. The start_refusal property
 // returns a PrintCheck_PrintCheck_start_refusalable when successful
 func (m *PrintCheck) GetStartRefusal() PrintCheck_PrintCheck_start_refusalable {
@@ -840,6 +882,12 @@ func (m *PrintCheck) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e6c
 	}
 	{
 		err := writer.WriteBoolValue("filament_values_unknown", m.GetFilamentValuesUnknown())
+		if err != nil {
+			return err
+		}
+	}
+	{
+		err := writer.WriteObjectValue("file_settings", m.GetFileSettings())
 		if err != nil {
 			return err
 		}
@@ -922,6 +970,12 @@ func (m *PrintCheck) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e6c
 			return err
 		}
 	}
+	if m.GetStartErrors() != nil {
+		err := writer.WriteCollectionOfStringValues("start_errors", m.GetStartErrors())
+		if err != nil {
+			return err
+		}
+	}
 	{
 		err := writer.WriteObjectValue("start_refusal", m.GetStartRefusal())
 		if err != nil {
@@ -984,6 +1038,11 @@ func (m *PrintCheck) SetFilamentProcessValues(value []SlotProcessValuesable) {
 // SetFilamentValuesUnknown sets the filament_values_unknown property value. The filament_values_unknown property
 func (m *PrintCheck) SetFilamentValuesUnknown(value *bool) {
 	m.filament_values_unknown = value
+}
+
+// SetFileSettings sets the file_settings property value. The file_settings property
+func (m *PrintCheck) SetFileSettings(value FileSettingsable) {
+	m.file_settings = value
 }
 
 // SetMeshRepair sets the mesh_repair property value. The mesh_repair property
@@ -1051,6 +1110,11 @@ func (m *PrintCheck) SetSlotPartSettings(value i878a80d2330e89d26896388a3f487eef
 	m.slot_part_settings = value
 }
 
+// SetStartErrors sets the start_errors property value. The start_errors property
+func (m *PrintCheck) SetStartErrors(value []string) {
+	m.start_errors = value
+}
+
 // SetStartRefusal sets the start_refusal property value. The start_refusal property
 func (m *PrintCheck) SetStartRefusal(value PrintCheck_PrintCheck_start_refusalable) {
 	m.start_refusal = value
@@ -1073,6 +1137,7 @@ type PrintCheckable interface {
 	GetFilamentPrintWide() i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable
 	GetFilamentProcessValues() []SlotProcessValuesable
 	GetFilamentValuesUnknown() *bool
+	GetFileSettings() FileSettingsable
 	GetMeshRepair() RepairReportable
 	GetMeshRepairPending() *bool
 	GetMeshRepairRunningS() PrintCheck_PrintCheck_mesh_repair_running_sable
@@ -1086,6 +1151,7 @@ type PrintCheckable interface {
 	GetRack() RackPickViewable
 	GetSlotInexact() PrintCheck_slot_inexactable
 	GetSlotPartSettings() i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable
+	GetStartErrors() []string
 	GetStartRefusal() PrintCheck_PrintCheck_start_refusalable
 	GetUnknownTrays() []UnknownSpoolRefable
 	GetWarnings() []FilamentWarningable
@@ -1093,6 +1159,7 @@ type PrintCheckable interface {
 	SetFilamentPrintWide(value i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable)
 	SetFilamentProcessValues(value []SlotProcessValuesable)
 	SetFilamentValuesUnknown(value *bool)
+	SetFileSettings(value FileSettingsable)
 	SetMeshRepair(value RepairReportable)
 	SetMeshRepairPending(value *bool)
 	SetMeshRepairRunningS(value PrintCheck_PrintCheck_mesh_repair_running_sable)
@@ -1106,6 +1173,7 @@ type PrintCheckable interface {
 	SetRack(value RackPickViewable)
 	SetSlotInexact(value PrintCheck_slot_inexactable)
 	SetSlotPartSettings(value i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable)
+	SetStartErrors(value []string)
 	SetStartRefusal(value PrintCheck_PrintCheck_start_refusalable)
 	SetUnknownTrays(value []UnknownSpoolRefable)
 	SetWarnings(value []FilamentWarningable)

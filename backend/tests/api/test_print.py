@@ -57,6 +57,8 @@ NO_DIALOG_CHOICES: dict[str, object] = {
     "filament_process_values": None,
     # #10166: "Repair the mesh", nothing remembered, which reads as off.
     "repair_mesh": None,
+    # #11654: nor whether the file's own settings are used.
+    "file_settings": None,
 }
 
 

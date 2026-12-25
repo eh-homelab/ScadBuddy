@@ -528,6 +528,14 @@ func TestAPersonListsTheEndedSessionsOfTheirMachines(t *testing.T) {
 	expect(t, row["name"], "n-"+newer[:4])
 	expect(t, row["cwd"], "/home/elan/repos/ScadBuddy")
 	expect(t, row["archived_at"], nil)
+	// #11662: how many of each kind there are, past the page too, for the machine and the words.
+	counts := func(query string, open, archived float64) {
+		t.Helper()
+		got := f.do("GET", base+query, "", cookie(f.cookie)).body["counts"].(map[string]any)
+		expect(t, got["open"], open)
+		expect(t, got["archived"], archived)
+	}
+	counts("?limit=1", 2, 0)
 
 	// An archived one moves to the archived list, and back.
 	archive := func(value string) {
@@ -537,6 +545,10 @@ func TestAPersonListsTheEndedSessionsOfTheirMachines(t *testing.T) {
 	archive("true")
 	expect(t, strings.Join(list("", f.cookie), " "), newer)
 	expect(t, strings.Join(list("?archived=true", f.cookie), " "), older)
+	counts("", 1, 1)
+	counts("?archived=true", 1, 1)
+	counts("?q="+newer, 1, 0)
+	counts("?machine_id=6"+machineID[1:], 0, 0)
 	got = f.do("GET", base+"?archived=true", "", cookie(f.cookie))
 	row = got.body["sessions"].([]any)[0].(map[string]any)
 	expect(t, row["summary"], "the older one")
@@ -666,6 +678,44 @@ func (f *filesAPI) commitAsync(path, upload string) (int, error) {
 	defer res.Body.Close()
 	_, _ = io.ReadAll(res.Body)
 	return res.StatusCode, nil
+}
+
+// A commit that stored a transcript's chunk and ended before it recorded it leaves an object no chunk
+// names. The transcript grows, and its next chunk at that offset replaces the object. An object that a
+// chunk names is never replaced.
+func TestAChunkReplacesTheObjectALostCommitLeft(t *testing.T) {
+	f := newFilesAPI(t)
+	first, lost, grown := []byte("{\"n\":1}\n"), []byte("{\"n\":2}\n"), []byte("{\"n\":2}\n{\"n\":3}\n")
+	at := int64(len(first))
+	expect(t, f.upload("transcript.jsonl", 0, 0, first, "").status, 200)
+	expect(t, f.upload("transcript.jsonl", 0, at, lost, "").status, 200)
+	name := fleet.ChunkName(f.session, "transcript.jsonl", 0, at)
+	lose := func() {
+		f.sql(`DELETE FROM fleet_session_file_chunks WHERE blob_key = $1`, name)
+		f.sql(`UPDATE fleet_session_files SET uploaded_bytes = $1 WHERE session_id = $2`, at, f.session)
+	}
+	lose()
+	got := f.upload("transcript.jsonl", 0, at, grown, "")
+	expect(t, got.status, 200)
+	expect(t, got.body["uploaded_bytes"], float64(at)+float64(len(grown)))
+	object, _ := f.object(name)
+	expect(t, object, string(grown))
+	expect(t, f.text(`SELECT sha256 FROM store_blobs WHERE key = $1`, name), sum(grown))
+	expect(t, f.text(`SELECT sha256 FROM fleet_session_file_chunks WHERE blob_key = $1`, name), sum(grown))
+	expect(t, f.read("content", "?path=transcript.jsonl", cookie(f.cookie)).raw, string(first)+string(grown))
+
+	// Another file's chunk names the object: it stays as it is.
+	lose()
+	f.sql(`INSERT INTO fleet_session_files (session_id, machine_id, path, kind, media_type)
+		VALUES ($1, $2, 'subagents/agent-x.jsonl', 'transcript', 'application/x-ndjson')`, f.session, machineID)
+	f.sql(`INSERT INTO fleet_session_file_chunks (file_id, generation, byte_offset, size, sha256, blob_key)
+		SELECT id, 0, 0, $2, $3, $4 FROM fleet_session_files WHERE session_id = $1 AND path = 'subagents/agent-x.jsonl'`,
+		f.session, len(grown), sum(grown), name)
+	got = f.upload("transcript.jsonl", 0, at, []byte("{\"n\":4}\n"), "")
+	expect(t, got.status, 409)
+	expect(t, got.body["reason"], blobstore.ObjectMismatch)
+	object, _ = f.object(name)
+	expect(t, object, string(grown))
 }
 
 // Two commits of other bytes to one path (#8753) end as one of them: the object, its

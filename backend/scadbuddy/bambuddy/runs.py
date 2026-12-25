@@ -190,7 +190,8 @@ def run_key(output_id: str, request: PrintRunRequest) -> str:
     ``filament_profiles``, ``supports`` (#1899), ``prime_tower`` (#3628), ``plate_ids``
     (#3652), ``folder_id`` (#3651), ``printer`` (#3823), ``path`` (#5352), ``part_settings``
     (#5571), ``process_overrides`` (#2998), ``filament_settings`` (#9179),
-    ``filament_process_values`` (#9992), ``repair_mesh`` (#10166) and ``choices_for``
+    ``filament_process_values`` (#9992), ``repair_mesh`` (#10166),
+    ``file_settings`` (#11654) and ``choices_for``
     (#10312, which is the subject's own key or the request is refused) are part of it
     when sent; without them the key is what it was before the fields existed.
     ``printer`` counts only without ``printer_id``, which decides when both are sent
@@ -213,6 +214,7 @@ def run_key(output_id: str, request: PrintRunRequest) -> str:
         "filament_settings",
         "filament_process_values",
         "repair_mesh",
+        "file_settings",
         "choices_for",
     )
     exclude = {name for name in optional if getattr(request, name) is None}

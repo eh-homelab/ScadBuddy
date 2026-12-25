@@ -68,6 +68,8 @@ function describeChoices(choices: ModelPrintChoices, printerName: (id: number | 
   if (choices.filament_process_values === false) parts.push('no filament process values')
   // #10166 — off is the default, so only "on" is worth naming.
   if (choices.repair_mesh === true) parts.push('mesh repair')
+  // #11654 — on is the default, so only "off" is worth naming.
+  if (choices.file_settings === false) parts.push("without the file's settings")
   return parts.join(' · ') || 'Choices remembered'
 }
 

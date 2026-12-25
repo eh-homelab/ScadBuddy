@@ -600,7 +600,9 @@ class _Reader:
         self._spend(paint_digits=sum(map(len, codes)))
         if id(codes) not in self.painted_states:
             try:
-                found = {state for code in codes if code for state in states(code)}
+                # Each distinct code once: a painting repeats few codes over many faces
+                # (68 over 1,852,034 of one file, #11650).
+                found = {state for code in dict.fromkeys(codes) if code for state in states(code)}
             except PaintCodeError as error:
                 raise UnreadableObjectsError(
                     f"object {name}'s painting cannot be read: {error}"

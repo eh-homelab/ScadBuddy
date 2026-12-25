@@ -1339,9 +1339,11 @@ def test_a_part_of_whole_pieces_has_no_loose_pieces() -> None:
 
 
 def _glb_bounds(payload: bytes, plate: int) -> np.ndarray:
-    from scadbuddy.bambuddy.library_view import plate_glb
+    from scadbuddy.render.objects3mf import read_plate_parts
+    from scadbuddy.render.view_child import glb_of
 
-    scene = trimesh.load(io.BytesIO(plate_glb(payload, plate)), file_type="glb")
+    glb = glb_of(read_plate_parts(payload, plate))
+    scene = trimesh.load(io.BytesIO(glb), file_type="glb")
     return np.asarray(scene.bounds)
 
 
@@ -1367,8 +1369,8 @@ def test_the_placed_offset_takes_the_analysis_to_the_plate_preview(
 
 
 def test_a_library_plate_is_measured_where_the_file_places_it() -> None:
-    from scadbuddy.bambuddy.library_view import plate_analysis
     from scadbuddy.render.objects3mf import read_plate_parts
+    from scadbuddy.render.view_child import plate_analysis
     from tests.support.plate_document_fixtures import arrange_output
 
     payload = arrange_output()

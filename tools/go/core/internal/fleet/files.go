@@ -194,8 +194,8 @@ func (f *Files) Writes() []crud.Route {
 	}
 }
 
-// Public are the read routes (class fleet.transcripts), and the archive mark, the refresh, the
-// ended sessions and the grants (class person).
+// Public are the read routes (class fleet.transcripts), a session's chat among them, and the archive
+// mark, the refresh, the ended sessions, fleet chat's channels (person_chat.go) and the grants (class person).
 func (f *Files) Public() []auth.Public {
 	read := func(pattern string, h http.Handler) auth.Public {
 		path := strings.TrimPrefix(pattern, "GET ")
@@ -213,6 +213,11 @@ func (f *Files) Public() []auth.Public {
 		read("GET /api/v1/fleet/sessions/{session_id}/events", crud.Serve(f.events, 0)),
 		read("GET /api/v1/fleet/sessions/{session_id}/touches", crud.Serve(f.touches, 0)),
 		read("GET /api/v1/fleet/sessions/{session_id}/touches/edits", crud.Serve(f.edits, 0)),
+		read("GET /api/v1/fleet/sessions/{session_id}/chats", crud.Serve(f.sessionChats, 0)),
+		read("GET /api/v1/fleet/sessions/{session_id}/chat", crud.Serve(f.sessionChat, 0)),
+		person("GET", "/api/v1/fleet/chat/channels", f.chatChannels),
+		person("GET", "/api/v1/fleet/chat/members", f.chatMembers),
+		person("GET", "/api/v1/fleet/chat/messages", f.chatMessages),
 		person("PUT", "/api/v1/fleet/machines/{machine_id}/sessions/{session_id}/archived", f.archive),
 		person("POST", "/api/v1/fleet/machines/{machine_id}/sessions/{session_id}/refresh", f.refresh),
 		person("GET", "/api/v1/fleet/ended-sessions", f.ended),
@@ -621,6 +626,9 @@ func (f *Files) commit(r *http.Request, p crud.Params) (any, error) {
 	}
 	name := ChunkName(g.session, g.path, generation, offset)
 	committed, err := f.Blobs.CommitNamed(ctx, g.uploader(), blobstore.FleetKinds, upload, name, false)
+	if blobstore.Reason(err) == blobstore.ObjectMismatch {
+		return f.replaceLost(ctx, g, generation, offset, upload, name)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -648,21 +656,9 @@ func (f *Files) commit(r *http.Request, p crud.Params) (any, error) {
 		if err := next(s, generation, offset); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO fleet_session_file_chunks (file_id, generation, byte_offset, size,
-				sha256, blob_key) VALUES ($1, $2, $3, $4, $5, $6)`,
-			s.ID, generation, offset, committed.Size, committed.SHA256, committed.Key); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `UPDATE fleet_session_files SET machine_id = $2, generation = $3,
-			uploaded_bytes = $4, updated_at = now() WHERE id = $1`,
-			s.ID, g.machineID, generation, offset+committed.Size); err != nil {
-			return err
-		}
-		out = s
-		out.Generation, out.UploadedBytes = generation, offset+committed.Size
-		out.LastChunk = &chunkRef{Offset: offset, Size: committed.Size, SHA256: committed.SHA256}
-		added = true
-		return nil
+		out, err = recordChunk(ctx, tx, g, s, generation, offset, committed)
+		added = err == nil
+		return err
 	})
 	if err != nil {
 		return nil, err
@@ -670,6 +666,67 @@ func (f *Files) commit(r *http.Request, p crud.Params) (any, error) {
 	if added {
 		f.afterCommit(ctx, g.session, g.path, committed.Key, out.Generation, out.UploadedBytes)
 	}
+	return out, nil
+}
+
+// recordChunk writes the chunk that committed stored as the file's last one, and answers the file's
+// state. tx holds s's row.
+func recordChunk(ctx context.Context, tx pgx.Tx, g target, s fileState, generation, offset int64,
+	committed blobstore.Committed) (fileState, error) {
+	if _, err := tx.Exec(ctx, `INSERT INTO fleet_session_file_chunks (file_id, generation, byte_offset, size,
+			sha256, blob_key) VALUES ($1, $2, $3, $4, $5, $6)`,
+		s.ID, generation, offset, committed.Size, committed.SHA256, committed.Key); err != nil {
+		return fileState{}, err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE fleet_session_files SET machine_id = $2, generation = $3,
+		uploaded_bytes = $4, updated_at = now() WHERE id = $1`,
+		s.ID, g.machineID, generation, offset+committed.Size); err != nil {
+		return fileState{}, err
+	}
+	s.Generation, s.UploadedBytes = generation, offset+committed.Size
+	s.LastChunk = &chunkRef{Offset: offset, Size: committed.Size, SHA256: committed.SHA256}
+	return s, nil
+}
+
+// replaceLost commits a transcript's chunk over an object that a lost commit left at its key: one
+// that stored its bytes and ended before it recorded the chunk (the client hung up, core stopped).
+// The transcript has grown since, so its next chunk there is other bytes, and without this each
+// try is a 409 store_object_mismatch for good. The object is replaced only while no chunk names it.
+// The file's row is held from that look until the chunk is recorded, as commitFile holds it, so no
+// other commit records the old bytes in between.
+func (f *Files) replaceLost(ctx context.Context, g target, generation, offset int64, upload, name string) (any, error) {
+	var out fileState
+	var key string
+	err := f.holdingRow(ctx, g, transcriptMediaType, func(tx pgx.Tx, s fileState) error {
+		c, err := chunkAt(ctx, tx, s.ID, generation, offset)
+		if err != nil {
+			return err
+		}
+		if c != nil {
+			return chunkDiffers() // recorded since: the client reads the state again
+		}
+		if err := next(s, generation, offset); err != nil {
+			return err
+		}
+		var named bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM fleet_session_file_chunks WHERE blob_key = $1)`,
+			name).Scan(&named); err != nil {
+			return err
+		}
+		committed, err := f.Blobs.CommitNamed(ctx, g.uploader(), blobstore.FleetKinds, upload, name, !named)
+		if err != nil {
+			return err
+		}
+		slog.InfoContext(ctx, "a transcript chunk replaced the object that a lost commit left at its key",
+			"session", g.session, "generation", generation, "offset", offset)
+		key = committed.Key
+		out, err = recordChunk(ctx, tx, g, s, generation, offset, committed)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	f.afterCommit(ctx, g.session, g.path, key, out.Generation, out.UploadedBytes)
 	return out, nil
 }
 
@@ -720,29 +777,9 @@ const (
 // the update fails after the overwrite, the row keeps the old SHA-256, so the next begin of
 // the new bytes is not answered recorded, and the upload runs again.
 func (f *Files) commitFile(ctx context.Context, g target, upload string) (any, error) {
-	wait := time.NewTimer(FileCommitWait)
-	defer wait.Stop()
-	select {
-	case FileCommitSlots <- struct{}{}:
-		defer func() { <-FileCommitSlots }()
-	case <-wait.C:
-		return nil, fileBusy(fileSlotBusy)
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
 	var out fileState
-	err := pgx.BeginFunc(ctx, f.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "SELECT set_config('lock_timeout', $1, true)", fileInsertLockTimeout); err != nil {
-			return err
-		}
-		// A row made here takes the upload's media type below, in this transaction.
-		s, err := g.fileNowait(ctx, tx, "application/octet-stream")
-		if err != nil {
-			return err
-		}
-		if s.Kind != g.kind {
-			return wrongKind()
-		}
+	// A row made here takes the upload's media type below, in this transaction.
+	err := f.holdingRow(ctx, g, "application/octet-stream", func(tx pgx.Tx, s fileState) error {
 		committed, err := f.Blobs.CommitNamed(ctx, g.uploader(), blobstore.FleetKinds, upload,
 			FileName(g.session, g.path), true)
 		if err != nil {
@@ -762,15 +799,45 @@ func (f *Files) commitFile(ctx context.Context, g target, upload string) (any, e
 		out, err = pgx.CollectExactlyOneRow(rows, scanState)
 		return err
 	})
-	var pg *pgconn.PgError
-	if errors.As(err, &pg) && pg.Code == "55P03" {
-		return nil, fileBusy(fileLockBusy)
-	}
 	if err != nil {
 		return nil, err
 	}
 	f.afterCommit(ctx, g.session, g.path, "", out.Generation, out.UploadedBytes)
 	return out, nil
+}
+
+// holdingRow runs do in a transaction that holds the file's row FOR UPDATE, in one of
+// FileCommitSlots. A slot not free within FileCommitWait, a row another commit holds and a lock
+// waited for past fileInsertLockTimeout are each a 409 file-busy.
+func (f *Files) holdingRow(ctx context.Context, g target, mediaType string, do func(tx pgx.Tx, s fileState) error) error {
+	wait := time.NewTimer(FileCommitWait)
+	defer wait.Stop()
+	select {
+	case FileCommitSlots <- struct{}{}:
+		defer func() { <-FileCommitSlots }()
+	case <-wait.C:
+		return fileBusy(fileSlotBusy)
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	err := pgx.BeginFunc(ctx, f.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SELECT set_config('lock_timeout', $1, true)", fileInsertLockTimeout); err != nil {
+			return err
+		}
+		s, err := g.fileNowait(ctx, tx, mediaType)
+		if err != nil {
+			return err
+		}
+		if s.Kind != g.kind {
+			return wrongKind()
+		}
+		return do(tx, s)
+	})
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) && pg.Code == "55P03" {
+		return fileBusy(fileLockBusy)
+	}
+	return err
 }
 
 // --- The reads ---------------------------------------------------------------------------
@@ -1259,7 +1326,8 @@ type endedSession struct {
 // others, the most recently seen first. `machine_id` keeps one machine's (#11414). `q` keeps the ones
 // whose id, name, summary, repository, directory, branch or machine holds every word of it, in both
 // lists unless `archived` names one (#11597). `unsent` counts the archived ones whose files are
-// still not all sent (unsentPushes), whichever list is read.
+// still not all sent (unsentPushes), whichever list is read, and `counts` how many of each kind the
+// machine and the words leave.
 func (f *Files) ended(r *http.Request) (any, error) {
 	principal, err := person(r.Context())
 	if err != nil {
@@ -1289,16 +1357,9 @@ func (f *Files) ended(r *http.Request) (any, error) {
 	both := len(words) > 0 && !query.Has("archived")
 	rows, err := f.Pool.Query(r.Context(), `SELECT h.session_id::text, h.machine_id, m.hostname, h.name, o.summary,
 			h.cwd, h.git_branch, h.entrypoint, h.last_seen, h.archived_at
-		FROM fleet_session_hosts h
-		JOIN fleet_session_owners o ON o.session_id = h.session_id
-		JOIN fleet_machines m ON m.id = h.machine_id
-		JOIN personal_access_tokens k ON k.id = m.token_id
-		WHERE NOT h.live AND k.principal = $1 AND ($5 OR (h.archived_at IS NOT NULL) = $2)
-			AND ($3::text = '' OR h.machine_id = $3)
-			AND NOT EXISTS (SELECT 1 FROM unnest($6::text[]) word WHERE position(word IN lower(concat_ws(E'\n',
-				h.session_id, h.name, o.summary, h.git_remote, h.cwd, h.git_branch, m.hostname))) = 0)
-		ORDER BY CASE WHEN $5 THEN h.last_seen ELSE h.archived_at END DESC NULLS LAST, h.last_seen DESC, h.session_id, h.machine_id
-		LIMIT $4`, principal, archived, machineID, limit+1, both, words)
+		`+endedFrom+` AND ($6 OR (h.archived_at IS NOT NULL) = $4)
+		ORDER BY CASE WHEN $6 THEN h.last_seen ELSE h.archived_at END DESC NULLS LAST, h.last_seen DESC, h.session_id, h.machine_id
+		LIMIT $5`, principal, machineID, words, archived, limit+1, both)
 	if err != nil {
 		return nil, err
 	}
@@ -1341,7 +1402,31 @@ func (f *Files) ended(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"sessions": list, "more": more, "unsent": unsent}, nil
+	counts, err := f.endedCounts(r.Context(), principal, machineID, words)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"sessions": list, "more": more, "unsent": unsent, "counts": counts}, nil
+}
+
+// endedFrom is the ended sessions on the machines of the person $1: on machine $2 alone unless it is
+// empty, and only the ones that hold every word of $3.
+const endedFrom = `FROM fleet_session_hosts h
+		JOIN fleet_session_owners o ON o.session_id = h.session_id
+		JOIN fleet_machines m ON m.id = h.machine_id
+		JOIN personal_access_tokens k ON k.id = m.token_id
+		WHERE NOT h.live AND k.principal = $1
+			AND ($2::text = '' OR h.machine_id = $2)
+			AND NOT EXISTS (SELECT 1 FROM unnest($3::text[]) word WHERE position(word IN lower(concat_ws(E'\n',
+				h.session_id, h.name, o.summary, h.git_remote, h.cwd, h.git_branch, m.hostname))) = 0)`
+
+// endedCounts is how many ended sessions the machine and the words leave, archived or not, for the
+// Fleet page's filters (#11662).
+func (f *Files) endedCounts(ctx context.Context, principal, machineID string, words []string) (map[string]int64, error) {
+	var open, archived int64
+	err := f.Pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE h.archived_at IS NULL), count(h.archived_at) `+endedFrom,
+		principal, machineID, words).Scan(&open, &archived)
+	return map[string]int64{"open": open, "archived": archived}, err
 }
 
 // archiveOwn is archive for the machine's own fleetd (`fleetd archive` and `fleetd unarchive`,

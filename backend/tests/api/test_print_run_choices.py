@@ -2564,6 +2564,7 @@ def test_the_check_gives_the_runs_choice_refusal_word_for_word(
     assert check.json() == {
         "errors": [run.json()["detail"]],
         "start_refusal": None,
+        "start_errors": [],
         "unknown_trays": [],
         "warnings": [],
         "rack": None,
@@ -2580,6 +2581,7 @@ def test_the_check_gives_the_runs_choice_refusal_word_for_word(
         "mesh_repair_running_s": None,
         "prime_tower_pending": False,
         "filament_process_values": None,
+        "file_settings": None,
         "filament_print_wide": None,
         "filament_values_unknown": False,
     }

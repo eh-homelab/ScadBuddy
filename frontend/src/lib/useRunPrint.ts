@@ -71,6 +71,17 @@ interface RunInput {
    * stays.
    */
   repairMesh?: boolean | null
+  /**
+   * #11654 — the "Use the file's settings" switch: sent as `false` only when off, and
+   * remembered as `false` only when off. `null` when this print has none to use (an output,
+   * a sliced file): nothing is sent, and what is remembered stays.
+   */
+  fileSettings?: boolean | null
+  /**
+   * #11654 — the process the dialog opened on because the file was saved with it, still as
+   * it opened: it is remembered as no choice, so the file opens on it again.
+   */
+  fileProcess?: string | null
   /** `null` leaves the quantity to the remembered options (#124). */
   copies: number | null
   /**
@@ -138,6 +149,7 @@ export function printRunBody({
   forceColourMatch = true,
   filamentProcessValues = null,
   repairMesh = null,
+  fileSettings = null,
   printChoices,
   copies,
   plate,
@@ -164,6 +176,8 @@ export function printRunBody({
   filamentProcessValues?: boolean | null
   /** #10166 — sent as `repair_mesh: true` only when `true`. */
   repairMesh?: boolean | null
+  /** #11654 — sent as `file_settings: false` only when `false`. */
+  fileSettings?: boolean | null
   printChoices: NonNullable<ReturnType<typeof printChoicesOf>>
   copies: number | null
   plate: PlateChoice
@@ -192,6 +206,7 @@ export function printRunBody({
     ...sliceOverrides(printSequence, supports, filamentProfiles, primeTower, partSettings, processOverrides, filamentSettings),
     ...(filamentProcessValues === false ? { filament_process_values: false } : {}),
     ...(repairMesh === true ? { repair_mesh: true } : {}),
+    ...(fileSettings === false ? { file_settings: false } : {}),
     rack_position: rackPosition,
     rack_algorithm: rackAlgorithm,
   }
@@ -215,6 +230,8 @@ export function useRunPrint({
   forceColourMatch = true,
   filamentProcessValues = null,
   repairMesh = null,
+  fileSettings = null,
+  fileProcess = null,
   copies,
   projectId,
   folderId = null,
@@ -276,6 +293,7 @@ export function useRunPrint({
     plan,
     forceColourMatch,
     filamentProcessValues,
+    fileSettings,
     overrides,
     printerId,
     platesKey,
@@ -324,6 +342,8 @@ export function useRunPrint({
     const valuesOn = (filamentProcessValues ?? last?.filament_process_values) !== false
     // #10166: nothing remembered reads as off, so only "on" is written.
     const repairOn = (repairMesh ?? last?.repair_mesh) === true
+    // #11654: nothing remembered reads as on, so only "off" is written.
+    const fileOn = (fileSettings ?? last?.file_settings) !== false
     const next = {
       printer_id: printerId,
       // #5167 — the server keeps the registry printer only; with none named it keeps the
@@ -332,7 +352,7 @@ export function useRunPrint({
       filament_plan: planChanged ? plan : [],
       nozzles,
       tier,
-      process_name: processName,
+      process_name: processName === fileProcess ? null : processName,
       print_sequence: printSequence,
       force_colour_match: forceColourMatch,
     }
@@ -354,7 +374,8 @@ export function useRunPrint({
       sameOverrides(remembered, last?.process_overrides) &&
       sameFilamentSettings(filamentSettings, last?.filament_settings) &&
       valuesOn === (last?.filament_process_values !== false) &&
-      repairOn === (last?.repair_mesh === true)
+      repairOn === (last?.repair_mesh === true) &&
+      fileOn === (last?.file_settings !== false)
     )
       return null
     if (!source) return null
@@ -366,6 +387,7 @@ export function useRunPrint({
       filament_settings: filamentSettings,
       ...(valuesOn ? {} : { filament_process_values: false }),
       ...(repairOn ? { repair_mesh: true } : {}),
+      ...(fileOn ? {} : { file_settings: false }),
     }
   }
 
@@ -399,6 +421,7 @@ export function useRunPrint({
           forceColourMatch,
           filamentProcessValues,
           repairMesh,
+          fileSettings,
           printChoices,
           copies,
           plate,

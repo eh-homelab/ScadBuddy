@@ -9,9 +9,11 @@ export interface Playback {
   /** Where the video ends, in seconds: 0 until it is known. A live playlist's moves on. */
   end: number
   speed: number
+  /** Whether the file has sound, and it is off. Null for a file with none, or none heard yet. */
+  muted: boolean | null
 }
 
-const NOTHING: Playback = { playing: false, waiting: false, at: 0, end: 0, speed: 1 }
+const NOTHING: Playback = { playing: false, waiting: false, at: 0, end: 0, speed: 1, muted: null }
 
 /** Every event after which what {@link read} answers may be another. */
 const EVENTS = [
@@ -27,6 +29,7 @@ const EVENTS = [
   'loadedmetadata',
   'progress',
   'ratechange',
+  'volumechange',
   'emptied',
 ] as const
 
@@ -37,6 +40,19 @@ function endOf(video: HTMLVideoElement): number {
   return seekable.length > 0 ? seekable.end(seekable.length - 1) : 0
 }
 
+/**
+ * No browser has one standard answer: Firefox says it, Safari lists the tracks, and Chromium
+ * counts what it has decoded, so there it is known once the video has played a moment.
+ */
+function hasSound(video: HTMLVideoElement): boolean {
+  const known = video as HTMLVideoElement & {
+    mozHasAudio?: boolean
+    webkitAudioDecodedByteCount?: number
+    audioTracks?: { length: number }
+  }
+  return known.mozHasAudio === true || (known.webkitAudioDecodedByteCount ?? 0) > 0 || (known.audioTracks?.length ?? 0) > 0
+}
+
 function read(video: HTMLVideoElement): Playback {
   return {
     playing: !video.paused && !video.ended,
@@ -44,6 +60,7 @@ function read(video: HTMLVideoElement): Playback {
     at: video.currentTime,
     end: endOf(video),
     speed: video.playbackRate,
+    muted: hasSound(video) ? video.muted : null,
   }
 }
 
@@ -59,7 +76,7 @@ export function usePlayback(video: HTMLVideoElement | null): Playback {
       for (const event of EVENTS) video.removeEventListener(event, update)
     }
   }, [video])
-  return now
+  return video ? now : NOTHING
 }
 
 /** Plays, from the start again at the end, or pauses. A play the browser refuses stays paused. */
@@ -72,6 +89,10 @@ export function togglePlay(video: HTMLVideoElement): void {
 export function seek(video: HTMLVideoElement, to: number): void {
   // An end not known yet holds nothing back: the browser keeps the place for when it is.
   video.currentTime = Math.min(endOf(video) || Infinity, Math.max(0, to))
+}
+
+export function toggleMute(video: HTMLVideoElement): void {
+  video.muted = !video.muted
 }
 
 export function setSpeed(video: HTMLVideoElement, speed: number): void {

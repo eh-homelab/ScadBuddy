@@ -8,6 +8,7 @@ import { isOld, uploadsState } from '../api/fleetUploads'
 import { ArchiveControl } from '../components/fleet/ArchiveControl'
 import { PushNote } from '../components/fleet/PushNote'
 import { RefreshControl } from '../components/fleet/RefreshControl'
+import { SessionChat } from '../components/fleet/chat/SessionChat'
 import { SessionContext } from '../components/fleet/session/SessionContext'
 import { SessionFiles } from '../components/fleet/session/SessionFiles'
 import { SessionMessages } from '../components/fleet/session/SessionMessages'
@@ -33,6 +34,7 @@ const TABS = [
   { value: 'messages', label: 'Messages' },
   { value: 'touched', label: 'Touched' },
   { value: 'files', label: 'Files' },
+  { value: 'chat', label: 'Chat' },
   { value: 'context', label: 'Context' },
   { value: 'terminal', label: 'Terminal' },
 ] as const
@@ -43,7 +45,8 @@ const isTab = (value: string | null): value is Tab => TABS.some((t) => t.value =
 
 /**
  * #9414 — one fleet session at `/fleet/sessions/:id`: its messages (paged, and read on as new
- * transcript chunks come), what it touched with each edited file's changes, its files, and its
+ * transcript chunks come), what it touched with each edited file's changes, its files, the chats it is in
+ * (`SessionChat`, #11664), and its
  * context (each machine's directory, login and that login's rotations, from the touches read, with
  * "Type" and "Start Remote Control" where the person may send), and its tmux pane (#9904, live
  * since #11247), read only while that tab is open. The shown tab is the address's `?tab=`
@@ -112,14 +115,17 @@ export function FleetSessionPage() {
         </header>
 
         <Tabs value={tab} onValueChange={(value) => setTab(value as Tab)}>
-          <TabsList aria-label="Session views">
-            {TABS.map((t) => (
-              <TabsTrigger key={t.value} value={t.value}>
-                {t.label}
-              </TabsTrigger>
-            ))}
-          </TabsList>
-          {/* Kept mounted while hidden, so the pages read with "Show more" and the open subagents stay. */}
+          {/* The tabs (`TABS`) are wider than a phone: the row scrolls, not the page. */}
+          <div className="-mx-4 -my-1 overflow-x-auto px-4 py-1 [scrollbar-width:none]">
+            <TabsList aria-label="Session views">
+              {TABS.map((t) => (
+                <TabsTrigger key={t.value} value={t.value}>
+                  {t.label}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+          </div>
+          {/* Kept mounted while hidden, so the pages read with "Show older messages" and the open subagents stay. */}
           <TabsContent value="messages" forceMount hidden={tab !== 'messages'} className="pt-4">
             <SessionMessages key={id} sessionId={id} signal={signal} />
           </TabsContent>
@@ -148,6 +154,9 @@ export function FleetSessionPage() {
                 Reading the session’s files
               </p>
             )}
+          </TabsContent>
+          <TabsContent value="chat" className="pt-4">
+            <SessionChat key={id} sessionId={id} />
           </TabsContent>
           <TabsContent value="context" className="flex flex-col gap-6 pt-4">
             {touches.error ? (
@@ -244,7 +253,7 @@ function HostLine({
         )}
       </div>
       {pushing ? (
-        <PushNote push={host.push} hostname={host.hostname} className="basis-full" />
+        <PushNote push={host.push} hostname={host.hostname} live={host.live} className="basis-full" />
       ) : (
         <UploadsNote uploads={host.uploads} hostname={host.hostname} endedAt={endedAt(host)} className="basis-full" />
       )}

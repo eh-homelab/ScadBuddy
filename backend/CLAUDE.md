@@ -2,6 +2,7 @@
 
 These notes cover `backend/`; paths are repo-relative; the root CLAUDE.md has the repo-wide rules (migrations, CI, PR conventions, OpenSCAD facts).
 
+- Events: a table that a migration adds is listed in `tests/core/event_coverage.py`, under the event kind that announces it or the reason it needs none; `tests/core/test_event_library.py` fails until it is. Raise one with the trigger function `scadbuddy_row_event` and a `row_event` entry in the feature's `event_kinds.py` (docs/superpowers/specs/2026-12-24-event-library-design.md, "Add an event").
 - Migrations: see root "Migrations (#491)". Generated API files: see root "Generated API files".
 - Real `openscad` only in the image, and the verified OpenSCAD facts: root "Verified OpenSCAD facts".
 - The frontend side of orders and activity: frontend/CLAUDE.md. The agent's side (tools): agent/CLAUDE.md.
@@ -377,8 +378,9 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   Arrange packs for that keep-out when its `prime_tower` asks for no sparse layers, and the
   send keeps it, with the rod band (`TowerFootprint.rod_gap`), when the slice compacts the
   tower (`send.Target.no_sparse_layers`, from `prime_tower.no_sparse_asked`: the print's
-  choice and process overrides over the template's, never the file's own value, which the
-  slice's process preset replaces). The print dialog's own choice is judged before the
+  choice and process overrides over the source's `print_settings` (a template's, or the
+  settings a library file's author changed, `bambuddy/file_settings.py`, #11654); a value the
+  file merely states, unchanged by its author, the slice's process preset replaces). The print dialog's own choice is judged before the
   slice (#6758, `bambuddy/tower_check.py`, `print_run.check_tower`, the check's
   `PrintCheck.prime_tower`): the file laid out as the send lays it out, its towers judged by
   the tower the request chooses (`prime_tower`, `process_overrides`, the template's
@@ -1395,7 +1397,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   its type, `add_for_empty_on`, called by `ledger.record` in the emptying write's transaction,
   once per type while an item is `pending`; the stored-only setting
   `filament_shopping_auto_add_empty`, on by default; plan Decisions 18-30. The undo of an
-  archive takes its pending item off again (`remove_for_undo_on`, #11547).
+  archive takes its pending item off again (`remove_for_undo_on`, #11547), unless the spool
+  is still empty after it.
   `metrics/purchasing` shows the filament items' series only. The agent's tools are `agent/src/tools/purchasing.ts` (an invoice edit is
   a PATCH then a PUT, not atomic).
   The invoice import (#6267, plan `docs/superpowers/plans/2026-11-18-filament-invoice-import.md`):
@@ -1561,7 +1564,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   The same worker serves `camera_export` (#10490, `export.py`): the MP4 download, a remux
   with ffmpeg (`-c copy`) of the segments into `<prefix>/camera-exports/`, sealed with its
   own associated data (`presign_seal.py` `EXPORT`). `camera/event_kinds.py` makes
-  `print.recording.ended` and `print.video.produced` trigger kinds, and
+  `print.recording.started`, `print.recording.ended` and `print.video.produced` trigger kinds, and
   `camera/builtin_flows.py` is the built-in flow `print-video` (#10489), registered by
   `printers/component.py` while `camera_builtin_flows` is on.
   Timelapses (#7331, `docs/features/printer-cameras.md` "Timelapses"): the same worker serves

@@ -7,6 +7,7 @@ the print routes' tests do. Nothing here posts to Bambuddy: the analyzers only r
 from __future__ import annotations
 
 import asyncio
+import json
 import threading
 import zipfile
 from pathlib import Path
@@ -40,9 +41,10 @@ from scadbuddy.core.paths import DataPaths
 from scadbuddy.core.problems import ApiError
 from scadbuddy.library.outputs import OutputMeta, OutputStore
 from scadbuddy.render import repair
-from scadbuddy.render.bambu3mf import write_bambu_3mf
+from scadbuddy.render.bambu3mf import PROJECT_SETTINGS_NAME, write_bambu_3mf
 from scadbuddy.render.schema import CustomizerSchema, Parameter, ParamValue
 from scadbuddy.render.split import ColourPart
+from tests.analyzers.conftest import tee
 from tests.api.conftest import set_fake_env, wait_for_job
 from tests.api.test_events import Recorded
 from tests.api.test_print_run_choices import declare_print_settings
@@ -962,6 +964,34 @@ def _speck_library_file(tmp_path: Path) -> None:
     respx.get(f"{API}/library/files/89/plates").mock(
         return_value=httpx.Response(200, json={"file_id": 89, "plates": []})
     )
+
+
+@respx.mock
+def test_a_library_files_own_supports_end_its_support_findings(
+    client: TestClient, tmp_path: Path
+) -> None:
+    """The print takes the supports the file's author turned on (#11654), so no finding
+    says that supports are off; with the file's settings off, it does."""
+    configure(client)
+    bambuddy_routes()
+    plain, path = tmp_path / "plain.3mf", tmp_path / "tee.3mf"
+    write_bambu_3mf([ColourPart(1, "Color 1", "#FFFFFF", tee())], plain, thumbnails=None)
+    author = {
+        "enable_support": "1",
+        "different_settings_to_system": ["enable_support", "", ""],
+        "filament_type": ["PLA"],
+    }
+    with zipfile.ZipFile(plain) as old, zipfile.ZipFile(path, "w") as new:
+        for name in old.namelist():
+            content = old.read(name)
+            if name == PROJECT_SETTINGS_NAME:
+                content = json.dumps({**json.loads(content), **author}).encode()
+            new.writestr(name, content)
+    library_routes(89, path.read_bytes())
+
+    assert "SB1003" not in _ids(_run_library(client, 89))
+    presets_alone = _run_library(client, 89, request={"file_settings": False})
+    assert "SB1003" in _ids(presets_alone)
 
 
 @respx.mock

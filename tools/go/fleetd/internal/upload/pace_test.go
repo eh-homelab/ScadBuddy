@@ -704,3 +704,40 @@ func TestALiveFileInCoreUsesNoTurn(t *testing.T) {
 		t.Fatalf("begins %v, want %v", core.begun, want)
 	}
 }
+
+// After a restart the live files that core holds are known as sent in the first pass: none waits for
+// another session's upload.
+func TestTheLiveFilesInCoreGoBeforeTheUploads(t *testing.T) {
+	core := newCore()
+	dir := t.TempDir()
+	var held []discover.File
+	for i := range 20 {
+		n := fmt.Sprintf("scratchpad/held%02d.txt", i)
+		held = append(held, of(file(t, dir, n, n, true, 0), sessionB))
+	}
+	if err := newUploader(core).Pass(context.Background(), held); err != nil {
+		t.Fatal(err)
+	}
+	core.begun = nil
+	u := newUploader(core)
+	clocked(u, core)
+	core.slow = time.Second
+	u.o.LiveFilesTurn = 4 * time.Second // two uploads
+	var files []discover.File
+	for i := range 5 {
+		n := fmt.Sprintf("scratchpad/new%d.txt", i)
+		files = append(files, file(t, dir, n, n, true, 0))
+	}
+	files = append(files, held...)
+	if err := u.Pass(context.Background(), files); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range held {
+		if !u.inCore(f) {
+			t.Fatalf("%s is not known as sent; begins %v", f.Path, core.begun)
+		}
+	}
+	if len(core.begun) != 2 {
+		t.Fatalf("begins %v, want two new files in the turn", core.begun)
+	}
+}

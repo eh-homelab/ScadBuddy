@@ -59,6 +59,11 @@ SPREAD_KEPT: Final = 16
 LOOK_LAYERS: Final = 60
 #: The seconds before each new try of a read that failed (#11656).
 READ_RETRY_S: tuple[float, ...] = (1, 5, 15)
+#: The longest one ffmpeg read of the bucket may take: ffmpeg has no limit of its own, and a
+#: connection that stalled held the make until its heartbeat timeout. With the longest wait of
+#: `READ_RETRY_S` and the SDK's throttle of the heartbeats (60 s) it stays below core's
+#: `timelapseBeat`.
+READ_LIMIT_S: float = 30
 
 logger = logging.getLogger(__name__)
 
@@ -315,7 +320,8 @@ _FROM_BUCKET: Final = ("-protocol_whitelist", "file,http,https,tcp,tls")
 
 
 async def run_ffmpeg(argv: list[str], what: str) -> bytes:
-    """Run ffmpeg; its stdout. Raises `ExportFailedError` naming only ``what`` and the exit."""
+    """Run ffmpeg for at most `READ_LIMIT_S`; its stdout. Raises `ExportFailedError` naming only
+    ``what`` and the exit, or the limit."""
     try:
         process = await asyncio.create_subprocess_exec(
             *argv,
@@ -326,7 +332,10 @@ async def run_ffmpeg(argv: list[str], what: str) -> bytes:
     except OSError as error:
         raise ExportFailedError(f"ffmpeg did not start: {type(error).__name__}") from None
     try:
-        out, _ = await process.communicate()
+        async with asyncio.timeout(READ_LIMIT_S):
+            out, _ = await process.communicate()
+    except TimeoutError:
+        raise ExportFailedError(f"ffmpeg took more than {READ_LIMIT_S} s on {what}") from None
     finally:
         if process.returncode is None:
             process.kill()
@@ -336,14 +345,16 @@ async def run_ffmpeg(argv: list[str], what: str) -> bytes:
     return out
 
 
-async def read_bucket(argv: Callable[[], list[str]], what: str) -> bytes:
+async def read_bucket(argv: Callable[[], list[str]], what: str, beat: Callable[[], None]) -> bytes:
     """`run_ffmpeg` of a read from the bucket, tried again after each of `READ_RETRY_S`: a long
-    print takes thousands of reads. ``argv`` is asked for at each try, so its URL is fresh."""
+    print takes thousands of reads. ``argv`` is asked for at each try, so its URL is fresh, and
+    ``beat`` is called after each failed one."""
     for wait in READ_RETRY_S:
         try:
             return await run_ffmpeg(argv(), what)
         except ExportFailedError as failure:
             logger.info("%s; trying again in %s s", failure, wait)
+            beat()
             await asyncio.sleep(wait)
     return await run_ffmpeg(argv(), what)
 
@@ -363,7 +374,10 @@ async def build_timelapse(
     to the disk: each frame goes from its read's stdout to the encoder's stdin."""
 
     async def decode(segment: Segment) -> Frames:
-        raw = await read_bucket(lambda: decode_argv(ffmpeg, url_of(segment)), "a segment's decode")
+        raw = await read_bucket(
+            lambda: decode_argv(ffmpeg, url_of(segment)), "a segment's decode", beat
+        )
+        beat()
         size = THUMB_W * THUMB_H
         count = len(raw) // size
         return np.frombuffer(raw[: count * size], dtype=np.uint8).reshape(count, THUMB_H, THUMB_W)
@@ -385,7 +399,7 @@ async def build_timelapse(
 
     async def read_frame(pick: Pick) -> bytes:
         return await read_bucket(
-            lambda: frame_argv(ffmpeg, url_of(pick.segment), pick.frame), "a frame's read"
+            lambda: frame_argv(ffmpeg, url_of(pick.segment), pick.frame), "a frame's read", beat
         )
 
     async def feed() -> None:

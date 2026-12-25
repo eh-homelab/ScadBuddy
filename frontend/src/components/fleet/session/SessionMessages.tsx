@@ -6,44 +6,71 @@ import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { cn } from '@/lib/utils'
 import { lineDiff, threadOf, type ThreadItem } from './sessionView'
+import { useStayAtEnd } from '../useStayAtEnd'
 import { useTranscript } from './useTranscript'
 
 /**
  * #9414 — the session's messages: what the person and the assistant wrote, and each tool call
  * as one line with its result folded under it. An agent call's subagent transcript opens under
  * its call. Everything is rendered as text.
+ *
+ * They open at the newest, in a pane that stays there while new ones come in, unless the person scrolled up (#11673). A subagent's
+ * have no pane of their own.
  */
 export function SessionMessages({ sessionId, path, signal, nested = false }: { sessionId: string; path?: string; signal: number; nested?: boolean }) {
-  const transcript = useTranscript(sessionId, path, signal)
-  const items = threadOf(transcript.events)
-  return (
-    <div className="flex flex-col gap-4">
-      {transcript.error && (
+  const { events, earlier, error, busy, readOlder } = useTranscript(sessionId, path, signal)
+  const { scroller, content, onScroll } = useStayAtEnd(events)
+  const items = keyed(threadOf(events))
+  const list = (
+    <div ref={content} className="flex flex-col gap-4">
+      {earlier && (
+        <Button type="button" variant="outline" size="sm" className="self-center" onClick={readOlder} disabled={busy} aria-busy={busy}>
+          {busy && <Spinner />}
+          Show older messages
+        </Button>
+      )}
+      {error && (
         <p role="alert" className="text-warn">
-          Could not read the messages: {transcript.error.message}
+          Could not read the messages: {error.message}
         </p>
       )}
-      {items.length === 0 && !transcript.busy && !transcript.error && <p className="text-muted-foreground">No messages are stored for this session yet.</p>}
+      {items.length === 0 && !busy && !error && <p className="text-muted-foreground">No messages are stored for this session yet.</p>}
       <ol aria-label={nested ? 'Subagent messages' : 'Messages'} className="flex flex-col gap-3">
-        {items.map((item, index) => (
-          <li key={`${item.event.cursor}-${index}`}>
+        {items.map(({ key, item }) => (
+          <li key={key}>
             <MessageItem item={item} sessionId={sessionId} signal={signal} />
           </li>
         ))}
       </ol>
-      {transcript.more && items.length > 0 && (
-        <Button type="button" variant="outline" size="sm" className="self-start" onClick={transcript.readMore} disabled={transcript.busy} aria-busy={transcript.busy}>
-          {transcript.busy && <Spinner />}
-          Show more
-        </Button>
-      )}
-      {transcript.busy && items.length === 0 && (
+      {busy && items.length === 0 && (
         <span role="status" className="flex items-center gap-2 text-muted-foreground">
           <Spinner /> Reading the messages
         </span>
       )}
     </div>
   )
+  if (nested) return list
+  return (
+    <div
+      ref={scroller}
+      onScroll={onScroll}
+      role="region"
+      aria-label="The session’s messages"
+      tabIndex={0}
+      className="h-[calc(100dvh-10rem)] min-h-80 overflow-y-auto rounded-sb border border-line p-4 focus-visible:outline-2 phone:p-3"
+    >
+      {list}
+    </div>
+  )
+}
+
+/** Each row with a key that holds as older messages come in before it: its line's cursor, and its place among that line's rows. */
+function keyed(items: readonly ThreadItem[]) {
+  let place = 0
+  return items.map((item, index) => {
+    place = items[index - 1]?.event.cursor === item.event.cursor ? place + 1 : 0
+    return { key: `${item.event.cursor}-${place}`, item }
+  })
 }
 
 function When({ at }: { at: string | null }) {

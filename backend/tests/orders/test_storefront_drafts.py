@@ -511,6 +511,21 @@ def old_draft_recent_visitor(
     return order
 
 
+def test_a_carts_files_say_a_visitor_put_them_there(
+    lifecycle: Lifecycle, idle_draft_with_request: Order, pool: PgPool
+) -> None:
+    """A visitor starts none of the owner's flows (#5282): not when its file is added, nor
+    when the sweep deletes the cart (#11618)."""
+    lifecycle.sweep_drafts(NOW - timedelta(days=30))
+    with pool.connection() as conn:
+        conn.execute("SELECT scadbuddy_relay_events(1000)")
+        rows = conn.execute(
+            "SELECT payload FROM events WHERE kind = 'attachment.changed' ORDER BY seq"
+        ).fetchall()
+    said = [(r["payload"]["action"], r["payload"].get("visitor")) for r in rows]
+    assert said == [("created", True), ("deleted", True)]
+
+
 def test_the_sweep_deletes_an_idle_draft_its_attachments_and_their_holds(
     lifecycle: Lifecycle, idle_draft_with_request: Order, pool: PgPool
 ) -> None:

@@ -202,7 +202,7 @@ func (c *Client) BeginUpload(ctx context.Context, machineID, sessionID string, b
 // CommitUpload records an upload whose bytes were PUT.
 func (c *Client) CommitUpload(ctx context.Context, machineID, sessionID string, b Commit) (FileState, error) {
 	var out FileState
-	err := c.call(ctx, http.MethodPost, sessionFiles(machineID, sessionID)+"/commits", b, &out)
+	err := c.callWith(ctx, c.blobs, http.MethodPost, sessionFiles(machineID, sessionID)+"/commits", b, &out)
 	return out, err
 }
 
@@ -235,6 +235,11 @@ func (c *Client) PutBytes(ctx context.Context, up Upload, body []byte) error {
 
 // call sends body as JSON to core's route with the token and decodes a 2xx answer into out.
 func (c *Client) call(ctx context.Context, method, route string, body, out any) error {
+	return c.callWith(ctx, c.http, method, route, body, out)
+}
+
+// callWith is call over client, whose timeout bounds it.
+func (c *Client) callWith(ctx context.Context, client *http.Client, method, route string, body, out any) error {
 	token, err := c.token()
 	if err != nil {
 		return err
@@ -256,7 +261,7 @@ func (c *Client) call(ctx context.Context, method, route string, body, out any) 
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Authorization", "Bearer "+token)
-	res, err := c.http.Do(req)
+	res, err := client.Do(req)
 	if err != nil {
 		return err
 	}

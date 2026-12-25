@@ -2,7 +2,8 @@
 (`agent_changes/hub.py`, `api/crud_agent_changes.py`, `crud_fleet.py`, `crud_camera.py`) and
 the realtime socket (`api/realtime.py`) send for each payload, and the typed events' fields.
 Go core's copy of both readers (`tools/go/core/internal/bus`) runs the same file
-(`tests/fixtures/event-stream-vectors.json`), so the two stay byte-compatible.
+(`tests/fixtures/event-stream-vectors.json`), so the two stay byte-compatible. The file also
+holds the event library's kinds (`core/event_library.py`), which Go checks its own against.
 
 Each case's outputs are what this build computes. To write them again after a deliberate
 change, run this file with ``UPDATE_EVENT_STREAM_VECTORS=1`` and
@@ -27,6 +28,7 @@ from scadbuddy.api.crud_agent_changes import keep_agent
 from scadbuddy.api.crud_camera import keep_camera
 from scadbuddy.api.crud_fleet import keep_fleet
 from scadbuddy.api.realtime import event_frame, topics_of, valid_topic
+from scadbuddy.core.event_library import library
 from scadbuddy.core.events import PG_CHANNEL, Event, decode_event, encode_event
 
 FILE = Path(__file__).resolve().parent / "fixtures" / "event-stream-vectors.json"
@@ -138,6 +140,7 @@ def _stored(payload: str) -> str | None:
 def _update(doc: dict[str, Any]) -> None:
     doc["kinds"] = kinds()
     doc["notify_only"] = notify_only()
+    doc["library"] = sorted(entry["kind"] for entry in library())
     for case in doc["changes"]:
         if case.get("channel", PG_CHANNEL) == PG_CHANNEL:
             case["stored"] = _stored(case["payload"])

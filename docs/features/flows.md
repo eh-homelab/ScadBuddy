@@ -552,8 +552,12 @@ Design: [event kind registry](../superpowers/specs/2026-12-14-event-kind-registr
 An event trigger names a kind. Each feature registers its kinds as `EVENT_KINDS` in its own
 `event_kinds.py`: `backend/scadbuddy/flow_triggers/event_kinds.py` for `render.finished`,
 `model.changed`, `print.finished`, `print.failed`, `order.changed`, `order_item.changed`,
-`print.blocked` and `print.unblocked`, and `backend/scadbuddy/filament/event_kinds.py` for
-`spool.changed`, `spool_type.changed` and `price_settings.changed`. The registry
+`print.blocked` and `print.unblocked`, `backend/scadbuddy/filament/event_kinds.py` for
+`spool.changed`, `spool_type.changed` and `price_settings.changed`, and
+`backend/scadbuddy/orders/event_kinds.py` for `customer.changed` and `order.event`. The event library
+(`backend/scadbuddy/core/event_library.py`,
+[spec](../superpowers/specs/2026-12-24-event-library-design.md)) lists every kind on the bus,
+those that no flow starts on too, with its area and what it means. The registry
 (`backend/scadbuddy/core/event_kinds.py`: `EventKindSpec`, `event_kinds()`, `SUBJECT_KINDS`,
 `catalog()`) holds, for each kind, its label, its facts model, the subjects a trigger may
 narrow to, the facts `match` may name with their values, and the facts a trigger must match
@@ -568,6 +572,12 @@ the registry before it listens, so the API stops at start.
   (gitignored). The trigger editor (`frontend/src/components/flows/Triggers.tsx`) and the
   descriptions of the agent's trigger tools (`agent/src/tools/flowTriggers.ts`) read it, so
   a kind a feature registers needs no edit there.
+- The event library is beside it, as `EventTiming["x-sb-event-library"]`, and in `frontend` as
+  `src/api/eventLibrary.json` (gitignored). Workflows' Events tab (`/workflows/events`,
+  `frontend/src/components/flows/EventLibrary.tsx`, #11614) lists it by area, with a search.
+  Start a flow on an event asks for the flow, then opens that flow's page with a new trigger
+  set to the event (`?on=<kind>`). An event that starts no flow says so, or names the kind to
+  use instead.
 - A kind with a facts model is an opaque bus event: `flow_triggers/events.py`
   `trigger_event` strips the envelope keys, validates the rest as the facts, and keys the
   fire `event:<event id>`. A payload that does not read fires nothing. A kind with
@@ -588,6 +598,99 @@ with its tools.
   fires only triggers with no subject.
 - `price_settings.changed` (fact `name`; no subject): `match` may name `name`, one of
   `filament/event_kinds.py` `PRICE_SETTING_NAMES`.
+
+**Row events (#11613).** `customer.changed` (facts `customer_id`, `action`, `changed`; subject
+`customer`), the purchasing and stock kinds of `backend/scadbuddy/inventory/event_kinds.py` (#11615), and
+the kinds of `print_watch/event_kinds.py` and `printers/event_kinds.py` (#11617) and of
+`print_library/event_kinds.py` and `entities/event_kinds.py` (#11618), and most of
+`auth/event_kinds.py`, `payments/event_kinds.py` and the storefront's (#11619, #11620), are raised by the Postgres trigger function `scadbuddy_row_event` in the writer's
+transaction. `action` is `created`, `updated`, `archived`, `restored` or `deleted`, and `match`
+may name the ones its kind lists (`matchable`). `changed` names an update's columns, or the part
+of the thing that changed (a customer's `contacts`, an offer's `prices`), never a value. A part's
+event names its owner's subjects too, so a trigger narrowed to a supplier fires on a new price.
+A `status` fact holds the status the row just got, and is null when it kept its own. A payload
+with `visitor: true` was written by a storefront visitor's request and fires no trigger.
+
+A relation that ends keeps its row, so `relation.changed` tells of it as an update, and
+`relation.ended` tells of the end alone.
+
+**An order's history (#11615).** `order.event` (facts `order_id`, `event_id`, `event_kind`,
+`item_id`; subjects `order`, `order_item`) is raised for each line of an order's history
+(`order_events`). A trigger must name `event_kind` in `match`, one of
+`backend/scadbuddy/orders/event_kinds.py` `ORDER_HISTORY_STARTS`: a payment, a shipment, a
+message, a quote and so on. A line of a storefront cart that is not submitted fires no trigger.
+
+**Prints and printers (#11617).**
+
+- `print_send.queued`: ScadBuddy put a print in Bambuddy's queue.
+- `print_batch.changed`: a batch, or a file of it. `match` may name `status`: `open` or `queued`.
+- `auto_import.changed` and `lan_import.changed`: a print ScadBuddy did not start was found in
+  Bambuddy or on a printer. `match` may name `state`: `linked`, `inbox` or `dismissed`.
+- `print_import.recorded`: a print was imported onto a model or a library file.
+- `print_attachment.changed`: a print's photo or video.
+- `slice.changed`: ScadBuddy's own slicer. `match` may name `status`. A slice for a storefront
+  price raises none, because a visitor's request starts it.
+- `print.recording.started` and `print.recording.ended`: a printer on the network began or ended
+  a job, whoever started it ([Printer cameras](printer-cameras.md)).
+- `printer_maintenance.changed` and `part_replacement.changed`: a printer's upkeep. An entry
+  imported from Bambuddy's log can be old, so a flow reads `performed_at`.
+- `printer.costs` and `printer.setup`: `changed` names the part: `machine_rate`, `maintenance` or
+  `wear_parts`, and `slot_presets` or `k_profile_notes`.
+
+**Files and links (#11618).**
+
+- `library_file.changed`: a file of ScadBuddy's print library, one event per file, also when
+  many are moved at once. `deleted` is the move to the trash. A copy that a print run made for
+  itself raises none until a person keeps it.
+- `library_folder.changed`, `library_file.linked` and `library_copy.changed`. `match` may name a
+  copy's `status`: `running`, `done` or `failed`.
+- `asset.changed`: an upload for a model's settings. `match` may name `asset_kind`.
+- `attachment.changed` and `link.changed`: a file or a web link kept on an order, an item, a spool
+  or another thing. A file of a storefront cart fires no trigger.
+- `code_scan.recorded`: a scan, without the code or the place. A flow reads the scan by its id.
+- `git_push.changed`: a backup push of a repository landed (`changed` names `pushed_commit`), or
+  began or stopped failing (`error`).
+- `model_part_rule.changed`: the stock parts a model needs. Its subject is a `template`.
+
+**The storefront, payments and sign-ins (#11619, #11620).** These hold ids and names only
+(`backend/tests/auth/test_access_events.py` lists every fact they may carry).
+
+- `listing.published` and `listing.unpublished`, beside `listing.changed`.
+- `storefront_mail.sent` and `storefront_mail.failed` (given up). `match` may name `template`. A
+  sign-in code's mail raises none, because anyone can ask for one.
+- `storefront_account.changed` and `order_link.changed`. One that a customer's own request writes
+  fires no trigger.
+- `payment_provider.changed`: `changed` names `last_webhook_error` when its calls begin or stop
+  failing. `bank_link.changed`: `changed` names `sync_error` or `login_required_at`.
+- `auth.signed_in` (`match`: `session_kind`), `auth.break_glass_code` and `auth.login_changed`
+  (`match`: `step`), `access_token.changed`, `service_caller.suspended`, `device.changed`.
+- `setting.changed`: any setting, by its name, never with its value.
+- `flow_trigger.changed`. `flow_trigger.fired`, how a fire ended, is on the bus alone: were it a
+  trigger kind, a flow could start itself for ever.
+
+**The assistant and the fleet (#11621).** These hold ids and states only: never a prompt, an
+answer, a tool's input, a message or a login.
+
+- `chat.waiting` and `chat.settled`: a chat waits for a person, or its turn ended. `match` may
+  name `status`. A chat's other steps are `session.*` events, which are not kept in the log and
+  start no flow.
+- `approval.changed` (`match`: `decision`, `tier`) and `question.changed` (`match`: `outcome`).
+  A chat that runs as a workflow raises `input_request.made` and `input_request.answered`.
+- `background_task.changed`: a schedule, a wake-up, a monitor or a workflow of a chat.
+- `ai_credential.changed`: a login's `state` (`active`, `cooling_down`, `disabled`) or its machines
+  changed. A refresh of its token raises none.
+- `tool_access.changed`, `ai_setting.changed`, `mcp_token.changed`, `mcp_server.changed`,
+  `plugin_feed.changed`, `notify_channel.changed` and `push_subscription.changed`.
+- `fleet_session.started`, `fleet_session.ended`, `fleet_session.archived` and
+  `fleet_machine.changed`. A heartbeat raises none.
+- `machine_command.changed`: a person started, took over or wrote to a session. `match` may name
+  `command_kind` and `state`. A look at a session's screen raises none.
+- `machine_login.changed`, `login_report.recorded` (`match`: `report_kind`) and
+  `login_rotation.changed`: which login a machine uses, and why it moved.
+- `rotation_target.changed`, `target_rotation.recorded` and `target_run.changed`: the logins that
+  the fleet keeps in repository secrets.
+- `fleet_channel.changed`, `fleet_sender.changed` and `fleet_terminal.changed`. A message in a
+  channel raises none.
 
 **When each kind fires.**
 

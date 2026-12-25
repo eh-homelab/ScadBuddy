@@ -110,6 +110,28 @@ describe('useRunPrint', () => {
     ).not.toHaveProperty('accepted_fixes')
   })
 
+  it("remembers the file's own process as no choice, and its settings only when off (#11654)", async () => {
+    const own = input({ tier: null, processName: '0.12mm High Quality @BBL H2C' })
+    const { result, rerender } = renderHook(
+      ({ off }: { off: boolean }) =>
+        useRunPrint({ ...own, fileProcess: '0.12mm High Quality @BBL H2C', fileSettings: !off }),
+      { initialProps: { off: false } },
+    )
+    await act(() => result.current.run())
+    await waitFor(() => expect(api.putModelChoices).toHaveBeenCalledTimes(1))
+    const first = vi.mocked(api.putModelChoices).mock.calls[0]![1]
+    expect(first).toMatchObject({ tier: null, process_name: null })
+    expect(first).not.toHaveProperty('file_settings')
+    expect(runPrint.mock.calls[0]![1]).toMatchObject({ choices: { process_name: '0.12mm High Quality @BBL H2C' } })
+    expect(runPrint.mock.calls[0]![1]).not.toHaveProperty('file_settings')
+
+    rerender({ off: true })
+    await act(() => result.current.run())
+    await waitFor(() => expect(api.putModelChoices).toHaveBeenCalledTimes(2))
+    expect(vi.mocked(api.putModelChoices).mock.calls[1]![1]).toMatchObject({ file_settings: false })
+    expect(runPrint.mock.calls[1]![1]).toMatchObject({ file_settings: false })
+  })
+
   it("remembers a LAN-only printer's plate by its registry id (#4971)", async () => {
     const { result } = renderHook(() => useRunPrint({ ...input(), printerId: null, registryPrinter: 'lan-row' }))
     await act(() => result.current.run())

@@ -60,6 +60,21 @@ it('reads on when the session’s topic says new bytes came', async () => {
   expect(await within(list).findByText('Done with the page.')).toBeInTheDocument()
 })
 
+it('opens a long transcript at its newest messages and reads back from there (#11673)', async () => {
+  const old = 'Build eh-homelab/ScadBuddy#9414. The key is [redacted].'
+  appendFleetSessionEvents(Array.from({ length: 200 }, (_, n) => ({ kind: 'assistant' as const, at: new Date().toISOString(), text: `Step ${n + 1}.` })))
+  const { user } = open()
+  const list = await messages()
+  await within(list).findByText('Step 200.')
+  expect(within(list).getByText('Step 1.')).toBeInTheDocument()
+  expect(within(list).queryByText(old)).not.toBeInTheDocument()
+
+  await user.click(screen.getByRole('button', { name: 'Show older messages' }))
+  expect(await within(list).findByText(old)).toBeInTheDocument()
+  expect(within(list).getByText('Step 200.')).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Show older messages' })).not.toBeInTheDocument()
+})
+
 it('lists what the session touched, the references it named and where it ran, and shows an edit’s changes', async () => {
   const { user } = open()
   await user.click(await screen.findByRole('tab', { name: 'Touched' }))
@@ -552,7 +567,7 @@ it('refreshes a session’s files from its machine, while it runs and once it en
   await user.click(await screen.findByRole('button', { name }))
   expect(await screen.findByText(`Sending the files still on ${LAPTOP.hostname}`)).toBeInTheDocument()
   answerPush(FLEET_SESSION_ID, 3, 0)
-  expect(await screen.findByText('All 3 files are in ScadBuddy', undefined, { timeout: PUSH_REREAD_MS + 3_000 })).toBeInTheDocument()
+  expect(await screen.findByText('All 3 files are in ScadBuddy; new ones follow', undefined, { timeout: PUSH_REREAD_MS + 3_000 })).toBeInTheDocument()
 
   endFleetSession(endedSession(FLEET_SESSION_ID))
   await user.click(screen.getByRole('button', { name }))

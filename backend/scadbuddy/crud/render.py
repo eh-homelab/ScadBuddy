@@ -164,8 +164,15 @@ class RemoteRenderSettingsSource(StoreSettingsSource):
 
 
 class RemoteJobProjection:
-    def __init__(self, client: CrudSyncClient) -> None:
+    def __init__(
+        self,
+        client: CrudSyncClient,
+        *,
+        accept_timeout: float | None = None,
+        accept_budget: float | None = None,
+    ) -> None:
         self._client = client
+        self._accept_timeout, self._accept_budget = accept_timeout, accept_budget
 
     def close(self) -> None:
         self._client.close()
@@ -211,7 +218,11 @@ class RemoteJobProjection:
         }
         try:
             response = self._send(
-                "POST", "/jobs/accept", json=body, budget=ACCEPT_BUDGET, timeout=ACCEPT_TIMEOUT
+                "POST",
+                "/jobs/accept",
+                json=body,
+                budget=ACCEPT_BUDGET if self._accept_budget is None else self._accept_budget,
+                timeout=ACCEPT_TIMEOUT if self._accept_timeout is None else self._accept_timeout,
             )
         except CrudRefusedError as error:
             if error.status == 409 and error.problem.get("reason") == QUEUE_FULL:

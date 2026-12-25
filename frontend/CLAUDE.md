@@ -26,7 +26,7 @@ that each shard ran what it selected, as `backend-pytest-split` does.
 same way, `vite.config.ts`).
 - `pnpm exec tsc -p tsconfig.app.json --noEmit` - the quick typecheck. It skips
   `pretypecheck`, so run `pnpm gen:api` once first, or the generated `src/api/schema.d.ts`,
-  `src/storefront/api/schema.d.ts` and `src/api/eventKinds.json` (the event kind catalog) and `src/api/settingDocs.json` (the Settings field docs
+  `src/storefront/api/schema.d.ts` and `src/api/eventKinds.json` (the event kind catalog), `src/api/eventLibrary.json` (the event library) and `src/api/settingDocs.json` (the Settings field docs
   `mocks/fixtures.ts` imports) are missing.
   Run it again after a merge or rebase onto main: a stale `schema.d.ts` gives type errors
   about fields the merge added or removed.
@@ -438,11 +438,12 @@ same way, `vite.config.ts`).
   again within `CONTINUE_EVERY_MS`; `failNextContinue` answers a 502; `OTHERS_SESSIONS` answers the
   summary write 404).
   Each session's handle links to the session page (#9414), `pages/FleetSessionPage.tsx` at
-  `/fleet/sessions/:id`: the tabs Messages, Touched, Files and Context (`TABS`), in
+  `/fleet/sessions/:id`: the tabs in `TABS`, in
   `components/fleet/session/`. It reads core's routes, not the fleet server's
   (`api/fleetSession.ts`, types by hand from `tools/go/core/internal/fleet/session.go`): the
-  transcript's events by cursor (`useTranscript.ts`, read on from the last cursor on each signal
-  of the realtime topic `fleet:session:<id>` once "Show more" has reached the tail; `lib/realtime.ts`
+  transcript's events by cursor (`useTranscript.ts`: the newest page first (#11673), older ones on
+  "Show older messages", and on from the last cursor on each signal of the realtime topic
+  `fleet:session:<id>`; `lib/realtime.ts`
   resubscribes the topic in capped frames of its own, apart from the `device:call:` topics), the touches (read again every `TOUCHES_RECOUNT_MS`
   while `pending_chunks` is above 0), an edited file's changes (`sessionView.ts` `lineDiff`) and
   the side files through `files/content`. Mocks `src/mocks/features/fleetSession.ts`
@@ -478,28 +479,34 @@ same way, `vite.config.ts`).
   `LOGINS_POLL_MS` while a choice waits for fleetd; a core that does not serve it shows no control.
   Mocks `src/mocks/features/fleetMachineLogins.ts` (`ranLoginChoice`, `limitLogin`,
   `refuseMachineLogins`, `setMachineLoginsAbsent`).
-  Ended sessions (#11414, `components/fleet/EndedSessions.tsx`): the fleet server lists running
-  sessions only, so this section reads core's `GET /api/v1/fleet/ended-sessions`
-  (`api/fleetArchive.ts`), not archived or archived, or while the page's search holds text the
-  ones of both kinds that match it (`q`, #11597), for the machine picked, again when the page
-  reads the fleet and after each change. `components/fleet/ArchiveControl.tsx` ("Archive",
-  "Unarchive") sets core's archive mark there and on the session page, for a host where the session
-  ended. `components/fleet/RefreshControl.tsx` ("Refresh", on the session page for each host, live or
-  ended) asks the machine to send the session's missing files. `components/fleet/PushNote.tsx` says
-  whether the files of an archived or refreshed session are in ScadBuddy or may be only on its
-  machine (#11410, `pushState`). A 404 hides the section (an older core).
-  Both lists have a checkbox on each row and one for all shown (`components/fleet/SelectRow.tsx`), and
+  Ended sessions (#11414, #11662, `components/fleet/EndedRow.tsx`): the fleet server lists running
+  sessions only, so the page reads core's `GET /api/v1/fleet/ended-sessions` (`api/fleetArchive.ts`)
+  and lists the ended ones after the running ones, in the one list. The `state` filter takes
+  `running`, a running state, `ended` or `archived` (`sessionList.ts` `ListFilter`). A search with no
+  filter reads both kinds (`q`, #11597). It reads for the machine picked, again when the page reads
+  the fleet and after each change, and the answer's `counts` are those of the Ended and Archived
+  buttons. Until core answers for a search, a filter or a machine, the rows of the last answer that
+  fit it stay (`matchingEnded`). `components/fleet/ArchiveControl.tsx` ("Archive", "Unarchive") sets
+  core's archive mark there and on the session page, for a host where the session ended.
+  `components/fleet/RefreshControl.tsx` ("Refresh", on the session page for each host, live or ended)
+  asks the machine to send the session's missing files. `components/fleet/PushNote.tsx` says whether
+  the files of an archived or refreshed session are in ScadBuddy or may be only on its machine
+  (#11410, `pushState`). A 404 (an older core) leaves the running sessions alone in the list, with no
+  Ended or Archived filter.
+  Each row has a checkbox, and the list one for all shown (`components/fleet/SelectRow.tsx`), and
   `components/fleet/BulkBar.tsx` (#11536) refreshes, continues, types into (`USER_ONLY`) or archives the ticked rows in view.
   `components/fleet/bulk.ts` holds which rows an action reaches, by the rules of its row button, and why it skips the
   others (`planBulk`), and sends the row button's own request for each session, `BULK_AT_ONCE` at a time; there is no bulk
   route. A new row action's rule belongs in both places. The page holds the ended read (`useEndedSessions.ts`) for it. Mocks
   `src/mocks/features/fleetArchive.ts` (`endFleetSession`, `runAgain`, `answerPush`, `latePush`,
   `refuseEndedSessions`).
-  The Chat (#9465, `components/fleet/FleetChat.tsx`, `chatText.ts`) reads `/fleet/api/channels` and
-  `/fleet/api/messages?channel=` (the name percent-encoded, no base64), reads again when the page reads the fleet and on window focus, lays the newest
-  page over the older pages read, and draws each message as text (`textParts` links `owner/repo#N`).
-  A sender the registry knows links to its session page. Mocks: `postChatMessage`,
-  `setChatAbsent`; e2e `e2e/fleet.spec.ts`.
+  The Chat (#9465, #11663, `components/fleet/chat/FleetChat.tsx`, `?view=chat`) and a session page's
+  Chat tab (#11664, `chat/SessionChat.tsx`) read core's routes (`api/fleetChat.ts`), as a transcript
+  does. Both show one pane (`chat/ChatPane.tsx`): `useChatFeed.ts` reads its newest page every
+  `CHAT_POLL_MS` and older ones on demand, and `useStayAtEnd.ts` keeps it at the newest message unless
+  the person scrolled up. Each message is drawn as text (`chatText.ts` `textParts` links
+  `owner/repo#N`). `chat/seen.ts` keeps in the browser what the person saw. Mocks
+  `src/mocks/features/fleetChat.ts` (`postChatMessage`, `refuseChat`); e2e `e2e/fleet.spec.ts`.
 - A native run's spools (#8683): `FilamentPicker` offers this printer's trays, then the SB
   spools in another printer, then the shelf (`lib/filaments.ts` `tileGroups`; only a
   `tray_only` row is drawn as a tray), with the filters. `PrintPicker` shows
@@ -936,10 +943,10 @@ same way, `vite.config.ts`).
   tokens, AA in `theme.contrast.test.ts`) while anything waits; the Activity page's
   `#needs-you` (`components/activity/NeedsYou.tsx`) lists it in full. Each new item is
   toasted and, while the page is hidden, notified (`needsYouNotices`). With every tab closed
-  the agent pushes the grants, the pairing requests and the open notify tasks too (`agent/src/notify/waiting.ts`, read
+  the agent pushes the grants, the pairing requests, the open notify tasks and (#11632) the spools that wait (`agent/src/notify/waiting.ts`, read
   every 30 s, and pushed only in its first 24 h, so a swept claim never pushes it again), under the same notice ids (`run-grant:<grant id>`, `trigger-grant:<grant id>:<requested_at, epoch s>`,
-  `pairing:<id>`, and a notify task's `task:<id>`, #9889), so a push and the page's notification share one tag; a click opens
-  `#needs-you`, or a task's run page for a `task:<id>` (`public/push-sw.js` `hrefOf`). A task's
+  `pairing:<id>`, a notify task's `task:<id>`, #9889, and `unknown_spool:<tray id>`, `home-return:<spool id>`, `spool-offer:<offer id>`), so a push and the page's notification share one tag; a click opens
+  `#needs-you`, a task's run page for a `task:<id>`, or a spool's window (`/activity?review=<id>#needs-you`) (`public/push-sw.js` `hrefOf`). A task's
   pushed notification closes on the next push once the task is not open, and when it leaves an
   open tab's list (`agent/webPush.ts` `closePushedNotices`, #9926), except inside Bambuddy's frame. Tests build the same
   context with `src/test/needsYou.tsx` `NeedsYouHarness`; a Playwright test parks agent

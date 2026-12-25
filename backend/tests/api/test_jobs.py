@@ -26,6 +26,7 @@ from scadbuddy.bambuddy import library_view
 from scadbuddy.bambuddy.print_source import ReadOutOfMemoryError
 from scadbuddy.core.paths import DataPaths
 from scadbuddy.core.settings import Settings
+from scadbuddy.render import view_child
 from scadbuddy.render.inputs import MAX_INPUTS_BYTES
 from scadbuddy.render.job_models import Job, QueueFullError
 from scadbuddy.render.jobs import SnapshotPendingError, SnapshotUnavailableError
@@ -255,9 +256,9 @@ def test_a_plate_is_cut_once_and_the_browser_may_keep_it(
     cuts: list[int] = []
     real = library_view.plate_glb
 
-    def counted(payload: bytes, plate: int, budget: object) -> bytes:
+    async def counted(payload: bytes, plate: int, budget: object) -> bytes:
         cuts.append(plate)
-        return real(payload, plate, budget)  # type: ignore[arg-type]
+        return await real(payload, plate, budget)  # type: ignore[arg-type]
 
     monkeypatch.setattr(jobs_api, "plate_glb", counted)
     monkeypatch.setattr(jobs_api, "_PLATE_GLBS", jobs_api._PlateCache(1 << 20))
@@ -322,7 +323,7 @@ def test_a_plate_too_big_to_read_is_refused_as_an_outputs_plate_is(
         raise MemoryError
 
     with monkeypatch.context() as patched:
-        patched.setattr(library_view, "read_plate_parts", oom)
+        patched.setattr(view_child, "read_plate_parts", oom)
         refused = client.get(f"/api/v1/jobs/{job_id}/preview.glb", params={"plate": 1})
     assert refused.status_code == 422, refused.text
     assert refused.json()["detail"] == str(ReadOutOfMemoryError())

@@ -75,20 +75,20 @@ func (r *Rotator) Rescan(ctx context.Context) error {
 }
 
 // forget is the rescan's reset. For each dir: a capture may be sent again (captured, the token's
-// refusal, and core's capture-off or capture-cap for the run), a dir with no holding asks core at
+// refusal, and core's capture-off for the run), a dir with no holding asks core at
 // once (waitUntil and lastAttempt, which hold the adoption for NoRecoveryWait after a not-held),
 // a holding's login is written back at the next step (a zero stamp), which shows a login of
 // another account at once, and the logs that are written once a run are written again.
 func (r *Rotator) forget() {
 	r.captureOff = false
 	for _, d := range r.dirs {
-		d.captured, d.tokenRefused = false, false
+		d.captured, d.tokenRefused = "", false
 		if d.st.Lease == nil {
 			d.waitUntil, d.lastAttempt = time.Time{}, time.Time{}
 		} else if d.verified {
 			d.stamp = claudecreds.LoginStamp{}
 		}
-		for _, key := range []string{"not-held", "no-refresh-token", "no-login"} {
+		for _, key := range []string{"not-held", "no-refresh-token", "no-login", "capture-cap"} {
 			delete(d.logged, key)
 		}
 		// The no-account logs are keyed by what and the access token's hash (capture.go noAccount).

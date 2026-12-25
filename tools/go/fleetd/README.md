@@ -185,26 +185,26 @@ a claude.ai address.
    each is tried again on a transient failure, and core takes each chunk once, so a resend
    is safe. The files of an archived or refreshed session go first, once a scan can answer for it
    ("Archive and unarchive"), then the live sessions' transcripts, then their other files for at most a minute
-   a pass (the rest go at the next pass: a clone in a scratchpad can be a hundred thousand files, #11541),
+   a pass (those core holds first, as most need only a read to be known as sent; the rest go at the next pass:
+   a clone in a scratchpad can be a hundred thousand files, #11541),
    then those an ended session changed in the last 10 minutes, so a session
    too short to be seen live does not wait for the backfill, all with no rate or commit limit; the other ended ones follow at `--backfill-rate`,
-   for at most a minute a pass from when the pass reaches them, checked before each chunk. Among
+   for at most two minutes a pass from when the pass reaches them, checked before each chunk. Among
    the files of one of these steps the sessions take turns, a file each and a session's own transcript first, so
    one with very many files holds no other back. A newer scan that comes meanwhile has its
    files that go first sent at once, between the backfill's writes and during its waits, and the
-   minute goes on after them; a long transcript goes on from core's offset at the next pass. The rate
+   two minutes go on after them; a long transcript goes on from core's offset at the next pass. The rate
    is charged only for bytes that are PUT, after core began the upload, and the ended ones'
    commits are capped at `--backfill-commits`, a live commit counted too. The backfill gives way to core (#9108): after
-   an answer of core's that took 500 ms or more, the next backfill write waits four times that
-   answer's time (a file that needs no write does not wait); after a 5xx or a 429 (from core or the blob store) it waits 5 s, twice as
+   an answer of core's that took 500 ms or more, the next backfill write waits as long as that
+   answer took (a file that needs no write does not wait); after a 5xx or a 429 (from core or the blob store) it waits 5 s, twice as
    long for each such answer in a row up to 5 minutes, or the answer's `Retry-After` when that
    is longer (up to 10 minutes), and that write is not tried again in place. A wait that
-   ends past the pass's minute of backfill ends the backfill for that pass. A live file's
+   ends past the pass's backfill time ends the backfill for that pass. A live file's
    writes never wait for this; a live write that core answers with a 5xx or a 429 is tried
    again after its `Retry-After`, up to 30 s, when that is longer than the usual 1 s, 2 s,
-   4 s. A session's files
-   wait until core took its row in this run (step 3 or 4), unless core already holds a file
-   of the session, so the first backfill sends no upload that core would answer 404
+   4 s. A session's files wait until core took its row, in this run (step 3 or 4) or in an
+   earlier one (`sessions-known.json`), unless core already holds a file of the session, so the first backfill sends no upload that core would answer 404
    `unknown-session`. A session core still has no row of (404 `unknown-session`) is left for
    a minute. Core refuses a file for good with a 4xx that is not a 429, a 409 `file-busy`, a
    401 or a 403 about the credential. A 403 refuses for good only when it names the owner of
@@ -284,11 +284,14 @@ what can be had again (#11595, `internal/discover/checkout.go`), and counts none
 - a dir with a valid `CACHEDIR.TAG`, which cargo, uv, pytest and other tools write in their caches and build
   output, and a dir named `target` with cargo's `.rustc_info.json`. The tag is not looked at in `scratchpad/`
   and `tasks/` themselves;
+- a dir with a `zig` binary and `lib/std/std.zig`: an unpacked Zig release, which has thousands of files;
+- outside a git checkout, a dir that `go mod vendor` or `go work vendor` wrote: its `modules.txt` names modules, and
+  the first package it names is a dir there. A file a session changed in such a dir is left out too;
 - in a git checkout or worktree, a file whose content is the content its path has in a commit that is on a remote
   (a remote-tracking ref) on another machine. A file that is changed, staged, new, ignored, or committed and
   not pushed is uploaded, and so is `.git`. fleetd reads that again when the checkout's `HEAD` or index changes, and
   after an hour, so a file can stay listed for up to an hour after a push. A copy of a repo without its `.git` is
-  uploaded whole, because nothing says what the session changed in it.
+  uploaded but for the dirs above, because nothing says what the session changed in it.
 
 What was uploaded before stays in core. fleetd and `git` read the checkout's git dir for this (`HEAD`, `index`, refs and
 objects), which for a worktree is the one its `.git` file names, outside the walked dir. Apart from that, in the walked dirs it follows no symlink and
@@ -482,7 +485,7 @@ it. When a rescan reads the settings before the start read ends, fleetd keeps th
 answer and does not use the start read's (#9372). A transient failure (no answer, a 5xx, 408 or 429) is sent again at the next due adoption.
 So is a 401 or 403, which refuses fleetd's own token, not the login; fleetd logs it as the
 token's refusal, a warning once per dir and then a debug line at each repeat. A 403 `machine-bound` is the one 403 about the login (it is bound to another
-machine), and it is final. Once core answers anything else, the dir's login is not sent again until fleetd restarts or a person asks for a rescan. When core answers `outcome: "kept"`
+machine), and it is final. Once core answers anything else but `capture-cap`, that login is not sent again until fleetd restarts or a person asks for a rescan. A `/login` to another account or organization in the same dir is a new login, and fleetd sends it. When core answers `outcome: "kept"`
 (this machine's row of the account holds a newer login than the dir's), fleetd logs that once,
 adopts nothing and leaves the dir as it is until it restarts or a person asks for a rescan. Core's final refusal of the login
 does the same, logged once as what it is: 422 `expires-too-late` (its `expiresAt` is more than
@@ -498,8 +501,10 @@ is "Claude login". The name is the person, then " (<subscriptionType>)" when the
 one, then " on <hostname>", at most 60 characters (the person's part is cut first). So a
 person's Team and Max logins read apart: "Ann (team) on devbox" and "Ann (max) on devbox".
 fleetd writes neither file. Core's 409 `capture-off` (the setting went off
-since the start), its 409 `capture-cap` (core holds as many captured logins as it takes) or a
-404 (a core with no such route) stops captures until fleetd restarts or a person asks for a rescan, logged once.
+since the start) or a 404 (a core with no such route) stops captures until fleetd restarts or a
+person asks for a rescan, logged once. Its 409 `capture-cap` (the pool holds as many captured
+logins as it takes) is logged once, and fleetd sends the login again at each due adoption, so it
+takes a place that comes free.
 Off, or with no setting read, fleetd does as before. To start captures after the setting is
 turned on, ask the machine for a rescan (below), or restart fleetd.
 
@@ -511,8 +516,8 @@ on the Fleet page (core's `POST /api/v1/fleet/machines/{machine_id}/rescan`; cor
 1. Reads core's settings again (`GET …/settings`) and takes `capture_logins` from that read.
    A failed read leaves the request pending, and fleetd tries it again at the next interval.
 2. Forgets, for each config dir, what the run learned about its login: that its login was
-   sent to the capture route, that core refused fleetd's token on it, core's `capture-off` or
-   `capture-cap` for the run, the wait after a 409 `not-held` or a no-lease answer (only for
+   sent to the capture route, that core refused fleetd's token on it, core's `capture-off`
+   for the run, the wait after a 409 `not-held` or a no-lease answer (only for
    a dir that holds nothing), and the logs it writes once a run. A dir that holds a lease or
    a shared use writes its login back at the next step, so a `/login` to another account is
    seen at once (409 `another-account`). It keeps every lease, shared use, pending release and

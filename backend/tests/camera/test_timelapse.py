@@ -282,6 +282,34 @@ async def test_each_read_is_signed_when_it_is_made_and_tried_again(
     assert len(signed) == runs and all(len(names) == 1 for names in signed)
 
 
+async def test_a_read_that_stalls_is_killed_and_tried_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stalled connection held a make past its heartbeat timeout: the read ends at its
+    limit, and the make heartbeats before the next try."""
+    monkeypatch.setattr(timelapse, "READ_RETRY_S", (0,))
+    monkeypatch.setattr(timelapse, "READ_LIMIT_S", 0.5)
+    first = tmp_path / "pid"
+    script = tmp_path / "ffmpeg"
+    script.write_text(
+        f'#!/bin/sh\nif [ ! -e "{first}" ]; then\n'
+        f'  echo $$ > "{first}"\n  exec sleep 60\nfi\necho read\n'
+    )
+    script.chmod(0o755)
+    beats: list[bool] = []
+
+    def beat() -> None:
+        with pytest.raises(ProcessLookupError):
+            os.kill(int(first.read_text()), 0)
+        beats.append(True)
+
+    began = time.monotonic()
+    got = await timelapse.read_bucket(lambda: [str(script)], "a segment's decode", beat)
+    assert got == b"read\n"
+    assert beats == [True]
+    assert time.monotonic() - began < 30
+
+
 async def test_a_timelapse_of_no_footage_fails(
     moto: RecorderSettings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
