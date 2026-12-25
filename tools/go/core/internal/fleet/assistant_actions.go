@@ -82,7 +82,7 @@ type AssistantActions struct {
 //	GET  /fleet/sessions?machine_id=&limit=
 //	GET  /fleet/shells?asked_by_kind=&asked_by_id=&machine_id=&limit=
 //	POST /fleet/actions               {tool, asked_by: {kind, id, label}, …the tool's fields}
-//	GET  /fleet/actions/{id}?asked_by_kind=&asked_by_id=&unredacted=
+//	GET  /fleet/actions/{id}?asked_by_kind=&asked_by_id=&unredacted=&no_output=
 //	POST /fleet/actions/{id}/confirm  the ask's body again
 func (s *AssistantActions) Routes() []crud.Route {
 	return []crud.Route{
@@ -804,6 +804,12 @@ func (s *AssistantActions) get(r *http.Request, p crud.Params) (any, error) {
 	}
 	if r, err = asAsked(r); err != nil {
 		return nil, err
+	}
+	// An assistant session gets no output, so it is not read, or audited as read.
+	if without, err := queryBool(r, "no_output"); err != nil {
+		return nil, err
+	} else if without {
+		r = r.WithContext(context.WithValue(r.Context(), noOutputKey{}, true))
 	}
 	a, err := loadAction(r.Context(), s.Pool, id, kind, asker, "")
 	if err != nil {

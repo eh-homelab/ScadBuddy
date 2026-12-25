@@ -469,6 +469,15 @@ func TestAnApprovedCommandRunsOnceAndItsOutputIsRead(t *testing.T) {
 	}
 	expect(t, s.actionOf(id, "agent-2").status, 404)
 	expect(t, s.count(`SELECT count(*) FROM ai_audit WHERE action = 'fleet.shell-output' AND principal_id = $1`, alice) > 0, true)
+	// Without the output nothing is read or audited; unredacted, all of it shows, and the audit says so.
+	reads := func() int { return s.count(`SELECT count(*) FROM ai_audit WHERE action = 'fleet.shell-output'`) }
+	as := actionsPath + "/" + id + "?asked_by_kind=bearer&asked_by_id=agent-1"
+	before := reads()
+	r = result(s.agent("GET", as+"&no_output=true", ""))
+	expect(t, []any{r["exit_code"], r["output"], reads()}, []any{float64(3), nil, before})
+	r = result(s.agent("GET", as+"&unredacted=true", ""))
+	expect(t, r["output"], any("ok\ntoken "+token+" end\n"))
+	expect(t, s.count(`SELECT count(*) FROM ai_audit WHERE action = 'fleet.shell-output' AND detail LIKE '%"unredacted":true%'`), 1)
 	for _, table := range []string{"ai_audit", "fleet_assistant_actions", "ai_approvals"} {
 		expect(t, s.count(`SELECT count(*) FROM `+table+` a WHERE to_jsonb(a)::text LIKE '%hunter2%'`), 0)
 	}

@@ -36,6 +36,7 @@ const HINTS: Record<string, string> = {
   'too-many-actions': ' Ask the user to decide the actions that wait.',
   'too-many-commands': ' The machine already holds as many commands as it may: try again in a few minutes.',
   'too-many-shells': ' Stop a shell that runs there first (fleet_shells_list, fleet_shell_stop).',
+  'relay-off': ' The server does not relay live terminals.',
   'too-many-terminals': ' Close a terminal of the Fleet page first.',
   'continue-too-soon': ' Each target takes one continue a minute: confirm it again in a minute.',
   'fleetd-too-old': " The machine's fleetd has no recorded shells: update it.",
@@ -313,7 +314,7 @@ export const fleetSessionTools = [
     name: 'fleet_shells_list',
     label: "List the fleet's recorded shells",
     description:
-      'The recorded shells and commands that your own approved actions opened on fleet machines, the newest first: `shell_id`, `kind` (shell or command), machine, ' +
+      'The recorded shells and commands that your own approved actions opened on fleet machines (for a person signed in, every shell the Fleet page shows them), the newest first: `shell_id`, `kind` (shell or command), machine, ' +
       `directory, \`state\`, times and \`exit_code\`. Neither the command nor the output is here. ${DIRECT} ${NEEDS}`,
     input: z.object(LIST),
     risk: 'read',
@@ -495,7 +496,7 @@ export const fleetSessionTools = [
     handler: async ({ action_id, unredacted }, ctx) => {
       const { kind, id } = ownerOf(ctx.principal)
       const read = fleetClient(ctx.backend).GET('/api/v1/internal/crud/agent/fleet/actions/{id}', {
-        params: { path: { id: action_id }, query: { asked_by_kind: kind, asked_by_id: id, ...unredactedQuery(unredacted, ctx) } },
+        params: { path: { id: action_id }, query: { asked_by_kind: kind, asked_by_id: id, ...unredactedQuery(unredacted, ctx), ...(isDirect(ctx) ? {} : { no_output: true as const }) } },
         signal: ctx.signal,
       })
       const action = await fleetOk(read, 'read the action')

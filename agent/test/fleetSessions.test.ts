@@ -244,6 +244,9 @@ describe('fleet session tools', () => {
     const read = async () => firstText(await runTool(tool('fleet_action_get'), { action_id: START }, ctx()))
     expect(await read()).toMatchObject({ status: 'done', next: expect.stringContaining(`/fleet/sessions/${SESSION}`) })
     expect(query).toEqual({ asked_by_kind: 'browser', asked_by_id: ME })
+    // An assistant session gets no command's output, so core is told not to read it.
+    await tool('fleet_action_get').execute({ action_id: START }, { ...ctx(), session: 's1' })
+    expect(query).toEqual({ asked_by_kind: 'browser', asked_by_id: ME, no_output: 'true' })
     answer = start({ state: 'done', result: command({ state: 'failed', reason: 'no-claude' }) })
     expect(await read()).toMatchObject({ status: 'done', next: expect.stringContaining('Claude Code was not found') })
   })

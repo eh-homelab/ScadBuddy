@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"regexp"
 	"slices"
@@ -110,6 +111,9 @@ func (t *Terminals) startShell(ctx context.Context, caller auth.Caller, id strin
 	}
 	if err != nil {
 		reason = "machine-offline"
+		if errors.Is(err, errRelayOff) {
+			reason = "relay-off"
+		}
 		return refuse(reason)
 	}
 	wait := time.NewTimer(startWait)
@@ -186,6 +190,9 @@ func (s *AssistantActions) shellNow(ctx context.Context, row actionRow, answer m
 
 func reasonIs(err error, reason string) bool { return err != nil && refusalOf(err) == reason }
 
+// noOutputKey is the context's key of a read that leaves out a command's output.
+type noOutputKey struct{}
+
 // followRun is a command's shell with the end of its output, which its approver gave to the asker.
 // Each read of the output is audited, as a person's read of a recording is.
 func followRun(ctx context.Context, s *AssistantActions, row actionRow, answer map[string]any) (map[string]any, error) {
@@ -194,7 +201,7 @@ func followRun(ctx context.Context, s *AssistantActions, row actionRow, answer m
 		return nil, err
 	}
 	out := shellFacts(*one)
-	if one.Bytes == 0 {
+	if one.Bytes == 0 || ctx.Value(noOutputKey{}) != nil {
 		return out, nil
 	}
 	if _, err := assistantMay(ctx, s.Pool); err != nil {
