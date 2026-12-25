@@ -493,6 +493,18 @@ def test_an_h3cs_check_judges_the_hotend_each_slot_feeds(
     )
     assert started.status_code == 422, started.text
     assert started.json()["detail"] == wrong
+
+    plan = chosen(0, 2)["filament_plan"]
+    plan["slots"][1]["spool_id"] = tray_spool_id(254, 0)
+    external = {**body, "filament_plan": plan}
+    not_ams = (
+        "Filament 2 is not in the AMS-3H, the only unit ScadBuddy can start a print on this"
+        " printer from."
+    )
+    assert refusal(external) == not_ams
+    started = native_app.post(f"/api/v1/print/outputs/{output}/run", json=external, headers=press())
+    assert started.status_code == 422, started.text
+    assert started.json()["detail"] == not_ams
     assert fake_lan.project_files() == []
 
     _preview(native_app, output, chosen(0, 2))

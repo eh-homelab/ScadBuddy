@@ -272,7 +272,7 @@ def _plan(archive: zipfile.ZipFile, plate_id: int | None) -> SlicedRack | None:
     return SlicedRack(
         slot_groups=[slots.get(slot, -1) for slot in range(1, max(slots) + 1)],
         filaments=sorted(filaments, key=lambda f: f.slot_id),
-        direct=len(settings.get("extruder_max_nozzle_count") or []) == 1,
+        direct=len(settings["extruder_max_nozzle_count"]) == 1,
     )
 
 
