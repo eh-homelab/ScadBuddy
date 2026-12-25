@@ -59,7 +59,7 @@ export function usePlayback(video: HTMLVideoElement | null): Playback {
       for (const event of EVENTS) video.removeEventListener(event, update)
     }
   }, [video])
-  return now
+  return video ? now : NOTHING
 }
 
 /** Plays, from the start again at the end, or pauses. A play the browser refuses stays paused. */
