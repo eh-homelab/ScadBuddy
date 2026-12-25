@@ -284,6 +284,7 @@ what can be had again (#11595, `internal/discover/checkout.go`), and counts none
 - a dir with a valid `CACHEDIR.TAG`, which cargo, uv, pytest and other tools write in their caches and build
   output, and a dir named `target` with cargo's `.rustc_info.json`. The tag is not looked at in `scratchpad/`
   and `tasks/` themselves;
+- a dir with a `zig` binary and `lib/std/std.zig`: an unpacked Zig release, which has thousands of files;
 - outside a git checkout, a dir that `go mod vendor` or `go work vendor` wrote: its `modules.txt` names modules, and
   the first package it names is a dir there. A file a session changed in such a dir is left out too;
 - in a git checkout or worktree, a file whose content is the content its path has in a commit that is on a remote
