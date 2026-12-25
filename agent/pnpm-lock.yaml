@@ -230,8 +230,8 @@ importers:
         specifier: ^1.28.0
         version: 1.28.0(long@5.3.2)(protobufjs@8.8.0)
       cron-parser:
-        specifier: 5.10.7
-        version: 5.10.7
+        specifier: 5.11.0
+        version: 5.11.0
       hono:
         specifier: ^5.0.3
         version: 5.0.5
@@ -1485,8 +1485,8 @@ packages:
     resolution: {integrity: sha512-tJtZBBHA6vjIAaF6EnIaq6laBBP9aq/Y3ouVJjEfoHbRBcHBAHYcMh/w8LDrk2PvIMMq8gmopa5D4V8RmbrxGw==}
     engines: {node: '>= 0.10'}
 
-  cron-parser@5.10.7:
-    resolution: {integrity: sha512-ST6Y7vq40qyah/5sGTKpj2DpABiRL9khy8xC+amICUXbwAWXzzzWs11wxyV/hG+SVQHMLyUKRxBZpqElsJo8+Q==}
+  cron-parser@5.11.0:
+    resolution: {integrity: sha512-xdyeE3iQWwgRPaS3DJfVD/ZJ5doAdR6xZ8nSXxwWhfupKAUJ32kJKSYGycYl7BWNWoZUXsXKnizs/GcR2DkHyA==}
     engines: {node: '>=18'}
 
   cross-spawn@7.1.2:
@@ -3989,7 +3989,7 @@ snapshots:
       object-assign: 4.1.1
       vary: 1.1.2
 
-  cron-parser@5.10.7:
+  cron-parser@5.11.0:
     dependencies:
       luxon: 3.7.2
 

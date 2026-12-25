@@ -40,7 +40,7 @@
     "@temporalio/common": "^1.28.0",
     "@temporalio/worker": "^1.28.0",
     "@temporalio/workflow": "^1.28.0",
-    "cron-parser": "5.10.7",
+    "cron-parser": "5.11.0",
     "hono": "^5.0.3",
     "jose": "^6.3.1",
     "openapi-fetch": "^0.17.0",
