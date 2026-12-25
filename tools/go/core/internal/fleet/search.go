@@ -36,6 +36,7 @@ import (
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/workflow"
 
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/auth"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/blobstore"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/httpx"
@@ -105,7 +106,7 @@ func TextsOf(raw []byte) []Text {
 	_, at := lineTime(l.Timestamp)
 	var out []Text
 	add := func(kind, tool, body string, max int) {
-		if body = ends(strings.ReplaceAll(Redact(strings.ToValidUTF8(body, "\uFFFD")), "\x00", ""), max); strings.TrimSpace(body) != "" {
+		if body = ends(Redact(strings.ReplaceAll(strings.ToValidUTF8(body, "\uFFFD"), "\x00", "")), max); strings.TrimSpace(body) != "" {
 			out = append(out, Text{Kind: kind, Tool: strings.ReplaceAll(tool, "\x00", ""), UUID: strings.ReplaceAll(l.UUID, "\x00", ""), Body: body, At: at})
 		}
 	}
@@ -537,12 +538,12 @@ func wordsQuery(terms []string) string {
 var likeEscape = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 
 // search is GET /api/v1/fleet/transcripts/search: the texts that hold every term of `q`, in any
-// letter case, the newest first, of the sessions the caller may read (readers). `session_id`,
+// letter case, the newest first, of the sessions the caller may search (searchable). `session_id`,
 // `machine_id`, `kind`, `since` and `until` narrow it; `after` is an answer's `next`.
 // `waiting_chunks` is how many chunks of those sessions the index has yet to read.
 func (f *Files) search(r *http.Request) (any, error) {
 	ctx := r.Context()
-	principals, err := f.readers(ctx)
+	principals, err := f.searchable(r)
 	if err != nil {
 		return nil, err
 	}
@@ -626,7 +627,7 @@ func (f *Files) search(r *http.Request) (any, error) {
 		return nil, err
 	}
 	if !ready {
-		return nil, httpx.WithReason(http.StatusServiceUnavailable, "the search's tables are not there yet", "not-migrated")
+		return nil, searchNotMigrated()
 	}
 	args = append(args, limit+1)
 	matches := []match{}
@@ -697,6 +698,94 @@ func (f *Files) search(r *http.Request) (any, error) {
 		return nil, err
 	}
 	return map[string]any{"matches": matches, "next": next, "waiting_chunks": waiting}, nil
+}
+
+// AssistantCaller is the agent's service credential. It serves many principals, so a search of
+// its names the one that asks.
+const AssistantCaller = "agent"
+
+// readerPattern is an assistant principal: printable ASCII and spaces (agent's auth/principal.ts).
+var readerPattern = regexp.MustCompile(`^[\x20-\x7e]{1,512}$`)
+
+// searchable are the persons whose sessions the request may search. The assistant's request names
+// its principal in `on_behalf_of` and searches the sessions of the persons who let that principal
+// (fleet_search_readers), never those of everyone who granted the service. Any other caller
+// searches what it may read (readers).
+func (f *Files) searchable(r *http.Request) ([]string, error) {
+	ctx := r.Context()
+	c := auth.CallerOf(ctx)
+	if c.Kind != auth.KindService || c.Service == nil || c.Service.Caller != AssistantCaller {
+		return f.readers(ctx)
+	}
+	reader := r.URL.Query().Get("on_behalf_of")
+	if !readerPattern.MatchString(reader) {
+		return nil, badQuery("on_behalf_of", "Input should be the principal the assistant acts for")
+	}
+	ready, err := searchTableReady(ctx, f.Pool)
+	if err != nil {
+		return nil, err
+	}
+	if !ready {
+		return nil, searchNotMigrated()
+	}
+	rows, err := f.Pool.Query(ctx, `SELECT principal FROM fleet_search_readers WHERE reader = $1`, reader)
+	if err != nil {
+		return nil, err
+	}
+	principals, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err == nil && len(principals) == 0 {
+		err = httpx.WithReason(http.StatusForbidden, "no person lets that assistant principal search their sessions", "not_granted")
+	}
+	return principals, err
+}
+
+func searchNotMigrated() error {
+	return httpx.WithReason(http.StatusServiceUnavailable, "the search's tables are not there yet", "not-migrated")
+}
+
+// searchReaders are the assistant principals the person lets search their sessions.
+func (f *Files) searchReaders(r *http.Request) (any, error) {
+	principal, err := person(r.Context())
+	if err != nil {
+		return nil, err
+	}
+	rows, err := f.Pool.Query(r.Context(), `SELECT reader FROM fleet_search_readers WHERE principal = $1 ORDER BY reader`, principal)
+	if err != nil {
+		return nil, err
+	}
+	list, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	if list == nil {
+		list = []string{}
+	}
+	return map[string]any{"readers": list}, nil
+}
+
+// setSearchReader lets {reader} search the person's sessions, or no longer (idempotent).
+func (f *Files) setSearchReader(r *http.Request) (any, error) {
+	principal, err := person(r.Context())
+	if err != nil {
+		return nil, err
+	}
+	b, err := crud.ReadBody(r, "reader", "allowed")
+	if err != nil {
+		return nil, err
+	}
+	reader := b.Match("reader", 1, 512, readerPattern)
+	allowed := b.Bool("allowed", true)
+	if err := b.Err(); err != nil {
+		return nil, err
+	}
+	change := `INSERT INTO fleet_search_readers (principal, reader) VALUES ($1, $2) ON CONFLICT DO NOTHING`
+	if !allowed {
+		change = `DELETE FROM fleet_search_readers WHERE principal = $1 AND reader = $2`
+	}
+	if _, err := f.Pool.Exec(r.Context(), change, principal, reader); err != nil {
+		return nil, err
+	}
+	return map[string]any{"reader": reader, "allowed": allowed}, nil
 }
 
 // excerpt is the part of body around term, in any letter case.

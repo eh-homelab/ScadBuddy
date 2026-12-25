@@ -96,11 +96,35 @@ func TestASearchIsForTheSessionsReaders(t *testing.T) {
 	expect(t, f.upload("transcript.jsonl", 0, 0, []byte(said("user", "2026-12-01T10:00:00Z", "needle")), "").status, 200)
 	f.index()
 	expect(t, len(f.snippets("needle")), 1)
-	expect(t, len(f.find("q=needle", cookie(signIn(f.api, "user:https://idp#bobby"))).body["matches"].([]any)), 0)
+	bobby := signIn(f.api, "user:https://idp#bobby")
+	expect(t, len(f.find("q=needle", cookie(bobby)).body["matches"].([]any)), 0)
 	expect(t, f.find("q=needle", bearer(f.fleetToken)).status, 403)
-	expect(t, f.find("q=needle", bearer(f.token)).status, 403)
+
+	// The assistant names who asks, and finds only the sessions of a person who let that one: not
+	// another principal, whatever its tier, nor with the service's own grant.
+	as := func(who string) answer { return f.find("q=needle&on_behalf_of="+url.QueryEscape(who), bearer(f.token)) }
 	expect(t, f.do("PUT", filesBase+"/transcript-grants/agent", "", cookie(f.cookie)).status, 200)
-	expect(t, len(f.find("q=needle", bearer(f.token)).body["matches"].([]any)), 1)
+	expect(t, f.find("q=needle", bearer(f.token)).status, 422)
+	expect(t, as("token:one").status, 403)
+	expect(t, f.do("PUT", filesBase+"/search-readers", object("reader", "token:one"), bearer(f.token)).status, 403)
+	expect(t, f.do("PUT", filesBase+"/search-readers", object("reader", "token:one"), cookie(f.cookie)).status, 200)
+	expect(t, len(as("token:one").body["matches"].([]any)), 1)
+	expect(t, as("token:two").status, 403)
+	expect(t, f.do("PUT", filesBase+"/search-readers", object("reader", "token:two"),
+		cookie(bobby)).status, 200)
+	expect(t, len(as("token:two").body["matches"].([]any)), 0)
+	expect(t, f.do("GET", filesBase+"/search-readers", "", cookie(f.cookie)).body["readers"], []any{"token:one"})
+	expect(t, f.do("PUT", filesBase+"/search-readers", object("reader", "token:one", "allowed", false), cookie(f.cookie)).status, 200)
+	expect(t, as("token:one").status, 403)
+}
+
+// A NUL inside a credential does not hide it from the redaction.
+func TestANulHidesNoCredential(t *testing.T) {
+	token := "ghp_" + strings.Repeat("a", 36)
+	b, _ := json.Marshal(map[string]any{"type": "user", "message": map[string]any{"content": token[:8] + "\x00" + token[8:]}})
+	got := fleet.TextsOf(b)
+	expect(t, len(got), 1)
+	expect(t, got[0].Body, "[redacted]")
 }
 
 // The fixture transcript holds sample credentials: none is searchable.

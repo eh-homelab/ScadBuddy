@@ -34,7 +34,7 @@ describe('fleet_transcripts_search', () => {
       }),
     )
     const got = await tool.execute({ query: ' "exit code 7" files.go ', kind: 'tool_result', limit: 5 }, ctx())
-    expect(asked).toEqual({ q: '"exit code 7" files.go', kind: 'tool_result', limit: '5' })
+    expect(asked).toEqual({ q: '"exit code 7" files.go', on_behalf_of: 'user:https://id.test#me', kind: 'tool_result', limit: '5' })
     expect(firstText(got)).toEqual(answer)
   })
 
@@ -42,8 +42,8 @@ describe('fleet_transcripts_search', () => {
     await expect(async () => tool.execute({ query: 'x' }, ctx('write'))).rejects.toThrow(/outward tier/)
   })
 
-  it('says how to grant the assistant the transcripts', async () => {
+  it('names the caller that a person has to allow', async () => {
     server.use(http.get(URL_, () => HttpResponse.json({ reason: 'not_granted' }, { status: 403 })))
-    await expect(async () => tool.execute({ query: 'x' }, ctx())).rejects.toThrow(/transcript-grants\/agent/)
+    await expect(async () => tool.execute({ query: 'x' }, ctx())).rejects.toThrow(/user:https:\/\/id\.test#me search.*search-readers/)
   })
 })

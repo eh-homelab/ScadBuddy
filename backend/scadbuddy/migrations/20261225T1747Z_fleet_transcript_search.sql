@@ -37,3 +37,13 @@ CREATE TABLE fleet_transcript_text_chunks (
     retry_at timestamptz,
     PRIMARY KEY (file_id, generation, byte_offset)
 );
+
+-- Who a person lets search their sessions through the assistant: an assistant principal as the
+-- agent names it (`browser`, `token:<id>`, `oidc:<issuer>#<sub>`). It gives the search alone, not
+-- the transcripts (fleet_transcript_grants), and each person gives it for their own sessions.
+CREATE TABLE fleet_search_readers (
+    principal text NOT NULL,
+    reader text NOT NULL CHECK (length(reader) BETWEEN 1 AND 512),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (principal, reader)
+);

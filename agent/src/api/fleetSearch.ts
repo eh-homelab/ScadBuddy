@@ -30,6 +30,8 @@ export interface TranscriptSearch {
 
 export interface TranscriptSearchQuery {
   q: string
+  /** The principal that asks: core searches only for a person who let it. */
+  on_behalf_of: string
   session_id?: string
   machine_id?: string
   kind?: (typeof TEXT_KINDS)[number]

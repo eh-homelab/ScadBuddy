@@ -4,9 +4,10 @@ import { fleetSearchClient, TEXT_KINDS } from '../api/fleetSearch.js'
 import { ok } from './call.js'
 import { defineTool, json, ToolError } from './registry.js'
 
-// #8632: the fleet's transcripts are its person's. Core answers the agent only for the persons
-// who granted the caller `agent` (`fleet_transcript_grants`, none by default), and the tool takes
-// only a caller of the outward tier: a read token does not read what every session said.
+// #8632: the fleet's transcripts are its person's. The agent serves many principals with one
+// credential, so each search names the one that asks (`on_behalf_of`), and core answers only for
+// the persons who let that principal search (`fleet_search_readers`, none by default). The tool
+// also takes only a caller of the outward tier.
 
 export const fleetSearchTools = [
   defineTool({
@@ -19,7 +20,7 @@ export const fleetSearchTools = [
       'double quotes. Each match has its session id, machine, directory, time, entry `uuid` and a `snippet`; ' +
       'credentials are `[redacted]`. `next` is the `after` of the next page. A `waiting_chunks` above 0 means part ' +
       'of the transcripts is not indexed yet, so a missing match may still come. Needs the outward tier and the ' +
-      "person's grant to the assistant.",
+      "person's leave for this caller.",
     input: z.object({
       query: z.string().trim().min(1).max(200),
       session_id: z.string().uuid().optional().describe('Only this session'),
@@ -37,15 +38,15 @@ export const fleetSearchTools = [
         throw new ToolError("searching the fleet's sessions needs the outward tier: they hold everything its person's sessions said")
       }
       const answer = fleetSearchClient(ctx.backend).GET('/api/v1/fleet/transcripts/search', {
-        params: { query: { q: query, ...rest } },
+        params: { query: { q: query, on_behalf_of: ctx.principal.id, ...rest } },
         signal: ctx.signal,
       })
       const { response, error } = await answer
       const reason = (error as { reason?: unknown } | undefined)?.reason
       if (response.status === 403 && reason === 'not_granted') {
         throw new ToolError(
-          'no one has let the assistant read their fleet transcripts: the person grants it, signed in, with ' +
-            'PUT /api/v1/fleet/transcript-grants/agent',
+          `no person lets ${ctx.principal.id} search their fleet sessions: the person allows it, signed in, with ` +
+            `PUT /api/v1/fleet/search-readers {"reader": ${JSON.stringify(ctx.principal.id)}}`,
           403,
         )
       }
