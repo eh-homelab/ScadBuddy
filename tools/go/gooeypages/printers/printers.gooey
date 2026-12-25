@@ -1,0 +1,28 @@
+<Gooey xmlns="wonderforge.io/gooey/2026" xmlns:serve="wonderforge.io/gooey/serve">
+  <VStack Gap="1">
+    <Text Name="Summary" Style="{{.SummaryState}}">{{.Summary}}</Text>
+    <Text Name="Trouble" Style="fault" Visibility="{{.HasTrouble}}">{{.Trouble}}</Text>
+    <ItemsView Name="Printers" Items="{{.Printers}}" Key="ID">
+      <ItemsView.ItemTemplate>
+        <Border Title="{{.Name}}">
+          <VStack>
+            <Grid Cols="*,Auto">
+              <Text Name="Activity" Grid.Col="0" Style="{{.State}}">{{.Activity}}</Text>
+              <Button Name="Open" Grid.Col="1" Content="{{.OpenLabel}}" Click="{{serve:Command `open` .ID}}"/>
+            </Grid>
+            <Text Name="Job" Visibility="{{.HasJob}}">{{.Job}}</Text>
+            <Gauge Name="Progress" Label="{{.Doing}}" Value="{{.Progress}}" Style="accent" Visibility="{{.HasProgress}}"/>
+            <Text Name="Detail" Style="muted" Visibility="{{.HasDetail}}">{{.Detail}}</Text>
+            <Text Name="Errors" Style="fault" Visibility="{{.HasErrors}}">{{.Errors}}</Text>
+            <Text Name="Plate" Style="warn" Visibility="{{.HasPlate}}">{{.Plate}}</Text>
+            <Text Name="Stale" Style="muted" Visibility="{{.HasStale}}">{{.Stale}}</Text>
+          </VStack>
+        </Border>
+      </ItemsView.ItemTemplate>
+    </ItemsView>
+    <HStack Gap="2">
+      <Button Name="Refresh" Content="Read again" Click="{{serve:Command `refresh`}}"/>
+      <Text Name="Read" Style="muted">{{.Read}}</Text>
+    </HStack>
+  </VStack>
+</Gooey>

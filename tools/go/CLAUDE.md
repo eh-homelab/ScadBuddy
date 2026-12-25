@@ -19,7 +19,7 @@ runs `go work sync`, which would move a lagging client's `go.mod` past its own
 bambuddy-fs's mount tests need `/dev/fuse` and `fusermount3` (they skip without the
 device). core's tests need `SCADBUDDY_TEST_DATABASE_URL` (they skip without it;
 CI sets `SCADBUDDY_TEST_POSTGRES_REQUIRED`). The Go toolchain is pinned in these places, moved together: `go.work`'s
-`toolchain`, the golang tag in `tools/go/bambuddy-fs/Dockerfile`, `tools/go/core/Dockerfile`, `tools/go/fleet/Dockerfile`, `tools/go/fleetd/Dockerfile` and the root `Dockerfile`'s `camera-mjpeg-build` stage, and `GOTOOLCHAIN` in
+`toolchain`, the golang tag in `tools/go/bambuddy-fs/Dockerfile`, `tools/go/core/Dockerfile`, `tools/go/fleet/Dockerfile`, `tools/go/fleetd/Dockerfile` and the root `Dockerfile`'s `camera-mjpeg-build` and `gooey-pages` stages, and `GOTOOLCHAIN` in
 `go-module-ci.yml` and `fleetd-release.yml`, in `ci.yml`'s two freshness steps and in its `go-client` job.
 
 
@@ -152,6 +152,15 @@ within `--update-interval`.
   `Dockerfile`'s `camera-edge` image (stage `camera-mjpeg-build`), not an image of its own;
   core's `internal/cameralive` is its browser route (`docs/features/printer-cameras.md`,
   "MJPEG"). Its real-ffmpeg test skips without `ffmpeg` on `PATH`.
+  `gooeypages/` is ScadBuddy's Gooey pages that run in the browser (#11784): one Go program,
+  `cmd/gooeypages`, compiled for `GOOS=js GOARCH=wasm` by `frontend/scripts/gen-gooey.mjs`
+  (in the image, by the root `Dockerfile`'s `gooey-pages` stage), not an image of its own.
+  Each page is a package that knows no browser (`printers/`: the markup in `printers.gooey`,
+  the values from the API's JSON, and when it reads), so its tests run on Linux with
+  `serve.Open`; only `cmd/gooeypages` touches `syscall/js`. A page has the signed-in person's
+  own rights: it calls the API as the web page does and holds no credential. Its gooey and
+  the frontend's `@wonderforgelabs/gooey-react` speak one contract, so move both in one
+  change. Why these pages are not served from core: the served UI spec, §11.
   `telemetry/` is the OpenTelemetry setup every module uses (#7667): traces, metrics and
   logs over OTLP from the `OTEL_*` variables (off, at no cost, with no endpoint), the
   server and client HTTP wrappers, the slog bridge, the runtime and process metrics, and

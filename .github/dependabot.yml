@@ -131,6 +131,9 @@ updates:
       - "/tools/go/fleetchat"
       - "/tools/go/fleet"
       - "/tools/go/fleetd"
+      # Its gooey is built from the same repository as the frontend's gooey-react, whose
+      # tarball no ecosystem here follows: move both together (tools/go/CLAUDE.md).
+      - "/tools/go/gooeypages"
       # The only module that requires the OTel SDK, the OTLP exporters, contrib's
       # runtime instrumentation and otelslog directly.
       - "/tools/go/telemetry"

@@ -585,6 +585,12 @@ project, the same as an output's.
 
 ![Versions](images/versions.png)
 
+### Every printer on one page
+
+**Printers**, then **All on one page**, shows what each printer is doing: its state, the job with
+its progress and time left, its errors, and a plate to clear. It follows the printers by itself.
+**Open** goes to that printer's own page.
+
 ### Cameras, recordings and timelapses
 
 A printer's camera is on its page (Printers, then **Show camera**) and on the row of a print that
