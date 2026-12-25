@@ -71,6 +71,7 @@ public class DeepLinkTests
 	[InlineData("https://sb.example/scan", "https://sb.example/printers/status")]
 	[InlineData("https://sb.example:8443/", "https://sb.example:8443/printers/status")]
 	[InlineData("https://sb.example/scan?mode=x#y", "https://sb.example/printers/status")]
+	[InlineData("https://scädbuddy.example/scan", "https://xn--scdbuddy-1za.example/printers/status")]
 	public void ThePrintersPageIsOnTheAppsOwnOrigin(string address, string page)
 	{
 		Assert.Equal(page, DeepLink.PrintersPage(address));
