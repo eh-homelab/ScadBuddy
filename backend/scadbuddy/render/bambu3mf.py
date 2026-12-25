@@ -1374,7 +1374,8 @@ def replate_3mf(
     twin ``extruder_nozzle_stats_new``, which the slicer reads first (#834). It is what
     the slicer's "Auto For Flush" grouping actually follows: an extruder stated with no
     nozzle gets no filament. See
-    :func:`scadbuddy.bambuddy.extruders.slicer_nozzle_stats`.
+    :func:`scadbuddy.bambuddy.extruders.slicer_nozzle_stats`. The nozzles an author's
+    project lists, and its plates' manual maps onto them, are then taken out (#11735).
 
     ``nozzle_volume_type``, when given, is each extruder's flow in the slicer's order
     ("Standard" or "High Flow"), the key Bambu Studio writes for a High Flow project
@@ -1451,11 +1452,15 @@ def replate_3mf(
 
     changed: dict[str, bytes] = {}
     pinned = filament_map if filament_map is not None and filament_map.pinned else None
+    if pinned is not None and not pinned.fits(settings):
+        pinned = None
     for name, data in entries:
         if name == ROOT_MODEL_NAME:
             changed[name] = _ITEM.sub(_replaced, data.decode("utf-8")).encode("utf-8")
-        elif name == MODEL_SETTINGS_NAME and pinned is not None and pinned.fits(settings):
-            changed[name] = _pin_plates(data.decode("utf-8"), pinned).encode("utf-8")
+        elif name == MODEL_SETTINGS_NAME:
+            restated = _restate_plates(data, pinned, nozzle_stats)
+            if restated != data:
+                changed[name] = restated
         elif name == PROJECT_SETTINGS_NAME:
             # The plate changed, so restate its Z. The other keys the BBL loader
             # needs do not vary by printer and are already in the file.
@@ -1507,6 +1512,25 @@ class FilamentMap:
         return len(self.extruders) == len(settings.get("filament_colour") or self.extruders)
 
 
+#: The nozzles installed in the printer the author sliced for, one entry each, and the
+#: author's place in them for each filament (#11735). The slicer takes the list over
+#: ``extruder_nozzle_stats`` when it is whole (``per_slot_nozzle_options_consistent``,
+#: ``src/BambuStudio.cpp``, v02.09.02.65), so a print for other nozzles was refused:
+#: "invalid per-filament nozzle map" (``Print::resolve_manual_nozzle_map``,
+#: ``src/libslic3r/Print.cpp``). Without the list it goes by the stats.
+_INSTALLED_NOZZLES = (
+    "extruder_nozzle_count",
+    "extruder_nozzle_volume_type",
+    "extruder_nozzle_diameter",
+    "extruder_nozzle_slot",
+    "multi_nozzle_diameter_mode",
+    "filament_nozzle_map",
+)
+#: The modes in which a person, not the slicer, places each filament
+#: (``s_keys_map_FilamentMapMode``, ``src/libslic3r/PrintConfig.cpp``, v02.09.02.62).
+_MANUAL_MAP_MODES = frozenset({"Manual", "Nozzle Manual"})
+
+
 def _state_nozzles(
     settings: dict[str, Any],
     nozzle_stats: Sequence[str] | None,
@@ -1520,8 +1544,17 @@ def _state_nozzles(
     "Manual", with ``filament_volume_map`` beside it (#2166): only when it
     :meth:`~FilamentMap.fits` the file. A pinned one also writes
     ``filament_nozzle_map``, which the plates' "Nozzle Manual" mode reads from here
-    (:func:`_pin_plates`, #3955)."""
+    (:func:`_pin_plates`, #3955).
+
+    Stated nozzles replace the author's (#11735): the project's list of installed nozzles
+    (:data:`_INSTALLED_NOZZLES`) is taken out, and a manual ``filament_map_mode``, which
+    places the filaments on those nozzles, gives way to the map or, without one, to the
+    slicer's own grouping."""
     if nozzle_stats is not None:
+        for key in _INSTALLED_NOZZLES:
+            settings.pop(key, None)
+        if settings.get("filament_map_mode") in _MANUAL_MAP_MODES:
+            settings["filament_map_mode"] = "Auto For Flush"
         settings["extruder_nozzle_stats"] = list(nozzle_stats)
         settings["extruder_nozzle_stats_new"] = list(nozzle_stats)
     if nozzle_volume_type is not None:
@@ -1568,10 +1601,42 @@ def _pin_plates(model_settings: str, filament_map: FilamentMap) -> str:
     )
 
 
+_PLATE_HEAD = re.compile(r"<plate>.*?(?=<model_instance|</plate>)", re.S)
+_PLATE_MAP_MODE = re.compile(r'<metadata key="filament_map_mode" value="([^"]*)"')
+
+
+def _without_manual_maps(model_settings: str) -> str:
+    """``model_settings`` with no ``<plate>`` placing its filaments by hand (#11735): an
+    author's "Manual" or "Nozzle Manual" map names the nozzles of the author's printer,
+    and the slicer reads it before the project's. A plate that states the slicer's own
+    grouping keeps what it states; one that states a map and no mode takes the mode from
+    the project, so its map goes too."""
+
+    def head(match: re.Match[str]) -> str:
+        text = match.group(0)
+        mode = _PLATE_MAP_MODE.search(text)
+        if mode is not None and mode.group(1) not in _MANUAL_MAP_MODES:
+            return text
+        return _PLATE_MAP_METADATA.sub("", text)
+
+    return _PLATE_HEAD.sub(head, model_settings)
+
+
+def _restate_plates(
+    data: bytes, pinned: FilamentMap | None, nozzle_stats: Sequence[str] | None
+) -> bytes:
+    """``model_settings.config`` with the plates' filament maps as the print has them:
+    ``pinned`` on each, or no author's manual one once ``nozzle_stats`` states the
+    nozzles. ``data`` itself when neither changes it."""
+    if pinned is None and nozzle_stats is None:
+        return data
+    # An author's file is not checked to be UTF-8; what is not goes back as it came.
+    text = data.decode("utf-8", "surrogateescape")
+    text = _pin_plates(text, pinned) if pinned is not None else _without_manual_maps(text)
+    return text.encode("utf-8", "surrogateescape")
+
+
 _WHOLE_NUMBER = re.compile(r"\d+")
-#: The modes in which a person, not the slicer, places each filament
-#: (``s_keys_map_FilamentMapMode``, ``src/libslic3r/PrintConfig.cpp``, v02.09.02.62).
-_MANUAL_MAP_MODES = frozenset({"Manual", "Nozzle Manual"})
 
 
 def _numbers_text(value: Any) -> str | None:
@@ -2619,11 +2684,11 @@ def state_nozzles(
             pinned = None
         for info in archive.infolist():
             name = info.filename
-            if name == MODEL_SETTINGS_NAME and pinned is not None:
+            if name == MODEL_SETTINGS_NAME and (pinned is not None or nozzle_stats is not None):
                 # Counted against the archive's cap, as every entry is: an author's model
                 # settings list every part, so it can outgrow the project settings' cap.
                 text = _read_capped(archive, name, MAX_UNCOMPRESSED_BYTES - total)
-                data = _pin_plates(text.decode("utf-8"), pinned).encode("utf-8")
+                data = _restate_plates(text, pinned, nozzle_stats)
                 total += len(data)
                 if total > MAX_UNCOMPRESSED_BYTES:
                     raise ArchiveTooLargeError(

@@ -75,7 +75,16 @@ choices the print dialog opens on, through the run's own planner (`bambuddy/prev
   `physical_extruder_map`. The file a print slices keeps the nozzle stats that steer
   the slicer's grouping (`bambuddy/nozzle_plan.py`), which
   `test_the_file_a_print_slices_keeps_its_own_nozzle_stats` checks. With no readable
-  status the download keeps what the file states.
+  status the download keeps what the file a print slices states.
+- An author's project may list the nozzles of the author's printer (the four
+  `extruder_nozzle_*` lists above) and place its filaments on them by hand (a plate's
+  `filament_map_mode` "Manual" or "Nozzle Manual"). Where a print states its own nozzles,
+  both are taken out (#11735, `render/bambu3mf.py` `_state_nozzles`,
+  `_without_manual_maps`): Bambu Studio reads that list over `extruder_nozzle_stats`
+  (`per_slot_nozzle_options_consistent`, `src/BambuStudio.cpp`, v02.09.02.65), and a
+  High Flow print of a project that lists Standard nozzles ended in "Nozzle assignment
+  error: invalid per-filament nozzle map". The filaments then go to the sides the print
+  dialog shows, or to the slicer's own grouping where the print pins none.
 - Each plate that states no filament map states the project's `filament_map_mode`,
   `filament_map` and `filament_volume_map` (`render/bambu3mf.py` `state_plate_maps`), as
   a project that Bambu Studio saved does, unless the project's mode is "Manual" or
