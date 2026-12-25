@@ -1513,12 +1513,20 @@ describe('stacks (#9561)', () => {
 })
 
 describe("ScadBuddy's waiting prints (#11777)", () => {
+  const control: WaitingPrint['control'] = {
+    run_id: 'r-spool',
+    waiting: 1,
+    awaiting_clear: false,
+    queued: false,
+    queued_for_print: false,
+    printer_idle: false,
+    waiting_for_trays: false,
+    clear_said: false,
+    awaiting_supports: false,
+  }
   const spoolWait: WaitingPrint = {
     control: {
-      run_id: 'r-spool',
-      waiting: 1,
-      awaiting_clear: false,
-      queued: false,
+      ...control,
       awaiting_spools: [{ slot_id: 1, sb_number: 29, label: 'S-29 PLA Red', storage_location: 'Shelf 2', unread: false }],
     },
     name: 'Name tag',
@@ -1532,7 +1540,7 @@ describe("ScadBuddy's waiting prints (#11777)", () => {
   }
   const queued: WaitingPrint = {
     ...spoolWait,
-    control: { run_id: 'r-queued', waiting: 2, awaiting_clear: false, queued: true, queued_for_print: true, queue_place: 2 },
+    control: { ...control, run_id: 'r-queued', waiting: 2, queued: true, queued_for_print: true, queue_place: 2 },
     name: null,
     output_id: null,
     library_file_id: 41,
