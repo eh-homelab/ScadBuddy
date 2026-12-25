@@ -158,6 +158,10 @@ def test_a_print_with_no_kept_file_is_linked_to_a_library_file(
     assert (row["id"], row["reason"]) == (record_id, FILE_GONE)
     [source] = sources(api, record_id)["sources"]
     assert (source["available"], source["reason"]) == (False, NO_KEPT_FILE)
+    # The print's own file is not asked for, but the target still has to stand.
+    refused = link(api, record_id, library_file_id=file.id)
+    assert refused.status_code == 404, refused.text
+    assert [r["state"] for r in lan(api)] == ["inbox"]
     other = library_file(api, tmp_path, "other.3mf")
     assert link(api, record_id, library_file_id=other.id).status_code == 200
 

@@ -67,7 +67,13 @@ machine, and what it is doing. That comes from the `status` Claude Code writes i
 `waiting` (a permission or a question is open) shows as "Needs you", `busy` as "Working", `shell`
 (no turn runs, and a command it started still does) as "Background command" and `idle` as "Idle".
 Any other status of a live session shows as "Live". The rows go in that order, "Needs you" first,
-then by name, so a row keeps its place while its session only reports again.
+then by name, so a row keeps its place while its session only reports again. The ended sessions
+(`components/fleet/EndedRow.tsx`, from core) come after them, the latest first, `ENDED_PAGE` at a time (`components/fleet/useEndedSessions.ts`)
+([#11662](https://github.com/eh-homelab/ScadBuddy/issues/11662)).
+
+The buttons over the list narrow it, each with how many it has: "All", "Running", each running state that a
+session is in, "Ended" and "Archived". "All" leaves the archived ones out until the search holds text: a
+search looks through every session.
 
 Each row has the actions that apply to its session:
 
@@ -95,9 +101,9 @@ Each row has the actions that apply to its session:
   "Archive".
 - **Details** folds out what each machine reported and the issues and pull requests the session named.
 
-Each row of the running and the ended sessions has a checkbox, and each list one that ticks every row it
+Each row, of a running or an ended session, has a checkbox, and the list one that ticks every row it
 shows ([#11536](https://github.com/eh-homelab/ScadBuddy/issues/11536), `components/fleet/BulkBar.tsx`).
-While rows are ticked, a bar at the bottom of the lists has **Refresh**, **Continue**, **Type** and
+While rows are ticked, a bar at the bottom of the list has **Refresh**, **Continue**, **Type** and
 **Archive** for all of them:
 
 - An action reaches the ticked sessions its row button reaches (`components/fleet/bulk.ts` `planBulk`), and
@@ -108,13 +114,13 @@ While rows are ticked, a bar at the bottom of the lists has **Refresh**, **Conti
 - Afterwards the bar says how many it reached, and names the skipped and the failed ones with the reason. Those stay
   ticked, so a second try reaches only the failed ones and another action can take the skipped ones.
 - A ticked row that a filter hides stays ticked, and no action reaches it while it is hidden. The bar says how
-  many are. The other tab of the ended sessions is another list: opening it unticks the ended ones.
+  many are. An ended row that the search or another button takes out of what core answered is unticked.
 - Each session is a request of its own, so one that fails stops no other. A text for a machine with a full
   queue of commands is tried again for a minute (`QUEUE_TRIES`).
 
-The search, the state and the machine picked are in the address (`q`, `state`, `machine`), so they stay
-when the person comes back from a session's page. They cover the sessions the page has read
-(`SESSIONS_PAGE`, more with "Show more sessions"). A picked state stays picked, with a count of 0, when no
+The search, the button and the machine picked are in the address (`q`, `state`, `machine`), so they stay
+when the person comes back from a session's page. Of the running sessions they cover the ones the page has read
+(`SESSIONS_PAGE`, more with "Show more sessions"); the ended ones are searched in core. A picked state stays picked, with a count of 0, when no
 session is in it, so the list never shows sessions of another state in its place.
 
 ## How it works

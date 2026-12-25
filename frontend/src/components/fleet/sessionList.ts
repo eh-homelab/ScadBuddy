@@ -1,7 +1,9 @@
 import type { FleetHost, FleetSession } from '../../api/fleet'
+import type { EndedSession } from '../../api/fleetArchive'
 import type { FleetTmux } from '../../api/fleetTmux'
 import { githubRepo } from './session/sessionView'
 import { isLive, sessionLabel } from './fleetView'
+import type { EndedScope } from './useEndedSessions'
 
 /** The Fleet page's session list: what a row says and in which order, apart from the page so it tests alone. */
 
@@ -24,6 +26,16 @@ export const STATE_LABEL: Record<SessionState, string> = {
   idle: 'Idle',
   stale: 'Not seen lately',
 }
+
+/** What the list can be narrowed to (`?state=`): the running sessions, one of their states, or the ended ones, archived or not (#11662). */
+export type ListFilter = 'running' | SessionState | 'ended' | 'archived'
+
+export const FILTER_LABEL: Record<ListFilter, string> = { running: 'Running', ...STATE_LABEL, ended: 'Ended', archived: 'Archived' }
+
+export const LIST_FILTERS = Object.keys(FILTER_LABEL) as ListFilter[]
+
+/** The running state a filter picks, or null when it picks none. */
+export const pickedState = (filter: ListFilter | null): SessionState | null => SESSION_STATES.find((state) => state === filter) ?? null
 
 const REPORTED: ReadonlySet<string> = new Set(['waiting', 'busy', 'shell', 'idle'])
 
@@ -68,15 +80,32 @@ export function listOrder(sessions: readonly FleetSession[]): FleetSession[] {
   return keyed.map((row) => row.session)
 }
 
+const holds = (facts: readonly (string | null | undefined)[], words: readonly string[]) => {
+  const all = facts.filter(Boolean).join('\n').toLowerCase()
+  return words.every((word) => all.includes(word))
+}
+const wordsOf = (text: string) => text.toLowerCase().split(/\s+/).filter(Boolean)
+
 /** The sessions whose name, id, summary, repository, directory, branch or machine holds every word of `text`. */
 export function matching(sessions: readonly FleetSession[], text: string): FleetSession[] {
-  const words = text.toLowerCase().split(/\s+/).filter(Boolean)
-  if (words.length === 0) return [...sessions]
-  return sessions.filter((session) => {
-    const facts = [session.session_id, session.handle, session.summary, ...session.hosts.flatMap((host) => [host.name, host.git_remote, host.cwd, host.git_branch, host.machine.hostname])]
-    const all = facts.filter(Boolean).join('\n').toLowerCase()
-    return words.every((word) => all.includes(word))
-  })
+  const words = wordsOf(text)
+  return sessions.filter((session) =>
+    holds([session.session_id, session.handle, session.summary, ...session.hosts.flatMap((host) => [host.name, host.git_remote, host.cwd, host.git_branch, host.machine.hostname])], words),
+  )
+}
+
+/**
+ * Of the ended sessions already read, the ones of the scope and the machine picked that hold every word of `text`: what the page
+ * shows until core answers. Core searches the repository too.
+ */
+export function matchingEnded(sessions: readonly EndedSession[], text: string, scope: EndedScope, machineId: string | null): EndedSession[] {
+  const words = wordsOf(text)
+  return sessions.filter(
+    (session) =>
+      (scope === 'both' || (session.archived_at !== null) === (scope === 'archived')) &&
+      (machineId === null || session.machine_id === machineId) &&
+      holds([session.session_id, session.name, session.summary, session.cwd, session.git_branch, session.hostname], words),
+  )
 }
 
 /** The states the sessions are in, in the list's order, each with how many. The picked one stays, with 0, when no session is in it. */

@@ -25,6 +25,7 @@ const slice = vi.hoisted(() => ({
     layoutFailure: null,
     warnings: [],
     reslice: () => undefined,
+    settling: false,
     canReslice: false,
     reslicing: false,
   } satisfies PreviewSliceState as PreviewSliceState,
