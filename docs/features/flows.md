@@ -595,7 +595,8 @@ with its tools.
 
 **Row events (#11613).** `customer.changed` (facts `customer_id`, `action`, `changed`; subject
 `customer`), the purchasing and stock kinds of `backend/scadbuddy/inventory/event_kinds.py` (#11615), and
-the kinds of `print_watch/event_kinds.py` and `printers/event_kinds.py` (#11617), are raised by the Postgres trigger function `scadbuddy_row_event` in the writer's
+the kinds of `print_watch/event_kinds.py` and `printers/event_kinds.py` (#11617) and of
+`print_library/event_kinds.py` and `entities/event_kinds.py` (#11618), are raised by the Postgres trigger function `scadbuddy_row_event` in the writer's
 transaction. `action` is `created`, `updated`, `archived`, `restored` or `deleted`, and `match`
 may name the ones its kind lists (`matchable`). `changed` names an update's columns, or the part
 of the customer that changed (`contacts`, `addresses`), never a value. A `status` fact holds the
@@ -624,6 +625,21 @@ message, a quote and so on. A line of a storefront cart that is not submitted fi
   imported from Bambuddy's log can be old, so a flow reads `performed_at`.
 - `printer.costs` and `printer.setup`: `changed` names the part: `machine_rate`, `maintenance` or
   `wear_parts`, and `slot_presets` or `k_profile_notes`.
+
+**Files and links (#11618).**
+
+- `library_file.changed`: a file of ScadBuddy's print library, one event per file, also when
+  many are moved at once. `deleted` is the move to the trash. A copy that a print run made for
+  itself raises none until a person keeps it.
+- `library_folder.changed`, `library_file.linked` and `library_copy.changed`. `match` may name a
+  copy's `status`: `running`, `done` or `failed`.
+- `asset.changed`: an upload for a model's settings. `match` may name `asset_kind`.
+- `attachment.changed` and `link.changed`: a file or a web link kept on an order, an item, a spool
+  or another thing. A file of a storefront cart fires no trigger.
+- `code_scan.recorded`: a scan, without the code or the place. A flow reads the scan by its id.
+- `git_push.changed`: a backup push of a repository landed (`changed` names `pushed_commit`), or
+  began or stopped failing (`error`).
+- `model_part_rule.changed`: the stock parts a model needs. Its subject is a `template`.
 
 **When each kind fires.**
 

@@ -1,0 +1,99 @@
+"""The events of files, links and scans (#11618), from the rows that each writer writes."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import pytest
+
+from scadbuddy.core.events import decode_event
+from scadbuddy.flow_triggers.events import trigger_event
+from tests.conftest import PgPool
+
+pytestmark = pytest.mark.requires_postgres
+
+
+def _run(pool: PgPool, *statements: str) -> list[dict[str, Any]]:
+    """The events that the statements, one transaction, raise."""
+    with pool.connection() as conn:
+        conn.execute("SELECT scadbuddy_relay_events(1000)")
+        row = conn.execute("SELECT coalesce(max(seq), 0) AS n FROM events").fetchone()
+        assert row is not None
+        with conn.transaction():
+            for statement in statements:
+                conn.execute(statement.encode())
+        conn.execute("SELECT scadbuddy_relay_events(1000)")
+        rows = conn.execute(
+            "SELECT payload FROM events WHERE seq > %s ORDER BY seq", (row["n"],)
+        ).fetchall()
+    return [r["payload"] for r in rows]
+
+
+def _facts(payload: dict[str, Any]) -> dict[str, Any]:
+    found = trigger_event(decode_event(json.dumps(payload)))
+    assert found is not None
+    return found.facts
+
+
+FOLDER = "INSERT INTO library_folders (id, name) OVERRIDING SYSTEM VALUE VALUES (1, 'Parts')"
+FILE = (
+    "INSERT INTO library_files (id, folder_id, name, size, sha256, blob_key, media_type, plates,"
+    " has_thumbnail, filed, created_at, updated_at, print_subject)"
+    " VALUES ({0}, NULL, 'secret name.3mf', 1, 'a', 'b{0}', 'c', '[]', false, false,"
+    " now(), now(), {1})"
+)
+
+
+def test_a_batch_of_moved_files_is_an_event_a_file(pg_pool: PgPool) -> None:
+    _folder, one, _two = _run(pg_pool, FOLDER, FILE.format(1, "NULL"), FILE.format(2, "NULL"))
+    facts = _facts(one)
+    assert (facts["library_file_id"], facts["action"]) == (1, "created")
+    assert "secret name" not in json.dumps(one)
+    moved = _run(pg_pool, "UPDATE library_files SET folder_id = 1, updated_at = now()")
+    assert [(e["library_file_id"], e["library_folder_id"], e["changed"]) for e in moved] == [
+        (1, 1, ["folder_id"]),
+        (2, 1, ["folder_id"]),
+    ]
+
+
+def test_a_file_in_the_trash_is_deleted_once(pg_pool: PgPool) -> None:
+    _run(pg_pool, FILE.format(1, "NULL"))
+    (gone,) = _run(pg_pool, "UPDATE library_files SET deleted_at = now()")
+    (back,) = _run(pg_pool, "UPDATE library_files SET deleted_at = NULL")
+    assert [_facts(e)["action"] for e in (gone, back)] == ["deleted", "restored"]
+    _run(pg_pool, "UPDATE library_files SET deleted_at = now()")
+    assert _run(pg_pool, "DELETE FROM library_files") == []
+
+
+def test_a_print_runs_own_copy_is_told_once_a_person_keeps_it(pg_pool: PgPool) -> None:
+    assert _run(pg_pool, FILE.format(1, "'output:o1'")) == []
+    assert _run(pg_pool, "UPDATE library_files SET deleted_at = now()") == []
+    (kept,) = _run(pg_pool, "UPDATE library_files SET deleted_at = NULL, print_subject = NULL")
+    assert _facts(kept)["action"] == "restored"
+
+
+def test_a_scan_carries_no_code_and_no_place(pg_pool: PgPool) -> None:
+    (scan,) = _run(
+        pg_pool,
+        "INSERT INTO code_scans (source, image_key, media_type, codes, lat, lon)"
+        " VALUES ('app', 'k', 'image/jpeg', '[{\"text\": \"SPOOL-9\"}]', 26.4, -80.1)",
+    )
+    assert _facts(scan)["source"] == "app"
+    assert not {"26.4", "SPOOL-9"} & set(json.dumps(scan).replace('"', " ").split())
+    assert _run(pg_pool, "UPDATE code_scans SET codes = '[]'") == []
+
+
+def test_a_push_tells_when_it_lands_and_when_it_begins_to_fail(pg_pool: PgPool) -> None:
+    push = (
+        "INSERT INTO git_remote_pushes (repository, url, attempted_at)"
+        " VALUES ('models', 'https://user:key@git.example/m', now())"
+    )
+    (first,) = _run(pg_pool, push)
+    assert _facts(first)["git_push_id"] == "models"
+    assert "git.example" not in json.dumps(first)
+    fail = "UPDATE git_remote_pushes SET error = 'refused by user:key', attempted_at = now()"
+    (failed,) = _run(pg_pool, fail)
+    assert failed["changed"] == ["error"]
+    assert "refused" not in json.dumps(failed)
+    assert _run(pg_pool, fail) == [], "it still fails the same way"

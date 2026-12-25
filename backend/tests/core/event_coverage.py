@@ -22,14 +22,18 @@ RAISED: dict[str, tuple[str, ...]] = {
     "ai_plugin_packages": ("plugin_packages.changed",),
     "ai_sessions": ("session.started",),
     "analyzer_decisions": ("analyzer.decision",),
+    "assets": ("asset.changed",),
     "bank_deposit_matches": ("order.bank_deposits",),
     "bank_deposits": ("order.bank_deposits",),
     "camera_feeds": ("camera.feed",),
+    "code_scans": ("code_scan.recorded",),
     "customer_addresses": ("customer.changed",),
     "customer_contacts": ("customer.changed",),
     "customers": ("customer.changed",),
     "device_calls": ("device.call_requested", "device.call_done", "device.call_failed"),
     "device_reads": ("device.tag_read",),
+    "entity_attachments": ("attachment.changed",),
+    "entity_links": ("link.changed",),
     "entity_properties": ("entity_property.changed",),
     "entity_property_schemas": ("entity_property_schema.changed",),
     "event_offers": ("needs_you.changed",),
@@ -44,6 +48,7 @@ RAISED: dict[str, tuple[str, ...]] = {
     "fleet_snippets": ("fleet.snippet",),
     "flow_grants": ("needs_you.changed",),
     "flow_trigger_grants": ("needs_you.changed",),
+    "git_remote_pushes": ("git_push.changed",),
     "handler_config_history": ("handler_config.changed",),
     "inventory_operations": ("inventory_operation.changed",),
     "invoice_line_links": ("invoice_line.linked",),
@@ -52,6 +57,11 @@ RAISED: dict[str, tuple[str, ...]] = {
     "item_kinds": ("item_kind.changed",),
     "items": ("item.changed",),
     "label_print_conditions": ("needs_you.changed",),
+    "library_copies": ("library_copy.changed",),
+    "library_file_associations": ("library_file.linked",),
+    "library_files": ("library_file.changed",),
+    "library_folders": ("library_folder.changed",),
+    "model_part_rules": ("model_part_rule.changed",),
     "native_slices": ("slice.changed",),
     "offer_price_points": ("supplier_offer.changed",),
     "operations": ("operation.changed",),
@@ -111,6 +121,8 @@ RAISED: dict[str, tuple[str, ...]] = {
     "supplier_offers": ("supplier_offer.changed",),
     "suppliers": ("supplier.changed",),
     "tasks": ("task.changed",),
+    "template_media": ("model.updated",),
+    "template_media_cover": ("model.updated",),
     "templates": ("model.created", "model.updated", "model.deleted"),
     "workflow_definitions": ("flow.changed",),
     "workflow_flow_states": ("flow.changed",),
@@ -129,12 +141,6 @@ GAPS: dict[int, str] = {
         filament_spool_presets filament_spool_type_k_values filament_spool_type_presets
         filament_spool_types filament_subtypes filament_tag_backups filament_tag_reads
         filament_tag_uids filament_tags filaments label_sheets
-    """,
-    11618: """
-        assets code_scans entity_attachments entity_links git_remote_pushes library_copies
-        library_file_associations library_files library_folders model_part_rules
-        model_print_choices part_item_map store_folders template_copy_runs template_media
-        template_media_cover
     """,
     11619: """
         bank_deposit_dismissals bank_links order_item_model_requests order_item_sources
@@ -166,8 +172,8 @@ SILENT: dict[str, str] = {
         finder_definition_history
     """,
     "Migration ledgers and reports, and tables a migration retired": """
-        ai_migrations inventory_k1_report inventory_k3_report part_stock_moves_retired
-        parts_retired scadbuddy_migrations
+        ai_migrations inventory_k1_report inventory_k3_report part_item_map
+        part_stock_moves_retired parts_retired scadbuddy_migrations template_copy_runs
     """,
     "A lease, a claim, a cursor or a request's idempotency row: "
     "plumbing that nothing outside its feature acts on": """
@@ -188,11 +194,11 @@ SILENT: dict[str, str] = {
         payment_provider_answers payment_webhook_deliveries presets_repo_head
         print_auto_import_failures print_auto_import_watch print_reprints print_slice_starts
         printer_maintenance_reads service_credentials storefront_mail_server storefront_sessions
-        storefront_sign_in_codes storefront_sign_in_failures storefront_visitors
+        store_folders storefront_sign_in_codes storefront_sign_in_failures storefront_visitors
         transfer_puts
     """,
     "A choice that a dialog keeps, to open on it the next time": """
-        printer_bed_types project_print_targets
+        model_print_choices printer_bed_types project_print_targets
     """,
     "Bytes, or a cache made from other rows": """
         ai_attachments ai_flow_blobs ai_hosted_plugin_files ai_session_blobs
