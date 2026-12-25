@@ -780,19 +780,26 @@ func (f *Files) search(r *http.Request) (any, error) {
 
 // readerPattern is an assistant principal that is one caller (agent's auth/principal.ts): a person
 // signed in, an MCP token or an OIDC subject. `browser` and `anonymous:…` are whoever is not signed
-// in, so no one can let them search.
+// in, so no one can let them search and read.
 var readerPattern = regexp.MustCompile(`^(?:user|token|oidc):[\x20-\x7e]{1,500}$`)
 
 // searchable are the persons whose sessions the request may search. The assistant's request names
 // its principal in `on_behalf_of` and searches the sessions of the persons who let that principal
-// (fleet_search_readers), never those of everyone who granted the service. Any other caller
-// searches what it may read (readers).
+// search and read them (fleet_search_readers), never those of everyone who granted the service. Any
+// other caller searches what it may read (readers).
 func (f *Files) searchable(r *http.Request) ([]string, error) {
 	ctx := r.Context()
 	c := auth.CallerOf(ctx)
 	if c.Kind != auth.KindService || c.Service == nil || c.Service.Caller != AssistantCaller {
 		return f.readers(ctx)
 	}
+	return f.letBy(r)
+}
+
+// letBy are the persons who let the principal that `on_behalf_of` names read their sessions: 422 with
+// no principal of one caller, 403 not_granted when none did.
+func (f *Files) letBy(r *http.Request) ([]string, error) {
+	ctx := r.Context()
 	reader := r.URL.Query().Get("on_behalf_of")
 	if !readerPattern.MatchString(reader) {
 		return nil, badQuery("on_behalf_of", "Input should be one caller's principal (user:, token: or oidc:)")
@@ -810,7 +817,7 @@ func (f *Files) searchable(r *http.Request) ([]string, error) {
 	}
 	principals, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err == nil && len(principals) == 0 {
-		err = httpx.WithReason(http.StatusForbidden, "no person lets that assistant principal search their sessions", "not_granted")
+		err = httpx.WithReason(http.StatusForbidden, "no person lets that assistant principal search and read their sessions", "not_granted")
 	}
 	return principals, err
 }
@@ -819,7 +826,8 @@ func searchNotMigrated() error {
 	return httpx.WithReason(http.StatusServiceUnavailable, "the search's tables are not there yet", "not-migrated")
 }
 
-// searchReaders are the assistant principals the person lets search their sessions.
+// searchReaders are the assistant principals the person lets search and read their sessions: the texts, the
+// files and the chat.
 func (f *Files) searchReaders(r *http.Request) (any, error) {
 	principal, err := person(r.Context())
 	if err != nil {
@@ -839,7 +847,7 @@ func (f *Files) searchReaders(r *http.Request) (any, error) {
 	return map[string]any{"readers": list}, nil
 }
 
-// setSearchReader lets {reader} search the person's sessions, or no longer (idempotent).
+// setSearchReader lets {reader} search and read the person's sessions, or no longer (idempotent).
 func (f *Files) setSearchReader(r *http.Request) (any, error) {
 	principal, err := person(r.Context())
 	if err != nil {

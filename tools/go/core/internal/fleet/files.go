@@ -858,6 +858,9 @@ func (f *Files) holdingRow(ctx context.Context, g target, mediaType string, do f
 // setting auth.PersonAnonymousAsSetting names (auth.FleetReader) reads that person's; a
 // service reads those of the persons that granted its caller. Anyone else is a 403 not_granted.
 func (f *Files) readers(ctx context.Context) ([]string, error) {
+	if persons, ok := ctx.Value(letKey{}).([]string); ok {
+		return persons, nil
+	}
 	c := auth.CallerOf(ctx)
 	if reader := auth.FleetReader(c); reader != "" {
 		return []string{reader}, nil

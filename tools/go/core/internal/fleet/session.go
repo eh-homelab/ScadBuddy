@@ -201,7 +201,7 @@ func (f *Files) eventsBefore(ctx context.Context, id, generation, to int64, limi
 				return false
 			}
 			if whole {
-				held = append(held, parsed{end - int64(len(line)), ParseLine(line, eventCursor(generation, end)).Events})
+				held = append(held, parsed{end - int64(len(line)), parseFor(ctx, line, eventCursor(generation, end)).Events})
 				out.to = end
 			}
 			whole = true
@@ -297,7 +297,7 @@ func (f *Files) events(r *http.Request) (any, error) {
 	out := []Event{}
 	next, read, more := from, int64(0), false
 	err = f.lines(r.Context(), id, info.Generation, from, func(line []byte, end int64) bool {
-		out = append(out, ParseLine(line, eventCursor(info.Generation, end)).Events...)
+		out = append(out, parseFor(r.Context(), line, eventCursor(info.Generation, end)).Events...)
 		next, read = end, read+int64(len(line))
 		if len(out) >= int(limit) || read >= pageReadMax {
 			more = end < info.UploadedBytes
@@ -644,7 +644,11 @@ func (f *Files) edits(r *http.Request) (any, error) {
 	}
 	ctx := r.Context()
 	var sources []string
-	if err := f.Pool.QueryRow(ctx, `SELECT COALESCE(array_agg(DISTINCT s ORDER BY s), '{}')
+	if _, ok := ctx.Value(letKey{}).([]string); ok {
+		if sources, err = f.editSourcesShown(ctx, session, file); err != nil {
+			return nil, err
+		}
+	} else if err := f.Pool.QueryRow(ctx, `SELECT COALESCE(array_agg(DISTINCT s ORDER BY s), '{}')
 		FROM fleet_session_touches, unnest(sources) s
 		WHERE session_id = $1 AND path = $2 AND tool IN ('Edit', 'MultiEdit', 'Write', 'NotebookEdit')`,
 		session, file).Scan(&sources); err != nil {
@@ -666,7 +670,7 @@ func (f *Files) edits(r *http.Request) (any, error) {
 		}
 		err = f.lines(ctx, id, generation, 0, func(line []byte, end int64) bool {
 			read += int64(len(line))
-			for _, e := range ParseLine(line, eventCursor(generation, end)).Events {
+			for _, e := range parseFor(ctx, line, eventCursor(generation, end)).Events {
 				for _, x := range e.Edits {
 					if x.Path == want {
 						out = append(out, editAt{Edit: x, At: e.At, Source: source, Cursor: e.Cursor, ToolUseID: e.ToolUseID})
