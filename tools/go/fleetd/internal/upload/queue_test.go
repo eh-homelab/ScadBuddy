@@ -199,3 +199,28 @@ func TestUploadsGoOnAfterUploadsOff(t *testing.T) {
 	}
 	same(t, queued(state))
 }
+
+// A paste keeps its place in the queue when the session it is listed under changes, and leaves it once
+// core's retention swept the session that core holds it under.
+func TestAPasteIsQueuedByItsPath(t *testing.T) {
+	buf := logs(t)
+	u := restarted(newCore(), t.TempDir(), nil)
+	at := time.Unix(1_800_000_000, 0)
+	u.now = func() time.Time { return at }
+	paste := of(file(t, t.TempDir(), "paste-cache/x.txt", "x", false, 0), sessionB)
+	paste.Sessions = []string{sessionB}
+	u.enqueue([]discover.File{paste})
+	at = at.Add(time.Hour)
+	u.fullAt = at
+	paste.SessionID, paste.Sessions = session, []string{session, sessionB}
+	u.enqueue([]discover.File{paste})
+	if since := u.queue[queueKey(paste)]; len(u.queue) != 1 || since != 1_800_000_000 || strings.Contains(buf.String(), "were gone") {
+		t.Fatalf("queue %v, logs %q", u.queue, buf)
+	}
+	u.loaded, u.swept = true, map[string]bool{sessionB: true}
+	u.states = map[string]coreState{key(sessionB, paste.Path): {}}
+	u.enqueue([]discover.File{paste})
+	if len(u.queue) != 0 {
+		t.Fatalf("queue %v", u.queue)
+	}
+}

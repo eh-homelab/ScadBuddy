@@ -159,11 +159,11 @@ func (u *Uploader) unqueue(k string) {
 	u.dropCopy(k)
 }
 
-// queueKey is f's key in the queue: of the session the scan lists it under, not of the one core holds
-// a shared paste under (holder), which is known only once core's states are read.
+// queueKey is f's key in the queue. A paste has its path alone: the sessions that used it, and so the one
+// the scan lists it under, change between scans.
 func queueKey(f discover.File) string {
 	if len(f.Sessions) > 0 {
-		return key(f.Sessions[0], f.Path)
+		return key("", f.Path)
 	}
 	return key(f.SessionID, f.Path)
 }
@@ -181,7 +181,9 @@ func (u *Uploader) enqueue(files []discover.File) {
 		k := queueKey(f)
 		here[k] = true
 		_, queued := u.queue[k]
-		switch waits := !u.sentBefore(f) && u.stateOf(f) != Swept; {
+		held := f
+		held.SessionID = u.holder(f)
+		switch waits := !u.sentBefore(f) && u.stateOf(held) != Swept; {
 		case waits && !queued:
 			u.queue[k] = u.now().Unix()
 			u.changed[k] = true
