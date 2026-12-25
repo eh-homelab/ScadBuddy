@@ -240,7 +240,9 @@ class PlateParts:
         used = set(self.extruders)
         for part in self.parts:
             if part.paint is not None:
-                used.update(state for code in part.paint.codes if code for state in states(code))
+                used.update(
+                    state for code in set(part.paint.codes) if code for state in states(code)
+                )
         return len(used)
 
     @property
