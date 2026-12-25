@@ -84,7 +84,7 @@ interface FleetPaths {
   }
   '/api/v1/internal/crud/agent/fleet/actions/{id}': {
     get: {
-      parameters: { path: { id: string }; query: { asked_by_kind: string; asked_by_id: string; unredacted?: true; no_output?: true } }
+      parameters: { path: { id: string }; query: { asked_by_kind: string; asked_by_id: string; approval?: string; no_output?: true } }
       responses: { 200: Json<FleetAction>; default: Json<unknown> }
     }
   }

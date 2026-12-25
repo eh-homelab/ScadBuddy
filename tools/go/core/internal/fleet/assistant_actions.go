@@ -82,7 +82,7 @@ type AssistantActions struct {
 //	GET  /fleet/sessions?machine_id=&limit=
 //	GET  /fleet/shells?asked_by_kind=&asked_by_id=&machine_id=&limit=
 //	POST /fleet/actions               {tool, asked_by: {kind, id, label}, …the tool's fields}
-//	GET  /fleet/actions/{id}?asked_by_kind=&asked_by_id=&unredacted=&no_output=
+//	GET  /fleet/actions/{id}?asked_by_kind=&asked_by_id=&approval=&no_output=
 //	POST /fleet/actions/{id}/confirm  the ask's body again
 func (s *AssistantActions) Routes() []crud.Route {
 	return []crud.Route{
@@ -803,7 +803,7 @@ func (s *AssistantActions) get(r *http.Request, p crud.Params) (any, error) {
 	if err := ready(r.Context(), s.Pool); err != nil {
 		return nil, err
 	}
-	if r, err = asAsked(r); err != nil {
+	if r, err = approvedBy(r, s.Pool, "fleet_action_get", asker); err != nil {
 		return nil, err
 	}
 	// An assistant session gets no output, so it is not read, or audited as read.

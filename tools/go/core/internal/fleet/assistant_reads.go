@@ -9,15 +9,16 @@ package fleet
 // text: a match on what the answer redacts would tell the asker what it holds. So a query parameter
 // that a read does not name here is refused.
 //
-// With `unredacted=true` a read redacts and withholds nothing (#11815): a person can always see what
-// their sessions hold. The agent service sends it only for a call that a person approved
-// (agent/src/tools/pinnedOutward.ts).
+// A read whose `approval` names an approval that its asker just used for that tool redacts and withholds
+// nothing (#11815), and covers only the sessions of the person who gave it (approvedBy, #11837): a person
+// can always see what their own sessions hold, and can show no other person's.
 
 import (
 	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"slices"
@@ -39,18 +40,24 @@ const (
 	fileTextMax = 4 << 20
 	// filePageMax is the most characters of a file's text in one answer.
 	filePageMax = 32 << 10
+	// approvalFresh is how long after its use an approval shows unredacted texts: the agent service uses
+	// it up right before the call it was for.
+	approvalFresh = 2 * time.Minute
 )
 
 // letKey is the context's key of the persons whose sessions an assistant's read covers (readers).
 type letKey struct{}
 
-// rawKey is the context's key of whether a read shows its texts as they are.
+// rawKey is the context's key of the person who asked for or approved a read that shows its texts as they are.
 type rawKey struct{}
 
-func unredacted(ctx context.Context) bool {
-	on, _ := ctx.Value(rawKey{}).(bool)
-	return on
+// unredactedFor is that person, "" for a read that redacts.
+func unredactedFor(ctx context.Context) string {
+	who, _ := ctx.Value(rawKey{}).(string)
+	return who
 }
+
+func unredacted(ctx context.Context) bool { return unredactedFor(ctx) != "" }
 
 // byShown is whether a read is an assistant's that redacts, so it names a path as it was shown it.
 func byShown(ctx context.Context) bool {
@@ -58,57 +65,94 @@ func byShown(ctx context.Context) bool {
 	return let && !unredacted(ctx)
 }
 
-// asAsked is r with what its `unredacted` asks for.
-func asAsked(r *http.Request) (*http.Request, error) {
-	on, err := queryBool(r, "unredacted")
-	if err != nil || !on {
-		return r, err
-	}
-	return r.WithContext(context.WithValue(r.Context(), rawKey{}, true)), nil
-}
-
-// unredactable is read with the query's `unredacted`.
+// unredactable is a page's read with the query's `unredacted`: the person reads as themselves.
 func unredactable(read func(*http.Request) (any, error)) func(*http.Request) (any, error) {
 	return func(r *http.Request) (any, error) {
-		r, err := asAsked(r)
+		on, err := queryBool(r, "unredacted")
 		if err != nil {
 			return nil, err
+		}
+		if on {
+			who, err := person(r.Context())
+			if err != nil {
+				return nil, err
+			}
+			r = r.WithContext(context.WithValue(r.Context(), rawKey{}, who))
 		}
 		return read(r)
 	}
 }
 
+// approvedBy is r with the person whose approval its `approval` names, when it names one. asker asked for
+// that approval, and used it up for tool within approvalFresh; a person signed in gave it. Core reads that
+// itself, so it takes no caller's word for it.
+func approvedBy(r *http.Request, q rowQuerier, tool, asker string) (*http.Request, error) {
+	id, err := crud.QueryUUID(r, "approval", true)
+	if err != nil || id == nil {
+		return r, err
+	}
+	var kind, who string
+	err = q.QueryRow(r.Context(), `SELECT coalesce(decided_by_kind, ''), coalesce(decided_by_id, '') FROM ai_approvals
+		WHERE id = $1::uuid AND tool = $2 AND requested_by_id = $3 AND session_id IS NULL AND decision = 'approved'
+			AND revoked_at IS NULL AND consumed_at > now() - $4::interval`, *id, tool, asker, seconds(approvalFresh)).Scan(&kind, &who)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, httpx.WithReason(http.StatusForbidden, "no approval of this call was just used: ask for a new one", "approval-not-used")
+	}
+	if err != nil {
+		return nil, err
+	}
+	if kind != "browser" || !strings.HasPrefix(who, "user:") {
+		return nil, httpx.WithReason(http.StatusForbidden,
+			"whoever approved it was not signed in, so it shows no credential: ask again, sign in and approve it", "approver-signed-out")
+	}
+	return r.WithContext(context.WithValue(r.Context(), rawKey{}, who)), nil
+}
+
+// notTheApprovers is the refusal of an approval by a person who may not read what it would show.
+func notTheApprovers() error {
+	return httpx.WithReason(http.StatusForbidden,
+		"the person who approved it may not read that themselves: its owner must approve it", "approver-not-owner")
+}
+
 // AssistantReads are the agent's reads, under /api/v1/internal/crud/agent. Each takes `on_behalf_of`
-// beside the page route's query.
+// and `approval` beside the page route's query, and has its one tool.
 func (f *Files) AssistantReads() []crud.Route {
 	session := "/fleet/sessions/{session_id}/"
 	return []crud.Route{
-		{Method: "GET", Path: session + "events", Handle: f.let(f.events, "path", "after", "before", "limit")},
-		{Method: "GET", Path: session + "touches", Handle: f.let(f.touchesNoLogin)},
-		{Method: "GET", Path: session + "edits", Handle: f.let(f.edits, "file")},
-		{Method: "GET", Path: session + "files", Handle: f.let(f.sessionFiles)},
-		{Method: "GET", Path: session + "file", Handle: f.let(f.fileText, "path", "offset")},
-		{Method: "GET", Path: session + "chats", Handle: f.let(f.sessionChats)},
-		{Method: "GET", Path: session + "chat", Handle: f.let(f.sessionChat, "direct", "before", "limit")},
-		{Method: "GET", Path: "/fleet/ended-sessions", Handle: f.let(f.endedOfEach, "archived", "machine_id", "limit")},
+		{Method: "GET", Path: session + "events", Handle: f.let("fleet_session_events", f.events, "path", "after", "before", "limit")},
+		{Method: "GET", Path: session + "touches", Handle: f.let("fleet_session_touches", f.touchesNoLogin)},
+		{Method: "GET", Path: session + "edits", Handle: f.let("fleet_session_edits", f.edits, "file")},
+		{Method: "GET", Path: session + "files", Handle: f.let("fleet_session_files", f.sessionFiles)},
+		{Method: "GET", Path: session + "file", Handle: f.let("fleet_session_file_read", f.fileText, "path", "offset")},
+		{Method: "GET", Path: session + "chats", Handle: f.let("fleet_session_chats", f.sessionChats)},
+		{Method: "GET", Path: session + "chat", Handle: f.let("fleet_session_chat", f.sessionChat, "direct", "before", "limit")},
+		{Method: "GET", Path: "/fleet/ended-sessions", Handle: f.let("fleet_ended_sessions", f.endedOfEach, "archived", "machine_id", "limit")},
 	}
 }
 
-// let runs a read for the persons who let its asker, with the query parameters it takes.
-func (f *Files) let(read func(*http.Request) (any, error), takes ...string) func(*http.Request, crud.Params) (any, error) {
+// let runs tool's read for the persons who let its asker, or for the one of them who approved that it
+// redacts nothing, with the query parameters it takes.
+func (f *Files) let(tool string, read func(*http.Request) (any, error), takes ...string) func(*http.Request, crud.Params) (any, error) {
 	return func(r *http.Request, p crud.Params) (any, error) {
 		persons, err := f.letBy(r)
 		if err != nil {
 			return nil, err
 		}
 		for name := range r.URL.Query() {
-			if name != "on_behalf_of" && name != "unredacted" && !slices.Contains(takes, name) {
+			if name != "on_behalf_of" && name != "approval" && !slices.Contains(takes, name) {
 				return nil, badQuery(name, "Extra inputs are not permitted")
 			}
 		}
-		if r, err = asAsked(r.WithContext(context.WithValue(r.Context(), letKey{}, persons))); err != nil {
+		if r, err = approvedBy(r, f.Pool, tool, r.URL.Query().Get("on_behalf_of")); err != nil {
 			return nil, err
 		}
+		if who := unredactedFor(r.Context()); who != "" {
+			if !slices.Contains(persons, who) {
+				return nil, notTheApprovers()
+			}
+			persons = []string{who}
+		}
+		r = r.WithContext(context.WithValue(r.Context(), letKey{}, persons))
 		for name, v := range p {
 			r.SetPathValue(name, v)
 		}

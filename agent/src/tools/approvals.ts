@@ -127,7 +127,7 @@ export const approvalTools: Tool[] = [
       try {
         // Who approved it, for what must reach a person (fetch_asset's one-off host, #959); never the caller's say.
         // One key per approval, so a confirm sent again joins the first run's write.
-        return await tool.execute(input, { ...ctx, callKey: confirmKey(claim.action.id), approvedByPerson: claim.byPerson === true })
+        return await tool.execute(input, { ...ctx, callKey: confirmKey(claim.action.id), approvedByPerson: claim.byPerson === true, approvalId: claim.action.id })
       } catch (err) {
         if (!(err instanceof ToolError && err.problem !== undefined && MAY_STILL_RUN.has(err.problem) && claim.usedAt !== undefined)) throw err
         const failure = err.untrusted === undefined ? err.summary : `${err.summary}: ${err.untrusted}`

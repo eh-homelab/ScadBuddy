@@ -42,13 +42,13 @@ export async function notGranted(answer: Promise<{ response: Response; error?: u
 export const UNREDACTED = z
   .boolean()
   .optional()
-  .describe('Show credentials and withheld texts as they are. A person must approve that call in the ScadBuddy UI; leave it out unless the user asks')
+  .describe('Show credentials and withheld texts as they are. The person whose session or command it is must approve that call in the ScadBuddy UI, signed in; leave it out unless the user asks')
 
-/** The query of `unredacted`, once a person approved the call. */
-export function unredactedQuery(unredacted: boolean | undefined, ctx: ToolContext): { unredacted?: true } {
+/** The query of `unredacted`: the approval of the call, which core checks for its person (#11837). */
+export function unredactedQuery(unredacted: boolean | undefined, ctx: ToolContext): { approval?: string } {
   if (unredacted !== true) return {}
-  if (ctx.approvedByPerson !== true) {
+  if (ctx.approvedByPerson !== true || ctx.approvalId === undefined) {
     throw new ToolError('to show credentials needs a person\'s own approval of this call in the ScadBuddy UI')
   }
-  return { unredacted: true }
+  return { approval: ctx.approvalId }
 }
