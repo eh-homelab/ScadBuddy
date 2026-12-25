@@ -181,8 +181,8 @@ type tmuxCommands struct {
 }
 
 // mayCommand is nil when principal may give machine id a command of the kind setting gates: the
-// setting is on, and principal's token registered the machine or TmuxAnyPersonSetting is on. It
-// locks the machine's row.
+// setting is on (none is asked for when it is ""), and principal's token registered the machine or
+// TmuxAnyPersonSetting is on. It locks the machine's row.
 func mayCommand(ctx context.Context, tx pgx.Tx, id, principal, setting string) error {
 	return mayCommandLocking(ctx, tx, id, principal, setting, true)
 }
@@ -204,12 +204,14 @@ func mayCommandLocking(ctx context.Context, tx pgx.Tx, id, principal, setting st
 	if err != nil {
 		return err
 	}
-	on, err := SettingOn(ctx, tx, setting)
-	if err != nil {
-		return err
-	}
-	if !on {
-		return settingOff(setting)
+	if setting != "" {
+		on, err := SettingOn(ctx, tx, setting)
+		if err != nil {
+			return err
+		}
+		if !on {
+			return settingOff(setting)
+		}
 	}
 	may, err := personMay(ctx, tx, mine)
 	if err != nil {

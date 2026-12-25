@@ -208,12 +208,35 @@ stop of fleetd does not end that server with every session in it, fleetd starts 
 `systemd-run --user --scope` when it runs as a service (`internal/tmux` `ownScope`), and falls back to
 plain `tmux`.
 
+## 5f. Remote Control servers fleetd keeps running (#11754)
+
+A person starts `claude remote-control` by hand in each folder. When its terminal or the machine stops,
+nothing starts it again, and after a login change it goes on under the account it registered with. The
+owner (2026-12-25): "Fleetd should also maintain its own remote control runs in each folder. Should be able
+to specify it", on the Fleet page, and on a login change: "Don't restart it until the sessions are idle, but
+we want to make sure those sessions are continued."
+
+- **The list.** A person puts a folder of a machine on its list, with the session mode `same-dir` or
+  `worktree` (`--spawn`), under a spawn's rules (§5): the setting `fleet_tmux_spawn`, the person rule and a
+  known directory. Taking one off needs no setting. fleetd reads the list with its rescan poll and reports
+  a state for each folder. While the setting is off, or the person who set the folder may no longer command
+  the machine, the folder is paused: fleetd starts nothing there and leaves what runs.
+- **The server.** fleetd starts one server per folder in a tmux session, and starts it again, with a
+  backoff, when it stops. It stops only a server that it started. Where a person's own server runs in the
+  folder, it starts none (`other-server`).
+- **Prompts.** fleetd answers none (folder trust, the first use of Remote Control). The state is
+  `waiting-for-person`, and the page says what to do on the machine.
+- **A login change.** fleetd leaves the old server until each of its sessions is idle
+  (`waiting-for-idle`), stops it, and starts one under the new account. It then opens each of those
+  conversations again as a restart does (§5c), with Remote Control on. The history stays, and each gets a
+  new claude.ai link. A conversation that a process already has open is left alone.
+
 ## 6. Settings (all off by default; Settings → Administration)
 
 | Setting | On means |
 |---|---|
 | `fleet_remote_control_after_rotation` | fleetd types `/remote-control` into a rotated dir's tmux sessions |
-| `fleet_tmux_spawn` | a person may ask a machine for a new tmux session, and, with `fleet_tmux_send`, to adopt (§5b), restart (§5c) or copy (§5d) a session |
+| `fleet_tmux_spawn` | a person may ask a machine for a new tmux session, and, with `fleet_tmux_send`, to adopt (§5b), restart (§5c) or copy (§5d) a session. A person may also list the folders where fleetd keeps a Remote Control server (§5f) |
 | `fleet_tmux_send` | a person may send text to a machine's tmux session, and view its pane (§5a) |
 | `fleet_tmux_any_person` | any person signed in may spawn, send or view a pane (§5a) on any machine, not only the person whose token registered it |
 

@@ -687,6 +687,8 @@ answer, a tool's input, a message or a login.
   `command_kind` and `state`. A look at a session's screen raises none.
 - `machine_login.changed`, `login_report.recorded` (`match`: `report_kind`) and
   `login_rotation.changed`: which login a machine uses, and why it moved.
+- `remote_folder.changed`: a folder where a machine keeps a Remote Control server was added, changed or
+  removed, or its server's state changed. `match` may name `state`.
 - `rotation_target.changed`, `target_rotation.recorded` and `target_run.changed`: the logins that
   the fleet keeps in repository secrets.
 - `fleet_channel.changed`, `fleet_sender.changed` and `fleet_terminal.changed`. A message in a
