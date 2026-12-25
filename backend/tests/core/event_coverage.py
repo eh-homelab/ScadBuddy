@@ -23,8 +23,13 @@ RAISED: dict[str, tuple[str, ...]] = {
     "ai_sessions": ("session.started",),
     "analyzer_decisions": ("analyzer.decision",),
     "assets": ("asset.changed",),
+    "auth_break_glass_codes": ("auth.break_glass_code",),
+    "auth_login_config": ("auth.login_changed",),
+    "auth_sessions": ("auth.signed_in", "auth.session_revoked"),
+    "bank_deposit_dismissals": ("order.bank_deposits",),
     "bank_deposit_matches": ("order.bank_deposits",),
     "bank_deposits": ("order.bank_deposits",),
+    "bank_links": ("bank_link.changed",),
     "camera_feeds": ("camera.feed",),
     "code_scans": ("code_scan.recorded",),
     "customer_addresses": ("customer.changed",),
@@ -32,6 +37,7 @@ RAISED: dict[str, tuple[str, ...]] = {
     "customers": ("customer.changed",),
     "device_calls": ("device.call_requested", "device.call_done", "device.call_failed"),
     "device_reads": ("device.tag_read",),
+    "devices": ("device.changed",),
     "entity_attachments": ("attachment.changed",),
     "entity_links": ("link.changed",),
     "entity_properties": ("entity_property.changed",),
@@ -47,7 +53,9 @@ RAISED: dict[str, tuple[str, ...]] = {
     "fleet_shells": ("fleet.shell",),
     "fleet_snippets": ("fleet.snippet",),
     "flow_grants": ("needs_you.changed",),
+    "flow_trigger_fires": ("flow_trigger.fired",),
     "flow_trigger_grants": ("needs_you.changed",),
+    "flow_triggers": ("flow_trigger.changed", "needs_you.changed"),
     "git_remote_pushes": ("git_push.changed",),
     "handler_config_history": ("handler_config.changed",),
     "inventory_operations": ("inventory_operation.changed",),
@@ -69,8 +77,10 @@ RAISED: dict[str, tuple[str, ...]] = {
     "order_cost_entries": ("order.event",),
     "order_events": ("order.event",),
     "order_item_fulfilments": ("order_item.changed",),
+    "order_item_model_requests": ("order.event",),
     "order_item_quotes": ("order.event",),
     "order_item_revisions": ("order.event",),
+    "order_item_sources": ("order.event",),
     "order_items": ("order_item.changed",),
     "order_messages": ("order.event",),
     "order_payments": ("order.event",),
@@ -80,8 +90,10 @@ RAISED: dict[str, tuple[str, ...]] = {
     "order_time_entries": ("order.event",),
     "orders": ("order.changed",),
     "outputs": ("output.created", "output.updated", "output.deleted"),
+    "payment_credentials": ("payment_provider.changed",),
     "payment_events": ("order.event",),
     "payment_requests": ("order.event",),
+    "personal_access_tokens": ("access_token.changed",),
     "print_attachments": ("print_attachment.changed",),
     "print_auto_imports": ("auto_import.changed",),
     "print_batch_items": ("print_batch.changed",),
@@ -113,11 +125,17 @@ RAISED: dict[str, tuple[str, ...]] = {
     "render_checks": ("needs_you.changed",),
     "render_jobs": ("job.pending", "job.running", "job.done", "job.failed"),
     "saved_presets": ("presets.changed",),
-    "settings": ("settings.changed", "price_settings.changed"),
+    "service_caller_suspensions": ("service_caller.suspended",),
+    "settings": ("setting.changed", "settings.changed", "price_settings.changed"),
     "shopping_items": ("shopping_item.changed",),
     "stock_move_kinds": ("stock_move_kind.changed",),
     "stock_moves": ("stock_move.recorded",),
     "stock_units": ("stock_unit.changed",),
+    "storefront_accounts": ("storefront_account.changed",),
+    "storefront_listings": ("listing.changed", "listing.published", "listing.unpublished"),
+    "storefront_mail": ("storefront_mail.sent", "storefront_mail.failed"),
+    "storefront_mail_secret": ("mail_server.changed",),
+    "storefront_order_links": ("order_link.changed",),
     "supplier_offers": ("supplier_offer.changed",),
     "suppliers": ("supplier.changed",),
     "tasks": ("task.changed",),
@@ -141,17 +159,6 @@ GAPS: dict[int, str] = {
         filament_spool_presets filament_spool_type_k_values filament_spool_type_presets
         filament_spool_types filament_subtypes filament_tag_backups filament_tag_reads
         filament_tag_uids filament_tags filaments label_sheets
-    """,
-    11619: """
-        bank_deposit_dismissals bank_links order_item_model_requests order_item_sources
-        payment_credentials storefront_account_orders storefront_accounts
-        storefront_listings storefront_mail storefront_mail_secret storefront_order_links
-        storefront_uploads
-    """,
-    11620: """
-        auth_break_glass_codes auth_login_config auth_sessions device_pairings devices
-        flow_trigger_fires flow_triggers personal_access_tokens service_caller_suspensions
-        workflow_run_decisions
     """,
     11621: """
         ai_access ai_approvals ai_background_tasks ai_browser_pairings ai_credentials
@@ -183,7 +190,8 @@ SILENT: dict[str, str] = {
         ai_session_tabs ai_tab_owners ai_tool_listings ai_turn_spend_keys ai_workflow_calls
         ai_workflow_children archive_library_copies asset_fetch_grants auth_delegation_codes
         builtin_flow_triggers camera_leases camera_relay_leases copy_leases crud_requests
-        destination_touches device_renewals device_tokens entities filament_bb_creates
+        destination_touches device_pairings device_renewals device_tokens entities
+        filament_bb_creates
         filament_bb_ignored filament_bb_links filament_bb_push_errors filament_bb_sync_state
         filament_bb_tag_pending filament_pull_actors filament_system_preset_offers
         fleet_continue_limits fleet_deliveries fleet_login_uses fleet_swept_sessions
@@ -223,6 +231,7 @@ SILENT: dict[str, str] = {
         order_item_parts output_bambuddy_slices output_bambuddy_uploads output_last_prints
         print_recording_conditions print_recording_links rack_nozzle_pick_spools
         rack_nozzle_picks rack_nozzle_prints receive_reads stock_lots stock_unit_statuses
-        workflow_run_links workflow_run_proposals
+        storefront_account_orders storefront_uploads workflow_run_decisions workflow_run_links
+        workflow_run_proposals
     """,
 }

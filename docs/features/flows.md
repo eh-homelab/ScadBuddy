@@ -602,7 +602,8 @@ with its tools.
 **Row events (#11613).** `customer.changed` (facts `customer_id`, `action`, `changed`; subject
 `customer`), the purchasing and stock kinds of `backend/scadbuddy/inventory/event_kinds.py` (#11615), and
 the kinds of `print_watch/event_kinds.py` and `printers/event_kinds.py` (#11617) and of
-`print_library/event_kinds.py` and `entities/event_kinds.py` (#11618), are raised by the Postgres trigger function `scadbuddy_row_event` in the writer's
+`print_library/event_kinds.py` and `entities/event_kinds.py` (#11618), and most of
+`auth/event_kinds.py`, `payments/event_kinds.py` and the storefront's (#11619, #11620), are raised by the Postgres trigger function `scadbuddy_row_event` in the writer's
 transaction. `action` is `created`, `updated`, `archived`, `restored` or `deleted`, and `match`
 may name the ones its kind lists (`matchable`). `changed` names an update's columns, or the part
 of the thing that changed (a customer's `contacts`, an offer's `prices`), never a value. A part's
@@ -650,6 +651,22 @@ message, a quote and so on. A line of a storefront cart that is not submitted fi
 - `git_push.changed`: a backup push of a repository landed (`changed` names `pushed_commit`), or
   began or stopped failing (`error`).
 - `model_part_rule.changed`: the stock parts a model needs. Its subject is a `template`.
+
+**The storefront, payments and sign-ins (#11619, #11620).** These hold ids and names only
+(`backend/tests/auth/test_access_events.py` lists every fact they may carry).
+
+- `listing.published` and `listing.unpublished`, beside `listing.changed`.
+- `storefront_mail.sent` and `storefront_mail.failed` (given up). `match` may name `template`. A
+  sign-in code's mail raises none, because anyone can ask for one.
+- `storefront_account.changed` and `order_link.changed`. One that a customer's own request writes
+  fires no trigger.
+- `payment_provider.changed`: `changed` names `last_webhook_error` when its calls begin or stop
+  failing. `bank_link.changed`: `changed` names `sync_error` or `login_required_at`.
+- `auth.signed_in` (`match`: `session_kind`), `auth.break_glass_code` and `auth.login_changed`
+  (`match`: `step`), `access_token.changed`, `service_caller.suspended`, `device.changed`.
+- `setting.changed`: any setting, by its name, never with its value.
+- `flow_trigger.changed`. `flow_trigger.fired`, how a fire ended, is on the bus alone: were it a
+  trigger kind, a flow could start itself for ever.
 
 **When each kind fires.**
 
