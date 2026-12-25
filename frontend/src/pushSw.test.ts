@@ -207,3 +207,131 @@ describe('the push service worker and a flow task', () => {
     expect(refused.shown.map((n) => n.title)).toEqual(['A flow asks you'])
   })
 })
+
+// #11632: a spool that waits for an answer. The filament routes answer from `world`, as the API does.
+const offered = { id: 'o1', kind: 'box', spool: { id: 's88', code: 'S-88' }, box: { id: 'b19', name: 'Dry box 19' } }
+const offer = { request_id: 'spool-offer:o1', session_id: null, reason: 'spool_offer', offer_id: 'o1', accept_label: 'Put S-88 in Dry box 19' }
+const FILAMENT = '/api/v1/filament'
+
+function shop(world: { offers?: unknown[]; spool?: Record<string, unknown>; move?: (body: Record<string, unknown>) => FetchResult | Error; trays?: unknown[]; homes?: unknown[] }) {
+  const moves: Record<string, unknown>[] = []
+  const json = (body: unknown): Promise<FetchResult> => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(body) })
+  const sw = boot((url) => {
+    if (url === `${FILAMENT}/spool-offers`) return json({ offers: world.offers ?? [] })
+    if (url === `${FILAMENT}/unknown-trays`) return json({ trays: world.trays ?? [] })
+    if (url === `${FILAMENT}/spools?awaiting_home=true`) return json(world.homes ?? [])
+    if (url === `${FILAMENT}/spools/s88`) return json({ location_id: null, home_location_id: 'b19', home_asked_at: '2026-12-25T10:00:00Z', ...world.spool })
+    if (url === `${FILAMENT}/spools/s88/move`) {
+      const body = JSON.parse(String(sw.fetches.at(-1)!.init.body)) as Record<string, unknown>
+      moves.push(body)
+      const answer = world.move?.(body) ?? { ok: true, status: 200, json: () => Promise.resolve({}) }
+      return answer instanceof Error ? Promise.reject(answer) : Promise.resolve(answer)
+    }
+    return Promise.reject(new Error(`no route ${url}`))
+  })
+  const click = async (action: string, n = sw.shown.length - 1) => {
+    const { options, tag } = sw.shown[n]!
+    await sw.run('notificationclick', { notification: { close: sw.shown[n]!.close, tag, data: options['data'] }, action })
+  }
+  return { sw, moves, click }
+}
+const refusal = (code: string, more: object = {}): FetchResult => ({ ok: false, status: 409, json: () => Promise.resolve({ code, ...more }) })
+
+describe('the push service worker and a spool that waits (#11632)', () => {
+  it('names each kind, and a click opens its own window', async () => {
+    const { sw, click } = shop({ offers: [offered], trays: [{ id: 't1' }] })
+    await sw.run('push', push({ request_id: 'unknown_spool:t1', session_id: null, reason: 'unknown_spool' }))
+    await sw.run('push', push({ request_id: 'home-return:s1', session_id: null, reason: 'home_return' }))
+    await sw.run('push', push(offer))
+    expect(sw.shown.map((n) => [n.title, n.options['body']])).toEqual([
+      ['An unknown spool is loaded', 'Open ScadBuddy to say which spool it is.'],
+      ['A dry box waits for a spool', 'Open ScadBuddy to say which spool goes in.'],
+      ['A spool may go into a dry box', 'Open ScadBuddy to answer it.'],
+    ])
+    expect(sw.shown[0]!.options['actions']).toBeUndefined()
+    expect(sw.shown[2]!.options['actions']).toEqual([{ action: 'accept', title: 'Put S-88 in Dry box 19' }])
+    await click('')
+    expect(sw.opened).toEqual(['https://sb.example/activity?review=spool-offer%3Ao1#needs-you'])
+  })
+
+  it('the button puts the spool in its box, and Undo takes it back', async () => {
+    const { sw, moves, click } = shop({ offers: [offered] })
+    await sw.run('push', push(offer))
+    await click('accept')
+    expect(moves).toEqual([{ location_id: 'b19', if_occupied: 'refuse', expected_location_id: null, answers: 's88' }])
+    const done = sw.shown.at(-1)!
+    expect([done.title, done.options['actions'], done.closed]).toEqual(['S-88 is in Dry box 19', [{ action: 'undo', title: 'Undo' }], false])
+    // Not the offer's tag, which an open tab closes as the offer leaves its list.
+    expect(done.tag).toBe('spool-accepted:o1')
+    await click('undo')
+    expect(moves.slice(1)).toEqual([
+      { location_id: null, if_occupied: 'refuse', expected_location_id: 'b19', restores_home: 'b19' },
+      { location_id: null, if_occupied: 'refuse', expected_location_id: null, reopens: 's88' },
+    ])
+    expect(sw.shown.at(-1)!.title).toBe('Undone')
+    expect(sw.opened).toEqual([])
+  })
+
+  it("answers no prompt for a box that is not the spool's home", async () => {
+    const { sw, moves, click } = shop({ offers: [offered], spool: { home_location_id: 'b2', home_asked_at: null } })
+    await sw.run('push', push(offer))
+    await click('accept')
+    await click('undo')
+    expect(moves).toEqual([
+      { location_id: 'b19', if_occupied: 'refuse', expected_location_id: null },
+      { location_id: null, if_occupied: 'refuse', expected_location_id: 'b19', restores_home: 'b2' },
+    ])
+  })
+
+  it.each([
+    ['an offer that is gone', { offers: [] }, 0],
+    ['a box that holds a spool by now', { offers: [offered], move: () => refusal('box_full') }, 1],
+    ['a spool that went somewhere else', { offers: [offered], move: () => refusal('move_stale', { location_id: 'elsewhere', archived: false }) }, 1],
+  ])('moves nothing for %s, and says so', async (_, world, tries) => {
+    const { sw, moves, click } = shop(world)
+    await sw.run('push', push(offer))
+    await click('accept')
+    expect(moves).toHaveLength(tries)
+    expect(sw.shown.at(-1)!.title).toBe('Nothing was moved')
+    expect(sw.shown.at(-1)!.options['actions']).toBeUndefined()
+  })
+
+  it('a move whose answer was lost is not told as refused', async () => {
+    const answers = [new TypeError('offline'), refusal('move_stale', { location_id: 'b19', archived: false })]
+    const { sw, moves, click } = shop({ offers: [offered], move: () => answers.shift()! })
+    await sw.run('push', push(offer))
+    await click('accept')
+    expect(moves).toHaveLength(2)
+    expect(sw.shown.at(-1)!.title).toBe('S-88 is in Dry box 19')
+  })
+
+  it('opens the window when ScadBuddy does not answer', async () => {
+    const { sw, click } = shop({ offers: [offered], move: () => ({ ok: false, status: 503, json: () => Promise.resolve({}) }) })
+    await sw.run('push', push(offer))
+    await click('accept')
+    expect(sw.opened).toEqual(['https://sb.example/activity?review=spool-offer%3Ao1#needs-you'])
+  })
+
+  it('says when an undo stopped', async () => {
+    const answers: FetchResult[] = [{ ok: true, status: 200, json: () => Promise.resolve({}) }, refusal('move_stale', { location_id: 'slot', archived: false })]
+    const { sw, moves, click } = shop({ offers: [offered], move: () => answers.shift()! })
+    await sw.run('push', push(offer))
+    await click('accept')
+    await click('undo')
+    expect(moves).toHaveLength(2)
+    expect(sw.shown.at(-1)!.title).toBe('The undo stopped')
+  })
+
+  it('a push closes the notifications of spools that no longer wait', async () => {
+    const world = { offers: [offered] as unknown[], trays: [{ id: 't1' }], homes: [{ id: 's1' }] }
+    const { sw } = shop(world)
+    await sw.run('push', push(offer))
+    await sw.run('push', push({ request_id: 'unknown_spool:t1', session_id: null, reason: 'unknown_spool' }))
+    await sw.run('push', push({ request_id: 'home-return:s1', session_id: null, reason: 'home_return' }))
+    expect(sw.shown.map((n) => n.closed)).toEqual([false, false, false])
+    world.offers = []
+    world.homes = []
+    await sw.run('push', push({ request_id: 'run-grant:g1', session_id: null, reason: 'grant' }))
+    expect(sw.shown.map((n) => n.closed)).toEqual([true, false, true, false])
+  })
+})

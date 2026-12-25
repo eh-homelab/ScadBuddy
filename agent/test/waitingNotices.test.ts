@@ -241,4 +241,35 @@ describe('waiting requests by Web Push (#6399)', () => {
     // A still that names no blob is none.
     expect(pushPayload(half!)).toEqual({ request_id: 'task:k4', session_id: null, reason: 'task', task_id: 'k4', run_id: 'r4' })
   })
+
+  it('pushes the spools that wait, a spool offered for a dry box with the button that accepts it (#11632)', async () => {
+    const since = new Date().toISOString()
+    const fetch = () =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            requests: [
+              { id: 'spool-offer:o1', reason: 'spool_offer', since, offer_id: 'o1', accept_label: 'Put S-88 in Dry box 19' },
+              { id: 'unknown_spool:t1', reason: 'unknown_spool', since },
+              { id: 'home-return:s1', reason: 'home_return', since },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json', 'x-scadbuddy-crud': '1' } },
+        ),
+      )
+    const read = crudGrantRequests({ baseUrl: 'http://api.test', fetch: fetch as typeof globalThis.fetch })
+    const [offer, unknown, home] = await read()
+    expect(pushPayload(offer!)).toEqual({ request_id: 'spool-offer:o1', session_id: null, reason: 'spool_offer', offer_id: 'o1', accept_label: 'Put S-88 in Dry box 19' })
+    expect(pushPayload(unknown!)).toEqual({ request_id: 'unknown_spool:t1', session_id: null, reason: 'unknown_spool' })
+    expect(attentionMessage(offer!, 'https://sb.example')).toEqual({
+      title: 'A spool may go into a dry box',
+      body: 'Open ScadBuddy to answer it.',
+      click: 'https://sb.example/activity?review=spool-offer%3Ao1#needs-you',
+    })
+    expect(attentionMessage(unknown!, 'https://sb.example')).toMatchObject({ title: 'An unknown spool is loaded', body: 'Open ScadBuddy to say which spool it is.' })
+    expect(attentionMessage(home!, undefined)).toEqual({ title: 'A dry box waits for a spool', body: 'Open ScadBuddy to say which spool goes in.' })
+    const { store, claims } = recordingStore([sub('b1', owner('browser', 'browser')), sub('t1', owner('bearer', 'token:p1'))])
+    await dispatcher(store, [], read).pass('waiting')
+    expect(claims.sort()).toEqual(['home-return:s1 -> push:b1', 'spool-offer:o1 -> push:b1', 'unknown_spool:t1 -> push:b1'])
+  })
 })

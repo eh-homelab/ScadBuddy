@@ -67,7 +67,7 @@ export type NeedsYouItem =
 export const NEEDS_YOU_ID = 'needs-you'
 export const NEEDS_YOU_PATH = `/activity#${NEEDS_YOU_ID}`
 
-/** The query parameter that opens one item's review on Activity (the bell's trigger "Review"). */
+/** The query parameter that opens one item's review on Activity (the bell's trigger "Review"), or a spool's window (#11632). */
 export const REVIEW_PARAM = 'review'
 
 /** Activity's "Needs you" with `key`'s review open. */
@@ -174,11 +174,11 @@ export function needsYouNotices(items: readonly NeedsYouItem[], stills?: Readonl
     } else if (item.kind === 'pairing') {
       out.push({ id: item.key, sessionId: null, reason: 'pairing', message: `${item.pairing.label} asks to use a ScadBuddy tab`, href: NEEDS_YOU_PATH })
     } else if (item.kind === 'unknown_spool') {
-      out.push({ id: item.key, sessionId: null, reason: 'unknown_spool', message: unknownSpoolTitle(item.tray), href: NEEDS_YOU_PATH })
+      out.push({ id: item.key, sessionId: null, reason: 'unknown_spool', message: unknownSpoolTitle(item.tray), href: reviewPath(item.key) })
     } else if (item.kind === 'spool-offer') {
-      out.push({ id: item.key, sessionId: null, reason: 'spool_offer', message: boxOfferTitle(item.offer), href: NEEDS_YOU_PATH })
+      out.push({ id: item.key, sessionId: null, reason: 'spool_offer', message: boxOfferTitle(item.offer), href: reviewPath(item.key) })
     } else if (item.kind === 'home-return') {
-      out.push({ id: item.key, sessionId: null, reason: 'home_return', message: homeReturnTitle(item.spool), href: NEEDS_YOU_PATH })
+      out.push({ id: item.key, sessionId: null, reason: 'home_return', message: homeReturnTitle(item.spool), href: reviewPath(item.key) })
     } else if (item.kind === 'spool-wait') {
       out.push({ id: item.key, sessionId: null, reason: 'spool_wait', message: spoolWaitTitle(item), href: NEEDS_YOU_PATH })
     } else if (item.kind === 'task') {

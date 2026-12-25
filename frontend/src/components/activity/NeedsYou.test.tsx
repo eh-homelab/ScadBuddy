@@ -83,6 +83,24 @@ describe('NeedsYouSection (#6399)', () => {
     expect(await screen.findByRole('dialog', { name: 'Unknown spool in H2C AMS-A slot 2' })).toBeInTheDocument()
   })
 
+  // #11632 — a spool's notification opens its own window, once.
+  it('opens the window of the spool a notification names, and leaves it closed once the person closed it', async () => {
+    seedUnknownTray()
+    const { trays } = await listUnknownTrays()
+    const { user } = renderPage(
+      <NeedsYouHarness>
+        <NeedsYouSection />
+      </NeedsYouHarness>,
+      { route: reviewPath(`unknown_spool:${trays[0]!.id}`) },
+    )
+    const dialog = await screen.findByRole('dialog', { name: /^Unknown spool in/ })
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    announceNeedsYou('unknown_trays')
+    await waitFor(() => expect(item('Unknown spool')).toBeInTheDocument())
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
   // #8841 — the tray chosen for a print lost its planned colour: no SB spool is named.
   it('shows a tray colour a print waits for, with the material, colour, side and printer', async () => {
     setMockAwaitedTrays([
