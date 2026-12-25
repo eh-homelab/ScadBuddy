@@ -217,11 +217,12 @@ func (u *Uploader) fromCopy(f discover.File) ([]byte, stamp, bool) {
 	}
 	body, err := u.store.body(k)
 	if err != nil || int64(len(body)) != c.Size {
-		slog.Warn("fleetd: reading a copy in the queue failed; the file is lost", "session", f.SessionID, "path", f.Path, "err", err)
-		if damaged(err) {
+		slog.Warn("fleetd: reading a copy in the queue failed", "session", f.SessionID, "path", f.Path, "err", err)
+		switch {
+		case damaged(err):
 			u.remake(err)
-		} else {
-			u.dropCopy(k)
+		case err == nil:
+			u.dropCopy(k) // not the bytes it was made of
 		}
 		u.flush()
 		return nil, st, false

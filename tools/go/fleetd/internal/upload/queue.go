@@ -25,8 +25,8 @@ import (
 // costs a read of its own.
 const resumeSessions = 50
 
-// openQueue reads the queue an earlier run left. One that is damaged is moved aside and filled again by
-// the scans; one that does not open is kept in memory only.
+// openQueue reads the queue an earlier run left. One that is damaged is removed, and the scans fill
+// a new one; one that does not open is kept in memory only.
 func (u *Uploader) openQueue() {
 	u.queue, u.copies, u.changed = map[string]int64{}, map[string]discover.File{}, map[string]bool{}
 	u.opened = u.now()
@@ -45,7 +45,6 @@ func (u *Uploader) openQueue() {
 	if err != nil && (!damaged(err) || !u.remake(err)) {
 		slog.Warn("fleetd: opening the queue of unsent files failed; it is in memory only", "err", err)
 		u.Close()
-		return
 	}
 	for _, c := range u.copies {
 		u.copied += c.Size
@@ -61,7 +60,8 @@ func (u *Uploader) openQueue() {
 	}
 }
 
-// importJSON takes the queue that an earlier fleetd kept as JSON beside the database, and removes it.
+// importJSON takes the queue that an earlier fleetd kept as JSON beside the database, and removes it
+// once the database has it.
 func (u *Uploader) importJSON() {
 	name := strings.TrimSuffix(u.o.QueueFile, filepath.Ext(u.o.QueueFile)) + ".json"
 	b, err := os.ReadFile(name)
@@ -122,11 +122,12 @@ func (u *Uploader) wroteStore(err error) bool {
 	return err == nil
 }
 
-// remake moves the damaged database aside and makes a new one, which has none of the queue's rows yet:
-// flush writes them. The copies are lost. It is whether that worked; if not, the queue is in memory only.
+// remake removes the damaged database and makes a new one, which has none of the queue's rows yet: flush
+// writes them. The copies are lost: a damaged database kept beside it would hold them after core's
+// setting is off. It is whether that worked; if not, the queue is in memory only.
 func (u *Uploader) remake(why error) bool {
 	u.Close()
-	err := aside(u.o.QueueFile)
+	err := removeStore(u.o.QueueFile)
 	if err == nil {
 		u.store, err = openStore(u.o.QueueFile)
 	}
@@ -134,8 +135,8 @@ func (u *Uploader) remake(why error) bool {
 	for k := range u.queue {
 		u.changed[k] = true
 	}
-	slog.Warn("fleetd: the queue of unsent files is damaged; it is moved aside and the scans fill a new one",
-		"aside", u.o.QueueFile+".damaged", "damage", why, "err", err)
+	slog.Warn("fleetd: the queue of unsent files is damaged; its copies are lost, and the scans fill a new one",
+		"damage", why, "err", err)
 	return err == nil
 }
 

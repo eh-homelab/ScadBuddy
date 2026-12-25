@@ -39,11 +39,10 @@ COMMIT;`
 // errVersion is a database of another storeVersion.
 var errVersion = errors.New("its tables are not of this version")
 
-// damaged is whether err says that the database cannot be used as it is, rather than that the disk is full
-// or another process has it.
+// damaged is whether err says that the database cannot be used as it is, rather than that the disk is
+// full, another process has it or a statement failed.
 func damaged(err error) bool {
-	return errors.Is(err, sqlite3.CORRUPT) || errors.Is(err, sqlite3.NOTADB) || errors.Is(err, sqlite3.ERROR) ||
-		errors.Is(err, errVersion)
+	return errors.Is(err, sqlite3.CORRUPT) || errors.Is(err, sqlite3.NOTADB) || errors.Is(err, errVersion)
 }
 
 // storeFiles are the database's files: itself, its WAL and the WAL's index.
@@ -99,10 +98,10 @@ func openStore(path string) (_ *store, err error) {
 	return s, nil
 }
 
-// aside moves the database at path to path.damaged, over an earlier one.
-func aside(path string) error {
-	for i, name := range storeFiles(path) {
-		if err := os.Rename(name, storeFiles(path + ".damaged")[i]); err != nil && !errors.Is(err, fs.ErrNotExist) {
+// removeStore removes the database at path.
+func removeStore(path string) error {
+	for _, name := range storeFiles(path) {
+		if err := os.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
 	}
@@ -132,9 +131,14 @@ func (s *store) each(sql string, row func(*sqlite3.Stmt) error, args ...string) 
 }
 
 // load is each queued file's first time, and each copy's file, by key.
-func (s *store) load() (map[string]int64, map[string]discover.File, error) {
+func (s *store) load() (_ map[string]int64, _ map[string]discover.File, err error) {
+	defer func() {
+		if errors.Is(err, sqlite3.ERROR) { // a table or a column is missing
+			err = errors.Join(errVersion, err)
+		}
+	}()
 	queue, copies := map[string]int64{}, map[string]discover.File{}
-	err := s.each("SELECT session, path, since FROM files", func(r *sqlite3.Stmt) error {
+	err = s.each("SELECT session, path, since FROM files", func(r *sqlite3.Stmt) error {
 		queue[key(r.ColumnText(0), r.ColumnText(1))] = r.ColumnInt64(2)
 		return nil
 	})

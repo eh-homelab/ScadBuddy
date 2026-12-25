@@ -292,8 +292,8 @@ the files under `--tmp-root` that wait (`internal/upload/copy.go`, #11769):
 
 A file that is made and deleted between two scans, or while core still answers, has no copy.
 
-A damaged database never stops fleetd: it is moved to `uploads-queue.db.damaged` (over an earlier one) with a
-warning, and the next scan fills a new one. Its copies are lost. When the database cannot be opened at all, the queue
+A damaged database never stops fleetd: it is removed with a warning, and the next scan fills a
+new one. Its copies are lost. When the database cannot be opened at all, the queue
 is in memory only for that run. fleetd reads an `uploads-queue.json` that an earlier fleetd wrote once,
 and removes it.
 

@@ -8,7 +8,6 @@ require (
 	github.com/eh-homelab/ScadBuddy/tools/go/claudecreds v0.0.0-00010101000000-000000000000
 	github.com/eh-homelab/ScadBuddy/tools/go/telemetry v0.0.0-00010101000000-000000000000
 	github.com/ncruces/go-sqlite3 v0.39.0
-	github.com/ncruces/go-sqlite3 v0.39.0
 	go.opentelemetry.io/otel v1.48.0
 	go.opentelemetry.io/otel/metric v1.48.0
 	go.opentelemetry.io/otel/sdk/log v1.48.0

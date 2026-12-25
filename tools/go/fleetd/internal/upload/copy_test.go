@@ -221,32 +221,60 @@ func TestTheJSONQueueIsImportedOnce(t *testing.T) {
 	}
 }
 
-// A database that is damaged, at the start or during a run, is moved aside and made again.
-func TestADamagedQueueIsMovedAside(t *testing.T) {
+// A database that is damaged is made again, and leaves no file behind that could hold copies.
+func TestADamagedQueueIsMadeAgain(t *testing.T) {
 	buf := logs(t)
 	core, state, dir := newCore(), t.TempDir(), t.TempDir()
 	db := filepath.Join(state, "queue.db")
-	junk := []byte(strings.Repeat("not a database ", 1000))
-	if err := os.WriteFile(db, junk, 0o600); err != nil {
+	if err := os.WriteFile(db, []byte(strings.Repeat("not a database ", 1000)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	a := volatile(t, dir, "scratchpad/a.txt", "a", true)
+	a, b := volatile(t, dir, "scratchpad/a.txt", "a", true), volatile(t, dir, "scratchpad/b.txt", "b", true)
 	u := copying(core, state, dir, down)
 	runOnce(u, []discover.File{a})
 	same(t, queued(state), a.Path)
-	if b, err := os.ReadFile(db + ".damaged"); err != nil || string(b) != string(junk) {
-		t.Fatalf("the damaged database is not kept: %v", err)
+	if left, err := filepath.Glob(db + ".*"); err != nil || len(left) != 0 {
+		t.Fatalf("left behind: %v, %v", left, err)
 	}
 
-	// Another version's tables read as damage too, here in the middle of a run.
-	if err := u.store.db.Exec("DROP TABLE copies; DROP TABLE files"); err != nil {
+	// A statement that fails during a run loses no copy.
+	if err := u.store.db.Exec("ALTER TABLE files RENAME TO other"); err != nil {
 		t.Fatal(err)
 	}
-	b := volatile(t, dir, "scratchpad/b.txt", "b", true)
+	runOnce(u, []discover.File{a, b})
+	if strings.Count(buf.String(), "is damaged") != 1 || len(u.copies) == 0 {
+		t.Fatalf("copies %v, logs %q", copies(u), buf)
+	}
+	if body, err := u.store.body(queueKey(a)); err != nil || string(body) != "a" {
+		t.Fatalf("the copy is %q, %v", body, err)
+	}
+	u.Close()
+
+	// The next run finds that a table is missing, and makes them again.
+	u = copying(core, state, dir, down)
 	runOnce(u, []discover.File{a, b})
 	same(t, queued(state), a.Path, b.Path)
 	if len(u.copies) != 2 || strings.Count(buf.String(), "is damaged") != 2 {
 		t.Fatalf("copies %v, logs %q", copies(u), buf)
+	}
+}
+
+// While the database does not open, the queue that an earlier fleetd kept as JSON is used and stays.
+func TestTheJSONQueueIsUsedWhenTheDatabaseDoesNotOpen(t *testing.T) {
+	state := t.TempDir()
+	old := filepath.Join(state, "queue.json")
+	if err := os.WriteFile(old, []byte(`{"sessions":{"s":{"uploads/a.txt":5}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(state, "queue.db"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	u := restarted(newCore(), state, nil)
+	if u.store != nil || u.queue[key("s", "uploads/a.txt")] != 5 {
+		t.Fatalf("queue %v", u.queue)
+	}
+	if _, err := os.Stat(old); err != nil {
+		t.Fatal(err)
 	}
 }
 
