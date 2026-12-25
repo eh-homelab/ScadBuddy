@@ -352,6 +352,18 @@ describe('/api/v1/ai/credentials', () => {
   })
 })
 
+describe('GET /readyz (#11797)', () => {
+  it('answers 503 until the API serves the CRUD areas, and does not wait for the input-hash key', async () => {
+    const waiting = await createApp(deps({ database: { ping: down, ready: down, areasReady: down } })).request('/readyz')
+    expect(waiting.status).toBe(503)
+    expect(await waiting.json()).toEqual({ ready: false, reason: expect.stringMatching(/CRUD areas/) })
+    // An API that stops answering later does not change it: `ping` is /healthz's.
+    const serving = await createApp(deps({ database: { ping: down, ready: down, areasReady: up } })).request('/readyz')
+    expect(serving.status).toBe(200)
+    expect(await serving.json()).toEqual({ ready: true })
+  })
+})
+
 describe('/healthz is bounded (review of #354, finding 3)', () => {
   it('reports a hung credential read as unavailable instead of hanging', async () => {
     const started = performance.now()
