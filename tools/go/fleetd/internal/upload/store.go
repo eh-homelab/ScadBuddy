@@ -89,7 +89,8 @@ func openStore(path string) (_ *store, err error) {
 	default:
 		return nil, fmt.Errorf("version %d: %w", version, errVersion)
 	}
-	// SQLite makes the WAL and its index with the umask's mode.
+	// SQLite makes the WAL and its index with the umask's mode, and again after the last close removed them,
+	// so this runs at each open.
 	for _, name := range storeFiles(path) {
 		if err := os.Chmod(name, 0o600); err != nil {
 			return nil, err

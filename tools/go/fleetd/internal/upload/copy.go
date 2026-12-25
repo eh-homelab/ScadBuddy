@@ -45,7 +45,7 @@ func (u *Uploader) withCopies(files []discover.File) []discover.File {
 	}
 	here, live := make(map[string]bool, len(files)), map[string]bool{}
 	for _, f := range files {
-		here[queueKey(f)] = true
+		here[queueKey(f.SessionID, f.Path)] = true
 		if f.Live {
 			live[f.SessionID] = true
 		}
@@ -93,7 +93,7 @@ func (u *Uploader) keepCopies(files []discover.File) {
 	}
 	var todo []discover.File
 	for _, f := range files {
-		k := queueKey(f)
+		k := queueKey(f.SessionID, f.Path)
 		if f.Root != u.o.CopyRoot || f.Transcript || f.Size == 0 || f.Size > u.o.CopyMax {
 			continue
 		}
@@ -115,7 +115,7 @@ func (u *Uploader) keepCopies(files []discover.File) {
 	})
 	batch, size, total, left := map[string]fileCopy{}, int64(0), u.copied, 0
 	for _, f := range todo {
-		k := queueKey(f)
+		k := queueKey(f.SessionID, f.Path)
 		if total+f.Size-u.copies[k].Size > u.o.CopyTotal {
 			left++ // not read, as it would be at each scan
 			continue

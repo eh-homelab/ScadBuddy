@@ -61,7 +61,7 @@ func TestUnsentFilesWaitInAQueueAcrossARestart(t *testing.T) {
 	u = restarted(core, state, nil)
 	runOnce(u, []discover.File{sent, first, second})
 	same(t, queued(state), "uploads/first.txt", "uploads/second.txt")
-	if got := restarted(core, state, nil).queue[queueKey(first)]; got != early.Unix() {
+	if got := restarted(core, state, nil).queue[queueKey(first.SessionID, first.Path)]; got != early.Unix() {
 		t.Fatalf("queued at %d, want the first time %d", got, early.Unix())
 	}
 
@@ -107,7 +107,7 @@ func TestAFileThatIsGoneLeavesTheQueue(t *testing.T) {
 	refused := file(t, dir, "uploads/refused.txt", "no", false, time.Hour)
 	u := restarted(core, state, nil)
 	pass(t, u, refused, file(t, dir, "uploads/a.txt", "a", false, time.Hour))
-	if _, ok := u.queue[queueKey(refused)]; !ok || len(u.queue) != 1 {
+	if _, ok := u.queue[queueKey(refused.SessionID, refused.Path)]; !ok || len(u.queue) != 1 {
 		t.Fatalf("queue %v", u.queue)
 	}
 	u.fullAt = time.Now().Add(-time.Hour)
@@ -214,7 +214,7 @@ func TestAPasteIsQueuedByItsPath(t *testing.T) {
 	u.fullAt = at
 	paste.SessionID, paste.Sessions = session, []string{session, sessionB}
 	u.enqueue([]discover.File{paste})
-	if since := u.queue[queueKey(paste)]; len(u.queue) != 1 || since != 1_800_000_000 || strings.Contains(buf.String(), "were gone") {
+	if since := u.queue[queueKey(paste.SessionID, paste.Path)]; len(u.queue) != 1 || since != 1_800_000_000 || strings.Contains(buf.String(), "were gone") {
 		t.Fatalf("queue %v, logs %q", u.queue, buf)
 	}
 	u.loaded, u.swept = true, map[string]bool{sessionB: true}
@@ -223,4 +223,23 @@ func TestAPasteIsQueuedByItsPath(t *testing.T) {
 	if len(u.queue) != 0 {
 		t.Fatalf("queue %v", u.queue)
 	}
+}
+
+// A paste leaves the queue as soon as core holds it, also one that an earlier fleetd queued under a
+// session.
+func TestASentPasteLeavesTheQueue(t *testing.T) {
+	logs(t)
+	state := t.TempDir()
+	if err := os.WriteFile(filepath.Join(state, "queue.json"),
+		[]byte(`{"sessions":{"`+sessionB+`":{"paste-cache/x.txt":5}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	u := restarted(newCore(), state, nil)
+	paste := of(file(t, t.TempDir(), "paste-cache/x.txt", "x", true, 0), session)
+	paste.Sessions = []string{session, sessionB}
+	if since := u.queue[queueKey(session, paste.Path)]; len(u.queue) != 1 || since != 5 {
+		t.Fatalf("queue %v", u.queue)
+	}
+	pass(t, u, paste)
+	same(t, queued(state))
 }

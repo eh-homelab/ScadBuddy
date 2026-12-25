@@ -14,8 +14,8 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/discover"
 )
 
-// The queue (#11763): every file a scan listed that core is not known to hold, by session and path,
-// with when it was first queued, in the database Options.QueueFile (store.go, #11769). It is written with
+// The queue (#11763): every file a scan listed that core is not known to hold, by session and path
+// (a paste by its path alone), with when it was first queued, in the database Options.QueueFile (store.go, #11769). It is written with
 // no answer from core, so what waits is on disk while core is down and while its setting is off. A file
 // leaves it when core holds it, when core's retention swept its session, or when a full scan lists it no
 // more and it has no copy (copy.go). After a restart the files that waited go first (resume). What is
@@ -79,9 +79,8 @@ func (u *Uploader) importJSON() {
 	}
 	for session, files := range saved.Sessions {
 		for path, since := range files {
-			if _, queued := u.queue[key(session, path)]; !queued {
-				u.queue[key(session, path)] = since
-				u.changed[key(session, path)] = true
+			if k := queueKey(session, path); u.queue[k] == 0 {
+				u.queue[k], u.changed[k] = since, true
 			}
 		}
 	}
@@ -159,13 +158,13 @@ func (u *Uploader) unqueue(k string) {
 	u.dropCopy(k)
 }
 
-// queueKey is f's key in the queue. A paste has its path alone: the sessions that used it, and so the one
-// the scan lists it under, change between scans.
-func queueKey(f discover.File) string {
-	if len(f.Sessions) > 0 {
-		return key("", f.Path)
+// queueKey is the queue's key of a session's file. A paste has its path alone: the sessions that used it,
+// and so the one the scan lists it under, change between scans.
+func queueKey(session, path string) string {
+	if strings.HasPrefix(path, "paste-cache/") {
+		session = ""
 	}
-	return key(f.SessionID, f.Path)
+	return key(session, path)
 }
 
 // enqueue brings the queue up to files, a scan's, and writes what changed.
@@ -178,7 +177,7 @@ func (u *Uploader) enqueue(files []discover.File) {
 		if f.Size == 0 || !f.Transcript && f.Size > discover.DefaultFileMax {
 			continue // nothing that core would take
 		}
-		k := queueKey(f)
+		k := queueKey(f.SessionID, f.Path)
 		here[k] = true
 		_, queued := u.queue[k]
 		held := f
@@ -236,7 +235,7 @@ func (u *Uploader) resume(ctx context.Context, files []discover.File) error {
 	var waiting []discover.File
 	for _, live := range []bool{true, false} {
 		for _, f := range files {
-			since, queued := u.queue[queueKey(f)]
+			since, queued := u.queue[queueKey(f.SessionID, f.Path)]
 			if f.Live != live || !queued || since > u.opened.Unix() || len(f.Sessions) > 0 {
 				continue
 			}

@@ -163,7 +163,7 @@ func TestWhatIsCopied(t *testing.T) {
 	if len(u.copies) != 2 || u.copied != 6 || strings.Count(buf.String(), "no more copies") != 1 {
 		t.Fatalf("copies %v, %d bytes, logs %q", copies(u), u.copied, buf)
 	}
-	b, err := u.store.body(queueKey(one))
+	b, err := u.store.body(queueKey(one.SessionID, one.Path))
 	if err != nil || string(b) != "56" {
 		t.Fatalf("the copy is %q (%v)", b, err)
 	}
@@ -245,7 +245,7 @@ func TestADamagedQueueIsMadeAgain(t *testing.T) {
 	if strings.Count(buf.String(), "is damaged") != 1 || len(u.copies) == 0 {
 		t.Fatalf("copies %v, logs %q", copies(u), buf)
 	}
-	if body, err := u.store.body(queueKey(a)); err != nil || string(body) != "a" {
+	if body, err := u.store.body(queueKey(a.SessionID, a.Path)); err != nil || string(body) != "a" {
 		t.Fatalf("the copy is %q, %v", body, err)
 	}
 	u.Close()

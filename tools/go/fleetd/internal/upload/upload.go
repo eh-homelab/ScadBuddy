@@ -793,7 +793,8 @@ func (u *Uploader) prune(files []discover.File) {
 
 // markDone keeps that all of the file of k was in core at st, and takes it off the queue.
 func (u *Uploader) markDone(k string, st stamp) {
-	u.unqueue(k)
+	session, path, _ := strings.Cut(k, "\x00")
+	u.unqueue(queueKey(session, path))
 	u.flush()
 	if d, ok := u.done[k]; !ok || d != st {
 		u.done[k] = st
