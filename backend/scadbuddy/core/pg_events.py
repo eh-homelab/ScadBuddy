@@ -57,7 +57,7 @@ so the worker may send it again after a lost answer.
 Each event a process publishes is encoded once: the payload whose size was checked is the
 one logged and NOTIFYed, carried through the outbox beside its event.
 
-Neither delivers locally. This process hears its own NOTIFY like every other
+None of them delivers locally. This process hears its own NOTIFY like every other
 replica, so each subscriber sees each event exactly once whoever published it.
 
 Payload size. Postgres caps a NOTIFY payload: "in the default configuration it must

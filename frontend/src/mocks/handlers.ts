@@ -3795,9 +3795,12 @@ export const handlers = [
     const rack = mockRackCheck(body.rack_position ?? null)
     // #7143 — the block: a loaded tray no spool is linked to refuses the run.
     const unknownTrays = unknownTrayRefs()
+    // Each of these holds the start alone (#11630), so the background slice still runs.
+    const errors = [...(rack.errors ?? []), ...unknownTrays.map((tray) => `Printer has an unknown spool in ${tray.slot}: link it on the Filament page first.`)]
     return HttpResponse.json({
       ...rack,
-      errors: [...(rack.errors ?? []), ...unknownTrays.map((tray) => `Printer has an unknown spool in ${tray.slot}: link it on the Filament page first.`)],
+      errors,
+      start_errors: errors,
       ...(unknownTrays.length > 0 ? { unknown_trays: unknownTrays } : {}),
       process_part_settings: asked ? MOCK_PROCESS_PARTS : null,
       ...mockFilamentValues(asked, body),

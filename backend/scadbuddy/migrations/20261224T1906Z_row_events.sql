@@ -11,14 +11,45 @@ CREATE TABLE event_outbox (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   at timestamptz NOT NULL DEFAULT clock_timestamp(),
   kind text NOT NULL,
-  fields jsonb NOT NULL
+  fields jsonb NOT NULL,
+  -- The transaction that left it and the row it tells of: a second change of that row there
+  -- joins this event (`scadbuddy_row_event`). Null when the event stands alone.
+  xact xid8 NOT NULL DEFAULT pg_current_xact_id(),
+  thing text
 );
+CREATE INDEX event_outbox_thing ON event_outbox (xact, thing) WHERE thing IS NOT NULL;
 
 -- Leave an event for the log. The NOTIFY wakes the relay when the transaction commits.
-CREATE FUNCTION scadbuddy_leave_event(kind text, fields jsonb) RETURNS void
-LANGUAGE sql AS $$
-  INSERT INTO event_outbox (kind, fields) VALUES (kind, fields);
+CREATE FUNCTION scadbuddy_leave_event(kind text, fields jsonb, thing text DEFAULT NULL)
+RETURNS void LANGUAGE sql AS $$
+  INSERT INTO event_outbox (kind, fields, thing) VALUES (kind, fields, thing);
   SELECT pg_notify('scadbuddy_event_outbox', '');
+$$;
+
+-- As before, but an event whose fields say when it happened (`at`) is logged at that time.
+CREATE OR REPLACE FUNCTION scadbuddy_publish_event(kind text, fields jsonb) RETURNS bigint
+LANGUAGE plpgsql AS $$
+DECLARE
+  v_id text := replace(gen_random_uuid()::text, '-', '');
+  v_at timestamptz;
+  v_payload jsonb;
+  v_seq bigint;
+BEGIN
+  PERFORM pg_advisory_xact_lock(5999710890064498260);  -- 0x5343414445564E54
+  v_at := coalesce((fields ->> 'at')::timestamptz, clock_timestamp());
+  v_payload := jsonb_build_object('id', v_id, 'at', v_at, 'kind', scadbuddy_publish_event.kind)
+    || fields;
+  INSERT INTO events (event_id, kind, at, payload)
+  VALUES (v_id, scadbuddy_publish_event.kind, v_at, v_payload)
+  RETURNING seq INTO v_seq;
+  IF octet_length(v_payload::text) <= 4000 THEN
+    PERFORM pg_notify('scadbuddy_events', v_payload::text);
+  ELSE
+    PERFORM pg_notify('scadbuddy_events',
+      (v_payload - 'old' - 'new' || '{"values_in_log": true}'::jsonb)::text);
+  END IF;
+  RETURN v_seq;
+END
 $$;
 
 -- Move the oldest `most` waiting events to the log, and return how many moved. The log's lock
@@ -50,13 +81,16 @@ $$;
 --   quiet  a comma-separated list of columns whose change alone is no news.
 --   part   the name of a part of another row (a customer's `contacts`), else left out. The
 --          facts then name that row, and the event is an update of it.
+-- The changes of one row and its parts in a transaction are one event, in whatever order they
+-- were written: `changed` names them all, and an `updated` joins any other action. Two other
+-- actions (archived, then restored) stay two events.
 -- The event also carries `action` (created, updated, archived, restored, deleted), `changed`
 -- (an update's column names, or the part's), `visitor` when a storefront visitor's request
 -- wrote the row (the transaction set `scadbuddy.visitor` to 1), and 30 days of retention.
 -- It never carries a value of a column that `facts` does not name.
 --
--- Use it in a deferred constraint trigger: it then runs at commit, after the transaction's
--- other writes, so a row and its parts are one event.
+-- Use it in a deferred constraint trigger: it then runs at commit, when `scadbuddy.visitor` is
+-- set for the whole transaction.
 CREATE FUNCTION scadbuddy_row_event() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE
@@ -69,8 +103,9 @@ DECLARE
   v_action text := CASE TG_OP WHEN 'INSERT' THEN 'created' WHEN 'DELETE' THEN 'deleted' ELSE 'updated' END;
   v_changed text[] := '{}';
   v_facts jsonb;
-  v_key text;
-  v_told text := coalesce(current_setting('scadbuddy.row_events', true), '');
+  v_id text := split_part(TG_ARGV[0], '.', 1) || '_id';
+  v_thing text;
+  v_waits event_outbox;
 BEGIN
   IF TG_OP = 'UPDATE' THEN
     SELECT coalesce(array_agg(n.key ORDER BY n.key), '{}') INTO v_changed FROM jsonb_each(v_new) n
@@ -91,25 +126,43 @@ BEGIN
   IF v_facts ? 'status' AND TG_OP <> 'INSERT' AND 'status' <> ALL (v_changed) THEN
     v_facts := v_facts || '{"status": null}'::jsonb;
   END IF;
-  -- A part tells of its row once in a transaction, and not when the row's own event does.
-  -- The list stops growing at 8000 characters; a part past it may tell again.
-  v_key := '|' || v_kind || ':' || (v_facts ->> (split_part(v_kind, '.', 1) || '_id')) || '|';
   IF v_part IS NOT NULL THEN
-    IF strpos(v_told, v_key) > 0 THEN
-      RETURN NULL;
-    END IF;
     v_action := 'updated';
     v_changed := ARRAY[v_part];
   END IF;
-  IF length(v_told) < 8000 THEN
-    PERFORM set_config('scadbuddy.row_events', v_told || v_key, true);
+  -- The row the event tells of. A kind that names another row than its table's (an invoice
+  -- line's link) has one event for each of its rows.
+  IF v_part IS NOT NULL OR TG_ARGV[1]::jsonb ->> v_id = 'id' THEN
+    v_thing := v_kind || ':' || (v_facts ->> v_id);
+    SELECT * INTO v_waits FROM event_outbox
+      WHERE xact = pg_current_xact_id() AND thing = v_thing ORDER BY id DESC LIMIT 1;
+    IF FOUND AND 'updated' IN (v_action, v_waits.fields ->> 'action') THEN
+      IF v_action = 'updated' THEN
+        v_action := v_waits.fields ->> 'action';
+      END IF;
+      IF v_action IN ('created', 'deleted') THEN
+        v_changed := '{}';
+      ELSE
+        SELECT array_agg(DISTINCT c ORDER BY c) INTO v_changed
+          FROM (SELECT unnest(v_changed) UNION
+                SELECT jsonb_array_elements_text(v_waits.fields -> 'changed')) AS both_of(c);
+      END IF;
+      -- The later facts hold, but a status that this change left as it was stays told.
+      IF v_facts -> 'status' = 'null' AND v_waits.fields ? 'status' THEN
+        v_facts := v_facts - 'status';
+      END IF;
+      UPDATE event_outbox SET fields = fields || v_facts
+          || jsonb_build_object('action', v_action, 'changed', to_jsonb(v_changed))
+        WHERE id = v_waits.id;
+      RETURN NULL;
+    END IF;
   END IF;
   v_facts := v_facts || jsonb_build_object('action', v_action, 'changed', to_jsonb(v_changed),
     'retention_seconds', 2592000);
   IF current_setting('scadbuddy.visitor', true) = '1' THEN
     v_facts := v_facts || '{"visitor": true}'::jsonb;
   END IF;
-  PERFORM scadbuddy_leave_event(v_kind, v_facts);
+  PERFORM scadbuddy_leave_event(v_kind, v_facts, v_thing);
   RETURN NULL;
 END
 $$;

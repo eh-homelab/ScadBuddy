@@ -449,7 +449,8 @@ and keeps it otherwise. The deploy needs:
 
 The secret worker is a Deployment of its own from the same image, `scadbuddy-fleet-rotator`
 (eh-homelab/clusters `applications/scadbuddy/scadbuddy-fleet-rotator.yaml`, #8014). It is at zero
-replicas and has no key yet; its file lists the steps to turn it on. It runs with:
+replicas and has no key yet (clusters `main`, 2026-12-24); its file lists the steps to turn it on. It
+runs with:
 
 - The ServiceAccount `scadbuddy-fleet-rotator`, which the API maps to caller `fleet-rotator`, and
   its projected token (audience `scadbuddy`) as `FLEETCHAT_ROTATOR_TOKEN_FILE`.

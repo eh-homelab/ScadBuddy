@@ -16,6 +16,8 @@
 #     suffix that fits it (`f"service_credentials_{caller}"`);
 #   - no migration that defines a function, a view, a trigger, a rule or a policy names such a
 #     table: a write by Python to a table of its own can reach it through one of those.
+# backend/tests/core/event_coverage.py names every table, as a list that only
+# test_event_library.py reads, which migration-tests.sh finds: a name there does not count.
 # COMMENT ON changes no behavior, so the table it names may be any.
 set -euo pipefail
 root="${BACKEND_ROOT:-$(cd "$(dirname "$0")/../.." && pwd)}"
@@ -157,6 +159,7 @@ for name in sys.argv[2:]:
 FOLDERS = [backend / "scadbuddy" / name for name in ("migrations", "migrations_agent")]
 # The SQL Python loads from a file of its own counts as Python.
 code = [p for p in backend.rglob("*") if p.suffix in (".py", ".sql") and p.parent not in FOLDERS]
+code = [p for p in code if p != backend / "tests" / "core" / "event_coverage.py"]
 for path in sorted(code):
     text = path.read_text(encoding="utf-8")
     words = set(re.findall(r"[a-z0-9_]+", text.lower()))

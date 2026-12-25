@@ -163,6 +163,11 @@ echo 'CREATE INDEX fleet_archive_asked ON fleet_archive_pushes (asked_at);' >"$n
 echo 'ALTER TABLE orders ADD COLUMN note text NOT NULL;' >"$new/${alter##*/}"
 expect_suite "false true" "+$archive" "+$go"
 expect_suite "false true" "+$go" backend/CLAUDE.md
+# A new table's line in the list of tables and their events comes with its migration.
+expect_suite "false true" "+$go" backend/tests/core/event_coverage.py
+expect_suite "true false" "+$alter" backend/tests/core/event_coverage.py
+expect_suite "true false" backend/tests/core/event_coverage.py
+expect_suite "true false" "+$go" backend/tests/core/test_event_library.py
 # A migration that alters a table Python uses, alone or beside one that passes.
 expect_suite "true false" "+$alter"
 expect_suite "true false" "+$go" "+$alter"

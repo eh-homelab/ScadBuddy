@@ -478,17 +478,21 @@ same way, `vite.config.ts`).
   `LOGINS_POLL_MS` while a choice waits for fleetd; a core that does not serve it shows no control.
   Mocks `src/mocks/features/fleetMachineLogins.ts` (`ranLoginChoice`, `limitLogin`,
   `refuseMachineLogins`, `setMachineLoginsAbsent`).
-  Ended sessions (#11414, `components/fleet/EndedSessions.tsx`): the fleet server lists running
-  sessions only, so this section reads core's `GET /api/v1/fleet/ended-sessions`
-  (`api/fleetArchive.ts`), not archived or archived, or while the page's search holds text the
-  ones of both kinds that match it (`q`, #11597), for the machine picked, again when the page
-  reads the fleet and after each change. `components/fleet/ArchiveControl.tsx` ("Archive",
-  "Unarchive") sets core's archive mark there and on the session page, for a host where the session
-  ended. `components/fleet/RefreshControl.tsx` ("Refresh", on the session page for each host, live or
-  ended) asks the machine to send the session's missing files. `components/fleet/PushNote.tsx` says
-  whether the files of an archived or refreshed session are in ScadBuddy or may be only on its
-  machine (#11410, `pushState`). A 404 hides the section (an older core).
-  Both lists have a checkbox on each row and one for all shown (`components/fleet/SelectRow.tsx`), and
+  Ended sessions (#11414, #11662, `components/fleet/EndedRow.tsx`): the fleet server lists running
+  sessions only, so the page reads core's `GET /api/v1/fleet/ended-sessions` (`api/fleetArchive.ts`)
+  and lists the ended ones after the running ones, in the one list. The `state` filter takes
+  `running`, a running state, `ended` or `archived` (`sessionList.ts` `ListFilter`). A search with no
+  filter reads both kinds (`q`, #11597). It reads for the machine picked, again when the page reads
+  the fleet and after each change, and the answer's `counts` are those of the Ended and Archived
+  buttons. Until core answers for a search, a filter or a machine, the rows of the last answer that
+  fit it stay (`matchingEnded`). `components/fleet/ArchiveControl.tsx` ("Archive", "Unarchive") sets
+  core's archive mark there and on the session page, for a host where the session ended.
+  `components/fleet/RefreshControl.tsx` ("Refresh", on the session page for each host, live or ended)
+  asks the machine to send the session's missing files. `components/fleet/PushNote.tsx` says whether
+  the files of an archived or refreshed session are in ScadBuddy or may be only on its machine
+  (#11410, `pushState`). A 404 (an older core) leaves the running sessions alone in the list, with no
+  Ended or Archived filter.
+  Each row has a checkbox, and the list one for all shown (`components/fleet/SelectRow.tsx`), and
   `components/fleet/BulkBar.tsx` (#11536) refreshes, continues, types into (`USER_ONLY`) or archives the ticked rows in view.
   `components/fleet/bulk.ts` holds which rows an action reaches, by the rules of its row button, and why it skips the
   others (`planBulk`), and sends the row button's own request for each session, `BULK_AT_ONCE` at a time; there is no bulk

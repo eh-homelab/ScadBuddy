@@ -5,7 +5,7 @@ copy of the file (`render/repair.py`). :func:`judge_repaired` then gives the ana
 that copy: the same repair the print check reports and the send slices
 (`bambuddy/print_run.py` `check_repair`), measured as the stored file is: an output's
 by `render/geometry.py` `analyze_3mf`, a library file's by its own reader within the
-request's read budget (`bambuddy/library_view.py` `plate_analysis`, #2087).
+request's read budget (`render/view_child.py` `plate_analysis`, #2087).
 `AnalysisContext.mesh` says which mesh the context holds, and the report carries it as
 `AnalysisReport.mesh`.
 
@@ -32,14 +32,13 @@ from xml.etree import ElementTree as ET
 from scadbuddy.analyzers.context import AnalysisContext
 from scadbuddy.analyzers.gather import GEOMETRY_PENDING, GEOMETRY_WAIT_END_S
 from scadbuddy.bambuddy.client import BambuddyClient
-from scadbuddy.bambuddy.library_view import plate_analysis
 from scadbuddy.bambuddy.print_run import check_repair
 from scadbuddy.bambuddy.print_source import PrintSource
 from scadbuddy.render.analyser import MeshAnalysisTooLargeError
 from scadbuddy.render.analyser import analyser as mesh_analyser
 from scadbuddy.render.geometry import GeometryAnalysis, NoSuchPlateError, analyze_3mf
-from scadbuddy.render.objects3mf import read_plate_parts
 from scadbuddy.render.read_budget import ReadBudget
+from scadbuddy.render.view_child import view_blocking
 
 #: Why the mesh checks did not run while the file's repair runs.
 REPAIR_PENDING = "the mesh repair is still running; the mesh checks read the repaired mesh"
@@ -77,7 +76,9 @@ def _measure(
 ) -> GeometryAnalysis:
     if library is None:
         return analyze_3mf(io.BytesIO(repaired), warnings=warnings, plate=plate)
-    return plate_analysis(read_plate_parts(repaired, plate, library.budget), plate)
+    made = view_blocking("analysis", repaired, plate, library.budget)
+    assert isinstance(made, GeometryAnalysis)
+    return made
 
 
 def _measured(
@@ -193,8 +194,8 @@ async def judge_repaired(
     An output's repaired copy is measured where this process has its meshes analysed
     (#10194, `render/analyser.py`), waited for at most ``geometry_wait`` seconds
     (``None``: at most `gather.py` `GEOMETRY_WAIT_END_S`); past that the context is
-    `geometry_pending`. A library file's copy is measured in this process, as the stored
-    file is.
+    `geometry_pending`. A library file's copy is measured as the stored file is
+    (`render/view_child.py` `view_blocking`).
     """
     if context.request.repair_mesh is not True:
         return
