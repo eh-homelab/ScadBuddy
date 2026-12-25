@@ -88,6 +88,12 @@ func (f *Files) chatChannels(r *http.Request) (any, error) {
 
 // channelsOf is every channel, or the ones session is a member of or posted in, with its posts.
 func (f *Files) channelsOf(ctx context.Context, session string) ([]chatChannel, error) {
+	preview := chatPreview
+	_, let := ctx.Value(letKey{}).([]string)
+	if let {
+		// A cut credential has no shape, so shownPreview needs the whole text.
+		preview = math.MaxInt32
+	}
 	rows, err := f.Pool.Query(ctx, `SELECT c.name, mb.members, mb.running,
 			CASE WHEN $1 <> '' THEN (SELECT count(*) FROM fleet_messages p WHERE p.channel = c.name AND p.from_session::text = $1) END,
 			last.seq, last.sent_at, left(last.text, $2), coalesce(a.handle, last.from_sender), last.from_session::text, s.name, s.git_remote, s.cwd
@@ -100,7 +106,7 @@ func (f *Files) channelsOf(ctx context.Context, session string) ([]chatChannel, 
 		`+newestRow("last.from_session", "s")+`
 		WHERE $1 = '' OR EXISTS (SELECT 1 FROM fleet_members m WHERE m.channel = c.name AND m.session_id::text = $1)
 			OR EXISTS (SELECT 1 FROM fleet_messages m WHERE m.channel = c.name AND m.from_session::text = $1)
-		ORDER BY last.seq DESC NULLS LAST, c.name`, session, chatPreview)
+		ORDER BY last.seq DESC NULLS LAST, c.name`, session, preview)
 	if err != nil {
 		return nil, err
 	}
@@ -117,6 +123,9 @@ func (f *Files) channelsOf(ctx context.Context, session string) ([]chatChannel, 
 			&handle, &m.From.SessionID, &m.From.Name, &m.From.GitRemote, &m.From.Cwd)
 		if err == nil && seq != nil {
 			m.Seq, m.SentAt, m.Text, m.From.Handle, m.Channel = *seq, *at, *text, *handle, &c.Name
+			if let {
+				m.Text = shownPreview(m.Text)
+			}
 			c.Last = &m
 		}
 		return c, err

@@ -142,8 +142,13 @@ describe('registry projections', () => {
       // gate's own confirm, and deciding another agent's approval (#300); and
       // nfc_write, which a person approves by arming its job and tapping a tag (#7273);
       // device_call_confirm, which sends a device call core's pending action approved (#8244);
-      // and fleet_session_start, which core holds as a pending action of its own (#9454).
-      const approved = ['confirm_action', 'sessions_approve', 'sessions_deny', 'nfc_write', 'device_call_confirm', 'fleet_session_start'].includes(tool.name)
+      // and the fleet's actions, each of which core holds as a pending action of its own (#9454, #11773).
+      const fleetActions = [
+        'fleet_session_start', 'fleet_session_send', 'fleet_session_adopt', 'fleet_session_restart',
+        'fleet_session_copy', 'fleet_continue', 'fleet_machine_rescan', 'fleet_session_refresh',
+        'fleet_session_archive', 'fleet_session_summary',
+      ]
+      const approved = ['confirm_action', 'sessions_approve', 'sessions_deny', 'nfc_write', 'device_call_confirm', ...fleetActions].includes(tool.name)
       expect(tool.gated, tool.name).toBe(tool.risk === 'outward' && !approved)
     }
   })

@@ -335,3 +335,51 @@ func TestTheSearchIndexHeartbeatsEachChunk(t *testing.T) {
 	}
 	expect(t, beats.Load(), int64(2))
 }
+
+// A statement that takes long, here one that waits for a lock, stops no heartbeat.
+func TestTheSearchIndexHeartbeatsWhileItWrites(t *testing.T) {
+	f := newFilesAPI(t)
+	expect(t, f.upload("transcript.jsonl", 0, 0, []byte(said("user", "2026-12-01T10:00:00Z", "words")), "").status, 200)
+	ctx := context.Background()
+	tx, err := f.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `LOCK TABLE fleet_transcript_texts IN SHARE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	beats := make(chan struct{})
+	index := &fleet.SearchIndex{Pool: f.pool, Blobs: f.blobs, BeatEvery: time.Millisecond,
+		Heartbeat: func(context.Context, ...any) {
+			select {
+			case beats <- struct{}{}:
+			default:
+			}
+		}}
+	done := make(chan error, 1)
+	go func() {
+		_, err := index.Run(ctx)
+		done <- err
+	}()
+	for waits := false; !waits; time.Sleep(5 * time.Millisecond) {
+		if err := f.pool.QueryRow(ctx, `SELECT count(*) > 0 FROM pg_stat_activity WHERE datname = current_database()
+			AND wait_event_type = 'Lock' AND query LIKE '%fleet_transcript_texts%'`).Scan(&waits); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 3 {
+		select {
+		case <-beats:
+		case <-time.After(10 * time.Second):
+			t.Fatal("no heartbeat while the run waits in Postgres")
+		}
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	expect(t, len(f.snippets("words")), 1)
+}

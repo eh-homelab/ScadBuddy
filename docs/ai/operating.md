@@ -754,7 +754,11 @@ In an `api` process, `temporal` reports its own `agent-tools.<hostname>` worker.
 - **It is liveness, and always `200`** while the process serves HTTP. An unreachable API
   is *reported*, not failed on, so an API restart does not restart the container
   (comment in `createApp()`).
-- The body is `{ status: "ok", ai, database, backend, credential, temporal }` (type
+- **`GET /readyz` is for the startup probe** (`createApp()`): `200` once the API lists every CRUD area
+  the agent wants, else `503`. Until then the data routes answer `503`, so a pod that takes traffic
+  earlier gives errors on each deploy (#11797). It does not wait for the input-hash key, and it stays
+  `200` when the API stops answering later, so it says nothing about the API's health.
+- `/healthz`'s body is `{ status: "ok", ai, database, backend, credential, temporal }` (type
   `Health`). There is no `secret_key` field: the agent has no KEK (#5299 step 12).
 - `database` is the agent's data, which is the API's: `ok` once the API lists every CRUD
   area the agent wants and answers them, else `unreachable`
@@ -768,7 +772,8 @@ In an `api` process, `temporal` reports its own `agent-tools.<hostname>` worker.
   wanted area is listed, and asks for the input-hash key until the API releases it
   (`agent/src/api/agentKeys.ts`). Until every area is listed, the data routes answer `503`
   (`routes/module.ts` `ready`). Until both, the agent is not ready: `/mcp` answers `503`,
-  `/healthz` and `/readyz` say not ready, an answer to a question (`POST
+  `/healthz` and the worker's `/readyz` say not ready (the `api` process's `/readyz` waits for
+  the areas only), an answer to a question (`POST
   /api/v1/ai/pending-input/{request_id}`, audited with its hash) answers `503` with `retry` (on
   the chat socket, an `unavailable` error that says to send it again), and
   no agent Temporal worker polls (§3.2).

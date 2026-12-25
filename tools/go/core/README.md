@@ -282,7 +282,12 @@ deletes the tray's row in one transaction.
 - Roll out the API before core, or with it. The API's `filament_resolve_unknown_tray` activity
   takes `reading_g` since #8760. An older activity refuses core's body with `net_weight_g: null`
   (a 500 with no message).
-- It answers 200 `{id, number, code, location_id}`, the spool the tray holds now (G6).
+- It answers 200 `{id, number, code, location_id, configure}`: the spool the tray holds now
+  (G6), and what the slot's configure came to (#11774). After the link is committed, the
+  activity sends the slot the spool's preset, material, colour, temperatures and K value over
+  ScadBuddy's LAN link (`printers/tray_configure.py`). `configure` is that module's
+  `TrayConfigure`, passed on as the activity gave it; an `outcome` of `skipped` has a `code`
+  and a `detail`, and the link stands.
 - Without `SCADBUDDY_TEMPORAL_ADDRESS` the list and dismiss serve, and a resolve answers 503
   `writes_not_configured`. Area `unknown-trays:read` does not serve the resolve.
 
@@ -1010,33 +1015,39 @@ machine; else only the person whose token registered it, 403 `tmux-not-allowed`)
   is on), `terminal`, whether `fleet_tmux_terminal` is on, `shell`, whether `fleet_tmux_shell` is on and the caller is a person signed in themselves, the newest commands but captures, with no text, and the last week's Remote Control
   results.
 
-#### The assistant's start
+#### The assistant's actions
 
-The agent service passes no `person` route, so the assistant's tools `fleet_machines`,
-`fleet_session_start` and `fleet_session_start_get` (#9454) have routes of their own
-(`internal/fleet/assistant_start.go`, class `crud.agent`, area `fleet-logins`). They answer only while
-`person_routes_also_allow` names `delegated` (403 `assistant-not-allowed`, whose detail names the setting);
-a read of a start already asked for needs no setting.
+The agent service passes no `person` route, so the assistant's fleet tools (#9454, #11773) have routes of
+their own (`internal/fleet/assistant_actions.go`, class `crud.agent`, area `fleet-logins`). They answer only
+while `person_routes_also_allow` names `delegated` (403 `assistant-not-allowed`, whose detail names the
+setting); a read of an action already asked for needs no setting.
 
 - `GET /fleet/machines`: `{spawn, machines: [{machine_id, hostname, os, last_seen, live, dirs}]}`. `live` is a
   report within `machineOnlineFor`.
-- `POST /fleet/session-starts {machine_id, dir, prompt?, asked_by}`: queues nothing. It needs `fleet_tmux_spawn`
-  on, a live machine (409 `machine-offline`) and a known directory, and makes a pending action in
-  `ai_approvals` that shows the hostname, the directory and the whole prompt. A prompt
-  with a character the page would not show, or that reorders the text (`unseen`), is a 422. At most `startsWaitingMax` wait
-  (409 `too-many-starts`), each for `startTTL`.
-- `POST /fleet/session-starts/{id}/confirm`, with the same body: once a person approved it in the UI, it queues
-  the spawn, whose command id is the start's, so a confirm sent again answers the same command. The
-  spawn acts for the person who approved it: `mayCommand` checks them as on the Fleet page. An approval by
-  another agent is 403 `approval-not-a-person`. One from a browser that is not signed in acts as
-  `person_routes_anonymous_as` while `anonymous` is allowed, else 403 `approver-signed-out`. A refusal
-  leaves the approval usable while it lasts.
-- `GET /fleet/session-starts/{id}?asked_by_kind=&asked_by_id=`: the asker's own start: the approval's state, then
-  the command's, and `session_id` once the machine reported the session.
+- `GET /fleet/sessions?machine_id=&limit=`: the live sessions, with the uploads that still wait and no
+  transcript.
+- `POST /fleet/actions {tool, asked_by, …}`: does nothing. `assistantTable` names each tool with the fields it
+  takes (another field is a 422), the settings it needs, and the page's handler that runs it. The ask makes a
+  pending action in `ai_approvals` that shows the machine's hostname and the whole input. A text or a directory
+  with a character the page would not show, or that reorders the text (`unseen`), is a 422. The machine must be
+  live (409 `machine-offline`). At most `actionsWaitingMax` wait (409 `too-many-actions`), each for `actionTTL`; the
+  limits of an MCP client's own prepared approvals (`createPrepared`) neither count nor cancel them.
+- `POST /fleet/actions/{id}/confirm`, with the same body: once a person approved it in the UI, core calls the
+  page's own handler with that person as the caller, so the settings, `mayCommand` and the audit are the page's;
+  the audit's label names the assistant and its approver (`auth.Caller.Via`). Another tool or input is 409
+  `approval-mismatch`. An approval by another agent is 403 `approval-not-a-person`. One from a browser that is
+  not signed in acts as `person_routes_anonymous_as` while `anonymous` is allowed, else 403
+  `approver-signed-out`; an action whose page route sets no `PersonAlso` (the summary) never takes it.
+- `GET /fleet/actions/{id}?asked_by_kind=&asked_by_id=`: the asker's own action: the approval's state, then
+  `running`, `done` with its `result` as it stands now, or `unknown`; `used` once its row went.
 
-The approval's summary holds the prompt only while a person can approve it or the asker confirm it: the confirm
-takes it out, and `clearStartPrompts` (the text expiry activity) takes it out of the others. The audit row of the decision
-(`approvals` `auditSummary`) and the spawn's hold its length and SHA-256 only.
+An action runs once. The confirm uses the approval up and writes its row of `fleet_assistant_actions` before the
+handler runs. A refusal by the handler changed nothing, so it gives the approval back. Any other failure, or a
+core that stopped, leaves it used and the action reads `unknown`. The rows go after `actionsKept`.
+
+The approval's summary holds the text only while the action can still be approved or confirmed: the confirm takes
+it out, and `clearActions` (the text expiry activity) takes it out of the others. The audit row of the decision
+(`approvals` `auditSummary`) and the action's hold its length and SHA-256 only.
 
 A machine holds at most `commandsWaitingMax` pending commands (409 `too-many-commands`). A
 command's state reads `expired` when it waited `commandMaxAge` (5 minutes) unclaimed, and
@@ -1325,7 +1336,10 @@ too (`fleetd archive` and `fleetd unarchive`, #11410):
 `PUT /api/v1/internal/crud/fleet-rotator/machines/{machine_id}/sessions/{session_id}/archived`
 `{archived}`, for the token that registered the machine, with that token's person as `archived_by`.
 Both routes refuse to archive a session that still runs on the machine (409 `session-live`), and
-the session's next live row clears the mark. The mark is ScadBuddy's alone: it does not archive the
+the session's next live row clears the mark. With `{archived: true, when_ended: true}` they keep the
+ask instead (#11802, `internal/fleet/archive_ask.go`; the answer's and the touches' `archive_asked_at`), and the
+session is archived when its row ends. `{archived: false}` ends the ask, and so does a run of the
+session in a new process after that archive. Before the migration it is 503 `not-migrated`. The mark is ScadBuddy's alone: it does not archive the
 session on claude.ai.
 
 The transcripts are indexed for keyword search (#8632, `internal/fleet/search.go`): the workflow
@@ -1400,8 +1414,9 @@ the tmux commands. The routes take only a person signed in themselves: they set 
   shell. `dir` is one of the machine's known directories (422 `unknown-dir`), else the home
   directory. `command` takes a send's rules; with none it is the login shell. A machine has at most
   `shellsRunningMax` that have not ended (409 `too-many-shells`). Nothing runs until its terminal opens.
-- `GET /api/v1/fleet/shells?machine_id=&before=&limit=` lists the shells the person may read, the
-  newest first, and `GET …/shells/{shell_id}` reads one. The person who opened a shell reads it, and
+- `GET /api/v1/fleet/shells?machine_id=&archived=&before=&limit=` lists the shells the person may read, the
+  newest first (`archived` gives only the archived ones or only the others, and `counts` says how many
+  are `open` and `archived`), and `GET …/shells/{shell_id}` reads one. The person who opened a shell reads it, and
   the person whose token registered its machine; for anyone else it is 404 `unknown-shell`. `state`
   is `opened`, `expired` (it did not start within `shellStartWithin`), `running`, `unreachable`
   (unheard for `shellSilentAfter`) or `ended`, with `end_reason` `exited`, `stopped`, `closed` (tmux
@@ -1415,6 +1430,10 @@ the tmux commands. The routes take only a person signed in themselves: they set 
 - `POST …/shells/{shell_id}/stop` asks it to end; its recorder hears that at its next send. It
   needs no setting. `DELETE …/shells/{shell_id}` deletes one that does not run (409
   `shell-running`), its recording first.
+- `PUT …/shells/{shell_id}/archived {archived}` (#11802) sets or clears the archive mark
+  (`archived_at`) of one that does not run (409 `shell-running`) and answers the shell. It keeps the
+  recording. A lost shell that runs again loses the mark. Before the migration it is 503
+  `not-migrated`.
 - `GET …/shells/{shell_id}/recording` streams the recording, asciicast v3
   (`application/x-asciicast`), what a running shell has so far. `?download=1` names it as a file.
 
@@ -1426,9 +1445,9 @@ stop}`: the same bytes sent again are stored once, and other bytes at an offset 
 `shell-offset`. The parts are blobs of kind `fleet_shell` at
 `fleet/shells/<id>/<offset>-<size>-<sha>.cast`, in plain text; small ones are merged.
 
-Each open, stop, delete and read of a recording is audited (`fleet.shell-open`, `-stop`,
-`-delete`, `-recording`), a command by its length and SHA-256. The bus event `fleet.shell` has the
-shell's and the machine's id and an `action`: `opened`, `started`, `ended` or `deleted`. No event,
+Each open, stop, archive, delete and read of a recording is audited (`fleet.shell-open`, `-stop`,
+`-archive`, `-delete`, `-recording`), a command by its length and SHA-256. The bus event `fleet.shell` has the
+shell's and the machine's id and an `action`: `opened`, `started`, `ended`, `archived`, `unarchived` or `deleted`. No event,
 audit row, log or metric holds a command, output or input. The metrics are
 `scadbuddy.fleet.shells.*`.
 
@@ -1461,10 +1480,20 @@ The same readers (class `fleet.transcripts`) read a session as the Fleet session
 | Route | Answer |
 |---|---|
 | `GET /api/v1/fleet/transcripts/search?q=&session_id=&machine_id=&kind=&since=&until=&after=&limit=` | `{matches: [{session_id, name, hostname, cwd, path, uuid, cursor, at, kind, tool, snippet}], next, waiting_chunks, failed_chunks}` (#8632): the texts of every session the caller may read that hold each term of `q` (at most 200 bytes and 10 terms; `"a phrase"` is one term) as typed, in any letter case, from a word's start, the newest first, at most `limit` (20, at most 100). `kind` is `person`, `assistant`, `tool_call` or `tool_result`. `next` is the `after` of the next page. `cursor` is the events route's, so `before=<cursor>` reads the match in its place. `waiting_chunks` counts the chunks not read yet, and `failed_chunks` those that could not be read or kept, which are tried again after an hour. A search past 10 s is 422 `search-too-broad`; before the migration it is 503 `not-migrated`. The agent's credential serves many principals, so its search names the one that asks in `on_behalf_of` and covers only the persons who let that principal (403 `not_granted` when none did), whatever `fleet_transcript_grants` says |
-| `GET` and `PUT /api/v1/fleet/search-readers` (class `person`) | `{readers}`, the assistant principals (`user:<issuer>#<sub>`, `token:<id>`, `oidc:<issuer>#<sub>`) the person lets search their sessions, never one shared by callers who are not signed in (422); `PUT {reader, allowed}` adds one, or takes it back with `allowed: false` |
+| `GET` and `PUT /api/v1/fleet/search-readers` (class `person`) | `{readers}`, the assistant principals (`user:<issuer>#<sub>`, `token:<id>`, `oidc:<issuer>#<sub>`) the person lets search and read their sessions, never one shared by callers who are not signed in (422); `PUT {reader, allowed}` adds one, or takes it back with `allowed: false` |
 | `GET /api/v1/fleet/sessions/{session_id}/events?path=&after=&before=&limit=` | `{session_id, path, generation, events, next, more, restarted, uploaded_bytes}`: a page of the transcript's events after the cursor `after` (none: from the start), at most `limit` (100, at most 500; a page ends on a line, so it may hold a few more, and stops after 16 MiB of transcript). `path` is `transcript.jsonl` (the default) or a subagent's `subagents/agent-<id>.jsonl`. A cursor is `<generation>:<byte offset after a line>`, so a cursor stays good as chunks come; a cursor of another generation starts over at 0 with `restarted`, one past the end is 416 `offset-past-end`. With `before` (a cursor, or `end`) and no `after`, the page is the last `limit` events that end there, oldest first, and holds `prev`, the `before` of the page before it, and `earlier`, whether older events are left (#11673); a cursor of another generation, or past the end, reads from the end |
-| `GET /api/v1/fleet/sessions/{session_id}/touches` | `{session_id, touches: [{path, tool, count, first_at, last_at}], more, refs: [{repo, number, count, first_at, last_at}], hosts: [{machine_id, hostname, cwd, worktree_root, git_remote, git_branch, git_head, config_dir, tmux_pane, kind, entrypoint, status, credential_id, credential, live, archived_at, first_seen, last_seen, rotations: [{id, rotated_at, reason, from_credential, to_credential, verified_at, check, remote_control}], rotations_more}], pending_chunks}`: the latest touches first (at most 2000, `more` past that), the `owner/repo#N` the session named, and where it ran. A login (`credential`, `from_credential`, `to_credential`) is a fleet credential's `{id, name, kind, last4}`, null for an agent-only or removed one. `rotations` are the host's config dir's on its machine, the latest first (at most 20, `rotations_more` past that); `check` is this session's `{session_id, result, at}` of the rotation's continue check, and `remote_control` its `{session_id, result, at}` of fleetd's `/remote-control`; each is null when the rotation names none for the session |
+| `GET /api/v1/fleet/sessions/{session_id}/touches` | `{session_id, touches: [{path, tool, count, first_at, last_at}], more, refs: [{repo, number, count, first_at, last_at}], hosts: [{machine_id, hostname, cwd, worktree_root, git_remote, git_branch, git_head, config_dir, tmux_pane, kind, entrypoint, status, credential_id, credential, live, archived_at, archive_asked_at, first_seen, last_seen, rotations: [{id, rotated_at, reason, from_credential, to_credential, verified_at, check, remote_control}], rotations_more}], pending_chunks}`: the latest touches first (at most 2000, `more` past that), the `owner/repo#N` the session named, and where it ran. A login (`credential`, `from_credential`, `to_credential`) is a fleet credential's `{id, name, kind, last4}`, null for an agent-only or removed one. `rotations` are the host's config dir's on its machine, the latest first (at most 20, `rotations_more` past that); `check` is this session's `{session_id, result, at}` of the rotation's continue check, and `remote_control` its `{session_id, result, at}` of fleetd's `/remote-control`; each is null when the rotation names none for the session |
 | `GET /api/v1/fleet/sessions/{session_id}/touches/edits?file=` | `{session_id, file, edits: [{path, tool, old, new, truncated, at, source, cursor, tool_use_id}], complete}`: the changes the Edit, MultiEdit, Write and NotebookEdit calls asked for of `file`, oldest first, from their input (a Write's `old` is empty), read from the transcripts that edited it. At most 200 changes and 64 MiB of transcript; `complete` is false when it stopped early |
+
+The agent's tools read a session through routes of their own (#11773, `internal/fleet/assistant_reads.go`, class
+`crud.agent`, area `fleet-files`): `GET /fleet/sessions/{session_id}/events`, `touches`, `edits`, `files`, `file`, `chats`
+and `chat`, and `GET /fleet/ended-sessions`. Each takes `on_behalf_of` and
+the page route's query without its word filter `q` (422): a match on text that the answer redacts would tell what it holds.
+It covers the persons
+who let that principal (`search-readers`), never those who granted the agent service alone. The page's handlers answer,
+without the hosts' logins. Each text is redacted, and one with a control or an invisible character is withheld whole, since
+a credential can hide around it (`safe`); both before a text is cut (`parseFor`, `shownPreview`). `file?path=&offset=` is a session file's text, redacted whole and then cut in
+pages; a file with such a character, or that is no text, is 422 `not-text`.
 
 An event is `{cursor, kind, uuid, at, …}`: `person` (`text`; `queued` for a message typed while
 the session was busy), `assistant` (`text`; thinking is left out), `tool_call` (`tool_use_id`,

@@ -1,4 +1,20 @@
 ## workspace
+# github.com/WonderForgeLabs/gooey v0.0.0-20261225201746-77bec81f7e13
+## explicit; go 1.27.5
+github.com/WonderForgeLabs/gooey
+github.com/WonderForgeLabs/gooey/components
+github.com/WonderForgeLabs/gooey/graphics
+github.com/WonderForgeLabs/gooey/imaging
+github.com/WonderForgeLabs/gooey/input
+github.com/WonderForgeLabs/gooey/internal/clusterseam
+github.com/WonderForgeLabs/gooey/internal/viewport
+github.com/WonderForgeLabs/gooey/markup
+github.com/WonderForgeLabs/gooey/prop
+github.com/WonderForgeLabs/gooey/render
+github.com/WonderForgeLabs/gooey/serve
+github.com/WonderForgeLabs/gooey/serve/browser
+github.com/WonderForgeLabs/gooey/term
+github.com/WonderForgeLabs/gooey/validate
 # github.com/cenkalti/backoff/v7 v7.0.3
 ## explicit; go 1.23
 github.com/cenkalti/backoff/v7
@@ -156,12 +172,30 @@ github.com/modelcontextprotocol/go-sdk/internal/xcontext
 github.com/modelcontextprotocol/go-sdk/jsonrpc
 github.com/modelcontextprotocol/go-sdk/mcp
 github.com/modelcontextprotocol/go-sdk/oauthex
+# github.com/ncruces/go-sqlite3 v0.39.0
+## explicit; go 1.26.0
+github.com/ncruces/go-sqlite3
+github.com/ncruces/go-sqlite3/internal/dotlk
+github.com/ncruces/go-sqlite3/internal/errutil
+github.com/ncruces/go-sqlite3/internal/sqlite3_wrap
+github.com/ncruces/go-sqlite3/internal/testenv
+github.com/ncruces/go-sqlite3/internal/util
+github.com/ncruces/go-sqlite3/vfs
+# github.com/ncruces/go-sqlite3-wasm/v6 v6.8.35500
+## explicit; go 1.26.0
+github.com/ncruces/go-sqlite3-wasm/v6
+# github.com/ncruces/julianday v1.0.0
+## explicit; go 1.17
+github.com/ncruces/julianday
 # github.com/nexus-rpc/nexus-proto-annotations v0.1.0
 ## explicit; go 1.25.4
 github.com/nexus-rpc/nexus-proto-annotations/go/nexusannotations/v1
 # github.com/nexus-rpc/sdk-go v0.8.0
 ## explicit; go 1.23
 github.com/nexus-rpc/sdk-go/nexus
+# github.com/rivo/uniseg v0.4.7
+## explicit; go 1.18
+github.com/rivo/uniseg
 # github.com/robfig/cron v1.2.0
 ## explicit
 github.com/robfig/cron
@@ -424,9 +458,13 @@ golang.org/x/crypto/internal/poly1305
 golang.org/x/crypto/nacl/box
 golang.org/x/crypto/nacl/secretbox
 golang.org/x/crypto/salsa20/salsa
+# golang.org/x/image v0.44.0
+## explicit; go 1.26.0
 # golang.org/x/image v0.49.0
 ## explicit; go 1.26.0
+golang.org/x/image/bmp
 golang.org/x/image/draw
+golang.org/x/image/internal/safemath
 golang.org/x/image/math/f64
 golang.org/x/image/riff
 golang.org/x/image/vp8
@@ -458,14 +496,22 @@ golang.org/x/sync/errgroup
 golang.org/x/sync/semaphore
 # golang.org/x/sys v0.41.0
 ## explicit; go 1.26.0
+# golang.org/x/sys v0.47.0
+## explicit; go 1.26.0
 # golang.org/x/sys v0.50.0
 ## explicit; go 1.26.0
 # golang.org/x/sys v0.51.0
 ## explicit; go 1.26.0
 golang.org/x/sys/cpu
+golang.org/x/sys/plan9
 golang.org/x/sys/unix
 golang.org/x/sys/windows
 golang.org/x/sys/windows/registry
+# golang.org/x/term v0.45.0
+## explicit; go 1.26.0
+# golang.org/x/term v0.49.0
+## go 1.26.0
+golang.org/x/term
 # golang.org/x/text v0.44.0
 ## explicit; go 1.26.0
 # golang.org/x/text v0.45.0

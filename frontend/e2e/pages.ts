@@ -20,6 +20,8 @@ export const PAGES = [
   '/prints',
   // The printers and their slots (#8948).
   '/printers',
+  // The printer status page (#11784), a Gooey page.
+  '/printers/status',
   '/printers/00000000-0000-4000-8000-000000000001',
   // The recordings (#10975), every printer's and one printer's.
   '/recordings',

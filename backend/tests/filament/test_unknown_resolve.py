@@ -14,7 +14,7 @@ from pydantic import ValidationError
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
-from scadbuddy.filament import ledger
+from scadbuddy.filament import ledger, unknown_resolve
 from scadbuddy.filament.inventory import FilamentInventory
 from scadbuddy.filament.models import SpoolCreate
 from scadbuddy.filament.spools import FilamentSpoolStore
@@ -23,11 +23,11 @@ from scadbuddy.filament.unknown_resolve import (
     READING_BELOW_EMPTY,
     RESOLVE_UNKNOWN_TRAY_ACTIVITY,
     ResolveInput,
-    ResolveOutput,
     resolve_unknown_tray,
 )
 from scadbuddy.filament.unknown_tray_rows import note_on, rows_on
 from scadbuddy.main import _unknown_tray_activities
+from scadbuddy.printers.tray_configure import TrayConfigure
 from scadbuddy.spools.models import SeenTray
 from tests.conftest import PgPool
 from tests.filament.test_tray_reconcile import _material
@@ -107,8 +107,11 @@ def test_resolve_by_code_links_books_and_clears(pg_pool: PgPool) -> None:
     spool, number = _spool(pg_pool)
     row = _tray(pg_pool, printer)
 
-    out = resolve_unknown_tray(_filament(pg_pool), pg_pool, _body(row, code=f"s-{number}"))
+    out, linked_on, seen = resolve_unknown_tray(
+        _filament(pg_pool), pg_pool, _body(row, code=f"s-{number}")
+    )
 
+    assert linked_on == printer and (seen.ams_id, seen.tray_id) == (0, 1)
     assert out.id == spool and out.number == number and out.code == f"S-{number}"
     with pg_pool.connection() as conn:
         place = conn.execute(
@@ -234,7 +237,7 @@ def test_a_seen_at_with_microseconds_round_trips(pg_pool: PgPool) -> None:
     seen_at = T0.replace(microsecond=123456)
     row = _tray(pg_pool, printer, at=seen_at)
 
-    out = resolve_unknown_tray(
+    out, _, _ = resolve_unknown_tray(
         _filament(pg_pool), pg_pool, _body(row, spool_id=spool, seen_at=seen_at)
     )
 
@@ -269,7 +272,7 @@ async def test_two_resolves_of_one_tray_one_wins(pg_pool: PgPool) -> None:
         return_exceptions=True,
     )
 
-    wins = [r for r in results if isinstance(r, ResolveOutput)]
+    wins = [r for r in results if isinstance(r, tuple)]
     losses = [r for r in results if isinstance(r, ApplicationError)]
     assert len(wins) == 1 and len(losses) == 1 and losses[0].type == "tray_changed"
     weighed = [e for s in (first, second) for e in _events(pg_pool, s) if e["kind"] == "weighed"]
@@ -335,3 +338,37 @@ def test_the_library_worker_serves_the_activity() -> None:
         activity._Definition.must_from_callable(fn).name for fn in _unknown_tray_activities(state)
     ]
     assert names == [RESOLVE_UNKNOWN_TRAY_ACTIVITY]
+
+
+async def _configure_slot(get: Any) -> Any:
+    printers = SimpleNamespace(store=SimpleNamespace(get=get), lan_commands=None, reports=None)
+    seen = SeenTray(ams_id=0, tray_id=3, material="")
+    return await unknown_resolve._configure(
+        cast(Any, None), cast(Any, printers), cast(Any, None), uuid4(), seen, uuid4(), "user"
+    )
+
+
+async def test_a_configure_that_breaks_is_skipped_and_never_raises() -> None:
+    def broken(_: str) -> None:
+        raise RuntimeError("the store is away")
+
+    out = await _configure_slot(broken)
+    assert (out.outcome, out.code) == ("skipped", "configure_failed")
+
+
+async def test_a_configure_that_stays_open_is_pending_and_logged(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    end = asyncio.Event()
+
+    async def slow(*_: Any, **__: Any) -> TrayConfigure:
+        await end.wait()
+        return TrayConfigure(outcome="sent")
+
+    monkeypatch.setattr(unknown_resolve, "configure_tray", slow)
+    monkeypatch.setattr(unknown_resolve, "CONFIGURE_WAIT_S", 0.01)
+    out = await _configure_slot(lambda _: SimpleNamespace())
+    assert out.outcome == "pending"
+    assert "still open" in caplog.text
+    end.set()
+    await asyncio.gather(*unknown_resolve._configuring)

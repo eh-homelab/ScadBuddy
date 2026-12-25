@@ -529,6 +529,7 @@ export const handlers = [
     }
     if (action === 'load') {
       if (!target.filled) return problem(409, `H2C's ${label} holds no spool to load`, 'tray_empty')
+      if (!target.material) return problem(409, `H2C's ${label} holds a spool with no filament set; set the slot first`, 'no_filament_set')
       if (target.loaded) return problem(409, `H2C is already loaded from ${label}`, 'already_loaded')
       amsFor(id).units.forEach((u) => u.slots.forEach((s) => (s.loaded = false)))
       target.loaded = true

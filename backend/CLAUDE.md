@@ -1105,7 +1105,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   nozzle side and `since`, never an `unread` one.
   The sequence asks for a cleared plate only while none was said since the printer's last
   print ended (`LanSequenceWorkflow.plate_is_clear`); `GET /filament/spools?awaited=true` lists the awaited spools for "Needs you",
-  each with `awaited_since` (the earliest `AwaitedSpool.since`), never an `unread` one.
+  each with `awaited_since` (the earliest `AwaitedSpool.since`) and `awaited_by` (the runs, with the names of the print and the printer), never an `unread` one.
   A change to what a native run reads must keep `e2e-stack/`'s recorder pass at zero.
   A native file's associations (#6395): `print_library/associations.py` (`RELATIONS`, the
   one list; `library_file_associations`), routes `api/library_associations.py`, which adds

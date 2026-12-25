@@ -3,7 +3,7 @@ import type { EditAt, SessionEvent, SessionFile, SessionHost, SessionRef, Sessio
 import { fleetSessionTopic } from '../../api/fleetSession'
 import { emitRealtime } from '../realtime'
 import { FLEET_SESSIONS, LAPTOP } from './fleet'
-import { archivedAt, hasEnded, pushOf } from './fleetArchive'
+import { archiveAskedAt, archivedAt, hasEnded, pushOf } from './fleetArchive'
 import { uploadsOf } from './fleetUploads'
 
 /**
@@ -226,7 +226,7 @@ export const handlers = [
     if (params.sessionId !== FLEET_SESSION_ID) return notFound()
     const left = pending
     pending = Math.max(0, pending - 1)
-    return HttpResponse.json({ session_id: FLEET_SESSION_ID, touches: left > 0 ? touches.slice(0, 1) : touches, more: false, refs: REFS, hosts: HOSTS.map((host) => ({ ...host, ...hostFacts, tmux_pane: inTmux ? host.tmux_pane : null, live: !hasEnded(FLEET_SESSION_ID, host.machine_id), archived_at: archivedAt(FLEET_SESSION_ID, host.machine_id), push: pushOf(FLEET_SESSION_ID, host.machine_id), uploads: uploadsOf(FLEET_SESSION_ID, host.machine_id) })), pending_chunks: left })
+    return HttpResponse.json({ session_id: FLEET_SESSION_ID, touches: left > 0 ? touches.slice(0, 1) : touches, more: false, refs: REFS, hosts: HOSTS.map((host) => ({ ...host, ...hostFacts, tmux_pane: inTmux ? host.tmux_pane : null, live: !hasEnded(FLEET_SESSION_ID, host.machine_id), archived_at: archivedAt(FLEET_SESSION_ID, host.machine_id), archive_asked_at: archiveAskedAt(FLEET_SESSION_ID, host.machine_id), push: pushOf(FLEET_SESSION_ID, host.machine_id), uploads: uploadsOf(FLEET_SESSION_ID, host.machine_id) })), pending_chunks: left })
   }),
   http.get(`${base}/touches/edits`, ({ params, request }) => {
     if (params.sessionId !== FLEET_SESSION_ID) return notFound()

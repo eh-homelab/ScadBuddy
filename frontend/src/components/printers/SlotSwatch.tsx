@@ -52,7 +52,7 @@ export function SlotSwatch({
           name: spoolDescription({ names: slot.spool_names, colourName: slot.spool_colour_name }),
         }
       : null
-  const material = slot.material ?? 'Unknown material'
+  const material = slot.material ?? 'Filament not set'
   return (
     <button
       type="button"

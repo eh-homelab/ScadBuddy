@@ -662,7 +662,8 @@ as an H.264 MP4. Bambuddy and the printer's own timelapse take no part in it.
   a recorder does not fail a timelapse: the make is tried again until the end of its time
   (`timelapse.go` `makeWait`). It fails when a recorder says `recorderTries` times, with
   `refusalPause` between them, that it cannot make the file (#11627, #11656). The recorder signs each segment's URL when it reads it and tries a failed
-  read again (`timelapse.py` `READ_RETRY_S`), since a print of hundreds of layers takes hours
+  read again (`timelapse.py` `READ_RETRY_S`,
+  about 10 minutes when each read stalls), since a print of hundreds of layers takes hours
   and thousands of reads. Core reads the file, checks its SHA-256, keeps it as the
   blob `attachment-<sha256>` and records it on the recording's row (`timelapse_sha256`,
   `timelapse_bytes`, `timelapse_frames`, `timelapse_parked`, `timelapse_filename`).

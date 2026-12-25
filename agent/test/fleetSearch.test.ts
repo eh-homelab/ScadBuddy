@@ -60,6 +60,6 @@ describe('fleet_transcripts_search', () => {
 
   it('names the caller that a person has to allow', async () => {
     server.use(http.get(URL_, () => HttpResponse.json({ reason: 'not_granted' }, { status: 403 })))
-    await expect(async () => tool.execute({ query: 'x' }, ctx())).rejects.toThrow(/user:https:\/\/id\.test#me search.*search-readers/)
+    await expect(async () => tool.execute({ query: 'x' }, ctx())).rejects.toThrow(/user:https:\/\/id\.test#me search and read .*search-readers/)
   })
 })

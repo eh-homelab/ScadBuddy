@@ -38,8 +38,12 @@ from scadbuddy.bambuddy.print_source import OutputSource, ReadOutOfMemoryError
 from scadbuddy.bambuddy.trays import seen_trays
 from scadbuddy.core.events import Event, PreviewSliceEvent
 from scadbuddy.core.paths import DataPaths
+from scadbuddy.filament import unknown_resolve
 from scadbuddy.filament.component import FILAMENT, Filament
 from scadbuddy.filament.models import Material, SpoolCreate
+from scadbuddy.filament.unknown_resolve import ResolveInput, ResolveOutput
+from scadbuddy.filament.unknown_tray_rows import note_on
+from scadbuddy.main import _unknown_tray_activities
 from scadbuddy.operations.component import OPERATIONS
 from scadbuddy.preview_follow.component import PREVIEW_FOLLOWS
 from scadbuddy.printers import tray_configure
@@ -1013,6 +1017,75 @@ def test_yes_on_a_busy_lan_printer_links_and_sends_nothing(
     configured = response.json()["configure"]
     assert (configured["outcome"], configured["code"]) == ("skipped", "printer_busy")
     assert scripted.published == []
+
+
+def _resolve_unknown(client: TestClient, pid: str, spool: UUID) -> ResolveOutput:
+    """Tray 0/2 noted as unknown, then linked to ``spool`` by the activity as the API's own
+    library worker serves it."""
+    state = _state(client)
+    seen_at = datetime.now(UTC)
+    seen = SeenTray(ams_id=0, tray_id=2, material="", colour="", rgba="")
+    with state.settings_store.pool.connection() as conn:
+        row = note_on(conn, UUID(pid), seen, seen_at)
+    [resolve] = _unknown_tray_activities(state)
+    assert client.portal is not None
+    answer: ResolveOutput = client.portal.call(
+        resolve,
+        ResolveInput(
+            tray_id=row.id, spool_id=spool, net_weight_g=900, seen_at=row.seen_at, actor="ann"
+        ),
+    )
+    return answer
+
+
+@respx.mock
+def test_an_unknown_tray_linked_to_a_spool_is_configured_over_the_lan(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#11774: the answer to "which spool is in this slot" sends the slot the spool's values,
+    as the print dialog's answer does, and the link follows what was sent."""
+    pid, spool, number, scripted = _lan_answer_setup(client, monkeypatch, idle())
+
+    answer = _resolve_unknown(client, pid, spool)
+
+    assert answer.number == number
+    assert answer.configure is not None and answer.configure.outcome == "sent"
+    [setting] = scripted.sent("ams_filament_setting")
+    assert (setting["ams_id"], setting["tray_id"]) == (0, 2)
+    assert (setting["tray_type"], setting["tray_color"]) == ("PLA", "112233FF")
+    assert (setting["nozzle_temp_min"], setting["nozzle_temp_max"]) == (190, 220)
+    assert _holds_configured(client, pid, spool)
+
+
+@respx.mock
+def test_an_unknown_tray_on_a_busy_printer_is_linked_and_not_configured(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#11774: a configure that cannot go out leaves the link, and the answer says why."""
+    pid, spool, _, scripted = _lan_answer_setup(client, monkeypatch, idle(gcode_state="RUNNING"))
+
+    answer = _resolve_unknown(client, pid, spool)
+
+    assert answer.configure is not None
+    assert (answer.configure.outcome, answer.configure.code) == ("skipped", "printer_busy")
+    assert scripted.published == []
+    linked = _filament(client).spools.get(spool)
+    assert linked is not None and linked.location_id == answer.location_id is not None
+
+
+@respx.mock
+def test_a_configure_that_does_not_end_answers_pending_and_keeps_the_link(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#11774: the link is committed, so a slow configure never costs the resolve its answer."""
+    pid, spool, _, _ = _lan_answer_setup(client, monkeypatch, idle())
+    monkeypatch.setattr(unknown_resolve, "CONFIGURE_WAIT_S", 0.0)
+
+    answer = _resolve_unknown(client, pid, spool)
+
+    assert answer.configure is not None and answer.configure.outcome == "pending"
+    linked = _filament(client).spools.get(spool)
+    assert linked is not None and linked.location_id == answer.location_id is not None
 
 
 def test_a_plate_clicked_in_the_dialog_is_previewed_on_its_own(

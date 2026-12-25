@@ -69,8 +69,9 @@ sessions from the browser." The owner chose the live relay (approach A in §3).
 - tmux's prefix works for the session's window: panes, zoom, copy mode and paste. The wheel
   scrolls back, and a drag copies to the clipboard (§7.4).
 - "History" shows the pane's scrollback read-only (§7.4).
-- On a touch screen, a key bar adds Esc, Ctrl (held for the next key), Tab, the arrows and
-  paste.
+- On a touch screen, a key bar adds Esc, Ctrl (held for the next key), Ctrl+C, Tab, the arrows
+  and paste.
+- A click or a tap on a link opens it in a new tab (#11806).
 - Where the live terminal is not allowed (§6), the tab keeps the read-only capture of #9904
   and says why.
 - Status lines for connecting, the machine being offline, the pane being gone, and the

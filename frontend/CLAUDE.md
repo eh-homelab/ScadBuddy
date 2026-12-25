@@ -48,6 +48,14 @@ same way, `vite.config.ts`).
   `<feature>.ts` or a `<feature>/` folder. Every `.ts` file there except tests is picked
   up without editing `handlers.ts`, and must export `handlers` (and optionally
   `reset`) (#508).
+- `frontend/src/gooey/` — the Gooey pages (#11784): `program.ts` (the one WebAssembly program of
+  the tab, `tools/go/gooeypages`), `events.ts` (the window events between it and the page) and
+  `gooey.css` (Gooey's look in ScadBuddy's colours). `pnpm gen:gooey` writes
+  `src/gooey/generated/` (gitignored: the program, gzipped, and Go's `wasm_exec.js`) and needs
+  Go; `pnpm build` runs it. Lint, typecheck and the unit tests need neither file: a unit test
+  mocks `gooey/program`, and `e2e/printer-status.spec.ts` runs the real one. For `pnpm dev`,
+  run it once by hand, and again after a change in `tools/go/gooeypages`. The first page is
+  `pages/PrinterStatusPage.tsx`.
 - `frontend/src/lib/tracing.ts` — the browser's OpenTelemetry (#988), a lazy chunk
   `main.tsx` loads after the first paint; spans leave through `traceScrub.ts` and
   `relayExporter.ts` to the backend relay `/telemetry/v1/traces`, and stop for the
@@ -515,7 +523,8 @@ same way, `vite.config.ts`).
   `waiting_for_trays` while the trays cannot be read, #8842);
   `lib/awaitedSpools.ts` `useAwaitedSpools` reads `GET /filament/spools?awaited=true`, and
   `needsYou.ts` lists each as the kind `spool-wait` (source `awaited`, since
-  `awaited_since`). A run that waits because a chosen tray lost its planned colour names no
+  `awaited_since`), titled with the print and the printer of the first run in `awaited_by`
+  (#11778, `awaitedSpoolTitle`). A run that waits because a chosen tray lost its planned colour names no
   SB spool (#8841): the same hook reads `GET /filament/awaited-trays`, and each slot is a
   `spool-wait` item with `tray` in place of `spool` (`spoolWaitTitle`, `awaitedTrayTitle`:
   the material and colour, the AMS side and the printer), keyed by run and slot, from its own

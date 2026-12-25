@@ -41,6 +41,7 @@ from scadbuddy.bambuddy.trays import (
     tray_label,
     unit_label,
     unit_type,
+    untyped_trays,
 )
 from scadbuddy.core.problems import ApiError
 from scadbuddy.filament import models as m
@@ -198,7 +199,8 @@ class SlotView(BaseModel):
     tray_id: int
     #: ``AMS-A slot 1``, ``HT-A``, ``External slot 1``.
     label: str
-    #: A spool is in it (the AMS's own flags).
+    #: A spool is in it (the AMS's own flags), also one with no filament set, whose
+    #: ``material`` is ``None`` (`occupied_trays`, #11783).
     filled: bool
     #: An extruder feeds from it now (`is_loaded`).
     loaded: bool
@@ -436,6 +438,7 @@ def global_tray(ams_id: int, tray_id: int) -> int | None:
 
 
 def filled(status: PrinterStatus, ams_id: int, tray_id: int) -> bool:
+    """The slot holds a spool whose material the report names."""
     return any((t.ams_id, t.tray_id) == (ams_id, tray_id) for t in seen_trays(status))
 
 
@@ -506,6 +509,11 @@ def guard(status: PrinterStatus, action: Action, ams_id: int, tray_id: int) -> A
     here = is_loaded(status, ams_id, tray_id)
     if action == "load":
         if not filled(status, ams_id, tray_id):
+            if any((t.ams_id, t.tray_id) == (ams_id, tray_id) for t in untyped_trays(status)):
+                raise refused(
+                    "no_filament_set",
+                    f"{name}'s {slot} holds a spool with no filament set; set the slot first",
+                )
             raise refused("tray_empty", f"{name}'s {slot} holds no spool to load")
         if here:
             raise refused("already_loaded", f"{name} is already loaded from {slot}")

@@ -146,7 +146,12 @@ export function PrintersPage() {
         <header className="mb-5 flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
           <div>
             <h1 className="text-lg font-semibold tracking-tight">Printers</h1>
-            <p className="mt-0.5 text-[13px] text-subtle">What each printer is doing, and the filament it holds.</p>
+            <p className="mt-0.5 text-[13px] text-subtle">
+              What each printer is doing, and the filament it holds.{' '}
+              <Link to="/printers/status" className="font-medium text-primary underline-offset-4 hover:underline">
+                All on one page
+              </Link>
+            </p>
           </div>
           <span className="flex items-center gap-2">
             <Label id="printers-advanced" htmlFor="printers-advanced-switch">

@@ -1445,6 +1445,16 @@ class SpoolNames(BaseModel):
     location: str | None = None
 
 
+class AwaitedBy(BaseModel):
+    """A native print run that waits for a spool (#11778), as its notice names it."""
+
+    run_id: str
+    #: The output's name, or ScadBuddy's own library file's; ``None`` when there is none.
+    print_name: str | None = None
+    #: The printer's name in the registry; ``None`` for a printer no longer in it.
+    printer_name: str | None = None
+
+
 class AwaitedTray(BaseModel):
     """A tray colour a native print run waits for (#8841, ``GET /filament/awaited-trays``):
     the plan's ``force_colour_match`` is on, and the tray chosen for ``slot_id`` no longer
@@ -1454,6 +1464,8 @@ class AwaitedTray(BaseModel):
     ``PrintRunResult.lan_awaiting_spools`` entry with no ``sb_number``."""
 
     run_id: str
+    #: What the run prints (#11778), as `AwaitedBy.print_name`.
+    print_name: str | None = None
     printer_id: str | None = None
     #: The printer's name in the registry; ``None`` for a printer no longer in it.
     printer_name: str | None = None
@@ -1542,6 +1554,9 @@ class Spool(_Row):
     #: waited for this spool to be loaded. ``None`` in any other list, or for a wait
     #: recorded before it.
     awaited_since: datetime | None = None
+    #: Server-computed (#11778), in the ``awaited`` list only: the runs that wait for it, the
+    #: first to wait first.
+    awaited_by: list[AwaitedBy] = Field(default_factory=list)
     #: #7703 (spec 6.3b): the required keys it has no value for, and its defined keys
     #: whose value does not fit; both empty for an archived spool.
     missing_properties: list[str] = Field(default_factory=list)

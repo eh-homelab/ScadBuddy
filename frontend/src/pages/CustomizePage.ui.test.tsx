@@ -307,8 +307,10 @@ describe('CustomizePage with a template UI', () => {
     host?.inputs.set({ params: { name: 'Two' } })
     await waitFor(() => expect((host?.inputs.get()['params'] as Record<string, unknown>)['name']).toBe('Two'), { timeout: 5000 })
     await host!.presets.save('Two')
-    await host!.presets.load(one.id)
     const preset = () => screen.getByRole('combobox', { name: 'Preset' })
+    // A save remounts the picker, which would close a list opened before that.
+    await waitFor(() => expect(preset()).toHaveTextContent('Two'), { timeout: 5000 })
+    await host!.presets.load(one.id)
     await waitFor(() => expect(preset()).toBeEnabled(), { timeout: 5000 })
     await waitFor(() => expect(preset()).toHaveTextContent('One'), { timeout: 5000 })
     await selectOption(user, preset(), 'Two')

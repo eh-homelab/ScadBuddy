@@ -1,9 +1,9 @@
-import { ArrowLeftIcon, DownloadIcon, SquareIcon, Trash2Icon } from 'lucide-react'
+import { ArchiveIcon, ArchiveRestoreIcon, ArrowLeftIcon, DownloadIcon, SquareIcon, Trash2Icon } from 'lucide-react'
 import { Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { USER_ONLY } from '../agent/dom'
 import { ApiError } from '../api/client'
-import { deleteFleetShell, readFleetShell, readShellRecording, shellRecordingUrl, stopFleetShell, type FleetShell } from '../api/fleetShells'
+import { deleteFleetShell, readFleetShell, readShellRecording, setShellArchived, shellRecordingUrl, stopFleetShell, type FleetShell } from '../api/fleetShells'
 import type { TerminalHandle } from '../components/fleet/session/LiveTerminal'
 import { parseCast, type Cast } from '../components/fleet/shell/cast'
 import { SnippetLibrary } from '../components/fleet/shell/SnippetLibrary'
@@ -40,7 +40,8 @@ export const PLAY_BYTES_MAX = 32 << 20
  * #11495 — one recorded shell at `/fleet/shells/:id`: its live terminal while it runs, whose first
  * opening starts it, and its recording once it ended, or so far when asked. The person who opened
  * it and the machine's person see it. "Snippets" types a saved command into the live terminal.
- * "Stop" ends the shell, "Delete" removes one that does not run.
+ * "Stop" ends the shell. One that does not run has "Archive" (#11802), which takes it out of the Fleet
+ * page's list and keeps the recording, and "Delete", which removes both.
  */
 export function FleetShellPage() {
   const { id = '' } = useParams()
@@ -132,6 +133,11 @@ function ShellHeader({ shell, onShell }: { shell: FleetShell; onShell: (shell: F
           <h1 className="text-lg font-semibold tracking-tight">Shell on {shell.hostname}</h1>
           <p role="status" className={cn('text-sm', tone === 'warn' ? 'text-warn' : tone === 'ok' ? 'text-ok' : 'text-muted-foreground')}>
             {text}
+            {shell.archived_at && (
+              <span className="text-muted-foreground" title={formatFullTime(Date.parse(shell.archived_at))}>
+                , archived {timeAgo(shell.archived_at)}
+              </span>
+            )}
           </p>
         </div>
         <div className="flex flex-wrap gap-1.5" {...USER_ONLY}>
@@ -149,10 +155,16 @@ function ShellHeader({ shell, onShell }: { shell: FleetShell; onShell: (shell: F
               Stop
             </Button>
           ) : (
-            <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => setAsking(true)}>
-              <Trash2Icon aria-hidden="true" />
-              Delete
-            </Button>
+            <>
+              <Button type="button" variant="outline" size="sm" disabled={busy} aria-busy={busy} onClick={() => act(setShellArchived(shell.id, !shell.archived_at).then(onShell))}>
+                {shell.archived_at ? <ArchiveRestoreIcon aria-hidden="true" /> : <ArchiveIcon aria-hidden="true" />}
+                {shell.archived_at ? 'Unarchive' : 'Archive'}
+              </Button>
+              <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => setAsking(true)}>
+                <Trash2Icon aria-hidden="true" />
+                Delete
+              </Button>
+            </>
           )}
         </div>
       </div>

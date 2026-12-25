@@ -648,7 +648,7 @@ same LAN link (`backend/scadbuddy/api/printer_slots.py`), sent under an `Idempot
 above. Before it sends, ScadBuddy's own guard (`backend/scadbuddy/printers/ams_slots.py`
 `guard`) reads that report and refuses with a 409 and a `code`: `printer_offline` (no fresh
 report), `printer_busy` (a print is active), `ams_busy`, `no_slot`; load also refuses an empty
-slot (`tray_empty`) or the one already feeding (`already_loaded`), refresh refuses while
+slot (`tray_empty`), a spool with no filament set in the slot (`no_filament_set`) or the one already feeding (`already_loaded`), refresh refuses while
 filament is loaded (`filament_loaded`), and configure and reset refuse a unit that dries
 (`unit_drying`: its report's `dry_time` is above 0, and a drying unit fails the setting with
 no reason, #9245). The slot dialog locks the setting and the reset of a drying unit's slots
@@ -752,6 +752,11 @@ A tray that a printer reports as loaded, with no spool in it, is an unknown spoo
   `SCADBUDDY_TEMPORAL_ADDRESS` on core, a resolve is 503 `writes_not_configured`, and the dialog
   points to the slot's page. The other link paths also clear the row: the print dialog's tray
   question, the place page's "New spool from this tray" and the agent's `link_tray_spool`.
+- **The slot.** After the link is committed, the activity configures the slot from the spool over
+  ScadBuddy's LAN link, as the print dialog's tray question does (`printers/tray_configure.py`
+  `configure_tray`, #11774). The answer's `configure` says the outcome. A configure that cannot go
+  out (`printer_busy`, `ams_busy`, `not_lan_linked` and the others) leaves the link, and the dialog
+  says why in a toast.
 - **The block.** A print to a printer that has a row is refused with 422 `unknown_spool_loaded`.
   `prepare_run` and the print check do it (`PrintCheck.unknown_trays` names the trays), and so does
   `lan_print`. On Bambuddy's path, a tray that the inventory read gives an SB spool is not counted
@@ -854,7 +859,8 @@ spool. It moves and links nothing: a person takes the offer or dismisses it.
   filled in, and stands in for the question about the spool's own box. "No, not this spool"
   dismisses it, and that question comes back. An unknown tray's item says which spool it may be,
   and its window opens with that spool picked and its weight filled in from its record. In both the
-  owner can name another spool.
+  owner can name another spool. The window opens on the click: the spool's record is filled in when
+  its read answers (#11792).
 
 ### Spools on a phone or a closed browser (#11632)
 

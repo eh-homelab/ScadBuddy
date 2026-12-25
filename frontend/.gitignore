@@ -11,3 +11,6 @@ blob-report/
 
 # The repository root ignores build output called `lib/`; these are sources.
 !src/lib/
+
+# `pnpm gen:gooey` writes these (tools/go/gooeypages, #11784).
+src/gooey/generated/
