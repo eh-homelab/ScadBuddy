@@ -78,7 +78,8 @@ so a long recording is few objects. A read streams the parts in order.
   settings': the machine's person, or anyone signed in while `fleet_tmux_any_person` is on. **With
   both on, every person signed in gets a shell on every machine.**
 - Only a person signed in themselves: the routes do not take `person_routes_also_allow`'s callers.
-  No assistant tool and no MCP tool opens a shell.
+  Since #11773 the assistant may ask for a shell or a command, and such a person approves each
+  ([fleet-shell.md](../../features/fleet-shell.md), "The assistant's shells and commands").
 - Core checks the setting and the person at the open, at the start and every 15 s of an open
   terminal. Turned off, terminals close and nothing opens or starts. A shell that runs goes on,
   is still recorded, and can be stopped: ending it because of a setting would kill the person's

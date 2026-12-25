@@ -464,7 +464,7 @@ opens every one and seals it again byte for byte).
     (`write`) closes one. Tests: `test/meshChecks.test.ts`.
   - The fleet (#9454, #11773): `src/tools/fleetSessions.ts`, over Go core's routes (`tools/go/core/README.md`,
     "The assistant's actions") through `src/api/fleetSessions.ts`, whose types are written by hand. The reads are
-    `fleet_machines`, `fleet_sessions_list` and `fleet_action_get`. Each action is a call of the
+    `fleet_machines`, `fleet_sessions_list`, `fleet_shells_list` and `fleet_action_get`. Each action is a call of the
     file's `action` (`outward`, `approval: 'none'`): core holds it as a pending action that shows the whole input, so
     the agent's gate asks for no second approval; the same call with `action_id` then runs it, for the person who
     approved. `AuditLog.summarise` keeps a text's length and SHA-256 only (`withoutFleetText`). Tests:

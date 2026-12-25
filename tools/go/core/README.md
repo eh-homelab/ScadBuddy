@@ -1015,12 +1015,12 @@ machine; else only the person whose token registered it, 403 `tmux-not-allowed`)
 The agent service passes no `person` route, so the assistant's fleet tools (#9454, #11773) have routes of
 their own (`internal/fleet/assistant_actions.go`, class `crud.agent`, area `fleet-logins`). They answer only
 while `person_routes_also_allow` names `delegated` (403 `assistant-not-allowed`, whose detail names the
-setting); a read of an action already asked for needs no setting.
+setting); a read of an action already asked for needs no setting, but a read of a command's output does.
 
 - `GET /fleet/machines`: `{spawn, machines: [{machine_id, hostname, os, last_seen, live, dirs}]}`. `live` is a
   report within `machineOnlineFor`.
 - `GET /fleet/sessions?machine_id=&limit=`: the live sessions, with the uploads that still wait and no
-  transcript.
+  transcript. `GET /fleet/shells?machine_id=&limit=`: the recorded shells, with no command and no output.
 - `POST /fleet/actions {tool, asked_by, …}`: does nothing. `assistantTable` names each tool with the fields it
   takes (another field is a 422), the settings it needs, and the page's handler that runs it. The ask makes a
   pending action in `ai_approvals` that shows the machine's hostname and the whole input. A text or a directory
@@ -1031,13 +1031,19 @@ setting); a read of an action already asked for needs no setting.
   the audit's label names the assistant and its approver (`auth.Caller.Via`). Another tool or input is 409
   `approval-mismatch`. An approval by another agent is 403 `approval-not-a-person`. One from a browser that is
   not signed in acts as `person_routes_anonymous_as` while `anonymous` is allowed, else 403
-  `approver-signed-out`; an action whose page route sets no `PersonAlso` (the summary) never takes it.
+  `approver-signed-out`; an action whose page route sets no `PersonAlso` (the shells, the summary) never takes it.
 - `GET /fleet/actions/{id}?asked_by_kind=&asked_by_id=`: the asker's own action: the approval's state, then
   `running`, `done` with its `result` as it stands now, or `unknown`.
 
 An action runs once. The confirm uses the approval up and writes its row of `fleet_assistant_actions` before the
 handler runs. A refusal by the handler changed nothing, so it gives the approval back. Any other failure, or a
 core that stopped, leaves it used and the action reads `unknown`. The rows go after `actionsKept`.
+
+`fleet_shell_open` and `fleet_command_run` (`assistant_shell.go`) open a recorded shell (#11495). Core opens its
+terminal with nobody at it, waits until the machine's recorder took the shell, and closes the terminal; the shell
+runs on in tmux. A shell that did not start within `startWait` is ended, so it never starts later. A command's result holds
+the end of its output, without the terminal's control sequences and with credentials redacted by their shape
+(`outputOf`); each read is audited as `fleet.shell-output`. A command's asker must be signed in (403 `asker-signed-out`).
 
 The approval's summary holds the text only while the action can still be approved or confirmed: the confirm takes
 it out, and `clearActions` (the text expiry activity) takes it out of the others. The audit row of the decision

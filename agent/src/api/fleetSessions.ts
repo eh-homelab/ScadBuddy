@@ -48,6 +48,7 @@ export interface FleetAction {
 export interface ActionInput {
   machine_id?: string
   session_id?: string
+  shell_id?: string
   dir?: string
   text?: string
   stop_work?: boolean
@@ -70,6 +71,12 @@ interface FleetPaths {
     get: {
       parameters: { query: { machine_id?: string; limit?: number } }
       responses: { 200: Json<{ sessions: FleetSessionRow[]; more: boolean }>; default: Json<unknown> }
+    }
+  }
+  '/api/v1/internal/crud/agent/fleet/shells': {
+    get: {
+      parameters: { query: { machine_id?: string; limit?: number } }
+      responses: { 200: Json<{ shells: Record<string, unknown>[] }>; default: Json<unknown> }
     }
   }
   '/api/v1/internal/crud/agent/fleet/actions': {

@@ -114,7 +114,7 @@ func TestTheAssistantListsTheMachinesAStartCanUse(t *testing.T) {
 func TestOnlyTheAgentServiceReachesTheAssistantsActions(t *testing.T) {
 	l := startable(t)
 	for _, call := range [][3]string{{"GET", startMachine, ""}, {"GET", base + "/fleet/sessions", ""},
-		{"POST", actionsPath, startBody()}} {
+		{"GET", base + "/fleet/shells", ""}, {"POST", actionsPath, startBody()}} {
 		for name, with := range map[string]string{"the machine's token": l.token} {
 			if got := l.do(call[0], call[1], call[2], bearer(with)); got.status != 401 && got.status != 403 {
 				t.Errorf("%s %s %s: %d", name, call[0], call[1], got.status)
@@ -401,5 +401,114 @@ func TestTheAssistantListsTheLiveSessions(t *testing.T) {
 		t.Fatalf("%d %s", got.status, got.raw)
 	}
 	l.personAlso(`["write_token"]`)
-	expect(t, l.agent("GET", base+"/fleet/sessions", "").body["reason"], "assistant-not-allowed")
+	for _, path := range []string{"/fleet/sessions", "/fleet/shells"} {
+		expect(t, l.agent("GET", base+path, "").body["reason"], "assistant-not-allowed")
+	}
+}
+
+// --- Shells ---------------------------------------------------------------------------------
+
+func commandBody(command string) string {
+	return actionBody("fleet_command_run", "machine_id", machineID, "dir", knownDir, "text", command)
+}
+
+func newAssistantShells(t *testing.T) *shells {
+	s := newShells(t)
+	s.personAlso(`["delegated"]`)
+	s.inTmux(uuid())
+	return s
+}
+
+// runs confirms id while the machine's fleetd starts the shell, and answers the confirm and the shell.
+func (s *shells) runs(f *fakeFleetd, id, body string) (answer, string) {
+	s.t.Helper()
+	done := make(chan answer, 1)
+	go func() { done <- s.agent("POST", actionsPath+"/"+id+"/confirm", body) }()
+	open := f.next()
+	shell := open["session_id"].(string)
+	ended := f.echo(open)
+	expect(s.t, s.start(shell).status, 200)
+	got := <-done
+	<-ended
+	expect(s.t, f.next()["type"], "close")
+	return got, shell
+}
+
+func TestAnApprovedCommandRunsOnceAndItsOutputIsRead(t *testing.T) {
+	s := newAssistantShells(t)
+	f := s.fleetd()
+	body := commandBody(secretly)
+	id := s.ask(body)
+	if sum := s.text(`SELECT input_summary FROM ai_approvals`); !strings.Contains(sum, secretly) || !strings.Contains(sum, knownDir) || !strings.Contains(sum, "devbox") {
+		t.Errorf("the approver sees %s", sum)
+	}
+	expect(t, s.count(`SELECT count(*) FROM fleet_shells`), 0)
+	s.decide(id, "approved", "browser", alice)
+	got, shell := s.runs(f, id, body)
+	expect(t, []any{got.status, got.body["state"], result(got)["state"], result(got)["shell_id"]}, []any{200, "done", "running", shell})
+	expect(t, result(s.agent("POST", actionsPath+"/"+id+"/confirm", body))["shell_id"], shell)
+	expect(t, s.count(`SELECT count(*) FROM fleet_shells WHERE opened_by = $1 AND command = $2 AND NOT record_input`, alice, secretly), 1)
+
+	token := "ghp_" + strings.Repeat("a", 36)
+	cast := castHead + `[0.1,"o","\u001b[1mok\u001b[0m\r\ntok"]` + "\n" + `[0.2,"i","typed"]` + "\n" +
+		`[0.3,"o","en gh\u001b[0mp_` + token[4:] + ` end\r\n"]` + "\n"
+	expect(t, s.record(shell, "offset", 0, "text", cast, "end", map[string]any{"exit_code": 3, "reason": "exited"}).status, 200)
+	r := result(s.actionOf(id, "agent-1"))
+	expect(t, []any{r["state"], r["exit_code"], r["output_cut"]}, []any{"ended", float64(3), false})
+	out := r["output"].(string)
+	if !strings.HasPrefix(out, "ok\ntoken ") || !strings.HasSuffix(out, " end\n") || strings.Contains(out, token[4:]) || strings.Contains(out, "typed") {
+		t.Errorf("the output reads %q", out)
+	}
+	expect(t, s.actionOf(id, "agent-2").status, 404)
+	expect(t, s.count(`SELECT count(*) FROM ai_audit WHERE action = 'fleet.shell-output' AND principal_id = $1`, alice) > 0, true)
+	for _, table := range []string{"ai_audit", "fleet_assistant_actions", "ai_approvals"} {
+		expect(t, s.count(`SELECT count(*) FROM `+table+` a WHERE to_jsonb(a)::text LIKE '%hunter2%'`), 0)
+	}
+	list := s.agent("GET", base+"/fleet/shells", "")
+	if !strings.Contains(list.raw, shell) || strings.Contains(list.raw, "hunter2") {
+		t.Errorf("the shells read %s", list.raw)
+	}
+	s.personAlso(`[]`)
+	expect(t, s.actionOf(id, "agent-1").body["reason"], "assistant-not-allowed")
+}
+
+func TestAShellNeedsItsSettingAndAPersonSignedInThemselves(t *testing.T) {
+	s := newAssistantShells(t)
+	s.fleetd()
+	s.personAlso(`["delegated", "anonymous"]`)
+	anonymousAs(s.api, `"`+alice+`"`)
+	for who, reason := range map[string]string{"browser": "approver-signed-out", bob: "tmux-not-allowed"} {
+		_, got := s.approved(who, commandBody("ls"))
+		expect(t, []any{got.status, got.body["reason"]}, []any{403, reason})
+	}
+	unknown := s.agent("POST", actionsPath, actionBody("fleet_command_run", "machine_id", machineID, "dir", knownDir, "text", "ls",
+		"asked_by", map[string]any{"kind": "browser", "id": "browser", "label": "A browser"}))
+	expect(t, []any{unknown.status, unknown.body["reason"]}, []any{403, "asker-signed-out"})
+	id := s.ask(commandBody("ls"))
+	s.decide(id, "approved", "browser", alice)
+	s.sql(`UPDATE settings SET value = 'false' WHERE name = $1`, fleet.TmuxShellSetting)
+	got := s.agent("POST", actionsPath+"/"+id+"/confirm", commandBody("ls"))
+	expect(t, []any{got.status, got.body["reason"]}, []any{409, "tmux-off"})
+	expect(t, s.agent("POST", actionsPath, commandBody("ls")).body["reason"], "tmux-off")
+	expect(t, s.count(`SELECT count(*) FROM fleet_shells`), 0)
+}
+
+func TestACommandThatDidNotStartNeverStartsLaterAndGivesItsApprovalBack(t *testing.T) {
+	s := newAssistantShells(t)
+	id, got := s.approved(alice, commandBody("ls"))
+	expect(t, []any{got.status, got.body["reason"]}, []any{409, "machine-offline"})
+	shell := s.text(`SELECT id::text FROM fleet_shells`)
+	expect(t, s.start(shell).status, 409)
+	expect(t, s.actionOf(id, "agent-1").body["state"], "approved")
+	got, _ = s.runs(s.fleetd(), id, commandBody("ls"))
+	expect(t, got.body["state"], "done")
+}
+
+func TestAnApprovedStopEndsAShell(t *testing.T) {
+	s := newAssistantShells(t)
+	shell := s.openShell()
+	_, got := s.approved(bob, actionBody("fleet_shell_stop", "shell_id", shell))
+	expect(t, got.body["reason"], "unknown-shell")
+	_, got = s.approved(alice, actionBody("fleet_shell_stop", "shell_id", shell))
+	expect(t, result(got)["state"], "ended")
 }
