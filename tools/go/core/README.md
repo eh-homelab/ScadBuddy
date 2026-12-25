@@ -967,8 +967,9 @@ machine; else only the person whose token registered it, 403 `tmux-not-allowed`)
   one of the machine's known directories (each `cwd` and `worktree_root` of its session rows,
   newest first; 422 `unknown-dir`). `prompt` (#10866), Claude Code's first prompt, takes a send's
   rules (`SendTextProblem`, at most `sendTextMax` characters) and is kept as a send's text until
-  the claim. Core names the tmux session `fleet-<8 hex>`. Audit `fleet.tmux-spawn`, with the
-  prompt's length and SHA-256, never the prompt.
+  the claim. Core names the tmux session `fleet-<8 hex>` and, since migration
+  `20261225T1750Z_fleet_spawn_session_id.sql`, the new session (`copy_session_id`), which fleetd passes to Claude Code as
+  `--session-id`. Audit `fleet.tmux-spawn`, with the prompt's length and SHA-256, never the prompt.
 - `POST /api/v1/fleet/sessions/{session_id}/tmux-send {machine_id, text}` (class `person`): the
   session needs a live row on that machine with a `tmux_pane` (422 `not-in-tmux`; no row 404
   `unknown-session`). `SendTextProblem` refuses a blank text and every control character but a
@@ -1008,6 +1009,34 @@ machine; else only the person whose token registered it, 403 `tmux-not-allowed`)
   the machines the person may command (their token registered it, or `fleet_tmux_any_person`
   is on), `terminal`, whether `fleet_tmux_terminal` is on, `shell`, whether `fleet_tmux_shell` is on and the caller is a person signed in themselves, the newest commands but captures, with no text, and the last week's Remote Control
   results.
+
+#### The assistant's start
+
+The agent service passes no `person` route, so the assistant's tools `fleet_machines`,
+`fleet_session_start` and `fleet_session_start_get` (#9454) have routes of their own
+(`internal/fleet/assistant_start.go`, class `crud.agent`, area `fleet-logins`). They answer only while
+`person_routes_also_allow` names `delegated` (403 `assistant-not-allowed`, whose detail names the setting);
+a read of a start already asked for needs no setting.
+
+- `GET /fleet/machines`: `{spawn, machines: [{machine_id, hostname, os, last_seen, live, dirs}]}`. `live` is a
+  report within `machineOnlineFor`.
+- `POST /fleet/session-starts {machine_id, dir, prompt?, asked_by}`: queues nothing. It needs `fleet_tmux_spawn`
+  on, a live machine (409 `machine-offline`) and a known directory, and makes a pending action in
+  `ai_approvals` that shows the hostname, the directory and the whole prompt. A prompt
+  with a character the page would not show, or that reorders the text (`unseen`), is a 422. At most `startsWaitingMax` wait
+  (409 `too-many-starts`), each for `startTTL`.
+- `POST /fleet/session-starts/{id}/confirm`, with the same body: once a person approved it in the UI, it queues
+  the spawn, whose command id is the start's, so a confirm sent again answers the same command. The
+  spawn acts for the person who approved it: `mayCommand` checks them as on the Fleet page. An approval by
+  another agent is 403 `approval-not-a-person`. One from a browser that is not signed in acts as
+  `person_routes_anonymous_as` while `anonymous` is allowed, else 403 `approver-signed-out`. A refusal
+  leaves the approval usable while it lasts.
+- `GET /fleet/session-starts/{id}?asked_by_kind=&asked_by_id=`: the asker's own start: the approval's state, then
+  the command's, and `session_id` once the machine reported the session.
+
+The approval's summary holds the prompt only while a person can approve it or the asker confirm it: the confirm
+takes it out, and `clearStartPrompts` (the text expiry activity) takes it out of the others. The audit row of the decision
+(`approvals` `auditSummary`) and the spawn's hold its length and SHA-256 only.
 
 A machine holds at most `commandsWaitingMax` pending commands (409 `too-many-commands`). A
 command's state reads `expired` when it waited `commandMaxAge` (5 minutes) unclaimed, and
@@ -1531,7 +1560,8 @@ routes `fleet_logins` `FleetLoginRoutes`, `fleet_forget` `ForgetMachineRoutes`, 
 `delegated` (a delegated session: the browser the assistant drives for its person),
 `write_token` (a person's access token of scope `write`) and `anonymous` (#9453: a caller with
 no credential). Every other `person` route, Python's among them, ignores the setting.
-No value lets a service, or a `read`, `fleet` or `transcripts` token through.
+No value lets a service, or a `read`, `fleet` or `transcripts` token through. `delegated` also opens
+"The assistant's start", which a person approves each time.
 
 An anonymous caller passes only as the principal the stored setting `person_routes_anonymous_as`
 names (a JSON string). No client writes it: Python's settings route (`api/settings.py`

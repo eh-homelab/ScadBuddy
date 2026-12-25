@@ -25,7 +25,9 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -107,7 +109,7 @@ type command struct {
 	Reason      *string    `json:"reason"`
 	// StopWork is an adopt's or a restart's: the person confirmed that running work may stop.
 	StopWork bool `json:"stop_work"`
-	// CopySessionID is a copy's: the id of the new session, which core names.
+	// CopySessionID is a copy's or a spawn's: the id of the new session, which core names.
 	CopySessionID *string `json:"copy_session_id"`
 }
 
@@ -207,7 +209,7 @@ func mayCommandLocking(ctx context.Context, tx pgx.Tx, id, principal, setting st
 		return err
 	}
 	if !on {
-		return httpx.WithReason(http.StatusConflict, "the setting "+setting+" is off", "tmux-off")
+		return settingOff(setting)
 	}
 	may, err := personMay(ctx, tx, mine)
 	if err != nil {
@@ -219,6 +221,10 @@ func mayCommandLocking(ctx context.Context, tx pgx.Tx, id, principal, setting st
 				TmuxAnyPersonSetting+" is on", "tmux-not-allowed")
 	}
 	return nil
+}
+
+func settingOff(setting string) error {
+	return httpx.WithReason(http.StatusConflict, "the setting "+setting+" is off", "tmux-off")
 }
 
 // personMay is whether a person may command a machine: mine (their token registered it) or
@@ -285,10 +291,15 @@ func enqueue(ctx context.Context, tx pgx.Tx, machine string, insert string, args
 // audit records a tmux command for principal, naming the caller that acted (auth.PersonLabel):
 // a delegated session, write token or anonymous caller the setting let through says so.
 func audit(ctx context.Context, tx pgx.Tx, principal, action, detail string) error {
+	return auditAs(ctx, tx, principal, auth.PersonLabel(auth.CallerOf(ctx)), action, detail)
+}
+
+// auditAs is audit with the row's own label.
+func auditAs(ctx context.Context, tx pgx.Tx, principal, label, action, detail string) error {
 	_, err := tx.Exec(ctx, `INSERT INTO ai_audit (kind, action, surface, principal_kind, principal_id,
 		principal_label, outcome, detail, started_at, finished_at)
 		VALUES ('credential', $2, 'http', 'person', $1, $4, 'ok', $3, now(), now())`,
-		principal, action, detail, auth.PersonLabel(auth.CallerOf(ctx)))
+		principal, action, detail, label)
 	return err
 }
 
@@ -355,18 +366,10 @@ func (s *tmuxCommands) spawn(r *http.Request) (any, error) {
 	if err := b.Err(); err != nil {
 		return nil, err
 	}
-	var length *int
-	var digest *string
-	var asked string
 	if prompt != nil {
 		if problem := SendTextProblem(*prompt); problem != "" {
 			return nil, httpx.Invalid(httpx.Issue{Loc: []string{"body", "prompt"}, Msg: "Value error, " + problem})
 		}
-		sum := sha256.Sum256([]byte(*prompt))
-		hexSum := hex.EncodeToString(sum[:])
-		n := len([]rune(*prompt))
-		digest, length = &hexSum, &n
-		asked = fmt.Sprintf(" with a prompt of %d characters (sha256 %s)", n, hexSum)
 	}
 	ctx := r.Context()
 	var out command
@@ -374,34 +377,82 @@ func (s *tmuxCommands) spawn(r *http.Request) (any, error) {
 		if err := mayCommand(ctx, tx, id, principal, TmuxSpawnSetting); err != nil {
 			return err
 		}
-		dirs, err := knownDirs(ctx, tx, id)
-		if err != nil {
-			return err
-		}
-		known := false
-		for _, d := range dirs {
-			known = known || d == dir
-		}
-		if !known {
-			return httpx.WithReason(http.StatusUnprocessableEntity,
-				"that directory is not one of the machine's known directories (GET /api/v1/fleet/tmux)", "unknown-dir")
-		}
-		name := "fleet-" + randomHex(4)
-		out, err = enqueue(ctx, tx, id, `INSERT INTO fleet_machine_commands (id, machine_id, kind, dir, tmux_session,
-			text, text_length, text_sha256, requested_by)
-			VALUES (gen_random_uuid(), $1, 'spawn', $2, $3, $4, $5, $6, $7)`,
-			id, dir, name, prompt, length, digest, principal)
-		if err != nil {
-			return err
-		}
-		return audit(ctx, tx, principal, "fleet.tmux-spawn",
-			fmt.Sprintf("tmux session %s in %s on machine %s%s asked", name, dir, id[:12], asked))
+		var err error
+		out, err = enqueueSpawn(ctx, tx, spawnAsk{machine: id, dir: dir, prompt: prompt, principal: principal,
+			label: auth.PersonLabel(auth.CallerOf(ctx))})
+		return err
 	})
 	if err != nil {
 		return nil, err
 	}
 	return out, nil
 }
+
+// spawnAsk is a spawn that principal may ask for (mayCommand). label names in the audit row who
+// asked, and id is the command's, or nil for a new one.
+type spawnAsk struct {
+	id               *string
+	machine, dir     string
+	prompt           *string
+	principal, label string
+}
+
+// enqueueSpawn queues a spawn in one of the machine's known directories and audits it, with the
+// prompt's length and SHA-256, never the prompt. Core names the tmux session, and the new session's
+// id (copy_session_id) once spawnSessionMigration is applied; a fleetd from before it lets Claude Code
+// pick the id.
+func enqueueSpawn(ctx context.Context, tx pgx.Tx, a spawnAsk) (command, error) {
+	if err := knownDir(ctx, tx, a.machine, a.dir); err != nil {
+		return command{}, err
+	}
+	var length *int
+	var digest *string
+	asked := ""
+	if a.prompt != nil {
+		n, sum := textFacts(*a.prompt)
+		length, digest = &n, &sum
+		asked = fmt.Sprintf(" with a prompt of %d characters (sha256 %s)", n, sum)
+	}
+	named, err := migrated(ctx, tx, &spawnSessionReady, spawnSessionMigration)
+	if err != nil {
+		return command{}, err
+	}
+	name := "fleet-" + randomHex(4)
+	out, err := enqueue(ctx, tx, a.machine, `INSERT INTO fleet_machine_commands (id, machine_id, kind, dir, tmux_session,
+		text, text_length, text_sha256, requested_by, copy_session_id)
+		VALUES (coalesce($8::uuid, gen_random_uuid()), $1, 'spawn', $2, $3, $4, $5, $6, $7,
+			CASE WHEN $9 THEN gen_random_uuid() END)`,
+		a.machine, a.dir, name, a.prompt, length, digest, a.principal, a.id, named)
+	if err != nil {
+		return command{}, err
+	}
+	return out, auditAs(ctx, tx, a.principal, a.label, "fleet.tmux-spawn",
+		fmt.Sprintf("tmux session %s in %s on machine %s%s asked", name, a.dir, a.machine[:12], asked))
+}
+
+// knownDir is nil when dir is one of the machine's known directories, else 422 unknown-dir.
+func knownDir(ctx context.Context, q querier, machine, dir string) error {
+	dirs, err := knownDirs(ctx, q, machine)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(dirs, dir) {
+		return httpx.WithReason(http.StatusUnprocessableEntity,
+			"that directory is not one of the machine's known directories (GET /api/v1/fleet/tmux)", "unknown-dir")
+	}
+	return nil
+}
+
+// textFacts are what the audit keeps of a text: its length in characters and its SHA-256.
+func textFacts(text string) (int, string) {
+	sum := sha256.Sum256([]byte(text))
+	return len([]rune(text)), hex.EncodeToString(sum[:])
+}
+
+// spawnSessionMigration lets a spawn's row hold the new session's id.
+const spawnSessionMigration = "20261225T1750Z_fleet_spawn_session_id"
+
+var spawnSessionReady atomic.Bool
 
 // SendTextProblem is why text cannot be sent, or "": a control character other than a newline
 // or a tab could drive the terminal (an escape sequence), so none is taken.
