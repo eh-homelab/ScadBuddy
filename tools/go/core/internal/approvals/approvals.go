@@ -404,8 +404,8 @@ func (a *Approvals) createPrepared(r *http.Request, _ crud.Params) (any, error) 
 		}
 		ownRows, err := tx.Query(ctx, `SELECT id::text AS id FROM ai_approvals
 			WHERE session_id IS NULL AND requested_by_kind = $1 AND requested_by_id = $2
-			AND decision IS NULL AND expires_at > now() ORDER BY created_at, id`,
-			str(n.by, "kind"), str(n.by, "id"))
+			AND decision IS NULL AND expires_at > now() AND NOT starts_with(tool, $3) ORDER BY created_at, id`,
+			str(n.by, "kind"), str(n.by, "id"), FleetTools)
 		if err != nil {
 			return err
 		}
@@ -435,7 +435,8 @@ func (a *Approvals) createPrepared(r *http.Request, _ crud.Params) (any, error) 
 		} else {
 			var count int64
 			if err := tx.QueryRow(ctx, `SELECT count(*)::int AS n FROM ai_approvals
-				WHERE session_id IS NULL AND decision IS NULL AND expires_at > now()`).Scan(&count); err != nil {
+				WHERE session_id IS NULL AND decision IS NULL AND expires_at > now() AND NOT starts_with(tool, $1)`,
+				FleetTools).Scan(&count); err != nil {
 				return err
 			}
 			if count >= total {

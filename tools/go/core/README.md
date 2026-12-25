@@ -1025,7 +1025,8 @@ setting); a read of an action already asked for needs no setting.
   takes (another field is a 422), the settings it needs, and the page's handler that runs it. The ask makes a
   pending action in `ai_approvals` that shows the machine's hostname and the whole input. A text or a directory
   with a character the page would not show, or that reorders the text (`unseen`), is a 422. The machine must be
-  live (409 `machine-offline`). At most `actionsWaitingMax` wait (409 `too-many-actions`), each for `actionTTL`.
+  live (409 `machine-offline`). At most `actionsWaitingMax` wait (409 `too-many-actions`), each for `actionTTL`; the
+  limits of an MCP client's own prepared approvals (`createPrepared`) neither count nor cancel them.
 - `POST /fleet/actions/{id}/confirm`, with the same body: once a person approved it in the UI, core calls the
   page's own handler with that person as the caller, so the settings, `mayCommand` and the audit are the page's;
   the audit's label names the assistant and its approver (`auth.Caller.Via`). Another tool or input is 409
@@ -1033,7 +1034,7 @@ setting); a read of an action already asked for needs no setting.
   not signed in acts as `person_routes_anonymous_as` while `anonymous` is allowed, else 403
   `approver-signed-out`; an action whose page route sets no `PersonAlso` (the summary) never takes it.
 - `GET /fleet/actions/{id}?asked_by_kind=&asked_by_id=`: the asker's own action: the approval's state, then
-  `running`, `done` with its `result` as it stands now, or `unknown`.
+  `running`, `done` with its `result` as it stands now, or `unknown`; `used` once its row went.
 
 An action runs once. The confirm uses the approval up and writes its row of `fleet_assistant_actions` before the
 handler runs. A refusal by the handler changed nothing, so it gives the approval back. Any other failure, or a

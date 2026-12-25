@@ -65,6 +65,7 @@ const NEXT: Record<string, string> = {
   running: 'It runs. Read fleet_action_get in a few seconds.',
   unknown: 'It may or may not have run: read the fleet (fleet_sessions_list) before you ask again.',
   expired: 'It ended with nothing done: no one approved it in time.',
+  used: 'It was already used, and how it ended is no longer kept. To do it again, ask again without action_id.',
   denied: 'The user denied it. Nothing happened.',
 }
 
@@ -396,7 +397,7 @@ export const fleetSessionTools = [
     label: "Read a fleet action's outcome",
     description:
       'Where a fleet action of yours stands, by its `action_id`: `status` is pending_approval, approved, denied, expired, cancelled ' +
-      'or revoked before it runs; then running, done or unknown (it may or may not have run). `result` is what it did as it stands ' +
+      'or revoked before it runs; then running, done, unknown (it may or may not have run) or used (long over). `result` is what it did as it stands ' +
       'now: a tmux command with its own `state` (pending, claimed, done, failed with a `reason`, expired or lost) and ' +
       '`new_session_id`, a rescan, or a session\'s files that still wait. It does nothing itself.',
     input: z.object({ action_id: z.string().uuid().describe("The action's `action_id`") }),
