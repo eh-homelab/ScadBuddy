@@ -3108,6 +3108,66 @@ describe('PrintPicker · a slice for each choice of filaments (#11630)', () => {
     await screen.findByTestId('slice-time', {}, { timeout: 8000 })
     expect(screen.queryByTestId('slice-held')).toBeNull()
   }, 20_000)
+
+  it('slices nothing for a printer it has not read yet, then slices for that printer (#11708)', async () => {
+    setHotPath(true)
+    const garage: PrinterRow = {
+      ...HOT_PRINTER,
+      id: '00000000-0000-4000-8000-0000000000c3',
+      serial: '31B8BP000000C3',
+      name: 'Garage',
+      bambuddy_printer_id: null,
+      bambuddy_active: false,
+    }
+    let release = () => {}
+    const back = new Promise<void>((resolve) => (release = resolve))
+    server.use(
+      http.get('/api/v1/printers', () => HttpResponse.json([HOT_PRINTER, garage])),
+      http.get('/api/v1/print/outputs/:id/choices', async ({ request }) => {
+        const asked = new URL(request.url).searchParams
+        const lan = asked.get('printer') === garage.id
+        if (asked.get('printer_id') !== null) await back
+        return HttpResponse.json({
+          ...choicesView,
+          // A printer only the LAN reaches has no Bambuddy id.
+          printer_id: lan ? null : HOT_PRINTER.bambuddy_printer_id,
+          lan_printers: [HOT_PRINTER.id, garage.id],
+        })
+      }),
+    )
+    const slices = watch('POST', '/preview-slice')
+    const { user } = renderPicker()
+    await loaded()
+    await choose(user, await screen.findByRole('combobox', { name: 'Printer' }), /^Garage/)
+    await waitFor(() => expect(slices.bodies.at(-1)?.printer).toBe(garage.id), { timeout: 8000 })
+    const before = slices.bodies.length
+
+    try {
+      await choose(user, screen.getByRole('combobox', { name: 'Printer' }), /^3DP-31B-598/)
+      expect(await screen.findByTestId('slice-status')).toHaveTextContent('Reading the print choices…')
+      // Longer than the check and the slice wait for the choices to settle.
+      await delay(3000)
+      expect(slices.bodies).toHaveLength(before)
+    } finally {
+      release()
+    }
+    await waitFor(() => expect(slices.bodies.length).toBeGreaterThan(before), { timeout: 8000 })
+    expect(slices.bodies.every((body) => body.printer != null || body.printer_id != null)).toBe(true)
+    expect(slices.bodies.at(-1)?.printer).toBe(HOT_PRINTER.id)
+  }, 30_000)
+
+  it('asks for a printer, and slices nothing, where the dialog has none (#11708)', async () => {
+    server.use(
+      http.get('/api/v1/print/outputs/:id/choices', () => HttpResponse.json({ ...choicesView, printer_id: null })),
+    )
+    const slices = watch('POST', '/preview-slice')
+    renderPicker()
+    expect(await screen.findByTestId('slice-held', {}, { timeout: 8000 })).toHaveTextContent(
+      'Not sliced yet. No printer is chosen. Choose a printer to slice for it.',
+    )
+    await delay(3000)
+    expect(slices.bodies).toHaveLength(0)
+  }, 20_000)
 })
 
 describe('PrintPicker · departures of a stale slice (#2702 review)', () => {

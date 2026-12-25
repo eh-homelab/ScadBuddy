@@ -62,17 +62,19 @@ export interface EndedPage {
   more: boolean
   /** Archived sessions whose files are still not all sent `PUSH_SLOW_MS` after the archive, in either list's read. */
   unsent?: number
+  /** How many of each kind the machine and the text leave, past this page too; left out by an older core. */
+  counts?: { open: number; archived: number }
 }
 
 /**
  * The archived ones, the latest archived first, or the others, the most recently seen first. With
- * `text`, the ones whose id, name, summary, repository, directory, branch or machine holds every word
- * of it, of both kinds, the most recently seen first (#11597).
+ * `text`, only the ones whose id, name, summary, repository, directory, branch or machine holds every word
+ * of it, and with no `archived` the ones of both kinds, the most recently seen first (#11597).
  */
-export function readEndedSessions(options: { archived: boolean; limit: number; machineId?: string | null; text?: string }, signal?: AbortSignal): Promise<EndedPage> {
+export function readEndedSessions(options: { archived?: boolean; limit: number; machineId?: string | null; text?: string }, signal?: AbortSignal): Promise<EndedPage> {
   const query = new URLSearchParams({ limit: String(Math.min(options.limit, ENDED_MAX)) })
   if (options.text) query.set('q', options.text)
-  else query.set('archived', String(options.archived))
+  if (options.archived !== undefined) query.set('archived', String(options.archived))
   if (options.machineId) query.set('machine_id', options.machineId)
   return request(`/fleet/ended-sessions?${query}`, { signal })
 }

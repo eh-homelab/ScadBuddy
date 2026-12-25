@@ -528,6 +528,14 @@ func TestAPersonListsTheEndedSessionsOfTheirMachines(t *testing.T) {
 	expect(t, row["name"], "n-"+newer[:4])
 	expect(t, row["cwd"], "/home/elan/repos/ScadBuddy")
 	expect(t, row["archived_at"], nil)
+	// #11662: how many of each kind there are, past the page too, for the machine and the words.
+	counts := func(query string, open, archived float64) {
+		t.Helper()
+		got := f.do("GET", base+query, "", cookie(f.cookie)).body["counts"].(map[string]any)
+		expect(t, got["open"], open)
+		expect(t, got["archived"], archived)
+	}
+	counts("?limit=1", 2, 0)
 
 	// An archived one moves to the archived list, and back.
 	archive := func(value string) {
@@ -537,6 +545,10 @@ func TestAPersonListsTheEndedSessionsOfTheirMachines(t *testing.T) {
 	archive("true")
 	expect(t, strings.Join(list("", f.cookie), " "), newer)
 	expect(t, strings.Join(list("?archived=true", f.cookie), " "), older)
+	counts("", 1, 1)
+	counts("?archived=true", 1, 1)
+	counts("?q="+newer, 1, 0)
+	counts("?machine_id=6"+machineID[1:], 0, 0)
 	got = f.do("GET", base+"?archived=true", "", cookie(f.cookie))
 	row = got.body["sessions"].([]any)[0].(map[string]any)
 	expect(t, row["summary"], "the older one")
