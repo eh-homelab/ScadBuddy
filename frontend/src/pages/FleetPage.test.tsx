@@ -125,6 +125,20 @@ it('gets the missing files of a session from its row, and says there when they a
   expect(await within(row).findByText('All 5 files are in ScadBuddy; new ones follow')).toBeInTheDocument()
 })
 
+it('says no new files follow from a machine that no longer reports', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  onTestFinished(() => void vi.useRealTimers())
+  const session = FLEET_SESSIONS.find((known) => known.handle === 'c8b24e1d')!
+  setFleetSessions([{ ...session, hosts: session.hosts.map((host) => ({ ...host, stale: true })) }])
+  const { user } = renderPage(<FleetPage />, { userEventOptions: { advanceTimers: vi.advanceTimersByTime } })
+  const row = rowOf(await sessionList(), 'c8b24e1d')
+  await user.click(within(row).getByRole('button', { name: `Refresh session c8b24e1d from ${LAPTOP.hostname}` }))
+  expect(await within(row).findByText(/^Sending the files still on /)).toBeInTheDocument()
+  answerPush(session.session_id, 3, 0)
+  await vi.advanceTimersByTimeAsync(PUSH_POLL_MS)
+  expect(await within(row).findByText('All 3 files are in ScadBuddy')).toBeInTheDocument()
+})
+
 it('opens a session’s terminal from its row, and says why a session has none', async () => {
   setFleetTmux({ send: true })
   renderPage(<FleetPage />)

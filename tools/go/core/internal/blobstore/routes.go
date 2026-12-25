@@ -590,6 +590,12 @@ func (b *Blobs) hold(ctx context.Context, sha256 string, name ...string) (releas
 			return nil, err
 		}
 		slog.InfoContext(ctx, "an object's stage lock is claimed by a removal, or its name's by another commit; trying again")
+		// A session lock outlives the try's rollback: the object's must not hold off a removal
+		// while the next try waits for the name.
+		if _, err := conn.Exec(ctx, "SELECT pg_advisory_unlock_all()"); err != nil {
+			release()
+			return nil, err
+		}
 	}
 	release()
 	return nil, busy("a removal or another commit held the blob's object for every try; commit the upload again")
