@@ -68,6 +68,8 @@ export interface PinnedSpool {
   gramsLeft: number | null
   labelWeightG: number | null
   placeName: string | null
+  /** #11792: only the id and the code are known yet; the row says that the rest is loading. */
+  loading?: boolean
 }
 
 export interface Pinned {
@@ -279,7 +281,7 @@ export function IdentifySpool({
                     {(one.colourName || one.material) && <span>{[one.colourName, one.material].filter(Boolean).join(' ')}</span>}
                   </span>{' '}
                   <span className="text-xs text-muted-foreground">
-                    {gramsOfLabel(one.gramsLeft, one.labelWeightG)}, {one.placeName ?? 'No place yet'}
+                    {one.loading ? 'Loading…' : `${gramsOfLabel(one.gramsLeft, one.labelWeightG)}, ${one.placeName ?? 'No place yet'}`}
                   </span>
                 </span>
               </Label>
