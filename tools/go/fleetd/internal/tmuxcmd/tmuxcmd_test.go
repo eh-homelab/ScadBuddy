@@ -224,6 +224,21 @@ func TestASpawnWithAPromptLoadsItIntoABufferAndTypesNoneOfIt(t *testing.T) {
 	}
 }
 
+func TestASpawnOpensTheSessionWithTheIDCoreNamed(t *testing.T) {
+	w := newWorld(t, false)
+	w.spawn("c1", filepath.Join(w.home, "repos", "x"))
+	id := "0B7E9D5C-1F7D-4C39-9B55-6F1D2C3B4A59"
+	w.core.waiting[0].CopySessionID = &id
+	w.r.Run(context.Background(), 1)
+	if got := w.core.reports["c1"]; got.Result != "done" {
+		t.Fatalf("report %+v", got)
+	}
+	want := "'" + filepath.Join(w.home, ".local", "bin", "claude") + "' --session-id '" + strings.ToLower(id) + "'"
+	if w.tmux.stdin[2] != want {
+		t.Fatalf("typed %q, want %q", w.tmux.stdin[2], want)
+	}
+}
+
 func TestASpawnOutsideTheHomeFails(t *testing.T) {
 	w := newWorld(t, false)
 	outside := t.TempDir()

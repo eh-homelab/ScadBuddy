@@ -2,6 +2,13 @@ import type { FleetCredential, FleetMachine, FleetRotation, FleetSession } from 
 
 /** #7994 — the Fleet page's rules, apart from the page so they test alone. */
 
+/** How lately a machine must have reported to take a start: core's `machineOnlineFor`. */
+const REPORTED_LATELY_MS = 10 * 60_000
+
+/** Whether a machine reported within `REPORTED_LATELY_MS` of `now`. An older core gives no time: it counts. */
+export const reportedLately = (lastSeen: string | undefined, now: number | undefined) =>
+  lastSeen === undefined || now === undefined || now - Date.parse(lastSeen) < REPORTED_LATELY_MS
+
 /** A session is live while one of its hosts is not stale (seen within the server's window). */
 export const isLive = (session: FleetSession) => session.hosts.some((host) => !host.stale)
 

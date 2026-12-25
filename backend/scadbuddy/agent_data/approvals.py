@@ -318,13 +318,21 @@ def _audited(conn: Connection[Any], a: dict[str, Any], s: Settle) -> None:
             tool_use_id=a["tool_use_id"],
             tier=a["tier"],
             input_hash=a["input_hash"],
-            input_summary=audit_log.cap(a["input_summary"], 1000),
+            input_summary=audit_log.cap(_audit_summary(a["tool"], a["input_summary"]), 1000),
             approval_id=a["id"],
             detail=audit_log.cap(detail, 500),
             started_at=a["created_at"],
             finished_at=a["decided_at"],
         ),
     )
+
+
+def _audit_summary(tool: str, summary: str) -> str:
+    """A fleet start's summary shows its whole prompt to the approver; the audit keeps none of it.
+
+    The Go copy is ``auditSummary`` in ``tools/go/core/internal/approvals/approvals.go``.
+    """
+    return summary.partition("\n\nPrompt:\n")[0] if tool == "fleet_session_start" else summary
 
 
 def consume(

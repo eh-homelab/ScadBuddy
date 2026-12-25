@@ -1278,6 +1278,61 @@ it('starts a session in a known folder and says when fleetd started it (#9413)',
   expect(await screen.findByText(`Session ${command!.tmux_session} started`)).toBeInTheDocument()
 })
 
+it('starts a session from the fleet on the machine picked, and links to it once listed (#9454)', async () => {
+  setFleetTmux({ spawn: true })
+  const { user } = renderPage(<FleetPage />)
+  await sessionList()
+  await user.click(await screen.findByRole('button', { name: 'New session' }))
+  const dialog = await screen.findByRole('dialog', { name: 'New session' })
+  const picker = within(dialog).getByRole('combobox', { name: 'Machine' })
+  expect(picker).toHaveTextContent(LAPTOP.hostname)
+  await user.click(picker)
+  expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual([LAPTOP.hostname, BUILDER.hostname])
+  await user.click(screen.getByRole('option', { name: BUILDER.hostname }))
+  const folder = within(dialog).getByRole('treeitem', { selected: true })
+  expect(folder).toBeInTheDocument()
+  await user.click(within(dialog).getByRole('button', { name: 'Start session' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  const command = tmuxCommands()[0]!
+  expect(command).toMatchObject({ kind: 'spawn', machine_id: BUILDER.id })
+
+  ranTmuxCommand(command.id, 'done')
+  await user.click(screen.getByRole('button', { name: 'Reload list' }))
+  expect(await screen.findByText(`Session ${command.tmux_session} started`)).toBeInTheDocument()
+  // The link shows only once the machine reported the session.
+  expect(screen.queryByRole('link', { name: 'Open session' })).not.toBeInTheDocument()
+  setFleetSessions([...FLEET_SESSIONS, { ...one, session_id: command.copy_session_id!, handle: '5bab0000' }])
+  await user.click(screen.getByRole('button', { name: 'Reload list' }))
+  expect(await screen.findByRole('link', { name: 'Open session' })).toHaveAttribute('href', `/fleet/sessions/${command.copy_session_id}`)
+})
+
+it('offers no machine that has not reported lately to a fleet start (#9454)', async () => {
+  setFleetTmux({ spawn: true })
+  server.use(
+    http.get('/api/v1/fleet/tmux', () =>
+      HttpResponse.json({
+        spawn: true,
+        send: false,
+        terminal: false,
+        commandable: [LAPTOP.id, BUILDER.id],
+        machines: [LAPTOP, BUILDER].map((machine) => ({
+          machine_id: machine.id,
+          hostname: machine.hostname,
+          last_seen: new Date(Date.now() - (machine === BUILDER ? 11 : 1) * 60_000).toISOString(),
+          dirs: ['/home/elan/repos/x'],
+        })),
+        panes: [],
+        commands: [],
+        remote_control: [],
+      }),
+    ),
+  )
+  renderPage(<FleetPage />)
+  // One machine is left, and its row has the button.
+  expect(await screen.findByRole('button', { name: `New session on ${LAPTOP.hostname}` })).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'New session' })).not.toBeInTheDocument()
+})
+
 it('starts a session with a prompt, and holds one with a control character (#10866)', async () => {
   setFleetTmux({ spawn: true })
   const { user } = renderPage(<FleetPage />)
