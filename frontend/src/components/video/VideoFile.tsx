@@ -15,8 +15,8 @@ interface FileEngine extends VideoEngine {
   poster: (src?: string) => void
 }
 
-function createFileEngine(src: string, kind: FileEngine['kind']): FileEngine {
-  const video = makeVideo({ preload: 'metadata', src })
+function createFileEngine(src: string, kind: FileEngine['kind'], poster?: string): FileEngine {
+  const video = makeVideo({ preload: 'metadata', src, ...(poster ? { poster } : {}) })
   const failed = followed(false)
   const onError = () => failed.set(true)
   video.addEventListener('error', onError)
@@ -72,7 +72,7 @@ export function VideoFile({
     <EnginePlayer
       id={`file:${src}`}
       label={label}
-      create={() => createFileEngine(src, kind)}
+      create={() => createFileEngine(src, kind, poster)}
       View={FileView}
       onEngine={onEngine}
       className={className}
