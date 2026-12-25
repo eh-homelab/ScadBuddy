@@ -84,14 +84,19 @@ export interface ArchiveMark {
   machine_id: string
   archived: boolean
   archived_at: string | null
+  /** Since when a session that still runs waits to be archived at its end (#11802); left out by an older core. */
+  archive_asked_at?: string | null
   push?: ArchivePush | null
 }
 
-/** Sets or clears the mark. Core refuses to archive a session that still runs (409 `session-live`). */
-export function setSessionArchived(sessionId: string, machineId: string, archived: boolean): Promise<ArchiveMark> {
+/**
+ * Sets or clears the mark. Core refuses to archive a session that still runs (409 `session-live`), but with
+ * `whenEnded` it keeps the ask and archives the session once it ends there (#11802). Clearing ends that ask too.
+ */
+export function setSessionArchived(sessionId: string, machineId: string, archived: boolean, whenEnded = false): Promise<ArchiveMark> {
   return request(`/fleet/machines/${encodeURIComponent(machineId)}/sessions/${encodeURIComponent(sessionId)}/archived`, {
     method: 'PUT',
-    body: JSON.stringify({ archived }),
+    body: JSON.stringify(whenEnded ? { archived, when_ended: true } : { archived }),
   })
 }
 

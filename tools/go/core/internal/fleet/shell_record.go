@@ -257,6 +257,17 @@ func (s *Shells) keep(ctx context.Context, r *http.Request, machine, id string, 
 			WHERE id = $1`, id, held, c.missing, c.end, c.reason, c.code); err != nil {
 			return err
 		}
+		if ended != nil && !c.end {
+			// A shell that was lost runs again, so it is back in use: that clears its archive mark.
+			if ready, err := archiveAsks(ctx, tx); err != nil {
+				return err
+			} else if ready {
+				if _, err := tx.Exec(ctx, `UPDATE fleet_shells SET archived_at = NULL, archived_by = NULL
+					WHERE id = $1 AND archived_at IS NOT NULL`, id); err != nil {
+					return err
+				}
+			}
+		}
 		if c.end {
 			end = &shellEnd{outcome: outcomeOf(c), ran: time.Since(started)}
 		}

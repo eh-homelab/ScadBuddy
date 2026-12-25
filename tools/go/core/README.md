@@ -1331,7 +1331,10 @@ too (`fleetd archive` and `fleetd unarchive`, #11410):
 `PUT /api/v1/internal/crud/fleet-rotator/machines/{machine_id}/sessions/{session_id}/archived`
 `{archived}`, for the token that registered the machine, with that token's person as `archived_by`.
 Both routes refuse to archive a session that still runs on the machine (409 `session-live`), and
-the session's next live row clears the mark. The mark is ScadBuddy's alone: it does not archive the
+the session's next live row clears the mark. With `{archived: true, when_ended: true}` they keep the
+ask instead (#11802, `internal/fleet/archive_ask.go`; the answer's and the touches' `archive_asked_at`), and the
+session is archived when its row ends. `{archived: false}` ends the ask, and so does a run of the
+session in a new process after that archive. Before the migration it is 503 `not-migrated`. The mark is ScadBuddy's alone: it does not archive the
 session on claude.ai.
 
 The transcripts are indexed for keyword search (#8632, `internal/fleet/search.go`): the workflow
@@ -1406,8 +1409,9 @@ the tmux commands. The routes take only a person signed in themselves: they set 
   shell. `dir` is one of the machine's known directories (422 `unknown-dir`), else the home
   directory. `command` takes a send's rules; with none it is the login shell. A machine has at most
   `shellsRunningMax` that have not ended (409 `too-many-shells`). Nothing runs until its terminal opens.
-- `GET /api/v1/fleet/shells?machine_id=&before=&limit=` lists the shells the person may read, the
-  newest first, and `GET …/shells/{shell_id}` reads one. The person who opened a shell reads it, and
+- `GET /api/v1/fleet/shells?machine_id=&archived=&before=&limit=` lists the shells the person may read, the
+  newest first (`archived` gives only the archived ones or only the others, and `counts` says how many
+  are `open` and `archived`), and `GET …/shells/{shell_id}` reads one. The person who opened a shell reads it, and
   the person whose token registered its machine; for anyone else it is 404 `unknown-shell`. `state`
   is `opened`, `expired` (it did not start within `shellStartWithin`), `running`, `unreachable`
   (unheard for `shellSilentAfter`) or `ended`, with `end_reason` `exited`, `stopped`, `closed` (tmux
@@ -1421,6 +1425,10 @@ the tmux commands. The routes take only a person signed in themselves: they set 
 - `POST …/shells/{shell_id}/stop` asks it to end; its recorder hears that at its next send. It
   needs no setting. `DELETE …/shells/{shell_id}` deletes one that does not run (409
   `shell-running`), its recording first.
+- `PUT …/shells/{shell_id}/archived {archived}` (#11802) sets or clears the archive mark
+  (`archived_at`) of one that does not run (409 `shell-running`) and answers the shell. It keeps the
+  recording. A lost shell that runs again loses the mark. Before the migration it is 503
+  `not-migrated`.
 - `GET …/shells/{shell_id}/recording` streams the recording, asciicast v3
   (`application/x-asciicast`), what a running shell has so far. `?download=1` names it as a file.
 
@@ -1432,9 +1440,9 @@ stop}`: the same bytes sent again are stored once, and other bytes at an offset 
 `shell-offset`. The parts are blobs of kind `fleet_shell` at
 `fleet/shells/<id>/<offset>-<size>-<sha>.cast`, in plain text; small ones are merged.
 
-Each open, stop, delete and read of a recording is audited (`fleet.shell-open`, `-stop`,
-`-delete`, `-recording`), a command by its length and SHA-256. The bus event `fleet.shell` has the
-shell's and the machine's id and an `action`: `opened`, `started`, `ended` or `deleted`. No event,
+Each open, stop, archive, delete and read of a recording is audited (`fleet.shell-open`, `-stop`,
+`-archive`, `-delete`, `-recording`), a command by its length and SHA-256. The bus event `fleet.shell` has the
+shell's and the machine's id and an `action`: `opened`, `started`, `ended`, `archived`, `unarchived` or `deleted`. No event,
 audit row, log or metric holds a command, output or input. The metrics are
 `scadbuddy.fleet.shells.*`.
 
@@ -1469,7 +1477,7 @@ The same readers (class `fleet.transcripts`) read a session as the Fleet session
 | `GET /api/v1/fleet/transcripts/search?q=&session_id=&machine_id=&kind=&since=&until=&after=&limit=` | `{matches: [{session_id, name, hostname, cwd, path, uuid, cursor, at, kind, tool, snippet}], next, waiting_chunks, failed_chunks}` (#8632): the texts of every session the caller may read that hold each term of `q` (at most 200 bytes and 10 terms; `"a phrase"` is one term) as typed, in any letter case, from a word's start, the newest first, at most `limit` (20, at most 100). `kind` is `person`, `assistant`, `tool_call` or `tool_result`. `next` is the `after` of the next page. `cursor` is the events route's, so `before=<cursor>` reads the match in its place. `waiting_chunks` counts the chunks not read yet, and `failed_chunks` those that could not be read or kept, which are tried again after an hour. A search past 10 s is 422 `search-too-broad`; before the migration it is 503 `not-migrated`. The agent's credential serves many principals, so its search names the one that asks in `on_behalf_of` and covers only the persons who let that principal (403 `not_granted` when none did), whatever `fleet_transcript_grants` says |
 | `GET` and `PUT /api/v1/fleet/search-readers` (class `person`) | `{readers}`, the assistant principals (`user:<issuer>#<sub>`, `token:<id>`, `oidc:<issuer>#<sub>`) the person lets search and read their sessions, never one shared by callers who are not signed in (422); `PUT {reader, allowed}` adds one, or takes it back with `allowed: false` |
 | `GET /api/v1/fleet/sessions/{session_id}/events?path=&after=&before=&limit=` | `{session_id, path, generation, events, next, more, restarted, uploaded_bytes}`: a page of the transcript's events after the cursor `after` (none: from the start), at most `limit` (100, at most 500; a page ends on a line, so it may hold a few more, and stops after 16 MiB of transcript). `path` is `transcript.jsonl` (the default) or a subagent's `subagents/agent-<id>.jsonl`. A cursor is `<generation>:<byte offset after a line>`, so a cursor stays good as chunks come; a cursor of another generation starts over at 0 with `restarted`, one past the end is 416 `offset-past-end`. With `before` (a cursor, or `end`) and no `after`, the page is the last `limit` events that end there, oldest first, and holds `prev`, the `before` of the page before it, and `earlier`, whether older events are left (#11673); a cursor of another generation, or past the end, reads from the end |
-| `GET /api/v1/fleet/sessions/{session_id}/touches` | `{session_id, touches: [{path, tool, count, first_at, last_at}], more, refs: [{repo, number, count, first_at, last_at}], hosts: [{machine_id, hostname, cwd, worktree_root, git_remote, git_branch, git_head, config_dir, tmux_pane, kind, entrypoint, status, credential_id, credential, live, archived_at, first_seen, last_seen, rotations: [{id, rotated_at, reason, from_credential, to_credential, verified_at, check, remote_control}], rotations_more}], pending_chunks}`: the latest touches first (at most 2000, `more` past that), the `owner/repo#N` the session named, and where it ran. A login (`credential`, `from_credential`, `to_credential`) is a fleet credential's `{id, name, kind, last4}`, null for an agent-only or removed one. `rotations` are the host's config dir's on its machine, the latest first (at most 20, `rotations_more` past that); `check` is this session's `{session_id, result, at}` of the rotation's continue check, and `remote_control` its `{session_id, result, at}` of fleetd's `/remote-control`; each is null when the rotation names none for the session |
+| `GET /api/v1/fleet/sessions/{session_id}/touches` | `{session_id, touches: [{path, tool, count, first_at, last_at}], more, refs: [{repo, number, count, first_at, last_at}], hosts: [{machine_id, hostname, cwd, worktree_root, git_remote, git_branch, git_head, config_dir, tmux_pane, kind, entrypoint, status, credential_id, credential, live, archived_at, archive_asked_at, first_seen, last_seen, rotations: [{id, rotated_at, reason, from_credential, to_credential, verified_at, check, remote_control}], rotations_more}], pending_chunks}`: the latest touches first (at most 2000, `more` past that), the `owner/repo#N` the session named, and where it ran. A login (`credential`, `from_credential`, `to_credential`) is a fleet credential's `{id, name, kind, last4}`, null for an agent-only or removed one. `rotations` are the host's config dir's on its machine, the latest first (at most 20, `rotations_more` past that); `check` is this session's `{session_id, result, at}` of the rotation's continue check, and `remote_control` its `{session_id, result, at}` of fleetd's `/remote-control`; each is null when the rotation names none for the session |
 | `GET /api/v1/fleet/sessions/{session_id}/touches/edits?file=` | `{session_id, file, edits: [{path, tool, old, new, truncated, at, source, cursor, tool_use_id}], complete}`: the changes the Edit, MultiEdit, Write and NotebookEdit calls asked for of `file`, oldest first, from their input (a Write's `old` is empty), read from the transcripts that edited it. At most 200 changes and 64 MiB of transcript; `complete` is false when it stopped early |
 
 The agent's tools read a session through routes of their own (#11773, `internal/fleet/assistant_reads.go`, class

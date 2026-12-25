@@ -374,6 +374,9 @@ type hostRow struct {
 	Live       bool            `json:"live"`
 	// ArchivedAt is ScadBuddy's archive mark on this machine's row; null when not archived.
 	ArchivedAt *crud.Time `json:"archived_at"`
+	// ArchiveAskedAt is since when a person wants a live session archived once it ends there
+	// (archive_ask.go); null when none asked, and for a session that ended.
+	ArchiveAskedAt *crud.Time `json:"archive_asked_at"`
 	// Push is where the push of the session's files stands (archive_push.go); null when none was
 	// asked for.
 	Push *archivePush `json:"push"`
@@ -564,9 +567,11 @@ func (f *Files) touches(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The ask is read through to_jsonb, so a core that starts before the API's archiveAskMigration reads none.
 	rows, err = f.Pool.Query(ctx, `SELECT h.machine_id, m.hostname, h.cwd, h.worktree_root, h.git_remote,
 			h.git_branch, h.git_head, h.config_dir, h.tmux_pane, h.kind, h.entrypoint, h.status, h.credential_id,
-			c.id, c.name, c.kind, c.last4, h.live, h.created_at, h.last_seen, h.archived_at
+			c.id, c.name, c.kind, c.last4, h.live, h.created_at, h.last_seen, h.archived_at,
+			CASE WHEN h.live THEN (to_jsonb(h) ->> 'archive_asked_at')::timestamptz END
 		FROM fleet_session_hosts h JOIN fleet_machines m ON m.id = h.machine_id
 		`+fleetCredential("c", "h.credential_id")+`
 		WHERE h.session_id = $1 ORDER BY h.last_seen DESC`, session)
@@ -577,14 +582,15 @@ func (f *Files) touches(r *http.Request) (any, error) {
 		var (
 			h                     hostRow
 			first, seen           time.Time
-			archived              *time.Time
+			archived, asked       *time.Time
 			cID, cName, cKind, c4 *string
 		)
 		err := row.Scan(&h.MachineID, &h.Hostname, &h.Cwd, &h.WorktreeRoot, &h.GitRemote, &h.GitBranch,
 			&h.GitHead, &h.ConfigDir, &h.TmuxPane, &h.Kind, &h.Entrypoint, &h.Status, &h.CredentialID,
-			&cID, &cName, &cKind, &c4, &h.Live, &first, &seen, &archived)
+			&cID, &cName, &cKind, &c4, &h.Live, &first, &seen, &archived, &asked)
 		h.Credential = credentialOf(cID, cName, cKind, c4)
 		h.FirstSeen, h.LastSeen, h.ArchivedAt = crud.Time(first), crud.Time(seen), crud.TimeOf(archived)
+		h.ArchiveAskedAt = crud.TimeOf(asked)
 		return h, err
 	})
 	if err != nil {

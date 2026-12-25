@@ -44,7 +44,7 @@ const TmuxShellSetting = "fleet_tmux_shell"
 
 const (
 	// ShellEvent is the bus event of a shell, with its id, its machine and the action: opened,
-	// started, ended or deleted.
+	// started, ended, archived, unarchived or deleted.
 	ShellEvent = "fleet.shell"
 
 	// shellCommandMax is the most characters of a shell's command.
@@ -130,6 +130,7 @@ func (s *Shells) Public() []auth.Public {
 		route("GET", "/api/v1/fleet/shells", s.list, 0),
 		route("GET", "/api/v1/fleet/shells/{shell_id}", s.one, 0),
 		route("POST", "/api/v1/fleet/shells/{shell_id}/stop", s.stop, 0),
+		route("PUT", "/api/v1/fleet/shells/{shell_id}/archived", s.archive, shellBodyMax),
 		route("DELETE", "/api/v1/fleet/shells/{shell_id}", s.remove, 0),
 		raw("GET", "/api/v1/fleet/shells/{shell_id}/recording", http.HandlerFunc(s.recording)),
 	}
@@ -158,7 +159,13 @@ type shell struct {
 	ExitCode     *int32     `json:"exit_code"`
 	Bytes        int64      `json:"bytes"`
 	MissingBytes int64      `json:"missing_bytes"`
+	// ArchivedAt is ScadBuddy's archive mark (archive); null when not archived.
+	ArchivedAt *crud.Time `json:"archived_at"`
 }
+
+// shellArchivedAt reads fleet_shells' archived_at through to_jsonb, so a core that starts before the
+// API's archiveAskMigration reads null.
+const shellArchivedAt = `(to_jsonb(s) ->> 'archived_at')::timestamptz`
 
 // shellSelect reads shell for the reader $1.
 var shellSelect = fmt.Sprintf(`SELECT s.id::text, s.machine_id, s.hostname, s.opened_by, s.opened_by = $1,
@@ -168,7 +175,7 @@ var shellSelect = fmt.Sprintf(`SELECT s.id::text, s.machine_id, s.hostname, s.op
 		WHEN s.seen_at < now() - interval '%d seconds' THEN 'unreachable'
 		ELSE 'running' END,
 	s.record_input, s.dir, s.command, s.opened_at, s.started_at, s.seen_at, s.stop_asked_at, s.ended_at,
-	s.end_reason, s.exit_code, s.bytes, s.missing_bytes FROM fleet_shells s`,
+	s.end_reason, s.exit_code, s.bytes, s.missing_bytes, `+shellArchivedAt+` FROM fleet_shells s`,
 	int(shellStartWithin.Seconds()), int(shellSilentAfter.Seconds()))
 
 // shellReadable is the SQL that the person $1 may read shell s: they opened it, or their token
@@ -182,13 +189,15 @@ func scanShell(row pgx.Row) (shell, error) {
 		s                          shell
 		opened                     time.Time
 		started, seen, asked, over *time.Time
+		archived                   *time.Time
 	)
 	err := row.Scan(&s.ID, &s.MachineID, &s.Hostname, &s.OpenedBy, &s.Mine, &s.State, &s.RecordInput, &s.Dir, &s.Command,
-		&opened, &started, &seen, &asked, &over, &s.EndReason, &s.ExitCode, &s.Bytes, &s.MissingBytes)
+		&opened, &started, &seen, &asked, &over, &s.EndReason, &s.ExitCode, &s.Bytes, &s.MissingBytes, &archived)
 	if t := crud.TimeOf(&opened); t != nil {
 		s.OpenedAt = *t
 	}
 	s.StartedAt, s.SeenAt, s.StopAskedAt, s.EndedAt = crud.TimeOf(started), crud.TimeOf(seen), crud.TimeOf(asked), crud.TimeOf(over)
+	s.ArchivedAt = crud.TimeOf(archived)
 	return s, err
 }
 
@@ -356,8 +365,9 @@ func (s *Shells) open(r *http.Request) (any, error) {
 // seconds is d as an SQL interval.
 func seconds(d time.Duration) string { return fmt.Sprintf("%d seconds", int(d.Seconds())) }
 
-// list is the shells the person may read, the newest first: {machine_id} narrows it, and {before},
-// a shell of an earlier page, continues it.
+// list is the shells the person may read, the newest first: {machine_id} narrows it, {archived} gives
+// only the archived ones or only the others, and {before}, a shell of an earlier page, continues it.
+// `counts` is how many are not archived (open) and archived, past the page too.
 func (s *Shells) list(r *http.Request) (any, error) {
 	ctx := r.Context()
 	principal, err := person(ctx)
@@ -380,6 +390,22 @@ func (s *Shells) list(r *http.Request) (any, error) {
 		}
 		add("s.machine_id = $n", machine)
 	}
+	var open, archived int64
+	if err := s.Pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE a IS NULL), count(a)
+		FROM (SELECT `+shellArchivedAt+` AS a FROM fleet_shells s WHERE `+where+`) x`, args...).Scan(&open, &archived); err != nil {
+		return nil, err
+	}
+	if q.Has("archived") {
+		only, err := queryBool(r, "archived")
+		if err != nil {
+			return nil, err
+		}
+		if only {
+			where += " AND " + shellArchivedAt + " IS NOT NULL"
+		} else {
+			where += " AND " + shellArchivedAt + " IS NULL"
+		}
+	}
 	if before := q.Get("before"); before != "" {
 		if !crud.IsUUID(before) {
 			return nil, unknownShell()
@@ -400,7 +426,7 @@ func (s *Shells) list(r *http.Request) (any, error) {
 		shells = []shell{}
 	}
 	s.read(ctx, "list")
-	return map[string]any{"shells": shells, "more": more}, nil
+	return map[string]any{"shells": shells, "more": more, "counts": map[string]int64{"open": open, "archived": archived}}, nil
 }
 
 func (s *Shells) read(ctx context.Context, kind string) {
@@ -461,6 +487,72 @@ func (s *Shells) stop(r *http.Request) (any, error) {
 	return out, nil
 }
 
+// archive sets or clears ScadBuddy's archive mark on a shell that does not run: {archived: bool}. The
+// mark keeps the shell and its recording, and only takes it out of the list of the others. Each person
+// who may read the shell sees the same mark.
+func (s *Shells) archive(r *http.Request) (any, error) {
+	ctx := r.Context()
+	principal, id, err := shellOf(r)
+	if err != nil {
+		return nil, err
+	}
+	b, err := crud.ReadBody(r, "archived")
+	if err != nil {
+		return nil, err
+	}
+	archived := b.RequiredBool("archived")
+	if err := b.Err(); err != nil {
+		return nil, err
+	}
+	var out shell
+	changed := false
+	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		ready, err := archiveAsks(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if !ready {
+			return notMigrated()
+		}
+		// The lock orders it with a lost shell's recorder that comes back (record).
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM fleet_shells WHERE id = $1 FOR UPDATE`, id); err != nil {
+			return err
+		}
+		if out, err = readShell(ctx, tx, principal, id); err != nil {
+			return err
+		}
+		if archived && out.State != "ended" && out.State != "expired" {
+			return shellRunning()
+		}
+		if changed = archived != (out.ArchivedAt != nil); !changed {
+			return nil
+		}
+		if _, err := tx.Exec(ctx, `UPDATE fleet_shells SET archived_at = CASE WHEN $2 THEN now() END,
+			archived_by = CASE WHEN $2 THEN $3 END WHERE id = $1`, id, archived, principal); err != nil {
+			return err
+		}
+		if out, err = readShell(ctx, tx, principal, id); err != nil {
+			return err
+		}
+		return auditShell(ctx, tx, principal, "fleet.shell-archive", map[string]any{"shell_id": id, "archived": archived}, nil)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if changed {
+		action := "archived"
+		if !archived {
+			action = "unarchived"
+		}
+		shellTold(ctx, s.Pool, id, out.MachineID, action)
+	}
+	return out, nil
+}
+
+func shellRunning() error {
+	return httpx.WithReason(http.StatusConflict, "that shell still runs: stop it first", "shell-running")
+}
+
 // remove deletes a shell that does not run, with its recording: the blobs, then the row. A delete
 // that breaks off is finished by the retention's sweep.
 func (s *Shells) remove(r *http.Request) (any, error) {
@@ -475,7 +567,7 @@ func (s *Shells) remove(r *http.Request) (any, error) {
 			return err
 		}
 		if was.State != "ended" && was.State != "expired" {
-			return httpx.WithReason(http.StatusConflict, "that shell still runs: stop it first", "shell-running")
+			return shellRunning()
 		}
 		if _, err := tx.Exec(ctx, `UPDATE fleet_shells SET deleted_at = now() WHERE id = $1`, id); err != nil {
 			return err

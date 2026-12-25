@@ -590,10 +590,28 @@ it('says why a refresh was refused', async () => {
   expect(await screen.findByRole('alert')).toHaveTextContent('only a person signed in themselves may do this')
 })
 
-it('offers no archive while the session runs (#11414)', async () => {
-  open()
-  expect(await screen.findByText(', live')).toBeInTheDocument()
-  expect(screen.queryByRole('button', { name: /^(Una|A)rchive session/ })).not.toBeInTheDocument()
+it('archives a session that runs once it ends, on every tab, and takes that back (#11802)', async () => {
+  const { user } = open()
+  const name = `session ${FLEET_SESSION_ID.slice(0, 8)} on ${LAPTOP.hostname}`
+  const ask = await screen.findByRole('button', { name: `Archive when it ends: ${name}` })
+  expect(screen.queryByRole('button', { name: `Archive ${name}` })).not.toBeInTheDocument()
+  for (const tab of screen.getAllByRole('tab')) {
+    await user.click(tab)
+    expect(ask).toBeVisible()
+  }
+  await user.click(ask)
+  const back = await screen.findByRole('button', { name: `Don’t archive: ${name}` })
+  expect(screen.getByText(', to be archived when it ends')).toBeInTheDocument()
+  expect(screen.getByText(', live')).toBeInTheDocument()
+  await user.click(back)
+  await user.click(await screen.findByRole('button', { name: `Archive when it ends: ${name}` }))
+  await screen.findByText(', to be archived when it ends')
+
+  endFleetSession(endedSession(FLEET_SESSION_ID))
+  appendFleetSessionEvents([])
+  expect(await screen.findByText(/^, archived /)).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: `Unarchive ${name}` })).toBeInTheDocument()
+  expect(screen.queryByText(', to be archived when it ends')).not.toBeInTheDocument()
 })
 
 it('opens the tab the address names, and keeps the shown tab in the address', async () => {

@@ -75,6 +75,7 @@ it('stops a shell that runs, and shows why its terminal closed', async () => {
   const shell = addShell({ ...waiting, state: 'running', bytes: SHELL_CAST.length })
   const { user } = open(shell.id)
   await status('Live: what you type goes to the shell')
+  expect(screen.queryByRole('button', { name: 'Archive' })).not.toBeInTheDocument()
   await user.click(screen.getByRole('button', { name: 'Stop' }))
   await waitFor(() => expect(shellsNow()[0]!.stop_asked_at).not.toBeNull())
   expect(screen.getByRole('button', { name: 'Stop' })).toBeDisabled()
@@ -97,6 +98,18 @@ it('deletes a shell that ended, after asking', async () => {
   await user.click(screen.getByRole('button', { name: 'Delete' }))
   await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Delete' }))
   await waitFor(() => expect(shellsNow()).toHaveLength(0))
+})
+
+it('archives a shell that ended, which keeps its recording, and unarchives it (#11802)', async () => {
+  const { user } = open(addShell().id)
+  await user.click(await screen.findByRole('button', { name: 'Archive' }))
+  const back = await screen.findByRole('button', { name: 'Unarchive' })
+  expect(screen.getByText(/^, archived /)).toBeInTheDocument()
+  expect(screen.getByRole('region', { name: 'Recording on newoldboy' })).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Delete' })).toBeInTheDocument()
+  await user.click(back)
+  expect(await screen.findByRole('button', { name: 'Archive' })).toBeInTheDocument()
+  expect(screen.queryByText(/^, archived /)).not.toBeInTheDocument()
 })
 
 it('says what it cannot play', async () => {
