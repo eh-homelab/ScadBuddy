@@ -25,8 +25,12 @@ describe('PrinterCamera', () => {
     expect(screen.getByTestId('live-player')).toBeInTheDocument()
     unmount()
 
-    renderPage(<PrinterCamera printer={printer({ camera_live: false, printer_id: 1, name: 'Bench' })} />)
-    expect(screen.getByAltText('Live camera of Bench')).toBeInTheDocument()
+    const bench = printer({ camera_live: false, printer_id: 1, name: 'Bench' })
+    const { rerender } = renderPage(<PrinterCamera printer={bench} />)
+    const image = screen.getByAltText('Live camera of Bench')
+    // A new name reaches the image that shows.
+    rerender(<PrinterCamera printer={{ ...bench, name: 'Shelf' }} />)
+    expect(screen.getByAltText('Live camera of Shelf')).toBe(image)
   })
 
   it('canShowCamera is false for an offline, failed or stale printer', () => {

@@ -576,7 +576,7 @@ project, the same as an output's.
 
 A printer's camera is on its page (Printers, then **Show camera**) and on the row of a print that
 is running. A recorded print's camera video and timelapse are on its page under History, and under
-Recordings.
+Recordings. The videos you add to a print or an order play the same way.
 
 - **Full screen**: the button at the picture's bottom right, or `F`. `Esc` leaves it.
 - **Zoom**: the zoom button, a double click or double tap, a pinch, or the wheel with `Ctrl` or
@@ -585,6 +585,8 @@ Recordings.
   by its bar to another corner, and drag its inner edge to change its size; it stays as you left
   it. Its title takes you back to the page it came from, and **Bring it back** there puts the video
   in its place. There is one at a time, and closing it on another page ends the video.
+- **Keep on top**: the button in the mini player's bar puts the video in a window that stays over
+  your other tabs and apps. It shows only where the browser can do that.
 
 With the picture selected, `+`, `-` and `0` zoom, the arrows move a zoomed picture, and on a
 recording or a timelapse `Space` plays or pauses and the arrows go back and forward.

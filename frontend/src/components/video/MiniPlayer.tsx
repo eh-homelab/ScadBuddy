@@ -6,10 +6,11 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react'
-import { GripVerticalIcon, XIcon } from 'lucide-react'
+import { GripVerticalIcon, PictureInPictureIcon, XIcon } from 'lucide-react'
 import { Link } from 'react-router'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
+import { focusMain } from '../../lib/focusMain'
 import { isSignedOut, subscribeSignedOut } from '../../lib/signedOut'
 import { ErrorBoundary } from '../ErrorBoundary'
 import { useFollowed } from './engine'
@@ -27,6 +28,7 @@ import {
   type MiniPlace,
   type Room,
 } from './miniPlace'
+import { useOnTop } from './useOnTop'
 
 const CORNER_CLASS: Record<Corner, string> = {
   'top-left': 'top-3 left-3',
@@ -59,7 +61,7 @@ export function MiniPlayer() {
       closeFloating()
     }
   }, [])
-  // A camera does not stream on behind "Sign in".
+  // Signed out, the floating video ends, or goes back to its page where that is open.
   useEffect(() => subscribeSignedOut(() => isSignedOut() && closeFloating()), [])
   // Keyed, so a video that takes another's place starts with a view of its own.
   return video && <Mini key={video.id} video={video} />
@@ -74,6 +76,8 @@ function Mini({ video }: { video: FloatingVideo }) {
   const [offset, setOffset] = useState<{ x: number; y: number } | null>(null)
   const width = fitWidth(dragged ?? place.width, room)
   const left = place.corner.endsWith('left')
+
+  const onTop = useOnTop(video.engine.video)
 
   const keep = (next: MiniPlace) => {
     setPlace(next)
@@ -151,11 +155,7 @@ function Mini({ video }: { video: FloatingVideo }) {
     // The button goes with the player: the focus goes to the page, not to the document's start.
     const page = box.current?.closest('main')
     closeFloating()
-    if (page && !page.hasAttribute('tabindex')) {
-      page.tabIndex = -1
-      page.addEventListener('blur', () => page.removeAttribute('tabindex'), { once: true })
-    }
-    page?.focus({ preventScroll: true })
+    focusMain(page, { preventScroll: true })
   }
 
   return (
@@ -197,6 +197,19 @@ function Mini({ video }: { video: FloatingVideo }) {
         >
           {video.title}
         </Link>
+        {onTop.can && (
+          <Button
+            variant={onTop.on ? 'secondary' : 'ghost'}
+            size="icon-sm"
+            onClick={onTop.toggle}
+            aria-pressed={onTop.on}
+            aria-label="Keep on top"
+            title="Keep on top of other tabs and apps"
+            className="pointer-coarse:size-11"
+          >
+            <PictureInPictureIcon aria-hidden="true" />
+          </Button>
+        )}
         <Button
           variant="ghost"
           size="icon-sm"

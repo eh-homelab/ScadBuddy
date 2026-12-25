@@ -102,6 +102,25 @@ describe('the controls of a timelapse (#11644)', () => {
     expect(video.currentTime).toBe(0)
   })
 
+  it('zooms on a double click and plays on, or stays paused, as it was', () => {
+    const { video, viewport } = show()
+    const doubleClick = () => {
+      for (const _ of [1, 2]) {
+        fireEvent.pointerDown(viewport, { pointerId: 1, button: 0, pointerType: 'mouse' })
+        fireEvent.pointerUp(viewport, { pointerId: 1, pointerType: 'mouse' })
+        fireEvent.click(viewport)
+      }
+      fireEvent.doubleClick(viewport)
+    }
+    doubleClick()
+    expect(video.paused).toBe(true)
+    expect(screen.getByRole('button', { name: 'Zoom out' })).toBeInTheDocument()
+    void video.play()
+    doubleClick()
+    expect(video.paused).toBe(false)
+    expect(screen.queryByRole('button', { name: 'Zoom out' })).toBeNull()
+  })
+
   it('tells a tap from a click in a frame too narrow to zoom', () => {
     vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(144)
     const { video, viewport } = show()
@@ -162,6 +181,29 @@ describe('the controls of a timelapse (#11644)', () => {
     await user.click(controls.getByRole('combobox', { name: 'Speed' }))
     await user.click(await screen.findByRole('option', { name: '0.25×' }))
     expect(video.playbackRate).toBe(0.25)
+  })
+
+  it('has a sound button only for a file with sound', async () => {
+    const user = userEvent.setup()
+    const { video, controls } = show()
+    expect(controls.queryByRole('button', { name: /^Sound/ })).toBeNull()
+    Object.defineProperty(video, 'webkitAudioDecodedByteCount', { configurable: true, value: 512 })
+    fireEvent(video, new Event('timeupdate'))
+    await user.click(controls.getByRole('button', { name: 'Sound off' }))
+    expect(video.muted).toBe(true)
+    fireEvent(video, new Event('volumechange'))
+    expect(controls.getByRole('button', { name: 'Sound on' })).toBeInTheDocument()
+  })
+
+  it('follows a new poster of the same file', () => {
+    const { container, rerender } = render(<VideoFile src="/timelapse.mp4" poster="/one.jpg" label="Timelapse" />)
+    const video = container.querySelector('video')!
+    expect(video).toHaveAttribute('poster', '/one.jpg')
+    rerender(<VideoFile src="/timelapse.mp4" poster="/two.jpg" label="Timelapse" />)
+    expect(container.querySelector('video')).toBe(video)
+    expect(video).toHaveAttribute('poster', '/two.jpg')
+    rerender(<VideoFile src="/timelapse.mp4" label="Timelapse" />)
+    expect(video).not.toHaveAttribute('poster')
   })
 
   it('says when the file cannot be played', () => {
