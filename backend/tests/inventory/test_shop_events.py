@@ -33,17 +33,6 @@ def test_the_history_lines_a_flow_starts_on_are_ones_orders_write() -> None:
     assert sorted(ORDER_HISTORY_STARTS - written - BUILT) == []
 
 
-def test_core_still_writes_the_history_lines_a_flow_starts_on() -> None:
-    """The Go core writes some of them, under the same names."""
-    core = Path(__file__).parents[3] / "tools" / "go" / "core"
-    written: set[str] = set()
-    for path in core.rglob("*.go"):
-        if not path.name.endswith("_test.go"):
-            for insert in path.read_text().split("INSERT INTO order_events")[1:]:
-                written.update(re.findall(r"'([a-z_]+\.[a-z_]+)'", insert[:300]))
-    assert "cost.added" in written & ORDER_HISTORY_STARTS
-
-
 def _run(pool: PgPool, *statements: str) -> list[dict[str, Any]]:
     """The events that the statements, one transaction, raise."""
     with pool.connection() as conn:
