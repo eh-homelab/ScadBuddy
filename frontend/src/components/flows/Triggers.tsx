@@ -1,5 +1,5 @@
 import { useId, useState, type FormEvent } from 'react'
-import { Link } from 'react-router'
+import { Link, useSearchParams } from 'react-router'
 import { USER_ONLY } from '../../agent/dom'
 import { api, ApiError } from '../../api/client'
 import { listTypes } from '../../api/filament'
@@ -449,7 +449,8 @@ function TriggerRow({
   )
 }
 
-/** The flow page's section: a version's triggers, and a new one pinned to it. */
+/** The flow page's section: a version's triggers, and a new one pinned to it. `?on=<event kind>`
+ * opens the new one on that event (`newTriggerPath`, the event library's link). */
 export function FlowTriggers({
   name,
   definitionId,
@@ -462,7 +463,21 @@ export function FlowTriggers({
   disabled: boolean
 }) {
   const triggers = useAsync(() => api.listFlowTriggers(name), [name])
-  const [creating, setCreating] = useState(false)
+  const [params, setParams] = useSearchParams()
+  const on = entryOf(params.get('on') ?? '')?.kind
+  const [creating, setCreating] = useState(on !== undefined && !disabled)
+  function close() {
+    setCreating(false)
+    if (params.has('on')) {
+      setParams(
+        (now) => {
+          now.delete('on')
+          return now
+        },
+        { replace: true },
+      )
+    }
+  }
   return (
     <section aria-label="Triggers">
       <div className="mb-2 flex items-center gap-2">
@@ -486,9 +501,10 @@ export function FlowTriggers({
         <NewTrigger
           definitionId={definitionId}
           fields={inputFields(schema)}
-          onClose={() => setCreating(false)}
+          on={on}
+          onClose={close}
           onCreated={() => {
-            setCreating(false)
+            close()
             triggers.refresh()
           }}
         />
@@ -500,23 +516,26 @@ export function FlowTriggers({
 function NewTrigger({
   definitionId,
   fields,
+  on,
   onClose,
   onCreated,
 }: {
   definitionId: string
   fields: InputField[]
+  /** The event kind it opens on; without one it opens on a schedule. */
+  on?: string
   onClose: () => void
   onCreated: () => void
 }) {
   const formId = useId()
   const id = (name: string) => `${formId}-${name}`
   const { parse, rendered } = useInputs(fields)
-  const [kind, setKind] = useState<'schedule' | 'event'>('schedule')
+  const [kind, setKind] = useState<'schedule' | 'event'>(on ? 'event' : 'schedule')
   const [repeat, setRepeat] = useState<'interval' | 'cron'>('interval')
   const [minutes, setMinutes] = useState('60')
   const [cron, setCron] = useState('0 9 * * *')
   const [zone, setZone] = useState(() => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC')
-  const [event, setEvent] = useState('render.finished')
+  const [event, setEvent] = useState(on ?? 'render.finished')
   // The id a subject is narrowed to (a model's slug, an order's or item's id, a spool's or place's id).
   const [slug, setSlug] = useState('')
   // A spool's or place's code, as the entity picker took it; its row's id goes in `slug` once read.
