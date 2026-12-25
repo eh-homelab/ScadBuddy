@@ -185,7 +185,10 @@ async function undoAccept(tag, undo) {
 /** The ids of what waits, by the tag its notifications have; a list that could not be read is left out. */
 const SPOOL_LISTS = [
   [OFFER_TAG, async () => (await spoolOffers())?.map((offer) => offer.id)],
-  ['unknown_spool:', async () => (await call(`${FILAMENT}/unknown-trays`))?.body?.trays?.map((tray) => tray.id)],
+  ['unknown_spool:', async () => {
+    const answer = await call(`${FILAMENT}/unknown-trays`)
+    return answer?.ok && Array.isArray(answer.body?.trays) ? answer.body.trays.map((tray) => tray.id) : undefined
+  }],
   ['home-return:', async () => {
     const answer = await call(`${FILAMENT}/spools?awaiting_home=true`)
     return answer?.ok && Array.isArray(answer.body) ? answer.body.map((spool) => spool.id) : undefined
