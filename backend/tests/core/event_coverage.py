@@ -109,7 +109,7 @@ RAISED: dict[str, tuple[str, ...]] = {
     "printers": ("printer.changed",),
     "receive_scans": ("invoice.changed",),
     "relation_types": ("relation_type.changed",),
-    "relations": ("relation.changed",),
+    "relations": ("relation.changed", "relation.ended"),
     "render_checks": ("needs_you.changed",),
     "render_jobs": ("job.pending", "job.running", "job.done", "job.failed"),
     "saved_presets": ("presets.changed",),

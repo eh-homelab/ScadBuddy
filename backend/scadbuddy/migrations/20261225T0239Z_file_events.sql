@@ -54,3 +54,10 @@ CREATE CONSTRAINT TRIGGER model_part_rules_event AFTER INSERT OR UPDATE OR DELET
 DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
 EXECUTE FUNCTION scadbuddy_row_event('model_part_rule.changed',
   '{"model_part_rule_id": "slug", "slug": "slug"}', 'updated_by');
+
+-- #11743: a relation that ends keeps its row, so `relation.changed` calls it an update. A flow
+-- that waits for the end starts on this kind.
+CREATE CONSTRAINT TRIGGER relations_ended AFTER UPDATE ON relations
+DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (OLD.ended_at IS NULL AND NEW.ended_at IS NOT NULL)
+EXECUTE FUNCTION scadbuddy_row_event('relation.ended',
+  '{"relation_id": "id", "relation_type_id": "type_id", "from_entity": "from_entity", "to_entity": "to_entity"}');

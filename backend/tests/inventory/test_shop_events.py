@@ -13,7 +13,7 @@ import pytest
 import scadbuddy
 from scadbuddy.core.events import decode_event
 from scadbuddy.flow_triggers.events import trigger_event
-from scadbuddy.inventory.event_kinds import MOVE_KINDS
+from scadbuddy.inventory.event_kinds import MOVE_KINDS, UNIT_STATUSES
 from scadbuddy.orders.event_kinds import ORDER_HISTORY_STARTS
 from tests.conftest import PgPool
 
@@ -31,6 +31,17 @@ def test_the_history_lines_a_flow_starts_on_are_ones_orders_write() -> None:
     )
     written = set(re.findall(r'"([a-z_]+\.[a-z_]+)"', source))
     assert sorted(ORDER_HISTORY_STARTS - written - BUILT) == []
+
+
+def test_core_still_writes_the_history_lines_a_flow_starts_on() -> None:
+    """The Go core writes some of them, under the same names."""
+    core = Path(__file__).parents[3] / "tools" / "go" / "core"
+    written: set[str] = set()
+    for path in core.rglob("*.go"):
+        if not path.name.endswith("_test.go"):
+            for insert in path.read_text().split("INSERT INTO order_events")[1:]:
+                written.update(re.findall(r"'([a-z_]+\.[a-z_]+)'", insert[:300]))
+    assert "cost.added" in written & ORDER_HISTORY_STARTS
 
 
 def _run(pool: PgPool, *statements: str) -> list[dict[str, Any]]:
@@ -55,10 +66,12 @@ def _facts(payload: dict[str, Any]) -> dict[str, Any] | None:
 
 
 @pg
-def test_the_move_kinds_are_the_ones_scadbuddy_makes(pg_pool: PgPool) -> None:
+def test_the_move_kinds_and_statuses_are_the_ones_scadbuddy_makes(pg_pool: PgPool) -> None:
     with pg_pool.connection() as conn:
-        rows = conn.execute("SELECT id FROM stock_move_kinds WHERE builtin").fetchall()
-    assert {row["id"] for row in rows} == MOVE_KINDS
+        kinds = conn.execute("SELECT id FROM stock_move_kinds WHERE builtin").fetchall()
+        statuses = conn.execute("SELECT id FROM stock_unit_statuses WHERE builtin").fetchall()
+    assert {row["id"] for row in kinds} == MOVE_KINDS
+    assert {row["id"] for row in statuses} == UNIT_STATUSES
 
 
 CUSTOMER = "INSERT INTO customers (id, display_name) VALUES ('c1', 'Ada')"
@@ -231,3 +244,19 @@ def test_a_deleted_offers_prices_leave_one_event(pg_pool: PgPool) -> None:
     _run(pg_pool, SUPPLIER, ITEM, OFFER, PRICE)
     (gone,) = _run(pg_pool, "DELETE FROM offer_price_points", "DELETE FROM supplier_offers")
     assert (gone["action"], gone["supplier_id"]) == ("deleted", S1)
+
+
+@pg
+def test_an_ended_relation_says_so(pg_pool: PgPool) -> None:
+    _run(
+        pg_pool,
+        "INSERT INTO entities (kind, ref) VALUES ('item', 'a'), ('item', 'b')",
+        "INSERT INTO relations (type_id, from_entity, to_entity, created_by)"
+        " SELECT (SELECT min(id) FROM relation_types), a.id, b.id, '{}' FROM entities a, entities b"
+        " WHERE a.ref = 'a' AND b.ref = 'b'",
+    )
+    ended, changed = _run(pg_pool, "UPDATE relations SET ended_at = now()")
+    assert (changed["kind"], changed["changed"]) == ("relation.changed", ["ended_at"])
+    assert (ended["kind"], ended["relation_id"]) == ("relation.ended", changed["relation_id"])
+    again = _run(pg_pool, "UPDATE relations SET attrs = '{\"x\": 1}'")
+    assert [e["kind"] for e in again] == ["relation.changed"]

@@ -15,6 +15,10 @@ _ITEM = {"item": "item_id"}
 #: `invoices` and `shopping_items` statuses, as their CHECKs list them.
 INVOICE_STATUSES = frozenset({"draft", "confirmed"})
 SHOPPING_STATUSES = frozenset({"pending", "purchased"})
+#: The statuses of a stock unit that ScadBuddy makes (`stock_unit_statuses.builtin`).
+UNIT_STATUSES = frozenset(
+    {"in_stock", "in_service", "retired", "scrapped", "sold", "ended", "returned"}
+)
 #: The stock move kinds that ScadBuddy makes (`stock_move_kinds.builtin`). One a person adds is
 #: on the bus as well, but no trigger can match on it.
 MOVE_KINDS = frozenset(
@@ -170,6 +174,7 @@ EVENT_KINDS: list[EventKindSpec] = [
         area=_AREA,
         about="One numbered unit, such as a tool, was added, moved, put to use or retired.",
         subjects=_ITEM,
+        matchable={"status": UNIT_STATUSES},
     ),
     row_event(
         "stock_move_kind.changed",
@@ -194,6 +199,14 @@ EVENT_KINDS: list[EventKindSpec] = [
         RelationFacts,
         area="Files and links",
         about="A relation between two things was made, edited or ended.",
+    ),
+    row_event(
+        "relation.ended",
+        "When two things are no longer related",
+        RelationFacts,
+        area="Files and links",
+        about="A relation between two things got its end. `relation.changed` tells of it too.",
+        actions=("updated",),
     ),
     row_event(
         "relation_type.changed",

@@ -3122,6 +3122,7 @@
     "printer.setup",
     "printer_maintenance.changed",
     "relation.changed",
+    "relation.ended",
     "relation_type.changed",
     "render.finished",
     "session.done",

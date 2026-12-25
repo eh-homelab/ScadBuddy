@@ -610,6 +610,9 @@ event names its owner's subjects too, so a trigger narrowed to a supplier fires 
 A `status` fact holds the status the row just got, and is null when it kept its own. A payload
 with `visitor: true` was written by a storefront visitor's request and fires no trigger.
 
+A relation that ends keeps its row, so `relation.changed` tells of it as an update, and
+`relation.ended` tells of the end alone.
+
 **An order's history (#11615).** `order.event` (facts `order_id`, `event_id`, `event_kind`,
 `item_id`; subjects `order`, `order_item`) is raised for each line of an order's history
 (`order_events`). A trigger must name `event_kind` in `match`, one of
