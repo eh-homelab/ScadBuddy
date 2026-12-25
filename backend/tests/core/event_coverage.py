@@ -17,10 +17,25 @@ from __future__ import annotations
 #: Each table to the kinds that announce its changes (`core/event_library.py`).
 RAISED: dict[str, tuple[str, ...]] = {
     "activity": ("activity.changed",),
+    "ai_access": ("tool_access.changed",),
+    "ai_approvals": ("approval.changed",),
+    "ai_background_tasks": ("background_task.changed",),
+    "ai_credentials": ("ai_credential.changed",),
     "ai_hosted_plugins": ("plugin_packages.changed",),
+    "ai_input_responses": ("input_request.answered",),
+    "ai_mcp_tokens": ("mcp_token.changed",),
+    "ai_notify_channels": ("notify_channel.changed",),
     "ai_operations": ("ai_operation.changed",),
+    "ai_pending_input": ("input_request.made",),
+    "ai_plugin_feed_packages": ("plugin_feed.changed",),
+    "ai_plugin_feeds": ("plugin_feed.changed",),
+    "ai_plugin_oauth": ("mcp_server.changed",),
     "ai_plugin_packages": ("plugin_packages.changed",),
-    "ai_sessions": ("session.started",),
+    "ai_plugins": ("mcp_server.changed",),
+    "ai_push_subscriptions": ("push_subscription.changed",),
+    "ai_questions": ("question.changed",),
+    "ai_sessions": ("session.started", "chat.waiting", "chat.settled"),
+    "ai_settings": ("ai_setting.changed",),
     "analyzer_decisions": ("analyzer.decision",),
     "assets": ("asset.changed",),
     "auth_break_glass_codes": ("auth.break_glass_code",),
@@ -48,10 +63,28 @@ RAISED: dict[str, tuple[str, ...]] = {
     "filament_tag_bindings": ("spool.changed",),
     "filament_unknown_trays": ("needs_you.changed",),
     "finder_definitions": ("finder_definition.changed",),
+    "fleet_channels": ("fleet_channel.changed",),
+    "fleet_credential_events": ("login_report.recorded",),
+    "fleet_login_machines": ("ai_credential.changed",),
+    "fleet_machine_commands": ("machine_command.changed",),
+    "fleet_machine_logins": ("machine_login.changed",),
+    "fleet_machines": ("fleet_machine.changed",),
+    "fleet_members": ("fleet_channel.changed",),
     "fleet_messages": ("fleet.message",),
+    "fleet_rotation_targets": ("rotation_target.changed",),
+    "fleet_rotations": ("login_rotation.changed",),
     "fleet_session_files": ("fleet.session_files",),
+    "fleet_session_hosts": (
+        "fleet_session.started",
+        "fleet_session.ended",
+        "fleet_session.archived",
+    ),
     "fleet_shells": ("fleet.shell",),
     "fleet_snippets": ("fleet.snippet",),
+    "fleet_target_rotations": ("target_rotation.recorded",),
+    "fleet_target_runs": ("target_run.changed",),
+    "fleet_terminals": ("fleet_terminal.changed",),
+    "fleet_virtual_senders": ("fleet_sender.changed",),
     "flow_grants": ("needs_you.changed",),
     "flow_trigger_fires": ("flow_trigger.fired",),
     "flow_trigger_grants": ("needs_you.changed",),
@@ -160,16 +193,6 @@ GAPS: dict[int, str] = {
         filament_spool_types filament_subtypes filament_tag_backups filament_tag_reads
         filament_tag_uids filament_tags filaments label_sheets
     """,
-    11621: """
-        ai_access ai_approvals ai_background_tasks ai_browser_pairings ai_credentials
-        ai_input_responses ai_mcp_tokens ai_notify_channels ai_pending_input
-        ai_plugin_feed_packages ai_plugin_feeds ai_plugin_oauth ai_plugins
-        ai_push_subscriptions ai_questions ai_settings fleet_agents fleet_archive_pushes
-        fleet_channels fleet_credential_events fleet_login_machines fleet_machine_commands
-        fleet_machine_logins fleet_machines fleet_members fleet_rotation_targets
-        fleet_rotations fleet_session_hosts fleet_target_rotations fleet_target_runs
-        fleet_terminals fleet_virtual_senders
-    """,
 }
 
 #: Tables that need no event, by the reason.
@@ -184,7 +207,7 @@ SILENT: dict[str, str] = {
     """,
     "A lease, a claim, a cursor or a request's idempotency row: "
     "plumbing that nothing outside its feature acts on": """
-        agent_leases ai_browser_session_origins ai_escalation_deliveries
+        agent_leases ai_browser_pairings ai_browser_session_origins ai_escalation_deliveries
         ai_forgotten_subjects ai_mcp_relay_messages ai_mcp_sessions ai_notifications_sent
         ai_payload_keys ai_plugin_oauth_flows ai_plugin_sessions ai_push_vapid
         ai_session_tabs ai_tab_owners ai_tool_listings ai_turn_spend_keys ai_workflow_calls
@@ -194,7 +217,8 @@ SILENT: dict[str, str] = {
         filament_bb_creates
         filament_bb_ignored filament_bb_links filament_bb_push_errors filament_bb_sync_state
         filament_bb_tag_pending filament_pull_actors filament_system_preset_offers
-        fleet_continue_limits fleet_deliveries fleet_login_uses fleet_swept_sessions
+        fleet_agents fleet_archive_pushes fleet_continue_limits fleet_deliveries
+        fleet_login_uses fleet_swept_sessions
         fleet_terminal_controls fleet_transcript_grants flows_repo_head folderless_projects
         label_prints_accepted lan_print_archives library_install_slots library_leases
         library_pin_holds models_repo_head order_attempt_media_not_offered

@@ -668,6 +668,30 @@ message, a quote and so on. A line of a storefront cart that is not submitted fi
 - `flow_trigger.changed`. `flow_trigger.fired`, how a fire ended, is on the bus alone: were it a
   trigger kind, a flow could start itself for ever.
 
+**The assistant and the fleet (#11621).** These hold ids and states only: never a prompt, an
+answer, a tool's input, a message or a login.
+
+- `chat.waiting` and `chat.settled`: a chat waits for a person, or its turn ended. `match` may
+  name `status`. A chat's other steps are `session.*` events, which are not kept in the log and
+  start no flow.
+- `approval.changed` (`match`: `decision`, `tier`) and `question.changed` (`match`: `outcome`).
+  A chat that runs as a workflow raises `input_request.made` and `input_request.answered`.
+- `background_task.changed`: a schedule, a wake-up, a monitor or a workflow of a chat.
+- `ai_credential.changed`: a login's `state` (`active`, `cooling_down`, `disabled`) or its machines
+  changed. A refresh of its token raises none.
+- `tool_access.changed`, `ai_setting.changed`, `mcp_token.changed`, `mcp_server.changed`,
+  `plugin_feed.changed`, `notify_channel.changed` and `push_subscription.changed`.
+- `fleet_session.started`, `fleet_session.ended`, `fleet_session.archived` and
+  `fleet_machine.changed`. A heartbeat raises none.
+- `machine_command.changed`: a person started, took over or wrote to a session. `match` may name
+  `command_kind` and `state`. A look at a session's screen raises none.
+- `machine_login.changed`, `login_report.recorded` (`match`: `report_kind`) and
+  `login_rotation.changed`: which login a machine uses, and why it moved.
+- `rotation_target.changed`, `target_rotation.recorded` and `target_run.changed`: the logins that
+  the fleet keeps in repository secrets.
+- `fleet_channel.changed`, `fleet_sender.changed` and `fleet_terminal.changed`. A message in a
+  channel raises none.
+
 **When each kind fires.**
 
 - `render.finished`, `model.changed`, `print.finished` and `print.failed` fire once per job,
