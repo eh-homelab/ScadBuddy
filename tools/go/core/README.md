@@ -1280,7 +1280,7 @@ Uploads are off by default. The setting `fleet_session_files_upload` (Settings �
 "Upload fleet session files"; a `settings` row the API writes) turns them on. Core reads the row on
 every `…/files/uploads` and `…/files/commits` and refuses both with 409 `uploads-off` while it is
 not JSON `true`, so turning it off stops uploads at once, with no restart. fleetd reads
-`session_files_upload` at start from `GET /api/v1/internal/crud/fleet-rotator/settings` (the same
+`session_files_upload` at start, and every minute while uploads are off, from `GET /api/v1/internal/crud/fleet-rotator/settings` (the same
 caller and token; read only), which answers `{session_files_upload: bool, capture_logins: bool}`
 and nothing else. `capture_logins` is the setting `fleet_capture_logins` (#9063, area
 `fleet-logins` above), read the same way. A `transcripts` token and the agent get 403 there; a
@@ -1333,6 +1333,19 @@ too (`fleetd archive` and `fleetd unarchive`, #11410):
 Both routes refuse to archive a session that still runs on the machine (409 `session-live`), and
 the session's next live row clears the mark. The mark is ScadBuddy's alone: it does not archive the
 session on claude.ai.
+
+The transcripts are indexed for keyword search (#8632, `internal/fleet/search.go`): the workflow
+`FleetTranscriptIndex`, which a Temporal Schedule starts each minute on the `fleet` queue, reads each
+chunk of the transcripts' current generations once, the newest first, and keeps its texts in
+`fleet_transcript_texts`: messages whole up to 32 KiB, and the start and the end of a tool call's input
+and of a tool's result, 8 KiB together. Texts are redacted (`internal/credshape`) before they are kept.
+`fleet_transcript_text_chunks` records what is indexed; a chunk that could not be read is tried again
+after an hour. Both tables are derived: delete their rows and the index is built again. A deleted or
+rewritten transcript is found no more at once, and the next run deletes its texts. So does
+the run after a sweep that deleted some of a session's blobs and stopped (`deleteSession`): a chunk whose blob
+is gone is neither indexed nor waited for. On 151 MB of
+transcripts from one machine the table and its indexes took 33 MB before joined words (`files.go`) were
+indexed too, which added 30% (measured 2026-12-25, Postgres 18).
 
 Archiving also asks the machine for the session's unsent files (#11410, `internal/fleet/archive_push.go`):
 it writes a row of `fleet_archive_pushes` in place of the session's earlier one. A refresh writes the
@@ -1453,6 +1466,8 @@ The same readers (class `fleet.transcripts`) read a session as the Fleet session
 
 | Route | Answer |
 |---|---|
+| `GET /api/v1/fleet/transcripts/search?q=&session_id=&machine_id=&kind=&since=&until=&after=&limit=` | `{matches: [{session_id, name, hostname, cwd, path, uuid, cursor, at, kind, tool, snippet}], next, waiting_chunks, failed_chunks}` (#8632): the texts of every session the caller may read that hold each term of `q` (at most 200 bytes and 10 terms; `"a phrase"` is one term) as typed, in any letter case, from a word's start, the newest first, at most `limit` (20, at most 100). `kind` is `person`, `assistant`, `tool_call` or `tool_result`. `next` is the `after` of the next page. `cursor` is the events route's, so `before=<cursor>` reads the match in its place. `waiting_chunks` counts the chunks not read yet, and `failed_chunks` those that could not be read or kept, which are tried again after an hour. A search past 10 s is 422 `search-too-broad`; before the migration it is 503 `not-migrated`. The agent's credential serves many principals, so its search names the one that asks in `on_behalf_of` and covers only the persons who let that principal (403 `not_granted` when none did), whatever `fleet_transcript_grants` says |
+| `GET` and `PUT /api/v1/fleet/search-readers` (class `person`) | `{readers}`, the assistant principals (`user:<issuer>#<sub>`, `token:<id>`, `oidc:<issuer>#<sub>`) the person lets search their sessions, never one shared by callers who are not signed in (422); `PUT {reader, allowed}` adds one, or takes it back with `allowed: false` |
 | `GET /api/v1/fleet/sessions/{session_id}/events?path=&after=&before=&limit=` | `{session_id, path, generation, events, next, more, restarted, uploaded_bytes}`: a page of the transcript's events after the cursor `after` (none: from the start), at most `limit` (100, at most 500; a page ends on a line, so it may hold a few more, and stops after 16 MiB of transcript). `path` is `transcript.jsonl` (the default) or a subagent's `subagents/agent-<id>.jsonl`. A cursor is `<generation>:<byte offset after a line>`, so a cursor stays good as chunks come; a cursor of another generation starts over at 0 with `restarted`, one past the end is 416 `offset-past-end`. With `before` (a cursor, or `end`) and no `after`, the page is the last `limit` events that end there, oldest first, and holds `prev`, the `before` of the page before it, and `earlier`, whether older events are left (#11673); a cursor of another generation, or past the end, reads from the end |
 | `GET /api/v1/fleet/sessions/{session_id}/touches` | `{session_id, touches: [{path, tool, count, first_at, last_at}], more, refs: [{repo, number, count, first_at, last_at}], hosts: [{machine_id, hostname, cwd, worktree_root, git_remote, git_branch, git_head, config_dir, tmux_pane, kind, entrypoint, status, credential_id, credential, live, archived_at, first_seen, last_seen, rotations: [{id, rotated_at, reason, from_credential, to_credential, verified_at, check, remote_control}], rotations_more}], pending_chunks}`: the latest touches first (at most 2000, `more` past that), the `owner/repo#N` the session named, and where it ran. A login (`credential`, `from_credential`, `to_credential`) is a fleet credential's `{id, name, kind, last4}`, null for an agent-only or removed one. `rotations` are the host's config dir's on its machine, the latest first (at most 20, `rotations_more` past that); `check` is this session's `{session_id, result, at}` of the rotation's continue check, and `remote_control` its `{session_id, result, at}` of fleetd's `/remote-control`; each is null when the rotation names none for the session |
 | `GET /api/v1/fleet/sessions/{session_id}/touches/edits?file=` | `{session_id, file, edits: [{path, tool, old, new, truncated, at, source, cursor, tool_use_id}], complete}`: the changes the Edit, MultiEdit, Write and NotebookEdit calls asked for of `file`, oldest first, from their input (a Write's `old` is empty), read from the transcripts that edited it. At most 200 changes and 64 MiB of transcript; `complete` is false when it stopped early |
