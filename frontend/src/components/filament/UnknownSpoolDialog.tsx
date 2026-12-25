@@ -51,10 +51,13 @@ const pinnedOf = (one: UnknownSpoolCandidate): PinnedSpool => ({
   placeName: one.place_name,
 })
 
-/** #11554: the spool core offers for the tray, whole, as the dialog fills it in. */
+/**
+ * #11554: the spool core offers for the tray. `spool` is the whole spool, which the dialog fills
+ * in; it is absent while it is still read (#11792).
+ */
 export interface OfferedForTray {
   offer: SlotOffer
-  spool: Spool
+  spool?: Spool | undefined
 }
 
 const pinnedSpool = (spool: Spool): PinnedSpool => ({
@@ -67,6 +70,11 @@ const pinnedSpool = (spool: Spool): PinnedSpool => ({
   labelWeightG: spool.effective?.label_weight_g ?? spool.label_weight_g ?? null,
   placeName: spool.names?.location ?? null,
 })
+
+const pinnedOffer = ({ offer, spool }: OfferedForTray): PinnedSpool =>
+  spool
+    ? pinnedSpool(spool)
+    : { id: offer.spool.id, code: offer.spool.code, rgba: null, colourName: null, material: null, gramsLeft: null, labelWeightG: null, placeName: null, loading: true }
 
 /** The spool the person chose: a suggested candidate, or the one `IdentifySpool` names. */
 interface Target {
@@ -103,7 +111,9 @@ interface Target {
  *
  * #11554: with `offered`, core matched the tray with a spool that came out of a slot shortly
  * before. It is the first suggestion and picked at first, with its weight filled in from its
- * record, and the dialog says why. The person can pick or name another.
+ * record, and the dialog says why. The person can pick or name another. #11792: while the spool is
+ * still read, its row shows the code, and the weight is filled in when the read answers, unless the
+ * person chose another spool first.
  */
 export function UnknownSpoolDialog({
   tray,
@@ -183,6 +193,8 @@ function UnknownSpoolForm({
   const prefilled = useRef<string | null>(null)
   /** Counts the picks, so a spool named while the empty weights load does not lose to an earlier one. */
   const picks = useRef(0)
+  /** The offered spool is still the choice: the person picked or named no other. */
+  const wantsOffered = useRef(true)
   /** The insert types' empty weights by id, read once, when `IdentifySpool` first names a spool. */
   const inserts = useRef<Promise<Map<string, number | null> | null> | null>(null)
 
@@ -243,10 +255,16 @@ function UnknownSpoolForm({
   const pinned = useMemo(
     (): Pinned => ({
       label: 'Suggested',
-      ...(offered ? { picked: offered.spool.id } : {}),
-      spools: [...(offered ? [pinnedSpool(offered.spool)] : []), ...tray.candidates.filter((one) => one.spool_id !== offered?.spool.id).map(pinnedOf)],
+      ...(offered ? { picked: offered.offer.spool.id } : {}),
+      spools: [...(offered ? [pinnedOffer(offered)] : []), ...tray.candidates.filter((one) => one.spool_id !== offered?.offer.spool.id).map(pinnedOf)],
       onPick: (one) => {
-        if (one.id === offered?.spool.id) return pickOffered(offered.spool)
+        wantsOffered.current = one.id === offered?.offer.spool.id
+        if (offered && wantsOffered.current) {
+          if (offered.spool) return pickOffered(offered.spool)
+          // Still read: the effect below picks it when it is there.
+          picks.current += 1
+          return setTarget(null)
+        }
         picks.current += 1
         const candidate = tray.candidates.find((each) => each.spool_id === one.id)
         const emptyWeightG = candidate?.empty_weight_g ?? null
@@ -256,7 +274,7 @@ function UnknownSpoolForm({
     [tray, choose, offered, pickOffered],
   )
   useEffect(() => {
-    if (offered) pickOffered(offered.spool)
+    if (offered?.spool && wantsOffered.current) pickOffered(offered.spool)
   }, [offered, pickOffered])
 
   const identified = useCallback(
@@ -264,6 +282,7 @@ function UnknownSpoolForm({
       const pick = (picks.current += 1)
       // A null clears only a spool that `IdentifySpool` named, never a suggested pick.
       if (spool === null) return setTarget((now) => (now?.from === 'other' ? null : now))
+      wantsOffered.current = false
       // The earlier pick is not the one now: Link spool waits until this spool's empty weight is read.
       setTarget(null)
       void emptyWeightOf(spool).then((emptyWeightG) => {

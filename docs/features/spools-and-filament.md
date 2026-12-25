@@ -854,7 +854,8 @@ spool. It moves and links nothing: a person takes the offer or dismisses it.
   filled in, and stands in for the question about the spool's own box. "No, not this spool"
   dismisses it, and that question comes back. An unknown tray's item says which spool it may be,
   and its window opens with that spool picked and its weight filled in from its record. In both the
-  owner can name another spool.
+  owner can name another spool. The window opens on the click: the spool's record is filled in when
+  its read answers (#11792).
 
 ### Spools on a phone or a closed browser (#11632)
 
