@@ -472,17 +472,22 @@ type proc struct {
 	cwd   string
 }
 
-// Server is a running `claude remote-control` and the folder it runs in.
+// Server is a running `claude remote-control`, the folder it runs in and the options it was given.
 type Server struct {
-	PID int
-	Dir string
+	PID  int
+	Dir  string
+	Args []string
 }
 
 // Servers are the running Remote Control servers, whoever started them.
 func Servers(procRoot string) []Server {
 	out := []Server{}
 	for _, p := range readServers(procRoot) {
-		out = append(out, Server{PID: p.pid, Dir: p.cwd})
+		argv := tmux.Argv(procRoot, p.pid)
+		if len(argv) < 2 {
+			continue // It ended.
+		}
+		out = append(out, Server{PID: p.pid, Dir: p.cwd, Args: argv[2:]})
 	}
 	return out
 }

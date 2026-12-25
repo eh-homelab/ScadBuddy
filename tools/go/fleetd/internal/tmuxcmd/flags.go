@@ -151,3 +151,23 @@ func exists(path, cwd string) bool {
 	_, err := os.Stat(path)
 	return err == nil
 }
+
+// ServerFlags are the options to give `claude --resume` for a session that a `claude remote-control`
+// started with args ran. ok is false when one is not known here, such as --sandbox: the session would
+// come back with fewer restrictions.
+func ServerFlags(args []string, cwd string) (flags []string, ok bool) {
+	rest := []string{"claude"}
+	for i := 0; i < len(args); i++ {
+		name, _, inline := strings.Cut(args[i], "=")
+		switch name {
+		case "--create-session-in-dir", "--no-create-session-in-dir":
+		case "--spawn", "--capacity", "--debug-file": // They only say how the server itself works.
+			if !inline {
+				i++
+			}
+		default:
+			rest = append(rest, args[i])
+		}
+	}
+	return ResumeFlags(rest, cwd)
+}

@@ -48,7 +48,7 @@ func standIn(args []string) {
 	}
 	switch args[0] {
 	case "remote-control":
-		c := exec.Command(os.Args[0], "--print", "--sdk-url", "https://example.invalid", "--session-id", args[1])
+		c := exec.Command(os.Args[0], "--print", "--sdk-url", "https://example.invalid", "--session-id", strings.TrimPrefix(args[1], "--name="))
 		if c.Start() == nil {
 			defer func() { _ = c.Process.Kill(); _ = c.Wait() }()
 		}
@@ -282,12 +282,12 @@ func TestARemoteControlSessionIsLeftToAListedFoldersServer(t *testing.T) {
 		{"listed", func(dir string) []remotecontrol.Folder { return []remotecontrol.Folder{{ID: "f", Dir: dir}} }, ""},
 		{"paused", func(dir string) []remotecontrol.Folder {
 			return []remotecontrol.Folder{{ID: "f", Dir: dir, Paused: true}}
-		}, "--resume " + sid(1) + " --remote-control"},
+		}, ""},
 		{"not listed", func(string) []remotecontrol.Folder { return nil }, "--resume " + sid(1) + " --remote-control"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			w := newWorld(t)
-			stop := w.run("remote-control", sid(1))
+			stop := w.run("remote-control", "--name="+sid(1))
 			w.said(sid(1))
 			w.live(sid(1))
 			w.k.Seen(w.rows())
@@ -300,6 +300,63 @@ func TestARemoteControlSessionIsLeftToAListedFoldersServer(t *testing.T) {
 				t.Fatalf("opened %q, want %q", got, c.want)
 			}
 		})
+	}
+}
+
+// A server's sandbox or settings hold its sessions back, so a session opens with them or not at all.
+func TestASessionKeepsTheLimitsOfItsServer(t *testing.T) {
+	for _, c := range []struct {
+		name, want string
+		args       func(settings string) []string
+	}{
+		{"sandbox", "", func(string) []string { return []string{"--sandbox"} }},
+		{"settings", "--resume " + sid(1) + " --remote-control --settings SETTINGS",
+			func(f string) []string { return []string{"--spawn", "same-dir", "--settings", f} }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newWorld(t)
+			settings := w.settings()
+			stop := w.run(append([]string{"remote-control", "--name=" + sid(1)}, c.args(settings)...)...)
+			w.said(sid(1))
+			w.live(sid(1))
+			w.k.Seen(w.rows())
+			stop()
+			w.live()
+			w.reboot()
+			w.eventually("nothing waits", w.step, func() bool { return len(w.k.st.Reopen) == 0 && (c.want == "" || w.log() != "") })
+			if got := strings.ReplaceAll(w.log(), settings, "SETTINGS"); got != c.want {
+				t.Fatalf("opened %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// settings writes a settings file.
+func (w *world) settings() string {
+	w.t.Helper()
+	path := filepath.Join(w.home, "settings.json")
+	if err := os.WriteFile(path, []byte("{}"), 0o600); err != nil {
+		w.t.Fatal(err)
+	}
+	return path
+}
+
+func TestAnOptionsFileThatIsGoneKeepsTheSessionClosed(t *testing.T) {
+	w := newWorld(t)
+	settings := w.settings()
+	stop := w.run("--session-id", sid(1), "--settings", settings)
+	w.said(sid(1))
+	w.live(sid(1))
+	w.k.Seen(w.rows())
+	stop()
+	w.live()
+	if err := os.Remove(settings); err != nil {
+		t.Fatal(err)
+	}
+	w.reboot()
+	w.step()
+	if got := w.log(); got != "" || len(w.k.st.Reopen) != 0 {
+		t.Fatalf("opened %q, waits %v", got, w.k.st.Reopen)
 	}
 }
 

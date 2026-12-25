@@ -248,9 +248,11 @@ online and restart all of those sessions and the remote controls."
   on their way at a time. Each opens idle: work that the reboot cut off goes on when a person continues it.
 - **Remote Control.** The servers of the listed folders start again (§5f), and Claude Code brings their
   sessions back. fleetd does not open those. A session of a server in a folder that is not listed opens with
-  `--remote-control`, and that server does not start again.
+  `--remote-control` and its server's options, and that server does not start again.
 - **What stays closed.** A session that a process runs already, one that a program runs through the Agent SDK,
-  one with no conversation, one whose folder is gone, and one started with an option that fleetd does not know.
+  one with no conversation, one whose folder is gone, one of a paused folder's server, and one that was
+  started, or whose server was, with an option fleetd does not know (such as `--sandbox`) or a file that is
+  gone: it would come back with fewer limits.
 - **The setting** is `fleet_tmux_spawn`. While it is off, the list is dropped, so that turning it on
   later opens no old session. While core does not answer, the sessions wait.
 

@@ -203,7 +203,8 @@ func (k *Keeper) Seen(rows []discover.Row) {
 			}
 			for _, sv := range servers {
 				if sv.PID != r.PID && tmux.Under(k.o.ProcRoot, r.PID, sv.PID) {
-					s.Server = sv.Dir
+					flags, ok := tmuxcmd.ServerFlags(sv.Args, sv.Dir)
+					s.Server, s.Flags, s.Unknown = sv.Dir, flags, !ok
 				}
 			}
 			if s.Server == "" {
@@ -271,15 +272,22 @@ func (k *Keeper) Step(ctx context.Context, allowed *bool, folders *[]remotecontr
 				"session", id, "cwd", s.Cwd, "why", why, "tmux_session", s.Tmux)
 			delete(k.st.Reopen, id)
 		}
-		listed := s.Server != "" && slices.ContainsFunc(*folders, func(f remotecontrol.Folder) bool {
-			return !f.Paused && filepath.Clean(f.Dir) == filepath.Clean(s.Server)
-		})
+		listed, paused := false, false
+		for _, f := range *folders {
+			if s.Server != "" && filepath.Clean(f.Dir) == filepath.Clean(s.Server) {
+				listed, paused = !f.Paused, f.Paused
+			}
+		}
+		// The files its options name may be gone since, such as one in /tmp.
+		_, flagsStand := tmuxcmd.ResumeFlags(append([]string{"claude"}, s.Flags...), flagsDir(s))
 		st, statErr := os.Stat(s.Cwd)
 		switch {
 		case listed, len(discover.Running(s.ConfigDir, k.o.ProcRoot, id)) > 0, clients.Resuming[id] > 0,
 			s.Job != "" && clients.Attached[s.Job] > 0:
 			delete(k.st.Reopen, id)
-		case s.Unknown:
+		case paused:
+			giveUp("its Remote Control folder is paused")
+		case s.Unknown, !flagsStand:
 			giveUp("it was started with options fleetd cannot give again")
 		case statErr != nil || !st.IsDir():
 			giveUp("its folder is gone")
@@ -332,6 +340,14 @@ func (k *Keeper) Step(ctx context.Context, allowed *bool, folders *[]remotecontr
 		}
 		slog.Info("fleetd: opened a session of before the reboot", "session", id, "tmux_session", s.Tmux)
 	}
+}
+
+// flagsDir is the folder that a relative path in the session's options is read from.
+func flagsDir(s session) string {
+	if s.Server != "" {
+		return s.Server
+	}
+	return s.Cwd
 }
 
 func (k *Keeper) there(ctx context.Context, name string) bool {
