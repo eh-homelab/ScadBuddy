@@ -45,8 +45,8 @@ from typing import TYPE_CHECKING
 from pydantic import BaseModel
 from temporalio import workflow
 from temporalio.client import Client
-from temporalio.common import WorkflowIDReusePolicy
-from temporalio.exceptions import ActivityError, WorkflowAlreadyStartedError
+from temporalio.common import WorkflowIDConflictPolicy, WorkflowIDReusePolicy
+from temporalio.exceptions import ActivityError
 from temporalio.service import RPCError, RPCStatusCode
 from temporalio.workflow import ActivityCancellationType
 
@@ -146,16 +146,17 @@ class PrinterWatch:
 
 async def ensure_watch(client: Client, task_queue: str, printer_id: str) -> None:
     """Start the printer's watch unless one is running (the sweep's: a running watch is
-    left as it is)."""
-    with suppress(WorkflowAlreadyStartedError):
-        await client.start_workflow(
-            PRINTER_WATCH_WORKFLOW,
-            args=[printer_id, None],
-            id=watch_id(printer_id),
-            task_queue=task_queue,
-            id_reuse_policy=WorkflowIDReusePolicy.ALLOW_DUPLICATE,
-            rpc_timeout=RPC_TIMEOUT,
-        )
+    left as it is). Temporal answers the running one, so a sweep that finds each watch
+    running leaves no error in the traces."""
+    await client.start_workflow(
+        PRINTER_WATCH_WORKFLOW,
+        args=[printer_id, None],
+        id=watch_id(printer_id),
+        task_queue=task_queue,
+        id_reuse_policy=WorkflowIDReusePolicy.ALLOW_DUPLICATE,
+        id_conflict_policy=WorkflowIDConflictPolicy.USE_EXISTING,
+        rpc_timeout=RPC_TIMEOUT,
+    )
 
 
 async def restart_watch(client: Client, task_queue: str, printer_id: str) -> None:
