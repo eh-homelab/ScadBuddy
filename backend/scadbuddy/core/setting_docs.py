@@ -506,7 +506,7 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             "On, each machine's fleet service uploads its Claude Code sessions' transcripts"
             " and files to the blob store. They are stored in plain text and may hold secrets"
             " from tool output. Off, the API refuses every upload at once. The fleet service"
-            " reads this when it starts.",
+            " sees that this was turned on within about a minute.",
         ),
         "fleet_uploads_max_age_days": SettingDoc(
             "Keep fleet session uploads for (days)",

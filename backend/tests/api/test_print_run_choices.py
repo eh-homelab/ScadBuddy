@@ -1479,16 +1479,16 @@ def test_the_check_reads_an_h3cs_spool_presets_once(client: TestClient, model: s
 
 @respx.mock
 def test_an_h3c_starts_no_print_through_bambuddy(client: TestClient, model: str) -> None:
-    """As over the LAN (`test_hot_path_native.py`): the check holds Print apart from
-    ``errors``, and the run is refused before anything is uploaded."""
+    """Over the LAN one starts (`test_hot_path_native.py`). Through Bambuddy the check holds
+    Print apart from ``errors``, and the run is refused before anything is uploaded."""
     output_id = prepared(client, model)
     upload = upload_route()
     run_routes()
     h3c_routes()
     sliced = slice_routes()
     refusal = (
-        "ScadBuddy can't start a print on Workshop yet: starting is still off for a Bambu Lab "
-        "H3C. Slicing for it works. Print it from Bambu Studio."
+        "ScadBuddy can't start a print on Workshop through Bambuddy. Link the printer over the "
+        "LAN in Settings, Printers, and print it that way. Slicing for it works."
     )
 
     check = client.post(f"/api/v1/print/outputs/{output_id}/check", json=body())

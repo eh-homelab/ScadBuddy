@@ -130,3 +130,23 @@ func TestTheSweptListIsOptional(t *testing.T) {
 		t.Fatalf("a failed read dropped the swept list: %d begins", core2.begins)
 	}
 }
+
+// A session that runs again after its sweep has files in core since. When fleetd first reads that it was
+// swept, core's states of it are read again, so a paste core holds under it is not sent under another (#11452).
+func TestAPasteHeldUnderASweptSessionKeepsItsPlace(t *testing.T) {
+	core := &sweptCore{fakeCore: newCore()}
+	u := New(core, "m", Options{ChunkMax: 16, Idle: time.Minute})
+	at := time.Unix(1_800_000_000, 0)
+	u.now = func() time.Time { return at }
+	u.sleep = noSleep
+	paste := of(file(t, t.TempDir(), "paste-cache/x.txt", "x", true, 0), sessionB)
+	paste.Sessions = []string{sessionB}
+	pass(t, u, paste)
+	core.swept = []string{sessionB}
+	at = at.Add(sweptEvery)
+	paste.SessionID, paste.Sessions = session, []string{session, sessionB}
+	pass(t, u, paste)
+	if core.begins != 1 || core.states["paste-cache/x.txt"].SessionID != sessionB {
+		t.Fatalf("%d begins, the paste is under %s", core.begins, core.states["paste-cache/x.txt"].SessionID)
+	}
+}

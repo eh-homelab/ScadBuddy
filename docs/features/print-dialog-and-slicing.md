@@ -29,9 +29,10 @@ the model the dialog's lists are for, and the dialog sends it with the reads tha
 printer (`/print/process-values`, `/print/filament-profiles/preview`). A model of
 `ONE_EXTRUDER_MODELS` states one `nozzle_volume_type` in the 3MF and shows one flow in the
 dialog, and its 3MF offers the slicer one extruder, with no nozzle plan. A model of
-`print_run.NO_START` slices and quotes, but a run of it, over the LAN or through Bambuddy, is
-refused before it is recorded, and the check says so in `PrintCheck.start_refusal`, apart
-from `errors`, so the background slice still runs.
+`print_run.NO_BAMBUDDY_START` slices and quotes, but a run through Bambuddy of a file
+ScadBuddy slices is refused before it is recorded, and the check says so in
+`PrintCheck.start_refusal`, apart from `errors`, so the background slice still runs. Over
+the LAN it prints.
 
 `PrintCheck.start_errors` (#11630) names the `errors` that hold only the start: a tray with an
 unknown spool, a chosen spool that no tray holds, and a rack position chosen by hand that does
