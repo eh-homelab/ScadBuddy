@@ -672,6 +672,106 @@ def test_a_pinned_map_of_another_count_is_not_stated(written: Path) -> None:
     assert "filament_nozzle_map" not in _settings_of_bytes(stated)
 
 
+#: What Bambu Studio saves of an H2C with Standard nozzles (#11735): one on the left, six in
+#: the right side's rack.
+AUTHORS_NOZZLES = {
+    "extruder_nozzle_count": ["1", "6"],
+    "extruder_nozzle_volume_type": ["Standard"] * 7,
+    "extruder_nozzle_diameter": ["0.4"] * 7,
+    "extruder_nozzle_slot": [str(slot) for slot in range(7)],
+    "multi_nozzle_diameter_mode": "0",
+    "filament_nozzle_map": ["1", "2"],
+}
+
+
+def _authors_project(payload: bytes, mode: str | None, project_mode: str) -> bytes:
+    """``payload`` as an author saved it: their nozzles listed, the project's map mode,
+    and each plate's own map in ``mode`` (``None``: the map alone)."""
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        config = archive.read("Metadata/model_settings.config").decode()
+        settings = json.loads(archive.read("Metadata/project_settings.config"))
+    lines = '    <metadata key="filament_maps" value="2 2"/>\n'
+    lines += '    <metadata key="filament_volume_maps" value="0 0"/>\n'
+    if mode is not None:
+        lines = f'    <metadata key="filament_map_mode" value="{mode}"/>\n' + lines
+    settings |= {**AUTHORS_NOZZLES, "filament_map_mode": project_mode}
+    return _with_entries(
+        payload,
+        {
+            "Metadata/model_settings.config": config.replace(
+                "<plate>\n", "<plate>\n" + lines
+            ).encode(),
+            "Metadata/project_settings.config": json.dumps(settings).encode(),
+        },
+    )
+
+
+def _for_high_flow(payload: bytes, filament_map: FilamentMap | None) -> tuple[bytes, bytes]:
+    """``payload`` for High Flow on both sides, re-placed and as an author's file."""
+    flows, stats = ["High Flow", "High Flow"], ["High Flow#1", "High Flow#1"]
+    return (
+        replate_3mf(
+            payload,
+            plate_for("H2C"),
+            nozzle_stats=stats,
+            nozzle_volume_type=flows,
+            filament_map=filament_map,
+        ),
+        state_nozzles(
+            payload, nozzle_stats=stats, nozzle_volume_type=flows, filament_map=filament_map
+        ),
+    )
+
+
+def test_the_authors_own_nozzles_give_way_to_the_stated_ones(written: Path) -> None:
+    """#11735: the slicer (02.09.02.65) reads the listed nozzles over the stats, so a High
+    Flow map onto an author's Standard ones ended in "invalid per-filament nozzle map"."""
+    payload = _authors_project(written.read_bytes(), "Nozzle Manual", "Nozzle Manual")
+    for stated in _for_high_flow(payload, PINNED):
+        settings = _settings_of_bytes(stated)
+        assert settings.keys() & AUTHORS_NOZZLES.keys() == {"filament_nozzle_map"}
+        assert settings["filament_nozzle_map"] == ["1", "0"]
+        assert settings["extruder_nozzle_stats"] == ["High Flow#1", "High Flow#1"]
+        [plate] = _plates_of(stated)
+        assert plate["filament_maps"] == "2 1"
+        assert plate["filament_volume_maps"] == "1 1"
+
+
+@pytest.mark.parametrize("mode", ["Manual", "Nozzle Manual", None])
+def test_an_authors_manual_plate_map_gives_way_to_the_stated_nozzles(
+    written: Path, mode: str | None
+) -> None:
+    """#11735: a plate's manual map names the author's nozzles. A map that is not pinned
+    leaves the plate to the project's, and no map at all to the slicer's grouping."""
+    payload = _authors_project(add_plate(written, 2).read_bytes(), mode, "Nozzle Manual")
+    planned = FilamentMap(("2", "1"), ("1", "1"))
+    for filament_map, project_mode in ((planned, "Manual"), (None, "Auto For Flush")):
+        for stated in _for_high_flow(payload, filament_map):
+            plates = _plates_of(stated)
+            assert len(plates) == 2
+            for plate in plates:
+                assert not [key for key in plate if key.startswith("filament_")]
+            settings = _settings_of_bytes(stated)
+            assert settings["filament_map_mode"] == project_mode
+            assert not settings.keys() & AUTHORS_NOZZLES.keys()
+
+
+def test_a_plate_the_slicer_groups_keeps_its_map(written: Path) -> None:
+    payload = _authors_project(written.read_bytes(), "Auto For Match", "Auto For Match")
+    for stated in _for_high_flow(payload, None):
+        [plate] = _plates_of(stated)
+        assert plate["filament_map_mode"] == "Auto For Match"
+        assert plate["filament_maps"] == "2 2"
+        assert _settings_of_bytes(stated)["filament_map_mode"] == "Auto For Match"
+
+
+def test_a_file_keeps_its_authors_nozzles_when_none_are_stated(written: Path) -> None:
+    payload = _authors_project(written.read_bytes(), "Nozzle Manual", "Nozzle Manual")
+    stated = state_nozzles(payload)
+    assert _settings_of_bytes(stated).items() >= AUTHORS_NOZZLES.items()
+    assert _plates_of(stated) == _plates_of(payload)
+
+
 def test_stating_the_nozzles_of_a_library_file_changes_nothing_else(written: Path) -> None:
     """#484: a library file's copy states the flow and nozzle stats as a replated output
     does, and is otherwise the file: same entries, same placement, same settings."""
