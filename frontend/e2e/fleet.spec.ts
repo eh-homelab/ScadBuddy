@@ -186,7 +186,10 @@ test('a click on a link in the live terminal opens it, and Ctrl+C reaches the sh
   await expect(rows).toContainText('https://links.example/plain')
   const cell = async (column: number) => {
     const box = (await rows.locator('> div').first().boundingBox())!
-    const width = await page.evaluate(() => document.querySelector('.xterm-rows span')!.getBoundingClientRect().width / document.querySelector('.xterm-rows span')!.textContent!.length)
+    const width = await rows
+      .locator('span')
+      .first()
+      .evaluate((span) => span.getBoundingClientRect().width / span.textContent!.length)
     return { x: box.x + (column + 0.5) * width, y: box.y + box.height / 2 }
   }
   const link = await cell(10)
