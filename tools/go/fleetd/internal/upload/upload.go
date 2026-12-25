@@ -18,9 +18,10 @@
 // again (swept.go, #9617). A session core asks the files of, for a person who archived or refreshed
 // it, goes before them once a scan can answer for it, for a turn of its own, and then shares the live
 // files' turn (asked.go, #11410). After a pass core hears which sessions still have files that it does
-// not hold (unsent.go, #11588).
-// Uploads are off by default:
-// Enabled reads core's setting at start, and Run stops for the run at core's 409 uploads-off.
+// not hold (unsent.go, #11588). The files that core does not hold wait in a queue on disk, and go
+// first after a restart (queue.go, #11763).
+// Uploads are off by default: Run asks core's setting before its first pass, and again while it is off
+// (setting.go).
 package upload
 
 import (
@@ -113,6 +114,12 @@ type Options struct {
 	// DoneFile is where the files that are all in core are kept across a restart, by their
 	// stat and core's state of them then; "" keeps them in memory only.
 	DoneFile string
+	// QueueFile is where the files that core does not hold yet are kept across a restart (queue.go);
+	// "" keeps no queue.
+	QueueFile string
+	// Settings reads core's fleet settings, whose SessionFilesUpload turns uploads on (setting.go). Nil
+	// takes it as on.
+	Settings func(context.Context) (registry.Settings, error)
 	// Idle is DefaultIdle when 0.
 	Idle time.Duration
 	// BackfillTurn is DefaultBackfillTurn when 0.
@@ -205,9 +212,21 @@ type Uploader struct {
 	dirty    bool
 	seeded   bool
 	lastSave time.Time
-	now      func() time.Time
-	sleep    func(context.Context, time.Duration) error
-	sent     func(discover.File)
+	// saved is Options.DoneFile as the last run left it, until core's states are read (seed).
+	saved map[string]doneEntry
+	// queue is Options.QueueFile's files (queue.go), as last written at queueSaved but for queueDirty;
+	// opened is when this run read it, and resumed whether resume had its turn.
+	queue               map[string]int64
+	queueDirty, resumed bool
+	queueSaved, opened  time.Time
+	// on is whether core takes uploads; else its setting is asked at settingAt, and offFor is the logged
+	// reason (setting.go).
+	on        bool
+	settingAt time.Time
+	offFor    string
+	now       func() time.Time
+	sleep     func(context.Context, time.Duration) error
+	sent      func(discover.File)
 }
 
 // New is an Uploader of machine's files to api.
@@ -224,9 +243,12 @@ func New(api API, machine string, o Options) *Uploader {
 	if o.LiveFilesTurn <= 0 {
 		o.LiveFilesTurn = DefaultLiveFilesTurn
 	}
-	return &Uploader{api: api, machine: machine, o: o, states: map[string]coreState{}, stale: map[string]bool{},
+	u := &Uploader{api: api, machine: machine, o: o, states: map[string]coreState{}, stale: map[string]bool{},
 		done: map[string]stamp{}, unknown: map[string]time.Time{}, refused: map[string]time.Time{},
 		refusedLive: map[string]stamp{}, held: map[string]bool{}, now: time.Now, sleep: sleepCtx, sent: func(discover.File) {}}
+	u.readDone()
+	u.openQueue()
+	return u
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) error {
@@ -253,7 +275,7 @@ var (
 	// turn ended, or core is slow or overloaded past it (see yield).
 	errTurnOver = errors.New("the backfill turn is over")
 	// ErrUploadsOff is core's 409 uploads-off: its setting fleet_session_files_upload is off.
-	// Nothing more is sent this run.
+	// Nothing more is sent until it is on (allowed).
 	ErrUploadsOff = errors.New("core refuses uploads (409 uploads-off)")
 )
 
@@ -284,36 +306,11 @@ func ReadSettings(ctx context.Context, read func(context.Context) (registry.Sett
 	return s, err
 }
 
-// Enabled says whether this run uploads, and logs once which and why. Uploads are off by
-// default: only core's setting true turns them on (GET …/fleet-rotator/settings, asked once,
-// at start, again on a transient failure). noUpload (--no-upload), a 404 (a core that does
-// not serve the setting), false, or a failure that lasts mean off. sleep is nil for a real
-// wait.
-func Enabled(ctx context.Context, read func(context.Context) (registry.Settings, error), noUpload bool,
-	sleep func(context.Context, time.Duration) error) bool {
-	if noUpload {
-		slog.Info("fleetd: uploads are off: --no-upload")
-		return false
-	}
-	s, err := ReadSettings(ctx, read, sleep)
-	switch {
-	case errors.Is(err, registry.ErrRouteMissing):
-		slog.Info("fleetd: uploads are off: core does not serve the setting (404)")
-	case err != nil:
-		slog.Warn("fleetd: uploads are off: reading core's setting failed", "err", err)
-	case !s.SessionFilesUpload:
-		slog.Info("fleetd: uploads are off: core's setting fleet_session_files_upload is off")
-	default:
-		slog.Info("fleetd: uploads are on: core's setting fleet_session_files_upload is on")
-		return true
-	}
-	return false
-}
-
-// Run sends the files of each scan that comes on scans, the newest only, until ctx ends, scans
-// is closed, or core refuses uploads (409 uploads-off): then it logs that once and stops for
-// the run. A failed pass waits, from 5 s up to 5 minutes.
+// Run sends the files of each scan that comes on scans, the newest only, until ctx ends or scans
+// is closed. While core takes no uploads (allowed) it only queues each scan's files. A failed pass
+// waits, from 5 s up to 5 minutes.
 func (u *Uploader) Run(ctx context.Context, scans <-chan discover.Result) {
+	defer u.saveQueue()
 	defer u.save()
 	u.next = func() (discover.Result, bool) {
 		select {
@@ -340,14 +337,19 @@ func (u *Uploader) Run(ctx context.Context, scans <-chan discover.Result) {
 			}
 		}
 		u.fullAt, u.unsendable = scan.FullAt, scan.Unsendable
+		if !u.on {
+			u.enqueue(scan.Files) // before core is asked, which can take minutes
+			if !u.allowed(ctx) {
+				continue
+			}
+		}
 		err := u.Pass(ctx, scan.Files)
 		if u.dirty && u.now().Sub(u.lastSave) >= saveEvery {
 			u.save()
 		}
 		switch {
 		case errors.Is(err, ErrUploadsOff):
-			slog.Info("fleetd: core refuses uploads (409 uploads-off); no uploads this run")
-			return
+			u.off("core refuses them (409 uploads-off)", nil)
 		case err != nil && ctx.Err() == nil:
 			pause = min(max(2*pause, 5*time.Second), 5*time.Minute)
 			slog.Warn("fleetd: an upload pass failed; trying again", "after", pause, "err", err)
@@ -367,7 +369,11 @@ func (u *Uploader) Run(ctx context.Context, scans <-chan discover.Result) {
 // answers ErrUploadsOff at once. A refusal of the credential (see credential) ends the pass
 // and is its error, for a live file or an ended one.
 func (u *Uploader) Pass(ctx context.Context, files []discover.File) error {
+	u.enqueue(files)
 	if !u.loaded {
+		if err := u.resume(ctx, files); err != nil {
+			return fmt.Errorf("sending the files an earlier run queued: %w", err)
+		}
 		if err := u.load(ctx); err != nil {
 			return fmt.Errorf("reading core's upload states: %w", err)
 		}
@@ -388,6 +394,7 @@ func (u *Uploader) Pass(ctx context.Context, files []discover.File) error {
 			u.o.Stands(u.standing(u.files))
 		}
 	}
+	u.enqueue(u.files)
 	u.files = nil
 	return err
 }
@@ -753,7 +760,12 @@ func (u *Uploader) prune(files []discover.File) {
 	}
 }
 
+// markDone keeps that all of the file of k was in core at st, and takes it off the queue.
 func (u *Uploader) markDone(k string, st stamp) {
+	if _, queued := u.queue[k]; queued {
+		delete(u.queue, k)
+		u.queueDirty = true
+	}
 	if d, ok := u.done[k]; !ok || d != st {
 		u.done[k] = st
 		u.dirty = true
@@ -823,9 +835,8 @@ type doneFile struct {
 	Files map[string]doneEntry `json:"files"`
 }
 
-// seed takes the files Options.DoneFile names as done when core's state of each is still what
-// it was when the file was written: a file whose stat has not changed since is not read.
-func (u *Uploader) seed() {
+// readDone reads Options.DoneFile, for seed and for the queue until core's states are read.
+func (u *Uploader) readDone() {
 	if u.o.DoneFile == "" {
 		return
 	}
@@ -836,16 +847,23 @@ func (u *Uploader) seed() {
 		}
 		return
 	}
-	var saved doneFile
-	if err := json.Unmarshal(b, &saved); err != nil {
+	var kept doneFile
+	if err := json.Unmarshal(b, &kept); err != nil {
 		slog.Warn("fleetd: the uploaded files' stats do not parse; every file is read again", "err", err)
 		return
 	}
-	for k, e := range saved.Files {
+	u.saved = kept.Files
+}
+
+// seed takes the files Options.DoneFile names as done when core's state of each is still what
+// it was when the file was written: a file whose stat has not changed since is not read.
+func (u *Uploader) seed() {
+	for k, e := range u.saved {
 		if s, ok := u.states[k]; ok && entryOf(e.stamp(), s) == e {
 			u.done[k] = e.stamp()
 		}
 	}
+	u.saved = nil
 }
 
 // save writes done, with core's state of each file, to Options.DoneFile when it changed.

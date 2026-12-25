@@ -1245,7 +1245,7 @@ Uploads are off by default. The setting `fleet_session_files_upload` (Settings �
 "Upload fleet session files"; a `settings` row the API writes) turns them on. Core reads the row on
 every `…/files/uploads` and `…/files/commits` and refuses both with 409 `uploads-off` while it is
 not JSON `true`, so turning it off stops uploads at once, with no restart. fleetd reads
-`session_files_upload` at start from `GET /api/v1/internal/crud/fleet-rotator/settings` (the same
+`session_files_upload` at start, and every minute while uploads are off, from `GET /api/v1/internal/crud/fleet-rotator/settings` (the same
 caller and token; read only), which answers `{session_files_upload: bool, capture_logins: bool}`
 and nothing else. `capture_logins` is the setting `fleet_capture_logins` (#9063, area
 `fleet-logins` above), read the same way. A `transcripts` token and the agent get 403 there; a

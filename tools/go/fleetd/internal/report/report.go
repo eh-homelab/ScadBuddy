@@ -93,6 +93,7 @@ type Reporter struct {
 	keep    string
 	dirty   bool
 	savedAt time.Time
+	here    map[string]bool // the last Report's sessions
 }
 
 // saveEvery is how often Report writes Keep's file while it changes.
@@ -131,16 +132,18 @@ func (r *Reporter) Keep(path string) {
 	}
 }
 
-// save writes Keep's file when it changed, with the sessions of this scan only.
-func (r *Reporter) save(here map[string]bool, now time.Time) {
-	if r.keep == "" || !r.dirty || now.Sub(r.savedAt) < saveEvery {
+// Save writes Keep's file when it changed, with the last Report's sessions only. Report calls it at
+// most every saveEvery; call it once more after the last Report and Backlog, or a restart holds back
+// the files of the sessions that core took since.
+func (r *Reporter) Save() {
+	if r.keep == "" || !r.dirty || r.here == nil {
 		return
 	}
-	r.savedAt = now
+	r.savedAt = r.now()
 	out := kept{Machine: r.machine.ID}
 	r.ackMu.Lock()
 	for id := range r.acked {
-		if here[id] {
+		if r.here[id] {
 			out.Sessions = append(out.Sessions, id)
 		}
 	}
@@ -268,7 +271,10 @@ func (r *Reporter) Report(ctx context.Context, rows []discover.Row) error {
 			delete(r.backlog, id) // news if it comes back
 		}
 	}
-	r.save(live, now)
+	r.here = live
+	if now.Sub(r.savedAt) >= saveEvery {
+		r.Save()
+	}
 	slices.SortStableFunc(r.waiting, func(a, b discover.Row) int {
 		return r.backlog[b.SessionID].Compare(r.backlog[a.SessionID])
 	})

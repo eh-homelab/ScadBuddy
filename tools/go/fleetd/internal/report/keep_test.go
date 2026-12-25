@@ -82,3 +82,43 @@ func TestKeepDropsASessionThatIsGone(t *testing.T) {
 		t.Fatalf("kept %v", again.acked)
 	}
 }
+
+// Report writes the file only when a session is new and saveEvery has passed; Save, at the end of a run,
+// writes what is left.
+func TestKeepIsWrittenWhenItChangedAndAtTheEnd(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sessions-known.json")
+	c := &clock{time.Unix(1_800_000_000, 0)}
+	r := newReporter(&fakeRegistry{}, c)
+	r.Keep(path)
+	list := rows("busy", "idle")
+	knows := func(session string) bool {
+		again := newReporter(&fakeRegistry{}, c)
+		again.Keep(path)
+		return again.Sent(session)
+	}
+	report := func(rows []discover.Row) {
+		t.Helper()
+		if err := r.Report(context.Background(), rows); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report(list[:1])
+	c.t = c.t.Add(saveEvery / 2)
+	report(list)
+	if !knows(list[0].SessionID) || knows(list[1].SessionID) {
+		t.Fatal("the second session was written within saveEvery, or the first was not")
+	}
+	r.Save()
+	if !knows(list[1].SessionID) {
+		t.Fatal("the end of the run did not write the second session")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	c.t = c.t.Add(saveEvery)
+	report(list)
+	r.Save()
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("the file was written with nothing new: %v", err)
+	}
+}
