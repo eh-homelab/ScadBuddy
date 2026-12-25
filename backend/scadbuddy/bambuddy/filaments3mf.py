@@ -103,10 +103,11 @@ _GCODE_SUFFIX = -len(".gcode")
 #: served. 2: a plate's slots include its parts' feature filaments (#9680). 3: each slot
 #: names the preset the project gives it (``filament_settings_id``, #9876). 4: a sliced
 #: plate's slots name their nozzle side (:attr:`SlicedPlate.sides`). 5: the settings the
-#: file's author changed (:attr:`LocalFilaments.author`, #11654).
-FILAMENTS_VERSION = 5
-#: The first version whose read holds :attr:`LocalFilaments.author`.
-AUTHOR_VERSION = 5
+#: file's author changed (:attr:`LocalFilaments.author`, #11654). 6: which of those the
+#: file states per extruder variant (``AuthorChanges.per_variant``).
+FILAMENTS_VERSION = 6
+#: The first version whose read holds :attr:`LocalFilaments.author` as it is now.
+AUTHOR_VERSION = 6
 #: Parts that never print in their extruder's filament.
 _NO_FILAMENT = {"negative_part", "support_blocker", "support_enforcer"}
 #: Project settings naming a filament for supports: a slot they name may print on any

@@ -218,16 +218,20 @@ def test_another_printer_leaves_out_the_speeds_and_the_filaments_settings() -> N
     assert _left(taken, "filament")["nozzle_temperature"] == "printer"
 
 
-def test_another_printer_leaves_out_any_option_with_a_value_per_extruder_variant() -> None:
-    """By its shape, not its name: it does not end as a speed, an acceleration or a jerk."""
+@pytest.mark.parametrize(("values", "taken"), [(["0", "5"], ["0", "5"]), (["5", "5"], "5")])
+def test_another_printer_leaves_out_any_option_with_a_value_per_extruder_variant(
+    values: list[str], taken: Any
+) -> None:
+    """By its shape, not its name: it does not end as a speed, an acceleration or a jerk.
+    Also when its values are all the same, which is then one value."""
     listed = {
-        "small_perimeter_threshold": ["0", "5"],
+        "small_perimeter_threshold": values,
         "different_settings_to_system": ["small_perimeter_threshold", "", "", ""],
     }
     changes = _changes({**H2C, **listed})
 
     theirs = fit(changes, same_printer=True, nozzle="0.4", materials={})
-    assert theirs.process == {"small_perimeter_threshold": ["0", "5"]}
+    assert theirs.process == {"small_perimeter_threshold": taken}
     another = fit(changes, same_printer=False, nozzle="0.4", materials={})
     assert another.process == {}
     assert _left(another, "process") == {"small_perimeter_threshold": "printer"}
