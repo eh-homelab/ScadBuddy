@@ -95,22 +95,54 @@ func TestCoreRefusingCaptureStopsItForTheRun(t *testing.T) {
 	}
 }
 
-// Core's 409 capture-cap (it holds as many captured logins as it takes) stops the captures for
-// the run too, logged once, never retried on every pass.
-func TestCoreAtItsCaptureCapStopsItForTheRun(t *testing.T) {
+// Core's 409 capture-cap (the pool is full) is logged once, and the login is sent again at the
+// next due adoption: a place that comes free is taken with no restart and no rescan.
+func TestACaptureAtTheCapIsSentAgain(t *testing.T) {
 	e := newEnv(t, false)
 	e.personDir("acct-z")
 	e.opts.CaptureLogins, e.opts.Hostname = true, "devbox"
-	e.core.queue("POST /machines/"+machineID+"/logins", answer{409, "capture-cap"})
+	e.core.queue("POST /machines/"+machineID+"/logins", answer{409, "capture-cap"}, answer{409, "capture-cap"})
 	r := e.rotator()
-	r.Step(context.Background(), e.rows())
-	e.clock.add(NoRecoveryWait)
-	r.Step(context.Background(), e.rows())
-	if n := len(e.core.bodies("POST /machines/" + machineID + "/logins")); n != 1 {
-		t.Fatalf("%d captures, want 1", n)
+	for n := range 3 {
+		r.Step(context.Background(), e.rows())
+		if got := len(e.core.bodies("POST /machines/" + machineID + "/logins")); got != n+1 {
+			t.Fatalf("%d captures after step %d", got, n+1)
+		}
+		e.clock.add(NoRecoveryWait)
 	}
 	if n := strings.Count(e.logs.String(), "capture-cap"); n != 1 {
 		t.Fatalf("logged the refusal %d times:\n%s", n, e.logs.String())
+	}
+	if st := e.state0(); st.Lease == nil || st.Lease.CredentialID != "captured" {
+		t.Fatalf("state %+v", st.Lease)
+	}
+}
+
+// A /login to another account in a dir whose login was sent already is a new login: it is
+// captured with no restart and no rescan. So is another organization of the same account.
+func TestALaterLoginOfAnotherAccountOrOrganizationIsCaptured(t *testing.T) {
+	e := newEnv(t, false)
+	e.personDir("acct-z")
+	e.opts.CaptureLogins, e.opts.Hostname = true, "devbox"
+	e.core.captureKept = true // core answers the capture, and the dir stays with no holding
+	r := e.rotator()
+	r.Step(context.Background(), e.rows())
+	for n, login := range []string{
+		`{"accessToken":"acct-y-access-tok","refreshToken":"acct-y-refresh-tok","accountUuid":"acct-y"}`,
+		`{"accessToken":"org-y-access-tok","refreshToken":"org-y-refresh-tok","accountUuid":"acct-y","organizationUuid":"org-y"}`,
+	} {
+		e.setLogin(login)
+		for range 2 { // sent once, not at each step
+			e.clock.add(NoRecoveryWait)
+			r.Step(context.Background(), e.rows())
+		}
+		bodies := e.core.bodies("POST /machines/" + machineID + "/logins")
+		if len(bodies) != n+2 {
+			t.Fatalf("%d captures, want %d", len(bodies), n+2)
+		}
+		if got := bodies[n+1].body["account_uuid"]; got != "acct-y" {
+			t.Errorf("captured account %v", got)
+		}
 	}
 }
 
