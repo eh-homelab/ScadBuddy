@@ -34,11 +34,15 @@ export interface FleetShell {
   bytes: number
   /** The terminal bytes that the recording lacks, because core was away for too long. */
   missing_bytes: number
+  /** ScadBuddy's archive mark (#11802); null, or left out by an older core, when not archived. */
+  archived_at?: string | null
 }
 
 export interface ShellsPage {
   shells: FleetShell[]
   more: boolean
+  /** How many are not archived, and how many are, past this page too; left out by an older core. */
+  counts?: { open: number; archived: number }
 }
 
 /** Opens a shell, or `command`, on the machine. It starts when its page opens the terminal. */
@@ -46,9 +50,9 @@ export function openFleetShell(machineId: string, ask: { dir?: string; command?:
   return request(`/fleet/machines/${encodeURIComponent(machineId)}/shells`, { method: 'POST', body: JSON.stringify(ask) })
 }
 
-/** The newest shells the person may read; `before`, the last one shown, reads on. */
-export function readFleetShells(limit: number, before?: string, signal?: AbortSignal): Promise<ShellsPage> {
-  const query = new URLSearchParams({ limit: String(limit) })
+/** The newest shells the person may read, the archived ones or the others; `before`, the last one shown, reads on. */
+export function readFleetShells(archived: boolean, limit: number, before?: string, signal?: AbortSignal): Promise<ShellsPage> {
+  const query = new URLSearchParams({ archived: String(archived), limit: String(limit) })
   if (before) query.set('before', before)
   return request(`/fleet/shells?${query.toString()}`, { signal })
 }
@@ -62,6 +66,11 @@ export function readFleetShell(id: string, signal?: AbortSignal): Promise<FleetS
 /** Asks the shell to end. It needs no setting. */
 export function stopFleetShell(id: string): Promise<FleetShell> {
   return request(`${shell(id)}/stop`, { method: 'POST' })
+}
+
+/** Archives a shell that does not run, which keeps its recording, or takes it out of the archive (#11802). */
+export function setShellArchived(id: string, archived: boolean): Promise<FleetShell> {
+  return request(`${shell(id)}/archived`, { method: 'PUT', body: JSON.stringify({ archived }) })
 }
 
 /** Deletes a shell that does not run, with its recording. */

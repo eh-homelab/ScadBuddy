@@ -91,7 +91,11 @@ repository, the latest named first, with a filter (a row's details on the Fleet 
 Above the tabs, the page shows where the session ran (each host's machine, directory, branch and
 head) and the `owner/repo#N` references it named, each linked to GitHub. For a machine where the
 session ended, it also shows whether the session is archived there and offers "Archive" or
-"Unarchive" ([#11414](https://github.com/eh-homelab/ScadBuddy/issues/11414)). The Fleet page's
+"Unarchive" ([#11414](https://github.com/eh-homelab/ScadBuddy/issues/11414)). For one where it still
+runs, it offers "Archive when it ends" ([#11802](https://github.com/eh-homelab/ScadBuddy/issues/11802)):
+core keeps the ask and archives the session once it ends there, and until then the page says so
+and offers "Don't archive". A session opened again after it was archived is back in use, so the ask
+is over. The Fleet page's
 list has the ended sessions of the person's machines after the running ones, with the same buttons, and shows
 the archived ones when they are asked for ([#11662](https://github.com/eh-homelab/ScadBuddy/issues/11662)). The mark is ScadBuddy's own, per machine: it
 stops and deletes nothing, and it does not archive the session on claude.ai. An archived session

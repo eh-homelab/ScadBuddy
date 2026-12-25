@@ -207,7 +207,7 @@ BUS_KINDS: Mapping[str, BusKind] = {
     "fleet.shell": BusKind(
         _FLEET,
         "A shell changed",
-        "A shell on a machine was opened, ended or deleted.",
+        "A shell on a machine was opened, ended, archived or deleted.",
         ("action", "shell_id", "machine_id"),
     ),
     "fleet.snippet": BusKind(

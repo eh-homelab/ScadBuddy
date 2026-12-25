@@ -1733,3 +1733,23 @@ it('lists the recorded shells, and the older ones on asking', async () => {
   expect(await within(shells).findByText('job 12')).toBeInTheDocument()
   expect(screen.queryByRole('button', { name: 'Show older shells' })).not.toBeInTheDocument()
 })
+
+it('archives a shell from the list, and lists the archived ones on asking (#11802)', async () => {
+  addShell({ command: 'make old', archived_at: new Date().toISOString() })
+  addShell({ command: 'make test' })
+  addShell({ command: 'make watch', state: 'running', ended_at: null, end_reason: null, exit_code: null })
+  const { user } = renderPage(<FleetPage />)
+  const row = (command: string) => screen.findByText(command).then((code) => within(code.closest('li')!))
+  expect((await row('make watch')).queryByRole('button', { name: /^Archive/ })).not.toBeInTheDocument()
+  expect(screen.queryByText('make old')).not.toBeInTheDocument()
+  await user.click((await row('make test')).getByRole('button', { name: /^Archive the command on newoldboy/ }))
+  await waitFor(() => expect(screen.queryByText('make test')).not.toBeInTheDocument())
+
+  await user.click(screen.getByRole('button', { name: 'Show archived (2)' }))
+  expect((await row('make old')).getByRole('link', { name: 'Command on newoldboy' })).toBeInTheDocument()
+  expect(screen.queryByText('make watch')).not.toBeInTheDocument()
+  await user.click((await row('make test')).getByRole('button', { name: /^Unarchive/ }))
+  await user.click(await screen.findByRole('button', { name: 'Show archived (1)' }))
+  await row('make test')
+  await row('make watch')
+})

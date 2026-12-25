@@ -72,6 +72,7 @@ export function addShell(over: Partial<FleetShell> = {}, cast = SHELL_CAST): Fle
     exit_code: 2,
     bytes: new TextEncoder().encode(cast).length,
     missing_bytes: 0,
+    archived_at: null,
     ...over,
   }
   shells = [added, ...shells]
@@ -161,8 +162,11 @@ export const handlers = [
   http.get('/api/v1/fleet/shells', ({ request }) => {
     const query = new URL(request.url).searchParams
     const limit = Number(query.get('limit') ?? 50)
-    const from = query.get('before') ? shells.findIndex((shell) => shell.id === query.get('before')) + 1 : 0
-    return HttpResponse.json({ shells: shells.slice(from, from + limit), more: shells.length > from + limit })
+    const asked = query.get('archived')
+    const listed = shells.filter((shell) => asked === null || !!shell.archived_at === (asked === 'true'))
+    const from = query.get('before') ? listed.findIndex((shell) => shell.id === query.get('before')) + 1 : 0
+    const archived = shells.filter((shell) => shell.archived_at).length
+    return HttpResponse.json({ shells: listed.slice(from, from + limit), more: listed.length > from + limit, counts: { open: shells.length - archived, archived } })
   }),
   http.get('/api/v1/fleet/shells/:shellId', ({ params }) => {
     const shell = of(params.shellId)
@@ -176,6 +180,14 @@ export const handlers = [
     const shell = of(params.shellId)
     if (!shell) return unknown()
     change(shell.id, { stop_asked_at: shell.stop_asked_at ?? new Date().toISOString() })
+    return HttpResponse.json(of(shell.id))
+  }),
+  http.put('/api/v1/fleet/shells/:shellId/archived', async ({ params, request }) => {
+    const shell = of(params.shellId)
+    if (!shell) return unknown()
+    const { archived } = (await request.json()) as { archived: boolean }
+    if (archived && shell.state !== 'ended' && shell.state !== 'expired') return problem(409, 'that shell still runs: stop it first', 'shell-running')
+    change(shell.id, { archived_at: archived ? (shell.archived_at ?? new Date().toISOString()) : null })
     return HttpResponse.json(of(shell.id))
   }),
   http.delete('/api/v1/fleet/shells/:shellId', ({ params }) => {

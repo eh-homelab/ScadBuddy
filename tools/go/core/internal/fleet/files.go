@@ -1223,7 +1223,7 @@ func person(ctx context.Context) (string, error) {
 }
 
 // archive sets or clears ScadBuddy's archive mark on a session's row on one of the person's
-// machines: {archived: bool}. A live session PUT clears the mark (registry.go putSession).
+// machines: {archived: bool, when_ended?: bool}. A live session PUT clears the mark (registry.go putSession).
 func (f *Files) archive(r *http.Request) (any, error) {
 	principal, err := person(r.Context())
 	if err != nil {
@@ -1451,7 +1451,9 @@ func noSuchHost() error {
 
 // setArchived sets or clears the mark for `by`, once `may` lets the caller write the machine's
 // rows. It refuses to archive a session that still runs on the machine (409 session-live): the
-// mark puts away a finished session and stops nothing. Clearing is never refused for that.
+// mark puts away a finished session and stops nothing. With {when_ended: true} it keeps the ask
+// instead, and the session is archived once it ends there (archive_ask.go): the answer's
+// `archive_asked_at` says since when. Clearing is never refused, and ends an ask too.
 // Setting it asks the machine for the session's unsent files, again when it was set already
 // (archive_push.go); the answer's `push` says where that stands.
 func (f *Files) setArchived(r *http.Request, params crud.Params, by string,
@@ -1464,18 +1466,18 @@ func (f *Files) setArchived(r *http.Request, params crud.Params, by string,
 	if err != nil {
 		return nil, err
 	}
-	b, err := crud.ReadBody(r, "archived")
+	b, err := crud.ReadBody(r, "archived", "when_ended")
 	if err != nil {
 		return nil, err
 	}
-	archived := b.RequiredBool("archived")
+	archived, whenEnded := b.RequiredBool("archived"), b.Bool("when_ended", false)
 	if err := b.Err(); err != nil {
 		return nil, err
 	}
 	ctx := r.Context()
 	var (
-		at   *time.Time
-		push *archivePush
+		at, asked *time.Time
+		push      *archivePush
 	)
 	err = pgx.BeginFunc(ctx, f.Pool, func(tx pgx.Tx) error {
 		if err := may(ctx, tx, machineID); err != nil {
@@ -1490,6 +1492,20 @@ func (f *Files) setArchived(r *http.Request, params crud.Params, by string,
 		if err != nil {
 			return err
 		}
+		asks, err := archiveAsks(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if archived && live && whenEnded {
+			if !asks {
+				return notMigrated()
+			}
+			return tx.QueryRow(ctx, `UPDATE fleet_session_hosts h SET
+					archive_asked_at = COALESCE(h.archive_asked_at, now()),
+					archive_asked_by = COALESCE(h.archive_asked_by, $3), updated_at = now()
+				WHERE h.session_id = $1 AND h.machine_id = $2
+				RETURNING h.archive_asked_at`, session, machineID, by).Scan(&asked)
+		}
 		if archived && live {
 			return httpx.WithReason(http.StatusConflict,
 				"that session still runs on that machine: end it first, then archive it", "session-live")
@@ -1497,6 +1513,12 @@ func (f *Files) setArchived(r *http.Request, params crud.Params, by string,
 		if !archived {
 			if err := endArchivePush(ctx, tx, session, machineID); err != nil {
 				return err
+			}
+			if asks {
+				if _, err := tx.Exec(ctx, `UPDATE fleet_session_hosts SET archive_asked_at = NULL, archive_asked_by = NULL
+					WHERE session_id = $1 AND machine_id = $2`, session, machineID); err != nil {
+					return err
+				}
 			}
 		}
 		if err := tx.QueryRow(ctx, `UPDATE fleet_session_hosts h SET
@@ -1519,7 +1541,7 @@ func (f *Files) setArchived(r *http.Request, params crud.Params, by string,
 		return nil, err
 	}
 	return map[string]any{"session_id": session, "machine_id": machineID, "archived": at != nil,
-		"archived_at": crud.TimeOf(at), "push": push}, nil
+		"archived_at": crud.TimeOf(at), "archive_asked_at": crud.TimeOf(asked), "push": push}, nil
 }
 
 // archivePushOwn is where the push of one session stands, for the machine's own fleetd: what
