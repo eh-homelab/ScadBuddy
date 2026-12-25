@@ -1,6 +1,6 @@
 """The event kinds that sending, importing and slicing a print publish (#11617;
-`migrations/*_print_events.sql`). Payloads are ids and statuses only: a flow reads the rest
-with its tools."""
+`migrations/*_print_events.sql`). Payloads are ids, subjects, kinds and statuses, never a
+file's name: a flow reads the rest with its tools."""
 
 from __future__ import annotations
 
