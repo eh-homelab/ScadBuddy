@@ -5,8 +5,9 @@
              Title="ScadBuddy">
     <ContentPage.ToolbarItems>
         <ToolbarItem x:Name="TasksItem" Text="Tasks" Clicked="OnTasksClicked" />
-        <ToolbarItem Text="Server" Clicked="OnServerClicked" />
+        <ToolbarItem Text="Printers" Clicked="OnPrintersClicked" />
         <ToolbarItem Text="Reload" Clicked="OnReloadClicked" />
+        <ToolbarItem Text="Server" Order="Secondary" Clicked="OnServerClicked" />
         <ToolbarItem Text="Telemetry" Order="Secondary" Clicked="OnTelemetryClicked" />
     </ContentPage.ToolbarItems>
     <WebView x:Name="Web" />

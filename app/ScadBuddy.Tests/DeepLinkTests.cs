@@ -67,6 +67,16 @@ public class DeepLinkTests
 		Assert.Equal("https://sb.example", DeepLink.OriginOf(new Uri("https://sb.example:443/scan")));
 	}
 
+	[Theory]
+	[InlineData("https://sb.example/scan", "https://sb.example/printers/status")]
+	[InlineData("https://sb.example:8443/", "https://sb.example:8443/printers/status")]
+	[InlineData("https://sb.example/scan?mode=x#y", "https://sb.example/printers/status")]
+	public void ThePrintersPageIsOnTheAppsOwnOrigin(string address, string page)
+	{
+		Assert.Equal(page, DeepLink.PrintersPage(address));
+		Assert.True(DeepLink.OpensInApp(new Uri(page), DeepLink.OriginOf(new Uri(address))));
+	}
+
 	[Fact]
 	public void TheQuestionNamesTheServerInPunycode()
 	{
