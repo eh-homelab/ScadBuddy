@@ -21,7 +21,7 @@ func TestTheOutputOfACutRecordingHoldsNoRestOfACredential(t *testing.T) {
 		"a line":        {"rest-of-a-token\nshown\n", "shown\n"},
 		"a private key": {"x\nMIIrest\n-----END RSA PRIVATE KEY-----\nshown\n", "\nshown\n"},
 	} {
-		got, cut, withheld := outputOf(castOf(c.first), true, false)
+		got, cut, withheld := outputOf(castOf(c.first), true, false, false)
 		if got != c.want || !cut || withheld {
 			t.Errorf("%s: %q %v %v", name, got, cut, withheld)
 		}
@@ -29,14 +29,14 @@ func TestTheOutputOfACutRecordingHoldsNoRestOfACredential(t *testing.T) {
 }
 
 func TestTheOutputIsBoundedAndPlain(t *testing.T) {
-	got, cut, _ := outputOf(castOf("\x1b]0;title\x07\x1b[31mré", "d\x1b[0m\r\n"), false, false)
+	got, cut, _ := outputOf(castOf("\x1b]0;title\x07\x1b[31mré", "d\x1b[0m\r\n"), false, false, false)
 	if got != "réd\n" || cut {
 		t.Errorf("%q %v", got, cut)
 	}
-	if got, cut, _ = outputOf(castOf(strings.Repeat("a b\n", outputMax)), false, false); len([]rune(got)) != outputMax || !cut {
+	if got, cut, _ = outputOf(castOf(strings.Repeat("a b\n", outputMax)), false, false, false); len([]rune(got)) != outputMax || !cut {
 		t.Errorf("%d characters, cut %v", len([]rune(got)), cut)
 	}
-	if got, _, withheld := outputOf(castOf("sk-\x00ant"), false, false); got != "" || !withheld {
+	if got, _, withheld := outputOf(castOf("sk-\x00ant"), false, false, false); got != "" || !withheld {
 		t.Errorf("%q %v", got, withheld)
 	}
 }
@@ -50,7 +50,7 @@ func TestTheOutputHidesACredentialAroundWhatATerminalDoesNotShow(t *testing.T) {
 	for name, c := range map[string]string{"an escape sequence": "\x1b[0m", "a NUL": "\x00", "a bell": "\a", "a backspace": "\b", "a zero-width space": "\u200b"} {
 		for _, at := range []int{0, 2, 10, least - 1, least, least + 1, len(token)} {
 			for _, text := range []string{"id " + token[:at] + c + token[at:] + " end\n", "id" + c + token[:at] + c + token[at:] + " end\n"} {
-				got, _, withheld := outputOf(castOf(text), false, false)
+				got, _, withheld := outputOf(castOf(text), false, false, false)
 				if withheld != (c == "\x00") {
 					t.Errorf("%s at %d: withheld %v", name, at, withheld)
 				}
@@ -70,7 +70,7 @@ func TestTheOutputHidesACredentialWhoseStartAnEscapeTook(t *testing.T) {
 			"AKIA" + strings.Repeat("aB3"[1:2]+"3", 8), "-----BEGIN PRIVATE KEY-----\n" + body + "\n-----END PRIVATE KEY-----"} {
 			for _, split := range []string{"", "\x1b[0m"} {
 				half := len(secret) - 6
-				got, _, _ := outputOf(castOf("id "+escape+secret[:half]+split+secret[half:]+" end\n"), false, false)
+				got, _, _ := outputOf(castOf("id "+escape+secret[:half]+split+secret[half:]+" end\n"), false, false, false)
 				if strings.Contains(got, "B3") || !strings.HasSuffix(got, " end\n") {
 					t.Errorf("%q before %.12q: %q", escape, secret, got)
 				}
@@ -80,7 +80,14 @@ func TestTheOutputHidesACredentialWhoseStartAnEscapeTook(t *testing.T) {
 }
 
 func TestTheOutputOfARunningCommandEndsWithALine(t *testing.T) {
-	if got, _, _ := outputOf(castOf("done\nghp_abc"), false, true); got != "done\n" {
+	if got, _, _ := outputOf(castOf("done\nghp_abc"), false, true, false); got != "done\n" {
 		t.Errorf("%q", got)
+	}
+}
+
+func TestTheOutputAsItIsHidesNothing(t *testing.T) {
+	token := "ghp_" + strings.Repeat("a1B2c3", 6)
+	if got, _, withheld := outputOf(castOf("\x1b[32m"+token+"\x00 "+token), true, true, true); got != token+" "+token || withheld {
+		t.Errorf("%q %v", got, withheld)
 	}
 }

@@ -82,7 +82,7 @@ type AssistantActions struct {
 //	GET  /fleet/sessions?machine_id=&limit=
 //	GET  /fleet/shells?asked_by_kind=&asked_by_id=&machine_id=&limit=
 //	POST /fleet/actions               {tool, asked_by: {kind, id, label}, …the tool's fields}
-//	GET  /fleet/actions/{id}?asked_by_kind=&asked_by_id=
+//	GET  /fleet/actions/{id}?asked_by_kind=&asked_by_id=&unredacted=
 //	POST /fleet/actions/{id}/confirm  the ask's body again
 func (s *AssistantActions) Routes() []crud.Route {
 	return []crud.Route{
@@ -800,6 +800,9 @@ func (s *AssistantActions) get(r *http.Request, p crud.Params) (any, error) {
 		return nil, err
 	}
 	if err := ready(r.Context(), s.Pool); err != nil {
+		return nil, err
+	}
+	if r, err = asAsked(r); err != nil {
 		return nil, err
 	}
 	a, err := loadAction(r.Context(), s.Pool, id, kind, asker, "")

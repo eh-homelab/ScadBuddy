@@ -211,7 +211,7 @@ func followRun(ctx context.Context, s *AssistantActions, row actionRow, answer m
 	if err != nil {
 		return nil, storeFailed(ctx, err)
 	}
-	text, cut, withheld := outputOf(raw, tail, one.State != "ended")
+	text, cut, withheld := outputOf(raw, tail, one.State != "ended", unredacted(ctx))
 	out["output_cut"] = cut
 	if withheld {
 		out["output"], out["output_withheld"] = nil, "it holds a NUL, which can hide a credential: read it on the shell's page"
@@ -257,8 +257,9 @@ var escapeEnd = regexp.MustCompile(`^\x1b(?:\[[0-?]*)?([ -/]*[@-~])$`)
 // what was taken out, so credshape.RedactBroken gets the places. tail says that raw starts inside the
 // recording: its first line, the output's first line, and a private key whose block began earlier may
 // be cut, so they are left out. running leaves out the output's last line while it has no end: it may
-// hold the start of a credential. An output with a NUL is withheld.
-func outputOf(raw []byte, tail, running bool) (text string, cut, withheld bool) {
+// hold the start of a credential. An output with a NUL is withheld. asItIs redacts, withholds and leaves
+// out nothing but the control sequences.
+func outputOf(raw []byte, tail, running, asItIs bool) (text string, cut, withheld bool) {
 	lines := bytes.Split(raw, []byte("\n"))
 	if tail {
 		lines = lines[1:]
@@ -274,6 +275,10 @@ func outputOf(raw []byte, tail, running bool) (text string, cut, withheld bool) 
 		b.WriteString(data)
 	}
 	text = b.String()
+	if asItIs {
+		text, _ = plain(text)
+		return lastOf(text, tail)
+	}
 	if strings.Contains(text, "\x00") {
 		return "", tail, true
 	}
@@ -295,6 +300,11 @@ func outputOf(raw []byte, tail, running bool) (text string, cut, withheld bool) 
 		}
 	}
 	text = credshape.RedactBroken(text, breaks)
+	return lastOf(text, tail)
+}
+
+// lastOf is outputOf's answer: text's last outputMax characters.
+func lastOf(text string, tail bool) (last string, cut, withheld bool) {
 	r := []rune(text)
 	if len(r) > outputMax {
 		return string(r[len(r)-outputMax:]), true, false

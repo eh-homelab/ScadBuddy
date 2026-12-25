@@ -644,7 +644,7 @@ func (f *Files) edits(r *http.Request) (any, error) {
 	}
 	ctx := r.Context()
 	var sources []string
-	if _, ok := ctx.Value(letKey{}).([]string); ok {
+	if _, ok := ctx.Value(letKey{}).([]string); ok && !unredacted(ctx) {
 		if sources, err = f.editSourcesShown(ctx, session, file); err != nil {
 			return nil, err
 		}
@@ -657,7 +657,10 @@ func (f *Files) edits(r *http.Request) (any, error) {
 	out := []editAt{}
 	complete := true
 	read := int64(0)
-	want := Redact(file)
+	want := file
+	if !unredacted(ctx) {
+		want = Redact(file)
+	}
 	for _, source := range sources {
 		var id, generation int64
 		err := f.Pool.QueryRow(ctx, `SELECT id, generation FROM fleet_session_files
