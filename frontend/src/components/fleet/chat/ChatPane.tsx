@@ -55,6 +55,7 @@ export function ChatPane({
   only?: OnlyFrom | null
   /** Narrows the pane to one session's messages; left out, the pane offers it not. */
   onOnly?: (sender: ChatSender) => void
+  /** The newest message is on the screen. */
   onNewest?: (seq: number) => void
   /** Back to the list of chats, on a phone. */
   onBack: () => void
@@ -68,8 +69,8 @@ export function ChatPane({
     useCallback((before: number | undefined, signal: AbortSignal) => read({ before, q: searched }, signal), [read, searched]),
   )
   const { messages, error } = feed
-  const { scroller, onScroll, visible, toEnd } = useStayAtEnd(messages)
-  const newest = searched || only || !visible ? undefined : messages?.at(-1)?.seq
+  const { scroller, onScroll, atEnd, toEnd } = useStayAtEnd(messages)
+  const newest = searched || only || !atEnd ? undefined : messages?.at(-1)?.seq
   useEffect(() => {
     if (newest !== undefined) onNewest?.(newest)
   }, [newest, onNewest])

@@ -9,7 +9,8 @@ const NEAR_END = 24
  * pane, and `content` on the element that holds its messages, when one can grow by itself (a result opened at the end is then
  * read, not scrolled away).
  *
- * `visible` is false while the pane is hidden: it has no height to scroll then, and nobody sees its messages.
+ * `atEnd` is false while the person reads further up, and while the pane is hidden: it has no height to scroll then. Nobody sees
+ * the newest message in either.
  */
 export function useStayAtEnd(shown: unknown) {
   const scroller = useRef<HTMLDivElement>(null)
@@ -17,6 +18,7 @@ export function useStayAtEnd(shown: unknown) {
   // The pixels below the pane's view; null is at the end.
   const below = useRef<number | null>(null)
   const [visible, setVisible] = useState(true)
+  const [up, setUp] = useState(false)
 
   useLayoutEffect(() => {
     const el = scroller.current
@@ -28,6 +30,7 @@ export function useStayAtEnd(shown: unknown) {
     if (!el?.clientHeight) return
     const gap = el.scrollHeight - el.clientHeight - el.scrollTop
     below.current = gap < NEAR_END ? null : gap
+    setUp(gap >= NEAR_END)
   }, [])
 
   useEffect(() => {
@@ -46,6 +49,7 @@ export function useStayAtEnd(shown: unknown) {
 
   const toEnd = useCallback(() => {
     below.current = null
+    setUp(false)
   }, [])
-  return { scroller, content, onScroll, visible, toEnd }
+  return { scroller, content, onScroll, atEnd: visible && !up, toEnd }
 }
