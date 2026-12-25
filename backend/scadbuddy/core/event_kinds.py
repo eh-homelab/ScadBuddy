@@ -1,7 +1,12 @@
 """The event kind registry (#10449, spec 2026-12-14 §3.1): each feature's ``EVENT_KINDS``
-from its ``scadbuddy/<feature>/event_kinds.py``. A kind names its label, the subjects a
-flow trigger may be narrowed to, the facts a trigger's ``match`` may test and the facts
-a kind must be matched on. Nothing is listed by hand.
+from its ``scadbuddy/<feature>/event_kinds.py``. A kind names its label, its area and what
+it means (`core/event_library.py` lists them), the subjects a flow trigger may be narrowed
+to, the facts a trigger's ``match`` may test and the facts a kind must be matched on.
+Nothing is listed by hand.
+
+A kind that a table's row changes raise is made with `row_event`, and its table publishes it
+with the Postgres trigger function ``scadbuddy_row_event`` (#11613, spec 2026-12-24
+event library).
 
 #9516's Activity projector may add fields to ``EventKindSpec``.
 """
@@ -14,9 +19,9 @@ import uuid
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from itertools import chain
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from scadbuddy.core.components import feature_exports
 
@@ -64,7 +69,26 @@ SUBJECT_KINDS: Mapping[str, Callable[[str], str]] = {
     "spool": _uuid("a spool id"),
     "spool_type": _uuid("a spool type id"),
     "location": _uuid("a location id"),
+    "customer": _id("a customer id"),
 }
+
+
+#: Where the event library lists a kind (`core/event_library.py`).
+Area = Literal[
+    "Models and renders",
+    "Prints",
+    "Printers",
+    "Spools and filament",
+    "Orders and customers",
+    "Stock and purchasing",
+    "Files and links",
+    "Flows",
+    "Settings and sign-in",
+    "Assistant",
+    "Fleet",
+    "Devices",
+    "System",
+]
 
 
 class EventKindError(ValueError):
@@ -82,6 +106,49 @@ class EventKindSpec:
     subjects: Mapping[str, str] = field(default_factory=dict)
     matchable: Mapping[str, frozenset[str]] = field(default_factory=dict)
     requires_match: frozenset[str] = frozenset()
+    area: Area = "System"
+    #: What happened, in a sentence or two for a person who reads the library.
+    about: str = ""
+    #: The facts `flow_triggers/events.py` builds for a kind with no ``facts`` model.
+    built_facts: tuple[str, ...] = ()
+
+
+#: What `scadbuddy_row_event` says happened to a row.
+RowAction = Literal["created", "updated", "archived", "restored", "deleted"]
+
+
+class RowFacts(BaseModel):
+    """The facts each `scadbuddy_row_event` carries; a kind's own add the ids and statuses
+    its trigger names."""
+
+    model_config = ConfigDict(extra="ignore", frozen=True)
+
+    action: RowAction
+    #: An update's columns, or the part of the thing that changed (`contacts`); never a value.
+    changed: list[str] = []
+
+
+def row_event(
+    kind: str,
+    label: str,
+    facts: type[RowFacts],
+    *,
+    area: Area,
+    about: str,
+    subjects: Mapping[str, str] | None = None,
+    actions: Iterable[RowAction] = ("created", "updated", "deleted"),
+    matchable: Mapping[str, frozenset[str]] | None = None,
+) -> EventKindSpec:
+    """The spec of a kind `scadbuddy_row_event` publishes; a trigger may match ``actions``."""
+    return EventKindSpec(
+        kind,
+        label,
+        facts,
+        subjects or {},
+        {"action": frozenset(actions), **(matchable or {})},
+        area=area,
+        about=about,
+    )
 
 
 def check_kinds(specs: Iterable[EventKindSpec]) -> dict[str, EventKindSpec]:

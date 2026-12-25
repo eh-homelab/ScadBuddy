@@ -1,0 +1,219 @@
+"""Which event announces each table (#11613, epic #9516): the inventory that #9515 asked for.
+
+Every table of the migrated database is in one of the three lists, and
+`test_event_library.py` compares them with the database, so a migration that makes a table
+fails until the table is listed here. To list a new table:
+
+- something happens in it that a person, a flow or another feature could act on: raise an
+  event for it, best with `scadbuddy_row_event` (docs/superpowers/specs/
+  2026-12-24-event-library-design.md, "Add an event"), and put it in ``RAISED``;
+- it is plumbing, a cache, or part of a row whose event covers it: put it in ``SILENT``
+  under the reason that holds;
+- ``GAPS`` is the work left. It only shrinks: a new table goes there only with an issue.
+"""
+
+from __future__ import annotations
+
+#: Each table to the kinds that announce its changes (`core/event_library.py`).
+RAISED: dict[str, tuple[str, ...]] = {
+    "activity": ("activity.changed",),
+    "ai_hosted_plugins": ("plugin_packages.changed",),
+    "ai_operations": ("ai_operation.changed",),
+    "ai_plugin_packages": ("plugin_packages.changed",),
+    "ai_sessions": ("session.started",),
+    "analyzer_decisions": ("analyzer.decision",),
+    "bank_deposit_matches": ("order.bank_deposits",),
+    "bank_deposits": ("order.bank_deposits",),
+    "camera_feeds": ("camera.feed",),
+    "customer_addresses": ("customer.changed",),
+    "customer_contacts": ("customer.changed",),
+    "customers": ("customer.changed",),
+    "device_calls": (
+        "device.call_requested",
+        "device.call_done",
+        "device.call_failed",
+    ),
+    "device_reads": ("device.tag_read",),
+    "entity_properties": ("entity_property.changed",),
+    "entity_property_schemas": ("entity_property_schema.changed",),
+    "event_offers": ("needs_you.changed",),
+    "filament_spool_events": ("spool.changed",),
+    "filament_spools": ("spool.changed",),
+    "filament_tag_bindings": ("spool.changed",),
+    "filament_unknown_trays": ("needs_you.changed",),
+    "finder_definitions": ("finder_definition.changed",),
+    "fleet_messages": ("fleet.message",),
+    "fleet_session_files": ("fleet.session_files",),
+    "fleet_shells": ("fleet.shell",),
+    "fleet_snippets": ("fleet.snippet",),
+    "flow_grants": ("needs_you.changed",),
+    "flow_trigger_grants": ("needs_you.changed",),
+    "handler_config_history": ("handler_config.changed",),
+    "inventory_operations": ("inventory_operation.changed",),
+    "label_print_conditions": ("needs_you.changed",),
+    "operations": ("operation.changed",),
+    "order_item_fulfilments": ("order_item.changed",),
+    "order_items": ("order_item.changed",),
+    "order_status_changes": (
+        "order.changed",
+        "order_item.changed",
+    ),
+    "orders": ("order.changed",),
+    "outputs": (
+        "output.created",
+        "output.updated",
+        "output.deleted",
+    ),
+    "print_outcomes": ("print.outcome",),
+    "print_preview_slices": ("preview_slice.settled",),
+    "print_recordings": (
+        "print.recording.ended",
+        "print.video.produced",
+        "print.timelapse.produced",
+    ),
+    "print_runs": (
+        "print.run",
+        "print.blocked",
+        "print.unblocked",
+    ),
+    "printer_reports": ("printer.report",),
+    "printers": ("printer.changed",),
+    "render_checks": ("needs_you.changed",),
+    "render_jobs": (
+        "job.pending",
+        "job.running",
+        "job.done",
+        "job.failed",
+    ),
+    "saved_presets": ("presets.changed",),
+    "settings": (
+        "settings.changed",
+        "price_settings.changed",
+    ),
+    "tasks": ("task.changed",),
+    "templates": (
+        "model.created",
+        "model.updated",
+        "model.deleted",
+    ),
+    "workflow_definitions": ("flow.changed",),
+    "workflow_flow_states": ("flow.changed",),
+    "workflow_runs": ("flow_run.changed",),
+}
+
+#: Tables with no event of their own, by the issue that adds one. An order's parts raise only
+#: `order.changed` until then, which does not say what happened.
+GAPS: dict[int, str] = {
+    11615: """
+        invoice_line_links invoice_lines invoices item_kinds items offer_price_points
+        order_charges order_cost_entries order_events order_item_quotes order_item_revisions
+        order_item_sources order_messages order_payments order_shipment_items
+        order_shipments order_time_entries payment_events payment_requests receive_scans
+        relation_types relations shopping_items stock_lots stock_move_kinds stock_moves
+        stock_units supplier_offers suppliers
+    """,
+    11616: """
+        ams_unit_drying filament_bb_sync_passes filament_brands filament_categories
+        filament_colour_syncs filament_colours filament_effects filament_insert_materials
+        filament_insert_types filament_location_kinds filament_location_sensors
+        filament_locations filament_materials filament_nfc_jobs filament_override_slots
+        filament_preset_versions filament_presets filament_profile_fetches
+        filament_rfid_state filament_sensor_notifications filament_spool_k_values
+        filament_spool_presets filament_spool_type_k_values filament_spool_type_presets
+        filament_spool_types filament_subtypes filament_tag_backups filament_tag_reads
+        filament_tag_uids filament_tags filaments label_sheets
+    """,
+    11617: """
+        camera_stills native_slices print_attachments print_auto_import_failures
+        print_auto_imports print_batch_items print_batches print_imports print_lan_imports
+        print_links print_sends printer_bed_types printer_cost_profiles
+        printer_kprofile_notes printer_maintenance_costs printer_maintenance_events
+        printer_slot_presets printer_wear_parts printer_wear_replacements
+        project_print_targets
+    """,
+    11618: """
+        assets code_scans entity_attachments entity_links git_remote_pushes library_copies
+        library_file_associations library_files library_folders model_part_rules
+        model_print_choices part_item_map store_folders template_copy_runs template_media
+        template_media_cover
+    """,
+    11619: """
+        bank_deposit_dismissals bank_links order_item_model_requests payment_credentials
+        storefront_account_orders storefront_accounts storefront_listings storefront_mail
+        storefront_mail_secret storefront_order_links storefront_uploads
+    """,
+    11620: """
+        auth_break_glass_codes auth_login_config auth_sessions device_pairings devices
+        flow_trigger_fires flow_triggers personal_access_tokens service_caller_suspensions
+        workflow_run_decisions
+    """,
+    11621: """
+        ai_access ai_approvals ai_background_tasks ai_browser_pairings ai_credentials
+        ai_input_responses ai_mcp_tokens ai_notify_channels ai_pending_input
+        ai_plugin_feed_packages ai_plugin_feeds ai_plugin_oauth ai_plugins
+        ai_push_subscriptions ai_questions ai_settings fleet_agents fleet_archive_pushes
+        fleet_channels fleet_credential_events fleet_login_machines fleet_machine_commands
+        fleet_machine_logins fleet_machines fleet_members fleet_rotation_targets
+        fleet_rotations fleet_session_hosts fleet_target_rotations fleet_target_runs
+        fleet_terminals fleet_virtual_senders
+    """,
+}
+
+#: Tables that need no event, by the reason.
+SILENT: dict[str, str] = {
+    "The event log itself, its readers' cursors and the tables built from it": """
+        entity_property_history entity_property_schema_history event_outbox event_subscribers events
+        finder_definition_history
+    """,
+    "Migration ledgers and reports, and tables a migration retired": """
+        ai_migrations inventory_k1_report inventory_k3_report part_stock_moves_retired
+        parts_retired scadbuddy_migrations
+    """,
+    "A lease, a claim, a cursor or a request's idempotency row: "
+    "plumbing that nothing outside its feature acts on": """
+        agent_leases ai_browser_session_origins ai_escalation_deliveries
+        ai_forgotten_subjects ai_mcp_relay_messages ai_mcp_sessions ai_notifications_sent
+        ai_payload_keys ai_plugin_oauth_flows ai_plugin_sessions ai_push_vapid
+        ai_session_tabs ai_tab_owners ai_tool_listings ai_turn_spend_keys ai_workflow_calls
+        ai_workflow_children archive_library_copies asset_fetch_grants auth_delegation_codes
+        builtin_flow_triggers camera_leases camera_relay_leases copy_leases crud_requests
+        destination_touches device_renewals device_tokens entities filament_bb_creates
+        filament_bb_ignored filament_bb_links filament_bb_push_errors filament_bb_sync_state
+        filament_bb_tag_pending filament_pull_actors filament_system_preset_offers
+        fleet_continue_limits fleet_deliveries fleet_login_uses fleet_swept_sessions
+        fleet_terminal_controls fleet_transcript_grants flows_repo_head folderless_projects
+        label_prints_accepted lan_print_archives library_install_slots library_leases
+        library_pin_holds models_repo_head order_attempt_media_not_offered
+        order_attempt_media_refusals order_numbers order_projects output_claims
+        payment_provider_answers payment_webhook_deliveries presets_repo_head
+        print_auto_import_watch print_reprints print_slice_starts printer_maintenance_reads
+        service_credentials storefront_mail_server storefront_sessions
+        storefront_sign_in_codes storefront_sign_in_failures storefront_visitors
+        transfer_puts
+    """,
+    "Bytes, or a cache made from other rows": """
+        ai_attachments ai_flow_blobs ai_hosted_plugin_files ai_session_blobs
+        ai_session_file_bytes ai_session_files ai_session_http_bodies ai_session_tool_images
+        ai_tab_images blob_refs camera_segments fleet_session_file_chunks
+        fleet_session_indexed_chunks fleet_shell_chunks library_copy_files model_previews
+        output_derived output_files piece_geometry store_blobs store_usage
+        storefront_item_prices storefront_job_parts storefront_renders
+        storefront_slice_price_variants storefront_slice_prices
+    """,
+    "A reading or a transcript line that arrives many times a minute: "
+    "its feature announces what it means": """
+        ai_audit ai_background_events ai_session_entries ai_session_events
+        filament_insert_weight_readings filament_sensor_readings fleet_session_owners
+        fleet_session_refs fleet_session_touches fleet_session_unsent fleet_unsent_counts
+        print_recording_layers printer_run_hours rack_nozzle_seen
+    """,
+    "Part of a row whose own event covers it": """
+        ai_activity_kinds ai_hosted_plugin_versions ai_session_order_costs
+        ai_session_resources filament_brand_names filament_category_names
+        filament_effect_names filament_material_names filament_subtype_names flow_grant_uses
+        order_item_parts output_bambuddy_slices output_bambuddy_uploads output_last_prints
+        print_recording_conditions print_recording_links rack_nozzle_pick_spools
+        rack_nozzle_picks rack_nozzle_prints receive_reads stock_unit_statuses
+        workflow_run_links workflow_run_proposals
+    """,
+}

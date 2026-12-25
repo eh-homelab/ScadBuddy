@@ -53,17 +53,23 @@ EVENT_KINDS: list[EventKindSpec] = [
         "When a print's recording ends",
         RecordingEndedFacts,
         _PRINTER,
+        area="Prints",
+        about="A print's camera recording got its end, whoever started the print.",
     ),
     EventKindSpec(
         "print.video.produced",
         "When a print's video is produced",
         VideoProducedFacts,
         _PRINTER,
+        area="Prints",
+        about="The video of a print was cut from its recording.",
     ),
     EventKindSpec(
         "print.timelapse.produced",
         "When a print's timelapse is made",
         TimelapseProducedFacts,
         _PRINTER,
+        area="Prints",
+        about="The timelapse of a print was made from its recording.",
     ),
 ]

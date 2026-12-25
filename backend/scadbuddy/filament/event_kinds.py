@@ -55,12 +55,16 @@ EVENT_KINDS: list[EventKindSpec] = [
         {"spool": "spool_id"},
         {"event_kind": _MATCHABLE_LEDGER_KINDS},
         frozenset({"event_kind"}),
+        area="Spools and filament",
+        about="A spool's history got an entry: made, loaded, moved, weighed, used or archived.",
     ),
     EventKindSpec(
         "spool_type.changed",
         "When a spool type changes",
         SpoolTypeChangedFacts,
         {"spool_type": "type_id"},
+        area="Spools and filament",
+        about="A spool type was made, or its cost, material, brand or colour changed.",
     ),
     EventKindSpec(
         "price_settings.changed",
@@ -68,5 +72,7 @@ EVENT_KINDS: list[EventKindSpec] = [
         PriceSettingsChangedFacts,
         {},
         {"name": PRICE_SETTING_NAMES},
+        area="Settings and sign-in",
+        about="A setting that the price book reads changed.",
     ),
 ]

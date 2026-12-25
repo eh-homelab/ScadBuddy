@@ -39,6 +39,7 @@ from psycopg import errors
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 from scadbuddy.core.events import EventBus, OrderChanged, OrderItemChanged, emit
+from scadbuddy.core.pg_events import mark_visitor
 from scadbuddy.core.secrets import Kek
 from scadbuddy.inventory.core_client import unavailable
 from scadbuddy.inventory.models import RecostedItem, RecostResult
@@ -1131,6 +1132,7 @@ class Lifecycle:
                 raise LifecycleError("order_submitted", f"order {order.label} is submitted")
             if not any(i.status != "cancelled" for i in self.store.items(order.id, conn=tx)):
                 raise LifecycleError("draft_empty", f"{order.label} has no item")
+            mark_visitor(tx)
             rules = self.rules()
             option_id = body.shipping_option_id
             if option_id is None and rules.shipping_options:

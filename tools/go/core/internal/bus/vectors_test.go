@@ -13,6 +13,7 @@ import (
 type Vectors struct {
 	Kinds      map[string][]map[string]any `json:"kinds"`
 	NotifyOnly []string                    `json:"notify_only"`
+	Library    []string                    `json:"library"`
 	Changes    []struct {
 		Name    string  `json:"name"`
 		Channel string  `json:"channel"`
