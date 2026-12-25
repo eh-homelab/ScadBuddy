@@ -191,7 +191,7 @@ export const printerSlotTools: Tool[] = [
     'load',
     'Load filament from an AMS slot',
     "Feed a slot's filament to the hotend. AMS 0-3, an AMS-HT or an external holder. Also 409 `tray_empty`, " +
-      '`already_loaded`, `extruder_unknown`.',
+      '`no_filament_set` (the slot holds a spool, but nobody set its filament: printer_slot_configure first), `already_loaded`, `extruder_unknown`.',
   ),
   slotCommand(
     'unload',

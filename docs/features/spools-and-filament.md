@@ -648,7 +648,7 @@ same LAN link (`backend/scadbuddy/api/printer_slots.py`), sent under an `Idempot
 above. Before it sends, ScadBuddy's own guard (`backend/scadbuddy/printers/ams_slots.py`
 `guard`) reads that report and refuses with a 409 and a `code`: `printer_offline` (no fresh
 report), `printer_busy` (a print is active), `ams_busy`, `no_slot`; load also refuses an empty
-slot (`tray_empty`) or the one already feeding (`already_loaded`), refresh refuses while
+slot (`tray_empty`), a spool with no filament set in the slot (`no_filament_set`) or the one already feeding (`already_loaded`), refresh refuses while
 filament is loaded (`filament_loaded`), and configure and reset refuse a unit that dries
 (`unit_drying`: its report's `dry_time` is above 0, and a drying unit fails the setting with
 no reason, #9245). The slot dialog locks the setting and the reset of a drying unit's slots
