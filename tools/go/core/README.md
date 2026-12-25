@@ -282,7 +282,12 @@ deletes the tray's row in one transaction.
 - Roll out the API before core, or with it. The API's `filament_resolve_unknown_tray` activity
   takes `reading_g` since #8760. An older activity refuses core's body with `net_weight_g: null`
   (a 500 with no message).
-- It answers 200 `{id, number, code, location_id}`, the spool the tray holds now (G6).
+- It answers 200 `{id, number, code, location_id, configure}`: the spool the tray holds now
+  (G6), and what the slot's configure came to (#11774). After the link is committed, the
+  activity sends the slot the spool's preset, material, colour, temperatures and K value over
+  ScadBuddy's LAN link (`printers/tray_configure.py`). `configure` is that module's
+  `TrayConfigure`, passed on as the activity gave it; an `outcome` of `skipped` has a `code`
+  and a `detail`, and the link stands.
 - Without `SCADBUDDY_TEMPORAL_ADDRESS` the list and dismiss serve, and a resolve answers 503
   `writes_not_configured`. Area `unknown-trays:read` does not serve the resolve.
 

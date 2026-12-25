@@ -36,7 +36,7 @@ describe('the unknown-tray resolve mock (#8489)', () => {
   it('answers the spool identity, then tray_changed for the same tray', async () => {
     const tray = seedUnknownTray()
     const resolved = await resolveUnknownTray(tray.id, { code: 'S-9', net_weight_g: 980, seen_at: tray.seen_at })
-    expect(Object.keys(resolved).sort()).toEqual(['code', 'id', 'location_id', 'number'])
+    expect(Object.keys(resolved).sort()).toEqual(['code', 'configure', 'id', 'location_id', 'number'])
     expect(resolved).toMatchObject({ id: spoolId(9), number: 9, code: 'S-9' })
     expect(await codeOf(resolveUnknownTray(tray.id, { code: 'S-9', net_weight_g: 980, seen_at: tray.seen_at }))).toEqual({ status: 409, code: 'tray_changed' })
   })
