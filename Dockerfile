@@ -863,7 +863,7 @@ CMD ["xvfb-run", "-a", "python", "-m", "pytest", "tests/profile_fetch/test_site.
 # start.sh declares one queue per label size from CUPS_QUEUES and runs cupsd in the
 # foreground, without root.
 # /var/lib/cups may be a volume (deploy/cups/README.md, "State").
-FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS cups
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS cups
 
 # hadolint ignore=DL3008
 RUN apt-get update \
