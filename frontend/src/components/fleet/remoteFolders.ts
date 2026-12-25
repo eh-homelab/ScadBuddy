@@ -17,6 +17,7 @@ const FAILED: Record<string, string> = {
   'no-tmux': 'tmux is not installed on this machine',
   'tmux-off': 'tmux is turned off on this machine (fleetd --no-tmux)',
   'tmux-failed': 'tmux refused to start it. fleetd tries again',
+  'name-taken': 'Another tmux session on this machine has the name that fleetd gives this server',
   'not-logged-in': 'Claude Code is not signed in on this machine. fleetd tries again',
   'state-not-written': 'fleetd could not save its state on this machine',
 }
