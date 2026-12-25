@@ -972,8 +972,9 @@ machine; else only the person whose token registered it, 403 `tmux-not-allowed`)
   one of the machine's known directories (each `cwd` and `worktree_root` of its session rows,
   newest first; 422 `unknown-dir`). `prompt` (#10866), Claude Code's first prompt, takes a send's
   rules (`SendTextProblem`, at most `sendTextMax` characters) and is kept as a send's text until
-  the claim. Core names the tmux session `fleet-<8 hex>`. Audit `fleet.tmux-spawn`, with the
-  prompt's length and SHA-256, never the prompt.
+  the claim. Core names the tmux session `fleet-<8 hex>` and, since migration
+  `20261225T1750Z_fleet_spawn_session_id.sql`, the new session (`copy_session_id`), which fleetd passes to Claude Code as
+  `--session-id`. Audit `fleet.tmux-spawn`, with the prompt's length and SHA-256, never the prompt.
 - `POST /api/v1/fleet/sessions/{session_id}/tmux-send {machine_id, text}` (class `person`): the
   session needs a live row on that machine with a `tmux_pane` (422 `not-in-tmux`; no row 404
   `unknown-session`). `SendTextProblem` refuses a blank text and every control character but a
@@ -1013,6 +1014,34 @@ machine; else only the person whose token registered it, 403 `tmux-not-allowed`)
   the machines the person may command (their token registered it, or `fleet_tmux_any_person`
   is on), `terminal`, whether `fleet_tmux_terminal` is on, `shell`, whether `fleet_tmux_shell` is on and the caller is a person signed in themselves, the newest commands but captures, with no text, and the last week's Remote Control
   results.
+
+#### The assistant's start
+
+The agent service passes no `person` route, so the assistant's tools `fleet_machines`,
+`fleet_session_start` and `fleet_session_start_get` (#9454) have routes of their own
+(`internal/fleet/assistant_start.go`, class `crud.agent`, area `fleet-logins`). They answer only while
+`person_routes_also_allow` names `delegated` (403 `assistant-not-allowed`, whose detail names the setting);
+a read of a start already asked for needs no setting.
+
+- `GET /fleet/machines`: `{spawn, machines: [{machine_id, hostname, os, last_seen, live, dirs}]}`. `live` is a
+  report within `machineOnlineFor`.
+- `POST /fleet/session-starts {machine_id, dir, prompt?, asked_by}`: queues nothing. It needs `fleet_tmux_spawn`
+  on, a live machine (409 `machine-offline`) and a known directory, and makes a pending action in
+  `ai_approvals` that shows the hostname, the directory and the whole prompt. A prompt
+  with a character the page would not show, or that reorders the text (`unseen`), is a 422. At most `startsWaitingMax` wait
+  (409 `too-many-starts`), each for `startTTL`.
+- `POST /fleet/session-starts/{id}/confirm`, with the same body: once a person approved it in the UI, it queues
+  the spawn, whose command id is the start's, so a confirm sent again answers the same command. The
+  spawn acts for the person who approved it: `mayCommand` checks them as on the Fleet page. An approval by
+  another agent is 403 `approval-not-a-person`. One from a browser that is not signed in acts as
+  `person_routes_anonymous_as` while `anonymous` is allowed, else 403 `approver-signed-out`. A refusal
+  leaves the approval usable while it lasts.
+- `GET /fleet/session-starts/{id}?asked_by_kind=&asked_by_id=`: the asker's own start: the approval's state, then
+  the command's, and `session_id` once the machine reported the session.
+
+The approval's summary holds the prompt only while a person can approve it or the asker confirm it: the confirm
+takes it out, and `clearStartPrompts` (the text expiry activity) takes it out of the others. The audit row of the decision
+(`approvals` `auditSummary`) and the spawn's hold its length and SHA-256 only.
 
 A machine holds at most `commandsWaitingMax` pending commands (409 `too-many-commands`). A
 command's state reads `expired` when it waited `commandMaxAge` (5 minutes) unclaimed, and
@@ -1250,7 +1279,7 @@ Uploads are off by default. The setting `fleet_session_files_upload` (Settings �
 "Upload fleet session files"; a `settings` row the API writes) turns them on. Core reads the row on
 every `…/files/uploads` and `…/files/commits` and refuses both with 409 `uploads-off` while it is
 not JSON `true`, so turning it off stops uploads at once, with no restart. fleetd reads
-`session_files_upload` at start from `GET /api/v1/internal/crud/fleet-rotator/settings` (the same
+`session_files_upload` at start, and every minute while uploads are off, from `GET /api/v1/internal/crud/fleet-rotator/settings` (the same
 caller and token; read only), which answers `{session_files_upload: bool, capture_logins: bool}`
 and nothing else. `capture_logins` is the setting `fleet_capture_logins` (#9063, area
 `fleet-logins` above), read the same way. A `transcripts` token and the agent get 403 there; a
@@ -1303,6 +1332,19 @@ too (`fleetd archive` and `fleetd unarchive`, #11410):
 Both routes refuse to archive a session that still runs on the machine (409 `session-live`), and
 the session's next live row clears the mark. The mark is ScadBuddy's alone: it does not archive the
 session on claude.ai.
+
+The transcripts are indexed for keyword search (#8632, `internal/fleet/search.go`): the workflow
+`FleetTranscriptIndex`, which a Temporal Schedule starts each minute on the `fleet` queue, reads each
+chunk of the transcripts' current generations once, the newest first, and keeps its texts in
+`fleet_transcript_texts`: messages whole up to 32 KiB, and the start and the end of a tool call's input
+and of a tool's result, 8 KiB together. Texts are redacted (`internal/credshape`) before they are kept.
+`fleet_transcript_text_chunks` records what is indexed; a chunk that could not be read is tried again
+after an hour. Both tables are derived: delete their rows and the index is built again. A deleted or
+rewritten transcript is found no more at once, and the next run deletes its texts. So does
+the run after a sweep that deleted some of a session's blobs and stopped (`deleteSession`): a chunk whose blob
+is gone is neither indexed nor waited for. On 151 MB of
+transcripts from one machine the table and its indexes took 33 MB before joined words (`files.go`) were
+indexed too, which added 30% (measured 2026-12-25, Postgres 18).
 
 Archiving also asks the machine for the session's unsent files (#11410, `internal/fleet/archive_push.go`):
 it writes a row of `fleet_archive_pushes` in place of the session's earlier one. A refresh writes the
@@ -1423,6 +1465,8 @@ The same readers (class `fleet.transcripts`) read a session as the Fleet session
 
 | Route | Answer |
 |---|---|
+| `GET /api/v1/fleet/transcripts/search?q=&session_id=&machine_id=&kind=&since=&until=&after=&limit=` | `{matches: [{session_id, name, hostname, cwd, path, uuid, cursor, at, kind, tool, snippet}], next, waiting_chunks, failed_chunks}` (#8632): the texts of every session the caller may read that hold each term of `q` (at most 200 bytes and 10 terms; `"a phrase"` is one term) as typed, in any letter case, from a word's start, the newest first, at most `limit` (20, at most 100). `kind` is `person`, `assistant`, `tool_call` or `tool_result`. `next` is the `after` of the next page. `cursor` is the events route's, so `before=<cursor>` reads the match in its place. `waiting_chunks` counts the chunks not read yet, and `failed_chunks` those that could not be read or kept, which are tried again after an hour. A search past 10 s is 422 `search-too-broad`; before the migration it is 503 `not-migrated`. The agent's credential serves many principals, so its search names the one that asks in `on_behalf_of` and covers only the persons who let that principal (403 `not_granted` when none did), whatever `fleet_transcript_grants` says |
+| `GET` and `PUT /api/v1/fleet/search-readers` (class `person`) | `{readers}`, the assistant principals (`user:<issuer>#<sub>`, `token:<id>`, `oidc:<issuer>#<sub>`) the person lets search their sessions, never one shared by callers who are not signed in (422); `PUT {reader, allowed}` adds one, or takes it back with `allowed: false` |
 | `GET /api/v1/fleet/sessions/{session_id}/events?path=&after=&before=&limit=` | `{session_id, path, generation, events, next, more, restarted, uploaded_bytes}`: a page of the transcript's events after the cursor `after` (none: from the start), at most `limit` (100, at most 500; a page ends on a line, so it may hold a few more, and stops after 16 MiB of transcript). `path` is `transcript.jsonl` (the default) or a subagent's `subagents/agent-<id>.jsonl`. A cursor is `<generation>:<byte offset after a line>`, so a cursor stays good as chunks come; a cursor of another generation starts over at 0 with `restarted`, one past the end is 416 `offset-past-end`. With `before` (a cursor, or `end`) and no `after`, the page is the last `limit` events that end there, oldest first, and holds `prev`, the `before` of the page before it, and `earlier`, whether older events are left (#11673); a cursor of another generation, or past the end, reads from the end |
 | `GET /api/v1/fleet/sessions/{session_id}/touches` | `{session_id, touches: [{path, tool, count, first_at, last_at}], more, refs: [{repo, number, count, first_at, last_at}], hosts: [{machine_id, hostname, cwd, worktree_root, git_remote, git_branch, git_head, config_dir, tmux_pane, kind, entrypoint, status, credential_id, credential, live, archived_at, first_seen, last_seen, rotations: [{id, rotated_at, reason, from_credential, to_credential, verified_at, check, remote_control}], rotations_more}], pending_chunks}`: the latest touches first (at most 2000, `more` past that), the `owner/repo#N` the session named, and where it ran. A login (`credential`, `from_credential`, `to_credential`) is a fleet credential's `{id, name, kind, last4}`, null for an agent-only or removed one. `rotations` are the host's config dir's on its machine, the latest first (at most 20, `rotations_more` past that); `check` is this session's `{session_id, result, at}` of the rotation's continue check, and `remote_control` its `{session_id, result, at}` of fleetd's `/remote-control`; each is null when the rotation names none for the session |
 | `GET /api/v1/fleet/sessions/{session_id}/touches/edits?file=` | `{session_id, file, edits: [{path, tool, old, new, truncated, at, source, cursor, tool_use_id}], complete}`: the changes the Edit, MultiEdit, Write and NotebookEdit calls asked for of `file`, oldest first, from their input (a Write's `old` is empty), read from the transcripts that edited it. At most 200 changes and 64 MiB of transcript; `complete` is false when it stopped early |
@@ -1536,7 +1580,8 @@ routes `fleet_logins` `FleetLoginRoutes`, `fleet_forget` `ForgetMachineRoutes`, 
 `delegated` (a delegated session: the browser the assistant drives for its person),
 `write_token` (a person's access token of scope `write`) and `anonymous` (#9453: a caller with
 no credential). Every other `person` route, Python's among them, ignores the setting.
-No value lets a service, or a `read`, `fleet` or `transcripts` token through.
+No value lets a service, or a `read`, `fleet` or `transcripts` token through. `delegated` also opens
+"The assistant's start", which a person approves each time.
 
 An anonymous caller passes only as the principal the stored setting `person_routes_anonymous_as`
 names (a JSON string). No client writes it: Python's settings route (`api/settings.py`

@@ -135,7 +135,8 @@ export function UnknownSpoolDialog({
   return (
     <Dialog open={open} onOpenChange={(next) => !busy && onOpenChange(next)}>
       <DialogContent className="max-h-[92dvh] overflow-y-auto pb-0 sm:max-w-xl lg:max-w-4xl xl:max-w-6xl">
-        <UnknownSpoolForm tray={tray} gone={gone} busy={busy} setBusy={setBusy} onOpenChange={onOpenChange} onResolved={onResolved} nfc={nfc} named={named} offered={offered} />
+        {/* The dialog's own link or dismiss takes the tray off the list before it answers. */}
+        <UnknownSpoolForm tray={tray} gone={gone && !busy} busy={busy} setBusy={setBusy} onOpenChange={onOpenChange} onResolved={onResolved} nfc={nfc} named={named} offered={offered} />
       </DialogContent>
     </Dialog>
   )

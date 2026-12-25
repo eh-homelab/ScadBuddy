@@ -506,7 +506,7 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             "On, each machine's fleet service uploads its Claude Code sessions' transcripts"
             " and files to the blob store. They are stored in plain text and may hold secrets"
             " from tool output. Off, the API refuses every upload at once. The fleet service"
-            " reads this when it starts.",
+            " sees that this was turned on within about a minute.",
         ),
         "fleet_uploads_max_age_days": SettingDoc(
             "Keep fleet session uploads for (days)",
@@ -591,7 +591,9 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             " forgetting or rescanning a fleet machine, archiving a fleet session, transcript"
             " grants, and starting or typing into a fleet machine's tmux sessions, which runs"
             " code on that machine. Check `delegated` to let the browser the assistant drives for"
-            " a person do them too, and `write_token` to let a person's write access token do"
+            " a person do them too. It also lets the assistant ask for a new session on a fleet"
+            " machine, which starts only once a person approves it, and acts as that person."
+            " Check `write_token` to let a person's write access token do"
             " them. Each acts as its person, and the fleet's audit rows name which one acted."
             " Check `anonymous` to let a browser that is not signed in do them, and also read"
             " the fleet's session transcripts and files and use the Fleet page, as you: the"

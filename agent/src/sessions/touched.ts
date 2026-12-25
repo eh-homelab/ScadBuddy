@@ -875,6 +875,8 @@ export const TOUCHES_NOTHING: ReadonlySet<string> = new Set([
   // #8244: a device call is no recorded resource kind.
   'device_call',
   'device_call_confirm',
+  // #9454: a start of a session on a fleet machine is no recorded resource kind.
+  'fleet_session_start',
   // #9006 K3: the purchasing tools for every item (suppliers, offers, price points, invoices,
   // the shopping list) are no recorded resource kind either; what a confirm or an amend makes
   // is in each lot's, unit's and spool's own record, and a line link's consumer rows in the

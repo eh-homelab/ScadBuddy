@@ -571,3 +571,38 @@ func TestAnOlderCoresListServesEverySession(t *testing.T) {
 		t.Fatalf("reads %q, stale %v, %d states", core.reads, u.stale, len(u.states))
 	}
 }
+
+// An asked session with only files that core refuses left goes on as one not asked for (#11437): behind
+// the backfill's limits, and not at all once core's retention swept it.
+func TestAPushWithOnlyRefusedFilesLosesItsPlace(t *testing.T) {
+	core, u, at, _ := newPushCore(t)
+	core.pushes = []registry.Push{{ID: 3, SessionID: sessionB}}
+	core.refuse = map[string]bool{"uploads/bad.txt": true}
+	dir := t.TempDir()
+	bad := of(file(t, dir, "uploads/bad.txt", "bad", false, time.Hour), sessionB)
+	good := of(file(t, dir, "uploads/good.txt", "good", false, time.Hour), sessionB)
+	pass(t, u, bad, good)
+	*at = at.Add(time.Second)
+	u.fullAt = *at
+	pass(t, u, bad, good)
+	if core.last() != (answered{3, 2, 1}) || len(u.asked) != 1 {
+		t.Fatalf("answers %v, asked %v", core.answers, u.asked)
+	}
+	if u.first(bad) || u.rank(bad) != 4 {
+		t.Fatal("the refused file still goes ahead of the backfill")
+	}
+	begins := core.begins
+	u.swept = map[string]bool{sessionB: true}
+	*at = at.Add(refusedWait)
+	pass(t, u, bad, good)
+	if core.begins != begins {
+		t.Fatalf("begins %v for a swept session", core.begun)
+	}
+	// A file that can go up gives the session its place back.
+	u.swept = nil
+	more := of(file(t, dir, "uploads/more.txt", "more", false, time.Hour), sessionB)
+	u.answerAsked(context.Background(), []discover.File{bad, good, more})
+	if !u.first(more) {
+		t.Fatal("a new file of the asked session waits for the backfill")
+	}
+}

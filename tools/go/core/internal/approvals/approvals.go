@@ -8,6 +8,7 @@ import (
 	"errors"
 	"math"
 	"net/http"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -28,6 +29,22 @@ const (
 	triedMax    = 5000
 	evictMax    = 1000
 )
+
+// FleetStartTool is the tool of the assistant's start of a fleet session (fleet AssistantStartRoutes,
+// #9454), and FleetStartPrompt what its summary holds between what it starts and the prompt.
+const (
+	FleetStartTool   = "fleet_session_start"
+	FleetStartPrompt = "\n\nPrompt:\n"
+)
+
+// auditSummary is a row's summary as its audit row keeps it: with no fleet start's prompt, whose
+// length and SHA-256 the text before it names.
+func auditSummary(tool, summary string) string {
+	if tool == FleetStartTool {
+		summary, _, _ = strings.Cut(summary, FleetStartPrompt)
+	}
+	return audit.Cap(summary, 1000)
+}
 
 var decisions = []string{"approved", "denied", "expired", "cancelled"}
 
@@ -535,7 +552,7 @@ func (a *Approvals) settle(r *http.Request, _ crud.Params) (any, error) {
 			ActorLabel: audit.Cap(str(actor, "label"), 200), Outcome: result, ClientIP: ip,
 			SessionID: settled.SessionID, TurnID: settled.TurnID,
 			ToolUseID: &settled.ToolUseID, Tier: &settled.Tier, InputHash: &settled.InputHash,
-			InputSummary: audit.Ptr(audit.Cap(settled.InputSummary, 1000)),
+			InputSummary: audit.Ptr(auditSummary(settled.Tool, settled.InputSummary)),
 			ApprovalID:   &settled.ID, Detail: audit.Ptr(audit.Cap(detail, 500)),
 			StartedAt: settled.CreatedAt.Time, FinishedAt: settled.DecidedAt.Time,
 		})

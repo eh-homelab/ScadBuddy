@@ -219,7 +219,7 @@ SILENT: dict[str, str] = {
         filament_bb_ignored filament_bb_links filament_bb_push_errors filament_bb_sync_state
         filament_bb_tag_pending filament_pull_actors filament_system_preset_offers
         fleet_agents fleet_archive_pushes fleet_continue_limits fleet_deliveries
-        fleet_login_uses fleet_swept_sessions
+        fleet_login_uses fleet_search_readers fleet_swept_sessions
         fleet_terminal_controls fleet_transcript_grants flows_repo_head folderless_projects
         label_prints_accepted lan_print_archives library_install_slots library_leases
         library_pin_holds models_repo_head order_attempt_media_not_offered
@@ -237,7 +237,8 @@ SILENT: dict[str, str] = {
         ai_attachments ai_flow_blobs ai_hosted_plugin_files ai_session_blobs
         ai_session_file_bytes ai_session_files ai_session_http_bodies ai_session_tool_images
         ai_tab_images blob_refs camera_segments camera_stills fleet_session_file_chunks
-        fleet_session_indexed_chunks fleet_shell_chunks library_copy_files model_previews
+        fleet_session_indexed_chunks fleet_shell_chunks fleet_transcript_text_chunks
+        fleet_transcript_texts library_copy_files model_previews
         output_derived output_files piece_geometry print_links store_blobs store_usage
         storefront_item_prices storefront_job_parts storefront_renders
         storefront_slice_price_variants storefront_slice_prices

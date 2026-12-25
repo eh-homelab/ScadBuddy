@@ -41,6 +41,9 @@ type push struct {
 	// answered is whether files and unsent are what core was last told.
 	answered      bool
 	files, unsent int
+	// settled is whether every file core was told is unsent is one that is not sent as it is (count's
+	// held). Such a push stays open for good, so its session's files go as if it were not asked for.
+	settled bool
 }
 
 // first is whether f goes ahead of the backfill and past its limits: a live session's file, one
@@ -49,14 +52,13 @@ func (u *Uploader) first(f discover.File) bool {
 	return f.Live || u.askedFor(f) || f.ModTime.After(u.recent)
 }
 
+// askedFor is whether core asks for f's session and a file of it may still go up.
 func (u *Uploader) askedFor(f discover.File) bool {
 	if len(u.asked) == 0 {
 		return false
 	}
-	if _, ok := u.asked[f.SessionID]; ok {
-		return true
-	}
-	return slices.ContainsFunc(f.Sessions, func(id string) bool { _, ok := u.asked[id]; return ok })
+	of := func(id string) bool { p := u.asked[id]; return p != nil && !p.settled }
+	return of(f.SessionID) || slices.ContainsFunc(f.Sessions, of)
 }
 
 // ready is whether f goes ahead of the live files: it is of a session that core asks for and that
@@ -222,17 +224,25 @@ func (u *Uploader) readAsked(ctx context.Context) bool {
 }
 
 // forget drops what the uploader keeps of the files whose keys are of these, so that each is read
-// and compared with core's state again.
-func (u *Uploader) forget(of func(key string) bool) {
+// and compared with core's state again. It answers the sessions of the states it dropped.
+func (u *Uploader) forget(of func(key string) bool) map[string]bool {
+	dropped := map[string]bool{}
 	for k := range u.done {
 		if of(k) {
 			delete(u.done, k)
 			u.dirty = true
 		}
 	}
-	maps.DeleteFunc(u.states, func(k string, _ coreState) bool { return of(k) })
+	maps.DeleteFunc(u.states, func(k string, _ coreState) bool {
+		if of(k) {
+			dropped[sessionOf(k)] = true
+			return true
+		}
+		return false
+	})
 	maps.DeleteFunc(u.refused, func(k string, _ time.Time) bool { return of(k) })
 	maps.DeleteFunc(u.refusedLive, func(k string, _ stamp) bool { return of(k) })
+	return dropped
 }
 
 // answerAsked tells core, for each asked session, how many files it has here and how many of
@@ -253,6 +263,7 @@ func (u *Uploader) answerAsked(ctx context.Context, files []discover.File) bool 
 			continue
 		}
 		c := counts[id]
+		p.settled = c.unsent > 0 && c.unsent == c.held
 		if p.answered && p.files == c.files && p.unsent == c.unsent {
 			continue
 		}

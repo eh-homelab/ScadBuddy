@@ -37,8 +37,8 @@ slot_id: k}`` in ``ams_mapping2``. Bambu Studio sends both (``get_ams_mapping_re
 ``src/slic3r/GUI/SelectMachine.cpp`` at ``v02.09.02.65``; the tray from ``GetTrayId``,
 ``DevFilaSystem.cpp``), and so does Bambuddy v1.4.0 to an H3C (``bambu_mqtt.py`` at
 ``a3b38bce``, the ``ams_mapping2.append`` of a ``rack_slot``). The slot is also the hotend it
-prints from (`rack/direct.py`). Not measured on the H3C yet: no print has been started on it
-from here.
+prints from (`rack/direct.py`). The first print from here on
+an H3C has not been read back yet.
 
 Not yet measured on a printer: the plan's Task 7 Step 1 (one two-filament plate sent
 from Bambu Studio over LAN, its ``project_file`` captured) happens in Task 8's session
