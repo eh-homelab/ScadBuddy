@@ -62,6 +62,27 @@ describe('FlowTriggers', () => {
     expect(within(render_).getByText(/outward calls wait for you/)).toBeInTheDocument()
   })
 
+  // #11741: the event library links here with the event to start on.
+  it.each([
+    ['print.finished', true, 'An archived or deleted flow takes no new trigger.'],
+    ['not.a.kind', false, 'No flow can start on "not.a.kind".'],
+  ])('says why a link with ?on=%s opens no new trigger', async (kind, disabled, said) => {
+    renderPage(<FlowTriggers name="swap" definitionId="def-swap" schema={null} disabled={disabled} />, {
+      route: `/?on=${kind}`,
+    })
+    expect(await screen.findByText(said)).toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('opens a new trigger on the event of a link', async () => {
+    renderPage(<FlowTriggers name="swap" definitionId="def-swap" schema={null} disabled={false} />, {
+      route: '/?on=print.finished',
+    })
+    const dialog = await screen.findByRole('dialog', { name: 'New trigger' })
+    expect(within(dialog).getByRole('combobox', { name: 'Event' })).toHaveTextContent('A print finishes')
+    expect(screen.queryByText(/No flow can start on/)).not.toBeInTheDocument()
+  })
+
   // #8221: a standing grant has no chain above it, so out of force means expired, and
   // one whose expiry has passed still says Expired (#8188 changed grantStatus, #8220 made
   // `expired` the server's).
