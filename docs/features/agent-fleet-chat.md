@@ -74,6 +74,20 @@ no session does not count). It calls core's
 and answers at once with how many sessions it tells (#9633; `tools/go/core/README.md`, area `fleet`). The
 Fleet page (`frontend/src/pages/FleetPage.tsx`, #7994) sends core's `POST /api/v1/fleet/continue` after a confirmation; core does not forward a person's `POST /fleet/api/continue` to the fleet server. After a rotation, fleetd's continue goes through core (#7990, `tools/go/core/README.md` "Area `fleet-logins`").
 
+### Starting a session on a machine
+
+While `fleet_tmux_spawn` is on, a person starts Claude Code on a machine from the Fleet page
+([#9454](https://github.com/eh-homelab/ScadBuddy/issues/9454)): "New session" beside the Machines heading asks
+which machine (those that reported lately), which of its known folders, and an optional first prompt;
+the same button on a machine's row starts one there (`components/fleet/TmuxControls.tsx` `NewSessionControl`).
+Its status shows under the button, with fleetd's reason when it fails, and links to the session's page once the
+machine reported the session.
+
+The assistant and a ScadBuddy MCP client do the same with `fleet_machines` and `fleet_session_start`. A person
+approves each start in the UI, where the pending action shows the machine, the folder and the whole prompt.
+The setting `person_routes_also_allow` must name `delegated`, and the person who approves must be one who may start a
+session there from the page (`tools/go/core/README.md`, "The assistant's start").
+
 ### The Fleet page's session list
 
 The list (`frontend/src/pages/FleetPage.tsx`, `components/fleet/SessionRow.tsx`; the rules are

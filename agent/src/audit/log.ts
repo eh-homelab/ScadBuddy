@@ -2,6 +2,7 @@ import { inputHash, summariseInput } from '../approvals/service.js'
 import type { RiskTier } from '../harness/permissions.js'
 import { RECORD_WAIT_MS, waitAtMost } from '../db/bounded.js'
 import { redact } from '../secrets.js'
+import { withoutFleetPrompt } from '../tools/fleetSessions.js'
 import type { AuditRoutes } from './crudAudit.js'
 
 // The audit log of AI actions (#258; spec §8.3 "the audit log records the
@@ -238,9 +239,9 @@ export class AuditLog implements AuditRepo {
     return inputHash(this.deps.hashKey(), tool, input)
   }
 
-  /** The scrubbed, capped input as it is stored. */
+  /** The scrubbed, capped input as it is stored, with no fleet start's prompt. */
   summarise(tool: string, input: Record<string, unknown>, secrets: readonly string[] = []): string {
-    return cap(summariseInput(tool, input, secrets), SUMMARY_MAX)
+    return cap(summariseInput(tool, withoutFleetPrompt(tool, input), secrets), SUMMARY_MAX)
   }
 
   /** Writes the row, waiting for it at most `waitMs` (#1076); never throws. */

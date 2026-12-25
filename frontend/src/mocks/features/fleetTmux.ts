@@ -386,6 +386,7 @@ export const handlers = [
         dir,
         tmux_session: `fleet-${(seq + 1).toString(16).padStart(8, '0')}`,
         text_length: typeof prompt === 'string' ? [...prompt].length : null,
+        copy_session_id: `5bab0000-0000-4000-8000-${String(seq + 1).padStart(12, '0')}`,
       }),
     )
   }),
