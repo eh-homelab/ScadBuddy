@@ -334,4 +334,16 @@ describe('the push service worker and a spool that waits (#11632)', () => {
     await sw.run('push', push({ request_id: 'run-grant:g1', session_id: null, reason: 'grant' }))
     expect(sw.shown.map((n) => n.closed)).toEqual([true, false, true, false])
   })
+
+  it("an offer's push closes its spool's own dry box question, which still waits", async () => {
+    const { sw } = shop({ offers: [offered], homes: [{ id: 's88' }, { id: 's2' }] })
+    await sw.run('push', push({ request_id: 'home-return:s88', session_id: null, reason: 'home_return' }))
+    await sw.run('push', push({ request_id: 'home-return:s2', session_id: null, reason: 'home_return' }))
+    await sw.run('push', push(offer))
+    expect(sw.shown.map((n) => [n.tag, n.closed])).toEqual([
+      ['home-return:s88', true],
+      ['home-return:s2', false],
+      ['spool-offer:o1', false],
+    ])
+  })
 })

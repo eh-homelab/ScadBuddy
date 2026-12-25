@@ -190,8 +190,11 @@ const SPOOL_LISTS = [
     return answer?.ok && Array.isArray(answer.body?.trays) ? answer.body.trays.map((tray) => tray.id) : undefined
   }],
   ['home-return:', async () => {
-    const answer = await call(`${FILAMENT}/spools?awaiting_home=true`)
-    return answer?.ok && Array.isArray(answer.body) ? answer.body.map((spool) => spool.id) : undefined
+    // An offered spool asks nothing else (src/lib/needsYou.ts `needsYouItems`).
+    const [answer, offers] = await Promise.all([call(`${FILAMENT}/spools?awaiting_home=true`), spoolOffers()])
+    if (!answer?.ok || !Array.isArray(answer.body) || !offers) return undefined
+    const offered = new Set(offers.map((offer) => offer.spool.id))
+    return answer.body.map((spool) => spool.id).filter((id) => !offered.has(id))
   }],
 ]
 

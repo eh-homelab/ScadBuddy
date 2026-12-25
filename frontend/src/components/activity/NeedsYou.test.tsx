@@ -13,7 +13,9 @@ import { NeedsYouHarness } from '../../test/needsYou'
 import { renderPage } from '../../test/utils'
 import { listUnknownTrays } from '../../api/unknownTrays'
 import { seedUnknownTray } from '../../mocks/features/filament/unknownTrays'
-import { setMockAwaitedTrays } from '../../mocks/features/filament'
+import { seedHomeReturn, setMockAwaitedTrays } from '../../mocks/features/filament'
+import { seedBoxOffer } from '../../mocks/features/filament/spoolOffers'
+import { spoolId } from '../../mocks/features/filament/seed'
 import { NeedsYouRow, NeedsYouSection } from './NeedsYou'
 import type { WaitingEntry } from '../../agent/attention'
 import { announceNeedsYou, emitRealtime } from '../../mocks/realtime'
@@ -99,6 +101,19 @@ describe('NeedsYouSection (#6399)', () => {
     announceNeedsYou('unknown_trays')
     await waitFor(() => expect(item('Unknown spool')).toBeInTheDocument())
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['a dry box that waits', 'Which spool goes into Dry box 2?', () => (seedHomeReturn(), `home-return:${spoolId(11)}`)],
+    ['a spool offered for a box', 'Which spool goes into Dry box 9?', () => (seedHomeReturn({ empty: true }), `spool-offer:${seedBoxOffer(11, 7).id}`)],
+  ])('opens the window of %s (#11632)', async (_, name, seed) => {
+    renderPage(
+      <NeedsYouHarness>
+        <NeedsYouSection />
+      </NeedsYouHarness>,
+      { route: reviewPath(seed()) },
+    )
+    expect(await screen.findByRole('dialog', { name })).toBeInTheDocument()
   })
 
   // #8841 — the tray chosen for a print lost its planned colour: no SB spool is named.
