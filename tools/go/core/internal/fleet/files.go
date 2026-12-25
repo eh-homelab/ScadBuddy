@@ -611,6 +611,7 @@ func (f *Files) commit(r *http.Request, p crud.Params) (any, error) {
 		return f.commitFile(ctx, g, upload)
 	}
 	// Refuse what would not be recorded before the bytes are stored.
+	recorded := false
 	err = pgx.BeginFunc(ctx, f.Pool, func(tx pgx.Tx) error {
 		s, err := g.file(ctx, tx, transcriptMediaType)
 		if err != nil {
@@ -620,6 +621,7 @@ func (f *Files) commit(r *http.Request, p crud.Params) (any, error) {
 			return wrongKind()
 		}
 		if c, err := chunkAt(ctx, tx, s.ID, generation, offset); err != nil || c != nil {
+			recorded = c != nil
 			return err
 		}
 		return next(s, generation, offset)
@@ -630,6 +632,9 @@ func (f *Files) commit(r *http.Request, p crud.Params) (any, error) {
 	name := ChunkName(g.session, g.path, generation, offset)
 	committed, err := f.Blobs.CommitNamed(ctx, g.uploader(), blobstore.FleetKinds, upload, name, false)
 	if blobstore.Reason(err) == blobstore.ObjectMismatch {
+		if recorded {
+			return nil, chunkDiffers()
+		}
 		return f.replaceLost(ctx, g, generation, offset, upload, name)
 	}
 	if err != nil {
@@ -711,6 +716,8 @@ func (f *Files) replaceLost(ctx context.Context, g target, generation, offset in
 		if err := next(s, generation, offset); err != nil {
 			return err
 		}
+		// Another file's row can name this key only by a fault, and replacing the object would then
+		// change that file's bytes.
 		var named bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM fleet_session_file_chunks WHERE blob_key = $1)`,
 			name).Scan(&named); err != nil {
@@ -733,14 +740,15 @@ func (f *Files) replaceLost(ctx context.Context, g target, generation, offset in
 	return out, nil
 }
 
-// fileInsertLockTimeout bounds each lock wait a file's commit can still have: the insert of
+// fileInsertLockTimeout bounds each lock wait that a commit in holdingRow can still have: the insert of
 // its row when the row is gone (its begin made it) and another transaction inserts the same
 // row, and the FOR KEY SHARE reads of its machine (owns) and of its session's owner. The row
 // itself is taken FOR UPDATE NOWAIT, so a commit never waits for another commit of the same
 // file. Any of these waits past it is a 409 file-busy.
 const fileInsertLockTimeout = "1s"
 
-// FileCommitSlots caps the file commits that run at once in this process. A commit holds a
+// FileCommitSlots caps the commits in holdingRow that run at once in this process: a file's, and a
+// transcript chunk's that replaces a lost commit's object (replaceLost). A commit holds a
 // pool connection and the file's row lock while the store writes the object, and the store's
 // record takes a second connection from the same pool (poolMax in main.go). One slot keeps
 // file commits to two connections, so a burst of commits, to one path or to many, never
@@ -754,7 +762,7 @@ var FileCommitSlots = make(chan struct{}, 1)
 // var so that a test can make it short; a test sets it before its server starts.
 var FileCommitWait = 5 * time.Second
 
-// fileBusy is the 409 of a file's commit that another transaction kept waiting: a commit of
+// fileBusy is the 409 of a commit in holdingRow that another transaction kept waiting: a commit of
 // the same file (its row), any file's commit on this server (the slot), or another write past
 // fileInsertLockTimeout (its machine, its session's owner or its new row). The upload stays
 // good to commit again.
