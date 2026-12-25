@@ -231,7 +231,7 @@ def _overhangs(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDia
     bucket = next(
         (row for row in geometry.overhangs if row.min_angle_deg == _OVERHANG_BUCKET), None
     )
-    if bucket is None or bucket.faces == 0 or context.request.supports_asked():
+    if bucket is None or bucket.faces == 0 or context.supports_asked():
         return []
     fix = _support_fix()
     return [
@@ -245,8 +245,9 @@ def _overhangs(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDia
                 "Bambu's process presets generate support below a 30\u00b0 slope and leave "
                 "supports off. The area is an upper bound: the geometry analysis cannot "
                 "tell a bridge between two pillars from an unsupported ceiling. This "
-                "check reads the print's own supports choice and process settings, not "
-                "the resolved process preset or the template's print settings."
+                "check reads the print's own supports choice and process settings, and a "
+                "library file's own settings, not the resolved process preset or the "
+                "template's print settings."
             ),
             location=DiagnosticLocation(kind="mesh", bbox=bucket.bbox),
             evidence=[
@@ -522,7 +523,7 @@ def _skipped_why(geometry: GeometryAnalysis, warnings: Sequence[str]) -> str | N
 def _floating(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDiagnostic]:
     geometry = context.geometry
     assert geometry is not None
-    if context.request.supports_asked():
+    if context.supports_asked():
         return []
     why = _skipped_why(geometry, context.output.warnings if context.output else [])
     if why is not None:

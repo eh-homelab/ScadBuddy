@@ -188,6 +188,28 @@ def test_supports_the_print_turns_on_end_the_overhang_finding(
     assert bool(found) is fires
 
 
+@pytest.mark.parametrize(
+    ("request_", "file", "fires"),
+    [
+        (AnalysisRequest(), "1", False),
+        (AnalysisRequest(file_settings=True), "1", False),
+        (AnalysisRequest(), "0", True),
+        (AnalysisRequest(file_settings=False), "1", True),
+        # The print's own choice wins over the file's.
+        (AnalysisRequest(supports=SupportsChoice(enabled=False)), "1", True),
+        (AnalysisRequest(process_overrides={"enable_support": "0"}), "1", True),
+        (AnalysisRequest(supports=SupportsChoice(enabled=True)), "0", False),
+    ],
+)
+def test_supports_a_library_files_author_turned_on_end_the_support_findings(
+    request_: AnalysisRequest, file: str, fires: bool
+) -> None:
+    """#11654: the print takes them with "Use the file's settings" on, the default."""
+    stated: dict[str, Any] = {"request": request_, "file_process": {"enable_support": file}}
+    assert bool(_run(OVERHANGS, geometry=geometry_of(tee()), **stated)) is fires
+    assert bool(_run(FLOATING_STARTS, geometry=_floating_geometry(), **stated)) is fires
+
+
 def test_a_cube_has_no_overhang() -> None:
     assert _run(OVERHANGS, geometry=geometry_of(cube())) == []
 

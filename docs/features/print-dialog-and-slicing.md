@@ -146,6 +146,9 @@ the tower, the sequence and the print's own `process_overrides`. The filament on
 under a filament profile's and the print's `filament_settings`. What the file sets on
 single objects and parts is in its `model_settings.config`, which the laid-out copy keeps,
 as it keeps the file's layer heights and its per-layer G-code (a pause, a colour change).
+The analyzers read one of them: supports the author turned on end the findings that say
+supports are off (`AnalysisContext.supports_asked`, `AnalysisRequest.file_settings`).
+
 The check answers all of it (`PrintCheck.file_settings`), with each setting left out and
 why. The dialog lists it under the switch (`components/print/FileSettingsSwitch.tsx`), and
 Advanced marks each setting "changed in the file" in "Any setting, by key", "Filament

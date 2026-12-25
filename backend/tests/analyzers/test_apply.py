@@ -182,3 +182,5 @@ def test_the_analysis_takes_the_prints_supports_and_process_settings() -> None:
     assert analysis.process_overrides == request.process_overrides
     # The override wins, as the run sends it.
     assert analysis.supports_asked() is False
+    assert analysis.file_settings is None
+    assert analysis_request(_request(file_settings=False)).file_settings is False
