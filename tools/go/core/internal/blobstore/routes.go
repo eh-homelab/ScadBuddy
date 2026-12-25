@@ -523,8 +523,9 @@ func (b *Blobs) record(ctx context.Context, key string, ref Ref) error {
 // free (at most slotWait; then 503 store_busy). Each try is a transaction whose `set_config(…, true)` ends with it, so the lock
 // timeout does not outlive the try; the session lock outlives the commit. A removal that
 // holds the lock through every try is a 503 store_busy. release closes the connection,
-// which drops the lock; it may be called more than once.
-func (b *Blobs) hold(ctx context.Context, sha256 string) (release func(), err error) {
+// which drops the lock; it may be called more than once. With a name (CommitNamed's), it also
+// takes that object key's lock, exclusively: a try waits for another commit to that name too.
+func (b *Blobs) hold(ctx context.Context, sha256 string, name ...string) (release func(), err error) {
 	b.slotsOnce.Do(func() { b.slots = make(chan struct{}, stageSlots) })
 	wait := b.SlotWait
 	if wait <= 0 {
@@ -544,7 +545,7 @@ func (b *Blobs) hold(ctx context.Context, sha256 string) (release func(), err er
 		<-b.slots
 		return nil, err
 	}
-	name := objectLock(backendS3, sha256)
+	object := objectLock(backendS3, sha256)
 	var once sync.Once
 	release = func() {
 		once.Do(func() {
@@ -570,8 +571,15 @@ func (b *Blobs) hold(ctx context.Context, sha256 string) (release func(), err er
 				strconv.FormatInt(timeout.Milliseconds(), 10)+"ms"); err != nil {
 				return err
 			}
-			_, err := tx.Exec(ctx, "SELECT pg_advisory_lock_shared(hashtextextended($1, 0))", name)
-			return err
+			if _, err := tx.Exec(ctx, "SELECT pg_advisory_lock_shared(hashtextextended($1, 0))", object); err != nil {
+				return err
+			}
+			for _, n := range name {
+				if _, err := tx.Exec(ctx, "SELECT pg_advisory_lock(hashtextextended($1, 0))", nameLock(n)); err != nil {
+					return err
+				}
+			}
+			return nil
 		})
 		if err == nil {
 			return release, nil
@@ -581,11 +589,14 @@ func (b *Blobs) hold(ctx context.Context, sha256 string) (release func(), err er
 			release()
 			return nil, err
 		}
-		slog.InfoContext(ctx, "an object's stage lock is claimed by a removal; trying again")
+		slog.InfoContext(ctx, "an object's stage lock is claimed by a removal, or its name's by another commit; trying again")
 	}
 	release()
-	return nil, busy("a removal held the blob's object for every try; commit the upload again")
+	return nil, busy("a removal or another commit held the blob's object for every try; commit the upload again")
 }
+
+// nameLock is the advisory lock of the object at a readable key (CommitNamed).
+func nameLock(objectKey string) string { return "blob-name:" + backendS3 + ":" + objectKey }
 
 // place makes the content object hold t's bytes. A content object that is there already
 // is never written (store/s3.py `upload`); one that is not t's bytes is a 409
@@ -659,6 +670,9 @@ func (b *Blobs) spoolStaging(ctx context.Context, s3 *S3, staging string, t tick
 	return nil, false, err
 }
 
+// ObjectMismatch is the reason of a refusal because the object at a blob's key is other bytes.
+const ObjectMismatch = "store_object_mismatch"
+
 // mismatched is the refusal of a content object of kind's blob of sha256 that is other
 // bytes, logged; a commit (contentHeld) and stage (held) both answer it.
 func mismatched(ctx context.Context, kind, sha string) error {
@@ -666,7 +680,7 @@ func mismatched(ctx context.Context, kind, sha string) error {
 		"kind", kind, "sha256", sha)
 	// 409, not 503: only a repair of the object fixes it, so it is no passing failure to retry
 	// (Python's `_verified` answers 403 ref_mismatch for the same case).
-	return refused(http.StatusConflict, "store_object_mismatch",
+	return refused(http.StatusConflict, ObjectMismatch,
 		"the store's object at this blob's key is not its bytes; nothing was indexed")
 }
 
@@ -732,8 +746,9 @@ func (b *Blobs) remove(ctx context.Context, s3 *S3, staging string) {
 // reads the bucket finds them by name (#8612). An object already at that key that is the
 // upload's bytes is kept; one that is other bytes is a 409 store_object_mismatch, unless
 // overwrite, when the verified bytes replace it. Python's sweep of objects no row names reads
-// content keys only, so it never takes one of these. hold locks by SHA-256, not by name, so a
-// caller that overwrites one name with other bytes serialises those commits itself.
+// content keys only, so it never takes one of these. Commits to one name run one at a time, from the
+// look at the object until its store_blobs row is written, so that row names the object's bytes. What a
+// caller keeps of its own beside them is its to serialise when it overwrites.
 func (b *Blobs) CommitNamed(ctx context.Context, caller string, kinds map[string]int64, id, name string,
 	overwrite bool) (Committed, error) {
 	if len(id) > 1024 || !uploadIDPattern.MatchString(id) {
@@ -756,7 +771,7 @@ func (b *Blobs) CommitNamed(ctx context.Context, caller string, kinds map[string
 	objectKey := store.S3.Prefix + "/" + name
 	staging := StagingKey(store.S3.Prefix, t.Nonce)
 	ref := Ref{SHA256: t.SHA256, Kind: t.Kind, Backend: backendS3, BackendID: objectKey, Size: t.Size}
-	release, err := b.hold(ctx, t.SHA256)
+	release, err := b.hold(ctx, t.SHA256, objectKey)
 	if err != nil {
 		return Committed{}, err
 	}

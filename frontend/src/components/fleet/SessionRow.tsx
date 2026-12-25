@@ -126,7 +126,7 @@ export function SessionRow({
             {/* In the open, not only for a pointer: why there is no terminal to press. */}
             {terminal && !terminal.open && adoptable.length === 0 && <p className="text-xs text-muted-foreground">{terminal.why}</p>}
             {session.hosts.map((host) => (
-              <PushNote key={host.machine.id} push={pushes[host.machine.id]} hostname={host.machine.hostname} />
+              <PushNote key={host.machine.id} push={pushes[host.machine.id]} hostname={host.machine.hostname} live />
             ))}
           </div>
         </div>

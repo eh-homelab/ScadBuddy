@@ -122,7 +122,7 @@ it('gets the missing files of a session from its row, and says there when they a
   expect(await within(row).findByText(`Sending its files: 2 of 5 left on ${LAPTOP.hostname}`)).toBeInTheDocument()
   answerPush(session, 5, 0)
   await vi.advanceTimersByTimeAsync(PUSH_POLL_MS)
-  expect(await within(row).findByText('All 5 files are in ScadBuddy')).toBeInTheDocument()
+  expect(await within(row).findByText('All 5 files are in ScadBuddy; new ones follow')).toBeInTheDocument()
 })
 
 it('opens a session’s terminal from its row, and says why a session has none', async () => {
