@@ -1364,7 +1364,7 @@ describe('PrintPicker · Nozzle verdict (#755)', () => {
 
   it('holds Print, and still slices, on a printer no print can be started on', async () => {
     const slices = watch('POST', '/preview-slice')
-    const refusal = "ScadBuddy can't start a print on 3DP-32X-898 yet: starting is still off for a Bambu Lab H3C."
+    const refusal = "ScadBuddy can't start a print on 3DP-32X-898 through Bambuddy."
     server.use(
       http.post('/api/v1/print/outputs/:id/check', () =>
         HttpResponse.json({ errors: [], start_refusal: refusal, warnings: [] }),
