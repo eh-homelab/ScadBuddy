@@ -240,6 +240,10 @@ func TestASentPasteLeavesTheQueue(t *testing.T) {
 	if since := u.queue[queueKey(session, paste.Path)]; len(u.queue) != 1 || since != 5 {
 		t.Fatalf("queue %v", u.queue)
 	}
-	pass(t, u, paste)
+	// As at the end of its upload, before another scan.
+	u.markDone(key(session, paste.Path), stampOfFile(paste))
+	if len(u.queue) != 0 {
+		t.Fatalf("queue %v", u.queue)
+	}
 	same(t, queued(state))
 }
