@@ -1603,7 +1603,7 @@ routes `fleet_logins` `FleetLoginRoutes`, `fleet_forget` `ForgetMachineRoutes`, 
 `write_token` (a person's access token of scope `write`) and `anonymous` (#9453: a caller with
 no credential). Every other `person` route, Python's among them, ignores the setting.
 No value lets a service, or a `read`, `fleet` or `transcripts` token through. `delegated` also opens
-"The assistant's start", which a person approves each time.
+"The assistant's actions", each of which a person approves.
 
 An anonymous caller passes only as the principal the stored setting `person_routes_anonymous_as`
 names (a JSON string). No client writes it: Python's settings route (`api/settings.py`
