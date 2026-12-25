@@ -371,7 +371,8 @@ func (f *Files) fileAsIs(r *http.Request, info fileInfo, id int64, session strin
 		"text": strings.ToValidUTF8(string(page), "\uFFFD"), "bytes": info.UploadedBytes, "next": next}, nil
 }
 
-// endedOfEach are the ended sessions (ended) of every person who let the asker, the last seen first.
+// endedOfEach are the ended sessions (ended) of every person who let the asker, the last seen first, or of the archived
+// ones the last archived.
 func (f *Files) endedOfEach(r *http.Request) (any, error) {
 	persons, err := f.readers(r.Context())
 	if err != nil {
@@ -392,7 +393,16 @@ func (f *Files) endedOfEach(r *http.Request) (any, error) {
 		list = append(list, out["sessions"].([]endedSession)...)
 		more = more || out["more"].(bool)
 	}
+	archived, err := queryBool(r, "archived")
+	if err != nil {
+		return nil, err
+	}
 	slices.SortStableFunc(list, func(a, b endedSession) int {
+		if archived && a.ArchivedAt != nil && b.ArchivedAt != nil {
+			if n := cmp.Compare(time.Time(*b.ArchivedAt).UnixNano(), time.Time(*a.ArchivedAt).UnixNano()); n != 0 {
+				return n
+			}
+		}
 		return cmp.Compare(time.Time(b.LastSeen).UnixNano(), time.Time(a.LastSeen).UnixNano())
 	})
 	if len(list) > int(limit) {

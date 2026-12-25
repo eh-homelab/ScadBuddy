@@ -79,7 +79,7 @@ export const fleetReadTools = [
     label: "List the fleet's ended sessions",
     description:
       "The ended Claude Code sessions on the fleet's machines, the last seen first: id, name, summary, machine, directory, branch, when it " +
-      'was last seen, and how many of its files ScadBuddy still waits for. `archived` reads the archived ones. It has no word filter, which could ' +
+      'was last seen, and how many of its files ScadBuddy still waits for. `archived` reads the archived ones, the last archived first. It has no word filter, which could ' +
       'tell what is redacted; search what was said with fleet_transcripts_search.',
     input: {
       machine_id: z.string().regex(/^[0-9a-f]{64}$/).optional(),
