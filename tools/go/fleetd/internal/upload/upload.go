@@ -236,12 +236,13 @@ type Uploader struct {
 	opened                           time.Time
 	// on is whether core takes uploads; else its setting is asked at settingAt, and offFor is the logged
 	// reason (setting.go). down is whether that is because core did not answer.
-	on, down  bool
-	settingAt time.Time
-	offFor    string
-	now       func() time.Time
-	sleep     func(context.Context, time.Duration) error
-	sent      func(discover.File)
+	// wanted is whether the setting was on when it was last read, by an earlier run too.
+	on, down, wanted bool
+	settingAt        time.Time
+	offFor           string
+	now              func() time.Time
+	sleep            func(context.Context, time.Duration) error
+	sent             func(discover.File)
 }
 
 // New is an Uploader of machine's files to api.
@@ -375,7 +376,7 @@ func (u *Uploader) Run(ctx context.Context, scans <-chan discover.Result) {
 		case errors.Is(err, ErrUploadsOff):
 			u.off("core refuses them (409 uploads-off)", nil)
 			u.down = false
-			u.dropCopies()
+			u.wants(false)
 		case err != nil && ctx.Err() == nil:
 			pause = min(max(2*pause, 5*time.Second), 5*time.Minute)
 			slog.Warn("fleetd: an upload pass failed; trying again", "after", pause, "err", err)
