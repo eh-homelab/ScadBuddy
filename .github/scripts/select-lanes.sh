@@ -10,7 +10,8 @@
 #                  the `backend-migrations` job: the tests a migration can fail when Python
 #                  uses none of its tables (migration-tests.sh). It stands in for `backend`
 #                  when all that lane has to check is new files in
-#                  backend/scadbuddy/migrations/ that migrations-off-python.sh passes. An
+#                  backend/scadbuddy/migrations/ that migrations-off-python.sh passes, with or
+#                  without their tables' lines in backend/tests/core/event_coverage.py. An
 #                  edited or removed migration, one it does not pass, and one whose path the
 #                  added list does not hold select `backend`. A change to its own scripts, to
 #                  ci.yml or to this one runs it too.
@@ -65,6 +66,9 @@ wiring='Dockerfile$|\.dockerignore$|\.github/workflows/ci\.yml$|\.github/scripts
 migration_wiring='\.github/scripts/(migrations-off-python|migration-tests)(\.test)?\.sh$'
 backend="^(backend/|models/|deploy/camera/|deploy/grafana/|deploy/security/|test-fixtures/|e2e-stack/|workers/rust/vectors/|workers/playwright-mcp/browser-vectors\.json$|tools/go/core/internal/bus/testdata/|tools/go/core/internal/inventory/store/testdata/|tools/go/core/internal/inventory/activities/testdata/|tools/go/core/internal/publish/testdata/|frontend/page-csp\.txt$|THIRD_PARTY_NOTICES\.md$|\.gitattributes$|\.github/scripts/merge-test-durations\.sh$|$wiring)"
 migrations='^backend/scadbuddy/migrations/[^/]+\.sql$'
+# The list of every table and its event: a new table's migration adds a line, and the test that
+# reads it is one of migration-tests.sh's.
+event_coverage='^backend/tests/core/event_coverage\.py$'
 # agent-durable's tests read agent/ (fixtures, vectors) and the agent's migrations in
 # backend/scadbuddy/migrations_agent/ (#5299). The job also checks the backend's harness pin.
 agent_durable="^(agent-durable/|agent/|backend/scadbuddy/migrations_agent/|backend/(pyproject\.toml|uv\.lock)$|\.github/scripts/(uv-git-pin|harness-pin)(\.test)?\.sh$|$wiring)"
@@ -109,7 +113,7 @@ suite=$b
 short=$(pick "^($migration_wiring|$ci_wiring)")
 if [ "$b" = true ]; then
   # What the lane has to check beside migrations. Only grep's "no line" (1) reads as nothing.
-  rest=$(grep -E "$backend" <<<"$code" | grep -vE "$migrations") || [ $? = 1 ]
+  rest=$(grep -E "$backend" <<<"$code" | grep -vE "$migrations|$event_coverage") || [ $? = 1 ]
   if [ -z "$rest" ]; then
     mapfile -t files < <(grep -E "$migrations" <<<"$code" | sort -u)
     if new_migrations_off_python "${files[@]}"; then suite=false short=true; fi

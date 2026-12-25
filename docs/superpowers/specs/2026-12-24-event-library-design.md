@@ -64,8 +64,10 @@ part's name.
   log itself would take the log's lock after the transaction's rows. Writers that publish
   first (`bus.HoldLog`, `hold_event_log`) take that lock before their rows, so the two would
   deadlock over a row both write.
-- **Parts:** a customer's contact raises `customer.changed` with `changed: ["contacts"]`, once
-  in a transaction, and not when the customer's own row raised its event there.
+- **One event for a row:** a customer's contact raises `customer.changed` with
+  `changed: ["contacts"]`. The changes of a row and its parts in one transaction join in one
+  event, in whatever order they were written: a merge that moves a customer's contacts and then
+  archives it raises one `archived`. Two actions other than `updated` stay two events.
 - **Visitors:** a transaction that a storefront visitor's request opens sets
   `scadbuddy.visitor`. Its events say `visitor: true`, and `flow_triggers/events.py` fires
   nothing on them: a visitor never starts the owner's flows (#5282).
