@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from scadbuddy.core.event_kinds import ID, SLUG, SUBJECT_KINDS, catalog, event_kinds
+from scadbuddy.core.event_library import library
 from scadbuddy.core.settings import check_approval_timeout
 from scadbuddy.flows.grants import GrantSpec, GrantStatus, RuleUse, own_expiry_passed
 
@@ -115,6 +116,7 @@ MAX_MATCH_VALUES = 32
 
 def _event_kinds_schema(schema: dict[str, Any]) -> None:
     schema["x-sb-event-kinds"] = catalog()
+    schema["x-sb-event-library"] = library()
 
 
 class EventTiming(BaseModel):

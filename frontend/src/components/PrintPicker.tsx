@@ -1626,6 +1626,8 @@ function PrintPickerFor({
           ...(sentProcess === null ? {} : { process_overrides: sentProcess }),
           // #10191: with the repair on, the mesh checks judge the repaired mesh.
           ...sentRepair,
+          // A library file's own supports count while its settings are used.
+          ...sentFileSettings,
         }
       : null
 

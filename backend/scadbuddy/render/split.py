@@ -43,7 +43,7 @@ class Paint:
 
     def used(self) -> list[str]:
         """The colours the painting prints with, in extruder order."""
-        found = sorted({state for code in self.codes if code for state in states(code)})
+        found = sorted({state for code in set(self.codes) if code for state in states(code)})
         if found and found[-1] > len(self.colours):
             raise ValueError(f"the painting names extruder {found[-1]}, which has no colour")
         return list(dict.fromkeys(self.colours[state - 1] for state in found))

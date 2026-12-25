@@ -50,8 +50,8 @@ Amend = Callable[[PrintRunRequest], Awaitable[PrintRunRequest]]
 
 def analysis_request(request: PrintRunRequest) -> AnalysisRequest:
     """The run's request as the analyzers take it: the same printer, plan, choices,
-    plates, copies, options, prime tower, print sequence, supports, process settings and
-    mesh repair."""
+    plates, copies, options, prime tower, print sequence, supports, process settings,
+    mesh repair and use of the file's settings."""
     return AnalysisRequest(
         printer_id=request.printer_id,
         printer=request.printer,
@@ -68,6 +68,7 @@ def analysis_request(request: PrintRunRequest) -> AnalysisRequest:
         supports=request.supports,
         process_overrides=request.process_overrides,
         repair_mesh=request.repair_mesh,
+        file_settings=request.file_settings,
     )
 
 

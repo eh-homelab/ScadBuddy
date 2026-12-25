@@ -321,6 +321,7 @@ type AnalysedRun = Pick<
   | 'supports'
   | 'process_overrides'
   | 'repair_mesh'
+  | 'file_settings'
 >
 
 /**
@@ -2548,6 +2549,8 @@ export const printTools: Tool[] = [
         ...(args.process_overrides === undefined ? {} : { process_overrides: args.process_overrides }),
         // #10191: the mesh checks judge the repaired mesh when the run repairs it.
         ...(repair === true ? { repair_mesh: true } : {}),
+        // A library file's own supports count while its settings are used.
+        ...(ownSettings === false ? { file_settings: false } : {}),
       })
       // #6758: the dialog's check before the slice, and its fix for the prime tower.
       const tower = args.move_prime_tower ? await moveTower(ctx, source, body) : undefined
