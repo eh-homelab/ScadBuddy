@@ -5,7 +5,7 @@ import { ok } from './call.js'
 import { notGranted, readerOf } from './fleetReader.js'
 import { defineTool, json, type Tool, ToolError } from './registry.js'
 
-// #11773: what the Fleet page shows of a session, for a caller that a person let search their sessions
+// #11773: what the Fleet page shows of a session, for a caller that a person let search and read their sessions
 // (fleetReader.ts). Go core serves the reads (`tools/go/core/internal/fleet/assistant_reads.go`, area
 // `fleet-files`): it leaves out the logins, redacts credentials and withholds a text that could hide one.
 

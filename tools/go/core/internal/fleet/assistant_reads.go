@@ -2,7 +2,7 @@ package fleet
 
 // What a session said and did, for the agent service's tools (#11773). The agent serves many principals
 // with one credential, so each read names the one that asks in `on_behalf_of` and covers only the
-// persons who let that principal search their sessions (fleet_search_readers, letBy), as the search
+// persons who let that principal search and read their sessions (fleet_search_readers, letBy), as the search
 // does; a grant to the service itself (fleet_transcript_grants) does not count here. The reads are the page's own
 // handlers. What they answer leaves out the session's logins, and each of its texts is redacted or, when
 // a credential could hide in it, withheld (safe), before anything is cut from it. No read filters by a

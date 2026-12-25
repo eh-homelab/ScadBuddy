@@ -3,8 +3,8 @@ import { ToolError, type ToolContext } from './registry.js'
 
 // #8632, #11773: the fleet's transcripts are its person's. The agent serves many principals with one
 // credential, so each read names the one that asks (`on_behalf_of`), and core answers only for the
-// persons who let that principal search (`fleet_search_readers`, none by default). The tools also take
-// only a caller of the outward tier. A call from an assistant session is refused: it runs as the
+// persons who let that principal search and read their sessions (`fleet_search_readers`, none by
+// default). The tools also take only a caller of the outward tier. A call from an assistant session is refused: it runs as the
 // session's owner, but `sameOwner` (sessions/protocol.ts) lets another browser caller, signed in or
 // not, write the turn, so the owner's id does not say who asks.
 
@@ -30,7 +30,7 @@ export async function notGranted(answer: Promise<{ response: Response; error?: u
   const { response, error } = await answer
   if (response.status === 403 && (error as { reason?: unknown } | undefined)?.reason === 'not_granted') {
     throw new ToolError(
-      `no person lets ${asker} search their fleet sessions: the person allows it, signed in, with ` +
+      `no person lets ${asker} search and read their fleet sessions: the person allows it, signed in, with ` +
         `PUT /api/v1/fleet/search-readers {"reader": ${JSON.stringify(asker)}}`,
       403,
     )

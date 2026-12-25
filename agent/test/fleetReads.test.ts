@@ -73,6 +73,6 @@ describe('the reads of a fleet session', () => {
 
   it('says which caller a person has to allow', async () => {
     server.use(http.get(`${FLEET}/*`, () => HttpResponse.json({ reason: 'not_granted' }, { status: 403 })))
-    await expect(async () => tool('fleet_session_files').execute({ session_id: SESSION }, ctx())).rejects.toThrow(/token:42 search.*search-readers/)
+    await expect(async () => tool('fleet_session_files').execute({ session_id: SESSION }, ctx())).rejects.toThrow(/token:42 search and read .*search-readers/)
   })
 })
