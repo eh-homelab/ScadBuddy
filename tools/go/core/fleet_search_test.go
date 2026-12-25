@@ -133,6 +133,35 @@ func TestANulHidesNoCredential(t *testing.T) {
 	}
 }
 
+// A credential that a terminal sequence or an invisible character splits is not searchable, and the
+// words beside it are.
+func TestASplitCredentialIsNotSearchable(t *testing.T) {
+	token := "ghp_" + strings.Repeat("aB3", 12)
+	for _, split := range []string{"\x1b[0m", "\x1b[31;1m", "\u200b", "\x07", "\r"} {
+		for _, at := range []int{0, 2, 12, 34, len(token)} {
+			b, _ := json.Marshal(map[string]any{"type": "user", "message": map[string]any{
+				"content": "before \x1b[32m" + token[:at] + split + token[at:] + "\x1b[0m after"}})
+			got := fleet.TextsOf(b)
+			expect(t, len(got), 1)
+			if body := got[0].Body; strings.Contains(body, "aB3") || !strings.HasPrefix(body, "before ") || !strings.HasSuffix(body, " after") {
+				t.Errorf("%q at %d reads %q", split, at, body)
+			}
+		}
+	}
+}
+
+// Texts that an older version of the index made are made again.
+func TestTheSearchIndexReadsAnOlderVersionAgain(t *testing.T) {
+	f := newFilesAPI(t)
+	expect(t, f.upload("transcript.jsonl", 0, 0, []byte(said("user", "2026-12-01T10:00:00Z", "words")), "").status, 200)
+	expect(t, f.index().Chunks, int64(1))
+	expect(t, f.index().Chunks, int64(0))
+	f.sql(`UPDATE fleet_transcript_texts SET body = 'words of old'`)
+	f.sql(`UPDATE fleet_transcript_text_chunks SET version = 0`)
+	expect(t, f.index().Chunks, int64(1))
+	expect(t, f.snippets("words"), []string{"words"})
+}
+
 // The fixture transcript holds sample credentials: none is searchable.
 func TestTheSearchIndexKeepsNoCredential(t *testing.T) {
 	raw, err := os.ReadFile(fixtureTranscript)

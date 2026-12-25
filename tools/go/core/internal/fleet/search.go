@@ -38,6 +38,7 @@ import (
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/auth"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/blobstore"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/credshape"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/httpx"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/temporalx"
@@ -70,11 +71,14 @@ const (
 	// wordMax is the most characters of a word the index keeps; a longer one is found by its start.
 	wordMax = 64
 
-	searchTableMigration = "20261225T1747Z_fleet_transcript_search"
-	queryMax             = 200
-	termsMax             = 10
-	matchesDefault       = 20
-	matchesMax           = 100
+	searchTableMigration = "20261225T2055Z_fleet_transcript_text_version"
+	// searchTextVersion is raised when TextsOf changes what a text holds: a run deletes the texts of an
+	// older version and reads their chunks again.
+	searchTextVersion = 1
+	queryMax          = 200
+	termsMax          = 10
+	matchesDefault    = 20
+	matchesMax        = 100
 	// snippetMax is about how many bytes of a text a match answers.
 	snippetMax = 400
 	// commonWords is how many texts may hold a search's words before it reads them by time.
@@ -108,12 +112,13 @@ func TextsOf(raw []byte) []Text {
 	_, at := lineTime(l.Timestamp)
 	var out []Text
 	add := func(kind, tool, body string, max int) {
-		// A text with a NUL is left out: Postgres refuses the NUL, and taking it out can join or
-		// split a credential so that Redact misses it. Such text is often a process's environment.
+		// A text with a NUL is left out: Postgres refuses the NUL, and such text is often a process's
+		// environment. Terminal sequences and characters that do not show are taken out: a credential
+		// can stand around one, so RedactBroken gets the places.
 		if strings.Contains(body, "\x00") {
 			return
 		}
-		body = Redact(strings.ToValidUTF8(body, "\uFFFD"))
+		body = credshape.RedactBroken(plain(strings.ToValidUTF8(body, "\uFFFD")))
 		if body = ends(body, max); strings.TrimSpace(body) != "" {
 			out = append(out, Text{Kind: kind, Tool: strings.ReplaceAll(tool, "\x00", ""), UUID: strings.ReplaceAll(l.UUID, "\x00", ""), Body: body, At: at})
 		}
@@ -265,7 +270,7 @@ type indexedText struct {
 }
 
 // Run drops the texts of files and generations that are gone, and of files with an indexed chunk whose
-// blob is gone, then indexes the chunks that wait, the newest first, until none is left or the budget
+// blob is gone or that an older searchTextVersion read, then indexes the chunks that wait, the newest first, until none is left or the budget
 // ends.
 func (s *SearchIndex) Run(ctx context.Context) (Indexed, error) {
 	var out Indexed
@@ -286,11 +291,11 @@ func (s *SearchIndex) Run(ctx context.Context) (Indexed, error) {
 	if _, err := s.Pool.Exec(ctx, `WITH lost AS (SELECT DISTINCT c.file_id, c.generation
 			FROM fleet_transcript_text_chunks i JOIN fleet_session_file_chunks c
 				ON c.file_id = i.file_id AND c.generation = i.generation AND c.byte_offset = i.byte_offset
-			WHERE NOT `+blobThere+`),
+			WHERE i.version < $1 OR NOT `+blobThere+`),
 		read AS (DELETE FROM fleet_transcript_text_chunks i USING lost
 			WHERE i.file_id = lost.file_id AND i.generation = lost.generation)
 		DELETE FROM fleet_transcript_texts t USING lost
-		WHERE t.file_id = lost.file_id AND t.generation = lost.generation`); err != nil {
+		WHERE t.file_id = lost.file_id AND t.generation = lost.generation`, searchTextVersion); err != nil {
 		return out, err
 	}
 	budget := s.Budget
@@ -433,19 +438,20 @@ func (s *SearchIndex) record(ctx context.Context, chunks []waitingChunk) (int64,
 				failed++
 				slog.WarnContext(ctx, "a fleet transcript chunk could not be indexed for search; it is tried again later",
 					"error", c.err.Error())
-				if _, err := tx.Exec(ctx, `INSERT INTO fleet_transcript_text_chunks (file_id, generation, byte_offset, retry_at)
-					VALUES ($1, $2, $3, now() + $4::interval) ON CONFLICT (file_id, generation, byte_offset)
+				if _, err := tx.Exec(ctx, `INSERT INTO fleet_transcript_text_chunks (file_id, generation, byte_offset, retry_at, version)
+					VALUES ($1, $2, $3, now() + $4::interval, $5) ON CONFLICT (file_id, generation, byte_offset)
 					DO UPDATE SET retry_at = EXCLUDED.retry_at WHERE fleet_transcript_text_chunks.indexed_at IS NULL`,
-					c.file, c.generation, c.offset, searchRetryAfter.String()); err != nil {
+					c.file, c.generation, c.offset, searchRetryAfter.String(), searchTextVersion); err != nil {
 					return err
 				}
 				continue
 			}
-			tag, err := tx.Exec(ctx, `INSERT INTO fleet_transcript_text_chunks AS i (file_id, generation, byte_offset, indexed_at)
-				SELECT c.file_id, c.generation, c.byte_offset, now() FROM fleet_session_file_chunks c
+			tag, err := tx.Exec(ctx, `INSERT INTO fleet_transcript_text_chunks AS i (file_id, generation, byte_offset, indexed_at, version)
+				SELECT c.file_id, c.generation, c.byte_offset, now(), $4 FROM fleet_session_file_chunks c
 				WHERE c.file_id = $1 AND c.generation = $2 AND c.byte_offset = $3 AND `+blobThere+`
 				ON CONFLICT (file_id, generation, byte_offset)
-				DO UPDATE SET indexed_at = now(), retry_at = NULL WHERE i.indexed_at IS NULL`, c.file, c.generation, c.offset)
+				DO UPDATE SET indexed_at = now(), retry_at = NULL, version = EXCLUDED.version WHERE i.indexed_at IS NULL`,
+				c.file, c.generation, c.offset, searchTextVersion)
 			if err != nil {
 				return err
 			}
