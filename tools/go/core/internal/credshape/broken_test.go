@@ -17,7 +17,7 @@ func breaksAt(at ...int) []Break {
 
 // A long credential with a break after each letter is read once a shape, not once a break.
 func TestALongCredentialOfManyBreaksTakesNoLongTime(t *testing.T) {
-	text := "x_token=" + strings.Repeat("a", 1<<18)
+	text := "x_token=" + strings.Repeat("sk-", 1<<15/3)
 	at := make([]int, len(text))
 	for i := range at {
 		at[i] = i
