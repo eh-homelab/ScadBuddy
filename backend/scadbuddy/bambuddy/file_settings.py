@@ -44,7 +44,7 @@ from __future__ import annotations
 
 import logging
 import xml.etree.ElementTree as ET
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from typing import Any, Final, Literal
 
 from pydantic import BaseModel, Field
@@ -138,6 +138,9 @@ class AuthorChanges(BaseModel):
     process: str | None = None
     process_parent: str | None = None
     settings: dict[str, ProcessValue] = Field(default_factory=dict)
+    #: The keys of ``settings`` the file states as a list, one value per extruder variant:
+    #: one whose values are all the same is a single value in ``settings`` (:func:`_same`).
+    per_variant: list[str] = Field(default_factory=list)
     #: Every filament, by slot from 1.
     filaments: dict[int, FilamentChanges] = Field(default_factory=dict)
     printer_settings: dict[str, ProcessValue] = Field(default_factory=dict)
@@ -257,12 +260,14 @@ def author_changes(
             if key not in _STRUCTURE | _THE_SPOOL and value is not None:
                 own[key] = value
         filaments[slot] = FilamentChanges(material=_text(material) or "", settings=own)
+    process = taken(keyed[0])
     read = AuthorChanges(
         printer_model=_text(settings.get("printer_model")),
         nozzle=_diameter(settings.get("nozzle_diameter")),
         process=_text(settings.get("print_settings_id")),
         process_parent=_text(parents),
-        settings=taken(keyed[0]),
+        settings=process,
+        per_variant=[key for key in process if isinstance(settings.get(key), list)],
         filaments=filaments,
         printer_settings=taken(keyed[-1]),
         parts=parts,
@@ -326,11 +331,11 @@ def part_changes(model_settings: ET.Element) -> dict[int, PartChanges]:
 # -- what a print takes --------------------------------------------------------------------------
 
 
-def _tied_to_printer(key: str, value: ProcessValue) -> bool:
+def _tied_to_printer(key: str, per_variant: Collection[str]) -> bool:
     """A speed, an acceleration or a jerk: the process options Bambu Studio keeps one
-    value of per extruder variant (a list), and the same ones in an older file (one
-    value), by their names."""
-    return isinstance(value, list) or key.endswith(_MOTION)
+    value of per extruder variant (:attr:`AuthorChanges.per_variant`), and the same ones
+    in an older file (one value), by their names."""
+    return key in per_variant or key.endswith(_MOTION)
 
 
 def _tied_to_nozzle(key: str, value: ProcessValue) -> bool:
@@ -345,15 +350,21 @@ def _is_gcode(key: str) -> bool:
 
 
 def _process_reason(
-    key: str, value: ProcessValue, *, same_printer: bool, same_nozzle: bool
+    key: str,
+    value: ProcessValue,
+    per_variant: Collection[str],
+    *,
+    same_printer: bool,
+    same_nozzle: bool,
 ) -> Reason | None:
     if is_host_side(key):
         return "host"
     if _is_gcode(key):
         return "gcode"
-    if _tied_to_printer(key, value) and not same_printer:
+    tied = _tied_to_printer(key, per_variant)
+    if tied and not same_printer:
         return "printer"
-    if (_tied_to_printer(key, value) or _tied_to_nozzle(key, value)) and not same_nozzle:
+    if (tied or _tied_to_nozzle(key, value)) and not same_nozzle:
         return "nozzle"
     return None
 
@@ -380,7 +391,9 @@ def fit(
     process: dict[str, ProcessValue] = {}
     left: list[LeftOut] = []
     for key, value in sorted(changes.settings.items()):
-        reason = _process_reason(key, value, same_printer=same_printer, same_nozzle=same_nozzle)
+        reason = _process_reason(
+            key, value, changes.per_variant, same_printer=same_printer, same_nozzle=same_nozzle
+        )
         if reason is None:
             process[key] = value
         else:
