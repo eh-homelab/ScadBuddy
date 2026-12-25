@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react'
 import { RefreshCwIcon, VideoIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { api } from '../../api/client'
@@ -9,6 +10,8 @@ import { followed, makeImage, makeStage, useFollowed, type Followed, type VideoE
 interface ImageEngine extends VideoEngine {
   /** Whether the stream shows, or a snapshot in its place. */
   live: Followed<boolean>
+  /** The printer's name, for the image's `alt`. */
+  name: (name: string) => void
   goLive: () => void
   snapshot: () => void
 }
@@ -18,20 +21,23 @@ interface ImageEngine extends VideoEngine {
  * fails falls back to a snapshot. One that stalls mid-stream is ended cleanly by the backend,
  * which browsers do not report as an error, so it keeps its last frame.
  */
-function createImageEngine(name: string, bambuddyId: number): ImageEngine {
+function createImageEngine(printer: string, bambuddyId: number): ImageEngine {
   const image = makeImage('')
   const live = followed(true)
   let over = false
+  const describe = () => {
+    image.alt = `${live.get() ? 'Live camera' : 'Camera snapshot'} of ${printer}`
+  }
   const goLive = () => {
-    image.alt = `Live camera of ${name}`
-    image.src = api.printerCameraStreamUrl(bambuddyId)
     live.set(true)
+    describe()
+    image.src = api.printerCameraStreamUrl(bambuddyId)
   }
   const snapshot = () => {
-    image.alt = `Camera snapshot of ${name}`
+    live.set(false)
+    describe()
     // A fresh snapshot each time: an old `?at=` may be a cached old frame.
     image.src = api.printerCameraUrl(bambuddyId, Date.now())
-    live.set(false)
   }
   const onError = () => {
     if (!over && live.get()) snapshot()
@@ -42,6 +48,10 @@ function createImageEngine(name: string, bambuddyId: number): ImageEngine {
     stage: makeStage(image),
     video: null,
     live,
+    name: (name) => {
+      printer = name
+      describe()
+    },
     goLive,
     snapshot,
     moving: () => undefined,
@@ -61,12 +71,15 @@ function createImageEngine(name: string, bambuddyId: number): ImageEngine {
 
 /** The camera of a printer with no live view of ScadBuddy's: Bambuddy's stream, or its snapshot. */
 export function BambuddyCamera({ printer, bambuddyId }: { printer: PrinterNow; bambuddyId: number }) {
+  const [engine, setEngine] = useState<ImageEngine | null>(null)
+  useEffect(() => engine?.name(printer.name), [engine, printer.name])
   return (
     <EnginePlayer
       id={`bambuddy:${bambuddyId}`}
       label={`Camera of ${printer.name}`}
       create={() => createImageEngine(printer.name, bambuddyId)}
       View={ImageView}
+      onEngine={setEngine}
     />
   )
 }

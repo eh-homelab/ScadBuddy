@@ -1,4 +1,4 @@
-import { useCallback } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { VideoOffIcon } from 'lucide-react'
 import { EnginePlayer, EngineStage, type EngineView } from './EnginePlayer'
 import { VideoFrame } from './VideoFrame'
@@ -11,10 +11,12 @@ interface FileEngine extends VideoEngine {
   video: HTMLVideoElement
   kind: keyof typeof SPEEDS
   failed: Followed<boolean>
+  /** The picture before it plays, which can change while the file stays. */
+  poster: (src?: string) => void
 }
 
-function createFileEngine(src: string, kind: FileEngine['kind'], poster?: string): FileEngine {
-  const video = makeVideo({ preload: 'metadata', src, ...(poster ? { poster } : {}) })
+function createFileEngine(src: string, kind: FileEngine['kind']): FileEngine {
+  const video = makeVideo({ preload: 'metadata', src })
   const failed = followed(false)
   const onError = () => failed.set(true)
   video.addEventListener('error', onError)
@@ -23,6 +25,10 @@ function createFileEngine(src: string, kind: FileEngine['kind'], poster?: string
     video,
     kind,
     failed,
+    poster: (picture) => {
+      if (picture) video.poster = picture
+      else video.removeAttribute('poster')
+    },
     ...carryOn(video),
     destroy: () => {
       video.removeEventListener('error', onError)
@@ -53,12 +59,20 @@ export function VideoFile({
   onVideo?: (video: HTMLVideoElement | null) => void
   className?: string
 }) {
-  const onEngine = useCallback((engine: FileEngine | null) => onVideo?.(engine?.video ?? null), [onVideo])
+  const [engine, setEngine] = useState<FileEngine | null>(null)
+  useEffect(() => engine?.poster(poster), [engine, poster])
+  const onEngine = useCallback(
+    (next: FileEngine | null) => {
+      setEngine(next)
+      onVideo?.(next?.video ?? null)
+    },
+    [onVideo],
+  )
   return (
     <EnginePlayer
       id={`file:${src}`}
       label={label}
-      create={() => createFileEngine(src, kind, poster)}
+      create={() => createFileEngine(src, kind)}
       View={FileView}
       onEngine={onEngine}
       className={className}

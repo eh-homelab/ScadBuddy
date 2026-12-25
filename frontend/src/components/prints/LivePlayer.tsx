@@ -21,6 +21,7 @@ export function LivePlayer({
 }: {
   printerId: string
   label?: string
+  /** Each state of a stream that this player started, not of one that came back to it from the mini player. */
   onState?: (state: LiveState) => void
   className?: string
 }) {

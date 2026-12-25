@@ -195,6 +195,17 @@ describe('the controls of a timelapse (#11644)', () => {
     expect(controls.getByRole('button', { name: 'Sound on' })).toBeInTheDocument()
   })
 
+  it('follows a new poster of the same file', () => {
+    const { container, rerender } = render(<VideoFile src="/timelapse.mp4" poster="/one.jpg" label="Timelapse" />)
+    const video = container.querySelector('video')!
+    expect(video).toHaveAttribute('poster', '/one.jpg')
+    rerender(<VideoFile src="/timelapse.mp4" poster="/two.jpg" label="Timelapse" />)
+    expect(container.querySelector('video')).toBe(video)
+    expect(video).toHaveAttribute('poster', '/two.jpg')
+    rerender(<VideoFile src="/timelapse.mp4" label="Timelapse" />)
+    expect(video).not.toHaveAttribute('poster')
+  })
+
   it('says when the file cannot be played', () => {
     const { video } = show()
     fireEvent.error(video)
