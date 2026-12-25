@@ -31,7 +31,8 @@ const path = "/internal/crud/fleet-rotator"
 // requestTimeout bounds each request.
 const requestTimeout = 30 * time.Second
 
-// blobTimeout bounds a PUT of up to 32 MiB to the blob store.
+// blobTimeout bounds a PUT of up to 32 MiB to the blob store, and a commit, for which core
+// copies those bytes to their readable key.
 const blobTimeout = 5 * time.Minute
 
 var (
@@ -99,7 +100,8 @@ type Client struct {
 	base      string
 	tokenFile string
 	http      *http.Client
-	// blobs PUTs to the blob store's presigned URLs: no token, a longer timeout.
+	// blobs has the longer timeout: the PUTs to the blob store's presigned URLs, which carry
+	// no token, and the commits.
 	blobs *http.Client
 }
 
