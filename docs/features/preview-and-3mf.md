@@ -76,8 +76,7 @@ choices the print dialog opens on, through the run's own planner (`bambuddy/prev
   the slicer's grouping (`bambuddy/nozzle_plan.py`), which
   `test_the_file_a_print_slices_keeps_its_own_nozzle_stats` checks. With no readable
   status the download keeps what the file a print slices states.
-- An author's project may list the nozzles of the author's printer (the four
-  `extruder_nozzle_*` lists above) and place its filaments on them by hand (a plate's
+- An author's project may list the nozzles of the author's printer (`extruder_nozzle_count`, `extruder_nozzle_volume_type`, `extruder_nozzle_diameter` and `extruder_nozzle_slot`) and place its filaments on them by hand (a plate's
   `filament_map_mode` "Manual" or "Nozzle Manual"). Where a print states its own nozzles,
   both are taken out (#11735, `render/bambu3mf.py` `_state_nozzles`,
   `_without_manual_maps`): Bambu Studio reads that list over `extruder_nozzle_stats`

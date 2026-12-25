@@ -156,7 +156,7 @@ HUNG_SHARE = 0.02
 #: (the plate's placement, the tower, the covers, the settings written, the 3MF writer):
 #: a layout kept under the old version, in this process or where the workers share
 #: theirs (`SharedLayouts`), is then asked for by no worker and is laid out again.
-LAYOUT_VERSION = 1
+LAYOUT_VERSION = 2
 #: How long a layout's read from where the workers share theirs may take, and its
 #: keeping there, in seconds each. Past it the layout is this worker's own: the read is
 #: left and a child lays the file out, or the layout made is not kept there.
