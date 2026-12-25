@@ -1,0 +1,33 @@
+go 1.27.5
+
+use (
+	.
+	./apps/dynamic-activities
+	./apps/gitui
+	./apps/introdeck
+	./apps/introtarget
+	./apps/kanban
+	./apps/scene
+	./apps/soundboard
+	./apps/store
+	./apps/synth
+	./apps/wysiwyg
+	./grpc
+	./handlers/exec
+	./handlers/temporal
+	./hosts/packs
+	./hosts/player
+	./hosts/registry
+	./imagefmt/svg
+	./mcp
+	./packs/temporal-batch
+	./packs/temporal-history
+	./packs/temporal-namespace
+	./packs/temporal-operator
+	./packs/temporal-schedule
+	./packs/temporal-taskqueue
+	./packs/temporal-visibility
+	./packs/temporal-workflow
+	./paint
+	./tools
+)

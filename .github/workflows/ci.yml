@@ -569,6 +569,13 @@ jobs:
         with:
           node-version: "24"
 
+      # `pnpm build` runs `pnpm gen:gooey` first, which compiles the Gooey pages for the
+      # browser (#11784), with go.work's toolchain and the root vendor/.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.work
+          cache-dependency-path: tools/go/gooeypages/go.sum
+
       # `pnpm gen:api`, which typecheck, test and build run first, exports the
       # backend's spec with uv: the spec and the generated clients are not
       # committed (#492). Same pinned action as the `freshness` job.
@@ -710,6 +717,13 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: "24"
+
+      # `pnpm build` runs `pnpm gen:gooey` first, which compiles the Gooey pages for the
+      # browser (#11784), with go.work's toolchain and the root vendor/.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.work
+          cache-dependency-path: tools/go/gooeypages/go.sum
 
       # `pnpm gen:api` (below, and the webServer's `pnpm build` again) exports the spec with uv.
       - name: Set up uv

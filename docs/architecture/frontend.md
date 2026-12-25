@@ -36,6 +36,7 @@ Below them it links the [user guide](../user-guide.md) on GitHub.
 | `/m/:slug` | `CustomizePage` | [customizer](../features/customizer-and-parameters.md) |
 | `/m/:slug/history`, `/m/:slug/versions` | `HistoryPage`, `VersionsPage` | [versions and history](../features/versions-and-history.md) |
 | `/m/:slug/prints`, `/history`, `/history/:archiveId`, `/history/queue/:itemId` (`/prints/*` redirects) | `TemplatePrintsPage`, `PrintsPage`, `PrintDetailPage`, `QueueItemPage` (`MovedPrints`) | [print history](../features/print-history-and-watcher.md) |
+| `/printers/status` | `PrinterStatusPage`: what each printer is doing, on one page: ScadBuddy's first Gooey page, whose markup and Go (`tools/go/gooeypages`) run in the tab as WebAssembly (#11784) | [served UI spec §11](../superpowers/specs/2026-12-19-gooey-served-ui-design.md#11-pages-whose-engine-is-in-the-browser-2026-12-25) |
 | `/printers`, `/printers/:printerId` | `PrintersPage`: the printers as a row of links (`PrinterList`) over the selected printer's card (`/printers/<id>`), with its live state, camera button, nozzles and AMS slots, and an Advanced switch (#10975); an old `#printer-<id>` address redirects to `/printers/<id>` (#8948, #9561) | [spools and filament](../features/spools-and-filament.md) |
 | `/recordings`, `/recordings/:recordingId` | `RecordingsPage`, `RecordingPage` | [printer cameras](../features/printer-cameras.md) |
 | `/scan` | `ScanPage`: the hand-held Scan mode (#7273); `/filament/scan` redirects here (#7799) | [spools and filament](../features/spools-and-filament.md) |

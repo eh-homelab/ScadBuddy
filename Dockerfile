@@ -130,6 +130,20 @@ RUN uv sync --frozen --no-dev \
     && /opt/venv/bin/python -m scadbuddy.tools.export_openapi /src/openapi.json \
     && /opt/venv/bin/python -m scadbuddy.tools.export_openapi --storefront /src/storefront-openapi.json
 
+# ── the Gooey pages, a program for the browser (#11784) ───────────────────────
+# `tools/go/gooeypages` as WebAssembly, and the runner of the Go release that built it, for
+# the frontend stage below. frontend/scripts/gen-gooey.mjs has the same command. The golang
+# tag is go.work's `toolchain`; tools/go/CLAUDE.md lists the pins that move together.
+FROM --platform=$BUILDPLATFORM golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e AS gooey-pages
+WORKDIR /src
+COPY go.work* ./
+COPY vendor/ vendor/
+COPY tools/go/ tools/go/
+RUN mkdir /out \
+    && GOOS=js GOARCH=wasm GOFLAGS=-mod=vendor go build -trimpath -buildvcs=false -ldflags="-s -w" \
+      -o /out/pages.wasm ./tools/go/gooeypages/cmd/gooeypages \
+    && cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" /out/
+
 # ── frontend bundle ───────────────────────────────────────────────────────────
 # Built here rather than copied from the host so a stale local `frontend/dist`
 # can never reach the image (.dockerignore drops it from the context too).
@@ -169,8 +183,10 @@ RUN pnpm install --frozen-lockfile
 # After the install, so an API change does not re-download node_modules. The storefront
 # edge's spec types the public page (src/storefront/api/schema.d.ts, #5282).
 COPY --from=api-spec /src/openapi.json /src/storefront-openapi.json /src/
+COPY --from=gooey-pages /out/ /src/gooey-pages/
 ENV SCADBUDDY_OPENAPI_JSON=/src/openapi.json \
-    SCADBUDDY_STOREFRONT_OPENAPI_JSON=/src/storefront-openapi.json
+    SCADBUDDY_STOREFRONT_OPENAPI_JSON=/src/storefront-openapi.json \
+    SCADBUDDY_GOOEY_PAGES=/src/gooey-pages
 
 COPY frontend/ ./
 # gen-api.mjs imports the request-body defaults it shares with the agent (#6660).

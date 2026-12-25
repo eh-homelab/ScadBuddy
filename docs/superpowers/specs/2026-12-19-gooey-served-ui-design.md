@@ -2,7 +2,8 @@
 
 Date: 2026-12-19. Base: ScadBuddy main at `919583b8b`; Gooey (`WonderForgeLabs/gooey`) main
 as read on 2026-12-19. Status: approved by the owner on 2026-12-19. Step 1 (the Gooey backend) is built; §10 records
-what it settled and where it differs from §5.
+what it settled and where it differs from §5. §11 (2026-12-25) adds pages whose engine is in the
+browser.
 
 Issues: epic #10887 (ScadBuddy half), WonderForgeLabs/gooey#44 (Gooey half, a sub-issue of
 the epic). Each step in §6 names its issue.
@@ -437,3 +438,46 @@ Known limits, each with a follow-up: the element catalog still marks `Image` `Sr
 session quota (WonderForgeLabs/gooey#610); list rows are read-only (WonderForgeLabs/gooey#612); no push into a live session, and
 capability requests do not survive a rebuild (WonderForgeLabs/gooey#613); no style tokens (WonderForgeLabs/gooey#614); the value
 hook's ordering (WonderForgeLabs/gooey#615).
+
+## 11. Pages whose engine is in the browser (2026-12-25)
+
+The owner asked on 2026-12-25 to start the web pages now, on Gooey's WebAssembly build, and
+then to use them in the Android app. This is §4's option 1 for the browser only. It does not
+replace option 2; it adds a second place for the engine of a page that needs nothing from
+option 2.
+
+**What is the same.** The markup, the role set, the semantic tree, the messages and the React
+renderer. The browser still parses no markup itself: Gooey's Go engine does, and `gooey-react`
+draws the tree it gives, with the browser's own controls. So a page can move to core later with
+its markup unchanged.
+
+**What was measured.** §4 rejected option 1 partly for "a WASM bundle of a few MB (not
+measured)". The printer status page's program is 8.4 MB, and 2.2 MB gzipped, which is how it is
+sent. It is one hashed file for all these pages, fetched when the first one opens and then
+cached. §4's other reasons against option 1 concern a phone's native client, the notification
+service and agents, and still hold there.
+
+**Which pages run where:**
+
+| A page | Engine | Why |
+|---|---|---|
+| shows what the signed-in person can already read, and only starts what the web app can | the browser | no surface store, no round trip per tap, nothing new for core to hold |
+| is a notification, or updates while no page is open | core | something has to run when no browser does |
+| is read or changed by an agent, or belongs to a flow | core | the agent and the person must share one tree (G7) |
+
+**Trust.** Everything in such a page is in the person's hands: the program, its values and its
+commands. It calls the API with their own session, as the rest of the page does, and the API
+decides. It holds no credential and grants nothing. The page's policy gains
+`'wasm-unsafe-eval'`, which allows WebAssembly and no JavaScript `eval`.
+
+**The first page** is the printer status page (`/printers/status`, #11784), in
+`tools/go/gooeypages`. It reads `GET /api/v1/print/printers/now` itself. The React page around
+it passes on the `printers` topic of the tab's one realtime socket, as a window event, and
+opens a printer's own page when the program asks.
+
+**In the Android app** (#11785) the same page opens in the app's WebView, with the app's own
+sign-in. The app needs no `Gooey.Maui` for it. `Gooey.Maui` stays the plan for native
+notifications and for surfaces that use the phone's tag reader and camera.
+
+Gooey's own record is its `docs/specs/2026-12-25-serve-in-the-page.md`
+(WonderForgeLabs/gooey#813).
