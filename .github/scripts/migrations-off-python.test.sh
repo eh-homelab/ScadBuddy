@@ -8,7 +8,7 @@ trap 'rm -rf "${tmp:?}"' EXIT
 export BACKEND_ROOT="$tmp/repo"
 backend="$BACKEND_ROOT/backend"
 m=backend/scadbuddy/migrations
-mkdir -p "$backend/scadbuddy/migrations" "$backend/scadbuddy/migrations_agent" "$backend/tests/api" \
+mkdir -p "$backend/scadbuddy/migrations" "$backend/scadbuddy/migrations_agent" "$backend/tests/api" "$backend/tests/core" \
   "$backend/scadbuddy/crud/shared"
 echo 'SELECT id FROM loaded_from_a_file;' >"$backend/scadbuddy/crud/shared/read.sql"
 cat >"$backend/scadbuddy/store.py" <<'PY'
@@ -18,6 +18,8 @@ VIEW = f"service_credentials_{caller}"
 LINKS = f"SELECT * FROM {kind}_links"
 PY
 echo 'INSERT = "INSERT INTO only_tests_use (id) VALUES (1)"' >"$backend/tests/api/test_x.py"
+# The list of every table and its event is not a use of one.
+echo 'SILENT = """fleet_new fleet_old"""' >"$backend/tests/core/event_coverage.py"
 cat >"$backend/scadbuddy/migrations/20260101T0000Z_base.sql" <<'SQL'
 -- fleet_quiet is named beside the function in a comment only.
 CREATE TABLE orders (id bigint PRIMARY KEY);

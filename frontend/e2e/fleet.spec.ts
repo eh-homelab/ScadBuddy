@@ -86,27 +86,28 @@ test('the fleet page chooses and locks a machine’s login', async ({ page }) =>
   expect(await scroller.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0)
 })
 
-// #11414 — an ended session is archived from the list, found under "Archived" and brought back.
+// #11414, #11662 — an ended session is archived from the one list, found under "Archived" and brought back.
 test('the fleet page archives and unarchives an ended session', async ({ page }) => {
   await page.goto('/fleet')
-  const region = page.getByRole('region', { name: 'Ended sessions' })
-  await region.getByRole('button', { name: 'Archive session e1a7c0de on newoldboy' }).click()
+  const region = page.getByRole('region', { name: 'Sessions', exact: true })
+  await region.getByRole('button', { name: 'Archive session e1a7c0de on newoldboy', exact: true }).click()
   await expect(region.getByText('Session e1a7c0de is archived.')).toBeVisible()
-  await region.getByRole('tab', { name: 'Archived', exact: true }).click()
-  const archived = region.getByRole('list', { name: 'Archived sessions' })
-  await expect(archived.getByRole('listitem')).toHaveCount(2)
-  await archived.getByRole('button', { name: 'Unarchive session e1a7c0de on newoldboy' }).click()
-  await expect(archived.getByRole('listitem')).toHaveCount(1)
+  await region.getByRole('button', { name: 'Archived 2', exact: true }).click()
+  const list = region.getByRole('list', { name: 'Sessions', exact: true })
+  await expect(list.getByRole('listitem')).toHaveCount(2)
+  await list.getByRole('button', { name: 'Unarchive session e1a7c0de on newoldboy' }).click()
+  await expect(list.getByRole('listitem')).toHaveCount(1)
 })
 
-// #11536 — ticked rows of both lists share one bar, which stays in sight over a long list and fits a phone.
+// #11536 — ticked rows, running and ended, share one bar, which stays in sight over a long list and fits a phone.
 test('the fleet page archives the ended ones of the ticked sessions', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('/fleet')
   await page.getByRole('checkbox', { name: 'Select session 3c9bebac' }).click()
   const bar = page.getByRole('region', { name: 'Actions on the selected sessions' })
   await expect(bar).toBeInViewport({ ratio: 1 })
-  await page.getByRole('checkbox', { name: 'Select all ended sessions shown' }).click()
+  await page.getByRole('checkbox', { name: 'Select session e1a7c0de on newoldboy' }).click()
+  await page.getByRole('checkbox', { name: /^Select session b0b5ca1e on / }).click()
   const archive = bar.getByRole('button', { name: 'Archive 2 of the 3 selected' })
   await expect(bar).toBeInViewport({ ratio: 1 })
   expect((await archive.boundingBox())!.height).toBeGreaterThanOrEqual(36)

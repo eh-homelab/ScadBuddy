@@ -12,6 +12,7 @@ import { WarningList } from '../FilamentPicker'
 import { PlateScene } from './PlateScene'
 import { Swatch } from './Swatch'
 import { sceneBackground } from '../../lib/sceneBackground'
+import type { SliceHold } from '../../lib/sliceHold'
 
 /** jsdom and a browser with WebGL off draw no 3D; the pane still shows the rest. */
 function canDraw3d(): boolean {
@@ -166,6 +167,12 @@ type Props = {
   onReslice?: (() => void) | null
   /** Whether a Reslice can start now: the choices have settled and nothing slices. */
   canReslice?: boolean
+  /** #11630 — why the choices on screen are not being sliced; `null` when nothing holds them. */
+  hold?: SliceHold | null
+  /** Reads the check again: what the button does while `hold` is one a `recheck` can end. */
+  onRecheck?: (() => void) | null
+  /** That check is being read. */
+  rechecking?: boolean
   /** A slice that Reslice started is under way. */
   reslicing?: boolean
   /**
@@ -179,8 +186,20 @@ type Props = {
 export const SLICE_REPAIR_WAIT_TEXT = 'The slice waits for the mesh repair, then the slicing starts.'
 
 
-/** #4433 — the Reslice button: a refresh icon, a spinner while its slice runs. */
-function ResliceButton({ onReslice, disabled, busy }: { onReslice: () => void; disabled: boolean; busy: boolean }) {
+/** #4433, #11630 — the button that slices again, a spinner while what it started runs. */
+function ResliceButton({
+  label,
+  hint,
+  onPress,
+  disabled,
+  busy,
+}: {
+  label: string
+  hint: string
+  onPress: () => void
+  disabled: boolean
+  busy: boolean
+}) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
@@ -188,19 +207,19 @@ function ResliceButton({ onReslice, disabled, busy }: { onReslice: () => void; d
         <span className="inline-flex">
           <Button
             type="button"
-            variant="ghost"
-            size="icon-xs"
-            aria-label="Reslice"
+            variant="outline"
+            size="sm"
             aria-busy={busy}
             disabled={disabled}
-            onClick={onReslice}
+            onClick={onPress}
             data-testid="reslice"
           >
             {busy ? <Spinner /> : <RefreshCwIcon aria-hidden="true" />}
+            {label}
           </Button>
         </span>
       </TooltipTrigger>
-      <TooltipContent>Slice again with these choices. Nothing is queued.</TooltipContent>
+      <TooltipContent>{hint}</TooltipContent>
     </Tooltip>
   )
 }
@@ -231,6 +250,9 @@ export function PreviewPane({
   sliceWarnings = [],
   onReslice = null,
   canReslice = false,
+  hold = null,
+  onRecheck = null,
+  rechecking = false,
   reslicing = false,
   repairs = false,
 }: Props) {
@@ -252,6 +274,11 @@ export function PreviewPane({
     () => sliceDepartures(nozzlePlan, plateSlots, slice, keepsSides),
     [nozzlePlan, plateSlots, slice, keepsSides],
   )
+
+  const held = hold?.kind === 'held' && !slicing ? hold.text : null
+  const waiting = hold?.kind === 'wait' && !slicing ? hold.text : null
+  // An error of the last slice is not about choices that are held or still checked.
+  const failure = hold === null || slicing ? sliceError : null
 
   return (
     <aside className="flex min-w-0 flex-col gap-3" data-testid="preview-pane" aria-label="Preview">
@@ -330,10 +357,7 @@ export function PreviewPane({
       <Card size="sm" className="gap-0 text-[12.5px]" data-testid="slice-summary" aria-live="polite">
         <CardContent>
         <div className="flex items-center justify-between gap-2">
-          <span className="flex items-center gap-1 font-medium text-foreground">
-            Slice
-            {onReslice && <ResliceButton onReslice={onReslice} disabled={!canReslice} busy={reslicing} />}
-          </span>
+          <span className="font-medium text-foreground">Slice</span>
           {slicing ? (
             <span className="flex items-center gap-2 text-[12px] text-subtle" data-testid="slice-status">
               {reslicing ? 'Reslicing…' : slice ? 'Reslicing for your changes…' : 'Slicing…'}
@@ -352,28 +376,37 @@ export function PreviewPane({
                 </>
               )}
             </span>
+          ) : waiting !== null ? (
+            <span className="text-[12px] text-subtle" data-testid="slice-status">
+              {waiting}
+            </span>
           ) : stale ? (
             <span className="text-[12px] text-subtle" data-testid="slice-status">
               Out of date
             </span>
           ) : null}
         </div>
-        {/* #4433: beside the Reslice button, which stays enabled for a retry. */}
-        {sliceError &&
+        {held !== null && (
+          <p className="mt-1 text-[12px] text-warn" data-testid="slice-held">
+            <span className="font-medium">{slice ? 'Not sliced again.' : 'Not sliced yet.'}</span> {held}
+          </p>
+        )}
+        {/* #4433: above the button, which stays enabled for a retry. */}
+        {failure &&
           (sliceWarnings.length > 0 ? (
             // #6737: the plain words lead; the slicer's own text stays, quieter, below them.
             <div role="alert" className="mt-1">
               <WarningList warnings={sliceWarnings} testId="slice-warnings" />
               <p className="mt-1 text-[11px] text-subtle" data-testid="slice-error">
-                {sliceError}
+                {failure}
               </p>
             </div>
           ) : (
             <p role="alert" className="mt-1 text-[12px] text-warn" data-testid="slice-error">
-              {sliceError}
+              {failure}
             </p>
           ))}
-        {slice ? (
+        {slice && (
           <dl className={`mt-1 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 ${stale ? 'opacity-60' : ''}`} data-stale={stale}>
             {slice.print_time_seconds != null && (
               <>
@@ -400,8 +433,6 @@ export function PreviewPane({
               </>
             )}
           </dl>
-        ) : (
-          !slicing && !sliceError && <p className="mt-1 text-[12px] text-subtle">Sliced once the choices are made.</p>
         )}
         {slicing && repairs && (
           <p className="mt-1 text-[12px] text-subtle" data-testid="slice-repair-wait">
@@ -419,6 +450,27 @@ export function PreviewPane({
               <li key={note}>{note}</li>
             ))}
           </ul>
+        )}
+        {onReslice && (
+          <div className="mt-2">
+            {held !== null && hold?.recheck && onRecheck ? (
+              <ResliceButton
+                label="Check and slice"
+                hint="Check these choices again, and slice them if nothing holds them. Nothing is queued."
+                onPress={onRecheck}
+                disabled={rechecking}
+                busy={rechecking}
+              />
+            ) : (
+              <ResliceButton
+                label={slice || failure ? 'Slice again' : 'Slice now'}
+                hint="Slice these choices again. Nothing is queued."
+                onPress={onReslice}
+                disabled={!canReslice}
+                busy={slicing}
+              />
+            )}
+          </div>
         )}
         </CardContent>
       </Card>

@@ -1278,7 +1278,7 @@ async def get_output_preview(
         if payload is None:
             raise ApiError(status.HTTP_404_NOT_FOUND, f"output {output_id!r} has no 3MF")
         try:
-            data = await asyncio.to_thread(plate_glb, payload, plate, budget)
+            data = await plate_glb(payload, plate, budget)
         except NoSuchPlateError as error:
             raise ApiError(status.HTTP_404_NOT_FOUND, str(error)) from None
         except UnreadableObjectsError as error:

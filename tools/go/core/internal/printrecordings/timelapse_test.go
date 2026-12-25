@@ -603,7 +603,7 @@ func TestAMakeFailsOnlyOnTheRecordersOwnAnswer(t *testing.T) {
 	key, _ := PresignKey(strings.Repeat("k", MinPresignSecret))
 	var answer error
 	runs := 0
-	a := &TimelapseActivities{Pool: pool, Key: key, execute: func(context.Context, string, map[string]any, any) error {
+	a := &TimelapseActivities{Pool: pool, Key: key, pause: time.Millisecond, execute: func(context.Context, string, map[string]any, any) error {
 		runs++
 		return fmt.Errorf("camera_timelapse: %w", answer)
 	}}

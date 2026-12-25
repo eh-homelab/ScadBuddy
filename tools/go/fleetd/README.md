@@ -188,23 +188,22 @@ a claude.ai address.
    a pass (the rest go at the next pass: a clone in a scratchpad can be a hundred thousand files, #11541),
    then those an ended session changed in the last 10 minutes, so a session
    too short to be seen live does not wait for the backfill, all with no rate or commit limit; the other ended ones follow at `--backfill-rate`,
-   for at most a minute a pass from when the pass reaches them, checked before each chunk. Among
+   for at most two minutes a pass from when the pass reaches them, checked before each chunk. Among
    the files of one of these steps the sessions take turns, a file each and a session's own transcript first, so
    one with very many files holds no other back. A newer scan that comes meanwhile has its
    files that go first sent at once, between the backfill's writes and during its waits, and the
-   minute goes on after them; a long transcript goes on from core's offset at the next pass. The rate
+   two minutes go on after them; a long transcript goes on from core's offset at the next pass. The rate
    is charged only for bytes that are PUT, after core began the upload, and the ended ones'
    commits are capped at `--backfill-commits`, a live commit counted too. The backfill gives way to core (#9108): after
-   an answer of core's that took 500 ms or more, the next backfill write waits four times that
-   answer's time (a file that needs no write does not wait); after a 5xx or a 429 (from core or the blob store) it waits 5 s, twice as
+   an answer of core's that took 500 ms or more, the next backfill write waits as long as that
+   answer took (a file that needs no write does not wait); after a 5xx or a 429 (from core or the blob store) it waits 5 s, twice as
    long for each such answer in a row up to 5 minutes, or the answer's `Retry-After` when that
    is longer (up to 10 minutes), and that write is not tried again in place. A wait that
-   ends past the pass's minute of backfill ends the backfill for that pass. A live file's
+   ends past the pass's backfill time ends the backfill for that pass. A live file's
    writes never wait for this; a live write that core answers with a 5xx or a 429 is tried
    again after its `Retry-After`, up to 30 s, when that is longer than the usual 1 s, 2 s,
-   4 s. A session's files
-   wait until core took its row in this run (step 3 or 4), unless core already holds a file
-   of the session, so the first backfill sends no upload that core would answer 404
+   4 s. A session's files wait until core took its row, in this run (step 3 or 4) or in an
+   earlier one (`sessions-known.json`), unless core already holds a file of the session, so the first backfill sends no upload that core would answer 404
    `unknown-session`. A session core still has no row of (404 `unknown-session`) is left for
    a minute. Core refuses a file for good with a 4xx that is not a 429, a 409 `file-busy`, a
    401 or a 403 about the credential. A 403 refuses for good only when it names the owner of
@@ -284,11 +283,13 @@ what can be had again (#11595, `internal/discover/checkout.go`), and counts none
 - a dir with a valid `CACHEDIR.TAG`, which cargo, uv, pytest and other tools write in their caches and build
   output, and a dir named `target` with cargo's `.rustc_info.json`. The tag is not looked at in `scratchpad/`
   and `tasks/` themselves;
+- outside a git checkout, a dir that `go mod vendor` or `go work vendor` wrote: its `modules.txt` names modules, and
+  the first package it names is a dir there. A file a session changed in such a dir is left out too;
 - in a git checkout or worktree, a file whose content is the content its path has in a commit that is on a remote
   (a remote-tracking ref) on another machine. A file that is changed, staged, new, ignored, or committed and
   not pushed is uploaded, and so is `.git`. fleetd reads that again when the checkout's `HEAD` or index changes, and
   after an hour, so a file can stay listed for up to an hour after a push. A copy of a repo without its `.git` is
-  uploaded whole, because nothing says what the session changed in it.
+  uploaded but for the dirs above, because nothing says what the session changed in it.
 
 What was uploaded before stays in core. fleetd and `git` read the checkout's git dir for this (`HEAD`, `index`, refs and
 objects), which for a worktree is the one its `.git` file names, outside the walked dir. Apart from that, in the walked dirs it follows no symlink and

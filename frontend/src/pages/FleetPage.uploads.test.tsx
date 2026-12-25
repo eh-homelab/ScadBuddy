@@ -34,7 +34,7 @@ it('marks each running and ended session whose files are not all uploaded', asyn
   const both = await row('Sessions', 'c8b24e1d')
   expect(within(both).getByText(`Uploads not known on ${BUILDER.hostname}`)).toBeInTheDocument()
   expect(within(both).queryByText(/not uploaded/)).not.toBeInTheDocument()
-  expect(within(await row('Ended sessions, not archived', 'e1a7c0de')).getByText('2 not uploaded')).toBeInTheDocument()
+  expect(within(await row('Sessions', 'e1a7c0de')).getByText('2 not uploaded')).toBeInTheDocument()
 
   // The next read takes it away once the files are in; a failed one keeps the badges.
   setUploads(CILIUM, LAPTOP.id)

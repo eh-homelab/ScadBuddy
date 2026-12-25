@@ -104,6 +104,34 @@ def test_a_part_tells_of_its_row_once_in_a_transaction(pg_pool: PgPool) -> None:
     assert _said(_after(pg_pool, before)) == [("c1", "deleted", [])]
 
 
+def test_a_row_and_its_parts_are_one_event_in_any_order(pg_pool: PgPool) -> None:
+    """A merge takes the customer's contacts and addresses, then archives it."""
+    _customer(pg_pool, "c1")
+    with pg_pool.connection() as conn:
+        conn.execute(CONTACT, ("c1", "1", 0))
+    before = _seq(pg_pool)
+    with pg_pool.connection() as conn, conn.transaction():
+        conn.execute("DELETE FROM customer_contacts")
+        conn.execute(
+            "INSERT INTO customer_addresses (customer_id, recipient, position)"
+            " VALUES ('c1', 'Ada', 0)"
+        )
+        conn.execute("UPDATE customers SET notes = 'merged'")
+        conn.execute("UPDATE customers SET archived_at = now()")
+    assert _said(_after(pg_pool, before)) == [
+        ("c1", "archived", ["addresses", "archived_at", "contacts", "notes"])
+    ]
+    before = _seq(pg_pool)
+    with pg_pool.connection() as conn, conn.transaction():
+        conn.execute("UPDATE customers SET archived_at = NULL")
+        conn.execute("UPDATE customers SET archived_at = now()")
+    assert [action for _, action, _ in _said(_after(pg_pool, before))] == ["restored", "archived"]
+    with pg_pool.connection() as conn, conn.transaction():
+        conn.execute(CONTACT, ("c1", "2", 0))
+        conn.execute("DELETE FROM customers")
+    assert _said(_after(pg_pool, before))[2:] == [("c1", "deleted", [])]
+
+
 def test_a_status_is_told_when_the_row_gets_it(pg_pool: PgPool) -> None:
     with pg_pool.connection() as conn:
         conn.execute(
@@ -125,6 +153,13 @@ def test_a_status_is_told_when_the_row_gets_it(pg_pool: PgPool) -> None:
         ("updated", None, ["id"]),
         ("deleted", None, []),
     ]
+    before = _seq(pg_pool)
+    with pg_pool.connection() as conn, conn.transaction():
+        conn.execute("INSERT INTO things VALUES ('t3', 'draft', '')")
+        conn.execute("UPDATE things SET status = 'confirmed'")
+        conn.execute("UPDATE things SET id = id, note = 'z'")
+    (event,) = _after(pg_pool, before)
+    assert (event["action"], event["status"], event["changed"]) == ("created", "confirmed", [])
 
 
 def test_a_writer_never_waits_for_the_log(pg_pool: PgPool) -> None:

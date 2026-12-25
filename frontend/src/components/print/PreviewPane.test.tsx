@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
 import type { FilamentWarning, NozzlePlan, SlicePreview, SlotNeed } from '../../api/types'
 import { ADVISORY_WARNING_TEXT } from '../../lib/analyzers'
+import { SLICE_CHECKING } from '../../lib/sliceHold'
 import { PreviewPane, SLICE_REPAIR_WAIT_TEXT } from './PreviewPane'
 
 const plan: NozzlePlan = {
@@ -378,7 +379,7 @@ describe('PreviewPane: the Reslice button (#4433)', () => {
     let clicks = 0
     reslicePane({ canReslice: true, reslicing: false, stale: false, onReslice: () => (clicks += 1) })
 
-    const button = screen.getByRole('button', { name: 'Reslice' })
+    const button = screen.getByRole('button', { name: 'Slice again' })
     expect(button).toBeEnabled()
     await userEvent.click(button)
 
@@ -388,7 +389,7 @@ describe('PreviewPane: the Reslice button (#4433)', () => {
   it('spins and is disabled while its slice runs, the old figures dimmed and stale', () => {
     reslicePane({ canReslice: false, reslicing: true, stale: true })
 
-    const button = screen.getByRole('button', { name: 'Reslice' })
+    const button = screen.getByRole('button', { name: 'Slice again' })
     expect(button).toBeDisabled()
     expect(button).toHaveAttribute('aria-busy', 'true')
     expect(button.querySelector('.animate-spin')).not.toBeNull()
@@ -401,11 +402,79 @@ describe('PreviewPane: the Reslice button (#4433)', () => {
     reslicePane({ canReslice: true, reslicing: false, stale: false, sliceError: 'slice job not found or expired' })
 
     expect(screen.getByRole('alert')).toHaveTextContent('slice job not found or expired')
-    expect(screen.getByRole('button', { name: 'Reslice' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Slice again' })).toBeEnabled()
   })
 
   it('is not offered without a reslice to start', () => {
     pane(slice([]))
-    expect(screen.queryByRole('button', { name: 'Reslice' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Slice again' })).toBeNull()
+  })
+})
+
+describe('PreviewPane: why the choices are not sliced (#11630)', () => {
+  function holdPane(props: Partial<Parameters<typeof PreviewPane>[0]>) {
+    render(
+      <PreviewPane
+        url={null}
+        thumbnailUrl={null}
+        slots={slots}
+        spools={[]}
+        plan={[]}
+        colors={new Map()}
+        slice={null}
+        stale={false}
+        slicing={false}
+        sliceError={null}
+        onReslice={() => undefined}
+        {...props}
+      />,
+    )
+  }
+
+  it('says the reason, and offers to check again', async () => {
+    let checks = 0
+    holdPane({ hold: { kind: 'held', text: 'Slot 2 has no spool chosen.', recheck: true }, onRecheck: () => (checks += 1) })
+
+    expect(screen.getByTestId('slice-held')).toHaveTextContent('Not sliced yet. Slot 2 has no spool chosen.')
+    await userEvent.click(screen.getByRole('button', { name: 'Check and slice' }))
+    expect(checks).toBe(1)
+  })
+
+  it('names the older slice as such, and drops the error of the last one', () => {
+    holdPane({
+      slice: slice([{ slot_id: 1, grams: 14.5 }]),
+      stale: true,
+      sliceError: 'the last slice failed',
+      hold: { kind: 'held', text: 'Slot 2 has no spool chosen.', recheck: true },
+      onRecheck: () => undefined,
+      rechecking: true,
+    })
+
+    expect(screen.getByTestId('slice-held')).toHaveTextContent('Not sliced again. Slot 2 has no spool chosen.')
+    expect(screen.getByTestId('slice-status')).toHaveTextContent('Out of date')
+    expect(screen.queryByTestId('slice-error')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Check and slice' })).toBeDisabled()
+  })
+
+  it('says that a slice is coming while the choices are checked', () => {
+    holdPane({ hold: { kind: 'wait', text: SLICE_CHECKING } })
+
+    expect(screen.getByTestId('slice-status')).toHaveTextContent('Checking your choices…')
+    expect(screen.queryByTestId('slice-held')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Slice now' })).toBeDisabled()
+  })
+
+  it('offers no check where only a choice can end the hold', () => {
+    holdPane({ hold: { kind: 'held', text: 'No plate is chosen.' }, onRecheck: () => undefined })
+
+    expect(screen.queryByRole('button', { name: 'Check and slice' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Slice now' })).toBeDisabled()
+  })
+
+  it('says the slice under way, not what held the one before, and spins for one that started by itself', () => {
+    holdPane({ slicing: true, reslicing: false, hold: { kind: 'wait', text: SLICE_CHECKING } })
+
+    expect(screen.getByTestId('slice-status')).toHaveTextContent('Slicing…')
+    expect(screen.getByRole('button', { name: 'Slice now' })).toHaveAttribute('aria-busy', 'true')
   })
 })

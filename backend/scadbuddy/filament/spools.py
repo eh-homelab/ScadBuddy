@@ -1625,7 +1625,8 @@ class FilamentSpoolStore:
         spool. A restore keeps the archive's zero reading; this also takes back what the
         archive did beside it: its ``non_print_waste`` event is deleted, so the spool has the
         grams it had and no figure counts the waste, its tag goes back on it unless another
-        spool has it now, and the pending shopping item it added goes. A final weighing stays:
+        spool has it now, and the pending shopping item it added goes, unless the spool is
+        still empty (a final weighing of 0 g). A final weighing stays:
         it is a reading. The ``restored`` event keeps what was undone (``data.undoes``, the
         ``archived`` event's id, and ``data.waste_g``).
 
