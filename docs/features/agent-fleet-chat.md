@@ -297,9 +297,8 @@ version) and `fleet_session_hosts` (one row per session id and machine, keyed by
 and `proc_start`, paths, git facts, Claude Code facts, the credential's id, the account, the
 last rate limit, and `previous_session_id`, the row of the same process on the same machine
 before a `/clear`). It also adds
-`fleet-rotator` to the two caller CHECKs, `fleet_machines.token_id` (#8041: the
-`fleet` access token that registered the row), and two columns of the retired bootstrap proofs that
-nothing reads (#8367): `fleet_machines.proof_name` and `service_credentials.machine`.
+`fleet-rotator` to the two caller CHECKs. `20261127T2101Z_fleet_token_scope.sql` adds
+`fleet_machines.token_id`, the `fleet` access token that registered the row (#8041).
 
 ## Tests
 

@@ -108,7 +108,7 @@ func ownsUnlocked(ctx context.Context, pool *pgxpool.Pool, r *http.Request, id s
 		return err
 	}
 	var owned string
-	err = pool.QueryRow(ctx, `SELECT `+ownerColumn+` FROM fleet_machines WHERE id = $1`, id).Scan(&owned)
+	err = pool.QueryRow(ctx, `SELECT token_id FROM fleet_machines WHERE id = $1`, id).Scan(&owned)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return httpx.WithReason(http.StatusNotFound, "no fleet machine has that id: register it first", "unknown-machine")
 	}

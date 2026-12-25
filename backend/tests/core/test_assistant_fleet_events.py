@@ -19,7 +19,7 @@ pytestmark = pytest.mark.requires_postgres
 
 CHAT = "00000000-0000-4000-8000-00000000000a"
 MACHINE = "ab" * 32
-MACHINE_ROW = {"id": f"'{MACHINE}'", "proof_name": "'one'"}
+MACHINE_ROW = {"id": f"'{MACHINE}'", "token_id": "'0123456789abcdef'"}
 
 
 @pytest.fixture

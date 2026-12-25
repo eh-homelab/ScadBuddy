@@ -123,10 +123,6 @@ func MachineToken(r *http.Request) (string, error) {
 	return own.token, err
 }
 
-// ownerColumn is a machine row's owner, the id of the token that registered it. A row with none
-// reads as "", which is no token's id, so no token owns it.
-const ownerColumn = `coalesce(token_id, '')`
-
 func anotherPersonsSession() error {
 	return httpx.WithReason(http.StatusForbidden,
 		"that session is another person's: a machine writes only its own person's sessions", "session-of-another-person")
@@ -198,7 +194,7 @@ func OwnMachine(ctx context.Context, tx pgx.Tx, r *http.Request, id string) erro
 		return err
 	}
 	var owned string
-	err = tx.QueryRow(ctx, `SELECT `+ownerColumn+` FROM fleet_machines WHERE id = $1 FOR KEY SHARE`,
+	err = tx.QueryRow(ctx, `SELECT token_id FROM fleet_machines WHERE id = $1 FOR KEY SHARE`,
 		id).Scan(&owned)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return httpx.WithReason(http.StatusNotFound,
@@ -306,7 +302,7 @@ func (f *registryWriter) putMachine(r *http.Request, p crud.Params) (any, error)
 				return err
 			}
 			// The row exists: lock it, then decide whether the caller may write it.
-			err = tx.QueryRow(ctx, `SELECT `+ownerColumn+` FROM fleet_machines WHERE id = $1 FOR UPDATE`,
+			err = tx.QueryRow(ctx, `SELECT token_id FROM fleet_machines WHERE id = $1 FOR UPDATE`,
 				id).Scan(&owned)
 			if err == nil {
 				break
@@ -432,7 +428,7 @@ func (f *Fleet) putSession(r *http.Request, p crud.Params) (any, error) {
 	ctx := r.Context()
 	err = pgx.BeginFunc(ctx, f.Pool, func(tx pgx.Tx) error {
 		var owned string
-		err := tx.QueryRow(ctx, `SELECT `+ownerColumn+` FROM fleet_machines WHERE id = $1 FOR KEY SHARE`,
+		err := tx.QueryRow(ctx, `SELECT token_id FROM fleet_machines WHERE id = $1 FOR KEY SHARE`,
 			machineID).Scan(&owned)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return httpx.WithReason(http.StatusNotFound,
