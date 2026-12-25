@@ -1468,10 +1468,12 @@ The same readers (class `fleet.transcripts`) read a session as the Fleet session
 
 The agent's tools read a session through routes of their own (#11773, `internal/fleet/assistant_reads.go`, class
 `crud.agent`, area `fleet-files`): `GET /fleet/sessions/{session_id}/events`, `touches`, `edits`, `files`, `file`, `chats`
-and `chat`, and `GET /fleet/ended-sessions`. Each takes the page route's query and `on_behalf_of`, and covers the persons
+and `chat`, and `GET /fleet/ended-sessions`. Each takes `on_behalf_of` and
+the page route's query without its word filter `q` (422): a match on text that the answer redacts would tell what it holds.
+It covers the persons
 who let that principal (`search-readers`), never those who granted the agent service alone. The page's handlers answer,
 without the hosts' logins. Each text is redacted, and one with a control or an invisible character is withheld whole, since
-a credential can hide around it (`safe`). `file?path=&offset=` is a session file's text, redacted whole and then cut in
+a credential can hide around it (`safe`); both before a text is cut (`parseFor`, `shownPreview`). `file?path=&offset=` is a session file's text, redacted whole and then cut in
 pages; a file with such a character, or that is no text, is 422 `not-text`.
 
 An event is `{cursor, kind, uuid, at, …}`: `person` (`text`; `queued` for a message typed while

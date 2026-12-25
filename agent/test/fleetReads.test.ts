@@ -24,7 +24,7 @@ const ctx = (max: Tier = 'outward'): ToolContext => ({
   signal: new AbortController().signal,
 })
 const READS: [string, Record<string, unknown>, string][] = [
-  ['fleet_ended_sessions', { q: 'store', archived: true }, '/ended-sessions?q=store&archived=true&limit=20'],
+  ['fleet_ended_sessions', { archived: true }, '/ended-sessions?archived=true&limit=20'],
   ['fleet_session_events', { session_id: SESSION, before: 'end' }, `/sessions/${SESSION}/events?before=end&limit=20`],
   ['fleet_session_touches', { session_id: SESSION }, `/sessions/${SESSION}/touches?`],
   ['fleet_session_edits', { session_id: SESSION, file: 'a.go' }, `/sessions/${SESSION}/edits?file=a.go`],
@@ -65,6 +65,10 @@ describe('the reads of a fleet session', () => {
     for (const [inside, why] of refused) {
       await expect(async () => tool(name).execute(input, { ...ctx(), ...inside })).rejects.toThrow(why)
     }
+  })
+
+  it('filter by no word', () => {
+    for (const t of fleetReadTools) expect(Object.keys(t.shape), t.name).not.toContain('q')
   })
 
   it('says which caller a person has to allow', async () => {

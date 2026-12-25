@@ -75,10 +75,9 @@ export const fleetReadTools = [
     label: "List the fleet's ended sessions",
     description:
       "The ended Claude Code sessions on the fleet's machines, the last seen first: id, name, summary, machine, directory, branch, when it " +
-      'was last seen, and how many of its files ScadBuddy still waits for. `q` keeps those whose id, name, summary, repository, ' +
-      'directory, branch or machine holds each of its words; `archived` reads the archived ones.',
+      'was last seen, and how many of its files ScadBuddy still waits for. `archived` reads the archived ones. It has no word filter, which could ' +
+      'tell what is redacted; search what was said with fleet_transcripts_search.',
     input: {
-      q: z.string().max(200).optional().describe('Words that all must be in it'),
       machine_id: z.string().regex(/^[0-9a-f]{64}$/).optional(),
       archived: z.boolean().optional(),
       limit: limit(100, 20),
@@ -149,10 +148,9 @@ export const fleetReadTools = [
     label: "Read a fleet session's chat",
     description:
       'What a session sent in fleet chat, the direct messages to it and the posts that name it, the newest first; `direct` reads the ' +
-      'direct messages alone. `before` is the `seq` of the last message of the page before.',
+      'direct messages alone. `before` is the `seq` of the last message of the page before. It has no word filter, which could tell what is redacted.',
     input: {
       ...SESSION,
-      q: z.string().max(200).optional().describe('Words that all must be in the text'),
       direct: z.boolean().optional(),
       before: z.number().int().min(1).optional(),
       limit: limit(100, 20),

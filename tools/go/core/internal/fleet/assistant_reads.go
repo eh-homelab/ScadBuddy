@@ -5,7 +5,9 @@ package fleet
 // persons who let that principal search their sessions (fleet_search_readers, letBy), as the search
 // does; a grant to the service itself (fleet_transcript_grants) does not count here. The reads are the page's own
 // handlers. What they answer leaves out the session's logins, and each of its texts is redacted or, when
-// a credential could hide in it, withheld (safe).
+// a credential could hide in it, withheld (safe), before anything is cut from it. No read filters by a
+// text: a match on what the answer redacts would tell the asker what it holds. So a query parameter
+// that a read does not name here is refused.
 
 import (
 	"bytes"
@@ -19,6 +21,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/auth"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
@@ -41,23 +45,28 @@ type letKey struct{}
 func (f *Files) AssistantReads() []crud.Route {
 	session := "/fleet/sessions/{session_id}/"
 	return []crud.Route{
-		{Method: "GET", Path: session + "events", Handle: f.let(f.events)},
+		{Method: "GET", Path: session + "events", Handle: f.let(f.events, "path", "after", "before", "limit")},
 		{Method: "GET", Path: session + "touches", Handle: f.let(f.touchesNoLogin)},
-		{Method: "GET", Path: session + "edits", Handle: f.let(f.edits)},
+		{Method: "GET", Path: session + "edits", Handle: f.let(f.edits, "file")},
 		{Method: "GET", Path: session + "files", Handle: f.let(f.sessionFiles)},
-		{Method: "GET", Path: session + "file", Handle: f.let(f.fileText)},
+		{Method: "GET", Path: session + "file", Handle: f.let(f.fileText, "path", "offset")},
 		{Method: "GET", Path: session + "chats", Handle: f.let(f.sessionChats)},
-		{Method: "GET", Path: session + "chat", Handle: f.let(f.sessionChat)},
-		{Method: "GET", Path: "/fleet/ended-sessions", Handle: f.let(f.endedOfEach)},
+		{Method: "GET", Path: session + "chat", Handle: f.let(f.sessionChat, "direct", "before", "limit")},
+		{Method: "GET", Path: "/fleet/ended-sessions", Handle: f.let(f.endedOfEach, "archived", "machine_id", "limit")},
 	}
 }
 
-// let runs a read for the persons who let its asker.
-func (f *Files) let(read func(*http.Request) (any, error)) func(*http.Request, crud.Params) (any, error) {
+// let runs a read for the persons who let its asker, with the query parameters it takes.
+func (f *Files) let(read func(*http.Request) (any, error), takes ...string) func(*http.Request, crud.Params) (any, error) {
 	return func(r *http.Request, p crud.Params) (any, error) {
 		persons, err := f.letBy(r)
 		if err != nil {
 			return nil, err
+		}
+		for name := range r.URL.Query() {
+			if name != "on_behalf_of" && !slices.Contains(takes, name) {
+				return nil, badQuery(name, "Extra inputs are not permitted")
+			}
 		}
 		r = r.WithContext(context.WithValue(r.Context(), letKey{}, persons))
 		for name, v := range p {
@@ -89,10 +98,7 @@ const Withheld = "[withheld: it holds control or invisible characters, which can
 func safe(v any) any {
 	switch v := v.(type) {
 	case string:
-		if hides(v) {
-			return Withheld
-		}
-		return Redact(v)
+		return shownText(v)
 	case []any:
 		for i := range v {
 			v[i] = safe(v[i])
@@ -105,10 +111,84 @@ func safe(v any) any {
 	return v
 }
 
+// shownText is a whole text as an assistant's read shows it.
+func shownText(text string) string {
+	if hides(text) {
+		return Withheld
+	}
+	return Redact(text)
+}
+
 func hides(text string) bool {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
 	return unseen(text) != 0 || strings.ContainsFunc(text, func(c rune) bool {
-		return c != '\n' && c != '\t' && c != '\r' && unicode.IsControl(c)
+		return c != '\n' && c != '\t' && unicode.IsControl(c)
 	})
+}
+
+// parseFor is ParseLine, which redacts each text and then cuts it. For an assistant's read a text that
+// hides something is withheld first, while it is whole: a cut could take away what shows that it hides.
+func parseFor(ctx context.Context, raw []byte, cursor string) Parsed {
+	if _, let := ctx.Value(letKey{}).([]string); let {
+		var line any
+		numbers := json.NewDecoder(bytes.NewReader(raw))
+		numbers.UseNumber()
+		if numbers.Decode(&line) != nil {
+			return Parsed{}
+		}
+		var err error
+		if raw, err = json.Marshal(withheld(line)); err != nil {
+			return Parsed{}
+		}
+	}
+	return ParseLine(raw, cursor)
+}
+
+// withheld is a decoded JSON value with each text that hides something replaced by Withheld.
+func withheld(v any) any {
+	switch v := v.(type) {
+	case string:
+		if hides(v) {
+			return Withheld
+		}
+	case []any:
+		for i := range v {
+			v[i] = withheld(v[i])
+		}
+	case map[string]any:
+		for k := range v {
+			v[k] = withheld(v[k])
+		}
+	}
+	return v
+}
+
+// shownPreview is a channel's last text as shown, cut to chatPreview characters.
+func shownPreview(text string) string {
+	r := []rune(shownText(text))
+	return string(r[:min(len(r), chatPreview)])
+}
+
+// editSourcesShown are the transcripts that edited a file whose path an assistant's read shows as file.
+// The path itself is not compared, or a guess of what is redacted in it would be confirmed.
+func (f *Files) editSourcesShown(ctx context.Context, session, file string) ([]string, error) {
+	type touched struct {
+		Path    string
+		Sources []string
+	}
+	list, err := queryAll(ctx, f.Pool, pgx.RowToStructByPos[touched], `SELECT path, sources FROM fleet_session_touches
+		WHERE session_id = $1 AND tool IN ('Edit', 'MultiEdit', 'Write', 'NotebookEdit')`, session)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, t := range list {
+		if shownText(t.Path) == file {
+			out = append(out, t.Sources...)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out), nil
 }
 
 // touchesNoLogin is touches without the hosts' logins and the login directories they moved between.
