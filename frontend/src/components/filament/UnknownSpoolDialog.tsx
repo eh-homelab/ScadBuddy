@@ -9,6 +9,7 @@ import { spoolCode } from '../../lib/homeReturns'
 import { NeedsYouContext } from '../../lib/needsYou'
 import { slotOfferReason } from '../../lib/spoolOffers'
 import { restoreSpool } from '../../lib/spoolRestore'
+import { sayConfigure } from '../../lib/trayConfigure'
 import { NO_MATERIAL, prefillReading, unknownSpoolTitle } from '../../lib/unknownSpools'
 import type { nfcSupport } from '../../lib/webNfc'
 import { Button } from '@/components/ui/button'
@@ -313,6 +314,7 @@ function UnknownSpoolForm({
       const resolved = await resolveUnknownTray(tray.id, { spool_id: chosen.spoolId, ...weight, seen_at: tray.seen_at })
       // A restored spool has no undo here: `from` is left out.
       onResolved(resolved, chosen.archived ? undefined : chosen.placeId)
+      sayConfigure(resolved.configure)
     } catch (cause) {
       if (problemCode(cause) === 'no_empty_weight') {
         setNoEmpty(true)

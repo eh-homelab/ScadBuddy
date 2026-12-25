@@ -23,7 +23,6 @@ from scadbuddy.filament.unknown_resolve import (
     READING_BELOW_EMPTY,
     RESOLVE_UNKNOWN_TRAY_ACTIVITY,
     ResolveInput,
-    ResolveOutput,
     resolve_unknown_tray,
 )
 from scadbuddy.filament.unknown_tray_rows import note_on, rows_on
@@ -107,8 +106,11 @@ def test_resolve_by_code_links_books_and_clears(pg_pool: PgPool) -> None:
     spool, number = _spool(pg_pool)
     row = _tray(pg_pool, printer)
 
-    out = resolve_unknown_tray(_filament(pg_pool), pg_pool, _body(row, code=f"s-{number}"))
+    out, linked_on, seen = resolve_unknown_tray(
+        _filament(pg_pool), pg_pool, _body(row, code=f"s-{number}")
+    )
 
+    assert linked_on == printer and (seen.ams_id, seen.tray_id) == (0, 1)
     assert out.id == spool and out.number == number and out.code == f"S-{number}"
     with pg_pool.connection() as conn:
         place = conn.execute(
@@ -234,7 +236,7 @@ def test_a_seen_at_with_microseconds_round_trips(pg_pool: PgPool) -> None:
     seen_at = T0.replace(microsecond=123456)
     row = _tray(pg_pool, printer, at=seen_at)
 
-    out = resolve_unknown_tray(
+    out, _, _ = resolve_unknown_tray(
         _filament(pg_pool), pg_pool, _body(row, spool_id=spool, seen_at=seen_at)
     )
 
@@ -269,7 +271,7 @@ async def test_two_resolves_of_one_tray_one_wins(pg_pool: PgPool) -> None:
         return_exceptions=True,
     )
 
-    wins = [r for r in results if isinstance(r, ResolveOutput)]
+    wins = [r for r in results if isinstance(r, tuple)]
     losses = [r for r in results if isinstance(r, ApplicationError)]
     assert len(wins) == 1 and len(losses) == 1 and losses[0].type == "tray_changed"
     weighed = [e for s in (first, second) for e in _events(pg_pool, s) if e["kind"] == "weighed"]

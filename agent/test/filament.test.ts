@@ -51,6 +51,9 @@ function ctx(tier: 'write' | 'outward' = 'write'): ToolContext {
   }
 }
 
+/** A context whose outward calls a person approved, as the harness passes them on. */
+const approved = (): ToolContext => ({ ...ctx('outward'), gate: 'harness' })
+
 describe('filament catalog tools', () => {
   it.each([
     ['filament_catalog_list', 'read'],
@@ -1248,11 +1251,12 @@ describe('filament location tools', () => {
   })
 
   it.each([
-    ['filament_unknown_trays', 'read'],
-    ['filament_unknown_tray_resolve', 'write'],
-  ])('%s is %s tier, never gated', (name, risk) => {
+    ['filament_unknown_trays', 'read', false],
+    // The server sends the slot's configure to the printer after the link (#11774).
+    ['filament_unknown_tray_resolve', 'outward', true],
+  ])('%s is %s tier, gated: %s', (name, risk, gated) => {
     expect(tool(name).risk).toBe(risk)
-    expect(tool(name).gated).toBe(false)
+    expect(tool(name).gated).toBe(gated)
   })
 
   it('lists unknown trays and resolves one by code (#7143)', async () => {
@@ -1271,9 +1275,9 @@ describe('filament location tools', () => {
     const trays = (firstText(listed) as { trays: { candidates: { spool_ui_path: string }[] }[] }).trays
     expect(trays[0]?.candidates[0]?.spool_ui_path).toBe(`/filament/spools/${ROW}`)
     const input = { tray_id: ROW, code: 'S-12', net_weight_g: 980, seen_at: SEEN }
-    const resolved = await runTool(tool('filament_unknown_tray_resolve'), input, ctx())
+    const resolved = await runTool(tool('filament_unknown_tray_resolve'), input, approved())
     // The scale's reading of the whole spool goes as reading_g (#8760).
-    await runTool(tool('filament_unknown_tray_resolve'), { tray_id: ROW, spool_id: ROW, reading_g: 1230, seen_at: SEEN }, ctx())
+    await runTool(tool('filament_unknown_tray_resolve'), { tray_id: ROW, spool_id: ROW, reading_g: 1230, seen_at: SEEN }, approved())
     expect(bodies).toEqual([
       { code: 'S-12', net_weight_g: 980, seen_at: SEEN },
       { spool_id: ROW, reading_g: 1230, seen_at: SEEN },
@@ -1314,7 +1318,7 @@ describe('filament location tools', () => {
         HttpResponse.json({ status, code, detail: 'the detail' }, { status, headers: { 'Content-Type': 'application/problem+json' } }),
       ),
     )
-    const result = await runTool(tool('filament_unknown_tray_resolve'), { tray_id: ROW, code: 'S-12', net_weight_g: 980, seen_at: 'x' }, ctx())
+    const result = await runTool(tool('filament_unknown_tray_resolve'), { tray_id: ROW, code: 'S-12', net_weight_g: 980, seen_at: 'x' }, approved())
     expect(result.isError).toBe(true)
     expect(JSON.stringify(result.content)).toContain(`HTTP ${status}`)
     expect(JSON.stringify(result.content)).toContain(code)
@@ -1322,7 +1326,7 @@ describe('filament location tools', () => {
 
   it('says the area is off on a 404 with no code', async () => {
     server.use(http.post(`${BACKEND}/api/v1/filament/unknown-trays/${ROW}/resolve`, () => HttpResponse.json({ detail: 'Not Found' }, { status: 404 })))
-    const result = await runTool(tool('filament_unknown_tray_resolve'), { tray_id: ROW, code: 'S-12', net_weight_g: 980, seen_at: 'x' }, ctx())
+    const result = await runTool(tool('filament_unknown_tray_resolve'), { tray_id: ROW, code: 'S-12', net_weight_g: 980, seen_at: 'x' }, approved())
     expect(result.isError).toBe(true)
     expect(JSON.stringify(result.content)).toContain('core area unknown-trays')
   })
@@ -1335,7 +1339,7 @@ describe('filament location tools', () => {
         return HttpResponse.json({})
       }),
     )
-    const result = await runTool(tool('filament_unknown_tray_resolve'), { tray_id: ROW, code: 'S-12', net_weight_g: 100001, seen_at: 'x' }, ctx())
+    const result = await runTool(tool('filament_unknown_tray_resolve'), { tray_id: ROW, code: 'S-12', net_weight_g: 100001, seen_at: 'x' }, approved())
     expect(result.isError).toBe(true)
     expect(posted).toBe(false)
   })
@@ -1350,12 +1354,12 @@ describe('filament location tools', () => {
       }),
     )
     for (const extra of [{}, { spool_id: ROW, code: 'S-12' }]) {
-      const result = await runTool(tool('filament_unknown_tray_resolve'), { ...base, ...extra }, ctx())
+      const result = await runTool(tool('filament_unknown_tray_resolve'), { ...base, ...extra }, approved())
       expect(result.isError).toBe(true)
       expect(JSON.stringify(result.content)).toContain('give exactly one of spool_id and code')
     }
     for (const weights of [{ net_weight_g: undefined }, { reading_g: 1230 }]) {
-      const result = await runTool(tool('filament_unknown_tray_resolve'), { ...base, code: 'S-12', ...weights }, ctx())
+      const result = await runTool(tool('filament_unknown_tray_resolve'), { ...base, code: 'S-12', ...weights }, approved())
       expect(result.isError).toBe(true)
       expect(JSON.stringify(result.content)).toContain('give exactly one of reading_g and net_weight_g')
     }

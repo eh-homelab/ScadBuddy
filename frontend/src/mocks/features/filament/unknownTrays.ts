@@ -1,5 +1,5 @@
 import { HttpResponse, http } from 'msw'
-import type { UnknownSpoolCandidate, UnknownSpoolTray, UnknownSpoolTrays } from '../../../api/unknownTrays'
+import type { UnknownSpoolCandidate, UnknownSpoolTray, UnknownSpoolTrays, UnknownTrayResolved } from '../../../api/unknownTrays'
 import { effectiveEmptyWeight, inventoryRows, placeSpoolAtTray } from './index'
 import { H2C } from './seed'
 import { announceNeedsYou } from '../../realtime'
@@ -8,7 +8,7 @@ import { announceNeedsYou } from '../../realtime'
  * #7143 — the unknown-spool routes (`tools/go/core/internal/unknowntrays`) over the filament
  * mock's spools: an unmatched tray on the H2C (AMS 0, slot 2, PLA red, no remain; `seedUnknownTray`), the ranked
  * candidates (unplaced first, then by number, at most 10), resolve and dismiss. A resolve
- * links the spool through `placeSpoolAtTray` and drops the tray. A `reading_g` (#8760) is refused
+ * links the spool through `placeSpoolAtTray`, drops the tray and answers a sent configure. A `reading_g` (#8760) is refused
  * as the activity refuses it: no empty weight known, or a reading under it. `seen_at` carries microseconds,
  * as the server's does.
  */
@@ -181,7 +181,7 @@ export const handlers = [
     if (!resolved) return problem(404, 'spool_missing', 'no such spool')
     trays = trays.filter((one) => one.id !== tray.id)
     announceNeedsYou('unknown_trays')
-    return HttpResponse.json(resolved)
+    return HttpResponse.json({ ...resolved, configure: { outcome: 'sent' } } satisfies UnknownTrayResolved)
   }),
   http.post(`${BASE}/:id/dismiss`, ({ params }) => {
     if (!trays.some((one) => one.id === params.id)) return problem(404, 'tray_gone', 'the tray is gone')

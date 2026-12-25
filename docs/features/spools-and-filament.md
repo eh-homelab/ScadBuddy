@@ -752,6 +752,11 @@ A tray that a printer reports as loaded, with no spool in it, is an unknown spoo
   `SCADBUDDY_TEMPORAL_ADDRESS` on core, a resolve is 503 `writes_not_configured`, and the dialog
   points to the slot's page. The other link paths also clear the row: the print dialog's tray
   question, the place page's "New spool from this tray" and the agent's `link_tray_spool`.
+- **The slot.** After the link is committed, the activity configures the slot from the spool over
+  ScadBuddy's LAN link, as the print dialog's tray question does (`printers/tray_configure.py`
+  `configure_tray`, #11774). The answer's `configure` says the outcome. A configure that cannot go
+  out (`printer_busy`, `ams_busy`, `not_lan_linked` and the others) leaves the link, and the dialog
+  says why in a toast.
 - **The block.** A print to a printer that has a row is refused with 422 `unknown_spool_loaded`.
   `prepare_run` and the print check do it (`PrintCheck.unknown_trays` names the trays), and so does
   `lan_print`. On Bambuddy's path, a tray that the inventory read gives an SB spool is not counted

@@ -1,4 +1,5 @@
 import { ApiError, request } from './client'
+import type { TrayAssigned } from './types'
 
 /**
  * #7143 — the unknown-spool routes. Go serves them (`tools/go/core/internal/unknowntrays`), so
@@ -81,12 +82,14 @@ export interface UnknownSpoolList extends UnknownSpoolTrays {
  */
 export type UnknownSpoolResolve = ({ spool_id: string } | { code: string }) & ({ reading_g: number } | { net_weight_g: number }) & { seen_at: string }
 
-/** The spool the tray now holds, and the tray's place (G6). */
+/** The spool the tray now holds, the tray's place (G6), and what its configure came to. */
 export interface UnknownTrayResolved {
   id: string
   number: number
   code: string
   location_id: string | null
+  /** What the slot's configure from the spool came to (#11774). */
+  configure?: TrayAssigned['configure'] | null
 }
 
 const PATH = '/filament/unknown-trays'

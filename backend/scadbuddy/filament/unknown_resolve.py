@@ -14,11 +14,16 @@ Locks, in this order (G9): the tray's advisory lock, the row ``FOR UPDATE``, the
 `FilamentInventory.link_on`'s own (the tag, the spools by id, the place ``FOR SHARE``).
 Every failure is a non-retryable `ApplicationError` whose ``type`` is one of the
 constants below; the transaction rolls back, so nothing is half-written.
+
+Then the slot is configured from the spool over ScadBuddy's own LAN link, as the print
+dialog's tray answer does (`printers/tray_configure.py` `configure_tray`, #11774). The link
+is committed before it, and stands whatever comes of it: ``configure`` in the answer says.
 """
 
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Callable
 from datetime import datetime
 from typing import Any, Final
@@ -45,6 +50,8 @@ from scadbuddy.filament.inventory import (
 from scadbuddy.filament.locations import LocationStore, NoAmsKindError
 from scadbuddy.filament.spools import FilamentSpoolStore, TagKeysClashError
 from scadbuddy.filament.unknown_tray_rows import TRAY_CHANGED
+from scadbuddy.printers.component import Printers
+from scadbuddy.printers.tray_configure import CatalogueFactory, TrayConfigure, configure_tray
 from scadbuddy.spools.models import SeenTray
 
 Conn = Connection[DictRow]
@@ -59,6 +66,8 @@ TAG_CLASH: Final = "tag_clash"
 #: #8760: a reading on a spool with no empty weight known, and one under its empty weight.
 NO_EMPTY_WEIGHT: Final = "no_empty_weight"
 READING_BELOW_EMPTY: Final = "reading_below_empty"
+
+logger = logging.getLogger(__name__)
 
 #: The events a spool can have and still be new (D4): no reading, use or load yet.
 _NEW_KINDS: Final = ("created", "edited", "moved", "tag_bound", "tag_unbound")
@@ -89,6 +98,8 @@ class ResolveOutput(BaseModel):
     number: int
     code: str
     location_id: UUID | None
+    #: What the slot's configure came to (#11774); ``None`` when the printer has no row.
+    configure: TrayConfigure | None = None
 
 
 def _refused(type_: str, message: str) -> ApplicationError:
@@ -167,9 +178,10 @@ def _first_weight(
 
 def resolve_unknown_tray(
     filament: Filament, pool: ConnectionPool[Conn], body: ResolveInput
-) -> ResolveOutput:
+) -> tuple[ResolveOutput, UUID, SeenTray]:
     """Link the spool to the tray, book its first weight and delete the row, in one
-    transaction. Synchronous: the activity runs it in a thread."""
+    transaction; the answer, the tray's printer and the tray as linked. Synchronous: the
+    activity runs it in a thread."""
     with pool.connection() as conn, conn.transaction():
         cell = conn.execute(
             "SELECT printer_id, ams_id, tray_id FROM filament_unknown_trays WHERE id = %s",
@@ -220,21 +232,92 @@ def resolve_unknown_tray(
         _first_weight(conn, filament.spools, spool, body)
         spool = FilamentSpoolStore.read(conn, spool_id, defaults=filament.spools.defaults())
         assert spool is not None
-        return ResolveOutput(
+        output = ResolveOutput(
             id=spool.id,
             number=spool.number,
             code=format_code("S", spool.number),
             location_id=spool.location_id,
         )
+        return output, printer_id, seen
+
+
+#: How long the answer waits for the slot's configure. The activity's start-to-close is 30 s
+#: (`resolve.go` ``resolveTimeout``), and a link that is committed must not answer
+#: ``resolve_pending``.
+CONFIGURE_WAIT_S = 15.0
+
+#: The configures still open when their answer returned, kept so the event loop does not
+#: drop them before they end.
+_configuring: set[asyncio.Task[TrayConfigure]] = set()
+
+
+async def _configure(
+    filament: Filament,
+    printers: Printers,
+    catalogue: CatalogueFactory,
+    printer_id: UUID,
+    seen: SeenTray,
+    spool_id: UUID,
+    actor: str,
+) -> TrayConfigure | None:
+    """The slot configured from the spool just linked to it. It never raises: the link is
+    committed. ``pending`` when it is still open after `CONFIGURE_WAIT_S`; it then ends in
+    the process."""
+    try:
+        row = await asyncio.to_thread(printers.store.get, str(printer_id))
+        if row is None:
+            return None
+        task = asyncio.create_task(
+            configure_tray(
+                filament,
+                printers.lan_commands,
+                printers.reports,
+                catalogue,
+                row=row,
+                ams_id=seen.ams_id,
+                tray_id=seen.tray_id,
+                spool_id=spool_id,
+                seen=seen,
+                key=None,
+                actor=actor,
+            )
+        )
+        _configuring.add(task)
+        task.add_done_callback(_configuring.discard)
+        done, _ = await asyncio.wait({task}, timeout=CONFIGURE_WAIT_S)
+        return task.result() if done else TrayConfigure(outcome="pending")
+    except Exception:
+        logger.exception(
+            "the linked tray's configure failed",
+            extra={
+                "printer_id": str(printer_id),
+                "ams_id": seen.ams_id,
+                "tray_id": seen.tray_id,
+            },
+        )
+        return TrayConfigure(
+            outcome="skipped",
+            code="configure_failed",
+            detail="ScadBuddy could not configure the slot. The spool is linked.",
+        )
 
 
 def resolve_unknown_tray_activity(
-    filament: Callable[[], Filament], pool: Callable[[], ConnectionPool[Conn]]
+    filament: Callable[[], Filament],
+    pool: Callable[[], ConnectionPool[Conn]],
+    printers: Callable[[], Printers],
+    catalogue: Callable[[], CatalogueFactory],
 ) -> Callable[..., Any]:
     """``filament_resolve_unknown_tray`` for the ``library`` worker (`main._run_library_worker`)."""
 
     @activity.defn(name=RESOLVE_UNKNOWN_TRAY_ACTIVITY)
     async def filament_resolve_unknown_tray(body: ResolveInput) -> ResolveOutput:
-        return await asyncio.to_thread(resolve_unknown_tray, filament(), pool(), body)
+        output, printer_id, seen = await asyncio.to_thread(
+            resolve_unknown_tray, filament(), pool(), body
+        )
+        output.configure = await _configure(
+            filament(), printers(), catalogue(), printer_id, seen, output.id, body.actor
+        )
+        return output
 
     return filament_resolve_unknown_tray
