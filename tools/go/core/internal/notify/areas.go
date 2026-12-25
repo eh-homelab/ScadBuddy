@@ -3,7 +3,8 @@
 //
 // The API seals and opens their secrets with the KEK under the agent's own AADs
 // (agent_data/notify.py), so a row either side writes opens on the other. GET /push/waiting
-// reads the flow grants waiting for a person (waiting.go).
+// reads what waits for a person: the flow grants and tasks (waiting.go) and the spools
+// (spools.go).
 package notify
 
 import (
@@ -20,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/eventrules"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/httpx"
 	"github.com/eh-homelab/ScadBuddy/tools/go/pgkit/seal"
 )
@@ -61,17 +63,19 @@ type Store struct {
 	Keys *seal.Keys
 	// Stills asks for a held task's camera still (#10852); nil asks for none.
 	Stills StillStarter
+	// Offers are the spool offers GET /push/waiting lists (#11632); nil lists none.
+	Offers *eventrules.Offers
 }
 
-// Areas are the package's routes by area name, with no StillStarter.
+// Areas are the package's routes by area name, with no StillStarter and no spool offers.
 func Areas(pool *pgxpool.Pool, keys *seal.Keys) map[string][]crud.Route {
-	return AreasWith(pool, keys, nil)
+	return AreasWith(pool, keys, nil, nil)
 }
 
 // AreasWith are the package's routes by area name; GET /push/waiting asks stills for the
-// camera still of each task it holds back for one.
-func AreasWith(pool *pgxpool.Pool, keys *seal.Keys, stills StillStarter) map[string][]crud.Route {
-	s := &Store{Pool: pool, Keys: keys, Stills: stills}
+// camera still of each task it holds back for one, and lists the spool offers of offers.
+func AreasWith(pool *pgxpool.Pool, keys *seal.Keys, stills StillStarter, offers *eventrules.Offers) map[string][]crud.Route {
+	s := &Store{Pool: pool, Keys: keys, Stills: stills, Offers: offers}
 	reads := []crud.Route{
 		{Method: "GET", Path: "/push/vapid", Handle: s.vapid},
 		{Method: "GET", Path: "/push/subscriptions", Handle: s.subscriptions},

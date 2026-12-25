@@ -856,6 +856,29 @@ spool. It moves and links nothing: a person takes the offer or dismisses it.
   and its window opens with that spool picked and its weight filled in from its record. In both the
   owner can name another spool.
 
+### Spools on a phone or a closed browser (#11632)
+
+An unknown spool, a dry box that waits for a spool and a spool offered for a dry box also reach
+the browsers with Web Push and the notification channels (`docs/ai/operating.md`, "Attention notifications"),
+with every ScadBuddy tab closed.
+
+- **Which, and when:** core's `GET …/push/waiting` lists them
+  (`tools/go/core/internal/notify/spools.go`) under the ids of "Needs you". An offer is listed at
+  once. An unknown spool and a dry box's question are listed after a minute: in that time the AMS
+  reads a tag, or the next spool of a swap goes in and makes an offer of the question. Each is
+  pushed once, and only in its first 24 hours.
+- **A click** opens the item's own window: `/activity?review=<id>#needs-you`.
+- **The button of an offer**, "Put S-88 in Dry box 19", accepts it from the notification
+  (`frontend/public/push-sw.js` `acceptOffer`). It reads the offers and the spool again, then makes
+  the window's own move, into an empty box and from the place it read. The notification then says
+  "S-88 is in Dry box 19", with an Undo that takes back what the page's Undo does.
+- **An offer that no longer holds** moves nothing, and the notification says "Nothing was moved".
+  When ScadBuddy does not answer, the window opens in place of it.
+- **A notification closes** when its item is gone: at once with a tab open, and at the next push
+  with every tab closed.
+- A channel (ntfy, Home Assistant) and a browser with no notification buttons, such as Safari,
+  get the link only.
+
 ### The print dialog's spool pickers (#8703)
 
 The print dialog (`PrintPicker.tsx`, which the slice and quote flows also use) names a spool in

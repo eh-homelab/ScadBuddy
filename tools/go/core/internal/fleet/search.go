@@ -740,10 +740,6 @@ func (f *Files) search(r *http.Request) (any, error) {
 	return map[string]any{"matches": matches, "next": next, "waiting_chunks": waiting, "failed_chunks": failed}, nil
 }
 
-// AssistantCaller is the agent's service credential. It serves many principals, so a search of
-// its names the one that asks.
-const AssistantCaller = "agent"
-
 // readerPattern is an assistant principal that is one caller (agent's auth/principal.ts): a person
 // signed in, an MCP token or an OIDC subject. `browser` and `anonymous:…` are whoever is not signed
 // in, so no one can let them search.

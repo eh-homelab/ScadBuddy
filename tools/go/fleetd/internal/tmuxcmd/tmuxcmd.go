@@ -38,7 +38,8 @@ type Command struct {
 	Text        *string `json:"text"`
 	// StopWork is an adopt's or a restart's: the person confirmed that work running in the session may stop.
 	StopWork bool `json:"stop_work"`
-	// CopySessionID is a copy's: the id core gave the new session.
+	// CopySessionID is a copy's or a spawn's: the id core gave the new session. A core from before
+	// spawns had one sends none, and Claude Code then picks the id.
 	CopySessionID *string `json:"copy_session_id"`
 }
 
@@ -348,7 +349,11 @@ func (r *Runner) spawn(ctx context.Context, c Command) Result {
 	if c.Text != nil {
 		prompt = *c.Text
 	}
-	if err := tmux.NewSession(ctx, r.o.Tmux, *c.TmuxSession, dir, r.configEnv(r.o.ConfigDir), tmux.Quote(claude), prompt); err != nil {
+	command := tmux.Quote(claude)
+	if c.CopySessionID != nil {
+		command += " --session-id " + tmux.Quote(strings.ToLower(*c.CopySessionID))
+	}
+	if err := tmux.NewSession(ctx, r.o.Tmux, *c.TmuxSession, dir, r.configEnv(r.o.ConfigDir), command, prompt); err != nil {
 		return failed(ReasonOfTmux(err))
 	}
 	return Result{Result: "done", TmuxSession: *c.TmuxSession}

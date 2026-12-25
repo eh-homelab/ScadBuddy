@@ -31,7 +31,7 @@ export interface TmuxCommand {
   reason: string | null
   /** An adopt's or a restart's: the person confirmed that work running in the session may stop. Left out by an older core. */
   stop_work?: boolean
-  /** A copy's: the id of the new session, null for the other kinds. Left out by an older core. */
+  /** A copy's or a spawn's: the id of the new session, null for the other kinds. Left out, or null for a spawn, by an older core. */
   copy_session_id?: string | null
 }
 

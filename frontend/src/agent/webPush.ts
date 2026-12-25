@@ -30,7 +30,7 @@ export async function closePushedNotices(ids: Iterable<string>): Promise<void> {
       for (const notification of await registration.getNotifications({ tag })) notification.close()
     }
   } catch {
-    // A task's notification left open is closed by the worker's next push; any other stays until it is clicked or replaced under its tag.
+    // A task's or a spool's notification left open is closed by the worker's next push; any other stays until it is clicked or replaced under its tag.
   }
 }
 

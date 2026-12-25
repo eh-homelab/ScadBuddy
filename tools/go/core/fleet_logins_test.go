@@ -43,7 +43,7 @@ func newLogins(t *testing.T, options ...routerOption) *logins {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := newAPIWith(t, "fleet, fleet-logins, credentials", "", keys, append([]routerOption{withJWKSFetch(frontDoorJWKS(t))}, options...)...)
+	a := newAPIWith(t, "fleet, fleet-logins, credentials, approvals", "", keys, append([]routerOption{withJWKSFetch(frontDoorJWKS(t))}, options...)...)
 	l := &logins{api: a}
 	l.token, _ = accessToken(a, "fleet")
 	l.cookie = l.person(alice)
