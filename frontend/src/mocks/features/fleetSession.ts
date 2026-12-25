@@ -209,8 +209,15 @@ export const handlers = [
     const path = url.searchParams.get('path') ?? 'transcript.jsonl'
     const all = transcripts[path]
     if (!all) return HttpResponse.json({ status: 404, detail: 'no file you may read is there', reason: 'unknown-file' }, { status: 404 })
-    const from = Number((url.searchParams.get('after') ?? '0:0').split(':')[1])
     const limit = Number(url.searchParams.get('limit') ?? 100)
+    const before = url.searchParams.get('before')
+    if (before) {
+      const to = before === 'end' ? all.length : Number(before.split(':')[1])
+      const from = Math.max(0, to - limit)
+      const page = all.slice(from, to).map((event, i) => ({ ...event, cursor: `0:${from + i + 1}` }))
+      return HttpResponse.json({ session_id: FLEET_SESSION_ID, path, generation: 0, events: page, prev: `0:${from}`, earlier: from > 0, next: `0:${to}`, more: to < all.length, restarted: false, uploaded_bytes: all.length })
+    }
+    const from = Number((url.searchParams.get('after') ?? '0:0').split(':')[1])
     const page = all.slice(from, from + limit).map((event, i) => ({ ...event, cursor: `0:${from + i + 1}` }))
     const next = from + page.length
     return HttpResponse.json({ session_id: FLEET_SESSION_ID, path, generation: 0, events: page, next: `0:${next}`, more: next < all.length, restarted: false, uploaded_bytes: all.length })
