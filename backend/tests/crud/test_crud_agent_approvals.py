@@ -201,15 +201,15 @@ def test_a_decision_is_written_once_with_its_audit_row(agent: Agent, tables: PgP
     ]
 
 
-def test_a_fleet_starts_prompt_is_not_in_the_audit_row(agent: Agent, tables: PgPool) -> None:
-    """#9454: the approver reads the whole prompt; the audit keeps the text before it."""
-    summary = "Start Claude Code on devbox in /home/me/x (sha256 ab)\n\nPrompt:\nfix the flaky test"
+def test_a_fleet_actions_text_is_not_in_the_audit_row(agent: Agent, tables: PgPool) -> None:
+    """#9454: the approver reads the whole text; the audit keeps the text before it."""
+    summary = "Start Claude Code on devbox (sha256 ab)\n\nThe whole text:\nfix the flaky test"
     created = agent.post(
         "/approvals/create", _new(None, tool="fleet_session_start", input_summary=summary)
     )
     agent.post("/approvals/settle", _settle(created["approval"]["id"]))
     [audit] = _sql(tables, "SELECT input_summary FROM ai_audit")
-    assert audit["input_summary"] == "Start Claude Code on devbox in /home/me/x (sha256 ab)"
+    assert audit["input_summary"] == "Start Claude Code on devbox (sha256 ab)"
 
 
 def test_two_decisions_of_one_approval_write_once(agent: Agent, tables: PgPool) -> None:

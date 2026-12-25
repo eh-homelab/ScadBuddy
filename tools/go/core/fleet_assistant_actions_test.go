@@ -1,0 +1,405 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"go.temporal.io/sdk/activity"
+	"go.temporal.io/sdk/testsuite"
+
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/fleet"
+)
+
+// The assistant's actions on the fleet (#9454, #11773): each is a pending action a person approves,
+// then the page's own action, once, as that person.
+
+const (
+	actionsPath  = base + "/fleet/actions"
+	startMachine = base + "/fleet/machines"
+	startPrompt  = "fix the flaky test\nthen open a PR"
+)
+
+const startTool = "fleet_session_start"
+
+func actionBody(tool string, pairs ...any) string {
+	return object(append([]any{"tool", tool, "asked_by", asker}, pairs...)...)
+}
+
+func startBody(pairs ...any) string {
+	return actionBody(startTool, append([]any{"machine_id", machineID, "dir", knownDir}, pairs...)...)
+}
+
+// startable is a machine with a known directory and every setting a start needs.
+func startable(t *testing.T) *logins {
+	l := newLogins(t)
+	l.settingOn("fleet_tmux_spawn")
+	l.personAlso(`["delegated"]`)
+	l.inTmux(uuid())
+	return l
+}
+
+func (l *logins) agent(method, path, body string) answer {
+	l.t.Helper()
+	return l.do(method, path, body, bearer(l.api.token))
+}
+
+func (l *logins) askStart(pairs ...any) string {
+	l.t.Helper()
+	return l.ask(startBody(pairs...))
+}
+
+func (l *logins) ask(body string) string {
+	l.t.Helper()
+	got := l.agent("POST", actionsPath, body)
+	if got.status != 200 || got.body["state"] != "pending_approval" {
+		l.t.Fatalf("not asked: %d %s", got.status, got.raw)
+	}
+	return got.body["action_id"].(string)
+}
+
+// approved asks, approves as who, and confirms.
+func (l *logins) approved(who, body string) (string, answer) {
+	l.t.Helper()
+	id := l.ask(body)
+	l.decide(id, "approved", "browser", who)
+	return id, l.agent("POST", actionsPath+"/"+id+"/confirm", body)
+}
+
+func result(a answer) map[string]any {
+	r, _ := a.body["result"].(map[string]any)
+	return r
+}
+
+// decide settles a start as the UI does for who, a principal or "browser" for one not signed in.
+func (l *logins) decide(id, decision, kind, who string) {
+	l.t.Helper()
+	by := map[string]any{"kind": kind, "id": who, "label": "Someone"}
+	expect(l.t, l.agent("POST", base+"/approvals/settle", js(settleBody(id, decision, map[string]any{"by": by}))).status, 200)
+}
+
+func (l *logins) confirmStart(id string, pairs ...any) answer {
+	l.t.Helper()
+	return l.agent("POST", actionsPath+"/"+id+"/confirm", startBody(pairs...))
+}
+
+func (l *logins) actionOf(id, who string) answer {
+	l.t.Helper()
+	return l.agent("GET", actionsPath+"/"+id+"?asked_by_kind=bearer&asked_by_id="+url.QueryEscape(who), "")
+}
+
+func TestTheAssistantListsTheMachinesAStartCanUse(t *testing.T) {
+	l := newLogins(t)
+	got := l.agent("GET", startMachine, "")
+	expect(t, []any{got.status, got.body["reason"]}, []any{403, "assistant-not-allowed"})
+	if !strings.Contains(got.raw, "person_routes_also_allow") {
+		t.Fatalf("the refusal names no setting: %s", got.raw)
+	}
+	l.personAlso(`["delegated"]`)
+	l.inTmux(uuid())
+	got = l.agent("GET", startMachine, "")
+	expect(t, []any{got.status, got.body["spawn"]}, []any{200, false})
+	m := got.body["machines"].([]any)[0].(map[string]any)
+	expect(t, []any{m["machine_id"], m["hostname"], m["live"], m["dirs"]}, []any{machineID, "devbox", true, []any{knownDir}})
+	l.sql(`UPDATE fleet_machines SET last_seen = now() - interval '11 minutes'`)
+	m = l.agent("GET", startMachine, "").body["machines"].([]any)[0].(map[string]any)
+	expect(t, m["live"], false)
+}
+
+func TestOnlyTheAgentServiceReachesTheAssistantsActions(t *testing.T) {
+	l := startable(t)
+	for _, call := range [][3]string{{"GET", startMachine, ""}, {"GET", base + "/fleet/sessions", ""},
+		{"POST", actionsPath, startBody()}} {
+		for name, with := range map[string]string{"the machine's token": l.token} {
+			if got := l.do(call[0], call[1], call[2], bearer(with)); got.status != 401 && got.status != 403 {
+				t.Errorf("%s %s %s: %d", name, call[0], call[1], got.status)
+			}
+		}
+		if got := l.do(call[0], call[1], call[2], personCookie(l.cookie)); got.status != 401 && got.status != 403 {
+			t.Errorf("a person %s %s: %d", call[0], call[1], got.status)
+		}
+	}
+}
+
+func TestAnApprovedStartQueuesOneSpawnForItsApprover(t *testing.T) {
+	l := startable(t)
+	id := l.askStart("text", startPrompt)
+	summary := l.text(`SELECT input_summary FROM ai_approvals`)
+	for _, part := range []string{"devbox", knownDir, startPrompt} {
+		if !strings.Contains(summary, part) {
+			t.Errorf("the approver does not see %q: %s", part, summary)
+		}
+	}
+	early := l.confirmStart(id, "text", startPrompt)
+	expect(t, []any{early.status, early.body["reason"]}, []any{409, "approval-pending"})
+	expect(t, l.count(`SELECT count(*) FROM fleet_machine_commands`), 0)
+
+	l.decide(id, "approved", "browser", alice)
+	other := l.confirmStart(id, "text", "something else")
+	expect(t, []any{other.status, other.body["reason"]}, []any{409, "approval-mismatch"})
+	started := l.confirmStart(id, "text", startPrompt)
+	command := result(started)
+	expect(t, []any{started.status, started.body["state"], command["state"], command["new_session_id"], command["dir"]},
+		[]any{200, "done", "pending", nil, knownDir})
+	queued := command["command_id"].(string)
+	// The same confirm again answers the same command.
+	expect(t, result(l.confirmStart(id, "text", startPrompt))["command_id"], queued)
+	expect(t, l.count(`SELECT count(*) FROM fleet_machine_commands`), 1)
+	expect(t, l.text(`SELECT requested_by FROM fleet_machine_commands`), alice)
+
+	sum := sha256.Sum256([]byte(startPrompt))
+	expect(t, l.count(`SELECT count(*) FROM ai_audit WHERE action = 'fleet.tmux-spawn' AND principal_id = $1
+		AND detail LIKE '%' || $2 || '%' AND principal_label LIKE '%Agent one%'`, alice, hex.EncodeToString(sum[:])), 1)
+	expect(t, l.count(`SELECT count(*) FROM ai_audit a WHERE to_jsonb(a)::text LIKE '%flaky%'`), 0)
+	expect(t, l.count(`SELECT count(*) FROM ai_approvals WHERE input_summary LIKE '%flaky%'`), 0)
+
+	claimed := l.rotator("POST", "/machines/"+machineID+"/commands/"+queued+"/claim", "", 200)
+	expect(t, claimed.body["text"], startPrompt)
+	l.rotator("POST", "/machines/"+machineID+"/commands/"+queued+"/result",
+		object("result", "done", "tmux_session", command["tmux_session"]), 200)
+	got := l.actionOf(id, "agent-1")
+	expect(t, []any{got.status, result(got)["state"], result(got)["new_session_id"]}, []any{200, "done", nil})
+	session := claimed.body["copy_session_id"].(string)
+	l.inTmux(session)
+	expect(t, result(l.actionOf(id, "agent-1"))["new_session_id"], session)
+	expect(t, l.actionOf(id, "agent-2").status, 404)
+}
+
+func TestAStartTakesAnEmojiAsItIsWritten(t *testing.T) {
+	l := startable(t)
+	l.askStart("text", "né 日本語 \u2764\ufe0f \U0001f468\u200d\U0001f4bb \u2764\ufe0f\u200d\U0001f525 \U0001f44d\U0001f3fd")
+}
+
+func TestAStartIsRefusedBeforeAPersonIsAsked(t *testing.T) {
+	l := startable(t)
+	refused := func(status int, reason string, pairs ...any) {
+		t.Helper()
+		got := l.agent("POST", actionsPath, startBody(pairs...))
+		expect(t, []any{got.status, got.body["reason"]}, []any{status, reason})
+	}
+	refused(422, "unknown-dir", "dir", "/etc")
+	expect(t, l.agent("POST", actionsPath, startBody("text", "\x1b[201~rm")).status, 422)
+	// What the approver's page would not show, or would show in another order.
+	for _, hidden := range []string{"\u202e", "\u200b", "\u200d", "\ufe0f", "\u2028", "\u3164", "\U000e0041", "\U000e0100", "\ue000",
+		"\u2764\ufe0f\ufe0f"} {
+		expect(t, l.agent("POST", actionsPath, startBody("text", "fix it"+hidden+" now")).status, 422)
+	}
+	refused(404, "unknown-machine", "machine_id", strings.Repeat("0", 64))
+	l.sql(`UPDATE fleet_machines SET last_seen = now() - interval '11 minutes'`)
+	refused(409, "machine-offline")
+	l.sql(`UPDATE fleet_machines SET last_seen = now()`)
+	l.sql(`UPDATE settings SET value = 'false' WHERE name = 'fleet_tmux_spawn'`)
+	refused(409, "tmux-off")
+	l.settingOn("fleet_tmux_spawn")
+	l.personAlso(`["write_token", "anonymous"]`)
+	refused(403, "assistant-not-allowed")
+	expect(t, l.count(`SELECT count(*) FROM ai_approvals`), 0)
+}
+
+func TestAStartActsOnlyForAPersonWhoMayUseTheMachine(t *testing.T) {
+	l := startable(t)
+	for _, c := range []struct{ kind, who, reason string }{
+		{"bearer", "agent-2", "approval-not-a-person"},
+		{"browser", "browser", "approver-signed-out"},
+		{"browser", bob, "tmux-not-allowed"},
+	} {
+		id := l.askStart()
+		l.decide(id, "approved", c.kind, c.who)
+		got := l.confirmStart(id)
+		if got.status != 403 || got.body["reason"] != c.reason {
+			t.Errorf("approved by %s %s: %d %s", c.kind, c.who, got.status, got.raw)
+		}
+	}
+	expect(t, l.count(`SELECT count(*) FROM fleet_machine_commands`), 0)
+
+	// The setting lets another person's approval, and one from a browser that is not signed in, start it.
+	l.settingOn("fleet_tmux_any_person")
+	id := l.askStart()
+	l.decide(id, "approved", "browser", bob)
+	expect(t, l.confirmStart(id).status, 200)
+	l.personAlso(`["delegated", "anonymous"]`)
+	anonymousAs(l.api, `"`+alice+`"`)
+	id = l.askStart()
+	l.decide(id, "approved", "browser", "browser")
+	got := l.confirmStart(id)
+	expect(t, got.status, 200)
+	expect(t, l.text(`SELECT requested_by FROM fleet_machine_commands WHERE id = $1::uuid`, result(got)["command_id"]), alice)
+	// The page's summary route takes only a person signed in themselves.
+	_, got = l.approved("browser", actionBody("fleet_session_summary", "session_id", l.text(`SELECT session_id::text FROM fleet_session_hosts`)))
+	expect(t, got.body["reason"], "approver-signed-out")
+}
+
+func TestADeniedOrExpiredStartQueuesNothingAndLosesItsPrompt(t *testing.T) {
+	l := startable(t)
+	denied, late, waiting := l.askStart("text", startPrompt), l.askStart("text", startPrompt), l.askStart("text", startPrompt)
+	l.decide(denied, "denied", "browser", alice)
+	expect(t, l.confirmStart(denied, "text", startPrompt).body["reason"], "approval-denied")
+	l.sql(`UPDATE ai_approvals SET expires_at = now() - interval '1 second' WHERE id = $1::uuid`, late)
+	expect(t, l.confirmStart(late, "text", startPrompt).body["reason"], "approval-expired")
+	expect(t, l.actionOf(late, "agent-1").body["state"], "expired")
+	expect(t, l.count(`SELECT count(*) FROM fleet_machine_commands`), 0)
+
+	env := (&testsuite.WorkflowTestSuite{}).NewTestActivityEnvironment()
+	env.RegisterActivityWithOptions((&fleet.TextExpiry{Pool: l.pool}).Activity,
+		activity.RegisterOptions{Name: fleet.TextExpiryActivity})
+	if _, err := env.ExecuteActivity(fleet.TextExpiryActivity); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, l.text(`SELECT string_agg(id::text, ',') FROM ai_approvals WHERE input_summary LIKE '%flaky%'`), waiting)
+	expect(t, l.count(`SELECT count(*) FROM ai_audit a WHERE to_jsonb(a)::text LIKE '%flaky%'`), 0)
+}
+
+func TestARefusalAfterTheApprovalLeavesItToConfirmAgain(t *testing.T) {
+	l := startable(t)
+	id := l.askStart()
+	l.decide(id, "approved", "browser", alice)
+	l.sql(`UPDATE fleet_machines SET last_seen = now() - interval '11 minutes'`)
+	expect(t, l.confirmStart(id).body["reason"], "machine-offline")
+	l.sql(`UPDATE fleet_machines SET last_seen = now()`)
+	// The page's handler refuses it, after the approval was used up: it is given back.
+	l.sql(`UPDATE settings SET value = 'false' WHERE name = 'fleet_tmux_spawn'`)
+	expect(t, l.confirmStart(id).body["reason"], "tmux-off")
+	expect(t, l.actionOf(id, "agent-1").body["state"], "approved")
+	expect(t, l.count(`SELECT count(*) FROM fleet_assistant_actions`), 0)
+	l.settingOn("fleet_tmux_spawn")
+	expect(t, l.confirmStart(id).status, 200)
+}
+
+func TestEachActionRunsThePagesActionAsItsApprover(t *testing.T) {
+	l := startable(t)
+	l.settingOn("fleet_tmux_send")
+	session := uuid()
+	l.inTmux(session)
+	live := []any{"machine_id", machineID, "session_id", session}
+	for _, c := range []struct {
+		tool, shows string
+		input       []any
+		check       string
+	}{
+		{"fleet_session_send", "flaky", append(live, "text", startPrompt),
+			`SELECT count(*) FROM fleet_machine_commands WHERE kind = 'send' AND requested_by = $1`},
+		{"fleet_session_copy", "Open a copy", live,
+			`SELECT count(*) FROM fleet_machine_commands WHERE kind = 'copy' AND requested_by = $1`},
+		{"fleet_machine_rescan", "Check a machine", []any{"machine_id", machineID},
+			`SELECT count(*) FROM fleet_machines WHERE rescan_seq = 1 AND $1 <> ''`},
+		{"fleet_session_refresh", "Send a session's files", live,
+			`SELECT count(*) FROM fleet_archive_pushes WHERE $1 <> ''`},
+		{"fleet_session_summary", "flaky", []any{"session_id", session, "text", startPrompt},
+			`SELECT count(*) FROM ai_audit WHERE principal_id = $1 AND action LIKE '%summary%' AND principal_label LIKE 'the assistant (Agent one)%'`},
+	} {
+		id := l.ask(actionBody(c.tool, c.input...))
+		summary := l.text(`SELECT input_summary FROM ai_approvals WHERE id = $1::uuid`, id)
+		if !strings.Contains(summary, "devbox") || !strings.Contains(summary, c.shows) {
+			t.Errorf("%s: the approver sees %s", c.tool, summary)
+		}
+		expect(t, l.count(c.check, alice), 0)
+		l.decide(id, "approved", "browser", alice)
+		for range 2 {
+			got := l.agent("POST", actionsPath+"/"+id+"/confirm", actionBody(c.tool, c.input...))
+			if got.status != 200 || got.body["state"] != "done" {
+				t.Errorf("%s: %d %s", c.tool, got.status, got.raw)
+			}
+		}
+		if n := l.count(c.check, alice); n != 1 {
+			t.Errorf("%s ran %d times", c.tool, n)
+		}
+	}
+	expect(t, l.count(`SELECT count(*) FROM fleet_assistant_actions a WHERE to_jsonb(a)::text LIKE '%flaky%'`), 0)
+	expect(t, l.count(`SELECT count(*) FROM ai_audit a WHERE to_jsonb(a)::text LIKE '%flaky%'`), 0)
+}
+
+func TestAnActionTakesItsOwnFieldsAlone(t *testing.T) {
+	l := startable(t)
+	for _, body := range []string{
+		actionBody("fleet_login_add", "machine_id", machineID),
+		actionBody("fleet_machine_rescan"),
+		actionBody("fleet_machine_rescan", "machine_id", machineID, "dir", knownDir),
+		actionBody("fleet_continue"),
+		actionBody("fleet_continue", "all", false),
+		actionBody("fleet_continue", "all", true, "machine_id", machineID),
+		startBody("dir", "/home/\u202ebox"),
+	} {
+		if got := l.agent("POST", actionsPath, body); got.status != 422 {
+			t.Errorf("%s: %d %s", body, got.status, got.raw)
+		}
+	}
+	expect(t, l.count(`SELECT count(*) FROM ai_approvals`), 0)
+}
+
+func TestAnApprovalOfOneActionReleasesNoOther(t *testing.T) {
+	l := startable(t)
+	session := uuid()
+	l.inTmux(session)
+	id := l.ask(actionBody("fleet_session_refresh", "machine_id", machineID, "session_id", session))
+	l.decide(id, "approved", "browser", alice)
+	l.settingOn("fleet_tmux_send")
+	got := l.agent("POST", actionsPath+"/"+id+"/confirm", actionBody("fleet_session_copy", "machine_id", machineID, "session_id", session))
+	expect(t, []any{got.status, got.body["reason"]}, []any{409, "approval-mismatch"})
+}
+
+func TestTheContinueShowsTheTextItTellsAndIsGivenBackWhenItIsTooSoon(t *testing.T) {
+	starter := &refusingContinues{}
+	l := newLogins(t, withFleetContinues(starter))
+	l.personAlso(`["delegated"]`)
+	body := actionBody("fleet_continue", "all", true)
+	id := l.ask(body)
+	if s := l.text(`SELECT input_summary FROM ai_approvals`); !strings.Contains(s, fleet.PersonContinueText) || !strings.Contains(s, "every live session of the fleet") {
+		t.Errorf("the approver sees %s", s)
+	}
+	l.decide(id, "approved", "browser", alice)
+	expect(t, l.agent("POST", actionsPath+"/"+id+"/confirm", body).body["reason"], "continue-too-soon")
+	starter.on = true
+	expect(t, l.agent("POST", actionsPath+"/"+id+"/confirm", body).body["state"], "done")
+	expect(t, starter.last.Person, alice)
+}
+
+// A start that broke off after the approval was used up may have run, so it never runs again.
+func TestABrokenActionIsUnknownAndNeverRunsAgain(t *testing.T) {
+	starter := &refusingContinues{fails: true}
+	l := newLogins(t, withFleetContinues(starter))
+	l.personAlso(`["delegated"]`)
+	body := actionBody("fleet_continue", "all", true)
+	id, got := l.approved(alice, body)
+	expect(t, []any{got.status, got.body["state"]}, []any{200, "unknown"})
+	starter.fails, starter.on = false, true
+	expect(t, l.agent("POST", actionsPath+"/"+id+"/confirm", body).body["state"], "unknown")
+	expect(t, starter.calls, 1)
+	// Core stopped while it ran.
+	l.sql(`UPDATE fleet_assistant_actions SET state = 'running', ended_at = NULL, started_at = now() - interval '3 minutes'`)
+	expect(t, l.actionOf(id, "agent-1").body["state"], "unknown")
+}
+
+type refusingContinues struct {
+	on, fails bool
+	calls     int
+	last      fleet.ContinueInput
+}
+
+func (r *refusingContinues) Start(_ context.Context, in fleet.ContinueInput) (string, string, error) {
+	r.calls++
+	r.last = in
+	switch {
+	case r.fails:
+		return "", "", errors.New("the reply was lost")
+	case r.on:
+		return "w", "r", nil
+	}
+	return "", "", &fleet.ContinueRunning{RetryAt: time.Now()}
+}
+
+func TestTheAssistantListsTheLiveSessions(t *testing.T) {
+	l := startable(t)
+	session := uuid()
+	l.inTmux(session)
+	got := l.agent("GET", base+"/fleet/sessions?machine_id="+machineID, "")
+	if got.status != 200 || !strings.Contains(got.raw, session) || !strings.Contains(got.raw, "devbox") {
+		t.Fatalf("%d %s", got.status, got.raw)
+	}
+	l.personAlso(`["write_token"]`)
+	expect(t, l.agent("GET", base+"/fleet/sessions", "").body["reason"], "assistant-not-allowed")
+}

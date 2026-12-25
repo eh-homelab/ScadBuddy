@@ -328,11 +328,11 @@ def _audited(conn: Connection[Any], a: dict[str, Any], s: Settle) -> None:
 
 
 def _audit_summary(tool: str, summary: str) -> str:
-    """A fleet start's summary shows its whole prompt to the approver; the audit keeps none of it.
+    """A fleet action's summary shows its whole text to the approver; the audit keeps none of it.
 
     The Go copy is ``auditSummary`` in ``tools/go/core/internal/approvals/approvals.go``.
     """
-    return summary.partition("\n\nPrompt:\n")[0] if tool == "fleet_session_start" else summary
+    return summary.partition("\n\nThe whole text:\n")[0] if tool.startswith("fleet_") else summary
 
 
 def consume(

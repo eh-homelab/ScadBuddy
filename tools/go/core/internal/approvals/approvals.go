@@ -30,18 +30,18 @@ const (
 	evictMax    = 1000
 )
 
-// FleetStartTool is the tool of the assistant's start of a fleet session (fleet AssistantStartRoutes,
-// #9454), and FleetStartPrompt what its summary holds between what it starts and the prompt.
+// FleetTools is how the tools of the assistant's fleet actions start (fleet AssistantActions, #9454,
+// #11773), and FleetText what an action's summary holds between what it does and its text.
 const (
-	FleetStartTool   = "fleet_session_start"
-	FleetStartPrompt = "\n\nPrompt:\n"
+	FleetTools = "fleet_"
+	FleetText  = "\n\nThe whole text:\n"
 )
 
-// auditSummary is a row's summary as its audit row keeps it: with no fleet start's prompt, whose
+// auditSummary is a row's summary as its audit row keeps it: with no fleet action's text, whose
 // length and SHA-256 the text before it names.
 func auditSummary(tool, summary string) string {
-	if tool == FleetStartTool {
-		summary, _, _ = strings.Cut(summary, FleetStartPrompt)
+	if strings.HasPrefix(tool, FleetTools) {
+		summary, _, _ = strings.Cut(summary, FleetText)
 	}
 	return audit.Cap(summary, 1000)
 }

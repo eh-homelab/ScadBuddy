@@ -126,7 +126,13 @@ func SummaryRoutes(pool *pgxpool.Pool) []crud.Route {
 // (fleet_session_owners), in any SCADBUDDY_AUTH_MODE. An empty text clears it.
 func SummaryPublic(pool *pgxpool.Pool) []auth.Public {
 	const path = "/api/v1/fleet/sessions/{session_id}/summary"
-	handle := func(r *http.Request) (any, error) {
+	return []auth.Public{{Pattern: "PUT " + path, Handler: crud.Serve(summaryHandler(pool), summaryBodyMax),
+		Route: auth.Route{Class: "person", Template: path}}}
+}
+
+// summaryHandler handles SummaryPublic's route.
+func summaryHandler(pool *pgxpool.Pool) func(*http.Request) (any, error) {
+	return func(r *http.Request) (any, error) {
 		principal, err := person(r.Context())
 		if err != nil {
 			return nil, err
@@ -139,8 +145,10 @@ func SummaryPublic(pool *pgxpool.Pool) []auth.Public {
 		if err != nil {
 			return nil, err
 		}
-		return setSummary(r.Context(), pool, session, principal, text, who{"person", principal, "signed-in person"})
+		label := "signed-in person"
+		if c := auth.CallerOf(r.Context()); c.Via != "" {
+			label = auth.PersonLabel(c)
+		}
+		return setSummary(r.Context(), pool, session, principal, text, who{"person", principal, label})
 	}
-	return []auth.Public{{Pattern: "PUT " + path, Handler: crud.Serve(handle, summaryBodyMax),
-		Route: auth.Route{Class: "person", Template: path}}}
 }
