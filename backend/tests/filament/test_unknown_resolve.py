@@ -14,7 +14,7 @@ from pydantic import ValidationError
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
-from scadbuddy.filament import ledger
+from scadbuddy.filament import ledger, unknown_resolve
 from scadbuddy.filament.inventory import FilamentInventory
 from scadbuddy.filament.models import SpoolCreate
 from scadbuddy.filament.spools import FilamentSpoolStore
@@ -27,6 +27,7 @@ from scadbuddy.filament.unknown_resolve import (
 )
 from scadbuddy.filament.unknown_tray_rows import note_on, rows_on
 from scadbuddy.main import _unknown_tray_activities
+from scadbuddy.printers.tray_configure import TrayConfigure
 from scadbuddy.spools.models import SeenTray
 from tests.conftest import PgPool
 from tests.filament.test_tray_reconcile import _material
@@ -337,3 +338,37 @@ def test_the_library_worker_serves_the_activity() -> None:
         activity._Definition.must_from_callable(fn).name for fn in _unknown_tray_activities(state)
     ]
     assert names == [RESOLVE_UNKNOWN_TRAY_ACTIVITY]
+
+
+async def _configure_slot(get: Any) -> Any:
+    printers = SimpleNamespace(store=SimpleNamespace(get=get), lan_commands=None, reports=None)
+    seen = SeenTray(ams_id=0, tray_id=3, material="")
+    return await unknown_resolve._configure(
+        cast(Any, None), cast(Any, printers), cast(Any, None), uuid4(), seen, uuid4(), "user"
+    )
+
+
+async def test_a_configure_that_breaks_is_skipped_and_never_raises() -> None:
+    def broken(_: str) -> None:
+        raise RuntimeError("the store is away")
+
+    out = await _configure_slot(broken)
+    assert (out.outcome, out.code) == ("skipped", "configure_failed")
+
+
+async def test_a_configure_that_stays_open_is_pending_and_logged(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    end = asyncio.Event()
+
+    async def slow(*_: Any, **__: Any) -> TrayConfigure:
+        await end.wait()
+        return TrayConfigure(outcome="sent")
+
+    monkeypatch.setattr(unknown_resolve, "configure_tray", slow)
+    monkeypatch.setattr(unknown_resolve, "CONFIGURE_WAIT_S", 0.01)
+    out = await _configure_slot(lambda _: SimpleNamespace())
+    assert out.outcome == "pending"
+    assert "still open" in caplog.text
+    end.set()
+    await asyncio.gather(*unknown_resolve._configuring)

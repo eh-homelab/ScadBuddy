@@ -263,6 +263,7 @@ async def _configure(
     """The slot configured from the spool just linked to it. It never raises: the link is
     committed. ``pending`` when it is still open after `CONFIGURE_WAIT_S`; it then ends in
     the process."""
+    slot = {"printer_id": str(printer_id), "ams_id": seen.ams_id, "tray_id": seen.tray_id}
     try:
         row = await asyncio.to_thread(printers.store.get, str(printer_id))
         if row is None:
@@ -285,16 +286,13 @@ async def _configure(
         _configuring.add(task)
         task.add_done_callback(_configuring.discard)
         done, _ = await asyncio.wait({task}, timeout=CONFIGURE_WAIT_S)
-        return task.result() if done else TrayConfigure(outcome="pending")
+        if done:
+            return task.result()
+        # The answer names no run to follow, so the log is what tells a lost configure.
+        logger.warning("the linked tray's configure is still open", extra=slot)
+        return TrayConfigure(outcome="pending")
     except Exception:
-        logger.exception(
-            "the linked tray's configure failed",
-            extra={
-                "printer_id": str(printer_id),
-                "ams_id": seen.ams_id,
-                "tray_id": seen.tray_id,
-            },
-        )
+        logger.exception("the linked tray's configure failed", extra=slot)
         return TrayConfigure(
             outcome="skipped",
             code="configure_failed",
