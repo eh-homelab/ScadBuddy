@@ -39,6 +39,9 @@ not fit (`bambuddy/print_run.py` `StartOnly`). The dialog slices while they stan
 (`frontend/src/lib/sliceHold.ts` `sliceErrors`), and holds Print for every one of `errors`. The
 slice summary says why no slice of the choices on screen runs (`sliceHoldOf`), and its button
 reads the check again while something holds the slice.
+It slices only for a printer that the request names, once that printer's own choices are read
+(#11708): a check that names no printer has nothing to judge and passes, and its slice would be
+refused.
 
 The dialog holds one source at a time (`frontend/src/components/PrintPicker.tsx`
 `PrintPicker` mounts `PrintPickerFor` by the source's key), and a request settles for its

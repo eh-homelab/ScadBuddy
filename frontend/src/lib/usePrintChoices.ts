@@ -67,8 +67,13 @@ export function usePrintChoices(
 ) {
   const key = sourceKey(source)
   const latest = useLatest(source)
-  /** The last read, with the source it was read for. */
-  const [read, setRead] = useState<{ key: string | undefined; view: ChoicesView } | null>(null)
+  /** The last read, with the source and the printer it was read for. */
+  const [read, setRead] = useState<{
+    key: string | undefined
+    printer: number | null
+    registry: string | null
+    view: ChoicesView
+  } | null>(null)
   /**
    * #2186 — only the source's own read: the dialog stays mounted when it closes, so
    * another file opened later would otherwise show the last one's slots, and be
@@ -214,7 +219,7 @@ export function usePrintChoices(
       .getChoices(askedPrinter, askedRegistry)
       .then((next) => {
         if (token !== attempt.current) return
-        setRead({ key: sourceKey(current), view: next })
+        setRead({ key: sourceKey(current), printer: askedPrinter, registry: askedRegistry, view: next })
         setChoicesRead(token)
         // The server already applied last archive → remembered → default.
         setBedType(next.bed_type)
@@ -390,6 +395,8 @@ export function usePrintChoices(
     /** #3818 — the registry printer asked for, or `null`. */
     registryAsked: askedRegistry,
     askRegistry,
+    /** #11708 — another printer is asked for, and `choices` are still the last one's. */
+    printerPending: choices !== null && (read?.printer !== askedPrinter || read.registry !== askedRegistry),
     plates,
     selection,
     size,

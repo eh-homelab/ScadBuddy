@@ -25,8 +25,10 @@ export const SLICE_SOON = 'Slicing starts in a moment…'
 
 /** What holds the background slice, in the order the dialog settles it; `null` when nothing does. */
 export function sliceHoldOf(state: {
-  /** The dialog's choices are read. */
+  /** The dialog's choices are read, for the printer chosen. */
   ready: boolean
+  /** No printer is chosen, and the server opened on none (#11708). */
+  noPrinter: boolean
   /** The filament inventory's own error. */
   filamentError: string | null
   noPlate: boolean
@@ -42,6 +44,7 @@ export function sliceHoldOf(state: {
   if (state.filamentError !== null)
     return { kind: 'held', text: `ScadBuddy could not read the filament inventory: ${state.filamentError}` }
   if (!state.ready) return { kind: 'wait', text: SLICE_READING }
+  if (state.noPrinter) return { kind: 'held', text: 'No printer is chosen. Choose a printer to slice for it.' }
   if (state.noPlate) return { kind: 'held', text: 'No plate is chosen. Choose a plate to slice it.' }
   if (!state.bedChosen) return { kind: 'held', text: 'No plate type is chosen. Choose one to slice.' }
   if (state.checkFailed)

@@ -1710,9 +1710,13 @@ function PrintPickerFor({
    * #2169 — the choices on screen, sliced in the background once the check finds nothing
    * the slice would refuse. What only holds the start of a print, such as a spool to load
    * first, holds Print and not the slice (#11630). A run of the same choices queues that slice.
+   * #11708: only for a printer the request names, once its own choices are read. A check
+   * that names none finds nothing to judge, so it passes, and the slice is then refused.
    */
   const sliceStops = sliceErrors(check.verdict)
-  const sliceable = check.current && check.verdict !== null && sliceStops.length === 0
+  const noPrinter = registryPrinter === null && sentPrinterId === null
+  const sliceable =
+    check.current && check.verdict !== null && sliceStops.length === 0 && !noPrinter && !picker.printerPending
   /**
    * #2169, #3652 — the plate the docked pane shows: the last one ticked or unticked, else
    * the first that prints.
@@ -1733,7 +1737,8 @@ function PrintPickerFor({
   const sliceHold = sliced
     ? null
     : sliceHoldOf({
-        ready: choices !== null,
+        ready: choices !== null && !picker.printerPending,
+        noPrinter,
         filamentError: filamentError ?? null,
         noPlate,
         bedChosen: printChoices !== null,
