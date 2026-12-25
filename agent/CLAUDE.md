@@ -447,7 +447,9 @@ opens every one and seals it again byte for byte).
     let that principal search and read their sessions (`PUT /api/v1/fleet/search-readers`; none by default). It refuses a call from an assistant
     session, whose turn another browser caller may have written. Tests: `test/fleetSearch.test.ts`.
     `src/tools/fleetReads.ts` (#11773) reads a session by the same rule (`src/tools/fleetReader.ts`): its events,
-    touches, edits, files and chat, and the ended sessions. Tests: `test/fleetReads.test.ts`.
+    touches, edits, files and chat, and the ended sessions. Their `unredacted`, and `fleet_action_get`'s, shows
+    credentials (#11815): it makes the call outward by its input (`src/tools/pinnedOutward.ts` `UNREDACTABLE`), and only
+    a person's own approval of that call runs it. Tests: `test/fleetReads.test.ts`.
   - Traces, logs and metrics (#10737): `trace_search`, `trace_get`, `log_search`, `metric_list`
     and `metric_query` (`read`, `src/tools/observability.ts`) call Go core's area `observability`
     (`src/api/observability.ts`, types by hand): ScadBuddy's own spans from Tempo, lines from Loki

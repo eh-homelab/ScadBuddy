@@ -79,6 +79,27 @@ func TestTheOutputHidesACredentialWhoseStartAnEscapeTook(t *testing.T) {
 	}
 }
 
+// A lone escape at each place in a credential, alone and with another beside it.
+func TestTheOutputHidesACredentialThatAnEscapeTookALetterOf(t *testing.T) {
+	body := strings.Repeat("Q7", 8)
+	for _, secret := range []string{"ghp_" + body + body, "sk-ant-" + body + body, "AKIA" + body, "token=" + body, "eyJ" + body + ".eyJ" + body + "." + body} {
+		for at := range len(secret) {
+			for _, before := range []string{"id ", "id", "id\x1b[32m"} {
+				got, _, _ := outputOf(castOf(before+secret[:at]+"\x1b"+secret[at:]+" end\n"), false, false, false)
+				if strings.Contains(got, "Q7Q") && !(before == "id" && at > 0) {
+					t.Errorf("%.8q after %q at %d: %q", secret, before, at, got)
+				}
+			}
+			if at+2 < len(secret) {
+				got, _, _ := outputOf(castOf("id "+secret[:at]+"\x1b"+secret[at:at+1]+"\x1b"+secret[at+1:]+" end\n"), false, false, false)
+				if strings.Contains(got, "Q7Q") {
+					t.Errorf("%.8q at %d and on: %q", secret, at, got)
+				}
+			}
+		}
+	}
+}
+
 func TestTheOutputOfARunningCommandEndsWithALine(t *testing.T) {
 	if got, _, _ := outputOf(castOf("done\nghp_abc"), false, true, false); got != "done\n" {
 		t.Errorf("%q", got)

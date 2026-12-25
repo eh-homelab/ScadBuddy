@@ -202,7 +202,7 @@ func followRun(ctx context.Context, s *AssistantActions, row actionRow, answer m
 	}
 	as := auth.WithCaller(ctx, auth.Caller{Kind: auth.KindPerson, SessionKind: "login", Principal: row.actedAs, Via: "the assistant"})
 	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-		return auditShell(as, tx, row.actedAs, "fleet.shell-output", map[string]any{"shell_id": one.ID, "action_id": row.id}, nil)
+		return auditShell(as, tx, row.actedAs, "fleet.shell-output", map[string]any{"shell_id": one.ID, "action_id": row.id, "unredacted": unredacted(ctx)}, nil)
 	})
 	if err != nil {
 		return nil, err
@@ -249,8 +249,12 @@ var keyEnd = regexp.MustCompile(`-----END [A-Z ]*PRIVATE KEY-----`)
 var escapes = regexp.MustCompile(`\x1b(?:\[[0-?]*[ -/]*[@-~]|[\]PX^_][^\x07\x1b]*(?:\x07|\x1b\\)?|[ -/]*[0-~])`)
 
 // escapeEnd is what a control sequence ends with that could be the text's own: a program that writes a
-// lone escape, or cuts one short, loses the text's next letters to it.
-var escapeEnd = regexp.MustCompile(`^\x1b(?:\[[0-?]*)?([ -/]*[@-~])$`)
+// lone escape, or cuts one short, loses the text's next letters to it. A colour's end and the other usual
+// ones are left out: they join the text's words.
+var (
+	escapeEnd   = regexp.MustCompile(`^\x1b(?:\[[0-?]*)?([ -/]*[0-~])$`)
+	usualEscape = regexp.MustCompile(`^\x1b\[[0-?]*[mKHJhl]$`)
+)
 
 // outputOf is what an asciicast's "o" events wrote, without the terminal's control sequences and with
 // its credentials redacted by their shape: the last outputMax characters. A credential can stand around
@@ -337,11 +341,9 @@ func plain(text string) (string, []credshape.Break) {
 	for _, loc := range escapes.FindAllStringIndex(text, -1) {
 		keep(text[last:loc[0]])
 		gone()
-		if end := escapeEnd.FindStringSubmatch(text[loc[0]:loc[1]]); end != nil {
-			at := &breaks[len(breaks)-1]
-			at.Took = append(at.Took, end[1][len(end[1])-1:])
-			if dash := strings.IndexByte(end[1], '-'); dash >= 0 {
-				at.Took = append(at.Took, end[1][dash:]) // a key block's start
+		if one := text[loc[0]:loc[1]]; !usualEscape.MatchString(one) {
+			if end := escapeEnd.FindStringSubmatch(one); end != nil {
+				breaks[len(breaks)-1].Took += end[1]
 			}
 		}
 		last = loc[1]

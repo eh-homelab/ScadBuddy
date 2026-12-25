@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { ownerOf } from '../approvals/mcp.js'
 import { fleetClient, type ActionInput, type FleetAction, type FleetMachine, type FleetMachines } from '../api/fleetSessions.js'
+import { UNREDACTED, unredactedQuery } from './fleetReader.js'
 import { defineTool, json, type Tool, ToolError, type ToolContext } from './registry.js'
 
 // #9454, #11773: what the Fleet page lets a person do, as tools, through Go core
@@ -485,15 +486,16 @@ export const fleetSessionTools = [
       'or revoked before it runs; then running, done, unknown (it may or may not have run) or used (long over). `result` is what it did as it stands ' +
       'now: a tmux command with its own `state` (pending, claimed, done, failed with a `reason`, expired or lost) and ' +
       '`new_session_id`, a shell with its `state` and `exit_code`, and for fleet_command_run `output`, the end of what it wrote ' +
-      '(`output_cut`: there was more). It does nothing itself.',
-    input: z.object({ action_id: z.string().uuid().describe("The action's `action_id`") }),
+      '(`output_cut`: there was more), its credentials `[redacted]` unless `unredacted` asks for them. It does nothing itself.',
+    input: z.object({ action_id: z.string().uuid().describe("The action's `action_id`"), unredacted: UNREDACTED }),
     risk: 'read',
+    summarize: ({ action_id }) => `Show the output of fleet action ${action_id}, with its credentials, to the client that asks`,
     source: 'the fleet, and for a command what it wrote on the machine',
     routes: [],
-    handler: async ({ action_id }, ctx) => {
+    handler: async ({ action_id, unredacted }, ctx) => {
       const { kind, id } = ownerOf(ctx.principal)
       const read = fleetClient(ctx.backend).GET('/api/v1/internal/crud/agent/fleet/actions/{id}', {
-        params: { path: { id: action_id }, query: { asked_by_kind: kind, asked_by_id: id } },
+        params: { path: { id: action_id }, query: { asked_by_kind: kind, asked_by_id: id, ...unredactedQuery(unredacted, ctx) } },
         signal: ctx.signal,
       })
       const action = await fleetOk(read, 'read the action')

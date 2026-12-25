@@ -18,14 +18,7 @@ type shape struct {
 	keep int
 }
 
-const (
-	// secretName is a word that a secret's key holds.
-	secretName = `(?:password|passwd|secret|token|api_?key|access_?key|private_?key|client_?secret)`
-	// secretValue is the rest of a key's group, and its value.
-	secretValue = `["']?\s*[:=]\s*["']?)[^\s"',;&(){}\[\]<>]{8,}`
-)
-
-// shapes end with the key and its value (atBreak).
+// shapes start with the key block and end with the key and its value (atBreak).
 var shapes = []shape{
 	{pattern: regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)`)},
 	{pattern: regexp.MustCompile(`\bsk-ant-[A-Za-z0-9_-]{16,}`)},
@@ -42,7 +35,7 @@ var shapes = []shape{
 	{pattern: regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`)},
 	{pattern: regexp.MustCompile(`(?i)(\b(?:authorization|proxy-authorization|x-api-key|api-key)\s*[:=]\s*(?:bearer\s+|basic\s+|token\s+)?)[^\s"',;]{8,}`), keep: 1},
 	{pattern: regexp.MustCompile(`(?i)(\bbearer\s+)[A-Za-z0-9._~+/=-]{16,}`), keep: 1},
-	{pattern: regexp.MustCompile(`(?i)(\b[A-Za-z0-9_.-]*` + secretName + `[A-Za-z0-9_.-]*` + secretValue), keep: 1},
+	{pattern: regexp.MustCompile(`(?i)(\b[A-Za-z0-9_.-]*(?:password|passwd|secret|token|api_?key|access_?key|private_?key|client_?secret)[A-Za-z0-9_.-]*["']?\s*[:=]\s*["']?)[^\s"',;&(){}\[\]<>]{8,}`), keep: 1},
 }
 
 // Redact is text with every credential shape replaced by Redacted.

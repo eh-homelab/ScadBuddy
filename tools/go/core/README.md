@@ -1493,6 +1493,12 @@ without the hosts' logins. Each text is redacted, and one with a control or an i
 a credential can hide around it (`safe`); both before a text is cut (`parseFor`, `shownPreview`). `file?path=&offset=` is a session file's text, redacted whole and then cut in
 pages; a file with such a character, or that is no text, is 422 `not-text`.
 
+`unredacted=true` (#11815) shows the texts as they are: on `events` and `touches/edits` for the session's readers, on each
+of the agent's reads, and on `GET /fleet/actions/{id}` for a command's output. Nothing is withheld then, and `file` pages
+through the bytes of any file, a transcript too (`offset`, `next` and `bytes` count bytes). Core takes it from the agent
+service as it takes `on_behalf_of`; the agent sends it only for a call that a person approved
+(`agent/src/tools/pinnedOutward.ts`). The search index holds no credential: read around a match's `cursor` instead.
+
 An event is `{cursor, kind, uuid, at, …}`: `person` (`text`; `queued` for a message typed while
 the session was busy), `assistant` (`text`; thinking is left out), `tool_call` (`tool_use_id`,
 `name`, `summary`: the command's first line, the file, the pattern or the description; `edits`

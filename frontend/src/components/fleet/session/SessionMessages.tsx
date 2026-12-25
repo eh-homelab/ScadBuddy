@@ -17,8 +17,8 @@ import { useTranscript } from './useTranscript'
  * They open at the newest, in a pane that stays there while new ones come in, unless the person scrolled up (#11673). A subagent's
  * have no pane of their own.
  */
-export function SessionMessages({ sessionId, path, signal, nested = false }: { sessionId: string; path?: string; signal: number; nested?: boolean }) {
-  const { events, earlier, error, busy, readOlder } = useTranscript(sessionId, path, signal)
+export function SessionMessages({ sessionId, path, signal, unredacted = false, nested = false }: { sessionId: string; path?: string; signal: number; unredacted?: boolean; nested?: boolean }) {
+  const { events, earlier, error, busy, readOlder } = useTranscript(sessionId, path, signal, unredacted)
   const { scroller, content, onScroll } = useStayAtEnd(events)
   const items = keyed(threadOf(events))
   const list = (
@@ -38,7 +38,7 @@ export function SessionMessages({ sessionId, path, signal, nested = false }: { s
       <ol aria-label={nested ? 'Subagent messages' : 'Messages'} className="flex flex-col gap-3">
         {items.map(({ key, item }) => (
           <li key={key}>
-            <MessageItem item={item} sessionId={sessionId} signal={signal} />
+            <MessageItem item={item} sessionId={sessionId} signal={signal} unredacted={unredacted} />
           </li>
         ))}
       </ol>
@@ -87,7 +87,7 @@ function Cut({ cut }: { cut?: boolean }) {
   return cut ? <p className="text-xs text-muted-foreground">Cut short: the stored text is longer.</p> : null
 }
 
-function MessageItem({ item, sessionId, signal }: { item: ThreadItem; sessionId: string; signal: number }) {
+function MessageItem({ item, sessionId, signal, unredacted }: { item: ThreadItem; sessionId: string; signal: number; unredacted: boolean }) {
   const { event } = item
   switch (event.kind) {
     case 'person':
@@ -115,7 +115,7 @@ function MessageItem({ item, sessionId, signal }: { item: ThreadItem; sessionId:
     case 'notice':
       return <p className="pl-3.5 text-sm text-muted-foreground italic">{event.text}</p>
     case 'tool_call':
-      return <ToolCall call={event} result={item.result} sessionId={sessionId} signal={signal} />
+      return <ToolCall call={event} result={item.result} sessionId={sessionId} signal={signal} unredacted={unredacted} />
     case 'tool_result':
       return (
         <div className="pl-3.5">
@@ -126,7 +126,7 @@ function MessageItem({ item, sessionId, signal }: { item: ThreadItem; sessionId:
 }
 
 /** One tool call as a line: its name, its input in one line, and whether it failed. Its result, its changes and its subagent fold under it. */
-function ToolCall({ call, result, sessionId, signal }: { call: SessionEvent; result?: SessionEvent; sessionId: string; signal: number }) {
+function ToolCall({ call, result, sessionId, signal, unredacted }: { call: SessionEvent; result?: SessionEvent; sessionId: string; signal: number; unredacted: boolean }) {
   const [subagentOpen, setSubagentOpen] = useState(false)
   const state = !result ? 'No result yet' : result.is_error ? 'Failed' : 'Done'
   return (
@@ -144,7 +144,7 @@ function ToolCall({ call, result, sessionId, signal }: { call: SessionEvent; res
         {result?.subagent &&
           (subagentOpen ? (
             <section aria-label={`Subagent ${result.subagent.agent_id}`} className="border-l-2 border-line pl-3">
-              <SessionMessages sessionId={sessionId} path={result.subagent.path} signal={signal} nested />
+              <SessionMessages sessionId={sessionId} path={result.subagent.path} signal={signal} unredacted={unredacted} nested />
             </section>
           ) : (
             <Button type="button" variant="outline" size="sm" className="self-start" onClick={() => setSubagentOpen(true)}>

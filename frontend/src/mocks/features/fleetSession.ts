@@ -22,6 +22,10 @@ const SUBAGENT = 'subagents/agent-a1b2c3d4.jsonl'
 
 const at = (second: number) => new Date(Date.UTC(2026, 10, 29, 23, 41, second)).toISOString()
 
+/** What core hides in the seed unless a read says `unredacted`. */
+export const SEED_KEY = 'example-key-of-the-mock'
+const shownTo = (url: URL, text: string | undefined) => (url.searchParams.get('unredacted') === 'true' ? text?.replaceAll('[redacted]', SEED_KEY) : text)
+
 const SEED: SessionEvent[] = [
   { cursor: '', kind: 'person', at: at(0), text: 'Build eh-homelab/ScadBuddy#9414. The key is [redacted].' },
   { cursor: '', kind: 'assistant', at: at(2), text: 'Reading the files.' },
@@ -214,11 +218,11 @@ export const handlers = [
     if (before) {
       const to = before === 'end' ? all.length : Number(before.split(':')[1])
       const from = Math.max(0, to - limit)
-      const page = all.slice(from, to).map((event, i) => ({ ...event, cursor: `0:${from + i + 1}` }))
+      const page = all.slice(from, to).map((event, i) => ({ ...event, text: shownTo(url, event.text), cursor: `0:${from + i + 1}` }))
       return HttpResponse.json({ session_id: FLEET_SESSION_ID, path, generation: 0, events: page, prev: `0:${from}`, earlier: from > 0, next: `0:${to}`, more: to < all.length, restarted: false, uploaded_bytes: all.length })
     }
     const from = Number((url.searchParams.get('after') ?? '0:0').split(':')[1])
-    const page = all.slice(from, from + limit).map((event, i) => ({ ...event, cursor: `0:${from + i + 1}` }))
+    const page = all.slice(from, from + limit).map((event, i) => ({ ...event, text: shownTo(url, event.text), cursor: `0:${from + i + 1}` }))
     const next = from + page.length
     return HttpResponse.json({ session_id: FLEET_SESSION_ID, path, generation: 0, events: page, next: `0:${next}`, more: next < all.length, restarted: false, uploaded_bytes: all.length })
   }),
@@ -230,8 +234,9 @@ export const handlers = [
   }),
   http.get(`${base}/touches/edits`, ({ params, request }) => {
     if (params.sessionId !== FLEET_SESSION_ID) return notFound()
-    const file = new URL(request.url).searchParams.get('file') ?? ''
-    return HttpResponse.json({ session_id: FLEET_SESSION_ID, file, edits: edits[file] ?? [], complete: true })
+    const url = new URL(request.url)
+    const file = url.searchParams.get('file') ?? ''
+    return HttpResponse.json({ session_id: FLEET_SESSION_ID, file, edits: (edits[file] ?? []).map((edit) => ({ ...edit, new: shownTo(url, edit.new) })), complete: true })
   }),
   http.get(`${base}/files/content`, ({ params, request }) => {
     if (params.sessionId !== FLEET_SESSION_ID) return notFound()
