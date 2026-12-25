@@ -312,7 +312,7 @@ export const fleetSessionTools = [
     name: 'fleet_shells_list',
     label: "List the fleet's recorded shells",
     description:
-      'The recorded shells and commands that your own approved actions opened on fleet machines, the newest first: `shell_id`, `kind` (shell or command), machine, ' +
+      'The recorded shells and commands that your own approved actions opened on fleet machines (for a person signed in, every shell the Fleet page shows them), the newest first:`shell_id`, `kind` (shell or command), machine, ' +
       `directory, \`state\`, times and \`exit_code\`. Neither the command nor the output is here. ${DIRECT} ${NEEDS}`,
     input: z.object(LIST),
     risk: 'read',
