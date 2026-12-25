@@ -10,6 +10,7 @@ import {
   bulkUpdateSpools,
   copySpool,
   deleteSpool,
+  getPricedSpool,
   getSpool,
   getSpoolHistory,
   getType,
@@ -526,7 +527,7 @@ function SpoolForm() {
     setSourceNumber(null)
     setFieldErrors(undefined)
     Promise.all([
-      id === 'new' ? Promise.resolve(null) : getSpool(id),
+      id === 'new' ? Promise.resolve(null) : getPricedSpool(id),
       asked ? copySpool(asked) : Promise.resolve(null),
       continues && asked ? getSpool(asked).then((source) => source.number) : Promise.resolve(null),
       listCatalog('materials'),
@@ -632,7 +633,7 @@ function SpoolForm() {
 
   /** Reads the spool and its history again; `keepDraft` leaves unsaved edits as they are. */
   async function reload(keepDraft: boolean) {
-    const [fresh] = await Promise.all([getSpool(spoolKey), readHistory(spoolKey)])
+    const [fresh] = await Promise.all([getPricedSpool(spoolKey), readHistory(spoolKey)])
     setSaved(fresh)
     if (!keepDraft) setDraft(draftOf(fresh))
     return fresh
@@ -688,7 +689,7 @@ function SpoolForm() {
       if (!firstType && JSON.stringify(draft.presets) !== JSON.stringify(base.presets)) await setSpoolPresets(spoolId, draft.presets)
       if (JSON.stringify(draft.k_values) !== JSON.stringify(base.k_values)) await setSpoolKValues(spoolId, draft.k_values)
       setNotice('Saved')
-      const [fresh] = await Promise.all([getSpool(spoolId), readHistory(spoolId)])
+      const [fresh] = await Promise.all([getPricedSpool(spoolId), readHistory(spoolId)])
       setSaved(fresh)
       setDraft(draftOf(fresh))
     } catch (cause) {
@@ -702,7 +703,7 @@ function SpoolForm() {
       setFieldErrors(refusedKeys ?? undefined)
       setError(refusedKeys ? refusalText(refusedKeys) : message(cause))
       // A write that did land is shown as it now is, unsaved edits kept.
-      if (spoolId !== 'new') await Promise.all([getSpool(spoolId).then(setSaved, () => {}), readHistory(spoolId)])
+      if (spoolId !== 'new') await Promise.all([getPricedSpool(spoolId).then(setSaved, () => {}), readHistory(spoolId)])
     } finally {
       setBusy(false)
     }
