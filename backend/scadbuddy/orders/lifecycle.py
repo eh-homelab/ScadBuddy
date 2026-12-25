@@ -926,14 +926,16 @@ class Lifecycle:
             raise LifecycleError(f"order_{order.status}", f"order {order.label} is {order.status}")
 
     @staticmethod
-    def _visitors_cart(order: Order, visitor_id: str | None) -> None:
+    def _visitors_cart(conn: Conn, order: Order, visitor_id: str | None) -> None:
         """For a visitor's write (#5282): `order_not_found` unless ``order`` is the
         unsubmitted cart of the visitor row ``visitor_id``, so another visitor's cart, or
-        one submitted meanwhile, reads as no order. None checks nothing."""
+        one submitted meanwhile, reads as no order. The transaction's row events say that a
+        visitor wrote it (`mark_visitor`). None checks nothing."""
         if visitor_id is None:
             return
         if order.storefront_visitor_id != visitor_id or not order.unsubmitted:
             raise LifecycleError("order_not_found", f"no order {order.id}", not_found=True)
+        mark_visitor(conn)
 
     def _mail(self, conn: Conn, order: Order, event: MailEvent, **context: Any) -> None:
         """Queue ``event``'s mail to the customer in the transition's transaction, only
@@ -1370,6 +1372,7 @@ class Lifecycle:
         with self.store.transaction() as conn:
             if not self.store.claim_idle_draft(conn, order_id, before=before):
                 return False
+            mark_visitor(conn)  # its files' row events are no news: the cart was a visitor's
             for attachment in self.store.attachments(order_id, conn=conn):
                 self.store.delete_attachment(conn, attachment.id)
             if not self.store.delete_draft(conn, order_id):
@@ -4041,7 +4044,7 @@ class Lifecycle:
                 )
         with self.store.transaction(conn) as tx:
             order = self._lock(tx, order_id)
-            self._visitors_cart(order, cart_of)
+            self._visitors_cart(tx, order, cart_of)
             self._takes_item(order, after_acceptance)
             if any(
                 isinstance(entry, NewCustomItem) and price_accepted(order, entry.accept)
@@ -4546,7 +4549,7 @@ class Lifecycle:
         tell = conn is None
         with self.store.transaction(conn) as conn:
             order = self._lock(conn, order_id)
-            self._visitors_cart(order, cart_of)
+            self._visitors_cart(conn, order, cart_of)
             item = self._item_of(conn, order, item_id)
             if self.store.fulfilments(item.id, conn=conn, purpose=None):
                 # A test print's attempt and the sliced file it holds (storefront spec
@@ -7048,7 +7051,7 @@ class Lifecycle:
         tell = conn is None
         with self.store.transaction(conn) as conn:
             order = self._lock(conn, order_id)
-            self._visitors_cart(order, cart_of)
+            self._visitors_cart(conn, order, cart_of)
             item = None if item_id is None else self._item_of(conn, order, item_id)
             if revision_id is not None:
                 found = self.store.revision(revision_id, conn=conn)

@@ -243,6 +243,16 @@ class CameraReconnectEvent(BaseEvent):
     printer_id: str
 
 
+class PrintRecordingStarted(BaseEvent):
+    """A print recording was opened (#11617): the printer's LAN report showed a job running,
+    whoever started it. Published in the report write's transaction (`camera/recordings.py`),
+    on the same topics as `PrintRecordingEnded`."""
+
+    kind: Literal["print.recording.started"] = "print.recording.started"
+    recording_id: str
+    printer_id: str
+
+
 class PrintRecordingEnded(BaseEvent):
     """A print recording got its end (#7329, spec 2026-11-23 §6.4a): the printer's LAN report
     showed its job end (``end_state`` is that report's ``gcode_state``, ``REPLACED`` when it
@@ -587,6 +597,7 @@ Event = Annotated[
     | PrinterEvent
     | CameraFeedEvent
     | CameraReconnectEvent
+    | PrintRecordingStarted
     | PrintRecordingEnded
     | PrintVideoProduced
     | PrintTimelapseProduced

@@ -13,7 +13,8 @@ recording's end.
   the report's ``gcode_state`` (`end_state`), stores its links (`link_on`) and publishes
   ``print.recording.ended`` in the transaction.
 - A report that starts a job, or shows one running while the printer has no open recording
-  (a job that started while the API's replicas rolled out), opens one at the report's time.
+  (a job that started while the API's replicas rolled out), opens one at the report's time and
+  publishes ``print.recording.started`` (#11617).
 - While a recording is open, each new ``layer_num`` is a row of ``print_recording_layers``
   (phase 4's timelapse reads them).
 - A recording's start and end keep the printer's bed and chamber as that report shows them
@@ -41,7 +42,7 @@ from psycopg.rows import DictRow
 from psycopg.types.json import Jsonb
 
 from scadbuddy.bambuddy.trays import EXTERNAL
-from scadbuddy.core.events import PrintRecordingEnded
+from scadbuddy.core.events import PrintRecordingEnded, PrintRecordingStarted
 from scadbuddy.core.pg_events import notify_payload, write_event
 from scadbuddy.printers.status import ams_units, printer_sensors
 
@@ -331,6 +332,7 @@ def _start(
                 " VALUES (%s, %s, %s) ON CONFLICT DO NOTHING",
                 (found["id"], Jsonb(heaters), Jsonb(start_drying_on(conn, printer_id, drying))),
             )
+            _publish(conn, PrintRecordingStarted(recording_id=found["id"], printer_id=printer_id))
     if found is None or layer is None:
         return
     if not opened and old is not None and _layer(old) == layer:
@@ -342,7 +344,7 @@ def _start(
     )
 
 
-def _publish(conn: Conn, event: PrintRecordingEnded) -> None:
+def _publish(conn: Conn, event: PrintRecordingStarted | PrintRecordingEnded) -> None:
     """Log and NOTIFY ``event`` in the report write's transaction (`pg_events.write_event`),
     so it is heard once, on commit, however often the report is sent."""
     payload = notify_payload(event)

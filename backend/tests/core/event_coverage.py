@@ -22,14 +22,18 @@ RAISED: dict[str, tuple[str, ...]] = {
     "ai_plugin_packages": ("plugin_packages.changed",),
     "ai_sessions": ("session.started",),
     "analyzer_decisions": ("analyzer.decision",),
+    "assets": ("asset.changed",),
     "bank_deposit_matches": ("order.bank_deposits",),
     "bank_deposits": ("order.bank_deposits",),
     "camera_feeds": ("camera.feed",),
+    "code_scans": ("code_scan.recorded",),
     "customer_addresses": ("customer.changed",),
     "customer_contacts": ("customer.changed",),
     "customers": ("customer.changed",),
     "device_calls": ("device.call_requested", "device.call_done", "device.call_failed"),
     "device_reads": ("device.tag_read",),
+    "entity_attachments": ("attachment.changed",),
+    "entity_links": ("link.changed",),
     "entity_properties": ("entity_property.changed",),
     "entity_property_schemas": ("entity_property_schema.changed",),
     "event_offers": ("needs_you.changed",),
@@ -44,6 +48,7 @@ RAISED: dict[str, tuple[str, ...]] = {
     "fleet_snippets": ("fleet.snippet",),
     "flow_grants": ("needs_you.changed",),
     "flow_trigger_grants": ("needs_you.changed",),
+    "git_remote_pushes": ("git_push.changed",),
     "handler_config_history": ("handler_config.changed",),
     "inventory_operations": ("inventory_operation.changed",),
     "invoice_line_links": ("invoice_line.linked",),
@@ -52,6 +57,12 @@ RAISED: dict[str, tuple[str, ...]] = {
     "item_kinds": ("item_kind.changed",),
     "items": ("item.changed",),
     "label_print_conditions": ("needs_you.changed",),
+    "library_copies": ("library_copy.changed",),
+    "library_file_associations": ("library_file.linked",),
+    "library_files": ("library_file.changed",),
+    "library_folders": ("library_folder.changed",),
+    "model_part_rules": ("model_part_rule.changed",),
+    "native_slices": ("slice.changed",),
     "offer_price_points": ("supplier_offer.changed",),
     "operations": ("operation.changed",),
     "order_charges": ("order.event",),
@@ -71,19 +82,34 @@ RAISED: dict[str, tuple[str, ...]] = {
     "outputs": ("output.created", "output.updated", "output.deleted"),
     "payment_events": ("order.event",),
     "payment_requests": ("order.event",),
+    "print_attachments": ("print_attachment.changed",),
+    "print_auto_imports": ("auto_import.changed",),
+    "print_batch_items": ("print_batch.changed",),
+    "print_batches": ("print_batch.changed",),
+    "print_imports": ("print_import.recorded",),
+    "print_lan_imports": ("lan_import.changed",),
     "print_outcomes": ("print.outcome",),
     "print_preview_slices": ("preview_slice.settled",),
     "print_recordings": (
+        "print.recording.started",
         "print.recording.ended",
         "print.video.produced",
         "print.timelapse.produced",
     ),
     "print_runs": ("print.run", "print.blocked", "print.unblocked"),
+    "print_sends": ("print_send.queued",),
+    "printer_cost_profiles": ("printer.costs",),
+    "printer_kprofile_notes": ("printer.setup",),
+    "printer_maintenance_costs": ("printer.costs",),
+    "printer_maintenance_events": ("printer_maintenance.changed",),
     "printer_reports": ("printer.report",),
+    "printer_slot_presets": ("printer.setup",),
+    "printer_wear_parts": ("printer.costs",),
+    "printer_wear_replacements": ("part_replacement.changed",),
     "printers": ("printer.changed",),
     "receive_scans": ("invoice.changed",),
     "relation_types": ("relation_type.changed",),
-    "relations": ("relation.changed",),
+    "relations": ("relation.changed", "relation.ended"),
     "render_checks": ("needs_you.changed",),
     "render_jobs": ("job.pending", "job.running", "job.done", "job.failed"),
     "saved_presets": ("presets.changed",),
@@ -95,6 +121,8 @@ RAISED: dict[str, tuple[str, ...]] = {
     "supplier_offers": ("supplier_offer.changed",),
     "suppliers": ("supplier.changed",),
     "tasks": ("task.changed",),
+    "template_media": ("model.updated",),
+    "template_media_cover": ("model.updated",),
     "templates": ("model.created", "model.updated", "model.deleted"),
     "workflow_definitions": ("flow.changed",),
     "workflow_flow_states": ("flow.changed",),
@@ -113,20 +141,6 @@ GAPS: dict[int, str] = {
         filament_spool_presets filament_spool_type_k_values filament_spool_type_presets
         filament_spool_types filament_subtypes filament_tag_backups filament_tag_reads
         filament_tag_uids filament_tags filaments label_sheets
-    """,
-    11617: """
-        camera_stills native_slices print_attachments print_auto_import_failures
-        print_auto_imports print_batch_items print_batches print_imports print_lan_imports
-        print_links print_sends printer_bed_types printer_cost_profiles
-        printer_kprofile_notes printer_maintenance_costs printer_maintenance_events
-        printer_slot_presets printer_wear_parts printer_wear_replacements
-        project_print_targets
-    """,
-    11618: """
-        assets code_scans entity_attachments entity_links git_remote_pushes library_copies
-        library_file_associations library_files library_folders model_part_rules
-        model_print_choices part_item_map store_folders template_copy_runs template_media
-        template_media_cover
     """,
     11619: """
         bank_deposit_dismissals bank_links order_item_model_requests order_item_sources
@@ -158,8 +172,8 @@ SILENT: dict[str, str] = {
         finder_definition_history
     """,
     "Migration ledgers and reports, and tables a migration retired": """
-        ai_migrations inventory_k1_report inventory_k3_report part_stock_moves_retired
-        parts_retired scadbuddy_migrations
+        ai_migrations inventory_k1_report inventory_k3_report part_item_map
+        part_stock_moves_retired parts_retired scadbuddy_migrations template_copy_runs
     """,
     "A lease, a claim, a cursor or a request's idempotency row: "
     "plumbing that nothing outside its feature acts on": """
@@ -178,17 +192,20 @@ SILENT: dict[str, str] = {
         library_pin_holds models_repo_head order_attempt_media_not_offered
         order_attempt_media_refusals order_numbers order_projects output_claims
         payment_provider_answers payment_webhook_deliveries presets_repo_head
-        print_auto_import_watch print_reprints print_slice_starts printer_maintenance_reads
-        service_credentials storefront_mail_server storefront_sessions
-        storefront_sign_in_codes storefront_sign_in_failures storefront_visitors
+        print_auto_import_failures print_auto_import_watch print_reprints print_slice_starts
+        printer_maintenance_reads service_credentials storefront_mail_server storefront_sessions
+        store_folders storefront_sign_in_codes storefront_sign_in_failures storefront_visitors
         transfer_puts
+    """,
+    "A choice that a dialog keeps, to open on it the next time": """
+        model_print_choices printer_bed_types project_print_targets
     """,
     "Bytes, or a cache made from other rows": """
         ai_attachments ai_flow_blobs ai_hosted_plugin_files ai_session_blobs
         ai_session_file_bytes ai_session_files ai_session_http_bodies ai_session_tool_images
-        ai_tab_images blob_refs camera_segments fleet_session_file_chunks
+        ai_tab_images blob_refs camera_segments camera_stills fleet_session_file_chunks
         fleet_session_indexed_chunks fleet_shell_chunks library_copy_files model_previews
-        output_derived output_files piece_geometry store_blobs store_usage
+        output_derived output_files piece_geometry print_links store_blobs store_usage
         storefront_item_prices storefront_job_parts storefront_renders
         storefront_slice_price_variants storefront_slice_prices
     """,

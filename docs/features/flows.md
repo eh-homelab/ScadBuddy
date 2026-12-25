@@ -600,8 +600,9 @@ with its tools.
   `filament/event_kinds.py` `PRICE_SETTING_NAMES`.
 
 **Row events (#11613).** `customer.changed` (facts `customer_id`, `action`, `changed`; subject
-`customer`), and the purchasing and stock kinds of `backend/scadbuddy/inventory/event_kinds.py`
-(#11615), are raised by the Postgres trigger function `scadbuddy_row_event` in the writer's
+`customer`), the purchasing and stock kinds of `backend/scadbuddy/inventory/event_kinds.py` (#11615), and
+the kinds of `print_watch/event_kinds.py` and `printers/event_kinds.py` (#11617) and of
+`print_library/event_kinds.py` and `entities/event_kinds.py` (#11618), are raised by the Postgres trigger function `scadbuddy_row_event` in the writer's
 transaction. `action` is `created`, `updated`, `archived`, `restored` or `deleted`, and `match`
 may name the ones its kind lists (`matchable`). `changed` names an update's columns, or the part
 of the thing that changed (a customer's `contacts`, an offer's `prices`), never a value. A part's
@@ -609,11 +610,46 @@ event names its owner's subjects too, so a trigger narrowed to a supplier fires 
 A `status` fact holds the status the row just got, and is null when it kept its own. A payload
 with `visitor: true` was written by a storefront visitor's request and fires no trigger.
 
+A relation that ends keeps its row, so `relation.changed` tells of it as an update, and
+`relation.ended` tells of the end alone.
+
 **An order's history (#11615).** `order.event` (facts `order_id`, `event_id`, `event_kind`,
 `item_id`; subjects `order`, `order_item`) is raised for each line of an order's history
 (`order_events`). A trigger must name `event_kind` in `match`, one of
 `backend/scadbuddy/orders/event_kinds.py` `ORDER_HISTORY_STARTS`: a payment, a shipment, a
 message, a quote and so on. A line of a storefront cart that is not submitted fires no trigger.
+
+**Prints and printers (#11617).**
+
+- `print_send.queued`: ScadBuddy put a print in Bambuddy's queue.
+- `print_batch.changed`: a batch, or a file of it. `match` may name `status`: `open` or `queued`.
+- `auto_import.changed` and `lan_import.changed`: a print ScadBuddy did not start was found in
+  Bambuddy or on a printer. `match` may name `state`: `linked`, `inbox` or `dismissed`.
+- `print_import.recorded`: a print was imported onto a model or a library file.
+- `print_attachment.changed`: a print's photo or video.
+- `slice.changed`: ScadBuddy's own slicer. `match` may name `status`. A slice for a storefront
+  price raises none, because a visitor's request starts it.
+- `print.recording.started` and `print.recording.ended`: a printer on the network began or ended
+  a job, whoever started it ([Printer cameras](printer-cameras.md)).
+- `printer_maintenance.changed` and `part_replacement.changed`: a printer's upkeep. An entry
+  imported from Bambuddy's log can be old, so a flow reads `performed_at`.
+- `printer.costs` and `printer.setup`: `changed` names the part: `machine_rate`, `maintenance` or
+  `wear_parts`, and `slot_presets` or `k_profile_notes`.
+
+**Files and links (#11618).**
+
+- `library_file.changed`: a file of ScadBuddy's print library, one event per file, also when
+  many are moved at once. `deleted` is the move to the trash. A copy that a print run made for
+  itself raises none until a person keeps it.
+- `library_folder.changed`, `library_file.linked` and `library_copy.changed`. `match` may name a
+  copy's `status`: `running`, `done` or `failed`.
+- `asset.changed`: an upload for a model's settings. `match` may name `asset_kind`.
+- `attachment.changed` and `link.changed`: a file or a web link kept on an order, an item, a spool
+  or another thing. A file of a storefront cart fires no trigger.
+- `code_scan.recorded`: a scan, without the code or the place. A flow reads the scan by its id.
+- `git_push.changed`: a backup push of a repository landed (`changed` names `pushed_commit`), or
+  began or stopped failing (`error`).
+- `model_part_rule.changed`: the stock parts a model needs. Its subject is a `template`.
 
 **When each kind fires.**
 
