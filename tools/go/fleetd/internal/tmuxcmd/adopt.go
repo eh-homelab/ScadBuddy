@@ -189,9 +189,11 @@ func (r *Runner) wait(most time.Duration, done func() bool) bool {
 	}
 }
 
-// configEnv names configDir to Claude Code when it is not ~/.claude.
-func (r *Runner) configEnv(configDir string) []string {
-	if configDir == "" || filepath.Clean(configDir) == filepath.Join(r.o.Home, ".claude") {
+func (r *Runner) configEnv(configDir string) []string { return ConfigEnv(r.o.Home, configDir) }
+
+// ConfigEnv names configDir to Claude Code when it is not ~/.claude.
+func ConfigEnv(home, configDir string) []string {
+	if configDir == "" || filepath.Clean(configDir) == filepath.Join(home, ".claude") {
 		return nil
 	}
 	return []string{"CLAUDE_CONFIG_DIR=" + configDir}

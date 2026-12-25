@@ -280,12 +280,20 @@ func Find(ctx context.Context, r Runner, procRoot string, pid int) (Pane, error)
 			panePID, _ = strconv.Atoi(rest)
 		}
 	}
-	for at, hops := pid, 0; at > 1 && hops < 64; at, hops = parentOf(procRoot, at), hops+1 {
-		if at == panePID {
-			return p, nil
-		}
+	if Under(procRoot, pid, panePID) {
+		return p, nil
 	}
 	return Pane{}, ErrPaneGone
+}
+
+// Under is whether pid is ancestor or runs under it.
+func Under(procRoot string, pid, ancestor int) bool {
+	for at, hops := pid, 0; at > 1 && hops < 64; at, hops = parentOf(procRoot, at), hops+1 {
+		if at == ancestor {
+			return true
+		}
+	}
+	return false
 }
 
 // Capture is the pane's visible text with its colors as escape sequences (capture-pane -p -e). A

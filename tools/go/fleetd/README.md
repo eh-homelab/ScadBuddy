@@ -95,7 +95,7 @@ fleetd version
 | `--wait` | `archive` only: how long to wait for `run` to send the sessions' unsent files (see "Archive and unarchive"). Default `2m`; `0` asks once. |
 | `--state-dir` | Where the rotator and the uploads keep their files (see "What it writes"). Default `$XDG_STATE_HOME/fleetd`, else `~/.local/state/fleetd`. |
 | `--no-rotate` | Turn the rotation off. fleetd then never leases, shares or adopts a login and never writes `.credentials.json` or `.claude.json`. It still sends credential events. A lease or shared use that an earlier run holds is still written back (and a lease renewed), so the pool keeps the live refresh token. |
-| `--no-tmux` | Type nothing into tmux: no `/remote-control` after a rotation, and every spawn, send, adopt, restart and live terminal a person asks for fails with reason `tmux-off` (see "tmux sessions"). |
+| `--no-tmux` | Type nothing into tmux: no `/remote-control` after a rotation, no Remote Control server in the listed folders, and every spawn, send, adopt, restart and live terminal a person asks for fails with reason `tmux-off` (see "tmux sessions"). |
 | `--pprof` | Serve Go's pprof profiles at this address (see "Profiling"). Default `$FLEETD_PPROF`; off when empty. The host must be loopback (`127.0.0.1`, `::1` or `localhost`); `run` refuses any other address and exits. |
 
 ## Archive and unarchive
@@ -814,6 +814,32 @@ When fleetd runs as a systemd service, it starts new tmux sessions through `syst
 
 The rescan watch reads the count, so fleetd runs no command when the rotator's state does not
 read (it logs "the rotator is off", and then that tmux commands are off for that reason). `--no-rotate` does not stop them; `--no-tmux` does.
+
+**Remote Control servers.** (#11804, spec §5f, `internal/remotecontrol`.) core's rescan read also carries the
+folders a person listed for this machine (`remote_folders`). fleetd keeps one `claude remote-control --spawn
+<mode>` running in each, in the tmux session `fleet-rc-<8 hex>`, and reports how each stands (`PUT
+…/machines/{machine_id}/remote-folders`). At each read it moves each folder on by at most one step:
+
+- **Starts** a server where none runs, and again after it ended, 30 s after the first start and then twice as
+  long each time, up to 5 minutes. Claude Code then brings the sessions back itself, for about four hours
+  ([Remote Control](https://code.claude.com/docs/en/remote-control#resume-sessions-after-stopping-the-server)).
+  A folder where a `claude remote-control` runs that fleetd did not start gets none (`other-server`), and that
+  server is never stopped.
+- **Reads its screen** for `connected`, or for a prompt, which it never answers: `waiting-for-person` with
+  `folder-trust`, `first-use`, or `look-at-terminal` when a minute shows neither. Answer it with
+  `tmux attach -t <name>`. Only the state and the code leave the machine.
+- **After a login change** (the config dir's account or organization; a login that does not name its account
+  shows none) it waits until each session of the server is idle (`waiting-for-idle`), stops the server
+  as Ctrl+C does, starts one under the new account, and then opens each of the old one's conversations with
+  `claude --resume <id> --remote-control` in a tmux session of its own. The new account's server cannot bring them
+  back. Each gets a new claude.ai link. One that a process runs is left to it. One that could not be opened is
+  logged, and the state's reason is `sessions-not-reopened`.
+- **A new mode** stops and starts the server the same way, and Claude Code brings the sessions back.
+- **Off the list**, a folder loses the server that fleetd started once its sessions are idle.
+
+`remote-control.json` in `--state-dir` holds which servers are fleetd's and which conversations wait to be
+opened, so a restart of fleetd changes nothing. While it does not read, fleetd starts and stops none. All
+servers use the first `--config-dir`.
 
 **Live terminals.** (#11247, spec `docs/superpowers/specs/2026-12-21-fleet-live-terminal-design.md`
 §7.) While core's setting `fleet_tmux_terminal` allows it, a person can type into a session's
