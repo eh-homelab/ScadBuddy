@@ -103,34 +103,49 @@ def _row_triggers(pool: PgPool) -> list[dict[str, Any]]:
     with pool.connection() as conn:
         return conn.execute(
             "SELECT c.relname AS table, t.tgname AS name, t.tgdeferrable AND t.tginitdeferred"
-            " AS deferred, string_to_array(encode(t.tgargs, 'escape'), '\\000') AS args,"
-            " (SELECT array_agg(a.attname::text) FROM pg_attribute a WHERE a.attrelid = c.oid"
-            "  AND a.attnum > 0 AND NOT a.attisdropped) AS columns"
+            " AS deferred, (string_to_array(encode(t.tgargs, 'escape'), '\\000'))[:t.tgnargs]"
+            " AS args"
             " FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid"
             " JOIN pg_proc p ON p.oid = t.tgfoid WHERE p.proname = 'scadbuddy_row_event'"
         ).fetchall()
 
 
+def _columns(pool: PgPool) -> dict[str, set[str]]:
+    with pool.connection() as conn:
+        rows = conn.execute(
+            "SELECT table_name, array_agg(column_name::text) AS names"
+            " FROM information_schema.columns WHERE table_schema = 'public' GROUP BY table_name"
+        ).fetchall()
+    return {row["table_name"]: set(row["names"]) for row in rows}
+
+
 @pg
 def test_a_row_event_fits_its_kind(pg_pool: PgPool) -> None:
-    """Each trigger's kind is registered with the facts it sends (a part may leave out those
-    with a default), from columns its table has, names its own row's id, is deferred, and is
-    what the table is listed under."""
+    """Each trigger's kind is registered with the facts it sends, from columns its table has,
+    names its own row's id, is deferred, and is what the table is listed under. A part may
+    leave out the facts with a default, but not one that a trigger's subject is narrowed by:
+    it reads those from the row it belongs to."""
     triggers = _row_triggers(pg_pool)
     assert triggers
+    columns = _columns(pg_pool)
     for trigger in triggers:
-        args: list[str] = [*trigger["args"], ""]
-        kind, facts, quiet = args[:3]
+        args: list[str] = trigger["args"]
+        kind, facts, quiet, part, owner = [*args, *[""] * (5 - len(args))]
         where = f"{trigger['name']} on {trigger['table']}"
         sent = json.loads(facts)
+        found = json.loads(owner) if owner else {"table": trigger["table"], "facts": {}}
         spec = event_kinds()[kind]
         assert spec.facts is not None and issubclass(spec.facts, RowFacts), where
         facts_of = spec.facts.model_fields
         own = set(facts_of) - set(RowFacts.model_fields)
         required = {name for name, field in facts_of.items() if field.is_required()}
-        assert required - {"action"} <= set(sent) <= own, where
-        assert len(args) > 4 or set(sent) == own, where
+        carried = {*sent, *found["facts"]}
+        assert required - {"action"} <= set(sent) and carried <= own, where
+        assert {*spec.subjects.values()} <= carried, where
+        assert part or set(sent) == own, where
         assert f"{kind.split('.')[0]}_id" in sent, where
-        assert {*sent.values(), *filter(None, quiet.split(","))} <= set(trigger["columns"]), where
+        used = {*sent.values(), *filter(None, quiet.split(",")), *filter(None, [found.get("key")])}
+        assert used <= columns[trigger["table"]], where
+        assert {*found["facts"].values()} <= columns[found["table"]], where
         assert trigger["deferred"], where
         assert kind in RAISED[trigger["table"]], where

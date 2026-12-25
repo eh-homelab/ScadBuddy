@@ -572,6 +572,12 @@ the registry before it listens, so the API stops at start.
   (gitignored). The trigger editor (`frontend/src/components/flows/Triggers.tsx`) and the
   descriptions of the agent's trigger tools (`agent/src/tools/flowTriggers.ts`) read it, so
   a kind a feature registers needs no edit there.
+- The event library is beside it, as `EventTiming["x-sb-event-library"]`, and in `frontend` as
+  `src/api/eventLibrary.json` (gitignored). Workflows' Events tab (`/workflows/events`,
+  `frontend/src/components/flows/EventLibrary.tsx`, #11614) lists it by area, with a search.
+  Start a flow on an event asks for the flow, then opens that flow's page with a new trigger
+  set to the event (`?on=<kind>`). An event that starts no flow says so, or names the kind to
+  use instead.
 - A kind with a facts model is an opaque bus event: `flow_triggers/events.py`
   `trigger_event` strips the envelope keys, validates the rest as the facts, and keys the
   fire `event:<event id>`. A payload that does not read fires nothing. A kind with
@@ -598,9 +604,10 @@ with its tools.
 the kinds of `print_watch/event_kinds.py` and `printers/event_kinds.py` (#11617), are raised by the Postgres trigger function `scadbuddy_row_event` in the writer's
 transaction. `action` is `created`, `updated`, `archived`, `restored` or `deleted`, and `match`
 may name the ones its kind lists (`matchable`). `changed` names an update's columns, or the part
-of the customer that changed (`contacts`, `addresses`), never a value. A `status` fact holds the
-status the row just got, and is null when it kept its own. A payload with `visitor: true` was
-written by a storefront visitor's request and fires no trigger.
+of the thing that changed (a customer's `contacts`, an offer's `prices`), never a value. A part's
+event names its owner's subjects too, so a trigger narrowed to a supplier fires on a new price.
+A `status` fact holds the status the row just got, and is null when it kept its own. A payload
+with `visitor: true` was written by a storefront visitor's request and fires no trigger.
 
 **An order's history (#11615).** `order.event` (facts `order_id`, `event_id`, `event_kind`,
 `item_id`; subjects `order`, `order_item`) is raised for each line of an order's history

@@ -41,7 +41,11 @@ from scadbuddy.bambuddy.filaments import (
     read_inventory,
     sb_plan,
 )
-from scadbuddy.bambuddy.library_view import NotViewableError, library_geometry
+from scadbuddy.bambuddy.library_view import (
+    NotViewableError,
+    library_filaments,
+    library_geometry,
+)
 from scadbuddy.bambuddy.models import Printer, ProcessValue
 from scadbuddy.bambuddy.print_run import RunRoute
 from scadbuddy.bambuddy.resolver import DEFAULT_BED, PrintChoices, resolver_model
@@ -270,7 +274,8 @@ async def _read_library_geometry(
     wait: float | None = None,
 ) -> None:
     """The library file's plate, measured as an output's is (#1753), and waited for as
-    one (#11650)."""
+    one (#11650); then the file's own settings (:func:`_read_file_process`)."""
+    files = served_reads(file_id, client, native)
     try:
         context.geometry = await library_geometry(
             client,
@@ -279,7 +284,7 @@ async def _read_library_geometry(
             context.request.plate_id,
             budget,
             downloads,
-            served_reads(file_id, client, native),
+            files,
             wait=GEOMETRY_WAIT_END_S if wait is None else wait,
         )
         if context.geometry is None:
@@ -291,6 +296,31 @@ async def _read_library_geometry(
         context.unavailable["geometry"] = str(error)
     except ApiError as error:
         context.unavailable["geometry"] = error.detail
+    if context.geometry is not None and context.request.file_settings is not False:
+        await _read_file_process(context, client, cache, file_id, budget, downloads, files)
+
+
+async def _read_file_process(
+    context: AnalysisContext,
+    client: BambuddyClient | None,
+    cache: Path,
+    file_id: int,
+    budget: ReadBudget | None,
+    downloads: DownloadCache | None,
+    files: LibraryReads,
+) -> None:
+    """The process settings the library file's author changed (#11654), from the slots'
+    cached read, which the dialog's choices made. The mesh checks read whether they turn
+    supports on. A file they cannot be read from is judged as one that changed none."""
+    try:
+        local = await library_filaments(
+            client, cache, await files.library_file(file_id), budget, downloads, files
+        )
+    except ApiError as error:
+        logger.info("the file's own settings were not read for the analyzers: %s", error.detail)
+        return
+    if local is not None and local.author is not None:
+        context.file_process = local.author.settings
 
 
 async def _read_bambuddy(
