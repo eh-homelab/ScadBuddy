@@ -450,7 +450,8 @@ function TriggerRow({
 }
 
 /** The flow page's section: a version's triggers, and a new one pinned to it. `?on=<event kind>`
- * opens the new one on that event (`newTriggerPath`, the event library's link). */
+ * opens the new one on that event (`newTriggerPath`, the event library's link), or says why it
+ * does not. */
 export function FlowTriggers({
   name,
   definitionId,
@@ -464,7 +465,8 @@ export function FlowTriggers({
 }) {
   const triggers = useAsync(() => api.listFlowTriggers(name), [name])
   const [params, setParams] = useSearchParams()
-  const on = entryOf(params.get('on') ?? '')?.kind
+  const asked = params.get('on')
+  const on = entryOf(asked ?? '')?.kind
   const [creating, setCreating] = useState(on !== undefined && !disabled)
   function close() {
     setCreating(false)
@@ -488,6 +490,13 @@ export function FlowTriggers({
           </Button>
         )}
       </div>
+      {asked !== null && (disabled || on === undefined) && (
+        <p role="status" className="mb-2 text-[12.5px] text-muted-foreground">
+          {disabled
+            ? 'An archived or deleted flow takes no new trigger.'
+            : `No flow can start on "${asked}".`}
+        </p>
+      )}
       {triggers.error ? (
         <p role="alert" className="text-[12.5px] text-destructive">
           {triggers.error.message}
