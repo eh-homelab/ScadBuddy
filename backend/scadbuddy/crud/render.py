@@ -168,8 +168,8 @@ class RemoteJobProjection:
         self,
         client: CrudSyncClient,
         *,
-        accept_timeout: float = ACCEPT_TIMEOUT,
-        accept_budget: float = ACCEPT_BUDGET,
+        accept_timeout: float | None = None,
+        accept_budget: float | None = None,
     ) -> None:
         self._client = client
         self._accept_timeout, self._accept_budget = accept_timeout, accept_budget
@@ -221,8 +221,8 @@ class RemoteJobProjection:
                 "POST",
                 "/jobs/accept",
                 json=body,
-                budget=self._accept_budget,
-                timeout=self._accept_timeout,
+                budget=ACCEPT_BUDGET if self._accept_budget is None else self._accept_budget,
+                timeout=ACCEPT_TIMEOUT if self._accept_timeout is None else self._accept_timeout,
             )
         except CrudRefusedError as error:
             if error.status == 409 and error.problem.get("reason") == QUEUE_FULL:
