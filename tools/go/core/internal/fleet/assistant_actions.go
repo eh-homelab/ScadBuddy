@@ -12,7 +12,7 @@ package fleet
 // themselves (it sets no auth.Route.PersonAlso) takes only such a person's approval.
 //
 // An approval binds to the tool and its exact input, and works once: the confirm uses it up before the
-// action runs, a refusal by the page's handler, which changed nothing, gives it back, and any other
+// action runs, a refusal by the page's handler, which started nothing, gives it back, and any other
 // failure does not. The input's text is in the approval's summary only while the approval can still be
 // used: the person must read all of it. An audit row keeps its length and SHA-256.
 
@@ -954,8 +954,8 @@ func (a asked) run(ctx context.Context, s *AssistantActions, caller auth.Caller,
 	return answer, nil
 }
 
-// ended records how the run ended. A refusal (an httpx.Problem) changed nothing, so it gives the
-// approval back. After any other failure no one knows, so the approval stays used.
+// ended records how the run ended. A refusal (an httpx.Problem) started nothing, so it gives the
+// approval back; a continue's leaves an ai_operations row that did not start (continueRoute.start). After any other failure no one knows, so the approval stays used.
 func (s *AssistantActions) ended(ctx context.Context, row actionRow, answer map[string]any, failed error) (any, error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()

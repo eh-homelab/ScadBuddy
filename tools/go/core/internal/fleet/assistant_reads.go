@@ -52,6 +52,12 @@ func unredacted(ctx context.Context) bool {
 	return on
 }
 
+// byShown is whether a read is an assistant's that redacts, so it names a path as it was shown it.
+func byShown(ctx context.Context) bool {
+	_, let := ctx.Value(letKey{}).([]string)
+	return let && !unredacted(ctx)
+}
+
 // asAsked is r with what its `unredacted` asks for.
 func asAsked(r *http.Request) (*http.Request, error) {
 	on, err := queryBool(r, "unredacted")
@@ -229,6 +235,26 @@ func (f *Files) editSourcesShown(ctx context.Context, session, file string) ([]s
 	}
 	slices.Sort(out)
 	return slices.Compact(out), nil
+}
+
+// pathShown is the path of the session's file that a read shows as shown (shownText), so a path that
+// holds a credential is read by what the asker saw, and a guess at the credential finds nothing. Two files
+// shown alike are a 409.
+func (f *Files) pathShown(ctx context.Context, principals []string, session, shown string) (string, error) {
+	paths, err := queryAll(ctx, f.Pool, pgx.RowTo[string],
+		`SELECT f.path FROM fleet_session_files f WHERE `+readable+` AND f.session_id = $2`, principals, session)
+	if err != nil {
+		return "", err
+	}
+	paths = slices.DeleteFunc(paths, func(path string) bool { return shownText(path) != shown })
+	switch len(paths) {
+	case 0:
+		return "", httpx.WithReason(http.StatusNotFound, "no file you may read is there", "unknown-file")
+	case 1:
+		return paths[0], nil
+	}
+	return "", httpx.WithReason(http.StatusConflict,
+		"more than one file reads as that path once its credentials are redacted: ask with unredacted", "ambiguous-path")
 }
 
 // touchesNoLogin is touches without the hosts' logins and the login directories they moved between.

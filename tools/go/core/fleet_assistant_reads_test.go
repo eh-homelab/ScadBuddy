@@ -130,6 +130,31 @@ func TestAnAssistantReadsAFileAsTextByPages(t *testing.T) {
 	expect(t, f.readAs(reader, "/sessions/"+f.session+"/file?path=transcript.jsonl").status, 422)
 }
 
+// A file whose path holds a credential is read by the path the asker was shown. The real path finds
+// nothing, as a wrong guess does, and two files shown alike are refused.
+func TestAnAssistantReadsAFileByThePathItWasShown(t *testing.T) {
+	f := newFilesAPI(t)
+	f.letRead(reader, f.cookie)
+	name := func(c string) string { return "scratchpad/ghp_" + strings.Repeat(c, 36) + ".txt" }
+	agent := "subagents/agent-ghp_" + strings.Repeat("c", 36) + ".jsonl"
+	expect(t, f.upload(name("a"), 0, 0, []byte("held"), "text/plain").status, 200)
+	expect(t, f.upload(agent, 0, 0, []byte(said("user", "2026-12-01T10:00:00Z", "hello")), "").status, 200)
+	read := func(route, path string, more ...string) answer {
+		return f.readAs(reader, "/sessions/"+f.session+route+"?path="+url.QueryEscape(path)+strings.Join(more, ""))
+	}
+	got := read("/file", fleet.Redact(name("a")))
+	expect(t, []any{got.status, got.body["text"], got.body["path"]}, []any{200, "held", fleet.Redact(name("a"))})
+	expect(t, len(read("/events", fleet.Redact(agent)).body["events"].([]any)), 1)
+	for _, got := range []answer{read("/file", name("a")), read("/file", name("b")), read("/events", agent)} {
+		expect(t, []any{got.status, got.body["reason"], got.body["detail"]}, []any{404, "unknown-file", "no file you may read is there"})
+	}
+	expect(t, read("/events", fleet.Redact(name("a"))).status, 422)
+	expect(t, read("/file", name("a"), "&unredacted=true").body["text"], any("held"))
+	expect(t, f.upload(name("b"), 0, 0, []byte("other"), "text/plain").status, 200)
+	got = read("/file", fleet.Redact(name("a")))
+	expect(t, []any{got.status, got.body["reason"]}, []any{409, "ambiguous-path"})
+}
+
 // A filter on a text that the answer redacts would let the asker guess it piece by piece.
 func TestNoAssistantsReadFiltersByAText(t *testing.T) {
 	f := newFilesAPI(t)
