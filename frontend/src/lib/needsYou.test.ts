@@ -90,7 +90,7 @@ describe('needsYouItems: the home return (#7167)', () => {
   it('raises one notice per spool, opening Needs you', () => {
     const items = needsYouItems([], null, [], [], [waiting('s12', 12, '2026-11-26T08:00:00Z')])
     expect(needsYouNotices(items)).toEqual([
-      { id: 'home-return:s12', sessionId: null, reason: 'home_return', message: 'S-12 came out of its tray. Which spool goes into its dry box?', href: '/activity#needs-you' },
+      { id: 'home-return:s12', sessionId: null, reason: 'home_return', message: 'S-12 came out of its tray. Which spool goes into its dry box?', href: '/activity?review=home-return%3As12#needs-you' },
     ])
   })
 })
