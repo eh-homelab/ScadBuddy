@@ -4743,7 +4743,7 @@ describe("a native run's prints still to start (#4942, #4939)", () => {
     const waiting = [{ control: { run_id: RUN, waiting: 2, awaiting_clear: true }, name: 'Name tag', printer_name: 'Garage' }]
     server.use(http.get(`${BACKEND}/api/v1/print/runs/waiting`, () => HttpResponse.json(waiting)))
     expect(tool('list_waiting_prints').risk).toBe('read')
-    expect(firstText(await runTool(tool('list_waiting_prints'), {}, ctx()))).toEqual(waiting)
+    expect(firstText(await runTool(tool('list_waiting_prints'), {}, ctx()))).toEqual({ items: waiting, next_cursor: null, total: 1 })
   })
 
   it('order_waiting_prints sends the whole order, and asks first', async () => {

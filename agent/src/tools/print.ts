@@ -1373,12 +1373,15 @@ export const printTools: Tool[] = [
       'Every print over the LAN that ScadBuddy has still to start, by printer, the first to start first: its ' +
       'name, its printer, and `control`, which says what it waits for (`awaiting_spools`, `queued` on a busy ' +
       'printer, `awaiting_clear`, `awaiting_supports`), how many prints wait (`waiting`) and the `run_id` that ' +
-      "stop_print_run and the confirm tools take. Bambuddy's own queue is list_print_queue.",
-    input: z.object({}),
+      "stop_print_run and the confirm tools take. Bambuddy's own queue is list_print_queue." +
+      PAGED,
+    input: z.object({ ...pageInput }),
     risk: 'read',
     routes: ['GET /api/v1/print/runs/waiting'],
-    handler: async (_, { backend }) =>
-      json(await ok(backend.GET('/api/v1/print/runs/waiting'), 'list the prints waiting to start')),
+    handler: async (args, { backend }) => {
+      const prints = await ok(backend.GET('/api/v1/print/runs/waiting'), 'list the prints waiting to start')
+      return json(page(prints, args, (print) => print.control.run_id, 'list_waiting_prints'))
+    },
   }),
 
   defineTool({
