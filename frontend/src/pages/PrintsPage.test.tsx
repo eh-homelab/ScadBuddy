@@ -2,13 +2,14 @@ import { act, screen, waitFor, within } from '@testing-library/react'
 import { HttpResponse, http } from 'msw'
 import { Route, Routes, useLocation, useNavigate, useParams } from 'react-router'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import type { Output, PrinterNow, PrintPage, PrintProgress, PrintSummary } from '../api/types'
+import type { Output, PrinterNow, PrintPage, PrintProgress, PrintSummary, WaitingPrint } from '../api/types'
 import { QUEUE_SHOWN } from '../components/prints/liveJobs'
 import { NOW_POLL_MS } from '../components/printers/usePrintersNow'
 import { REFRESH_AGAIN_MS } from '../components/prints/useRefreshOnJobChange'
 import { PRINTERS_NOW, setPrintersNow } from '../mocks/features/printersNow'
 import { PRINT_QUEUE, setPrintQueue } from '../mocks/features/printQueue'
 import { outputs, prints, queuedSliceProgress } from '../mocks/fixtures'
+import { emitRealtime } from '../mocks/realtime'
 import { fakeRealtime } from '../lib/realtime.fake'
 import { server } from '../mocks/server'
 import { PRINTS_GROUP_KEY, PRINTS_VIEW_KEY, resetStoredPrintsGroup, resetStoredPrintsView } from '../lib/printsQuery'
@@ -1508,5 +1509,87 @@ describe('stacks (#9561)', () => {
     await waitFor(async () => expect(await shown()).toHaveLength(4))
     await waitFor(() => expect(screen.queryByRole('radiogroup', { name: 'Group by' })).toBeNull())
     expect(document.querySelector('[data-group]')).toBeNull()
+  })
+})
+
+describe("ScadBuddy's waiting prints (#11777)", () => {
+  const spoolWait: WaitingPrint = {
+    control: {
+      run_id: 'r-spool',
+      waiting: 1,
+      awaiting_clear: false,
+      queued: false,
+      awaiting_spools: [{ slot_id: 1, sb_number: 29, label: 'S-29 PLA Red', storage_location: 'Shelf 2', unread: false }],
+    },
+    name: 'Name tag',
+    output_id: 'o1',
+    library_file_id: null,
+    slug: 'demo',
+    picture: null,
+    printer: '00000000-0000-4000-8000-000000000001',
+    printer_name: 'Garage',
+    created_at: '2026-12-25T10:00:00Z',
+  }
+  const queued: WaitingPrint = {
+    ...spoolWait,
+    control: { run_id: 'r-queued', waiting: 2, awaiting_clear: false, queued: true, queued_for_print: true, queue_place: 2 },
+    name: null,
+    output_id: null,
+    library_file_id: 41,
+    slug: null,
+  }
+
+  /** Serves `prints`, which a test can change, and returns the runs that were stopped. */
+  function serve(prints: { now: WaitingPrint[] }) {
+    const stopped: string[] = []
+    server.use(
+      http.get('/api/v1/print/runs/waiting', () => HttpResponse.json(prints.now)),
+      http.post('/api/v1/print/runs/:id/stop', ({ params }) => {
+        stopped.push(String(params['id']))
+        prints.now = prints.now.filter((print) => print.control.run_id !== params['id'])
+        return HttpResponse.json({}, { status: 202 })
+      }),
+    )
+    return stopped
+  }
+
+  it("lists each with its print, its printer and what it needs, with no press for Bambuddy's queue", async () => {
+    setHotPath(true)
+    noLiveJobs()
+    serve({ now: [spoolWait, queued] })
+    render()
+    const first = await screen.findByTestId('waiting-print-r-spool')
+    expect(screen.getByRole('list', { name: 'Happening' })).toContainElement(first)
+    expect(within(first).getByRole('link', { name: 'Name tag' })).toBeInTheDocument()
+    expect(first).toHaveTextContent('Waiting for a spool')
+    expect(first).toHaveTextContent('S-29 PLA Red, stored in Shelf 2')
+    expect(within(first).getByRole('link', { name: 'On Garage' })).toBeInTheDocument()
+    const second = screen.getByTestId('waiting-print-r-queued')
+    expect(second).toHaveTextContent('Library file 41')
+    expect(second).toHaveTextContent('Queued · position 2')
+  })
+
+  it('stops a waiting print, and takes its row away once the run says so', async () => {
+    noLiveJobs()
+    const stopped = serve({ now: [spoolWait] })
+    const { user } = render()
+    const row = await screen.findByTestId('waiting-print-r-spool')
+    await user.click(within(row).getByRole('button', { name: 'Stop the rest' }))
+    await user.click(await screen.findByRole('button', { name: 'Stop them' }))
+    await waitFor(() => expect(stopped).toEqual(['r-spool']))
+    act(() => emitRealtime('print.run', ['print-runs'], { output_id: 'o1', slug: 'demo', run_id: 'r-spool' }))
+    await waitFor(() => expect(screen.queryByTestId('waiting-print-r-spool')).not.toBeInTheDocument(), { timeout: 3000 })
+  })
+
+  it('says when the read fails, and leaves the rows out of a filtered list', async () => {
+    noLiveJobs()
+    serve({ now: [spoolWait] })
+    const { unmount } = render('/history?status=failed')
+    await item(36)
+    expect(screen.queryByTestId('waiting-print-r-spool')).not.toBeInTheDocument()
+    unmount()
+    server.use(http.get('/api/v1/print/runs/waiting', () => HttpResponse.json({ detail: 'no database' }, { status: 503 })))
+    render()
+    expect(await screen.findByTestId('waiting-prints-error')).toHaveTextContent('no database')
   })
 })
