@@ -2268,11 +2268,11 @@ wheels = [
 
 [[package]]
 name = "types-reportlab"
-version = "5.1.0.20261217"
+version = "5.1.3.20261221"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/10/cc/b287ddfb822c75f5c1fdc0075b06a98fd3401924e60d5a5e64bebee4632a/types_reportlab-5.1.0.20261217.tar.gz", hash = "sha256:46ae7bf9e107e4bbb47cc27192f2f84ac2577b1dcc81290a4a72c69fc5f2a82d", size = 74057, upload-time = "2026-12-17T07:52:31.234Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/89/99/b16f7218cea48a99ec86d1db4140ce1412fd577774e0a0ebc811783a5268/types_reportlab-5.1.3.20261221.tar.gz", hash = "sha256:541214de17ed5bd00b788dabce01471a56a4b73b5aff3c6c898f1c42509db149", size = 74496, upload-time = "2026-12-21T08:00:20.528Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/55/70/c3f31bb537f212b89a83a4ebf83b86e4bd8b84d5617a7baf1a0faaa1351a/types_reportlab-5.1.0.20261217-py3-none-any.whl", hash = "sha256:4b72aef196037047d0f5f396ba61bf4e4edfeb440adebc09655c14d6323d6ba1", size = 114079, upload-time = "2026-12-17T07:52:30.352Z" },
+    { url = "https://files.pythonhosted.org/packages/8c/da/183aaf418a13b36d8f3252d566f54e3467f2172d357b13655e02c5d4b6d9/types_reportlab-5.1.3.20261221-py3-none-any.whl", hash = "sha256:a5b92fc861dfa3968c12568d6d7e510b1a8970d0f8f0216db5db94227bb737aa", size = 114611, upload-time = "2026-12-21T08:00:19.254Z" },
 ]
 
 [[package]]
