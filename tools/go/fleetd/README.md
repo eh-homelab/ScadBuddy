@@ -485,7 +485,7 @@ it. When a rescan reads the settings before the start read ends, fleetd keeps th
 answer and does not use the start read's (#9372). A transient failure (no answer, a 5xx, 408 or 429) is sent again at the next due adoption.
 So is a 401 or 403, which refuses fleetd's own token, not the login; fleetd logs it as the
 token's refusal, a warning once per dir and then a debug line at each repeat. A 403 `machine-bound` is the one 403 about the login (it is bound to another
-machine), and it is final. Once core answers anything else, the dir's login is not sent again until fleetd restarts or a person asks for a rescan. When core answers `outcome: "kept"`
+machine), and it is final. Once core answers anything else but `capture-cap`, that login is not sent again until fleetd restarts or a person asks for a rescan. A `/login` to another account or organization in the same dir is a new login, and fleetd sends it. When core answers `outcome: "kept"`
 (this machine's row of the account holds a newer login than the dir's), fleetd logs that once,
 adopts nothing and leaves the dir as it is until it restarts or a person asks for a rescan. Core's final refusal of the login
 does the same, logged once as what it is: 422 `expires-too-late` (its `expiresAt` is more than
@@ -501,8 +501,10 @@ is "Claude login". The name is the person, then " (<subscriptionType>)" when the
 one, then " on <hostname>", at most 60 characters (the person's part is cut first). So a
 person's Team and Max logins read apart: "Ann (team) on devbox" and "Ann (max) on devbox".
 fleetd writes neither file. Core's 409 `capture-off` (the setting went off
-since the start), its 409 `capture-cap` (core holds as many captured logins as it takes) or a
-404 (a core with no such route) stops captures until fleetd restarts or a person asks for a rescan, logged once.
+since the start) or a 404 (a core with no such route) stops captures until fleetd restarts or a
+person asks for a rescan, logged once. Its 409 `capture-cap` (the pool holds as many captured
+logins as it takes) is logged once, and fleetd sends the login again at each due adoption, so it
+takes a place that comes free.
 Off, or with no setting read, fleetd does as before. To start captures after the setting is
 turned on, ask the machine for a rescan (below), or restart fleetd.
 
@@ -514,8 +516,8 @@ on the Fleet page (core's `POST /api/v1/fleet/machines/{machine_id}/rescan`; cor
 1. Reads core's settings again (`GET …/settings`) and takes `capture_logins` from that read.
    A failed read leaves the request pending, and fleetd tries it again at the next interval.
 2. Forgets, for each config dir, what the run learned about its login: that its login was
-   sent to the capture route, that core refused fleetd's token on it, core's `capture-off` or
-   `capture-cap` for the run, the wait after a 409 `not-held` or a no-lease answer (only for
+   sent to the capture route, that core refused fleetd's token on it, core's `capture-off`
+   for the run, the wait after a 409 `not-held` or a no-lease answer (only for
    a dir that holds nothing), and the logs it writes once a run. A dir that holds a lease or
    a shared use writes its login back at the next step, so a `/login` to another account is
    seen at once (409 `another-account`). It keeps every lease, shared use, pending release and

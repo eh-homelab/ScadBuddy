@@ -141,9 +141,10 @@ type dir struct {
 	limited map[string]bool
 	// checks are the rotations' checks still running, oldest first.
 	checks []*check
-	// captured: the dir's login was sent to core's capture route since the start or the last
-	// rescan (rescan.go forget); it is not sent again until then (#9063, #9297).
-	captured bool
+	// captured is the login (account and organization) of the dir that core's capture route
+	// answered last since the start or the last rescan (rescan.go forget); that login is not
+	// sent again until then (#9063, #9297). A login of another account or organization is.
+	captured string
 	// tokenRefused: core refused fleetd's token on a capture call of the dir, and that refusal
 	// was logged as a warning.
 	tokenRefused bool
@@ -161,7 +162,7 @@ type Rotator struct {
 	dirs    []*dir
 	outbox  []*item
 	missing bool
-	// captureOff: core refused a capture (409 capture-off or capture-cap, or no such route); none
+	// captureOff: core refused a capture (409 capture-off, or no such route); none
 	// is sent again until the next rescan (rescan.go forget).
 	captureOff bool
 	// captureOn is Options.CaptureLogins, then the start read's SetCaptureLogins, then each
