@@ -1,0 +1,18 @@
+{
+  "runs_on": { "gate": "ubuntu-latest", "intake": "ubuntu-latest" },
+  "timeout_minutes": 20,
+  "app_secrets": { "id": "RUNNER_APP_ID", "private_key": "RUNNER_APP_PRIVATE_KEY" },
+  "model": "sonnet",
+  "max_turns": 60,
+  "trusted_bots": [],
+  "pr_feedback": {
+    "enabled": true,
+    "bots": ["claude[bot]", "eh-homelab-org-runners[bot]"],
+    "max_turns": 30
+  },
+  "extra_tools": ["Read", "Glob", "Grep"],
+  "disallowed_tools": [],
+  "mcp_config": "",
+  "create_epics": false,
+  "board_fields": ["Priority"]
+}
