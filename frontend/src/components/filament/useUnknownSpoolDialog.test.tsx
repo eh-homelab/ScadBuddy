@@ -36,9 +36,9 @@ function Two({ items, trays }: { items: readonly NeedsYouItem[]; trays: ReturnTy
   )
 }
 
-/** An offer of S-11 for `tray` whose spool read waits for `answer`. */
-function heldOffer(tray: ReturnType<typeof seedUnknownTray>) {
-  const offer = seedSlotOffer(11, tray)
+/** An offer of a spool for `tray` whose read waits for `answer`, and then gives `reply` when there is one. */
+function heldOffer(tray: ReturnType<typeof seedUnknownTray>, number = 11, reply?: () => Response) {
+  const offer = seedSlotOffer(number, tray)
   let answer = () => {}
   const held = new Promise<void>((resolve) => (answer = resolve))
   let reads = 0
@@ -46,6 +46,7 @@ function heldOffer(tray: ReturnType<typeof seedUnknownTray>) {
     http.get(`/api/v1/filament/spools/${offer.spool.id}`, async () => {
       reads += 1
       await held
+      return reply?.()
     }),
   )
   return { offer, reads: () => reads, answer: () => answer() }
@@ -138,6 +139,20 @@ describe('useUnknownSpoolDialog (#7143)', () => {
     answer()
     await waitFor(() => expect(screen.queryByText('Loading…')).toBeNull())
     expect(screen.getByRole('radio', { name: /^S-9\b/ })).toBeChecked()
+    expect(screen.getByRole('status', { name: 'What happens' })).toHaveTextContent('S-9')
+  })
+
+  it('is as for any tray once the offered spool could not be read: it is a candidate that is not picked (#11792)', async () => {
+    const tray = seedUnknownTray()
+    const { offer, answer } = heldOffer(tray, 9, () => HttpResponse.json({ detail: 'boom' }, { status: 500 }))
+    const { user } = renderPage(<Host items={needsYouItems([], null, [], [tray], [], [], [], [], [], [], [offer])} refresh={vi.fn()} tray={tray} />)
+    await user.click(screen.getByRole('button', { name: 'open' }))
+    expect(await screen.findByRole('radio', { name: /^S-9 Loading…/ })).toBeChecked()
+    answer()
+    await waitFor(() => expect(screen.queryByText('Loading…')).toBeNull())
+    const candidate = screen.getByRole('radio', { name: /^S-9\b/ })
+    expect(candidate).not.toBeChecked()
+    await user.click(candidate)
     expect(screen.getByRole('status', { name: 'What happens' })).toHaveTextContent('S-9')
   })
 

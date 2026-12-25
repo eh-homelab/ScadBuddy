@@ -177,6 +177,12 @@ export function IdentifySpool({
   /** #8372: the search a scanned code gave, which "Pick by hand" opens with. */
   const [scanned, setScanned] = useState<string | null>(null)
   const [pinnedPick, setPinnedPick] = useState<string | null>(pinned?.picked ?? null)
+  /** #11792: a caller that takes its filled-in suggestion back takes the pick of it back too. */
+  const [filledIn, setFilledIn] = useState(pinned?.picked)
+  if (filledIn !== pinned?.picked) {
+    setFilledIn(pinned?.picked)
+    if (pinnedPick === filledIn) setPinnedPick(pinned?.picked ?? null)
+  }
   const ids = useId()
   const fromCode = useMemo(() => (text: string) => spoolFromText(text, { allowArchived }) as Promise<Spool | string>, [allowArchived])
   const fromText = useMemo(() => (text: string) => spoolFromText(text, { search: true, allowArchived }), [allowArchived])
