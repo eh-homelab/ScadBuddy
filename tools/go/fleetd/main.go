@@ -448,9 +448,13 @@ func run(cfg config, stderr io.Writer) int {
 	scanner := discover.NewScanner(scanOptions(cfg))
 	// A session's files wait until core took its row (rep.Sent), so the first backfill sends
 	// no begin that core answers 404 unknown-session.
+	queue := filepath.Join(cfg.StateDir, "uploads-queue.db")
+	if cfg.NoUpload {
+		queue = "" // nothing would take a file off it
+	}
 	up := upload.New(client, m.ID, upload.Options{Rate: cfg.BackfillRate, CommitsPerMinute: cfg.BackfillCommits,
 		DoneFile:  filepath.Join(cfg.StateDir, "uploads-done.json"),
-		QueueFile: filepath.Join(cfg.StateDir, "uploads-queue.json"),
+		QueueFile: queue, CopyRoot: scanOptions(cfg).TmpRoot,
 		// The start read is the rotator's too; the uploader asks again while uploads are off.
 		Settings: firstThen(func(ctx context.Context) (registry.Settings, error) { return settings.wait(ctx) }, client.Settings),
 		Known:    rep.Sent, Rescan: scanner.FullNext,
@@ -504,6 +508,7 @@ func run(cfg config, stderr io.Writer) int {
 			slog.Info("fleetd: uploads are off: --no-upload")
 			return
 		}
+		defer up.Close()
 		up.Run(ctx, scans)
 	}()
 	slog.Info("fleetd: started", "config_dirs", len(cfg.ConfigDirs), "version", m.ServiceVersion)

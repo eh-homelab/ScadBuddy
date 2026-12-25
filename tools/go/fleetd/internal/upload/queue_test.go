@@ -16,7 +16,7 @@ import (
 
 // restarted is an uploader as a run starts it, over the queue and the stats that dir holds.
 func restarted(api API, dir string, settings func(context.Context) (registry.Settings, error)) *Uploader {
-	u := New(api, "m", Options{ChunkMax: 16, Idle: time.Minute, QueueFile: filepath.Join(dir, "queue.json"),
+	u := New(api, "m", Options{ChunkMax: 16, Idle: time.Minute, QueueFile: filepath.Join(dir, "queue.db"),
 		DoneFile: filepath.Join(dir, "done.json"), Settings: settings})
 	u.sleep = noSleep
 	return u
@@ -61,7 +61,7 @@ func TestUnsentFilesWaitInAQueueAcrossARestart(t *testing.T) {
 	u = restarted(core, state, nil)
 	runOnce(u, []discover.File{sent, first, second})
 	same(t, queued(state), "uploads/first.txt", "uploads/second.txt")
-	if got := restarted(core, state, nil).queue[queueKey(first)]; got != early.Unix() {
+	if got := restarted(core, state, nil).queue[queueKey(first.SessionID, first.Path)]; got != early.Unix() {
 		t.Fatalf("queued at %d, want the first time %d", got, early.Unix())
 	}
 
@@ -107,7 +107,7 @@ func TestAFileThatIsGoneLeavesTheQueue(t *testing.T) {
 	refused := file(t, dir, "uploads/refused.txt", "no", false, time.Hour)
 	u := restarted(core, state, nil)
 	pass(t, u, refused, file(t, dir, "uploads/a.txt", "a", false, time.Hour))
-	if _, ok := u.queue[queueKey(refused)]; !ok || len(u.queue) != 1 {
+	if _, ok := u.queue[queueKey(refused.SessionID, refused.Path)]; !ok || len(u.queue) != 1 {
 		t.Fatalf("queue %v", u.queue)
 	}
 	u.fullAt = time.Now().Add(-time.Hour)
@@ -196,6 +196,93 @@ func TestUploadsGoOnAfterUploadsOff(t *testing.T) {
 	runOnce(u, files)
 	if calls != 3 || len(core.states) != 2 {
 		t.Fatalf("%d reads, core holds %d files", calls, len(core.states))
+	}
+	same(t, queued(state))
+}
+
+// A paste keeps its place in the queue when the session it is listed under changes, and leaves it once
+// core's retention swept the session that core holds it under.
+func TestAPasteIsQueuedByItsPath(t *testing.T) {
+	buf := logs(t)
+	u := restarted(newCore(), t.TempDir(), nil)
+	at := time.Unix(1_800_000_000, 0)
+	u.now = func() time.Time { return at }
+	paste := of(file(t, t.TempDir(), "paste-cache/x.txt", "x", false, 0), sessionB)
+	paste.Sessions = []string{sessionB}
+	u.enqueue([]discover.File{paste})
+	at = at.Add(time.Hour)
+	u.fullAt = at
+	paste.SessionID, paste.Sessions = session, []string{session, sessionB}
+	u.enqueue([]discover.File{paste})
+	if since := u.queue[queueKey(paste.SessionID, paste.Path)]; len(u.queue) != 1 || since != 1_800_000_000 || strings.Contains(buf.String(), "were gone") {
+		t.Fatalf("queue %v, logs %q", u.queue, buf)
+	}
+	u.loaded, u.swept = true, map[string]bool{sessionB: true}
+	u.states = map[string]coreState{key(sessionB, paste.Path): {}}
+	u.enqueue([]discover.File{paste})
+	if len(u.queue) != 0 {
+		t.Fatalf("queue %v", u.queue)
+	}
+}
+
+// A paste leaves the queue as soon as core holds it, also one that an earlier fleetd queued under a
+// session.
+func TestASentPasteLeavesTheQueue(t *testing.T) {
+	logs(t)
+	state := t.TempDir()
+	if err := os.WriteFile(filepath.Join(state, "queue.json"),
+		[]byte(`{"sessions":{"`+sessionB+`":{"paste-cache/x.txt":5}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	u := restarted(newCore(), state, nil)
+	paste := of(file(t, t.TempDir(), "paste-cache/x.txt", "x", true, 0), session)
+	paste.Sessions = []string{session, sessionB}
+	if since := u.queue[queueKey(session, paste.Path)]; len(u.queue) != 1 || since != 5 {
+		t.Fatalf("queue %v", u.queue)
+	}
+	// As at the end of its upload, before another scan.
+	u.markDone(key(session, paste.Path), stampOfFile(paste))
+	if len(u.queue) != 0 {
+		t.Fatalf("queue %v", u.queue)
+	}
+	u.flush()
+	same(t, queued(state))
+}
+
+// A file that core would not take leaves the queue, and is not told as gone: it is still there.
+func TestAFileThatGrewTooLargeIsNotToldAsGone(t *testing.T) {
+	buf := logs(t)
+	u := restarted(newCore(), t.TempDir(), nil)
+	at := time.Unix(1_800_000_000, 0)
+	u.now = func() time.Time { return at }
+	f := file(t, t.TempDir(), "uploads/a.bin", "a", true, 0)
+	u.enqueue([]discover.File{f})
+	at = at.Add(time.Hour)
+	u.fullAt, f.Size = at, discover.DefaultFileMax+1
+	u.enqueue([]discover.File{f})
+	if len(u.queue) != 0 || strings.Contains(buf.String(), "were gone") {
+		t.Fatalf("queue %v, logs %q", u.queue, buf)
+	}
+}
+
+// A pass writes the queue at most once a flushEvery, and what is left at its end.
+func TestAPassWritesTheQueueInBatches(t *testing.T) {
+	logs(t)
+	state := t.TempDir()
+	u := restarted(newCore(), state, nil)
+	at := time.Unix(1_800_000_000, 0)
+	u.now = func() time.Time { return at }
+	dir := t.TempDir()
+	a, b := file(t, dir, "uploads/a.txt", "a", true, 0), file(t, dir, "uploads/b.txt", "b", true, 0)
+	u.enqueue([]discover.File{a, b})
+	u.markDone(key(a.SessionID, a.Path), stampOfFile(a))
+	if len(u.changed) != 1 || len(u.queue) != 1 {
+		t.Fatalf("changed %v, queue %v", u.changed, u.queue)
+	}
+	at = at.Add(flushEvery)
+	u.markDone(key(b.SessionID, b.Path), stampOfFile(b))
+	if len(u.changed) != 0 {
+		t.Fatalf("changed %v", u.changed)
 	}
 	same(t, queued(state))
 }
