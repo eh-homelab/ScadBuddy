@@ -61,7 +61,8 @@ def test_a_batch_and_its_files_are_one_event(pg_pool: PgPool) -> None:
     assert (facts["print_batch_id"], facts["action"], facts["status"]) == ("b1", "created", "open")
     (queued,) = _run(pg_pool, "UPDATE print_batches SET status = 'queued', updated_at = now()")
     assert _facts(queued)["status"] == "queued"
-    assert _run(pg_pool, "UPDATE print_batches SET queue_claims = queue_claims + 1") == []
+    quiet = "UPDATE print_batches SET queue_claims = queue_claims + 1, step = step + 1"
+    assert _run(pg_pool, quiet) == []
 
 
 def test_a_found_print_says_where_it_stands(pg_pool: PgPool) -> None:
@@ -130,3 +131,54 @@ def test_a_printers_upkeep_names_the_printer(
     facts = _facts(costs)
     assert (facts["action"], facts["changed"]) == ("updated", ["maintenance", "wear_parts"])
     assert _run(pg_pool, "UPDATE printer_maintenance_costs SET interval_read_at = now()") == []
+    (rate,) = _run(
+        pg_pool,
+        "INSERT INTO printer_cost_profiles (printer, purchase_price, watts, kwh_price)"
+        f" VALUES ('{pid}', 1, 1, 1)",
+    )
+    assert _facts(rate)["changed"] == ["machine_rate"]
+
+
+def test_a_replaced_part_and_a_printers_setup_name_the_printer(
+    printers_with_kek: PrinterStore, pg_pool: PgPool
+) -> None:
+    pid = printers_with_kek.create(PrinterCreate(serial="01P00A000000001", name="H2C")).id
+    (part,) = _run(
+        pg_pool,
+        "INSERT INTO printer_wear_replacements (id, printer, part, replaced_at, cost, source,"
+        f" created_by) VALUES (gen_random_uuid(), '{pid}', 'Nozzle', '2026-01-02', 1, 's', 'x')",
+    )
+    facts = _facts(part)
+    assert (facts["printer_id"], facts["part"], facts["action"]) == (pid, "Nozzle", "created")
+    (setup,) = _run(
+        pg_pool,
+        "INSERT INTO printer_slot_presets (printer_id, ams_id, tray_id, preset_id, preset_name)"
+        f" VALUES ('{pid}', 0, 0, 'GFA00', 'PLA')",
+        "INSERT INTO printer_kprofile_notes (printer_id, note_key, note)"
+        f" VALUES ('{pid}', 'k', 'a private note')",
+    )
+    assert _facts(setup)["changed"] == ["k_profile_notes", "slot_presets"]
+    assert "a private note" not in json.dumps(setup)
+
+
+def test_a_print_found_on_a_printer_and_an_import_say_what_they_are(
+    printers_with_kek: PrinterStore, pg_pool: PgPool
+) -> None:
+    pid = printers_with_kek.create(PrinterCreate(serial="01P00A000000001", name="H2C")).id
+    (found,) = _run(
+        pg_pool,
+        "INSERT INTO print_lan_imports (printer, printer_key, subtask_name, started_at, state)"
+        f" VALUES ('{pid}', '{pid}', 'Cube', now(), 'inbox')",
+    )
+    facts = _facts(found)
+    assert (facts["printer_id"], facts["state"], facts["slug"]) == (pid, "inbox", None)
+    insert = (
+        "INSERT INTO print_imports (archive_id, subject, slug, source, filename, created_model)"
+        " VALUES (4, 'model:{0}', '{0}', 'archive', 'a.3mf', false) ON CONFLICT (archive_id)"
+        " DO UPDATE SET subject = EXCLUDED.subject, slug = EXCLUDED.slug"
+    )
+    (first,), (again,) = _run(pg_pool, insert.format("cube")), _run(pg_pool, insert.format("cone"))
+    assert [(_facts(e)["action"], _facts(e)["slug"]) for e in (first, again)] == [
+        ("created", "cube"),
+        ("updated", "cone"),
+    ]
