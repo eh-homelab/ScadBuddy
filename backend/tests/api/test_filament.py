@@ -1271,6 +1271,21 @@ def test_a_spool_reads_with_go_out_of_reach(client: TestClient) -> None:
     assert len(go.offer_calls) == 1
 
 
+def test_a_spool_read_without_prices_does_not_ask_go(client: TestClient) -> None:
+    """#11793: ``prices=false`` lists the suppliers and makes no Temporal round trip."""
+    go = install_go_rule(client)
+    made, _ = _offered_spool(client)
+
+    response = client.get(f"{SPOOLS}/{made['id']}", params={"prices": False})
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    [seller] = body["type_suppliers"]
+    assert (seller["sku"], seller["newest_price"]) == ("A-1", None)
+    assert body["prices_unknown"] is True
+    assert go.offer_calls == []
+
+
 def test_an_archived_spool_is_summarised_but_not_counted_as_stock(client: TestClient) -> None:
     kept = _spool(client, rgba="#FFFFFF", grams_left=100)
     gone = _spool(client, rgba="#FFFFFF", grams_left=900)
