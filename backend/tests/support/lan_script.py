@@ -9,6 +9,12 @@ from typing import Any
 import pytest
 
 from scadbuddy.printers.lan import LanPrinter
+from scadbuddy.workflows import lan_command
+
+#: How long a route waits for a scripted command's run. A route's own limit
+#: (`LAN_ROUTE_WAIT_S`) is for a person at a slow printer; here the run is slow only when the
+#: Temporal server is, on a loaded runner. A test of the 202 sets its own.
+SCRIPTED_WAIT_S = 60.0
 
 
 class Scripted:
@@ -34,7 +40,7 @@ class Scripted:
 
 def script_printer(monkeypatch: pytest.MonkeyPatch) -> Scripted:
     """Every `LanPrinter.request` answers from the returned script: success unless it
-    says otherwise."""
+    says otherwise. A route waits `SCRIPTED_WAIT_S` for its run."""
     script = Scripted()
 
     async def request(
@@ -53,4 +59,5 @@ def script_printer(monkeypatch: pytest.MonkeyPatch) -> Scripted:
         return {"command": name, "sequence_id": seq, **answer}
 
     monkeypatch.setattr(LanPrinter, "request", request)
+    monkeypatch.setattr(lan_command, "LAN_ROUTE_WAIT_S", SCRIPTED_WAIT_S)
     return script

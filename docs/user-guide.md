@@ -387,7 +387,8 @@ Top to bottom, the dialog is:
   Standard or High Flow per side. Bambuddy has no High Flow presets yet, so a High Flow
   choice slices as Standard and the dialog says so: "Bambuddy slices this as Standard
   flow; High Flow presets aren't supported by Bambuddy yet."
-- **Quality** — the tier's process, from the remembered tier, else Standard. The step
+- **Quality** — the tier's process, from the remembered tier, else the process a library
+  file was saved with, else Standard. The step
   lists every Bambu process for the chosen nozzle size.
 - **Plate** — every plate type the H2C supports, preselected from the printer's last
   print, else the plate last remembered for this printer, else Textured PEI Plate.
@@ -403,6 +404,16 @@ Top to bottom, the dialog is:
   route, they say "the defaults". The same holds for the rack's ranking that leaves the
   pick to whoever sends the print: "Let Bambuddy pick" through Bambuddy, "Let the printer
   pick" over the LAN.
+- **Use the file's settings** — a switch under Filament for a library file whose author
+  changed slicer settings in Bambu Studio, on by default and remembered per file. On, the
+  print uses those settings: the walls, infill, supports and the rest, and each filament's
+  own. **Show them** lists them. Some are left out, with the reason beside each: speeds set
+  for another printer, layer heights and line widths set for another nozzle size, a
+  filament's settings when your spool is another material, and the file's G-code and
+  printer settings. In **Advanced**, each list of settings marks them "changed in the
+  file" and opens on them; there you can go back to the process's value, or use one that
+  was left out. A file you have not printed before also opens on the process it was saved
+  with, when your printer has it.
 - **Repair the mesh** — a switch under Filament, off by default and remembered per
   model or library file. On, ScadBuddy repairs a copy of the file before the slice: it closes
   each part, removes loose specks and small floating starts, and trims what dips below
@@ -571,6 +582,25 @@ project, the same as an output's.
   editing and save over it.
 
 ![Versions](images/versions.png)
+
+### Cameras, recordings and timelapses
+
+A printer's camera is on its page (Printers, then **Show camera**) and on the row of a print that
+is running. A recorded print's camera video and timelapse are on its page under History, and under
+Recordings. The videos you add to a print or an order play the same way.
+
+- **Full screen**: the button at the picture's bottom right, or `F`. `Esc` leaves it.
+- **Zoom**: the zoom button, a double click or double tap, a pinch, or the wheel with `Ctrl` or
+  `Cmd` held. Drag the picture to move around in it. The percentage shows the whole picture again.
+- **Mini player**: the video goes on playing in a small player while you open other pages. Drag it
+  by its bar to another corner, and drag its inner edge to change its size; it stays as you left
+  it. Its title takes you back to the page it came from, and **Bring it back** there puts the video
+  in its place. There is one at a time, and closing it on another page ends the video.
+- **Keep on top**: the button in the mini player's bar puts the video in a window that stays over
+  your other tabs and apps. It shows only where the browser can do that.
+
+With the picture selected, `+`, `-` and `0` zoom, the arrows move a zoomed picture, and on a
+recording or a timelapse `Space` plays or pauses and the arrows go back and forward.
 
 ### Deleting a model
 

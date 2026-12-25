@@ -145,7 +145,7 @@ SDP_FRAG = "application/trickle-ice-sdpfrag"
 #: (LL-HLS stalls below 15 s). A WHEP offer of an idle path waits for the edge's
 #: on-demand pull, which MediaMTX gives 10 s (`sourceOnDemandStartTimeout`). A connect inside
 #: the cluster takes milliseconds, so 2 s without one moves the request to the printer's next
-#: edge well inside the player's 6 s WebRTC wait (`LivePlayer.tsx` `WEBRTC_WAIT_MS`).
+#: edge well inside the player's 6 s WebRTC wait (`liveEngine.ts` `WEBRTC_WAIT_MS`).
 HLS_TIMEOUT = httpx.Timeout(5.0, connect=2.0, read=20.0)
 WHEP_TIMEOUT = httpx.Timeout(5.0, connect=2.0, read=15.0)
 #: The failures of a request that never reached an edge, so another edge may take it.

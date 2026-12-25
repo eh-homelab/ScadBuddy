@@ -438,11 +438,12 @@ same way, `vite.config.ts`).
   again within `CONTINUE_EVERY_MS`; `failNextContinue` answers a 502; `OTHERS_SESSIONS` answers the
   summary write 404).
   Each session's handle links to the session page (#9414), `pages/FleetSessionPage.tsx` at
-  `/fleet/sessions/:id`: the tabs Messages, Touched, Files and Context (`TABS`), in
+  `/fleet/sessions/:id`: the tabs in `TABS`, in
   `components/fleet/session/`. It reads core's routes, not the fleet server's
   (`api/fleetSession.ts`, types by hand from `tools/go/core/internal/fleet/session.go`): the
-  transcript's events by cursor (`useTranscript.ts`, read on from the last cursor on each signal
-  of the realtime topic `fleet:session:<id>` once "Show more" has reached the tail; `lib/realtime.ts`
+  transcript's events by cursor (`useTranscript.ts`: the newest page first (#11673), older ones on
+  "Show older messages", and on from the last cursor on each signal of the realtime topic
+  `fleet:session:<id>`; `lib/realtime.ts`
   resubscribes the topic in capped frames of its own, apart from the `device:call:` topics), the touches (read again every `TOUCHES_RECOUNT_MS`
   while `pending_chunks` is above 0), an edited file's changes (`sessionView.ts` `lineDiff`) and
   the side files through `files/content`. Mocks `src/mocks/features/fleetSession.ts`
@@ -499,11 +500,13 @@ same way, `vite.config.ts`).
   route. A new row action's rule belongs in both places. The page holds the ended read (`useEndedSessions.ts`) for it. Mocks
   `src/mocks/features/fleetArchive.ts` (`endFleetSession`, `runAgain`, `answerPush`, `latePush`,
   `refuseEndedSessions`).
-  The Chat (#9465, `components/fleet/FleetChat.tsx`, `chatText.ts`) reads `/fleet/api/channels` and
-  `/fleet/api/messages?channel=` (the name percent-encoded, no base64), reads again when the page reads the fleet and on window focus, lays the newest
-  page over the older pages read, and draws each message as text (`textParts` links `owner/repo#N`).
-  A sender the registry knows links to its session page. Mocks: `postChatMessage`,
-  `setChatAbsent`; e2e `e2e/fleet.spec.ts`.
+  The Chat (#9465, #11663, `components/fleet/chat/FleetChat.tsx`, `?view=chat`) and a session page's
+  Chat tab (#11664, `chat/SessionChat.tsx`) read core's routes (`api/fleetChat.ts`), as a transcript
+  does. Both show one pane (`chat/ChatPane.tsx`): `useChatFeed.ts` reads its newest page every
+  `CHAT_POLL_MS` and older ones on demand, and `useStayAtEnd.ts` keeps it at the newest message unless
+  the person scrolled up. Each message is drawn as text (`chatText.ts` `textParts` links
+  `owner/repo#N`). `chat/seen.ts` keeps in the browser what the person saw. Mocks
+  `src/mocks/features/fleetChat.ts` (`postChatMessage`, `refuseChat`); e2e `e2e/fleet.spec.ts`.
 - A native run's spools (#8683): `FilamentPicker` offers this printer's trays, then the SB
   spools in another printer, then the shelf (`lib/filaments.ts` `tileGroups`; only a
   `tray_only` row is drawn as a tray), with the filters. `PrintPicker` shows

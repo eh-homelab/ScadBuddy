@@ -64,10 +64,10 @@ var cursorPattern = regexp.MustCompile(`^([0-9]{1,10}):([0-9]{1,16})$`)
 func eventCursor(generation, offset int64) string { return fmt.Sprintf("%d:%d", generation, offset) }
 
 // parseCursor reads `<generation>:<byte offset>`, the position after a line.
-func parseCursor(s string) (int64, int64, error) {
+func parseCursor(param, s string) (int64, int64, error) {
 	m := cursorPattern.FindStringSubmatch(s)
 	if m == nil {
-		return 0, 0, httpx.Invalid(httpx.Issue{Loc: []string{"query", "after"},
+		return 0, 0, httpx.Invalid(httpx.Issue{Loc: []string{"query", param},
 			Msg: "Input should be a cursor an events page gave"})
 	}
 	g, _ := strconv.ParseInt(m[1], 10, 64)
@@ -174,10 +174,68 @@ func fetch(ctx context.Context, blobs *blobstore.Reader, key string) chan fetche
 	return out
 }
 
+// backPage is the events of the lines from byte from to byte to.
+type backPage struct {
+	events   []Event
+	from, to int64
+}
+
+// backReadMin is how many bytes a read back starts with; it doubles until the page is full.
+const backReadMin = 256 << 10
+
+// eventsBefore is the last events of the lines that end by byte to, at least limit of them while there
+// are, on a line's start. As a page read forward, it reads at most pageReadMax bytes, or past it one line.
+func (f *Files) eventsBefore(ctx context.Context, id, generation, to int64, limit int) (backPage, error) {
+	type parsed struct {
+		start  int64
+		events []Event
+	}
+	for window := int64(backReadMin); ; window *= 2 {
+		from := max(0, to-window)
+		// From inside the line before, so that what is cut off is always a line's end.
+		at, whole := max(0, from-1), from == 0
+		out := backPage{events: []Event{}, from: to, to: to}
+		var held []parsed
+		err := f.lines(ctx, id, generation, at, func(line []byte, end int64) bool {
+			if end > to {
+				return false
+			}
+			if whole {
+				held = append(held, parsed{end - int64(len(line)), ParseLine(line, eventCursor(generation, end)).Events})
+				out.to = end
+			}
+			whole = true
+			return end < to
+		})
+		if err != nil {
+			return out, err
+		}
+		if len(held) == 0 && from == 0 {
+			// No whole line: nothing is left to read back.
+			return backPage{events: out.events, from: 0, to: 0}, nil
+		}
+		n, first := 0, len(held)
+		for first > 0 && n < limit {
+			first--
+			n += len(held[first].events)
+		}
+		if len(held) == 0 || (n < limit && from > 0 && window < pageReadMax) {
+			continue
+		}
+		for _, line := range held[first:] {
+			out.events = append(out.events, line.events...)
+		}
+		out.from = held[first].start
+		return out, nil
+	}
+}
+
 // events is a page of a session transcript's events after the cursor `after`, at most `limit`
 // (a page ends on a line, so the events of its last line all come). With no `after` it starts
 // at the current generation's first byte; a cursor of an older generation starts over there
-// with `restarted`. `path` names a subagent's transcript (a tool result's `subagent.path`).
+// with `restarted`. `before`, a cursor or `end`, reads back instead: the last events that end there,
+// oldest first, with `prev`, the cursor to read back from next, and `earlier`, whether any are left
+// (#11673). `path` names a subagent's transcript (a tool result's `subagent.path`).
 func (f *Files) events(r *http.Request) (any, error) {
 	q := r.URL.Query()
 	path := q.Get("path")
@@ -195,9 +253,34 @@ func (f *Files) events(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if before := q.Get("before"); before != "" {
+		if q.Get("after") != "" {
+			return nil, httpx.Invalid(httpx.Issue{Loc: []string{"query", "before"}, Msg: "Input should not come with after"})
+		}
+		to, restarted := info.UploadedBytes, false
+		if before != "end" {
+			generation, offset, err := parseCursor("before", before)
+			if err != nil {
+				return nil, err
+			}
+			if generation == info.Generation {
+				to = min(to, offset)
+			} else {
+				restarted = true
+			}
+		}
+		page, err := f.eventsBefore(r.Context(), id, info.Generation, to, int(limit))
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"session_id": session, "path": path, "generation": info.Generation,
+			"events": page.events, "prev": eventCursor(info.Generation, page.from), "earlier": page.from > 0,
+			"next": eventCursor(info.Generation, page.to), "more": to < info.UploadedBytes, "restarted": restarted,
+			"uploaded_bytes": info.UploadedBytes}, nil
+	}
 	from, restarted := int64(0), false
 	if after := q.Get("after"); after != "" {
-		generation, offset, err := parseCursor(after)
+		generation, offset, err := parseCursor("after", after)
 		if err != nil {
 			return nil, err
 		}

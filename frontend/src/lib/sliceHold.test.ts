@@ -3,6 +3,7 @@ import { SLICE_CHECKING, SLICE_READING, SLICE_SOON, sliceErrors, sliceHoldOf } f
 
 const passed: Parameters<typeof sliceHoldOf>[0] = {
   ready: true,
+  noPrinter: false,
   filamentError: null,
   noPlate: false,
   bedChosen: true,
@@ -30,6 +31,7 @@ describe('sliceHoldOf (#11630)', () => {
 
   it.each([
     [{ ready: false }, SLICE_READING],
+    [{ ready: false, noPrinter: true }, SLICE_READING],
     [{ checkCurrent: false, errors: ['of the choices before'] }, SLICE_CHECKING],
     [{ settling: true }, SLICE_SOON],
   ])('waits for %o', (change, text) => {
@@ -38,6 +40,7 @@ describe('sliceHoldOf (#11630)', () => {
 
   it.each([
     [{ ready: false, filamentError: 'ReadTimeout' }, 'ScadBuddy could not read the filament inventory: ReadTimeout'],
+    [{ noPrinter: true }, 'No printer is chosen. Choose a printer to slice for it.'],
     [{ noPlate: true, checkCurrent: false }, 'No plate is chosen. Choose a plate to slice it.'],
     [{ bedChosen: false, checkCurrent: false }, 'No plate type is chosen. Choose one to slice.'],
   ])('is held by %o until the choice is made', (change, text) => {

@@ -4,45 +4,68 @@ import { readSessionEvents, type SessionEvent } from '../../../api/fleetSession'
 /** How many events one read asks for. */
 export const EVENTS_PAGE = 200
 
-/** A transcript's events as they are read: the pages so far, and where the next read starts. */
+/** What is read of a transcript: a run of its events up to the newest, and where the reads back and on start. */
 interface Transcript {
   events: SessionEvent[]
+  prev: string | undefined
+  earlier: boolean
   next: string | undefined
-  more: boolean
 }
 
+const NOTHING: Transcript = { events: [], prev: undefined, earlier: false, next: undefined }
+
 /**
- * #9414 — reads a transcript of the session from its start, page by page ("Show more" is
- * `readMore`), and on `signal` (a change on the session's topic) reads on from the last cursor.
- * A signal reads only at the tail: while older pages wait, it reads nothing, and "Show more"
- * reaches the new events (#9451). A read asked for while one is out runs after it, also when
- * that one fails. A read that answers `restarted` (the transcript was rewritten) lays its events
- * over the ones held.
+ * #9414, #11673 — reads a transcript of the session from its end: the newest page first, an older one on "Show older messages"
+ * (`readOlder`), and on `signal` (a change on the session's topic) every event since the last read. A read asked for while one
+ * is out runs after it, also when that one fails (#9451). A transcript that was rewritten (`restarted`) is read from its new end.
  */
 export function useTranscript(sessionId: string, path: string | undefined, signal: number) {
-  const [transcript, setTranscript] = useState<Transcript>({ events: [], next: undefined, more: true })
+  const [transcript, setTranscript] = useState(NOTHING)
   const [error, setError] = useState<Error>()
   // Busy from the start: the first read runs in an effect, after the first render.
   const [busy, setBusy] = useState(true)
   const held = useRef(transcript)
   const reading = useRef(false)
-  // The reads asked for since the last one started: by "Show more", and by a signal.
-  const wanted = useRef({ more: false, signal: false })
+  // The reads asked for since the last one started: by "Show older messages", and by a signal.
+  const wanted = useRef({ older: false, signal: false })
 
   const pump = useCallback(async () => {
-    const atTail = () => held.current.next === undefined || !held.current.more
-    const due = () => wanted.current.more || (wanted.current.signal && atTail())
-    if (reading.current || !due()) return
+    if (reading.current) return
     reading.current = true
     setBusy(true)
+    const read = (from: { before: string } | { after: string }) => readSessionEvents(sessionId, { path, ...from, limit: EVENTS_PAGE })
+    const show = (next: Transcript) => {
+      held.current = next
+      setTranscript(next)
+    }
+    const readEnd = async () => {
+      const page = await read({ before: 'end' })
+      show({ events: page.events, prev: page.prev, earlier: page.earlier ?? false, next: page.next })
+    }
+    const readOlder = async () => {
+      const now = held.current
+      if (!now.earlier || !now.prev) return
+      const page = await read({ before: now.prev })
+      if (page.restarted) return readEnd()
+      show({ ...now, events: [...page.events, ...now.events], prev: page.prev, earlier: page.earlier ?? false })
+    }
+    const readOn = async () => {
+      for (let more = true; more; ) {
+        const now = held.current
+        if (now.next === undefined) return readEnd()
+        const page = await read({ after: now.next })
+        if (page.restarted) return readEnd()
+        show({ ...now, events: page.events.length > 0 ? [...now.events, ...page.events] : now.events, next: page.next })
+        more = page.more
+      }
+    }
     // A read asked for while one was out runs after it, whether that one failed or not.
-    while (due()) {
-      wanted.current = { more: false, signal: false }
+    while (wanted.current.older || wanted.current.signal) {
+      const due = wanted.current
+      wanted.current = { older: false, signal: false }
       try {
-        const page = await readSessionEvents(sessionId, { path, after: held.current.next, limit: EVENTS_PAGE })
-        const events = page.restarted ? page.events : [...held.current.events, ...page.events]
-        held.current = { events, next: page.next, more: page.more }
-        setTranscript(held.current)
+        if (due.signal) await readOn()
+        if (due.older) await readOlder()
         setError(undefined)
       } catch (caught) {
         setError(caught instanceof Error ? caught : new Error(String(caught)))
@@ -57,10 +80,10 @@ export function useTranscript(sessionId: string, path: string | undefined, signa
     void pump()
   }, [pump, signal])
 
-  const readMore = useCallback(() => {
-    wanted.current.more = true
+  const readOlder = useCallback(() => {
+    wanted.current.older = true
     void pump()
   }, [pump])
 
-  return { ...transcript, error, busy, readMore }
+  return { events: transcript.events, earlier: transcript.earlier, error, busy, readOlder }
 }

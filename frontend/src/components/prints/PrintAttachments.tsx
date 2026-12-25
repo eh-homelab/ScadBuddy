@@ -25,6 +25,7 @@ import { Spinner } from '../ui/spinner'
 import { FilePick } from './FilePick'
 import { PrintStatus } from './PrintStatus'
 import { TakePhoto } from './TakePhoto'
+import { VideoFile } from '@/components/video/VideoFile'
 
 type Upload = { id: number; name: string; fraction: number }
 /** Its own id, as an upload's: two files can fail with the same words (#3114). */
@@ -381,14 +382,7 @@ function AttachmentItem({
     <li aria-label={name} className="min-w-0">
       <Card size="sm" className="h-full gap-2 pt-0">
         {attachment.kind === 'video' ? (
-          <video
-            src={attachment.url}
-            controls
-            playsInline
-            preload="metadata"
-            aria-label={name}
-            className="aspect-video w-full rounded-t-xl bg-black"
-          />
+          <VideoFile src={attachment.url} label={name} kind="video" className="rounded-none border-0" />
         ) : (
           <img src={attachment.url} alt={name} className="aspect-video w-full object-cover" />
         )}
