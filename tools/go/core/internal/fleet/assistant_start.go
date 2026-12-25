@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -154,8 +155,36 @@ func readStart(r *http.Request) (startAsk, error) {
 		if problem := SendTextProblem(*a.prompt); problem != "" {
 			return a, httpx.Invalid(httpx.Issue{Loc: []string{"body", "prompt"}, Msg: "Value error, " + problem})
 		}
+		if c := unseen(*a.prompt); c != 0 {
+			return a, httpx.Invalid(httpx.Issue{Loc: []string{"body", "prompt"},
+				Msg: fmt.Sprintf("Value error, the prompt holds %U, which its approver cannot see", c)})
+		}
 	}
 	return a, nil
+}
+
+// unseen is text's first character that a page shows as nothing or that reorders the text around it,
+// or 0: with one, what Claude Code reads is not what the approver read. Emoji keep the two they are
+// written with: one variation selector 16 after a symbol, and a joiner between two symbols.
+func unseen(text string) rune {
+	const selector, joiner = '\uFE0F', '\u200D'
+	symbol := func(c rune) bool { return unicode.In(c, unicode.So, unicode.Sk) }
+	runes := []rune(text)
+	for i, c := range runes {
+		if !unicode.In(c, unicode.Cf, unicode.Zl, unicode.Zp, unicode.Co, unicode.Variation_Selector,
+			unicode.Other_Default_Ignorable_Code_Point) {
+			continue
+		}
+		after := i > 0 && symbol(runes[i-1])
+		switch {
+		case c == selector && after:
+		case c == joiner && i+1 < len(runes) && symbol(runes[i+1]) &&
+			(after || i > 1 && runes[i-1] == selector && symbol(runes[i-2])):
+		default:
+			return c
+		}
+	}
+	return 0
 }
 
 // hash is the approval's HMAC of what the start runs.

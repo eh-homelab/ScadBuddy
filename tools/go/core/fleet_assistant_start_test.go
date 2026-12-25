@@ -139,6 +139,11 @@ func TestAnApprovedStartQueuesOneSpawnForItsApprover(t *testing.T) {
 	expect(t, l.startOf(id, "agent-2").status, 404)
 }
 
+func TestAStartTakesAnEmojiAsItIsWritten(t *testing.T) {
+	l := startable(t)
+	l.askStart("prompt", "né 日本語 \u2764\ufe0f \U0001f468\u200d\U0001f4bb \u2764\ufe0f\u200d\U0001f525 \U0001f44d\U0001f3fd")
+}
+
 func TestAStartIsRefusedBeforeAPersonIsAsked(t *testing.T) {
 	l := startable(t)
 	refused := func(status int, reason string, pairs ...any) {
@@ -148,6 +153,11 @@ func TestAStartIsRefusedBeforeAPersonIsAsked(t *testing.T) {
 	}
 	refused(422, "unknown-dir", "dir", "/etc")
 	expect(t, l.agent("POST", startsPath, startBody("prompt", "\x1b[201~rm")).status, 422)
+	// What the approver's page would not show, or would show in another order.
+	for _, hidden := range []string{"\u202e", "\u200b", "\u200d", "\ufe0f", "\u2028", "\u3164", "\U000e0041", "\U000e0100", "\ue000",
+		"\u2764\ufe0f\ufe0f"} {
+		expect(t, l.agent("POST", startsPath, startBody("prompt", "fix it"+hidden+" now")).status, 422)
+	}
 	refused(404, "unknown-machine", "machine_id", strings.Repeat("0", 64))
 	l.sql(`UPDATE fleet_machines SET last_seen = now() - interval '11 minutes'`)
 	refused(409, "machine-offline")

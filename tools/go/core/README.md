@@ -1022,7 +1022,8 @@ a read of a start already asked for needs no setting.
   report within `machineOnlineFor`.
 - `POST /fleet/session-starts {machine_id, dir, prompt?, asked_by}`: queues nothing. It needs `fleet_tmux_spawn`
   on, a live machine (409 `machine-offline`) and a known directory, and makes a pending action in
-  `ai_approvals` that shows the hostname, the directory and the whole prompt. At most `startsWaitingMax` wait
+  `ai_approvals` that shows the hostname, the directory and the whole prompt. A prompt
+  with a character the page would not show, or that reorders the text (`unseen`), is a 422. At most `startsWaitingMax` wait
   (409 `too-many-starts`), each for `startTTL`.
 - `POST /fleet/session-starts/{id}/confirm`, with the same body: once a person approved it in the UI, it queues
   the spawn, whose command id is the start's, so a confirm sent again answers the same command. The

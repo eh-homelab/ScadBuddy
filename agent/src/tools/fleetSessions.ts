@@ -175,7 +175,7 @@ export const fleetSessionTools = [
         .min(1)
         .max(PROMPT_MAX)
         .optional()
-        .describe("Claude Code's first message there. No control character but a new line and a tab. The approver reads all of it"),
+        .describe("Claude Code's first message there. No control character but a new line and a tab, and no invisible one. The approver reads all of it"),
       start_id: z.string().uuid().optional().describe('The `start_id` of the call that asked, once the user approved it'),
     }),
     risk: 'outward',
