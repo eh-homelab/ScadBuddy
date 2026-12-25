@@ -545,7 +545,7 @@ func (a asked) shown(w where) string {
 	}
 	length, digest := textFacts(*text)
 	return strings.Join(append(parts, fmt.Sprintf("Text: %d characters (sha256 %s)", length, digest)), "\n") +
-		approvals.FleetText + *text
+		approvals.FleetText + "The whole text:\n" + *text
 }
 
 // where is what the input's ids name, for the person who approves: the machine (the input's, or

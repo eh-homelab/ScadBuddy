@@ -332,7 +332,7 @@ def _audit_summary(tool: str, summary: str) -> str:
 
     The Go copy is ``auditSummary`` in ``tools/go/core/internal/approvals/approvals.go``.
     """
-    return summary.partition("\n\nThe whole text:\n")[0] if tool.startswith("fleet_") else summary
+    return summary.partition("\n\n")[0] if tool.startswith("fleet_") else summary
 
 
 def consume(

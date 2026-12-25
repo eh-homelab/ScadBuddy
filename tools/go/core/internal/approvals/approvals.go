@@ -31,10 +31,11 @@ const (
 )
 
 // FleetTools is how the tools of the assistant's fleet actions start (fleet AssistantActions, #9454,
-// #11773), and FleetText what an action's summary holds between what it does and its text.
+// #11773), and FleetText what an action's summary holds between what it does, which has no empty line,
+// and the heading of its text.
 const (
 	FleetTools = "fleet_"
-	FleetText  = "\n\nThe whole text:\n"
+	FleetText  = "\n\n"
 )
 
 // auditSummary is a row's summary as its audit row keeps it: with no fleet action's text, whose

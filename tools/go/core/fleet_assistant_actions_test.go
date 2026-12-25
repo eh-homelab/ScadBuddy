@@ -246,6 +246,8 @@ func TestADeniedOrExpiredStartQueuesNothingAndLosesItsPrompt(t *testing.T) {
 	expect(t, l.actionOf(late, "agent-1").body["state"], "expired")
 	expect(t, l.count(`SELECT count(*) FROM fleet_machine_commands`), 0)
 
+	// Its heading does not matter: #9454's was "Prompt:".
+	l.sql(`UPDATE ai_approvals SET input_summary = replace(input_summary, 'The whole text:', 'Prompt:') WHERE id = $1::uuid`, late)
 	env := (&testsuite.WorkflowTestSuite{}).NewTestActivityEnvironment()
 	env.RegisterActivityWithOptions((&fleet.TextExpiry{Pool: l.pool}).Activity,
 		activity.RegisterOptions{Name: fleet.TextExpiryActivity})
