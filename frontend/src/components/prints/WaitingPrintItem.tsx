@@ -1,12 +1,17 @@
+import { ArrowDownIcon, ArrowUpIcon } from 'lucide-react'
+import { useState } from 'react'
 import { Link } from 'react-router'
+import { ApiError } from '../../api/client'
 import type { WaitingPrint } from '../../api/types'
 import { editPath } from '../../lib/deeplink'
 import type { PrintsView } from '../../lib/printsQuery'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { LanRunControls } from '../print/LanRunControls'
 import { printerCardPath } from '../printers/printerCardPath'
 import { JobPicture } from './JobPicture'
+import type { MoveWaiting } from './useWaitingPrints'
 
 /** What the row calls the print: its own name, else the file's id. */
 export function waitingName(print: Pick<WaitingPrint, 'name' | 'library_file_id'>): string {
@@ -30,9 +35,9 @@ export function waitingLabel({ control }: Pick<WaitingPrint, 'control'>): string
  * #11777 — a print ScadBuddy has still to start, as a row of History's Happening part: the
  * print, its printer, what it waits for, and the run's controls ({@link LanRunControls}), which
  * stop the prints not started yet. The name is a plain link: a stretched one would cover the
- * controls.
+ * controls. #11779 — `order` offers to start it before or after its printer's next one.
  */
-export function WaitingPrintItem({ print, view }: { print: WaitingPrint; view: PrintsView }) {
+function WaitingPrintItem({ print, view, order }: { print: WaitingPrint; view: PrintsView; order?: OrderProps }) {
   const cards = view === 'cards'
   const name = waitingName(print)
   const to =
@@ -71,8 +76,67 @@ export function WaitingPrintItem({ print, view }: { print: WaitingPrint; view: P
             </p>
           )}
           <LanRunControls control={print.control} printerName={print.printer_name} className="mt-1.5" />
+          {order && <OrderButtons {...order} name={name} />}
         </div>
       </Card>
     </li>
   )
+}
+
+interface OrderProps {
+  first: boolean
+  last: boolean
+  move: (by: -1 | 1) => Promise<void>
+}
+
+/** #11779 — one place earlier or later among the prints that wait on the same printer. */
+function OrderButtons({ first, last, move, name }: OrderProps & { name: string }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const send = (by: -1 | 1) => {
+    setBusy(true)
+    setError(null)
+    move(by)
+      .catch((cause: unknown) => setError(cause instanceof ApiError ? cause.detail : 'the request failed'))
+      .finally(() => setBusy(false))
+  }
+  return (
+    <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+      <Button size="sm" variant="outline" disabled={busy || first} aria-label={`Start ${name} earlier`} onClick={() => send(-1)}>
+        <ArrowUpIcon aria-hidden /> Earlier
+      </Button>
+      <Button size="sm" variant="outline" disabled={busy || last} aria-label={`Start ${name} later`} onClick={() => send(1)}>
+        <ArrowDownIcon aria-hidden /> Later
+      </Button>
+      {error !== null && (
+        <p role="alert" className="text-xs text-destructive">
+          Could not change the order: {error}
+        </p>
+      )}
+    </div>
+  )
+}
+
+/**
+ * ScadBuddy's waiting prints as rows, in the order the server gives: by printer, the first to
+ * start first. With `move` (#11779) a print whose printer has others waiting can change place;
+ * a list that leaves some out passes none, because a step past a hidden print shows nothing.
+ */
+export function WaitingPrintItems({ prints, view, move }: { prints: readonly WaitingPrint[]; view: PrintsView; move?: MoveWaiting }) {
+  return prints.map((print) => {
+    const mates = print.printer === null ? [] : prints.filter((one) => one.printer === print.printer)
+    const at = mates.indexOf(print)
+    return (
+      <WaitingPrintItem
+        key={print.control.run_id}
+        print={print}
+        view={view}
+        order={
+          move && mates.length > 1
+            ? { first: at === 0, last: at === mates.length - 1, move: (by) => move(print, by) }
+            : undefined
+        }
+      />
+    )
+  })
 }

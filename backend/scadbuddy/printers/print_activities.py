@@ -164,6 +164,7 @@ from scadbuddy.workflows.print_models import (
     LanSpoolsInput,
     LanUploaded,
     LanUploadInput,
+    LanWaited,
     LanWaitInput,
     SlicedSource,
 )
@@ -305,6 +306,8 @@ class QueuePlaces(Protocol):
     (#6871): `PrintRunStore`, or the print worker's `RemotePrintRunStore`."""
 
     async def queue_place(self, printer: str, run_id: str) -> int: ...
+
+    async def moved_ahead(self, printer: str, run_id: str) -> bool: ...
 
 
 @dataclass
@@ -979,7 +982,10 @@ class LanActivities:
     async def lan_wait(self, input: LanWaitInput) -> LanStarted:
         """Until the printer's report shows ``input.started``'s print ended, then that
         start with how (`LanStarted.ended`). Heartbeats every read, so a worker that dies
-        is noticed and the wait taken up again; the workflow bounds the whole wait."""
+        is noticed and the wait taken up again; the workflow bounds the whole wait.
+
+        With ``input.run_id`` the run then gives way to one a person put before it
+        (`_give_way`, #11779), and the answer says so (`LanWaited`)."""
         reports = self.d.reports
         if reports is None:
             raise _failed(
@@ -993,6 +999,7 @@ class LanActivities:
         # nothing while the report still names the print.
         details = activity.info().heartbeat_details
         seen = bool(details and details[0])
+        held = len(details) > 1 and bool(details[1])
         while True:
             report = await asyncio.to_thread(reports.get, input.printer)
             seen = seen or shows(report, input.started)
@@ -1007,9 +1014,56 @@ class LanActivities:
                         ended.subtask_name,
                         timed=ended.ended != "unknown",
                     )
+                if input.run_id is not None and await self._give_way(
+                    input.printer, input.run_id, held
+                ):
+                    return LanWaited(**ended.model_dump(), gave_way=True)
                 return ended
             activity.heartbeat(seen)
             await asyncio.sleep(self.d.wait_poll)
+
+    async def _give_way(self, printer: str, run_id: str, held: bool) -> bool:
+        """Until no run a person put before ``run_id`` waits on ``printer`` (#11779), and
+        the printer prints none of theirs; whether it waited at all. ``held`` is what an
+        earlier attempt's heartbeat said: it waited already, so the printer is read before
+        this run goes on. An order that cannot be read holds up a run only while it waits
+        already."""
+        while True:
+            ahead = await self._moved_ahead(printer, run_id, held)
+            waits = ahead is True or (held and (ahead is None or await self._prints(printer)))
+            if not waits:
+                return held
+            held = True
+            activity.heartbeat(True, held)
+            await asyncio.sleep(self.d.wait_poll)
+
+    async def _moved_ahead(self, printer: str, run_id: str, held: bool) -> bool | None:
+        """`PrintRunStore.moved_ahead`; ``None`` when it cannot be read."""
+        if self.d.runs is None:
+            return False
+        try:
+            return await heartbeating(
+                self.d.runs.moved_ahead(printer, run_id), details=(True, held)
+            )
+        except Exception as error:
+            logger.warning(
+                "the order of a printer's waiting runs could not be read",
+                extra={"error": type(error).__name__},
+            )
+            return None
+
+    async def _prints(self, printer: str) -> bool:
+        """Whether ``printer`` runs a print now, read afresh: the stored report may not
+        show yet the start that ended a wait. One that cannot be reached counts as
+        printing: nothing could start on it."""
+        _, lan = await self._printer(printer)
+        try:
+            report = await heartbeating(lan.probe(timeout=LAN_PROBE_TIMEOUT), details=(True, True))
+        except CertificateMismatchError as error:
+            raise _failed(str(error), status_code=status.HTTP_409_CONFLICT) from None
+        except (OSError, aiomqtt.MqttError, TimeoutError, ConnectionError):
+            return True
+        return busy_with(report.print, report.received_at, plate_clear=False) is not None
 
     @activity.defn(name=LAN_HANDED_START_ACTIVITY)
     async def lan_handed_start(self, input: LanHandedStartInput) -> LanStarted:

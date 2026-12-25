@@ -478,6 +478,16 @@ class LanWaitInput(BaseModel):
 
     printer: str
     started: LanStarted
+    #: The run that starts its next print after this wait with no one asked (#11779): it
+    #: gives way first to a run put before it. ``None`` gives way to none.
+    run_id: str | None = None
+
+
+class LanWaited(LanStarted):
+    """What ``lan_wait`` answers when the run gave way (#11779): its own start, ended."""
+
+    #: Another run printed since this one's print ended, so the plate holds that print.
+    gave_way: bool = False
 
 
 class HandedWait(BaseModel):

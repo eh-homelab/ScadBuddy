@@ -325,6 +325,9 @@ class RemotePrintRunStore:
         body = await self._read(f"{_run(run_id)}/queue-place", {"printer": printer})
         return int(body)
 
+    async def moved_ahead(self, printer: str, run_id: str) -> bool:
+        return bool(await self._read(f"{_run(run_id)}/moved-ahead", {"printer": printer}))
+
     async def running_for(self, output_id: str) -> list[PrintRun]:
         return (await self.running_for_outputs([output_id]))[output_id]
 

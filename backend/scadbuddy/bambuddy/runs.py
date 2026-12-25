@@ -101,6 +101,11 @@ _IN_USE = _in_use("print_runs")
 #: result from before it has no such key, and is not waiting.
 _AWAITS_SPOOLS = "COALESCE(result->'lan_awaiting_spools', '[]'::jsonb) <> '[]'::jsonb"
 
+#: A waiting run's place in the order a person gave its printer's (#11779, ``lan_order``);
+#: a run nobody moved comes after every ordered one.
+_UNORDERED = "2147483647"
+_ORDER = f"COALESCE(lan_order, {_UNORDERED})"
+
 #: The `blob_refs` holder kind of a LAN run's sliced file (#6122); the holder id is the
 #: run's id. `hold_run_file` takes it, an ending of the run drops it
 #: (`_release_run_files`), and `reap_run_holds` drops what an ending left.
@@ -434,7 +439,8 @@ class PrintRunStore:
     async def lan_waiting(self, printers: list[str]) -> dict[str, PrintRun]:
         """Each of ``printers``' oldest succeeded native run with prints still to start,
         neither all started nor stopped (#4942), by printer, in one read: the Prints page
-        card's controls. Oldest, as `queue_place` counts them (#6871): the run told it is
+        card's controls. Oldest, after any a person put first (`order_waiting`, #11779), as
+        `queue_place` counts them (#6871): the run told it is
         first in a busy printer's queue is the one whose controls the card shows. A run
         that waits for its spools (#8683, ``lan_awaiting_spools``) comes after every run
         that does not, so it never hides the controls of a run behind it that can print;
@@ -444,14 +450,28 @@ class PrintRunStore:
         return await asyncio.to_thread(self._lan_waiting, printers)
 
     async def queue_place(self, printer: str, run_id: str) -> int:
-        """Where ``run_id`` stands on ``printer`` (#6871): 1 plus the printer's older
-        succeeded native runs with prints still to start, neither all started nor
-        stopped. A run that waits for its spools counts too (#8683): it may go back to
-        the busy queue once they are loaded. A run queued on a busy printer says it, and
-        nothing orders by it. The place is read each time it is shown
-        (`printers.progress.live_place`, #8908), because an older run that starts or
-        stops changes it."""
+        """Where ``run_id`` stands on ``printer`` (#6871): 1 plus the printer's succeeded
+        native runs with prints still to start, neither all started nor stopped, that come
+        before it: those a person ordered (`order_waiting`, #11779), then the older. A run
+        that waits for its spools counts too (#8683): it may go back to the busy queue once
+        they are loaded. The place is read each time it is shown
+        (`printers.progress.live_place`, #8908), because a run that starts, stops or is
+        moved changes it."""
         return await asyncio.to_thread(self._queue_place, printer, run_id)
+
+    async def order_waiting(self, printer: str, run_ids: list[str]) -> None:
+        """Put ``printer``'s waiting native runs in the order of ``run_ids`` (#11779), and
+        announce each run it moved. A run of it that waits and is not named (one accepted
+        meanwhile) comes after them, by age. An id that names no waiting run of ``printer``
+        is passed over: it started or was stopped meanwhile."""
+        await asyncio.to_thread(self._order_waiting, printer, run_ids)
+
+    async def moved_ahead(self, printer: str, run_id: str) -> bool:
+        """Whether a person put another waiting run of ``printer`` before ``run_id``
+        (#11779, `order_waiting`), and that run waits for no spool and no answer about
+        supports. A run that starts its next print with no one asked gives way to it
+        (``lan_wait``). Age alone never makes one ahead."""
+        return await asyncio.to_thread(self._moved_ahead, printer, run_id)
 
     async def record_lan_stopped(self, run_id: str, stopped: LanStopped) -> PrintRun | None:
         """Record ``stopped`` on a succeeded native run whose prints still to start no
@@ -501,7 +521,7 @@ class PrintRunStore:
     async def waiting_prints(self) -> list[WaitingRow]:
         """Every succeeded native run with prints still to start, neither all started nor
         stopped, on whichever printer (#11777): what History lists as waiting. By printer,
-        each printer's oldest first, as `queue_place` counts them."""
+        each printer's in the order `queue_place` counts them."""
         return await asyncio.to_thread(self._waiting_prints)
 
     async def subjects_in_use(self) -> set[str]:
@@ -683,15 +703,15 @@ class PrintRunStore:
 
     def _lan_waiting(self, printers: list[str]) -> dict[str, PrintRun]:
         # The predicate is `print_runs_lan_waiting`'s, so the read is that index's. The
-        # order is oldest first, as `_queue_place` counts, but a run waiting for its spools
-        # comes after the rest (#8683).
+        # order is `_queue_place`'s, but a run waiting for its spools comes after the rest
+        # (#8683).
         with self._pool.connection() as conn:
             rows = conn.execute(
                 f"SELECT DISTINCT ON (printer) {_COLUMNS} FROM print_runs"
                 " WHERE printer = ANY(%s::uuid[]) AND status = 'succeeded'"
                 " AND result->'lan_waiting' <> '[]'::jsonb"
                 " AND result->>'lan_stopped' IS NULL"
-                f" ORDER BY printer, {_AWAITS_SPOOLS}, created_at, id",
+                f" ORDER BY printer, {_AWAITS_SPOOLS}, lan_order NULLS LAST, created_at, id",
                 (printers,),
             ).fetchall()
         runs = [PrintRun.model_validate(row) for row in rows]
@@ -702,15 +722,63 @@ class PrintRunStore:
         with self._pool.connection() as conn:
             row = conn.execute(
                 "SELECT count(*) AS ahead FROM print_runs"
-                " WHERE printer = %s::uuid AND status = 'succeeded'"
+                " WHERE printer = %(printer)s::uuid AND status = 'succeeded'"
                 " AND result->'lan_waiting' <> '[]'::jsonb"
-                " AND result->>'lan_stopped' IS NULL AND id <> %s"
-                " AND created_at < COALESCE("
-                "  (SELECT created_at FROM print_runs WHERE id = %s), 'infinity')",
-                (printer, run_id, run_id),
+                " AND result->>'lan_stopped' IS NULL AND id <> %(run)s"
+                f" AND ({_ORDER}, created_at) < ("
+                f"  COALESCE((SELECT {_ORDER} FROM print_runs WHERE id = %(run)s), {_UNORDERED}),"
+                "  COALESCE((SELECT created_at FROM print_runs WHERE id = %(run)s), 'infinity'))",
+                {"printer": printer, "run": run_id},
             ).fetchone()
         ahead: int = row["ahead"] if row is not None else 0
         return ahead + 1
+
+    def _order_waiting(self, printer: str, run_ids: list[str]) -> None:
+        with self._pool.connection() as conn, conn.transaction():
+            # The predicate is `_lan_waiting`'s. Locked in one order, so two orders sent at
+            # once wait for each other and never deadlock.
+            rows = conn.execute(
+                "SELECT id, output_id, slug, lan_order FROM print_runs"
+                " WHERE printer = %s::uuid AND status = 'succeeded'"
+                " AND result->'lan_waiting' <> '[]'::jsonb"
+                " AND result->>'lan_stopped' IS NULL ORDER BY id FOR UPDATE",
+                (printer,),
+            ).fetchall()
+            waiting = {row["id"] for row in rows}
+            places = {
+                run_id: place
+                for place, run_id in enumerate((r for r in run_ids if r in waiting), start=1)
+            }
+            for row in rows:
+                place = places.get(row["id"])
+                if place == row["lan_order"]:
+                    continue
+                conn.execute(
+                    "UPDATE print_runs SET lan_order = %s WHERE id = %s", (place, row["id"])
+                )
+                if self.events is not None:
+                    self.events.publish_in(
+                        conn,
+                        PrintRunEvent(
+                            output_id=row["output_id"], slug=row["slug"] or "", run_id=row["id"]
+                        ),
+                    )
+
+    def _moved_ahead(self, printer: str, run_id: str) -> bool:
+        with self._pool.connection() as conn:
+            row = conn.execute(
+                "SELECT EXISTS (SELECT 1 FROM print_runs"
+                " WHERE printer = %(printer)s::uuid AND status = 'succeeded'"
+                " AND result->'lan_waiting' <> '[]'::jsonb"
+                " AND result->>'lan_stopped' IS NULL AND id <> %(run)s"
+                f" AND NOT ({_AWAITS_SPOOLS})"
+                " AND COALESCE(result->>'lan_awaiting_supports', 'false') <> 'true'"
+                " AND lan_order <"
+                f"  COALESCE((SELECT {_ORDER} FROM print_runs WHERE id = %(run)s), {_UNORDERED})"
+                ") AS ahead",
+                {"printer": printer, "run": run_id},
+            ).fetchone()
+        return row is not None and bool(row["ahead"])
 
     def _record_lan_stopped(self, run_id: str, stopped: LanStopped) -> PrintRun | None:
         with self._pool.connection() as conn, conn.transaction():
@@ -856,7 +924,7 @@ class PrintRunStore:
         # The run predicate is `print_runs_lan_waiting`'s, as `_lan_waiting`'s is.
         with self._pool.connection() as conn:
             rows = conn.execute(
-                f"WITH waiting AS (SELECT {_COLUMNS} FROM print_runs"
+                f"WITH waiting AS (SELECT {_COLUMNS}, lan_order FROM print_runs"
                 " WHERE status = 'succeeded' AND result->'lan_waiting' <> '[]'::jsonb"
                 " AND result->>'lan_stopped' IS NULL)"
                 " SELECT w.*, p.name AS printer_name, o.slug AS output_slug,"
@@ -865,8 +933,11 @@ class PrintRunStore:
                 " LEFT JOIN printers p ON p.id::text = w.printer"
                 " LEFT JOIN outputs o ON o.output_id = w.output_id"
                 " LEFT JOIN library_files f ON 'library:' || f.id = w.output_id"
-                " ORDER BY p.name NULLS LAST, w.printer, w.created_at, w.id"
+                " ORDER BY p.name NULLS LAST, w.printer,"
+                " w.lan_order NULLS LAST, w.created_at, w.id"
             ).fetchall()
+        for row in rows:
+            del row["lan_order"]
         return [
             WaitingRow(
                 printer_name=row.pop("printer_name"),

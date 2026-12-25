@@ -507,6 +507,12 @@ async def queue_place(run_id: RunIdPath, runs: PrintRunsDep, printer: str) -> in
     return await runs.store.queue_place(printer, run_id)
 
 
+@router.get("/runs/{run_id}/moved-ahead", name="crud_print_moved_ahead")
+async def moved_ahead(run_id: RunIdPath, runs: PrintRunsDep, printer: UUID) -> bool:
+    """#11779: whether a run gives way to one put before it, as `PrintRunStore.moved_ahead`."""
+    return await runs.store.moved_ahead(str(printer), run_id)
+
+
 @router.get("/runs/running", name="crud_print_running_runs")
 async def running_runs(
     runs: PrintRunsDep, output_id: Annotated[list[str], Query(default_factory=list)]

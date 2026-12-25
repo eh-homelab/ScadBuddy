@@ -23,6 +23,14 @@ for (a spool, a busy printer, a clear plate, an answer about supports), and the 
 which reads ScadBuddy's records and the printers' stored reports, so they show with no press of
 "Show Bambuddy's queue". A model's Prints tab lists that model's. A filter hides them.
 
+**Earlier** and **Later** change which of one printer's waiting prints starts first (#11779,
+`PUT /api/v1/print/runs/waiting/order`, stored as `print_runs.lan_order`). The printer's card
+offers "Plate is clear" for the first one. A run of several copies that starts its next copy
+with no one asked (`lan_require_plate_clear` off) gives way to a print put before it, and asks
+for a clear plate after that print (`backend/scadbuddy/printers/print_activities.py`
+`_give_way`). A print that waits for a spool holds up none behind it. A model's Prints tab
+does not offer the buttons.
+
 **Group by** (None, Same file, Family; `?group=file|family`, remembered in
 `scadbuddy.prints.group`, #9561) stacks Happened while Happening stays flat. Same file is
 one output or one library file; Family is a template, its duplicates through `upstream`

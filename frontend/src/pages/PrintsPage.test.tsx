@@ -1577,6 +1577,41 @@ describe("ScadBuddy's waiting prints (#11777)", () => {
     expect(second).toHaveTextContent('Queued · position 2')
   })
 
+  it('starts a print earlier than another on its printer (#11779), and says when that failed', async () => {
+    noLiveJobs()
+    const elsewhere: WaitingPrint = {
+      ...queued,
+      control: { ...queued.control, run_id: 'r-else' },
+      library_file_id: 42,
+      printer: '00000000-0000-4000-8000-000000000002',
+    }
+    const prints = { now: [spoolWait, queued, elsewhere] }
+    serve(prints)
+    const sent: unknown[] = []
+    server.use(
+      http.put('/api/v1/print/runs/waiting/order', async ({ request }) => {
+        sent.push(await request.json())
+        if (sent.length > 1) return HttpResponse.json({ title: 'Conflict', status: 409, detail: 'Not now.' }, { status: 409 })
+        prints.now = [queued, spoolWait, elsewhere]
+        return HttpResponse.json(prints.now)
+      }),
+    )
+    const { user } = render()
+    const rows = () => screen.getAllByTestId(/^waiting-print-r-/).map((row) => row.dataset['testid'])
+    await screen.findByTestId('waiting-print-r-spool')
+    expect(screen.getByRole('button', { name: 'Start Name tag earlier' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Start Library file 41 later' })).toBeDisabled()
+    // The only one that waits on its printer has no other place.
+    expect(screen.queryByRole('button', { name: 'Start Library file 42 earlier' })).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Start Library file 41 earlier' }))
+    await waitFor(() => expect(rows()).toEqual(['waiting-print-r-queued', 'waiting-print-r-spool', 'waiting-print-r-else']))
+    expect(sent).toEqual([{ printer: spoolWait.printer, run_ids: ['r-queued', 'r-spool'] }])
+
+    await user.click(screen.getByRole('button', { name: 'Start Library file 41 later' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not change the order: Not now.')
+  })
+
   it('stops a waiting print, and takes its row away once the run says so', async () => {
     noLiveJobs()
     const stopped = serve({ now: [spoolWait] })

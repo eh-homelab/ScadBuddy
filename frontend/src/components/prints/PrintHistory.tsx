@@ -35,7 +35,8 @@ import { Hint } from '../Hint'
 import { Spinner } from '../ui/spinner'
 import { MorePrints } from './MorePrints'
 import { PrintFilterBar } from './PrintFilterBar'
-import { WaitingPrintItem } from './WaitingPrintItem'
+import type { MoveWaiting } from './useWaitingPrints'
+import { WaitingPrintItems } from './WaitingPrintItem'
 import { LiveJobItem } from './LiveJobItem'
 import { historyParts, type LiveJob } from './liveJobs'
 import { PrintItem } from './PrintItem'
@@ -190,7 +191,8 @@ function wasSent(output: Output): boolean {
  * finished prints follow under Happened.
  *
  * #11777 — `waiting` are ScadBuddy's own prints still to start: they follow the jobs under
- * Happening, on the unfiltered list (with `fixedSlug`, that template's).
+ * Happening, on the unfiltered list (with `fixedSlug`, that template's). `onMoveWaiting`
+ * changes their order (#11779).
  *
  * #9561 — with a group (the URL's, else the one this browser last chose), Happened lists
  * stacks from core's grouped read, and Happening stays flat. A 404 from that read means
@@ -204,12 +206,14 @@ export function PrintHistory({
   fixedSlug,
   live,
   waiting,
+  onMoveWaiting,
   recordsOnly = false,
   onNotServed,
 }: {
   fixedSlug?: string
   live?: readonly LiveJob[]
   waiting?: readonly WaitingPrint[]
+  onMoveWaiting?: MoveWaiting
   recordsOnly?: boolean
   onNotServed?: () => void
 }) {
@@ -353,9 +357,7 @@ export function PrintHistory({
                 <LiveJobItem key={row.key} job={row.live} view={query.view} />
               ),
             )}
-            {waits.map((print) => (
-              <WaitingPrintItem key={print.control.run_id} print={print} view={query.view} />
-            ))}
+            <WaitingPrintItems prints={waits} view={query.view} move={onMoveWaiting} />
           </PrintsPart>
           <PrintsPart title="Happened" view={query.view}>
             {grouped

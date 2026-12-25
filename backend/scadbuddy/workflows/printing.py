@@ -132,6 +132,7 @@ with workflow.unsafe.imports_passed_through():
         LanUpdateInput,
         LanUploaded,
         LanUploadInput,
+        LanWaited,
         LanWaitInput,
         NativeSliced,
         PlanInput,
@@ -2231,16 +2232,26 @@ class LanSequenceWorkflow(_PlateStarts):
                     # printer is free and its plate said clear.
                     result = await self._wait_busy(input, accepted, planned, queued, result)
                 elif result.lan:
-                    ended = await workflow.execute_activity(
+                    waited = await workflow.execute_activity(
                         LAN_WAIT_ACTIVITY,
-                        LanWaitInput(printer=planned.printer, started=result.lan[-1]),
-                        result_type=LanStarted,
+                        LanWaitInput(
+                            printer=planned.printer,
+                            started=result.lan[-1],
+                            # With a clear asked for, the person who gives it picks the run.
+                            run_id=None if planned.plate_clear else accepted.run.id,
+                        ),
+                        result_type=LanWaited,
                         schedule_to_close_timeout=LAN_WAIT_BOUND,
                         heartbeat_timeout=HEARTBEAT,
                         retry_policy=LAN_WAIT_RETRY,
                     )
+                    ended = LanStarted.model_validate(waited.model_dump(exclude={"gave_way"}))
                     result = result.model_copy(update={"lan": [*result.lan[:-1], ended]})
-                    gate = planned.plate_clear and workflow.patched(PLATE_CLEAR_PATCH)
+                    # After another run's print (#11779) the plate is asked for whatever the
+                    # setting says, as before a queued run's first start.
+                    gate = (planned.plate_clear or waited.gave_way) and workflow.patched(
+                        PLATE_CLEAR_PATCH
+                    )
                     if gate:
                         result = result.model_copy(update={"lan_awaiting_clear": True})
                         if self.blocks:

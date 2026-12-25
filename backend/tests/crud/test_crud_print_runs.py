@@ -231,6 +231,8 @@ async def test_the_reads_answer_as_the_sql_store(crud: CrudClient, runs: PrintRu
     assert await remote.lan_waiting(["00000000-0000-0000-0000-000000000000"]) == {}
     # #6871: a queued run's place, from the API's runs.
     assert await remote.queue_place("00000000-0000-0000-0000-000000000000", "a" * 32) == 1
+    # #11779: no run was put before it.
+    assert not await remote.moved_ahead("00000000-0000-0000-0000-000000000000", "a" * 32)
     failed = await remote.fail("r1", SLUG, FAILED, unqueued=True)
     assert failed == await runs.get("r1") and failed.error == FAILED
     assert not failed.may_have_queued
