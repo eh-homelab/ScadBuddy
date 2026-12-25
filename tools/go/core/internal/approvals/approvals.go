@@ -30,18 +30,19 @@ const (
 	evictMax    = 1000
 )
 
-// FleetStartTool is the tool of the assistant's start of a fleet session (fleet AssistantStartRoutes,
-// #9454), and FleetStartPrompt what its summary holds between what it starts and the prompt.
+// FleetTools is how the tools of the assistant's fleet actions start (fleet AssistantActions, #9454,
+// #11773), and FleetText what an action's summary holds between what it does, which has no empty line,
+// and the heading of its text.
 const (
-	FleetStartTool   = "fleet_session_start"
-	FleetStartPrompt = "\n\nPrompt:\n"
+	FleetTools = "fleet_"
+	FleetText  = "\n\n"
 )
 
-// auditSummary is a row's summary as its audit row keeps it: with no fleet start's prompt, whose
+// auditSummary is a row's summary as its audit row keeps it: with no fleet action's text, whose
 // length and SHA-256 the text before it names.
 func auditSummary(tool, summary string) string {
-	if tool == FleetStartTool {
-		summary, _, _ = strings.Cut(summary, FleetStartPrompt)
+	if strings.HasPrefix(tool, FleetTools) {
+		summary, _, _ = strings.Cut(summary, FleetText)
 	}
 	return audit.Cap(summary, 1000)
 }
@@ -404,8 +405,8 @@ func (a *Approvals) createPrepared(r *http.Request, _ crud.Params) (any, error) 
 		}
 		ownRows, err := tx.Query(ctx, `SELECT id::text AS id FROM ai_approvals
 			WHERE session_id IS NULL AND requested_by_kind = $1 AND requested_by_id = $2
-			AND decision IS NULL AND expires_at > now() ORDER BY created_at, id`,
-			str(n.by, "kind"), str(n.by, "id"))
+			AND decision IS NULL AND expires_at > now() AND NOT starts_with(tool, $3) ORDER BY created_at, id`,
+			str(n.by, "kind"), str(n.by, "id"), FleetTools)
 		if err != nil {
 			return err
 		}
@@ -435,7 +436,8 @@ func (a *Approvals) createPrepared(r *http.Request, _ crud.Params) (any, error) 
 		} else {
 			var count int64
 			if err := tx.QueryRow(ctx, `SELECT count(*)::int AS n FROM ai_approvals
-				WHERE session_id IS NULL AND decision IS NULL AND expires_at > now()`).Scan(&count); err != nil {
+				WHERE session_id IS NULL AND decision IS NULL AND expires_at > now() AND NOT starts_with(tool, $1)`,
+				FleetTools).Scan(&count); err != nil {
 				return err
 			}
 			if count >= total {

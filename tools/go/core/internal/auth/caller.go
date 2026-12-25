@@ -74,6 +74,8 @@ type Caller struct {
 	Expires time.Time
 	// Service is the credential's caller and scopes, for KindService.
 	Service *Service
+	// Via names who acts with the caller's approval (fleet AssistantActions), for an audit row.
+	Via string
 }
 
 // PersonScopes are the access token scopes that act as their person on the api routes

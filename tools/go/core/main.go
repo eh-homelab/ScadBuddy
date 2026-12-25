@@ -1340,8 +1340,6 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			// fleetd lists, claims and reports a person's tmux commands, and records the Remote
 			// Control it typed after a rotation (#9413).
 			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, fleet.TmuxRoutes(pool)...)
-			// The assistant asks for a session on a machine, which a person approves (#9454).
-			router.Add(fleet.AssistantCaller, fleet.AssistantStartRoutes(pool, keys)...)
 			// fleetd's control socket and each live terminal's stream (#11247); a person's browser
 			// socket is among the person routes below.
 			terms := opts.terminals
@@ -1372,6 +1370,8 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			shells := &fleet.Shells{Pool: pool, Blobs: blobstore.New(pool, keys, lookupEnv, tel), Meter: tel.Meter()}
 			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, shells.Routes()...)
 			personRoutes = append(personRoutes, shells.Public()...)
+			// The assistant asks for what the Fleet page does, and a person approves each (#9454, #11773).
+			router.Add(fleet.AssistantCaller, (&fleet.AssistantActions{Pool: pool, Keys: keys, Continues: opts.fleetContinues}).Routes()...)
 			personRoutes = append(personRoutes, (&fleet.Snippets{Pool: pool, Meter: tel.Meter()}).Public()...)
 			for _, p := range append(personRoutes, fleet.RescanPublic(pool)...) {
 				public.Handle(p.Pattern, gate.Wrap(p.Route, p.Handler))

@@ -1010,33 +1010,39 @@ machine; else only the person whose token registered it, 403 `tmux-not-allowed`)
   is on), `terminal`, whether `fleet_tmux_terminal` is on, `shell`, whether `fleet_tmux_shell` is on and the caller is a person signed in themselves, the newest commands but captures, with no text, and the last week's Remote Control
   results.
 
-#### The assistant's start
+#### The assistant's actions
 
-The agent service passes no `person` route, so the assistant's tools `fleet_machines`,
-`fleet_session_start` and `fleet_session_start_get` (#9454) have routes of their own
-(`internal/fleet/assistant_start.go`, class `crud.agent`, area `fleet-logins`). They answer only while
-`person_routes_also_allow` names `delegated` (403 `assistant-not-allowed`, whose detail names the setting);
-a read of a start already asked for needs no setting.
+The agent service passes no `person` route, so the assistant's fleet tools (#9454, #11773) have routes of
+their own (`internal/fleet/assistant_actions.go`, class `crud.agent`, area `fleet-logins`). They answer only
+while `person_routes_also_allow` names `delegated` (403 `assistant-not-allowed`, whose detail names the
+setting); a read of an action already asked for needs no setting.
 
 - `GET /fleet/machines`: `{spawn, machines: [{machine_id, hostname, os, last_seen, live, dirs}]}`. `live` is a
   report within `machineOnlineFor`.
-- `POST /fleet/session-starts {machine_id, dir, prompt?, asked_by}`: queues nothing. It needs `fleet_tmux_spawn`
-  on, a live machine (409 `machine-offline`) and a known directory, and makes a pending action in
-  `ai_approvals` that shows the hostname, the directory and the whole prompt. A prompt
-  with a character the page would not show, or that reorders the text (`unseen`), is a 422. At most `startsWaitingMax` wait
-  (409 `too-many-starts`), each for `startTTL`.
-- `POST /fleet/session-starts/{id}/confirm`, with the same body: once a person approved it in the UI, it queues
-  the spawn, whose command id is the start's, so a confirm sent again answers the same command. The
-  spawn acts for the person who approved it: `mayCommand` checks them as on the Fleet page. An approval by
-  another agent is 403 `approval-not-a-person`. One from a browser that is not signed in acts as
-  `person_routes_anonymous_as` while `anonymous` is allowed, else 403 `approver-signed-out`. A refusal
-  leaves the approval usable while it lasts.
-- `GET /fleet/session-starts/{id}?asked_by_kind=&asked_by_id=`: the asker's own start: the approval's state, then
-  the command's, and `session_id` once the machine reported the session.
+- `GET /fleet/sessions?machine_id=&limit=`: the live sessions, with the uploads that still wait and no
+  transcript.
+- `POST /fleet/actions {tool, asked_by, …}`: does nothing. `assistantTable` names each tool with the fields it
+  takes (another field is a 422), the settings it needs, and the page's handler that runs it. The ask makes a
+  pending action in `ai_approvals` that shows the machine's hostname and the whole input. A text or a directory
+  with a character the page would not show, or that reorders the text (`unseen`), is a 422. The machine must be
+  live (409 `machine-offline`). At most `actionsWaitingMax` wait (409 `too-many-actions`), each for `actionTTL`; the
+  limits of an MCP client's own prepared approvals (`createPrepared`) neither count nor cancel them.
+- `POST /fleet/actions/{id}/confirm`, with the same body: once a person approved it in the UI, core calls the
+  page's own handler with that person as the caller, so the settings, `mayCommand` and the audit are the page's;
+  the audit's label names the assistant and its approver (`auth.Caller.Via`). Another tool or input is 409
+  `approval-mismatch`. An approval by another agent is 403 `approval-not-a-person`. One from a browser that is
+  not signed in acts as `person_routes_anonymous_as` while `anonymous` is allowed, else 403
+  `approver-signed-out`; an action whose page route sets no `PersonAlso` (the summary) never takes it.
+- `GET /fleet/actions/{id}?asked_by_kind=&asked_by_id=`: the asker's own action: the approval's state, then
+  `running`, `done` with its `result` as it stands now, or `unknown`; `used` once its row went.
 
-The approval's summary holds the prompt only while a person can approve it or the asker confirm it: the confirm
-takes it out, and `clearStartPrompts` (the text expiry activity) takes it out of the others. The audit row of the decision
-(`approvals` `auditSummary`) and the spawn's hold its length and SHA-256 only.
+An action runs once. The confirm uses the approval up and writes its row of `fleet_assistant_actions` before the
+handler runs. A refusal by the handler changed nothing, so it gives the approval back. Any other failure, or a
+core that stopped, leaves it used and the action reads `unknown`. The rows go after `actionsKept`.
+
+The approval's summary holds the text only while the action can still be approved or confirmed: the confirm takes
+it out, and `clearActions` (the text expiry activity) takes it out of the others. The audit row of the decision
+(`approvals` `auditSummary`) and the action's hold its length and SHA-256 only.
 
 A machine holds at most `commandsWaitingMax` pending commands (409 `too-many-commands`). A
 command's state reads `expired` when it waited `commandMaxAge` (5 minutes) unclaimed, and

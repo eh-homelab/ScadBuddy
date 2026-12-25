@@ -9,7 +9,7 @@ import { ALL_TOOLS } from '../src/tools/index.js'
 import { runTool, type Tool, type ToolContext } from '../src/tools/registry.js'
 import { BACKEND, firstText, services } from './helpers/mcp.js'
 
-// #9454: the assistant starts a session on a fleet machine through Go core's pending action.
+// #9454, #11773: the assistant acts on the fleet through Go core's pending actions.
 
 const server = setupServer()
 beforeAll(() => server.listen({ onUnhandledFrame: 'error' }))
@@ -37,21 +37,22 @@ const ctx = (): ToolContext => ({
   signal: new AbortController().signal,
 })
 
-const start = (extra: Record<string, unknown> = {}) => ({
-  start_id: START,
+const start = (extra: Record<string, unknown> = {}): Record<string, string | null> => ({
+  action_id: START,
+  tool: 'fleet_session_start',
   state: 'pending_approval',
   expires_at: '2026-12-25T12:10:00Z',
-  command: null,
-  session_id: null,
+  result: null,
   ...extra,
 })
 const command = (extra: Record<string, unknown> = {}) => ({
-  id: START,
+  command_id: START,
   machine_id: MACHINE,
   dir: DIR,
   tmux_session: 'fleet-0a0b0c0d',
   state: 'pending',
   reason: null,
+  new_session_id: null,
   ...extra,
 })
 const machines = (...hostnames: string[]) =>
@@ -72,54 +73,104 @@ const refuse = (status: number, reason: string) =>
   HttpResponse.json({ detail: 'the server says why', reason }, { status })
 const text = (result: { content: unknown }) => JSON.stringify(result.content)
 
+/** Each action, its input, and what core gets beside the tool and the asker. */
+const ID = { machine: MACHINE, session_id: SESSION }
+const ON = { machine_id: MACHINE, session_id: SESSION }
+const ACTIONS: [string, Record<string, unknown>, Record<string, unknown>][] = [
+  ['fleet_session_start', { machine: MACHINE, dir: DIR }, { machine_id: MACHINE, dir: DIR }],
+  ['fleet_session_send', { ...ID, text: PROMPT }, { ...ON, text: PROMPT }],
+  ['fleet_session_adopt', { ...ID, stop_work: true }, { ...ON, stop_work: true }],
+  ['fleet_session_restart', ID, ON],
+  ['fleet_session_copy', ID, ON],
+  ['fleet_continue', { all: true, text: PROMPT }, { all: true, text: PROMPT }],
+  ['fleet_machine_rescan', { machine: MACHINE }, { machine_id: MACHINE }],
+  ['fleet_session_refresh', ID, ON],
+  ['fleet_session_archive', { ...ID, archived: false }, { ...ON, archived: false }],
+  ['fleet_session_summary', { session_id: SESSION, text: PROMPT }, { session_id: SESSION, text: PROMPT }],
+]
+
 describe('fleet session tools', () => {
   it('are registered with their tiers', () => {
     expect(tool('fleet_machines').risk).toBe('read')
-    expect(tool('fleet_session_start_get').risk).toBe('read')
-    expect(tool('fleet_session_start').risk).toBe('outward')
-    // Core's pending action is the approval; the agent asks for no second one.
-    expect(tool('fleet_session_start').gated).toBe(false)
-    expect(TOUCHES_NOTHING.has('fleet_session_start')).toBe(true)
+    for (const name of ['fleet_sessions_list', 'fleet_action_get']) expect(tool(name).risk).toBe('read')
+    for (const [name] of ACTIONS) {
+      expect(tool(name).risk, name).toBe('outward')
+      // Core's pending action is the approval; the agent asks for no second one.
+      expect(tool(name).gated, name).toBe(false)
+      expect(TOUCHES_NOTHING.has(name), name).toBe(true)
+    }
   })
 
   it('asks first, naming the caller, and starts with the same input once approved', async () => {
     const bodies: unknown[] = []
     server.use(
       machines('devbox', 'other'),
-      http.post(`${FLEET}/session-starts`, async ({ request }) => {
+      http.post(`${FLEET}/actions`, async ({ request }) => {
         bodies.push(await request.json())
         return HttpResponse.json(start())
       }),
-      http.post(`${FLEET}/session-starts/${START}/confirm`, async ({ request }) => {
+      http.post(`${FLEET}/actions/${START}/confirm`, async ({ request }) => {
         bodies.push(await request.json())
-        return HttpResponse.json(start({ state: 'pending', expires_at: null, command: command() }))
+        return HttpResponse.json(start({ state: 'done', expires_at: null, result: command() }))
       }),
     )
     const input = { machine: 'devbox', dir: DIR, prompt: PROMPT }
     const asked = await runTool(tool('fleet_session_start'), input, ctx())
     expect(asked.isError).toBeFalsy()
-    expect(firstText(asked)).toMatchObject({ status: 'pending_approval', start_id: START, next: expect.stringContaining('approve') })
-    const started = await runTool(tool('fleet_session_start'), { ...input, start_id: START }, ctx())
-    expect(firstText(started)).toMatchObject({ status: 'pending', command_id: START, tmux_session: 'fleet-0a0b0c0d', session_id: null })
-    const body = { machine_id: MACHINE, dir: DIR, prompt: PROMPT, asked_by: { kind: 'browser', id: ME, label: expect.any(String) } }
+    expect(firstText(asked)).toMatchObject({ status: 'pending_approval', action_id: START, next: expect.stringContaining('approve') })
+    const started = await runTool(tool('fleet_session_start'), { ...input, action_id: START }, ctx())
+    expect(firstText(started)).toMatchObject({ status: 'done', result: { command_id: START, tmux_session: 'fleet-0a0b0c0d' }, next: expect.stringContaining('Queued') })
+    const body = { tool: 'fleet_session_start', machine_id: MACHINE, dir: DIR, text: PROMPT, asked_by: { kind: 'browser', id: ME, label: expect.any(String) } }
     expect(bodies).toEqual([body, body])
   })
 
+  it.each(ACTIONS)('%s asks core for itself with its input, and its log line holds no text', async (name, input, sent) => {
+    let body: unknown
+    server.use(
+      http.post(`${FLEET}/actions`, async ({ request }) => {
+        body = await request.json()
+        return HttpResponse.json(start({ tool: name }))
+      }),
+    )
+    const asked = await runTool(tool(name), input, ctx())
+    expect(firstText(asked)).toMatchObject({ status: 'pending_approval', action_id: START })
+    expect(body).toEqual({ ...sent, tool: name, asked_by: { kind: 'browser', id: ME, label: expect.any(String) } })
+    expect(tool(name).summarize(input)).not.toContain('flaky')
+  })
+
+  it('says that a used action is to be asked again', async () => {
+    server.use(http.post(`${FLEET}/actions/${START}/confirm`, () => HttpResponse.json(start({ state: 'used' }))))
+    const got = await runTool(tool('fleet_session_start'), { machine: MACHINE, dir: DIR, action_id: START }, ctx())
+    expect(firstText(got)).toMatchObject({ status: 'used', next: expect.stringContaining('ask again without action_id') })
+  })
+
+  it('lists the sessions of a machine', async () => {
+    const asked: string[] = []
+    server.use(
+      http.get(`${FLEET}/:list`, ({ request, params }) => {
+        asked.push(`${String(params.list)}${new URL(request.url).search}`)
+        return HttpResponse.json({ sessions: [], more: false })
+      }),
+    )
+    expect((await runTool(tool('fleet_sessions_list'), { machine: MACHINE, limit: 5 }, ctx())).isError).toBeFalsy()
+    expect(asked).toEqual([`sessions?machine_id=${MACHINE}&limit=5`])
+  })
+
   it('answers pending_approval while no one has decided', async () => {
-    server.use(http.post(`${FLEET}/session-starts/${START}/confirm`, () => refuse(409, 'approval-pending')))
-    const got = await runTool(tool('fleet_session_start'), { machine: MACHINE, dir: DIR, start_id: START }, ctx())
+    server.use(http.post(`${FLEET}/actions/${START}/confirm`, () => refuse(409, 'approval-pending')))
+    const got = await runTool(tool('fleet_session_start'), { machine: MACHINE, dir: DIR, action_id: START }, ctx())
     expect(got.isError).toBeFalsy()
-    expect(firstText(got)).toMatchObject({ status: 'pending_approval', start_id: START })
+    expect(firstText(got)).toMatchObject({ status: 'pending_approval', action_id: START })
   })
 
   it.each([
     [403, 'assistant-not-allowed', 'person_routes_also_allow'],
-    [409, 'tmux-off', 'fleet_tmux_spawn'],
+    [409, 'tmux-off', 'setting is off'],
     [403, 'tmux-not-allowed', 'fleet_tmux_any_person'],
     [409, 'machine-offline', 'not live'],
     [422, 'unknown-dir', 'fleet_machines'],
   ])('a refusal %i %s says what to change', async (status, reason, words) => {
-    server.use(http.post(`${FLEET}/session-starts`, () => refuse(status, reason)))
+    server.use(http.post(`${FLEET}/actions`, () => refuse(status, reason)))
     const got = await runTool(tool('fleet_session_start'), { machine: MACHINE, dir: DIR }, ctx())
     expect(got.isError).toBe(true)
     expect(text(got)).toContain(reason)
@@ -137,18 +188,18 @@ describe('fleet session tools', () => {
 
   it('reads the outcome: the session once reported, or why it failed', async () => {
     let query: Record<string, string> = {}
-    let answer = start({ state: 'done', command: command({ state: 'done' }), session_id: SESSION })
+    let answer: ReturnType<typeof start> = start({ state: 'done', result: command({ state: 'done', new_session_id: SESSION }) })
     server.use(
-      http.get(`${FLEET}/session-starts/${START}`, ({ request }) => {
+      http.get(`${FLEET}/actions/${START}`, ({ request }) => {
         query = Object.fromEntries(new URL(request.url).searchParams)
         return HttpResponse.json(answer)
       }),
     )
-    const read = async () => firstText(await runTool(tool('fleet_session_start_get'), { start_id: START }, ctx()))
-    expect(await read()).toMatchObject({ status: 'done', session_id: SESSION, next: expect.stringContaining(`/fleet/sessions/${SESSION}`) })
+    const read = async () => firstText(await runTool(tool('fleet_action_get'), { action_id: START }, ctx()))
+    expect(await read()).toMatchObject({ status: 'done', next: expect.stringContaining(`/fleet/sessions/${SESSION}`) })
     expect(query).toEqual({ asked_by_kind: 'browser', asked_by_id: ME })
-    answer = start({ state: 'failed', command: command({ state: 'failed', reason: 'no-claude' }) })
-    expect(await read()).toMatchObject({ status: 'failed', reason: 'no-claude', next: expect.stringContaining('Claude Code was not found') })
+    answer = start({ state: 'done', result: command({ state: 'failed', reason: 'no-claude' }) })
+    expect(await read()).toMatchObject({ status: 'done', next: expect.stringContaining('Claude Code was not found') })
   })
 
   it('keeps the prompt out of the audit log, by its length and hash only', () => {
@@ -159,6 +210,7 @@ describe('fleet session tools', () => {
       expect(kept).not.toContain('flaky')
       expect(JSON.parse(kept)).toEqual({ machine: 'devbox', dir: DIR, prompt_length: PROMPT.length, prompt_sha256: sha })
     }
+    expect(audit.summarise('fleet_session_send', { text: PROMPT })).not.toContain('flaky')
     expect(audit.summarise('sessions_send', { prompt: PROMPT })).toContain('flaky')
   })
 })
