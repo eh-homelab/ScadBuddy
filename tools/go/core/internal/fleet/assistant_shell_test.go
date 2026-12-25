@@ -90,6 +90,12 @@ func TestTheOutputHidesACredentialThatAnEscapeTookALetterOf(t *testing.T) {
 					t.Errorf("%.8q after %q at %d: %q", secret, before, at, got)
 				}
 			}
+			if at > 0 && at < 20 {
+				got, _, _ := outputOf(castOf("id "+secret[:at]+"\x1b"+secret[at:20]+"\x1b(B"+secret[20:]+" end\n"), false, false, false)
+				if strings.Contains(got, "Q7Q") {
+					t.Errorf("%.8q at %d with a character set: %q", secret, at, got)
+				}
+			}
 			if at+2 < len(secret) {
 				got, _, _ := outputOf(castOf("id "+secret[:at]+"\x1b"+secret[at:at+1]+"\x1b"+secret[at+1:]+" end\n"), false, false, false)
 				if strings.Contains(got, "Q7Q") {

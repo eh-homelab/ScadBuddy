@@ -249,11 +249,12 @@ var keyEnd = regexp.MustCompile(`-----END [A-Z ]*PRIVATE KEY-----`)
 var escapes = regexp.MustCompile(`\x1b(?:\[[0-?]*[ -/]*[@-~]|[\]PX^_][^\x07\x1b]*(?:\x07|\x1b\\)?|[ -/]*[0-~])`)
 
 // escapeEnd is what a control sequence ends with that could be the text's own: a program that writes a
-// lone escape, or cuts one short, loses the text's next letters to it. A colour's end and the other usual
-// ones are left out: they join the text's words.
+// lone escape, or cuts one short, loses the text's next letters to it, and all up to
+// the next escape when they start a string that does not end. A colour, a character set (`tput
+// sgr0` writes one) and the other usual ones are left out: they join the text's words.
 var (
-	escapeEnd   = regexp.MustCompile(`^\x1b(?:\[[0-?]*)?([ -/]*[0-~])$`)
-	usualEscape = regexp.MustCompile(`^\x1b\[[0-?]*[mKHJhl]$`)
+	escapeEnd   = regexp.MustCompile(`^\x1b(?:\[[0-?]*)?([ -/]*[0-~]|[\]PX^_][^\x07\x1b]*)$`)
+	usualEscape = regexp.MustCompile(`^\x1b(?:\[[0-?]*[mKHJhl]|[()*+][0-~])$`)
 )
 
 // outputOf is what an asciicast's "o" events wrote, without the terminal's control sequences and with
