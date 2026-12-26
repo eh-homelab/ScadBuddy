@@ -1370,7 +1370,7 @@ export const printTools: Tool[] = [
     name: 'list_waiting_prints',
     label: 'List the prints waiting to start',
     description:
-      'Every print over the LAN that ScadBuddy has still to start, by printer, the first to start first: its ' +
+      'Every print over the LAN that ScadBuddy has still to start, by printer, each in the order order_waiting_prints set, then the oldest first (one that waits for a spool holds up none behind it): its ' +
       'name, its printer, and `control`, which says what it waits for (`awaiting_spools`, `queued` on a busy ' +
       'printer, `awaiting_clear`, `awaiting_supports`), how many prints wait (`waiting`) and the `run_id` that ' +
       "stop_print_run and the confirm tools take. Bambuddy's own queue is list_print_queue." +

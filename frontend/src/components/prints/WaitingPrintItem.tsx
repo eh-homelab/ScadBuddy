@@ -118,8 +118,8 @@ function OrderButtons({ first, last, move, name }: OrderProps & { name: string }
 }
 
 /**
- * ScadBuddy's waiting prints as rows, in the order the server gives: by printer, the first to
- * start first. With `move` (#11779) a print whose printer has others waiting can change place;
+ * ScadBuddy's waiting prints as rows, in the order the server gives: by printer, in the order a
+ * person set, then the oldest first. With `move` (#11779) a print whose printer has others waiting can change place;
  * a list that leaves some out passes none, because a step past a hidden print shows nothing.
  */
 export function WaitingPrintItems({ prints, view, move }: { prints: readonly WaitingPrint[]; view: PrintsView; move?: MoveWaiting }) {

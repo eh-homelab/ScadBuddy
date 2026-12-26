@@ -1436,8 +1436,8 @@ def _waiting_picture(run: PrintRun, subject: PrintSubject) -> str | None:
 async def get_waiting_prints(runs: PrintRunsDep, printers: PrintersDep) -> list[WaitingPrint]:
     """Every native run with prints still to start (#11777): it waits for a spool, for a
     busy printer, for a clear plate, or to be told it may print without supports. By
-    printer, each printer's in the order they start: as ``PUT /print/runs/waiting/order``
-    set it, then the oldest first. Read from ScadBuddy's own records and the
+    printer, each printer's in the order ``PUT /print/runs/waiting/order`` set, then
+    the oldest first; one that waits for a spool holds up none behind it. Read from ScadBuddy's own records and the
     printers' stored reports: neither Bambuddy nor a printer is asked. Bambuddy's queue
     is ``/farm/queue``. Stop a run's waiting prints with
     ``POST /print/runs/{run_id}/stop``."""
