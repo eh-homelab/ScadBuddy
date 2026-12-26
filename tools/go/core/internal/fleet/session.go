@@ -517,7 +517,7 @@ func (f *Files) fillRotations(ctx context.Context, session string, hosts []hostR
 
 // touches is what the session touched (the latest first), the references it named, and where
 // it ran: each host's directory, branch, head, config dir and login, and that dir's rotations. It first counts up to catchUpChunks of the
-// session's chunks that no commit counted (CatchUp), and answers how many remain in
+// session's chunks that no commit counted (CatchUp) or read for its facts (readFacts), and answers how many remain in
 // `pending_chunks`: a page reads again while that is not 0.
 func (f *Files) touches(r *http.Request) (any, error) {
 	session, err := f.readableSession(r)
@@ -526,6 +526,15 @@ func (f *Files) touches(r *http.Request) (any, error) {
 	}
 	ctx := r.Context()
 	pending, err := f.CatchUp(ctx, session, catchUpChunks)
+	if err != nil {
+		return nil, err
+	}
+	unread, err := f.readFacts(ctx, session, catchUpChunks)
+	if err != nil {
+		return nil, err
+	}
+	pending = max(pending, unread)
+	said, err := f.factsOf(ctx, session)
 	if err != nil {
 		return nil, err
 	}
@@ -624,7 +633,7 @@ func (f *Files) touches(r *http.Request) (any, error) {
 		hosts = []hostRow{}
 	}
 	return map[string]any{"session_id": session, "touches": touches, "more": more, "refs": refs,
-		"hosts": hosts, "pending_chunks": pending}, nil
+		"hosts": hosts, "pending_chunks": pending, "claude_session": said.ClaudeSession, "cost_usd": said.CostUSD}, nil
 }
 
 type editAt struct {

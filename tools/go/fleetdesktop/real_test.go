@@ -188,6 +188,25 @@ func (w *world) use(t *testing.T, id string) {
 	}
 }
 
+// unwatched changes the desktop again and again while nobody watches it: a still shows the last change.
+func (w *world) unwatched(t *testing.T, id string) {
+	t.Helper()
+	conn := w.socket(t, id)
+	hear(t, conn)
+	say(t, conn, `{"type":"text","text":"clear\n"}`)
+	time.Sleep(500 * time.Millisecond)
+	empty := dark(w.stillOf(t, id))
+	for range 5 {
+		say(t, conn, `{"type":"text","text":"echo WWWWWWWWWW\n"}`)
+		time.Sleep(200 * time.Millisecond)
+	}
+	five := dark(w.stillOf(t, id))
+	time.Sleep(500 * time.Millisecond)
+	if again := dark(w.stillOf(t, id)); five <= empty || five < again*99/100 {
+		t.Errorf("the still has %d dark pixels, %d when cleared and %d a moment later", five, empty, again)
+	}
+}
+
 func TestARealVNCServer(t *testing.T) {
 	w := realWorld(t)
 	_, w.port = screen(t)
@@ -202,7 +221,12 @@ func TestARealVNCServer(t *testing.T) {
 		t.Fatalf("it answered %d %v", status, got)
 	}
 	id := got["id"].(string)
+	// The first picture is the terminal's, not a buffer that is black still.
+	if n, b := dark(w.stillOf(t, id)), w.stillOf(t, id).Bounds(); n > b.Dx()*b.Dy()/2 {
+		t.Errorf("the first picture has %d dark pixels of %v", n, b)
+	}
 	w.use(t, id)
+	w.unwatched(t, id)
 	// A smaller picture has the desktop's own shape.
 	w.hub.Find("ann", id).SetQuality(Light)
 	if b := w.stillOf(t, id).Bounds(); b.Dx()*7 != b.Dy()*10 {

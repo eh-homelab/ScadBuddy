@@ -2,6 +2,7 @@ package discover
 
 import (
 	"bufio"
+	"net"
 	"os"
 	"os/user"
 	"runtime"
@@ -17,6 +18,8 @@ type Machine struct {
 	OS             string `json:"os"`
 	OSUser         string `json:"os_user"`
 	ServiceVersion string `json:"service_version"`
+	// Address is this machine's on its own network (OutboundAddress), for its remote desktop.
+	Address string `json:"address,omitempty"`
 }
 
 // MachineOptions say where the machine's facts are; a test gives fakes.
@@ -26,6 +29,25 @@ type MachineOptions struct {
 	User          string // "" is the current user
 	Hostname      string // "" is os.Hostname
 	Version       string
+}
+
+// OutboundAddress is the address this machine reaches server (host:port) from, or "" when it has none
+// that another machine could use. It sends nothing: a UDP socket only picks the route.
+func OutboundAddress(server string) string {
+	conn, err := net.Dial("udp", server)
+	if err != nil {
+		return ""
+	}
+	defer conn.Close()
+	local, ok := conn.LocalAddr().(*net.UDPAddr)
+	if !ok {
+		return ""
+	}
+	a := local.AddrPort().Addr().Unmap()
+	if a.Zone() != "" || !a.IsGlobalUnicast() {
+		return ""
+	}
+	return a.String()
 }
 
 // CurrentUser is the OS user's name, else $USER.

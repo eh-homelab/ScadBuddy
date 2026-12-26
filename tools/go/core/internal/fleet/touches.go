@@ -188,6 +188,11 @@ func (f *Files) afterCommit(ctx context.Context, session, path, key string, gene
 				slog.WarnContext(ctx, "counting a fleet transcript chunk's touches failed; a touches read counts it",
 					"err", err)
 			}
+			if path == "transcript.jsonl" {
+				if _, err := f.readFacts(ctx, session, catchUpChunks); err != nil {
+					slog.WarnContext(ctx, "reading a fleet transcript chunk's facts failed; a touches read reads it", "err", err)
+				}
+			}
 		}
 		f.announce(ctx, session, path, generation, uploaded)
 	}()

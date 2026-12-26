@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/url"
 	"os"
 	"os/signal"
@@ -444,6 +445,7 @@ func run(cfg config, stderr io.Writer) int {
 	}
 	var settings *settingsRead
 	rep := report.New(client, m, cfg.Refresh)
+	rep.Address = func() string { return discover.OutboundAddress(serverOf(cfg.API)) }
 	rep.Keep(filepath.Join(cfg.StateDir, "sessions-known.json"))
 	scanner := discover.NewScanner(scanOptions(cfg))
 	// A session's files wait until core took its row (rep.Sent), so the first backfill sends
@@ -787,4 +789,20 @@ func newUpdater(cfg config) *updaterRun {
 		return nil
 	}
 	return &updaterRun{Updater: up, Exe: exe}
+}
+
+// serverOf is the host and port of api, a URL.
+func serverOf(api string) string {
+	u, err := url.Parse(api)
+	if err != nil || u.Hostname() == "" {
+		return ""
+	}
+	port := u.Port()
+	if port == "" {
+		port = map[string]string{"http": "80"}[u.Scheme]
+	}
+	if port == "" {
+		port = "443"
+	}
+	return net.JoinHostPort(u.Hostname(), port)
 }

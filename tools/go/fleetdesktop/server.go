@@ -23,6 +23,13 @@ const PrincipalHeader = "X-ScadBuddy-Principal"
 const Boundary = "scadbuddyframe"
 
 const (
+	// stillWait bounds one still, and stillSettled is how long no frame follows its last one: longer
+	// than the least time between two frames (pictures).
+	stillWait    = 2 * time.Second
+	stillSettled = 400 * time.Millisecond
+)
+
+const (
 	openBodyMax  = 16 << 10
 	eventMax     = 128 << 10 // TextMax characters, escaped
 	socketPing   = 20 * time.Second
@@ -231,29 +238,35 @@ func (s *Server) picture(w http.ResponseWriter, r *http.Request, d *Desktop) {
 // still is the desktop as it is now.
 func (s *Server) still(w http.ResponseWriter, r *http.Request, d *Desktop) {
 	defer d.watch()()
-	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), stillWait)
 	defer cancel()
 	d.mu.Lock()
 	seq, have := d.seq, d.frame
 	d.mu.Unlock()
-	// A desktop nobody watched may have changed since its last frame: one more tells. A desktop
+	// A desktop nobody watched may have changed since its last frame, and what comes first may be a
+	// change that waited since then. So the newest frame counts, once no other follows it. A desktop
 	// that did not change sends none, and its last frame is what it shows.
+	settled := time.NewTimer(stillWait)
+	defer settled.Stop()
+wait:
 	for {
-		frame, _, changed, over := d.next(seq)
+		frame, at, changed, over := d.next(seq)
 		if over != "" {
 			problem(w, http.StatusNotFound, "unknown-desktop", "")
 			return
 		}
 		if frame != nil {
-			have = frame
-			break
+			have, seq = frame, at
+			settled.Reset(stillSettled)
+			continue
 		}
 		select {
 		case <-changed:
-			continue
+		case <-settled.C:
+			break wait
 		case <-ctx.Done():
+			break wait
 		}
-		break
 	}
 	if have == nil {
 		problem(w, http.StatusGatewayTimeout, ReasonNoAnswer, "")

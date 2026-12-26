@@ -147,7 +147,9 @@ a claude.ai address.
 
 1. At start, it reads the machine's facts and registers the machine:
    `PUT /api/v1/internal/crud/fleet-rotator/machines/{machine_id}` with `hostname`, `os`,
-   `os_user` and `service_version`.
+   `os_user`, `service_version` and `address`, the address it reaches ScadBuddy from, for the
+   machine's remote desktop (#11900). It is read again for each `PUT`, and left out for a core that
+   does not know the field.
 2. It scans every `--interval`. It also scans 250 ms after a change in any
    `<config dir>/sessions` (inotify). A dir that does not exist yet is watched when it
    appears.
