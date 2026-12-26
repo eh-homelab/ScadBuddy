@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { FleetSession } from '../../api/fleet'
 import type { FleetTmux } from '../../api/fleetTmux'
 import { FLEET_SESSIONS, LAPTOP } from '../../mocks/features/fleet'
-import { adoptHosts, isLimited, listOrder, matching, placeOf, sessionState, stateCounts, terminalAccess } from './sessionList'
+import { adoptHosts, isLimited, listOrder, matching, placeOf, sessionState, stateCounts, terminalAccess, typeHosts } from './sessionList'
 
 const one = FLEET_SESSIONS[0]!
 const session = (id: string, over: Partial<FleetSession['hosts'][number]> = {}): FleetSession => ({ ...one, session_id: id, handle: id, summary: null, hosts: [{ ...one.hosts[0]!, name: null, ...over }] })
@@ -68,6 +68,14 @@ describe('the session list', () => {
     expect(terminalAccess(session('a'), tmux({ panes: [pane], send: false }))).toBeUndefined()
     expect(terminalAccess(session('a'), undefined)).toBeUndefined()
     expect(terminalAccess(session('a', { entrypoint: 'sdk-cli' }), tmux())).toMatchObject({ open: false, short: 'No terminal' })
+  })
+
+  it('offers "Type" only on a machine that has the session in a pane and that the person may command', () => {
+    const pane = { machine_id: LAPTOP.id, session_id: 'a', pane: '%1' }
+    const names = (state: FleetTmux | undefined) => typeHosts(session('a'), state).map((host) => host.machine.hostname)
+    expect(names(tmux({ panes: [pane] }))).toEqual([LAPTOP.hostname])
+    for (const state of [tmux({ panes: [pane], commandable: [] }), tmux({ panes: [pane], send: false }), tmux(), tmux({ panes: [{ ...pane, session_id: 'b' }] }), undefined])
+      expect(names(state)).toEqual([])
   })
 
   it('offers "Open terminal" where fleetd can bring the session into tmux', () => {

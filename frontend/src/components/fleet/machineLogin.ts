@@ -16,9 +16,9 @@ export const accountText = (login: PoolLogin) => [login.email, planText(login)].
 /** A login as a list leads with it: its email, or its pool name without one, and its plan. */
 export const headingText = (login: PoolLogin) => [login.email ?? loginText(login), planText(login)].filter(Boolean).join(' · ')
 
-/** The logins the machine's config dirs use now, each once. */
-export function loginsInUse(machine: MachineLogin, logins: readonly PoolLogin[]): (PoolLogin | undefined)[] {
-  return [...new Set(machine.holds.map((hold) => hold.credential_id))].map((id) => logins.find((login) => login.id === id))
+/** The logins the machine's config dirs use now, each once, by id: a removed one is no `login` of the pool. */
+export function loginsInUse(machine: MachineLogin, logins: readonly PoolLogin[]): { id: string; login: PoolLogin | undefined }[] {
+  return [...new Set(machine.holds.map((hold) => hold.credential_id))].map((id) => ({ id, login: logins.find((login) => login.id === id) }))
 }
 
 /** The hostnames of the other machines that use the login now. */
@@ -68,7 +68,7 @@ export const sameSet = (a: readonly string[], b: readonly string[]) => a.length 
 
 /** The machine's login that is at its usage limit, and what that means here. */
 export function limitNote(machine: MachineLogin, logins: readonly PoolLogin[]): string | null {
-  const limited = loginsInUse(machine, logins).find((login) => login?.state === 'cooling_down')
+  const limited = loginsInUse(machine, logins).find(({ login }) => login?.state === 'cooling_down')?.login
   if (!limited) return null
   const what = `At its usage limit${until(limited.recovers_at)}.`
   if (!machine.locked) return what

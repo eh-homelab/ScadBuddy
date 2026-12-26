@@ -432,6 +432,24 @@ it('opens the terminal of a session outside tmux from its Terminal tab, and show
   expect(within(host).queryByRole('button', { name: /^Open terminal/ })).not.toBeInTheDocument()
 })
 
+it.each([
+  ['not-ended', `Not opened: it had not closed after 15 seconds. If it closes later, run on the machine: claude --resume ${FLEET_SESSION_ID}`],
+  ['end-refused', 'Not opened: the machine did not let fleetd close it, so it was left as it is'],
+])('says on the Terminal tab why fleetd did not open the session here: %s (#11502)', async (reason, text) => {
+  setFleetTmux({ spawn: true, send: true })
+  notInTmux()
+  hostSays({ kind: 'bg', entrypoint: 'cli', status: 'idle' })
+  const { user } = open()
+  await user.click(await screen.findByRole('tab', { name: 'Terminal' }))
+  const host = await screen.findByRole('region', { name: 'Terminal on newoldboy' })
+  await user.click(await within(host).findByRole('button', { name: /^Open terminal of session / }))
+  await within(host).findByText('Opening it in tmux: waiting for fleetd')
+  ranTmuxCommand(tmuxCommands()[0]!.id, 'failed', reason)
+  expect(await within(host).findByText(text, {}, { timeout: 5_000 })).toBeInTheDocument()
+  // It can be tried again.
+  expect(within(host).getByRole('button', { name: /^Open terminal of session / })).toBeEnabled()
+})
+
 it('restarts an ended session from its Terminal tab, and shows its pane once fleetd has it (#11598)', async () => {
   setFleetTmux({ spawn: true, send: true })
   notInTmux()
