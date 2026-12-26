@@ -4,13 +4,14 @@ path fetches, as an output's are read from its own."""
 from __future__ import annotations
 
 import asyncio
+import errno
 import hashlib
 import io
 import os
 import subprocess
 import sys
 import time
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Hashable, Iterator
 from pathlib import Path
 
 import httpx
@@ -388,6 +389,68 @@ async def test_a_refusal_after_the_wait_is_there_for_the_next_call(
         while library_view._MAKING:
             await asyncio.sleep(0.01)
         assert children.started == started
+
+
+@respx.mock
+@pytest.mark.parametrize("stopped", [False, True], ids=["the volume is full", "the child stops"])
+async def test_a_failure_that_is_not_the_files_own_answers_one_call(
+    bambuddy: BambuddyClient,
+    tmp_path: Path,
+    children: ViewChildren,
+    monkeypatch: pytest.MonkeyPatch,
+    stopped: bool,
+) -> None:
+    """#11702: the poll after the pending answer learns of it, and the next one reads the
+    file, which may go well then."""
+    library_file(7, two_colour_3mf(tmp_path))
+    cache = tmp_path / "cache"
+    store = library_view._store
+
+    def full(path: Path, data: bytes, keep: int) -> None:
+        if path.parent.name == library_view.CACHE_DIRNAME:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        store(path, data, keep)
+
+    with monkeypatch.context() as patched:
+        if stopped:
+            patched.setattr(children, "_wall", 0.0)
+        else:
+            patched.setattr(library_view, "_store", full)
+        assert await library_geometry(bambuddy, cache, 7, wait=0.01) is None
+        while library_view._MAKING:
+            await asyncio.sleep(0.01)
+    with pytest.raises(NotViewableError if stopped else OSError):
+        await library_geometry(bambuddy, cache, 7, wait=60)
+    assert children.started == 1
+    assert await library_geometry(bambuddy, cache, 7, wait=60) is not None
+    assert children.started == 2
+
+
+@respx.mock
+async def test_a_held_refusal_keeps_no_callers_frames(
+    bambuddy: BambuddyClient,
+    tmp_path: Path,
+    children: ViewChildren,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#11702: an exception holds the frames it was raised through, and so their requests."""
+    held: dict[Hashable, tuple[float, BaseException]] = {}
+    monkeypatch.setattr(library_view, "_REFUSED", held)
+    library_file(7, two_colour_3mf(tmp_path))
+    cache = tmp_path / "cache"
+    waits = asyncio.create_task(library_geometry(bambuddy, cache, 7, 4, wait=60))
+    while not children.started:
+        await asyncio.sleep(0.01)
+    assert await library_geometry(bambuddy, cache, 7, 4, wait=0.01) is None
+    with pytest.raises(NoSuchPlateError):
+        await waits
+    for _ in range(2):
+        with pytest.raises(NoSuchPlateError, match="no plate 4; the 3MF has 1") as raised:
+            await library_geometry(bambuddy, cache, 7, 4)
+        assert (raised.value.plate, raised.value.plates) == (4, 1)
+        [(_until, error)] = held.values()
+        assert error.__traceback__ is None and error.__context__ is None
+    assert children.started == 1
 
 
 @respx.mock

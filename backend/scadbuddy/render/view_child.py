@@ -74,9 +74,9 @@ CHILD_WALL_S = 600.0
 THREAD_VIEW_BYTES = 1024 * 1024
 
 
-class ViewStoppedError(RuntimeError):
+class ViewStoppedError(UnreadableObjectsError):
     """The child ended without an answer: it passed its processor or clock time, or the
-    kernel stopped it."""
+    kernel stopped it. The file is refused, though a later read of it may do better."""
 
     def __init__(self) -> None:
         super().__init__("reading it took more time or memory than this server gives one file")
@@ -321,17 +321,3 @@ def in_child(source: bytes | BinaryIO) -> ViewChildren | None:
     except (OSError, ValueError):
         return None
     return _CHILDREN if size > THREAD_VIEW_BYTES else None
-
-
-def view_blocking(
-    kind: Kind, source: bytes, plate: int, budget: ReadBudget | None
-) -> bytes | GeometryAnalysis:
-    """The view of ``source``, made where this process makes one of its size. Blocking;
-    a child that ended without an answer is the file's `UnreadableObjectsError`."""
-    children = in_child(source)
-    if children is None:
-        return view_of(kind, source, plate, budget)
-    try:
-        return children.submit(kind, source, plate, budget).result()
-    except ViewStoppedError as error:
-        raise UnreadableObjectsError(str(error)) from None
