@@ -244,32 +244,31 @@ jobs:
         with:
           fetch-depth: 1
 
-      # actionlint catches the two mistakes this repo's workflows are most
-      # exposed to: shell-injection via `${{ }}` interpolated straight into a
-      # `run:` block, and expressions that reference a job/step/output that does
-      # not exist (which GitHub itself accepts silently and evaluates to "").
-      # raven-actions/actionlint, not `rhysd/actionlint` — the upstream repo
-      # ships no action.yml, so `uses: rhysd/actionlint@...` fails to resolve.
+      # The linters and their versions come from WonderForgeLabs/ci-kit; the rules for
+      # Dockerfiles are in .hadolint.yaml. actionlint catches the two mistakes this
+      # repo's workflows are most exposed to: shell injection via `${{ }}` in a `run:`
+      # block, and an expression that names a job, step or output that does not exist
+      # (GitHub evaluates it to "").
       #
-      # The one -ignore is for a stale entry in actionlint's BUNDLED
-      # action-metadata database, not a real problem: it still lists
-      # create-github-app-token's `app-id` as required and does not know
-      # `client-id`. Upstream is the other way round — `client-id` is current
-      # and `app-id` carries a deprecationMessage (verified against the action's
-      # own action.yml). The pattern is the action name rather than the two
-      # message texts because an -ignore regex containing quotes has to survive
-      # a shell round-trip through this action's `flags` input.
+      # Every script is linted at the default severity. Inside `run:` blocks two rules
+      # are off. SC2337 (`cmd | grep -q` under pipefail): the commands there print a few
+      # lines, which fit in the pipe, so grep cannot close it early. SC2209: it takes
+      # `outcome=timeout` for a command.
       #
-      # There is no .github/actionlint.yaml. It existed only to declare the
-      # self-hosted ARC pool labels (a typo'd pool name queues forever with no
-      # error, and actionlint was the only thing that caught it); every job now
-      # runs on ubuntu-latest, so there is no custom label left to declare.
-      # Bring it back with the file if a job ever moves back onto a pool.
-      - name: actionlint
-        uses: raven-actions/actionlint@b2c081142d48083ced1b35912160cab58b91b816 # v2.3.0
+      # There is no .github/actionlint.yaml: every job runs on ubuntu-latest, so there is
+      # no runner label to declare. Bring it back if a job moves onto a pool.
+      - name: Lint workflows, shell scripts and Dockerfiles
+        uses: WonderForgeLabs/ci-kit/lint@6e24f91d7f575ec1c0d5631b68bc82a377cd58fe # v2.7.0
         with:
-          fail-on-error: true
-          flags: -ignore create-github-app-token
+          linters: actionlint shellcheck hadolint
+          paths: |
+            !vendor/**
+            !**/vendor/**
+          config: |
+            actionlint:
+              args: -ignore SC2337 -ignore SC2209
+            hadolint:
+              args: --failure-threshold=warning
 
       # `.github/scripts/fonts-probe.sh` decides whether the image job's
       # install-on-demand e2e test runs at all, and a wrong verdict there is
@@ -278,37 +277,6 @@ jobs:
       # belongs in this job rather than behind the image build.
       - name: fonts-probe unit tests
         run: .github/scripts/fonts-probe.test.sh
-
-      # The config lives in .hadolint.yaml so the same rules apply to a local
-      # `hadolint Dockerfile` as to this job. `recursive` lints every file
-      # named `Dockerfile` (the action's `**/Dockerfile` glob): the root one and
-      # each Go CLI's, tools/go/<m>/Dockerfile (#2686). It has no exclude, and a vendored
-      # Go module can bring a Dockerfile of its own (gooey's, #11784) that nothing here
-      # builds, so those are out of the tree while it runs.
-      - name: Set the vendored Dockerfiles aside
-        run: find vendor -name Dockerfile -delete
-
-      - name: hadolint
-        uses: hadolint/hadolint-action@06be81baf89a55ffd0e24b8f04a4185738dd3387 # v3.5.0
-        with:
-          dockerfile: Dockerfile
-          recursive: true
-          config: .hadolint.yaml
-          failure-threshold: warning
-
-      - name: Put the vendored Dockerfiles back
-        run: git restore vendor
-
-      # The merge gate's fail-closed check (#123) is a shell script, so it gets
-      # shell linting and its own tests. They are pure functions over a comments
-      # payload — no network, no `gh` — so they run here in a couple of seconds
-      # rather than needing a live PR to exercise.
-      #
-      # The templates' verify.sh scripts too (#229): they are what the `models`
-      # job runs, and a word-splitting bug in one is a check that silently
-      # asserts something other than what it says.
-      - name: shellcheck the CI scripts, the template verify scripts and the hot-path stack
-        run: shellcheck .github/scripts/*.sh .github/issue-intake/*.sh scripts/*.sh models/*/verify.sh e2e-stack/*.sh
 
       - name: Test the template selector
         run: .github/scripts/select-models.test.sh
@@ -533,7 +501,7 @@ jobs:
   # took about 1 minute each there, so this job now takes about 5.
   # ── Markdown lint ───────────────────────────────────────────────────────────
   #
-  # markdownlint-cli2 over docs/**/*.md and each CLAUDE.md and AGENTS.md outside
+  # ci-kit's markdownlint over docs/**/*.md and each CLAUDE.md and AGENTS.md outside
   # vendor/, with `.markdownlint-cli2.jsonc` (the style rules are off; it checks
   # structure). Runs on every change: on a docs-only change (`docs_only`) it is the
   # only check that runs.
@@ -545,11 +513,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+      - uses: WonderForgeLabs/ci-kit/lint@6e24f91d7f575ec1c0d5631b68bc82a377cd58fe # v2.7.0
         with:
-          node-version: "24"
-      - name: markdownlint-cli2
-        run: npx --yes markdownlint-cli2@0.20.0
+          linters: markdownlint
+          paths: |
+            docs/**/*.md
+            **/CLAUDE.md
+            **/AGENTS.md
+            !**/vendor/**
 
   frontend:
     name: Frontend lint, typecheck, build
