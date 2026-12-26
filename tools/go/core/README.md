@@ -1389,7 +1389,8 @@ and of a tool's result, 8 KiB together. Texts are redacted (`internal/credshape`
 `fleet_transcript_text_chunks` records what is indexed; a chunk that could not be read is tried again
 after an hour. A row's `version` is how its texts were read (`searchTextVersion`): a run looks through the texts of an
 older version first (`renew`) and reads again those that can hold a part of a credential, whose snippet is
-`[redacted]` until then. Both tables are derived: delete their rows and the index is built again. A deleted or
+`[redacted]` until then: a text with `[redacted]` or a cut (a long tool result) too. A search misses such a text from
+`renew` until the index reads its chunk again, so matches can go missing for a while after a new version. Both tables are derived: delete their rows and the index is built again. A deleted or
 rewritten transcript is found no more at once, and the next run deletes its texts. So does
 the run after a sweep that deleted some of a session's blobs and stopped (`deleteSession`): a chunk whose blob
 is gone is neither indexed nor waited for. On 151 MB of
