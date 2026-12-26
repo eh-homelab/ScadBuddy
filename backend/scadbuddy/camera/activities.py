@@ -29,6 +29,7 @@ import hashlib
 import logging
 import re
 import time
+from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final, TypeVar
 
@@ -88,6 +89,12 @@ EXPORTS_AT_ONCE: Final = 2
 #: How often an export that waits for its turn heartbeats.
 WAIT_BEAT_S: Final = 10.0
 _UUID: Final = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+#: How long a timelapse's make may show no progress before its heartbeats stop, and core starts
+#: it on another recorder: longer than one call of the bucket with the client's own retries.
+STALL_S: Final = 15 * 60.0
+#: Part of the name of a make's kept progress (`_KeptProgress`): a change of what `timelapse.py`
+#: keeps, or of how it chooses a frame, takes a new number.
+PROGRESS_VERSION: Final = 1
 #: A printer's folder of segments, relative to the prefix.
 PRINTER_DIR: Final = re.compile(rf"camera/{_UUID}/")
 #: A segment's name in its printer's folder, without `.mp4`.
@@ -333,12 +340,13 @@ class CameraActivities:
         target = export_key(
             settings.camera_s3_prefix, ask.recording_id, ask.timelapse_id, TIMELAPSE_DIR
         )
-        client = await self.client()
-        made = await _made(client, bucket, target)
-        built = False
-        if made is None:
-            made = await self._make_timelapse(client, target, folder, ask)
-            built = True
+        async with _beating() as beat:
+            client = await self.client()
+            made = await _made(client, bucket, target)
+            built = False
+            if made is None:
+                made = await self._make_timelapse(client, target, folder, ask, beat)
+                built = True
         url, expires_at = await self._signed_get(target, ask.filename, ask.expires_s)
         answer = {"url": url, "expires_at": expires_at, "built": built, **made}
         return {"v": 1, "sealed": seal_response(key, nonce, answer, purpose=TIMELAPSE)}
@@ -382,7 +390,12 @@ class CameraActivities:
         return {"v": 1, "sealed": seal_response(key, nonce, answer, purpose=STILL)}
 
     async def _make_timelapse(
-        self, client: S3Client, target: str, folder: str, ask: TimelapseInput
+        self,
+        client: S3Client,
+        target: str,
+        folder: str,
+        ask: TimelapseInput,
+        beat: Callable[[], None],
     ) -> dict[str, Any]:
         settings = self._settings
         bucket = settings.camera_s3_bucket
@@ -401,6 +414,9 @@ class CameraActivities:
         )
         upload_id = upload["UploadId"]
         parts = _Parts(client, bucket, working, upload_id)
+        progress = _KeptProgress(
+            client, bucket, f"{target.removesuffix('.mp4')}.progress-{PROGRESS_VERSION}/"
+        )
         try:
             try:
                 picks = await build_timelapse(
@@ -411,7 +427,8 @@ class CameraActivities:
                     ffmpeg=self._ffmpeg,
                     fps=ask.fps,
                     sink=parts.add,
-                    beat=activity.heartbeat,
+                    beat=beat,
+                    progress=progress,
                 )
                 await parts.complete()
             except ExportFailedError as failure:
@@ -438,6 +455,7 @@ class CameraActivities:
         finally:
             with contextlib.suppress(Exception):
                 await client.delete_object(Bucket=bucket, Key=working)
+        await progress.clear()
         return made
 
     async def _build(self, client: S3Client, target: str, ask: ExportInput) -> tuple[int, bool]:
@@ -459,6 +477,72 @@ class CameraActivities:
         except ExportFailedError as failure:
             raise ApplicationError(str(failure), type="export_failed") from None
         return size, True
+
+
+@contextlib.asynccontextmanager
+async def _beating() -> AsyncIterator[Callable[[], None]]:
+    """Heartbeat the activity every `WAIT_BEAT_S`, until its work has shown no progress for
+    `STALL_S`; the work calls the function this gives as it goes on."""
+    moved = time.monotonic()
+
+    def beat() -> None:
+        nonlocal moved
+        moved = time.monotonic()
+
+    async def keep() -> None:
+        while time.monotonic() - moved < STALL_S:
+            activity.heartbeat()
+            await asyncio.sleep(WAIT_BEAT_S)
+
+    beats = asyncio.create_task(keep())
+    try:
+        yield beat
+    finally:
+        beats.cancel()
+
+
+class _KeptProgress:
+    """A make's `timelapse.Progress`, as objects of the bucket under ``folder``. `sweep_exports`
+    deletes what a make that never ended leaves."""
+
+    def __init__(self, client: S3Client, bucket: str, folder: str) -> None:
+        self._client, self._bucket, self._folder = client, bucket, folder
+
+    async def load(self, name: str) -> bytes | None:
+        try:
+            got = await self._client.get_object(Bucket=self._bucket, Key=self._folder + name)
+            async with got["Body"] as body:
+                return await body.read()
+        except Exception as error:
+            if not _is_missing(error):
+                logger.warning("a timelapse's progress was not read: %s", type(error).__name__)
+            return None
+
+    async def save(self, name: str, body: bytes) -> None:
+        try:
+            await self._client.put_object(Bucket=self._bucket, Key=self._folder + name, Body=body)
+        except Exception as error:
+            logger.warning("a timelapse's progress was not kept: %s", type(error).__name__)
+
+    async def clear(self) -> None:
+        try:
+            listed = await self._client.list_objects_v2(Bucket=self._bucket, Prefix=self._folder)
+            if keys := [o["Key"] for o in listed.get("Contents", [])]:
+                await self._client.delete_objects(
+                    Bucket=self._bucket,
+                    Delete={"Objects": [{"Key": key} for key in keys], "Quiet": True},
+                )
+        except Exception as error:
+            logger.warning("a timelapse's progress was not deleted: %s", type(error).__name__)
+
+
+def _is_missing(error: Exception) -> bool:
+    response = getattr(error, "response", None)
+    return isinstance(response, dict) and str(response.get("Error", {}).get("Code")) in (
+        "404",
+        "NoSuchKey",
+        "NotFound",
+    )
 
 
 class _Parts:
@@ -523,12 +607,7 @@ async def _made(client: S3Client, bucket: str, key: str) -> dict[str, Any] | Non
     try:
         head = await client.head_object(Bucket=bucket, Key=key)
     except Exception as error:
-        response = getattr(error, "response", None)
-        if isinstance(response, dict) and str(response.get("Error", {}).get("Code")) in (
-            "404",
-            "NoSuchKey",
-            "NotFound",
-        ):
+        if _is_missing(error):
             return None
         raise
     meta = head.get("Metadata", {})

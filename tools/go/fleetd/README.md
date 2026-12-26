@@ -320,7 +320,18 @@ Paths are relative to the session, as core keeps them (core's README, "A session
 | `subagents/agent-<id>.jsonl` | `<config dir>/projects/<slug>/<session>/subagents/agent-<id>.jsonl` (not the `.meta.json` beside it) |
 | `uploads/…` | `<config dir>/uploads/<session>/`, with each file's media type by its extension |
 | `paste-cache/<hash>.txt` | `<config dir>/paste-cache/<hash>.txt` when `<config dir>/history.jsonl` names it for the session (an entry's `sessionId` and the `contentHash` of each value in its `pastedContents`); a transcript names no paste, so a paste no history entry names is not uploaded. A paste several sessions used goes up once: under the one of them core already holds it under, else under the first of them the history names that fleetd has a row of |
-| `scratchpad/…`, `tasks/…` | `<tmp root>/<project slug>/<session>/scratchpad/` and `tasks/` |
+| `scratchpad/…`, `tasks/…` | `<tmp root>/<project slug>/<session>/scratchpad/` and `tasks/`, for each project the session ran in |
+| `images/…` | the pictures a person pasted: `images/` in those dirs, and `<config dir>/image-cache/<session>/` of an older Claude Code |
+| `tool-results/…` | `<config dir>/projects/<slug>/<session>/tool-results/`: tool outputs too large for the transcript, which only points to them |
+| `mcp-tasks/…` | `<config dir>/projects/<slug>/<session>/mcp-tasks/` |
+| `remote-control/…` | `<config dir>/projects/<slug>/<session>/remote-control/`, and the log a `claude remote-control` server may keep of the session, `<config dir>/child-logs/bridge-transcript-cse_….jsonl`, by the `session_id` its lines name. Both once the session ended: they are sent whole at each change |
+| `set-aside/…` | `<config dir>/projects/<slug>/<session>.orphaned-….jsonl` and `<session>.jsonl.superseded-…`, earlier transcripts that Claude Code set aside |
+| `plans/<name>.md`, `plans/<name>-agent-….md` | `<config dir>/plans/`, by the last `slug` read from the transcript's entries |
+| `task-lists/<list>/…` | `<config dir>/tasks/<session>/` and `tasks/session-<its first 8 characters>/`. A list with a name of its own is no session's, and is not uploaded |
+| `memory/…` | `<config dir>/projects/<slug>/memory/`, the project's auto memory. It goes with the project's session whose transcript changed last, so each session keeps the memory as it was when a newer one took over |
+
+The rows from `images/…` on are in `internal/discover/beside.go` (#11880). A core that does not know them refuses them with 422, so
+it is deployed first.
 
 It never uploads `<config dir>/file-history/`, or a dir named `node_modules` in a walked dir, at
 any depth: installed packages are not the session's own files. In `scratchpad/` and `tasks/` it also leaves out
@@ -342,7 +353,7 @@ what can be had again (#11595, `internal/discover/checkout.go`), and counts none
 What was uploaded before stays in core. fleetd and `git` read the checkout's git dir for this (`HEAD`, `index`, refs and
 objects), which for a worktree is the one its `.git` file names, outside the walked dir. Apart from that, in the walked dirs it follows no symlink and
 reads nothing outside the dir, at most 8 levels deep. A walked dir (`uploads/<session>`,
-`scratchpad`, `tasks`) and each dir above it under `<config dir>/uploads/` or the tmp root
+`scratchpad`, `tasks`, `tool-results` and the others) and each dir above it under `<config dir>/uploads/` or the tmp root
 (`uploads/` itself, `<project slug>`, `<session>`) must be a dir and not a symlink, or it
 is not walked. It reads the tmp root only when the tmp root is a dir (not a symlink) owned
 by fleetd's user and of mode `0700`, as Claude Code makes it. Otherwise it logs that once and

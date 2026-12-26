@@ -636,6 +636,14 @@ public class TaskFormTests
 	}
 
 	[Fact]
+	public void AnUnknownCodeIsASpoolsOnlyInAFieldThatTakesSpools()
+	{
+		// #11448 — a hit list opens the pick step in any scan field.
+		Assert.Equal("No spool has that code. Check the label and type it again.", TaskForm.UnknownCode(JsonNode.Parse("""{"kinds":["spool"]}""")!.AsObject()));
+		Assert.Equal("Nothing has that code. Check the label and type it again.", TaskForm.UnknownCode(JsonNode.Parse("""{"kinds":["location"]}""")!.AsObject()));
+	}
+
+	[Fact]
 	public void ARefusedCodeDoesNotHoldAnotherFieldsRead()
 	{
 		// As the web's autoSends (#8940): a looked-up, refused code answers nothing and holds nothing.

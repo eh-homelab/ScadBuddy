@@ -61,6 +61,10 @@ const (
 	// of them are read from the store at once.
 	searchIndexBatch = 32
 	searchIndexReads = 4
+	// searchKeptWAL is the most WAL a replication slot may keep while a run works through the backlog.
+	// Postgres keeps it on the data volume until the standby has it, so a backlog the standby cannot
+	// follow fills that volume (#11894).
+	searchKeptWAL = 512 << 20
 	// searchRetryAfter is how long a chunk that could not be read waits.
 	searchRetryAfter = time.Hour
 
@@ -72,13 +76,19 @@ const (
 	wordMax = 64
 
 	searchTableMigration = "20261225T2055Z_fleet_transcript_text_version"
-	// searchTextVersion is raised when TextsOf changes what a text holds: a run deletes the texts of an
-	// older version and reads their chunks again.
+	// searchTextVersion is how TextsOf reads a chunk. 1 finds a credential that a character that does not
+	// show splits (#11811); renew looks for one in the texts of version 0.
 	searchTextVersion = 1
-	queryMax          = 200
-	termsMax          = 10
-	matchesDefault    = 20
-	matchesMax        = 100
+	// renewBudget is how long one run renews, and renewBatch how many chunks one transaction looks through:
+	// the redaction reads about half a megabyte a second (measured 2026-12-26 on a text of 1.8 kB).
+	renewBudget = 30 * time.Second
+	renewBatch  = 16
+	// cutMark stands where ends cut a text.
+	cutMark        = "\n[…]\n"
+	queryMax       = 200
+	termsMax       = 10
+	matchesDefault = 20
+	matchesMax     = 100
 	// snippetMax is about how many bytes of a text a match answers.
 	snippetMax = 400
 	// commonWords is how many texts may hold a search's words before it reads them by time.
@@ -193,7 +203,7 @@ func ends(text string, max int) string {
 	for tail < len(text) && !utf8.RuneStart(text[tail]) {
 		tail++
 	}
-	return text[:head] + "\n[…]\n" + text[tail:]
+	return text[:head] + cutMark + text[tail:]
 }
 
 var wordPattern = regexp.MustCompile(`[a-z0-9]+`)
@@ -237,6 +247,9 @@ type SearchIndex struct {
 	Heartbeat func(context.Context, ...any)
 	// BeatEvery is the time between those calls; 0 is searchIndexBeat.
 	BeatEvery time.Duration
+	// KeptWAL is the most bytes of WAL a replication slot may keep for a run to go on after its first
+	// batch; 0 is searchKeptWAL.
+	KeptWAL int64
 }
 
 // Indexed is what one run did. More says that chunks wait for the next run.
@@ -270,8 +283,8 @@ type indexedText struct {
 }
 
 // Run drops the texts of files and generations that are gone, and of files with an indexed chunk whose
-// blob is gone or that an older searchTextVersion read, then indexes the chunks that wait, the newest first, until none is left or the budget
-// ends.
+// blob is gone, renews what an older searchTextVersion read, then indexes the chunks that wait, the newest first, until none is left, the budget
+// ends, or a standby is behind (standbyBehind) after the first batch: a new line is still found then.
 func (s *SearchIndex) Run(ctx context.Context) (Indexed, error) {
 	var out Indexed
 	ready, err := searchTableReady(ctx, s.Pool)
@@ -291,11 +304,14 @@ func (s *SearchIndex) Run(ctx context.Context) (Indexed, error) {
 	if _, err := s.Pool.Exec(ctx, `WITH lost AS (SELECT DISTINCT c.file_id, c.generation
 			FROM fleet_transcript_text_chunks i JOIN fleet_session_file_chunks c
 				ON c.file_id = i.file_id AND c.generation = i.generation AND c.byte_offset = i.byte_offset
-			WHERE i.version < $1 OR NOT `+blobThere+`),
+			WHERE NOT `+blobThere+`),
 		read AS (DELETE FROM fleet_transcript_text_chunks i USING lost
 			WHERE i.file_id = lost.file_id AND i.generation = lost.generation)
 		DELETE FROM fleet_transcript_texts t USING lost
-		WHERE t.file_id = lost.file_id AND t.generation = lost.generation`, searchTextVersion); err != nil {
+		WHERE t.file_id = lost.file_id AND t.generation = lost.generation`); err != nil {
+		return out, err
+	}
+	if err := s.renew(ctx); err != nil {
 		return out, err
 	}
 	budget := s.Budget
@@ -310,6 +326,16 @@ func (s *SearchIndex) Run(ctx context.Context) (Indexed, error) {
 		if !time.Now().Before(end) {
 			out.More = true
 			return out, nil
+		}
+		if out.Chunks+out.Failed > 0 {
+			behind, err := s.standbyBehind(ctx)
+			if err != nil {
+				return out, err
+			}
+			if behind {
+				out.More = true
+				return out, nil
+			}
 		}
 		turns := make(chan struct{}, searchIndexReads)
 		var reads sync.WaitGroup
@@ -345,6 +371,96 @@ func (s *SearchIndex) Run(ctx context.Context) (Indexed, error) {
 			return out, nil
 		}
 	}
+}
+
+// renew looks through the chunks that an older searchTextVersion read, for renewBudget or until a standby is
+// behind. A chunk with a text that can hold a credential that version missed (maySplit) loses its texts and
+// waits for the index again; the others stay as they are.
+func (s *SearchIndex) renew(ctx context.Context) error {
+	for end := time.Now().Add(renewBudget); time.Now().Before(end); {
+		var file, generation int64
+		var offsets []int64
+		err := s.Pool.QueryRow(ctx, `WITH one AS (SELECT file_id, generation FROM fleet_transcript_text_chunks
+				WHERE version < $1 AND indexed_at IS NOT NULL LIMIT 1)
+			SELECT file_id, generation, array_agg(byte_offset ORDER BY byte_offset) FROM (
+				SELECT i.file_id, i.generation, i.byte_offset FROM fleet_transcript_text_chunks i JOIN one USING (file_id, generation)
+				WHERE i.version < $1 AND i.indexed_at IS NOT NULL ORDER BY i.byte_offset LIMIT $2) i
+			GROUP BY file_id, generation`, searchTextVersion, renewBatch).Scan(&file, &generation, &offsets)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if behind, err := s.standbyBehind(ctx); err != nil || behind {
+			return err
+		}
+		if err := s.renewChunks(ctx, file, generation, offsets); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// renewChunks is renew of chunks of one file, whose offsets ascend. A text's line_end is after its chunk's
+// offset and at most the next one's.
+func (s *SearchIndex) renewChunks(ctx context.Context, file, generation int64, offsets []int64) error {
+	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		ends, err := queryAll(ctx, tx, pgx.RowTo[int64], `SELECT COALESCE((SELECT min(c.byte_offset) FROM fleet_session_file_chunks c
+				WHERE c.file_id = $1 AND c.generation = $2 AND c.byte_offset > o), 9223372036854775807)
+			FROM unnest($3::bigint[]) WITH ORDINALITY u (o, n) ORDER BY n`, file, generation, offsets)
+		if err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, `SELECT line_end, body FROM fleet_transcript_texts
+			WHERE file_id = $1 AND generation = $2 AND line_end > $3 AND line_end <= $4`, file, generation, offsets[0], ends[len(ends)-1])
+		if err != nil {
+			return err
+		}
+		again := map[int]bool{}
+		var at int64
+		var body string
+		if _, err := pgx.ForEachRow(rows, []any{&at, &body}, func() error {
+			// The last chunk that starts before the line's end.
+			i, _ := slices.BinarySearch(offsets, at)
+			if i--; at <= ends[i] && !again[i] && maySplit(body) {
+				again[i] = true
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		for i := range again {
+			if _, err := tx.Exec(ctx, `WITH chunk AS (DELETE FROM fleet_transcript_text_chunks
+					WHERE file_id = $1 AND generation = $2 AND byte_offset = $3)
+				DELETE FROM fleet_transcript_texts WHERE file_id = $1 AND generation = $2 AND line_end > $3 AND line_end <= $4`,
+				file, generation, offsets[i], ends[i]); err != nil {
+				return err
+			}
+		}
+		_, err = tx.Exec(ctx, `UPDATE fleet_transcript_text_chunks SET version = $4
+			WHERE file_id = $1 AND generation = $2 AND byte_offset = ANY($3)`, file, generation, offsets, searchTextVersion)
+		return err
+	})
+}
+
+// maySplit is whether a text of version 0, which kept the characters that do not show, holds a credential
+// that one splits, or can hold a part of one because it was cut.
+func maySplit(body string) bool {
+	text, breaks := plain(body)
+	return len(breaks) > 0 && (strings.Contains(body, cutMark) || credshape.RedactBroken(text, breaks) != text)
+}
+
+// standbyBehind says whether a replication slot keeps more than KeptWAL.
+func (s *SearchIndex) standbyBehind(ctx context.Context) (bool, error) {
+	most := s.KeptWAL
+	if most == 0 {
+		most = searchKeptWAL
+	}
+	var behind bool
+	err := s.Pool.QueryRow(ctx, `SELECT COALESCE(max(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)), 0) > $1
+		FROM pg_replication_slots`, most).Scan(&behind)
+	return behind, err
 }
 
 // beating calls Heartbeat every BeatEvery until the function it answers is called: one statement on a

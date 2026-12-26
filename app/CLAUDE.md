@@ -83,7 +83,15 @@ that takes spools and one that does not:
 The hit list (#9505) has no unit test of its drawing either. In a field that takes spools, take a
 photo of a box's EAN whose spool type has that GTIN and two spools: both show, with "type GTIN"
 and the number in bold. Tap one: the field fills with its code. In airplane mode a tap says that
-the code was not looked up, keeps it in the entry, and sends nothing.
+the code was not looked up, keeps it in the entry, and sends nothing. The list is the pick
+step too (#11448). On a task with a second, optional scan field, read the EAN again and:
+
+1. Type another spool's code under the list and do not press Enter. The list goes, and the step
+   says to press Enter. Read a matching code in the other field, then press Send: nothing sends
+   either time, and Send says "Press Enter to look this code up first."
+2. Press Enter. The field shows the spool's name with its code.
+3. Read the EAN again, tap a hit, and change the code in the entry before the lookup ends (a slow
+   network helps). The step shows with your code in the entry, and Enter looks that code up.
 
 `DeviceMethods.NfcWrite` takes each tap's backup and consent step through `WriteBackup.Tap`
 (`DeviceProtocolTests` `AWriteBacksUpTheTagAskedAboutOnceWhateverTheTaps`). The call screen

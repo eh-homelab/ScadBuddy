@@ -632,6 +632,7 @@ func (a *TimelapseActivities) Make(ctx context.Context, ask MakeAsk) (MadeTimela
 			return run(ctx, id, map[string]any{"v": 1, "sealed": sealed}, &envelope)
 		}); err != nil {
 			if noRecorderFree(err) {
+				slog.InfoContext(ctx, "no recorder is free for the timelapse; asking again", "recording", ask.RecordingID)
 				continue
 			}
 			why, isRefusal := recorderRefusal(err)

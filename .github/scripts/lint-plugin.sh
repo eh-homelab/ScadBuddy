@@ -98,7 +98,7 @@ path_re='[A-Za-z0-9_.-]*[A-Za-z0-9_-]\.(md|py|ts|tsx|js|json|sh|scad|ya?ml|toml)
 check_citation() {
   local file="$1"
   if grep -Eq "$url_re" "$file"; then return; fi
-  if grep -E "$path_re" "$file" | grep -Eiq '§|section'; then return; fi
+  if grep -Eiq '§|section' < <(grep -E "$path_re" "$file"); then return; fi
   err "$(rel "$file")" "cites no source (add a URL, or a repository path with its § or section)"
 }
 

@@ -115,8 +115,8 @@ func uploadKindsOf(caller string) map[string]int64 {
 }
 
 // The fleet's kinds (#8612): a chunk of a Claude Code session's transcript, and a whole file
-// beside it (a pasted upload, a paste, a scratchpad or task output), which fleetd uploads in
-// plain text. Only the fleet-rotator routes take them (internal/fleet), never area blobs, and
+// beside it (a pasted upload, a paste, a scratchpad, task or tool output, a plan and more;
+// `internal/fleet` `filePath`), which fleetd uploads in plain text. Only the fleet-rotator routes take them (internal/fleet), never area blobs, and
 // they are stored at readable keys (CommitNamed), not content keys. A commit streams the
 // object through a spooled file (placeNamed), as CommitUpload does.
 const (

@@ -340,9 +340,10 @@ func TestASessionFileIsOneObjectWithItsType(t *testing.T) {
 	expect(t, content.header.Get("Content-Type"), "image/png")
 	// What Claude Code keeps beside a session (#11879).
 	for _, dir := range []string{"tool-results", "images", "plans", "task-lists", "mcp-tasks", "set-aside", "memory", "remote-control"} {
-		path := dir + "/toolu_01.txt"
-		expect(t, f.upload(path, 0, 0, []byte(dir), "text/plain").status, 200)
-		expect(t, f.read("content", "?path="+path, cookie(f.cookie)).raw, dir)
+		for _, path := range []string{dir + "/toolu_01.txt", dir + "/topics/go.md"} {
+			expect(t, f.upload(path, 0, 0, []byte(path), "text/plain").status, 200)
+			expect(t, f.read("content", "?path="+path, cookie(f.cookie)).raw, path)
+		}
 	}
 	for _, bad := range []string{"uploads/../x", "file-history/x", "scratchpad/a\x01b", "/etc/passwd", "memory", "plans/", "images/../x", "xplans/a"} {
 		expect(t, f.upload(bad, 0, 0, png, "image/png").status, 422)
@@ -592,6 +593,39 @@ func TestAPersonListsTheEndedSessionsOfTheirMachines(t *testing.T) {
 	// A session that runs again leaves the list.
 	expect(t, f.rotator("PUT", onMachine+newer, sessionBody("pid", 7)).status, 200)
 	expect(t, strings.Join(list("", f.cookie), " "), older)
+}
+
+// #11416: a session that ended on two of the person's machines is two rows, each with its own
+// archive mark, as endedSession says.
+func TestASessionEndedOnTwoMachinesIsTwoRows(t *testing.T) {
+	f := newFilesAPI(t)
+	other := "6" + machineID[1:]
+	expect(t, f.rotator("PUT", "/machines/"+other, machineBody()).status, 200)
+	for _, machine := range []string{machineID, other} {
+		expect(t, f.rotator("PUT", "/machines/"+machine+"/sessions/"+f.session, sessionBody()).status, 200)
+		expect(t, f.rotator("PUT", "/machines/"+machine+"/sessions/"+f.session, endedBody).status, 200)
+	}
+	expect(t, f.do("PUT", filesBase+"/machines/"+other+"/sessions/"+f.session+"/archived", `{"archived": true}`, cookie(f.cookie)).status, 200)
+
+	// A search reads both lists (#11597).
+	rows := f.do("GET", filesBase+"/ended-sessions?q="+f.session, "", cookie(f.cookie)).body["sessions"].([]any)
+	expect(t, len(rows), 2)
+	archived := map[any]bool{}
+	for _, row := range rows {
+		one := row.(map[string]any)
+		expect(t, one["session_id"], f.session)
+		archived[one["machine_id"]] = one["archived_at"] != nil
+	}
+	expect(t, len(archived), 2)
+	expect(t, archived[machineID], false)
+	expect(t, archived[other], true)
+
+	// So each list holds the row of its machine only.
+	for query, machine := range map[string]string{"": machineID, "?archived=true": other} {
+		rows := f.do("GET", filesBase+"/ended-sessions"+query, "", cookie(f.cookie)).body["sessions"].([]any)
+		expect(t, len(rows), 1)
+		expect(t, rows[0].(map[string]any)["machine_id"], machine)
+	}
 }
 
 func TestSessionFileUploadsAreOffUntilTheSettingIsOn(t *testing.T) {

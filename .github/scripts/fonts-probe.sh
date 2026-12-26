@@ -152,7 +152,7 @@ else
 
     if [ "$route_status" != 200 ]; then
       echo "::warning::Both font upstreams answer, but this app's own /api/v1/fonts/catalogue returned ${route_status}. That is ScadBuddy failing, not an outage — note that its 503 also covers a schema drift or an empty catalogue, which is why reachability is measured upstream and not here. NOT a skip: the install-on-demand test will RUN and is expected to fail."
-    elif ! printf '%s' "$body" | grep -q '"family":"Pacifico"'; then
+    elif ! grep -q '"family":"Pacifico"' <<<"$body"; then
       echo "::warning::The catalogue answered but does not name Pacifico. This is NOT an outage, so the install-on-demand test will RUN and is expected to fail on its missing row — an upstream removal or a regression in this repo's catalogue search is a red, not a skip."
     fi
   fi

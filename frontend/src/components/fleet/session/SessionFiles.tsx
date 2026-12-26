@@ -8,7 +8,7 @@ import { isImageFile, isTextFile, madeAgain, sizeText } from './sessionView'
 
 /**
  * #9414 — the files beside the session's transcript (pasted uploads, pastes, scratchpad and task
- * outputs, and since #11878 large tool outputs, pictures, plans, task lists and more), as fleetd uploaded them. A text file shows as text (its first `TEXT_SHOWN_MAX` bytes),
+ * outputs, large tool outputs, pictures, plans, task lists and more), as fleetd uploaded them. A text file shows as text (its first `TEXT_SHOWN_MAX` bytes),
  * a picture as a picture; any file downloads. A file's bytes are not redacted. Installed packages
  * and build output (`madeAgain`), which an older fleetd uploaded, are counted and not listed.
  */

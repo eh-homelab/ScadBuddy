@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -150,16 +151,47 @@ func TestASplitCredentialIsNotSearchable(t *testing.T) {
 	}
 }
 
-// Texts that an older version of the index made are made again.
-func TestTheSearchIndexReadsAnOlderVersionAgain(t *testing.T) {
+// Of the texts an older version of the index made, only a chunk with one that can hold a split credential
+// is read again: the rest of its file stays searchable, and is not written again.
+func TestTheSearchIndexRenewsOnlyWhatCanHoldASplitCredential(t *testing.T) {
 	f := newFilesAPI(t)
-	expect(t, f.upload("transcript.jsonl", 0, 0, []byte(said("user", "2026-12-01T10:00:00Z", "words")), "").status, 200)
-	expect(t, f.index().Chunks, int64(1))
-	expect(t, f.index().Chunks, int64(0))
-	f.sql(`UPDATE fleet_transcript_texts SET body = 'words of old'`)
+	token := "ghp_" + strings.Repeat("aB3", 12)
+	offset := int64(0)
+	for _, text := range []string{"first words", "key " + token[:9] + "\x1b[0m" + token[9:] + " beside", "\x1b[32mgreen\x1b[0m words",
+		"\x1b[1mlong " + strings.Repeat("filler ", 5000), "last words"} {
+		body := []byte(said("user", "2026-12-01T10:00:00Z", text))
+		expect(t, f.upload("transcript.jsonl", 0, offset, body, "").status, 200)
+		offset += int64(len(body))
+	}
+	expect(t, f.index().Chunks, int64(5))
+	// As version 0 left them.
+	const split = "key ghp_aB3aB\x1b[0m3aB3aB3aB3aB3aB3aB3aB3aB3aB3 beside"
+	f.sql(`UPDATE fleet_transcript_texts SET body = $1 WHERE body LIKE 'key %'`, split)
+	f.sql(`UPDATE fleet_transcript_texts SET body = E'\x1b[32m' || body WHERE body LIKE 'green%' OR body LIKE 'long %'`)
 	f.sql(`UPDATE fleet_transcript_text_chunks SET version = 0`)
-	expect(t, f.index().Chunks, int64(1))
-	expect(t, f.snippets("words"), []string{"words"})
+	left := func() string {
+		return f.text(`SELECT string_agg(id::text, ' ' ORDER BY id) FROM fleet_transcript_texts
+			WHERE body IN ('first words', E'\x1b[32mgreen words', 'last words')`)
+	}
+	before := left()
+	expect(t, len(strings.Fields(before)), 3)
+
+	slot := "renew_" + strings.ReplaceAll(f.session, "-", "_")
+	f.sql(`SELECT pg_create_physical_replication_slot($1, true)`, slot)
+	drop := sync.OnceFunc(func() { f.sql(`SELECT pg_drop_replication_slot($1)`, slot) })
+	t.Cleanup(drop)
+	f.sql(`SELECT pg_logical_emit_message(false, 'test', 'some WAL')`)
+	_, err := (&fleet.SearchIndex{Pool: f.pool, Blobs: f.blobs, KeptWAL: 1}).Run(context.Background())
+	expect(t, err, nil)
+	expect(t, f.count(`SELECT count(*) FROM fleet_transcript_text_chunks WHERE version = 0`), 5)
+	drop()
+
+	expect(t, f.index(), fleet.Indexed{Chunks: 2, Texts: 2})
+	expect(t, left(), before)
+	expect(t, f.snippets("beside"), []string{"key " + fleet.Redacted + " beside"})
+	expect(t, f.count(`SELECT count(*) FROM fleet_transcript_texts`), 5)
+	expect(t, f.count(`SELECT count(*) FROM fleet_transcript_text_chunks WHERE version = 0`), 0)
+	expect(t, f.index(), fleet.Indexed{})
 }
 
 // The fixture transcript holds sample credentials: none is searchable.
@@ -232,6 +264,28 @@ func TestOneBadChunkHoldsNoOtherBack(t *testing.T) {
 	expect(t, got.Texts, int64(1))
 	expect(t, got.Failed, int64(1))
 	expect(t, len(f.snippets("good line")), 1)
+}
+
+// While a standby's slot keeps too much WAL, a run stops after its first batch.
+func TestTheSearchIndexWaitsForAStandbyThatIsBehind(t *testing.T) {
+	f := newFilesAPI(t)
+	offset := int64(0)
+	for range 40 {
+		body := []byte(said("user", "2026-12-01T10:00:00Z", "a line"))
+		expect(t, f.upload("transcript.jsonl", 0, offset, body, "").status, 200)
+		offset += int64(len(body))
+	}
+	slot := "behind_" + strings.ReplaceAll(f.session, "-", "_")
+	f.sql(`SELECT pg_create_physical_replication_slot($1, true)`, slot)
+	t.Cleanup(func() { f.sql(`SELECT pg_drop_replication_slot($1)`, slot) })
+	f.sql(`SELECT pg_logical_emit_message(false, 'test', 'some WAL')`)
+
+	got, err := (&fleet.SearchIndex{Pool: f.pool, Blobs: f.blobs, KeptWAL: 1}).Run(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect(t, got, fleet.Indexed{Chunks: 32, Texts: 32, More: true})
+	expect(t, f.index(), fleet.Indexed{Chunks: 8, Texts: 8})
 }
 
 // twoOld uploads two old transcripts of the session, which has ended.
