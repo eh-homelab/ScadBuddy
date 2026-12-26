@@ -14,7 +14,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from scadbuddy.api.deps import STATE_ATTR
-from scadbuddy.library.googlefonts import FamilyFiles
+from scadbuddy.bambuddy.errors import FONT_SOURCE_PROBLEM
+from scadbuddy.library.googlefonts import FamilyFiles, GoogleFontsRequestError
 from tests.api.test_fonts import FakeBackedService, FakeClient
 from tests.api.test_model_operations import _workflow_ids
 from tests.support.operations import press
@@ -128,3 +129,54 @@ def test_an_install_that_failed_after_its_download_is_tried_again_without_one(
     assert calls == 2
     assert fetches == ["Pacifico"]
     assert len(_workflow_ids(app, "font_install")) == 1
+
+
+def _refusing(
+    fonts: FakeBackedService, monkeypatch: pytest.MonkeyPatch, *, times: int, status: int | None
+) -> list[str]:
+    """The client whose first ``times`` family reads get ``status``; answers each read's family."""
+    fetches: list[str] = []
+    fetch = fonts.client.fetch_family_files
+
+    async def refused_first(family: str) -> FamilyFiles:
+        fetches.append(family)
+        if len(fetches) <= times:
+            raise GoogleFontsRequestError(f"the source answered {status}", status=status)
+        return await fetch(family)
+
+    monkeypatch.setattr(fonts.client, "fetch_family_files", refused_first)
+    return fetches
+
+
+@pytest.mark.parametrize("status", [429, 503, None])
+def test_an_install_that_the_source_refused_once_is_tried_again(
+    client: TestClient,
+    fonts: FakeBackedService,
+    monkeypatch: pytest.MonkeyPatch,
+    status: int | None,
+) -> None:
+    """#11915: a rate limit, a gateway's error or a timeout may not meet the next attempt."""
+    fetches = _refusing(fonts, monkeypatch, times=1, status=status)
+    response = client.post(INSTALL, json={"family": "Pacifico"}, headers=press())
+    assert response.status_code == 200, response.text
+    assert fetches == ["Pacifico"] * 2
+
+
+def test_an_install_that_the_source_keeps_refusing_says_what_it_answered(
+    client: TestClient, fonts: FakeBackedService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fetches = _refusing(fonts, monkeypatch, times=9, status=429)
+    response = client.post(INSTALL, json={"family": "Pacifico"}, headers=press())
+    assert response.status_code == 502, response.text
+    assert response.json()["type"] == FONT_SOURCE_PROBLEM
+    assert "answered 429" in response.json()["detail"]
+    assert fetches == ["Pacifico"] * 3
+
+
+def test_a_font_file_that_is_not_there_is_not_asked_for_again(
+    client: TestClient, fonts: FakeBackedService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fetches = _refusing(fonts, monkeypatch, times=9, status=404)
+    response = client.post(INSTALL, json={"family": "Pacifico"}, headers=press())
+    assert response.status_code == 502, response.text
+    assert fetches == ["Pacifico"]
