@@ -49,7 +49,7 @@ const (
 	// fetches before its turn. fleetd sends a live session's transcript in small chunks, and a
 	// fetch of one is mostly the store's wait (#11472). A larger chunk is streamed at its turn,
 	// so a page that ends early does not read it whole.
-	readAhead     = 16
+	readAhead     = blobstore.IdleConns
 	readAheadSize = 256 << 10
 
 	// SessionKind is the bus event of a session's new file bytes, on the topic

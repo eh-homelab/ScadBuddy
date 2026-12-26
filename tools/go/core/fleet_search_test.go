@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -271,7 +272,21 @@ func TestOneBadChunkHoldsNoOtherBack(t *testing.T) {
 	expect(t, len(f.snippets("good line")), 1)
 }
 
-// While a standby's slot keeps too much WAL, a run stops after its first batch.
+// attrLines is logLines that keeps each record's attributes after its message.
+type attrLines struct{ *logLines }
+
+func (l attrLines) Handle(ctx context.Context, r slog.Record) error {
+	line := r.Message
+	r.Attrs(func(a slog.Attr) bool {
+		line += " " + a.String()
+		return true
+	})
+	r.Message = line
+	return l.logLines.Handle(ctx, r)
+}
+
+// While a standby's slot keeps too much WAL, a run stops after its first batch, and logs which slot it is,
+// so an operator can drop one that nothing reads any more (#11908).
 func TestTheSearchIndexWaitsForAStandbyThatIsBehind(t *testing.T) {
 	f := newFilesAPI(t)
 	offset := int64(0)
@@ -285,11 +300,16 @@ func TestTheSearchIndexWaitsForAStandbyThatIsBehind(t *testing.T) {
 	t.Cleanup(func() { f.sql(`SELECT pg_drop_replication_slot($1)`, slot) })
 	f.sql(`SELECT pg_logical_emit_message(false, 'test', 'some WAL')`)
 
+	logs := &logLines{}
+	old := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(old) })
+	slog.SetDefault(slog.New(attrLines{logs}))
 	got, err := (&fleet.SearchIndex{Pool: f.pool, Blobs: f.blobs, KeptWAL: 1}).Run(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	expect(t, got, fleet.Indexed{Chunks: 32, Texts: 32, More: true})
+	expect(t, logs.has("slot="+slot+" active=false kept_bytes="), true)
 	expect(t, f.index(), fleet.Indexed{Chunks: 8, Texts: 8})
 }
 
