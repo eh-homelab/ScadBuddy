@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A folder's name is only a name: tmux expands formats in new-session's -c.
@@ -38,7 +39,15 @@ func TestAFoldersNameRunsNoCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err := os.Readlink("/proc/" + strings.TrimSpace(string(out)) + "/cwd"); got != dir {
-		t.Fatalf("the shell is in %q, want %q (%v)", got, dir, err)
+	// The pane's process moves to its folder a moment after it starts.
+	cwd := "/proc/" + strings.TrimSpace(string(out)) + "/cwd"
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		got, err := os.Readlink(cwd)
+		if got == dir {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the shell is in %q, want %q (%v)", got, dir, err)
+		}
 	}
 }
