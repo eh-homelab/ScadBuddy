@@ -20,6 +20,7 @@ from scadbuddy.library.slugs import MAX_SLUG_LENGTH
 from scadbuddy.main import create_app
 from tests.api.conftest import PNG_BYTES, set_plate_image, wait_for_job
 from tests.support.operations import press
+from tests.support.revision_exports import put_revision_export
 from tests.support.row_outputs import app_outputs, insert_row, output_meta
 from tests.support.template_rows import sync_template_rows
 
@@ -258,7 +259,7 @@ def test_a_built_ins_derived_files_live_while_it_does(
         _finished_job(client, BUILTIN)
         client.get(f"/api/v1/models/{BUILTIN}/schema")
         insert_row(app_outputs(client), output_meta("d" * 32, BUILTIN))
-        paths.model_revision_dir(BUILTIN, "0" * 40).mkdir(parents=True)
+        put_revision_export(paths, BUILTIN)
         catalogue = client.app.state.scadbuddy.catalogue  # type: ignore[attr-defined]
         assert catalogue.sweep_orphans() == []
         assert BUILTIN in app_outputs(client).rows.slugs()
