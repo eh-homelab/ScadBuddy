@@ -1857,7 +1857,8 @@ Go core polls the CUPS server of "Label print server" on Temporal while the area
 `label-printing` is on, and keeps the open conditions in `label_print_conditions`. A poll that
 cannot read CUPS keeps the last conditions until no poll has seen them for
 `tools/go/core/internal/labelprint/conditions.go` `StaleAfter`, then drops them, and the list
-shows none older than that. The kinds, the RFC 8011 attributes it reads and the
+shows none older than that. Core drops them with no poll running too, so an open page hears that
+they went (`RunDropStale`). The kinds, the RFC 8011 attributes it reads and the
 poll's timing are in `tools/go/core/README.md`, "Label printing". The frontend reads
 `GET /api/v1/label-printing/conditions` again on each `needs_you.changed` of source
 `label_printers` (`frontend/src/lib/labelConditions.ts`, kind `label-printer` in

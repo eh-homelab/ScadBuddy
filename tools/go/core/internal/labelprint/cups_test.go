@@ -4,14 +4,19 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"math"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -289,20 +294,156 @@ func TestDeadlineIsUnreachable(t *testing.T) {
 	}
 }
 
+// leavingCaller is the context of a caller whose leave returns once Print has seen it leave.
+type leavingCaller struct {
+	context.Context
+	gone chan struct{}
+}
+
+func newLeavingCaller(t *testing.T) leavingCaller {
+	return leavingCaller{t.Context(), make(chan struct{})}
+}
+
+func (c leavingCaller) Done() <-chan struct{} { return c.gone }
+
+func (c leavingCaller) leave(t *testing.T) {
+	t.Helper()
+	select {
+	case c.gone <- struct{}{}:
+	case <-time.After(10 * time.Second):
+		t.Error("Print did not see its caller leave")
+	}
+}
+
+// blockedWrites makes the write that completes a PDF's "%PDF-" on c's connections return only
+// when the test or the connection ends: the bytes are sent, and the client does not learn it.
+// wrote gets a value once they are. A write buffer of one byte sends a body as it is read, so
+// its last bytes go out in a write of the body, not in a later flush.
+func blockedWrites(t *testing.T, c *Client) (wrote <-chan struct{}) {
+	t.Helper()
+	sent := make(chan struct{}, 1)
+	c.HTTP = &http.Client{Transport: &http.Transport{
+		WriteBufferSize: 1,
+		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+			conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
+			if err != nil {
+				return nil, err
+			}
+			return &blockedConn{Conn: conn, test: t.Context(), sent: sent, closed: make(chan struct{})}, nil
+		},
+	}}
+	return sent
+}
+
+type blockedConn struct {
+	net.Conn
+	test   context.Context
+	tail   []byte
+	sent   chan<- struct{}
+	close  sync.Once
+	closed chan struct{}
+}
+
+func (c *blockedConn) Write(p []byte) (int, error) {
+	n, err := c.Conn.Write(p)
+	const start = "%PDF-"
+	c.tail = append(c.tail, p...)
+	found := bytes.Contains(c.tail, []byte(start))
+	c.tail = c.tail[max(0, len(c.tail)-len(start)+1):]
+	if !found {
+		return n, err
+	}
+	select {
+	case c.sent <- struct{}{}:
+	default:
+	}
+	select {
+	case <-c.closed:
+	case <-c.test.Done():
+	}
+	return n, err
+}
+
+func (c *blockedConn) Close() error {
+	c.close.Do(func() { close(c.closed) })
+	return c.Conn.Close()
+}
+
 func TestPrintWaitsForTheAnswerWhenItsCallerLeavesAfterTheDocumentIsSent(t *testing.T) {
+	for _, blocked := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the write has not returned %v", blocked), func(t *testing.T) {
+			f := newFakeCUPS(t, nil)
+			release := f.holdPrint()
+			c, caller := newClient(f), newLeavingCaller(t)
+			if blocked {
+				blockedWrites(t, c)
+			}
+			var job Job
+			var err error
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				job, err = c.Print(caller, "q", []byte("%PDF-"), Options{}, nil)
+			}()
+			waitForPrintJob(t, f)
+			caller.leave(t)
+			release()
+			if <-done; err != nil || job.ID != 7 {
+				t.Fatalf("%+v %v", job, err)
+			}
+		})
+	}
+}
+
+func TestPrintEndsTheSendWhenItsCallerLeavesBeforeTheDocumentIsSent(t *testing.T) {
 	f := newFakeCUPS(t, nil)
-	release := f.holdPrint()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	c, caller := newClient(f), newLeavingCaller(t)
+	wrote := blockedWrites(t, c)
+	done := make(chan error, 1)
 	go func() {
-		waitForPrintJob(t, f)
-		time.Sleep(300 * time.Millisecond) // the client notes the request as written
-		cancel()
-		time.Sleep(50 * time.Millisecond)
-		release()
+		_, err := c.Print(caller, "q", append([]byte("%PDF-"), make([]byte, 1<<20)...), Options{}, nil)
+		done <- err
 	}()
-	if job, err := newClient(f).Print(ctx, "q", []byte("%PDF-"), Options{}, nil); err != nil || job.ID != 7 {
-		t.Fatalf("%+v %v", job, err)
+	select {
+	case <-wrote:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no document sent")
+	}
+	caller.leave(t)
+	if err := <-done; !errors.Is(err, ErrUnreachable) || !strings.Contains(err.Error(), "context canceled") {
+		t.Fatalf("err = %v", err)
+	}
+	if n := len(printJobs(f)); n != 0 {
+		t.Fatalf("%d print jobs", n)
+	}
+}
+
+func TestAStoppedHandoverHoldsBackTheLastBytes(t *testing.T) {
+	read := func(h *handover) (string, error) {
+		r, err := http.NewRequest(http.MethodPost, "http://cups.invalid/", strings.NewReader("label"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.watch(r)
+		body, err := r.GetBody()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := io.ReadAll(iotest.OneByteReader(body))
+		return string(got), err
+	}
+	var sent, stopped handover
+	if got, err := read(&sent); got != "label" || err != nil {
+		t.Fatalf("read %q %v", got, err)
+	}
+	if sent.stop() {
+		t.Fatal("stopped after the last bytes went out")
+	}
+	if !stopped.stop() {
+		t.Fatal("not stopped")
+	}
+	if got, err := read(&stopped); got != "labe" || !errors.Is(err, context.Canceled) {
+		t.Fatalf("read %q %v", got, err)
 	}
 }
 

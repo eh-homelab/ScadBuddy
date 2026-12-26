@@ -69,3 +69,20 @@ func TestTheLabelConditionsArePolledOnTemporal(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestTheStaleLabelConditionsGoWithoutTheArea starts core without the area label-printing and
+// without Temporal (#11374): the conditions an earlier poll stored go all the same.
+func TestTheStaleLabelConditionsGoWithoutTheArea(t *testing.T) {
+	pool := testdb.New(t)
+	if _, err := labelprint.ReplaceConditions(t.Context(), pool, labelprint.StoredServer,
+		time.Now().Add(-labelprint.StaleAfter-time.Second),
+		[]labelprint.Condition{{Queue: "Zebra", Kind: labelprint.KindPaused}}); err != nil {
+		t.Fatal(err)
+	}
+	runCore(t, map[string]string{
+		"SCADBUDDY_CORE_UPSTREAM": "http://127.0.0.1:1",
+		"SCADBUDDY_DATABASE_URL":  pool.Config().ConnString(),
+		"SCADBUDDY_CORE_LISTEN":   freeAddress(t),
+	})
+	waitForNone(t, pool, `SELECT count(*) FROM label_print_conditions`)
+}

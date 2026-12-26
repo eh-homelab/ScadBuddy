@@ -2238,10 +2238,10 @@ continues as new after `PollsPerRun` polls. A failed read is tried again with a 
 limit of attempts (`pollOptions`) and keeps the stored set, except the conditions no poll saw
 within `StaleAfter`, which it deletes (`DropStale`). The route lists only the conditions a poll
 saw within `StaleAfter`, so a server that stops answering, or is no longer polled, leaves none
-behind. A row that ages past `StaleAfter` publishes `needs_you.changed` when a poll deletes it
-(`DropStale`): with no poll running (Temporal down,
-or the area off, when the route answers 404), a page that is open keeps such a condition until
-it reads the list again. The conditions of a queue, by `Conditions`:
+behind. Each core also calls `DropStale` at its start and each `Every` (`RunDropStale`), without
+the area or Temporal too, so the rows of a server that no poll reads (Temporal down, or the area
+off, when the route answers 404) go as well. Their delete publishes `needs_you.changed`, on which an
+open page reads the list again. The conditions of a queue, by `Conditions`:
 
 | Kind | When | `detail` | `since` |
 |---|---|---|---|
@@ -2285,8 +2285,9 @@ that is there, and core's own record replaces a report. A record that cannot be 
 logged, and the print's answer stays the same.
 
 A print that CUPS accepts leaves no failed row, also when a proxy gave up on it first (#11435).
-Once CUPS has the whole document it prints it, so core then waits for the answer although the
-caller has gone; a caller that leaves before that still ends the send. An answer that comes after
+Once CUPS has the whole document it prints it, so from the document's last bytes on (`handover`)
+core waits for the answer although the caller has gone; a caller that leaves before that still
+ends the send. An answer that comes after
 the print's timeout counts for `lateWait` more, though the caller has had its 502. On acceptance
 core notes the attempt in `label_prints_accepted` and deletes its row (`settle`), beside the
 answer; a report that comes later, to any pod, finds the note and writes nothing. A note is kept
