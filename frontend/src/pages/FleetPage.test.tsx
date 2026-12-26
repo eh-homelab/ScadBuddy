@@ -1666,6 +1666,24 @@ it('shows more ended sessions on demand (#11414)', async () => {
   expect(within(region).queryByRole('button', { name: 'Show more ended sessions' })).not.toBeInTheDocument()
 })
 
+it('starts the list of another machine at one page, without the last archive’s status (#11416)', async () => {
+  const onBuilder = { machine_id: BUILDER.id, hostname: BUILDER.hostname }
+  for (let i = 0; i < ENDED_PAGE; i++) endFleetSession(endedSession(`f${String(i).padStart(7, '0')}-0000-4000-8000-000000000000`, onBuilder))
+  const { user } = renderPage(<FleetPage />)
+  const region = await endedRegion(user)
+  const list = await sessionList()
+  await user.click(within(region).getByRole('button', { name: 'Show more ended sessions' }))
+  await waitFor(() => expect(endedRows(list)).toHaveLength(ENDED_PAGE + 2))
+  await user.click(within(region).getByRole('button', { name: `Archive session e1a7c0de on ${LAPTOP.hostname}` }))
+  expect(await within(region).findByText('Session e1a7c0de is archived.')).toBeInTheDocument()
+
+  // The machine has one session more than a page.
+  await user.click(screen.getByRole('button', { name: new RegExp(`^${BUILDER.hostname}`) }))
+  expect(within(region).queryByText('Session e1a7c0de is archived.')).not.toBeInTheDocument()
+  expect(await within(region).findByRole('button', { name: 'Show more ended sessions' })).toBeInTheDocument()
+  expect(endedRows(await sessionList())).toHaveLength(ENDED_PAGE)
+})
+
 it('asks a caller that is no person to sign in for the ended sessions, and lists the running ones alone where core has no route (#11414)', async () => {
   refuseEndedSessions(403)
   const view = renderPage(<FleetPage />)
