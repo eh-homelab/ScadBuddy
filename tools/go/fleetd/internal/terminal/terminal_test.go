@@ -222,7 +222,9 @@ type harness struct {
 	done     chan struct{}
 	// writeErr is each fake PTY's writeErr.
 	writeErr error
-	stop     context.CancelFunc
+	// attachErr, when set, fails every attach.
+	attachErr error
+	stop      context.CancelFunc
 }
 
 // start runs Run against a fake core with one live session in tmux, and waits for its control
@@ -243,6 +245,9 @@ func start(t *testing.T, rows []discover.Row, off bool, edit func(*harness)) *ha
 		Off:       off,
 		ProcRoot:  procRoot(t, map[int]string{testPID: "/tmp/fake-tmux.sock"}),
 		Attach: func(_ context.Context, socket, name string, cols, rows int) (PTY, error) {
+			if h.attachErr != nil {
+				return nil, h.attachErr
+			}
 			mine, peer := net.Pipe()
 			p := &fakePTY{Conn: mine, writeErr: h.writeErr, resized: make(chan [2]int, 8), closed: make(chan struct{})}
 			h.attaches <- attached{socket: socket, name: name, cols: cols, rows: rows, pty: p, peer: peer}
@@ -668,6 +673,21 @@ func TestAttachTmuxCloseEndsClient(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+}
+
+// An attach that fails after the viewer was made tells core why, and leaves no viewer behind.
+func TestAFailedAttachIsToldAndKillsTheViewer(t *testing.T) {
+	h := start(t, liveRows(), false, func(h *harness) { h.attachErr = errors.New("no PTY left") })
+	h.open(t, testTerminal)
+	s := h.stream(t)
+	if s.id != testTerminal || s.secret != testSecret {
+		t.Fatalf("stream %q with secret %q", s.id, s.secret)
+	}
+	if code, reason := closedWith(t, s.conn); code != statusFailed || reason != "tmux-failed" {
+		t.Fatalf("closed with %d %q", code, reason)
+	}
+	h.tmux.waitFor(t, "new-session", testViewer)
+	h.tmux.waitFor(t, "kill-session", "="+testViewer)
 }
 
 // A PTY write that fails first still closes the stream with the reason.

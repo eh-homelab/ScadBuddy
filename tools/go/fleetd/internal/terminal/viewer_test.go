@@ -144,6 +144,40 @@ func TestKillLeftovers(t *testing.T) {
 	}
 }
 
+// stubborn is a tmux with viewer sessions and one of a person's, which fails to end those in fails.
+type stubborn struct {
+	fails  []string
+	killed []string
+}
+
+func (s *stubborn) Run(_ context.Context, _ []byte, args ...string) ([]byte, error) {
+	switch args[2] {
+	case "list-sessions":
+		return []byte("fleet-view-one\nmine\nfleet-view-two\nfleet-view-three\n"), nil
+	case "kill-session":
+		name := strings.TrimPrefix(args[4], "=")
+		if slices.Contains(s.fails, name) {
+			return nil, errors.New("no answer for " + name)
+		}
+		s.killed = append(s.killed, name)
+	}
+	return nil, nil
+}
+
+// A viewer that does not end leaves no other one behind, and each failure is told.
+func TestKillLeftoversGoesOnAfterAFailure(t *testing.T) {
+	r := &stubborn{fails: []string{"fleet-view-one", "fleet-view-three"}}
+	err := KillLeftovers(t.Context(), r, "/tmp/fake-tmux.sock")
+	if !slices.Equal(r.killed, []string{"fleet-view-two"}) {
+		t.Errorf("killed %q", r.killed)
+	}
+	for _, name := range r.fails {
+		if err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("the failure of %s is not in %v", name, err)
+		}
+	}
+}
+
 func TestKillViewer(t *testing.T) {
 	r, p, sock := server(t)
 	name := viewerName(t)

@@ -133,7 +133,8 @@ func KillViewer(ctx context.Context, r tmux.Runner, socket, name string) error {
 	return err
 }
 
-// KillLeftovers ends every viewer session on the server at socket, and no other session.
+// KillLeftovers ends every viewer session on the server at socket, and no other session. One that
+// it fails to end does not keep the rest: it answers every failure, joined.
 func KillLeftovers(ctx context.Context, r tmux.Runner, socket string) error {
 	out, err := r.Run(ctx, nil, "-S", socket, "list-sessions", "-F", "#{session_name}")
 	if err != nil {
@@ -142,14 +143,13 @@ func KillLeftovers(ctx context.Context, r tmux.Runner, socket string) error {
 		}
 		return err
 	}
+	var failed []error
 	for _, name := range strings.Split(string(out), "\n") {
 		if strings.HasPrefix(name, viewerPrefix) {
-			if err := KillViewer(ctx, r, socket, name); err != nil {
-				return err
-			}
+			failed = append(failed, KillViewer(ctx, r, socket, name))
 		}
 	}
-	return nil
+	return errors.Join(failed...)
 }
 
 // noSuch is tmux's answer for a session or server that is not there (measured with tmux 3.4,
