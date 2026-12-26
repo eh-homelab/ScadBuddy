@@ -38,3 +38,23 @@ func TestTheUnsentCountsWaitForTheirMigration(t *testing.T) {
 	uploads, listed = read("/ended-sessions")["sessions"].([]any)[0].(map[string]any)["uploads"]
 	expect(t, []any{uploads, listed}, []any{nil, true})
 }
+
+func TestAnAskToArchiveAndAShellsArchiveWaitForTheirMigration(t *testing.T) {
+	s := newShells(t)
+	shell := s.openShell()
+	expect(t, s.start(shell).status, 200)
+	expect(t, s.record(shell, "offset", 0, "text", castHead, "end", map[string]any{"exit_code": 0, "reason": "exited"}).status, 200)
+	s.api.unmigrated("20261225T2035Z_fleet_shell_archive")
+
+	session := filesBase + "/machines/" + machineID + "/sessions/" + s.files.session + "/archived"
+	for _, got := range []answer{
+		s.do("PUT", session, `{"archived": true, "when_ended": true}`, cookie(s.files.cookie)),
+		s.person("PUT", "/shells/"+shell+"/archived", s.cookie, `{"archived": true}`),
+	} {
+		expect(t, []any{got.status, got.body["reason"]}, []any{503, "not-migrated"})
+	}
+	// Once the session ended, the same body is a plain archive, which needs no ask.
+	expect(t, s.files.rotator("PUT", onMachine+s.files.session, endedBody).status, 200)
+	got := s.do("PUT", session, `{"archived": true, "when_ended": true}`, cookie(s.files.cookie))
+	expect(t, []any{got.status, got.body["archived"]}, []any{200, true})
+}
